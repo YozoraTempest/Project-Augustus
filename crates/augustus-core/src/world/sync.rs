@@ -365,6 +365,7 @@ struct Lists {
     colonists: Option<Vec<ColonistTask>>,
     tolerance_penalty_until: Option<GameDate>,
     country_flags: Option<Set<String>>,
+    country_flag_dates: Option<Map<String, GameDate>>,
     country_variables: Option<Map<String, i64>>,
     enacted_decisions: Option<Set<String>>,
     current_age: String,
@@ -399,6 +400,7 @@ fields!(
     colonists: Option<Vec<ColonistTask>>,
     tolerance_penalty_until: Option<GameDate>,
     country_flags: Option<Set<String>>,
+ country_flag_dates:Option<Map<String,GameDate>>,
     country_variables: Option<Map<String, i64>>,
     enacted_decisions: Option<Set<String>>,
     current_age: String,
@@ -779,6 +781,7 @@ impl View<'_> {
             colonists: self.private(&w.colonies.colonists),
             tolerance_penalty_until: self.private(&w.rebels.tolerance_penalty_until),
             country_flags: self.private(&s.country_flags),
+            country_flag_dates: self.private(&s.country_flag_dates),
             country_variables: self.private(&s.country_variables),
             enacted_decisions: self.private(&s.enacted_decisions),
             hre_state: self.hre_state(w),
@@ -1153,7 +1156,7 @@ impl World {
         }
         write_rows(&mut s.progress, &province_progress);
         let providers = own
-            .map(|tag| super::visibility::sight_providers(&self.diplomacy, tag))
+            .map(|tag| super::visibility::sight_providers(&self.diplomacy, &self.war_state, tag))
             .unwrap_or_default();
         let view = View {
             own,
@@ -1801,6 +1804,11 @@ impl World {
             REBELS
         );
         pool!(country_flags, self.script_state.country_flags, SCRIPT);
+        pool!(
+            country_flag_dates,
+            self.script_state.country_flag_dates,
+            SCRIPT
+        );
         pool!(
             country_variables,
             self.script_state.country_variables,

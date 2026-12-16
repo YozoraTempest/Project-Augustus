@@ -341,6 +341,12 @@ impl World {
             A::SendImproveRelations if improving.is_some() => return Err(E::AlreadyImproving),
             A::DemandVassalization if actor_subject => return Err(E::SubjectRestricted),
             A::DemandVassalization if target_subject.is_some() => return Err(E::AlreadySubject),
+            A::ReleaseSubject | A::SendImproveRelations
+                if self.at_war(actor, target)
+                    && (self.colonial_pair(target, actor) || self.colonial_pair(actor, target)) =>
+            {
+                return Err(E::AtWar);
+            }
             A::ReleaseSubject if !target_subject.is_some_and(|tie| tie.overlord == actor) => {
                 return Err(E::NotOverlord);
             }
@@ -794,6 +800,7 @@ impl World {
         date: GameDate,
         mut sink: Option<&mut EventSink>,
     ) {
+        self.tick_independence_goals();
         if date.month() == 1 {
             self.diplomacy
                 .opinions
@@ -889,6 +896,25 @@ impl World {
         );
         let factor = Money::new(
             self.country_factor(overlord, crate::ModifierKey::GlobalTariffs),
+            3,
+        );
+        Some((base * factor).clamp(Money::ZERO, Money::ONE))
+    }
+
+    /// 名义关税由属国关系保存，结算时再应用宗主修正。
+    pub fn tariff_permille(&self, subject: &str) -> Option<i64> {
+        let tie = self.diplomacy.subject(subject)?;
+        (tie.kind == SubjectKind::Colony).then(|| {
+            (i64::from(self.diplomacy_rules.colony_base_tariff_permille)
+                + i64::from(tie.tariff_delta_permille))
+            .clamp(0, 1000)
+        })
+    }
+    pub fn subject_tariff_rate(&self, subject: &str) -> Option<Money> {
+        let tie = self.diplomacy.subject(subject)?;
+        let base = Money::new(self.tariff_permille(subject)?, 3);
+        let factor = Money::new(
+            self.country_factor(&tie.overlord, crate::ModifierKey::GlobalTariffs),
             3,
         );
         Some((base * factor).clamp(Money::ZERO, Money::ONE))
@@ -1009,6 +1035,9 @@ impl World {
             (crate::Money::from(dev) * per_dev * crate::Money::new(factor, 3)).trunc(),
         )
         .unwrap_or_default();
-        Some((ratio + dev_desire - opinion / 4_000 - reduction).clamp(0, 100) as u8)
+        let base = (ratio + dev_desire - opinion / 4_000 - reduction).clamp(0, 100);
+        Some(
+            (base + i128::from(self.diplomacy.subject(subject)?.liberty_delta)).clamp(0, 100) as u8,
+        )
     }
 }

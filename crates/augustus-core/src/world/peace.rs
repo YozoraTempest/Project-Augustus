@@ -415,6 +415,7 @@ impl World {
         date: GameDate,
     ) -> Result<PeaceQuote, PeaceError> {
         let PeaceTerms {
+            independence,
             offer,
             provinces,
             ducats_loans,
@@ -424,6 +425,15 @@ impl World {
         let score = self.treaty_score(scope, offerer, target);
         let war = &self.war_state.active[&scope.war_id];
         let (recipient, payer) = tribute_parties(offerer, target, offer);
+        if independence
+            && (scope.separate.is_some()
+                || offer
+                || war.casus_belli() != CasusBelli::ColonialIndependence
+                || war.attacker() != recipient
+                || !self.colonial_pair(recipient, payer))
+        {
+            return Err(PeaceError::InvalidIndependence);
+        }
         let demands = self.demand_costs(war, recipient, payer, provinces)?;
         if ducats_loans > crate::peace::MAX_DUCATS_LOANS {
             return Err(PeaceError::InvalidDucatsLoans { ducats_loans });
@@ -434,8 +444,18 @@ impl World {
             * Money::from(ducats_loans);
         let cost_milli = demands.iter().map(|demand| demand.cost_milli).sum::<i64>()
             + i64::from(ducats_loans) * crate::peace::DUCATS_LOAN_COST_MILLI
-            + extensions.cost_milli;
-        let white_peace = provinces.is_empty()
+            + extensions.cost_milli
+            + if independence {
+                i64::from(
+                    self.diplomacy_rules
+                        .independence_cost_milli
+                        .ok_or(PeaceError::InvalidIndependence)?,
+                )
+            } else {
+                0
+            };
+        let white_peace = !independence
+            && provinces.is_empty()
             && ducats_loans == 0
             && annul_alliances.is_empty()
             && return_cores.is_empty();
@@ -734,6 +754,21 @@ impl World {
                     .map(|(id, tag)| (*id, tag.as_str())),
             )
             .collect();
+        if terms.independence {
+            self.diplomacy.subjects.remove(recipient);
+            emit(sink.as_deref_mut(), date, || EventKind::SubjectChanged {
+                overlord: payer.into(),
+                subject: recipient.into(),
+                kind: None,
+            });
+            self.sync_shared_sight(recipient, payer);
+            for tag in [recipient, payer] {
+                self.change_log.country(
+                    D::DIPLOMACY | D::MODIFIERS | D::TRADE | D::TREASURY | D::MONARCH_PWR,
+                    tag,
+                );
+            }
+        }
         let withdrawn = self.apply_peace(
             scope,
             (offerer, target),
@@ -958,8 +993,16 @@ impl World {
             .collect();
         let battle_unclamped_milli = battles.iter().map(|battle| battle.milli).sum();
         let battle_milli = clamp_battle_milli(battle_unclamped_milli);
+        let goal_milli = if separate.is_some() {
+            0
+        } else if side == WarSide::Attacker {
+            war.capital_score_milli
+        } else {
+            -war.capital_score_milli
+        };
         WarScoreView {
-            total_milli: (battle_milli + occupation_milli).clamp(
+            goal_milli,
+            total_milli: (battle_milli + occupation_milli + goal_milli).clamp(
                 -self.war_state.peace_cap_milli,
                 self.war_state.peace_cap_milli,
             ),
@@ -1292,6 +1335,9 @@ impl World {
                 .remove_participants(scope.war_id, side, withdrawn);
         } else {
             self.war_state.remove(scope.war_id);
+        }
+        if self.colonial_pair(offerer, target) || self.colonial_pair(target, offerer) {
+            self.sync_shared_sight(offerer, target);
         }
         self.reconcile_peace_battles(bound, date, sink.as_deref_mut());
         let mut controllers = Vec::new();

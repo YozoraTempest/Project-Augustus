@@ -184,9 +184,12 @@ impl World {
             let peace = self.offer_peace(tag, date, sink.as_deref_mut(), &mut budgets);
             // Peace can end battles or bankrupt the payer. Recruitment and moves only issue orders.
             if !diplomacy.is_empty()
-                || peace
-                    .iter()
-                    .any(|choice| matches!(choice.action.as_str(), "cede" | "white_peace"))
+                || peace.iter().any(|choice| {
+                    matches!(
+                        choice.action.as_str(),
+                        "cede" | "white_peace" | "independence"
+                    )
+                })
             {
                 powers = None;
             }
@@ -321,6 +324,50 @@ impl World {
                     reason: "no_active_war".to_owned(),
                 });
                 continue;
+            }
+            if let Some(war) = self.war_between(country, &enemy)
+                && war.casus_belli() == crate::CasusBelli::ColonialIndependence
+            {
+                let score = self.war_score(country, war.id()).unwrap().total_milli;
+                if war.attacker() == country && score >= 0 {
+                    let terms = crate::PeaceTerms {
+                        independence: true,
+                        ..Default::default()
+                    };
+                    if self
+                        .quote_peace_order(country, &enemy, terms, date)
+                        .is_ok_and(|q| q.accepted)
+                    {
+                        let result = self.execute_ai_peace(
+                            Command::DemandIndependence {
+                                proposer: country.into(),
+                                target: enemy.clone(),
+                            },
+                            date,
+                            sink.as_deref_mut(),
+                            budgets,
+                        );
+                        choices.push(PeaceChoice {
+                            enemy,
+                            action: if result.is_ok() {
+                                "independence"
+                            } else {
+                                "failed"
+                            }
+                            .into(),
+                            provinces: vec![],
+                            ducats_loans: 0,
+                            reason: result
+                                .err()
+                                .map_or("capital_defended", |e| e.error_code())
+                                .into(),
+                        });
+                    }
+                    continue;
+                }
+                if war.defender() == country && score < 0 {
+                    continue;
+                }
             }
             if self.peace_has_coalition_risk(country, &enemy, date) {
                 choices.push(

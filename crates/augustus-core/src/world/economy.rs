@@ -319,7 +319,7 @@ impl World {
             if tie.kind != SubjectKind::Colony {
                 continue;
             }
-            let Some(rate) = self.colony_tariff_rate(&tie.overlord) else {
+            let Some(rate) = self.subject_tariff_rate(subject) else {
                 continue;
             };
             if subject == tag {
@@ -573,7 +573,7 @@ impl World {
             if tie.kind != SubjectKind::Colony {
                 return None;
             }
-            let rate = self.colony_tariff_rate(&tie.overlord)?;
+            let rate = self.subject_tariff_rate(subject)?;
             Some((subject.clone(), tie.overlord.clone(), rate))
         }));
         terms

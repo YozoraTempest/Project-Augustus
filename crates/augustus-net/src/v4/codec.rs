@@ -1048,7 +1048,8 @@ fields!(ListPatch,
     25 => hre_state,
     26 => papacy_state,
     27 => dynamic_countries,
-    28 => own_annexations
+    28 => own_annexations,
+    29 => country_flag_dates
 );
 
 macro_rules! tables {

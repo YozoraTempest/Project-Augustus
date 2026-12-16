@@ -434,6 +434,10 @@ pub enum Command {
         country: String,
         target: String,
     },
+    DemandIndependence {
+        proposer: String,
+        target: String,
+    },
     NegotiatePeace {
         war_id: u32,
         proposer: String,
@@ -566,7 +570,8 @@ impl Command {
             | Self::DeclareWarWithOptions { attacker, .. }
             | Self::DeclareWarQuoted { attacker, .. } => attacker,
             Self::CallToArms { caller, .. } => caller,
-            Self::NegotiatePeace { proposer, .. }
+            Self::DemandIndependence { proposer, .. }
+            | Self::NegotiatePeace { proposer, .. }
             | Self::MakePeaceTreaty { proposer, .. }
             | Self::MakePeaceWithDucats { proposer, .. }
             | Self::MakePeace { proposer, .. } => proposer,
@@ -1401,6 +1406,20 @@ impl World {
                 self.leave_coalition(country, target, date, sink)?;
                 Ok(CommandOutcome::Applied)
             }
+            Command::DemandIndependence { proposer, target } => self
+                .make_peace_observed(
+                    None,
+                    &proposer,
+                    &target,
+                    crate::PeaceTerms {
+                        independence: true,
+                        ..Default::default()
+                    },
+                    date,
+                    sink,
+                )
+                .map(|_| CommandOutcome::Applied)
+                .map_err(CommandError::from),
             Command::NegotiatePeace {
                 war_id,
                 proposer,
@@ -1416,6 +1435,7 @@ impl World {
                     &proposer,
                     &target,
                     crate::PeaceTerms {
+                        independence: false,
                         offer,
                         provinces: &provinces,
                         ducats_loans,
@@ -1440,6 +1460,7 @@ impl World {
                     &proposer,
                     &target,
                     crate::PeaceTerms {
+                        independence: false,
                         offer: false,
                         provinces: &provinces,
                         ducats_loans,

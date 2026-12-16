@@ -127,6 +127,8 @@ pub fn accepts_terms(score_milli: i64, cost_milli: i64, white_peace: bool) -> bo
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WarScoreView {
     pub total_milli: i64,
+    #[serde(default)]
+    pub goal_milli: i64,
     pub battle_milli: i64,
     pub battle_unclamped_milli: i64,
     pub occupation_milli: i64,
@@ -224,6 +226,7 @@ impl ProvinceCost {
 /// Treaty selections. `offer` makes the proposer, rather than their opponent, give tribute.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PeaceTerms<'a> {
+    pub independence: bool,
     pub offer: bool,
     pub provinces: &'a [u32],
     pub ducats_loans: u32,
@@ -310,6 +313,8 @@ impl TreatyError {
 
 #[derive(Debug, Clone, thiserror::Error, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PeaceError {
+    #[error("only the colonial war leader may demand independence")]
+    InvalidIndependence,
     #[error("peace can transfer at most five loan shares, got {ducats_loans}")]
     InvalidDucatsLoans { ducats_loans: u32 },
     #[error("unknown country")]
@@ -333,6 +338,7 @@ pub enum PeaceError {
 impl PeaceError {
     pub fn error_code(&self) -> &'static str {
         match self {
+            Self::InvalidIndependence => "peace.invalid_independence",
             Self::UnknownCountry => "peace.unknown_country",
             Self::NotAtWar => "peace.not_at_war",
             Self::InvalidDucatsLoans { .. } => "peace.invalid_ducats_loans",

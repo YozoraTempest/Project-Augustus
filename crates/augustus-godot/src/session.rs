@@ -2357,7 +2357,7 @@ impl AugustusSession {
                             &read_models::subject_annexation(world, &tag, other, date),
                         );
                     } else if tie.kind == augustus_core::SubjectKind::Colony
-                        && let Some(rate) = state.colony_tariff_rate(&tag)
+                        && let Some(rate) = state.subject_tariff_rate(other)
                         && let Some(tax) = state
                             .country(other)
                             .and_then(|country| country.finances.last_settlement())
@@ -3846,6 +3846,7 @@ impl AugustusSession {
                     war_id,
                     target,
                     terms: OwnedPeaceTerms {
+                        independence: false,
                         offer,
                         provinces,
                         ducats_loans,
@@ -3860,6 +3861,7 @@ impl AugustusSession {
             &proposer,
             &target,
             augustus_core::PeaceTerms {
+                independence: false,
                 offer,
                 provinces: &provinces,
                 ducats_loans,
@@ -3919,6 +3921,7 @@ impl AugustusSession {
                     war_id: 0,
                     target: tag,
                     terms: OwnedPeaceTerms {
+                        independence: false,
                         provinces,
                         ducats_loans,
                         ..Default::default()
@@ -4002,6 +4005,7 @@ impl AugustusSession {
                     war_id: 0,
                     target,
                     terms: OwnedPeaceTerms {
+                        independence: false,
                         offer: false,
                         provinces,
                         ducats_loans,

@@ -665,6 +665,7 @@ impl OpeningWorld {
         let mut naval_rules = naval::load(&content, defines, map, &provinces)?;
         naval_rules.inland_seas.clone_from(&geography.inland_seas);
         let connections = navigation::connections(map, &provinces);
+        let mut script_diagnostics = vec![];
         let mut state = World::with_garrison_monuments(
             countries.states.into_values(),
             provinces,
@@ -685,7 +686,7 @@ impl OpeningWorld {
         .with_culture_groups(geography.province_view.cultures.clone())
         .with_construction_rules(construction_rules)
         .with_diplomacy(diplomacy)
-        .with_diplomacy_rules(diplomacy::rules(defines)?)
+        .with_diplomacy_rules(diplomacy::rules(defines, stack, &mut script_diagnostics)?)
         .with_opening_wars(wars, truces)
         .with_province_regions(map.regions.province_regions())
         .with_script_geography(
@@ -733,7 +734,6 @@ impl OpeningWorld {
         // 交战状态决定各国开局陆军比例。
         state.spawn_starting_armies();
 
-        let mut script_diagnostics = vec![];
         let (mut macros, definitions) =
             crate::script::load_macros_and_institutions(stack, &mut script_diagnostics);
         macros.geography = state.script_region_names();

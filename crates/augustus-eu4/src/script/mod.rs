@@ -53,6 +53,7 @@ pub(crate) fn compile_with_macros(
         ),
         ("decisions", decisions::compile),
         ("events", events::compile),
+        ("common/on_actions", events::on_action),
         ("common/custom_gui", custom_gui::compile),
     ] {
         declarations(stack, dir, macros, diagnostics, |c, f| {

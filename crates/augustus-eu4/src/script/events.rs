@@ -3,6 +3,19 @@
 use super::compiler::{Compiler, Field};
 use augustus_core::script::{EventDef, EventOptionDef, MtthSpec, ScopeKind, ScriptCatalog};
 
+pub(super) fn on_action(_: &mut Compiler<'_>, f: &Field, out: &mut ScriptCatalog) {
+    if f.key != "on_four_year_pulse" {
+        return;
+    }
+    for group in f.named("random_events") {
+        for entry in &group.fields {
+            if let (Ok(weight), Some(id)) = (entry.key.parse(), entry.value.as_ref()) {
+                out.four_year_events.push((weight, id.clone()));
+            }
+        }
+    }
+}
+
 fn mtth(c: &mut Compiler<'_>, f: &Field) -> Option<MtthSpec> {
     let mut total = 0u64;
     for (key, scale) in [("days", 1000), ("months", 30000), ("years", 365000)] {

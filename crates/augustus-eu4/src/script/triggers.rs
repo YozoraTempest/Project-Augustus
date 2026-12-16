@@ -32,6 +32,7 @@ fn metric(f: &Field) -> Option<(Metric, i64)> {
         "monthly_adm" => (MonthlyAdm, 1),
         "monthly_dip" => (MonthlyDip, 1),
         "monthly_mil" => (MonthlyMil, 1),
+        "tariff_value" => (TariffValue, 1000),
         "liberty_desire" => (LibertyDesire, 1),
         "num_of_colonists" => (NumOfColonists, 1),
         "num_of_generals" => (NumOfGenerals, 1),
@@ -463,6 +464,9 @@ impl Compiler<'_> {
                 body: Box::new(self.conditions(f, &["type"], false)),
             },
             "was_tag" | "tag" => T::Tag(v?.into()),
+            "had_country_flag" => {
+                T::HadCountryFlag(f.text("flag")?.into(), f.get("days")?.number(1)?)
+            }
             "has_country_flag" => T::HasCountryFlag(v?.into()),
             "has_global_flag" => T::HasGlobalFlag(v?.into()),
             "has_province_flag" => T::HasProvinceFlag(v?.into()),

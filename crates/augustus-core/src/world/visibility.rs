@@ -5,7 +5,7 @@ use std::{
     sync::Arc,
 };
 
-use crate::{DiplomacyState, SaveError};
+use crate::SaveError;
 
 use super::{Shared, World};
 
@@ -130,15 +130,16 @@ impl FogOfWar {
 }
 
 pub(super) fn sight_providers<'a>(
-    diplomacy: &'a DiplomacyState,
+    diplomacy: &'a crate::DiplomacyState,
+    wars: &crate::WarState,
     country: &'a str,
 ) -> BTreeSet<&'a str> {
     let mut providers = BTreeSet::from([country]);
     providers.extend(diplomacy.allies_of(country));
     for (subject, tie) in &diplomacy.subjects {
-        if tie.overlord == country {
+        if tie.overlord == country && !wars.hostile(country, subject) {
             providers.insert(subject.as_str());
-        } else if subject == country {
+        } else if subject == country && !wars.hostile(country, &tie.overlord) {
             providers.insert(tie.overlord.as_str());
         }
     }
@@ -371,7 +372,6 @@ impl World {
 
     fn rebuild_lockstep_beneficiaries(&mut self) {
         let mut beneficiaries = BTreeMap::new();
-        let fog = &mut self.visibility;
         for country in self.countries.values() {
             let tag = country.tag();
             beneficiaries.insert(tag.to_owned(), BTreeSet::from([tag.to_owned()]));
@@ -388,12 +388,15 @@ impl World {
                     .map(|(subject, tie)| (subject, &tie.overlord)),
             );
         for (left, right) in pairs {
-            if beneficiaries.contains_key(left) && beneficiaries.contains_key(right) {
+            if beneficiaries.contains_key(left)
+                && beneficiaries.contains_key(right)
+                && !self.at_war(left, right)
+            {
                 beneficiaries.get_mut(left).unwrap().insert(right.clone());
                 beneficiaries.get_mut(right).unwrap().insert(left.clone());
             }
         }
-        fog.beneficiaries = Some(beneficiaries.into());
+        self.visibility.beneficiaries = Some(beneficiaries.into());
     }
 
     /// 按国家只读投影视野。每个省编号索引对应 0 未知、1 已探索、2 正可见；无有效国家时返回空。
@@ -402,7 +405,7 @@ impl World {
             return Vec::new();
         };
         let tag = country.tag();
-        let providers = sight_providers(&self.diplomacy, tag);
+        let providers = sight_providers(&self.diplomacy, &self.war_state, tag);
         let territory = territory_sources(
             self.active_provinces
                 .iter()
@@ -484,7 +487,7 @@ impl World {
         tag: &str,
         sources: &BTreeMap<String, Vec<u32>>,
     ) -> Vec<u8> {
-        let providers = sight_providers(&self.diplomacy, tag);
+        let providers = sight_providers(&self.diplomacy, &self.war_state, tag);
         self.project_visibility(
             tag,
             providers
@@ -522,11 +525,13 @@ impl World {
 
     /// 关系变动后更新两国之间的索引，并当场记下新共享的领地和驻军视野。
     pub(super) fn sync_shared_sight(&mut self, left: &str, right: &str) {
+        let hostile = self.at_war(left, right);
         let fog = &mut self.visibility;
         let Some(beneficiaries) = fog.beneficiaries.as_mut() else {
             return;
         };
-        let shared = self.diplomacy.allied(left, right) || self.diplomacy.subject_pair(left, right);
+        let shared = !hostile
+            && (self.diplomacy.allied(left, right) || self.diplomacy.subject_pair(left, right));
         for (provider, recipient) in [(left, right), (right, left)] {
             // Only registered recipients have a self edge in a partial roster.
             if !beneficiaries
@@ -616,7 +621,8 @@ impl World {
         };
         if country != player
             && !self.diplomacy.allied(player, country)
-            && !self.diplomacy.subject_pair(player, country)
+            && (!self.diplomacy.subject_pair(player, country)
+                || self.war_state.hostile(player, country))
         {
             return;
         }
@@ -635,7 +641,7 @@ impl World {
             return;
         };
         // 只共享直接关系的实时视野，不复制对方的探索档案或盟友的盟友。
-        let providers = sight_providers(&self.diplomacy, player);
+        let providers = sight_providers(&self.diplomacy, &self.war_state, player);
         if !providers
             .iter()
             .copied()
@@ -786,7 +792,7 @@ impl MultiSeatFog {
                     .entry(tag.clone())
                     .or_default()
                     .extend(fog.map.discoveries_for(tag, group));
-                seat.sight_providers = sight_providers(&world.diplomacy, tag)
+                seat.sight_providers = sight_providers(&world.diplomacy, &world.war_state, tag)
                     .into_iter()
                     .map(str::to_owned)
                     .collect();
@@ -813,7 +819,7 @@ impl MultiSeatFog {
         let mut index = BTreeMap::<String, BTreeSet<String>>::new();
         for view in self.seats.keys() {
             if let SeatViewKind::Country(tag) = view {
-                for provider in sight_providers(&world.diplomacy, tag) {
+                for provider in sight_providers(&world.diplomacy, &world.war_state, tag) {
                     index
                         .entry(provider.to_owned())
                         .or_default()
@@ -847,7 +853,7 @@ impl MultiSeatFog {
             let SeatViewKind::Country(tag) = view else {
                 continue;
             };
-            let providers = sight_providers(&world.diplomacy, tag);
+            let providers = sight_providers(&world.diplomacy, &world.war_state, tag);
             let relation_dirty = !providers
                 .iter()
                 .copied()

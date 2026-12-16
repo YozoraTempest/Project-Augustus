@@ -255,6 +255,13 @@ impl ScopeContext {
             HomeTradeNode | Capital => {
                 ScopeTarget::Province(w.country(self.current.owner(w)?)?.capital?)
             }
+            ColonialParent => ScopeTarget::Country(
+                w.diplomacy()
+                    .subject(self.current.country()?)
+                    .filter(|s| s.kind == crate::SubjectKind::Colony)?
+                    .overlord
+                    .clone(),
+            ),
             Overlord => ScopeTarget::Country(
                 w.diplomacy()
                     .subject(self.current.country()?)?
@@ -798,6 +805,15 @@ impl<'a> Evaluator<'a> {
             Ai => self.is_ai(tag?),
             HasDlc(x) => w.script_catalog.enabled_dlcs.contains(x).then_some(true)?,
             HasGlobalFlag(x) => s.global_flags.contains(x),
+            HadCountryFlag(x, days) => s
+                .country_flag_dates
+                .get(tag?)
+                .and_then(|flags| flags.get(x))
+                .is_some_and(|since| {
+                    since
+                        .checked_add_days(*days)
+                        .is_some_and(|until| until <= self.date)
+                }),
             HasCountryFlag(x) => s.country_flags.get(tag?).is_some_and(|f| f.contains(x)),
             HasProvinceFlag(x) => s.province_flags.get(&id?).is_some_and(|f| f.contains(x)),
             HasCountryModifier(x) => s
@@ -812,12 +828,10 @@ impl<'a> Evaluator<'a> {
                 let kind = crate::SubjectKind::from_script_name(name)?;
                 w.diplomacy().subject(tag?).is_some_and(|s| s.kind == kind)
             }
-            IsColonialNation => {
-                country()?.dynamic_meta.is_some()
-                    || w.diplomacy()
-                        .subject(tag?)
-                        .is_some_and(|s| s.kind == crate::SubjectKind::Colony)
-            }
+            IsColonialNation => w
+                .diplomacy()
+                .subject(tag?)
+                .is_some_and(|s| s.kind == crate::SubjectKind::Colony),
             IsColonialNationOf(_) | HasColonialParent => {
                 let parent = w
                     .diplomacy()
@@ -1096,6 +1110,7 @@ impl<'a> Evaluator<'a> {
                 MonthlyDip => 1,
                 _ => 2,
             }],
+            TariffValue => w.tariff_permille(t?)?,
             LibertyDesire => w.liberty_desire(t?)?.into(),
             NumOfColonists => w.colonist_capacity(t?).into(),
             NumOfGenerals => {
