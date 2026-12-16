@@ -99,6 +99,7 @@
 - **定点脚本变量与动态 `scripted_gui` 帧**：[`ScriptState`](../crates/augustus-core/src/script/state.rs) 维护纯千分位 `i64` 定点变量（`country_variables` / `province_variables`，支持 `set/change/multiply/divide/check_variable`，零浮点、除零 no-op、零值清键）；`CustomGuiDef::frames` 按原版首条命中帧语义求值（默认 `1`）并泛化省份宿主 `.gui` 扫描。
 - **MTTH 与事件自动结算**：平均触发时间（MTTH）采用纯整数毫秒基（`MtthSpec.base_days_milli`：`days×1000`、`months×30000`、`years×365000`，`total == 0` 判非法）；事件弹出后若在 `triggered_on + 120 天` 内未响应，默认自动按首选项结算。
 - **独立随机流与限时修正**：脚本层使用独立 `RandomStream`（种子 `0x5343_5249_5054_1444`，原语位于 `augustus_engine::rng`），与战斗/围城随机流隔离；`TimedModifier` 经 `ModifierSource::TimedModifier` 接入分层修正聚合，并在每日日初 `105 TimedModifiers` 节点按日过期清理。
+- **殖民领脚本扩展与四年脉冲**：新增 `HadCountryFlag(flag, days)` 触发器（旗标自最近一次置位起连续保持不少于指定天数，日期存于 `ScriptState.country_flag_dates`，清除旗标时同步移除）、`TariffValue` 度量（名义关税千分比）、`ColonialParent` 作用域（仅当前殖民领属国解析为其宗主）及 `add_liberty_desire`、`add_tariff_value`、`create_general` 效果（将领点数滚动次数 = 4 + min(传统, 100) / 25，单项上限 6）。`common/on_actions` 的 `on_four_year_pulse` 在能被 4 整除年份的 1 月于脚本日结中触发一次，仅执行触发器完整且比较关税或独立倾向的国家触发事件；选项中的 `tooltip` 块仅作原版预告不执行效果，原住民/专属 CB 的 `.10` 起殖民战争系列与完整四年随机事件池仍按三值逻辑安全降级。
 - **`defines.lua` 动态取数**：由 [`lua_defines.rs`](../crates/augustus-eu4/src/script/lua_defines.rs) 声明式沙盒求值器统一加载并支持 `common/defines/*.lua` 补丁覆写（受 Token、拼接大小与递归深度预算约束）。
 
 ---
@@ -135,7 +136,7 @@
 
 ---
 
-## 9. 母国直属殖民、殖民领动态国家与成国闭环
+## 9. 母国直属殖民、殖民领动态国家、独立战争与事件链
 
 - **数据与修正**：加载 `common/natives`（原版 7 组原住民）与 `common/colonial_regions`（原版 12 个有效殖民区；同名声明由后加载文件覆盖，跨区重复省份按加载顺序归属，解析配色、带触发条件的本地化国名模板及税收/原住民/商品/文化/宗教权重字段）与省份气候；读取 `common/static_modifiers` 中的 `subject_nation`（作用于属国）与 `large_colonial_nation`（作用于拥有大型殖民领的宗主国）；消费 `Colonists`、`GlobalColonialGrowth`、`ColonialRange`、`ColonistPlacementChance`、`NativeUprisingChance` 5 个殖民修正键（其中 `TechnologyLevel::colonial_range` 基础殖民距离与理念百分比 `ModifierKey::ColonialRange` 物理隔离）。`defines.lua` 控制初始人口、年增长、殖民者行程、成城最低自治、起义冷却与概率等参数（缺省时使用引擎默认值：初始殖民地 10 人口、年增长 25、行程系数 300‰/距离、成城最低自治 50%、起义冷却 12 个月）。
 - **行程、维护费与成长**：支持 `SendColonist`、`RecallColonist`、`AbandonColony`；目标须为有发展度数据、无主或本国已有的可殖民陆地，已探索且在有效殖民距离内（与本国已核心化陆地相邻为 0，否则取与本国核心港口海运可达的最短海距，须不超过科技基础殖民距离乘以 `ColonialRange` 修正）。行程天数 = 距离 × 行程系数 / 1000（至少 1 天），召回按同距离返程；`106 ColonistTasks` 推进殖民者行程与到达，`210 Colonies` 推进月度人口增长与殖民者概率增员。月度成长把年增长按 12 个月均摊并按月份补齐余数；驻留殖民者的月度额外增员概率 = 50% + 人口 × 0.5% + `ColonistPlacementChance` 修正 × 1% − 气候惩罚（热带/干旱 1%、极地 2%），限制在 0%–100%，命中额外 +25 人口；破产期间按 `BANKRUPTCY_COLONIAL_GROWTH_PENALTY` 扣减年增长。进行中的殖民地每个每月承担 2 金币基础维护；殖民地数超过殖民者上限时，再按超限序号的平方和追加 `2 × Σ_{k=1..超限数} k²` 金币/月，并入 `BudgetForecast`/`MonthlyFinances` 与经济页。
@@ -145,9 +146,26 @@
   - 同一殖民区内母国直属城市不超过 `MAX_CROWN_COLONIES`（原版默认 4）时维持母国直属；**达到 5 个城市时立即建立殖民领**，这 5 个省份一并划归新殖民领。该区一旦存在母国的殖民领，**第 6 省起**新成城或新核心化的省份自动划归该殖民领；尚未成城的直属殖民地在达到 1000 人口成城后同样自动划转，其他殖民区不受影响。
   - 动态殖民领标签按 `C00..C74` 顺序分配（受 `MAX_COLONIAL_NATIONS` 限制，原版默认 75、引擎硬上限 100）；每月殖民结算以及殖民者抵达、成城、造核完成与和约割地等时点都会触发建国/划转检查。
 - **殖民领国名、配色与国家属性**：首都取殖民区内发展度最高的城市；国名取殖民区 `names` 中在母国作用域下首个触发条件命中的本地化键，支持 `[Root.GetName]`/`[Root.GetAdjective]` 展开，未命中时回退殖民区 ID；配色取殖民区声明颜色并在同区已有殖民领配色冲突时按确定性步进避让；殖民领沿用母国主流文化、宗教、三系科技、军事配置与已拥抱思潮，获得一位能力 1–6 的本地总督、50 金币初始国库、满额人力与对殖民区全部活跃省份的探索记忆；自动登记为母国的殖民领属国（不占用外交关系槽位，母国与殖民领互享基础好感加成）。
-- **殖民领关税、贸易转移、自治与独立倾向**：母国按 `subject_nation` 静态修正让殖民领获得属国修正；殖民领每月按“基础税率 10% × 宗主 `GlobalTariffs` 修正”（截断 0–100%，含修正）以自身税收的一部分向宗主上缴关税，并把有效贸易权重的 50% 转移给宗主（双方预算与贸易投影同口径结算）。殖民领在成城时保留其自治度（新成城按 0% 或 50% 判定，划转不重置既有自治）；独立倾向按属国与宗主兵力比（统计宗主全部属国军队）、属国发展度权重（由 `common/subject_types` 的 `liberty_desire_development_ratio` 提供）、属国对宗主的好感、`ReducedLibertyDesire` 与 `LibertyDesireFromSubjectDevelopment` 修正计算，范围为 0–100；该独立倾向同时参与外交吞并的发起与推进判定。
+- **殖民领关税、贸易转移、自治与独立倾向**：母国按 `subject_nation` 静态修正让殖民领获得属国修正；属国关系保存**关税偏置** `tariff_delta_permille` 与**独立倾向偏置** `liberty_delta`（默认 0，由 `add_tariff_value`/`add_liberty_desire` 等脚本效果写入）。名义关税 = 基础税率 10%（`BASE_TARIFF`）+ 关税偏置，截断 0–100%；殖民领每月按“名义关税 × 宗主 `GlobalTariffs` 修正”（截断 0–100%，含修正）以自身税收的一部分向宗主上缴关税，并把有效贸易权重的 50% 转移给宗主（双方预算与贸易投影同口径结算）。殖民领在成城时保留其自治度（新成城按 0% 或 50% 判定，划转不重置既有自治）；独立倾向按属国与宗主兵力比（统计宗主全部属国军队）、属国发展度权重（由 `common/subject_types` 的 `liberty_desire_development_ratio` 提供）、属国对宗主的好感、`ReducedLibertyDesire` 与 `LibertyDesireFromSubjectDevelopment` 修正计算，再叠加独立倾向偏置，范围为 0–100；该独立倾向同时参与外交吞并的发起与推进以及殖民领独立宣战判定。
 - **大型殖民领修正**：殖民领拥有至少 `LARGE_COLONIAL_NATION_LIMIT`（原版默认 10）个城市省份时，其宗主获得 `common/static_modifiers` 中 `large_colonial_nation` 声明的全部修正，来源标注对应殖民领。
 - **AI 殖民行为边界**：和平 AI 仅在非战争、非破产且月度财政预测为正时，于每月 1 日评估殖民；当在途/驻留殖民者已达殖民者容量、现有殖民地与待建殖民地合计达到容量，或月结余不足以覆盖新增殖民地维护费（`2 × (待建殖民地数 + 1)` 金币）时不发起新殖民；候选目标限定为已探索、无主、非极地且在殖民距离内的省份，始终遵守殖民距离、探索与维护费规则，并优先选择发展度最高、航程最近（同分按省份 ID）的省份。
+- **殖民领脚本语义**：`is_colonial_nation`、`is_colonial_nation_of` 与 `colonial_parent` 仅对当前仍为殖民领属国（`SubjectKind::Colony`）的国家成立，独立后的前殖民领不再满足；`tariff_value` 返回名义关税千分比（10% 为 100）；`had_country_flag = { flag = ... days = N }` 表示该旗标自最近一次置位起已连续保持不少于 N 天（`clr_country_flag` 同步清除日期记录）。
+- **殖民领独立战争**：
+  - **专属 CB 与宣战**：`CasusBelli::ColonialIndependence` 仅适用于殖民领对宗主，且仅在内容声明 `cb_colonial_independence_war`（`independence = yes`）并指向 `defend_capital` 型、攻方和平选项含 `po_independence` 的战争目标时可用；此时殖民领对宗主的可用 CB 只有该 CB，双方须各有陆地省份，宗主不能反向对本国殖民领宣战。宣战与应召沿用既有盟约与停战校验。
+  - **守都战争目标分**：每月 `201 MonthlyDiplomacy` 结算时，若攻方首都当前由攻方阵营控制则守都分 +0.4，由守方阵营控制则 −0.4（取 `NMilitary.DEFAULT_WARGOAL_TICKINGWARSCORE_BONUS`，默认 0.4/月），累计截断 ±25（`NMilitary.WARGOAL_MAX_BONUS`），其余控制者不变。该分数以 `goal_milli` 计入战争分（攻方为正、守方为负，单独和约不计），与战斗分（±40 封顶）和占领分相加后总战争分截断 ±100，直接用于和约接受判定。
+  - **独立和约**：`Command::DemandIndependence { proposer, target }` 提交独立条款（`PeaceTerms.independence`）；仅限殖民领独立战争，不能用于单独和约或携带贡赋，且攻方须为战争发起者、目标为其宗主。条款费用 = `PEACE_COST_INDEPENDANCE` × 攻方 `peace_cost_factor`（默认 30 × 0.75 = 22.5），攻方战争分不低于费用即被接受，签订后按条款点生成停战期（默认 22.5 点对应 87 个月，与普通和约同口径）。
+  - **结果与继承**：独立成功即移除殖民领的属国关系并广播 `SubjectChanged`（`kind = null`，消息流按释放属国样式呈现），保留动态国家标签、`DynamicCountryMeta`、本地化国名、配色、半拼旗、领土与首都；同时停止关税上缴、50% 贸易权重转移与 `subject_nation` 属国修正，属国页与地图不再将其显示为属国。白和、宗主获胜或以其他和约结束战争时保留属国关系及关税、贸易转移与属国修正。
+  - **战时视野与外交**：独立战争宣战与和约结束时通过 `sync_shared_sight` 重算共享视野；宗主与殖民领敌对期间不再互享实时视野、探索记忆与战争迷雾受益资格（`sight_providers`、`MultiSeatFog` 与确定性受益人表均过滤敌对宗主—殖民领对，抵达记忆不再共享）。战时双方之间不能发起改善关系或释放属国（返回 `diplomacy.at_war`），宣战时针对对方的外交官改善关系/伪造宣称任务转入返程。
+  - **AI 评估**：和平 AI 在殖民领自身未卷入战争、宗主未卷入任何战争、独立倾向 ≥ `HIGH_LIBERTY_DESIRE`（原版默认 50）、宣战校验通过且自身集团军力（本国及其属国）大于 0 并不低于宗主集团其余部分军力时，对宗主宣战并选用独立 CB。和平期 AI 作为攻方在战争分 ≥ 0 且独立条款报价被接受时提出独立；作为防守方在战争分 < 0 时不主动求和，其余情形沿用既有白和/割让逻辑。
+  - **未覆盖范围**：通用属国（附庸、联统等其他属国类型）的独立战争、第三国支持独立或外交干预独立战争均未实装；独立后的前殖民领作为普通独立动态国家存在，不再满足殖民领专属条件（`is_colonial_nation` 为假）。
+- **原版殖民领事件链（`events/ColonialNation.txt`）**：
+  - **四年脉冲**：`common/on_actions` 的 `on_four_year_pulse` 每四年（能被 4 整除年份的 1 月）在脚本日结中评估一次，对每个殖民领及其宗主执行触发器完整且含关税/独立倾向比较的触发式国家事件，按原版权重 × 1000 / MTTH 天数与 `0` 空权重一同确定性抽取。原版 1.37.5 命中 `colonial_nation.1`、`.4`、`.77`（革命精神：独立倾向 ≥ 75 且未交战），以及依赖前置货物旗标的 `.140`–`.176` 商品关税系列（相关旗标未由本脉冲产出，正常不会触发）；`colonial_nation.10` 起的原住民/殖民战争等其余系列与完整四年随机事件池仍按三值逻辑安全降级。
+  - **关税过高（`.1`–`.3`）**：`.1` 在任一殖民领名义关税 ≥ 25% 且未置 `increased_tariffs`/`reduced_tariffs` 旗标，或该旗标已保持 ≥ 3650 天（`had_country_flag` 语义）时触发。选项 A 为 `random_country` 选中的殖民领设置 `increased_tariffs` 并次日触发 `.2`，选项 B 设置 `reduced_tariffs` 并触发 `.3`；选项中 `tooltip` 块只作原版预告不结算，真实变化在 `.2`/`.3` 由殖民领执行一次：独立倾向 `+10` 且关税 `+0.10`，或独立倾向 `−10` 且关税 `−0.10`。关税与独立倾向按属国偏置持久化，名义关税截断 0–100%，独立倾向偏置截断 ±100。
+  - **自由斗士（`.4`–`.6`）**：`.4` 在殖民领独立倾向 ≥ 50 且未置 `colonial_nation_freedom_fighter` 时触发，触发即置该旗标（终身一次）。选项「晋升为将领」以传统 100 执行 `create_general` 并 +1 独立倾向，选项「处决」+10 独立倾向；两者都经 `colonial_parent` 作用域向宗主延迟触发 `.5`/`.6` 叙事事件（`FROM` 指向起事的殖民领）。`.5`/`.6` 选项内的 `FROM = { add_liberty_desire = ... }` 位于原版 `tooltip` 块，仅作预告，不重复结算。
+- **调试入口、错误文案与存档**：
+  - 调试命令协议支持 `demand_independence`（`execute_command`）；`legal_actions` 在 `war:<TAG>` 作用域始终给出 `declare_war` 的合法性（殖民领对宗主即独立宣战），并在本国作为攻方领袖处于殖民领独立战争时额外给出 `demand_independence` 及和约报价或战争分不足错误。
+  - 独立条款非法返回 `peace.invalid_independence`，殖民领与宗主战时外交动作受限返回 `diplomacy.at_war`，均提供英文玩家文案（`command_errors_l_english.yml`）。
+  - `SaveCodec` v11 保存 `War.capital_score_milli`、属国关系 `tariff_delta_permille`/`liberty_delta`、`ScriptState.country_flag_dates` 与 `DiplomacyRules` 的独立战争费用、守都分步长/上限与高独立倾向阈值字段；新增字段均带 serde 默认值以兼容旧 v11 存档，版本常量仍为 `SAVE_SCHEMA_VERSION = 11` / `PROTOCOL_VERSION = 11` / `RULES_VERSION = 10`。读档校验独立战争须配置合法独立条款、攻守双方为殖民领—宗主且守都分不超过上限，非独立战争的守都分必须为 0；属国关系独立倾向偏置绝对值不超过 100、名义关税落在 0–1000‰ 且非殖民领属国不得带关税偏置；`country_flag_dates` 的旗标须仍处于置位状态且日期不晚于存档日。
 - **界面与清债**：激活 `colonisationpanel.gui` 进度与按钮、顶栏 `icon_settler`/`text_settlers`；属国页与地图已接入殖民领展示（本地化国名、染图、半拼旗与殖民区/关税，详见 [GUI与渲染现状及余项](./GUI与渲染现状及余项.md)）。[`eu4_colonial_window.gd`](../godot/scenes/game/binders/eu4_colonial_window.gd) 已清偿全部 6 处 UI 硬编码红线违例。
 
 ---
@@ -160,7 +178,7 @@
 - **取消、自动终止与恢复**：宗主可主动 `CancelAnnexation`，清除进度并把占用的外交官转入返程（15 天后归队）；属国灭亡、属国关系消失或属国类型改变（不再是附庸）时自动取消并释放外交官；属国若正在吞并其他国家，随属国一并取消并释放其外交官。重新发起从 0 进度开始。
 - **完成继承**：吞并完成时，属国全部省份并入宗主并加入宗主核心；取消属国正在进行的造核、传教、转文化与招募队列，控制者由属国改为宗主（被第三方占领的省份保留占领状态）；每省本地自治度至少提高到 `AUTONOMY_AT_DIPLO_ANNEX`（原版默认 60%），并按新归属同步要塞状态；进行中的殖民地转归宗主、召回殖民者并结束原住民袭击；未在战斗中的属国陆军、将领、舰队（含货载陆军）转归宗主，若舰队护航任务与宗主既有任务在同一贸易节点冲突则取消该任务；属国的外交关系、同盟、军通、好感、宣称、包围网成员资格与外交官任务清理，正在改善与属国关系的外交官返程。宗主获得 `ANNEX_OR_INTEGRATE_PRESTIGE`（原版默认 +5）威望，并获得持续 **10 年**的 **−3 外交声誉**修正（`annexed_penalty_years = 10`、`annexed_dip_rep_penalty = -3`）。AI 在惩罚期内不会发起新的吞并；玩家仍可发起（好感、独立倾向等条件照常受修正影响）。`AnnexationStarted` / `AnnexationCancelled` / `AnnexationCompleted` 事件按当事方可见性广播。
 - **AI 行为边界**：和平 AI 在非战争、无外交声誉惩罚、当前 DIP ≥ 200 时评估附庸吞并：从外交报价合法且可接受的附庸中选择独立倾向最低者发起；若唯一/可用外交官正用于改善与目标关系，则先召回再发起；属国建立满（最低建属年限 − 2 年）后若好感仍未达门槛，AI 会优先对其改善关系；已暂停的吞并不阻塞宗主在有空闲外交官时对另一附庸并行发起吞并。AI 不会对殖民领、联合统治或其他非附庸属国发起外交吞并。
-- **存档与恢复**：v11 存档保存 `DiplomacyRules`、进行中的吞并、外交官任务与外交声誉惩罚到期日；读档时校验附庸关系、建属年限、外交官归属、开始日期、总价与进度关系及惩罚到期上限，非法状态拒绝载入（校验口径见 [ARCHITECTURE.md](./ARCHITECTURE.md)）。
+- **存档与恢复**：v11 存档保存 `DiplomacyRules`（含独立战争费用、守都分与高独立倾向阈值）、进行中的吞并、外交官任务、外交声誉惩罚到期日，以及属国关系关税/独立倾向偏置、独立战争守都分与 `country_flag_dates`；新增字段均带 serde 默认值以兼容旧 v11 存档，版本常量保持 v11（`v1..v11` 迁移链不变）。读档时校验属国关系（合法宗主、关税偏置范围、独立倾向偏置与无循环）、附庸吞并条件与独立战争状态，非法状态拒绝载入（校验口径见 [ARCHITECTURE.md](./ARCHITECTURE.md)）。
 
 ---
 

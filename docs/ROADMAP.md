@@ -1,6 +1,6 @@
 # Project Augustus 开发路线图（Roadmap）
 
-> **文档状态**：正式基线（同步至 `main` · 涵盖通用引擎抽离、大战略核心模拟、殖民领动态国家与外交吞并、Mod 与脚本生态、服务端权威 TCP v4 联机与同步 TLS 公网中继、QoL 与视听表现及四层自动化测试体系）
+> **文档状态**：正式基线（同步至 `main` · 涵盖通用引擎抽离、大战略核心模拟、殖民领动态国家/独立战争与事件链、外交吞并、Mod 与脚本生态、服务端权威 TCP v4 联机与同步 TLS 公网中继、QoL 与视听表现及四层自动化测试体系）
 > **配合规范**：架构约束与门禁见 [ARCHITECTURE.md](./ARCHITECTURE.md)；已实现玩法口径见 [GAMEPLAY_RULES.md](./GAMEPLAY_RULES.md)。
 
 ---
@@ -10,7 +10,7 @@
 ```mermaid
 flowchart LR
     Engine["通用引擎底座\naugustus-engine · VFS / UI IR\n并发计算 · 独立示例模块"]
-    Sim["核心大战略模拟\n41 节点日结 · 99 键修正与 101 命令\n外交吞并 / 海陆战 / 阶级 / 文化与护航"]
+    Sim["核心大战略模拟\n41 节点日结 · 99 键修正与 102 命令\n外交吞并 / 海陆战 / 阶级 / 文化与护航"]
     ModScript["Mod 与脚本生态\n.mod 拓扑 / defines.lua\nClausewitz 脚本 / scripted_gui"]
     Depth["大战略纵深闭环\n叛军 / 思潮种田 / 任务树 / 殖民与殖民领\n时代专制 / 灾难 / 神罗与教廷"]
     Net["服务端权威联机\nTCP v4 增量同步 / 慢客合批\nMultiSeatFog / 公网中继与房间码 / augustus-server"]
@@ -43,14 +43,14 @@ flowchart LR
 | **叛军与分离主义** | 保留 `"REB"` 伪标签 + `RebelState` 派系映射 + 战术敌对/战斗配置双层抽象（零污染 `WarState`），加载 50 份 `common/rebel_types/*.txt`；落地分离主义（`separatism`）、驻军镇压、剿叛 AI、`countrystabilityview.gui` 叛军面板与地图兵牌（隔离 `NATIVE_RAID_KIND` 仅地图显 `Native Uprising`） | — |
 | **思潮与种田** | 加载 `common/institutions/00_Core.txt`（8 大思潮）、开局历史回放 1444 封建制（376 国 / 1,723 省）、动态发源与月度传播、10% 自治修正发展度拥抱门槛、`TechnologyLevel::expects_institution` 科技惩罚、`DevelopProvince` 种田推思潮、和平 AI 拥抱及思潮地图模式（`I` 键轮换） | — |
 | **任务树** | 复用同一 `ScriptIndex` / `TriBool` / `EffectStmt` 管线加载原版 228 份 `missions/*.txt`（1,422 分支 / 4,813 任务），支持 `map_setup`、`was_tag`、地域名省份集合作用域、永久宣称/属国控制/计数语句、`countrymissionsview.gui` 5 列网格与地图悬停高亮及和平 AI 月度领奖 | — |
-| **母国直属殖民与殖民领动态国家** | 加载 `common/natives`（7 组）、`common/colonial_regions`（12 个原版殖民区，含配色/条件国名模板/权重）与气候修正；实现殖民者行程/派遣/召回/放弃、超上限维护费、满 400 人口 [`colonial_goods.rs`](../crates/augustus-eu4/src/world/colonial_goods.rs) 确定性抽定商品、原住民起义、满 1000 成城转化、`TechnologyLevel::colonial_range`（与理念百分比隔离）、`colonisationpanel.gui` 面板与和平 AI 殖民；殖民领动态国家在 5 省成国（`C00..C74`，`DynamicCountryMeta`）、第 6 省起自动划转、10 省大型殖民领修正、本地化国名/配色/半拼旗、关税与 50% 贸易转移、自治/独立倾向与 `subject_nation` 修正，并对 AI 殖民施加探索/距离/容量/维护费边界 | 殖民领独立战争与专属事件链尚未实装 |
+| **母国直属殖民与殖民领动态国家** | 加载 `common/natives`（7 组）、`common/colonial_regions`（12 个原版殖民区，含配色/条件国名模板/权重）与气候修正；实现殖民者行程/派遣/召回/放弃、超上限维护费、满 400 人口 [`colonial_goods.rs`](../crates/augustus-eu4/src/world/colonial_goods.rs) 确定性抽定商品、原住民起义、满 1000 成城转化、`TechnologyLevel::colonial_range`（与理念百分比隔离）、`colonisationpanel.gui` 面板与和平 AI 殖民；殖民领动态国家在 5 省成国（`C00..C74`，`DynamicCountryMeta`）、第 6 省起自动划转、10 省大型殖民领修正、本地化国名/配色/半拼旗、关税与 50% 贸易转移、自治/独立倾向与 `subject_nation` 修正，并对 AI 殖民施加探索/距离/容量/维护费边界；殖民领独立战争（专属 CB、守都战争目标分、独立和约、AI 独立评估与战时视野分隔）与 `ColonialNation` 事件链（`.1`–`.6` 关税过高、自由斗士与 `.5`/`.6` 叙事） | 通用属国独立与第三国支持独立未覆盖；`.10` 起原住民/殖民战争系列与其余四年随机事件池按三值脚本逻辑降级 |
 | **外交吞并** | 附庸吞并闭环：校验附庸类型、建属年限、好感、独立倾向、双方和平与空闲外交官；按属国当前发展度（剔除宗主已有核心省份）与 `DiplomaticAnnexationCost`/行政效率/`AllPowerCost` 重算总 DIP；月度按基础 2 + 外交声誉 + 同宗教 +1 + 同文化组 +1 支付；战争/战斗/独立倾向超限/首都失守/无 DIP/零月速暂停并保留进度；支持取消与自动终止；完成继承省份（宗主核心、60% 最低自治、要塞同步）、军队/舰队/殖民地与外交清理，并获得威望与 10 年 `-3` 外交声誉修正；AI 择优发起并协调外交官；属国页/外交页复用原版吞并入口 | 仅附庸可发起，联合统治、殖民领与其他属国类型不适用外交吞并 |
 | **时代与专制主义** | 数据驱动加载原版 4 个时代、30 条目标、44 项能力与过渡倒计时（`defines.lua`）；支持月度辉煌点累计、目标达成追踪、解锁时代能力、开启 50 年黄金时代（宗教改革时代由教廷动态宗教改革欲望驱动衔接）；进入专制时代自动激活专制主义，镇压/升稳/降自治/强行推进等动作增减专制值并真实接入行政效率（造核、割省）、全点数花费折扣、纪律与属国自由渴望修正；和平期 AI 按权重解锁能力并择机开启黄金时代 | — |
 | **灾难** | 完整支持 55 个原版灾难数据解析与月度酝酿/进度增减/爆发/月度随机事件/结束及叛军破国联动闭环；原版核心通用与大国经典灾难（农民战争、内战、内部冲突、法国宗教战争、玫瑰战争、卡斯蒂利亚内战、宫廷与国家等）已原生跑通；AI 在灾难酝酿/爆发且稳定度偏低时优先提稳自救 | 依赖尚未实装子系统的专属灾难按三值脚本逻辑安全降级 |
 | **阶级、王领与特权** | 数据驱动加载原版阶级定义、特权与议程（涵盖三大通用阶级及可扩展阶级）；实现 30% 开局王领与 100% 土地守恒、忠诚度均衡与月度回归、影响力与三档加成、最多 6 槽特权授/撤（撤回须忠诚 >= 影响力）、卖地/开议会/收地 3 项 60 个月冷却互动与议程闭环、和平期 AI 自动管理及联机隐私隔离 | 专属阶层灾难与极少数跨子系统特权按脚本三值逻辑安全降级 |
 | **神圣罗马帝国（HRE）** | 皇帝选举（选帝侯投票、投票冷却与君主死亡换届重选）、帝国权威月度增减、双轨帝国改革（主线与分歧线）颁布、加入/退出帝国、省份入/出帝国、授/撤选帝侯、自由市与宗教同盟/官方信仰锁定及帝国解散；接入直绑 `hre.gui` / `hre_vote.gui`、`menubar` 浮条与 `provinceview` 帝国省份按钮，支持 `HreOverview` 查询与 AI 决策 | 帝国事件链按脚本覆盖率逐批扩展 |
 | **教廷与动态宗教改革欲望** | 教廷国库与教廷控制者争夺（投资教廷影响力）、9 项教廷互动（按条件过滤）与赦罪券、黄金诏书（Golden Bull）、十字军与绝罚、枢机主教省份、动态宗教改革欲望（`reform_desire`）累计与新教/改革宗启用及改革中心传播（驱动宗教改革时代自动衔接）；接入直绑 `papacy.gui` 与 `menubar` 浮条，支持 `PapacyOverview` 查询与 AI 决策 | — |
-| **日结、存档与确定性** | 41 节点编译期日结 DAG、22 位域 `DirtyDomains`（bits 0..21，含 `HRE`/`PAPACY`/`DYNAMIC_COUNTRIES`）、99 键 `ModifierKey`、101 变体 `Command`、56 变体 `EventKind`、`SaveCodec` v11（`v1..v11` 链式迁移，v11 纳入 `DiplomacyRules`、动态殖民领元数据、外交吞并进度与外交声誉惩罚，恢复校验静态国家 + `C00..C74` 动态国家与 `restore_annexations`，`v10` 及以上严格校验并恢复）、`PROTOCOL_VERSION = 11` / `RULES_VERSION = 10` / `RANDOM_VERSION = 1` / `TCP_PROTOCOL_VERSION_V4 = 4`；1444→1454 十年默认脚本四件套第 5 年存读档续算与直跑终档 21 域指纹 100% 逐字节一致 | — |
+| **日结、存档与确定性** | 41 节点编译期日结 DAG、22 位域 `DirtyDomains`（bits 0..21，含 `HRE`/`PAPACY`/`DYNAMIC_COUNTRIES`）、99 键 `ModifierKey`、102 变体 `Command`、56 变体 `EventKind`、`SaveCodec` v11（`v1..v11` 链式迁移，v11 纳入 `DiplomacyRules`、动态殖民领元数据、外交吞并进度与外交声誉惩罚，并补齐独立战争守都分、属国关税/独立倾向偏置、`country_flag_dates` 与新增 `DiplomacyRules` 字段且均带 serde 默认兼容旧 v11 档；恢复校验静态国家 + `C00..C74` 动态国家、`restore_annexations` 与独立战争状态，`v10` 及以上严格校验并恢复）、`PROTOCOL_VERSION = 11` / `RULES_VERSION = 10` / `RANDOM_VERSION = 1` / `TCP_PROTOCOL_VERSION_V4 = 4`；1444→1454 十年默认脚本四件套第 5 年存读档续算与直跑终档 21 域指纹 100% 逐字节一致 | — |
 
 ### 3. Mod 生态与 Clausewitz 脚本
 
@@ -76,7 +76,7 @@ flowchart LR
 
 - **无头 CLI 与调试服务**：[`apps/augustus-cli`](../apps/augustus-cli/Cargo.toml) 提供 `map`、`ui`（`inspect`/`window`）、`scripts-audit`（FRA 开局基线：事件 6,366 / 决议 516 / 任务分支 1,422 / 任务 4,813）、`headless-sim` 多年推演及 13 工具 `mcp`（其中 `ui_inspect`/`ui_action` 仅限 `attached` 模式）；`DebugIpcServer` 默认零开销，受 `--debug` / `--debug-ipc` 与 256-bit 令牌保护。
 - **轻量化四层公共 CI 与本机实资产护栏**（详情见 [`CONTRIBUTING.md`](../CONTRIBUTING.md#4-提交-pr-前的本地门禁与四层测试基线)）：
-  - 公共双平台 CI 顺序运行 `check_architecture.py`、工作区构建/格式/Clippy、`cargo test --workspace --locked`（84 项公开契约测试：`augustus-engine` 10 项、`augustus-eu4` 24 项、`augustus-core` 集成测试 34 项（含 `v1..v11` 存档迁移与拒收、殖民领与外交吞并）、`mini_eu4` CLI 4 项、`augustus-net` 中继传输 1 项、`mini_eu4` 进程内房间权限与隐私 11 项）、`augustus-sample` 自检及 `scripts/godot_ci_check.py`（使用 `tests/fixtures/{mini_eu4,audio}` 执行 `import` / `load check` / `audio check` / `session check` / `ui mechanics check` 5 项校验）；
+  - 公共双平台 CI 顺序运行 `check_architecture.py`、工作区构建/格式/Clippy、`cargo test --workspace --locked`（87 项公开契约测试：`augustus-engine` 10 项、`augustus-eu4` 25 项、`augustus-core` 集成测试 35 项（含 `v1..v11` 存档迁移与拒收、殖民领独立战争与外交吞并）、`augustus-godot` 1 项（殖民独立和约与战时外交错误文案渲染）、`mini_eu4` CLI 4 项、`augustus-net` 中继传输 1 项、`mini_eu4` 进程内房间权限与隐私 11 项）、`augustus-sample` 自检及 `scripts/godot_ci_check.py`（使用 `tests/fixtures/{mini_eu4,audio}` 执行 `import` / `load check` / `audio check` / `session check` / `ui mechanics check` 5 项校验）；
   - 受信任本机另可通过 `scripts/verify_real_eu4.py --mode quick|full` 运行只读 EU4 实资产护栏（不进公共 CI）。
   - 遵循[《测试规范》](测试规范.md)，建议随代码改动配套高杠杆对外契约测试，在 PR 中逐条写明用途与故障注入红灯结果。坚持“接口即测试面”，不做逐 EU4 面板像素回归、不引入 GUT/GdUnit4 重型插件、不在生产代码加测试专用跳过分支、不搭自托管真机 Runner 或每日定时 cron。
 
@@ -86,7 +86,7 @@ flowchart LR
 
 以下能力按功能域列为后续演进方向，均尚未合入主干：
 
-- **高阶大战略机制扩展**：国家宗教与政府改革、天朝等专属政府机制，以及依赖尚未实装子系统的专属灾难、事件链与脚本覆盖补齐。
-- **UI 与视听细节补完**：部分原版面板细分项、肖像 `portrait.shader`（项目当前无对应入口与肖像场景）及少数保留为项目常数的界面/后处理着色器项（含后处理链、天空、贸易路线、粒子与尾流等，详见 [GUI与渲染现状及余项.md](./GUI与渲染现状及余项.md#4-尚未接入或局部保留的原版余项清单)）。
+- **高阶大战略机制扩展**：国家宗教与政府改革、天朝等专属政府机制、革命以及政策/议会/贸易公司等子系统，以及依赖尚未实装子系统的专属灾难、事件链与脚本覆盖补齐。
+- **UI 与视听细节补完**：部分原版面板细分项（含设置页 VSync 行与小地图单位颜色）、肖像 `portrait.shader`（项目当前无对应入口与肖像场景）及少数保留为项目常数的界面/后处理着色器项（含后处理链、天空、贸易路线、粒子与尾流等，详见 [GUI与渲染现状及余项.md](./GUI与渲染现状及余项.md#4-尚未接入或局部保留的原版余项清单)）。
 - **公网联机体验**：在现有直连与 `relay://`/`relays://` 中继之上，推进 NAT 穿透与自动发现、跨主机延迟与弱网稳定性实测，进一步降低跨网开房门槛。
 - **架构演进前瞻**：关于早期模拟并行度与联机演进讨论的历史提案，参见 [模拟并行与联机架构革新方案](./模拟并行与联机架构革新方案.md)（现行框架以 [模拟与联机框架](./模拟与联机框架.md) 为准）。
