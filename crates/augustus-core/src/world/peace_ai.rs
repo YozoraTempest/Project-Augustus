@@ -658,6 +658,7 @@ impl World {
                         CasusBelli::ImperialBan { .. }
                             | CasusBelli::Excommunication
                             | CasusBelli::Crusade
+                            | CasusBelli::ColonialIndependence
                             | CasusBelli::NoCb
                     )
                 })
@@ -1425,6 +1426,19 @@ impl World {
         armies: &BTreeMap<String, (u64, u64)>,
     ) -> Option<(String, Vec<String>)> {
         let country = &self.countries[tag];
+        if let Some(tie) = self.diplomacy.subject(tag) {
+            let parent = &tie.overlord;
+            if tie.kind != crate::SubjectKind::Colony
+                || self.wars_of(parent).next().is_some()
+                || self.liberty_desire(tag)? < self.diplomacy_rules.high_liberty_desire
+                || self.declaration_error(tag, parent, date).is_err()
+            {
+                return None;
+            }
+            let power = self.group_power(tag, armies);
+            return (power > 0 && power >= self.group_power(parent, armies).saturating_sub(power))
+                .then(|| (parent.clone(), vec![]));
+        }
         let (regiments, _) = armies.get(tag).copied().unwrap_or_default();
         if regiments < target
             || country.stability < 0

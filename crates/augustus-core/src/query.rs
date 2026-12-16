@@ -68,6 +68,8 @@ pub enum QueryRequest {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OwnedPeaceTerms {
+    #[serde(default)]
+    pub independence: bool,
     pub offer: bool,
     pub provinces: Vec<u32>,
     pub ducats_loans: u32,
@@ -79,6 +81,7 @@ impl OwnedPeaceTerms {
     pub fn as_terms(&self) -> PeaceTerms<'_> {
         PeaceTerms {
             offer: self.offer,
+            independence: self.independence,
             provinces: &self.provinces,
             ducats_loans: self.ducats_loans,
             annul_alliances: &self.annul_alliances,

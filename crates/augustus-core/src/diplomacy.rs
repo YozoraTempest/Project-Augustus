@@ -151,6 +151,10 @@ pub struct SubjectRelation {
     pub kind: SubjectKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub established_on: Option<GameDate>,
+    #[serde(default)]
+    pub tariff_delta_permille: i32,
+    #[serde(default)]
+    pub liberty_delta: i16,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,10 +175,14 @@ pub enum AnnexationCancelReason {
     SubjectKindChanged,
 }
 
-/// 前四项由内容声明覆盖。其余为引擎默认值，可随规则集调整。
+/// 外交规则。缺少声明时使用引擎默认值。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DiplomacyRules {
+    pub independence_cost_milli: Option<u32>,
+    pub goal_cap_milli: u32,
+    pub goal_tick_milli: u32,
+    pub high_liberty_desire: u8,
     pub diploannex_liberty_threshold: u8,
     pub autonomy_at_diplo_annex_milli: u32,
     pub min_subject_years: u16,
@@ -195,6 +203,10 @@ impl Default for DiplomacyRules {
     fn default() -> Self {
         Self {
             diploannex_liberty_threshold: 50,
+            independence_cost_milli: Some(22_500),
+            goal_cap_milli: 25_000,
+            goal_tick_milli: 400,
+            high_liberty_desire: 50,
             autonomy_at_diplo_annex_milli: 60_000,
             min_subject_years: 10,
             annex_prestige_milli: 5_000,
@@ -372,6 +384,8 @@ impl DiplomacyState {
             SubjectRelation {
                 overlord: overlord.to_owned(),
                 established_on,
+                tariff_delta_permille: 0,
+                liberty_delta: 0,
                 kind,
             },
         );

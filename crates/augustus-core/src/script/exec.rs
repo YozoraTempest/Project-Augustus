@@ -937,6 +937,78 @@ impl Runner<'_> {
         }
     }
 
+    // 四年脉冲目前只执行带独立倾向或关税条件、且触发器完整的属国事件。
+    fn subject_pulse(&mut self) {
+        fn supported(trigger: &TriggerExpr) -> bool {
+            match trigger {
+                TriggerExpr::And(xs) => xs.iter().any(supported),
+                TriggerExpr::AnySubjectCountry(x) => supported(x),
+                TriggerExpr::Compare(Metric::TariffValue | Metric::LibertyDesire, ..) => true,
+                _ => false,
+            }
+        }
+        let catalog = self.world.script_catalog.clone();
+        let events: Vec<_> = catalog
+            .four_year_events
+            .iter()
+            .filter_map(|(weight, id)| {
+                let d = catalog.events.get(id)?;
+                (d.kind == ScopeKind::Country
+                    && d.is_triggered_only
+                    && supported(&d.trigger)
+                    && d.trigger.support_status() == TriggerSupport::Clean)
+                    .then_some((*weight, d))
+            })
+            .collect();
+        if events.is_empty() {
+            return;
+        }
+        let empty = catalog
+            .four_year_events
+            .iter()
+            .filter(|(_, id)| id == "0")
+            .map(|(w, _)| *w)
+            .fold(0u64, u64::saturating_add);
+        let tags = self
+            .world
+            .diplomacy()
+            .subjects
+            .iter()
+            .filter(|(_, tie)| tie.kind == crate::SubjectKind::Colony)
+            .flat_map(|(tag, tie)| [tag.clone(), tie.overlord.clone()])
+            .collect::<std::collections::BTreeSet<_>>();
+        for tag in tags {
+            let c = ScopeContext::country(&tag);
+            let mut weights = Vec::new();
+            for &(weight, d) in &events {
+                let valid = self.eval().eval_bool(&c, &d.trigger)
+                    && !self.world.script_state.fired_unique_events.contains(&d.id);
+                let days = if valid {
+                    d.mtth
+                        .as_ref()
+                        .map_or(1, |m| self.eval().eval_mtth_days(&c, m))
+                } else {
+                    0
+                };
+                weights.push(
+                    weight
+                        .saturating_mul(1000)
+                        .checked_div(days)
+                        .unwrap_or_default(),
+                );
+            }
+            if weights.iter().all(|w| *w == 0) {
+                continue;
+            }
+            weights.push(empty.saturating_mul(1000));
+            if let Some(i) = self.weighted(&weights)
+                && let Some((_, d)) = events.get(i)
+            {
+                let _ = self.attempt(|r| r.fire(d, &tag, None, None, Default::default(), false));
+            }
+        }
+    }
+
     fn day(&mut self, monthly: bool) {
         let catalog = self.world.script_catalog.clone();
         // Detach the due batch so zero-delay chains cannot recurse within a day.
@@ -957,6 +1029,9 @@ impl Runner<'_> {
                     false,
                 )
             });
+        }
+        if monthly && self.date.month() == 1 && self.date.year() % 4 == 0 {
+            self.subject_pulse();
         }
         let index = self.world.script_index.clone();
         let epoch = GameDate::new(1, 1, 1).unwrap();

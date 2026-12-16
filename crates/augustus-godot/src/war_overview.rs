@@ -221,6 +221,13 @@ fn war_labels(
             "CRUSADE_WAR_NAME",
             None,
         ),
+        CasusBelli::ColonialIndependence => (
+            "colonial_independence",
+            "cb_colonial_independence_war",
+            "defend_capital_independence",
+            "INDEPENDENCE_WAR_NAME",
+            None,
+        ),
         CasusBelli::NoCb => (
             "no_cb",
             "STABHIT_FROM_NO_CB",

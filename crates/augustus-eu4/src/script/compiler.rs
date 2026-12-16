@@ -100,6 +100,7 @@ impl Field {
                     "required_missions"
                         | "events"
                         | "monthly_events"
+                        | "peace_options"
                         | "privileges"
                         | "mechanics"
                         | "agendas"
@@ -425,6 +426,7 @@ pub(super) fn scope(s: &str) -> Option<ScopeRef> {
         "FROM" | "from" => From,
         "PREV" | "prev" => Prev,
         "emperor" | "EMPEROR" => Emperor,
+        "colonial_parent" => ColonialParent,
         "overlord" => Overlord,
         "owner" => Owner,
         "controller" => Controller,

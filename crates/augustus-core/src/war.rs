@@ -89,6 +89,7 @@ pub enum CasusBelli {
     },
     Excommunication,
     Crusade,
+    ColonialIndependence,
     #[default]
     NoCb,
     Conquest {
@@ -184,6 +185,8 @@ pub struct War {
     casus_belli: CasusBelli,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     coalition_defense: bool,
+    #[serde(default)]
+    pub(crate) capital_score_milli: i64,
     /// 旧档没有战斗账本时视为这场战争尚未产生战斗分数。
     #[serde(default)]
     battles: Vec<BattleScore>,
@@ -393,6 +396,13 @@ impl Default for WarState {
 }
 
 impl WarState {
+    pub(crate) fn hostile(&self, a: &str, b: &str) -> bool {
+        self.by_country
+            .get(a)
+            .into_iter()
+            .flatten()
+            .any(|id| self.active[id].binds(a, b))
+    }
     pub(crate) fn record_losses(
         &mut self,
         country: &str,
@@ -514,6 +524,7 @@ impl War {
             defenders: BTreeMap::new(),
             casus_belli,
             coalition_defense: false,
+            capital_score_milli: 0,
             battles: Vec::new(),
             losses: [WarLosses::default(); 2],
         };

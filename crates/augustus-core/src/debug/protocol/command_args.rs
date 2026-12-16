@@ -399,6 +399,10 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
             attacker: country,
             defender: text("defender")?,
         },
+        "demand_independence" => Command::DemandIndependence {
+            proposer: country,
+            target: text("target")?,
+        },
         "make_peace" => {
             let provinces = if args.has("provinces") {
                 list("provinces")?

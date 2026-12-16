@@ -30,7 +30,11 @@ const NAMED_RELATIONS: &[&str] = &[
     "dependency",
 ];
 
-pub(super) fn rules(defines: &crate::Defines) -> Result<augustus_core::DiplomacyRules, Error> {
+pub(super) fn rules(
+    defines: &crate::Defines,
+    stack: &crate::content::ContentStack,
+    diagnostics: &mut Vec<crate::ScriptDiagnostic>,
+) -> Result<augustus_core::DiplomacyRules, Error> {
     use script::scaled_define_or;
     let mut rules = augustus_core::DiplomacyRules::default();
     rules.diploannex_liberty_threshold = scaled_define_or(
@@ -61,6 +65,73 @@ pub(super) fn rules(defines: &crate::Defines) -> Result<augustus_core::Diplomacy
         1000,
         rules.annex_prestige_milli,
     )?;
+    rules.high_liberty_desire = scaled_define_or(
+        defines,
+        "NCountry",
+        "HIGH_LIBERTY_DESIRE",
+        1,
+        rules.high_liberty_desire,
+    )?;
+    rules.goal_tick_milli = scaled_define_or(
+        defines,
+        "NMilitary",
+        "DEFAULT_WARGOAL_TICKINGWARSCORE_BONUS",
+        1000,
+        rules.goal_tick_milli,
+    )?;
+    rules.goal_cap_milli = scaled_define_or(
+        defines,
+        "NMilitary",
+        "WARGOAL_MAX_BONUS",
+        1000,
+        rules.goal_cap_milli,
+    )?;
+    rules.colony_base_tariff_permille = scaled_define_or(
+        defines,
+        "NCountry",
+        "BASE_TARIFF",
+        1000,
+        rules.colony_base_tariff_permille,
+    )?;
+    let mut goal = None;
+    script::for_file(stack, "common/cb_types", diagnostics, |_, fields, _| {
+        for cb in fields {
+            if cb.key == "cb_colonial_independence_war" {
+                goal = cb
+                    .yes("independence")
+                    .then(|| cb.text("war_goal").map(str::to_owned))
+                    .flatten();
+            }
+        }
+    });
+    let base = scaled_define_or(defines, "NDiplomacy", "PEACE_COST_INDEPENDANCE", 1, 30u32)?;
+    rules.independence_cost_milli = None;
+    if let Some(goal) = goal {
+        script::for_file(
+            stack,
+            "common/wargoal_types",
+            diagnostics,
+            |_, fields, _| {
+                for def in fields.into_iter().filter(|d| d.key == goal) {
+                    rules.independence_cost_milli = def.get("attacker").and_then(|a| {
+                        if def.text("type") != Some("defend_capital")
+                            || !a
+                                .get("peace_options")?
+                                .items
+                                .iter()
+                                .any(|id| id == "po_independence")
+                        {
+                            return None;
+                        }
+                        let factor = a
+                            .get("peace_cost_factor")
+                            .map_or(Some(1000), |f| f.number(1000))?;
+                        base.checked_mul(factor)
+                    });
+                }
+            },
+        );
+    }
     Ok(rules)
 }
 

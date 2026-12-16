@@ -1176,3 +1176,69 @@ fn dynamic_country_color_and_name_template_resolve_without_static_entries() {
         "New Ember Guild (Ember Guild)"
     );
 }
+
+#[test]
+fn subject_pulse_applies_tariffs_once_and_returns_to_the_originating_colony() {
+    use augustus_core::{Command, Simulation, SubjectKind};
+    let scenario = opening(
+        &[
+            (
+                "common/on_actions/fees.txt",
+                "on_four_year_pulse = { random_events = { 1 = fees.1 } }",
+            ),
+            (
+                "events/fees.txt",
+                r#"
+        country_event = { id = fees.1 is_triggered_only = yes
+          trigger = { any_subject_country = { is_colonial_nation_of = ROOT tariff_value = 0.10 } }
+          option = { name = charge random_country = { limit = { is_colonial_nation_of = ROOT }
+            tooltip = { add_tariff_value = 0.10 }
+            hidden_effect = { country_event = { id = fees.2 days = 1 } }
+          } }
+        }
+        country_event = { id = fees.2 is_triggered_only = yes
+          immediate = { set_country_flag = paid }
+          option = { name = pay add_tariff_value = 0.10
+             colonial_parent = { country_event = { id = fees.3 days = 1 } }
+          }
+        }
+        country_event = { id = fees.3 is_triggered_only = yes
+          trigger = { FROM = { had_country_flag = { flag = paid days = 1 } } }
+          option = { name = refund FROM = { add_tariff_value = -0.05 } }
+        }
+        "#,
+            ),
+        ],
+        "1447.12.31",
+    );
+    let mut sim = Simulation::new(scenario.start_date());
+    let mut diplomacy = scenario.state().diplomacy().clone();
+    diplomacy.add_subject("FRA", "ENG", SubjectKind::Colony);
+    let mut world = scenario.into_world().with_diplomacy(diplomacy);
+    for (id, tag, rate) in [
+        ("fees.1", "FRA", 100),
+        ("fees.2", "ENG", 200),
+        ("fees.3", "FRA", 150),
+    ] {
+        sim.advance_days(&mut world, 1, None);
+        let p = world
+            .script_state()
+            .pending_events
+            .iter()
+            .find(|p| p.event_id == id)
+            .expect(id);
+        assert_eq!(p.target_country, tag);
+        world
+            .execute(
+                Command::ResolveEventOption {
+                    country: tag.into(),
+                    instance_id: p.instance_id,
+                    option_index: 0,
+                },
+                sim.clock().date(),
+            )
+            .unwrap();
+        assert_eq!(world.tariff_permille("ENG"), Some(rate));
+        assert_eq!(world.tariff_permille("FRA"), None);
+    }
+}

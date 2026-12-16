@@ -161,7 +161,7 @@ impl World {
     }
 
     pub fn at_war(&self, left: &str, right: &str) -> bool {
-        left != right && self.war_between(left, right).is_some()
+        left != right && self.war_state.hostile(left, right)
     }
 
     pub fn war_between(&self, left: &str, right: &str) -> Option<&War> {
@@ -179,12 +179,51 @@ impl World {
         Some(self.war(war_id)?.leader(side))
     }
 
+    pub(super) fn tick_independence_goals(&mut self) {
+        let cap = i64::from(self.diplomacy_rules.goal_cap_milli);
+        for war in self.war_state.active.values_mut() {
+            if war.casus_belli() != CasusBelli::ColonialIndependence {
+                continue;
+            }
+            let Some(controller) = self.countries[war.attacker()]
+                .capital
+                .and_then(|id| self.provinces.get(&id))
+                .and_then(|p| p.controller.as_deref())
+            else {
+                continue;
+            };
+            let tick = i64::from(self.diplomacy_rules.goal_tick_milli);
+            let delta = match war.side_of(controller) {
+                Some(WarSide::Attacker) => tick,
+                Some(WarSide::Defender) => -tick,
+                None => continue,
+            };
+            war.capital_score_milli = (war.capital_score_milli + delta).clamp(-cap, cap);
+            self.change_log.country(D::DIPLOMACY, war.attacker());
+            self.change_log.country(D::DIPLOMACY, war.defender());
+        }
+    }
+
+    pub(super) fn colonial_pair(&self, colony: &str, parent: &str) -> bool {
+        self.diplomacy
+            .subject(colony)
+            .is_some_and(|tie| tie.kind == crate::SubjectKind::Colony && tie.overlord == parent)
+    }
+
     pub fn available_casus_belli(&self, attacker: &str, defender: &str) -> Vec<CasusBelli> {
         if attacker == defender
             || self.country(attacker).is_none()
             || self.country(defender).is_none()
         {
             return Vec::new();
+        }
+        if self.colonial_pair(attacker, defender) {
+            return self
+                .diplomacy_rules
+                .independence_cost_milli
+                .map(|_| CasusBelli::ColonialIndependence)
+                .into_iter()
+                .collect();
         }
         let mut result = Vec::new();
         for &province in self.owned_land.get(defender).into_iter().flatten() {
@@ -291,12 +330,20 @@ impl World {
         if self.hre.internal_peace && self.is_hre_member(attacker) && self.is_hre_member(defender) {
             return Err(WarError::ImperialInternalPeace.into());
         }
-        if self.diplomacy.subject(attacker).is_some() {
+        if self.colonial_pair(attacker, defender)
+            && (self.diplomacy_rules.independence_cost_milli.is_none()
+                || self.owned_land_provinces(attacker).next().is_none()
+                || self.owned_land_provinces(defender).next().is_none())
+        {
+            return Err(WarActionError::UnavailableCasusBelli);
+        }
+        if self.diplomacy.subject(attacker).is_some() && !self.colonial_pair(attacker, defender) {
             return Err(WarActionError::SubjectRestricted);
         }
         if self.war_allies(attacker, defender)
             || self.diplomacy.allied(attacker, defender)
-            || self.diplomacy.subject_pair(attacker, defender)
+            || (self.diplomacy.subject_pair(attacker, defender)
+                && !self.colonial_pair(attacker, defender))
         {
             return Err(WarActionError::FriendlyTarget);
         }
@@ -396,10 +443,14 @@ impl World {
         date: GameDate,
         allow_truce_break: bool,
     ) -> Result<(usize, GameDate), CommandError> {
-        if self.diplomacy.subject(attacker).is_some() {
+        if self.diplomacy.subject(attacker).is_some() && !self.colonial_pair(attacker, defender) {
             return Err(DiplomacyError::SubjectRestricted.into());
         }
-        self.check_declaration(attacker, defender, (!allow_truce_break).then_some(date))?;
+        self.check_declaration(
+            attacker,
+            defender,
+            (!allow_truce_break || self.colonial_pair(attacker, defender)).then_some(date),
+        )?;
         let slot = self
             .diplomacy
             .diplomat_pool(attacker)
@@ -461,14 +512,19 @@ impl World {
         {
             available.retain(|cb| *cb != CasusBelli::Insult);
         }
-        let cb = cb.unwrap_or(available[0]);
+        let cb = cb
+            .or_else(|| available.first().copied())
+            .ok_or(WarActionError::UnavailableCasusBelli)?;
         if !available.contains(&cb) {
             return Err(WarActionError::UnavailableCasusBelli);
         }
         let id = self.war_state.next_id;
         let mut war = War::new(id, attacker, defender, date, cb);
         for side in [WarSide::Attacker, WarSide::Defender] {
-            let subjects = self.subject_participants(war.leader(side), date);
+            let mut subjects = self.subject_participants(war.leader(side), date);
+            if cb == CasusBelli::ColonialIndependence && side == WarSide::Defender {
+                subjects.retain(|tag, _| !war.attackers().contains_key(tag));
+            }
             self.check_participants(&war, side, &subjects, date, allow_truce_break)?;
             war.participants_mut(side).extend(subjects);
         }
@@ -587,7 +643,31 @@ impl World {
             ..
         } = plan;
         let id = war.id();
+        let independence = war.casus_belli() == CasusBelli::ColonialIndependence;
         self.war_state.insert(war);
+        if independence {
+            self.sync_shared_sight(attacker, defender);
+            for (actor, enemy) in [(attacker, defender), (defender, attacker)] {
+                let arrives_on = self
+                    .diplomat_return_date(actor, enemy, date)
+                    .unwrap_or(date);
+                if let Some(pool) = self.diplomacy.diplomats.get_mut(actor) {
+                    for slot in 0..pool.tasks().len() {
+                        let assigned = match &pool.tasks()[slot] {
+                            DiplomatTask::ImprovingRelations { target }
+                            | DiplomatTask::FabricatingClaim {
+                                target_country: target,
+                                ..
+                            } => target == enemy,
+                            _ => false,
+                        };
+                        if assigned {
+                            pool.assign(slot, DiplomatTask::Returning { arrives_on });
+                        }
+                    }
+                }
+            }
+        }
         emit(sink.as_deref_mut(), date, || EventKind::WarDeclared {
             war_id: id,
             attacker: attacker.to_owned(),
@@ -879,6 +959,9 @@ impl World {
         defender: &str,
         date: GameDate,
     ) -> Result<u32, WarError> {
+        if self.colonial_pair(attacker, defender) {
+            return self.declare_war(attacker, defender, date);
+        }
         self.check_declaration(attacker, defender, None)
             .map_err(WarActionError::legacy)?;
         self.war_state
@@ -902,6 +985,17 @@ impl World {
         let mut pairs = BTreeMap::new();
         for (&id, war) in &mut wars.active {
             war.restore_leaders();
+            if war.casus_belli() == CasusBelli::ColonialIndependence {
+                if self.diplomacy_rules.independence_cost_milli.is_none()
+                    || !self.colonial_pair(war.attacker(), war.defender())
+                    || war.capital_score_milli.unsigned_abs()
+                        > u64::from(self.diplomacy_rules.goal_cap_milli)
+                {
+                    return Err(SaveError::InvalidWar);
+                }
+            } else if war.capital_score_milli != 0 {
+                return Err(SaveError::InvalidWar);
+            }
             if id == 0 || id != war.id() || war.started_on() > date {
                 return Err(SaveError::InvalidWar);
             }

@@ -31,9 +31,21 @@ impl World {
         };
         let mut instances = BTreeSet::new();
         let mut sequences = BTreeSet::new();
+        if s.country_flag_dates.iter().any(|(tag, dates)| {
+            dates.iter().any(|(flag, since)| {
+                *since > date
+                    || !s
+                        .country_flags
+                        .get(tag)
+                        .is_some_and(|flags| flags.contains(flag))
+            })
+        }) {
+            return Err(SaveError::InvalidScript);
+        }
         if !s
             .country_flags
             .keys()
+            .chain(s.country_flag_dates.keys())
             .chain(s.country_variables.keys())
             .chain(s.country_modifiers.keys())
             .chain(s.enacted_decisions.keys())
@@ -164,7 +176,14 @@ impl World {
             }
         }
         for (subject, relation) in &diplomacy.subjects {
-            if subject == &relation.overlord
+            if relation.liberty_delta.unsigned_abs() > 100
+                || !(0..=1000).contains(
+                    &(i64::from(self.diplomacy_rules.colony_base_tariff_permille.min(1000))
+                        + i64::from(relation.tariff_delta_permille)),
+                )
+                || (relation.kind != crate::SubjectKind::Colony
+                    && relation.tariff_delta_permille != 0)
+                || subject == &relation.overlord
                 || !countries(subject)
                 || !countries(&relation.overlord)
             {

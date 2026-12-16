@@ -22,6 +22,7 @@ pub enum ScopeRef {
     Capital,
     SeaZone,
     HomeTradeNode,
+    ColonialParent,
     Overlord,
     EventTarget(String),
     GlobalEventTarget(String),
@@ -96,6 +97,7 @@ pub enum Metric {
     NavySizePercentage,
     NumOfColonists,
     NumOfGenerals,
+    TariffValue,
     LibertyDesire,
     MonthlyAdm,
     MonthlyDip,
@@ -251,6 +253,7 @@ pub enum TriggerExpr {
     Tag(String),
     Exists(ScopeRef),
     Ai,
+    HadCountryFlag(String, u32),
     HasCountryFlag(String),
     HasProvinceFlag(String),
     HasGlobalFlag(String),
@@ -469,6 +472,9 @@ pub enum EffectStmt {
     SaveEventTargetAs(String),
     SaveGlobalEventTargetAs(String),
     ClearGlobalEventTarget(String),
+    AddLibertyDesire(i16),
+    AddTariffValue(i32),
+    CreateGeneral(u8),
     SetCountryFlag(String),
     ClrCountryFlag(String),
     SetGlobalFlag(String),
@@ -606,6 +612,8 @@ pub struct CustomGuiDef {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScriptCatalog {
+    #[serde(default)]
+    pub four_year_events: Vec<(u64, String)>,
     pub enabled_dlcs: BTreeSet<String>,
     pub modifiers: BTreeMap<String, ModifierDef>,
     pub decisions: BTreeMap<String, DecisionDef>,

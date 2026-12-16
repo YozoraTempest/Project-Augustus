@@ -41,6 +41,7 @@ impl Compiler<'_> {
                         .unwrap_or_else(|| vec![E::Unsupported]);
                 }
                 match x.key.as_str() {
+                    "tooltip" => vec![],
                     "hidden_effect" | "custom_tooltip" | "effect" => c.effects(x, &["tooltip"]),
                     _ => vec![c.effect(x).unwrap_or_else(|| {
                         c.invalid(x);
@@ -200,6 +201,9 @@ impl Compiler<'_> {
                     })
                     .collect(),
             ),
+            "add_liberty_desire" => E::AddLibertyDesire(f.number(1)?),
+            "add_tariff_value" => E::AddTariffValue(f.number(1000)?),
+            "create_general" => E::CreateGeneral(f.get("tradition")?.number(1)?),
             "set_country_flag" => E::SetCountryFlag(v?.into()),
             "clr_country_flag" => E::ClrCountryFlag(v?.into()),
             "set_global_flag" => E::SetGlobalFlag(v?.into()),

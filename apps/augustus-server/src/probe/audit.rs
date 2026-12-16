@@ -1330,6 +1330,8 @@ fn dynamic_privacy(o: &Opening) -> Result<usize> {
                 overlord: parent.into(),
                 kind: SubjectKind::Colony,
                 established_on: Some(date),
+                tariff_delta_permille: 0,
+                liberty_delta: 0,
             }),
         );
     }
@@ -1340,6 +1342,8 @@ fn dynamic_privacy(o: &Opening) -> Result<usize> {
                 overlord: overlord.into(),
                 kind: SubjectKind::Vassal,
                 established_on: Some(date),
+                tariff_delta_permille: 0,
+                liberty_delta: 0,
             }),
         );
         patch.lists.own_annexations.get_or_insert_default().insert(

@@ -101,17 +101,26 @@ impl World {
             .unwrap()
             .monarch_power
             .spend(MonarchPowerKind::Mil, cost)?;
+        self.create_general(country, 0);
+        Ok(())
+    }
+
+    pub(super) fn create_general(&mut self, country: &str, tradition: u8) {
         let id = self.military.next_general_id;
-        self.military.next_general_id += 1;
+        let Some(next) = id.checked_add(1) else {
+            return;
+        };
+        self.military.next_general_id = next;
         let mut pips = [0; 4];
-        for _ in 0..4 {
+        for _ in 0..(4 + tradition.min(100) / 25) {
             let roll = self.military.general_random.roll_to(10);
-            pips[match roll {
+            let index = match roll {
                 1..=3 => 0,
                 4..=6 => 1,
                 7..=9 => 2,
                 _ => 3,
-            }] += 1;
+            };
+            pips[index] = (pips[index] + 1).min(6);
         }
         self.military.generals.insert(
             id,
@@ -125,7 +134,6 @@ impl World {
         );
         self.change_log
             .country(D::MONARCH_PWR | D::MILITARY, country);
-        Ok(())
     }
 
     pub fn quote_general_assignment(

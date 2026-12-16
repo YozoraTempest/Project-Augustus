@@ -6,6 +6,7 @@ use godot::prelude::*;
 
 pub(crate) fn parse_goal(kind: &str, province: i64) -> Option<CasusBelli> {
     match (kind, province) {
+        ("colonial_independence", 0) => Some(CasusBelli::ColonialIndependence),
         ("no_cb", 0) => Some(CasusBelli::NoCb),
         ("coalition", 0) => Some(CasusBelli::Coalition),
         ("insult", 0) => Some(CasusBelli::Insult),
@@ -57,6 +58,7 @@ pub(crate) fn preview(
             CasusBelli::ImperialBan { province } => ("imperial_ban", province),
             CasusBelli::Excommunication => ("excommunication", 0),
             CasusBelli::Crusade => ("crusade", 0),
+            CasusBelli::ColonialIndependence => ("colonial_independence", 0),
             CasusBelli::NoCb => ("no_cb", 0),
             CasusBelli::Conquest { province } => ("conquest", province),
             CasusBelli::Reconquest { province } => ("reconquest", province),

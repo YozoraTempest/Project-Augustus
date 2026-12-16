@@ -175,6 +175,36 @@ impl World {
         use EffectStmt::*;
         let state = &mut self.script_state;
         match e {
+            CreateGeneral(tradition) => {
+                if let Some(t) = c.current.country() {
+                    self.create_general(t, *tradition);
+                }
+            }
+            AddLibertyDesire(_) | AddTariffValue(_) => {
+                if let Some(t) = c.current.country()
+                    && let Some(tie) = self.diplomacy.subjects.get_mut(t)
+                {
+                    match e {
+                        AddLibertyDesire(n) => {
+                            tie.liberty_delta =
+                                tie.liberty_delta.saturating_add(*n).clamp(-100, 100)
+                        }
+                        AddTariffValue(n) if tie.kind == crate::SubjectKind::Colony => {
+                            let base =
+                                self.diplomacy_rules.colony_base_tariff_permille.min(1000) as i32;
+                            tie.tariff_delta_permille = tie
+                                .tariff_delta_permille
+                                .saturating_add(*n)
+                                .clamp(-base, 1000 - base);
+                        }
+                        _ => return Ok(()),
+                    }
+                    for tag in [t, tie.overlord.as_str()] {
+                        self.change_log
+                            .country(D::DIPLOMACY | D::TREASURY | D::SCRIPT, tag);
+                    }
+                }
+            }
             AddTechnology(branch, count) => {
                 if let Some(tag) = c.current.country() {
                     self.grant_technology(tag, *branch, *count, date);
@@ -319,7 +349,7 @@ impl World {
                 }
             }
             _ => match &c.current {
-                ScopeTarget::Country(t) => self.script_country_change(t, e),
+                ScopeTarget::Country(t) => self.script_country_change(t, e, date),
                 ScopeTarget::Province(p) => self.script_province_change(*p, e),
             },
         }
@@ -376,7 +406,7 @@ impl World {
         }
     }
 
-    fn script_country_change(&mut self, t: &str, e: &EffectStmt) {
+    fn script_country_change(&mut self, t: &str, e: &EffectStmt, date: GameDate) {
         use EffectStmt::*;
         let income = if let AddYearsOfIncome(n) = e {
             self.country_monthly_budget(t).unwrap().total_income()
@@ -396,6 +426,15 @@ impl World {
         let pool = &mut a.monarch_power;
         let d = match e {
             SetCountryFlag(f) | ClrCountryFlag(f) => {
+                let dates = &mut self.script_state.country_flag_dates;
+                if matches!(e, SetCountryFlag(_)) {
+                    dates.entry(t.into()).or_default().insert(f.clone(), date);
+                } else if let Some(flags) = dates.get_mut(t) {
+                    flags.remove(f);
+                    if flags.is_empty() {
+                        dates.remove(t);
+                    }
+                }
                 scoped_flag(
                     &mut self.script_state.country_flags,
                     t.into(),

@@ -1779,3 +1779,86 @@ fn colonial_nation_forms_on_fifth_city_and_absorbs_subsequent_colonies() {
         idle_income + best_quote.projected_monthly_income_delta
     );
 }
+
+#[test]
+fn colonial_independence_preserves_the_country_and_ends_tribute_only_on_victory() {
+    use augustus_core::{CasusBelli, SavedGame};
+    let content = colonial_due_recruitment_world();
+    let mut world = content.clone();
+    let mut sim = Simulation::new(day(1500, 1, 1));
+    sim.advance_days(&mut world, 30, None);
+    world
+        .execute(
+            Command::StartRecruitment {
+                country: "AAA".into(),
+                province: 11,
+                kind: UnitKind::Infantry,
+            },
+            sim.clock().date(),
+        )
+        .unwrap();
+    let mut ai = world.clone();
+    sim.clone()
+        .advance_days_observe_with_events(&mut ai, 1, None);
+    assert!(
+        ai.at_war("C00", "AAA"),
+        "liberty={:?}",
+        ai.liberty_desire("C00")
+    );
+    sim.advance_days(&mut world, 1, None);
+    let date = sim.clock().date();
+    let declare = |cb| Command::DeclareWarWithOptions {
+        attacker: "C00".into(),
+        defender: "AAA".into(),
+        cb: Some(cb),
+        call_allies: vec![],
+    };
+    let demand = || Command::DemandIndependence {
+        proposer: "C00".into(),
+        target: "AAA".into(),
+    };
+    assert!(world.execute(declare(CasusBelli::NoCb), date).is_err());
+    world
+        .execute(declare(CasusBelli::ColonialIndependence), date)
+        .unwrap();
+    let war = world.war_between("C00", "AAA").unwrap();
+    assert!(!war.defenders().contains_key("C00"));
+    let id = war.id();
+    assert!(world.execute(demand(), date).is_err());
+    let mut white = world.clone();
+    white.make_peace("AAA", "C00", &[], date).unwrap();
+    assert!(white.diplomacy().subject("C00").is_some());
+    assert!(
+        white
+            .quote_declaration("C00", "AAA", None, &[], date)
+            .is_err()
+    );
+    sim.advance_days(&mut world, 365, None);
+    let score = world.war_score("C00", id).unwrap();
+    assert!(score.goal_milli > 0);
+    let mut restored = SavedGame::capture(&world, &sim, "C00")
+        .restore(&content)
+        .unwrap();
+    assert_eq!(restored.world.war_score("C00", id).unwrap(), score);
+    restored
+        .simulation
+        .advance_days(&mut restored.world, 1410, None);
+    let date = restored.simulation.clock().date();
+    restored.world.execute(demand(), date).unwrap();
+    let free = SavedGame::capture(&restored.world, &restored.simulation, "C00")
+        .restore(&content)
+        .unwrap()
+        .world;
+    assert!(free.diplomacy().subject("C00").is_none());
+    assert!(!free.at_war("C00", "AAA"));
+    assert!(free.truce_between("AAA", "C00").unwrap().active_on(date));
+    assert_eq!(
+        free.country("C00").unwrap().dynamic_meta,
+        world.country("C00").unwrap().dynamic_meta
+    );
+    assert_eq!(free.province(11).unwrap().owner.as_deref(), Some("C00"));
+    assert_eq!(
+        free.country_monthly_budget("C00").unwrap().vassal_fee,
+        Money::ZERO
+    );
+}

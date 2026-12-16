@@ -227,6 +227,39 @@ impl SessionRead<'_> {
                 .map(|()| Value::Null)
                 .map_err(|e| Failure::new(e.error_code(), e));
             actions.push(action("declare_war", json!({"defender": enemy}), declare));
+            if world.war_between(country, enemy).is_some_and(|w| {
+                w.attacker() == country
+                    && w.defender() == enemy
+                    && w.casus_belli() == crate::CasusBelli::ColonialIndependence
+            }) {
+                let quote = world
+                    .quote_peace_order(
+                        country,
+                        enemy,
+                        crate::PeaceTerms {
+                            independence: true,
+                            ..Default::default()
+                        },
+                        date,
+                    )
+                    .map_err(|e| Failure::new(e.error_code(), e))
+                    .and_then(|q| {
+                        if q.accepted {
+                            Ok(json!(q))
+                        } else {
+                            let error = PeaceError::InsufficientScore {
+                                score: format_warscore_milli(q.score_milli),
+                                cost: format_warscore_milli(q.cost_milli),
+                            };
+                            Err(Failure::new(error.error_code(), error))
+                        }
+                    });
+                actions.push(action(
+                    "demand_independence",
+                    json!({"target":enemy}),
+                    quote,
+                ));
+            }
             let peace_args = json!({"target": enemy,
                 "provinces": args.optional::<Vec<u32>>("provinces")?.unwrap_or_default(),
                 "ducats_loans": args.optional::<u32>("ducats_loans")?.unwrap_or(0)});
