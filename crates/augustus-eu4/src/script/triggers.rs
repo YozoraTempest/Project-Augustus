@@ -104,6 +104,50 @@ fn strict_whole(f: &Field) -> Option<i64> {
     i64::try_from(value.trunc()).ok()
 }
 
+pub(super) fn strict_scalar_milli(f: &Field) -> Option<i64> {
+    if !f.fields.is_empty() {
+        return None;
+    }
+    let value = f.value.as_deref()?.trim().parse::<Money>().ok()?;
+    let scaled = value.checked_mul(Money::from(1000))?;
+    if scaled != scaled.trunc() {
+        return None;
+    }
+    i64::try_from(scaled).ok()
+}
+
+/// 严格解析政府机制目标对象：仅允许指定标量键，逐个检查等号、重复与嵌套。
+pub(super) fn strict_power_object(
+    f: &Field,
+    with_value: bool,
+) -> Option<(String, String, Option<i64>)> {
+    let expected = if with_value { 3 } else { 2 };
+    if f.value.is_some() || f.non_object || f.fields.len() != expected {
+        return None;
+    }
+    let mut mechanic_type = None;
+    let mut power_type = None;
+    let mut value = None;
+    for child in &f.fields {
+        if child.op != Operator::Equal || !child.fields.is_empty() {
+            return None;
+        }
+        let scalar = child.value.as_deref().filter(|text| !text.is_empty());
+        match child.key.as_str() {
+            "mechanic_type" if mechanic_type.is_none() => mechanic_type = scalar.map(str::to_owned),
+            "power_type" if power_type.is_none() => power_type = scalar.map(str::to_owned),
+            "value" if with_value && value.is_none() => {
+                value = Some(strict_scalar_milli(child)?);
+            }
+            _ => return None,
+        }
+    }
+    if with_value && value.is_none() {
+        return None;
+    }
+    Some((mechanic_type?, power_type?, value))
+}
+
 fn unlocked_reform(f: &Field) -> Option<String> {
     if f.value.is_some() || f.fields.len() != 1 {
         return None;
@@ -411,6 +455,50 @@ impl Compiler<'_> {
                 T::HasGovernmentMechanic(scalar_id(f)?.into())
             }
             "has_government_mechanic" => {
+                self.invalid(f);
+                T::Unsupported
+            }
+            "has_government_power" if f.op == Operator::Equal => {
+                match strict_power_object(f, true) {
+                    Some((mechanic_id, power_id, Some(value))) => T::HasGovernmentPower {
+                        mechanic_id,
+                        power_id,
+                        at_least_milli: value,
+                    },
+                    _ => {
+                        self.invalid(f);
+                        T::Unsupported
+                    }
+                }
+            }
+            "has_government_power" => {
+                self.invalid(f);
+                T::Unsupported
+            }
+            "government_power_frozen" if f.op == Operator::Equal => {
+                match strict_power_object(f, false) {
+                    Some((mechanic_id, power_id, None)) => T::GovernmentPowerFrozen {
+                        mechanic_id,
+                        power_id,
+                    },
+                    _ => {
+                        self.invalid(f);
+                        T::Unsupported
+                    }
+                }
+            }
+            "government_power_frozen" => {
+                self.invalid(f);
+                T::Unsupported
+            }
+            "local_autonomy_above_min" if f.op == Operator::Equal => match strict_scalar_milli(f) {
+                Some(threshold_milli) => T::LocalAutonomyAboveMin(threshold_milli),
+                None => {
+                    self.invalid(f);
+                    T::Unsupported
+                }
+            },
+            "local_autonomy_above_min" => {
                 self.invalid(f);
                 T::Unsupported
             }

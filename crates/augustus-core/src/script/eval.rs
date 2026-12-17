@@ -622,7 +622,31 @@ impl<'a> Evaluator<'a> {
             IsRevolutionary => w.is_revolutionary(tag?)?,
             HasParliament => w.has_parliament(tag?)?,
             HasReformOnLevel(level) => w.has_reform_on_level(tag?, *level)?,
-            HasGovernmentMechanic(id) => w.has_government_mechanic(tag?, id)?,
+            HasGovernmentMechanic(id) => {
+                w.has_government_mechanic_at(tag?, id, self.date, self.humans)?
+            }
+            HasGovernmentPower {
+                mechanic_id,
+                power_id,
+                at_least_milli,
+            } => w.eval_has_government_power(
+                tag?,
+                mechanic_id,
+                power_id,
+                *at_least_milli,
+                self.date,
+                self.humans,
+            )?,
+            GovernmentPowerFrozen {
+                mechanic_id,
+                power_id,
+            } => {
+                w.eval_government_power_frozen(tag?, mechanic_id, power_id, self.date, self.humans)?
+            }
+            LocalAutonomyAboveMin(threshold_milli) => {
+                let province = c.current.province()?;
+                w.province_effective_autonomy_above_min_milli(province)? >= *threshold_milli
+            }
             HasUnlockedGovernmentReform(id) => w.has_unlocked_government_reform(tag?, id)?,
             HaveHadReform(id) => w.have_had_reform(tag?, id)?,
             HasGovernmentAttribute(x) => {

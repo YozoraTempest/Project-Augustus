@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use crate::government::PowerModifierValue;
+use crate::world::PowerChange;
 use crate::{ModifierKey, ModifierValue};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -298,6 +299,19 @@ pub enum TriggerExpr {
     HasReformOnLevel(u32),
     HasGovernmentMechanic(String),
     HasUnlockedGovernmentReform(String),
+    /// 某国政府机制资源的当前值至少达到阈值（毫点）。
+    HasGovernmentPower {
+        mechanic_id: String,
+        power_id: String,
+        at_least_milli: i64,
+    },
+    /// 某国政府机制资源当前处于冻结状态。
+    GovernmentPowerFrozen {
+        mechanic_id: String,
+        power_id: String,
+    },
+    /// 省份有效自治减去非核心下限后至少达到阈值（毫点），仅省份作用域有效。
+    LocalAutonomyAboveMin(i64),
     IsRevolutionary,
     HasParliament,
     HighestValueTradeNode,
@@ -564,6 +578,14 @@ pub enum EffectStmt {
     UnsupportedGovernment(String),
     /// 已识别的政府效果参数非法或被禁用，执行时必须失败而不是静默跳过。
     InvalidGovernmentEffect(String),
+    /// 直接改写政府机制资源（增、设、冻结、解冻）。消耗与月度结算不走此分支。
+    GovernmentPowerChange {
+        mechanic_id: String,
+        power_id: String,
+        change: PowerChange,
+    },
+    /// 省份静默调整原始自治值，不产生玩家手动路径的冷却、专制或叛乱惩罚。
+    AddLocalAutonomyNoAuthorityEffect(i32),
 }
 
 impl EffectStmt {
@@ -630,6 +652,14 @@ impl EffectStmt {
             RemoveGovernmentReform(id) => out.push(GovernmentEffectRef::RemoveReform(id.clone())),
             ChangeGovernment(kind) => out.push(GovernmentEffectRef::ChangeGovernment(kind.clone())),
             UnlockGovernmentReform(id) => out.push(GovernmentEffectRef::UnlockReform(id.clone())),
+            GovernmentPowerChange {
+                mechanic_id,
+                power_id,
+                ..
+            } => out.push(GovernmentEffectRef::GovernmentPower {
+                mechanic_id: mechanic_id.clone(),
+                power_id: power_id.clone(),
+            }),
             Scope(_, body) => {
                 for effect in body {
                     effect.government_effect_refs(out);
@@ -682,6 +712,10 @@ pub enum GovernmentEffectRef {
     RemoveReform(String),
     UnlockReform(String),
     ChangeGovernment(String),
+    GovernmentPower {
+        mechanic_id: String,
+        power_id: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -691,6 +725,12 @@ pub struct ModifierDef {
     pub values: BTreeMap<ModifierKey, ModifierValue>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub power_values: Vec<PowerModifierValue>,
+    /// 当前普通修正键集未映射的键；仅作为数值覆盖缺口，不伪造数值。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unsupported_keys: Vec<String>,
+    /// 已知键但数值格式非法；引用该修正的动作必须硬阻断。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub invalid_keys: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -766,6 +806,12 @@ pub struct ScriptCatalog {
     pub custom_guis: BTreeMap<String, CustomGuiDef>,
     #[serde(default)]
     pub government_rules: crate::GovernmentRules,
+    /// 同名跨目录冲突的修正名；保留既有事件定义并阻断歧义动作。
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub ambiguous_modifiers: BTreeSet<String>,
+    /// 在未接入来源目录中发现非零值的生成资源修正键；对应被动族不得结算。
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub uncovered_power_modifier_keys: BTreeSet<String>,
     // 装配报告只含路径、来源序号与诊断，不进入内容序列化或指纹。
     #[serde(skip)]
     pub government_report: crate::GovernmentAssemblyReport,

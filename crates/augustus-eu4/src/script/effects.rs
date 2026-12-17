@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use super::compiler::{Compiler, Field, UnknownContext, scope};
+use super::triggers::{strict_power_object, strict_scalar_milli};
 use augustus_core::{
-    Money,
+    Money, PowerChange,
     script::{EffectStmt as E, ScopeKind, WeightSpec},
 };
 
@@ -320,6 +321,57 @@ impl Compiler<'_> {
                 }
             },
             "add_local_autonomy" => E::AddLocalAutonomy(f.number(1000)?),
+            "add_local_autonomy_no_authority_effect" => {
+                match strict_scalar_milli(f).and_then(|value| i32::try_from(value).ok()) {
+                    Some(value) if f.op == jomini::text::Operator::Equal => {
+                        E::AddLocalAutonomyNoAuthorityEffect(value)
+                    }
+                    _ => {
+                        self.invalid(f);
+                        E::InvalidGovernmentEffect(k.to_owned())
+                    }
+                }
+            }
+            "add_government_power" | "set_government_power" => match strict_power_object(f, true) {
+                Some((mechanic_id, power_id, Some(value)))
+                    if f.op == jomini::text::Operator::Equal =>
+                {
+                    E::GovernmentPowerChange {
+                        mechanic_id,
+                        power_id,
+                        change: if k == "add_government_power" {
+                            PowerChange::AddMilli(value)
+                        } else {
+                            PowerChange::SetMilli(value)
+                        },
+                    }
+                }
+                _ => {
+                    self.invalid(f);
+                    E::InvalidGovernmentEffect(k.to_owned())
+                }
+            },
+            "freeze_government_power" | "unfreeze_government_power" => {
+                match strict_power_object(f, false) {
+                    Some((mechanic_id, power_id, None))
+                        if f.op == jomini::text::Operator::Equal =>
+                    {
+                        E::GovernmentPowerChange {
+                            mechanic_id,
+                            power_id,
+                            change: if k == "freeze_government_power" {
+                                PowerChange::Freeze
+                            } else {
+                                PowerChange::Unfreeze
+                            },
+                        }
+                    }
+                    _ => {
+                        self.invalid(f);
+                        E::InvalidGovernmentEffect(k.to_owned())
+                    }
+                }
+            }
             "add_adm_power" => E::AddAdmPower(f.number(1)?),
             "add_dip_power" => E::AddDipPower(f.number(1)?),
             "add_mil_power" => E::AddMilPower(f.number(1)?),

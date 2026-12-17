@@ -5,7 +5,10 @@ use super::{
     index::{PulseMemo, PulsePlan},
     *,
 };
-use crate::{Command, CommandOutcome, DirtyDomains as D, EventKind, EventSink, GameDate, World};
+use crate::{
+    Command, CommandOutcome, DirtyDomains as D, EventKind, EventSink, GameDate, MechanicBlock,
+    MechanicError, PowerChange, PowerChangeOutcome, PowerEdge, World,
+};
 
 pub const MAX_EFFECT_STEPS: usize = 4096;
 const PULSE_DAYS: i32 = 20;
@@ -39,7 +42,11 @@ impl Evaluator<'_> {
     pub fn decision_status(&self, t: &str, d: &DecisionDef) -> (bool, bool) {
         let c = ScopeContext::country(t);
         let visible = self.world.country(t).is_some() && self.eval_bool(&c, &d.potential);
-        (visible, visible && self.eval_bool(&c, &d.allow))
+        let executable = government_tree_preflight(&self.world.script_catalog, &d.effect).is_ok();
+        (
+            visible,
+            visible && self.eval_bool(&c, &d.allow) && executable,
+        )
     }
 
     pub fn legal_options(&self, p: &PendingEvent) -> Vec<usize> {
@@ -47,10 +54,16 @@ impl Evaluator<'_> {
             return vec![];
         };
         let c = p.context();
+        let after_ok = government_tree_preflight(&self.world.script_catalog, &def.after).is_ok();
         def.options
             .iter()
             .enumerate()
-            .filter_map(|(i, o)| self.eval_bool(&c, &o.trigger).then_some(i))
+            .filter_map(|(i, o)| {
+                (self.eval_bool(&c, &o.trigger)
+                    && after_ok
+                    && government_tree_preflight(&self.world.script_catalog, &o.effect).is_ok())
+                .then_some(i)
+            })
             .collect()
     }
 
@@ -76,6 +89,157 @@ impl Evaluator<'_> {
     }
 }
 
+fn effect_has_government_write(effect: &EffectStmt) -> bool {
+    use EffectStmt::*;
+    match effect {
+        GovernmentPowerChange { .. }
+        | AddLocalAutonomyNoAuthorityEffect(_)
+        | UnsupportedGovernment(_)
+        | InvalidGovernmentEffect(_) => true,
+        Scope(_, body) => effects_have_government_write(body),
+        If {
+            branches,
+            otherwise,
+        } => {
+            branches
+                .iter()
+                .any(|(_, body)| effects_have_government_write(body))
+                || effects_have_government_write(otherwise)
+        }
+        Random { body, .. }
+        | GeoEffect { body, .. }
+        | EveryProvince { body, .. }
+        | EveryOwnedProvince { body, .. }
+        | RandomOwnedProvince { body, .. }
+        | EveryCountry { body, .. }
+        | RandomCountry { body, .. }
+        | EveryNeighborCountry { body, .. }
+        | EveryNeighborProvince { body, .. }
+        | EverySubjectCountry { body, .. }
+        | EveryElector { body, .. } => effects_have_government_write(body),
+        RandomList(items) => items
+            .iter()
+            .any(|(_, body)| effects_have_government_write(body)),
+        _ => false,
+    }
+}
+
+pub(crate) fn effects_have_government_write(effects: &[EffectStmt]) -> bool {
+    effects.iter().any(effect_has_government_write)
+}
+
+fn preflight_trigger(catalog: &ScriptCatalog, limit: &TriggerExpr) -> Result {
+    if limit.support_status() == TriggerSupport::Blocked {
+        return Err(ScriptError::Mechanic(MechanicBlock::UnsupportedTrigger));
+    }
+    let _ = catalog;
+    Ok(())
+}
+
+fn preflight_effect(catalog: &ScriptCatalog, effect: &EffectStmt) -> Result {
+    use EffectStmt::*;
+    match effect {
+        GovernmentPowerChange {
+            mechanic_id,
+            power_id,
+            ..
+        } => {
+            let rules = &catalog.government_rules;
+            let Some(def) = rules.mechanic(mechanic_id) else {
+                return Err(MechanicError::UnknownMechanic {
+                    mechanic: mechanic_id.clone(),
+                }
+                .into());
+            };
+            if def.is_ambiguous_power(power_id) {
+                return Err(MechanicError::AmbiguousPower {
+                    mechanic: mechanic_id.clone(),
+                    power: power_id.clone(),
+                }
+                .into());
+            }
+            if def.power(power_id).is_none() {
+                return Err(MechanicError::UnknownPower {
+                    mechanic: mechanic_id.clone(),
+                    power: power_id.clone(),
+                }
+                .into());
+            }
+            Ok(())
+        }
+        UnsupportedGovernment(_) => Err(crate::GovernmentReformBlock::CompanionUnsupported.into()),
+        InvalidGovernmentEffect(_) => Err(crate::GovernmentReformBlock::InvalidEffect.into()),
+        Unsupported => Err(crate::GovernmentReformBlock::CompanionUnsupported.into()),
+        UnsupportedNamed(_) => Err(crate::GovernmentReformBlock::CompanionUnsupported.into()),
+        Scope(_, body) => {
+            for effect in body {
+                preflight_effect(catalog, effect)?;
+            }
+            Ok(())
+        }
+        If {
+            branches,
+            otherwise,
+        } => {
+            for (limit, body) in branches {
+                preflight_trigger(catalog, limit)?;
+                for effect in body {
+                    preflight_effect(catalog, effect)?;
+                }
+            }
+            for effect in otherwise {
+                preflight_effect(catalog, effect)?;
+            }
+            Ok(())
+        }
+        Random { body, .. } => {
+            for effect in body {
+                preflight_effect(catalog, effect)?;
+            }
+            Ok(())
+        }
+        RandomList(items) => {
+            for (weights, body) in items {
+                for factor in &weights.modifiers {
+                    preflight_trigger(catalog, &factor.trigger)?;
+                }
+                for effect in body {
+                    preflight_effect(catalog, effect)?;
+                }
+            }
+            Ok(())
+        }
+        GeoEffect { limit, body, .. }
+        | EveryProvince { limit, body }
+        | EveryOwnedProvince { limit, body }
+        | RandomOwnedProvince { limit, body }
+        | EveryCountry { limit, body }
+        | RandomCountry { limit, body }
+        | EveryNeighborCountry { limit, body }
+        | EveryNeighborProvince { limit, body }
+        | EverySubjectCountry { limit, body }
+        | EveryElector { limit, body } => {
+            preflight_trigger(catalog, limit)?;
+            for effect in body {
+                preflight_effect(catalog, effect)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// 进入含政府机制写入的事务前，递归核对未支持伴随写与缺定义。
+pub(crate) fn government_tree_preflight(catalog: &ScriptCatalog, effects: &[EffectStmt]) -> Result {
+    if !effects_have_government_write(effects) {
+        return Ok(());
+    }
+    for effect in effects {
+        preflight_effect(catalog, effect)?;
+    }
+    Ok(())
+}
+
 struct Runner<'a> {
     world: &'a mut World,
     date: GameDate,
@@ -87,6 +251,7 @@ struct Runner<'a> {
     government_removal_stack: Vec<String>,
     government_action_executed: bool,
     unsupported_government_action: bool,
+    mechanic_endpoint_stack: Vec<(String, String, String, PowerEdge)>,
 }
 
 impl Runner<'_> {
@@ -122,6 +287,7 @@ impl Runner<'_> {
             government_removal_stack: Vec::new(),
             government_action_executed: false,
             unsupported_government_action: false,
+            mechanic_endpoint_stack: Vec::new(),
         };
         action(&mut runner)?;
         *self.world = next;
@@ -159,6 +325,89 @@ impl Runner<'_> {
         Ok(())
     }
 
+    fn run_mechanic_endpoint(
+        &mut self,
+        tag: &str,
+        mechanic_id: &str,
+        power_id: &str,
+        edge: PowerEdge,
+        depth: u8,
+    ) -> Result {
+        if self.world.country(tag).is_none() {
+            return Err(MechanicError::Inactive {
+                mechanic: mechanic_id.to_owned(),
+                power: power_id.to_owned(),
+            }
+            .into());
+        }
+        let effects = {
+            let catalog = self.world.script_catalog.clone();
+            let power = catalog
+                .government_rules
+                .mechanic(mechanic_id)
+                .and_then(|def| def.power(power_id))
+                .ok_or_else(|| MechanicError::UnknownPower {
+                    mechanic: mechanic_id.to_owned(),
+                    power: power_id.to_owned(),
+                })?;
+            match edge {
+                PowerEdge::Max => power.on_max_reached.clone(),
+                PowerEdge::Min => power.on_min_reached.clone(),
+            }
+        };
+        if effects.is_empty() {
+            return Ok(());
+        }
+        let key = (
+            tag.to_owned(),
+            mechanic_id.to_owned(),
+            power_id.to_owned(),
+            edge,
+        );
+        if self.mechanic_endpoint_stack.contains(&key) {
+            return Err(MechanicError::Cycle {
+                mechanic: mechanic_id.to_owned(),
+                power: power_id.to_owned(),
+            }
+            .into());
+        }
+        self.mechanic_endpoint_stack.push(key.clone());
+        let mut context = ScopeContext::country(tag);
+        let result = self.run(&mut context, &effects, depth);
+        if self.mechanic_endpoint_stack.last() == Some(&key) {
+            self.mechanic_endpoint_stack.pop();
+        }
+        self.clear_script_caches();
+        result
+    }
+
+    fn apply_power_change_with_endpoints(
+        &mut self,
+        tag: &str,
+        mechanic_id: &str,
+        power_id: &str,
+        change: PowerChange,
+        depth: u8,
+    ) -> Result<PowerChangeOutcome> {
+        let date = self.date;
+        let humans = self.humans;
+        let outcome = self.world.apply_government_power_change_raw(
+            tag,
+            mechanic_id,
+            power_id,
+            change,
+            date,
+            humans,
+        )?;
+        if outcome.changed {
+            self.clear_script_caches();
+            if let Some(edge) = outcome.edge {
+                self.run_mechanic_endpoint(tag, mechanic_id, power_id, edge, depth)?;
+            }
+        }
+        Ok(outcome)
+    }
+
     fn reconcile_estates(&mut self, c: &mut ScopeContext, tag: &str, depth: u8) -> Result {
         let plan = self
             .world
@@ -179,6 +428,7 @@ impl Runner<'_> {
         depth: u8,
     ) -> Result {
         self.reconcile_estates(c, tag, depth)?;
+        self.world.invalidate_government_mechanic_scope(tag);
         self.world.converge_government_absolutism(tag);
         self.world
             .verify_government_invariants(tag)
@@ -520,6 +770,8 @@ impl Runner<'_> {
         if depth > MAX_SCOPE_DEPTH {
             return Err(ScriptError::StepLimit);
         }
+        government_tree_preflight(&self.world.script_catalog, body)?;
+        let strict_government = effects_have_government_write(body);
         for stmt in body {
             self.step()?;
             match stmt {
@@ -913,10 +1165,23 @@ impl Runner<'_> {
                     branches,
                     otherwise,
                 } => {
-                    let chosen = branches
-                        .iter()
-                        .find(|(limit, _)| self.eval().eval_bool(c, limit))
-                        .map_or(otherwise, |(_, b)| b);
+                    let mut chosen = None;
+                    for (limit, branch) in branches {
+                        match self.eval().eval_tri(c, limit) {
+                            TriBool::True => {
+                                chosen = Some(branch);
+                                break;
+                            }
+                            TriBool::False => {}
+                            TriBool::Unknown if strict_government => {
+                                return Err(ScriptError::Mechanic(
+                                    MechanicBlock::UnsupportedTrigger,
+                                ));
+                            }
+                            TriBool::Unknown => {}
+                        }
+                    }
+                    let chosen = chosen.unwrap_or(otherwise);
                     self.run(c, chosen, depth + 1)?
                 }
                 Random { chance_milli, body } => {
@@ -1003,8 +1268,15 @@ impl Runner<'_> {
                     for target in candidates {
                         self.step()?;
                         let n = c.enter(target).ok_or(ScriptError::StepLimit)?;
-                        if self.eval().eval_bool(&n, limit) {
-                            targets.push(n.current);
+                        match self.eval().eval_tri(&n, limit) {
+                            TriBool::True => targets.push(n.current),
+                            TriBool::False => {}
+                            TriBool::Unknown if strict_government => {
+                                return Err(ScriptError::Mechanic(
+                                    MechanicBlock::UnsupportedTrigger,
+                                ));
+                            }
+                            TriBool::Unknown => {}
                         }
                     }
                     if matches!(stmt, RandomOwnedProvince { .. } | RandomCountry { .. })
@@ -1120,6 +1392,33 @@ impl Runner<'_> {
                     }
                     self.government_action_executed = true;
                 }
+                GovernmentPowerChange {
+                    mechanic_id,
+                    power_id,
+                    change,
+                } => {
+                    self.ensure_no_unsupported_companion()?;
+                    let Some(tag) = c.current.country().map(str::to_owned) else {
+                        return Err(MechanicError::InvalidScope.into());
+                    };
+                    self.apply_power_change_with_endpoints(
+                        &tag,
+                        mechanic_id,
+                        power_id,
+                        *change,
+                        depth,
+                    )?;
+                    self.clear_script_caches();
+                    self.government_action_executed = true;
+                }
+                AddLocalAutonomyNoAuthorityEffect(delta) => {
+                    let Some(id) = c.current.province() else {
+                        return Err(MechanicError::InvalidScope.into());
+                    };
+                    if self.world.adjust_local_autonomy_no_authority(id, *delta) {
+                        self.clear_script_caches();
+                    }
+                }
                 InvalidGovernmentEffect(_) => {
                     return Err(ScriptError::from(
                         crate::GovernmentReformBlock::InvalidEffect,
@@ -1145,9 +1444,15 @@ impl Runner<'_> {
     }
 
     fn enact(&mut self, t: &str, d: &DecisionDef) -> Result {
-        if !self.eval().decision_status(t, d).1 {
+        let visible = self.world.country(t).is_some()
+            && self
+                .eval()
+                .eval_bool(&ScopeContext::country(t), &d.potential);
+        let allowed = visible && self.eval().eval_bool(&ScopeContext::country(t), &d.allow);
+        if !allowed {
             return Err(ScriptError::Unavailable);
         }
+        government_tree_preflight(&self.world.script_catalog, &d.effect)?;
         self.run(&mut ScopeContext::country(t), &d.effect, 0)?;
         self.world
             .script_state
@@ -1221,6 +1526,26 @@ impl Runner<'_> {
             if let Some(&i) = self.eval().legal_options(&p).first() {
                 return self.choose(&p, d, i);
             }
+            return self.run(&mut c, &d.after, 0);
+        }
+        let context = p.context();
+        let only_unexecutable_options = self.eval().legal_options(&p).is_empty()
+            && d.options.iter().any(|option| {
+                self.eval().eval_bool(&context, &option.trigger)
+                    && (government_tree_preflight(&self.world.script_catalog, &option.effect)
+                        .is_err()
+                        || government_tree_preflight(&self.world.script_catalog, &d.after).is_err())
+            });
+        if only_unexecutable_options {
+            self.world.push_government_diagnostic(
+                tag,
+                self.date,
+                "mechanic.option_unsupported",
+                format!(
+                    "event `{}` has no executable option; option selection withheld",
+                    d.id
+                ),
+            );
             return self.run(&mut c, &d.after, 0);
         }
         self.world.script_state.pending_events.push(p);
@@ -1505,6 +1830,7 @@ impl World {
             government_removal_stack: Vec::new(),
             government_action_executed: false,
             unsupported_government_action: false,
+            mechanic_endpoint_stack: Vec::new(),
         }
         .day(monthly)
     }
@@ -1533,6 +1859,7 @@ impl World {
             government_removal_stack: Vec::new(),
             government_action_executed: false,
             unsupported_government_action: false,
+            mechanic_endpoint_stack: Vec::new(),
         }
         .attempt(|r| {
             prepare(r.world);
@@ -1577,6 +1904,7 @@ impl World {
             government_removal_stack: Vec::new(),
             government_action_executed: false,
             unsupported_government_action: false,
+            mechanic_endpoint_stack: Vec::new(),
         }
         .attempt(|r| r.fire(def, tag, None, None, Default::default(), false));
     }
@@ -1599,6 +1927,7 @@ impl World {
             government_removal_stack: Vec::new(),
             government_action_executed: false,
             unsupported_government_action: false,
+            mechanic_endpoint_stack: Vec::new(),
         }
         .attempt(|r| r.run(&mut context, effects, 0));
     }
@@ -1622,6 +1951,7 @@ impl World {
             government_removal_stack: Vec::new(),
             government_action_executed: false,
             unsupported_government_action: false,
+            mechanic_endpoint_stack: Vec::new(),
         }
         .attempt(|r| r.fire(def, tag, province, None, Default::default(), true))
     }
@@ -1648,6 +1978,7 @@ impl World {
             government_removal_stack: Vec::new(),
             government_action_executed: false,
             unsupported_government_action: false,
+            mechanic_endpoint_stack: Vec::new(),
         };
         match command {
             Command::CompleteMission {
@@ -1734,4 +2065,73 @@ impl World {
         }
         Ok(CommandOutcome::Applied)
     }
+}
+
+impl World {
+    /// 权威资源写入原语：覆盖脚本效果与内部支付，统一回滚并执行端点回调。
+    #[allow(clippy::too_many_arguments)]
+    pub fn change_government_power(
+        &mut self,
+        tag: &str,
+        mechanic_id: &str,
+        power_id: &str,
+        change: PowerChange,
+        date: GameDate,
+        humans: Option<&[&str]>,
+        sink: Option<&mut EventSink>,
+    ) -> Result<PowerChangeOutcome> {
+        let mut runner = Runner {
+            world: self,
+            date,
+            humans,
+            sink,
+            remaining: MAX_EFFECT_STEPS,
+            income: IncomeCache::default(),
+            cache: Some(EvaluationCache::default()),
+            government_removal_stack: Vec::new(),
+            government_action_executed: false,
+            unsupported_government_action: false,
+            mechanic_endpoint_stack: Vec::new(),
+        };
+        let mut outcome = None;
+        runner.attempt(|r| {
+            let result =
+                r.apply_power_change_with_endpoints(tag, mechanic_id, power_id, change, 0)?;
+            outcome = Some(result);
+            Ok(())
+        })?;
+        outcome.ok_or(ScriptError::Unavailable)
+    }
+}
+
+/// 月结计划中含端点的国家整组通过 Runner::attempt 提交；失败时回滚整国资源与暂存事件。
+pub(crate) fn settle_monthly_mechanic_plan_with_endpoints(
+    world: &mut World,
+    date: GameDate,
+    humans: Option<&[&str]>,
+    sink: Option<&mut EventSink>,
+    tag: &str,
+    writes: &[crate::world::PlannedPowerWrite],
+    endpoints: &[(String, String, PowerEdge)],
+) -> Result<()> {
+    let mut runner = Runner {
+        world,
+        date,
+        humans,
+        sink,
+        remaining: MAX_EFFECT_STEPS,
+        income: IncomeCache::default(),
+        cache: Some(EvaluationCache::default()),
+        government_removal_stack: Vec::new(),
+        government_action_executed: false,
+        unsupported_government_action: false,
+        mechanic_endpoint_stack: Vec::new(),
+    };
+    runner.attempt(|r| {
+        r.world.install_monthly_plan(tag, writes);
+        for (mechanic_id, power_id, edge) in endpoints {
+            r.run_mechanic_endpoint(tag, mechanic_id, power_id, *edge, 0)?;
+        }
+        Ok(())
+    })
 }

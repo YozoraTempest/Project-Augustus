@@ -75,9 +75,12 @@ pub use government::{
     REFORM_PROGRESS_REMAINDER_DENOMINATOR, default_base_rank, default_government_history,
     effective_rank_for, replay_government_history,
 };
+pub(crate) use mechanics::PlannedPowerWrite;
 pub use mechanics::{
-    GovernmentMechanicState, MechanicStateError, POWER_MICRO_PER_MILLI, POWER_REMAINDER_LIMIT,
-    PowerBalance, validate_mechanic_state,
+    GovernmentInteractionQuote, GovernmentMechanicState, MechanicBlock, MechanicError,
+    MechanicStateError, POWER_MICRO_PER_MILLI, POWER_REMAINDER_LIMIT, PowerBalance,
+    PowerBalanceView, PowerChange, PowerChangeOutcome, PowerEdge, PowerMonthlyBreakdown,
+    PowerMonthlySource, RULER_MONTHLY_MICRO_PER_SKILL, validate_mechanic_state,
 };
 pub use peace_ai::{
     GovernmentAiCandidateTrace, GovernmentAiTrace, PeaceAiAction, PeaceAiDecision, PeaceAiTrace,
@@ -218,6 +221,8 @@ pub struct World {
     /// 奇观所在省份的国家 `garrison_size`，千分比。上限由它和当前所有者现算，不写入存档。
     monument_garrison_permille: Shared<BTreeMap<u32, i32>>,
     pub(crate) change_log: WorldChangeLog,
+    /// 开局历史中因需要玩家席位而无法装配、需由权威席位边界处理的机制相关国家。
+    history_requires_seat: BTreeSet<String>,
     visibility: visibility::FogOfWar,
     // Texture refreshes and change-log readers consume the same change independently.
     control_changed: bool,
@@ -504,6 +509,7 @@ impl World {
             province_regions: Shared::default(),
             monument_garrison_permille: monument_garrison_permille.into(),
             change_log: WorldChangeLog::default(),
+            history_requires_seat: BTreeSet::new(),
             visibility: visibility::FogOfWar::default(),
             control_changed: false,
             shadow_target: None,
@@ -620,6 +626,8 @@ impl World {
                         crate::ModifierValue::Flat(rules.demote_local_unrest),
                     )]),
                     power_values: Vec::new(),
+                    unsupported_keys: Vec::new(),
+                    invalid_keys: Vec::new(),
                 },
             );
         self.culture_rules = rules.into();
@@ -780,6 +788,11 @@ impl World {
         self.countries.get(tag)
     }
 
+    /// 开局历史中因 `ai = no` 等席位条件被阻断、尚未补发的机制相关国家。
+    pub fn history_requires_seat(&self) -> &BTreeSet<String> {
+        &self.history_requires_seat
+    }
+
     pub(crate) fn country_rate(&self, tag: &str, key: ModifierKey) -> i64 {
         self.country_modifier_breakdown(tag, key)
             .map_or(0, |m| m.permille_total)
@@ -924,6 +937,7 @@ impl World {
         self.collect_papal_modifiers(tag, key, modifiers);
         self.collect_estate_modifiers(tag, key, modifiers);
         self.collect_government_modifiers(tag, key, modifiers);
+        self.collect_mechanic_modifiers(tag, key, modifiers);
         self.collect_age_modifiers(tag, key, modifiers);
         self.collect_timed_country_modifiers(tag, key, modifiers);
         self.collect_institution_modifiers(tag, key, modifiers);

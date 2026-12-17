@@ -178,13 +178,16 @@ pub(super) fn compile(
     out: &mut ScriptCatalog,
     rules: &GovernmentRules,
 ) {
-    let (values, power_values, _) = c.modifiers_with_power_values(f, rules);
+    let (values, power_values, unsupported_keys, invalid_keys) =
+        c.modifiers_with_power_values(f, rules);
     out.modifiers.insert(
         f.key.clone(),
         ModifierDef {
             id: f.key.clone(),
             values: values.into_iter().collect(),
             power_values,
+            unsupported_keys,
+            invalid_keys,
         },
     );
 }

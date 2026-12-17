@@ -148,8 +148,10 @@ pub use world::{
     effective_rank_for, replay_government_history,
 };
 pub use world::{
-    GovernmentMechanicState, MechanicStateError, POWER_MICRO_PER_MILLI, POWER_REMAINDER_LIMIT,
-    PowerBalance, validate_mechanic_state,
+    GovernmentInteractionQuote, GovernmentMechanicState, MechanicBlock, MechanicError,
+    MechanicStateError, POWER_MICRO_PER_MILLI, POWER_REMAINDER_LIMIT, PowerBalance,
+    PowerBalanceView, PowerChange, PowerChangeOutcome, PowerEdge, PowerMonthlyBreakdown,
+    PowerMonthlySource, RULER_MONTHLY_MICRO_PER_SKILL, validate_mechanic_state,
 };
 pub use world::{
     Idea, IdeaEffect, IdeaError, IdeaGroup, IdeaGroupProgress, IdeaQuote, IdeaRules,
