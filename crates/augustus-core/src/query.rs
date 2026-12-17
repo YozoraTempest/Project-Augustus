@@ -6,6 +6,7 @@
 mod ages;
 mod disasters;
 mod estates;
+mod faith;
 mod government;
 mod hre;
 mod naval;
@@ -13,6 +14,8 @@ mod papacy;
 pub use ages::*;
 pub use disasters::*;
 pub use estates::*;
+pub use faith::*;
+pub(crate) use faith::{build_faith_resources, build_faith_resources_summary};
 pub use government::*;
 pub(crate) use government::{build_government_mechanics, build_government_mechanics_summary};
 pub use hre::*;
@@ -62,6 +65,7 @@ pub enum QueryRequest {
     AgesOverview,
     DisastersOverview,
     EstatesOverview,
+    FaithResources,
     GovernmentOverview,
     GovernmentSummary,
     GovernmentMechanics,
@@ -107,6 +111,7 @@ pub enum QueryResponse {
     AgesOverview(AgesOverview),
     DisastersOverview(DisastersOverview),
     EstatesOverview(EstatesOverview),
+    FaithResources(Box<FaithResourcesView>),
     GovernmentOverview(Box<GovernmentOverview>),
     GovernmentSummary(Box<GovernmentSummary>),
     GovernmentMechanics(Box<GovernmentMechanicsView>),
@@ -247,6 +252,9 @@ impl View<'_> {
             }
             QueryRequest::EstatesOverview => {
                 QueryResponse::EstatesOverview(self.estates_overview(self.actor()?))
+            }
+            QueryRequest::FaithResources => {
+                QueryResponse::FaithResources(Box::new(self.faith_resources(self.actor()?)))
             }
             QueryRequest::GovernmentOverview => {
                 QueryResponse::GovernmentOverview(Box::new(self.government_overview(self.actor()?)))

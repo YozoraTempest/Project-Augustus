@@ -315,6 +315,11 @@ impl SessionRead<'_> {
         {
             data["government_mechanics"] = summary;
         }
+        if let Some(summary) =
+            report::faith_resources_report(self.world, tag, self.player == Some(tag))
+        {
+            data["faith_resources"] = summary;
+        }
         for branch in crate::TECHNOLOGY_BRANCHES {
             if let Ok(quote) =
                 self.world
@@ -485,6 +490,19 @@ impl SessionRead<'_> {
                 );
                 serde_json::to_value(view).map_err(|error| Failure::new("query.serialize", error))
             }
+            "faith_resources" => {
+                if let Some(key) = values.keys().next() {
+                    return Err(Failure::new(
+                        "query.invalid_argument",
+                        format!("Invalid argument: {key}"),
+                    ));
+                }
+                let player = self.player()?;
+                let humans = [player];
+                let view =
+                    crate::query::build_faith_resources(world, player, date, Some(&humans), false);
+                serde_json::to_value(view).map_err(|error| Failure::new("query.serialize", error))
+            }
             "clock" => Ok(report::clock_report(self.simulation)),
             "country" => self.country(&tag()?),
             "province" => {
@@ -521,26 +539,37 @@ impl SessionRead<'_> {
             "modifiers" => {
                 let key: ModifierKey = args.required("key")?;
                 match args.optional("province_id")? {
-                    Some(id) => world
-                        .province_modifier_breakdown(id, key)
-                        .map(|value| json!(value))
-                        .ok_or_else(|| {
+                    Some(id) => {
+                        let province = world.province(id).ok_or_else(|| {
                             Failure::new(
                                 "query.unknown_province",
                                 format!("Unknown province: {id}"),
                             )
-                        }),
+                        })?;
+                        let own = self
+                            .player
+                            .is_some_and(|player| province.owner.as_deref() == Some(player));
+                        let breakdown =
+                            world.province_modifier_breakdown(id, key).ok_or_else(|| {
+                                Failure::new(
+                                    "query.unknown_province",
+                                    format!("Unknown province: {id}"),
+                                )
+                            })?;
+                        modifier_breakdown_value(key, breakdown, !own)
+                    }
                     None => {
                         let country = tag()?;
-                        world
+                        let own = self.player == Some(country.as_str());
+                        let breakdown = world
                             .country_modifier_breakdown(&country, key)
-                            .map(|value| json!(value))
                             .ok_or_else(|| {
                                 Failure::new(
                                     "query.unknown_country",
                                     format!("Unknown country: {country}"),
                                 )
-                            })
+                            })?;
+                        modifier_breakdown_value(key, breakdown, !own)
                     }
                 }
             }
@@ -601,4 +630,36 @@ fn current_player(player: Option<&str>) -> Result<&str> {
             "Select a player country to perform this action",
         )
     })
+}
+
+/// 非本人视角不暴露私有来源明细：先剔除私有来源，再由允许条目重新累计小计，
+/// 不返回包含私有贡献的合计，也不以被删除条目的计数暴露对方是否持有焦点。
+fn modifier_breakdown_value(
+    key: ModifierKey,
+    breakdown: crate::ModifierBreakdown,
+    restricted: bool,
+) -> Result {
+    let value = if restricted {
+        let mut accumulator = crate::ModifierAccumulator::new(key);
+        for entry in breakdown.entries {
+            if !matches!(
+                entry.source,
+                crate::ModifierSource::FaithResource { .. }
+                    | crate::ModifierSource::FervorFocus { .. }
+                    | crate::ModifierSource::GovernmentPower { .. }
+            ) {
+                accumulator.push(entry);
+            }
+        }
+        let mut value = serde_json::to_value(accumulator.finish())
+            .map_err(|error| Failure::new("query.serialize", error))?;
+        value["restricted"] = json!(true);
+        value
+    } else {
+        let mut value = serde_json::to_value(&breakdown)
+            .map_err(|error| Failure::new("query.serialize", error))?;
+        value["restricted"] = json!(false);
+        value
+    };
+    Ok(value)
 }
