@@ -1429,12 +1429,18 @@ gamma_reform = {
 }
 "#;
 
+const DECLARATION_MECHANIC_DEFS: &str = r#"
+drill_mechanic = { available = { always = yes } }
+levy_mechanic = { available = { always = yes } }
+senate_mechanic = { available = { always = yes } }
+"#;
+
 const DECLARATION_RANKS: &str = r#"
 2 = { diplomats = 2 governing_capacity = 123 }
 3 = { diplomats = 2 governing_capacity = 456 max_absolutism = 5 free_leader_pool = 1 }
 "#;
 
-const DECLARATION_FILES: [(&str, &str); 6] = [
+const DECLARATION_FILES: [(&str, &str); 7] = [
     ("common/governments/01_orders.txt", DECLARATION_GOVERNMENTS),
     (
         "common/government_reforms/01_defaults.txt",
@@ -1456,6 +1462,10 @@ const DECLARATION_FILES: [(&str, &str); 6] = [
         "common/government_ranks/00_government_ranks.txt",
         DECLARATION_RANKS,
     ),
+    (
+        "common/government_mechanics/00_abilities.txt",
+        DECLARATION_MECHANIC_DEFS,
+    ),
 ];
 
 #[test]
@@ -1468,6 +1478,19 @@ fn government_declarations_preserve_arrays_groups_and_dlc_overrides() {
     assert_eq!(rules.reforms.len(), 13);
     assert_eq!(report.declarations, 14);
     assert!(report.issues.is_empty());
+    assert_eq!(rules.mechanics.len(), 3);
+    assert_eq!(report.mechanic_declarations, 3);
+    assert_eq!(report.mechanic_references.len(), 3);
+    assert_eq!(report.mechanic_reference_counts["drill_mechanic"], 1);
+    assert_eq!(report.mechanic_reference_counts["levy_mechanic"], 1);
+    assert_eq!(report.mechanic_reference_counts["senate_mechanic"], 1);
+    assert!(
+        report
+            .mechanic_references
+            .iter()
+            .all(|reference| reference.defined)
+    );
+    assert!(rules.mechanic("drill_mechanic").unwrap().declared_available);
     assert_eq!(rules.pre_dharma_mapping.len(), 2);
     let known_attributes = rules.known_custom_attributes();
     assert!(known_attributes.contains("shared_attr"));
@@ -1832,6 +1855,49 @@ pre_dharma_mapping = {
                 "common/government_ranks/00_ranks.txt",
                 "not_a_rank = { diplomats = 1 }",
             ),
+            (
+                "common/government_mechanics/02_broken.txt",
+                r#"
+broken_mechanic = {
+    available = { always = yes }
+    powers = {
+        base_power = { max = 100 }
+        dup_power = { max = 100 }
+        dup_power = { max = 150 }
+        no_max = { base_monthly_growth = 1 }
+    }
+    interactions = {
+        broken_action = {
+            cost_type = missing_power
+            cost = 10
+            cooldown_years = 0
+            trigger = { }
+            effect = { add_stability = 1 }
+        }
+        only_cost = {
+            cost = 5
+            cooldown_years = 0
+            trigger = { }
+            effect = { add_stability = 1 }
+        }
+        dup_action = {
+            cost_type = base_power
+            cost = 10
+            cooldown_years = 0
+            trigger = { }
+            effect = { add_stability = 1 }
+        }
+        dup_action = {
+            cost_type = base_power
+            cost = 20
+            cooldown_years = 0
+            trigger = { }
+            effect = { add_stability = 1 }
+        }
+    }
+}
+"#,
+            ),
         ],
         &[],
     );
@@ -1898,6 +1964,34 @@ pre_dharma_mapping = {
     ));
     assert!(has_issue(GovernmentAssemblyIssue::InvalidRank {
         rank: "not_a_rank".into(),
+    }));
+    assert!(has_issue(GovernmentAssemblyIssue::DuplicateMechanicPower {
+        mechanic: "broken_mechanic".into(),
+        power: "dup_power".into(),
+    }));
+    assert!(has_issue(
+        GovernmentAssemblyIssue::DuplicateMechanicInteraction {
+            mechanic: "broken_mechanic".into(),
+            interaction: "dup_action".into(),
+        }
+    ));
+    assert!(has_issue(
+        GovernmentAssemblyIssue::MissingMechanicPowerReference {
+            mechanic: "broken_mechanic".into(),
+            interaction: "broken_action".into(),
+            power: "missing_power".into(),
+        }
+    ));
+    assert!(has_issue(
+        GovernmentAssemblyIssue::MissingMechanicCostType {
+            mechanic: "broken_mechanic".into(),
+            interaction: "only_cost".into(),
+        }
+    ));
+    assert!(has_issue(GovernmentAssemblyIssue::InvalidMechanicPower {
+        mechanic: "broken_mechanic".into(),
+        power: "no_max".into(),
+        reason: augustus_core::MechanicIssueReason::MissingMax,
     }));
     assert_eq!(rules.governments.len(), 2);
     assert!(rules.reforms.contains_key("dup_reform"));
@@ -1981,7 +2075,26 @@ parliament_reform = {
             (
                 "common/government_mechanics/01_journey.txt",
                 r#"
-open_mechanic = { available = { always = yes } }
+open_mechanic = {
+    available = { always = yes }
+    powers = {
+        open_power = {
+            max = 100
+            base_monthly_growth = 0.5
+            monarch_power = adm
+        }
+    }
+    interactions = {
+        open_action = {
+            cost_type = open_power
+            cost = 10
+            cooldown_years = 0
+            trigger = { }
+            effect = { set_country_flag = opened }
+            ai_chance = { }
+        }
+    }
+}
 test_mechanic = { available = { has_dlc = "Domination" } }
 unknown_mechanic = { available = { some_unknown_trigger = yes } }
 missing_available_mechanic = { powers = { } }
@@ -2109,6 +2222,36 @@ country_event = {
     assert_eq!(rules.mechanics.len(), 4);
     assert!(rules.mechanics["open_mechanic"].declared_available);
     assert!(!rules.mechanics["missing_available_mechanic"].declared_available);
+    let open_mechanic = rules.mechanic("open_mechanic").unwrap();
+    let open_power = open_mechanic.power("open_power").unwrap();
+    assert_eq!(open_power.max, 100_000);
+    assert_eq!(open_power.base_monthly_growth, Some(500_000));
+    assert_eq!(
+        open_power.monarch_power,
+        Some(augustus_core::MonarchPowerKind::Adm)
+    );
+    let open_action = open_mechanic.interaction("open_action").unwrap();
+    assert_eq!(open_action.cost_type.as_deref(), Some("open_power"));
+    assert_eq!(open_action.cost, Some(10_000));
+    assert_eq!(open_action.cooldown_years, Some(0));
+    assert!(open_action.ai_empty);
+    assert!(open_action.ai_chance.is_none());
+    assert!(catalog.mechanic_support("open_mechanic").supported);
+    assert!(
+        catalog
+            .interaction_support("open_mechanic", "open_action")
+            .supported
+    );
+    assert_eq!(
+        rules.mechanic_support("unknown_mechanic").first_block,
+        Some(augustus_core::SupportGapCode::UnsupportedTrigger)
+    );
+    assert_eq!(
+        rules
+            .mechanic_support("missing_available_mechanic")
+            .first_block,
+        Some(augustus_core::SupportGapCode::UnknownGate)
+    );
     assert!(rules.hook_support["alpha_reform"].effect_supported);
     assert!(
         rules.hook_support["hidden_hook_reform"]
@@ -2264,4 +2407,2652 @@ country_event = {
         ScriptDiagnostic::InvalidValue { key, value, .. }
             if key == "change_reform_progress_effect" && value == "$SIGN$"
     )));
+}
+
+#[test]
+fn mechanic_override_replaces_whole_definition_and_keeps_siblings() {
+    use augustus_core::{GovernmentAssemblyIssue, PowerModifierValueKind, SupportGapCode};
+    let (catalog, diagnostics) = declaration_catalog(
+        &[
+            (
+                "common/government_mechanics/01_first.txt",
+                r#"
+shared_mechanic = {
+    alert_icon_gfx = GFX_old
+    alert_icon_index = 1
+    available = { always = yes }
+    powers = {
+        old_power = { max = 100 }
+    }
+    interactions = {
+        old_action = {
+            cost_type = old_power
+            cost = 10
+            cooldown_years = 0
+            trigger = { }
+            effect = { add_stability = 1 }
+        }
+    }
+}
+other_mechanic = {
+    available = { always = yes }
+    powers = { other_power = { max = 100 } }
+}
+stale_mechanic = {
+    available = { always = yes }
+    powers = { bad = { base_monthly_growth = 1 } }
+}
+"#,
+            ),
+            (
+                "common/government_mechanics/02_second.txt",
+                r#"
+shared_mechanic = {
+    alert_icon_gfx = GFX_new
+    alert_icon_index = 2
+    available = { always = yes }
+    powers = {
+        new_power = { max = 150 base_monthly_growth = 0 }
+        boost_shared = { max = 100 }
+    }
+    interactions = {
+        new_action = {
+            cost_type = new_power
+            cost = 20
+            cooldown_years = 1
+            trigger = { }
+            effect = { add_stability = 1 }
+        }
+        stale_action = {
+            cost_type = old_power
+            cost = 10
+            cooldown_years = 0
+            trigger = { }
+            effect = { add_stability = 1 }
+        }
+    }
+}
+stale_mechanic = {
+    available = { always = yes }
+    powers = { good = { max = 100 } }
+}
+another_mechanic = {
+    available = { always = yes }
+    powers = { shared_power = { max = 100 } }
+    interactions = {
+        boost_militarization = {
+            cost_type = shared_power
+            cost = 10
+            cooldown_years = 0
+            trigger = { }
+            effect = { add_stability = 1 }
+        }
+    }
+}
+third_mechanic = {
+    available = { always = yes }
+    powers = { shared_power = { max = 150 } }
+    interactions = {
+        boost_militarization = {
+            cost_type = shared_power
+            cost = 20
+            cooldown_years = 0
+            trigger = { }
+            effect = { add_stability = 1 }
+        }
+    }
+}
+"#,
+            ),
+        ],
+        &[],
+    );
+    let rules = &catalog.government_rules;
+    let report = &catalog.government_report;
+    assert_eq!(rules.mechanics.len(), 5);
+    assert_eq!(report.mechanic_declarations, 7);
+    assert_eq!(report.duplicate_mechanic_declarations.len(), 2);
+    let shared_duplicate = &report.duplicate_mechanic_declarations[0];
+    assert_eq!(shared_duplicate.id, "shared_mechanic");
+    assert!(shared_duplicate.previous.path.ends_with("01_first.txt"));
+    assert_eq!(shared_duplicate.previous.ordinal, 1);
+    assert!(shared_duplicate.replacement.path.ends_with("02_second.txt"));
+    assert_eq!(shared_duplicate.replacement.ordinal, 4);
+    assert_eq!(
+        report.mechanic_sources["shared_mechanic"],
+        shared_duplicate.replacement
+    );
+
+    let shared = rules.mechanic("shared_mechanic").unwrap();
+    assert_eq!(shared.alert_icon_gfx.as_deref(), Some("GFX_new"));
+    assert_eq!(shared.alert_icon_index, Some(2));
+    assert_eq!(
+        shared
+            .powers
+            .iter()
+            .map(|p| p.id.as_str())
+            .collect::<Vec<_>>(),
+        ["new_power", "boost_shared"]
+    );
+    assert!(shared.power("old_power").is_none());
+    assert!(shared.interaction("old_action").is_none());
+    assert_eq!(
+        shared
+            .interactions
+            .iter()
+            .map(|i| i.id.as_str())
+            .collect::<Vec<_>>(),
+        ["new_action", "stale_action"]
+    );
+    assert_eq!(shared.power("new_power").unwrap().max, 150_000);
+    assert_eq!(
+        shared.power("new_power").unwrap().base_monthly_growth,
+        Some(0)
+    );
+    assert!(
+        rules
+            .mechanic("other_mechanic")
+            .unwrap()
+            .power("other_power")
+            .is_some()
+    );
+
+    let stale = rules.mechanic("stale_mechanic").unwrap();
+    assert!(stale.power("bad").is_none());
+    assert!(stale.power("good").is_some());
+    assert!(!report.issues.iter().any(|issue| matches!(
+        issue,
+        GovernmentAssemblyIssue::InvalidMechanicPower { power, .. } if power == "bad"
+    )));
+
+    let another = rules.mechanic("another_mechanic").unwrap();
+    let third = rules.mechanic("third_mechanic").unwrap();
+    assert_eq!(another.power("shared_power").unwrap().max, 100_000);
+    assert_eq!(third.power("shared_power").unwrap().max, 150_000);
+    assert!(another.interaction("boost_militarization").is_some());
+    assert!(third.interaction("boost_militarization").is_some());
+    assert!(!report.issues.iter().any(|issue| matches!(
+        issue,
+        GovernmentAssemblyIssue::DuplicateMechanicInteraction { interaction, .. }
+            if interaction == "boost_militarization"
+    )));
+    assert_eq!(
+        rules.resolve_generated_power_key("monthly_new_power"),
+        Some(augustus_core::GeneratedPowerModifierKey {
+            power_id: "new_power".into(),
+            kind: PowerModifierValueKind::Monthly,
+        })
+    );
+    assert_eq!(
+        rules.resolve_generated_power_key("new_power_gain_modifier"),
+        Some(augustus_core::GeneratedPowerModifierKey {
+            power_id: "new_power".into(),
+            kind: PowerModifierValueKind::Gain,
+        })
+    );
+    assert!(
+        rules
+            .resolve_generated_power_key("monthly_shared_power")
+            .is_none()
+    );
+    assert!(
+        rules
+            .resolve_generated_power_key("monthly_old_power")
+            .is_none()
+    );
+
+    assert!(
+        report
+            .issues
+            .contains(&GovernmentAssemblyIssue::AmbiguousMechanicPowerKey {
+                power: "shared_power".into(),
+                mechanics: vec!["another_mechanic".into(), "third_mechanic".into()],
+            })
+    );
+    assert!(
+        report
+            .issues
+            .contains(&GovernmentAssemblyIssue::MissingMechanicPowerReference {
+                mechanic: "shared_mechanic".into(),
+                interaction: "stale_action".into(),
+                power: "old_power".into(),
+            })
+    );
+    assert_eq!(report.issues.len(), 2);
+    assert!(diagnostics.iter().any(|diagnostic| matches!(
+        diagnostic,
+        ScriptDiagnostic::InvalidValue { key, .. } if key == "max"
+    )));
+    assert_eq!(
+        rules
+            .interaction_support("shared_mechanic", "stale_action")
+            .first_block,
+        Some(SupportGapCode::UnknownPower)
+    );
+    assert!(
+        rules
+            .power_support("another_mechanic", "shared_power")
+            .supported
+    );
+    assert!(
+        rules
+            .power_support("third_mechanic", "shared_power")
+            .supported
+    );
+    assert!(rules.mechanic_support("stale_mechanic").supported);
+    assert_eq!(
+        rules.power_support("stale_mechanic", "bad").first_block,
+        Some(SupportGapCode::UnknownPower)
+    );
+}
+
+#[test]
+fn mechanic_powers_and_interactions_parse_defaults_zeros_and_special_fields() {
+    use augustus_core::{
+        MechanicPower, ModifierValue, MonarchPowerKind, Money, PowerModifierKind,
+        PowerModifierValue, PowerModifierValueKind, SupportGapCode,
+        script::{EffectStmt as E, TriggerExpr as T},
+    };
+    let files = [(
+        "common/government_mechanics/01_special.txt",
+        r#"
+special_mechanic = {
+    alert_icon_gfx = GFX_special
+    alert_icon_index = 7
+    available = {
+        OR = {
+            has_dlc = "Summer"
+            has_country_flag = special_unlocked
+        }
+    }
+    powers = {
+        zero_power = {
+            min = 0
+            max = 150
+            default = 0
+            base_monthly_growth = 0
+            monarch_power = adm
+            reset_on_new_ruler = no
+            increases_with_global = no
+            is_good = no
+            show_before_interactions = yes
+            gui = special_power_gui
+            scaled_modifier = {
+                trigger = { has_dlc = "Summer" }
+                modifier = {
+                    core_creation = -0.25
+                    monthly_zero_power = 0.5
+                    zero_power_gain_modifier = 0.25
+                }
+                start_value = 10
+                end_value = 90
+                extend_beyond_value = no
+            }
+            reverse_scaled_modifier = {
+                modifier = { stability_cost_modifier = 1 }
+                start_value = 90
+                end_value = 10
+            }
+            range_modifier = {
+                modifier = { global_unrest = 1 }
+                start_value = 50
+                end_value = 50
+                extend_beyond_value = yes
+            }
+            on_max_reached = {
+                set_country_flag = zero_maxed
+                custom_tooltip = zero_tt
+                hidden_effect = { add_stability = 1 }
+            }
+            on_min_reached = {
+                tooltip = { add_stability = -5 }
+                add_prestige = 1
+            }
+        }
+        omitted_power = {
+            min = -100
+            max = 100
+            default = -25
+            base_monthly_growth = 0.25
+            monarch_power = DIP
+            reset_on_new_ruler = yes
+            development_scaled_monthly_growth = 0.02
+            is_good = yes
+        }
+        capped_power = {
+            max = 100
+            base_monthly_growth = -0.3
+            development_scaled_capped_monthly_growth = -0.25
+            development_scale_cap = 1
+            reset_on_new_ruler = no
+        }
+        multi_scaled_power = {
+            max = 100
+            scaled_modifier = { modifier = { max_absolutism = 1 } }
+            scaled_modifier = {
+                trigger = { has_dlc = "Summer" }
+                modifier = { max_absolutism = 2 }
+            }
+        }
+        bare_power = { max = 100 }
+    }
+    interactions = {
+        explicit_zero = {
+            cost_type = zero_power
+            cost = 10
+            cooldown_years = 0
+            cooldown_token = shared_group
+            cooldown_desc = SHARED_DESC
+            trigger = { }
+            effect = {
+                custom_tooltip = some_key
+                tooltip = { some_unknown_effect = yes }
+                hidden_effect = { add_stability = 1 }
+                set_country_flag = did_action
+            }
+            center = no
+            gui = "special_interaction_gui"
+            icon = GFX_special_icon
+            ai_chance = {
+                factor = 7
+                modifier = { factor = 2 is_at_war = yes }
+            }
+        }
+        shared_token = {
+            cost_type = zero_power
+            cost = 20
+            cooldown_years = 5
+            cooldown_token = shared_group
+            cooldown_desc = SHARED_DESC
+            trigger = { always = yes }
+            effect = { add_stability = 1 }
+            ai_chance = { }
+        }
+        missing_cooldown = {
+            cost_type = zero_power
+            cost = 10
+            trigger = { }
+            effect = { add_stability = 1 }
+        }
+        conditional_action = {
+            cost_type = zero_power
+            cost = 10
+            cooldown_years = 1
+            trigger = { has_dlc = "Summer" }
+            effect = { add_stability = 1 }
+        }
+        no_trigger_action = {
+            cost_type = zero_power
+            cost = 10
+            cooldown_years = 1
+            effect = { add_stability = 1 }
+        }
+    }
+}
+no_gate = {
+    powers = { p = { max = 100 } }
+}
+"#,
+    )];
+    let (catalog, diagnostics) = declaration_catalog(&files, &[]);
+    let rules = &catalog.government_rules;
+    let report = &catalog.government_report;
+    assert!(report.issues.is_empty(), "{:?}", report.issues);
+    assert!(!diagnostics.iter().any(|diagnostic| matches!(
+        diagnostic,
+        ScriptDiagnostic::InvalidValue { .. } | ScriptDiagnostic::UnknownStatement { .. }
+    )));
+    let mechanic = rules.mechanic("special_mechanic").unwrap();
+    assert!(mechanic.declared_available);
+    assert_eq!(mechanic.alert_icon_gfx.as_deref(), Some("GFX_special"));
+    assert_eq!(mechanic.alert_icon_index, Some(7));
+    assert_eq!(
+        mechanic.available,
+        T::Or(vec![
+            T::HasDlc("Summer".into()),
+            T::HasCountryFlag("special_unlocked".into()),
+        ])
+    );
+
+    let zero = mechanic.power("zero_power").unwrap();
+    assert_eq!(
+        (zero.min, zero.max, zero.default, zero.base_monthly_growth),
+        (Some(0), 150_000, Some(0), Some(0))
+    );
+    assert_eq!(zero.monarch_power, Some(MonarchPowerKind::Adm));
+    assert_eq!(zero.reset_on_new_ruler, Some(false));
+    assert_eq!(zero.increases_with_global, Some(false));
+    assert_eq!(zero.is_good, Some(false));
+    assert_eq!(zero.show_before_interactions, Some(true));
+    assert_eq!(zero.gui.as_deref(), Some("special_power_gui"));
+    assert!(zero.development_scaled_monthly_growth.is_none());
+    assert!(zero.development_scaled_capped_monthly_growth.is_none());
+    assert!(zero.development_scale_cap.is_none());
+    assert!(zero.unsupported_keys.is_empty());
+    assert_eq!(zero.modifiers.len(), 3);
+    let scaled = &zero.modifiers[0];
+    assert_eq!(scaled.kind, PowerModifierKind::Scaled);
+    assert_eq!(scaled.trigger, T::HasDlc("Summer".into()));
+    assert_eq!(scaled.start_value, Some(10_000));
+    assert_eq!(scaled.end_value, Some(90_000));
+    assert_eq!(scaled.extend_beyond_value, Some(false));
+    assert_eq!(
+        scaled.values,
+        [(ModifierKey::CoreCreationCost, ModifierValue::Permille(-250))]
+    );
+    assert_eq!(
+        scaled.power_values,
+        [
+            PowerModifierValue {
+                power_id: "zero_power".into(),
+                kind: PowerModifierValueKind::Monthly,
+                amount: 500_000,
+            },
+            PowerModifierValue {
+                power_id: "zero_power".into(),
+                kind: PowerModifierValueKind::Gain,
+                amount: 250_000,
+            },
+        ]
+    );
+    let reverse = &zero.modifiers[1];
+    assert_eq!(reverse.kind, PowerModifierKind::ReverseScaled);
+    assert_eq!(reverse.trigger, T::Always(true));
+    assert_eq!(reverse.start_value, Some(90_000));
+    assert_eq!(reverse.end_value, Some(10_000));
+    assert_eq!(reverse.extend_beyond_value, None);
+    assert_eq!(
+        reverse.values,
+        [(
+            ModifierKey::StabilityCostModifier,
+            ModifierValue::Permille(1_000)
+        )]
+    );
+    let range = &zero.modifiers[2];
+    assert_eq!(range.kind, PowerModifierKind::Range);
+    assert_eq!(range.start_value, Some(50_000));
+    assert_eq!(range.end_value, Some(50_000));
+    assert_eq!(range.extend_beyond_value, Some(true));
+    assert_eq!(
+        range.values,
+        [(
+            ModifierKey::GlobalUnrest,
+            ModifierValue::Flat(Money::from(1))
+        )]
+    );
+    assert_eq!(
+        zero.on_max_reached,
+        [E::SetCountryFlag("zero_maxed".into()), E::AddStability(1),]
+    );
+    assert_eq!(zero.on_min_reached, [E::AddPrestige(1_000)]);
+
+    let omitted = mechanic.power("omitted_power").unwrap();
+    assert_eq!(
+        (
+            omitted.min,
+            omitted.max,
+            omitted.default,
+            omitted.base_monthly_growth
+        ),
+        (Some(-100_000), 100_000, Some(-25_000), Some(250_000))
+    );
+    assert_eq!(omitted.monarch_power, Some(MonarchPowerKind::Dip));
+    assert_eq!(omitted.reset_on_new_ruler, Some(true));
+    assert_eq!(omitted.increases_with_global, None);
+    assert_eq!(omitted.is_good, Some(true));
+    assert_eq!(omitted.show_before_interactions, None);
+    assert_eq!(omitted.development_scaled_monthly_growth, Some(20_000));
+    assert!(omitted.development_scaled_capped_monthly_growth.is_none());
+    assert_eq!(omitted.effective_min(), -100_000);
+    assert_eq!(omitted.effective_default(), -25_000);
+
+    let capped = mechanic.power("capped_power").unwrap();
+    assert_eq!(capped.development_scaled_monthly_growth, None);
+    assert_eq!(
+        capped.development_scaled_capped_monthly_growth,
+        Some(-250_000)
+    );
+    assert_eq!(capped.development_scale_cap, Some(1_000_000));
+    assert_eq!(capped.base_monthly_growth, Some(-300_000));
+    assert_eq!(capped.reset_on_new_ruler, Some(false));
+    assert_eq!(capped.monarch_power, None);
+
+    let multi_scaled = mechanic.power("multi_scaled_power").unwrap();
+    assert_eq!(multi_scaled.modifiers.len(), 2);
+    assert_eq!(
+        multi_scaled.modifiers[0].values,
+        [(
+            ModifierKey::MaxAbsolutism,
+            ModifierValue::Flat(Money::from(1))
+        )]
+    );
+    assert_eq!(multi_scaled.modifiers[0].trigger, T::Always(true));
+    assert_eq!(
+        multi_scaled.modifiers[1].trigger,
+        T::HasDlc("Summer".into())
+    );
+    assert_eq!(
+        multi_scaled.modifiers[1].values,
+        [(
+            ModifierKey::MaxAbsolutism,
+            ModifierValue::Flat(Money::from(2))
+        )]
+    );
+
+    let bare: &MechanicPower = mechanic.power("bare_power").unwrap();
+    assert_eq!(
+        (
+            bare.min,
+            bare.default,
+            bare.base_monthly_growth,
+            bare.reset_on_new_ruler,
+            bare.is_good,
+        ),
+        (None, None, None, None, None)
+    );
+    assert_eq!(bare.effective_min(), 0);
+    assert_eq!(bare.effective_default(), 0);
+    assert_eq!(bare.effective_base_monthly_growth(), 0);
+
+    let explicit_zero = mechanic.interaction("explicit_zero").unwrap();
+    assert_eq!(explicit_zero.cost_type.as_deref(), Some("zero_power"));
+    assert_eq!(explicit_zero.cost, Some(10_000));
+    assert_eq!(explicit_zero.cooldown_years, Some(0));
+    assert_eq!(
+        explicit_zero.cooldown_token.as_deref(),
+        Some("shared_group")
+    );
+    assert_eq!(explicit_zero.cooldown_desc.as_deref(), Some("SHARED_DESC"));
+    assert_eq!(explicit_zero.trigger, T::Always(true));
+    assert_eq!(
+        explicit_zero.effect,
+        [E::AddStability(1), E::SetCountryFlag("did_action".into()),]
+    );
+    assert_eq!(explicit_zero.center, Some(false));
+    assert_eq!(
+        explicit_zero.gui.as_deref(),
+        Some("special_interaction_gui")
+    );
+    assert_eq!(explicit_zero.icon.as_deref(), Some("GFX_special_icon"));
+    assert!(!explicit_zero.ai_empty);
+    let ai = explicit_zero.ai_chance.as_ref().unwrap();
+    assert_eq!(ai.base_milli, 7_000);
+    assert_eq!(ai.modifiers.len(), 1);
+    assert_eq!(ai.modifiers[0].factor_milli, 2_000);
+    assert_eq!(ai.modifiers[0].trigger, T::IsAtWar);
+
+    let shared_token = mechanic.interaction("shared_token").unwrap();
+    assert_eq!(shared_token.cooldown_token.as_deref(), Some("shared_group"));
+    assert_eq!(shared_token.cooldown_desc.as_deref(), Some("SHARED_DESC"));
+    assert_eq!(shared_token.cooldown_years, Some(5));
+    assert!(shared_token.ai_empty);
+    assert!(shared_token.ai_chance.is_none());
+    assert_eq!(shared_token.trigger, T::Always(true));
+
+    let missing_cooldown = mechanic.interaction("missing_cooldown").unwrap();
+    assert_eq!(missing_cooldown.cooldown_years, None);
+    assert_eq!(missing_cooldown.center, None);
+    assert_eq!(
+        rules
+            .interaction_support("special_mechanic", "missing_cooldown")
+            .first_block,
+        Some(SupportGapCode::MissingCooldownSemantics)
+    );
+    let no_trigger = mechanic.interaction("no_trigger_action").unwrap();
+    assert_eq!(no_trigger.trigger, T::Always(true));
+    let conditional = mechanic.interaction("conditional_action").unwrap();
+    assert_eq!(conditional.trigger, T::HasDlc("Summer".into()));
+    assert!(rules.mechanic_support("special_mechanic").supported);
+    assert!(
+        rules
+            .interaction_support("special_mechanic", "explicit_zero")
+            .supported
+    );
+    assert!(
+        rules
+            .interaction_support("special_mechanic", "shared_token")
+            .supported
+    );
+    assert!(
+        rules
+            .interaction_support("special_mechanic", "conditional_action")
+            .supported
+    );
+    assert!(
+        rules
+            .interaction_support("special_mechanic", "no_trigger_action")
+            .supported
+    );
+
+    let no_gate = rules.mechanic("no_gate").unwrap();
+    assert!(!no_gate.declared_available);
+    assert_eq!(no_gate.available, T::Always(true));
+    assert_eq!(
+        rules.mechanic_support("no_gate").first_block,
+        Some(SupportGapCode::UnknownGate)
+    );
+    assert_eq!(
+        rules.mechanic_support("missing_mechanic").first_block,
+        Some(SupportGapCode::UnknownMechanic)
+    );
+}
+
+#[test]
+fn mechanic_declarations_isolate_bad_definitions_with_precise_diagnostics() {
+    use augustus_core::{
+        GovernmentAssemblyIssue, MechanicIssueReason, PowerModifierKind, SupportGapCode,
+        script::{EffectStmt as E, TriggerExpr as T},
+    };
+    let (catalog, diagnostics) = declaration_catalog(
+        &[(
+            "common/government_mechanics/01_broken.txt",
+            r#"
+broken_mechanic = {
+    available = { always = yes }
+    powers = {
+        no_max = { base_monthly_growth = 1 }
+        bad_axis = { max = 100 monarch_power = ADMIRAL }
+        dup_scalar = { max = 100 max = 120 base_monthly_growth = 1 }
+        bad_number = { max = 100 base_monthly_growth = not_a_number }
+        conflict_growth = {
+            max = 100
+            development_scaled_monthly_growth = 0.02
+            development_scaled_capped_monthly_growth = -0.25
+        }
+        cap_unpaired = {
+            max = 100
+            development_scaled_capped_monthly_growth = -0.25
+        }
+        inverted_power = { min = 120 max = 100 }
+        default_out = { max = 100 default = 200 }
+        bad_range_scaled = {
+            max = 100
+            scaled_modifier = {
+                modifier = { max_absolutism = 1 }
+                start_value = 50
+                end_value = 50
+            }
+        }
+        bad_range_range = {
+            max = 100
+            range_modifier = {
+                modifier = { max_absolutism = 1 }
+                start_value = 80
+                end_value = 20
+            }
+        }
+        bad_shape_modifier = { max = 100 scaled_modifier = yes }
+        unknown_modifier_power = {
+            max = 100
+            scaled_modifier = { modifier = { not_a_real_modifier = 5 } }
+        }
+        bad_generated_power = {
+            max = 100
+            scaled_modifier = { modifier = { monthly_base_power = nope } }
+        }
+    }
+}
+broken_interactions = {
+    available = { always = yes }
+    powers = { base_power = { max = 100 } }
+    interactions = {
+        negative_cost = {
+            cost_type = base_power
+            cost = -5
+            cooldown_years = 0
+            trigger = { }
+            effect = { add_stability = 1 }
+        }
+        malformed_cost = {
+            cost = abc
+            cooldown_years = 0
+            trigger = { }
+            effect = { add_stability = 1 }
+        }
+        missing_cost_type = {
+            cost = 10
+            cooldown_years = 0
+            trigger = { }
+            effect = { add_stability = 1 }
+        }
+        dangling_cost = {
+            cost_type = ghost_power
+            cost = 10
+            cooldown_years = 0
+            trigger = { }
+            effect = { add_stability = 1 }
+        }
+        type_without_cost = {
+            cost_type = base_power
+            cooldown_years = 0
+            trigger = { }
+            effect = { add_stability = 1 }
+        }
+        negative_cooldown = {
+            cost_type = base_power
+            cost = 10
+            cooldown_years = -2
+            trigger = { }
+            effect = { add_stability = 1 }
+        }
+        malformed_cooldown = {
+            cost_type = base_power
+            cost = 10
+            cooldown_years = 1.5
+            trigger = { }
+            effect = { add_stability = 1 }
+        }
+        non_equal_action = {
+            cost_type != base_power
+            cost = 10
+            cooldown_years = 0
+            trigger = { }
+            effect = { add_stability = 1 }
+        }
+        bad_trigger = {
+            cost_type = base_power
+            cost = 10
+            cooldown_years = 0
+            trigger = yes
+            effect = { add_stability = 1 }
+        }
+        bad_effect = {
+            cost_type = base_power
+            cost = 10
+            cooldown_years = 0
+            trigger = { }
+            effect = yes
+        }
+        empty_effect = {
+            cost_type = base_power
+            cost = 10
+            cooldown_years = 0
+            trigger = { }
+            effect = { tooltip = { add_stability = 1 } }
+        }
+        duplicate_scalar_action = {
+            cost_type = base_power
+            cost = 10
+            cost = 20
+            cooldown_years = 0
+            trigger = { }
+            effect = { add_stability = 1 }
+        }
+    }
+}
+duplicate_mechanic = {
+    available = { always = yes }
+    powers = {
+        dup = { max = 100 }
+        dup = { max = 150 }
+    }
+    interactions = {
+        act = {
+            cost_type = dup
+            cost = 10
+            cooldown_years = 0
+            trigger = { }
+            effect = { add_stability = 1 }
+        }
+        act = {
+            cost_type = dup
+            cost = 20
+            cooldown_years = 0
+            trigger = { }
+            effect = { add_stability = 1 }
+        }
+    }
+}
+duplicate_action_mechanic = {
+    available = { always = yes }
+    powers = { p = { max = 100 } }
+    interactions = {
+        act = {
+            cost_type = p
+            cost = 10
+            cooldown_years = 0
+            trigger = { }
+            effect = { add_stability = 1 }
+        }
+        act = {
+            cost_type = p
+            cost = 20
+            cooldown_years = 0
+            trigger = { }
+            effect = { add_stability = 1 }
+        }
+    }
+}
+unknown_key_mechanic = {
+    enable = yes
+    available = { always = yes }
+    powers = { p = { max = 100 } }
+}
+no_gate_mechanic = {
+    powers = { p = { max = 100 } }
+}
+scalar_mechanic = yes
+bad_list_mechanic = {
+    available = { always = yes }
+    interactions = nope
+}
+"#,
+        )],
+        &[],
+    );
+    let rules = &catalog.government_rules;
+    let report = &catalog.government_report;
+    let has_issue =
+        |expected: GovernmentAssemblyIssue| report.issues.iter().any(|issue| issue == &expected);
+    let invalid = |key: &str, value: &str| {
+        diagnostics.iter().any(|diagnostic| {
+            matches!(
+                diagnostic,
+                ScriptDiagnostic::InvalidValue { key: found, value: found_value, .. }
+                    if found == key && found_value == value
+            )
+        })
+    };
+    let unknown = |key: &str| {
+        diagnostics.iter().any(|diagnostic| {
+            matches!(
+                diagnostic,
+                ScriptDiagnostic::UnknownStatement { key: found, .. } if found == key
+            )
+        })
+    };
+
+    let broken = rules.mechanic("broken_mechanic").unwrap();
+    let broken_interactions = rules.mechanic("broken_interactions").unwrap();
+    assert!(broken.power("no_max").is_none());
+    assert!(broken.power("base_power").is_none());
+    assert!(unknown("not_a_real_modifier"));
+    assert!(invalid("max", "{missing}"));
+    assert!(invalid("max", "120"));
+    assert!(invalid("monarch_power", "ADMIRAL"));
+    assert!(invalid("base_monthly_growth", "not_a_number"));
+    assert!(invalid("cost", "-5"));
+    assert!(invalid("cost", "abc"));
+    assert!(invalid("cost", "10"));
+    assert!(invalid("cost", "20"));
+    assert!(invalid("cost_type", "ghost_power"));
+    assert!(invalid("cooldown_years", "-2"));
+    assert!(invalid("cooldown_years", "1.5"));
+    assert!(invalid("trigger", "yes"));
+    assert!(invalid("effect", "yes"));
+    assert!(invalid("scaled_modifier", "yes"));
+    assert!(unknown("not_a_real_modifier"));
+    assert!(invalid("monthly_base_power", "nope"));
+
+    let bad_axis = broken.power("bad_axis").unwrap();
+    assert_eq!(bad_axis.monarch_power, None);
+    assert_eq!(bad_axis.unsupported_keys, ["monarch_power"]);
+    let dup_scalar = broken.power("dup_scalar").unwrap();
+    assert_eq!(dup_scalar.max, 120_000);
+    assert_eq!(dup_scalar.unsupported_keys, ["max"]);
+    let bad_number = broken.power("bad_number").unwrap();
+    assert_eq!(bad_number.base_monthly_growth, None);
+    assert_eq!(bad_number.unsupported_keys, ["base_monthly_growth"]);
+    let conflict = broken.power("conflict_growth").unwrap();
+    assert_eq!(conflict.development_scaled_monthly_growth, Some(20_000));
+    assert_eq!(
+        conflict.development_scaled_capped_monthly_growth,
+        Some(-250_000)
+    );
+    let cap_unpaired = broken.power("cap_unpaired").unwrap();
+    assert_eq!(cap_unpaired.development_scale_cap, None);
+    let inverted = broken.power("inverted_power").unwrap();
+    assert_eq!((inverted.min, inverted.max), (Some(120_000), 100_000));
+    let default_out = broken.power("default_out").unwrap();
+    assert_eq!(default_out.default, Some(200_000));
+    let bad_range_scaled = broken.power("bad_range_scaled").unwrap();
+    assert_eq!(
+        (
+            bad_range_scaled.modifiers[0].start_value,
+            bad_range_scaled.modifiers[0].end_value
+        ),
+        (Some(50_000), Some(50_000))
+    );
+    let bad_range_range = broken.power("bad_range_range").unwrap();
+    assert_eq!(
+        (
+            bad_range_range.modifiers[0].start_value,
+            bad_range_range.modifiers[0].end_value
+        ),
+        (Some(80_000), Some(20_000))
+    );
+    let bad_shape = broken.power("bad_shape_modifier").unwrap();
+    assert_eq!(bad_shape.modifiers[0].unsupported_keys, ["scaled_modifier"]);
+    let unknown_modifier = broken.power("unknown_modifier_power").unwrap();
+    assert_eq!(
+        unknown_modifier.modifiers[0].unsupported_keys,
+        ["not_a_real_modifier"]
+    );
+    let bad_generated = broken.power("bad_generated_power").unwrap();
+    assert_eq!(
+        bad_generated.modifiers[0].unsupported_keys,
+        ["monthly_base_power"]
+    );
+
+    let negative_cost = broken_interactions.interaction("negative_cost").unwrap();
+    assert_eq!(negative_cost.cost, Some(-5_000));
+    let malformed_cost = broken_interactions.interaction("malformed_cost").unwrap();
+    assert_eq!(malformed_cost.cost, None);
+    assert_eq!(malformed_cost.unsupported_keys, ["cost"]);
+    let missing_cost_type = broken_interactions
+        .interaction("missing_cost_type")
+        .unwrap();
+    assert_eq!(missing_cost_type.cost, Some(10_000));
+    assert_eq!(missing_cost_type.cost_type, None);
+    let dangling = broken_interactions.interaction("dangling_cost").unwrap();
+    assert_eq!(dangling.cost_type.as_deref(), Some("ghost_power"));
+    let type_without_cost = broken_interactions
+        .interaction("type_without_cost")
+        .unwrap();
+    assert_eq!(type_without_cost.cost, None);
+    assert_eq!(type_without_cost.cooldown_years, Some(0));
+    let negative_cooldown = broken_interactions
+        .interaction("negative_cooldown")
+        .unwrap();
+    assert_eq!(negative_cooldown.cooldown_years, None);
+    assert_eq!(negative_cooldown.unsupported_keys, ["cooldown_years"]);
+    let malformed_cooldown = broken_interactions
+        .interaction("malformed_cooldown")
+        .unwrap();
+    assert_eq!(malformed_cooldown.cooldown_years, None);
+    assert_eq!(malformed_cooldown.unsupported_keys, ["cooldown_years"]);
+    let non_equal = broken_interactions.interaction("non_equal_action").unwrap();
+    assert_eq!(non_equal.cost_type, None);
+    assert_eq!(non_equal.cost, Some(10_000));
+    assert_eq!(non_equal.unsupported_keys, ["cost_type"]);
+    let bad_trigger = broken_interactions.interaction("bad_trigger").unwrap();
+    assert_eq!(bad_trigger.trigger, T::Unsupported);
+    let bad_effect = broken_interactions.interaction("bad_effect").unwrap();
+    assert_eq!(bad_effect.effect, [E::Unsupported]);
+    let empty_effect = broken_interactions.interaction("empty_effect").unwrap();
+    assert!(empty_effect.effect.is_empty());
+    let duplicate_scalar = broken_interactions
+        .interaction("duplicate_scalar_action")
+        .unwrap();
+    assert_eq!(duplicate_scalar.cost, Some(20_000));
+    assert_eq!(duplicate_scalar.unsupported_keys, ["cost"]);
+
+    assert!(has_issue(GovernmentAssemblyIssue::InvalidMechanicPower {
+        mechanic: "broken_mechanic".into(),
+        power: "no_max".into(),
+        reason: MechanicIssueReason::MissingMax,
+    }));
+    assert!(has_issue(GovernmentAssemblyIssue::InvalidMechanicPower {
+        mechanic: "broken_mechanic".into(),
+        power: "bad_axis".into(),
+        reason: MechanicIssueReason::UnknownMonarchPower,
+    }));
+    assert!(has_issue(GovernmentAssemblyIssue::InvalidMechanicPower {
+        mechanic: "broken_mechanic".into(),
+        power: "dup_scalar".into(),
+        reason: MechanicIssueReason::DuplicateField,
+    }));
+    assert!(has_issue(GovernmentAssemblyIssue::InvalidMechanicPower {
+        mechanic: "broken_mechanic".into(),
+        power: "conflict_growth".into(),
+        reason: MechanicIssueReason::ConflictingDevelopmentGrowth,
+    }));
+    assert!(has_issue(GovernmentAssemblyIssue::InvalidMechanicPower {
+        mechanic: "broken_mechanic".into(),
+        power: "cap_unpaired".into(),
+        reason: MechanicIssueReason::UnpairedDevelopmentScaleCap,
+    }));
+    assert!(has_issue(GovernmentAssemblyIssue::InvalidMechanicPower {
+        mechanic: "broken_mechanic".into(),
+        power: "inverted_power".into(),
+        reason: MechanicIssueReason::InvalidPowerRange,
+    }));
+    assert!(has_issue(GovernmentAssemblyIssue::InvalidMechanicPower {
+        mechanic: "broken_mechanic".into(),
+        power: "default_out".into(),
+        reason: MechanicIssueReason::DefaultOutOfRange,
+    }));
+    assert!(has_issue(
+        GovernmentAssemblyIssue::InvalidMechanicPowerModifier {
+            mechanic: "broken_mechanic".into(),
+            power: "bad_range_scaled".into(),
+            modifier: PowerModifierKind::Scaled,
+            reason: MechanicIssueReason::ZeroDenominator,
+        }
+    ));
+    assert!(has_issue(
+        GovernmentAssemblyIssue::InvalidMechanicPowerModifier {
+            mechanic: "broken_mechanic".into(),
+            power: "bad_range_range".into(),
+            modifier: PowerModifierKind::Range,
+            reason: MechanicIssueReason::InvalidModifierRange,
+        }
+    ));
+    assert!(has_issue(
+        GovernmentAssemblyIssue::InvalidMechanicPowerModifier {
+            mechanic: "broken_mechanic".into(),
+            power: "bad_shape_modifier".into(),
+            modifier: PowerModifierKind::Scaled,
+            reason: MechanicIssueReason::NotObject,
+        }
+    ));
+    assert!(has_issue(
+        GovernmentAssemblyIssue::InvalidMechanicInteraction {
+            mechanic: "broken_interactions".into(),
+            interaction: "negative_cost".into(),
+            reason: MechanicIssueReason::NegativeCost,
+        }
+    ));
+    assert!(has_issue(
+        GovernmentAssemblyIssue::InvalidMechanicInteraction {
+            mechanic: "broken_interactions".into(),
+            interaction: "malformed_cost".into(),
+            reason: MechanicIssueReason::InvalidNumber,
+        }
+    ));
+    assert!(has_issue(
+        GovernmentAssemblyIssue::InvalidMechanicInteraction {
+            mechanic: "broken_interactions".into(),
+            interaction: "missing_cost_type".into(),
+            reason: MechanicIssueReason::CostWithoutType,
+        }
+    ));
+    assert!(has_issue(
+        GovernmentAssemblyIssue::MissingMechanicCostType {
+            mechanic: "broken_interactions".into(),
+            interaction: "missing_cost_type".into(),
+        }
+    ));
+    assert!(has_issue(
+        GovernmentAssemblyIssue::MissingMechanicPowerReference {
+            mechanic: "broken_interactions".into(),
+            interaction: "dangling_cost".into(),
+            power: "ghost_power".into(),
+        }
+    ));
+    assert!(has_issue(
+        GovernmentAssemblyIssue::InvalidMechanicInteraction {
+            mechanic: "broken_interactions".into(),
+            interaction: "negative_cooldown".into(),
+            reason: MechanicIssueReason::NegativeCooldown,
+        }
+    ));
+    assert!(has_issue(
+        GovernmentAssemblyIssue::InvalidMechanicInteraction {
+            mechanic: "broken_interactions".into(),
+            interaction: "malformed_cooldown".into(),
+            reason: MechanicIssueReason::InvalidCooldown,
+        }
+    ));
+    assert!(has_issue(
+        GovernmentAssemblyIssue::InvalidMechanicInteraction {
+            mechanic: "broken_interactions".into(),
+            interaction: "non_equal_action".into(),
+            reason: MechanicIssueReason::NonEqualOperator,
+        }
+    ));
+    assert!(has_issue(
+        GovernmentAssemblyIssue::InvalidMechanicInteraction {
+            mechanic: "broken_interactions".into(),
+            interaction: "bad_trigger".into(),
+            reason: MechanicIssueReason::InvalidShape,
+        }
+    ));
+    assert!(has_issue(
+        GovernmentAssemblyIssue::InvalidMechanicInteraction {
+            mechanic: "broken_interactions".into(),
+            interaction: "bad_effect".into(),
+            reason: MechanicIssueReason::InvalidShape,
+        }
+    ));
+    assert!(has_issue(
+        GovernmentAssemblyIssue::InvalidMechanicInteraction {
+            mechanic: "broken_interactions".into(),
+            interaction: "duplicate_scalar_action".into(),
+            reason: MechanicIssueReason::DuplicateField,
+        }
+    ));
+    assert!(has_issue(GovernmentAssemblyIssue::DuplicateMechanicPower {
+        mechanic: "duplicate_mechanic".into(),
+        power: "dup".into(),
+    }));
+    assert!(has_issue(
+        GovernmentAssemblyIssue::DuplicateMechanicInteraction {
+            mechanic: "duplicate_mechanic".into(),
+            interaction: "act".into(),
+        }
+    ));
+    assert!(has_issue(
+        GovernmentAssemblyIssue::DuplicateMechanicInteraction {
+            mechanic: "duplicate_action_mechanic".into(),
+            interaction: "act".into(),
+        }
+    ));
+    assert!(has_issue(GovernmentAssemblyIssue::InvalidMechanic {
+        mechanic: "scalar_mechanic".into(),
+        reason: MechanicIssueReason::NotObject,
+    }));
+    assert!(has_issue(GovernmentAssemblyIssue::InvalidMechanic {
+        mechanic: "bad_list_mechanic".into(),
+        reason: MechanicIssueReason::InvalidList,
+    }));
+    assert!(invalid("scalar_mechanic", "yes"));
+    assert!(invalid("interactions", "nope"));
+    assert!(unknown("enable"));
+
+    let power_first = |mechanic: &str, power: &str| {
+        rules
+            .power_support(mechanic, power)
+            .first_block
+            .expect("power should be unsupported")
+    };
+    let interaction_first = |mechanic: &str, interaction: &str| {
+        rules
+            .interaction_support(mechanic, interaction)
+            .first_block
+            .expect("interaction should be unsupported")
+    };
+    let interaction_report =
+        |mechanic: &str, interaction: &str| rules.interaction_support(mechanic, interaction);
+    assert_eq!(
+        power_first("broken_mechanic", "bad_axis"),
+        SupportGapCode::UnsupportedKey
+    );
+    assert_eq!(
+        power_first("broken_mechanic", "dup_scalar"),
+        SupportGapCode::UnsupportedKey
+    );
+    assert_eq!(
+        power_first("broken_mechanic", "bad_number"),
+        SupportGapCode::UnsupportedKey
+    );
+    assert_eq!(
+        power_first("broken_mechanic", "conflict_growth"),
+        SupportGapCode::ConflictingDevelopmentGrowth
+    );
+    assert_eq!(
+        power_first("broken_mechanic", "cap_unpaired"),
+        SupportGapCode::UnpairedDevelopmentScaleCap
+    );
+    assert_eq!(
+        power_first("broken_mechanic", "inverted_power"),
+        SupportGapCode::InvalidPowerRange
+    );
+    assert_eq!(
+        power_first("broken_mechanic", "default_out"),
+        SupportGapCode::DefaultOutOfRange
+    );
+    assert_eq!(
+        power_first("broken_mechanic", "bad_range_scaled"),
+        SupportGapCode::ZeroModifierRange
+    );
+    assert_eq!(
+        power_first("broken_mechanic", "bad_range_range"),
+        SupportGapCode::InvalidModifierRange
+    );
+    assert_eq!(
+        power_first("broken_mechanic", "bad_shape_modifier"),
+        SupportGapCode::UnsupportedKey
+    );
+    assert_eq!(
+        power_first("broken_mechanic", "unknown_modifier_power"),
+        SupportGapCode::UnsupportedKey
+    );
+    assert_eq!(
+        power_first("broken_mechanic", "bad_generated_power"),
+        SupportGapCode::UnsupportedKey
+    );
+    assert_eq!(
+        interaction_first("broken_interactions", "negative_cost"),
+        SupportGapCode::NegativeCost
+    );
+    assert_eq!(
+        interaction_first("broken_interactions", "malformed_cost"),
+        SupportGapCode::UnsupportedKey
+    );
+    assert_eq!(
+        interaction_first("broken_interactions", "missing_cost_type"),
+        SupportGapCode::CostWithoutType
+    );
+    assert_eq!(
+        interaction_first("broken_interactions", "dangling_cost"),
+        SupportGapCode::UnknownPower
+    );
+    assert_eq!(
+        interaction_first("broken_interactions", "type_without_cost"),
+        SupportGapCode::MissingCostAmount
+    );
+    assert_eq!(
+        interaction_first("broken_interactions", "negative_cooldown"),
+        SupportGapCode::UnsupportedKey
+    );
+    assert_eq!(
+        interaction_first("broken_interactions", "malformed_cooldown"),
+        SupportGapCode::UnsupportedKey
+    );
+    assert_eq!(
+        interaction_first("broken_interactions", "non_equal_action"),
+        SupportGapCode::UnsupportedKey
+    );
+    assert_eq!(
+        interaction_first("broken_interactions", "bad_trigger"),
+        SupportGapCode::UnsupportedTrigger
+    );
+    assert_eq!(
+        interaction_first("broken_interactions", "bad_effect"),
+        SupportGapCode::UnsupportedEffect
+    );
+    assert_eq!(
+        interaction_first("broken_interactions", "empty_effect"),
+        SupportGapCode::EmptyEffect
+    );
+    assert_eq!(
+        interaction_first("broken_interactions", "duplicate_scalar_action"),
+        SupportGapCode::UnsupportedKey
+    );
+    let missing_cooldown_gaps = interaction_report("broken_interactions", "negative_cooldown");
+    assert!(missing_cooldown_gaps.gaps.iter().any(|gap| {
+        gap.code == SupportGapCode::MissingCooldownSemantics
+            && gap.path.ends_with(".cooldown_years")
+    }));
+    assert!(
+        missing_cooldown_gaps
+            .unsupported_keys
+            .contains(&"cooldown_years".to_owned())
+    );
+    let dangling_report = interaction_report("broken_interactions", "dangling_cost");
+    assert!(
+        dangling_report
+            .gaps
+            .iter()
+            .any(|gap| gap.code == SupportGapCode::UnknownPower
+                && gap.detail.as_deref() == Some("ghost_power"))
+    );
+    let non_equal_report = interaction_report("broken_interactions", "non_equal_action");
+    assert!(
+        non_equal_report
+            .gaps
+            .iter()
+            .any(|gap| gap.code == SupportGapCode::CostWithoutType)
+    );
+
+    assert_eq!(
+        rules.mechanic_support("duplicate_mechanic").first_block,
+        Some(SupportGapCode::AmbiguousPower)
+    );
+    assert_eq!(
+        power_first("duplicate_mechanic", "dup"),
+        SupportGapCode::AmbiguousPower
+    );
+    let duplicate_interaction_report = interaction_report("duplicate_mechanic", "act");
+    assert!(
+        duplicate_interaction_report
+            .gaps
+            .iter()
+            .any(|gap| gap.code == SupportGapCode::AmbiguousInteraction)
+    );
+    assert_eq!(
+        interaction_first("duplicate_action_mechanic", "act"),
+        SupportGapCode::AmbiguousInteraction
+    );
+    assert!(
+        rules
+            .mechanic_support("duplicate_action_mechanic")
+            .supported
+    );
+    let unknown_key_report = rules.mechanic_support("unknown_key_mechanic");
+    assert_eq!(
+        unknown_key_report.first_block,
+        Some(SupportGapCode::UnsupportedKey)
+    );
+    assert_eq!(unknown_key_report.unsupported_keys, ["enable"]);
+    assert_eq!(
+        rules
+            .mechanic("unknown_key_mechanic")
+            .unwrap()
+            .unsupported_keys,
+        ["enable"]
+    );
+    assert_eq!(
+        rules.mechanic_support("no_gate_mechanic").first_block,
+        Some(SupportGapCode::UnknownGate)
+    );
+    let scalar_report = rules.mechanic_support("scalar_mechanic");
+    assert_eq!(scalar_report.first_block, Some(SupportGapCode::UnknownGate));
+    assert!(
+        !rules
+            .mechanic("scalar_mechanic")
+            .unwrap()
+            .declared_available
+    );
+    assert_eq!(
+        rules.mechanic("scalar_mechanic").unwrap().available,
+        T::Always(true)
+    );
+    assert_eq!(
+        rules.mechanic_support("bad_list_mechanic").first_block,
+        Some(SupportGapCode::UnsupportedKey)
+    );
+    assert_eq!(
+        rules
+            .mechanic("bad_list_mechanic")
+            .unwrap()
+            .unsupported_keys,
+        ["interactions"]
+    );
+}
+
+#[test]
+fn mechanic_interaction_support_follows_event_chains_and_cycles() {
+    use augustus_core::{SupportCategory, SupportGapCode};
+    let (catalog, _) = declaration_catalog(
+        &[
+            (
+                "common/government_mechanics/01_events.txt",
+                r#"
+event_mechanic = {
+    available = { always = yes }
+    powers = { p = { max = 100 } }
+    interactions = {
+        ok_event = {
+            cost_type = p
+            cost = 10
+            cooldown_years = 0
+            trigger = { }
+            effect = { country_event = { id = chain.1 } }
+        }
+        ok_with_followup = {
+            cost_type = p
+            cost = 10
+            cooldown_years = 0
+            trigger = { }
+            effect = { country_event = { id = chain.root } }
+        }
+        missing_event = {
+            cost_type = p
+            cost = 10
+            cooldown_years = 0
+            trigger = { }
+            effect = { country_event = { id = chain.missing } }
+        }
+        kind_mismatch = {
+            cost_type = p
+            cost = 10
+            cooldown_years = 0
+            trigger = { }
+            effect = { province_event = { id = chain.1 } }
+        }
+        loop_event = {
+            cost_type = p
+            cost = 10
+            cooldown_years = 0
+            trigger = { }
+            effect = { country_event = { id = chain.loop_a } }
+        }
+        skipped_option = {
+            cost_type = p
+            cost = 10
+            cooldown_years = 0
+            trigger = { }
+            effect = { country_event = { id = chain.skip_option } }
+        }
+        unsupported_option = {
+            cost_type = p
+            cost = 10
+            cooldown_years = 0
+            trigger = { }
+            effect = { country_event = { id = chain.with_bad_option } }
+        }
+        unsupported_immediate = {
+            cost_type = p
+            cost = 10
+            cooldown_years = 0
+            trigger = { }
+            effect = { country_event = { id = chain.bad_immediate } }
+        }
+        unknown_trigger_action = {
+            cost_type = p
+            cost = 10
+            cooldown_years = 0
+            trigger = { some_unknown_trigger = yes }
+            effect = { add_stability = 1 }
+        }
+        unknown_effect_action = {
+            cost_type = p
+            cost = 10
+            cooldown_years = 0
+            trigger = { }
+            effect = { some_unknown_effect = yes }
+        }
+        ai_only_gap = {
+            cost_type = p
+            cost = 10
+            cooldown_years = 0
+            trigger = { }
+            effect = { add_stability = 1 }
+            ai_chance = {
+                factor = 1
+                modifier = { factor = 2 some_unknown_ai_trigger = yes }
+            }
+        }
+    }
+}
+"#,
+            ),
+            (
+                "events/chain.txt",
+                r#"
+namespace = chain
+country_event = {
+    id = chain.1
+    is_triggered_only = yes
+    immediate = { add_stability = 1 }
+    option = { name = ok }
+}
+country_event = {
+    id = chain.root
+    is_triggered_only = yes
+    immediate = { country_event = { id = chain.leaf } }
+}
+country_event = {
+    id = chain.leaf
+    is_triggered_only = yes
+    immediate = { add_prestige = 1 }
+}
+country_event = {
+    id = chain.loop_a
+    is_triggered_only = yes
+    immediate = { country_event = { id = chain.loop_b } }
+}
+country_event = {
+    id = chain.loop_b
+    is_triggered_only = yes
+    immediate = { country_event = { id = chain.loop_a } }
+}
+country_event = {
+    id = chain.skip_option
+    is_triggered_only = yes
+    option = {
+        name = skip
+        trigger = { always = no }
+        effect = { some_unknown_effect = yes }
+    }
+}
+country_event = {
+    id = chain.with_bad_option
+    is_triggered_only = yes
+    option = {
+        name = bad
+        effect = { some_unknown_effect = yes }
+    }
+}
+country_event = {
+    id = chain.bad_immediate
+    is_triggered_only = yes
+    immediate = {
+        add_government_power = {
+            mechanic_type = event_mechanic
+            power_type = p
+            value = 1
+        }
+    }
+}
+"#,
+            ),
+        ],
+        &[],
+    );
+    let rules = &catalog.government_rules;
+    let first = |interaction: &str| {
+        catalog
+            .interaction_support("event_mechanic", interaction)
+            .first_block
+            .expect("interaction should be unsupported")
+    };
+    let report = |interaction: &str| catalog.interaction_support("event_mechanic", interaction);
+    assert!(
+        catalog
+            .interaction_support("event_mechanic", "ok_event")
+            .supported
+    );
+    assert!(catalog.mechanic_support("event_mechanic").supported);
+    assert!(
+        catalog
+            .interaction_support("event_mechanic", "ok_with_followup")
+            .supported
+    );
+    assert!(
+        catalog
+            .interaction_support("event_mechanic", "skipped_option")
+            .supported
+    );
+    let without_events = rules
+        .interaction_support("event_mechanic", "ok_event")
+        .first_block;
+    assert_eq!(without_events, Some(SupportGapCode::UnverifiedEvent));
+    assert_eq!(first("missing_event"), SupportGapCode::UnsupportedEvent);
+    let missing = report("missing_event");
+    assert!(
+        missing
+            .gaps
+            .iter()
+            .any(|gap| gap.detail.as_deref() == Some("missing:chain.missing"))
+    );
+    assert_eq!(first("kind_mismatch"), SupportGapCode::UnsupportedEvent);
+    let mismatch = report("kind_mismatch");
+    assert!(
+        mismatch
+            .gaps
+            .iter()
+            .any(|gap| gap.detail.as_deref() == Some("kind_mismatch:chain.1"))
+    );
+    assert_eq!(first("loop_event"), SupportGapCode::CyclicEvent);
+    let looped = report("loop_event");
+    assert!(
+        looped
+            .gaps
+            .iter()
+            .any(|gap| gap.code == SupportGapCode::CyclicEvent
+                && gap.detail.as_deref() == Some("chain.loop_a"))
+    );
+    assert_eq!(
+        first("unsupported_option"),
+        SupportGapCode::UnsupportedEffect
+    );
+    let option = report("unsupported_option");
+    assert!(option.gaps.iter().any(|gap| {
+        gap.code == SupportGapCode::UnsupportedEffect
+            && gap.detail.as_deref() == Some("some_unknown_effect")
+            && gap.path.contains("event[chain.with_bad_option]")
+            && gap.path.contains("options[0].effect[0]")
+    }));
+    assert_eq!(
+        first("unsupported_immediate"),
+        SupportGapCode::UnsupportedEffect
+    );
+    let immediate = report("unsupported_immediate");
+    assert!(immediate.gaps.iter().any(|gap| {
+        gap.detail.as_deref() == Some("add_government_power")
+            && gap.path.contains("event[chain.bad_immediate]")
+            && gap.path.contains("immediate[0]")
+    }));
+    assert!(
+        immediate
+            .unsupported_keys
+            .contains(&"add_government_power".to_owned())
+    );
+    assert_eq!(
+        first("unknown_trigger_action"),
+        SupportGapCode::UnsupportedTrigger
+    );
+    let trigger = report("unknown_trigger_action");
+    assert!(trigger.gaps.iter().any(|gap| {
+        gap.code == SupportGapCode::UnsupportedTrigger
+            && gap.category == SupportCategory::Trigger
+            && gap.path.ends_with(".trigger")
+    }));
+    assert_eq!(
+        first("unknown_effect_action"),
+        SupportGapCode::UnsupportedEffect
+    );
+    let effect = report("unknown_effect_action");
+    assert!(effect.gaps.iter().any(|gap| {
+        gap.code == SupportGapCode::UnsupportedEffect
+            && gap.category == SupportCategory::Effect
+            && gap.detail.as_deref() == Some("some_unknown_effect")
+    }));
+    let ai = report("ai_only_gap");
+    assert!(ai.supported);
+    assert_eq!(ai.first_block, None);
+    assert!(ai.gaps.iter().any(|gap| {
+        gap.code == SupportGapCode::UnsupportedTrigger
+            && gap.category == SupportCategory::Ai
+            && !gap.category.is_blocking()
+    }));
+}
+
+#[test]
+fn mechanic_assembly_report_tracks_ability_references_across_reforms_and_dlcs() {
+    use augustus_core::{ConditionalGate, GovernmentAssemblyIssue, SupportGapCode};
+    let (catalog, _) = declaration_catalog(
+        &[
+            (
+                "common/governments/01_orders.txt",
+                r#"
+monarchy = {
+    reform_levels = {
+        crown = { reforms = { base_reform legacy_reform legacy_only cond_reform } }
+    }
+    basic_reform = base_reform
+}
+"#,
+            ),
+            (
+                "common/government_mechanics/01_mechanics.txt",
+                r#"
+mech_a = { available = { always = yes } }
+mech_b = { available = { always = yes } }
+weak_mech = { available = { has_government_mechanic = missing_mech } }
+"#,
+            ),
+            (
+                "common/government_reforms/01_reforms.txt",
+                r#"
+base_reform = { basic_reform = yes monarchy = yes }
+legacy_reform = {
+    legacy_government = yes
+    government_abilities = { mech_a }
+}
+legacy_only = { legacy_government = yes }
+cond_reform = {
+    government_abilities = { mech_b mech_a }
+    conditional = {
+        allow = { has_dlc = "Winter" }
+        government_abilities = { mech_a missing_mech }
+    }
+    conditional = {
+        allow = { has_dlc = "Summer" }
+        government_abilities = { missing_mech }
+    }
+}
+"#,
+            ),
+        ],
+        &[],
+    );
+    let rules = &catalog.government_rules;
+    let report = &catalog.government_report;
+    assert_eq!(rules.mechanics.len(), 3);
+    assert_eq!(report.mechanic_declarations, 3);
+    assert_eq!(report.mechanic_sources["mech_a"].ordinal, 1);
+    assert_eq!(report.mechanic_sources["mech_b"].ordinal, 2);
+    assert!(
+        report.mechanic_sources["mech_a"]
+            .path
+            .ends_with("01_mechanics.txt")
+    );
+    assert_eq!(report.mechanic_references.len(), 6);
+    assert_eq!(report.mechanic_reference_counts.len(), 3);
+    assert_eq!(report.mechanic_reference_counts["mech_a"], 3);
+    assert_eq!(report.mechanic_reference_counts["mech_b"], 1);
+    assert_eq!(report.mechanic_reference_counts["missing_mech"], 2);
+    assert_eq!(report.mechanic_reference_counts.values().sum::<usize>(), 6);
+    let missing: Vec<_> = report
+        .mechanic_references
+        .iter()
+        .filter(|reference| !reference.defined)
+        .collect();
+    assert_eq!(missing.len(), 2);
+    assert!(missing.iter().all(|reference| {
+        reference.mechanic_id == "missing_mech"
+            && reference.reform_id == "cond_reform"
+            && reference.source.ordinal == 4
+            && reference.source.path.ends_with("01_reforms.txt")
+    }));
+    assert!(
+        missing
+            .iter()
+            .any(|reference| reference.conditional == Some(0))
+    );
+    assert!(
+        missing
+            .iter()
+            .any(|reference| reference.conditional == Some(1))
+    );
+    assert!(
+        report
+            .issues
+            .contains(&GovernmentAssemblyIssue::MissingMechanicReference {
+                reform_id: "cond_reform".into(),
+                conditional: Some(0),
+                mechanic: "missing_mech".into(),
+            })
+    );
+    assert!(
+        report
+            .issues
+            .contains(&GovernmentAssemblyIssue::MissingMechanicReference {
+                reform_id: "cond_reform".into(),
+                conditional: Some(1),
+                mechanic: "missing_mech".into(),
+            })
+    );
+    assert_eq!(report.issues.len(), 2);
+    let cond_reform = rules.reform("cond_reform").unwrap();
+    assert_eq!(cond_reform.government_abilities, ["mech_b", "mech_a"]);
+    assert_eq!(
+        cond_reform.conditionals[0].gate,
+        ConditionalGate::Dlc(false)
+    );
+    assert_eq!(
+        cond_reform.conditionals[0].government_abilities,
+        ["mech_a", "missing_mech"]
+    );
+    assert_eq!(
+        rules.reform("legacy_reform").unwrap().government_abilities,
+        ["mech_a"]
+    );
+    assert!(
+        rules
+            .reform("legacy_reform")
+            .unwrap()
+            .is_legacy_government()
+    );
+    let weak = catalog.mechanic_support("weak_mech");
+    assert_eq!(weak.first_block, Some(SupportGapCode::UnknownMechanic));
+    assert!(weak.gaps.iter().any(|gap| {
+        gap.code == SupportGapCode::UnknownMechanic
+            && gap.detail.as_deref() == Some("missing_mech")
+            && gap.path.starts_with("available")
+    }));
+}
+
+#[test]
+fn generated_power_modifier_keys_split_into_declaration_values() {
+    use augustus_core::{ModifierValue, Money, PowerModifierValue, PowerModifierValueKind};
+    let (catalog, diagnostics) = declaration_catalog(
+        &[
+            (
+                "common/government_mechanics/01_powers.txt",
+                r#"
+split_mech = {
+    available = { always = yes }
+    powers = {
+        alpha_power = { max = 100 base_monthly_growth = 0.25 }
+        beta_power = { max = 100 }
+    }
+}
+dup_one = {
+    available = { always = yes }
+    powers = { same_power = { max = 100 } }
+}
+dup_two = {
+    available = { always = yes }
+    powers = { same_power = { max = 100 } }
+}
+"#,
+            ),
+            (
+                "common/event_modifiers/01_split.txt",
+                r#"
+split_modifier = {
+    monthly_splendor = 2
+    max_absolutism = 1
+    monthly_reform_progress = 1.5
+    monthly_alpha_power = 0.5
+    alpha_power_gain_modifier = 0.25
+    monthly_beta_power = -0.3
+    monthly_same_power = 0.1
+    monthly_unrelated_custom = 2
+}
+"#,
+            ),
+            (
+                "common/event_modifiers/02_bad.txt",
+                r#"
+bad_generated_value = { monthly_alpha_power = nope }
+bad_known_value = { monthly_splendor = nope }
+"#,
+            ),
+            (
+                "common/governments/01_orders.txt",
+                r#"
+monarchy = {
+    reform_levels = { tier = { reforms = { split_reform } } }
+    basic_reform = defaults_reform
+}
+"#,
+            ),
+            (
+                "common/government_reforms/01_reforms.txt",
+                r#"
+defaults_reform = { allow_normal_conversion = yes }
+split_reform = {
+    modifiers = {
+        monthly_alpha_power = 0.3
+        core_creation = -0.1
+    }
+    conditional = {
+        allow = { always = yes }
+        modifiers = { monthly_beta_power = 0.05 }
+    }
+}
+bad_value_reform = { modifiers = { max_absolutism = bad } }
+"#,
+            ),
+            (
+                "common/government_ranks/00_ranks.txt",
+                "2 = { diplomats = 1 monthly_alpha_power = 0.1 }",
+            ),
+        ],
+        &[],
+    );
+    let split = &catalog.modifiers["split_modifier"];
+    assert_eq!(
+        split.values.get(&ModifierKey::MonthlySplendor),
+        Some(&ModifierValue::Flat(Money::from(2)))
+    );
+    assert_eq!(
+        split.values.get(&ModifierKey::MaxAbsolutism),
+        Some(&ModifierValue::Flat(Money::from(1)))
+    );
+    assert_eq!(
+        split.values.get(&ModifierKey::MonthlyReformProgress),
+        Some(&ModifierValue::Flat(Money::new(15, 1)))
+    );
+    assert_eq!(split.values.len(), 3);
+    assert_eq!(
+        split.power_values,
+        [
+            PowerModifierValue {
+                power_id: "alpha_power".into(),
+                kind: PowerModifierValueKind::Monthly,
+                amount: 500_000,
+            },
+            PowerModifierValue {
+                power_id: "alpha_power".into(),
+                kind: PowerModifierValueKind::Gain,
+                amount: 250_000,
+            },
+            PowerModifierValue {
+                power_id: "beta_power".into(),
+                kind: PowerModifierValueKind::Monthly,
+                amount: -300_000,
+            },
+        ]
+    );
+    assert!(
+        catalog.modifiers["bad_generated_value"]
+            .power_values
+            .is_empty()
+    );
+    assert!(catalog.modifiers["bad_generated_value"].values.is_empty());
+    assert!(catalog.modifiers["bad_known_value"].values.is_empty());
+    assert!(diagnostics.iter().any(|diagnostic| matches!(
+        diagnostic,
+        ScriptDiagnostic::InvalidValue { key, value, path, .. }
+            if key == "monthly_splendor" && value == "nope" && path.ends_with("02_bad.txt")
+    )));
+    assert!(diagnostics.iter().any(|diagnostic| matches!(
+        diagnostic,
+        ScriptDiagnostic::UnknownStatement { key, .. } if key == "monthly_same_power"
+    )));
+    assert!(diagnostics.iter().any(|diagnostic| matches!(
+        diagnostic,
+        ScriptDiagnostic::UnknownStatement { key, .. } if key == "monthly_unrelated_custom"
+    )));
+    assert!(!diagnostics.iter().any(|diagnostic| matches!(
+        diagnostic,
+        ScriptDiagnostic::UnknownStatement { key, .. } if key == "monthly_alpha_power"
+    )));
+    assert!(diagnostics.iter().any(|diagnostic| matches!(
+        diagnostic,
+        ScriptDiagnostic::InvalidValue { key, value, path, .. }
+            if key == "monthly_alpha_power"
+                && value == "nope"
+                && path.ends_with("02_bad.txt")
+    )));
+
+    let rules = &catalog.government_rules;
+    let split_reform = rules.reform("split_reform").unwrap();
+    assert_eq!(
+        split_reform.modifiers,
+        [(ModifierKey::CoreCreationCost, ModifierValue::Permille(-100))]
+    );
+    assert_eq!(
+        split_reform.power_values,
+        [PowerModifierValue {
+            power_id: "alpha_power".into(),
+            kind: PowerModifierValueKind::Monthly,
+            amount: 300_000,
+        }]
+    );
+    assert_eq!(
+        split_reform.conditionals[0].power_values,
+        [PowerModifierValue {
+            power_id: "beta_power".into(),
+            kind: PowerModifierValueKind::Monthly,
+            amount: 50_000,
+        }]
+    );
+    let bad_value_reform = rules.reform("bad_value_reform").unwrap();
+    assert!(bad_value_reform.modifiers.is_empty());
+    assert_eq!(bad_value_reform.unsupported_modifiers, ["max_absolutism"]);
+    assert!(diagnostics.iter().any(|diagnostic| matches!(
+        diagnostic,
+        ScriptDiagnostic::InvalidValue { key, value, .. }
+            if key == "max_absolutism" && value == "bad"
+    )));
+    let rank = rules.rank(2).unwrap();
+    assert_eq!(
+        rank.modifiers,
+        [(ModifierKey::Diplomats, ModifierValue::Flat(Money::from(1)))]
+    );
+    assert_eq!(
+        rank.power_values,
+        [PowerModifierValue {
+            power_id: "alpha_power".into(),
+            kind: PowerModifierValueKind::Monthly,
+            amount: 100_000,
+        }]
+    );
+    assert!(rank.unsupported_modifiers.is_empty());
+}
+
+#[test]
+fn mechanic_semantics_fingerprint_ignores_display_fields_and_tracks_rules() {
+    use augustus_core::{
+        lockstep::content_fingerprint,
+        script::{Factor, ScriptCatalog, TriggerExpr, WeightSpec},
+    };
+    let files = [
+        (
+            "common/government_mechanics/01_fp.txt",
+            r#"
+fp_mech = {
+    alert_icon_gfx = GFX_fp
+    alert_icon_index = 3
+    available = { has_dlc = "Summer" }
+    powers = {
+        fp_power = {
+            min = 0
+            max = 100
+            default = 0
+            base_monthly_growth = 0.25
+            monarch_power = adm
+            reset_on_new_ruler = no
+            increases_with_global = yes
+            is_good = yes
+            show_before_interactions = yes
+            gui = fp_power_gui
+            scaled_modifier = {
+                trigger = { always = yes }
+                modifier = {
+                    core_creation = -0.25
+                    monthly_fp_power = 0.5
+                }
+                start_value = 10
+                end_value = 90
+                extend_beyond_value = no
+            }
+            on_max_reached = { set_country_flag = fp_maxed }
+        }
+    }
+    interactions = {
+        fp_action = {
+            cost_type = fp_power
+            cost = 50
+            cooldown_years = 5
+            cooldown_token = fp_token
+            cooldown_desc = FP_DESC
+            trigger = { always = yes }
+            effect = { add_stability = 1 }
+            ai_chance = { factor = 3 }
+            gui = fp_action_gui
+            icon = GFX_fp_action
+            center = no
+        }
+    }
+}
+"#,
+        ),
+        (
+            "common/government_reforms/01_fp.txt",
+            r#"
+defaults_reform = { allow_normal_conversion = yes }
+fp_reform = { modifiers = { monthly_fp_power = 0.3 } }
+"#,
+        ),
+    ];
+    let (base_catalog, _) = declaration_catalog(&files, &[]);
+    let base_world = opening(&[], "1444.11.11")
+        .into_world()
+        .with_script_catalog(base_catalog.clone());
+    let content = content_fingerprint(&base_world).unwrap();
+
+    let mut display = base_catalog.clone();
+    {
+        let mechanic = display
+            .government_rules
+            .mechanics
+            .get_mut("fp_mech")
+            .unwrap();
+        mechanic.alert_icon_gfx = Some("GFX_changed".into());
+        mechanic.alert_icon_index = Some(99);
+        let power = &mut mechanic.powers[0];
+        power.gui = Some("changed_power_gui".into());
+        power.show_before_interactions = Some(false);
+        let interaction = &mut mechanic.interactions[0];
+        interaction.gui = Some("changed_action_gui".into());
+        interaction.icon = Some("GFX_changed_action".into());
+        interaction.center = Some(true);
+        interaction.cooldown_desc = Some("CHANGED_DESC".into());
+        interaction.ai_chance = Some(WeightSpec {
+            base_milli: 99_000,
+            modifiers: vec![Factor {
+                trigger: TriggerExpr::Unsupported,
+                factor_milli: 500,
+            }],
+        });
+        interaction.ai_empty = true;
+    }
+    let display_world = base_world.clone().with_script_catalog(display);
+    assert_eq!(content, content_fingerprint(&display_world).unwrap());
+
+    let mutate = |change: &dyn Fn(&mut ScriptCatalog)| {
+        let mut catalog = base_catalog.clone();
+        change(&mut catalog);
+        let world = base_world.clone().with_script_catalog(catalog);
+        let changed = content_fingerprint(&world).unwrap();
+        content.diff_domains(&changed)
+    };
+    assert_eq!(
+        mutate(&|catalog| {
+            catalog
+                .government_rules
+                .mechanics
+                .get_mut("fp_mech")
+                .unwrap()
+                .powers[0]
+                .max += 1_000;
+        }),
+        ["government_rules"]
+    );
+    assert_eq!(
+        mutate(&|catalog| {
+            catalog
+                .government_rules
+                .mechanics
+                .get_mut("fp_mech")
+                .unwrap()
+                .powers[0]
+                .default = None;
+        }),
+        ["government_rules"]
+    );
+    assert_eq!(
+        mutate(&|catalog| {
+            catalog
+                .government_rules
+                .mechanics
+                .get_mut("fp_mech")
+                .unwrap()
+                .available = TriggerExpr::Always(false);
+        }),
+        ["government_rules"]
+    );
+    assert_eq!(
+        mutate(&|catalog| {
+            catalog
+                .government_rules
+                .mechanics
+                .get_mut("fp_mech")
+                .unwrap()
+                .interactions[0]
+                .cooldown_years = Some(6);
+        }),
+        ["government_rules"]
+    );
+    assert_eq!(
+        mutate(&|catalog| {
+            let interaction = &mut catalog
+                .government_rules
+                .mechanics
+                .get_mut("fp_mech")
+                .unwrap()
+                .interactions[0];
+            interaction.effect = vec![EffectStmt::AddStability(2)];
+        }),
+        ["government_rules"]
+    );
+    assert_eq!(
+        mutate(&|catalog| {
+            catalog
+                .government_rules
+                .mechanics
+                .get_mut("fp_mech")
+                .unwrap()
+                .powers[0]
+                .modifiers[0]
+                .power_values[0]
+                .amount = 400_000;
+        }),
+        ["government_rules"]
+    );
+    assert_eq!(
+        mutate(&|catalog| {
+            catalog
+                .government_rules
+                .reforms
+                .get_mut("fp_reform")
+                .unwrap()
+                .power_values[0]
+                .amount = 400_000;
+        }),
+        ["government_rules"]
+    );
+}
+
+#[test]
+#[ignore = "requires local EU4 1.37.5 runtime"]
+fn real_eu4_government_mechanics_assembly_counts() {
+    use augustus_core::{
+        PowerModifierKind, PowerModifierValue, PowerModifierValueKind, SupportGapCode,
+    };
+    use std::collections::{BTreeMap, BTreeSet};
+    let root = std::env::var_os("EU4_GAME_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"D:\Home\EU4\eu4-runtime"));
+    assert!(
+        root.join("common/government_mechanics").is_dir(),
+        "missing EU4 runtime at {}",
+        root.display()
+    );
+    let (catalog, diagnostics) = crate::compile_script_catalog(&ContentStack::single_base(&root));
+    let rules = &catalog.government_rules;
+    let report = &catalog.government_report;
+
+    let power_count: usize = rules.mechanics.values().map(|m| m.powers.len()).sum();
+    let interaction_count: usize = rules.mechanics.values().map(|m| m.interactions.len()).sum();
+    let unique_powers: BTreeSet<&str> = rules
+        .mechanics
+        .values()
+        .flat_map(|m| m.powers.iter().map(|p| p.id.as_str()))
+        .collect();
+    let unique_interactions: BTreeSet<&str> = rules
+        .mechanics
+        .values()
+        .flat_map(|m| m.interactions.iter().map(|i| i.id.as_str()))
+        .collect();
+    assert_eq!(rules.mechanics.len(), 30);
+    assert_eq!(report.mechanic_declarations, 30);
+    assert!(report.duplicate_mechanic_declarations.is_empty());
+    assert_eq!(power_count, 37);
+    assert_eq!(unique_powers.len(), 37);
+    assert_eq!(interaction_count, 67);
+    assert_eq!(unique_interactions.len(), 64);
+    let boost_count: usize = rules
+        .mechanics
+        .values()
+        .flat_map(|m| &m.interactions)
+        .filter(|interaction| interaction.id == "boost_militarization")
+        .count();
+    assert_eq!(boost_count, 4);
+
+    let mut both = 0usize;
+    let mut only_interactions = 0usize;
+    let mut only_powers = 0usize;
+    let mut alert_gfx = 0usize;
+    let mut alert_index = 0usize;
+    let mut min_count = 0usize;
+    let mut default_count = 0usize;
+    let mut base_monthly_growth = 0usize;
+    let mut monarch_power = 0usize;
+    let mut reset_on_new_ruler = 0usize;
+    let mut reset_yes = 0usize;
+    let mut development_scaled = 0usize;
+    let mut development_capped = 0usize;
+    let mut development_cap = 0usize;
+    let mut increases_with_global_no = 0usize;
+    let mut is_good_yes = 0usize;
+    let mut is_good_no = 0usize;
+    let mut show_before = 0usize;
+    let mut power_gui = 0usize;
+    let mut modifier_count = 0usize;
+    let mut scaled_count = 0usize;
+    let mut reverse_count = 0usize;
+    let mut range_count = 0usize;
+    let mut mechanic_power_values = 0usize;
+    let mut on_max = 0usize;
+    let mut on_min = 0usize;
+    let mut cost_type = 0usize;
+    let mut cost = 0usize;
+    let mut cooldown_years = 0usize;
+    let mut cooldown_zero = 0usize;
+    let mut cooldown_positive = 0usize;
+    let mut cooldown_missing = 0usize;
+    let mut cooldown_token = 0usize;
+    let mut cooldown_desc = 0usize;
+    let mut interaction_gui = 0usize;
+    let mut interaction_icon = 0usize;
+    let mut interaction_center = 0usize;
+    let mut ai_chance = 0usize;
+    let mut ai_empty = 0usize;
+    let mut ai_missing = 0usize;
+    let mut effect_empty = 0usize;
+    let mut missing_cooldown_gap = 0usize;
+    let mut missing_cost_amount_gap = 0usize;
+    let mut cost_without_type_gap = 0usize;
+    let mut unsupported_trigger_gap = 0usize;
+    let mut unsupported_effect_gap = 0usize;
+    let mut unsupported_key_gap = 0usize;
+    let mut supported_interactions = 0usize;
+    let mut gap_codes: BTreeMap<String, usize> = BTreeMap::new();
+
+    for mechanic in rules.mechanics.values() {
+        let has_powers = !mechanic.powers.is_empty();
+        let has_interactions = !mechanic.interactions.is_empty();
+        match (has_powers, has_interactions) {
+            (true, true) => both += 1,
+            (false, true) => only_interactions += 1,
+            (true, false) => only_powers += 1,
+            _ => {}
+        }
+        alert_gfx += usize::from(mechanic.alert_icon_gfx.is_some());
+        alert_index += usize::from(mechanic.alert_icon_index.is_some());
+        for power in &mechanic.powers {
+            min_count += usize::from(power.min.is_some());
+            default_count += usize::from(power.default.is_some());
+            base_monthly_growth += usize::from(power.base_monthly_growth.is_some());
+            monarch_power += usize::from(power.monarch_power.is_some());
+            reset_on_new_ruler += usize::from(power.reset_on_new_ruler.is_some());
+            reset_yes += usize::from(power.reset_on_new_ruler == Some(true));
+            development_scaled += usize::from(power.development_scaled_monthly_growth.is_some());
+            development_capped +=
+                usize::from(power.development_scaled_capped_monthly_growth.is_some());
+            development_cap += usize::from(power.development_scale_cap.is_some());
+            increases_with_global_no += usize::from(power.increases_with_global == Some(false));
+            is_good_yes += usize::from(power.is_good == Some(true));
+            is_good_no += usize::from(power.is_good == Some(false));
+            show_before += usize::from(power.show_before_interactions.is_some());
+            power_gui += usize::from(power.gui.is_some());
+            on_max += usize::from(!power.on_max_reached.is_empty());
+            on_min += usize::from(!power.on_min_reached.is_empty());
+            for modifier in &power.modifiers {
+                modifier_count += 1;
+                match modifier.kind {
+                    PowerModifierKind::Scaled => scaled_count += 1,
+                    PowerModifierKind::ReverseScaled => reverse_count += 1,
+                    PowerModifierKind::Range => range_count += 1,
+                }
+                mechanic_power_values += modifier.power_values.len();
+            }
+            let report = catalog.power_support(&mechanic.id, &power.id);
+            assert_eq!(report.supported, report.first_block.is_none());
+            for gap in &report.gaps {
+                *gap_codes.entry(format!("{:?}", gap.code)).or_insert(0) += 1;
+            }
+        }
+        let mechanic_report = catalog.mechanic_support(&mechanic.id);
+        assert_eq!(
+            mechanic_report.supported,
+            mechanic_report.first_block.is_none()
+        );
+        for gap in &mechanic_report.gaps {
+            *gap_codes.entry(format!("{:?}", gap.code)).or_insert(0) += 1;
+        }
+        for interaction in &mechanic.interactions {
+            cost_type += usize::from(interaction.cost_type.is_some());
+            cost += usize::from(interaction.cost.is_some());
+            cooldown_years += usize::from(interaction.cooldown_years.is_some());
+            match interaction.cooldown_years {
+                Some(0) => cooldown_zero += 1,
+                Some(_) => cooldown_positive += 1,
+                None => cooldown_missing += 1,
+            }
+            cooldown_token += usize::from(interaction.cooldown_token.is_some());
+            cooldown_desc += usize::from(interaction.cooldown_desc.is_some());
+            interaction_gui += usize::from(interaction.gui.is_some());
+            interaction_icon += usize::from(interaction.icon.is_some());
+            interaction_center += usize::from(interaction.center.is_some());
+            ai_chance += usize::from(interaction.ai_chance.is_some());
+            ai_empty += usize::from(interaction.ai_empty);
+            ai_missing += usize::from(interaction.ai_chance.is_none() && !interaction.ai_empty);
+            effect_empty += usize::from(interaction.effect.is_empty());
+            let report = catalog.interaction_support(&mechanic.id, &interaction.id);
+            assert_eq!(report.supported, report.first_block.is_none());
+            supported_interactions += usize::from(report.supported);
+            for gap in &report.gaps {
+                *gap_codes.entry(format!("{:?}", gap.code)).or_insert(0) += 1;
+                match gap.code {
+                    SupportGapCode::MissingCooldownSemantics => missing_cooldown_gap += 1,
+                    SupportGapCode::MissingCostAmount => missing_cost_amount_gap += 1,
+                    SupportGapCode::CostWithoutType => cost_without_type_gap += 1,
+                    SupportGapCode::UnsupportedTrigger => unsupported_trigger_gap += 1,
+                    SupportGapCode::UnsupportedEffect => unsupported_effect_gap += 1,
+                    SupportGapCode::UnsupportedKey => unsupported_key_gap += 1,
+                    _ => {}
+                }
+            }
+        }
+    }
+    assert_eq!((both, only_interactions, only_powers), (19, 6, 5));
+    assert_eq!(both + only_powers, 24);
+    assert_eq!(both + only_interactions, 25);
+    assert_eq!((alert_gfx, alert_index), (26, 26));
+    assert_eq!(
+        (
+            min_count,
+            default_count,
+            base_monthly_growth,
+            monarch_power,
+            reset_on_new_ruler,
+            reset_yes,
+        ),
+        (8, 0, 36, 19, 15, 3)
+    );
+    assert_eq!(
+        (
+            development_scaled,
+            development_capped,
+            development_cap,
+            increases_with_global_no,
+            is_good_yes,
+            is_good_no,
+            show_before,
+            power_gui,
+        ),
+        (9, 1, 1, 1, 6, 2, 9, 12)
+    );
+    assert_eq!(
+        (modifier_count, scaled_count, reverse_count, range_count),
+        (58, 39, 6, 13)
+    );
+    assert_eq!(mechanic_power_values, 26);
+    assert_eq!((on_max, on_min), (3, 1));
+    assert_eq!(
+        (
+            cost_type,
+            cost,
+            cooldown_years,
+            cooldown_zero,
+            cooldown_positive,
+            cooldown_missing,
+        ),
+        (39, 35, 57, 18, 39, 10)
+    );
+    assert_eq!(
+        (
+            cooldown_token,
+            cooldown_desc,
+            interaction_gui,
+            interaction_icon,
+            interaction_center,
+        ),
+        (6, 6, 19, 63, 4)
+    );
+    assert_eq!((ai_chance, ai_empty, ai_missing), (59, 3, 5));
+    assert_eq!(ai_chance + ai_empty + ai_missing, interaction_count);
+    assert_eq!(effect_empty, 0);
+    assert_eq!(
+        (
+            missing_cooldown_gap,
+            missing_cost_amount_gap,
+            cost_without_type_gap,
+        ),
+        (10, 4, 0)
+    );
+    assert!(unsupported_trigger_gap > 0);
+    assert!(unsupported_effect_gap > 0);
+    assert!(unsupported_key_gap > 0);
+    assert!(supported_interactions > 0);
+
+    let direct_refs = report
+        .mechanic_references
+        .iter()
+        .filter(|reference| reference.conditional.is_none())
+        .count();
+    let conditional_refs = report.mechanic_references.len() - direct_refs;
+    let direct_blocks: BTreeSet<&str> = report
+        .mechanic_references
+        .iter()
+        .filter(|reference| reference.conditional.is_none())
+        .map(|reference| reference.reform_id.as_str())
+        .collect();
+    let conditional_blocks: BTreeSet<(&str, usize)> = report
+        .mechanic_references
+        .iter()
+        .filter_map(|reference| {
+            reference
+                .conditional
+                .map(|index| (reference.reform_id.as_str(), index))
+        })
+        .collect();
+    assert_eq!(report.mechanic_references.len(), 77);
+    assert_eq!(direct_refs, 10);
+    assert_eq!(conditional_refs, 67);
+    assert_eq!(direct_blocks.len(), 10);
+    assert_eq!(conditional_blocks.len(), 65);
+    assert_eq!(direct_blocks.len() + conditional_blocks.len(), 75);
+    assert_eq!(report.mechanic_reference_counts.len(), 30);
+    assert_eq!(report.mechanic_reference_counts.values().sum::<usize>(), 77);
+    assert!(report.mechanic_references.iter().all(|reference| {
+        reference.defined
+            && reference.source.ordinal > 0
+            && !reference.source.path.as_os_str().is_empty()
+    }));
+    assert_eq!(report.mechanic_reference_counts["russian_mechanic"], 13);
+    assert_eq!(
+        report.mechanic_reference_counts["militarization_mechanic"],
+        9
+    );
+    assert_eq!(report.mechanic_reference_counts["iqta_mechanic"], 8);
+    assert_eq!(
+        report.mechanic_reference_counts["tribal_federation_mechanic"],
+        5
+    );
+    assert_eq!(
+        report.mechanic_reference_counts["feudal_theocracy_mechanic"],
+        5
+    );
+    assert_eq!(
+        report.mechanic_reference_counts["blood_gathering_mechanic"],
+        4
+    );
+    assert_eq!(report.mechanic_reference_counts["council_of_ten"], 1);
+    assert!(report.issues.is_empty(), "{:?}", report.issues);
+
+    let modifier_power_values: usize = catalog
+        .modifiers
+        .values()
+        .map(|modifier| modifier.power_values.len())
+        .sum();
+    let modifiers_with_power_values = catalog
+        .modifiers
+        .values()
+        .filter(|modifier| !modifier.power_values.is_empty())
+        .count();
+    assert_eq!(modifiers_with_power_values, 24);
+    assert_eq!(modifier_power_values, 37);
+    assert_eq!(
+        catalog.modifiers["non_accepted_culture"].power_values,
+        [PowerModifierValue {
+            power_id: "persian_influence".into(),
+            kind: PowerModifierValueKind::Monthly,
+            amount: -10_000,
+        }]
+    );
+
+    let mechanics_diagnostics: Vec<_> = diagnostics
+        .iter()
+        .filter(|diagnostic| match diagnostic {
+            ScriptDiagnostic::File { path, .. }
+            | ScriptDiagnostic::UnknownStatement { path, .. }
+            | ScriptDiagnostic::InvalidValue { path, .. }
+            | ScriptDiagnostic::UnsupportedParameterizedMacro { path, .. }
+            | ScriptDiagnostic::MacroCycleOrDepthExceeded { path, .. }
+            | ScriptDiagnostic::DepthExceeded { path, .. } => {
+                path.to_string_lossy().contains("government_mechanics")
+            }
+        })
+        .collect();
+    assert!(
+        !mechanics_diagnostics
+            .iter()
+            .any(|diagnostic| matches!(diagnostic, ScriptDiagnostic::File { .. }))
+    );
+    let unsupported_diagnostic = |key: &str| {
+        mechanics_diagnostics.iter().any(|diagnostic| {
+            matches!(
+                diagnostic,
+                ScriptDiagnostic::UnknownStatement { key: found, .. } if found == key
+            )
+        })
+    };
+    assert!(unsupported_diagnostic("has_government_power"));
+    assert!(unsupported_diagnostic("add_government_power"));
+    let mechanics_invalid = mechanics_diagnostics
+        .iter()
+        .filter(|diagnostic| matches!(diagnostic, ScriptDiagnostic::InvalidValue { .. }))
+        .count();
+    // 现有 add_opinion 解析要求 value，原版宏用 modifier 键，两处分支各报一次无效值。
+    assert_eq!(mechanics_invalid, 2);
+    assert!(
+        mechanics_diagnostics
+            .iter()
+            .all(|diagnostic| match diagnostic {
+                ScriptDiagnostic::InvalidValue { path, key, .. } => {
+                    key == "add_opinion" && path.ends_with("20_persian_influence.txt")
+                }
+                _ => true,
+            })
+    );
+
+    assert!(catalog.mechanic_support("russian_mechanic").supported);
+    assert!(catalog.mechanic_support("mamluk_mechanic").supported);
+    assert!(catalog.mechanic_support("cossacks_mechanic").supported);
+    assert!(
+        catalog
+            .mechanic_support("land_of_the_christian_sun_mechanic")
+            .supported
+    );
+    assert!(
+        catalog
+            .power_support("mamluk_mechanic", "mamluk_adm_power")
+            .supported
+    );
+    assert!(
+        catalog
+            .power_support("ottoman_decadence_mechanic", "ottoman_decadence")
+            .supported
+    );
+    assert!(
+        catalog
+            .power_support("tribal_federation_mechanic", "tribal_allegiance")
+            .supported
+    );
+    assert!(
+        catalog
+            .interaction_support("mamluk_mechanic", "promote_culture_in_government")
+            .supported
+    );
+    assert_eq!(
+        catalog
+            .interaction_support("system_of_councils_mechanic", "royal_council_interaction")
+            .first_block,
+        Some(SupportGapCode::MissingCooldownSemantics)
+    );
+    let cossacks_raid =
+        catalog.interaction_support("cossacks_mechanic", "cossacks_ability_raiding_parties");
+    assert!(cossacks_raid.supported);
+    assert_eq!(cossacks_raid.first_block, None);
+    assert!(
+        cossacks_raid.gaps.iter().any(
+            |gap| gap.code == SupportGapCode::UnsupportedTrigger && !gap.category.is_blocking()
+        )
+    );
+    let arabic = catalog.mechanic_support("arabic_trade_influence");
+    assert!(!arabic.supported);
+    assert_eq!(arabic.first_block, Some(SupportGapCode::UnsupportedKey));
+    assert!(arabic.gaps.iter().any(|gap| {
+        gap.code == SupportGapCode::UnsupportedKey
+            && gap.detail.as_deref() == Some("placed_merchant_power")
+    }));
+    assert!(
+        catalog
+            .power_support("russian_modernization_mechanic", "russian_modernization")
+            .supported
+    );
+    assert_eq!(
+        rules
+            .mechanic("russian_modernization_mechanic")
+            .unwrap()
+            .power("russian_modernization")
+            .unwrap()
+            .monarch_power,
+        Some(augustus_core::MonarchPowerKind::Adm)
+    );
+    let arabic_power =
+        catalog.power_support("arabic_trade_influence", "arabic_trade_influence_power");
+    assert!(!arabic_power.supported);
+    assert_eq!(
+        arabic_power.first_block,
+        Some(SupportGapCode::UnsupportedKey)
+    );
+
+    let summary = format!(
+        "mechanics={} declarations={} powers={} unique_powers={} interactions={} unique_interactions={}\nrefs={} direct_refs={} conditional_refs={} direct_blocks={} conditional_blocks={} unique_ref_ids={} counts_sum={} missing_refs={}\nblocks both={} only_interactions={} only_powers={} alert_icons={}\npower fields min={} default={} base_growth={} monarch={} reset={} reset_yes={} dev_scaled={} dev_capped={} dev_cap={} increases_no={} is_good_yes={} is_good_no={} show_before={} gui={} modifiers={} scaled={} reverse={} range={} mechanic_power_values={} on_max={} on_min={}\ninteraction fields cost_type={} cost={} cooldown={} zero={} positive={} missing={} token={} desc={} gui={} icon={} center={} ai_chance={} ai_empty={} ai_missing={} effect_empty={}\ngaps missing_cooldown={} missing_cost_amount={} cost_without_type={} unsupported_trigger={} unsupported_effect={} unsupported_key={} supported_interactions={}\nmodifiers_with_power_values={} modifier_power_values={} mechanics_diagnostics={} mechanics_invalid={}\nsupport_gap_codes={gap_codes:?}\n",
+        rules.mechanics.len(),
+        report.mechanic_declarations,
+        power_count,
+        unique_powers.len(),
+        interaction_count,
+        unique_interactions.len(),
+        report.mechanic_references.len(),
+        direct_refs,
+        conditional_refs,
+        direct_blocks.len(),
+        conditional_blocks.len(),
+        report.mechanic_reference_counts.len(),
+        report.mechanic_reference_counts.values().sum::<usize>(),
+        report
+            .mechanic_references
+            .iter()
+            .filter(|reference| !reference.defined)
+            .count(),
+        both,
+        only_interactions,
+        only_powers,
+        alert_gfx,
+        min_count,
+        default_count,
+        base_monthly_growth,
+        monarch_power,
+        reset_on_new_ruler,
+        reset_yes,
+        development_scaled,
+        development_capped,
+        development_cap,
+        increases_with_global_no,
+        is_good_yes,
+        is_good_no,
+        show_before,
+        power_gui,
+        modifier_count,
+        scaled_count,
+        reverse_count,
+        range_count,
+        mechanic_power_values,
+        on_max,
+        on_min,
+        cost_type,
+        cost,
+        cooldown_years,
+        cooldown_zero,
+        cooldown_positive,
+        cooldown_missing,
+        cooldown_token,
+        cooldown_desc,
+        interaction_gui,
+        interaction_icon,
+        interaction_center,
+        ai_chance,
+        ai_empty,
+        ai_missing,
+        effect_empty,
+        missing_cooldown_gap,
+        missing_cost_amount_gap,
+        cost_without_type_gap,
+        unsupported_trigger_gap,
+        unsupported_effect_gap,
+        unsupported_key_gap,
+        supported_interactions,
+        modifiers_with_power_values,
+        modifier_power_values,
+        mechanics_diagnostics.len(),
+        mechanics_invalid,
+    );
+    println!("{summary}");
+    let out = std::env::temp_dir().join("augustus_government_mechanics_probe.txt");
+    fs::write(out, &summary).unwrap();
 }

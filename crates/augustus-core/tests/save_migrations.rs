@@ -1059,6 +1059,7 @@ mod government_persistence {
             removed_effect: Vec::new(),
             post_removed_effect: Vec::new(),
             modifiers: Vec::new(),
+            power_values: Vec::new(),
             unsupported_modifiers: Vec::new(),
             ai: Default::default(),
             custom_attributes: Vec::new(),
@@ -1204,6 +1205,7 @@ mod government_persistence {
                         K::MaxAbsolutism,
                         ModifierValue::Flat(Money::from(i32::from(rank) - 1)),
                     )],
+                    power_values: Vec::new(),
                     unsupported_modifiers: Vec::new(),
                 },
             );

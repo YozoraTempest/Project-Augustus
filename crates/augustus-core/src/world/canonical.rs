@@ -3,11 +3,13 @@
 use crate::{
     Idea, IdeaEffect, ModifierKey,
     government::{
-        ConditionalGate, DeclaredFlag, GovernmentDef, GovernmentRankDef, GovernmentRules,
-        PreDharmaMapping, ReformConditional, ReformDef, ReformFlags, ReformPermits, ReformTier,
+        ConditionalGate, DeclaredFlag, GovernmentDef, GovernmentMechanicDef, GovernmentRankDef,
+        GovernmentRules, MechanicInteraction, MechanicPower, PowerModifier, PowerModifierKind,
+        PowerModifierValue, PreDharmaMapping, ReformConditional, ReformDef, ReformFlags,
+        ReformPermits, ReformTier, SupportCategory, SupportGapCode, SupportReport,
     },
     lockstep::{FrameError, StateFingerprint},
-    script::{EffectStmt, TriggerExpr, WeightSpec},
+    script::{EffectStmt, ScriptCatalog, TriggerExpr, WeightSpec},
 };
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -40,6 +42,8 @@ struct ConditionalSemantics<'a> {
     custom_attributes: &'a [(String, bool)],
     government_abilities: &'a [String],
     modifiers: &'a [(ModifierKey, crate::ModifierValue)],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    power_values: Option<&'a [PowerModifierValue]>,
     states_general_mechanic: bool,
     factions: &'a [String],
     duration: Option<u32>,
@@ -54,6 +58,7 @@ fn conditional_semantics(conditional: &ReformConditional) -> ConditionalSemantic
         custom_attributes: &conditional.custom_attributes,
         government_abilities: &conditional.government_abilities,
         modifiers: &conditional.modifiers,
+        power_values: semantic_power_values(&conditional.power_values),
         states_general_mechanic: conditional.states_general_mechanic,
         factions: &conditional.factions,
         duration: conditional.duration,
@@ -76,6 +81,8 @@ struct ReformSemantics<'a> {
     removed_effect: &'a [EffectStmt],
     post_removed_effect: &'a [EffectStmt],
     modifiers: &'a [(ModifierKey, crate::ModifierValue)],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    power_values: Option<&'a [PowerModifierValue]>,
     ai: &'a WeightSpec,
     custom_attributes: &'a [(String, bool)],
     government_abilities: &'a [String],
@@ -111,6 +118,7 @@ fn reform_semantics(reform: &ReformDef) -> ReformSemantics<'_> {
         removed_effect: &reform.removed_effect,
         post_removed_effect: &reform.post_removed_effect,
         modifiers: &reform.modifiers,
+        power_values: semantic_power_values(&reform.power_values),
         ai: &reform.ai,
         custom_attributes: &reform.custom_attributes,
         government_abilities: &reform.government_abilities,
@@ -171,12 +179,176 @@ fn government_semantics(government: &GovernmentDef) -> GovernmentSemantics<'_> {
 struct RankSemantics<'a> {
     rank: u8,
     modifiers: &'a [(ModifierKey, crate::ModifierValue)],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    power_values: Option<&'a [PowerModifierValue]>,
 }
 
 fn rank_semantics(rank: &GovernmentRankDef) -> RankSemantics<'_> {
     RankSemantics {
         rank: rank.rank,
         modifiers: &rank.modifiers,
+        power_values: semantic_power_values(&rank.power_values),
+    }
+}
+
+fn semantic_power_values(values: &[PowerModifierValue]) -> Option<&[PowerModifierValue]> {
+    (!values.is_empty()).then_some(values)
+}
+
+#[derive(Serialize)]
+struct SupportSemantics {
+    supported: bool,
+    first_block: Option<SupportGapCode>,
+    gaps: Vec<(SupportGapCode, SupportCategory)>,
+}
+
+fn support_semantics(report: &SupportReport) -> SupportSemantics {
+    SupportSemantics {
+        supported: report.supported,
+        first_block: report.first_block,
+        gaps: report
+            .gaps
+            .iter()
+            .filter(|gap| gap.category.is_blocking())
+            .map(|gap| (gap.code, gap.category))
+            .collect(),
+    }
+}
+
+#[derive(Serialize)]
+struct PowerModifierSemantics<'a> {
+    kind: PowerModifierKind,
+    start_value: Option<i64>,
+    end_value: Option<i64>,
+    extend_beyond_value: DeclaredFlag,
+    trigger: &'a TriggerExpr,
+    values: &'a [(ModifierKey, crate::ModifierValue)],
+    power_values: &'a [PowerModifierValue],
+}
+
+fn power_modifier_semantics(modifier: &PowerModifier) -> PowerModifierSemantics<'_> {
+    PowerModifierSemantics {
+        kind: modifier.kind,
+        start_value: modifier.start_value,
+        end_value: modifier.end_value,
+        extend_beyond_value: modifier.extend_beyond_value,
+        trigger: &modifier.trigger,
+        values: &modifier.values,
+        power_values: &modifier.power_values,
+    }
+}
+
+#[derive(Serialize)]
+struct MechanicPowerSemantics<'a> {
+    id: &'a str,
+    min: Option<i64>,
+    max: i64,
+    default: Option<i64>,
+    base_monthly_growth: Option<i64>,
+    monarch_power: Option<crate::MonarchPowerKind>,
+    development_scaled_monthly_growth: Option<i64>,
+    development_scaled_capped_monthly_growth: Option<i64>,
+    development_scale_cap: Option<i64>,
+    reset_on_new_ruler: DeclaredFlag,
+    increases_with_global: DeclaredFlag,
+    is_good: DeclaredFlag,
+    modifiers: Vec<PowerModifierSemantics<'a>>,
+    on_max_reached: &'a [EffectStmt],
+    on_min_reached: &'a [EffectStmt],
+    support: SupportSemantics,
+}
+
+fn mechanic_power_semantics<'a>(
+    power: &'a MechanicPower,
+    support: &SupportReport,
+) -> MechanicPowerSemantics<'a> {
+    MechanicPowerSemantics {
+        id: &power.id,
+        min: power.min,
+        max: power.max,
+        default: power.default,
+        base_monthly_growth: power.base_monthly_growth,
+        monarch_power: power.monarch_power,
+        development_scaled_monthly_growth: power.development_scaled_monthly_growth,
+        development_scaled_capped_monthly_growth: power.development_scaled_capped_monthly_growth,
+        development_scale_cap: power.development_scale_cap,
+        reset_on_new_ruler: power.reset_on_new_ruler,
+        increases_with_global: power.increases_with_global,
+        is_good: power.is_good,
+        modifiers: power
+            .modifiers
+            .iter()
+            .map(power_modifier_semantics)
+            .collect(),
+        on_max_reached: &power.on_max_reached,
+        on_min_reached: &power.on_min_reached,
+        support: support_semantics(support),
+    }
+}
+
+#[derive(Serialize)]
+struct MechanicInteractionSemantics<'a> {
+    id: &'a str,
+    cost_type: Option<&'a str>,
+    cost: Option<i64>,
+    cooldown_years: Option<u32>,
+    cooldown_token: Option<&'a str>,
+    trigger: &'a TriggerExpr,
+    effect: &'a [EffectStmt],
+    support: SupportSemantics,
+}
+
+fn mechanic_interaction_semantics<'a>(
+    interaction: &'a MechanicInteraction,
+    support: &SupportReport,
+) -> MechanicInteractionSemantics<'a> {
+    MechanicInteractionSemantics {
+        id: &interaction.id,
+        cost_type: interaction.cost_type.as_deref(),
+        cost: interaction.cost,
+        cooldown_years: interaction.cooldown_years,
+        cooldown_token: interaction.cooldown_token.as_deref(),
+        trigger: &interaction.trigger,
+        effect: &interaction.effect,
+        support: support_semantics(support),
+    }
+}
+
+#[derive(Serialize)]
+struct MechanicSemantics<'a> {
+    id: &'a str,
+    declared_available: bool,
+    available: &'a TriggerExpr,
+    powers: Vec<MechanicPowerSemantics<'a>>,
+    interactions: Vec<MechanicInteractionSemantics<'a>>,
+    support: SupportSemantics,
+}
+
+fn mechanic_semantics<'a>(
+    mechanic: &'a GovernmentMechanicDef,
+    catalog: &ScriptCatalog,
+) -> MechanicSemantics<'a> {
+    MechanicSemantics {
+        id: &mechanic.id,
+        declared_available: mechanic.declared_available,
+        available: &mechanic.available,
+        powers: mechanic
+            .powers
+            .iter()
+            .map(|power| {
+                let support = catalog.power_support(&mechanic.id, &power.id);
+                mechanic_power_semantics(power, &support)
+            })
+            .collect(),
+        interactions: mechanic
+            .interactions
+            .iter()
+            .map(|interaction| {
+                let support = catalog.interaction_support(&mechanic.id, &interaction.id);
+                mechanic_interaction_semantics(interaction, &support)
+            })
+            .collect(),
+        support: support_semantics(&catalog.mechanic_support(&mechanic.id)),
     }
 }
 
@@ -187,9 +359,14 @@ struct GovernmentRulesSemantics<'a> {
     ranks: BTreeMap<u8, RankSemantics<'a>>,
     pre_dharma_mapping: &'a BTreeMap<String, PreDharmaMapping>,
     default_reform: Option<&'a str>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    mechanics: BTreeMap<&'a str, MechanicSemantics<'a>>,
 }
 
-fn government_rules_semantics(rules: &GovernmentRules) -> GovernmentRulesSemantics<'_> {
+fn government_rules_semantics<'a>(
+    rules: &'a GovernmentRules,
+    catalog: &ScriptCatalog,
+) -> GovernmentRulesSemantics<'a> {
     GovernmentRulesSemantics {
         governments: rules
             .governments
@@ -208,6 +385,11 @@ fn government_rules_semantics(rules: &GovernmentRules) -> GovernmentRulesSemanti
             .collect(),
         pre_dharma_mapping: &rules.pre_dharma_mapping,
         default_reform: rules.default_reform.as_deref(),
+        mechanics: rules
+            .mechanics
+            .iter()
+            .map(|(id, mechanic)| (id.as_str(), mechanic_semantics(mechanic, catalog)))
+            .collect(),
     }
 }
 
@@ -287,7 +469,7 @@ impl World {
         )?;
         target.field(
             "government_rules",
-            government_rules_semantics(self.government_rules()),
+            government_rules_semantics(self.government_rules(), catalog),
         )?;
         target.field("naval_rules", &self.naval_rules)?;
         target.field("military_rules", &self.military_rules)?;

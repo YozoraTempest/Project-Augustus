@@ -1882,6 +1882,7 @@ fn colonial_reform(id: &str, potential: T, trigger: T) -> ReformDef {
         removed_effect: Vec::new(),
         post_removed_effect: Vec::new(),
         modifiers: Vec::new(),
+        power_values: Vec::new(),
         unsupported_modifiers: Vec::new(),
         ai: Default::default(),
         custom_attributes: Vec::new(),

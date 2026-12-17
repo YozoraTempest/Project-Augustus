@@ -141,6 +141,7 @@ fn journey_reform(id: &str) -> ReformDef {
         removed_effect: Vec::new(),
         post_removed_effect: Vec::new(),
         modifiers: Vec::new(),
+        power_values: Vec::new(),
         unsupported_modifiers: Vec::new(),
         ai: Default::default(),
         custom_attributes: Vec::new(),
@@ -300,6 +301,7 @@ fn journey_rules() -> GovernmentRules {
         GovernmentRankDef {
             rank: 2,
             modifiers: vec![(K::MaxAbsolutism, ModifierValue::Flat(Money::from(1)))],
+            power_values: Vec::new(),
             unsupported_modifiers: Vec::new(),
         },
     );

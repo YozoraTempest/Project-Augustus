@@ -11,6 +11,7 @@ mod effects;
 pub(crate) mod estates;
 mod event_modifiers;
 mod events;
+pub(crate) mod government_mechanics;
 pub(crate) mod governments;
 pub(crate) mod hre;
 mod institutions;
@@ -47,20 +48,29 @@ pub(crate) fn compile_with_macros(
 ) -> ScriptCatalog {
     let dlcs = enabled_dlcs(stack, diagnostics);
     let mut catalog = ScriptCatalog::default();
-    for (dir, compile) in [
-        (
-            "common/event_modifiers",
-            event_modifiers::compile as fn(&mut Compiler<'_>, &Field, &mut ScriptCatalog),
-        ),
-        ("decisions", decisions::compile),
-        ("events", events::compile),
-        ("common/on_actions", events::on_action),
-        ("common/custom_gui", custom_gui::compile),
-    ] {
-        declarations(stack, dir, macros, diagnostics, |c, f| {
-            compile(c, f, &mut catalog)
-        });
-    }
+    let (government_rules, government_report) =
+        governments::compile(stack, macros, &dlcs, diagnostics);
+    declarations(stack, "decisions", macros, diagnostics, |c, f| {
+        decisions::compile(c, f, &mut catalog);
+    });
+    declarations(stack, "events", macros, diagnostics, |c, f| {
+        events::compile(c, f, &mut catalog);
+    });
+    declarations(stack, "common/on_actions", macros, diagnostics, |c, f| {
+        events::on_action(c, f, &mut catalog);
+    });
+    declarations(stack, "common/custom_gui", macros, diagnostics, |c, f| {
+        custom_gui::compile(c, f, &mut catalog);
+    });
+    declarations(
+        stack,
+        "common/event_modifiers",
+        macros,
+        diagnostics,
+        |c, f| {
+            event_modifiers::compile(c, f, &mut catalog, &government_rules);
+        },
+    );
     declarations(
         stack,
         "common/static_modifiers",
@@ -71,12 +81,10 @@ pub(crate) fn compile_with_macros(
                 f.key.as_str(),
                 "non_accepted_culture" | "same_culture_group"
             ) {
-                event_modifiers::compile(c, f, &mut catalog);
+                event_modifiers::compile(c, f, &mut catalog, &government_rules);
             }
         },
     );
-    let (government_rules, government_report) =
-        governments::compile(stack, macros, &dlcs, diagnostics);
     catalog.government_rules = government_rules;
     catalog.government_report = government_report;
     catalog.enabled_dlcs = dlcs;
@@ -199,6 +207,7 @@ impl Compiler<'_> {
                 parsed.push(value);
             } else if event_modifiers::parse_modifier_key(&f.key).is_some() {
                 self.invalid(f);
+                unsupported.push(f.key.clone());
             } else {
                 self.unknown(f);
                 unsupported.push(f.key.clone());
@@ -206,9 +215,72 @@ impl Compiler<'_> {
         }
         (parsed, unsupported)
     }
+    pub(crate) fn modifiers_with_power_values(
+        &mut self,
+        block: &Field,
+        rules: &augustus_core::GovernmentRules,
+    ) -> (
+        Vec<(augustus_core::ModifierKey, augustus_core::ModifierValue)>,
+        Vec<augustus_core::PowerModifierValue>,
+        Vec<String>,
+    ) {
+        let mut parsed = Vec::new();
+        let mut power_values = Vec::new();
+        let mut unsupported = Vec::new();
+        for f in &block.fields {
+            if f.key == "num_of_age_rewards" {
+                continue;
+            }
+            if f.op != Operator::Equal {
+                self.invalid(f);
+                unsupported.push(f.key.clone());
+                continue;
+            }
+            if let Some(generated) = rules.resolve_generated_power_key(&f.key) {
+                let amount = f.value.as_deref().and_then(parse_power_modifier_amount);
+                match amount {
+                    Some(amount) => power_values.push(augustus_core::PowerModifierValue {
+                        power_id: generated.power_id,
+                        kind: generated.kind,
+                        amount,
+                    }),
+                    None => {
+                        self.invalid(f);
+                        unsupported.push(f.key.clone());
+                    }
+                }
+                continue;
+            }
+            let value = f
+                .value
+                .as_deref()
+                .and_then(|raw| parse_modifier_value(&f.key, raw));
+            if let Some(value) = value {
+                parsed.push(value);
+            } else if event_modifiers::parse_modifier_key(&f.key).is_some() {
+                self.invalid(f);
+                unsupported.push(f.key.clone());
+            } else {
+                self.unknown(f);
+                unsupported.push(f.key.clone());
+            }
+        }
+        (parsed, power_values, unsupported)
+    }
     fn effect_block(&mut self, f: &Field, key: &str) -> Vec<augustus_core::script::EffectStmt> {
         f.get(key).map(|b| self.effects(b, &[])).unwrap_or_default()
     }
+}
+
+pub(crate) fn parse_power_modifier_amount(raw: &str) -> Option<i64> {
+    let value = raw.parse::<augustus_core::Money>().ok()?;
+    let scaled = value.checked_mul(augustus_core::Money::from(
+        augustus_core::POWER_MICRO_PER_POINT,
+    ))?;
+    if scaled != scaled.trunc() {
+        return None;
+    }
+    i64::try_from(scaled).ok()
 }
 pub(crate) fn for_file(
     stack: &ContentStack,
