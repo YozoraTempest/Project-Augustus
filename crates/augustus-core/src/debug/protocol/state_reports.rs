@@ -82,6 +82,22 @@ pub fn clock_report(simulation: &Simulation) -> Value {
     })
 }
 
+/// 政府机制轻量摘要；仅在读取本国席位时附带，避免向他国或观察者泄露私有资源。
+pub fn government_mechanics_report(
+    world: &World,
+    tag: &str,
+    own: bool,
+    date: GameDate,
+) -> Option<Value> {
+    if !own || world.country(tag).is_none() {
+        return None;
+    }
+    let humans = [tag];
+    let summary =
+        crate::query::build_government_mechanics_summary(world, tag, date, Some(&humans), false);
+    serde_json::to_value(summary).ok()
+}
+
 /// 政府状态报告；余额、费用、分项与预计日期仅向本国座位给出。
 pub fn government_report(
     world: &World,

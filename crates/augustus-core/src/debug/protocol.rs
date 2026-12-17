@@ -310,6 +310,11 @@ impl SessionRead<'_> {
         data["government"] =
             report::government_report(self.world, tag, self.player == Some(tag), date)
                 .map_err(|e| Failure::new("query.unknown_country", e))?;
+        if let Some(summary) =
+            report::government_mechanics_report(self.world, tag, self.player == Some(tag), date)
+        {
+            data["government_mechanics"] = summary;
+        }
         for branch in crate::TECHNOLOGY_BRANCHES {
             if let Ok(quote) =
                 self.world
@@ -461,6 +466,24 @@ impl SessionRead<'_> {
                 let tag = tag()?;
                 report::government_report(world, &tag, self.player == Some(tag.as_str()), date)
                     .map_err(|e| Failure::new("query.unknown_country", e))
+            }
+            "government_mechanics" => {
+                if let Some(key) = values.keys().next() {
+                    return Err(Failure::new(
+                        "query.invalid_argument",
+                        format!("Invalid argument: {key}"),
+                    ));
+                }
+                let player = self.player()?;
+                let humans = [player];
+                let view = crate::query::build_government_mechanics(
+                    world,
+                    player,
+                    date,
+                    Some(&humans),
+                    false,
+                );
+                serde_json::to_value(view).map_err(|error| Failure::new("query.serialize", error))
             }
             "clock" => Ok(report::clock_report(self.simulation)),
             "country" => self.country(&tag()?),

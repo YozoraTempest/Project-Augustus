@@ -337,6 +337,64 @@ impl SessionRead<'_> {
                 entry["quote"] = json!(quote);
                 actions.push(entry);
             }
+        } else if scope == "government_mechanics" {
+            if !world.is_playable_country(country) {
+                return Err(Failure::new(
+                    crate::MechanicBlock::NoPermission.error_code(),
+                    "Country cannot use government mechanics",
+                ));
+            }
+            for key in values.keys() {
+                if key != "mechanic_id" {
+                    return Err(args.invalid(key));
+                }
+            }
+            let filter = args.optional::<String>("mechanic_id")?;
+            if filter.as_deref().is_some_and(|id| id.trim().is_empty()) {
+                return Err(args.invalid("mechanic_id"));
+            }
+            let humans = [country];
+            let view = crate::query::build_government_mechanics(
+                world,
+                country,
+                date,
+                Some(&humans),
+                false,
+            );
+            for mechanic in view.mechanics {
+                if filter
+                    .as_deref()
+                    .is_some_and(|id| id != mechanic.id.as_str())
+                {
+                    continue;
+                }
+                for interaction in mechanic.interactions {
+                    let mut action_args = json!({
+                        "mechanic_id": &mechanic.id,
+                        "interaction_id": &interaction.id,
+                    });
+                    if let Some(expected) = &interaction.expected {
+                        action_args["expected"] = json!(expected);
+                    }
+                    let available = interaction.available && interaction.can_submit;
+                    let result = if available {
+                        Ok(json!({}))
+                    } else {
+                        let code = interaction
+                            .block
+                            .map(|block| block.error_code())
+                            .unwrap_or("mechanic.unsupported_effect");
+                        Err(Failure::new(code, code))
+                    };
+                    let mut entry = action("use_government_interaction", action_args, result);
+                    entry["quote"] = interaction
+                        .quote
+                        .as_ref()
+                        .map_or(Value::Null, |quote| json!(quote));
+                    entry["can_submit"] = json!(available);
+                    actions.push(entry);
+                }
+            }
         } else {
             return Err(args.invalid("scope"));
         }
