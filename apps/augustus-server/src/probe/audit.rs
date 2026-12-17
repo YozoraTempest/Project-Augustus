@@ -1009,6 +1009,18 @@ fn audit_country(
         {
             return Err(format!("papacy visibility leak packet for {own}").into());
         }
+        if l.own_government_history
+            .as_ref()
+            .is_some_and(|history| history.as_ref() != world.government_history(own))
+        {
+            return Err(format!("private government history packet for {own}").into());
+        }
+        if d.countries
+            .iter()
+            .any(|(tag, fields)| fields.government.is_some() && !known(tag))
+        {
+            return Err(format!("unknown government public packet for {own}").into());
+        }
     }
     if shadow
         .ages()
@@ -1031,6 +1043,21 @@ fn audit_country(
         })
     {
         return Err(format!("private state mismatch for {own}").into());
+    }
+    if shadow.government_history(own) != world.government_history(own)
+        || shadow.government(own) != world.government(own)
+    {
+        return Err(format!("private government state mismatch for {own}").into());
+    }
+    for tag in world.country_tags() {
+        let Some(country) = shadow.country(tag) else {
+            continue;
+        };
+        if tag != own
+            && (country.reform_progress_milli != 0 || shadow.government_history(tag).is_some())
+        {
+            return Err(format!("private foreign government state for {own}").into());
+        }
     }
     audit_estates(world, shadow, own)?;
     audit_hre(world, shadow, own)?;
@@ -1100,6 +1127,419 @@ fn query_rpc(s: &mut Session, request_id: u64, request: &QueryRequest) -> Result
     Ok(serde_json::from_slice(&reply.payload)?)
 }
 
+fn probe_envelope(game: Value, date: GameDate) -> Result<SaveEnvelope> {
+    Ok(SaveEnvelope {
+        schema_version: SAVE_SCHEMA_VERSION,
+        module_id: "eu4".into(),
+        content_root: String::new(),
+        debug_tainted: false,
+        opening_date: date,
+        game: serde_json::from_value(game)?,
+    })
+}
+
+fn government_probe(o: &Opening) -> Result<Value> {
+    use augustus_core::{
+        GovernmentHistory, SightDelta, WorldChangeLog,
+        sync::{AuthoritativeDelta, ListPatch, SeatFrame, SeatSyncTarget},
+    };
+    use augustus_net::v4::{
+        codec::{self, WireDictionary},
+        wire::{CommandResult, Control},
+    };
+
+    let opening_world = &o.world;
+    let date = o.scenario.date;
+    let own = "FRA";
+    let Some(own_government) = opening_world.government(own).cloned() else {
+        return Ok(json!({"pass": false, "error": "missing FRA government"}));
+    };
+    let rules = opening_world.government_rules();
+    let def = rules
+        .government(&own_government.kind)
+        .ok_or("missing FRA government definition")?;
+    let sight = opening_world.visibility_for(Some(own));
+    let dict = WireDictionary::new(opening_world)?;
+    let humans = [own];
+    let frame = || SeatFrame {
+        date,
+        humans: &humans,
+        events: &[],
+    };
+
+    let (baseline, mut cursor) =
+        opening_world.extract_seat_baseline(SeatSyncTarget::Country(own.into()), &sight, frame());
+    let baseline_wire = codec::decode_baseline(&dict, &codec::encode_baseline(&dict, &baseline)?)?;
+    let before_baseline_bytes = codec::encode_baseline(&dict, &baseline)?.len();
+    let mut shadow = opening_world.clone();
+    shadow
+        .apply_authoritative_baseline(opening_world, &baseline_wire)
+        .map_err(|_| "government baseline rejected")?;
+    if shadow.government(own) != opening_world.government(own)
+        || shadow.government_history(own) != opening_world.government_history(own)
+    {
+        return Err("government baseline mismatch".into());
+    }
+
+    let known = |tag: &str| {
+        tag == own
+            || opening_world
+                .owned_land_provinces(tag)
+                .any(|id| sight.get(id as usize).copied().unwrap_or(0) > 0)
+    };
+    let discovery_target = opening_world
+        .country_tags()
+        .find(|tag| {
+            *tag != own
+                && opening_world
+                    .country(tag)
+                    .and_then(|country| country.government.as_ref())
+                    .is_some()
+                && !known(tag)
+                && opening_world
+                    .owned_land_provinces(tag)
+                    .any(|id| sight.get(id as usize).copied().unwrap_or(0) == 0)
+        })
+        .ok_or("no unknown government country")?;
+    let discovery_province = opening_world
+        .owned_land_provinces(discovery_target)
+        .find(|id| sight.get(*id as usize).copied().unwrap_or(0) == 0)
+        .ok_or("no hidden discovery province")?;
+    let discovery = opening_world.extract_seat_delta(
+        &mut cursor,
+        frame(),
+        &Default::default(),
+        Some(&SightDelta {
+            revision: 2,
+            changes: vec![(discovery_province, 2)],
+            discovered: vec![],
+        }),
+    );
+    let discovery_wire = codec::encode_delta(&dict, &discovery)?;
+    let discovery_decoded = codec::decode_delta(&dict, &discovery_wire)?;
+    if discovery_decoded
+        .countries
+        .get(discovery_target)
+        .and_then(|fields| fields.government.as_ref())
+        .is_none()
+        || discovery_decoded.own.is_some()
+        || discovery_decoded.lists.own_government_history.is_some()
+    {
+        return Err("first discovery government projection mismatch".into());
+    }
+    let mut discovered_shadow = opening_world.clone();
+    discovered_shadow
+        .apply_authoritative_baseline(opening_world, &baseline_wire)
+        .map_err(|_| "discovery baseline rejected")?;
+    discovered_shadow
+        .apply_authoritative_patch(opening_world, &discovery_decoded)
+        .map_err(|_| "first discovery government patch rejected")?;
+    if discovered_shadow.government(discovery_target) != opening_world.government(discovery_target)
+        || discovered_shadow
+            .country(discovery_target)
+            .is_none_or(|country| country.reform_progress_milli != 0)
+        || discovered_shadow
+            .government_history(discovery_target)
+            .is_some()
+    {
+        return Err("first discovery shadow mismatch".into());
+    }
+    let first_discovery_bytes = discovery_wire.len();
+
+    let mut long_ever: BTreeSet<String> = rules.reforms.keys().cloned().collect();
+    for id in own_government.slots.iter().flatten() {
+        long_ever.insert(id.clone());
+    }
+    if let Some(legacy) = &own_government.legacy {
+        long_ever.insert(legacy.clone());
+    }
+    let long_unlocked: BTreeSet<String> = rules.reforms.keys().cloned().collect();
+    let long_opened: BTreeSet<String> = def.tiers.iter().map(|tier| tier.name.clone()).collect();
+    let long_remainder = opening_world
+        .government_history(own)
+        .map_or(0, |history| history.remainder);
+    let long_history = GovernmentHistory {
+        ever: long_ever,
+        unlocked: long_unlocked,
+        opened: long_opened,
+        remainder: long_remainder,
+    };
+    let (mut long_baseline, _long_cursor) =
+        opening_world.extract_seat_baseline(SeatSyncTarget::Country(own.into()), &sight, frame());
+    long_baseline.initial.lists.own_government_history = Some(Some(long_history.clone()));
+    let long_baseline_wire = codec::encode_baseline(&dict, &long_baseline)?;
+    let long_baseline_bytes = long_baseline_wire.len();
+    let long_baseline_decoded = codec::decode_baseline(&dict, &long_baseline_wire)?;
+    let mut long_shadow = opening_world.clone();
+    long_shadow
+        .apply_authoritative_baseline(opening_world, &long_baseline_decoded)
+        .map_err(|_| "long government history baseline rejected")?;
+    if long_shadow.government_history(own) != Some(&long_history) {
+        return Err("long government history mismatch".into());
+    }
+    let history_delta = AuthoritativeDelta {
+        target: SeatSyncTarget::Country(own.into()),
+        date,
+        month_ticked: false,
+        visibility: vec![],
+        provinces: Default::default(),
+        province_progress: Default::default(),
+        countries: Default::default(),
+        forgotten: Default::default(),
+        bankrupt_until: Default::default(),
+        own: None,
+        budget: None,
+        tables: Default::default(),
+        lists: ListPatch {
+            own_government_history: Some(Some(long_history.clone())),
+            ..Default::default()
+        },
+        events: vec![],
+    };
+    let history_delta_wire = codec::encode_delta(&dict, &history_delta)?;
+    let history_delta_bytes = history_delta_wire.len();
+    let history_delta_decoded = codec::decode_delta(&dict, &history_delta_wire)?;
+    let mut history_shadow = opening_world.clone();
+    history_shadow
+        .apply_authoritative_baseline(opening_world, &baseline_wire)
+        .map_err(|_| "history base rejected")?;
+    history_shadow
+        .apply_authoritative_patch(opening_world, &history_delta_decoded)
+        .map_err(|_| "long government history delta rejected")?;
+    if history_shadow.government_history(own) != Some(&long_history) {
+        return Err("long government history delta mismatch".into());
+    }
+    let (_, mut quiet_cursor) =
+        opening_world.extract_seat_baseline(SeatSyncTarget::Country(own.into()), &sight, frame());
+    let quiet = opening_world.extract_seat_delta(
+        &mut quiet_cursor,
+        frame(),
+        &WorldChangeLog {
+            month_ticked: true,
+            ..Default::default()
+        },
+        None,
+    );
+    let quiet_wire = codec::encode_delta(&dict, &quiet)?;
+    let quiet_decoded = codec::decode_delta(&dict, &quiet_wire)?;
+    if quiet_decoded.lists.own_government_history.is_some()
+        || quiet_decoded
+            .countries
+            .values()
+            .any(|fields| fields.government.is_some())
+    {
+        return Err("monthly settlement resent government state".into());
+    }
+    let quiet_month_bytes = quiet_wire.len();
+    let mut quiet_shadow = opening_world.clone();
+    quiet_shadow
+        .apply_authoritative_baseline(opening_world, &baseline_wire)
+        .map_err(|_| "quiet baseline rejected")?;
+    quiet_shadow
+        .apply_authoritative_patch(opening_world, &quiet_decoded)
+        .map_err(|_| "quiet month delta rejected")?;
+
+    // Run a real command through the net loop on a clean-save variant of the
+    // same opening. The balance is seeded to exactly the quoted offer cost.
+    let mut game = serde_json::to_value(SavedGame::capture_observing(
+        opening_world,
+        &Simulation::new(date),
+    ))?;
+    let first_tier = def.tiers.first().ok_or("monarchy has no first tier")?;
+    let first_reform = first_tier
+        .reforms
+        .iter()
+        .find(|id| rules.reform(id).is_some())
+        .ok_or("monarchy first tier has no declared reform")?
+        .clone();
+    let mut seeded_slots = vec![None; def.tiers.len()];
+    seeded_slots[0] = Some(first_reform.clone());
+    let base_rank =
+        if own_government.base_rank == 1 || rules.ranks.contains_key(&own_government.base_rank) {
+            own_government.base_rank
+        } else {
+            1
+        };
+    game["government_history"][own] = json!({
+        "ever": [first_reform],
+        "unlocked": [],
+        "opened": [first_tier.name],
+        "remainder": 0
+    });
+    let set_progress = |game: &mut Value, progress: i64| -> Result<()> {
+        let country = game["countries"]
+            .as_array_mut()
+            .ok_or("missing saved countries")?
+            .iter_mut()
+            .find(|country| country["tag"] == own)
+            .ok_or("missing saved FRA")?;
+        country["reform_progress_milli"] = json!(progress);
+        country["government"] = json!({
+            "kind": own_government.kind,
+            "base_rank": base_rank,
+            "slots": seeded_slots
+                .iter()
+                .map(|slot| slot.clone().map_or(Value::Null, Value::String))
+                .collect::<Vec<_>>(),
+            "legacy": null
+        });
+        Ok(())
+    };
+    set_progress(&mut game, 1_000_000)?;
+    let preview_envelope = probe_envelope(game.clone(), date)?;
+    let preview = preview_envelope
+        .game
+        .restore_with_observer(opening_world)
+        .map_err(|_| "government probe preview restore failed")?;
+    if !preview.world.government_invariant_violations().is_empty() {
+        return Err("seeded government invariant violation".into());
+    }
+    let second_tier_ids: Vec<String> = def
+        .tiers
+        .get(1)
+        .map(|tier| tier.reforms.clone())
+        .unwrap_or_default();
+    let mut candidate = None;
+    for id in second_tier_ids.iter().chain(rules.reforms.keys()) {
+        let quote = preview
+            .world
+            .quote_government_reform(own, id, date, Some(&[own]));
+        if quote.available
+            && quote.action == Some(augustus_core::GovernmentReformAction::Advance)
+            && let Some(cost) = quote.cost_milli
+            && cost > 0
+        {
+            candidate = Some((id.clone(), quote, cost));
+            break;
+        }
+    }
+    let (reform_id, quote, cost) = candidate.ok_or("no available second tier reform for FRA")?;
+    set_progress(&mut game, cost)?;
+    let final_envelope = probe_envelope(game, date)?;
+    let mut scenario = o.scenario.clone();
+    scenario.source = Source::CleanSave;
+    let government_opening = Opening {
+        world: opening_world.clone(),
+        scenario,
+        save: Some(final_envelope),
+    };
+    let mut session = Session::new(&government_opening, None, true, false)?;
+    let startup = session.trace.packets(session.room.world())?;
+    let session_before_baseline_bytes: usize = startup
+        .iter()
+        .filter(|packet| packet.base.is_some())
+        .map(|packet| packet.bytes)
+        .sum();
+    if session_before_baseline_bytes == 0 {
+        return Err("missing government probe baseline".into());
+    }
+    session.fast.send_command(Command::EnactGovernmentReform {
+        country: own.into(),
+        reform_id: reform_id.clone(),
+        expected_government: quote.expected_government.clone(),
+        expected_current: quote.expected_current.clone(),
+        expected_cost_milli: quote.expected_cost_milli,
+    })?;
+    let receipt = wait(&mut session.room, &mut session.fast, |_, poll| {
+        !poll.receipts.is_empty()
+    })?;
+    if !receipt
+        .receipts
+        .iter()
+        .any(|receipt| matches!(receipt.result, CommandResult::Applied(_)))
+    {
+        return Err("second tier government command rejected".into());
+    }
+    session.sync()?;
+    let after_command = session.trace.packets(session.room.world())?;
+    let second_tier_delta_bytes: usize = after_command
+        .iter()
+        .filter(|packet| {
+            packet
+                .delta
+                .countries
+                .get(own)
+                .is_some_and(|fields| fields.government.is_some())
+        })
+        .map(|packet| packet.bytes)
+        .sum();
+    if second_tier_delta_bytes == 0 {
+        return Err("missing second tier government delta".into());
+    }
+    let authority = session.room.world();
+    let shadow = session
+        .fast
+        .shadow()
+        .ok_or("missing government probe shadow")?;
+    if shadow.government(own) != authority.government(own)
+        || shadow.government_history(own) != authority.government_history(own)
+        || shadow
+            .country(own)
+            .map(|country| country.reform_progress_milli)
+            != authority
+                .country(own)
+                .map(|country| country.reform_progress_milli)
+    {
+        return Err("second tier government shadow mismatch".into());
+    }
+    let progress_after = authority
+        .country(own)
+        .map_or(-1, |country| country.reform_progress_milli);
+    let _ = session.trace.packets(authority)?;
+    session.fast.send_control(Control::Resync)?;
+    wait(&mut session.room, &mut session.fast, |_, poll| {
+        poll.baselines >= 1
+    })?;
+    session.sync()?;
+    let resync_packets = session.trace.packets(session.room.world())?;
+    let after_reform_baseline_bytes: usize = resync_packets
+        .iter()
+        .filter(|packet| packet.base.is_some())
+        .map(|packet| packet.bytes)
+        .sum();
+    let resynced_shadow = session
+        .fast
+        .shadow()
+        .ok_or("missing resynced government shadow")?;
+    if after_reform_baseline_bytes == 0
+        || resynced_shadow.government(own) != session.room.world().government(own)
+        || resynced_shadow.government_history(own) != session.room.world().government_history(own)
+    {
+        return Err("second tier government resync mismatch".into());
+    }
+
+    let pass = first_discovery_bytes > 0
+        && first_discovery_bytes <= 16_384
+        && second_tier_delta_bytes > 0
+        && second_tier_delta_bytes <= 16_384
+        && before_baseline_bytes <= 250_000
+        && session_before_baseline_bytes <= 250_000
+        && after_reform_baseline_bytes <= 250_000
+        && long_baseline_bytes <= 250_000
+        && history_delta_bytes > 0
+        && history_delta_bytes <= 32_768
+        && quiet_month_bytes > 0
+        && quiet_month_bytes <= 1_024
+        && progress_after == 0;
+    Ok(json!({
+        "pass": pass,
+        "own": own,
+        "first_discovery_country": discovery_target,
+        "first_discovery_bytes": first_discovery_bytes,
+        "before_baseline_bytes": before_baseline_bytes,
+        "session_before_baseline_bytes": session_before_baseline_bytes,
+        "second_tier_reform": reform_id,
+        "second_tier_cost_milli": cost,
+        "second_tier_delta_bytes": second_tier_delta_bytes,
+        "after_reform_baseline_bytes": after_reform_baseline_bytes,
+        "long_history_entries": long_history.ever.len(),
+        "long_history_baseline_bytes": long_baseline_bytes,
+        "long_history_delta_bytes": history_delta_bytes,
+        "quiet_month_bytes": quiet_month_bytes,
+        "progress_after_reform": progress_after
+    }))
+}
+
 pub fn privacy(o: &Opening) -> Result<Value> {
     let dynamic_hot = dynamic_privacy(o)?;
     let territory = territory(o)?;
@@ -1107,6 +1547,7 @@ pub fn privacy(o: &Opening) -> Result<Value> {
     let army_id = territory.army_id;
     let fleets = &territory.fleets;
     let mut counts = vec![];
+    let mut popup_rpc_bytes = 0usize;
     for (opening, tag, limited) in [
         (&territory.base, "MNG", false),
         (&territory.changed, "ENG", true),
@@ -1168,7 +1609,11 @@ pub fn privacy(o: &Opening) -> Result<Value> {
         if quotes.is_empty() || !quotes.iter().any(|q| q.fleet_added_power > Money::ZERO) {
             return Err("own fleet trade quote lacks sea nodes".into());
         }
+        let request_bytes = serde_json::to_vec(&QueryRequest::EstatesOverview)?.len();
+        let rpc_start = s.trace.wire_bytes();
         let overview = query_rpc(&mut s, 12, &QueryRequest::EstatesOverview)?;
+        popup_rpc_bytes = popup_rpc_bytes
+            .max((s.trace.wire_bytes().saturating_sub(rpc_start) as usize) + request_bytes);
         let QueryResponse::EstatesOverview(overview) = overview else {
             return Err("missing estates overview".into());
         };
@@ -1250,9 +1695,12 @@ pub fn privacy(o: &Opening) -> Result<Value> {
             json!({"peer":tag,"baselines":bases,"deltas":packets.len()-bases,"limited":limited}),
         );
     }
+    let government = government_probe(o)?;
+    let pass = government["pass"] == true && popup_rpc_bytes > 0 && popup_rpc_bytes <= 65_536;
     Ok(json!({
-        "pass":true, "frames":counts, "hidden_transfer":id, "ledger_pages":6,
-        "dynamic_hot_bytes":dynamic_hot,"hidden_ming_fleet":true, "english_waypoints_trimmed":true, "leaks":0
+        "pass": pass, "frames":counts, "hidden_transfer":id, "ledger_pages":6,
+        "dynamic_hot_bytes":dynamic_hot,"hidden_ming_fleet":true, "english_waypoints_trimmed":true, "leaks":0,
+        "popup_rpc_bytes": popup_rpc_bytes, "government": government
     }))
 }
 
@@ -1304,6 +1752,7 @@ fn dynamic_privacy(o: &Opening) -> Result<usize> {
         let country = patch.countries.entry(tag.into()).or_default();
         country.capital = Some(Some(id));
         country.absolutism_milli = Some(0);
+        country.government = Some(None);
         patch
             .lists
             .dynamic_countries

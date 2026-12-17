@@ -618,11 +618,29 @@ impl<'a> Evaluator<'a> {
                 .and_then(|st| st.active_agenda.as_ref())
                 .is_some_and(|a| x.as_ref().is_none_or(|id| a.agenda_id == *id)),
             HasEstateAgendaAutoCompletion => flag("auto_complete_estate_agenda_all")?,
-            HasDisabledEstate(x) => w
-                .country_disabled_estates
-                .get(tag?)
-                .is_some_and(|set| set.contains(x)),
+            HasDisabledEstate(x) => w.has_disabled_estate(tag?, x)?,
+            IsRevolutionary => w.is_revolutionary(tag?)?,
+            HasParliament => w.has_parliament(tag?)?,
+            HasReformOnLevel(level) => w.has_reform_on_level(tag?, *level)?,
+            HasGovernmentMechanic(id) => w.has_government_mechanic(tag?, id)?,
+            HasUnlockedGovernmentReform(id) => w.has_unlocked_government_reform(tag?, id)?,
+            HaveHadReform(id) => w.have_had_reform(tag?, id)?,
             HasGovernmentAttribute(x) => {
+                if w.has_government_content() {
+                    let value = w.has_attribute(tag?, x)?;
+                    if let Some(id) = x
+                        .strip_prefix("has_enabled_estate_")
+                        .or_else(|| x.strip_prefix("has_unlocked_estate_"))
+                    {
+                        return w
+                            .estate_rules
+                            .definitions
+                            .iter()
+                            .any(|d| d.id == id)
+                            .then_some(value);
+                    }
+                    return Some(value);
+                }
                 let present = attribute(x)?;
                 if let Some(id) = x
                     .strip_prefix("has_enabled_estate_")
@@ -652,8 +670,12 @@ impl<'a> Evaluator<'a> {
                 present
             }
             HasAbsolutismReductionForEstatePrivileges => {
-                attribute("has_halved_absolutism_reduction_gov")?
-                    || flag("has_halved_absolutism_reduction")?
+                let present = if w.has_government_content() {
+                    w.has_attribute(tag?, "has_halved_absolutism_reduction_gov")?
+                } else {
+                    attribute("has_halved_absolutism_reduction_gov")?
+                };
+                present || flag("has_halved_absolutism_reduction")?
             }
             EstateLoyalty {
                 estate,
@@ -865,8 +887,25 @@ impl<'a> Evaluator<'a> {
             },
             IsInstitutionEnabled(key) => w.institutions.origins.contains_key(key),
             TechnologyGroup(x) => w.institution_rules().technology_groups.get(tag?)? == x,
-            Government(x) => w.institution_rules().governments.get(tag?)? == x,
-            HasReform(x) => w.institution_rules().reforms.get(tag?)?.contains(x),
+            Government(x) => {
+                if w.has_government_content() {
+                    let t = tag?;
+                    w.country(t)?;
+                    // 未知政体 ID 不能退化为确定否定，否则 NOT 会越权为真。
+                    w.government_rules().government(x)?;
+                    w.government(t)
+                        .is_some_and(|government| government.kind == *x)
+                } else {
+                    w.institution_rules().governments.get(tag?)? == x
+                }
+            }
+            HasReform(x) => {
+                if w.has_government_content() {
+                    w.has_reform(tag?, x)?
+                } else {
+                    w.institution_rules().reforms.get(tag?)?.contains(x)
+                }
+            }
             ProvinceHasCenterOfTradeOfLevel(level) => {
                 w.institution_rules()
                     .trade_centers
@@ -1195,6 +1234,14 @@ impl<'a> Evaluator<'a> {
                 .filter(|id| w.rebels.province_occupiers.contains_key(id))
                 .count() as i64,
             Unrest => milli(w.province_unrest(p?, self.date)?)?,
+            GovernmentReformProgress => {
+                if !w.has_government_content() {
+                    return None;
+                }
+                a()?.reform_progress_milli
+            }
+            GovernmentRank => w.effective_rank(t?)?.into(),
+            ReformLevel => i64::try_from(w.reform_level(t?)?).ok()?,
         })
     }
 

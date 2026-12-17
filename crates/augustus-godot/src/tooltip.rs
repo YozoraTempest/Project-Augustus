@@ -309,8 +309,96 @@ fn modifier_value(amount: ModifierValue, lower_is_better: bool) -> String {
     colored(benefit, &formatted)
 }
 
+/// 修正数值的富文本（含正负色码），供界面紧凑数值槽与提示复用。
+pub(crate) fn modifier_value_text(key: ModifierKey, amount: ModifierValue) -> String {
+    modifier_value(amount, key.lower_is_better())
+}
+
 pub(crate) fn label<'a>(opening: &'a OpeningWorld, key: &'a str) -> &'a str {
     english(opening, key).unwrap_or(key)
+}
+
+/// 把千分点数值格式化为玩家可见的点数；去掉多余的尾随零，不改动真实精度。
+pub(crate) fn points_milli(milli: i64) -> String {
+    let sign = if milli < 0 { "-" } else { "" };
+    let abs = milli.unsigned_abs();
+    let whole = abs / 1000;
+    let fraction = abs % 1000;
+    if fraction == 0 {
+        return format!("{sign}{whole}");
+    }
+    let mut digits = format!("{fraction:03}");
+    while digits.ends_with('0') {
+        digits.pop();
+    }
+    format!("{sign}{whole}.{digits}")
+}
+
+/// 替换已取出的原版词条变量；`$NAME$` 与 `$NAME|色码$` 由富文本编译器统一着色。
+pub(crate) fn fill_eu4(template: &str, fields: &[(&str, &str)]) -> String {
+    let mut text = template.to_owned();
+    for (key, value) in fields {
+        let name = key.trim_matches('$');
+        for suffix in ["", "|Y", "|G", "|R", "|W", "|B", "|+=0", "|+=2"] {
+            text = text.replace(&format!("${name}{suffix}$"), value);
+        }
+    }
+    text
+}
+
+/// 取原版（或项目英文回退）词条并填变量；缺键返回 `None`，由调用方选择项目回退。
+pub(crate) fn eu4_text(
+    opening: &OpeningWorld,
+    key: &str,
+    fields: &[(&str, &str)],
+) -> Option<String> {
+    english(opening, key).map(|template| fill_eu4(template, fields))
+}
+
+/// 改革进度条文本：真实余额与下一目标费用（千分点口径），不把上限硬当 100。
+pub(crate) fn government_progress_label(
+    balance_milli: i64,
+    next_cost_milli: Option<i64>,
+) -> String {
+    match next_cost_milli {
+        Some(cost) => format!(
+            "{}/{}",
+            points_milli(balance_milli.max(0)),
+            points_milli(cost.max(0))
+        ),
+        None => points_milli(balance_milli.max(0)),
+    }
+}
+
+/// 改革进度提示：余额/需求与预计日期；无下一层时给出末层说明。
+pub(crate) fn government_progress_tooltip(
+    opening: &OpeningWorld,
+    balance_milli: i64,
+    next_cost_milli: Option<i64>,
+    expected_date: Option<&str>,
+    has_next_tier: bool,
+) -> String {
+    let balance = points_milli(balance_milli.max(0));
+    let required = points_milli(next_cost_milli.unwrap_or(0).max(0));
+    let mut lines = Vec::new();
+    if let Some(text) = eu4_text(
+        opening,
+        "CURRENT_REFORM_PROGRESS",
+        &[("POINTS", &balance), ("REQPOINTS", &required)],
+    ) {
+        lines.push(text.trim_end().to_owned());
+    } else if let Some(text) = english(opening, "AUG_GOV_PROGRESS_FREE") {
+        lines.push(text.to_owned());
+    }
+    if let Some(date) = expected_date
+        && let Some(text) = eu4_text(opening, "NEXT_REFORM_EXPECTED", &[("WHEN", date)])
+    {
+        lines.push(text.trim_end().to_owned());
+    }
+    if !has_next_tier && let Some(text) = english(opening, "NO_MORE_UPGRADES") {
+        lines.push(text.trim_end().to_owned());
+    }
+    lines.join("\n")
 }
 
 pub(crate) fn modifier_line(

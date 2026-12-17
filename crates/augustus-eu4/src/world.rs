@@ -442,7 +442,7 @@ impl OpeningWorld {
                 defines,
                 date_bounds,
                 bookmarks: catalog,
-                province_view: province_view::Catalog::load(&content, stack, attributes)?,
+                province_view: province_view::Catalog::load(&content, attributes)?,
                 colonial_goods: colonial_goods::Catalog::load(&content, &map)?,
                 river_edges: std::mem::take(&mut layers.river_edges),
                 inland_seas: std::mem::take(&mut layers.inland_seas),
@@ -503,6 +503,42 @@ impl OpeningWorld {
         let defines = geography.defines.as_ref();
         let map = &geography.map;
         let mut countries = geography.country_defs.clone();
+        let script_geography_table: BTreeMap<u32, augustus_core::script::ProvinceGeography> = map
+            .mapped_province_ids()
+            .iter()
+            .map(|&id| {
+                let (area, region) = map.regions.province_keys(id);
+                let attrs = &geography.province_view.geography;
+                (
+                    id,
+                    augustus_core::script::ProvinceGeography {
+                        area: area.map(String::from),
+                        region: region.map(String::from),
+                        superregion: region.and_then(|k| attrs.superregions.get(k)).cloned(),
+                        continent: attrs.continents.get(&id).cloned(),
+                        terrain: geography.terrain_names.get(&id).cloned(),
+                    },
+                )
+            })
+            .collect();
+        let mut script_diagnostics = vec![];
+        let (mut macros, definitions) =
+            crate::script::load_macros_and_institutions(stack, &mut script_diagnostics);
+        macros.geography = region_names(&script_geography_table);
+        let dlcs = crate::script::enabled_dlcs(stack, &mut script_diagnostics);
+        let mut catalog = if scripts {
+            crate::script::compile_with_macros(stack, &macros, &mut script_diagnostics)
+        } else {
+            let mut catalog = augustus_core::script::ScriptCatalog::default();
+            let (rules, report) =
+                crate::script::governments::compile(stack, &macros, &dlcs, &mut script_diagnostics);
+            catalog.government_rules = rules;
+            catalog.government_report = report;
+            catalog
+        };
+        catalog.enabled_dlcs = dlcs.clone();
+        let government_progress_rules = read_government_progress_rules(defines)?;
+        let formal_government_content = !catalog.government_rules.governments.is_empty();
         let (
             buildings,
             mut construction_rules,
@@ -531,7 +567,14 @@ impl OpeningWorld {
                 advisors,
             ))
         })?;
+        let mut country_history = country_history;
         let mut provinces = geography.provinces.clone();
+        let government_history = history::apply_governments(
+            &mut countries.states,
+            &mut country_history,
+            &catalog.government_rules,
+            &mut script_diagnostics,
+        );
         let (national_ideas, idea_rules) = ideas::load(
             &content,
             defines,
@@ -545,6 +588,7 @@ impl OpeningWorld {
             &country_history,
             &geography.province_view.cultures,
             &religions.rules.faiths,
+            &catalog.government_rules,
         )?;
         let country_history_conflicts = country_history.conflicts;
         let mut country_presentations = country_history.presentations;
@@ -651,13 +695,7 @@ impl OpeningWorld {
         )?;
         let mut economy_rules = economy::load(&content, defines)?;
         let subject_type_sprites = diplomacy::load_subject_types(&content, &mut economy_rules)?;
-        economy::load_country_modifiers(
-            &mut economy_rules,
-            &content,
-            &countries.states,
-            &country_presentations,
-            &religions.income,
-        )?;
+        economy::load_country_modifiers(&mut economy_rules, &countries.states, &religions.income)?;
         let technology_groups = tech_tables.group_order().to_vec();
         let mut technology_rules = tech_tables.into_rules(defines, bounds)?;
         technology_rules.military = technology_military;
@@ -665,7 +703,6 @@ impl OpeningWorld {
         let mut naval_rules = naval::load(&content, defines, map, &provinces)?;
         naval_rules.inland_seas.clone_from(&geography.inland_seas);
         let connections = navigation::connections(map, &provinces);
-        let mut script_diagnostics = vec![];
         let mut state = World::with_garrison_monuments(
             countries.states.into_values(),
             provinces,
@@ -676,6 +713,8 @@ impl OpeningWorld {
             monument_garrisons.garrisons,
         )
         .map_err(|error| Error::invalid(content.path(), error.to_string()))?
+        .with_government_progress_rules(government_progress_rules)
+        .with_government_history(government_history)
         .with_naval_rules(naval_rules)
         .with_river_edges(geography.river_edges.clone())
         .with_economy_rules(economy_rules)
@@ -689,25 +728,7 @@ impl OpeningWorld {
         .with_diplomacy_rules(diplomacy::rules(defines, stack, &mut script_diagnostics)?)
         .with_opening_wars(wars, truces)
         .with_province_regions(map.regions.province_regions())
-        .with_script_geography(
-            map.mapped_province_ids()
-                .iter()
-                .map(|&id| {
-                    let (area, region) = map.regions.province_keys(id);
-                    let attrs = &geography.province_view.geography;
-                    (
-                        id,
-                        augustus_core::script::ProvinceGeography {
-                            area: area.map(String::from),
-                            region: region.map(String::from),
-                            superregion: region.and_then(|k| attrs.superregions.get(k)).cloned(),
-                            continent: attrs.continents.get(&id).cloned(),
-                            terrain: geography.terrain_names.get(&id).cloned(),
-                        },
-                    )
-                })
-                .collect(),
-        )
+        .with_script_geography(script_geography_table)
         .with_visibility_geography(
             map.contacts().iter().copied(),
             histories.discoveries,
@@ -734,9 +755,6 @@ impl OpeningWorld {
         // 交战状态决定各国开局陆军比例。
         state.spawn_starting_armies();
 
-        let (mut macros, definitions) =
-            crate::script::load_macros_and_institutions(stack, &mut script_diagnostics);
-        macros.geography = state.script_region_names();
         let mut hre_rules =
             crate::script::hre::compile(stack, defines, &macros, &mut script_diagnostics)?;
         let mut papacy_rules =
@@ -755,7 +773,6 @@ impl OpeningWorld {
             hre.heretic_religion
                 .clone_from(&hre_rules.default_heretic_religion);
         }
-        let dlcs = crate::script::enabled_dlcs(stack, &mut script_diagnostics);
         if dlcs.contains("Emperor") {
             hre.reform_track = augustus_core::HreReformTrack::Emperor;
         }
@@ -764,18 +781,13 @@ impl OpeningWorld {
         } else {
             Default::default()
         };
-        let mut catalog = if scripts {
-            crate::script::compile_with_macros(stack, &macros, &mut script_diagnostics)
-        } else {
-            Default::default()
-        };
-        catalog.enabled_dlcs = dlcs;
         let institutions = institutions::load(
             defines,
             definitions,
             histories.trade_centers,
             &country_presentations,
             country_history.groups,
+            !formal_government_content,
         )?;
         state = state
             .with_rebel_rules(rebels::load(
@@ -1193,9 +1205,14 @@ impl OpeningWorld {
 
     /// 返回指定国家政体在州窗口中使用的帕夏、耶尼切里入口；无对应改革时两者都隐藏。
     pub fn state_view_actions(&self, tag: &str) -> (bool, bool) {
-        self.country_presentation(tag).map_or((false, false), |p| {
-            self.geography.province_view.actions(&p.government_reforms)
-        })
+        (
+            self.state
+                .government_flag(tag, "has_pashas")
+                .unwrap_or(false),
+            self.state
+                .government_flag(tag, "has_janissaries")
+                .unwrap_or(false),
+        )
     }
 
     pub fn country_color(&self, tag: &str) -> Option<[u8; 3]> {
@@ -1281,6 +1298,75 @@ fn province_pigments(
             occupation.map_or([0; 4], |[r, g, b]| [r, g, b, 255]),
         ],
     }
+}
+
+fn region_names(
+    table: &BTreeMap<u32, augustus_core::script::ProvinceGeography>,
+) -> BTreeMap<String, augustus_core::script::GeoKind> {
+    use augustus_core::script::GeoKind::{Area, Continent, Region, Superregion};
+    let mut names = BTreeMap::new();
+    for geography in table.values() {
+        for (kind, name) in [
+            (Area, &geography.area),
+            (Region, &geography.region),
+            (Superregion, &geography.superregion),
+            (Continent, &geography.continent),
+        ] {
+            if let Some(name) = name {
+                names.entry(name.clone()).or_insert(kind);
+            }
+        }
+    }
+    names
+}
+
+fn read_government_progress_rules(
+    defines: &crate::Defines,
+) -> Result<augustus_core::GovernmentProgressRules, Error> {
+    let mut rules = augustus_core::GovernmentProgressRules::default();
+    let read = |key: &str, target: &mut i64| -> Result<(), Error> {
+        let Some(value) = defines.money("NGovernment", key)? else {
+            return Ok(());
+        };
+        let scaled = value
+            .checked_mul(augustus_core::Money::from(1000))
+            .map(|value| value.round())
+            .ok_or_else(|| {
+                Error::invalid(
+                    defines.source_path("NGovernment", key),
+                    format!("NGovernment.{key} overflows its supported range"),
+                )
+            })?;
+        let converted = i64::try_from(scaled)
+            .ok()
+            .filter(|value| *value >= 0)
+            .ok_or_else(|| {
+                Error::invalid(
+                    defines.source_path("NGovernment", key),
+                    format!("NGovernment.{key} must be a nonnegative number within range"),
+                )
+            })?;
+        *target = converted;
+        Ok(())
+    };
+    read("GOVERNMENT_REFORM_BASE_COST", &mut rules.base_cost_milli)?;
+    read(
+        "GOVERNMENT_REFORM_COST_INCREASE",
+        &mut rules.cost_increase_milli,
+    )?;
+    read(
+        "GOVERNMENT_REFORM_CHANGE_PROGRESS_COST",
+        &mut rules.change_progress_cost_milli,
+    )?;
+    read(
+        "GOVERNMENT_REFORM_YEARLY_BASE_PROGRESS",
+        &mut rules.yearly_base_progress_milli,
+    )?;
+    read(
+        "GOVERNMENT_REFORM_HISTORIC_AUTONOMY",
+        &mut rules.historic_autonomy_permille,
+    )?;
+    Ok(rules)
 }
 
 fn strict_majority<T: Copy + Ord>(land: &[u32], owner: impl Fn(u32) -> Option<T>) -> Option<T> {

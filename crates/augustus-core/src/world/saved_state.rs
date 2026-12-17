@@ -8,7 +8,7 @@ use crate::{
     WorldError,
 };
 
-use super::World;
+use super::{World, government::REFORM_PROGRESS_REMAINDER_DENOMINATOR};
 
 impl World {
     pub(crate) fn restore_script_state(
@@ -557,10 +557,14 @@ impl World {
         mut countries: Vec<Country>,
         mut provinces: BTreeMap<u32, Province>,
         date: GameDate,
-        script: crate::save::ScriptRestore,
-        diplomacy: crate::save::DiplomacyRestore,
-        institutions: crate::save::InstitutionRestore,
+        restore: crate::save::WorldRestore,
     ) -> Result<Self, SaveError> {
+        let crate::save::WorldRestore {
+            government,
+            script,
+            diplomacy,
+            institutions,
+        } = restore;
         let pools: BTreeMap<_, _> = countries
             .iter()
             .map(|country| (country.tag(), country.monarch_power.cap))
@@ -752,6 +756,7 @@ impl World {
             (*self.monument_garrison_permille).clone(),
         )?;
         restored.rebel_rules = self.rebel_rules.clone();
+        restored.government_progress_rules = self.government_progress_rules;
         restored.script_catalog = self.script_catalog.clone();
         restored.script_index = self.script_index.clone();
         restored.diplomacy_rules = diplomacy
@@ -815,6 +820,8 @@ impl World {
         restored.modifier_date = Some(date);
         restored.restore_hre(self, script.hre, date)?;
         restored = restored.restore_papacy(self, script.papacy, date)?;
+        // Government state must exist before estates, absolutism and derived checks read it.
+        restored.restore_government_state(self, government, date)?;
         restored.restore_estates(script.estates, script.legacy_estates)?;
         restored.validate_era_state(date)?;
         restored.restore_institutions(institutions, date)?;
@@ -849,4 +856,154 @@ impl World {
         }
         Ok(restored)
     }
+
+    fn restore_government_state(
+        &mut self,
+        opening: &World,
+        government: crate::save::GovernmentRestore,
+        date: GameDate,
+    ) -> Result<(), SaveError> {
+        if government.legacy {
+            self.rebuild_legacy_government(opening, date);
+            return Ok(());
+        }
+        self.validate_government_state(government.history)
+    }
+
+    fn rebuild_legacy_government(&mut self, opening: &World, date: GameDate) {
+        self.government_history.clear();
+        let tags: Vec<String> = self.countries.keys().cloned().collect();
+        for tag in &tags {
+            let Some(country) = self.countries.get_mut(tag) else {
+                continue;
+            };
+            country.government = opening.country(tag).and_then(|c| c.government.clone());
+            country.reform_progress_milli = 0;
+        }
+        for tag in &tags {
+            if let Some(government) = self
+                .countries
+                .get(tag)
+                .and_then(|country| country.government.clone())
+            {
+                let history = opening.government_history(tag).cloned().unwrap_or_else(|| {
+                    super::default_government_history(self.government_rules(), &government)
+                });
+                self.government_history.insert(tag.clone(), history);
+            }
+        }
+        for tag in &tags {
+            if opening.country(tag).is_some() {
+                continue;
+            }
+            let founded_on = self
+                .countries
+                .get(tag)
+                .and_then(|country| country.dynamic_meta.as_ref())
+                .map_or(date, |meta| meta.founded_on);
+            self.initialize_colonial_government(tag, founded_on);
+        }
+        self.restore_government_history_fallback();
+    }
+
+    fn validate_government_state(
+        &mut self,
+        history: BTreeMap<String, crate::GovernmentHistory>,
+    ) -> Result<(), SaveError> {
+        let invalid = || SaveError::InvalidGovernment;
+        for tag in history.keys() {
+            if self.country(tag).is_none() {
+                return Err(invalid());
+            }
+        }
+        let rules = self.government_rules();
+        let has_rules = !rules.governments.is_empty();
+        for (tag, country) in self.country_entries() {
+            let row = history.get(tag);
+            let Some(government) = country.government.as_ref() else {
+                if country.reform_progress_milli != 0 || row.is_some() {
+                    return Err(invalid());
+                }
+                continue;
+            };
+            if !has_rules || country.reform_progress_milli < 0 {
+                return Err(invalid());
+            }
+            let Some(def) = rules.government(&government.kind) else {
+                return Err(invalid());
+            };
+            let Some(history) = row else {
+                return Err(invalid());
+            };
+            if !(0..REFORM_PROGRESS_REMAINDER_DENOMINATOR).contains(&history.remainder) {
+                return Err(invalid());
+            }
+            if !valid_government_rank(rules, government.base_rank)
+                || government.slots.len() != def.tiers.len()
+            {
+                return Err(invalid());
+            }
+            let tier_names: BTreeSet<&str> =
+                def.tiers.iter().map(|tier| tier.name.as_str()).collect();
+            if history
+                .opened
+                .iter()
+                .any(|name| !tier_names.contains(name.as_str()))
+            {
+                return Err(invalid());
+            }
+            if let Some(first) = def.tiers.first()
+                && !history.opened.contains(&first.name)
+            {
+                return Err(invalid());
+            }
+            if history.ever.iter().any(|id| rules.reform(id).is_none())
+                || history.unlocked.iter().any(|id| rules.reform(id).is_none())
+            {
+                return Err(invalid());
+            }
+            let mut selected = BTreeSet::new();
+            if let Some(legacy) = government.legacy.as_deref()
+                && (!def.legacy_reforms.iter().any(|id| id == legacy)
+                    || rules.reform(legacy).is_none()
+                    || government.slots.first().is_some_and(Option::is_some)
+                    || !selected.insert(legacy)
+                    || !history.ever.contains(legacy))
+            {
+                return Err(invalid());
+            }
+            for (index, slot) in government.slots.iter().enumerate() {
+                let Some(id) = slot.as_deref() else {
+                    continue;
+                };
+                let Some(tier) = def.tiers.get(index) else {
+                    return Err(invalid());
+                };
+                if rules.reform(id).is_none()
+                    || def.is_ambiguous(id)
+                    || def.reform_tiers.get(id).copied() != Some(index)
+                    || !tier.reforms.iter().any(|reform| reform == id)
+                    || !selected.insert(id)
+                    || !history.ever.contains(id)
+                    || !history.opened.contains(&tier.name)
+                {
+                    return Err(invalid());
+                }
+            }
+            if let Some(base) = def.basic_reform.as_deref()
+                && (rules.reform(base).is_none() || selected.contains(base))
+            {
+                return Err(invalid());
+            }
+            if !valid_government_rank(rules, super::effective_rank_for(rules, government)) {
+                return Err(invalid());
+            }
+        }
+        self.government_history = history;
+        Ok(())
+    }
+}
+
+fn valid_government_rank(rules: &crate::government::GovernmentRules, rank: u8) -> bool {
+    rank == 1 || rules.ranks.contains_key(&rank)
 }

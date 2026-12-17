@@ -1914,3 +1914,354 @@ pre_dharma_mapping = {
         )
     }));
 }
+
+#[test]
+fn government_scripts_compile_triggers_effects_macros_and_diagnostics() {
+    use augustus_core::script::{EffectStmt as E, Metric, TriggerExpr as T};
+
+    let (catalog, diagnostics) = declaration_catalog(
+        &[
+            (
+                "common/governments/01_journey.txt",
+                r#"
+monarchy = {
+    reform_levels = {
+        crown = { reforms = { alpha_reform beta_reform } }
+        council = { reforms = { gamma_reform } }
+    }
+    basic_reform = crown_mechanic
+}
+republic = {
+    reform_levels = { senate = { reforms = { gamma_reform } } }
+    basic_reform = rep_mechanic
+}
+broken_base = {
+    reform_levels = { crown = { reforms = { alpha_reform } } }
+    basic_reform = broken_base_mech
+}
+"#,
+            ),
+            (
+                "common/government_reforms/01_journey.txt",
+                r#"
+defaults_reform = {
+    allow_normal_conversion = yes
+    has_parliament = no
+    revolutionary = no
+}
+crown_mechanic = {
+    basic_reform = yes
+    monarchy = yes
+    custom_attributes = { test_attr = yes }
+    government_abilities = { open_mechanic test_mechanic }
+    effect = { set_country_flag = adopted }
+}
+rep_mechanic = { basic_reform = yes republic = yes }
+broken_base_mech = { basic_reform = yes monarchy = yes effect = { set_country_flag = base_hook } }
+alpha_reform = {
+    potential = { always = yes }
+    trigger = { always = yes }
+    custom_attributes = { test_attr = yes }
+    effect = { set_country_flag = alpha_hook }
+}
+beta_reform = {
+    removed_effect = { change_government_reform_progress = -5 }
+}
+gamma_reform = {
+    effect = { tooltip = "hint" }
+}
+hidden_hook_reform = {
+    effect = { hidden_effect = { some_unknown_effect = yes } }
+}
+parliament_reform = {
+    post_removed_effect = { give_estate_land_share_init = { estate = estate_nobles } }
+}
+"#,
+            ),
+            (
+                "common/government_mechanics/01_journey.txt",
+                r#"
+open_mechanic = { available = { always = yes } }
+test_mechanic = { available = { has_dlc = "Domination" } }
+unknown_mechanic = { available = { some_unknown_trigger = yes } }
+missing_available_mechanic = { powers = { } }
+"#,
+            ),
+            (
+                "common/government_ranks/00_journey.txt",
+                "2 = { diplomats = 1 }\n",
+            ),
+            (
+                "common/scripted_effects/01_journey.txt",
+                r#"
+bonus_progress = { change_government_reform_progress = $SIGN$10 }
+empty_progress = { change_government_reform_progress = $VALUE$ }
+structural_progress = { change_government_reform_progress = { value = 5 } }
+change_reform_progress_effect = {
+    set_country_flag = __$STRENGTH$
+    if = {
+        limit = { has_country_flag = __small }
+        change_government_reform_progress = $SIGN$5
+    }
+    else_if = {
+        limit = { has_country_flag = __medium }
+        change_government_reform_progress = $SIGN$10
+    }
+    else_if = {
+        limit = { has_country_flag = __big }
+        change_government_reform_progress = $SIGN$15
+    }
+    else = { log = "change_reform_progress_effect failed!" }
+    clr_country_flag = __$STRENGTH$
+}
+give_estate_land_share_init = {
+    change_estate_land_share = {
+        estate = $estate$
+        share = 20
+    }
+}
+"#,
+            ),
+            (
+                "events/journey.txt",
+                r#"
+country_event = {
+    id = journey.1
+    is_triggered_only = yes
+    trigger = {
+        government = monarchy
+        has_reform = alpha_reform
+        have_had_reform = beta_reform
+        has_reform_on_level = 0
+        has_government_attribute = test_attr
+        has_government_attribute_short_desc = test_attr
+        is_revolutionary = no
+        has_parliament = no
+        has_government_mechanic = open_mechanic
+        government_reform_progress = 50
+        government_rank = 2
+        reform_level = 1
+        has_unlocked_government_reform = { government_reform = alpha_reform }
+    }
+    immediate = {
+        add_government_reform = alpha_reform
+        remove_government_reform = beta_reform
+        change_government = republic
+        change_government_reform_progress = 12.5
+        unlock_government_reform = { government_reform = alpha_reform }
+        bonus_progress = { SIGN = - }
+        bonus_progress = { SIGN = + }
+        empty_progress = { VALUE = "" }
+        structural_progress = yes
+        log = "hint"
+        lose_reforms = 4
+        add_government_power = { mechanic_type = open_mechanic power_type = p value = 10 }
+    }
+    option = { name = ok }
+}
+country_event = {
+    id = journey.2
+    is_triggered_only = yes
+    trigger = {
+        has_reform_on_level = -1
+        government_rank = 1.5
+        has_unlocked_government_reform = { }
+        has_unlocked_government_reform = {
+            government_reform = alpha_reform
+            government_reform = beta_reform
+        }
+        is_revolutionary = maybe
+        has_reform = { }
+    }
+    immediate = { }
+    option = { name = ok }
+}
+country_event = {
+    id = journey.3
+    is_triggered_only = yes
+    trigger = { always = yes }
+    immediate = {
+        change_reform_progress_effect = { STRENGTH = small SIGN = - }
+        change_reform_progress_effect = { STRENGTH = medium SIGN = + }
+    }
+    option = { name = ok }
+}
+country_event = {
+    id = journey.4
+    is_triggered_only = yes
+    trigger = { always = yes }
+    immediate = { some_unknown_effect = yes }
+    option = { name = ok }
+}
+country_event = {
+    id = journey.5
+    is_triggered_only = yes
+    trigger = { always = yes }
+    immediate = { change_reform_progress_effect = { STRENGTH = small } }
+    option = { name = ok }
+}
+"#,
+            ),
+        ],
+        &[],
+    );
+    let rules = &catalog.government_rules;
+    assert_eq!(rules.mechanics.len(), 4);
+    assert!(rules.mechanics["open_mechanic"].declared_available);
+    assert!(!rules.mechanics["missing_available_mechanic"].declared_available);
+    assert!(rules.hook_support["alpha_reform"].effect_supported);
+    assert!(
+        rules.hook_support["hidden_hook_reform"]
+            == rules.analyze_reform_hooks(&rules.reforms["hidden_hook_reform"])
+    );
+    assert!(!rules.hook_support["hidden_hook_reform"].effect_supported);
+    assert!(
+        rules.hook_support["hidden_hook_reform"]
+            .unsupported
+            .iter()
+            .any(|write| write.key == "some_unknown_effect")
+    );
+    assert!(rules.hook_support["beta_reform"].removed_effect_supported);
+    assert!(rules.hook_support["gamma_reform"].effect_supported);
+    assert!(rules.reforms["gamma_reform"].effect.is_empty());
+    assert!(rules.hook_support["parliament_reform"].effect_supported);
+    assert!(rules.hook_support["parliament_reform"].removed_effect_supported);
+    assert!(rules.hook_support["parliament_reform"].post_removed_effect_supported);
+    assert!(
+        rules.hook_support["parliament_reform"]
+            .unsupported
+            .is_empty()
+    );
+    assert_eq!(
+        rules.reforms["parliament_reform"].post_removed_effect,
+        vec![E::ChangeEstateLandShare {
+            estate: "estate_nobles".into(),
+            share_milli: 20_000,
+        }]
+    );
+    assert!(catalog.government_report.issues.contains(
+        &augustus_core::GovernmentAssemblyIssue::BaseReformHasHooks {
+            government: "broken_base".into(),
+            reform_id: "broken_base_mech".into(),
+        }
+    ));
+
+    let event = &catalog.events["journey.1"];
+    assert_eq!(
+        event.trigger,
+        T::And(vec![
+            T::Government("monarchy".into()),
+            T::HasReform("alpha_reform".into()),
+            T::HaveHadReform("beta_reform".into()),
+            T::HasReformOnLevel(0),
+            T::HasGovernmentAttribute("test_attr".into()),
+            T::HasGovernmentAttribute("test_attr".into()),
+            T::Not(Box::new(T::IsRevolutionary)),
+            T::Not(Box::new(T::HasParliament)),
+            T::HasGovernmentMechanic("open_mechanic".into()),
+            T::Compare(
+                Metric::GovernmentReformProgress,
+                augustus_core::script::CompareOp::Ge,
+                50_000
+            ),
+            T::Compare(
+                Metric::GovernmentRank,
+                augustus_core::script::CompareOp::Ge,
+                2
+            ),
+            T::Compare(Metric::ReformLevel, augustus_core::script::CompareOp::Ge, 1),
+            T::HasUnlockedGovernmentReform("alpha_reform".into()),
+        ])
+    );
+    assert_eq!(
+        event.immediate,
+        vec![
+            E::AddGovernmentReform("alpha_reform".into()),
+            E::RemoveGovernmentReform("beta_reform".into()),
+            E::ChangeGovernment("republic".into()),
+            E::ChangeGovernmentReformProgress(12_500),
+            E::UnlockGovernmentReform("alpha_reform".into()),
+            E::ChangeGovernmentReformProgress(-10_000),
+            E::ChangeGovernmentReformProgress(10_000),
+            E::InvalidGovernmentEffect("change_government_reform_progress".into()),
+            E::InvalidGovernmentEffect("change_government_reform_progress".into()),
+            E::UnsupportedGovernment("lose_reforms".into()),
+            E::UnsupportedGovernment("add_government_power".into()),
+        ]
+    );
+    let invalid = |key: &str| {
+        diagnostics
+            .iter()
+            .any(|d| matches!(d, ScriptDiagnostic::InvalidValue { key: found, .. } if found == key))
+    };
+    for key in [
+        "has_reform_on_level",
+        "government_rank",
+        "has_unlocked_government_reform",
+        "is_revolutionary",
+        "has_reform",
+    ] {
+        assert!(invalid(key), "missing invalid diagnostic for {key}");
+    }
+    assert_eq!(
+        diagnostics
+            .iter()
+            .filter(|d| matches!(
+                d,
+                ScriptDiagnostic::InvalidValue { key, .. }
+                    if key == "change_government_reform_progress"
+            ))
+            .count(),
+        2
+    );
+    let journey2 = &catalog.events["journey.2"];
+    let T::And(terms) = &journey2.trigger else {
+        panic!("expected and trigger: {:?}", journey2.trigger);
+    };
+    assert!(terms.iter().any(|term| matches!(term, T::Unsupported)));
+
+    let journey3 = &catalog.events["journey.3"];
+    let ifs: Vec<&Vec<(T, Vec<E>)>> = journey3
+        .immediate
+        .iter()
+        .filter_map(|effect| match effect {
+            E::If { branches, .. } => Some(branches),
+            _ => None,
+        })
+        .collect();
+    let branch_deltas = |branches: &Vec<(T, Vec<E>)>| -> Vec<i64> {
+        branches
+            .iter()
+            .map(|(_, body)| {
+                body.iter()
+                    .find_map(|item| match item {
+                        E::ChangeGovernmentReformProgress(delta) => Some(*delta),
+                        _ => None,
+                    })
+                    .expect("progress change in branch")
+            })
+            .collect()
+    };
+    assert_eq!(ifs.len(), 2);
+    assert_eq!(branch_deltas(ifs[0]), vec![-5_000, -10_000, -15_000]);
+    assert_eq!(branch_deltas(ifs[1]), vec![5_000, 10_000, 15_000]);
+    assert!(!journey3.immediate.iter().any(|e| matches!(
+        e,
+        E::Unsupported
+            | E::UnsupportedNamed(_)
+            | E::UnsupportedGovernment(_)
+            | E::InvalidGovernmentEffect(_)
+    )));
+    let journey4 = &catalog.events["journey.4"];
+    assert_eq!(
+        journey4.immediate,
+        vec![E::UnsupportedNamed("some_unknown_effect".into())]
+    );
+    let journey5 = &catalog.events["journey.5"];
+    assert_eq!(journey5.immediate, vec![E::Unsupported]);
+    assert!(diagnostics.iter().any(|d| matches!(
+        d,
+        ScriptDiagnostic::InvalidValue { key, value, .. }
+            if key == "change_reform_progress_effect" && value == "$SIGN$"
+    )));
+}

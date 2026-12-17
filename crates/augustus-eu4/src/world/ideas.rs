@@ -194,6 +194,22 @@ pub(super) fn load(
     let mut assigned = BTreeMap::new();
     let empty_flags = BTreeSet::new();
     for country in countries.values() {
+        let presentation = history.presentations.get(country.tag());
+        let runtime_reforms: Vec<String> = country
+            .government
+            .as_ref()
+            .map(|government| {
+                government
+                    .selected_reforms()
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let runtime_government = country
+            .government
+            .as_ref()
+            .map(|government| government.kind.as_str());
         let subject = IdeaSubject {
             tag: country.tag(),
             culture: country.primary_culture.as_deref(),
@@ -208,16 +224,15 @@ pub(super) fn load(
                 .map(String::as_str),
             religion: country.religion.as_deref(),
             religion_group: None,
-            government: history
-                .presentations
-                .get(country.tag())
-                .and_then(|presentation| presentation.government.as_deref()),
-            reforms: history
-                .presentations
-                .get(country.tag())
-                .map_or(&[][..], |presentation| {
+            government: runtime_government
+                .or_else(|| presentation.and_then(|p| p.government.as_deref())),
+            reforms: if runtime_government.is_some() {
+                runtime_reforms.as_slice()
+            } else {
+                presentation.map_or(&[][..], |presentation| {
                     presentation.government_reforms.as_slice()
-                }),
+                })
+            },
             technology_group: history
                 .groups
                 .get(country.tag())

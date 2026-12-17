@@ -145,6 +145,12 @@ pub enum Metric {
     Development,
     LocalAutonomy,
     Unrest,
+    /// 当前政府改革余额，单位千分点（1 点 = 1000）。
+    GovernmentReformProgress,
+    /// 有效政府等级（正整数）。
+    GovernmentRank,
+    /// 从第一层起连续有项的层数（正整数）。
+    ReformLevel,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -287,6 +293,12 @@ pub enum TriggerExpr {
     TechnologyGroup(String),
     Government(String),
     HasReform(String),
+    HaveHadReform(String),
+    HasReformOnLevel(u32),
+    HasGovernmentMechanic(String),
+    HasUnlockedGovernmentReform(String),
+    IsRevolutionary,
+    HasParliament,
     HighestValueTradeNode,
     StrongestInHighestNode,
     ProvinceHasCenterOfTradeOfLevel(u8),
@@ -539,6 +551,136 @@ pub enum EffectStmt {
         days: u32,
         random: u32,
     },
+    AddGovernmentReform(String),
+    RemoveGovernmentReform(String),
+    ChangeGovernment(String),
+    /// 有符号改革进度点数，已换算为千分点。
+    ChangeGovernmentReformProgress(i64),
+    UnlockGovernmentReform(String),
+    /// 未识别的普通效果，保留键名用于诊断；执行仍跳过以保持全局行为。
+    UnsupportedNamed(String),
+    /// 与政府改制配套但尚未支持的已知动作；单独执行仍跳过，同一事务出现政府写入时拒绝。
+    UnsupportedGovernment(String),
+    /// 已识别的政府效果参数非法或被禁用，执行时必须失败而不是静默跳过。
+    InvalidGovernmentEffect(String),
+}
+
+impl EffectStmt {
+    /// 递归列出效果树中的未支持状态写入键，供改革钩子安全阻断与诊断使用。
+    pub fn unsupported_writes(&self, out: &mut Vec<String>) {
+        use EffectStmt::*;
+        match self {
+            Unsupported => out.push("unsupported_effect".into()),
+            UnsupportedNamed(key) | UnsupportedGovernment(key) => out.push(key.clone()),
+            InvalidGovernmentEffect(key) => out.push(format!("invalid:{key}")),
+            Scope(_, body) => {
+                for effect in body {
+                    effect.unsupported_writes(out);
+                }
+            }
+            If {
+                branches,
+                otherwise,
+            } => {
+                for (_, body) in branches {
+                    for effect in body {
+                        effect.unsupported_writes(out);
+                    }
+                }
+                for effect in otherwise {
+                    effect.unsupported_writes(out);
+                }
+            }
+            Random { body, .. }
+            | GeoEffect { body, .. }
+            | EveryProvince { body, .. }
+            | EveryOwnedProvince { body, .. }
+            | RandomOwnedProvince { body, .. }
+            | EveryCountry { body, .. }
+            | RandomCountry { body, .. }
+            | EveryNeighborCountry { body, .. }
+            | EveryNeighborProvince { body, .. }
+            | EverySubjectCountry { body, .. } => {
+                for effect in body {
+                    effect.unsupported_writes(out);
+                }
+            }
+            EveryElector { body, .. } => {
+                for effect in body {
+                    effect.unsupported_writes(out);
+                }
+            }
+            RandomList(items) => {
+                for (_, body) in items {
+                    for effect in body {
+                        effect.unsupported_writes(out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// 列出效果树中引用的政府效果，供编译后对象校验与钩子分析。
+    pub fn government_effect_refs(&self, out: &mut Vec<GovernmentEffectRef>) {
+        use EffectStmt::*;
+        match self {
+            AddGovernmentReform(id) => out.push(GovernmentEffectRef::AddReform(id.clone())),
+            RemoveGovernmentReform(id) => out.push(GovernmentEffectRef::RemoveReform(id.clone())),
+            ChangeGovernment(kind) => out.push(GovernmentEffectRef::ChangeGovernment(kind.clone())),
+            UnlockGovernmentReform(id) => out.push(GovernmentEffectRef::UnlockReform(id.clone())),
+            Scope(_, body) => {
+                for effect in body {
+                    effect.government_effect_refs(out);
+                }
+            }
+            If {
+                branches,
+                otherwise,
+            } => {
+                for (_, body) in branches {
+                    for effect in body {
+                        effect.government_effect_refs(out);
+                    }
+                }
+                for effect in otherwise {
+                    effect.government_effect_refs(out);
+                }
+            }
+            Random { body, .. }
+            | GeoEffect { body, .. }
+            | EveryProvince { body, .. }
+            | EveryOwnedProvince { body, .. }
+            | RandomOwnedProvince { body, .. }
+            | EveryCountry { body, .. }
+            | RandomCountry { body, .. }
+            | EveryNeighborCountry { body, .. }
+            | EveryNeighborProvince { body, .. }
+            | EverySubjectCountry { body, .. }
+            | EveryElector { body, .. } => {
+                for effect in body {
+                    effect.government_effect_refs(out);
+                }
+            }
+            RandomList(items) => {
+                for (_, body) in items {
+                    for effect in body {
+                        effect.government_effect_refs(out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// 效果树内引用的政府对象，供离线校验。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GovernmentEffectRef {
+    AddReform(String),
+    RemoveReform(String),
+    UnlockReform(String),
+    ChangeGovernment(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

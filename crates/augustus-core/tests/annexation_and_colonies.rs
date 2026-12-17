@@ -16,6 +16,9 @@ use augustus_core::{
     script::TriggerExpr as T,
     sync::SeatSyncTarget,
 };
+use augustus_core::{
+    GovernmentDef, GovernmentRules, ReformDef, ReformFlags, ReformPermits, ReformTier,
+};
 
 fn day(year: i16, month: u8, day: u8) -> GameDate {
     GameDate::new(year, month, day).unwrap()
@@ -1861,4 +1864,288 @@ fn colonial_independence_preserves_the_country_and_ends_tribute_only_on_victory(
         free.country_monthly_budget("C00").unwrap().vassal_fee,
         Money::ZERO
     );
+}
+
+fn colonial_reform(id: &str, potential: T, trigger: T) -> ReformDef {
+    ReformDef {
+        id: id.to_owned(),
+        icon: None,
+        flags: ReformFlags::default(),
+        permits: ReformPermits::default(),
+        lock_level_when_selected: None,
+        fixed_rank: None,
+        legacy_equivalent: None,
+        potential,
+        trigger,
+        conditionals: Vec::new(),
+        effect: Vec::new(),
+        removed_effect: Vec::new(),
+        post_removed_effect: Vec::new(),
+        modifiers: Vec::new(),
+        unsupported_modifiers: Vec::new(),
+        ai: Default::default(),
+        custom_attributes: Vec::new(),
+        government_abilities: Vec::new(),
+        states_general_mechanic: false,
+        factions: Vec::new(),
+        factions_frame: None,
+        disallowed_trade_goods: Vec::new(),
+        duration: None,
+        trade_city_reform: None,
+        replacement_on_independence_war: None,
+        different_religion_acceptance: None,
+        different_religion_group_acceptance: None,
+        start_territory_to_estates_milli: None,
+        min_autonomy: None,
+        unsupported_keys: Vec::new(),
+    }
+}
+
+fn colonial_government_rules(republic: Option<&str>, monarchy: Option<&str>) -> GovernmentRules {
+    let mut rules = GovernmentRules::default();
+    let mut republican_mechanic =
+        colonial_reform("republican_mechanic", T::Always(true), T::Always(true));
+    republican_mechanic.flags.basic_reform = Some(true);
+    republican_mechanic.flags.republic = Some(true);
+    rules
+        .reforms
+        .insert(republican_mechanic.id.clone(), republican_mechanic);
+    let mut colonial = colonial_reform(
+        "colonial_government",
+        T::IsColonialNation,
+        T::IsSubjectOfType("colony".into()),
+    );
+    colonial.custom_attributes = vec![("colonial_charter".into(), true)];
+    colonial.government_abilities = vec!["colonial_administration".into()];
+    colonial.modifiers = vec![(K::MaxAbsolutism, ModifierValue::Flat(Money::from(3)))];
+    rules.reforms.insert(colonial.id.clone(), colonial);
+    let mut wrong_context = colonial_reform(
+        "wrong_context_colonial",
+        T::IsColonialNation,
+        T::Tag("AAA".into()),
+    );
+    wrong_context.custom_attributes = vec![("wrong_charter".into(), true)];
+    rules
+        .reforms
+        .insert(wrong_context.id.clone(), wrong_context);
+    let mut second = colonial_reform(
+        "second_colonial_government",
+        T::IsColonialNation,
+        T::IsSubjectOfType("colony".into()),
+    );
+    second.custom_attributes = vec![("second_charter".into(), true)];
+    rules.reforms.insert(second.id.clone(), second);
+    let mut crown = colonial_reform("crown_reform", T::Always(true), T::Always(true));
+    crown.custom_attributes = vec![("crown_charter".into(), true)];
+    rules.reforms.insert(crown.id.clone(), crown);
+
+    let mut republic_tiers = vec![ReformTier {
+        name: "senate".into(),
+        reforms: vec![
+            republic.unwrap_or("colonial_government").to_owned(),
+            "wrong_context_colonial".into(),
+        ],
+    }];
+    let mut republic_tiers_reforms: BTreeMap<&str, usize> =
+        BTreeMap::from([("wrong_context_colonial", 0)]);
+    if let Some(id) = republic {
+        republic_tiers[0].reforms = vec![id.to_owned()];
+        republic_tiers_reforms.clear();
+        republic_tiers_reforms.insert(id, 0);
+    } else if republic.is_none() && monarchy.is_none() {
+        republic_tiers[0].reforms = vec!["wrong_context_colonial".into()];
+    } else {
+        republic_tiers[0].reforms = vec!["second_colonial_government".into()];
+        republic_tiers_reforms.clear();
+        republic_tiers_reforms.insert("second_colonial_government", 0);
+    }
+    if let Some(id) = monarchy {
+        rules.governments.insert(
+            "monarchy".into(),
+            GovernmentDef {
+                id: "monarchy".into(),
+                basic_reform: None,
+                tiers: vec![ReformTier {
+                    name: "crown".into(),
+                    reforms: vec![id.to_owned()],
+                }],
+                reform_tiers: [(id.to_owned(), 0usize)].into_iter().collect(),
+                ..Default::default()
+            },
+        );
+    }
+    if republic.is_some() || monarchy.is_some() {
+        rules.governments.insert(
+            "republic".into(),
+            GovernmentDef {
+                id: "republic".into(),
+                basic_reform: Some("republican_mechanic".into()),
+                tiers: republic_tiers,
+                reform_tiers: republic_tiers_reforms
+                    .into_iter()
+                    .map(|(id, tier)| (id.to_owned(), tier))
+                    .collect(),
+                ..Default::default()
+            },
+        );
+    } else {
+        rules.governments.insert(
+            "monarchy".into(),
+            GovernmentDef {
+                id: "monarchy".into(),
+                basic_reform: None,
+                tiers: vec![ReformTier {
+                    name: "crown".into(),
+                    reforms: vec!["crown_reform".into()],
+                }],
+                reform_tiers: [("crown_reform".to_owned(), 0usize)].into_iter().collect(),
+                ..Default::default()
+            },
+        );
+    }
+    rules
+}
+
+fn form_colony_with_government_rules(rules: GovernmentRules) -> World {
+    let start = day(1500, 1, 1);
+    let mut world = colonial_world(1).with_government_rules(rules);
+    world
+        .execute(
+            Command::StartRecruitment {
+                country: "AAA".into(),
+                province: 10,
+                kind: UnitKind::Infantry,
+            },
+            start,
+        )
+        .unwrap();
+    world
+        .execute(
+            Command::BuildShip {
+                country: "AAA".into(),
+                province: 10,
+                kind: ShipKind::Light,
+            },
+            start,
+        )
+        .unwrap();
+    world
+        .execute(
+            Command::StartCultureConversion {
+                country: "AAA".into(),
+                province: 11,
+            },
+            start,
+        )
+        .unwrap();
+    let mut simulation = Simulation::new(start);
+    simulation.advance_days(&mut world, 14, None);
+    world
+        .execute(
+            Command::StartCoring {
+                country: "AAA".into(),
+                province: 14,
+            },
+            day(1500, 1, 15),
+        )
+        .unwrap();
+    simulation.advance_days(&mut world, 17, None);
+    world
+        .execute(
+            Command::StartConversion {
+                country: "AAA".into(),
+                province: 12,
+            },
+            day(1500, 2, 1),
+        )
+        .unwrap();
+    simulation.advance_days(&mut world, 13, None);
+    for _ in 0..2 {
+        world
+            .execute(
+                Command::StartRecruitment {
+                    country: "AAA".into(),
+                    province: 12,
+                    kind: UnitKind::Infantry,
+                },
+                day(1500, 2, 14),
+            )
+            .unwrap();
+    }
+    simulation.advance_days(&mut world, 1, None);
+    assert_eq!(simulation.clock().date(), day(1500, 2, 15));
+    assert!(world.country("C00").is_some());
+    world
+}
+
+#[test]
+fn colonial_nation_government_initializes_only_from_a_unique_colonial_candidate() {
+    let world = form_colony_with_government_rules(colonial_government_rules(
+        Some("colonial_government"),
+        Some("crown_reform"),
+    ));
+    let government = world
+        .government("C00")
+        .expect("settled colonial government");
+    assert_eq!(government.kind, "republic");
+    assert_eq!(government.base_rank, 1);
+    assert_eq!(government.slots, [Some("colonial_government".into())]);
+    assert_eq!(government.legacy, None);
+    assert_eq!(world.effective_rank("C00"), Some(1));
+    assert_eq!(world.reform_level("C00"), Some(1));
+    assert_eq!(world.has_reform("C00", "colonial_government"), Some(true));
+    assert_eq!(world.has_attribute("C00", "colonial_charter"), Some(true));
+    assert_eq!(
+        world.has_ability("C00", "colonial_administration"),
+        Some(true)
+    );
+    let history = world
+        .government_history("C00")
+        .expect("colonial government history");
+    assert!(history.opened.contains("senate"));
+    assert!(history.ever.contains("colonial_government"));
+    assert!(history.ever.contains("republican_mechanic"));
+    assert_eq!(history.remainder, 0);
+    assert_eq!(world.country("C00").unwrap().reform_progress_milli, 0);
+    let breakdown = world
+        .country_modifier_breakdown("C00", K::MaxAbsolutism)
+        .unwrap();
+    assert!(breakdown.entries.iter().any(|entry| {
+        entry.source
+            == ModifierSource::GovernmentReform {
+                id: "colonial_government".into(),
+            }
+            && entry.value == ModifierValue::Flat(Money::from(3))
+    }));
+    assert!(world.government_diagnostics().is_empty());
+    assert_eq!(world.government_invariant_violations(), Vec::new());
+
+    let ambiguous = form_colony_with_government_rules(colonial_government_rules(
+        Some("second_colonial_government"),
+        Some("colonial_government"),
+    ));
+    assert!(ambiguous.government("C00").is_none());
+    assert!(ambiguous.government_history("C00").is_none());
+    let diagnostics = ambiguous.government_diagnostics();
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].tag, "C00");
+    assert_eq!(diagnostics[0].date, day(1500, 2, 15));
+    assert_eq!(
+        diagnostics[0].code,
+        "government.colonial_government_ambiguous"
+    );
+    assert_eq!(ambiguous.government_invariant_violations(), Vec::new());
+
+    let missing = form_colony_with_government_rules(colonial_government_rules(None, None));
+    assert!(missing.government("C00").is_none());
+    assert!(missing.government_history("C00").is_none());
+    let diagnostics = missing.government_diagnostics();
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].tag, "C00");
+    assert_eq!(diagnostics[0].date, day(1500, 2, 15));
+    assert_eq!(
+        diagnostics[0].code,
+        "government.colonial_government_missing"
+    );
+    assert_eq!(missing.government_invariant_violations(), Vec::new());
 }

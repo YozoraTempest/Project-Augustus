@@ -32,6 +32,8 @@ impl DirtyDomains {
     pub const HRE: Self = Self(DirtyBits::from_bits(1 << 19));
     pub const PAPACY: Self = Self(DirtyBits::from_bits(1 << 20));
     pub const DYNAMIC_COUNTRIES: Self = Self(DirtyBits::from_bits(1 << 21));
+    /// 政府进度、政体、槽位或私有政府履历发生变化。
+    pub const GOVERNMENT: Self = Self(DirtyBits::from_bits(1 << 22));
     pub const ALL: Self = Self(DirtyBits::from_bits(
         Self::CLOCK.bits()
             | Self::TREASURY.bits()
@@ -54,6 +56,7 @@ impl DirtyDomains {
             | Self::HRE.bits()
             | Self::PAPACY.bits()
             | Self::DYNAMIC_COUNTRIES.bits()
+            | Self::GOVERNMENT.bits()
             | Self::DISASTERS.bits(),
     ));
 
