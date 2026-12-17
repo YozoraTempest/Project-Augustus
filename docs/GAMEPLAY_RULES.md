@@ -15,7 +15,7 @@
 3. **返回省上下文**：普通行军记录最近跨边起点和当前控制区返回省（走进堡垒再退回前沿不丢失外层返程）；启用要塞覆盖原本自由的驻地时，以最近跨边起点作为退路。旧档缺上下文时能从已走路段补上则用之，否则只放行相邻己方控制地或允许进入的覆盖敌堡。
 4. **豁免场景**：对非敌对堡垒无此限制；战斗撤退绕过控制区（仍受原有撤退、外交和地形规则约束）；停战后失去站立权的流亡军保留原有回国通道。
 5. **同源复核**：新路线、途中改道、追加路点与 AI 批量路价共用同一跨边规则。
-6. **逐边重验与存档**：抵达每条边前按当前战争、控制与封存状态复核，失效则停在本边起点并清空余下路线；已排路线及必要上下文沿用 `SaveCodec` v11 保存，不保存派生的控制区。
+6. **逐边重验与存档**：抵达每条边前按当前战争、控制与封存状态复核，失效则停在本边起点并清空余下路线；已排路线及必要上下文沿用 `SaveCodec` v12 保存，不保存派生的控制区。
 
 ### 1.2 科技研究与陆军型号换装
 
@@ -68,8 +68,8 @@
 
 ### 3.1 理念组与国家理念
 
-- **槽位与费用**：复用行政科技表，EU4 1.37.5 开局无空槽，**首槽为 ADM 5**；选组不扣点，购买依组别消耗 ADM/DIP/MIL，基础价读取 `PS_BUY_IDEA`（原版 400）；每累计购买 **3 项**解锁 1 项国家理念，购齐全部国家理念启用野心，组内购满启用组奖励；开局传统不依赖购买。`SaveCodec` v11 只保存已选组顺序与各组购买数量，读档由内容重算修正。
-- **统一修正体系（99 键 `ModifierKey`）**：`IdeaEffect` 支持 `ModifierValue`（`Flat` + `Permille`），消除早期 `ideas.rs` 的 6 键硬截断；`event_modifiers` / `ideas` / `buildings` / `economy` / `religions` / `technologies` 共用 [`parse_modifier_value`](../crates/augustus-eu4/src/script/event_modifiers.rs) 统一解析，[`ModifierKey`](../crates/augustus-core/src/modifier.rs) 涵盖基础 57 键与后续扩展的叛军、思潮/种田（含 `DevelopmentCost`）、殖民、外交吞并（`DiplomaticAnnexationCost`）、时代/专制主义（如 `MaxAbsolutism`、`YearlyAbsolutism`）、阶级/文化/护航（如 `NumAcceptedCultures`、`GlobalShipTradePower`、`AllEstateLoyaltyEquilibrium`、`AllEstateInfluenceModifier`）及神罗/教廷（如 `ImperialAuthority`、`ImperialAuthorityValue`、`PapalInfluence`）等共 **99 个真实消费变体**并全部绑定对应玩法公式与 Tooltip 拆解。**已知简化**：不支持带动态触发条件的选组、同系比例限制、弃组、政策或历史年份赠送理念。
+- **槽位与费用**：复用行政科技表，EU4 1.37.5 开局无空槽，**首槽为 ADM 5**；选组不扣点，购买依组别消耗 ADM/DIP/MIL，基础价读取 `PS_BUY_IDEA`（原版 400）；每累计购买 **3 项**解锁 1 项国家理念，购齐全部国家理念启用野心，组内购满启用组奖励；开局传统不依赖购买。`SaveCodec` v12 只保存已选组顺序与各组购买数量，读档由内容重算修正。
+- **统一修正体系（103 键 `ModifierKey`）**：`IdeaEffect` 支持 `ModifierValue`（`Flat` + `Permille`），消除早期 `ideas.rs` 的 6 键硬截断；`event_modifiers` / `ideas` / `buildings` / `economy` / `religions` / `technologies` 共用 [`parse_modifier_value`](../crates/augustus-eu4/src/script/event_modifiers.rs) 统一解析，[`ModifierKey`](../crates/augustus-core/src/modifier.rs) 涵盖基础 57 键与后续扩展的叛军、思潮/种田（含 `DevelopmentCost`）、殖民、外交吞并（`DiplomaticAnnexationCost`）、时代/专制主义（如 `MaxAbsolutism`、`YearlyAbsolutism`）、阶级/文化/护航（如 `NumAcceptedCultures`、`GlobalShipTradePower`、`AllEstateLoyaltyEquilibrium`、`AllEstateInfluenceModifier`）、政府改革（`ReformProgressGrowth`、`MonthlyReformProgressModifier`、`MonthlyReformProgress`、`MonthlyReformProgressBuilding`）及神罗/教廷（如 `ImperialAuthority`、`ImperialAuthorityValue`、`PapalInfluence`）等共 **103 个真实消费变体**并全部绑定对应玩法公式与 Tooltip 拆解。**已知简化**：不支持带动态触发条件的选组、同系比例限制、弃组、政策或历史年份赠送理念。
 - **AI 口径**：和平 AI 先为一年内可研究的科技保留预算，再从含已支持效果的组中选组并逐项购买。
 
 ### 3.2 宗教统一度与传教
@@ -107,7 +107,7 @@
 ## 5. 威望与正统度闭环
 
 - **威望（`prestige_milli`）**：范围 `[-100_000, 100_000]`，月度衰减合入 `204 Politics` 节点，接入战斗、和谈与原版静态修正来源，消费 `YearlyPrestige` 与 `PrestigeDecay` 修正键并在顶栏展示拆解。
-- **正统度（`legitimacy_milli`）**：接入 `YearlyLegitimacy` 修正驱动并联动 `GlobalUnrest` 与 `DiplomaticReputation`，在顶栏与宫廷 `election_info` 面板提供 Tooltip 拆解；两者随 `SaveCodec` v11 持久化。
+- **正统度（`legitimacy_milli`）**：接入 `YearlyLegitimacy` 修正驱动并联动 `GlobalUnrest` 与 `DiplomaticReputation`，在顶栏与宫廷 `election_info` 面板提供 Tooltip 拆解；两者随 `SaveCodec` v12 持久化。
 
 ---
 
@@ -165,7 +165,7 @@
 - **调试入口、错误文案与存档**：
   - 调试命令协议支持 `demand_independence`（`execute_command`）；`legal_actions` 在 `war:<TAG>` 作用域始终给出 `declare_war` 的合法性（殖民领对宗主即独立宣战），并在本国作为攻方领袖处于殖民领独立战争时额外给出 `demand_independence` 及和约报价或战争分不足错误。
   - 独立条款非法返回 `peace.invalid_independence`，殖民领与宗主战时外交动作受限返回 `diplomacy.at_war`，均提供英文玩家文案（`command_errors_l_english.yml`）。
-  - `SaveCodec` v11 保存 `War.capital_score_milli`、属国关系 `tariff_delta_permille`/`liberty_delta`、`ScriptState.country_flag_dates` 与 `DiplomacyRules` 的独立战争费用、守都分步长/上限与高独立倾向阈值字段；新增字段均带 serde 默认值以兼容旧 v11 存档，版本常量仍为 `SAVE_SCHEMA_VERSION = 11` / `PROTOCOL_VERSION = 11` / `RULES_VERSION = 10`。读档校验独立战争须配置合法独立条款、攻守双方为殖民领—宗主且守都分不超过上限，非独立战争的守都分必须为 0；属国关系独立倾向偏置绝对值不超过 100、名义关税落在 0–1000‰ 且非殖民领属国不得带关税偏置；`country_flag_dates` 的旗标须仍处于置位状态且日期不晚于存档日。
+  - `SaveCodec` v12 保存 `War.capital_score_milli`、属国关系 `tariff_delta_permille`/`liberty_delta`、`ScriptState.country_flag_dates`、`DiplomacyRules` 的独立战争费用、守都分步长/上限与高独立倾向阈值字段，以及政府公开状态、进度余额与私有履历；v11 新增字段均带 serde 默认值以兼容旧档，v12 经 `11→12` 迁移读入旧档并按开局内容重建政府种子、恢复零余额/余数；当前版本常量为 `SAVE_SCHEMA_VERSION = 12` / `PROTOCOL_VERSION = 12` / `RULES_VERSION = 11`。读档校验独立战争须配置合法独立条款、攻守双方为殖民领—宗主且守都分不超过上限，非独立战争的守都分必须为 0；属国关系独立倾向偏置绝对值不超过 100、名义关税落在 0–1000‰ 且非殖民领属国不得带关税偏置；`country_flag_dates` 的旗标须仍处于置位状态且日期不晚于存档日；政府状态校验见第 16 节与 [ARCHITECTURE.md](./ARCHITECTURE.md)。
 - **界面与清债**：激活 `colonisationpanel.gui` 进度与按钮、顶栏 `icon_settler`/`text_settlers`；属国页与地图已接入殖民领展示（本地化国名、染图、半拼旗与殖民区/关税，详见 [GUI与渲染现状及余项](./GUI与渲染现状及余项.md)）。[`eu4_colonial_window.gd`](../godot/scenes/game/binders/eu4_colonial_window.gd) 已清偿全部 6 处 UI 硬编码红线违例。
 
 ---
@@ -178,7 +178,7 @@
 - **取消、自动终止与恢复**：宗主可主动 `CancelAnnexation`，清除进度并把占用的外交官转入返程（15 天后归队）；属国灭亡、属国关系消失或属国类型改变（不再是附庸）时自动取消并释放外交官；属国若正在吞并其他国家，随属国一并取消并释放其外交官。重新发起从 0 进度开始。
 - **完成继承**：吞并完成时，属国全部省份并入宗主并加入宗主核心；取消属国正在进行的造核、传教、转文化与招募队列，控制者由属国改为宗主（被第三方占领的省份保留占领状态）；每省本地自治度至少提高到 `AUTONOMY_AT_DIPLO_ANNEX`（原版默认 60%），并按新归属同步要塞状态；进行中的殖民地转归宗主、召回殖民者并结束原住民袭击；未在战斗中的属国陆军、将领、舰队（含货载陆军）转归宗主，若舰队护航任务与宗主既有任务在同一贸易节点冲突则取消该任务；属国的外交关系、同盟、军通、好感、宣称、包围网成员资格与外交官任务清理，正在改善与属国关系的外交官返程。宗主获得 `ANNEX_OR_INTEGRATE_PRESTIGE`（原版默认 +5）威望，并获得持续 **10 年**的 **−3 外交声誉**修正（`annexed_penalty_years = 10`、`annexed_dip_rep_penalty = -3`）。AI 在惩罚期内不会发起新的吞并；玩家仍可发起（好感、独立倾向等条件照常受修正影响）。`AnnexationStarted` / `AnnexationCancelled` / `AnnexationCompleted` 事件按当事方可见性广播。
 - **AI 行为边界**：和平 AI 在非战争、无外交声誉惩罚、当前 DIP ≥ 200 时评估附庸吞并：从外交报价合法且可接受的附庸中选择独立倾向最低者发起；若唯一/可用外交官正用于改善与目标关系，则先召回再发起；属国建立满（最低建属年限 − 2 年）后若好感仍未达门槛，AI 会优先对其改善关系；已暂停的吞并不阻塞宗主在有空闲外交官时对另一附庸并行发起吞并。AI 不会对殖民领、联合统治或其他非附庸属国发起外交吞并。
-- **存档与恢复**：v11 存档保存 `DiplomacyRules`（含独立战争费用、守都分与高独立倾向阈值）、进行中的吞并、外交官任务、外交声誉惩罚到期日，以及属国关系关税/独立倾向偏置、独立战争守都分与 `country_flag_dates`；新增字段均带 serde 默认值以兼容旧 v11 存档，版本常量保持 v11（`v1..v11` 迁移链不变）。读档时校验属国关系（合法宗主、关税偏置范围、独立倾向偏置与无循环）、附庸吞并条件与独立战争状态，非法状态拒绝载入（校验口径见 [ARCHITECTURE.md](./ARCHITECTURE.md)）。
+- **存档与恢复**：v12 存档保存 `DiplomacyRules`（含独立战争费用、守都分与高独立倾向阈值）、进行中的吞并、外交官任务、外交声誉惩罚到期日、属国关系关税/独立倾向偏置、独立战争守都分、`country_flag_dates` 以及政府公开状态/进度余额/私有履历；v11 新增字段带 serde 默认值兼容旧档，v12 经 `11→12` 迁移读入旧档并按开局内容重建政府种子、恢复零余额/余数，当前版本常量为存档 v12 / 协议 12 / 规则 11（`v1..v12` 迁移链）。读档时校验属国关系（合法宗主、关税偏置范围、独立倾向偏置与无循环）、附庸吞并条件、独立战争状态与政府状态，非法状态拒绝载入（校验口径见 [ARCHITECTURE.md](./ARCHITECTURE.md)）。
 
 ---
 
@@ -224,3 +224,33 @@
 - **教廷控制者特权**：教廷控制者可颁布黄金诏书（`PickGoldenBull`）、对异教/异端发起十字军（`CallCrusade`）及对天主教国家施加或解除绝罚（`ExcommunicateRuler` / `LiftExcommunication`）。
 - **动态宗教改革欲望与宗教改革时代**：累计全球宗教改革欲望（`reform_desire_milli` / `reform_desire_scale_permille`），达标后自动启用新教与改革宗并生成改革中心（`reformation_centers`）向周边省份传播宗教，同步驱动时代系统由大发现时代过渡至宗教改革时代。
 - **界面与联机隐私**：前端直绑 `papacy.gui` 与 `menubar` 浮条入口（`f_button_1`），无原版资产时提供 `UiSpec` 备用界面；联机中绝罚对象与他国教廷投资额按已知国过滤，枢机省份与改革中心按已探索省份过滤，自身教廷影响力与赦罪券到期仅对本国席位及聚焦该国的旁观者可见。
+
+---
+
+## 16. 政府改革与政府等级
+
+- **政体与改革声明**：读取 `common/governments`（政体基础项、`reform_levels` 层级与候选、`legacy_government` 旧制列表、`exclusive_reforms` 互斥组与配色）、`common/government_reforms`（图标、行为标志与许可、`fixed_rank`、`legacy_equivalent`、`potential`/`trigger`/条件载荷、修正、入退钩子、AI 权重、自定义属性与政体能力）、`common/government_ranks`（等级修正）与 `common/government_mechanics`（机制的 `available` 资格门）；`pre_dharma_mapping` 将旧政体 ID 映射到现代政体并在首层落入兼容旧制项。当前 EU4 1.37.5 内容覆盖五类政体（君主、共和、神权、部落、原住民）。同一 ID 的改革声明以后加载文件整份替换，不继承旧字段；缺引用、层级歧义、基础项带钩子、映射不完整等进入装配诊断。未知条件保持三值“未知”，不当作已满足。
+- **基础项、旧制与费用**：基础改革（`basic_reform`）提供常驻能力与标志，不占改革槽位；旧制改革（`legacy_government`）在首层以兼容占位存在，与首槽互斥且不能手动直接选用，替换旧制占位的手动改选当前不支持（返回 `government.legacy_conversion_unsupported`）。手动选择规则：
+  - 首层空位或任一已开放层的空位免费补选（`Select`，费用 0）；
+  - 推进尚未开放的下一层按“基础费用 + 每多一层递增费用”收费（`Advance`，从第 2 层起；当前引擎默认第 2 层 100 点、第 3 层 140 点，此后每层加 40 点）；
+  - 已占槽的同层改选按固定改选费用收费（`Replace`，默认 50 点）；
+  - 以上费用与年基础进度从 `defines.lua` 的 `NGovernment`（`GOVERNMENT_REFORM_BASE_COST`、`GOVERNMENT_REFORM_COST_INCREASE`、`GOVERNMENT_REFORM_CHANGE_PROGRESS_COST`、`GOVERNMENT_REFORM_YEARLY_BASE_PROGRESS`）读取，内容未提供时使用上述引擎缺省值。这些是当前规则的实现口径，并非宣称与原版逐项数值等同或已经实机校准；生效的进度与费用参数纳入规则版本和内容指纹。
+- **采用限制与可见性**：候选改革在 `potential` 确定为真时才对本国可见（当前已选项即使 `potential` 后续不再满足仍保留展示）；隐藏候选不返回条件、私有参数或名称。手动采用/推进还要求 `trigger` 确定通过（未知返回 `government.unknown_condition`）、前置层均已占用、不与已选其他层或旧制项处于同一互斥组、不被当前在位项的 `lock_level_when_selected` 锁定（`government.locked`）、候选项允许普通转换（`allow_normal_conversion`；候选项未声明时回退 `defaults_reform`，均未声明时允许）；否则返回对应稳定阻断码。手动提交仅限当前可游玩国家且必须是国家作用域，否则返回权限/作用域错误。
+- **政府等级**：政体的基础等级来自历史记录（缺省时内容存在等级 2 则取 2，否则取 1）；有效等级从基础项到当前各层，按声明顺序取最后一个正的固定等级（`fixed_rank`）覆盖，其余情况沿用基础等级；等级修正在获得时计入国家修正，并在只读摘要中标注来源。
+- **进度累计与月结**：每月 `215 Government` 节点（位于政治结算之后、神罗等后续月度节点之前）为本国推进一次改革进度。进度余额以千分点整数记账（`reform_progress_milli`，1 点 = 1000 千分点），月增量按以下分层计算：
+  1. **自治归一基础**：`年基础进度 ÷ 12 × 1 ÷ (1 + 自治率)`。自治率取本国自有活跃陆地省份的有效自治度按发展度加权平均；这些省份总发展度为 0 时改用省份简单平均；无自有陆地省份时跳过当月结算（报价返回无陆地原因）。
+  2. **增长率修正**：`ReformProgressGrowth`（千分比，换算系数不低于 0）只乘在自治归一基础上，不放大固定月增。
+  3. **固定月增**：自有陆地省份建筑提供的 `MonthlyReformProgressBuilding` 之和，加上国家层 `MonthlyReformProgress` 固定值。
+  4. **总月率修正**：`MonthlyReformProgressModifier`（千分比，换算系数不低于 0）最后统一作用于“增长率修正后的自治基础 + 固定月增”。
+
+  计算使用精确有理数，年化净额只在年化处舍入一次至百万分点；月结把年化净额的 1/12 累加到进度余额，并以分母 `12,000` 的余数精确结转（`12 × 1000`，余数始终位于 `[0, 12000)` 并随档保存）。月净增量为负时照常从余额与余数中扣减，扣至 0 及以下时余额与余数清零（不出现负余额）；进度无上限；余数只在月结时结转，界面展示与报价预测不会提前消费余数。配置非法、余数越界或算术溢出会记录诊断并跳过相应结算，不会静默污染余额。报价中的“还需几个月/预计日期”复用同一余额、余数与年化净额推算，年化净额不大于 0 且余额不足时不给出预计日期。
+- **动态修正与阶级资格**：当前政体的基础项、已选改革（含旧制项）与有效等级贡献国家修正，修正来源分别标注为 `GovernmentReform { id }` 与 `GovernmentRank { rank }`；DLC 闭包可判定的条件载荷直接计入，条件含运行期或未知门时界面只展示可静态确定部分并标注仍有条件效果未计入。采用、移除或跨政体切换时重算阶级资格：新满足资格的阶级建立初始槽位（忠诚 50%，土地份额 0）；失去资格的阶级把土地份额并入王领、清除其待处理议程并执行失效效果，若该阶级有活跃议程、持有带撤回钩子或含未支持失效效果的特权、或阶级土地份额不守恒，则拒绝本次改选/切换。变更结束后按最终上限收敛一次专制主义值。
+- **历史与当前查询语义**：开局按 `history/countries` 文件顺序重放政体、等级与改革增删构造运行状态，只构建状态，不执行改革效果、不扣进度、不运行 AI；历史冲突/未知引用等记录诊断。正式政府内容下，`government` 与 `has_reform` 查询当前生效政体/选中项；`have_had_reform` 查询私有履历中的“曾经采用”（含已移除项与旧制项）；`has_reform_on_level` 查询指定层是否占用；`has_unlocked_government_reform` 查询永久许可；`government_reform_progress`（千分点）、`government_rank`、`reform_level` 读取同一运行态。未装配正式政府声明的旧夹具/旧档回退到 per-tag 静态展示映射，该映射仅作种子/兼容回退，不参与正式运行态与内容指纹。
+- **脚本触发与五类写效果**：
+  - 触发与条件：`government`（未知政体 ID 返回未知，经 `NOT` 也不会变成真）、`has_reform`、`have_had_reform`、`has_reform_on_level`、`has_government_mechanic`、`has_unlocked_government_reform`、`is_revolutionary`、`has_parliament`、`has_government_attribute`/`has_government_attribute_short_desc`、`has_disabled_estate`/`has_enabled_estate`/`has_unlocked_estate` 与指标 `government_reform_progress`/`government_rank`/`reform_level`。其中 `is_revolutionary` 与 `has_parliament` 只读取改革声明/条件中的 `revolutionary` 与 `has_parliament` 标志，革命与议会玩法本身尚未实装；`has_government_mechanic` 仅在当前政体授予该能力、机制声明了 `available` 门且该门确定为真时为真（未授予能力为假，缺声明或未知条件返回未知），机制的资源积累与交互动作尚未实装。
+  - `add_government_reform`：在当前层强制采用或替换（旧制项落入首层兼容占位；不扣进度、不经过手动报价的锁定/前置层门槛），仍校验互斥、钩子可执行、阶级安全与递归；`remove_government_reform`：移除已选或旧制项并保留“曾采用”履历，基础项不可移除；`change_government`：跨政体切换，按新政府声明保留能落入对应层或旧制位的已选项，失项按旧层从高到低执行移除钩子，旧/新基础项带任何钩子时拒绝切换；`change_government_reform_progress`：按有符号点数换算千分点增减，负值最多扣至 0，零变化不标脏；`unlock_government_reform`：幂等写入永久许可，不占槽、不扣费、不改变当前修正。效果中的 `tooltip`/`log` 不执行。
+  - 与政府写入同事务的已知但未实现配套动作（如 `lose_reforms`、`adopt_reform_progress`、`set_government_rank`、`add_government_power`、`set_government_power` 等）会使整笔事务以 `government.unsupported_companion` 拒绝，不会静默跳过；钩子或候选中出现未支持语句/非法政府效果时分别拒绝为 `government.unsupported_effect`/`government.unsupported_base_reform`/`government.invalid_effect`。
+  - **统一事务与顺序**：采用/替换、移除与跨政体切换都在统一暂存事务内执行，任一步失败整笔回滚（状态、已扣费用、事件、标志与变更日志均不落盘）。成功顺序为：旧项 `removed_effect` → 槽位/政体提交 → 阶级资格同步（含失效效果）→ 发出政府事件 → 新项 `effect` / 失项 `post_removed_effect` → 专制上限收敛与结构不变量复核；同一改革在移除钩子中递归移除自身或重复触发时返回 `government.recursion_cycle`。
+- **命令、事件与 AI**：手动采用/替换的唯一命令是 `EnactGovernmentReform`，提交时携带与当前报价一致的 `expected_government`、`expected_current` 与 `expected_cost_milli`；报价过期返回 `government.quote_changed`，余额不足返回 `government.insufficient_progress`，已选/基础项返回 `government.already_selected`，校验通过后按报价一次性扣除进度并走同一事务。采用/移除/政体切换产生 `GovernmentReformChanged` 与 `GovernmentChanged` 事件（联机事件线编码 56/57）。和平 AI 在每月 1 日检查最早缺失层：仅考虑该层 `potential` 明确通过、已在前述报价中可负担且动作为采用或推进的候选（不替换已占槽）；按改革 `ai` 权重计算最终权重（权重为 0 或未知零分支保守跳过，同权按声明顺序），至多选一个提交锁定报价命令，并将候选、跳过原因与余额变化记入调试 trace/诊断。
+- **界面、查询与联机隐私**：原版 `countryreformview.gui` 直绑改革窗，按层级展示候选、当前选中修正与说明、进度条和确认对话框；顶栏显示 `government_reforms_button` 与真实进度比例条，政府页显示五类政体图标帧与等级名；无原版资产时提供 `UiSpec` 备用窗，`expand_administration_button` 当前保持禁用并提示尚未支持，神权/原住民图标帧按五帧美术互补定位（尚未经原版实机核对）。只读 `GovernmentOverview`（完整层级/候选）与 `GovernmentSummary`（轻量摘要）仅对本国席位及聚焦该国的旁观者开放，联机经 `QueryCache` 异步刷新并以加载态代替伪造候选；玩家可见错误走原版英文词条优先、项目英文 `.yml`/`.po` 回退的结构化映射。联机中公开政体、基础等级与各层槽位按已知国同步（公开字段位 20，首次发现与重新发现均投影公开状态）；进度余额（私有字段位 3）与完整履历（私有列表位 30：曾采用/永久许可/已开放层/余数）仅发给本国席位及聚焦该国的旁观者，他国余额恒为 0 且履历不可见；失联或遗忘后清空并按重新发现重投影，换席重建视图且不跨视图重放事件；动态国家登记必须携带公开政府状态。存档 v12 保存上述公开状态、进度余额与私有履历；旧档经 `11→12` 迁移后按开局内容重建政府种子、余额与余数归零，严格校验见 [ARCHITECTURE.md](./ARCHITECTURE.md)。
+- **未覆盖范围**：政府机制的资源积累与交互动作、革命与议会玩法、行政扩张按钮、通用等级修改命令、旧制占位的手动转换、未列出的政府配套脚本效果，以及原版逐项数值与自然长局校准尚未实现或不作保证。
