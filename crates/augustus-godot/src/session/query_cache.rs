@@ -3,12 +3,155 @@ use super::*;
 use augustus_core::query::{QueryRequest, QueryResponse};
 use std::time::Instant;
 pub(super) type Reply = (u64, u64, QueryResponse);
+
+struct Flight {
+    request: QueryRequest,
+    /// 发起查询时所在席位的 tick；早于该 tick 的响应视为过期。
+    sent_tick: u64,
+    /// 席位/焦点/基线 epoch；切席或 reset 后旧 epoch 的迟到响应丢弃。
+    epoch: u64,
+    sent_at: Instant,
+}
+
+pub(super) struct AcceptedReply {
+    pub request: QueryRequest,
+    pub domain: DirtyDomains,
+}
+
 #[derive(Default)]
 pub(super) struct QueryCache {
     entries: Vec<(QueryRequest, u64, Arc<QueryResponse>)>,
-    flight: std::collections::BTreeMap<u64, (QueryRequest, Instant)>,
+    flight: std::collections::BTreeMap<u64, Flight>,
     next: u64,
+    epoch: u64,
+    seat_tick: u64,
 }
+
+/// 查询响应所覆盖的失效域；未知请求才回退到外交域，机制查询明确标记新私有域。
+pub(super) fn invalidation_domain(req: &QueryRequest) -> DirtyDomains {
+    match req {
+        QueryRequest::LedgerPage { .. } => DirtyDomains::TREASURY,
+        QueryRequest::AgesOverview => DirtyDomains::AGES,
+        QueryRequest::DisastersOverview => DirtyDomains::DISASTERS,
+        QueryRequest::EstatesOverview => DirtyDomains::ESTATES,
+        QueryRequest::GovernmentOverview | QueryRequest::GovernmentSummary => {
+            DirtyDomains::GOVERNMENT | DirtyDomains::MODIFIERS
+        }
+        QueryRequest::GovernmentMechanics => {
+            DirtyDomains::GOVERNMENT_MECHANICS
+                | DirtyDomains::GOVERNMENT
+                | DirtyDomains::MODIFIERS
+                | DirtyDomains::SCRIPT
+        }
+        QueryRequest::HreOverview => DirtyDomains::HRE | DirtyDomains::DIPLOMACY,
+        QueryRequest::PapacyOverview => DirtyDomains::PAPACY | DirtyDomains::AGES,
+        QueryRequest::FleetTradeMissionQuote { .. } => DirtyDomains::TRADE | DirtyDomains::MILITARY,
+        QueryRequest::TradeOverview => DirtyDomains::TRADE,
+        _ => DirtyDomains::DIPLOMACY,
+    }
+}
+
+impl QueryCache {
+    fn invalidate(&mut self) {
+        self.entries.clear();
+        self.flight.clear();
+        self.epoch = self.epoch.wrapping_add(1);
+    }
+
+    /// 记录席位/基线控制；reset 或 tick 倒退（切席/新时间线）清空旧缓存与飞行请求。
+    fn note_seat(&mut self, seat_tick: Option<u64>, reset: bool) {
+        if reset {
+            self.invalidate();
+        }
+        if let Some(tick) = seat_tick {
+            if tick < self.seat_tick {
+                self.invalidate();
+            }
+            self.seat_tick = tick;
+        }
+    }
+
+    /// 返回缓存命中（可过期先行显示）以及需要发出的新查询请求。
+    fn request(
+        &mut self,
+        req: QueryRequest,
+        seat_tick: u64,
+        now: Instant,
+    ) -> (Option<Arc<QueryResponse>>, Option<(u64, QueryRequest)>) {
+        self.flight
+            .retain(|_, flight| now.saturating_duration_since(flight.sent_at).as_secs() < 8);
+        let hit = self
+            .entries
+            .iter()
+            .find(|entry| entry.0 == req)
+            .map(|entry| (entry.1, entry.2.clone()));
+        let mut issued = None;
+        if hit.as_ref().is_none_or(|entry| entry.0 < seat_tick)
+            && !self.flight.values().any(|flight| flight.request == req)
+        {
+            self.next += 1;
+            let id = self.next;
+            self.flight.insert(
+                id,
+                Flight {
+                    request: req.clone(),
+                    sent_tick: seat_tick,
+                    epoch: self.epoch,
+                    sent_at: now,
+                },
+            );
+            issued = Some((id, req));
+        }
+        (hit.map(|entry| entry.1), issued)
+    }
+
+    /// 处理一批权威查询响应：只接受当前席位 epoch 且不早于请求 tick 的答案，
+    /// 过期、异席、迟到或回滚的响应一律丢弃。
+    fn receive(
+        &mut self,
+        seat_tick: Option<u64>,
+        reset: bool,
+        replies: Vec<Reply>,
+    ) -> Vec<AcceptedReply> {
+        self.note_seat(seat_tick, reset);
+        let epoch = self.epoch;
+        let mut accepted = Vec::new();
+        for (id, tick, response) in replies {
+            let Some(flight) = self.flight.remove(&id) else {
+                continue;
+            };
+            if flight.epoch != epoch || tick < flight.sent_tick {
+                continue;
+            }
+            let req = flight.request;
+            // 同请求的更新飞行或更新缓存已存在时，不让旧响应回滚读模型。
+            if self
+                .flight
+                .iter()
+                .any(|(other_id, other)| other.request == req && *other_id > id)
+                || self
+                    .entries
+                    .iter()
+                    .any(|entry| entry.0 == req && entry.1 >= tick)
+            {
+                continue;
+            }
+            let domain = invalidation_domain(&req);
+            self.entries.retain(|entry| entry.0 != req);
+            if self.entries.len() >= 64 {
+                self.entries.remove(0);
+            }
+            let response = Arc::new(response);
+            self.entries.push((req.clone(), tick, response.clone()));
+            accepted.push(AcceptedReply {
+                request: req,
+                domain,
+            });
+        }
+        accepted
+    }
+}
+
 impl AugustusSession {
     // The authority owns the revision. A UI redraw or a reply alone must
     // never trigger a new request for the same server tick.
@@ -16,21 +159,11 @@ impl AugustusSession {
         let room = self.room.as_ref()?;
         let runtime = self.runtime.as_ref()?;
         let mut cache = room.cache.borrow_mut();
-        let hit = cache
-            .entries
-            .iter()
-            .find(|e| e.0 == req)
-            .map(|e| (e.1, e.2.clone()));
-        cache.flight.retain(|_, (_, at)| at.elapsed().as_secs() < 8);
-        if hit.as_ref().is_none_or(|e| e.0 < room.seat.tick)
-            && !cache.flight.values().any(|(k, _)| *k == req)
-        {
-            cache.next += 1;
-            let id = cache.next;
-            cache.flight.insert(id, (req.clone(), Instant::now()));
+        let (hit, issued) = cache.request(req, room.seat.tick, Instant::now());
+        if let Some((id, req)) = issued {
             runtime.query(id, req);
         }
-        hit.map(|e| e.1)
+        hit
     }
     pub(super) fn receive_queries(
         &mut self,
@@ -41,63 +174,156 @@ impl AugustusSession {
         let Some(room) = &mut self.room else {
             return;
         };
+        let mut seat_tick = None;
         if let Some(seat) = seat {
+            seat_tick = Some(seat.tick);
             room.seat = seat;
         }
-        let cache = room.cache.get_mut();
         if reset {
             self.ledger.get_mut().take();
-            cache.flight.clear();
-            cache.entries.clear();
         }
-        for (id, tick, response) in replies {
-            let Some((req, _)) = cache.flight.remove(&id) else {
-                continue;
-            };
-            // A newer reply for the same request or an existing fresher entry
-            // wins; an outdated answer must not roll the read model back.
-            if cache
-                .flight
-                .iter()
-                .any(|(other_id, (other, _))| *other == req && *other_id > id)
-                || cache
-                    .entries
-                    .iter()
-                    .any(|entry| entry.0 == req && entry.1 >= tick)
+        let accepted = room.cache.get_mut().receive(seat_tick, reset, replies);
+        for reply in accepted {
+            let AcceptedReply {
+                request, domain, ..
+            } = reply;
+            if matches!(request, QueryRequest::LedgerPage { .. })
+                && let Some(ledger) = self.ledger.get_mut()
             {
-                continue;
+                ledger.invalidate_remote();
             }
-            let domain = match req {
-                QueryRequest::LedgerPage { .. } => {
-                    if let Some(ledger) = self.ledger.get_mut() {
-                        ledger.invalidate_remote();
-                    }
-                    DirtyDomains::TREASURY
-                }
-                QueryRequest::AgesOverview => DirtyDomains::AGES,
-                QueryRequest::DisastersOverview => DirtyDomains::DISASTERS,
-                QueryRequest::EstatesOverview => DirtyDomains::ESTATES,
-                QueryRequest::GovernmentOverview | QueryRequest::GovernmentSummary => {
-                    DirtyDomains::GOVERNMENT | DirtyDomains::MODIFIERS
-                }
-                QueryRequest::HreOverview => DirtyDomains::HRE | DirtyDomains::DIPLOMACY,
-                QueryRequest::PapacyOverview => DirtyDomains::PAPACY | DirtyDomains::AGES,
-                QueryRequest::FleetTradeMissionQuote { .. } => {
-                    DirtyDomains::TRADE | DirtyDomains::MILITARY
-                }
-                QueryRequest::TradeOverview => DirtyDomains::TRADE,
-                _ => DirtyDomains::DIPLOMACY,
-            };
-            cache.entries.retain(|e| e.0 != req);
-            if cache.entries.len() >= 64 {
-                cache.entries.remove(0);
-            }
-            cache.entries.push((req, tick, Arc::new(response)));
             self.ui_read_version.bump();
             self.runtime_changes
                 .get_or_insert_with(Default::default)
                 .domains
                 .insert(domain);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use augustus_core::GovernmentMechanicsView;
+
+    fn empty_mechanics_response() -> QueryResponse {
+        QueryResponse::GovernmentMechanics(Box::new(GovernmentMechanicsView {
+            country: "FRA".into(),
+            as_of: GameDate::new(1444, 11, 11).unwrap(),
+            read_only: false,
+            can_submit: true,
+            mechanics: Vec::new(),
+            diagnostics: Vec::new(),
+        }))
+    }
+
+    #[test]
+    fn government_mechanics_reply_marks_private_domain_and_accepts_current_tick() {
+        let mut cache = QueryCache::default();
+        let now = Instant::now();
+        let req = QueryRequest::GovernmentMechanics;
+        assert_eq!(
+            invalidation_domain(&req),
+            DirtyDomains::GOVERNMENT_MECHANICS
+                | DirtyDomains::GOVERNMENT
+                | DirtyDomains::MODIFIERS
+                | DirtyDomains::SCRIPT
+        );
+        assert!(!invalidation_domain(&req).contains(DirtyDomains::DIPLOMACY));
+        let (hit, issued) = cache.request(req.clone(), 5, now);
+        assert!(hit.is_none());
+        let (id, sent) = issued.expect("initial request");
+        assert_eq!(sent, req);
+        let response = empty_mechanics_response();
+        let accepted = cache.receive(Some(5), false, vec![(id, 5, response.clone())]);
+        assert_eq!(accepted.len(), 1);
+        assert_eq!(accepted[0].domain, invalidation_domain(&req));
+        assert!(
+            accepted[0]
+                .domain
+                .contains(DirtyDomains::GOVERNMENT_MECHANICS)
+        );
+        assert_eq!(cache.entries.len(), 1);
+        assert_eq!(cache.entries[0].1, 5);
+        assert_eq!(cache.entries[0].2.as_ref(), &response);
+        let (hit, issued) = cache.request(req, 5, now);
+        assert!(issued.is_none(), "fresh same-tick entry must not refetch");
+        assert_eq!(hit.as_deref(), Some(&response));
+    }
+
+    #[test]
+    fn stale_foreign_seat_and_reset_replies_are_discarded() {
+        let mut cache = QueryCache::default();
+        let now = Instant::now();
+        let req = QueryRequest::GovernmentMechanics;
+        let response = empty_mechanics_response();
+
+        // 早于请求发出 tick 的响应属于过期/旧席位答案，丢弃且不写入缓存。
+        let (_, issued) = cache.request(req.clone(), 5, now);
+        let (id, _) = issued.expect("request at tick 5");
+        assert!(
+            cache
+                .receive(Some(5), false, vec![(id, 4, response.clone())])
+                .is_empty()
+        );
+        let (hit, issued) = cache.request(req.clone(), 5, now);
+        assert!(hit.is_none());
+        let (id, _) = issued.expect("retry after stale drop");
+        assert_eq!(
+            cache
+                .receive(Some(5), false, vec![(id, 5, response.clone())])
+                .len(),
+            1
+        );
+
+        // 已有新 tick 时旧响应也不得回滚缓存。
+        let (hit, issued) = cache.request(req.clone(), 6, now);
+        assert!(hit.is_some(), "stale-while-revalidate keeps visible hit");
+        let (id, _) = issued.expect("revalidate at tick 6");
+        assert!(
+            cache
+                .receive(Some(6), false, vec![(id, 5, response.clone())])
+                .is_empty()
+        );
+        let (_, issued) = cache.request(req.clone(), 6, now);
+        let (id, _) = issued.expect("retry at tick 6");
+        assert_eq!(
+            cache
+                .receive(Some(6), false, vec![(id, 6, response.clone())])
+                .len(),
+            1
+        );
+
+        // 席位 tick 倒退（切席/新时间线）清空缓存与飞行请求，旧席位迟到响应丢弃。
+        let (_, issued) = cache.request(req.clone(), 7, now);
+        let (old_id, _) = issued.expect("in-flight before seat switch");
+        assert!(cache.receive(Some(2), false, Vec::new()).is_empty());
+        assert!(
+            cache
+                .receive(Some(2), false, vec![(old_id, 7, response.clone())])
+                .is_empty()
+        );
+        let (hit, issued) = cache.request(req.clone(), 2, now);
+        assert!(hit.is_none(), "seat switch clears prior entries");
+        let (id, _) = issued.expect("new seat request");
+        assert_eq!(
+            cache
+                .receive(Some(2), false, vec![(id, 2, response.clone())])
+                .len(),
+            1
+        );
+
+        // 显式 reset（重连/基线重建/焦点切换）清空旧缓存与飞行请求。
+        let (_, issued) = cache.request(req.clone(), 3, now);
+        let (inflight, _) = issued.expect("in-flight before reset");
+        assert!(cache.receive(Some(3), true, Vec::new()).is_empty());
+        assert!(
+            cache
+                .receive(Some(3), false, vec![(inflight, 3, response.clone())])
+                .is_empty()
+        );
+        let (hit, issued) = cache.request(req, 3, now);
+        assert!(hit.is_none(), "reset clears prior entries");
+        assert!(issued.is_some());
     }
 }

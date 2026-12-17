@@ -4745,4 +4745,512 @@ fn government_interaction_event_wire_is_own_scoped_and_rejects_leaks() {
         }
     );
     assert!(resume.begin(3, Some(1)).is_empty());
+
+    // 坏补丁被拒后好补丁仍可应用；查询只投影本国私有账本，不泄露他国快照。
+    let QueryResponse::GovernmentMechanics(own_view) = fra_shadow.execute_query(
+        &SeatSyncTarget::Country("FRA".into()),
+        &all_sight,
+        LedgerPolicy::Standard,
+        date,
+        &QueryRequest::GovernmentMechanics,
+    ) else {
+        panic!("expected FRA mechanics view");
+    };
+    assert_eq!(own_view.country, "FRA");
+    assert_eq!(own_view.mechanics[0].powers[0].value_milli, Some(40_000));
+    let own_spend = &own_view.mechanics[0].interactions[0];
+    assert_eq!(own_spend.expected.as_ref().unwrap().serial, 1);
+    assert_eq!(own_spend.ready_on, Some(ready_on));
+    assert_eq!(
+        own_spend.block,
+        Some(augustus_core::MechanicBlock::Cooldown)
+    );
+    let QueryResponse::GovernmentMechanics(foreign_shadow_view) = eng_shadow.execute_query(
+        &SeatSyncTarget::Country("FRA".into()),
+        &all_sight,
+        LedgerPolicy::Standard,
+        date,
+        &QueryRequest::GovernmentMechanics,
+    ) else {
+        panic!("expected FRA mechanics view on foreign shadow");
+    };
+    assert_eq!(
+        foreign_shadow_view.mechanics[0].powers[0].value_milli,
+        Some(0)
+    );
+    assert_eq!(
+        foreign_shadow_view.mechanics[0].interactions[0]
+            .expected
+            .as_ref()
+            .unwrap()
+            .serial,
+        0
+    );
+    let QueryResponse::GovernmentMechanics(eng_own_view) = eng_shadow.execute_query(
+        &SeatSyncTarget::Country("ENG".into()),
+        &all_sight,
+        LedgerPolicy::Standard,
+        date,
+        &QueryRequest::GovernmentMechanics,
+    ) else {
+        panic!("expected ENG mechanics view");
+    };
+    assert_eq!(eng_own_view.mechanics[0].powers[0].value_milli, Some(0));
+    assert!(
+        !serde_json::to_string(&*foreign_shadow_view)
+            .unwrap()
+            .contains("40000")
+    );
+    assert!(
+        !serde_json::to_string(&*eng_own_view)
+            .unwrap()
+            .contains("40000")
+    );
+}
+
+#[test]
+fn government_mechanics_query_projects_only_own_private_state() {
+    use augustus_core::{MechanicBlock, SightDelta};
+    let date = GameDate::new(1444, 11, 11).unwrap();
+    let fra_state = fra_mechanic_state(date);
+    let eng_state = sync_mechanic_state(3, 7_777, 100, false, None);
+    let (base, date) =
+        government_sync_world_with(&[("FRA", fra_state.clone()), ("ENG", eng_state.clone())]);
+    let fra_sight = sight(&[(1, 2), (2, 2), (3, 2), (4, 0)]);
+    let all_sight = vec![2; 7];
+    let query = |world: &World, target: SeatSyncTarget, visibility: &[u8], policy: LedgerPolicy| {
+        world.execute_query(
+            &target,
+            visibility,
+            policy,
+            date,
+            &QueryRequest::GovernmentMechanics,
+        )
+    };
+    let fra_target = SeatSyncTarget::Country("FRA".into());
+    let eng_target = SeatSyncTarget::Country("ENG".into());
+    let focus_fra = SeatSyncTarget::Observer {
+        focus: Some("FRA".into()),
+    };
+    let focus_eng = SeatSyncTarget::Observer {
+        focus: Some("ENG".into()),
+    };
+    let observer_none = SeatSyncTarget::Observer { focus: None };
+    let QueryResponse::GovernmentMechanics(fra) = query(
+        &base,
+        fra_target.clone(),
+        &fra_sight,
+        LedgerPolicy::Standard,
+    ) else {
+        panic!("expected FRA mechanics view");
+    };
+    assert_eq!(fra.country, "FRA");
+    assert!(!fra.read_only && fra.can_submit);
+    assert_eq!(fra.mechanics[0].id, "crown_mechanics");
+    assert_eq!(fra.mechanics[0].eligible, Some(true));
+    assert!(fra.mechanics[0].supported);
+    let fra_authority = &fra.mechanics[0].powers[0];
+    assert_eq!(fra_authority.value_milli, Some(12_345));
+    assert_eq!(fra_authority.remainder_micro, Some(500));
+    assert_eq!(fra_authority.frozen, Some(false));
+    let fra_focus = &fra.mechanics[0].powers[1];
+    assert_eq!(fra_focus.value_milli, Some(0));
+    assert_eq!(fra_focus.frozen, Some(true));
+    let fra_spend = &fra.mechanics[0].interactions[0];
+    assert_eq!(fra_spend.block, Some(MechanicBlock::Cooldown));
+    let ready_on = date.checked_add_months(12).unwrap();
+    assert_eq!(fra_spend.ready_on, Some(ready_on));
+    assert_eq!(fra_spend.group_ready_on, Some(ready_on));
+    assert!(!fra_spend.can_submit);
+    let fra_expected = fra_spend.expected.as_ref().unwrap();
+    assert_eq!(fra_expected.serial, 7);
+    assert_eq!(fra_expected.ready_on, Some(ready_on));
+    assert_eq!(
+        fra_expected.payment,
+        augustus_core::InteractionPaymentExpectation::Power {
+            power_id: "authority".into(),
+            cost_milli: 10_000,
+            balance_milli: 12_345,
+            remainder_micro: 500,
+        }
+    );
+    let fra_free = &fra.mechanics[0].interactions[1];
+    assert!(fra_free.available && fra_free.can_submit);
+    assert_eq!(fra_free.expected.as_ref().unwrap().serial, 7);
+    let fra_json = serde_json::to_string(&*fra).unwrap();
+    assert!(!fra_json.contains("7777"));
+    assert!(!fra_json.contains("ENG"));
+    // 受限账本不削弱本国私有视图，但同样不泄露他国。
+    let QueryResponse::GovernmentMechanics(fra_limited) =
+        query(&base, fra_target.clone(), &fra_sight, LedgerPolicy::Limited)
+    else {
+        panic!("expected limited FRA view");
+    };
+    assert_eq!(*fra_limited, *fra);
+
+    // 另一席位只看到自己的私有余额、序号与冷却。
+    let QueryResponse::GovernmentMechanics(eng) = query(
+        &base,
+        eng_target.clone(),
+        &all_sight,
+        LedgerPolicy::Standard,
+    ) else {
+        panic!("expected ENG mechanics view");
+    };
+    assert_eq!(eng.country, "ENG");
+    let eng_authority = &eng.mechanics[0].powers[0];
+    assert_eq!(eng_authority.value_milli, Some(7_777));
+    assert_eq!(eng_authority.remainder_micro, Some(100));
+    let eng_spend = &eng.mechanics[0].interactions[0];
+    assert_eq!(eng_spend.ready_on, None);
+    assert_eq!(eng_spend.block, Some(MechanicBlock::InsufficientPower));
+    assert_eq!(eng_spend.affordable, Some(false));
+    assert_eq!(eng_spend.expected.as_ref().unwrap().serial, 3);
+    assert_eq!(
+        eng_spend.expected.as_ref().unwrap().payment,
+        augustus_core::InteractionPaymentExpectation::Power {
+            power_id: "authority".into(),
+            cost_milli: 10_000,
+            balance_milli: 7_777,
+            remainder_micro: 100,
+        }
+    );
+    let eng_json = serde_json::to_string(&*eng).unwrap();
+    assert!(!eng_json.contains("12345"));
+    assert!(!eng_json.contains("FRA"));
+
+    // 聚焦观察者只读可读报价，但 can_submit=false；他国/无焦点/未知焦点不可见。
+    let QueryResponse::GovernmentMechanics(focus_fra_view) =
+        query(&base, focus_fra.clone(), &all_sight, LedgerPolicy::Standard)
+    else {
+        panic!("expected focused observer view");
+    };
+    assert_eq!(focus_fra_view.country, "FRA");
+    assert!(focus_fra_view.read_only);
+    assert!(!focus_fra_view.can_submit);
+    assert_eq!(focus_fra_view.mechanics.len(), fra.mechanics.len());
+    assert_eq!(
+        focus_fra_view.mechanics[0].interactions[0].quote,
+        fra.mechanics[0].interactions[0].quote
+    );
+    for interaction in &focus_fra_view.mechanics[0].interactions {
+        assert!(!interaction.can_submit);
+    }
+    assert!(
+        !serde_json::to_string(&*focus_fra_view)
+            .unwrap()
+            .contains("7777")
+    );
+    let QueryResponse::GovernmentMechanics(focus_eng_view) =
+        query(&base, focus_eng, &all_sight, LedgerPolicy::Standard)
+    else {
+        panic!("expected focused ENG observer view");
+    };
+    assert_eq!(focus_eng_view.country, "ENG");
+    assert!(focus_eng_view.read_only);
+    assert_eq!(
+        focus_eng_view.mechanics[0].powers[0].value_milli,
+        Some(7_777)
+    );
+    assert!(
+        !serde_json::to_string(&*focus_eng_view)
+            .unwrap()
+            .contains("12345")
+    );
+    assert_eq!(
+        query(
+            &base,
+            observer_none.clone(),
+            &all_sight,
+            LedgerPolicy::Standard
+        ),
+        QueryResponse::Error(QueryError::NoCountry)
+    );
+    assert_eq!(
+        query(
+            &base,
+            SeatSyncTarget::Observer {
+                focus: Some("ZZZ".into())
+            },
+            &all_sight,
+            LedgerPolicy::Standard
+        ),
+        QueryResponse::Error(QueryError::NoCountry)
+    );
+
+    // Route A 影子：本国基线带私有行；他国席位基线不含本国私有行；换席清空旧私有行。
+    let (fra_baseline, mut fra_cursor) =
+        base.extract_seat_baseline(fra_target.clone(), &all_sight, frame(date));
+    let mut fra_shadow = base.clone();
+    fra_shadow
+        .apply_authoritative_baseline(&base, &fra_baseline)
+        .unwrap();
+    let QueryResponse::GovernmentMechanics(shadow_fra) = query(
+        &fra_shadow,
+        fra_target.clone(),
+        &all_sight,
+        LedgerPolicy::Standard,
+    ) else {
+        panic!("expected shadow FRA view");
+    };
+    assert_eq!(shadow_fra, fra);
+    let QueryResponse::GovernmentMechanics(shadow_focus) =
+        query(&fra_shadow, focus_fra, &all_sight, LedgerPolicy::Standard)
+    else {
+        panic!("expected shadow focused observer view");
+    };
+    assert!(shadow_focus.read_only && !shadow_focus.can_submit);
+    assert_eq!(
+        shadow_focus.mechanics[0].powers[0].value_milli,
+        Some(12_345)
+    );
+
+    let (eng_baseline, _eng_cursor) =
+        base.extract_seat_baseline(eng_target.clone(), &all_sight, frame(date));
+    let mut eng_shadow = base.clone();
+    eng_shadow
+        .apply_authoritative_baseline(&base, &eng_baseline)
+        .unwrap();
+    let QueryResponse::GovernmentMechanics(shadow_foreign_fra) = query(
+        &eng_shadow,
+        fra_target.clone(),
+        &all_sight,
+        LedgerPolicy::Standard,
+    ) else {
+        panic!("expected foreign-seat shadow FRA view");
+    };
+    assert_eq!(
+        shadow_foreign_fra.mechanics[0].powers[0].value_milli,
+        Some(0),
+        "foreign seat shadow must not hold FRA private balance"
+    );
+    assert_eq!(
+        shadow_foreign_fra.mechanics[0].interactions[0]
+            .expected
+            .as_ref()
+            .unwrap()
+            .serial,
+        0
+    );
+    assert_eq!(
+        shadow_foreign_fra.mechanics[0].interactions[0].ready_on,
+        None
+    );
+    let QueryResponse::GovernmentMechanics(shadow_eng) = query(
+        &eng_shadow,
+        eng_target.clone(),
+        &all_sight,
+        LedgerPolicy::Standard,
+    ) else {
+        panic!("expected shadow ENG view");
+    };
+    assert_eq!(shadow_eng, eng);
+
+    // 换席（应用本国基线到旧席位影子）后旧席私有行被清空，新席看到自己的账本。
+    eng_shadow
+        .apply_authoritative_baseline(&base, &fra_baseline)
+        .unwrap();
+    let QueryResponse::GovernmentMechanics(switched_fra) =
+        query(&eng_shadow, fra_target, &all_sight, LedgerPolicy::Standard)
+    else {
+        panic!("expected switched FRA view");
+    };
+    assert_eq!(
+        switched_fra.mechanics[0].powers[0].value_milli,
+        Some(12_345)
+    );
+    let QueryResponse::GovernmentMechanics(switched_eng) =
+        query(&eng_shadow, eng_target, &all_sight, LedgerPolicy::Standard)
+    else {
+        panic!("expected switched ENG view");
+    };
+    assert_eq!(
+        switched_eng.mechanics[0].powers[0].value_milli,
+        Some(0),
+        "old ENG private balance must be cleared after seat switch"
+    );
+    assert_eq!(
+        switched_eng.mechanics[0].interactions[0]
+            .expected
+            .as_ref()
+            .unwrap()
+            .serial,
+        0
+    );
+
+    // 同席内发现/重发现/遗忘他国不改变本国私有投影，也不带入他国私有行。
+    let reveal = SightDelta {
+        revision: 2,
+        changes: vec![(4, 2)],
+        discovered: vec![],
+    };
+    let discovery = base.extract_seat_delta(
+        &mut fra_cursor,
+        frame(date),
+        &Default::default(),
+        Some(&reveal),
+    );
+    fra_shadow
+        .apply_authoritative_patch(&base, &discovery)
+        .unwrap();
+    let QueryResponse::GovernmentMechanics(after_discovery) = query(
+        &fra_shadow,
+        SeatSyncTarget::Country("FRA".into()),
+        &all_sight,
+        LedgerPolicy::Standard,
+    ) else {
+        panic!("expected FRA view after discovery");
+    };
+    assert_eq!(
+        after_discovery.mechanics[0].powers[0].value_milli,
+        Some(12_345)
+    );
+    assert!(
+        !serde_json::to_string(&*after_discovery)
+            .unwrap()
+            .contains("7777")
+    );
+    assert!(
+        fra_shadow
+            .country("ENG")
+            .unwrap()
+            .government_mechanics()
+            .is_empty()
+    );
+    let loss = SightDelta {
+        revision: 3,
+        changes: vec![(4, 0)],
+        discovered: vec![],
+    };
+    let lost = base.extract_seat_delta(
+        &mut fra_cursor,
+        frame(date),
+        &Default::default(),
+        Some(&loss),
+    );
+    fra_shadow.apply_authoritative_patch(&base, &lost).unwrap();
+    let regain = SightDelta {
+        revision: 4,
+        changes: vec![(4, 2)],
+        discovered: vec![],
+    };
+    let regained = base.extract_seat_delta(
+        &mut fra_cursor,
+        frame(date),
+        &Default::default(),
+        Some(&regain),
+    );
+    fra_shadow
+        .apply_authoritative_patch(&base, &regained)
+        .unwrap();
+    let QueryResponse::GovernmentMechanics(after_regain) = query(
+        &fra_shadow,
+        SeatSyncTarget::Country("FRA".into()),
+        &all_sight,
+        LedgerPolicy::Standard,
+    ) else {
+        panic!("expected FRA view after regain");
+    };
+    assert_eq!(
+        after_regain.mechanics[0].powers[0].value_milli,
+        Some(12_345)
+    );
+    assert!(
+        fra_shadow
+            .country("ENG")
+            .unwrap()
+            .government_mechanics()
+            .is_empty()
+    );
+}
+
+#[test]
+fn government_mechanics_query_blob_scopes_to_requesting_seat() {
+    fn query_over_wire(
+        room: &mut AuthorityRoom,
+        client: &V4Link,
+        request_id: u64,
+        request: QueryRequest,
+    ) -> QueryResponse {
+        use augustus_net::v4::wire::QueryRequestPayload;
+        client
+            .send(Message::QueryRequest(QueryRequestPayload {
+                request_id,
+                payload: serde_json::to_vec(&request).unwrap(),
+            }))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            room.poll().unwrap();
+            if let Some(Frame::QueryBlob {
+                request_id: id,
+                data,
+                ..
+            }) = client.poll().unwrap()
+            {
+                assert_eq!(id, request_id);
+                return serde_json::from_slice(&codec::expand(&data, codec::MAX_FRAME).unwrap())
+                    .unwrap();
+            }
+            assert!(Instant::now() < deadline, "missing mechanics query reply");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+    let date = GameDate::new(1444, 11, 11).unwrap();
+    let fra_state = fra_mechanic_state(date);
+    let eng_state = sync_mechanic_state(3, 7_777, 100, false, None);
+    let (world, date) = government_sync_world_with(&[("FRA", fra_state), ("ENG", eng_state)]);
+    let mut opening = OpeningWorld::load(ROOT).unwrap();
+    *opening.state_mut() = world;
+    let (mut room, client, _) = room_for(&opening);
+    room.start().unwrap();
+    // 客户端席位（ENG）通过 QueryBlob 只拿到自己的私有账本。
+    let QueryResponse::GovernmentMechanics(eng) =
+        query_over_wire(&mut room, &client, 1, QueryRequest::GovernmentMechanics)
+    else {
+        panic!("expected ENG mechanics view over wire");
+    };
+    assert_eq!(eng.country, "ENG");
+    assert_eq!(eng.mechanics[0].powers[0].value_milli, Some(7_777));
+    assert_eq!(
+        eng.mechanics[0].interactions[0]
+            .expected
+            .as_ref()
+            .unwrap()
+            .serial,
+        3
+    );
+    let eng_json = serde_json::to_string(&*eng).unwrap();
+    assert!(!eng_json.contains("12345"));
+    assert!(!eng_json.contains("FRA"));
+    // 主机席位（FRA）只拿到自己的私有账本、冷却与序号。
+    let Some(QueryResponse::GovernmentMechanics(fra)) =
+        room.query_local(&QueryRequest::GovernmentMechanics)
+    else {
+        panic!("expected FRA mechanics view on host");
+    };
+    assert_eq!(fra.country, "FRA");
+    assert_eq!(fra.mechanics[0].powers[0].value_milli, Some(12_345));
+    assert_eq!(
+        fra.mechanics[0].interactions[0].ready_on,
+        Some(date.checked_add_months(12).unwrap())
+    );
+    assert_eq!(
+        fra.mechanics[0].interactions[0]
+            .expected
+            .as_ref()
+            .unwrap()
+            .serial,
+        7
+    );
+    let fra_json = serde_json::to_string(&*fra).unwrap();
+    assert!(!fra_json.contains("7777"));
+    assert!(!fra_json.contains("ENG"));
+    // 连续两次查询同一帧返回一致结果。
+    let QueryResponse::GovernmentMechanics(eng_again) =
+        query_over_wire(&mut room, &client, 2, QueryRequest::GovernmentMechanics)
+    else {
+        panic!("expected second ENG mechanics view");
+    };
+    assert_eq!(*eng_again, *eng);
 }

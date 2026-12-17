@@ -2,9 +2,15 @@
 
 use super::*;
 use crate::{
-    ConditionalGate, GameDate, GovernmentNextTierQuote, GovernmentProgressBreakdown,
-    GovernmentPublic, GovernmentReformAction, GovernmentReformBlock, GovernmentReformQuote,
-    GovernmentRules, GovernmentSourceSummary, ModifierKey, ModifierValue, ReformDef,
+    ConditionalGate, GameDate, GovernmentInteractionQuote, GovernmentNextTierQuote,
+    GovernmentProgressBreakdown, GovernmentPublic, GovernmentReformAction, GovernmentReformBlock,
+    GovernmentReformQuote, GovernmentRules, GovernmentSourceSummary, InteractionExpectation,
+    MechanicBlock, ModifierKey, ModifierValue, PowerEdge, PowerMonthlyBreakdown,
+    PowerMonthlySource, ReformDef,
+    government::{
+        GovernmentMechanicDef, MechanicInteraction, MechanicPower, SupportCategory, SupportGapCode,
+        SupportReport, mechanics::power_calibration_block,
+    },
     script::{Evaluator, ScopeContext, TriBool},
 };
 
@@ -657,5 +663,822 @@ impl View<'_> {
 
     pub(super) fn government_summary(&self, tag: &str) -> GovernmentSummary {
         build_government_summary(self.world, tag, self.date)
+    }
+
+    pub(super) fn government_mechanics(&self, tag: &str) -> GovernmentMechanicsView {
+        let humans = [tag];
+        build_government_mechanics(
+            self.world,
+            tag,
+            self.date,
+            Some(&humans),
+            self.viewer.observer(),
+        )
+    }
+}
+
+/// 本国政府机制按需查询结果；无目标国家参数，由席位定位当前玩家本国。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GovernmentMechanicsView {
+    pub country: String,
+    pub as_of: GameDate,
+    /// 观察焦点为只读视图：可读取报价，但命令提交一律按席位拒绝。
+    pub read_only: bool,
+    /// 当前席位是否具备提交本国机制交互的权限；观察焦点恒为 false。
+    pub can_submit: bool,
+    /// 当前生效改革层实际引用的机制；未授予的无关机制不广播整个目录。
+    pub mechanics: Vec<GovernmentMechanicView>,
+    /// 未知引用等本国诊断行；不含条件树或原始脚本参数。
+    pub diagnostics: Vec<GovernmentMechanicDiagnosticView>,
+}
+
+/// 单个机制的支持性缺口；只暴露稳定码、能力面与必要说明。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GovernmentSupportGapView {
+    pub code: SupportGapCode,
+    pub category: SupportCategory,
+    pub blocking: bool,
+    pub detail: Option<String>,
+}
+
+/// 机制顶栏 alert 图标提示；缺失时保持空而不猜测图集帧。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GovernmentMechanicAlertView {
+    pub icon_gfx: Option<String>,
+    pub icon_index: Option<u32>,
+}
+
+/// 本国诊断行；仅记录声明引用问题，不携带条件树。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GovernmentMechanicDiagnosticView {
+    pub code: String,
+    pub mechanic_id: Option<String>,
+    pub message: String,
+}
+
+/// 机制声明的阈值效果可用性。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GovernmentPowerThresholdView {
+    pub on_max_reached: bool,
+    pub on_max_supported: bool,
+    pub on_min_reached: bool,
+    pub on_min_supported: bool,
+}
+
+/// 资源月增分解；与月结、报价共用同一核算结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GovernmentPowerMonthlyView {
+    pub base_micro: i64,
+    pub ruler_micro: i64,
+    pub ruler_unverified: bool,
+    pub development_micro: i64,
+    /// 计入月增的其他来源（含按 `increases_with_global` 过滤后的结果）。
+    pub monthly_sources_micro: i64,
+    /// 因 `increases_with_global = no` 而抑制的其他来源。
+    pub suppressed_monthly_sources_micro: i64,
+    pub raw_monthly_micro: i64,
+    /// 冻结或硬边界截断后的实际写入增量。
+    pub monthly_micro: i64,
+    pub projected_value_milli: i64,
+    pub projected_remainder_micro: i16,
+    pub held_frozen: bool,
+    pub capped: bool,
+    pub increases_with_global: bool,
+    pub gain_micro: i64,
+    pub edge: Option<PowerEdge>,
+}
+
+impl From<&PowerMonthlyBreakdown> for GovernmentPowerMonthlyView {
+    fn from(breakdown: &PowerMonthlyBreakdown) -> Self {
+        Self {
+            base_micro: breakdown.base_micro,
+            ruler_micro: breakdown.ruler_micro,
+            ruler_unverified: breakdown.ruler_unverified,
+            development_micro: breakdown.development_micro,
+            monthly_sources_micro: breakdown.monthly_sources_micro,
+            suppressed_monthly_sources_micro: breakdown.suppressed_monthly_sources_micro,
+            raw_monthly_micro: breakdown.raw_monthly_micro,
+            monthly_micro: breakdown.monthly_micro,
+            projected_value_milli: breakdown.projected_value_milli,
+            projected_remainder_micro: breakdown.projected_remainder_micro,
+            held_frozen: breakdown.held_frozen,
+            capped: breakdown.capped,
+            increases_with_global: breakdown.increases_with_global,
+            gain_micro: breakdown.gain_micro,
+            edge: breakdown.edge,
+        }
+    }
+}
+
+/// 单个政府资源的只读展示项。
+///
+/// 余额、余数、冻结与月增仅在机制已授予、资源已支持且未命中校准阻断时给出；
+/// 否则保持 `None` 并在 `block`/`missing` 中说明原因，绝不伪造默认余额或数值。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GovernmentPowerView {
+    pub id: String,
+    pub name_key: String,
+    pub desc_key: String,
+    pub gui: Option<String>,
+    /// 机制内声明顺序。
+    pub order: usize,
+    pub min_milli: i64,
+    pub max_milli: i64,
+    pub default_milli: i64,
+    pub eligible: Option<bool>,
+    pub supported: bool,
+    pub block: Option<MechanicBlock>,
+    /// 稳定缺口码（含 `ruler_unverified`、校准与未映射来源等）。
+    pub missing: Vec<String>,
+    pub gaps: Vec<GovernmentSupportGapView>,
+    pub value_milli: Option<i64>,
+    pub remainder_micro: Option<i16>,
+    pub frozen: Option<bool>,
+    pub monthly: Option<GovernmentPowerMonthlyView>,
+    pub thresholds: GovernmentPowerThresholdView,
+    /// 当前生效的被动月增来源（定时修正、改革/等级来源与机制窗口）。
+    pub passive_sources: Vec<PowerMonthlySource>,
+}
+
+/// 单个交互动作的只读展示项；报价字段与 `quote_government_interaction` 同源。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GovernmentMechanicInteractionView {
+    pub id: String,
+    pub name_key: String,
+    pub desc_key: String,
+    pub icon: Option<String>,
+    pub gui: Option<String>,
+    pub center: Option<bool>,
+    /// 机制内声明顺序。
+    pub order: usize,
+    /// 归一后的共享冷却令牌（显式 token 优先，否则为动作 ID）。
+    pub cooldown_token: String,
+    /// 同组令牌的最早可用日期；未冷却时为 null。
+    pub group_ready_on: Option<GameDate>,
+    pub cooldown_desc: Option<String>,
+    pub eligible: Option<bool>,
+    pub supported: bool,
+    pub available: bool,
+    /// 当前席位此刻是否可直接提交：观察焦点与不可用动作恒为 false。
+    pub can_submit: bool,
+    pub block: Option<MechanicBlock>,
+    pub expected: Option<InteractionExpectation>,
+    pub cost_type: Option<String>,
+    pub cost_milli: Option<i64>,
+    pub affordable: Option<bool>,
+    pub ready_on: Option<GameDate>,
+    pub cooldown_years: Option<u32>,
+    pub effect_keys: Vec<String>,
+    /// 稳定缺口码（不含条件树或原始脚本参数）。
+    pub missing: Vec<String>,
+    pub gaps: Vec<GovernmentSupportGapView>,
+    /// 与提交共用的权威报价；歧义或坏内容时为 null。
+    pub quote: Option<GovernmentInteractionQuote>,
+}
+
+/// 单个机制资源的只读展示项。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GovernmentMechanicView {
+    pub id: String,
+    pub name_key: String,
+    pub eligible: Option<bool>,
+    pub supported: bool,
+    pub block: Option<MechanicBlock>,
+    pub missing: Vec<String>,
+    pub gaps: Vec<GovernmentSupportGapView>,
+    pub alert: Option<GovernmentMechanicAlertView>,
+    pub powers: Vec<GovernmentPowerView>,
+    pub interactions: Vec<GovernmentMechanicInteractionView>,
+}
+
+/// `country` 报告附带的轻量资源摘要；不含交互报价与月增分解。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GovernmentPowerSummaryView {
+    pub id: String,
+    pub value_milli: Option<i64>,
+    pub remainder_micro: Option<i16>,
+    pub frozen: Option<bool>,
+    pub min_milli: i64,
+    pub max_milli: i64,
+    pub default_milli: i64,
+    pub supported: bool,
+    pub block: Option<MechanicBlock>,
+    pub missing: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GovernmentMechanicSummaryView {
+    pub id: String,
+    pub name_key: String,
+    pub eligible: Option<bool>,
+    pub supported: bool,
+    pub block: Option<MechanicBlock>,
+    pub missing: Vec<String>,
+    pub alert: Option<GovernmentMechanicAlertView>,
+    pub powers: Vec<GovernmentPowerSummaryView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GovernmentMechanicsSummary {
+    pub country: String,
+    pub as_of: GameDate,
+    pub read_only: bool,
+    pub mechanics: Vec<GovernmentMechanicSummaryView>,
+    pub diagnostics: Vec<GovernmentMechanicDiagnosticView>,
+}
+
+fn gap_code_text(code: SupportGapCode) -> String {
+    serde_json::to_value(code)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .unwrap_or_else(|| format!("{code:?}"))
+}
+
+fn push_missing(missing: &mut Vec<String>, code: impl Into<String>) {
+    let code = code.into();
+    if !missing.iter().any(|existing| existing == &code) {
+        missing.push(code);
+    }
+}
+
+fn support_gap_views(report: &SupportReport) -> Vec<GovernmentSupportGapView> {
+    report
+        .gaps
+        .iter()
+        .map(|gap| GovernmentSupportGapView {
+            code: gap.code,
+            category: gap.category,
+            blocking: gap.category.is_blocking(),
+            detail: gap.detail.clone(),
+        })
+        .collect()
+}
+
+fn support_gap_missing(report: &SupportReport) -> Vec<String> {
+    let mut missing = Vec::new();
+    for gap in &report.gaps {
+        push_missing(&mut missing, gap_code_text(gap.code));
+    }
+    missing
+}
+
+fn block_from_gap(code: SupportGapCode) -> MechanicBlock {
+    match code {
+        SupportGapCode::UnknownGate => MechanicBlock::UnknownGate,
+        SupportGapCode::UnknownMechanic => MechanicBlock::UnknownMechanic,
+        SupportGapCode::UnknownPower => MechanicBlock::UnknownPower,
+        SupportGapCode::AmbiguousPower => MechanicBlock::AmbiguousPower,
+        SupportGapCode::UnknownInteraction => MechanicBlock::UnknownInteraction,
+        SupportGapCode::AmbiguousInteraction | SupportGapCode::AmbiguousCooldownToken => {
+            MechanicBlock::AmbiguousInteraction
+        }
+        SupportGapCode::UnsupportedTrigger => MechanicBlock::UnsupportedTrigger,
+        SupportGapCode::MissingCooldownSemantics => MechanicBlock::MissingCooldownSemantics,
+        SupportGapCode::MissingCostAmount
+        | SupportGapCode::NegativeCost
+        | SupportGapCode::CostWithoutType
+        | SupportGapCode::UnsupportedCost => MechanicBlock::UnsupportedCost,
+        _ => MechanicBlock::UnsupportedEffect,
+    }
+}
+
+/// 当前政府生效改革层的机制引用，按来源层顺序、原声明顺序去重，本地 ID 作稳定平局。
+///
+/// 与 `referenced_government_mechanics` 的层序一致，但保留声明顺序用于稳定输出；
+/// 不遍历完整机制目录，避免向客户端广播未授予的无关机制。
+fn ordered_referenced_mechanics(
+    world: &World,
+    tag: &str,
+    diagnostics: &mut Vec<GovernmentMechanicDiagnosticView>,
+) -> Vec<String> {
+    let mut result = Vec::new();
+    if world.country(tag).is_none() || !world.has_government_content() {
+        return result;
+    }
+    let Some(government) = world.government(tag) else {
+        diagnostics.push(GovernmentMechanicDiagnosticView {
+            code: GovernmentReformBlock::NoGovernment.error_code().to_owned(),
+            mechanic_id: None,
+            message: "Country has no government".into(),
+        });
+        return result;
+    };
+    let rules = world.government_rules();
+    let Some(government_def) = rules.government(&government.kind) else {
+        diagnostics.push(GovernmentMechanicDiagnosticView {
+            code: GovernmentReformBlock::UnknownGovernment
+                .error_code()
+                .to_owned(),
+            mechanic_id: None,
+            message: format!("Unknown government: {}", government.kind),
+        });
+        return result;
+    };
+    let mut layers: Vec<&str> = Vec::new();
+    if let Some(id) = rules.default_reform.as_deref() {
+        layers.push(id);
+    }
+    if let Some(id) = government_def.basic_reform.as_deref() {
+        layers.push(id);
+    }
+    layers.extend(government.selected_reforms());
+    let mut seen_layers = BTreeSet::new();
+    let mut seen_mechanics = BTreeSet::new();
+    for layer_id in layers {
+        if !seen_layers.insert(layer_id.to_owned()) {
+            continue;
+        }
+        let Some(reform) = rules.reform(layer_id) else {
+            continue;
+        };
+        // 直接载荷在前，条件载荷按声明顺序在后；以 (声明序, 本地 ID) 作稳定排序。
+        let mut layer: Vec<(usize, &str)> = Vec::new();
+        let mut index = 0usize;
+        for ability in &reform.government_abilities {
+            layer.push((index, ability.as_str()));
+            index += 1;
+        }
+        for conditional in &reform.conditionals {
+            for ability in &conditional.government_abilities {
+                layer.push((index, ability.as_str()));
+                index += 1;
+            }
+        }
+        layer.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(right.1)));
+        for (_, mechanic_id) in layer {
+            if seen_mechanics.insert(mechanic_id.to_owned()) {
+                result.push(mechanic_id.to_owned());
+            }
+        }
+    }
+    result
+}
+
+struct PowerReadiness {
+    supported: bool,
+    block: Option<MechanicBlock>,
+    missing: Vec<String>,
+    gaps: Vec<GovernmentSupportGapView>,
+    calibration_blocked: bool,
+}
+
+fn power_readiness(
+    world: &World,
+    mechanic_id: &str,
+    power: &MechanicPower,
+    eligible: Option<bool>,
+) -> PowerReadiness {
+    let catalog = world.script_catalog();
+    let report = catalog.power_support(mechanic_id, &power.id);
+    let calibration = power_calibration_block(power);
+    let gaps = support_gap_views(&report);
+    let mut missing = support_gap_missing(&report);
+    let mut extra_gaps = Vec::new();
+    if let Some(code) = calibration {
+        push_missing(&mut missing, gap_code_text(code));
+        if !gaps.iter().any(|gap| gap.code == code) {
+            extra_gaps.push(GovernmentSupportGapView {
+                code,
+                category: SupportCategory::Calibration,
+                blocking: false,
+                detail: Some("power_calibration_pending".into()),
+            });
+        }
+    }
+    if power.monarch_power.is_some() && crate::RULER_MONTHLY_MICRO_PER_SKILL.is_none() {
+        push_missing(&mut missing, "ruler_unverified");
+    }
+    let block = report
+        .first_block
+        .map(block_from_gap)
+        .or_else(|| calibration.map(block_from_gap))
+        .or(match eligible {
+            Some(false) => Some(MechanicBlock::Inactive),
+            None => Some(MechanicBlock::UnknownGate),
+            Some(true) => None,
+        });
+    let mut all_gaps = gaps;
+    all_gaps.extend(extra_gaps);
+    PowerReadiness {
+        supported: report.supported,
+        block,
+        missing,
+        gaps: all_gaps,
+        calibration_blocked: calibration.is_some(),
+    }
+}
+
+fn power_is_ambiguous(world: &World, mechanic_id: &str, power_id: &str) -> bool {
+    world
+        .government_rules()
+        .mechanic(mechanic_id)
+        .is_some_and(|def| def.is_ambiguous_power(power_id))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_power_view(
+    world: &World,
+    tag: &str,
+    mechanic_id: &str,
+    power: &MechanicPower,
+    order: usize,
+    eligible: Option<bool>,
+    date: GameDate,
+    humans: Option<&[&str]>,
+) -> GovernmentPowerView {
+    let readiness = power_readiness(world, mechanic_id, power, eligible);
+    let mut missing = readiness.missing;
+    let mut block = readiness.block;
+    let mut value_milli = None;
+    let mut remainder_micro = None;
+    let mut frozen = None;
+    let mut monthly = None;
+    let mut passive_sources = Vec::new();
+    if eligible == Some(true)
+        && readiness.supported
+        && !readiness.calibration_blocked
+        && !power_is_ambiguous(world, mechanic_id, &power.id)
+    {
+        match world.power_monthly_breakdown(tag, mechanic_id, &power.id, date, humans) {
+            Ok(breakdown) => {
+                value_milli = Some(breakdown.balance.value_milli);
+                remainder_micro = Some(breakdown.balance.remainder_micro);
+                frozen = Some(breakdown.balance.frozen);
+                if breakdown.ruler_unverified {
+                    push_missing(&mut missing, "ruler_unverified");
+                }
+                passive_sources = breakdown.sources.clone();
+                monthly = Some(GovernmentPowerMonthlyView::from(&breakdown));
+            }
+            Err(error) => {
+                block = Some(error.block());
+                push_missing(&mut missing, error.error_code());
+            }
+        }
+    }
+    let rules = world.government_rules();
+    let thresholds = GovernmentPowerThresholdView {
+        on_max_reached: !power.on_max_reached.is_empty(),
+        on_max_supported: !power.on_max_reached.is_empty()
+            && rules.effect_support_issue(&power.on_max_reached).is_none(),
+        on_min_reached: !power.on_min_reached.is_empty(),
+        on_min_supported: !power.on_min_reached.is_empty()
+            && rules.effect_support_issue(&power.on_min_reached).is_none(),
+    };
+    GovernmentPowerView {
+        id: power.id.clone(),
+        name_key: power.id.clone(),
+        desc_key: format!("{}_desc", power.id),
+        gui: power.gui.clone(),
+        order,
+        min_milli: power.effective_min(),
+        max_milli: power.max,
+        default_milli: power.effective_default(),
+        eligible,
+        supported: readiness.supported,
+        block,
+        missing,
+        gaps: readiness.gaps,
+        value_milli,
+        remainder_micro,
+        frozen,
+        monthly,
+        thresholds,
+        passive_sources,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_power_summary(
+    world: &World,
+    tag: &str,
+    mechanic_id: &str,
+    power: &MechanicPower,
+    eligible: Option<bool>,
+    date: GameDate,
+    humans: Option<&[&str]>,
+) -> GovernmentPowerSummaryView {
+    let readiness = power_readiness(world, mechanic_id, power, eligible);
+    let mut missing = readiness.missing;
+    let mut block = readiness.block;
+    let mut value_milli = None;
+    let mut remainder_micro = None;
+    let mut frozen = None;
+    if eligible == Some(true)
+        && readiness.supported
+        && !readiness.calibration_blocked
+        && !power_is_ambiguous(world, mechanic_id, &power.id)
+    {
+        match world.power_balance(tag, mechanic_id, &power.id, date, humans) {
+            Ok(balance) => {
+                value_milli = Some(balance.value_milli);
+                remainder_micro = Some(balance.remainder_micro);
+                frozen = Some(balance.frozen);
+            }
+            Err(error) => {
+                block = Some(error.block());
+                push_missing(&mut missing, error.error_code());
+            }
+        }
+    }
+    GovernmentPowerSummaryView {
+        id: power.id.clone(),
+        value_milli,
+        remainder_micro,
+        frozen,
+        min_milli: power.effective_min(),
+        max_milli: power.max,
+        default_milli: power.effective_default(),
+        supported: readiness.supported,
+        block,
+        missing,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_interaction_view(
+    world: &World,
+    tag: &str,
+    mechanic_id: &str,
+    interaction: &MechanicInteraction,
+    order: usize,
+    mechanic_eligible: Option<bool>,
+    observer: bool,
+    date: GameDate,
+    humans: Option<&[&str]>,
+) -> GovernmentMechanicInteractionView {
+    let catalog = world.script_catalog();
+    let report = catalog.interaction_support(mechanic_id, &interaction.id);
+    let gaps = support_gap_views(&report);
+    let mut missing = support_gap_missing(&report);
+    let quote_result =
+        world.quote_government_interaction(tag, mechanic_id, &interaction.id, date, humans);
+    let mut error_block = None;
+    let quote = match quote_result {
+        Ok(quote) => Some(quote),
+        Err(error) => {
+            error_block = Some(error.block());
+            push_missing(&mut missing, error.error_code());
+            if let Some(code) = report.first_block {
+                push_missing(&mut missing, gap_code_text(code));
+            }
+            None
+        }
+    };
+    let normalized_token = interaction_token(interaction);
+    let group_ready_on = world.government_cooldown(tag, &normalized_token, date);
+    let eligible = quote
+        .as_ref()
+        .map_or(mechanic_eligible, |quote| quote.eligible);
+    let supported = report.supported;
+    let available = quote.as_ref().is_some_and(|quote| quote.available);
+    let block = quote
+        .as_ref()
+        .and_then(|quote| quote.block)
+        .or(error_block)
+        .or_else(|| report.first_block.map(block_from_gap))
+        .or(match eligible {
+            Some(false) => Some(MechanicBlock::Inactive),
+            None => Some(MechanicBlock::UnknownGate),
+            Some(true) => None,
+        });
+    let expected = quote.as_ref().and_then(|quote| quote.expected.clone());
+    let cost_type = quote
+        .as_ref()
+        .and_then(|quote| quote.cost_type.clone())
+        .or_else(|| interaction.cost_type.clone());
+    let cost_milli = quote
+        .as_ref()
+        .and_then(|quote| quote.cost_milli)
+        .or(interaction.cost);
+    let affordable = quote.as_ref().and_then(|quote| quote.affordable);
+    let ready_on = quote
+        .as_ref()
+        .map_or(group_ready_on, |quote| quote.ready_on);
+    let cooldown_years = quote
+        .as_ref()
+        .and_then(|quote| quote.cooldown_years)
+        .or(interaction.cooldown_years);
+    let cooldown_desc = quote
+        .as_ref()
+        .and_then(|quote| quote.cooldown_desc.clone())
+        .or_else(|| interaction.cooldown_desc.clone());
+    let effect_keys = quote.as_ref().map_or_else(
+        || {
+            let mut keys = Vec::new();
+            for effect in &interaction.effect {
+                effect.collect_effect_keys(&mut keys);
+            }
+            keys.into_iter().map(str::to_owned).collect()
+        },
+        |quote| quote.effect_keys.clone(),
+    );
+    GovernmentMechanicInteractionView {
+        id: interaction.id.clone(),
+        name_key: interaction.id.clone(),
+        desc_key: format!("{}_desc", interaction.id),
+        icon: interaction.icon.clone(),
+        gui: interaction.gui.clone(),
+        center: interaction.center,
+        order,
+        cooldown_token: normalized_token,
+        group_ready_on,
+        cooldown_desc,
+        eligible,
+        supported,
+        available,
+        can_submit: !observer && available,
+        block,
+        expected,
+        cost_type,
+        cost_milli,
+        affordable,
+        ready_on,
+        cooldown_years,
+        effect_keys,
+        missing,
+        gaps,
+        quote,
+    }
+}
+
+fn interaction_token(interaction: &MechanicInteraction) -> String {
+    interaction
+        .cooldown_token
+        .clone()
+        .unwrap_or_else(|| interaction.id.clone())
+}
+
+fn mechanic_alert(def: &GovernmentMechanicDef) -> Option<GovernmentMechanicAlertView> {
+    (def.alert_icon_gfx.is_some() || def.alert_icon_index.is_some()).then(|| {
+        GovernmentMechanicAlertView {
+            icon_gfx: def.alert_icon_gfx.clone(),
+            icon_index: def.alert_icon_index,
+        }
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_mechanic_view(
+    world: &World,
+    tag: &str,
+    mechanic_id: &str,
+    def: &GovernmentMechanicDef,
+    date: GameDate,
+    humans: Option<&[&str]>,
+    observer: bool,
+) -> GovernmentMechanicView {
+    let catalog = world.script_catalog();
+    let report = catalog.mechanic_support(mechanic_id);
+    let eligible = world.has_government_mechanic_at(tag, mechanic_id, date, humans);
+    let block = report.first_block.map(block_from_gap).or(match eligible {
+        Some(false) => Some(MechanicBlock::Inactive),
+        None => Some(MechanicBlock::UnknownGate),
+        Some(true) => None,
+    });
+    let powers = def
+        .powers
+        .iter()
+        .enumerate()
+        .map(|(order, power)| {
+            build_power_view(
+                world,
+                tag,
+                mechanic_id,
+                power,
+                order,
+                eligible,
+                date,
+                humans,
+            )
+        })
+        .collect();
+    let interactions = def
+        .interactions
+        .iter()
+        .enumerate()
+        .map(|(order, interaction)| {
+            build_interaction_view(
+                world,
+                tag,
+                mechanic_id,
+                interaction,
+                order,
+                eligible,
+                observer,
+                date,
+                humans,
+            )
+        })
+        .collect();
+    GovernmentMechanicView {
+        id: mechanic_id.to_owned(),
+        name_key: format!("ability_{mechanic_id}"),
+        eligible,
+        supported: report.supported,
+        block,
+        missing: support_gap_missing(&report),
+        gaps: support_gap_views(&report),
+        alert: mechanic_alert(def),
+        powers,
+        interactions,
+    }
+}
+
+/// 构建本国政府机制完整查询视图；只读、确定性排序、整数定点。
+pub(crate) fn build_government_mechanics(
+    world: &World,
+    tag: &str,
+    date: GameDate,
+    humans: Option<&[&str]>,
+    observer: bool,
+) -> GovernmentMechanicsView {
+    let mut diagnostics = Vec::new();
+    let mut mechanics = Vec::new();
+    if world.country(tag).is_some() {
+        let rules = world.government_rules();
+        for mechanic_id in ordered_referenced_mechanics(world, tag, &mut diagnostics) {
+            let Some(def) = rules.mechanic(&mechanic_id) else {
+                diagnostics.push(GovernmentMechanicDiagnosticView {
+                    code: MechanicBlock::UnknownMechanic.error_code().to_owned(),
+                    mechanic_id: Some(mechanic_id.clone()),
+                    message: format!("Unknown government mechanic reference: {mechanic_id}"),
+                });
+                continue;
+            };
+            mechanics.push(build_mechanic_view(
+                world,
+                tag,
+                &mechanic_id,
+                def,
+                date,
+                humans,
+                observer,
+            ));
+        }
+    }
+    GovernmentMechanicsView {
+        country: tag.to_owned(),
+        as_of: date,
+        read_only: observer,
+        can_submit: !observer,
+        mechanics,
+        diagnostics,
+    }
+}
+
+/// 构建 `country` 报告附带的轻量摘要：只给机制资格、支持状态与资源余额，不求值交互报价。
+pub(crate) fn build_government_mechanics_summary(
+    world: &World,
+    tag: &str,
+    date: GameDate,
+    humans: Option<&[&str]>,
+    observer: bool,
+) -> GovernmentMechanicsSummary {
+    let mut diagnostics = Vec::new();
+    let mut mechanics = Vec::new();
+    if world.country(tag).is_some() {
+        let rules = world.government_rules();
+        for mechanic_id in ordered_referenced_mechanics(world, tag, &mut diagnostics) {
+            let Some(def) = rules.mechanic(&mechanic_id) else {
+                diagnostics.push(GovernmentMechanicDiagnosticView {
+                    code: MechanicBlock::UnknownMechanic.error_code().to_owned(),
+                    mechanic_id: Some(mechanic_id.clone()),
+                    message: format!("Unknown government mechanic reference: {mechanic_id}"),
+                });
+                continue;
+            };
+            let report = world.script_catalog().mechanic_support(&mechanic_id);
+            let eligible = world.has_government_mechanic_at(tag, &mechanic_id, date, humans);
+            let block = report.first_block.map(block_from_gap).or(match eligible {
+                Some(false) => Some(MechanicBlock::Inactive),
+                None => Some(MechanicBlock::UnknownGate),
+                Some(true) => None,
+            });
+            let powers = def
+                .powers
+                .iter()
+                .map(|power| {
+                    build_power_summary(world, tag, &mechanic_id, power, eligible, date, humans)
+                })
+                .collect();
+            mechanics.push(GovernmentMechanicSummaryView {
+                id: mechanic_id.clone(),
+                name_key: format!("ability_{mechanic_id}"),
+                eligible,
+                supported: report.supported,
+                block,
+                missing: support_gap_missing(&report),
+                alert: mechanic_alert(def),
+                powers,
+            });
+        }
+    }
+    GovernmentMechanicsSummary {
+        country: tag.to_owned(),
+        as_of: date,
+        read_only: observer,
+        mechanics,
+        diagnostics,
     }
 }

@@ -53,9 +53,13 @@ mod province;
 pub mod query;
 pub use query::{
     AvailablePrivilegeView, CrownLandInteractionView, EstateAgendaView, EstateBreakdownEntry,
-    EstateSlotOverview, EstateTier, EstatesOverview, GovernmentOverview, GovernmentSummary,
-    GrantedPrivilegeView, LedgerPageKind, LedgerPolicy, ProtectTradeNodeQuote, QueryRequest,
-    QueryResponse,
+    EstateSlotOverview, EstateTier, EstatesOverview, GovernmentMechanicAlertView,
+    GovernmentMechanicDiagnosticView, GovernmentMechanicInteractionView,
+    GovernmentMechanicSummaryView, GovernmentMechanicView, GovernmentMechanicsSummary,
+    GovernmentMechanicsView, GovernmentOverview, GovernmentPowerMonthlyView,
+    GovernmentPowerSummaryView, GovernmentPowerThresholdView, GovernmentPowerView,
+    GovernmentSummary, GovernmentSupportGapView, GrantedPrivilegeView, LedgerPageKind,
+    LedgerPolicy, ProtectTradeNodeQuote, QueryRequest, QueryResponse,
 };
 pub mod rebel;
 pub use rebel::*;
