@@ -1014,7 +1014,8 @@ impl View<'_> {
             | BankruptcyDeclared { country, .. }
             | StabilityChanged { country, .. }
             | GovernmentReformChanged { country, .. }
-            | GovernmentChanged { country, .. } => self.own(country),
+            | GovernmentChanged { country, .. }
+            | GovernmentInteractionUsed { country, .. } => self.own(country),
         }
     }
 }
@@ -1288,7 +1289,8 @@ fn own_scoped_event_country(kind: &EventKind) -> Option<&str> {
         | BankruptcyDeclared { country, .. }
         | StabilityChanged { country, .. }
         | GovernmentReformChanged { country, .. }
-        | GovernmentChanged { country, .. } => Some(country),
+        | GovernmentChanged { country, .. }
+        | GovernmentInteractionUsed { country, .. } => Some(country),
         _ => None,
     }
 }

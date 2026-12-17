@@ -1930,3 +1930,362 @@ country_decisions = {
             .contains(DirtyDomains::GOVERNMENT_MECHANICS)
     );
 }
+
+#[test]
+fn government_mechanic_interaction_command_through_opening_world() {
+    use augustus_core::{InteractionPaymentExpectation, MechanicBlock};
+    let overlay = tempdir().unwrap();
+    let write = |relative: &str, text: &str| {
+        let file = overlay.path().join(relative);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    };
+    write(
+        "common/defines/government.lua",
+        &format!("{GOVERNMENT_DEFINES}\nNDefines.NCountry.COUNTRY_DEVELOPMENT_SCALE = 12\n"),
+    );
+    write("common/governments/mini.txt", GOVERNMENT_DECLARATIONS);
+    let reforms = GOVERNMENT_REFORMS
+        .replace("\r\n", "\n")
+        .replace(
+            "crown_mechanic = {\n    basic_reform = yes\n    monarchy = yes\n}",
+            "crown_mechanic = {\n    basic_reform = yes\n    monarchy = yes\n    government_abilities = { command_mech }\n}",
+        );
+    assert!(reforms.contains("command_mech"));
+    write("common/government_reforms/mini.txt", &reforms);
+    write(
+        "common/government_mechanics/command_mech.txt",
+        r#"
+command_mech = {
+    available = { always = yes }
+    powers = {
+        authority = {
+            max = 100
+            default = 0
+            base_monthly_growth = 1.0
+        }
+    }
+    interactions = {
+        reduce_focus = {
+            cost_type = authority
+            cost = 10
+            cooldown_years = 5
+            cooldown_token = shared_focus
+            trigger = { }
+            effect = {
+                hidden_effect = {
+                    every_owned_province = {
+                        add_local_autonomy_no_authority_effect = -5
+                    }
+                }
+            }
+            ai_chance = { factor = 4 }
+        }
+        alternate_focus = {
+            cost_type = authority
+            cost = 10
+            cooldown_years = 2
+            cooldown_token = shared_focus
+            trigger = { }
+            effect = { add_stability = 1 }
+            ai_chance = { factor = 2 }
+        }
+        free_focus = {
+            cooldown_years = 0
+            trigger = { }
+            effect = { add_stability = 1 }
+            ai_chance = { factor = 1 }
+        }
+    }
+}
+"#,
+    );
+    write(
+        "decisions/command_mechanics.txt",
+        r#"
+country_decisions = {
+    grant_authority = {
+        potential = { always = yes }
+        allow = { always = yes }
+        effect = {
+            add_government_power = { mechanic_type = command_mech power_type = authority value = 20 }
+        }
+    }
+}
+"#,
+    );
+    write(
+        "history/countries/FRA - Fen.txt",
+        "government = monarchy\nadd_government_reform = alpha_reform\ncapital = 2\ntechnology_group = belt\n",
+    );
+    write(
+        "history/countries/ENG - Ember.txt",
+        "government = monarchy\nadd_government_reform = beta_reform\ncapital = 5\ntechnology_group = belt\n",
+    );
+    let base_province = "owner = {owner}\ncontroller = {owner}\nadd_core = {owner}\nbase_tax = 8\nbase_production = 6\nbase_manpower = 5\ntrade_goods = reed\nlocal_autonomy = {autonomy}\n";
+    write(
+        "history/provinces/1 - Dawn.txt",
+        &base_province
+            .replace("{owner}", "FRA")
+            .replace("{autonomy}", "20"),
+    );
+    write(
+        "history/provinces/3 - Gale.txt",
+        &base_province
+            .replace("{owner}", "FRA")
+            .replace("{autonomy}", "3"),
+    );
+    write(
+        "history/provinces/4 - Rose.txt",
+        &base_province
+            .replace("{owner}", "ENG")
+            .replace("{autonomy}", "20"),
+    );
+    let mut layers = ContentStack::single_base(ROOT).layers().to_vec();
+    layers.push(ContentLayer {
+        id: "mod:command_mechanic_fixture".into(),
+        kind: LayerKind::Mod,
+        source: MountSource::Directory(overlay.path().to_owned()),
+        replace_paths: vec![],
+    });
+    let opening = OpeningWorld::load_from_stack(&ContentStack::from_layers(layers)).unwrap();
+    let start = opening.start_date();
+    let mut world = opening.state().clone();
+    assert!(
+        world
+            .script_catalog()
+            .interaction_support("command_mech", "reduce_focus")
+            .supported
+    );
+    world
+        .execute(
+            Command::EnactDecision {
+                country: "FRA".into(),
+                decision_id: "grant_authority".into(),
+            },
+            start,
+        )
+        .unwrap();
+    assert_eq!(
+        world
+            .power_balance("FRA", "command_mech", "authority", start, None)
+            .unwrap()
+            .value_milli,
+        20_000
+    );
+    let absolutism = world.country("FRA").unwrap().absolutism_milli;
+    let quote = world
+        .quote_government_interaction("FRA", "command_mech", "reduce_focus", start, None)
+        .unwrap();
+    assert!(quote.available, "{quote:?}");
+    assert_eq!(quote.block, None);
+    assert_eq!(quote.affordable, Some(true));
+    assert_eq!(quote.cooldown_years, Some(5));
+    assert_eq!(
+        quote.effect_keys,
+        ["add_local_autonomy_no_authority_effect"]
+    );
+    let expected = quote.expected.clone().unwrap();
+    assert_eq!(expected.token, "shared_focus");
+    assert_eq!(expected.government_kind, "monarchy");
+    assert_eq!(
+        expected.payment,
+        InteractionPaymentExpectation::Power {
+            power_id: "authority".into(),
+            cost_milli: 10_000,
+            balance_milli: 20_000,
+            remainder_micro: 0,
+        }
+    );
+    let mut sink = EventSink::for_commit();
+    let outcome = world
+        .execute_with_events(
+            Command::UseGovernmentInteraction {
+                country: "FRA".into(),
+                mechanic_id: "command_mech".into(),
+                interaction_id: "reduce_focus".into(),
+                expected: expected.clone(),
+            },
+            start,
+            Some(&mut sink),
+        )
+        .unwrap();
+    assert_eq!(outcome, augustus_core::CommandOutcome::Applied);
+    assert_eq!(
+        world
+            .power_balance("FRA", "command_mech", "authority", start, None)
+            .unwrap()
+            .value_milli,
+        10_000
+    );
+    assert_eq!(
+        world
+            .country("FRA")
+            .unwrap()
+            .government_mechanics()
+            .interaction_serial,
+        1
+    );
+    let ready_one = start.checked_add_months(60).unwrap();
+    assert_eq!(
+        world
+            .country("FRA")
+            .unwrap()
+            .government_mechanics()
+            .cooldown("shared_focus"),
+        Some(ready_one)
+    );
+    assert_eq!(world.province(1).unwrap().local_autonomy_milli, 15_000);
+    assert_eq!(world.province(3).unwrap().local_autonomy_milli, 0);
+    assert_eq!(world.province(4).unwrap().local_autonomy_milli, 20_000);
+    assert_eq!(world.country("FRA").unwrap().absolutism_milli, absolutism);
+    let events: Vec<_> = sink.drain().map(|event| event.kind).collect();
+    assert_eq!(
+        events,
+        vec![EventKind::GovernmentInteractionUsed {
+            country: "FRA".into(),
+            mechanic_id: "command_mech".into(),
+            interaction_id: "reduce_focus".into(),
+        }]
+    );
+    let stale = world
+        .execute_with_events(
+            Command::UseGovernmentInteraction {
+                country: "FRA".into(),
+                mechanic_id: "command_mech".into(),
+                interaction_id: "reduce_focus".into(),
+                expected,
+            },
+            start,
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(stale.error_code(), "mechanic.stale_quote");
+    assert_eq!(
+        world
+            .power_balance("FRA", "command_mech", "authority", start, None)
+            .unwrap()
+            .value_milli,
+        10_000
+    );
+    let shared = world
+        .quote_government_interaction("FRA", "command_mech", "alternate_focus", start, None)
+        .unwrap();
+    assert_eq!(shared.block, Some(MechanicBlock::Cooldown));
+    assert_eq!(shared.ready_on, Some(ready_one));
+    let blocked = world
+        .execute(
+            Command::UseGovernmentInteraction {
+                country: "FRA".into(),
+                mechanic_id: "command_mech".into(),
+                interaction_id: "alternate_focus".into(),
+                expected: shared.expected.unwrap(),
+            },
+            start,
+        )
+        .unwrap_err();
+    assert_eq!(blocked.error_code(), "mechanic.cooldown");
+    let stability_before = world.country("FRA").unwrap().stability;
+    let alternate = world
+        .quote_government_interaction("FRA", "command_mech", "alternate_focus", ready_one, None)
+        .unwrap();
+    assert!(alternate.available, "{alternate:?}");
+    assert_eq!(alternate.ready_on, None);
+    let mut sink = EventSink::for_commit();
+    let outcome = world
+        .execute_with_events(
+            Command::UseGovernmentInteraction {
+                country: "FRA".into(),
+                mechanic_id: "command_mech".into(),
+                interaction_id: "alternate_focus".into(),
+                expected: alternate.expected.unwrap(),
+            },
+            ready_one,
+            Some(&mut sink),
+        )
+        .unwrap();
+    assert_eq!(outcome, augustus_core::CommandOutcome::Applied);
+    let ready_two = ready_one.checked_add_months(24).unwrap();
+    assert_eq!(
+        world
+            .country("FRA")
+            .unwrap()
+            .government_mechanics()
+            .cooldown("shared_focus"),
+        Some(ready_two)
+    );
+    assert_eq!(
+        world
+            .country("FRA")
+            .unwrap()
+            .government_mechanics()
+            .interaction_serial,
+        2
+    );
+    assert_eq!(
+        world.country("FRA").unwrap().stability,
+        (stability_before + 1).min(3)
+    );
+    assert_eq!(
+        sink.drain().map(|event| event.kind).collect::<Vec<_>>(),
+        vec![EventKind::GovernmentInteractionUsed {
+            country: "FRA".into(),
+            mechanic_id: "command_mech".into(),
+            interaction_id: "alternate_focus".into(),
+        }]
+    );
+    let free = world
+        .quote_government_interaction("FRA", "command_mech", "free_focus", ready_one, None)
+        .unwrap();
+    assert!(free.available, "{free:?}");
+    assert_eq!(
+        free.expected.as_ref().unwrap().payment,
+        InteractionPaymentExpectation::None
+    );
+    assert_eq!(free.cooldown_years, Some(0));
+    let (outcome, events) = {
+        let mut sink = EventSink::for_commit();
+        let outcome = world
+            .execute_with_events(
+                Command::UseGovernmentInteraction {
+                    country: "FRA".into(),
+                    mechanic_id: "command_mech".into(),
+                    interaction_id: "free_focus".into(),
+                    expected: free.expected.unwrap(),
+                },
+                ready_one,
+                Some(&mut sink),
+            )
+            .unwrap();
+        (
+            outcome,
+            sink.drain().map(|event| event.kind).collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(outcome, augustus_core::CommandOutcome::Applied);
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        world
+            .country("FRA")
+            .unwrap()
+            .government_mechanics()
+            .interaction_serial,
+        3
+    );
+    assert_eq!(
+        world
+            .country("FRA")
+            .unwrap()
+            .government_mechanics()
+            .cooldown("free_focus"),
+        None
+    );
+    assert_eq!(
+        world
+            .country("FRA")
+            .unwrap()
+            .government_mechanics()
+            .cooldown("shared_focus"),
+        Some(ready_two)
+    );
+}
