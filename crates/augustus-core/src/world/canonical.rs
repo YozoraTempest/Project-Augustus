@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use crate::{
-    Idea, IdeaEffect, ModifierKey,
+    FaithFeatures, FaithGroupDef, FaithPassiveSegment, FaithResourceRules, FaithStaticIncome,
+    FaithSupport, FaithSupportGapCode, FervorFocusDef, Idea, IdeaEffect, ModifierKey,
     government::{
         ConditionalGate, DeclaredFlag, GovernmentDef, GovernmentMechanicDef, GovernmentRankDef,
         GovernmentRules, MechanicInteraction, MechanicPower, PowerModifier, PowerModifierKind,
@@ -393,6 +394,261 @@ fn government_rules_semantics<'a>(
     }
 }
 
+/// 路径、来源层、诊断文本与仅报告候选目录不进入信仰规则语义投影。
+#[derive(Serialize)]
+struct FaithSupportSemantics {
+    scope: crate::FaithSupportScope,
+    status: crate::FaithSupportStatus,
+    gaps: Vec<(FaithSupportGapCode, String, Option<String>)>,
+}
+
+fn faith_support_semantics(support: &FaithSupport) -> FaithSupportSemantics {
+    FaithSupportSemantics {
+        scope: support.scope,
+        status: support.status,
+        gaps: support
+            .gaps
+            .iter()
+            .map(|gap| (gap.code, gap.id.clone(), gap.key.clone()))
+            .collect(),
+    }
+}
+
+#[derive(Serialize)]
+struct FaithGroupSemantics<'a> {
+    id: &'a str,
+    defender_of_faith: Option<bool>,
+    harmonized_modifier: Option<&'a str>,
+    center_of_religion: Option<u32>,
+    can_form_personal_unions: Option<bool>,
+    ai_will_propagate_through_trade: Option<bool>,
+    flags_with_emblem_percentage: Option<u32>,
+    religious_schools: &'a [String],
+    crusade_name: Option<&'a str>,
+    special_abilities: &'a BTreeSet<String>,
+}
+
+fn faith_group_semantics(group: &FaithGroupDef) -> FaithGroupSemantics<'_> {
+    FaithGroupSemantics {
+        id: &group.id,
+        defender_of_faith: group.defender_of_faith,
+        harmonized_modifier: group.harmonized_modifier.as_deref(),
+        center_of_religion: group.center_of_religion,
+        can_form_personal_unions: group.can_form_personal_unions,
+        ai_will_propagate_through_trade: group.ai_will_propagate_through_trade,
+        flags_with_emblem_percentage: group.flags_with_emblem_percentage,
+        religious_schools: &group.religious_schools,
+        crusade_name: group.crusade_name.as_deref(),
+        special_abilities: &group.special_abilities,
+    }
+}
+
+#[derive(Serialize)]
+struct FaithFeaturesSemantics<'a> {
+    religion: &'a str,
+    group: &'a str,
+    switches: &'a BTreeMap<crate::FaithResourceKind, crate::FaithSwitchState>,
+    duplicate_switches: &'a BTreeSet<crate::FaithResourceKind>,
+    church_flavor: Option<crate::ChurchFlavor>,
+    special_switches: &'a BTreeMap<String, bool>,
+    personal_deity: Option<bool>,
+    allow_female_defenders: Option<bool>,
+    aspects: &'a [String],
+    blessings: &'a [String],
+    allowed_conversion: &'a [String],
+    allowed_center_conversion: &'a [String],
+    on_convert: Option<&'a [EffectStmt]>,
+    will_get_center: Option<&'a TriggerExpr>,
+    harmonized_modifier: Option<&'a str>,
+    support: FaithSupportSemantics,
+    script_support: FaithSupportSemantics,
+}
+
+fn faith_features_semantics(features: &FaithFeatures) -> FaithFeaturesSemantics<'_> {
+    FaithFeaturesSemantics {
+        religion: &features.religion,
+        group: &features.group,
+        switches: &features.switches,
+        duplicate_switches: &features.duplicate_switches,
+        church_flavor: features.church_flavor,
+        special_switches: &features.special_switches,
+        personal_deity: features.personal_deity,
+        allow_female_defenders: features.allow_female_defenders,
+        aspects: &features.aspects,
+        blessings: &features.blessings,
+        allowed_conversion: &features.allowed_conversion,
+        allowed_center_conversion: &features.allowed_center_conversion,
+        on_convert: features.on_convert.as_deref(),
+        will_get_center: features.will_get_center.as_ref(),
+        harmonized_modifier: features.harmonized_modifier.as_deref(),
+        support: faith_support_semantics(&features.support),
+        script_support: faith_support_semantics(&features.script_support),
+    }
+}
+
+#[derive(Serialize)]
+struct FervorFocusSemantics<'a> {
+    id: &'a str,
+    cost_micro: Option<i64>,
+    cost_declared: bool,
+    potential: &'a TriggerExpr,
+    potential_declared: bool,
+    trigger: &'a TriggerExpr,
+    trigger_declared: bool,
+    trigger_empty: bool,
+    effect_modifiers: &'a [(ModifierKey, crate::ModifierValue)],
+    effect_declared: bool,
+    effect_empty: bool,
+    unsupported_effect_keys: &'a [String],
+    invalid_effect_keys: &'a [String],
+    potential_false: bool,
+    support: FaithSupportSemantics,
+    blocking: Vec<(FaithSupportGapCode, String, Option<String>)>,
+}
+
+fn fervor_focus_semantics(focus: &FervorFocusDef) -> FervorFocusSemantics<'_> {
+    FervorFocusSemantics {
+        id: &focus.id,
+        cost_micro: focus.cost_micro,
+        cost_declared: focus.cost_declared,
+        potential: &focus.potential,
+        potential_declared: focus.potential_declared,
+        trigger: &focus.trigger,
+        trigger_declared: focus.trigger_declared,
+        trigger_empty: focus.trigger_empty,
+        effect_modifiers: &focus.effect_modifiers,
+        effect_declared: focus.effect_declared,
+        effect_empty: focus.effect_empty,
+        unsupported_effect_keys: &focus.unsupported_effect_keys,
+        invalid_effect_keys: &focus.invalid_effect_keys,
+        potential_false: focus.potential_false,
+        support: faith_support_semantics(&focus.support),
+        blocking: focus
+            .blocking
+            .iter()
+            .map(|gap| (gap.code, gap.id.clone(), gap.key.clone()))
+            .collect(),
+    }
+}
+
+#[derive(Serialize)]
+struct FaithParamSupportSemantics {
+    status: crate::FaithSupportStatus,
+    gaps: Vec<(FaithSupportGapCode, String, Option<String>)>,
+}
+
+#[derive(Serialize)]
+struct FaithNumericParamsSemantics<'a> {
+    piety: &'a crate::PietyParams,
+    karma: &'a crate::KarmaParams,
+    harmony: &'a crate::HarmonyParams,
+    fervor: &'a crate::FervorParams,
+    support: BTreeMap<&'a str, FaithParamSupportSemantics>,
+}
+
+fn faith_params_semantics(params: &crate::FaithNumericParams) -> FaithNumericParamsSemantics<'_> {
+    FaithNumericParamsSemantics {
+        piety: &params.piety,
+        karma: &params.karma,
+        harmony: &params.harmony,
+        fervor: &params.fervor,
+        support: params
+            .support
+            .iter()
+            .map(|(key, support)| {
+                (
+                    key.as_str(),
+                    FaithParamSupportSemantics {
+                        status: support.status,
+                        gaps: support
+                            .gaps
+                            .iter()
+                            .map(|gap| (gap.code, gap.id.clone(), gap.key.clone()))
+                            .collect(),
+                    },
+                )
+            })
+            .collect(),
+    }
+}
+
+#[derive(Serialize)]
+struct FaithStaticIncomeSemantics<'a> {
+    segment: &'a str,
+    condition: Option<crate::FaithIncomeCondition>,
+    values: &'a BTreeMap<crate::FaithResourceKind, i64>,
+    support: FaithSupportSemantics,
+}
+
+fn faith_static_income_semantics(income: &FaithStaticIncome) -> FaithStaticIncomeSemantics<'_> {
+    FaithStaticIncomeSemantics {
+        segment: &income.segment,
+        condition: income.condition,
+        values: &income.values,
+        support: faith_support_semantics(&income.support),
+    }
+}
+
+#[derive(Serialize)]
+struct FaithPassiveSemantics<'a> {
+    id: &'a str,
+    declared: bool,
+    modifiers: &'a [(ModifierKey, crate::ModifierValue)],
+    income_keys: &'a [crate::FaithResourceKind],
+    support: FaithSupportSemantics,
+}
+
+fn faith_passive_semantics(passive: &FaithPassiveSegment) -> FaithPassiveSemantics<'_> {
+    FaithPassiveSemantics {
+        id: &passive.id,
+        declared: passive.declared,
+        modifiers: &passive.modifiers,
+        income_keys: &passive.income_keys,
+        support: faith_support_semantics(&passive.support),
+    }
+}
+
+#[derive(Serialize)]
+struct FaithRulesSemantics<'a> {
+    groups: BTreeMap<&'a str, FaithGroupSemantics<'a>>,
+    features: BTreeMap<&'a str, FaithFeaturesSemantics<'a>>,
+    foci: BTreeMap<&'a str, FervorFocusSemantics<'a>>,
+    params: FaithNumericParamsSemantics<'a>,
+    static_income: BTreeMap<&'a str, FaithStaticIncomeSemantics<'a>>,
+    passive: BTreeMap<&'a str, FaithPassiveSemantics<'a>>,
+}
+
+fn faith_rules_semantics(rules: &FaithResourceRules) -> FaithRulesSemantics<'_> {
+    FaithRulesSemantics {
+        groups: rules
+            .groups
+            .iter()
+            .map(|(id, group)| (id.as_str(), faith_group_semantics(group)))
+            .collect(),
+        features: rules
+            .features
+            .iter()
+            .map(|(id, features)| (id.as_str(), faith_features_semantics(features)))
+            .collect(),
+        foci: rules
+            .foci
+            .iter()
+            .map(|(id, focus)| (id.as_str(), fervor_focus_semantics(focus)))
+            .collect(),
+        params: faith_params_semantics(&rules.params),
+        static_income: rules
+            .static_income
+            .iter()
+            .map(|(id, income)| (id.as_str(), faith_static_income_semantics(income)))
+            .collect(),
+        passive: rules
+            .passive
+            .iter()
+            .map(|(id, passive)| (id.as_str(), faith_passive_semantics(passive)))
+            .collect(),
+    }
+}
+
 impl World {
     pub(crate) fn fingerprint_state(
         &self,
@@ -471,6 +727,7 @@ impl World {
             "government_rules",
             government_rules_semantics(self.government_rules(), catalog),
         )?;
+        target.field("faith_rules", faith_rules_semantics(&catalog.faith_rules))?;
         target.field("naval_rules", &self.naval_rules)?;
         target.field("military_rules", &self.military_rules)?;
         target.field("politics_rules", &self.politics_rules)?;

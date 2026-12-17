@@ -11,6 +11,7 @@ mod effects;
 pub(crate) mod estates;
 mod event_modifiers;
 mod events;
+pub(crate) mod faith_resources;
 pub(crate) mod government_mechanics;
 pub(crate) mod governments;
 pub(crate) mod hre;
@@ -34,16 +35,32 @@ use jomini::{
     common::Date,
     text::{ObjectReader, Operator, ValueReader},
 };
+use std::path::PathBuf;
 
 pub fn compile_script_catalog(stack: &ContentStack) -> (ScriptCatalog, Vec<ScriptDiagnostic>) {
     let mut diagnostics = vec![];
     let (macros, _) = load_macros_and_institutions(stack, &mut diagnostics);
-    let catalog = compile_with_macros(stack, &macros, &mut diagnostics);
+    let defines = match crate::Defines::load(stack) {
+        Ok(defines) => defines,
+        Err(error) => {
+            diagnostics.push(ScriptDiagnostic::File {
+                path: PathBuf::from("common/defines.lua"),
+                message: error.to_string(),
+            });
+            crate::Defines::parse_base_and_patches(
+                (std::path::Path::new("common/defines.lua"), &[]),
+                &[],
+            )
+            .expect("empty defines table is valid")
+        }
+    };
+    let catalog = compile_with_macros(stack, &macros, &defines, &mut diagnostics);
     (catalog, diagnostics)
 }
 pub(crate) fn compile_with_macros(
     stack: &ContentStack,
     macros: &Macros,
+    defines: &crate::Defines,
     diagnostics: &mut Vec<ScriptDiagnostic>,
 ) -> ScriptCatalog {
     let dlcs = enabled_dlcs(stack, diagnostics);
@@ -71,7 +88,10 @@ pub(crate) fn compile_with_macros(
             event_modifiers::compile(c, f, &mut catalog, &government_rules);
         },
     );
-    let referenced_static = referenced_static_modifiers(&government_rules);
+    let (mut faith_rules, mut faith_report) =
+        faith_resources::compile(stack, macros, defines, diagnostics);
+    let mut referenced_static = referenced_static_modifiers(&government_rules);
+    referenced_static.extend(faith_resources::static_modifier_references(&faith_rules));
     let mut static_compiled: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     declarations(
         stack,
@@ -100,8 +120,11 @@ pub(crate) fn compile_with_macros(
     );
     catalog.uncovered_power_modifier_keys =
         scan_uncovered_power_modifier_keys(stack, &government_rules, &static_compiled);
+    faith_resources::link(&mut faith_rules, &mut faith_report, &catalog, diagnostics);
     catalog.government_rules = government_rules;
     catalog.government_report = government_report;
+    catalog.faith_rules = faith_rules;
+    catalog.faith_report = faith_report;
     catalog.enabled_dlcs = dlcs;
     custom_gui::assign_province_scopes(stack, &mut catalog);
     catalog

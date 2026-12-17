@@ -4,6 +4,8 @@ use crate::{Money, TimedTask};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+pub mod resources;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReligionRules {
     pub faiths: BTreeMap<String, Faith>,
