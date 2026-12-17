@@ -7,15 +7,26 @@
 | 目录 | 职责边界 |
 | --- | --- |
 | `crates/augustus-engine` | 零 EU4/Godot 依赖的通用引擎原语：纯 Rust VFS、引擎无关 UI IR、基础时钟历法、通用脏位与并发计算原语。 |
-| `crates/augustus-core` | 大战略模拟核心：单一真相源 `World`、确定性日结、统一命令与错误、政府改革声明与运行态、脚本核、多席视野与存档编解码。 |
+| `crates/augustus-core` | 大战略模拟核心：单一真相源 `World`、确定性日结、统一命令与错误、政府改革与政府机制声明/运行态（私有资源台账、月结、交互事务、动态修正与支持性缺口）、脚本核、多席视野与存档编解码。 |
 | `crates/augustus-net` | 纯 `std::net`（零 `tokio`/`async-std`）服务端权威 TCP 传输层与同步 `rustls` 公网中继：二进制增量同步、慢客合批、断线热重连、按需查询 RPC 及直连/`relay://`/`relays://` 房间码配对与 TLS。 |
-| `crates/augustus-eu4` | EU4 游戏内容与适配层：Mod/Playset 拓扑加载、地图/历史/规则/书签/DLC、政府改革声明装配与历史回放、脚本编译、`defines.lua`、UI/FX 源解析与音视频/舰船资产适配（0 行 `.gdshader`）。 |
-| `crates/augustus-godot` | 薄 GDExtension 桥接层：提供会话、地图与资产三大桥接实例，负责有界读模型（含政府改革总览/摘要）、Mod/DLC 桥接、动态 `.gdshader` 发射与资源缓存。 |
+| `crates/augustus-eu4` | EU4 游戏内容与适配层：Mod/Playset 拓扑加载、地图/历史/规则/书签/DLC、政府改革与政府机制声明装配（含支持性检查与生成修正键收口）、历史初始修正回放、脚本编译、`defines.lua`、UI/FX 源解析与音视频/舰船资产适配（0 行 `.gdshader`）。 |
+| `crates/augustus-godot` | 薄 GDExtension 桥接层：提供会话、地图与资产三大桥接实例，负责有界读模型（含政府改革总览/摘要）、`QueryCache`（含政府机制查询私有失效域与过期回复丢弃）、Mod/DLC 桥接、动态 `.gdshader` 发射与资源缓存。 |
 | `apps/augustus-cli` | 无头 CLI 与调试工具（workspace 默认构建成员）：地图/UI 检查、脚本审计、多年无头推演与 MCP 调试服务（不依赖进程内 Godot 与 `augustus-net`）。 |
-| `apps/augustus-server` | 独立零 `tokio` / 零 `rmcp` 无头专用服务端：`serve` 房间托管（直连或 `--relay` 中继、定期干净 v12 自动存档）、`relay` 独立明文/TLS 中继与 `probe` 联机验收探针。 |
+| `apps/augustus-server` | 独立零 `tokio` / 零 `rmcp` 无头专用服务端：`serve` 房间托管（直连或 `--relay` 中继、定期干净 v13 自动存档）、`relay` 独立明文/TLS 中继与 `probe` 联机验收探针。 |
 | `examples/sample-module` | 最小非 EU4 示例模块（仅依赖 `augustus-engine`），用于验证引擎独立性、VFS 与存档往返。 |
 | `tests/fixtures/` | 100% 原创共享测试夹具（位于 `godot/` 导入树之外，不含 EU4 版权资产）：纯模拟微世界 `mini_eu4/` 与离线原创正弦音频 `audio/`。 |
 | `godot/` | Godot 表现层：单轨声明式 UI 运行时、按逻辑 `name` 绑定的薄 Binder、启动器 Mod 管理器、2D/3D 地图与局内调试壳。 |
+
+核心模块速查（政府机制相关）：
+
+| 模块 | 职责 |
+| --- | --- |
+| `crates/augustus-core/src/government/mechanics.rs` | 机制声明类型（资源、交互、修正窗口、端点）、支持性缺口分类与纯读支持性检查；不保存国家运行态。 |
+| `crates/augustus-core/src/world/mechanics.rs` | 私有台账 `GovernmentMechanicState`/`PowerBalance` 与严格校验、月结定点/余数/冻结/端点、脚本读写、交互报价与事务、动态修正窗口与继任重置。 |
+| `crates/augustus-eu4/src/script/government_mechanics.rs` | `common/government_mechanics` 声明解析、生成修正键收口与装配诊断。 |
+| `crates/augustus-core/src/query/government.rs`、`crates/augustus-core/src/query.rs` 与 `crates/augustus-godot/src/session/query_cache.rs` | `GovernmentMechanics` 只读查询与轻量摘要（仅当前玩家本国），以及 `QueryCache` 私有失效域与迟到回复丢弃。 |
+| `crates/augustus-core/src/debug/protocol/{command_args,legal,state_reports}.rs` 与 `apps/augustus-cli/src/mcp.rs` | 调试/MCP 的 `query_state`、`legal_actions`、`use_government_interaction` 参数校验与描述。 |
+| `crates/augustus-core/src/world/sync.rs`、`crates/augustus-net/src/v4/{codec,coalesce,wire}.rs` | `CountryOwnPatch` bit 4 私有整行、机制紧凑 `Record`、事件 58 与合批/隐私/握手版本校验。 |
 
 核心规范文档：
 
@@ -76,7 +87,7 @@ python scripts/godot_ci_check.py --godot "<GODOT_4_7_2_EXECUTABLE>"
 ```
 
 说明：
-- **`cargo test --workspace --locked`（137 项公开契约测试）**：`augustus-engine` 10 项（VFS 5、时间 3、存档 2，含封套原子写与受支持版本迁移机制）+ `augustus-eu4` 31 项（书签解析 3、音乐目录 2、脚本与规则解析 24，含政府声明/触发器/效果编译、殖民领四年脉冲与关税事件链；改革窗 GUI 适配 2）+ `augustus-core` 集成测试 67 项（时代与灾难 5、殖民领独立战争与外交吞并 4、阶级贸易文化 4、政府改革 17、神罗教廷与宗教改革 6、存档迁移/版本拒收/非法状态拒收 23、脚本 8，覆盖 `v3`/`v5`/`v6`/`v7`/`v8`/`v9`/`v10→v11`/`v11→v12` 语义迁移并验证 `v1..v12` 迁移链；版本常量为存档 v12、锁步协议 12、规则 11 与 TCP 协议 4，旧档 11→12 迁移由开局内容重建政府种子、余额与余数归零，旧档解码须恢复/重捕获后方可再编码）+ `augustus-godot` 错误文案渲染 1 项（殖民领独立和约与战时外交的玩家文案）+ `mini_eu4` CLI 12 项（加载与单字段覆盖、跨月续跑对拍、双开局确定性、`legal_actions` 招兵对拍、政府月度进度/精确余数/零增长与固定月增、政府总览与报价合法动作、和平 AI 选择与诊断）+ `augustus-net` 2 项（中继传输 1 项：明文与 TLS 多客端命令及断线恢复；客户端同步队列 1 项：换席不跨视图重放 Resume 事件环）+ `mini_eu4` 进程内房间权限/双席位视野与隐私 14 项（含 `LimitedLedger`、动态殖民领、吞并进度遮挡及政府公开/私有字段与履历隐私）。
+- **`cargo test --workspace --locked`（215 项公开契约测试通过，另有 4 项需本机 EU4 运行时的用例默认忽略，共 219 项）**：`augustus-engine` 10 项（VFS 5、时间 3、存档 2，含封套原子写与受支持版本迁移机制）+ `augustus-eu4` 45 项（书签解析 3、音乐目录 2、脚本与规则解析 37，含政府机制声明/装配/支持性/触发器与效果编译、殖民领四年脉冲与关税事件链；历史初始修正 1；改革窗 GUI 适配 2；另有 4 项本机 EU4 实机用例默认忽略）+ `augustus-core` 105 项（集成测试 104：时代与灾难 5、殖民领独立战争与外交吞并 4、阶级贸易文化 4、政府改革 46、神罗教廷与宗教改革 6、存档迁移/版本拒收/非法状态拒收 26、脚本 13，覆盖 `v3`/`v5`/`v6`/`v7`/`v8`/`v9`/`v10→v11`/`v11→v12`/`v12→v13` 语义迁移并验证 `v1..v13` 迁移链；另有库内 1 项机制台账序列化严格性单测；版本常量为存档 v13、锁步协议 13、规则 12 与 TCP 协议 4，旧档 12→13 迁移为每国补空机制台账并保留政府公开状态/进度余额/私有履历，旧档解码须恢复/重捕获后方可再编码，新档严格校验非法机制状态并返回 `save.invalid_mechanics`）+ `augustus-godot` 3 项（查询缓存私有失效域与过期回复丢弃 2、殖民领独立和约与战时外交错误文案 1）+ `mini_eu4` CLI 18 项（加载与单字段覆盖、跨月续跑对拍、双开局确定性、`legal_actions` 招兵对拍、政府月度进度/精确余数/零增长与固定月增、政府总览与报价合法动作、和平 AI 选择与诊断、政府机制月度/交互/报价/协议解码与真实 MCP 进程闭环）+ `augustus-net` 13 项（中继传输 1 项：明文与 TLS 多客端命令及断线恢复；慢客合批、换席 Resume 事件环与机制整行覆盖 6 项；机制 Record、own bit 4、事件 58 与版本握手 6 项）+ `mini_eu4` 进程内房间权限/双席位视野与隐私 21 项（含 `LimitedLedger`、动态殖民领、吞并进度遮挡、政府公开/私有字段与履历隐私、政府机制查询/基线/增量隐私、事件 58 作用域与旧协议版本握手拒绝）。
 - **`scripts/godot_ci_check.py`**（严判退出码、180s 超时、错误/泄漏日志及唯一完成标记，预先写入 `extension_list.cfg` 规避冷启动退出崩溃 `godotengine/godot#111645`）顺序执行 5 项校验：
   1. `import`（headless 导入刷新）
   2. `load check`（加载全部受版控生产 `.gd` 与 5 个核心 `.tscn`）
@@ -93,10 +104,10 @@ python scripts/godot_ci_check.py --godot "<GODOT_4_7_2_EXECUTABLE>"
   - `tests/fixtures/audio/`（~16 KiB）：3 段 FFmpeg 离线原创 1.2s 单声道正弦 `.ogg`（CI 无需 FFmpeg）。
 - **受信任本机 EU4 实资产护栏（仅供本机运行，绝不进公共 CI）**：
   ```bash
-  # 快速护栏（~30s，高风险 PR 合入前推荐）：冷启动进 FRA HUD 恢复暂停后直退（防止单机退出崩溃与泄漏回归）+ 原版/Mod 书签与音频抽检
+  # 快速护栏（约 30–40s，高风险 PR 合入前推荐）：冷启动进 FRA HUD 恢复暂停后直退（防止单机退出崩溃与泄漏回归）+ 原版/Mod 书签与音频抽检
   python scripts/verify_real_eu4.py --mode quick --game-dir "<EU4_DIR>" --godot "<GODOT_4_7_2_EXECUTABLE>"
 
-  # 完整护栏（~127s，发版前必跑）：额外执行 release augustus-server probe --case all（4 项 JSON 全绿、V2 隐私审计含动态国家/吞并/政府隐私且 leaks == 0、V5 恢复判定）与 headless-sim 365 天存读档对拍
+  # 完整护栏（约 10 分钟，发版前必跑）：额外执行 release augustus-server probe --case all（4 项 JSON 全绿、V2 隐私审计含动态国家/吞并/政府与机制隐私且 leaks == 0、V3 机制带宽子项、V5 恢复判定）与 headless-sim 365 天存读档对拍
   python scripts/verify_real_eu4.py --mode full --game-dir "<EU4_DIR>" --godot "<GODOT_4_7_2_EXECUTABLE>"
   ```
   脚本只读传入游戏目录，隔离临时用户目录与 Godot 副本，支持 `--mods "目录一,目录二"` 与 `--skip-build`；缺少有效游戏目录时打印 `SKIPPED / NOT RUN` 并以退出码 `2` 退出。
