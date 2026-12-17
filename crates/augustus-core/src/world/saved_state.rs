@@ -562,6 +562,7 @@ impl World {
         let crate::save::WorldRestore {
             government,
             mechanics,
+            faith,
             script,
             diplomacy,
             institutions,
@@ -824,6 +825,7 @@ impl World {
         // Government state must exist before estates, absolutism and derived checks read it.
         restored.restore_government_state(self, government, date)?;
         restored.restore_government_mechanics(mechanics, date)?;
+        restored.restore_faith_resources(faith, date)?;
         restored.restore_estates(script.estates, script.legacy_estates)?;
         restored.validate_era_state(date)?;
         restored.restore_institutions(institutions, date)?;
@@ -890,6 +892,31 @@ impl World {
         for (_, country) in self.country_entries() {
             crate::validate_mechanic_state(rules, &country.government_mechanics, date)
                 .map_err(|_| SaveError::InvalidMechanics)?;
+        }
+        Ok(())
+    }
+
+    fn restore_faith_resources(
+        &mut self,
+        faith: crate::save::FaithRestore,
+        date: GameDate,
+    ) -> Result<(), SaveError> {
+        if faith.legacy {
+            if self
+                .country_entries()
+                .any(|(_, country)| !country.faith_resources.is_empty())
+            {
+                return Err(SaveError::InvalidFaith);
+            }
+            return Ok(());
+        }
+        let entries: Vec<(String, crate::FaithResourceState)> = self
+            .country_entries()
+            .map(|(tag, country)| (tag.clone(), country.faith_resources().clone()))
+            .collect();
+        for (tag, state) in entries {
+            self.validate_faith_state_at(&tag, &state, date)
+                .map_err(|_| SaveError::InvalidFaith)?;
         }
         Ok(())
     }

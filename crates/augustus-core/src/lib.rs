@@ -99,7 +99,8 @@ pub use country::{
 pub use augustus_engine::rng::RandomStream;
 pub use augustus_engine::time::{GameClock, GameDate, GameSpeed};
 pub use command::{
-    Command, CommandError, CommandOutcome, InteractionExpectation, InteractionPaymentExpectation,
+    Command, CommandError, CommandOutcome, FervorExpectation, InteractionExpectation,
+    InteractionPaymentExpectation,
 };
 pub use diplomacy::{
     AcceptanceFactor, AcceptanceReason, AnnexationCancelReason, AnnexationProgress, BASE_DIPLOMATS,
@@ -109,7 +110,7 @@ pub use diplomacy::{
 };
 pub use dirty::{DirtyDomains, WorldChangeLog};
 pub use economy::{CountryFinances, MonthlyBudget, MonthlySettlement};
-pub use events::{EventKind, EventSink, EventType, SimulationEvent};
+pub use events::{EventKind, EventSink, EventType, FervorFocusChangeReason, SimulationEvent};
 pub use loan::{BankruptcyState, EconomyError, EconomyRules, Loan};
 pub use manpower::{ManpowerPool, ManpowerRules, ManpowerSummary};
 pub use military::{
@@ -137,9 +138,9 @@ pub use province::{
 };
 pub use rust_decimal::Decimal as Money;
 pub use save::{
-    GOVERNMENT_SCHEMA_VERSION, MECHANICS_SCHEMA_VERSION, MIN_SUPPORTED_SAVE_SCHEMA_VERSION,
-    RestoredGame, SAVE_SCHEMA_VERSION, SaveCodec, SaveCodecError, SaveEnvelope, SaveError,
-    SavedGame,
+    FAITH_SCHEMA_VERSION, GOVERNMENT_SCHEMA_VERSION, MECHANICS_SCHEMA_VERSION,
+    MIN_SUPPORTED_SAVE_SCHEMA_VERSION, RestoredGame, SAVE_SCHEMA_VERSION, SaveCodec,
+    SaveCodecError, SaveEnvelope, SaveError, SavedGame,
 };
 pub use simulation::{DayAdvance, Simulation};
 pub use timed_task::{RefundPolicy, TaskProgress, TaskRefund, TimedTask};
@@ -155,6 +156,10 @@ pub use world::{
     WorldError,
 };
 pub use world::{CultureConversion, CultureError, CultureStatus, UnitSelectionError};
+pub use world::{
+    FaithBalance, FaithBalanceSource, FaithBalanceView, FaithBlock, FaithHistoryIssue,
+    FaithHistoryIssueCode, FaithHistoryOp, FaithResourceState,
+};
 pub use world::{
     GovernmentDiagnostic, GovernmentError, GovernmentHistory, GovernmentHistoryOp,
     GovernmentInvariantViolation, GovernmentModifierLine, GovernmentNextTierQuote,

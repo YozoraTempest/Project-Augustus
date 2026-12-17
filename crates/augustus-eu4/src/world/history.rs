@@ -6,8 +6,9 @@ use crate::encoding::{Eu4Tape, Utf8OrWindows1252};
 use std::collections::{BTreeMap, BTreeSet};
 
 use augustus_core::{
-    BuildingDefinition, Country, CourtPerson, GameDate, GovernmentHistory, GovernmentHistoryOp,
-    GovernmentRules, Money, Province, replay_government_history,
+    BuildingDefinition, Country, CourtPerson, FaithHistoryOp, FaithResourceKind, GameDate,
+    GovernmentHistory, GovernmentHistoryOp, GovernmentRules, Money, Province, World,
+    replay_government_history,
 };
 
 use super::province_chronicle;
@@ -40,6 +41,23 @@ pub(super) struct CountryHistory {
     pub initial_modifiers: BTreeMap<String, Vec<(String, Option<GameDate>)>>,
     /// 历史修正或资源写入需要玩家席位（例如 `ai = no`）而无法在装配期判定的国家。
     pub history_requires_seat: BTreeSet<String>,
+    /// 历史中可证明的开局信仰事实（改教、实际在位者变化与资源增减）。
+    pub faith_history: BTreeMap<String, FaithHistoryRecord>,
+    /// 重复国家历史文件给出不同信仰事实的国家；不择一硬加。
+    pub faith_history_conflicts: BTreeSet<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct FaithHistoryRecord {
+    pub path: PathBuf,
+    pub ops: Vec<FaithHistoryOp>,
+    pub issues: Vec<String>,
+}
+
+#[derive(Default)]
+struct FaithOps {
+    ops: Vec<FaithHistoryOp>,
+    issues: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,6 +128,8 @@ pub(super) fn apply_countries(
                 government_operation_conflicts: BTreeSet::new(),
                 initial_modifiers: BTreeMap::new(),
                 history_requires_seat: BTreeSet::new(),
+                faith_history: BTreeMap::new(),
+                faith_history_conflicts: BTreeSet::new(),
             });
         }
         Err(error) => return Err(error),
@@ -126,6 +146,8 @@ pub(super) fn apply_countries(
     let mut initial_modifiers_by_country: BTreeMap<String, Vec<(String, Option<GameDate>)>> =
         BTreeMap::new();
     let mut history_requires_seat = BTreeSet::new();
+    let mut faith_history: BTreeMap<String, FaithHistoryRecord> = BTreeMap::new();
+    let mut faith_history_conflicts = BTreeSet::new();
     let allowed_modifiers: BTreeSet<String> = crate::script::referenced_static_modifiers(rules)
         .into_iter()
         .filter(|name| known_modifiers.contains_key(name))
@@ -147,6 +169,7 @@ pub(super) fn apply_countries(
         let mut presentation = CountryPresentation::default();
         let mut government_ops: Vec<GovernmentOperation> = Vec::new();
         let mut initial_modifiers: Vec<(String, Option<GameDate>)> = Vec::new();
+        let mut faith = FaithOps::default();
         let mut requires_seat = false;
         let mut technology_group = None;
         let mut unit_type = None;
@@ -170,6 +193,10 @@ pub(super) fn apply_countries(
                     continue;
                 }
                 script::equal(&file, operator, &name)?;
+                if let Some(kind) = faith_adjust_kind(&name) {
+                    record_faith_adjust(&value, &file, &name, kind, &mut faith);
+                    continue;
+                }
                 if matches!(
                     name.as_ref(),
                     "if" | "add_country_modifier"
@@ -186,6 +213,7 @@ pub(super) fn apply_countries(
                         &allowed_modifiers,
                         &mut initial_modifiers,
                         &mut requires_seat,
+                        &mut faith,
                     )?;
                     continue;
                 }
@@ -199,6 +227,13 @@ pub(super) fn apply_countries(
                                 apply_court_person(&file, &value, day, &mut ruler)?
                             {
                                 presentation.ruler_regent = regent;
+                            }
+                            if ruler.as_ref().is_some_and(|r| {
+                                previous.as_ref().is_some_and(|(name, birth)| {
+                                    name != &r.person.name || *birth != r.person.birth_date
+                                })
+                            }) {
+                                faith.ops.push(FaithHistoryOp::RulerChanged);
                             }
                             if let Some(r) = &ruler
                                 && previous.as_ref().is_none_or(|(name, birth)| {
@@ -292,7 +327,14 @@ pub(super) fn apply_countries(
                                 country.accepted_cultures.remove(&c);
                             }
                         }
-                        "religion" => country.religion = text,
+                        "religion" => {
+                            if let Some(religion) = &text {
+                                faith
+                                    .ops
+                                    .push(FaithHistoryOp::SetReligion(religion.clone()));
+                            }
+                            country.religion = text;
+                        }
                         "secondary_religion" => country.secondary_religion = text,
                         "technology_group" => technology_group = text,
                         "unit_type" => unit_type = text,
@@ -400,6 +442,14 @@ pub(super) fn apply_countries(
                     operations: government_ops,
                 },
             );
+            faith_history.insert(
+                tag.clone(),
+                FaithHistoryRecord {
+                    path: file.path.clone(),
+                    ops: faith.ops,
+                    issues: faith.issues,
+                },
+            );
             if !initial_modifiers.is_empty() {
                 initial_modifiers_by_country.insert(tag.clone(), initial_modifiers);
             }
@@ -472,6 +522,13 @@ pub(super) fn apply_countries(
                 government_operations.remove(&tag);
                 government_operation_conflicts.insert(tag.clone());
             }
+            let same_faith = faith_history
+                .get(&tag)
+                .is_some_and(|record| record.ops == faith.ops && record.issues == faith.issues);
+            if !same_faith {
+                faith_history.remove(&tag);
+                faith_history_conflicts.insert(tag.clone());
+            }
             let existing = initial_modifiers_by_country.entry(tag.clone()).or_default();
             for (id, expires_on) in initial_modifiers {
                 if let Some(position) = existing.iter().position(|(entry, _)| entry == &id) {
@@ -499,6 +556,8 @@ pub(super) fn apply_countries(
         government_operation_conflicts,
         initial_modifiers: initial_modifiers_by_country,
         history_requires_seat,
+        faith_history,
+        faith_history_conflicts,
     })
 }
 
@@ -665,6 +724,7 @@ fn apply_history_subset_effect(
     allowed_modifiers: &BTreeSet<String>,
     initial_modifiers: &mut Vec<(String, Option<GameDate>)>,
     requires_seat: &mut bool,
+    faith: &mut FaithOps,
 ) -> Result<(), Error> {
     match name {
         "if" => {
@@ -699,14 +759,37 @@ fn apply_history_subset_effect(
                     allowed_modifiers,
                     initial_modifiers,
                     requires_seat,
+                    faith,
                 ),
                 HistoryGate::Seat => {
                     if history_object_contains_key(&object, "add_government_power") {
                         *requires_seat = true;
                     }
+                    if FAITH_ADJUST_KEYS
+                        .iter()
+                        .any(|key| history_object_contains_key(&object, key))
+                    {
+                        *requires_seat = true;
+                        faith.issues.push(
+                            "seat-dependent faith history adjustment is deferred to the authority seat"
+                                .into(),
+                        );
+                    }
                     Ok(())
                 }
-                HistoryGate::False | HistoryGate::Unknown => Ok(()),
+                HistoryGate::False => Ok(()),
+                HistoryGate::Unknown => {
+                    if FAITH_ADJUST_KEYS
+                        .iter()
+                        .any(|key| history_object_contains_key(&object, key))
+                    {
+                        faith.issues.push(
+                            "faith history adjustment under an unknown history condition was skipped"
+                                .into(),
+                        );
+                    }
+                    Ok(())
+                }
             }
         }
         "add_country_modifier" => {
@@ -787,6 +870,11 @@ fn apply_history_subset_effect(
             *requires_seat = true;
             Ok(())
         }
+        "add_piety" | "add_karma" | "add_harmony" | "add_fervor" => {
+            let kind = faith_adjust_kind(name).expect("matched faith adjustment key");
+            record_faith_adjust(value, file, name, kind, faith);
+            Ok(())
+        }
         _ => Ok(()),
     }
 }
@@ -801,6 +889,7 @@ fn apply_history_object_effects(
     allowed_modifiers: &BTreeSet<String>,
     initial_modifiers: &mut Vec<(String, Option<GameDate>)>,
     requires_seat: &mut bool,
+    faith: &mut FaithOps,
 ) -> Result<(), Error> {
     for (key, operator, value) in object.fields() {
         let name = key.read_str();
@@ -809,7 +898,13 @@ fn apply_history_object_effects(
         }
         if !matches!(
             name.as_ref(),
-            "if" | "add_country_modifier" | "remove_country_modifier" | "add_government_power"
+            "if" | "add_country_modifier"
+                | "remove_country_modifier"
+                | "add_government_power"
+                | "add_piety"
+                | "add_karma"
+                | "add_harmony"
+                | "add_fervor"
         ) {
             continue;
         }
@@ -824,9 +919,100 @@ fn apply_history_object_effects(
             allowed_modifiers,
             initial_modifiers,
             requires_seat,
+            faith,
         )?;
     }
     Ok(())
+}
+
+const FAITH_ADJUST_KEYS: [&str; 4] = ["add_piety", "add_karma", "add_harmony", "add_fervor"];
+
+fn faith_adjust_kind(name: &str) -> Option<FaithResourceKind> {
+    match name {
+        "add_piety" => Some(FaithResourceKind::Piety),
+        "add_karma" => Some(FaithResourceKind::Karma),
+        "add_harmony" => Some(FaithResourceKind::Harmony),
+        "add_fervor" => Some(FaithResourceKind::Fervor),
+        _ => None,
+    }
+}
+
+fn parse_faith_micro(text: &str) -> Option<i64> {
+    let value = text.trim().parse::<Money>().ok()?;
+    let mantissa = value.mantissa();
+    let scale = value.scale();
+    let micro = if scale <= 6 {
+        mantissa.checked_mul(10i128.pow(6 - scale))?
+    } else {
+        let divisor = 10i128.pow(scale - 6);
+        if mantissa % divisor != 0 {
+            return None;
+        }
+        mantissa / divisor
+    };
+    i64::try_from(micro).ok()
+}
+
+fn record_faith_adjust(
+    value: &ValueReader<'_, '_, Utf8OrWindows1252>,
+    file: &ContentFile,
+    key: &str,
+    kind: FaithResourceKind,
+    faith: &mut FaithOps,
+) {
+    match optional_text(value, file)
+        .ok()
+        .flatten()
+        .as_deref()
+        .and_then(parse_faith_micro)
+    {
+        Some(delta_micro) => faith.ops.push(FaithHistoryOp::Adjust { kind, delta_micro }),
+        None => faith
+            .issues
+            .push(format!("{key} has an invalid or unrepresentable value")),
+    }
+}
+
+/// 在最终国教、启用集合与领土索引就绪后安装开局信仰状态与诊断。
+pub(super) fn install_faith_states(
+    world: &mut World,
+    records: &BTreeMap<String, FaithHistoryRecord>,
+    conflicts: &BTreeSet<String>,
+    diagnostics: &mut Vec<crate::ScriptDiagnostic>,
+) {
+    for tag in conflicts {
+        diagnostics.push(crate::ScriptDiagnostic::File {
+            path: PathBuf::from("history/countries"),
+            message: format!(
+                "country {tag} has conflicting faith history across duplicate files; no faith state seeded"
+            ),
+        });
+    }
+    for (tag, record) in records {
+        for issue in &record.issues {
+            diagnostics.push(crate::ScriptDiagnostic::File {
+                path: record.path.clone(),
+                message: format!("country {tag} faith history: {issue}"),
+            });
+        }
+        if conflicts.contains(tag) {
+            continue;
+        }
+        match world.install_opening_faith_history(tag, &record.ops) {
+            Ok(issues) => {
+                for issue in issues {
+                    diagnostics.push(crate::ScriptDiagnostic::File {
+                        path: record.path.clone(),
+                        message: format!("country {tag} faith history: {issue}"),
+                    });
+                }
+            }
+            Err(error) => diagnostics.push(crate::ScriptDiagnostic::File {
+                path: record.path.clone(),
+                message: format!("country {tag} faith history could not be installed: {error}"),
+            }),
+        }
+    }
 }
 
 /// 用正式政体与改革声明重放历史顺序操作，生成国家运行态种子与私有履历行。
@@ -1882,5 +2068,347 @@ if = { limit = { has_dlc = "Missing" } add_country_modifier = { name = history_s
                 .is_some_and(|entries| !entries.is_empty())
         );
         assert!(!no_dlc.history_requires_seat.contains("VEN"));
+    }
+
+    #[test]
+    fn opening_faith_history_replays_ordered_religion_ruler_and_adjustments() {
+        use augustus_core::FaithResourceKind;
+        let (stack, _overlay) = opening_fixture(&[
+            (
+                "common/defines/01_faith_history.lua",
+                "NDefines.NCountry.MAX_FERVOR = 100.0\nNDefines.NCountry.PIETY_PERCENTAGE_AT_NEW_RULER = 0.5\nNDefines.NReligion.KARMA_RESTORE_ON_RULER_DEATH = 25\nNDefines.NReligion.STARTING_HARMONY = 50.0\n",
+            ),
+            (
+                "common/religions/01_history.txt",
+                "history_group = {\n    sunni = { icon = 1 uses_piety = yes }\n    buddhist = { icon = 2 uses_karma = yes }\n    confucian = { icon = 3 uses_harmony = yes }\n}\n",
+            ),
+            (
+                "history/countries/FRA - Fen.txt",
+                r#"
+capital = 2
+technology_group = belt
+religion = sunni
+add_piety = 0.25
+1400.1.1 = {
+    monarch = { name = "Old" adm = 1 dip = 1 mil = 1 }
+    add_piety = 0.25
+}
+1420.1.1 = {
+    monarch = { name = "New" adm = 2 dip = 2 mil = 2 }
+    add_piety = 0.2
+}
+1444.1.1 = {
+    religion = buddhist
+    add_karma = 40
+    monarch = { name = "Later" adm = 3 dip = 3 mil = 3 }
+}
+"#,
+            ),
+        ]);
+        let opening = crate::world::OpeningWorld::load_from_stack(&stack).unwrap();
+        let world = opening.state();
+        let state = world.faith_resources("FRA").unwrap();
+        assert_eq!(state.revision(), 0);
+        assert_eq!(
+            state.balance(),
+            Some(augustus_core::FaithBalance::new(
+                FaithResourceKind::Karma,
+                15_000_000
+            ))
+        );
+        let view = world
+            .faith_resource("FRA", FaithResourceKind::Karma)
+            .unwrap();
+        assert_eq!(view.religion, "buddhist");
+        assert_eq!(view.value_micro, 15_000_000);
+        assert!(
+            !opening
+                .script_diagnostics()
+                .iter()
+                .any(|diagnostic| format!("{diagnostic:?}").contains("faith history")),
+            "{:?}",
+            opening.script_diagnostics()
+        );
+    }
+
+    #[test]
+    fn opening_faith_history_defers_seat_gate_and_reports_unknown_gate() {
+        use augustus_core::FaithResourceKind;
+        let (stack, _overlay) = opening_fixture(&[
+            (
+                "common/defines/01_faith_history.lua",
+                "NDefines.NCountry.MAX_FERVOR = 100.0\nNDefines.NReligion.STARTING_HARMONY = 50.0\n",
+            ),
+            (
+                "common/religions/01_history.txt",
+                "history_group = {\n    sunni = { icon = 1 uses_piety = yes }\n}\n",
+            ),
+            (
+                "history/countries/ENG - Ember.txt",
+                r#"
+capital = 5
+technology_group = belt
+religion = sunni
+add_piety = 0.25
+if = { limit = { ai = no } add_piety = 0.25 }
+if = { limit = { has_country_flag = mystery } add_piety = 0.25 }
+"#,
+            ),
+        ]);
+        let opening = crate::world::OpeningWorld::load_from_stack(&stack).unwrap();
+        let world = opening.state();
+        assert!(world.history_requires_seat().contains("ENG"));
+        assert_eq!(
+            world
+                .faith_resource("ENG", FaithResourceKind::Piety)
+                .unwrap()
+                .value_micro,
+            250_000
+        );
+        let diagnostics: Vec<_> = opening
+            .script_diagnostics()
+            .iter()
+            .filter(|diagnostic| format!("{diagnostic:?}").contains("faith history"))
+            .collect();
+        assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
+    }
+
+    #[test]
+    fn opening_faith_history_conflicting_duplicate_files_seed_nothing() {
+        use augustus_core::FaithResourceKind;
+        let (stack, _overlay) = opening_fixture(&[
+            (
+                "common/defines/01_faith_history.lua",
+                "NDefines.NCountry.MAX_FERVOR = 100.0\nNDefines.NReligion.STARTING_HARMONY = 50.0\n",
+            ),
+            (
+                "common/religions/01_history.txt",
+                "history_group = {\n    sunni = { icon = 1 uses_piety = yes }\n}\n",
+            ),
+            (
+                "history/countries/FRA - Fen.txt",
+                "capital = 2\ntechnology_group = belt\nreligion = sunni\nadd_piety = 0.25\n",
+            ),
+            (
+                "history/countries/FRA - Second.txt",
+                "capital = 2\ntechnology_group = belt\nreligion = sunni\nadd_piety = 0.5\n",
+            ),
+        ]);
+        let opening = crate::world::OpeningWorld::load_from_stack(&stack).unwrap();
+        let world = opening.state();
+        assert!(world.faith_resources("FRA").unwrap().is_empty());
+        assert_eq!(
+            world
+                .faith_resource("FRA", FaithResourceKind::Piety)
+                .unwrap()
+                .value_micro,
+            0
+        );
+        assert!(opening.script_diagnostics().iter().any(|diagnostic| {
+            let text = format!("{diagnostic:?}");
+            text.contains("conflicting faith history")
+        }));
+    }
+
+    #[test]
+    #[ignore = "requires local EU4 1.37.5 runtime"]
+    fn real_eu4_opening_faith_history_seeds_declared_history_facts() {
+        use augustus_core::FaithResourceKind;
+        let root = std::env::var_os("EU4_GAME_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(r"D:\Home\EU4\eu4-runtime"));
+        assert!(
+            root.join("common/religions").is_dir(),
+            "missing EU4 runtime at {}",
+            root.display()
+        );
+        let opening = crate::world::OpeningWorld::load(&root).unwrap();
+        let world = opening.state();
+        assert_eq!(
+            world
+                .faith_resource("ALH", FaithResourceKind::Piety)
+                .unwrap()
+                .value_micro,
+            250_000
+        );
+        assert_eq!(
+            world
+                .faith_resource("AKK", FaithResourceKind::Piety)
+                .unwrap()
+                .value_micro,
+            -600_000
+        );
+        assert_eq!(
+            world
+                .faith_resource("ARL", FaithResourceKind::Piety)
+                .unwrap()
+                .value_micro,
+            -1_000_000
+        );
+        assert_eq!(
+            world
+                .faith_resource("ZAN", FaithResourceKind::Piety)
+                .unwrap()
+                .value_micro,
+            -250_000
+        );
+        // 佛教国家的历史 add_piety 与业力机制不匹配，保守忽略并留诊断。
+        assert!(world.faith_resources("ARK").unwrap().is_empty());
+        assert!(opening.script_diagnostics().iter().any(|diagnostic| {
+            let text = format!("{diagnostic:?}");
+            text.contains("country ARK faith history")
+        }));
+    }
+
+    #[test]
+    #[ignore = "requires local EU4 1.37.5 runtime"]
+    fn real_eu4_v13_save_migrates_restores_and_continues_without_history_replay() {
+        use augustus_core::{
+            FaithResourceKind, SAVE_SCHEMA_VERSION, SaveCodec, SaveCodecError, SaveEnvelope,
+            SavedGame, Simulation, lockstep::Host,
+        };
+        let root = std::env::var_os("EU4_GAME_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(r"D:\Home\EU4\eu4-runtime"));
+        assert!(
+            root.join("common/religions").is_dir(),
+            "missing EU4 runtime at {}",
+            root.display()
+        );
+        let opening = crate::world::OpeningWorld::load(&root).unwrap();
+        let world = opening.state();
+        let opening_date = opening.start_date();
+        let simulation = Simulation::new(opening_date);
+        assert!(
+            world
+                .faith_resource("AKK", FaithResourceKind::Piety)
+                .unwrap()
+                .value_micro
+                != 0
+        );
+        let current = SavedGame::capture(world, &simulation, "FRA");
+        let bytes = SaveCodec::encode_json(&SaveEnvelope {
+            schema_version: SAVE_SCHEMA_VERSION,
+            module_id: "eu4".into(),
+            content_root: "eu4".into(),
+            debug_tainted: false,
+            opening_date,
+            game: current,
+        })
+        .unwrap();
+        let mut v13: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        v13["schema_version"] = serde_json::json!(13);
+        for country in v13["game"]["countries"].as_array_mut().unwrap() {
+            country.as_object_mut().unwrap().remove("faith_resources");
+        }
+
+        let migrated = SaveCodec::decode_json(&serde_json::to_vec(&v13).unwrap()).unwrap();
+        assert_eq!(migrated.schema_version, SAVE_SCHEMA_VERSION);
+        assert!(matches!(
+            SaveCodec::encode_json(&migrated),
+            Err(SaveCodecError::Encode(_))
+        ));
+        let restored = migrated.game.restore(world).unwrap();
+        // 旧档不重放历史：AKK 等国家保持空状态，按资格读取默认零值。
+        for (tag, _) in restored.world.country_entries() {
+            assert!(
+                restored
+                    .world
+                    .country(tag)
+                    .unwrap()
+                    .faith_resources()
+                    .is_empty(),
+                "{tag}"
+            );
+        }
+        assert_eq!(
+            restored
+                .world
+                .faith_resource("AKK", FaithResourceKind::Piety)
+                .unwrap()
+                .value_micro,
+            0
+        );
+        // A/B 公开状态与政府履历保持，相比当前 v14 恢复仅 countries 域不同。
+        let current_restored = SaveCodec::decode_json(&bytes)
+            .unwrap()
+            .game
+            .restore(world)
+            .unwrap();
+        for tag in ["FRA", "ENG", "TUR", "AKK"] {
+            assert_eq!(
+                restored.world.government(tag),
+                current_restored.world.government(tag),
+                "{tag}"
+            );
+            assert_eq!(
+                restored.world.government_history(tag),
+                current_restored.world.government_history(tag),
+                "{tag}"
+            );
+        }
+        assert_eq!(
+            restored.world.enabled_religions(),
+            current_restored.world.enabled_religions()
+        );
+        let mut host_world = restored.world.clone();
+        let host = Host::local(&mut host_world, 1, Some("FRA")).unwrap();
+        let fp_v13 = host
+            .fingerprint(&restored.world, &restored.simulation)
+            .unwrap();
+        let fp_current = host
+            .fingerprint(&current_restored.world, &current_restored.simulation)
+            .unwrap();
+        assert_eq!(
+            fp_v13.diff_domains(&fp_current),
+            ["countries"],
+            "migration must only drop legacy-unavailable private faith state"
+        );
+        assert_eq!(
+            augustus_core::lockstep::content_fingerprint(&restored.world).unwrap(),
+            augustus_core::lockstep::content_fingerprint(&current_restored.world).unwrap()
+        );
+
+        // 重存为 v14 后再次恢复一致；跨月续跑与旧档迁移世界只差私有信仰行。
+        let resaved_bytes = SaveCodec::encode_json(&SaveEnvelope {
+            schema_version: SAVE_SCHEMA_VERSION,
+            module_id: "eu4".into(),
+            content_root: "eu4".into(),
+            debug_tainted: false,
+            opening_date,
+            game: SavedGame::capture(&restored.world, &restored.simulation, "FRA"),
+        })
+        .unwrap();
+        let resaved = SaveCodec::decode_json(&resaved_bytes)
+            .unwrap()
+            .game
+            .restore(world)
+            .unwrap();
+        assert_eq!(
+            host.fingerprint(&resaved.world, &resaved.simulation)
+                .unwrap(),
+            fp_v13
+        );
+        let mut continued_legacy = restored;
+        let mut continued_current = current_restored;
+        let mut legacy_sim = continued_legacy.simulation;
+        let mut current_sim = continued_current.simulation;
+        legacy_sim.advance_days(&mut continued_legacy.world, 31, None);
+        current_sim.advance_days(&mut continued_current.world, 31, None);
+        let legacy_after = host
+            .fingerprint(&continued_legacy.world, &legacy_sim)
+            .unwrap();
+        let current_after = host
+            .fingerprint(&continued_current.world, &current_sim)
+            .unwrap();
+        assert_eq!(legacy_after.diff_domains(&current_after), ["countries"]);
+        assert!(
+            continued_legacy
+                .world
+                .faith_resource("AKK", FaithResourceKind::Piety)
+                .unwrap()
+                .value_micro
+                == 0
+        );
     }
 }

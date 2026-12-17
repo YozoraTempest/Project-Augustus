@@ -720,6 +720,8 @@ impl OpeningWorld {
         let connections = navigation::connections(map, &provinces);
         let initial_country_modifiers = std::mem::take(&mut country_history.initial_modifiers);
         let history_requires_seat = std::mem::take(&mut country_history.history_requires_seat);
+        let faith_history = std::mem::take(&mut country_history.faith_history);
+        let faith_history_conflicts = std::mem::take(&mut country_history.faith_history_conflicts);
         let mut state = World::with_garrison_monuments(
             countries.states.into_values(),
             provinces,
@@ -862,6 +864,12 @@ impl OpeningWorld {
         )?
         .with_age_rules(age_rules, opening_date)
         .with_opening_papacy(papacy_rules, opening_date);
+        history::install_faith_states(
+            &mut opening.state,
+            &faith_history,
+            &faith_history_conflicts,
+            &mut opening.script_diagnostics,
+        );
         Ok(opening)
     }
 

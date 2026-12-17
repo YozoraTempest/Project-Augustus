@@ -137,6 +137,7 @@ fields!(
     manpower: Option<ManpowerPool>,
     reform_progress_milli: i64,
     government_mechanics: GovernmentMechanicState,
+    faith_resources: FaithResourceState,
 );
 
 /// Keyed upserts and tombstones. The baseline contains only upserts.
@@ -1015,7 +1016,8 @@ impl View<'_> {
             | StabilityChanged { country, .. }
             | GovernmentReformChanged { country, .. }
             | GovernmentChanged { country, .. }
-            | GovernmentInteractionUsed { country, .. } => self.own(country),
+            | GovernmentInteractionUsed { country, .. }
+            | FervorFocusChanged { country, .. } => self.own(country),
         }
     }
 }
@@ -1045,6 +1047,7 @@ fn prune_country(c: &mut Country) {
     c.manpower = None;
     c.reform_progress_milli = 0;
     c.government_mechanics = GovernmentMechanicState::default();
+    c.faith_resources = FaithResourceState::default();
 }
 
 /// Inputs from the same committed simulation tick. Supply the entire human
@@ -1290,9 +1293,69 @@ fn own_scoped_event_country(kind: &EventKind) -> Option<&str> {
         | StabilityChanged { country, .. }
         | GovernmentReformChanged { country, .. }
         | GovernmentChanged { country, .. }
-        | GovernmentInteractionUsed { country, .. } => Some(country),
+        | GovernmentInteractionUsed { country, .. }
+        | FervorFocusChanged { country, .. } => Some(country),
         _ => None,
     }
+}
+
+fn faith_candidate_world(patch: &AuthoritativeDelta, w: &World, tag: &str) -> World {
+    let mut candidate = w.clone();
+    if let Some(entries) = &patch.lists.dynamic_countries {
+        for (name, meta) in entries {
+            if !candidate.countries.contains_key(name) {
+                candidate
+                    .countries
+                    .insert(name.clone(), Country::new_dynamic(name, meta.clone()));
+            }
+        }
+    }
+    if let Some(enabled) = &patch.lists.enabled_religions {
+        candidate.enabled_religions = enabled.clone();
+    }
+    if let Some(flags) = &patch.lists.country_flags {
+        match flags {
+            Some(flags) => {
+                candidate
+                    .script_state
+                    .country_flags
+                    .insert(tag.to_owned(), flags.clone());
+            }
+            None => {
+                candidate.script_state.country_flags.remove(tag);
+            }
+        }
+    }
+    if let Some(variables) = &patch.lists.country_variables {
+        match variables {
+            Some(variables) => {
+                candidate
+                    .script_state
+                    .country_variables
+                    .insert(tag.to_owned(), variables.clone());
+            }
+            None => {
+                candidate.script_state.country_variables.remove(tag);
+            }
+        }
+    }
+    for (name, fields) in &patch.countries {
+        if let Some(country) = candidate.country_mut(name) {
+            fields.write(country);
+        }
+    }
+    for (id, row) in &patch.provinces {
+        if let Some(province) = candidate.provinces.get_mut(id) {
+            row.write(province);
+        }
+    }
+    if let Some(own) = &patch.own
+        && let Some(country) = candidate.country_mut(tag)
+    {
+        own.write(country);
+    }
+    candidate.reindex_owned_land();
+    candidate
 }
 
 impl AuthoritativeDelta {
@@ -1476,7 +1539,9 @@ impl AuthoritativeDelta {
                     .get(tag)
                     .is_some_and(|f| f.government.is_some())
                     || !self.own.as_ref().is_some_and(|o| {
-                        o.reform_progress_milli.is_some() && o.government_mechanics.is_some()
+                        o.reform_progress_milli.is_some()
+                            && o.government_mechanics.is_some()
+                            && o.faith_resources.is_some()
                     })
                     || self.lists.own_government_history.is_none())
             {
@@ -1539,10 +1604,68 @@ impl AuthoritativeDelta {
                 None if baseline => return Err(InvalidPatch),
                 None => {}
             }
+            let previous_faith = if baseline {
+                None
+            } else {
+                w.country(tag).map(Country::faith_resources)
+            };
+            let own_faith = self
+                .own
+                .as_ref()
+                .and_then(|own| own.faith_resources.as_ref());
+            let previous_religion = w.country(tag).and_then(|country| country.religion.clone());
+            let candidate_religion = match self
+                .countries
+                .get(tag)
+                .and_then(|fields| fields.religion.as_ref())
+            {
+                Some(religion) => religion.clone(),
+                None => previous_religion.clone(),
+            };
+            if candidate_religion != previous_religion {
+                if let Some(state) = own_faith {
+                    if state.has_content()
+                        || (!baseline
+                            && previous_faith
+                                .is_some_and(|previous| state.revision() <= previous.revision()))
+                    {
+                        return Err(InvalidPatch);
+                    }
+                } else if w.country(tag).is_some() || baseline {
+                    return Err(InvalidPatch);
+                }
+            }
+            match own_faith {
+                Some(state) => {
+                    if let Some(previous) = previous_faith
+                        && (state.revision() < previous.revision()
+                            || (state.revision() == previous.revision() && state != previous))
+                    {
+                        return Err(InvalidPatch);
+                    }
+                    let candidate = faith_candidate_world(self, w, tag);
+                    candidate
+                        .validate_faith_state_at(tag, state, self.date)
+                        .map_err(|_| InvalidPatch)?;
+                }
+                None if baseline => return Err(InvalidPatch),
+                None => {}
+            }
         }
         for event in &self.events {
             if let Some(country) = own_scoped_event_country(&event.kind)
                 && own != Some(country)
+            {
+                return Err(InvalidPatch);
+            }
+            if let EventKind::FervorFocusChanged {
+                focus_id,
+                active,
+                reason,
+                ..
+            } = &event.kind
+                && (!w.script_catalog.faith_rules.foci.contains_key(focus_id)
+                    || (*active && *reason != FervorFocusChangeReason::Manual))
             {
                 return Err(InvalidPatch);
             }
@@ -1727,6 +1850,7 @@ impl World {
             prune_country(c);
             c.government = None;
             c.government_mechanics = GovernmentMechanicState::default();
+            c.faith_resources = FaithResourceState::default();
             c.absolutism_milli = 0;
         }
         fresh.government_history.clear();
@@ -1796,6 +1920,7 @@ impl World {
             country.government = None;
             country.reform_progress_milli = 0;
             country.government_mechanics = GovernmentMechanicState::default();
+            country.faith_resources = FaithResourceState::default();
             country.absolutism_milli = 0;
             self.government_history.remove(name);
             self.ages.countries.remove(name);
@@ -1815,6 +1940,7 @@ impl World {
                     | D::PAPACY
                     | D::GOVERNMENT
                     | D::GOVERNMENT_MECHANICS
+                    | D::FAITH
                     | D::SCRIPT,
                 name,
             );
@@ -1864,6 +1990,9 @@ impl World {
                 }
                 if own.government_mechanics.is_some() {
                     log.country(D::GOVERNMENT_MECHANICS | D::SCRIPT | D::MODIFIERS, tag);
+                }
+                if own.faith_resources.is_some() {
+                    log.country(D::FAITH | D::SCRIPT | D::MODIFIERS, tag);
                 }
             }
             if p.budget.is_some() {

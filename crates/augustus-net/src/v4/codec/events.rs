@@ -87,7 +87,8 @@ events!(
     55 => ColonialNationFormed { overlord, colony, region, capital, provinces },
     56 => GovernmentReformChanged { country, tier_id, previous, current },
     57 => GovernmentChanged { country, previous, current },
-    58 => GovernmentInteractionUsed { country, mechanic_id, interaction_id }
+    58 => GovernmentInteractionUsed { country, mechanic_id, interaction_id },
+    59 => FervorFocusChanged { country, focus_id, active, reason }
 );
 
 #[cfg(test)]
@@ -140,5 +141,54 @@ mod tests {
                 "{bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn fervor_focus_changed_keeps_stable_wire_tag_59_and_rejects_unknown_reason() {
+        let names = vec![
+            "FRA".to_owned(),
+            "fervor_trade".to_owned(),
+            "manual".to_owned(),
+        ];
+        let index: HashMap<String, u16> = names
+            .iter()
+            .enumerate()
+            .map(|(id, name)| (name.clone(), id as u16))
+            .collect();
+        let dict = WireDictionary { names, index };
+        let kind = EventKind::FervorFocusChanged {
+            country: "FRA".into(),
+            focus_id: "fervor_trade".into(),
+            active: true,
+            reason: augustus_core::FervorFocusChangeReason::Manual,
+        };
+        let mut writer = Writer::new(&dict);
+        kind.encode(&mut writer).unwrap();
+        assert_eq!(writer.bytes[0], 59);
+        assert_eq!(
+            writer.bytes.len(),
+            1 + 3 + 3 + 1 + 3,
+            "tag, country name, focus name, bool value, reason name"
+        );
+        let mut reader = Reader::new(&dict, &writer.bytes);
+        assert_eq!(EventKind::decode(&mut reader).unwrap(), kind);
+        assert!(reader.bytes.is_empty());
+
+        // 未知原因码必须拒绝。
+        let mut unknown = Writer::new(&dict);
+        unknown.bytes.push(59);
+        unknown.field(&"FRA").unwrap();
+        unknown.field(&"fervor_trade").unwrap();
+        unknown.field(&true).unwrap();
+        unknown.field(&"bogus_reason").unwrap();
+        assert!(EventKind::decode(&mut Reader::new(&dict, &unknown.bytes)).is_err());
+
+        // 尾字节与截断拒绝。
+        let mut trailing = writer.bytes.clone();
+        trailing.push(0);
+        let mut reader = Reader::new(&dict, &trailing);
+        assert!(EventKind::decode(&mut reader).is_ok());
+        assert!(!reader.bytes.is_empty());
+        assert!(EventKind::decode(&mut Reader::new(&dict, &writer.bytes[..5])).is_err());
     }
 }
