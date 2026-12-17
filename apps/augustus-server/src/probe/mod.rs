@@ -46,6 +46,7 @@ pub struct Options {
 }
 
 pub fn run(opts: Options) -> Result<()> {
+    let game_dir = opts.content.game_dir().to_path_buf();
     let assets = opts.content.mount()?;
     let opening = assets.initial(true)?;
     let mut failed = false;
@@ -60,8 +61,8 @@ pub fn run(opts: Options) -> Result<()> {
         }
         let result = match case {
             Case::V1 => flow(&opening),
-            Case::V2 => audit::privacy(&opening),
-            Case::V3 => bandwidth(&opening),
+            Case::V2 => audit::privacy(&opening, &game_dir),
+            Case::V3 => bandwidth(&opening, &game_dir),
             Case::V5 => resume(&opening),
             Case::All => unreachable!(),
         };
@@ -280,12 +281,17 @@ fn timed(o: &Opening, slow: bool) -> Result<(f64, f64, usize)> {
     let worker = s.other.take().map(|mut c| {
         thread::spawn(move || {
             let mut packets = 0;
-            let deadline = Instant::now() + Duration::from_secs(60);
+            let started = Instant::now();
+            let deadline = started + Duration::from_secs(60);
             while c.date != Some(end) {
                 thread::sleep(Duration::from_millis(250));
                 let p = poll(&mut c).map_err(|e| e.to_string())?;
                 if p.baselines != 0 || Instant::now() > deadline {
-                    return Err("slow client resync or timeout".to_string());
+                    return Err(format!(
+                        "slow client resync or timeout ({}ms, baselines={})",
+                        started.elapsed().as_millis(),
+                        p.baselines
+                    ));
                 }
                 packets += p.deltas;
             }
@@ -409,7 +415,7 @@ fn resume(o: &Opening) -> Result<Value> {
     }))
 }
 
-fn bandwidth(o: &Opening) -> Result<Value> {
+fn bandwidth(o: &Opening, game_dir: &std::path::Path) -> Result<Value> {
     let mut s = Session::new(o, None, true, false)?;
     // Keep the FRA stream connected while handing its simulation to the AI.
     let id = s.fast.peer.ok_or("missing FRA")?;
@@ -451,15 +457,18 @@ fn bandwidth(o: &Opening) -> Result<Value> {
     let avg = ordinary.iter().sum::<usize>() as f64 / ordinary.len() as f64;
     let max = month.iter().copied().max().ok_or("no monthly packets")?;
     let mbps = total as f64 * 8.0 * 8.0 * 15.0 / 365.0 / 1e6;
+    let mechanics = audit::mechanics_bandwidth(o, game_dir)?;
     let pass = baselines == 2
         && ordinary.len() + month.len() == 365
         && avg <= 2500.0
         && max <= 15000
         && hot <= 250000
-        && mbps < 1.5;
+        && mbps < 1.5
+        && mechanics["pass"] == true;
     Ok(json!({
         "pass":pass, "days":365, "ordinary_days":ordinary.len(),
         "ordinary_mean_bytes":avg, "month_bytes":month, "month_max_bytes":max,
-        "hot_bytes":hot, "wire_bytes":total, "eight_clients_mbps":mbps
+        "hot_bytes":hot, "wire_bytes":total, "eight_clients_mbps":mbps,
+        "mechanics": mechanics
     }))
 }
