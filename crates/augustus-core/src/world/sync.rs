@@ -136,6 +136,7 @@ fields!(
     monarch_power: MonarchPowerPool,
     manpower: Option<ManpowerPool>,
     reform_progress_milli: i64,
+    government_mechanics: GovernmentMechanicState,
 );
 
 /// Keyed upserts and tombstones. The baseline contains only upserts.
@@ -1042,6 +1043,7 @@ fn prune_country(c: &mut Country) {
     c.monarch_power = MonarchPowerPool::default();
     c.manpower = None;
     c.reform_progress_milli = 0;
+    c.government_mechanics = GovernmentMechanicState::default();
 }
 
 /// Inputs from the same committed simulation tick. Supply the entire human
@@ -1265,6 +1267,32 @@ impl World {
 #[error("incompatible shadow state or malformed authoritative patch")]
 pub struct InvalidPatch;
 
+fn own_scoped_event_country(kind: &EventKind) -> Option<&str> {
+    use EventKind::*;
+    match kind {
+        PapalActionUsed { country, .. }
+        | CrownLandInteractionUsed { country, .. }
+        | EstateAgendaStarted { country, .. }
+        | EstateAgendaResolved { country, .. }
+        | FleetMissionChanged { country, .. }
+        | DecisionEnacted { country, .. }
+        | ScriptEventFired { country, .. }
+        | EventOptionResolved { country, .. }
+        | CustomGuiTriggered { country, .. }
+        | ClaimFabricated { country, .. }
+        | CoreCompleted { country, .. }
+        | BuildingCompleted { country, .. }
+        | RecruitmentCompleted { country, .. }
+        | LoanTaken { country, .. }
+        | LoanRepaid { country, .. }
+        | BankruptcyDeclared { country, .. }
+        | StabilityChanged { country, .. }
+        | GovernmentReformChanged { country, .. }
+        | GovernmentChanged { country, .. } => Some(country),
+        _ => None,
+    }
+}
+
 impl AuthoritativeDelta {
     fn validate(&self, w: &World, baseline_states: Option<&[u8]>) -> Result<(), InvalidPatch> {
         let baseline = baseline_states.is_some();
@@ -1445,10 +1473,9 @@ impl AuthoritativeDelta {
                     .countries
                     .get(tag)
                     .is_some_and(|f| f.government.is_some())
-                    || !self
-                        .own
-                        .as_ref()
-                        .is_some_and(|o| o.reform_progress_milli.is_some())
+                    || !self.own.as_ref().is_some_and(|o| {
+                        o.reform_progress_milli.is_some() && o.government_mechanics.is_some()
+                    })
                     || self.lists.own_government_history.is_none())
             {
                 return Err(InvalidPatch);
@@ -1487,6 +1514,35 @@ impl AuthoritativeDelta {
                         return Err(InvalidPatch);
                     }
                 }
+            }
+            let previous_mechanics = if baseline {
+                None
+            } else {
+                w.country(tag).map(Country::government_mechanics)
+            };
+            match self
+                .own
+                .as_ref()
+                .and_then(|own| own.government_mechanics.as_ref())
+            {
+                Some(state) => {
+                    if let Some(previous) = previous_mechanics
+                        && state.interaction_serial < previous.interaction_serial
+                    {
+                        return Err(InvalidPatch);
+                    }
+                    crate::validate_mechanic_state(rules, state, self.date)
+                        .map_err(|_| InvalidPatch)?;
+                }
+                None if baseline => return Err(InvalidPatch),
+                None => {}
+            }
+        }
+        for event in &self.events {
+            if let Some(country) = own_scoped_event_country(&event.kind)
+                && own != Some(country)
+            {
+                return Err(InvalidPatch);
             }
         }
         for (&id, a) in self
@@ -1668,6 +1724,7 @@ impl World {
         for c in fresh.countries.values_mut() {
             prune_country(c);
             c.government = None;
+            c.government_mechanics = GovernmentMechanicState::default();
             c.absolutism_milli = 0;
         }
         fresh.government_history.clear();
@@ -1736,6 +1793,7 @@ impl World {
             }
             country.government = None;
             country.reform_progress_milli = 0;
+            country.government_mechanics = GovernmentMechanicState::default();
             country.absolutism_milli = 0;
             self.government_history.remove(name);
             self.ages.countries.remove(name);
@@ -1754,6 +1812,7 @@ impl World {
                     | D::ESTATES
                     | D::PAPACY
                     | D::GOVERNMENT
+                    | D::GOVERNMENT_MECHANICS
                     | D::SCRIPT,
                 name,
             );
@@ -1800,6 +1859,9 @@ impl World {
                 }
                 if own.reform_progress_milli.is_some() {
                     log.country(D::GOVERNMENT | D::SCRIPT, tag);
+                }
+                if own.government_mechanics.is_some() {
+                    log.country(D::GOVERNMENT_MECHANICS | D::SCRIPT | D::MODIFIERS, tag);
                 }
             }
             if p.budget.is_some() {

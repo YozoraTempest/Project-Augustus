@@ -8,8 +8,9 @@ use super::invalid;
 use augustus_core::{
     ActiveEstateAgenda, AnnexationProgress, CountryEstateSlot, CountryEstateState, DietAgendaOffer,
     DynamicCountryKind, DynamicCountryMeta, Fleet, FleetMission, GameDate, GovernmentHistory,
-    GovernmentPublic, GrantedPrivilege, HreReformTrack, Money, MonthlyBudget, ShipCondition,
-    ShipKind, TimedEstateModifier, TimedTask, UnitKind, Voyage, World, sync::*,
+    GovernmentMechanicState, GovernmentPublic, GrantedPrivilege, HreReformTrack, Money,
+    MonthlyBudget, PowerBalance, ShipCondition, ShipKind, TimedEstateModifier, TimedTask, UnitKind,
+    Voyage, World, sync::*,
 };
 use binary::{Reader, Writer};
 use flate2::{Compression, Decompress, FlushDecompress, Status, write::DeflateEncoder};
@@ -71,6 +72,18 @@ impl WireDictionary {
                 .values()
                 .flat_map(|mapping| [&mapping.government, &mapping.legacy_government]),
         );
+        for mechanic in governments.mechanics.values() {
+            extra.insert(&mechanic.id);
+            for power in &mechanic.powers {
+                extra.insert(&power.id);
+            }
+            for interaction in &mechanic.interactions {
+                extra.insert(&interaction.id);
+                if let Some(token) = &interaction.cooldown_token {
+                    extra.insert(token);
+                }
+            }
+        }
         let hre = w.hre_rules();
         extra.extend(hre.nodlc_reforms.iter().map(|d| &d.id));
         extra.extend(hre.emperor_reforms.iter().map(|d| &d.id));
@@ -343,6 +356,86 @@ impl Record for GovernmentHistory {
             unlocked: read_name_set(r)?,
             opened: read_name_set(r)?,
             remainder: read_signed(r)?,
+        })
+    }
+}
+
+impl Record for PowerBalance {
+    fn encode(&self, w: &mut Writer) -> Result<()> {
+        write_signed(w, self.value_milli);
+        write_signed(w, i64::from(self.remainder_micro));
+        write_bool(w, self.frozen);
+        Ok(())
+    }
+
+    fn decode(r: &mut Reader) -> Result<Self> {
+        Ok(Self {
+            value_milli: read_signed(r)?,
+            remainder_micro: i16::try_from(read_signed(r)?).map_err(|_| invalid())?,
+            frozen: read_bool(r)?,
+        })
+    }
+}
+
+impl Record for GovernmentMechanicState {
+    fn encode(&self, w: &mut Writer) -> Result<()> {
+        if self.powers.len() > MAX_SYNC_COLLECTION || self.cooldowns.len() > MAX_SYNC_COLLECTION {
+            return Err(invalid());
+        }
+        w.var(self.interaction_serial);
+        w.var(self.powers.len() as u64);
+        for (mechanic, powers) in &self.powers {
+            if powers.is_empty() || powers.len() > MAX_SYNC_COLLECTION {
+                return Err(invalid());
+            }
+            w.name(mechanic);
+            w.var(powers.len() as u64);
+            for (power, balance) in powers {
+                w.name(power);
+                balance.encode(w)?;
+            }
+        }
+        w.var(self.cooldowns.len() as u64);
+        for (token, ready_on) in &self.cooldowns {
+            w.name(token);
+            write_date(w, *ready_on);
+        }
+        Ok(())
+    }
+
+    fn decode(r: &mut Reader) -> Result<Self> {
+        let interaction_serial = r.var()?;
+        let mut powers = BTreeMap::new();
+        for _ in 0..bounded_count(r, MAX_SYNC_COLLECTION)? {
+            let mechanic = r.name()?;
+            let count = bounded_count(r, MAX_SYNC_COLLECTION)?;
+            if count == 0 {
+                return Err(invalid());
+            }
+            let mut rows = BTreeMap::new();
+            for _ in 0..count {
+                let power = r.name()?;
+                let balance = PowerBalance::decode(r)?;
+                if rows.insert(power, balance).is_some() {
+                    return Err(invalid());
+                }
+            }
+            if powers.insert(mechanic, rows).is_some() {
+                return Err(invalid());
+            }
+        }
+        let mut cooldowns = BTreeMap::new();
+        for _ in 0..bounded_count(r, MAX_SYNC_COLLECTION)? {
+            let token = r.name()?;
+            let ready_on = read_date(r)?;
+            if cooldowns.insert(token, ready_on).is_some() {
+                return Err(invalid());
+            }
+        }
+        Ok(Self {
+            powers,
+            cooldowns,
+            interaction_serial,
         })
     }
 }
@@ -1040,6 +1133,9 @@ macro_rules! field_value_write {
     (own_government_history, $w:expr, $v:expr) => {
         write_optional_government_history($w, $v)?
     };
+    (government_mechanics, $w:expr, $v:expr) => {
+        $v.encode($w)?
+    };
     ($key:ident, $w:expr, $v:expr) => {
         $w.field($v)?
     };
@@ -1066,6 +1162,9 @@ macro_rules! field_value_read {
     };
     (own_government_history, $r:expr) => {
         read_optional_government_history($r)?
+    };
+    (government_mechanics, $r:expr) => {
+        GovernmentMechanicState::decode($r)?
     };
     ($key:ident, $r:expr) => {
         $r.field()?
@@ -1174,7 +1273,8 @@ fields!(CountryOwnPatch,
     0 => finances,
     1 => monarch_power,
     2 => manpower,
-    3 => reform_progress_milli
+    3 => reform_progress_milli,
+    4 => government_mechanics
 );
 
 fields!(ListPatch,
@@ -1565,4 +1665,261 @@ pub fn decode_baseline(dict: &WireDictionary, data: &[u8]) -> Result<Authoritati
         states,
         initial: AuthoritativeDelta::decode(&mut r)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use augustus_core::{GovernmentMechanicDef, GovernmentRules};
+
+    fn test_dict() -> WireDictionary {
+        let names = vec![
+            "mech".to_owned(),
+            "power".to_owned(),
+            "other_power".to_owned(),
+            "token".to_owned(),
+        ];
+        let index = names
+            .iter()
+            .enumerate()
+            .map(|(index, name)| (name.clone(), index as u16))
+            .collect();
+        WireDictionary { names, index }
+    }
+
+    fn state(serial: u64) -> GovernmentMechanicState {
+        GovernmentMechanicState {
+            powers: BTreeMap::from([(
+                "mech".to_owned(),
+                BTreeMap::from([
+                    ("power".to_owned(), PowerBalance::new(-500, -750, true)),
+                    (
+                        "other_power".to_owned(),
+                        PowerBalance::new(150_000, 999, false),
+                    ),
+                ]),
+            )]),
+            cooldowns: BTreeMap::from([("token".to_owned(), GameDate::new(1449, 11, 11).unwrap())]),
+            interaction_serial: serial,
+        }
+    }
+
+    fn encode_state(dict: &WireDictionary, state: &GovernmentMechanicState) -> Vec<u8> {
+        let mut w = Writer::new(dict);
+        state.encode(&mut w).unwrap();
+        w.bytes
+    }
+
+    fn decode_state(dict: &WireDictionary, bytes: &[u8]) -> Result<GovernmentMechanicState> {
+        let mut r = Reader::new(dict, bytes);
+        let state = GovernmentMechanicState::decode(&mut r)?;
+        if !r.bytes.is_empty() {
+            return Err(invalid());
+        }
+        Ok(state)
+    }
+
+    #[test]
+    fn mechanic_state_record_roundtrips_signed_values_and_dates() {
+        let dict = test_dict();
+        let empty = GovernmentMechanicState::default();
+        assert_eq!(
+            decode_state(&dict, &encode_state(&dict, &empty)).unwrap(),
+            empty
+        );
+        for serial in [0, 7, u64::MAX] {
+            let original = state(serial);
+            let mut w = Writer::new(&dict);
+            original.encode(&mut w).unwrap();
+            assert_eq!(w.dynamic_names, 0, "content names come from dictionary");
+            assert_eq!(
+                decode_state(&dict, &w.bytes).unwrap(),
+                original,
+                "serial {serial}"
+            );
+        }
+        // 字典之外的名称走帧内动态符号，解码后保持原样。
+        let mut original = state(3);
+        original
+            .cooldowns
+            .insert("dynamic_token".into(), GameDate::new(1450, 1, 1).unwrap());
+        assert_eq!(
+            decode_state(&dict, &encode_state(&dict, &original)).unwrap(),
+            original
+        );
+    }
+
+    #[test]
+    fn mechanic_state_record_rejects_corrupt_encodings() {
+        let dict = test_dict();
+        let valid = encode_state(&dict, &state(7));
+
+        // 尾字节在调用方的记录边界被拒绝。
+        let mut trailing = valid.clone();
+        trailing.push(0);
+        assert!(decode_state(&dict, &trailing).is_err());
+
+        // 截断、非法计数与非法 bool。
+        assert!(decode_state(&dict, &valid[..valid.len() - 1]).is_err());
+        let mut count = Writer::new(&dict);
+        count.var(0);
+        count.var(1_000_000);
+        assert!(decode_state(&dict, &count.bytes).is_err());
+        let mut count = Writer::new(&dict);
+        count.var(0);
+        count.var(1);
+        count.name("mech");
+        count.var(MAX_SYNC_COLLECTION as u64 + 1);
+        assert!(decode_state(&dict, &count.bytes).is_err());
+
+        let mut bad_bool = Writer::new(&dict);
+        bad_bool.var(0);
+        bad_bool.var(1);
+        bad_bool.name("mech");
+        bad_bool.var(1);
+        bad_bool.name("power");
+        write_signed(&mut bad_bool, 1);
+        write_signed(&mut bad_bool, 0);
+        bad_bool.bytes.push(2);
+        bad_bool.var(0);
+        assert!(decode_state(&dict, &bad_bool.bytes).is_err());
+
+        // 空资源子表。
+        let mut empty_group = Writer::new(&dict);
+        empty_group.var(0);
+        empty_group.var(1);
+        empty_group.name("mech");
+        empty_group.var(0);
+        empty_group.var(0);
+        assert!(decode_state(&dict, &empty_group.bytes).is_err());
+
+        // 重复机制、重复资源与重复冷却键。
+        let mut duplicate_mechanic = Writer::new(&dict);
+        duplicate_mechanic.var(0);
+        duplicate_mechanic.var(2);
+        for value in [1, 2] {
+            duplicate_mechanic.name("mech");
+            duplicate_mechanic.var(1);
+            duplicate_mechanic.name("power");
+            write_signed(&mut duplicate_mechanic, value);
+            write_signed(&mut duplicate_mechanic, 0);
+            write_bool(&mut duplicate_mechanic, false);
+        }
+        duplicate_mechanic.var(0);
+        assert!(decode_state(&dict, &duplicate_mechanic.bytes).is_err());
+
+        let mut duplicate_power = Writer::new(&dict);
+        duplicate_power.var(0);
+        duplicate_power.var(1);
+        duplicate_power.name("mech");
+        duplicate_power.var(2);
+        for value in [1, 2] {
+            duplicate_power.name("power");
+            write_signed(&mut duplicate_power, value);
+            write_signed(&mut duplicate_power, 0);
+            write_bool(&mut duplicate_power, false);
+        }
+        duplicate_power.var(0);
+        assert!(decode_state(&dict, &duplicate_power.bytes).is_err());
+
+        let mut duplicate_token = Writer::new(&dict);
+        duplicate_token.var(0);
+        duplicate_token.var(0);
+        duplicate_token.var(2);
+        for _ in 0..2 {
+            duplicate_token.name("token");
+            write_date(&mut duplicate_token, GameDate::new(1449, 1, 1).unwrap());
+        }
+        assert!(decode_state(&dict, &duplicate_token.bytes).is_err());
+
+        // 未知名称索引、非法日期与溢出的余数。
+        let mut unknown_name = Writer::new(&dict);
+        unknown_name.var(0);
+        unknown_name.var(1);
+        unknown_name.bytes.extend(99u16.to_le_bytes());
+        assert!(decode_state(&dict, &unknown_name.bytes).is_err());
+
+        let mut bad_date = Writer::new(&dict);
+        bad_date.var(0);
+        bad_date.var(0);
+        bad_date.var(1);
+        bad_date.name("token");
+        bad_date.bytes.extend(1449i16.to_le_bytes());
+        bad_date.bytes.extend([13, 1]);
+        assert!(decode_state(&dict, &bad_date.bytes).is_err());
+
+        let mut bad_remainder = Writer::new(&dict);
+        bad_remainder.var(0);
+        bad_remainder.var(1);
+        bad_remainder.name("mech");
+        bad_remainder.var(1);
+        bad_remainder.name("power");
+        write_signed(&mut bad_remainder, 1);
+        write_signed(&mut bad_remainder, 40_000);
+        write_bool(&mut bad_remainder, false);
+        bad_remainder.var(0);
+        assert!(decode_state(&dict, &bad_remainder.bytes).is_err());
+    }
+
+    #[test]
+    fn country_own_patch_uses_bit_four_and_rejects_unknown_bits() {
+        let dict = test_dict();
+        let original = CountryOwnPatch {
+            government_mechanics: Some(state(5)),
+            ..Default::default()
+        };
+        let mut w = Writer::new(&dict);
+        original.encode(&mut w).unwrap();
+        let mask = u32::from_le_bytes(w.bytes[..4].try_into().unwrap());
+        assert_eq!(mask, 1 << 4);
+        let encoded = w.bytes;
+        let mut r = Reader::new(&dict, &encoded);
+        let decoded = CountryOwnPatch::decode(&mut r).unwrap();
+        assert!(r.bytes.is_empty());
+        assert_eq!(decoded, original);
+
+        let mut unknown_bit = encoded.clone();
+        unknown_bit[..4].copy_from_slice(&(1u32 << 5).to_le_bytes());
+        assert!(CountryOwnPatch::decode(&mut Reader::new(&dict, &unknown_bit)).is_err());
+        assert!(CountryOwnPatch::decode(&mut Reader::new(&dict, &encoded[..4])).is_err());
+
+        let mut base = original.clone();
+        let next = CountryOwnPatch {
+            government_mechanics: Some(GovernmentMechanicState::default()),
+            ..Default::default()
+        };
+        Merge::merge(&mut base, next.clone());
+        assert_eq!(base, next);
+    }
+
+    #[test]
+    fn dictionary_includes_all_content_mechanic_names_deterministically() {
+        let opening = augustus_eu4::world::OpeningWorld::load(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/mini_eu4"
+        ))
+        .unwrap();
+        let rules = GovernmentRules {
+            mechanics: BTreeMap::from([(
+                "mech_x".to_owned(),
+                serde_json::from_value::<GovernmentMechanicDef>(serde_json::json!({
+                    "id": "mech_x",
+                    "powers": [{"id": "power_x", "max": 1000}],
+                    "interactions": [
+                        {"id": "action_x", "cooldown_years": 5, "cooldown_token": "token_x"},
+                        {"id": "action_y", "cooldown_years": 0}
+                    ]
+                }))
+                .unwrap(),
+            )]),
+            ..GovernmentRules::default()
+        };
+        let world = opening.state().clone().with_government_rules(rules);
+        let first = WireDictionary::new(&world).unwrap();
+        let second = WireDictionary::new(&world).unwrap();
+        assert_eq!(first.names, second.names);
+        for name in ["mech_x", "power_x", "action_x", "token_x", "action_y"] {
+            assert!(first.index.contains_key(name), "missing {name}");
+        }
+    }
 }

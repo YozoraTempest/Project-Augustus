@@ -17,11 +17,13 @@ use crate::{
 };
 
 /// Save schema version used by every core save envelope.
-pub const SAVE_SCHEMA_VERSION: u32 = 12;
+pub const SAVE_SCHEMA_VERSION: u32 = 13;
 pub const MIN_SUPPORTED_SAVE_SCHEMA_VERSION: u32 = 1;
 
 /// First schema version whose saves carry authoritative government state.
-const GOVERNMENT_SCHEMA_VERSION: u32 = 12;
+pub const GOVERNMENT_SCHEMA_VERSION: u32 = 12;
+/// First schema version whose saves carry private government mechanic state.
+pub const MECHANICS_SCHEMA_VERSION: u32 = 13;
 
 pub type SaveEnvelope = augustus_engine::save::SaveEnvelope<SavedGame>;
 
@@ -55,8 +57,13 @@ pub(crate) struct GovernmentRestore {
     pub legacy: bool,
 }
 
+pub(crate) struct MechanicsRestore {
+    pub legacy: bool,
+}
+
 pub(crate) struct WorldRestore {
     pub government: GovernmentRestore,
+    pub mechanics: MechanicsRestore,
     pub script: ScriptRestore,
     pub diplomacy: DiplomacyRestore,
     pub institutions: InstitutionRestore,
@@ -94,6 +101,9 @@ pub struct SavedGame {
     /// Old saves decode with an empty map and rebuild from their opening seed.
     #[serde(skip)]
     legacy_government: bool,
+    /// Old saves decode with migrated empty rows and must be restored before encoding.
+    #[serde(skip)]
+    legacy_mechanics: bool,
     government_history: BTreeMap<String, GovernmentHistory>,
 
     #[serde(default, skip_serializing_if = "crate::InstitutionState::is_empty")]
@@ -152,6 +162,8 @@ pub enum SaveError {
     InvalidExploration,
     #[error("save government state is invalid")]
     InvalidGovernment,
+    #[error("save government mechanics state is invalid")]
+    InvalidMechanics,
     #[error("save world state is invalid: {0}")]
     InvalidWorld(#[from] WorldError),
 }
@@ -187,6 +199,7 @@ impl SavedGame {
             disasters: world.disasters.clone(),
             estates: world.estates.clone(),
             legacy_government: false,
+            legacy_mechanics: false,
             government_history: world.government_histories().clone(),
             hre: Some(world.hre.clone()),
             papacy: Some(world.papacy.clone()),
@@ -243,6 +256,9 @@ impl SavedGame {
                 government: GovernmentRestore {
                     history: self.government_history,
                     legacy: self.legacy_government,
+                },
+                mechanics: MechanicsRestore {
+                    legacy: self.legacy_mechanics,
                 },
                 script: ScriptRestore {
                     state: self.script,
@@ -308,7 +324,7 @@ impl SavedGame {
 impl SaveCodec {
     pub fn encode_json(envelope: &SaveEnvelope) -> Result<Vec<u8>, SaveCodecError> {
         ensure_schema_version(envelope.schema_version)?;
-        if envelope.game.legacy_government {
+        if envelope.game.legacy_government || envelope.game.legacy_mechanics {
             return Err(SaveCodecError::Encode(
                 <serde_json::Error as serde::ser::Error>::custom(
                     "decoded legacy saves must be restored and captured before encoding",
@@ -327,7 +343,12 @@ impl SaveCodec {
         if (MIN_SUPPORTED_SAVE_SCHEMA_VERSION..SAVE_SCHEMA_VERSION).contains(&header.schema_version)
         {
             let value: Value = serde_json::from_slice(bytes).map_err(SaveCodecError::Decode)?;
-            validate_legacy_government_fields(&value)?;
+            if header.schema_version < GOVERNMENT_SCHEMA_VERSION {
+                validate_legacy_government_fields(&value)?;
+            }
+            if header.schema_version < MECHANICS_SCHEMA_VERSION {
+                validate_legacy_mechanics_fields(&value)?;
+            }
         }
         let mut source_version = SAVE_SCHEMA_VERSION;
         let mut envelope: SaveEnvelope = decode_envelope_with_migration(
@@ -349,6 +370,7 @@ impl SaveCodec {
                         9 => migrate_v9_to_v10(value),
                         10 => migrate_v10_to_v11(value),
                         11 => migrate_v11_to_v12(value),
+                        12 => migrate_v12_to_v13(value),
                         _ => unreachable!(),
                     };
                 }
@@ -362,6 +384,7 @@ impl SaveCodec {
         envelope.game.legacy_institutions =
             source_version < 7 && envelope.game.institutions.origins.is_empty();
         envelope.game.legacy_government = source_version < GOVERNMENT_SCHEMA_VERSION;
+        envelope.game.legacy_mechanics = source_version < MECHANICS_SCHEMA_VERSION;
         Ok(envelope)
     }
 
@@ -407,6 +430,25 @@ fn validate_legacy_government_fields(value: &Value) -> Result<(), SaveCodecError
                 && progress.as_i64() != Some(0)
             {
                 return Err(conflict("country.reform_progress_milli"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_legacy_mechanics_fields(value: &Value) -> Result<(), SaveCodecError> {
+    let conflict = |detail: &'static str| {
+        SaveCodecError::Decode(<serde_json::Error as serde::de::Error>::custom(format!(
+            "legacy save contains conflicting government mechanics state: {detail}"
+        )))
+    };
+    let Some(game) = value.get("game").and_then(Value::as_object) else {
+        return Ok(());
+    };
+    if let Some(countries) = game.get("countries").and_then(Value::as_array) {
+        for country in countries.iter().filter_map(Value::as_object) {
+            if country.contains_key("government_mechanics") {
+                return Err(conflict("country.government_mechanics"));
             }
         }
     }
@@ -561,6 +603,24 @@ fn migrate_v11_to_v12(mut envelope: Value) -> Value {
     envelope
 }
 
+fn migrate_v12_to_v13(mut envelope: Value) -> Value {
+    envelope["schema_version"] = json!(13);
+    if let Some(game) = envelope.get_mut("game").and_then(Value::as_object_mut)
+        && let Some(countries) = game.get_mut("countries").and_then(Value::as_array_mut)
+    {
+        for country in countries.iter_mut().filter_map(Value::as_object_mut) {
+            country.entry("government_mechanics").or_insert_with(|| {
+                json!({
+                    "powers": {},
+                    "cooldowns": {},
+                    "interaction_serial": 0
+                })
+            });
+        }
+    }
+    envelope
+}
+
 fn migrate_v10_to_v11(mut envelope: Value) -> Value {
     // Serde defaults fill missing colony and annexation fields without overwriting saved state.
     envelope["schema_version"] = json!(11);
@@ -683,6 +743,7 @@ impl SaveError {
             Self::InvalidWar => "save.invalid_war",
             Self::InvalidExploration => "save.invalid_exploration",
             Self::InvalidGovernment => "save.invalid_government",
+            Self::InvalidMechanics => "save.invalid_mechanics",
             Self::InvalidWorld(_) => "save.invalid_world",
         }
     }

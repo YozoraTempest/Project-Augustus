@@ -319,3 +319,36 @@ impl Frame {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use augustus_core::{
+        SAVE_SCHEMA_VERSION,
+        lockstep::{PROTOCOL_VERSION, RANDOM_VERSION, RULES_VERSION},
+    };
+
+    #[test]
+    fn default_versions_keep_tcp_and_reject_old_combinations() {
+        let versions = Versions::default();
+        assert_eq!(TCP_PROTOCOL_VERSION_V4, 4);
+        assert_eq!(versions.transport, 4);
+        assert_eq!(versions.protocol, 13);
+        assert_eq!(versions.rules, 12);
+        assert_eq!(versions.rng, 1);
+        assert_eq!(versions.schema, 13);
+        assert_eq!(versions.protocol, PROTOCOL_VERSION);
+        assert_eq!(versions.rules, RULES_VERSION);
+        assert_eq!(versions.rng, RANDOM_VERSION);
+        assert_eq!(versions.schema, SAVE_SCHEMA_VERSION);
+
+        let previous: Versions =
+            serde_json::from_str(r#"{"transport":4,"protocol":12,"rules":11,"rng":1,"schema":12}"#)
+                .unwrap();
+        assert!(previous != versions);
+        let old_transport: Versions =
+            serde_json::from_str(r#"{"transport":3,"protocol":13,"rules":12,"rng":1,"schema":13}"#)
+                .unwrap();
+        assert!(old_transport != versions);
+    }
+}
