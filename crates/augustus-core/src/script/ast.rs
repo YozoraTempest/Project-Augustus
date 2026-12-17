@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use crate::government::PowerModifierValue;
 use crate::{ModifierKey, ModifierValue};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -688,6 +689,8 @@ pub enum GovernmentEffectRef {
 pub struct ModifierDef {
     pub id: String,
     pub values: BTreeMap<ModifierKey, ModifierValue>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub power_values: Vec<PowerModifierValue>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -45,6 +45,7 @@ fn reform(id: &str) -> ReformDef {
         removed_effect: Vec::new(),
         post_removed_effect: Vec::new(),
         modifiers: Vec::new(),
+        power_values: Vec::new(),
         unsupported_modifiers: Vec::new(),
         ai: Default::default(),
         custom_attributes: Vec::new(),
@@ -72,6 +73,7 @@ fn conditional(allow: T) -> ReformConditional {
         custom_attributes: Vec::new(),
         government_abilities: Vec::new(),
         modifiers: Vec::new(),
+        power_values: Vec::new(),
         unsupported_modifiers: Vec::new(),
         states_general_mechanic: false,
         factions: Vec::new(),
@@ -251,6 +253,7 @@ fn rules() -> GovernmentRules {
                 (K::MaxAbsolutism, ModifierValue::Flat(Money::from(1))),
                 (K::Diplomats, ModifierValue::Flat(Money::from(1))),
             ],
+            power_values: Vec::new(),
             unsupported_modifiers: Vec::new(),
         },
     );
@@ -262,6 +265,7 @@ fn rules() -> GovernmentRules {
                 (K::MaxAbsolutism, ModifierValue::Flat(Money::from(5))),
                 (K::FreeLeaderPool, ModifierValue::Flat(Money::from(1))),
             ],
+            power_values: Vec::new(),
             unsupported_modifiers: Vec::new(),
         },
     );
@@ -2125,6 +2129,10 @@ fn government_runtime_triggers_resolve_flags_mechanics_and_unknown_under_not() {
                 declared_available: declared,
                 available,
                 unsupported_keys: Vec::new(),
+                powers: Vec::new(),
+                interactions: Vec::new(),
+                alert_icon_gfx: None,
+                alert_icon_index: None,
             },
         );
     }

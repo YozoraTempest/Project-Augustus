@@ -614,6 +614,7 @@ impl World {
                         ModifierKey::LocalUnrest,
                         crate::ModifierValue::Flat(rules.demote_local_unrest),
                     )]),
+                    power_values: Vec::new(),
                 },
             );
         self.culture_rules = rules.into();
