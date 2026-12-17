@@ -6,9 +6,10 @@
 use super::{DeclaredFlag, GovernmentRules};
 use crate::MonarchPowerKind;
 use crate::script::{
-    EffectStmt, EventDef, ModifierDef, ScopeKind, ScriptCatalog, TriggerExpr, WeightSpec,
+    EffectStmt, EventDef, FervorSelector, ModifierDef, ScopeKind, ScriptCatalog, TriggerExpr,
+    WeightSpec,
 };
-use crate::{ModifierKey, ModifierValue};
+use crate::{FaithResourceRules, ModifierKey, ModifierValue};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -376,6 +377,7 @@ struct SupportAnalyzer<'a> {
     modifiers: Option<&'a BTreeMap<String, ModifierDef>>,
     ambiguous_modifiers: Option<&'a BTreeSet<String>>,
     uncovered_power_keys: Option<&'a BTreeSet<String>>,
+    faith_rules: Option<&'a FaithResourceRules>,
     gaps: Vec<SupportGap>,
     keys: BTreeSet<String>,
     event_path: Vec<String>,
@@ -391,6 +393,7 @@ impl<'a> SupportAnalyzer<'a> {
             modifiers: None,
             ambiguous_modifiers: None,
             uncovered_power_keys: None,
+            faith_rules: None,
             gaps: Vec::new(),
             keys: BTreeSet::new(),
             event_path: Vec::new(),
@@ -405,11 +408,13 @@ impl<'a> SupportAnalyzer<'a> {
         modifiers: &'a BTreeMap<String, ModifierDef>,
         ambiguous_modifiers: &'a BTreeSet<String>,
         uncovered_power_keys: &'a BTreeSet<String>,
+        faith_rules: &'a FaithResourceRules,
     ) -> Self {
         let mut analyzer = Self::new(rules, events);
         analyzer.modifiers = Some(modifiers);
         analyzer.ambiguous_modifiers = Some(ambiguous_modifiers);
         analyzer.uncovered_power_keys = Some(uncovered_power_keys);
+        analyzer.faith_rules = Some(faith_rules);
         analyzer
     }
 
@@ -513,6 +518,20 @@ impl<'a> SupportAnalyzer<'a> {
                 mechanic_id,
                 power_id,
             } => self.check_power_reference(mechanic_id, power_id, path, category),
+            HasActiveFervor(FervorSelector::Focus(id)) => {
+                if self
+                    .faith_rules
+                    .is_some_and(|rules| !rules.foci.is_empty() && !rules.foci.contains_key(id))
+                {
+                    self.gap(
+                        SupportGapCode::UnknownReference,
+                        category,
+                        path,
+                        Some(format!("unknown_focus:{id}")),
+                    );
+                }
+            }
+            UsesFaithResource(_) | HasActiveFervor(_) | IsReformationCenter => {}
             _ => {}
         }
     }
@@ -586,6 +605,16 @@ impl<'a> SupportAnalyzer<'a> {
                 );
                 self.push_key(key.clone());
             }
+            InvalidFaithEffect(key) => {
+                self.gap(
+                    SupportGapCode::UnsupportedEffect,
+                    SupportCategory::Effect,
+                    path,
+                    Some(format!("invalid:{key}")),
+                );
+                self.push_key(key.clone());
+            }
+            AddFaithResource { .. } | ChangeReligion(_) | ChangeReligionScoped(_) => {}
             GovernmentPowerChange {
                 mechanic_id,
                 power_id,
@@ -1173,6 +1202,19 @@ fn analyze_interaction(
             );
         }
     }
+    if (interaction.cost_type.is_some() || interaction.cost.is_some())
+        && let Some(key) = interaction
+            .effect
+            .iter()
+            .find_map(EffectStmt::faith_deduction_key)
+    {
+        a.gap(
+            SupportGapCode::UnsupportedCost,
+            SupportCategory::Cost,
+            format!("{base}.effect"),
+            Some(format!("mixed_faith_cost:{key}")),
+        );
+    }
     if interaction.cooldown_token.is_none() && interaction.cooldown_years.unwrap_or(0) > 0 {
         let conflict = a.rules.mechanics.iter().any(|(mechanic_id, mechanic)| {
             mechanic_id != &def.id
@@ -1239,6 +1281,7 @@ struct SupportCatalog<'a> {
     modifiers: &'a BTreeMap<String, ModifierDef>,
     ambiguous_modifiers: &'a BTreeSet<String>,
     uncovered_power_keys: &'a BTreeSet<String>,
+    faith_rules: &'a FaithResourceRules,
 }
 
 fn analyzer_for<'a>(
@@ -1253,6 +1296,7 @@ fn analyzer_for<'a>(
             catalog.modifiers,
             catalog.ambiguous_modifiers,
             catalog.uncovered_power_keys,
+            catalog.faith_rules,
         ),
         None => SupportAnalyzer::new(rules, events),
     }
@@ -1432,6 +1476,7 @@ impl ScriptCatalog {
             modifiers: &self.modifiers,
             ambiguous_modifiers: &self.ambiguous_modifiers,
             uncovered_power_keys: &self.uncovered_power_modifier_keys,
+            faith_rules: &self.faith_rules,
         }
     }
 

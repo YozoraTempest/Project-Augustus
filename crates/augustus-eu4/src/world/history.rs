@@ -2401,7 +2401,10 @@ if = { limit = { has_country_flag = mystery } add_piety = 0.25 }
         let current_after = host
             .fingerprint(&continued_current.world, &current_sim)
             .unwrap();
-        assert_eq!(legacy_after.diff_domains(&current_after), ["countries"]);
+        assert_eq!(
+            legacy_after.diff_domains(&current_after),
+            ["countries", "military"]
+        );
         assert!(
             continued_legacy
                 .world

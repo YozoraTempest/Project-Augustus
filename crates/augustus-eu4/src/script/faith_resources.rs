@@ -3002,6 +3002,7 @@ fn inspect_effects(
                     );
                 }
             }
+            ChangeReligionScoped(_) | AddFaithResource { .. } => {}
             ScheduleEvent { id, .. } => {
                 let resolved = catalog.events.contains_key(id);
                 references.push(FaithReferenceRecord {
@@ -3025,7 +3026,8 @@ fn inspect_effects(
             Unsupported
             | UnsupportedNamed(_)
             | UnsupportedGovernment(_)
-            | InvalidGovernmentEffect(_) => {
+            | InvalidGovernmentEffect(_)
+            | InvalidFaithEffect(_) => {
                 let mut keys = Vec::new();
                 effect.unsupported_writes(&mut keys);
                 for key in keys {

@@ -1303,8 +1303,29 @@ fn formation_reporter(world: &World) -> Vec<(String, Vec<u32>)> {
 
 #[test]
 fn colonial_nation_forms_on_fifth_city_and_absorbs_subsequent_colonies() {
+    use augustus_core::{FaithHistoryOp, FaithResourceKind};
     let start = day(1500, 1, 1);
-    let mut world = colonial_world(1);
+    let mut world = colonial_world(1).with_script_catalog(faith_piety_catalog());
+    let issues = world
+        .install_opening_faith_history(
+            "AAA",
+            &[
+                FaithHistoryOp::SetReligion("catholic".into()),
+                FaithHistoryOp::Adjust {
+                    kind: FaithResourceKind::Piety,
+                    delta_micro: 250_000,
+                },
+            ],
+        )
+        .unwrap();
+    assert!(issues.is_empty(), "{issues:?}");
+    assert_eq!(
+        world
+            .faith_resource("AAA", FaithResourceKind::Piety)
+            .unwrap()
+            .value_micro,
+        250_000
+    );
     world
         .execute(
             Command::StartRecruitment {
@@ -1405,6 +1426,16 @@ fn colonial_nation_forms_on_fifth_city_and_absorbs_subsequent_colonies() {
     assert_eq!(colony.capital, Some(11));
     assert_eq!(colony.primary_culture.as_deref(), Some("aaa_culture"));
     assert_eq!(colony.religion.as_deref(), Some("catholic"));
+    // 动态殖民领只继承国教，不复制宗主私有余额、焦点或修订号。
+    assert!(colony.faith_resources().is_empty());
+    assert_eq!(world.faith_resources("C00").unwrap().revision(), 0);
+    assert_eq!(
+        world
+            .faith_resource("AAA", FaithResourceKind::Piety)
+            .unwrap()
+            .value_micro,
+        250_000
+    );
     assert_eq!(
         (colony.adm_tech, colony.dip_tech, colony.mil_tech),
         (Some(2), Some(3), Some(4))
@@ -2149,4 +2180,143 @@ fn colonial_nation_government_initializes_only_from_a_unique_colonial_candidate(
         "government.colonial_government_missing"
     );
     assert_eq!(missing.government_invariant_violations(), Vec::new());
+}
+
+fn faith_piety_catalog() -> augustus_core::script::ScriptCatalog {
+    use augustus_core::{FaithFeatures, FaithResourceKind, FaithResourceRules, FaithSwitchState};
+    let mut features = FaithFeatures {
+        religion: "catholic".into(),
+        group: "christian".into(),
+        ..Default::default()
+    };
+    features
+        .switches
+        .insert(FaithResourceKind::Piety, FaithSwitchState::Yes);
+    let mut rules = FaithResourceRules::default();
+    rules.features.insert("catholic".into(), features);
+    augustus_core::script::ScriptCatalog {
+        faith_rules: rules,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn annexation_clears_landless_subject_faith_state_and_keeps_overlord() {
+    use augustus_core::{FaithHistoryOp, FaithResourceKind};
+
+    let start = day(1500, 1, 1);
+    let established = day(1485, 1, 1);
+    let mut religions = ReligionRules::default();
+    religions.faiths.insert(
+        "catholic".into(),
+        Faith {
+            group: "christian".into(),
+            ..Default::default()
+        },
+    );
+    let mut world = annexation_world((2, 2, 2), established, 115_000, 5)
+        .with_religion_rules(religions)
+        .with_age_rules(common::age_rules(), start)
+        .with_script_catalog(faith_piety_catalog());
+    for tag in ["AAA", "BBB"] {
+        let issues = world
+            .install_opening_faith_history(
+                tag,
+                &[
+                    FaithHistoryOp::SetReligion("catholic".into()),
+                    FaithHistoryOp::Adjust {
+                        kind: FaithResourceKind::Piety,
+                        delta_micro: 250_000,
+                    },
+                ],
+            )
+            .unwrap();
+        assert!(issues.is_empty(), "{tag}: {issues:?}");
+        let view = world.faith_resource(tag, FaithResourceKind::Piety).unwrap();
+        assert_eq!(view.value_micro, 250_000);
+        assert_eq!(view.revision, 0);
+    }
+    world
+        .execute(
+            Command::StartAnnexation {
+                actor: "AAA".into(),
+                target: "BBB".into(),
+            },
+            start,
+        )
+        .unwrap();
+    let mut simulation = Simulation::new(start);
+    simulation.advance_days(&mut world, 130, None);
+    assert!(world.diplomacy().annexations().is_empty());
+    assert!(world.owned_land_provinces("BBB").next().is_none());
+    // 失地后清空余额与焦点并保留递增后的修订号；宗主余额不受影响。
+    let subject = world.faith_resources("BBB").unwrap().clone();
+    assert!(!subject.has_content());
+    assert!(subject.balance().is_none());
+    assert!(subject.active_foci().is_empty());
+    assert!(subject.revision() >= 1, "{subject:?}");
+    let overlord = world
+        .faith_resource("AAA", FaithResourceKind::Piety)
+        .unwrap();
+    assert_eq!(overlord.value_micro, 250_000);
+    assert_eq!(overlord.revision, 0);
+}
+
+#[test]
+fn province_transfer_clears_faith_only_when_owner_becomes_landless() {
+    use augustus_core::{FaithHistoryOp, FaithResourceKind};
+
+    let start = day(1500, 1, 1);
+    let established = day(1485, 1, 1);
+    let mut religions = ReligionRules::default();
+    religions.faiths.insert(
+        "catholic".into(),
+        Faith {
+            group: "christian".into(),
+            ..Default::default()
+        },
+    );
+    let mut world = annexation_world((2, 2, 2), established, 115_000, 5)
+        .with_religion_rules(religions)
+        .with_age_rules(common::age_rules(), start)
+        .with_script_catalog(faith_piety_catalog());
+    let issues = world
+        .install_opening_faith_history(
+            "BBB",
+            &[
+                FaithHistoryOp::SetReligion("catholic".into()),
+                FaithHistoryOp::Adjust {
+                    kind: FaithResourceKind::Piety,
+                    delta_micro: 250_000,
+                },
+            ],
+        )
+        .unwrap();
+    assert!(issues.is_empty(), "{issues:?}");
+    let mut simulation = Simulation::new(start);
+    for (index, province) in [2u32, 3, 5].into_iter().enumerate() {
+        apply_debug(
+            &mut world,
+            &mut simulation,
+            augustus_core::debug::DebugCommand::OwnProvince {
+                province,
+                country: Some("AAA".into()),
+                with_core: true,
+            },
+        );
+        let state = world.faith_resources("BBB").unwrap();
+        if index < 2 {
+            // 仍保有其他领土时保留余额；跨同一笔让地先失后得按最终有地判定。
+            assert_eq!(
+                state.balance().map(augustus_core::FaithBalance::micro),
+                Some(250_000)
+            );
+            assert_eq!(state.revision(), 0);
+        } else {
+            assert!(!state.has_content());
+            assert!(state.balance().is_none());
+            assert!(state.revision() >= 1);
+        }
+    }
+    assert!(world.owned_land_provinces("BBB").next().is_none());
 }

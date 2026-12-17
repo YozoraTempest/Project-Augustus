@@ -10,13 +10,283 @@ use crate::{
     MechanicError, PowerChange, PowerChangeOutcome, PowerEdge, World,
 };
 use crate::{InteractionExpectation, InteractionPaymentExpectation};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const MAX_EFFECT_STEPS: usize = 4096;
 const PULSE_DAYS: i32 = 20;
 const SCALE: u64 = 1_000_000;
 const LN2_MILLIONTHS: u64 = 693_147;
 type Result<T = ()> = std::result::Result<T, ScriptError>;
+
+fn faith_support_error(code: ScriptSupportCode) -> ScriptError {
+    use ScriptSupportCode::*;
+    ScriptError::Faith(match code {
+        UnsupportedTrigger | UnknownTriggerReference => crate::FaithBlock::UnknownCondition,
+        UnknownFocus => crate::FaithBlock::UnknownFocus,
+        InvalidFaithEffect | UnsupportedReligionTarget => crate::FaithBlock::InvalidValue,
+        _ => crate::FaithBlock::UnsupportedEffect,
+    })
+}
+
+fn effects_have_faith_lexeme(effects: &[EffectStmt]) -> bool {
+    effects.iter().any(EffectStmt::references_faith_lexeme)
+}
+
+fn effect_trees_have_cross_country_faith_batch(effects: &[EffectStmt]) -> bool {
+    fn walk(effect: &EffectStmt) -> bool {
+        use EffectStmt::*;
+        match effect {
+            Scope(_, body) => body.iter().any(walk),
+            If {
+                branches,
+                otherwise,
+            } => {
+                branches.iter().any(|(_, body)| body.iter().any(walk)) || otherwise.iter().any(walk)
+            }
+            Random { body, .. } => body.iter().any(walk),
+            RandomList(items) => items.iter().any(|(_, body)| body.iter().any(walk)),
+            GeoEffect { body, .. }
+            | EveryProvince { body, .. }
+            | EveryOwnedProvince { body, .. }
+            | RandomOwnedProvince { body, .. }
+            | EveryCountry { body, .. }
+            | RandomCountry { body, .. }
+            | EveryNeighborCountry { body, .. }
+            | EveryNeighborProvince { body, .. }
+            | EverySubjectCountry { body, .. }
+            | EveryElector { body, .. } => effects_have_faith_lexeme(body) || body.iter().any(walk),
+            _ => false,
+        }
+    }
+    effects.iter().any(walk)
+}
+
+fn linear_faith_effect(effect: &EffectStmt) -> bool {
+    use EffectStmt::*;
+    match effect {
+        AddFaithResource { .. }
+        | ChangeReligion(_)
+        | ChangeReligionScoped(_)
+        | InvalidFaithEffect(_) => true,
+        Scope(_, body) => body.iter().all(linear_faith_effect),
+        If { .. }
+        | Random { .. }
+        | RandomList(_)
+        | GeoEffect { .. }
+        | EveryProvince { .. }
+        | EveryOwnedProvince { .. }
+        | RandomOwnedProvince { .. }
+        | EveryCountry { .. }
+        | RandomCountry { .. }
+        | EveryNeighborCountry { .. }
+        | EveryNeighborProvince { .. }
+        | EverySubjectCountry { .. }
+        | EveryElector { .. }
+        | SaveEventTargetAs(_)
+        | SaveGlobalEventTargetAs(_)
+        | ClearGlobalEventTarget(_) => false,
+        _ => !effect.references_faith_lexeme(),
+    }
+}
+
+struct FaithPreflightSim<'a> {
+    world: &'a World,
+    religion: BTreeMap<String, String>,
+    reset: BTreeSet<String>,
+    province_religion: BTreeMap<u32, String>,
+}
+
+impl<'a> FaithPreflightSim<'a> {
+    fn new(world: &'a World) -> Self {
+        Self {
+            world,
+            religion: BTreeMap::new(),
+            reset: BTreeSet::new(),
+            province_religion: BTreeMap::new(),
+        }
+    }
+
+    fn effective_religion(&self, tag: &str) -> Option<String> {
+        if let Some(religion) = self.religion.get(tag) {
+            Some(religion.clone())
+        } else {
+            self.world.country(tag)?.religion.clone()
+        }
+    }
+
+    fn effective_province_religion(&self, id: u32) -> Option<String> {
+        if let Some(religion) = self.province_religion.get(&id) {
+            Some(religion.clone())
+        } else {
+            self.world.province(id)?.religion.clone()
+        }
+    }
+
+    fn check_resource(&self, tag: &str, kind: crate::FaithResourceKind) -> Result {
+        if self.world.country(tag).is_none() {
+            return Err(crate::FaithBlock::InvalidScope.into());
+        }
+        if self.religion.contains_key(tag) || self.reset.contains(tag) {
+            let religion = self
+                .effective_religion(tag)
+                .filter(|religion| !religion.is_empty())
+                .ok_or(crate::FaithBlock::Inactive)?;
+            self.world
+                .check_faith_resource_for_religion(tag, &religion, kind)?;
+        } else {
+            self.world.faith_resource(tag, kind)?;
+        }
+        Ok(())
+    }
+
+    fn apply_religion(&mut self, c: &ScopeContext, target: &str) -> Result {
+        match &c.current {
+            ScopeTarget::Country(tag) => {
+                if self.world.country(tag).is_none() {
+                    return Err(crate::FaithBlock::InvalidScope.into());
+                }
+                if self.effective_religion(tag).as_deref() != Some(target) {
+                    self.religion.insert(tag.clone(), target.to_owned());
+                    self.reset.insert(tag.clone());
+                }
+            }
+            ScopeTarget::Province(id) => {
+                let Some(province) = self.world.province(*id) else {
+                    return Err(crate::FaithBlock::InvalidScope.into());
+                };
+                if province.kind != crate::ProvinceKind::Land {
+                    return Err(crate::FaithBlock::InvalidScope.into());
+                }
+                self.province_religion.insert(*id, target.to_owned());
+            }
+        }
+        Ok(())
+    }
+
+    fn simulate(&mut self, c: &mut ScopeContext, effects: &[EffectStmt], depth: u8) -> Result {
+        if depth > MAX_SCOPE_DEPTH {
+            return Err(ScriptError::StepLimit);
+        }
+        for effect in effects {
+            match effect {
+                EffectStmt::AddFaithResource { kind, .. } => {
+                    let tag = c.current.country().ok_or(crate::FaithBlock::InvalidScope)?;
+                    self.check_resource(tag, *kind)?;
+                }
+                EffectStmt::ChangeReligion(target) => {
+                    self.world.validate_script_religion_target(target)?;
+                    self.apply_religion(c, target)?;
+                }
+                EffectStmt::ChangeReligionScoped(reference) => {
+                    let target = c
+                        .resolve(self.world, reference)
+                        .ok_or(crate::FaithBlock::InvalidScope)?;
+                    let religion = match target {
+                        ScopeTarget::Country(tag) => self.effective_religion(&tag),
+                        ScopeTarget::Province(id) => self.effective_province_religion(id),
+                    }
+                    .filter(|religion| !religion.is_empty())
+                    .ok_or(crate::FaithBlock::InvalidValue)?;
+                    self.world.validate_script_religion_target(&religion)?;
+                    self.apply_religion(c, &religion)?;
+                }
+                EffectStmt::InvalidFaithEffect(_) => {
+                    return Err(crate::FaithBlock::InvalidValue.into());
+                }
+                EffectStmt::Scope(reference, body) => match c.resolve(self.world, reference) {
+                    Some(target) => {
+                        let mut child = c.enter(target).ok_or(ScriptError::StepLimit)?;
+                        self.simulate(&mut child, body, depth + 1)?;
+                        c.event_targets = child.event_targets;
+                    }
+                    None if body.iter().any(EffectStmt::references_faith_lexeme) => {
+                        return Err(crate::FaithBlock::InvalidScope.into());
+                    }
+                    None => {}
+                },
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+fn faith_preflight_effects(
+    world: &World,
+    catalog: &ScriptCatalog,
+    date: GameDate,
+    humans: Option<&[&str]>,
+    context: &ScopeContext,
+    slices: &[&[EffectStmt]],
+) -> Result {
+    let mut any_faith = false;
+    for slice in slices {
+        let audit = catalog.audit_effects(slice);
+        if let Some(code) = audit.first_block() {
+            return Err(faith_support_error(code));
+        }
+        any_faith |= effects_have_faith_lexeme(slice);
+    }
+    if !any_faith {
+        return Ok(());
+    }
+    if slices
+        .iter()
+        .any(|slice| effect_trees_have_cross_country_faith_batch(slice))
+    {
+        return Err(ScriptError::Faith(crate::FaithBlock::UnsupportedEffect));
+    }
+    if slices
+        .iter()
+        .all(|slice| slice.iter().all(linear_faith_effect))
+    {
+        let mut simulation = FaithPreflightSim::new(world);
+        let mut scope = context.clone();
+        for slice in slices {
+            simulation.simulate(&mut scope, slice, 0)?;
+        }
+        return Ok(());
+    }
+    // 复合控制流与有序切域在候选世界试跑，丢弃全部副作用与随机进度。
+    let mut candidate = world.clone();
+    let mut scope = context.clone();
+    let mut runner = Runner {
+        world: &mut candidate,
+        date,
+        humans,
+        sink: None,
+        remaining: MAX_EFFECT_STEPS,
+        income: IncomeCache::default(),
+        cache: None,
+        government_removal_stack: Vec::new(),
+        government_action_executed: false,
+        unsupported_government_action: false,
+        mechanic_endpoint_stack: Vec::new(),
+        preflight_mode: true,
+        faith_strict: true,
+    };
+    for slice in slices {
+        runner.run(&mut scope, slice, 0)?;
+    }
+    Ok(())
+}
+
+fn trigger_support_failure(
+    trigger: &TriggerExpr,
+    gaps: &[ScriptSupportGap],
+) -> Option<ScriptError> {
+    if trigger.support_status() != TriggerSupport::Clean
+        || gaps.iter().any(|gap| gap.code.is_blocking())
+    {
+        let code = gaps
+            .iter()
+            .find(|gap| gap.code.is_blocking())
+            .map(|gap| gap.code)
+            .unwrap_or(ScriptSupportCode::UnsupportedTrigger);
+        return Some(faith_support_error(code));
+    }
+    None
+}
 
 fn context(province: Option<u32>, tag: &str, from: Option<&str>) -> ScopeContext {
     let mut c = ScopeContext::new(
@@ -42,9 +312,24 @@ impl PendingEvent {
 
 impl Evaluator<'_> {
     pub fn decision_status(&self, t: &str, d: &DecisionDef) -> (bool, bool) {
+        let catalog = &self.world.script_catalog;
         let c = ScopeContext::country(t);
         let visible = self.world.country(t).is_some() && self.eval_bool(&c, &d.potential);
-        let executable = government_tree_preflight(&self.world.script_catalog, &d.effect).is_ok();
+        let mut executable = government_tree_preflight(catalog, &d.effect).is_ok();
+        if executable && d.references_faith_lexeme() {
+            executable = catalog
+                .audit_decision(&d.id)
+                .is_some_and(|audit| audit.is_supported())
+                && faith_preflight_effects(
+                    self.world,
+                    catalog,
+                    self.date,
+                    self.humans,
+                    &c,
+                    &[d.effect.as_slice()],
+                )
+                .is_ok();
+        }
         (
             visible,
             visible && self.eval_bool(&c, &d.allow) && executable,
@@ -52,18 +337,50 @@ impl Evaluator<'_> {
     }
 
     pub fn legal_options(&self, p: &PendingEvent) -> Vec<usize> {
-        let Some(def) = self.world.script_catalog.events.get(&p.event_id) else {
+        let catalog = &self.world.script_catalog;
+        let Some(def) = catalog.events.get(&p.event_id) else {
             return vec![];
         };
         let c = p.context();
-        let after_ok = government_tree_preflight(&self.world.script_catalog, &def.after).is_ok();
+        if def.references_faith_lexeme() {
+            let Some(audit) = catalog.audit_event(&p.event_id) else {
+                return vec![];
+            };
+            if !audit.immediate.is_supported() || !audit.after.is_supported() {
+                return vec![];
+            }
+            let mut legal = Vec::new();
+            for (i, option) in def.options.iter().enumerate() {
+                let Some(option_audit) = audit.options.get(i) else {
+                    continue;
+                };
+                if !option_audit.executable() || !self.eval_bool(&c, &option.trigger) {
+                    continue;
+                }
+                if faith_preflight_effects(
+                    self.world,
+                    catalog,
+                    self.date,
+                    self.humans,
+                    &c,
+                    &[option.effect.as_slice(), def.after.as_slice()],
+                )
+                .is_err()
+                {
+                    continue;
+                }
+                legal.push(i);
+            }
+            return legal;
+        }
+        let after_ok = government_tree_preflight(catalog, &def.after).is_ok();
         def.options
             .iter()
             .enumerate()
             .filter_map(|(i, o)| {
                 (self.eval_bool(&c, &o.trigger)
                     && after_ok
-                    && government_tree_preflight(&self.world.script_catalog, &o.effect).is_ok())
+                    && government_tree_preflight(catalog, &o.effect).is_ok())
                 .then_some(i)
             })
             .collect()
@@ -86,7 +403,22 @@ impl Evaluator<'_> {
         }
         let c = context(province, tag, Some(actor));
         let visible = self.eval_bool(&c, &def.visible);
-        let enabled = visible && self.eval_bool(&c, &def.enabled);
+        let mut enabled = visible && self.eval_bool(&c, &def.enabled);
+        if enabled && def.references_faith_lexeme() {
+            let catalog = &self.world.script_catalog;
+            enabled = catalog
+                .audit_custom_gui(&def.widget_name)
+                .is_some_and(|audit| audit.is_supported())
+                && faith_preflight_effects(
+                    self.world,
+                    catalog,
+                    self.date,
+                    self.humans,
+                    &c,
+                    &[def.effect.as_slice()],
+                )
+                .is_ok();
+        }
         Ok((c, visible, enabled))
     }
 }
@@ -171,6 +503,8 @@ fn preflight_effect(catalog: &ScriptCatalog, effect: &EffectStmt) -> Result {
         }
         UnsupportedGovernment(_) => Err(crate::GovernmentReformBlock::CompanionUnsupported.into()),
         InvalidGovernmentEffect(_) => Err(crate::GovernmentReformBlock::InvalidEffect.into()),
+        InvalidFaithEffect(_) => Err(crate::FaithBlock::InvalidValue.into()),
+        AddFaithResource { .. } | ChangeReligion(_) | ChangeReligionScoped(_) => Ok(()),
         Unsupported => Err(crate::GovernmentReformBlock::CompanionUnsupported.into()),
         UnsupportedNamed(_) => Err(crate::GovernmentReformBlock::CompanionUnsupported.into()),
         Scope(_, body) => {
@@ -247,6 +581,12 @@ pub(crate) fn interaction_effects_preflight(
     catalog: &ScriptCatalog,
     effects: &[EffectStmt],
 ) -> Result {
+    if effects_have_faith_lexeme(effects) {
+        let audit = catalog.audit_effects(effects);
+        if let Some(code) = audit.first_block() {
+            return Err(faith_support_error(code));
+        }
+    }
     fn walk(
         catalog: &ScriptCatalog,
         effect: &EffectStmt,
@@ -404,6 +744,8 @@ struct Runner<'a> {
     government_action_executed: bool,
     unsupported_government_action: bool,
     mechanic_endpoint_stack: Vec<(String, String, String, PowerEdge)>,
+    preflight_mode: bool,
+    faith_strict: bool,
 }
 
 impl Runner<'_> {
@@ -428,20 +770,25 @@ impl Runner<'_> {
     fn attempt(&mut self, action: impl FnOnce(&mut Runner<'_>) -> Result) -> Result {
         let mut next = self.world.clone();
         let mut staged = EventSink::for_commit();
-        let mut runner = Runner {
-            world: &mut next,
-            date: self.date,
-            humans: self.humans,
-            sink: Some(&mut staged),
-            remaining: MAX_EFFECT_STEPS,
-            income: IncomeCache::default(),
-            cache: None,
-            government_removal_stack: Vec::new(),
-            government_action_executed: false,
-            unsupported_government_action: false,
-            mechanic_endpoint_stack: Vec::new(),
-        };
-        action(&mut runner)?;
+        {
+            let mut runner = Runner {
+                world: &mut next,
+                date: self.date,
+                humans: self.humans,
+                sink: Some(&mut staged),
+                remaining: MAX_EFFECT_STEPS,
+                income: IncomeCache::default(),
+                cache: None,
+                government_removal_stack: Vec::new(),
+                government_action_executed: false,
+                unsupported_government_action: false,
+                mechanic_endpoint_stack: Vec::new(),
+                preflight_mode: false,
+                faith_strict: false,
+            };
+            action(&mut runner)?;
+            runner.reconcile_faith_gates();
+        }
         *self.world = next;
         self.income = IncomeCache::default();
         if let Some(cache) = &mut self.cache {
@@ -451,6 +798,18 @@ impl Runner<'_> {
             self.emit(event.kind)
         }
         Ok(())
+    }
+
+    fn reconcile_faith_gates(&mut self) -> bool {
+        let changed = self.world.reconcile_active_faith_focus_gates(
+            self.date,
+            self.humans,
+            self.sink.as_deref_mut(),
+        );
+        if changed {
+            self.clear_script_caches();
+        }
+        changed
     }
 
     fn step(&mut self) -> Result {
@@ -1017,6 +1376,21 @@ impl Runner<'_> {
                 _ => ScriptError::Mechanic(MechanicBlock::UnsupportedEffect),
             },
         )?;
+        let faith_interaction = effects_have_faith_lexeme(&interaction.effect);
+        if faith_interaction {
+            faith_preflight_effects(
+                &*self.world,
+                &catalog,
+                self.date,
+                self.humans,
+                &ScopeContext::country(country),
+                &[interaction.effect.as_slice()],
+            )
+            .map_err(|error| match error {
+                ScriptError::Mechanic(_) => error,
+                _ => ScriptError::Mechanic(MechanicBlock::UnsupportedEffect),
+            })?;
+        }
         let payment_edge = match &current.payment {
             InteractionPaymentExpectation::Power {
                 power_id,
@@ -1060,6 +1434,9 @@ impl Runner<'_> {
             self.run_mechanic_endpoint(country, mechanic_id, &power_id, edge, 0)?;
         }
         let mut c = ScopeContext::country(country);
+        if faith_interaction {
+            self.faith_strict = true;
+        }
         self.run(&mut c, &interaction.effect, 0)?;
         if self.world.change_log.revision <= effect_revision {
             return Err(MechanicError::NoObservableEffect {
@@ -1198,7 +1575,13 @@ impl Runner<'_> {
             return Err(ScriptError::StepLimit);
         }
         government_tree_preflight(&self.world.script_catalog, body)?;
+        let faith_relevant = self.faith_strict || effects_have_faith_lexeme(body);
+        if !self.preflight_mode && faith_relevant {
+            let catalog = self.world.script_catalog.clone();
+            faith_preflight_effects(self.world, &catalog, self.date, self.humans, c, &[body])?;
+        }
         let strict_government = effects_have_government_write(body);
+        let strict_faith = faith_relevant;
         for stmt in body {
             self.step()?;
             match stmt {
@@ -1346,6 +1729,7 @@ impl Runner<'_> {
                         c,
                         &SetCountryFlag("auto_complete_estate_agenda_all".into()),
                         self.date,
+                        self.sink.as_deref_mut(),
                     )?;
                 }
 
@@ -1582,10 +1966,16 @@ impl Runner<'_> {
                         );
                     }
                 }
-                Unsupported => {}
+                Unsupported => {
+                    if strict_faith {
+                        return Err(crate::FaithBlock::UnsupportedEffect.into());
+                    }
+                }
                 Scope(r, body) => {
                     if let Some(t) = c.resolve(self.world, r) {
                         self.run_in_scope(c, t, body, depth)?
+                    } else if strict_faith && body.iter().any(EffectStmt::references_faith_lexeme) {
+                        return Err(crate::FaithBlock::InvalidScope.into());
                     }
                 }
                 If {
@@ -1605,6 +1995,9 @@ impl Runner<'_> {
                                     MechanicBlock::UnsupportedTrigger,
                                 ));
                             }
+                            TriBool::Unknown if strict_faith => {
+                                return Err(crate::FaithBlock::UnknownCondition.into());
+                            }
                             TriBool::Unknown => {}
                         }
                     }
@@ -1617,6 +2010,15 @@ impl Runner<'_> {
                     }
                 }
                 RandomList(items) => {
+                    if strict_faith {
+                        for (weight, _) in items {
+                            for factor in &weight.modifiers {
+                                if self.eval().eval_tri(c, &factor.trigger) == TriBool::Unknown {
+                                    return Err(crate::FaithBlock::UnknownCondition.into());
+                                }
+                            }
+                        }
+                    }
                     let weights: Vec<_> = items
                         .iter()
                         .map(|(w, _)| self.eval().eval_weight_milli(c, w))
@@ -1702,6 +2104,9 @@ impl Runner<'_> {
                                 return Err(ScriptError::Mechanic(
                                     MechanicBlock::UnsupportedTrigger,
                                 ));
+                            }
+                            TriBool::Unknown if strict_faith => {
+                                return Err(crate::FaithBlock::UnknownCondition.into());
                             }
                             TriBool::Unknown => {}
                         }
@@ -1851,7 +2256,14 @@ impl Runner<'_> {
                         crate::GovernmentReformBlock::InvalidEffect,
                     ));
                 }
-                UnsupportedNamed(_) => {}
+                InvalidFaithEffect(_) => {
+                    return Err(crate::FaithBlock::InvalidValue.into());
+                }
+                UnsupportedNamed(_) => {
+                    if strict_faith {
+                        return Err(crate::FaithBlock::UnsupportedEffect.into());
+                    }
+                }
                 UnsupportedGovernment(_) => {
                     if self.government_action_executed {
                         return Err(ScriptError::from(
@@ -1861,7 +2273,8 @@ impl Runner<'_> {
                     self.unsupported_government_action = true;
                 }
                 _ => {
-                    self.world.script_change(c, stmt, self.date)?;
+                    self.world
+                        .script_change(c, stmt, self.date, self.sink.as_deref_mut())?;
                     // The next branch can observe this effect's changes.
                     self.income = IncomeCache::default();
                 }
@@ -1871,6 +2284,7 @@ impl Runner<'_> {
     }
 
     fn enact(&mut self, t: &str, d: &DecisionDef) -> Result {
+        let catalog = self.world.script_catalog.clone();
         let visible = self.world.country(t).is_some()
             && self
                 .eval()
@@ -1879,7 +2293,32 @@ impl Runner<'_> {
         if !allowed {
             return Err(ScriptError::Unavailable);
         }
-        government_tree_preflight(&self.world.script_catalog, &d.effect)?;
+        if d.references_faith_lexeme() {
+            let audit = catalog
+                .audit_decision(&d.id)
+                .ok_or(ScriptError::Unavailable)?;
+            if !audit.is_supported() {
+                let code = audit
+                    .potential_gaps
+                    .iter()
+                    .chain(audit.allow_gaps.iter())
+                    .chain(audit.effect.gaps.iter())
+                    .find(|gap| gap.code.is_blocking())
+                    .map(|gap| gap.code)
+                    .unwrap_or(ScriptSupportCode::UnsupportedTrigger);
+                return Err(faith_support_error(code));
+            }
+            faith_preflight_effects(
+                self.world,
+                &catalog,
+                self.date,
+                self.humans,
+                &ScopeContext::country(t),
+                &[d.effect.as_slice()],
+            )?;
+            self.faith_strict = true;
+        }
+        government_tree_preflight(&catalog, &d.effect)?;
         self.run(&mut ScopeContext::country(t), &d.effect, 0)?;
         self.world
             .script_state
@@ -1912,11 +2351,57 @@ impl Runner<'_> {
         }
         let mut c = context(province, tag, from);
         c.event_targets = event_targets;
+        let relevant = d.references_faith_lexeme();
+        let catalog = self.world.script_catalog.clone();
+        let audit = if relevant {
+            catalog.audit_event(&d.id)
+        } else {
+            None
+        };
         if !force
             && (!self.eval().eval_bool(&c, &d.trigger)
                 || self.world.script_state.fired_unique_events.contains(&d.id))
         {
             return Ok(());
+        }
+        if relevant {
+            let Some(audit) = audit else {
+                return Err(ScriptError::UnknownEvent);
+            };
+            if !force && let Some(error) = trigger_support_failure(&d.trigger, &audit.trigger_gaps)
+            {
+                return Err(error);
+            }
+            if !force && !audit.trigger_clean() {
+                return Err(faith_support_error(ScriptSupportCode::UnsupportedTrigger));
+            }
+            if !audit.immediate.is_supported() {
+                return Err(faith_support_error(
+                    audit
+                        .immediate
+                        .first_block()
+                        .unwrap_or(ScriptSupportCode::UnsupportedEffect),
+                ));
+            }
+            if !audit.after.is_supported() {
+                return Err(faith_support_error(
+                    audit
+                        .after
+                        .first_block()
+                        .unwrap_or(ScriptSupportCode::UnsupportedEffect),
+                ));
+            }
+            if !audit.options.is_empty() && !audit.has_executable_option() {
+                let code = audit
+                    .options
+                    .iter()
+                    .flat_map(|option| option.effect.gaps.iter().chain(option.trigger_gaps.iter()))
+                    .find(|gap| gap.code.is_blocking())
+                    .map(|gap| gap.code)
+                    .unwrap_or(ScriptSupportCode::UnsupportedTrigger);
+                return Err(faith_support_error(code));
+            }
+            self.faith_strict = true;
         }
         let auto_resolve_on = self
             .date
@@ -1949,14 +2434,25 @@ impl Runner<'_> {
         if d.options.is_empty() {
             return self.run(&mut c, &d.after, 0);
         }
+        let legal = self.eval().legal_options(&p);
         if d.hidden {
-            if let Some(&i) = self.eval().legal_options(&p).first() {
+            if let Some(&i) = legal.first() {
                 return self.choose(&p, d, i);
+            }
+            if relevant {
+                return Err(crate::FaithBlock::ConditionFailed.into());
             }
             return self.run(&mut c, &d.after, 0);
         }
+        if relevant {
+            if legal.is_empty() {
+                return Err(crate::FaithBlock::ConditionFailed.into());
+            }
+            self.world.script_state.pending_events.push(p);
+            return Ok(());
+        }
         let context = p.context();
-        let only_unexecutable_options = self.eval().legal_options(&p).is_empty()
+        let only_unexecutable_options = legal.is_empty()
             && d.options.iter().any(|option| {
                 self.eval().eval_bool(&context, &option.trigger)
                     && (government_tree_preflight(&self.world.script_catalog, &option.effect)
@@ -1981,6 +2477,9 @@ impl Runner<'_> {
 
     fn choose(&mut self, p: &PendingEvent, d: &EventDef, index: usize) -> Result {
         let mut c = p.context();
+        if d.references_faith_lexeme() {
+            self.faith_strict = true;
+        }
         self.run(&mut c, &d.options[index].effect, 0)?;
         self.run(&mut c, &d.after, 0)?;
         self.world.change_log.country(D::SCRIPT, &p.target_country);
@@ -2004,6 +2503,7 @@ impl Runner<'_> {
         let p = self.world.script_state.pending_events[pos].clone();
         let catalog = self.world.script_catalog.clone();
         let d = &catalog.events[&p.event_id];
+        let relevant = d.references_faith_lexeme();
         let legal = self.eval().legal_options(&p);
         let index = if let Some(i) = requested {
             if !legal.contains(&i) {
@@ -2013,6 +2513,9 @@ impl Runner<'_> {
         } else if legal.is_empty() {
             self.world.script_state.pending_events.remove(pos);
             self.world.change_log.country(D::SCRIPT, t);
+            if relevant {
+                return Ok(());
+            }
             return self.run(&mut p.context(), &d.after, 0);
         } else if self.eval().is_ai(t) {
             let weights: Vec<_> = legal
@@ -2258,6 +2761,8 @@ impl World {
             government_action_executed: false,
             unsupported_government_action: false,
             mechanic_endpoint_stack: Vec::new(),
+            preflight_mode: false,
+            faith_strict: false,
         }
         .day(monthly)
     }
@@ -2287,6 +2792,8 @@ impl World {
             government_action_executed: false,
             unsupported_government_action: false,
             mechanic_endpoint_stack: Vec::new(),
+            preflight_mode: false,
+            faith_strict: false,
         }
         .attempt(|r| {
             prepare(r.world);
@@ -2332,6 +2839,8 @@ impl World {
             government_action_executed: false,
             unsupported_government_action: false,
             mechanic_endpoint_stack: Vec::new(),
+            preflight_mode: false,
+            faith_strict: false,
         }
         .attempt(|r| r.fire(def, tag, None, None, Default::default(), false));
     }
@@ -2355,6 +2864,8 @@ impl World {
             government_action_executed: false,
             unsupported_government_action: false,
             mechanic_endpoint_stack: Vec::new(),
+            preflight_mode: false,
+            faith_strict: false,
         }
         .attempt(|r| r.run(&mut context, effects, 0));
     }
@@ -2379,6 +2890,8 @@ impl World {
             government_action_executed: false,
             unsupported_government_action: false,
             mechanic_endpoint_stack: Vec::new(),
+            preflight_mode: false,
+            faith_strict: false,
         }
         .attempt(|r| r.fire(def, tag, province, None, Default::default(), true))
     }
@@ -2406,6 +2919,8 @@ impl World {
             government_action_executed: false,
             unsupported_government_action: false,
             mechanic_endpoint_stack: Vec::new(),
+            preflight_mode: false,
+            faith_strict: false,
         };
         match command {
             Command::CompleteMission {
@@ -2417,6 +2932,45 @@ impl World {
                     return Err(ScriptError::Unavailable);
                 }
                 let def = &missions.missions[&mission_id];
+                let relevant = def.trigger.references_faith_lexeme()
+                    || def
+                        .provinces_to_highlight
+                        .as_ref()
+                        .is_some_and(TriggerExpr::references_faith_lexeme)
+                    || def.effect.iter().any(EffectStmt::references_faith_lexeme);
+                if relevant {
+                    let gaps = catalog.audit_trigger(
+                        &def.trigger,
+                        ScriptSection::Trigger,
+                        "mission.trigger",
+                    );
+                    if let Some(error) = trigger_support_failure(&def.trigger, &gaps) {
+                        return Err(error);
+                    }
+                    if let Some(highlight) = &def.provinces_to_highlight {
+                        let gaps = catalog.audit_trigger(
+                            highlight,
+                            ScriptSection::Trigger,
+                            "mission.provinces_to_highlight",
+                        );
+                        if let Some(error) = trigger_support_failure(highlight, &gaps) {
+                            return Err(error);
+                        }
+                    }
+                    let audit = catalog.audit_effects(&def.effect);
+                    if let Some(code) = audit.first_block() {
+                        return Err(faith_support_error(code));
+                    }
+                    faith_preflight_effects(
+                        &*r.world,
+                        &catalog,
+                        date,
+                        humans,
+                        &ScopeContext::country(&country),
+                        &[def.effect.as_slice()],
+                    )?;
+                    r.faith_strict = true;
+                }
                 r.world
                     .missions
                     .completed
@@ -2462,6 +3016,9 @@ impl World {
                 if !enabled {
                     return Err(ScriptError::Unavailable);
                 }
+                if def.references_faith_lexeme() {
+                    r.faith_strict = true;
+                }
                 r.run(&mut c, &def.effect, 0)?;
                 r.world.change_log.country(D::SCRIPT, &country);
                 r.emit(EventKind::CustomGuiTriggered {
@@ -2498,6 +3055,7 @@ impl World {
             } => r.set_fervor_focus(&country, &focus_id, active, &expected)?,
             _ => unreachable!(),
         }
+        r.reconcile_faith_gates();
         *self = next;
         if let Some(sink) = sink {
             for event in staged.drain() {
@@ -2533,6 +3091,8 @@ impl World {
             government_action_executed: false,
             unsupported_government_action: false,
             mechanic_endpoint_stack: Vec::new(),
+            preflight_mode: false,
+            faith_strict: false,
         };
         let mut outcome = None;
         runner.attempt(|r| {
@@ -2567,6 +3127,8 @@ pub(crate) fn settle_monthly_mechanic_plan_with_endpoints(
         government_action_executed: false,
         unsupported_government_action: false,
         mechanic_endpoint_stack: Vec::new(),
+        preflight_mode: false,
+        faith_strict: false,
     };
     runner.attempt(|r| {
         r.world.install_monthly_plan(tag, writes);

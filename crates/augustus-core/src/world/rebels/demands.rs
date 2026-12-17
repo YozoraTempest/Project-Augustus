@@ -130,7 +130,7 @@ impl World {
         {
             return Err(CommandError::RebelAction);
         }
-        self.enforce(id, date);
+        self.enforce(id, date, None, None);
         self.absolutism_action(tag, crate::AbsolutismAction::AcceptRebelDemands);
         Ok(())
     }
@@ -190,7 +190,13 @@ impl World {
             &f.owner_country,
         );
     }
-    fn enforce(&mut self, id: u32, date: GameDate) {
+    fn enforce(
+        &mut self,
+        id: u32,
+        date: GameDate,
+        humans: Option<&[&str]>,
+        mut sink: Option<&mut crate::EventSink>,
+    ) {
         let f = self.rebels.factions[&id].clone();
         let tag = &f.owner_country;
         let def = &self.rebel_rules.types[&f.kind];
@@ -205,7 +211,13 @@ impl World {
                     }
                     for p in land {
                         if self.provinces[&p].owner.as_ref() == Some(tag) {
-                            self.transfer_debug_province(p, &target, true, date);
+                            self.transfer_debug_province(
+                                p,
+                                &target,
+                                true,
+                                date,
+                                sink.as_deref_mut(),
+                            );
                         }
                     }
                 }
@@ -226,7 +238,7 @@ impl World {
                             religion,
                             date,
                             crate::FaithChangeOrigin::Rebel,
-                            None,
+                            sink.as_deref_mut(),
                         );
                     }
                 } else {
@@ -262,6 +274,7 @@ impl World {
                 }
                 self.on_ruler_changed(tag, date);
                 self.on_ruler_changed_faith(tag, date, crate::world::FaithRulerChange::Usurpation);
+                self.reconcile_faith_focus_gates(tag, date, humans, sink);
             }
             Particularist | Noble | Peasant => {
                 if behavior == Particularist
@@ -341,7 +354,7 @@ impl World {
                             .checked_add_months(delay)
                             .is_some_and(|until| until <= date)
                     {
-                        self.transfer_debug_province(p, &target, true, date);
+                        self.transfer_debug_province(p, &target, true, date, sink.as_deref_mut());
                     }
                 }
             }
@@ -358,7 +371,7 @@ impl World {
         enforce.dedup();
         for id in enforce {
             if self.rebels.factions.contains_key(&id) {
-                self.enforce(id, date);
+                self.enforce(id, date, humans, sink.as_deref_mut());
             }
         }
         for tag in broken {
