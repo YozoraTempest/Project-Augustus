@@ -76,6 +76,10 @@ struct Selection {
 }
 
 impl Content {
+    pub(crate) fn game_dir(&self) -> &Path {
+        &self.game_dir
+    }
+
     pub fn mount(self) -> Result<Assets> {
         let game = &self.game_dir;
         let mut layers = ContentStack::single_base(game).layers().to_vec();

@@ -281,6 +281,18 @@ mod tests {
         }
     }
 
+    fn interaction_event(date: GameDate, interaction: &str) -> SimulationEvent {
+        SimulationEvent {
+            date,
+            seq: 0,
+            kind: EventKind::GovernmentInteractionUsed {
+                country: "FRA".into(),
+                mechanic_id: "crown_mechanics".into(),
+                interaction_id: interaction.into(),
+            },
+        }
+    }
+
     fn mechanics_state(
         serial: u64,
         value_milli: i64,
@@ -478,6 +490,63 @@ mod tests {
         };
         merged.merge(second);
         assert_eq!(merged.delta.events, vec![one, two]);
+    }
+
+    #[test]
+    fn coalesced_interaction_events_keep_order_and_resume_ring_stays_own_scoped() {
+        let date = GameDate::new(1444, 11, 11).unwrap();
+        let target = SeatSyncTarget::Country("FRA".into());
+        let mut first = interaction_event(date, "first_action");
+        first.seq = 1;
+        let mut second = interaction_event(date, "second_action");
+        second.seq = 2;
+        let mut one = delta(target.clone(), date);
+        one.events = vec![first.clone()];
+        let mut two = delta(target.clone(), date);
+        two.events = vec![second.clone()];
+        let mut merged = CoalescedDelta {
+            server_tick: 1,
+            clock: ClockState::default(),
+            delta: one,
+        };
+        merged.merge(two);
+        assert_eq!(merged.delta.events, vec![first.clone(), second.clone()]);
+        assert!(merged.delta.events.iter().all(|event| matches!(
+            &event.kind,
+            EventKind::GovernmentInteractionUsed { country, .. } if country == "FRA"
+        )));
+
+        // 续传事件环保留政府机制交互事件的顺序；换席/换视图必须清空，不能重放旧席事件。
+        let mut queue = ClientSyncQueue::default();
+        let mut fra_baseline = delta(target.clone(), date);
+        queue.begin_baseline(1, None, &mut fra_baseline);
+        assert!(fra_baseline.events.is_empty());
+        let mut remembered = [interaction_event(date, "first_action")];
+        queue.remember(&mut remembered);
+        assert_eq!(remembered[0].seq, 1);
+        let replay = queue.begin(2, Some(0));
+        assert_eq!(replay, remembered);
+        assert_eq!(replay[0].kind, first.kind);
+        assert!(queue.begin(3, Some(1)).is_empty());
+
+        let mut second_ring = [interaction_event(date, "third_action")];
+        queue.remember(&mut second_ring);
+        assert_eq!(second_ring[0].seq, 2);
+        let mut eng_baseline = delta(SeatSyncTarget::Country("ENG".into()), date);
+        queue.begin_baseline(4, Some(1), &mut eng_baseline);
+        assert!(eng_baseline.events.is_empty());
+        let mut third_ring = [interaction_event(date, "fourth_action")];
+        queue.remember(&mut third_ring);
+        assert_eq!(third_ring[0].seq, 3);
+        let mut eng_replay = delta(SeatSyncTarget::Country("ENG".into()), date);
+        queue.begin_baseline(5, Some(1), &mut eng_replay);
+        assert_eq!(eng_replay.events, third_ring);
+        let mut eng_current = delta(SeatSyncTarget::Country("ENG".into()), date);
+        queue.begin_baseline(6, Some(3), &mut eng_current);
+        assert!(eng_current.events.is_empty());
+        let mut fra_back = delta(target, date);
+        queue.begin_baseline(7, Some(2), &mut fra_back);
+        assert!(fra_back.events.is_empty());
     }
 
     #[test]

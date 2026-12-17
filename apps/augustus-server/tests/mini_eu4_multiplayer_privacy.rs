@@ -5254,3 +5254,369 @@ fn government_mechanics_query_blob_scopes_to_requesting_seat() {
     };
     assert_eq!(*eng_again, *eng);
 }
+
+#[test]
+fn mechanic_state_limited_ledger_blob_and_interaction_event_patch_guard() {
+    use augustus_core::{
+        CommandOutcome, EventSink, GovernmentMechanicState, InteractionExpectation,
+        InteractionPaymentExpectation, PowerBalance, PowerChange, lockstep::Host,
+        sync::CountryOwnPatch,
+    };
+    let date = GameDate::new(1444, 11, 11).unwrap();
+    let fra_state = fra_mechanic_state(date);
+    let eng_state = sync_mechanic_state(3, 7_777, 100, false, None);
+    let (world, date) =
+        government_sync_world_with(&[("FRA", fra_state.clone()), ("ENG", eng_state.clone())]);
+    let mut opening = OpeningWorld::load(ROOT).unwrap();
+    *opening.state_mut() = world.clone();
+    let (mut room, client, _) = room_for(&opening);
+    room.lobby.limited_ledger = true;
+    room.start().unwrap();
+
+    // 受限账本下 QueryBlob 仍只返回当前席位自己的私有行，不因账本裁剪而暴露他国或失效。
+    let query_over_wire = |room: &mut AuthorityRoom,
+                           client: &V4Link,
+                           request_id: u64,
+                           request: QueryRequest|
+     -> QueryResponse {
+        use augustus_net::v4::wire::QueryRequestPayload;
+        client
+            .send(Message::QueryRequest(QueryRequestPayload {
+                request_id,
+                payload: serde_json::to_vec(&request).unwrap(),
+            }))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            room.poll().unwrap();
+            if let Some(Frame::QueryBlob {
+                request_id: id,
+                data,
+                ..
+            }) = client.poll().unwrap()
+            {
+                assert_eq!(id, request_id);
+                return serde_json::from_slice(&codec::expand(&data, codec::MAX_FRAME).unwrap())
+                    .unwrap();
+            }
+            assert!(Instant::now() < deadline, "missing limited mechanics reply");
+            thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let QueryResponse::GovernmentMechanics(eng_view) =
+        query_over_wire(&mut room, &client, 1, QueryRequest::GovernmentMechanics)
+    else {
+        panic!("expected ENG limited mechanics view");
+    };
+    assert_eq!(eng_view.country, "ENG");
+    assert!(!eng_view.read_only && eng_view.can_submit);
+    assert_eq!(eng_view.mechanics[0].powers[0].value_milli, Some(7_777));
+    assert_eq!(
+        eng_view.mechanics[0].interactions[0]
+            .expected
+            .as_ref()
+            .unwrap()
+            .serial,
+        3
+    );
+    let eng_json = serde_json::to_string(&*eng_view).unwrap();
+    assert!(!eng_json.contains("12345") && !eng_json.contains("FRA"));
+    let Some(QueryResponse::GovernmentMechanics(fra_view)) =
+        room.query_local(&QueryRequest::GovernmentMechanics)
+    else {
+        panic!("expected FRA limited mechanics view on host");
+    };
+    assert_eq!(fra_view.country, "FRA");
+    assert_eq!(fra_view.mechanics[0].powers[0].value_milli, Some(12_345));
+    assert_eq!(
+        fra_view.mechanics[0].interactions[0]
+            .expected
+            .as_ref()
+            .unwrap()
+            .serial,
+        7
+    );
+    let fra_json = serde_json::to_string(&*fra_view).unwrap();
+    assert!(!fra_json.contains("7777") && !fra_json.contains("ENG"));
+
+    // 受限账本下聚焦观察者仍是只读：可读报价，不能提交，也不泄露其他席位。
+    let all_sight = vec![2; 7];
+    let QueryResponse::GovernmentMechanics(focus_limited) = world.execute_query(
+        &SeatSyncTarget::Observer {
+            focus: Some("FRA".into()),
+        },
+        &all_sight,
+        LedgerPolicy::Limited,
+        date,
+        &QueryRequest::GovernmentMechanics,
+    ) else {
+        panic!("expected limited focused view");
+    };
+    assert!(focus_limited.read_only && !focus_limited.can_submit);
+    assert!(
+        focus_limited
+            .mechanics
+            .iter()
+            .flat_map(|mechanic| &mechanic.interactions)
+            .all(|interaction| !interaction.can_submit)
+    );
+    let focus_json = serde_json::to_string(&*focus_limited).unwrap();
+    assert!(!focus_json.contains("7777") && !focus_json.contains("ENG"));
+    let mut observer_seat = world.clone();
+    let mut observer_host = Host::local(&mut observer_seat, 1, None).unwrap();
+    let rejected = observer_host
+        .submit(
+            1,
+            augustus_core::lockstep::Proposal {
+                generation: 1,
+                seat: 1,
+                sequence: 1,
+                command: Command::UseGovernmentInteraction {
+                    country: "FRA".into(),
+                    mechanic_id: "crown_mechanics".into(),
+                    interaction_id: "free_action".into(),
+                    expected: InteractionExpectation {
+                        government_kind: "monarchy".into(),
+                        serial: 7,
+                        payment: InteractionPaymentExpectation::None,
+                        token: "free_action".into(),
+                        ready_on: None,
+                        cooldown_years: 0,
+                    },
+                },
+            },
+        )
+        .unwrap_err();
+    assert!(matches!(
+        rejected,
+        augustus_core::lockstep::FrameError::UnknownSeat(1)
+    ));
+
+    // 真实政府机制交互事件与状态变化经权威补丁路径：坏补丁（越席事件、坏 own 位、序号倒退）被拒后下一好补丁可应用。
+    let dict = WireDictionary::new(&world).unwrap();
+    let humans = ["FRA", "ENG"];
+    let frame = || SeatFrame {
+        date,
+        humans: &humans,
+        events: &[],
+    };
+    let (fra_baseline, mut fra_cursor) =
+        world.extract_seat_baseline(SeatSyncTarget::Country("FRA".into()), &all_sight, frame());
+    let (eng_baseline, mut eng_cursor) =
+        world.extract_seat_baseline(SeatSyncTarget::Country("ENG".into()), &all_sight, frame());
+    let fra_baseline_wire = codec::decode_baseline(
+        &dict,
+        &codec::encode_baseline(&dict, &fra_baseline).unwrap(),
+    )
+    .unwrap();
+    let eng_baseline_wire = codec::decode_baseline(
+        &dict,
+        &codec::encode_baseline(&dict, &eng_baseline).unwrap(),
+    )
+    .unwrap();
+    let mut fra_shadow = world.clone();
+    fra_shadow
+        .apply_authoritative_baseline(&world, &fra_baseline_wire)
+        .unwrap();
+    let mut eng_shadow = world.clone();
+    eng_shadow
+        .apply_authoritative_baseline(&world, &eng_baseline_wire)
+        .unwrap();
+    assert_eq!(
+        fra_shadow.country("FRA").unwrap().government_mechanics(),
+        &fra_state
+    );
+    assert!(
+        eng_shadow
+            .country("FRA")
+            .unwrap()
+            .government_mechanics()
+            .is_empty()
+    );
+
+    let mut action_world = world.clone();
+    action_world
+        .change_government_power(
+            "FRA",
+            "crown_mechanics",
+            "authority",
+            PowerChange::SetMilli(50_000),
+            date,
+            None,
+            None,
+        )
+        .unwrap();
+    let quote = action_world
+        .quote_government_interaction("FRA", "crown_mechanics", "free_action", date, None)
+        .unwrap();
+    assert!(quote.available, "{quote:?}");
+    let mut sink = EventSink::for_commit();
+    let outcome = action_world
+        .execute_with_events(
+            Command::UseGovernmentInteraction {
+                country: "FRA".into(),
+                mechanic_id: "crown_mechanics".into(),
+                interaction_id: "free_action".into(),
+                expected: quote.expected.unwrap(),
+            },
+            date,
+            Some(&mut sink),
+        )
+        .unwrap();
+    assert_eq!(outcome, CommandOutcome::Applied);
+    let events: Vec<SimulationEvent> = sink.drain().collect();
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        events[0].kind,
+        EventKind::GovernmentInteractionUsed {
+            country: "FRA".into(),
+            mechanic_id: "crown_mechanics".into(),
+            interaction_id: "free_action".into(),
+        }
+    );
+    let log = action_world.take_change_log();
+    let event_frame = || SeatFrame {
+        date,
+        humans: &humans,
+        events: &events,
+    };
+    let fra_delta = action_world.extract_seat_delta(&mut fra_cursor, event_frame(), &log, None);
+    let fra_delta_wire =
+        codec::decode_delta(&dict, &codec::encode_delta(&dict, &fra_delta).unwrap()).unwrap();
+    let eng_delta = action_world.extract_seat_delta(&mut eng_cursor, event_frame(), &log, None);
+    let eng_delta_wire =
+        codec::decode_delta(&dict, &codec::encode_delta(&dict, &eng_delta).unwrap()).unwrap();
+    assert_eq!(fra_delta_wire.events, events);
+    assert!(eng_delta_wire.events.is_empty() && eng_delta_wire.own.is_none());
+    assert_eq!(
+        eng_delta_wire
+            .countries
+            .values()
+            .filter_map(|patch| patch.government.as_ref())
+            .count(),
+        0,
+        "foreign seats must not receive private government mechanics"
+    );
+
+    // 坏补丁 1：越席政府机制交互事件注入已知他国影子，整笔拒绝且影子/revision 不变；随后好补丁可应用。
+    let mut leak_eng = eng_delta_wire.clone();
+    leak_eng.events = events.clone();
+    let revision = eng_shadow.change_log().revision;
+    assert!(
+        eng_shadow
+            .apply_authoritative_patch(&world, &leak_eng)
+            .is_err()
+    );
+    assert_eq!(eng_shadow.change_log().revision, revision);
+    assert!(
+        eng_shadow
+            .country("FRA")
+            .unwrap()
+            .government_mechanics()
+            .is_empty()
+    );
+    eng_shadow
+        .apply_authoritative_patch(&world, &eng_delta_wire)
+        .unwrap();
+    assert!(
+        eng_shadow
+            .country("FRA")
+            .unwrap()
+            .government_mechanics()
+            .is_empty()
+    );
+    assert_eq!(
+        eng_shadow.country("ENG").unwrap().government_mechanics(),
+        &eng_state
+    );
+
+    // 坏补丁 2：无 own 席位携带私有行（坏 own 位），整笔拒绝；好观察者基线仍可应用。
+    let (observer_baseline, _) = world.extract_seat_baseline(
+        SeatSyncTarget::Observer { focus: None },
+        &all_sight,
+        frame(),
+    );
+    let observer_wire = codec::decode_baseline(
+        &dict,
+        &codec::encode_baseline(&dict, &observer_baseline).unwrap(),
+    )
+    .unwrap();
+    let mut observer_shadow = world.clone();
+    observer_shadow
+        .apply_authoritative_baseline(&world, &observer_wire)
+        .unwrap();
+    let mut bad_own_bit = observer_wire.initial.clone();
+    bad_own_bit.own = Some(CountryOwnPatch {
+        government_mechanics: Some(GovernmentMechanicState {
+            powers: BTreeMap::from([(
+                "crown_mechanics".into(),
+                BTreeMap::from([("authority".into(), PowerBalance::new(1, 0, false))]),
+            )]),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    let revision = observer_shadow.change_log().revision;
+    assert!(
+        observer_shadow
+            .apply_authoritative_patch(&world, &bad_own_bit)
+            .is_err()
+    );
+    assert_eq!(observer_shadow.change_log().revision, revision);
+    observer_shadow
+        .apply_authoritative_patch(&world, &observer_wire.initial)
+        .unwrap();
+    assert!(
+        observer_shadow
+            .country("FRA")
+            .unwrap()
+            .government_mechanics()
+            .is_empty()
+    );
+
+    // 坏补丁 3：序号倒退被拒，随后同一好补丁应用到本国影子并携带新私行与交互事件。
+    let mut regressed = fra_delta_wire.clone();
+    regressed
+        .own
+        .as_mut()
+        .unwrap()
+        .government_mechanics
+        .as_mut()
+        .unwrap()
+        .interaction_serial = 6;
+    let revision = fra_shadow.change_log().revision;
+    assert!(
+        fra_shadow
+            .apply_authoritative_patch(&world, &regressed)
+            .is_err()
+    );
+    assert_eq!(fra_shadow.change_log().revision, revision);
+    fra_shadow
+        .apply_authoritative_patch(&world, &fra_delta_wire)
+        .unwrap();
+    let mut after_state = fra_state.clone();
+    after_state.interaction_serial = 8;
+    after_state
+        .powers
+        .get_mut("crown_mechanics")
+        .unwrap()
+        .get_mut("authority")
+        .unwrap()
+        .value_milli = 50_000;
+    after_state
+        .powers
+        .get_mut("crown_mechanics")
+        .unwrap()
+        .get_mut("authority")
+        .unwrap()
+        .remainder_micro = 0;
+    assert_eq!(
+        fra_shadow.country("FRA").unwrap().government_mechanics(),
+        &after_state
+    );
+    assert_eq!(
+        fra_shadow.country("FRA").unwrap().government_mechanics(),
+        action_world.country("FRA").unwrap().government_mechanics()
+    );
+    assert_eq!(fra_delta_wire.events, events);
+}

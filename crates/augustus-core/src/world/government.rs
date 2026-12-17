@@ -1049,13 +1049,8 @@ fn conditional_applies_with_humans(
     }
 }
 
-fn push_reform_layer<'a>(
-    rules: &'a GovernmentRules,
-    id: &str,
-    seen: &mut BTreeSet<String>,
-    layers: &mut Vec<&'a ReformDef>,
-) {
-    if seen.insert(id.to_owned())
+fn push_reform_layer<'a>(rules: &'a GovernmentRules, id: &str, layers: &mut Vec<&'a ReformDef>) {
+    if !layers.iter().any(|reform| reform.id == id)
         && let Some(def) = rules.reform(id)
     {
         layers.push(def);
@@ -1841,18 +1836,25 @@ impl World {
     fn government_reform_layers<'a>(&'a self, government: &GovernmentPublic) -> Vec<&'a ReformDef> {
         let rules: &'a GovernmentRules = self.government_rules();
         let mut layers = Vec::new();
-        let mut seen = BTreeSet::new();
         if let Some(id) = rules.default_reform.as_deref() {
-            push_reform_layer(rules, id, &mut seen, &mut layers);
+            push_reform_layer(rules, id, &mut layers);
         }
         if let Some(id) = rules
             .government(&government.kind)
             .and_then(|def| def.basic_reform.as_deref())
         {
-            push_reform_layer(rules, id, &mut seen, &mut layers);
+            push_reform_layer(rules, id, &mut layers);
         }
-        for id in government.selected_reforms() {
-            push_reform_layer(rules, id, &mut seen, &mut layers);
+        if let Some(id) = government.legacy.as_deref() {
+            push_reform_layer(rules, id, &mut layers);
+        }
+        for (index, slot) in government.slots.iter().enumerate() {
+            if index == 0 && government.legacy.is_some() {
+                continue;
+            }
+            if let Some(id) = slot.as_deref() {
+                push_reform_layer(rules, id, &mut layers);
+            }
         }
         layers
     }
@@ -1861,22 +1863,7 @@ impl World {
         &'a self,
         government: &GovernmentPublic,
     ) -> Vec<&'a ReformDef> {
-        let rules: &'a GovernmentRules = self.government_rules();
-        let mut layers = Vec::new();
-        let mut seen = BTreeSet::new();
-        if let Some(id) = rules.default_reform.as_deref() {
-            push_reform_layer(rules, id, &mut seen, &mut layers);
-        }
-        if let Some(id) = rules
-            .government(&government.kind)
-            .and_then(|def| def.basic_reform.as_deref())
-        {
-            push_reform_layer(rules, id, &mut seen, &mut layers);
-        }
-        for id in government.selected_reforms() {
-            push_reform_layer(rules, id, &mut seen, &mut layers);
-        }
-        layers
+        self.government_reform_layers(government)
     }
 
     fn resolve_government_flag_state(

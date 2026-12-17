@@ -4173,6 +4173,74 @@ fn mechanic_modifier_windows_scale_range_reverse_and_stay_read_only() {
 }
 
 #[test]
+fn mechanic_modifier_prefilter_matches_conditional_reference_and_key_scope() {
+    let mut ranged = mechanic_power("p_scale", 100);
+    ranged.modifiers = vec![power_window(
+        PowerModifierKind::Range,
+        0,
+        10_000,
+        vec![(K::MaxAbsolutism, ModifierValue::Flat(Money::from(10)))],
+    )];
+    let mut world = mechanics_world(vec![mechanic("alpha", vec![ranged])], |_, rules| {
+        let base = rules.reforms.get_mut("base_mech").unwrap();
+        base.government_abilities.clear();
+        let mut cond = conditional(T::Always(true));
+        cond.government_abilities = vec!["alpha".into()];
+        base.conditionals.push(cond);
+    });
+    let date = day(1450, 1, 1);
+    let values = |world: &World, tag: &str, key: K| -> Vec<ModifierValue> {
+        world
+            .country_modifier_breakdown(tag, key)
+            .unwrap()
+            .entries
+            .into_iter()
+            .filter_map(|entry| match entry.source {
+                ModifierSource::GovernmentPower { mechanic_id, .. } if mechanic_id == "alpha" => {
+                    Some(entry.value)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(
+        values(&world, "AAA", K::MaxAbsolutism),
+        vec![ModifierValue::Flat(Money::from(10))]
+    );
+    // 声明窗口不输出的键与没有政府/引用的国家不产生机制来源。
+    assert!(values(&world, "AAA", K::Diplomats).is_empty());
+    assert!(values(&world, "BBB", K::MaxAbsolutism).is_empty());
+    // 资源状态变化后下一次读取立即按新值重算，不保留上次结果。
+    world
+        .change_government_power(
+            "AAA",
+            "alpha",
+            "p_scale",
+            PowerChange::SetMilli(50_000),
+            date,
+            None,
+            None,
+        )
+        .unwrap();
+    assert!(values(&world, "AAA", K::MaxAbsolutism).is_empty());
+    world
+        .change_government_power(
+            "AAA",
+            "alpha",
+            "p_scale",
+            PowerChange::SetMilli(5_000),
+            date,
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        values(&world, "AAA", K::MaxAbsolutism),
+        vec![ModifierValue::Flat(Money::from(10))]
+    );
+}
+
+#[test]
 fn embracement_cost_uses_calibrated_scaled_mechanic_modifier() {
     use augustus_core::{InstitutionDef, InstitutionRules};
 
