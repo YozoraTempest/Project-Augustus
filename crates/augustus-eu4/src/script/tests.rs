@@ -2356,7 +2356,7 @@ country_event = {
             .filter(|d| matches!(
                 d,
                 ScriptDiagnostic::InvalidValue { key, .. }
-                    if key == "change_government_reform_progress"
+                    if key.starts_with("change_government_reform_progress@")
             ))
             .count(),
         2
@@ -4906,7 +4906,7 @@ fn real_eu4_government_mechanics_assembly_counts() {
             .iter()
             .all(|diagnostic| match diagnostic {
                 ScriptDiagnostic::InvalidValue { path, key, .. } => {
-                    key == "add_opinion" && path.ends_with("20_persian_influence.txt")
+                    key.starts_with("add_opinion@") && path.ends_with("20_persian_influence.txt")
                 }
                 _ => true,
             })
@@ -9793,7 +9793,9 @@ country_event = {
         );
     }
     assert_eq!(invalid_keys("piety"), 2);
-    assert_eq!(invalid_keys("add_piety"), 4);
+    assert_eq!(invalid_keys("add_piety"), 1);
+    assert_eq!(invalid_keys("add_piety@change_piety_effect"), 2);
+    assert_eq!(invalid_keys("add_piety@double_signed"), 1);
     assert_eq!(invalid_keys("change_religion"), 3);
     for key in [
         "add_church_power",
@@ -9834,6 +9836,11 @@ country_event = {
             "missing macro diagnostic {expected}"
         );
     }
+    assert!(diagnostics.iter().any(|diagnostic| matches!(
+        diagnostic,
+        ScriptDiagnostic::InvalidValue { key, .. }
+            if key == "add_piety@change_piety_effect"
+    )));
 }
 
 #[test]
@@ -10329,12 +10336,265 @@ fn real_eu4_faith_scripts_audit_reports_blocks_and_locations() {
             )
         })
         .count();
+    let mut decisions_relevant = 0usize;
+    let mut decisions_supported = 0usize;
+    for (id, decision) in &catalog.decisions {
+        if !decision.references_faith_lexeme() {
+            continue;
+        }
+        decisions_relevant += 1;
+        if catalog
+            .audit_decision(id)
+            .is_some_and(|audit| audit.is_supported())
+        {
+            decisions_supported += 1;
+        }
+    }
+    let events_relevant = catalog
+        .events
+        .values()
+        .filter(|event| event.references_faith_lexeme())
+        .count();
+    let options_total: usize = catalog
+        .events
+        .values()
+        .map(|event| event.options.len())
+        .sum();
+    let option_audits: Vec<_> = catalog
+        .events
+        .keys()
+        .filter_map(|id| catalog.audit_event(id))
+        .collect();
+    let options_executable: usize = option_audits
+        .iter()
+        .flat_map(|audit| audit.options.iter())
+        .filter(|option| option.executable())
+        .count();
     println!(
-        "events={} reads_faith={reads_faith} supported={supported} blocked={blocked} with_faith_write={with_faith_write} scheduled_nested={scheduled_nested} scoped_religion_events={scoped_religion} invalid_change_religion={invalid_faith}",
-        catalog.events.len()
+        "events={} events_relevant={events_relevant} reads_faith={reads_faith} supported={supported} blocked={blocked} with_faith_write={with_faith_write} scheduled_nested={scheduled_nested} scoped_religion_events={scoped_religion} invalid_change_religion={invalid_faith} decisions_relevant={decisions_relevant} decisions_supported={decisions_supported} options_total={options_total} options_executable={options_executable}",
+        catalog.events.len(),
     );
     assert!(reads_faith > 0);
     assert!(supported > 0);
     assert!(with_faith_write > 0);
     assert!(scoped_religion > 0);
+    assert!(events_relevant > 0);
+    assert!(decisions_relevant > 0);
+}
+
+#[test]
+#[ignore = "requires local EU4 1.37.5 runtime"]
+fn real_eu4_confucian_event_branches_and_trigger_prerequisites() {
+    use augustus_core::debug::{DebugCommand, DebugContext, execute_debug};
+    use augustus_core::{Command, EventSink, FaithResourceKind, Simulation, World};
+
+    let root = std::env::var_os("EU4_GAME_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"D:\Home\EU4\eu4-runtime"));
+    assert!(root.join("events/Confucianism.txt").is_file());
+    let dlc = tempfile::tempdir().unwrap();
+    let mut layers = ContentStack::single_base(&root).layers().to_vec();
+    layers.push(ContentLayer {
+        id: "Mandate of Heaven".into(),
+        kind: LayerKind::Dlc,
+        source: MountSource::Directory(dlc.path().into()),
+        replace_paths: vec![],
+    });
+    let opening = OpeningWorld::load_requested(
+        &ContentStack::from_layers(layers),
+        Some("1444.11.11"),
+        None,
+        None,
+    )
+    .unwrap()
+    .0;
+    let start = opening.start_date();
+    let base = opening.state().clone();
+    let catalog = base.script_catalog();
+    assert!(catalog.enabled_dlcs.contains("Mandate of Heaven"));
+    let event = catalog
+        .events
+        .get("confucian_events.19")
+        .expect("real event compiled");
+    let audit = catalog
+        .audit_event("confucian_events.19")
+        .expect("event audit exists");
+    assert!(event.references_faith_lexeme());
+    assert!(audit.trigger_clean(), "{:?}", audit.trigger_gaps);
+    assert!(audit.is_supported(), "{audit:?}");
+    assert_eq!(audit.option_mask(), vec![true, true]);
+    assert_eq!(audit.legal_option_indices(), vec![0, 1]);
+    assert!(!audit.all_options_blocked());
+
+    let tag = base
+        .country_entries()
+        .find(|(tag, country)| {
+            country.religion.as_deref() == Some("confucianism")
+                && base.owned_land_provinces(tag).next().is_some()
+        })
+        .map(|(tag, _)| tag.clone())
+        .expect("real confucian country");
+    let scope = ScopeContext::country(&tag);
+    let eval = Evaluator::new(&base, start, None);
+    assert!(
+        eval.eval_bool(&scope, &event.trigger),
+        "trigger prerequisites should hold in the DLC-enabled opening world"
+    );
+
+    let mut no_dlc_catalog = (*catalog).clone();
+    no_dlc_catalog.enabled_dlcs.remove("Mandate of Heaven");
+    let no_dlc = base.clone().with_script_catalog(no_dlc_catalog);
+    assert!(!Evaluator::new(&no_dlc, start, None).eval_bool(&scope, &event.trigger));
+    let non_confucian = base
+        .country_entries()
+        .find(|(tag, country)| {
+            country.religion.as_deref() != Some("confucianism")
+                && base.owned_land_provinces(tag).next().is_some()
+        })
+        .map(|(tag, _)| tag.clone())
+        .expect("real non-confucian country");
+    assert!(
+        !Evaluator::new(&base, start, None)
+            .eval_bool(&ScopeContext::country(&non_confucian), &event.trigger)
+    );
+
+    let fire = |world: &mut World, simulation: &mut Simulation| {
+        let mut player = Some(tag.clone());
+        let mut tainted = false;
+        let mut context =
+            DebugContext::when_enabled(true, world, simulation, &mut player, &mut tainted).unwrap();
+        execute_debug(
+            &mut context,
+            DebugCommand::Event {
+                event_id: "confucian_events.19".into(),
+                target: Some(tag.clone()),
+            },
+        )
+        .unwrap();
+    };
+
+    let mut world_plus = base.clone();
+    let before_plus = world_plus
+        .faith_resource(&tag, FaithResourceKind::Harmony)
+        .unwrap();
+    let mut simulation_plus = Simulation::new(start);
+    fire(&mut world_plus, &mut simulation_plus);
+    let pending = world_plus
+        .script_state()
+        .pending_events
+        .iter()
+        .find(|pending| pending.event_id == "confucian_events.19")
+        .expect("visible event pending")
+        .clone();
+    assert_eq!(
+        Evaluator::new(&world_plus, start, None).legal_options(&pending),
+        vec![0, 1]
+    );
+    let mut sink = EventSink::new(8);
+    world_plus
+        .execute_with_events(
+            Command::ResolveEventOption {
+                country: tag.clone(),
+                instance_id: pending.instance_id,
+                option_index: 0,
+            },
+            start,
+            Some(&mut sink),
+        )
+        .unwrap();
+    let after_plus = world_plus
+        .faith_resource(&tag, FaithResourceKind::Harmony)
+        .unwrap();
+    let expected_plus = (i128::from(before_plus.value_micro) + 10_000_000).clamp(
+        i128::from(before_plus.min_micro),
+        i128::from(before_plus.max_micro),
+    ) as i64;
+    assert_eq!(after_plus.value_micro, expected_plus);
+    let modifier = world_plus
+        .script_state()
+        .country_modifiers
+        .get(&tag)
+        .and_then(|modifiers| {
+            modifiers
+                .iter()
+                .find(|modifier| modifier.id == "harmony_banned_book")
+        })
+        .expect("option A applies the banned-book modifier");
+    assert_eq!(
+        modifier.expires_on,
+        start.checked_add_days(1825),
+        "declared duration uses the shared day conversion"
+    );
+    assert!(
+        !Evaluator::new(&world_plus, start, None).eval_bool(&scope, &event.trigger),
+        "active banned-book modifier blocks re-firing"
+    );
+
+    let mut world_minus = base.clone();
+    let before_minus = world_minus
+        .faith_resource(&tag, FaithResourceKind::Harmony)
+        .unwrap();
+    let mut simulation_minus = Simulation::new(start);
+    fire(&mut world_minus, &mut simulation_minus);
+    let pending = world_minus
+        .script_state()
+        .pending_events
+        .iter()
+        .find(|pending| pending.event_id == "confucian_events.19")
+        .expect("visible event pending")
+        .clone();
+    let mut sink = EventSink::new(8);
+    world_minus
+        .execute_with_events(
+            Command::ResolveEventOption {
+                country: tag.clone(),
+                instance_id: pending.instance_id,
+                option_index: 1,
+            },
+            start,
+            Some(&mut sink),
+        )
+        .unwrap();
+    let after_minus = world_minus
+        .faith_resource(&tag, FaithResourceKind::Harmony)
+        .unwrap();
+    let expected_minus = (i128::from(before_minus.value_micro) - 10_000_000).clamp(
+        i128::from(before_minus.min_micro),
+        i128::from(before_minus.max_micro),
+    ) as i64;
+    assert_eq!(after_minus.value_micro, expected_minus);
+    assert!(
+        world_minus
+            .script_state()
+            .country_flags
+            .get(&tag)
+            .is_some_and(|flags| flags.contains("harmony_book_timer"))
+    );
+    assert!(
+        world_minus
+            .script_state()
+            .country_modifiers
+            .get(&tag)
+            .is_none_or(|modifiers| modifiers
+                .iter()
+                .all(|modifier| modifier.id != "harmony_banned_book"))
+    );
+    let flag_date = world_minus
+        .script_state()
+        .country_flag_dates
+        .get(&tag)
+        .and_then(|flags| flags.get("harmony_book_timer"))
+        .copied()
+        .expect("flag date recorded");
+    assert_eq!(flag_date, start);
+    let before_threshold = start.checked_add_days(1824).unwrap();
+    let at_threshold = start.checked_add_days(1825).unwrap();
+    assert!(
+        !Evaluator::new(&world_minus, before_threshold, None).eval_bool(&scope, &event.trigger),
+        "timer flag blocks a second firing before the declared threshold"
+    );
+    assert!(
+        Evaluator::new(&world_minus, at_threshold, None).eval_bool(&scope, &event.trigger),
+        "timer flag opens a second firing at the declared threshold"
+    );
 }

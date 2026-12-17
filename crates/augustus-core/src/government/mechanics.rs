@@ -614,7 +614,7 @@ impl<'a> SupportAnalyzer<'a> {
                 );
                 self.push_key(key.clone());
             }
-            AddFaithResource { .. } | ChangeReligionScoped(_) => {}
+            AddFaithResource { .. } | ChangeReligion(_) | ChangeReligionScoped(_) => {}
             GovernmentPowerChange {
                 mechanic_id,
                 power_id,

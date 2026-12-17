@@ -348,6 +348,7 @@ pub(crate) enum FaithChangeCause {
     Conversion,
     RulerChange,
     FocusCommand,
+    Script,
 }
 
 /// 一次精确资源改动的计划与审计结果；安装前不修改运行态。
@@ -583,6 +584,71 @@ impl World {
                     return Err(FaithStateError::FocusGateFailed(id.clone()));
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// 校验脚本改教字面目标或解析后的宗教 ID；特殊 token 与未注册宗教一律拒绝。
+    pub(crate) fn validate_script_religion_target(&self, target: &str) -> Result<(), FaithBlock> {
+        if target.is_empty()
+            || target.trim() != target
+            || target
+                .chars()
+                .any(|c| c.is_whitespace() || matches!(c, '$' | '{' | '}' | '"'))
+        {
+            return Err(FaithBlock::InvalidValue);
+        }
+        if !self.religion_rules.faiths.contains_key(target)
+            && !self
+                .script_catalog
+                .faith_rules
+                .features
+                .contains_key(target)
+        {
+            return Err(FaithBlock::UnknownReligion);
+        }
+        Ok(())
+    }
+
+    /// 以模拟国教校验某项资源的授权与规则资格；不读取实际行，供只读预检使用。
+    pub(crate) fn check_faith_resource_for_religion(
+        &self,
+        tag: &str,
+        religion: &str,
+        kind: FaithResourceKind,
+    ) -> Result<(), FaithBlock> {
+        if self.country(tag).is_none() {
+            return Err(FaithBlock::UnknownCountry);
+        }
+        if !self.is_playable_country(tag) {
+            return Err(FaithBlock::Inactive);
+        }
+        let rules = &self.script_catalog.faith_rules;
+        let Some(feature) = rules.feature(religion) else {
+            if rules.features.is_empty() || self.religion_rules.faiths.contains_key(religion) {
+                return Err(FaithBlock::Inactive);
+            }
+            return Err(FaithBlock::UnknownReligion);
+        };
+        if feature.has_switch_conflict() {
+            return Err(FaithBlock::UnsupportedRule);
+        }
+        match feature.switch_state(kind) {
+            FaithSwitchState::Yes => {}
+            FaithSwitchState::Missing | FaithSwitchState::No => return Err(FaithBlock::Inactive),
+            FaithSwitchState::Invalid => return Err(FaithBlock::UnsupportedRule),
+        }
+        if feature.active_resource() != Some(kind) {
+            return Err(FaithBlock::UnsupportedRule);
+        }
+        if !self.enabled_religions.contains(religion) {
+            return Err(FaithBlock::Inactive);
+        }
+        if feature.support.status == FaithSupportStatus::Blocked {
+            return Err(FaithBlock::UnsupportedRule);
+        }
+        if valid_bounds(rules, kind).is_none() {
+            return Err(FaithBlock::UnsupportedRule);
         }
         Ok(())
     }
@@ -1238,6 +1304,25 @@ impl World {
         true
     }
 
+    /// 事务末统一复核当前有活跃焦点的国家；用于旗标/变量等写入后的最终门检查。
+    pub(crate) fn reconcile_active_faith_focus_gates(
+        &mut self,
+        date: GameDate,
+        humans: Option<&[&str]>,
+        mut sink: Option<&mut EventSink>,
+    ) -> bool {
+        let tags: Vec<String> = self
+            .country_entries()
+            .filter(|(_, country)| !country.faith_resources().active_foci().is_empty())
+            .map(|(tag, _)| tag.clone())
+            .collect();
+        let mut changed = false;
+        for tag in tags {
+            changed |= self.reconcile_faith_focus_gates(&tag, date, humans, sink.as_deref_mut());
+        }
+        changed
+    }
+
     fn clear_ineligible_faith_state(
         &mut self,
         tag: &str,
@@ -1323,6 +1408,7 @@ impl World {
             country.religion = Some(target.to_owned());
             country.faith_resources = new_state;
         }
+        self.invalidate_government_mechanic_scope(tag);
         self.country_religion_changed(tag);
         self.change_log.country(domains, tag);
         self.clamp_country_army_morale(tag);

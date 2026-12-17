@@ -137,16 +137,7 @@ impl ScriptIndex {
             }
             // 新信仰词法会让此前因触发器未知而沉睡的事件重新可达；这类事件必须
             // 先通过整树静态审计，不能带着未支持伴随写或残缺分支进入脉冲计划。
-            let reads_faith = d.trigger.references_faith_lexeme()
-                || d.mtth.as_ref().is_some_and(|mtth| {
-                    mtth.modifiers
-                        .iter()
-                        .any(|factor| factor.trigger.references_faith_lexeme())
-                })
-                || d.options
-                    .iter()
-                    .any(|option| option.trigger.references_faith_lexeme());
-            if reads_faith
+            if d.references_faith_lexeme()
                 && !catalog
                     .audit_event(id)
                     .is_some_and(|audit| audit.dispatchable())
@@ -160,7 +151,7 @@ impl ScriptIndex {
         for (id, d) in &catalog.decisions {
             if possible(&d.potential, true, 0, dlcs)
                 && possible(&d.allow, true, 0, dlcs)
-                && (!(d.potential.references_faith_lexeme() || d.allow.references_faith_lexeme())
+                && (!d.references_faith_lexeme()
                     || catalog
                         .audit_decision(id)
                         .is_some_and(|audit| audit.is_supported()))

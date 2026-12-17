@@ -2335,12 +2335,12 @@ fn faith_resource_triggers_follow_authorization_values_and_unknown_negation() {
 }
 
 fn script_faith_effect_world(decisions: Vec<(&str, Vec<E>)>) -> World {
-    use augustus_core::{Country, Faith, Province, ProvinceKind, ReligionRules};
-    let (_, rules) = script_faith_rules();
-    let mut religions = ReligionRules::default();
-    for id in ["sunni", "catholic"] {
-        religions.faiths.insert(id.into(), Faith::default());
-    }
+    script_faith_script_world(decisions, Vec::new())
+}
+
+fn script_faith_script_world(decisions: Vec<(&str, Vec<E>)>, events: Vec<EventDef>) -> World {
+    use augustus_core::{Country, Province, ProvinceKind};
+    let (religions, rules) = script_faith_rules();
     let mut countries = Vec::new();
     let mut provinces = BTreeMap::new();
     for (id, tag, religion) in [(1u32, "AAA", "sunni"), (2, "BBB", "catholic")] {
@@ -2366,6 +2366,9 @@ fn script_faith_effect_world(decisions: Vec<(&str, Vec<E>)>) -> World {
             .decisions
             .insert(id.into(), simple_decision(id, effect));
     }
+    for event in events {
+        catalog.events.insert(event.id.clone(), event);
+    }
     World::new(
         countries,
         provinces,
@@ -2378,6 +2381,51 @@ fn script_faith_effect_world(decisions: Vec<(&str, Vec<E>)>) -> World {
     .with_religion_rules(religions)
     .with_age_rules(common::age_rules(), opening())
     .with_script_catalog(catalog)
+}
+
+fn faith_event(
+    id: &str,
+    trigger: T,
+    immediate: Vec<E>,
+    options: Vec<EventOptionDef>,
+    after: Vec<E>,
+    hidden: bool,
+) -> EventDef {
+    EventDef {
+        id: id.into(),
+        kind: ScopeKind::Country,
+        title_key: format!("{id}.t"),
+        desc_key: format!("{id}.d"),
+        picture_key: None,
+        trigger,
+        mtth: None,
+        is_triggered_only: true,
+        fire_only_once: false,
+        hidden,
+        immediate,
+        options,
+        after,
+    }
+}
+
+fn debug_event(
+    world: &mut World,
+    simulation: &mut Simulation,
+    event_id: &str,
+    target: &str,
+) -> Result<augustus_core::debug::DebugOutcome, augustus_core::debug::DebugError> {
+    use augustus_core::debug::{DebugCommand, DebugContext, execute_debug};
+    let mut player = Some(target.to_owned());
+    let mut tainted = false;
+    let mut context =
+        DebugContext::when_enabled(true, world, simulation, &mut player, &mut tainted).unwrap();
+    execute_debug(
+        &mut context,
+        DebugCommand::Event {
+            event_id: event_id.into(),
+            target: Some(target.into()),
+        },
+    )
 }
 
 #[test]
@@ -2600,7 +2648,7 @@ fn faith_script_effects_commit_clip_reset_and_rollback() {
             date,
         )
         .unwrap_err();
-    assert_eq!(error.error_code(), "script.unavailable");
+    assert_eq!(error.error_code(), "faith.inactive");
     assert!(other.faith_resources("BBB").unwrap().is_empty());
 }
 
@@ -2920,6 +2968,1072 @@ fn debug_event_entry_handles_faith_effects_and_rolls_back_invalid_faith() {
     assert_eq!(
         world
             .faith_resource("AAA", augustus_core::FaithResourceKind::Piety)
+            .unwrap()
+            .value_micro,
+        100_000
+    );
+}
+
+#[test]
+fn faith_runtime_switch_sequence_and_unknown_condition_rollback() {
+    use augustus_core::FaithResourceKind as Kind;
+    use augustus_core::script::{FervorSelector, ScopeRef};
+
+    let mut world = script_faith_effect_world(vec![
+        (
+            "to_buddhist_karma",
+            vec![
+                E::ChangeReligion("buddhist".into()),
+                E::AddFaithResource {
+                    kind: Kind::Karma,
+                    delta_micro: 250_000,
+                },
+            ],
+        ),
+        (
+            "to_catholic_piety",
+            vec![
+                E::ChangeReligion("catholic".into()),
+                E::AddFaithResource {
+                    kind: Kind::Piety,
+                    delta_micro: 100_000,
+                },
+            ],
+        ),
+        (
+            "piety_then_buddhist",
+            vec![
+                E::AddFaithResource {
+                    kind: Kind::Piety,
+                    delta_micro: 100_000,
+                },
+                E::ChangeReligion("buddhist".into()),
+                E::AddFaithResource {
+                    kind: Kind::Karma,
+                    delta_micro: 100_000,
+                },
+            ],
+        ),
+        (
+            "add_piety",
+            vec![E::AddFaithResource {
+                kind: Kind::Piety,
+                delta_micro: 100_000,
+            }],
+        ),
+        (
+            "unknown_if",
+            vec![E::If {
+                branches: vec![(
+                    T::HasActiveFervor(FervorSelector::Any),
+                    vec![E::AddFaithResource {
+                        kind: Kind::Karma,
+                        delta_micro: 100_000,
+                    }],
+                )],
+                otherwise: vec![E::SetCountryFlag("else_ran".into())],
+            }],
+        ),
+        (
+            "known_false_if",
+            vec![E::If {
+                branches: vec![(
+                    T::Always(false),
+                    vec![E::AddFaithResource {
+                        kind: Kind::Karma,
+                        delta_micro: 100_000,
+                    }],
+                )],
+                otherwise: vec![E::SetCountryFlag("else_ok".into())],
+            }],
+        ),
+        (
+            "known_true_if",
+            vec![E::If {
+                branches: vec![(
+                    T::Always(true),
+                    vec![E::AddFaithResource {
+                        kind: Kind::Karma,
+                        delta_micro: 100_000,
+                    }],
+                )],
+                otherwise: vec![E::SetCountryFlag("true_else".into())],
+            }],
+        ),
+        ("keep_sunni", vec![E::ChangeReligion("sunni".into())]),
+        (
+            "convert_from_target",
+            vec![E::ChangeReligionScoped(ScopeRef::CountryTag("BBB".into()))],
+        ),
+    ]);
+    let date = opening();
+    let enact = |world: &mut World, id: &str| {
+        world.execute(
+            Command::EnactDecision {
+                country: "AAA".into(),
+                decision_id: id.into(),
+            },
+            date,
+        )
+    };
+    let status = |world: &World, id: &str| {
+        Evaluator::new(world, date, None)
+            .decision_status("AAA", &world.script_catalog().decisions[id])
+    };
+    let flag = |world: &World, name: &str| {
+        world
+            .script_state()
+            .country_flags
+            .get("AAA")
+            .is_some_and(|flags| flags.contains(name))
+    };
+
+    assert_eq!(status(&world, "to_catholic_piety"), (true, false));
+    assert_eq!(status(&world, "to_buddhist_karma"), (true, true));
+    assert_eq!(status(&world, "unknown_if"), (true, false));
+    assert_eq!(status(&world, "known_false_if"), (true, true));
+
+    let error = enact(&mut world, "unknown_if").unwrap_err();
+    assert_eq!(error.error_code(), "faith.unknown_condition");
+    assert!(!flag(&world, "else_ran"));
+    let error = enact(&mut world, "to_catholic_piety").unwrap_err();
+    assert_eq!(error.error_code(), "faith.inactive");
+    assert_eq!(
+        world.country("AAA").unwrap().religion.as_deref(),
+        Some("sunni")
+    );
+    assert!(!world.faith_resources("AAA").unwrap().has_content());
+
+    enact(&mut world, "known_false_if").unwrap();
+    assert!(flag(&world, "else_ok"));
+    enact(&mut world, "add_piety").unwrap();
+    let piety = world.faith_resource("AAA", Kind::Piety).unwrap();
+    assert_eq!(piety.value_micro, 100_000);
+    assert_eq!(piety.revision, 1);
+    enact(&mut world, "keep_sunni").unwrap();
+    let kept = world.faith_resource("AAA", Kind::Piety).unwrap();
+    assert_eq!(kept.value_micro, 100_000);
+    assert_eq!(kept.revision, 1);
+
+    enact(&mut world, "piety_then_buddhist").unwrap();
+    assert_eq!(
+        world.country("AAA").unwrap().religion.as_deref(),
+        Some("buddhist")
+    );
+    assert_eq!(
+        world.faith_resource("AAA", Kind::Piety).unwrap_err(),
+        augustus_core::FaithBlock::Inactive
+    );
+    assert_eq!(
+        world
+            .faith_resource("AAA", Kind::Karma)
+            .unwrap()
+            .value_micro,
+        100_000
+    );
+    let before = world.faith_resources("AAA").unwrap().clone();
+    assert_eq!(status(&world, "add_piety"), (true, false));
+    let error = enact(&mut world, "add_piety").unwrap_err();
+    assert_eq!(error.error_code(), "faith.inactive");
+    assert_eq!(world.faith_resources("AAA").unwrap(), &before);
+
+    enact(&mut world, "known_true_if").unwrap();
+    assert_eq!(
+        world
+            .faith_resource("AAA", Kind::Karma)
+            .unwrap()
+            .value_micro,
+        200_000
+    );
+    assert!(!flag(&world, "true_else"));
+
+    enact(&mut world, "convert_from_target").unwrap();
+    assert_eq!(
+        world.country("AAA").unwrap().religion.as_deref(),
+        Some("catholic")
+    );
+    assert_eq!(
+        world.country("BBB").unwrap().religion.as_deref(),
+        Some("catholic")
+    );
+    assert!(world.faith_resources("AAA").unwrap().balance().is_none());
+    assert!(
+        world
+            .faith_resources("AAA")
+            .unwrap()
+            .active_foci()
+            .is_empty()
+    );
+}
+
+#[test]
+fn faith_event_preflight_rolls_back_mixed_and_after_failures() {
+    use augustus_core::FaithResourceKind as Kind;
+    use augustus_core::debug::DebugOutcome;
+    use augustus_core::script::ScopeRef;
+
+    let events = vec![
+        faith_event(
+            "ev.mixed_immediate",
+            T::UsesFaithResource(Kind::Piety),
+            vec![
+                E::SetCountryFlag("mixed_fired".into()),
+                E::AddFaithResource {
+                    kind: Kind::Piety,
+                    delta_micro: 100_000,
+                },
+                E::UnsupportedNamed("some_unknown_effect".into()),
+            ],
+            Vec::new(),
+            Vec::new(),
+            true,
+        ),
+        faith_event(
+            "ev.mixed_option",
+            T::UsesFaithResource(Kind::Piety),
+            Vec::new(),
+            vec![
+                event_option(
+                    T::Always(true),
+                    vec![
+                        E::SetCountryFlag("bad_opt".into()),
+                        E::UnsupportedNamed("add_church_power".into()),
+                    ],
+                ),
+                event_option(
+                    T::Always(true),
+                    vec![
+                        E::SetCountryFlag("good_opt".into()),
+                        E::AddFaithResource {
+                            kind: Kind::Piety,
+                            delta_micro: 100_000,
+                        },
+                    ],
+                ),
+            ],
+            Vec::new(),
+            false,
+        ),
+        faith_event(
+            "ev.after_blocked",
+            T::UsesFaithResource(Kind::Piety),
+            vec![E::SetCountryFlag("after_blocked_immediate".into())],
+            vec![event_option(
+                T::Always(true),
+                vec![E::ChangeReligion("buddhist".into())],
+            )],
+            vec![E::AddFaithResource {
+                kind: Kind::Piety,
+                delta_micro: 100_000,
+            }],
+            false,
+        ),
+        faith_event(
+            "ev.after_ok",
+            T::UsesFaithResource(Kind::Piety),
+            vec![E::SetCountryFlag("after_ok_immediate".into())],
+            vec![event_option(
+                T::Always(true),
+                vec![
+                    E::SetCountryFlag("after_ok_option".into()),
+                    E::ChangeReligion("buddhist".into()),
+                ],
+            )],
+            vec![
+                E::SetCountryFlag("after_ok_after".into()),
+                E::AddFaithResource {
+                    kind: Kind::Karma,
+                    delta_micro: 100_000,
+                },
+            ],
+            false,
+        ),
+        faith_event(
+            "ev.scoped_religion",
+            T::Always(true),
+            Vec::new(),
+            vec![event_option(
+                T::Always(true),
+                vec![E::Scope(
+                    ScopeRef::ProvinceId(1),
+                    vec![E::ChangeReligion("catholic".into())],
+                )],
+            )],
+            Vec::new(),
+            false,
+        ),
+        faith_event(
+            "ev.hidden_bad",
+            T::UsesFaithResource(Kind::Piety),
+            vec![E::SetCountryFlag("hidden_bad_immediate".into())],
+            vec![event_option(
+                T::Always(true),
+                vec![
+                    E::SetCountryFlag("hidden_bad_option".into()),
+                    E::UnsupportedNamed("add_church_power".into()),
+                ],
+            )],
+            vec![E::SetCountryFlag("hidden_bad_after".into())],
+            true,
+        ),
+        faith_event(
+            "ev.hidden_after_blocked",
+            T::Always(true),
+            vec![E::SetCountryFlag("hidden_blocked_immediate".into())],
+            Vec::new(),
+            vec![
+                E::ChangeReligion("buddhist".into()),
+                E::AddFaithResource {
+                    kind: Kind::Piety,
+                    delta_micro: 100_000,
+                },
+            ],
+            true,
+        ),
+        faith_event(
+            "ev.hidden_after_ok",
+            T::Always(true),
+            vec![E::SetCountryFlag("hidden_ok_immediate".into())],
+            Vec::new(),
+            vec![
+                E::SetCountryFlag("hidden_ok_after".into()),
+                E::AddFaithResource {
+                    kind: Kind::Piety,
+                    delta_micro: 100_000,
+                },
+            ],
+            true,
+        ),
+    ];
+    let mut world = script_faith_script_world(Vec::new(), events);
+    let date = opening();
+    let mut simulation = Simulation::new(date);
+    let flag = |world: &World, name: &str| {
+        world
+            .script_state()
+            .country_flags
+            .get("AAA")
+            .is_some_and(|flags| flags.contains(name))
+    };
+
+    assert!(debug_event(&mut world, &mut simulation, "ev.mixed_immediate", "AAA").is_err());
+    assert!(!flag(&world, "mixed_fired"));
+    assert!(!world.faith_resources("AAA").unwrap().has_content());
+    assert!(world.script_state().pending_events.is_empty());
+
+    assert!(matches!(
+        debug_event(&mut world, &mut simulation, "ev.mixed_option", "AAA"),
+        Ok(DebugOutcome::Applied)
+    ));
+    let pending = world.script_state().pending_events[0].clone();
+    let legal = Evaluator::new(&world, date, None).legal_options(&pending);
+    assert_eq!(legal, vec![1]);
+    let wrong = world
+        .execute(
+            Command::ResolveEventOption {
+                country: "AAA".into(),
+                instance_id: pending.instance_id,
+                option_index: 0,
+            },
+            date,
+        )
+        .unwrap_err();
+    assert_eq!(wrong.error_code(), "script.invalid_option");
+    assert_eq!(world.script_state().pending_events.len(), 1);
+    world
+        .execute(
+            Command::ResolveEventOption {
+                country: "AAA".into(),
+                instance_id: pending.instance_id,
+                option_index: 1,
+            },
+            date,
+        )
+        .unwrap();
+    assert!(flag(&world, "good_opt"));
+    assert!(!flag(&world, "bad_opt"));
+    assert_eq!(
+        world
+            .faith_resource("AAA", Kind::Piety)
+            .unwrap()
+            .value_micro,
+        100_000
+    );
+
+    assert!(debug_event(&mut world, &mut simulation, "ev.hidden_bad", "AAA").is_err());
+    assert!(!flag(&world, "hidden_bad_immediate"));
+    assert!(!flag(&world, "hidden_bad_option"));
+    assert!(!flag(&world, "hidden_bad_after"));
+    assert!(
+        debug_event(
+            &mut world,
+            &mut simulation,
+            "ev.hidden_after_blocked",
+            "AAA"
+        )
+        .is_err()
+    );
+    assert!(!flag(&world, "hidden_blocked_immediate"));
+    assert_eq!(
+        world.country("AAA").unwrap().religion.as_deref(),
+        Some("sunni")
+    );
+    assert_eq!(
+        world
+            .faith_resource("AAA", Kind::Piety)
+            .unwrap()
+            .value_micro,
+        100_000
+    );
+    assert!(matches!(
+        debug_event(&mut world, &mut simulation, "ev.hidden_after_ok", "AAA"),
+        Ok(DebugOutcome::Applied)
+    ));
+    assert!(flag(&world, "hidden_ok_immediate"));
+    assert!(flag(&world, "hidden_ok_after"));
+    assert_eq!(
+        world
+            .faith_resource("AAA", Kind::Piety)
+            .unwrap()
+            .value_micro,
+        200_000
+    );
+    assert!(world.script_state().pending_events.is_empty());
+
+    assert!(debug_event(&mut world, &mut simulation, "ev.after_blocked", "AAA").is_err());
+    assert!(!flag(&world, "after_blocked_immediate"));
+    assert_eq!(
+        world.country("AAA").unwrap().religion.as_deref(),
+        Some("sunni")
+    );
+    assert!(world.script_state().pending_events.is_empty());
+
+    assert!(matches!(
+        debug_event(&mut world, &mut simulation, "ev.after_ok", "AAA"),
+        Ok(DebugOutcome::Applied)
+    ));
+    assert!(flag(&world, "after_ok_immediate"));
+    let pending = world.script_state().pending_events[0].clone();
+    assert_eq!(
+        Evaluator::new(&world, date, None).legal_options(&pending),
+        vec![0]
+    );
+    world
+        .execute(
+            Command::ResolveEventOption {
+                country: "AAA".into(),
+                instance_id: pending.instance_id,
+                option_index: 0,
+            },
+            date,
+        )
+        .unwrap();
+    assert!(flag(&world, "after_ok_option"));
+    assert!(flag(&world, "after_ok_after"));
+    assert_eq!(
+        world.country("AAA").unwrap().religion.as_deref(),
+        Some("buddhist")
+    );
+    assert_eq!(
+        world
+            .faith_resource("AAA", Kind::Karma)
+            .unwrap()
+            .value_micro,
+        100_000
+    );
+
+    assert!(matches!(
+        debug_event(&mut world, &mut simulation, "ev.scoped_religion", "AAA"),
+        Ok(DebugOutcome::Applied)
+    ));
+    let pending = world.script_state().pending_events[0].clone();
+    assert_eq!(
+        Evaluator::new(&world, date, None).legal_options(&pending),
+        vec![0]
+    );
+    world
+        .execute(
+            Command::ResolveEventOption {
+                country: "AAA".into(),
+                instance_id: pending.instance_id,
+                option_index: 0,
+            },
+            date,
+        )
+        .unwrap();
+    assert_eq!(
+        world.province(1).unwrap().religion.as_deref(),
+        Some("catholic")
+    );
+    assert_eq!(
+        world.country("AAA").unwrap().religion.as_deref(),
+        Some("buddhist")
+    );
+}
+
+#[test]
+fn faith_pending_event_revalidates_options_and_closes_expired_without_after() {
+    use augustus_core::FaithResourceKind as Kind;
+    use augustus_core::debug::DebugOutcome;
+
+    let gate_events = vec![faith_event(
+        "ev.pending_gate",
+        T::UsesFaithResource(Kind::Piety),
+        vec![E::SetCountryFlag("pending_immediate".into())],
+        vec![event_option(
+            T::UsesFaithResource(Kind::Piety),
+            vec![E::SetCountryFlag("pending_option".into())],
+        )],
+        vec![E::SetCountryFlag("pending_after".into())],
+        false,
+    )];
+    let mut world = script_faith_script_world(
+        vec![("to_catholic", vec![E::ChangeReligion("catholic".into())])],
+        gate_events,
+    );
+    let date = opening();
+    let mut simulation = Simulation::new(date);
+    assert!(matches!(
+        debug_event(&mut world, &mut simulation, "ev.pending_gate", "AAA"),
+        Ok(DebugOutcome::Applied)
+    ));
+    let pending_id = world.script_state().pending_events[0].instance_id;
+    let flag = |world: &World, name: &str| {
+        world
+            .script_state()
+            .country_flags
+            .get("AAA")
+            .is_some_and(|flags| flags.contains(name))
+    };
+    assert!(flag(&world, "pending_immediate"));
+
+    world
+        .execute(
+            Command::EnactDecision {
+                country: "AAA".into(),
+                decision_id: "to_catholic".into(),
+            },
+            date,
+        )
+        .unwrap();
+    let pending = world
+        .script_state()
+        .pending_events
+        .iter()
+        .find(|pending| pending.instance_id == pending_id)
+        .unwrap()
+        .clone();
+    assert!(
+        Evaluator::new(&world, date, None)
+            .legal_options(&pending)
+            .is_empty()
+    );
+    let error = world
+        .execute(
+            Command::ResolveEventOption {
+                country: "AAA".into(),
+                instance_id: pending_id,
+                option_index: 0,
+            },
+            date,
+        )
+        .unwrap_err();
+    assert_eq!(error.error_code(), "script.invalid_option");
+    assert!(
+        world
+            .script_state()
+            .pending_events
+            .iter()
+            .any(|pending| pending.instance_id == pending_id)
+    );
+
+    simulation.advance_days(&mut world, 121, Some("AAA"));
+    assert!(
+        world
+            .script_state()
+            .pending_events
+            .iter()
+            .all(|pending| pending.instance_id != pending_id)
+    );
+    assert!(flag(&world, "pending_immediate"));
+    assert!(!flag(&world, "pending_option"));
+    assert!(!flag(&world, "pending_after"));
+    simulation.advance_days(&mut world, 10, Some("AAA"));
+    assert!(!flag(&world, "pending_option"));
+    assert!(!flag(&world, "pending_after"));
+
+    let valid_events = vec![faith_event(
+        "ev.pending_valid",
+        T::UsesFaithResource(Kind::Piety),
+        Vec::new(),
+        vec![event_option(
+            T::Always(true),
+            vec![E::SetCountryFlag("valid_option".into())],
+        )],
+        vec![E::SetCountryFlag("valid_after".into())],
+        false,
+    )];
+    let mut valid_world = script_faith_script_world(Vec::new(), valid_events);
+    let mut valid_sim = Simulation::new(date);
+    assert!(matches!(
+        debug_event(&mut valid_world, &mut valid_sim, "ev.pending_valid", "AAA"),
+        Ok(DebugOutcome::Applied)
+    ));
+    assert_eq!(valid_world.script_state().pending_events.len(), 1);
+    valid_sim.advance_days(&mut valid_world, 121, Some("AAA"));
+    assert!(valid_world.script_state().pending_events.is_empty());
+    let valid_flag = |name: &str| {
+        valid_world
+            .script_state()
+            .country_flags
+            .get("AAA")
+            .is_some_and(|flags| flags.contains(name))
+    };
+    assert!(valid_flag("valid_option"));
+    assert!(valid_flag("valid_after"));
+}
+
+fn faith_interaction(interaction_id: &str, effect: Vec<E>) -> augustus_core::MechanicInteraction {
+    augustus_core::MechanicInteraction {
+        id: interaction_id.into(),
+        cost_type: Some("faith_power".into()),
+        cost: Some(5_000),
+        cooldown_years: Some(0),
+        cooldown_token: None,
+        cooldown_desc: None,
+        trigger: T::Always(true),
+        effect,
+        ai_chance: None,
+        ai_empty: false,
+        gui: None,
+        icon: None,
+        center: None,
+        unsupported_keys: Vec::new(),
+    }
+}
+
+fn faith_mechanic_world(interactions: Vec<augustus_core::MechanicInteraction>) -> World {
+    let (religions, faith_rules) = script_faith_rules();
+    let mut rules = GovernmentRules::default();
+    let mut base = journey_reform("base_mech");
+    base.permits.allow_normal_conversion = Some(true);
+    base.flags.basic_reform = Some(true);
+    base.flags.monarchy = Some(true);
+    base.fixed_rank = Some(0);
+    base.government_abilities = vec!["faith_mech".into()];
+    rules.reforms.insert("base_mech".into(), base);
+    rules.default_reform = Some("base_mech".into());
+    rules.governments.insert(
+        "monarchy".into(),
+        GovernmentDef {
+            id: "monarchy".into(),
+            basic_reform: Some("base_mech".into()),
+            tiers: Vec::new(),
+            exclusive_groups: Vec::new(),
+            legacy_reforms: Vec::new(),
+            reform_tiers: BTreeMap::new(),
+            ambiguous_reforms: Default::default(),
+            color_rgb: None,
+        },
+    );
+    let mut mechanic =
+        script_mechanic("faith_mech", vec![script_mechanic_power("faith_power", 10)]);
+    mechanic.interactions = interactions;
+    rules.mechanics.insert("faith_mech".into(), mechanic);
+    let catalog = ScriptCatalog {
+        government_rules: rules,
+        faith_rules,
+        ..ScriptCatalog::default()
+    };
+    let mut aaa = Country::new("AAA");
+    aaa.religion = Some("sunni".into());
+    aaa.capital = Some(1);
+    aaa.government = Some(GovernmentPublic {
+        kind: "monarchy".into(),
+        base_rank: 1,
+        slots: Vec::new(),
+        legacy: None,
+    });
+    aaa.monarch = Some(CourtPerson {
+        name: "Old Ruler".into(),
+        adm: 2,
+        dip: 2,
+        mil: 2,
+        dynasty: None,
+        birth_date: Some(GameDate::new(1420, 1, 1).unwrap()),
+        female: false,
+    });
+    let mut province = Province::new(ProvinceKind::Land);
+    province.owner = Some("AAA".into());
+    province.controller = Some("AAA".into());
+    province.religion = Some("sunni".into());
+    province.development.tax = Some(1);
+    province.development.production = Some(1);
+    province.development.manpower = Some(1);
+    World::new(
+        [aaa],
+        [(1, province)].into(),
+        [1],
+        [],
+        common::military_rules(),
+        [],
+    )
+    .unwrap()
+    .with_religion_rules(religions)
+    .with_age_rules(common::age_rules(), opening())
+    .with_script_catalog(catalog)
+    .with_government_progress_rules(GovernmentProgressRules {
+        development_scale: 3,
+        ..Default::default()
+    })
+    .with_government_history(BTreeMap::from([(
+        "AAA".into(),
+        GovernmentHistory {
+            ever: std::collections::BTreeSet::from(["base_mech".into()]),
+            unlocked: Default::default(),
+            opened: Default::default(),
+            remainder: 0,
+        },
+    )]))
+}
+
+#[test]
+fn faith_government_interaction_preflight_rolls_back_payment_and_state() {
+    use augustus_core::FaithResourceKind as Kind;
+    use augustus_core::SupportGapCode;
+
+    let date = opening();
+    let mut world = faith_mechanic_world(vec![
+        faith_interaction(
+            "convert_karma",
+            vec![
+                E::ChangeReligion("buddhist".into()),
+                E::AddFaithResource {
+                    kind: Kind::Karma,
+                    delta_micro: 100_000,
+                },
+            ],
+        ),
+        faith_interaction(
+            "convert_blocked",
+            vec![
+                E::ChangeReligion("catholic".into()),
+                E::AddFaithResource {
+                    kind: Kind::Piety,
+                    delta_micro: 100_000,
+                },
+            ],
+        ),
+        faith_interaction(
+            "mixed_declared",
+            vec![E::AddFaithResource {
+                kind: Kind::Piety,
+                delta_micro: -100_000,
+            }],
+        ),
+    ]);
+    let mixed = world
+        .quote_government_interaction("AAA", "faith_mech", "mixed_declared", date, None)
+        .unwrap();
+    assert!(!mixed.supported);
+    assert_eq!(
+        world
+            .script_catalog()
+            .interaction_support("faith_mech", "mixed_declared")
+            .first_block,
+        Some(SupportGapCode::UnsupportedCost)
+    );
+    world
+        .change_government_power(
+            "AAA",
+            "faith_mech",
+            "faith_power",
+            PowerChange::SetMilli(10_000),
+            date,
+            None,
+            None,
+        )
+        .unwrap();
+    let quote = world
+        .quote_government_interaction("AAA", "faith_mech", "convert_karma", date, None)
+        .unwrap();
+    assert!(quote.supported, "{quote:?}");
+    assert!(quote.available, "{quote:?}");
+    let expected = quote.expected.clone().unwrap();
+    world
+        .execute(
+            Command::UseGovernmentInteraction {
+                country: "AAA".into(),
+                mechanic_id: "faith_mech".into(),
+                interaction_id: "convert_karma".into(),
+                expected,
+            },
+            date,
+        )
+        .unwrap();
+    assert_eq!(
+        world
+            .power_balance("AAA", "faith_mech", "faith_power", date, None)
+            .unwrap()
+            .value_milli,
+        5_000
+    );
+    assert_eq!(
+        world.country("AAA").unwrap().religion.as_deref(),
+        Some("buddhist")
+    );
+    assert_eq!(
+        world
+            .faith_resource("AAA", Kind::Karma)
+            .unwrap()
+            .value_micro,
+        100_000
+    );
+
+    let mut blocked = faith_mechanic_world(vec![faith_interaction(
+        "convert_blocked",
+        vec![
+            E::ChangeReligion("catholic".into()),
+            E::AddFaithResource {
+                kind: Kind::Piety,
+                delta_micro: 100_000,
+            },
+        ],
+    )]);
+    blocked
+        .change_government_power(
+            "AAA",
+            "faith_mech",
+            "faith_power",
+            PowerChange::SetMilli(10_000),
+            date,
+            None,
+            None,
+        )
+        .unwrap();
+    let quote = blocked
+        .quote_government_interaction("AAA", "faith_mech", "convert_blocked", date, None)
+        .unwrap();
+    assert!(quote.supported, "{quote:?}");
+    assert!(quote.available, "{quote:?}");
+    let error = blocked
+        .execute(
+            Command::UseGovernmentInteraction {
+                country: "AAA".into(),
+                mechanic_id: "faith_mech".into(),
+                interaction_id: "convert_blocked".into(),
+                expected: quote.expected.unwrap(),
+            },
+            date,
+        )
+        .unwrap_err();
+    assert_eq!(error.error_code(), "mechanic.unsupported_effect");
+    assert_eq!(
+        blocked
+            .power_balance("AAA", "faith_mech", "faith_power", date, None)
+            .unwrap()
+            .value_milli,
+        10_000
+    );
+    assert_eq!(
+        blocked.country("AAA").unwrap().religion.as_deref(),
+        Some("sunni")
+    );
+    assert!(!blocked.faith_resources("AAA").unwrap().has_content());
+}
+
+#[test]
+fn faith_pulse_runtime_preflight_rejects_unauthorized_switch_and_fires_clean() {
+    use augustus_core::FaithResourceKind as Kind;
+
+    let mut rejected = faith_event(
+        "pulse.a_rejected",
+        T::UsesFaithResource(Kind::Piety),
+        vec![
+            E::SetCountryFlag("rejected_pulse".into()),
+            E::ChangeReligion("catholic".into()),
+            E::AddFaithResource {
+                kind: Kind::Piety,
+                delta_micro: 100_000,
+            },
+        ],
+        Vec::new(),
+        Vec::new(),
+        true,
+    );
+    rejected.mtth = Some(MtthSpec {
+        base_days_milli: 1,
+        modifiers: Vec::new(),
+    });
+    rejected.is_triggered_only = false;
+    let mut clean = faith_event(
+        "pulse.b_clean",
+        T::UsesFaithResource(Kind::Piety),
+        vec![
+            E::SetCountryFlag("clean_pulse".into()),
+            E::ChangeReligion("buddhist".into()),
+            E::AddFaithResource {
+                kind: Kind::Karma,
+                delta_micro: 100_000,
+            },
+        ],
+        Vec::new(),
+        Vec::new(),
+        true,
+    );
+    clean.mtth = Some(MtthSpec {
+        base_days_milli: 1,
+        modifiers: Vec::new(),
+    });
+    clean.is_triggered_only = false;
+    let mut world = script_faith_script_world(Vec::new(), vec![rejected, clean]);
+    let mut simulation = Simulation::new(opening());
+    simulation.advance_days(&mut world, 35, Some("BBB"));
+    let flags = world
+        .script_state()
+        .country_flags
+        .get("AAA")
+        .cloned()
+        .unwrap_or_default();
+    assert!(flags.contains("clean_pulse"), "{flags:?}");
+    assert!(!flags.contains("rejected_pulse"), "{flags:?}");
+    assert_eq!(
+        world.country("AAA").unwrap().religion.as_deref(),
+        Some("buddhist")
+    );
+    assert_eq!(
+        world
+            .faith_resource("AAA", Kind::Karma)
+            .unwrap()
+            .value_micro,
+        100_000
+    );
+    assert_eq!(
+        world.faith_resource("AAA", Kind::Piety),
+        Err(augustus_core::FaithBlock::Inactive)
+    );
+}
+
+#[test]
+fn faith_custom_gui_preflight_checks_support_and_context_before_triggering() {
+    use augustus_core::FaithResourceKind as Kind;
+    use augustus_core::script::CustomGuiDef;
+
+    let world = script_faith_effect_world(Vec::new());
+    let mut catalog = (*world.script_catalog()).clone();
+    let gui = |name: &str, visible: T, enabled: T, effect: Vec<E>| CustomGuiDef {
+        frames: Vec::new(),
+        widget_name: name.into(),
+        kind: ScopeKind::Country,
+        label_key: None,
+        hint_key: None,
+        picture_key: None,
+        visible,
+        enabled,
+        effect,
+    };
+    catalog.custom_guis.insert(
+        "gui_bad".into(),
+        gui(
+            "gui_bad",
+            T::Always(true),
+            T::Always(true),
+            vec![
+                E::ChangeReligion("catholic".into()),
+                E::AddFaithResource {
+                    kind: Kind::Piety,
+                    delta_micro: 100_000,
+                },
+            ],
+        ),
+    );
+    catalog.custom_guis.insert(
+        "gui_mixed".into(),
+        gui(
+            "gui_mixed",
+            T::Always(true),
+            T::Always(true),
+            vec![
+                E::AddFaithResource {
+                    kind: Kind::Piety,
+                    delta_micro: 100_000,
+                },
+                E::UnsupportedNamed("some_unknown_effect".into()),
+            ],
+        ),
+    );
+    catalog.custom_guis.insert(
+        "gui_ok".into(),
+        gui(
+            "gui_ok",
+            T::UsesFaithResource(Kind::Piety),
+            T::Always(true),
+            vec![
+                E::ChangeReligion("buddhist".into()),
+                E::AddFaithResource {
+                    kind: Kind::Karma,
+                    delta_micro: 100_000,
+                },
+            ],
+        ),
+    );
+    let mut world = world.with_script_catalog(catalog);
+    let date = opening();
+    let status = |world: &World, name: &str| {
+        let def = &world.script_catalog().custom_guis[name];
+        let (_, visible, enabled) = Evaluator::new(world, date, None)
+            .custom_gui_status("AAA", def, None, None)
+            .unwrap();
+        (visible, enabled)
+    };
+    assert_eq!(status(&world, "gui_bad"), (true, false));
+    assert_eq!(status(&world, "gui_mixed"), (true, false));
+    assert_eq!(status(&world, "gui_ok"), (true, true));
+
+    for name in ["gui_bad", "gui_mixed"] {
+        let error = world
+            .execute(
+                Command::TriggerCustomGui {
+                    country: "AAA".into(),
+                    widget_name: name.into(),
+                    scope_country: None,
+                    scope_province: None,
+                },
+                date,
+            )
+            .unwrap_err();
+        assert_eq!(error.error_code(), "script.unavailable", "{name}");
+        assert_eq!(
+            world.country("AAA").unwrap().religion.as_deref(),
+            Some("sunni")
+        );
+        assert!(!world.faith_resources("AAA").unwrap().has_content());
+    }
+    let mut sink = EventSink::new(8);
+    world
+        .execute_with_events(
+            Command::TriggerCustomGui {
+                country: "AAA".into(),
+                widget_name: "gui_ok".into(),
+                scope_country: None,
+                scope_province: None,
+            },
+            date,
+            Some(&mut sink),
+        )
+        .unwrap();
+    assert!(sink.drain().any(|event| matches!(
+        event.kind,
+        EventKind::CustomGuiTriggered { ref country, ref widget_name }
+            if country == "AAA" && widget_name == "gui_ok"
+    )));
+    assert_eq!(
+        world.country("AAA").unwrap().religion.as_deref(),
+        Some("buddhist")
+    );
+    assert_eq!(
+        world
+            .faith_resource("AAA", Kind::Karma)
             .unwrap()
             .value_micro,
         100_000

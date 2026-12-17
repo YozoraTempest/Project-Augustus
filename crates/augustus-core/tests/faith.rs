@@ -4816,6 +4816,443 @@ fn fervor_focus_command_isolates_countries_and_roundtrips_through_save_restore()
     assert_eq!(sink.query(0, None, None).count(), 0);
 }
 
+fn attach_script_decisions(world: World, decisions: Vec<(&str, Vec<EffectStmt>)>) -> World {
+    let mut catalog = (*world.script_catalog()).clone();
+    for (id, effect) in decisions {
+        catalog.decisions.insert(
+            id.to_owned(),
+            DecisionDef {
+                id: id.to_owned(),
+                title_key: id.to_owned(),
+                desc_key: id.to_owned(),
+                major: false,
+                potential: TriggerExpr::Always(true),
+                allow: TriggerExpr::Always(true),
+                effect,
+                ai_will_do: WeightSpec::default(),
+            },
+        );
+    }
+    world.with_script_catalog(catalog)
+}
+
+#[test]
+fn script_flags_reconcile_fervor_focus_at_transaction_end_and_debug_recheck() {
+    use augustus_core::debug::{DebugCommand, DebugContext, execute_debug};
+
+    let mut rules = base_rules();
+    rules.foci.insert(
+        "fervor_flag".into(),
+        focus(
+            "fervor_flag",
+            3_000_000,
+            TriggerExpr::Not(Box::new(TriggerExpr::HasCountryFlag("bad".into()))),
+            TriggerExpr::Always(true),
+            FaithSupportStatus::Supported,
+        ),
+    );
+    let mut world = configured_faith_world("reformed", rules, |_| {}, |_| {});
+    seed_fervor_starting_balance(&mut world, "reformed", 7_000_000);
+    enable_focus(&mut world, "AAA", "fervor_flag", opening());
+    let mut world = attach_script_decisions(
+        world,
+        vec![
+            (
+                "set_and_clear_bad",
+                vec![
+                    EffectStmt::SetCountryFlag("bad".into()),
+                    EffectStmt::ClrCountryFlag("bad".into()),
+                ],
+            ),
+            ("set_bad", vec![EffectStmt::SetCountryFlag("bad".into())]),
+        ],
+    );
+    let initial = world.faith_resources("AAA").unwrap().clone();
+    assert!(initial.active_foci().contains("fervor_flag"));
+    assert_eq!(initial.balance().map(FaithBalance::micro), Some(4_000_000));
+
+    let mut sink = EventSink::new(8);
+    world
+        .execute_with_events(
+            Command::EnactDecision {
+                country: "AAA".into(),
+                decision_id: "set_and_clear_bad".into(),
+            },
+            opening(),
+            Some(&mut sink),
+        )
+        .unwrap();
+    let focus_changes: Vec<_> = sink
+        .drain()
+        .filter(|event| matches!(event.kind, EventKind::FervorFocusChanged { .. }))
+        .collect();
+    assert!(focus_changes.is_empty());
+    assert_eq!(world.faith_resources("AAA").unwrap(), &initial);
+
+    let mut sink = EventSink::new(8);
+    world
+        .execute_with_events(
+            Command::EnactDecision {
+                country: "AAA".into(),
+                decision_id: "set_bad".into(),
+            },
+            opening(),
+            Some(&mut sink),
+        )
+        .unwrap();
+    let events: Vec<_> = sink.drain().collect();
+    assert!(events.iter().any(|event| matches!(
+        &event.kind,
+        EventKind::FervorFocusChanged {
+            country,
+            focus_id,
+            active: false,
+            reason: FervorFocusChangeReason::EligibilityLost,
+        } if country == "AAA" && focus_id == "fervor_flag"
+    )));
+    let stopped = world.faith_resources("AAA").unwrap();
+    assert!(stopped.active_foci().is_empty());
+    assert_eq!(stopped.balance().map(FaithBalance::micro), Some(4_000_000));
+    assert_eq!(stopped.revision(), initial.revision() + 1);
+
+    let mut simulation = Simulation::new(opening());
+    let mut player = Some("AAA".to_owned());
+    let mut tainted = false;
+    {
+        let mut context = DebugContext::when_enabled(
+            true,
+            &mut world,
+            &mut simulation,
+            &mut player,
+            &mut tainted,
+        )
+        .unwrap();
+        execute_debug(
+            &mut context,
+            DebugCommand::CountryFlag {
+                country: Some("AAA".into()),
+                flag: "bad".into(),
+                set: false,
+            },
+        )
+        .unwrap();
+    }
+    enable_focus(&mut world, "AAA", "fervor_flag", opening());
+    let before_debug = world.faith_resources("AAA").unwrap().clone();
+    {
+        let mut context = DebugContext::when_enabled(
+            true,
+            &mut world,
+            &mut simulation,
+            &mut player,
+            &mut tainted,
+        )
+        .unwrap();
+        execute_debug(
+            &mut context,
+            DebugCommand::CountryFlag {
+                country: Some("AAA".into()),
+                flag: "bad".into(),
+                set: true,
+            },
+        )
+        .unwrap();
+    }
+    let after_debug = world.faith_resources("AAA").unwrap();
+    assert!(after_debug.active_foci().is_empty());
+    assert_eq!(after_debug.revision(), before_debug.revision() + 1);
+    assert_eq!(
+        after_debug.balance().map(FaithBalance::micro),
+        before_debug.balance().map(FaithBalance::micro)
+    );
+}
+
+#[test]
+fn script_religion_switch_resets_state_emits_converted_and_switches_resource() {
+    let world = configured_faith_world("reformed", base_rules(), |_| {}, |_| {});
+    let mut world = world;
+    seed_fervor_starting_balance(&mut world, "reformed", 7_000_000);
+    enable_focus(&mut world, "AAA", "fervor_trade", opening());
+    let mut world = attach_script_decisions(
+        world,
+        vec![
+            (
+                "same_reformed",
+                vec![EffectStmt::ChangeReligion("reformed".into())],
+            ),
+            (
+                "to_catholic",
+                vec![EffectStmt::ChangeReligion("catholic".into())],
+            ),
+            (
+                "to_sunni_piety",
+                vec![
+                    EffectStmt::ChangeReligion("sunni".into()),
+                    EffectStmt::AddFaithResource {
+                        kind: FaithResourceKind::Piety,
+                        delta_micro: 250_000,
+                    },
+                ],
+            ),
+            (
+                "same_sunni",
+                vec![EffectStmt::ChangeReligion("sunni".into())],
+            ),
+            (
+                "add_piety",
+                vec![EffectStmt::AddFaithResource {
+                    kind: FaithResourceKind::Piety,
+                    delta_micro: 50_000,
+                }],
+            ),
+            (
+                "to_buddhist_karma",
+                vec![
+                    EffectStmt::ChangeReligion("buddhist".into()),
+                    EffectStmt::AddFaithResource {
+                        kind: FaithResourceKind::Karma,
+                        delta_micro: 150_000,
+                    },
+                ],
+            ),
+        ],
+    );
+    let enact = |world: &mut World, id: &str, sink: &mut EventSink| {
+        world
+            .execute_with_events(
+                Command::EnactDecision {
+                    country: "AAA".into(),
+                    decision_id: id.into(),
+                },
+                opening(),
+                Some(sink),
+            )
+            .unwrap();
+    };
+    let initial = world.faith_resources("AAA").unwrap().clone();
+    let mut sink = EventSink::new(8);
+    enact(&mut world, "same_reformed", &mut sink);
+    assert_eq!(world.faith_resources("AAA").unwrap(), &initial);
+    assert!(
+        sink.drain()
+            .all(|event| !matches!(event.kind, EventKind::FervorFocusChanged { .. }))
+    );
+
+    let mut sink = EventSink::new(8);
+    enact(&mut world, "to_catholic", &mut sink);
+    let events: Vec<_> = sink.drain().collect();
+    assert!(events.iter().any(|event| matches!(
+        &event.kind,
+        EventKind::FervorFocusChanged {
+            country,
+            focus_id,
+            active: false,
+            reason: FervorFocusChangeReason::Converted,
+        } if country == "AAA" && focus_id == "fervor_trade"
+    )));
+    assert_eq!(
+        world.country("AAA").unwrap().religion.as_deref(),
+        Some("catholic")
+    );
+    let converted = world.faith_resources("AAA").unwrap();
+    assert!(converted.balance().is_none());
+    assert!(converted.active_foci().is_empty());
+    assert_eq!(converted.revision(), initial.revision() + 1);
+    assert_eq!(
+        world.faith_resource("AAA", FaithResourceKind::Fervor),
+        Err(FaithBlock::Inactive)
+    );
+    assert_eq!(
+        world.faith_resource("AAA", FaithResourceKind::Piety),
+        Err(FaithBlock::Inactive)
+    );
+
+    let mut sink = EventSink::new(8);
+    enact(&mut world, "to_sunni_piety", &mut sink);
+    assert_eq!(
+        world.country("AAA").unwrap().religion.as_deref(),
+        Some("sunni")
+    );
+    assert_eq!(
+        world
+            .faith_resource("AAA", FaithResourceKind::Piety)
+            .unwrap()
+            .value_micro,
+        250_000
+    );
+    assert_eq!(
+        world.faith_resource("AAA", FaithResourceKind::Fervor),
+        Err(FaithBlock::Inactive)
+    );
+    let sunni_state = world.faith_resources("AAA").unwrap().clone();
+    enact(&mut world, "same_sunni", &mut sink);
+    assert_eq!(world.faith_resources("AAA").unwrap(), &sunni_state);
+    enact(&mut world, "add_piety", &mut sink);
+    assert_eq!(
+        world
+            .faith_resource("AAA", FaithResourceKind::Piety)
+            .unwrap()
+            .value_micro,
+        300_000
+    );
+
+    let mut sink = EventSink::new(8);
+    enact(&mut world, "to_buddhist_karma", &mut sink);
+    assert_eq!(
+        world.country("AAA").unwrap().religion.as_deref(),
+        Some("buddhist")
+    );
+    assert_eq!(
+        world
+            .faith_resource("AAA", FaithResourceKind::Karma)
+            .unwrap()
+            .value_micro,
+        150_000
+    );
+    assert_eq!(
+        world.faith_resource("AAA", FaithResourceKind::Piety),
+        Err(FaithBlock::Inactive)
+    );
+    let before = world.faith_resources("AAA").unwrap().clone();
+    let error = world
+        .execute(
+            Command::EnactDecision {
+                country: "AAA".into(),
+                decision_id: "add_piety".into(),
+            },
+            opening(),
+        )
+        .unwrap_err();
+    assert_eq!(error.error_code(), "faith.inactive");
+    assert_eq!(world.faith_resources("AAA").unwrap(), &before);
+}
+
+#[test]
+fn script_province_transfer_emits_eligibility_loss_and_clears_landless_faith() {
+    use augustus_core::script::ScopeRef;
+
+    let mut religions = religion_rules();
+    religions.faiths.insert("catholic".into(), Faith::default());
+    let rules = base_rules();
+    let mut catalog = ScriptCatalog {
+        faith_rules: rules,
+        ..ScriptCatalog::default()
+    };
+    for (decision_id, province) in [("cede_one", 1u32), ("cede_all", 3)] {
+        catalog.decisions.insert(
+            decision_id.to_owned(),
+            DecisionDef {
+                id: decision_id.to_owned(),
+                title_key: decision_id.to_owned(),
+                desc_key: decision_id.to_owned(),
+                major: false,
+                potential: TriggerExpr::Always(true),
+                allow: TriggerExpr::Always(true),
+                effect: vec![EffectStmt::Scope(
+                    ScopeRef::ProvinceId(province),
+                    vec![EffectStmt::CedeProvince(ScopeRef::CountryTag("BBB".into()))],
+                )],
+                ai_will_do: WeightSpec::default(),
+            },
+        );
+    }
+    let mut aaa = Country::new("AAA");
+    aaa.religion = Some("reformed".into());
+    aaa.capital = Some(1);
+    let mut bbb = Country::new("BBB");
+    bbb.religion = Some("catholic".into());
+    bbb.capital = Some(2);
+    let province = |id: u32, owner: &str, religion: &str| {
+        let mut province = Province::new(ProvinceKind::Land);
+        province.owner = Some(owner.into());
+        province.controller = Some(owner.into());
+        province.religion = Some(religion.into());
+        province.development.tax = Some(1);
+        province.development.production = Some(1);
+        province.development.manpower = Some(1);
+        (id, province)
+    };
+    let mut world = World::new(
+        [aaa, bbb],
+        [
+            province(1, "AAA", "reformed"),
+            province(2, "BBB", "catholic"),
+            province(3, "AAA", "reformed"),
+        ]
+        .into(),
+        [1, 2, 3],
+        [],
+        common::military_rules(),
+        [],
+    )
+    .unwrap()
+    .with_religion_rules(religions)
+    .with_age_rules(common::age_rules(), opening())
+    .with_script_catalog(catalog);
+    world
+        .install_opening_faith_history(
+            "AAA",
+            &[
+                FaithHistoryOp::SetReligion("reformed".into()),
+                FaithHistoryOp::Adjust {
+                    kind: FaithResourceKind::Fervor,
+                    delta_micro: 7_000_000,
+                },
+            ],
+        )
+        .unwrap();
+    enable_focus(&mut world, "AAA", "fervor_trade", opening());
+    let active = world.faith_resources("AAA").unwrap().clone();
+    assert!(active.active_foci().contains("fervor_trade"));
+    let mut sink = EventSink::new(8);
+    world
+        .execute_with_events(
+            Command::EnactDecision {
+                country: "AAA".into(),
+                decision_id: "cede_one".into(),
+            },
+            opening(),
+            Some(&mut sink),
+        )
+        .unwrap();
+    let retained = world.faith_resources("AAA").unwrap().clone();
+    assert!(retained.active_foci().contains("fervor_trade"));
+    assert_eq!(retained.balance().map(FaithBalance::micro), Some(4_000_000));
+    assert_eq!(retained.revision(), active.revision());
+
+    let mut sink = EventSink::new(8);
+    world
+        .execute_with_events(
+            Command::EnactDecision {
+                country: "AAA".into(),
+                decision_id: "cede_all".into(),
+            },
+            opening(),
+            Some(&mut sink),
+        )
+        .unwrap();
+    let events: Vec<_> = sink.drain().collect();
+    assert!(events.iter().any(|event| matches!(
+        &event.kind,
+        EventKind::FervorFocusChanged {
+            country,
+            focus_id,
+            active: false,
+            reason: FervorFocusChangeReason::EligibilityLost,
+        } if country == "AAA" && focus_id == "fervor_trade"
+    )));
+    assert!(world.owned_land_provinces("AAA").next().is_none());
+    let cleared = world.faith_resources("AAA").unwrap();
+    assert!(!cleared.has_content());
+    assert!(cleared.balance().is_none());
+    assert!(cleared.active_foci().is_empty());
+    assert_eq!(cleared.revision(), retained.revision() + 1);
+    assert_eq!(
+        world.faith_resource("AAA", FaithResourceKind::Fervor),
+        Err(FaithBlock::Inactive)
+    );
+}
+
 #[test]
 fn reconcile_faith_focus_gates_stops_lost_conditions_once_in_id_order() {
     let mut rules = base_rules();

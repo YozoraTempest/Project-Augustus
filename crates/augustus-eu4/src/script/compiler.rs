@@ -325,11 +325,34 @@ impl<'a> Compiler<'a> {
         self.diagnostics.push(ScriptDiagnostic::UnknownStatement {
             context,
             path: self.path.clone(),
-            key: f.key.clone(),
+            key: self.trace_key(&f.key),
         });
     }
     pub fn invalid(&mut self, f: &Field) {
-        self.diagnostics.push(f.invalid(self.path.clone()));
+        let diagnostic = f.invalid(self.path.clone());
+        let diagnostic = match diagnostic {
+            ScriptDiagnostic::InvalidValue { path, key, value } => ScriptDiagnostic::InvalidValue {
+                path,
+                key: self.trace_key(&key),
+                value,
+            },
+            other => other,
+        };
+        self.diagnostics.push(diagnostic);
+    }
+    fn trace_key(&self, key: &str) -> String {
+        if self.calls.is_empty() {
+            key.to_owned()
+        } else {
+            format!("{key}@{}", self.calls.join(">"))
+        }
+    }
+    fn trace_macro_name(&self, name: &str) -> String {
+        if self.calls.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{name}@{}", self.calls.join(">"))
+        }
     }
     pub fn expand<T>(
         &mut self,
@@ -364,9 +387,10 @@ impl<'a> Compiler<'a> {
         };
         let path = self.path.clone();
         let name = f.key.clone();
+        let traced = self.trace_macro_name(&name);
         let diagnostic = match error {
             ExpansionError::Unsupported => {
-                ScriptDiagnostic::UnsupportedParameterizedMacro { path, name }
+                ScriptDiagnostic::UnsupportedParameterizedMacro { path, name: traced }
             }
             ExpansionError::Budget => {
                 self.macro_budget = None;
@@ -375,26 +399,28 @@ impl<'a> Compiler<'a> {
                     name: self.calls.first().copied().unwrap_or(&name).to_owned(),
                 }
             }
-            ExpansionError::Limit => ScriptDiagnostic::MacroCycleOrDepthExceeded { path, name },
+            ExpansionError::Limit => {
+                ScriptDiagnostic::MacroCycleOrDepthExceeded { path, name: traced }
+            }
             ExpansionError::Unbound(param) => ScriptDiagnostic::InvalidValue {
                 path,
-                key: name,
+                key: traced,
                 value: format!("${param}$"),
             },
             ExpansionError::MalformedDollar => ScriptDiagnostic::UnsupportedParameterizedMacro {
                 path,
-                name: format!("{name}[malformed_placeholder]"),
+                name: format!("{traced}[malformed_placeholder]"),
             },
             ExpansionError::DuplicateArgument(arg) => {
                 ScriptDiagnostic::UnsupportedParameterizedMacro {
                     path,
-                    name: format!("{name}[duplicate:{arg}]"),
+                    name: format!("{traced}[duplicate:{arg}]"),
                 }
             }
             ExpansionError::NonScalarArgument(arg) => {
                 ScriptDiagnostic::UnsupportedParameterizedMacro {
                     path,
-                    name: format!("{name}[non_scalar:{arg}]"),
+                    name: format!("{traced}[non_scalar:{arg}]"),
                 }
             }
         };
@@ -405,7 +431,7 @@ impl<'a> Compiler<'a> {
         if self.depth >= MAX_SCOPE_DEPTH {
             self.diagnostics.push(ScriptDiagnostic::DepthExceeded {
                 path: self.path.clone(),
-                key: f.key.clone(),
+                key: self.trace_key(&f.key),
             });
             return None;
         }

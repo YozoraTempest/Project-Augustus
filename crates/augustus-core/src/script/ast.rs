@@ -1073,8 +1073,10 @@ impl EffectStmt {
     pub fn references_faith_lexeme(&self) -> bool {
         use EffectStmt::*;
         match self {
-            AddFaithResource { .. } | ChangeReligionScoped(_) | InvalidFaithEffect(_) => true,
-            UnsupportedNamed(key) => is_known_unsupported_faith_effect(key),
+            AddFaithResource { .. }
+            | ChangeReligion(_)
+            | ChangeReligionScoped(_)
+            | InvalidFaithEffect(_) => true,
             Scope(_, body) => body.iter().any(Self::references_faith_lexeme),
             If {
                 branches,
@@ -1233,6 +1235,48 @@ pub struct CustomGuiDef {
     pub effect: Vec<EffectStmt>,
 }
 
+impl EventDef {
+    /// 事件定义是否消费或写入本期新增的信仰词法（不含旧脚本的已知未支持伴随词）。
+    pub fn references_faith_lexeme(&self) -> bool {
+        self.trigger.references_faith_lexeme()
+            || self.mtth.as_ref().is_some_and(|mtth| {
+                mtth.modifiers
+                    .iter()
+                    .any(|factor| factor.trigger.references_faith_lexeme())
+            })
+            || self
+                .immediate
+                .iter()
+                .any(EffectStmt::references_faith_lexeme)
+            || self.after.iter().any(EffectStmt::references_faith_lexeme)
+            || self.options.iter().any(|option| {
+                option.trigger.references_faith_lexeme()
+                    || option
+                        .effect
+                        .iter()
+                        .any(EffectStmt::references_faith_lexeme)
+            })
+    }
+}
+
+impl DecisionDef {
+    /// 决议定义是否消费或写入本期新增的信仰词法。
+    pub fn references_faith_lexeme(&self) -> bool {
+        self.potential.references_faith_lexeme()
+            || self.allow.references_faith_lexeme()
+            || self.effect.iter().any(EffectStmt::references_faith_lexeme)
+    }
+}
+
+impl CustomGuiDef {
+    /// 自定义 GUI 动作是否消费或写入本期新增的信仰词法。
+    pub fn references_faith_lexeme(&self) -> bool {
+        self.visible.references_faith_lexeme()
+            || self.enabled.references_faith_lexeme()
+            || self.effect.iter().any(EffectStmt::references_faith_lexeme)
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScriptCatalog {
     #[serde(default)]
@@ -1367,6 +1411,13 @@ impl ScriptTreeAudit {
 
     pub fn has_faith_write(&self) -> bool {
         !self.faith_writes.is_empty()
+    }
+
+    /// 是否包含本期新词法或新写法产生的信仰写入口；旧脚本的已知未支持词不计入。
+    pub fn has_faith_lexeme_write(&self) -> bool {
+        self.faith_writes
+            .iter()
+            .any(|write| !matches!(write, FaithWriteRef::Unsupported(_)))
     }
 
     pub fn has_unsupported_faith_write(&self) -> bool {

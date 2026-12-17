@@ -350,6 +350,7 @@ mod tests {
                 &ScopeContext::country("AAA"),
                 &EffectStmt::ChangeReligion("catholic".into()),
                 date,
+                None,
             )
             .unwrap();
         let eval = Evaluator {
@@ -373,6 +374,7 @@ mod tests {
                 &ScopeContext::country("AAA"),
                 &EffectStmt::ChangeReligion("sunni".into()),
                 date,
+                None,
             )
             .unwrap();
         world
@@ -384,6 +386,7 @@ mod tests {
                     hidden: false,
                 },
                 date,
+                None,
             )
             .unwrap();
         let after_bonus = income.monthly(&world, "AAA").unwrap();
