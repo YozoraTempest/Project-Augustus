@@ -11,6 +11,7 @@ mod diplomacy;
 mod disasters;
 mod economy;
 mod estates;
+mod faith;
 mod government;
 mod hre;
 mod ideas;
@@ -65,6 +66,10 @@ use crate::{
 };
 
 pub use ai::{ArmyChoice, PeaceChoice, RecruitChoice, WarAiDecision, WarDiplomacyChoice};
+pub use faith::{
+    FaithBalance, FaithBalanceSource, FaithBalanceView, FaithBlock, FaithHistoryIssue,
+    FaithHistoryIssueCode, FaithHistoryOp, FaithResourceState,
+};
 pub use government::{
     GovernmentDiagnostic, GovernmentError, GovernmentHistory, GovernmentHistoryOp,
     GovernmentInvariantViolation, GovernmentModifierLine, GovernmentNextTierQuote,

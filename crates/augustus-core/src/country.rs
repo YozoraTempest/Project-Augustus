@@ -3,8 +3,8 @@
 //! 国家实体的标识与状态，由 World 统一持有。
 
 use crate::{
-    CountryFinances, CountryMilitary, GameDate, GovernmentMechanicState, GovernmentPublic,
-    ManpowerPool, MonarchPowerPool,
+    CountryFinances, CountryMilitary, FaithResourceState, GameDate, GovernmentMechanicState,
+    GovernmentPublic, ManpowerPool, MonarchPowerPool,
 };
 use serde::{Deserialize, Serialize};
 
@@ -102,6 +102,8 @@ pub struct Country {
     pub reform_progress_milli: i64,
     /// 政府机制的私有台账；只属于本国，空表按值保存。
     pub(crate) government_mechanics: GovernmentMechanicState,
+    /// 信仰资源的私有余额、活跃焦点与修订号；只属于本国。
+    pub(crate) faith_resources: FaithResourceState,
 }
 
 fn present_government<'de, D>(deserializer: D) -> Result<Option<GovernmentPublic>, D::Error>
@@ -161,6 +163,7 @@ impl Country {
             government: None,
             reform_progress_milli: 0,
             government_mechanics: GovernmentMechanicState::default(),
+            faith_resources: FaithResourceState::default(),
         }
     }
 
@@ -182,6 +185,11 @@ impl Country {
     /// 只读查看本国政府机制私有台账。
     pub fn government_mechanics(&self) -> &GovernmentMechanicState {
         &self.government_mechanics
+    }
+
+    /// 只读查看本国信仰资源私有状态。
+    pub fn faith_resources(&self) -> &FaithResourceState {
+        &self.faith_resources
     }
 }
 
