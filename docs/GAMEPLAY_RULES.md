@@ -15,7 +15,7 @@
 3. **返回省上下文**：普通行军记录最近跨边起点和当前控制区返回省（走进堡垒再退回前沿不丢失外层返程）；启用要塞覆盖原本自由的驻地时，以最近跨边起点作为退路。旧档缺上下文时能从已走路段补上则用之，否则只放行相邻己方控制地或允许进入的覆盖敌堡。
 4. **豁免场景**：对非敌对堡垒无此限制；战斗撤退绕过控制区（仍受原有撤退、外交和地形规则约束）；停战后失去站立权的流亡军保留原有回国通道。
 5. **同源复核**：新路线、途中改道、追加路点与 AI 批量路价共用同一跨边规则。
-6. **逐边重验与存档**：抵达每条边前按当前战争、控制与封存状态复核，失效则停在本边起点并清空余下路线；已排路线及必要上下文沿用 `SaveCodec` v12 保存，不保存派生的控制区。
+6. **逐边重验与存档**：抵达每条边前按当前战争、控制与封存状态复核，失效则停在本边起点并清空余下路线；已排路线及必要上下文沿用 `SaveCodec` v13 保存，不保存派生的控制区。
 
 ### 1.2 科技研究与陆军型号换装
 
@@ -68,7 +68,7 @@
 
 ### 3.1 理念组与国家理念
 
-- **槽位与费用**：复用行政科技表，EU4 1.37.5 开局无空槽，**首槽为 ADM 5**；选组不扣点，购买依组别消耗 ADM/DIP/MIL，基础价读取 `PS_BUY_IDEA`（原版 400）；每累计购买 **3 项**解锁 1 项国家理念，购齐全部国家理念启用野心，组内购满启用组奖励；开局传统不依赖购买。`SaveCodec` v12 只保存已选组顺序与各组购买数量，读档由内容重算修正。
+- **槽位与费用**：复用行政科技表，EU4 1.37.5 开局无空槽，**首槽为 ADM 5**；选组不扣点，购买依组别消耗 ADM/DIP/MIL，基础价读取 `PS_BUY_IDEA`（原版 400）；每累计购买 **3 项**解锁 1 项国家理念，购齐全部国家理念启用野心，组内购满启用组奖励；开局传统不依赖购买。`SaveCodec` v13 只保存已选组顺序与各组购买数量，读档由内容重算修正。
 - **统一修正体系（103 键 `ModifierKey`）**：`IdeaEffect` 支持 `ModifierValue`（`Flat` + `Permille`），消除早期 `ideas.rs` 的 6 键硬截断；`event_modifiers` / `ideas` / `buildings` / `economy` / `religions` / `technologies` 共用 [`parse_modifier_value`](../crates/augustus-eu4/src/script/event_modifiers.rs) 统一解析，[`ModifierKey`](../crates/augustus-core/src/modifier.rs) 涵盖基础 57 键与后续扩展的叛军、思潮/种田（含 `DevelopmentCost`）、殖民、外交吞并（`DiplomaticAnnexationCost`）、时代/专制主义（如 `MaxAbsolutism`、`YearlyAbsolutism`）、阶级/文化/护航（如 `NumAcceptedCultures`、`GlobalShipTradePower`、`AllEstateLoyaltyEquilibrium`、`AllEstateInfluenceModifier`）、政府改革（`ReformProgressGrowth`、`MonthlyReformProgressModifier`、`MonthlyReformProgress`、`MonthlyReformProgressBuilding`）及神罗/教廷（如 `ImperialAuthority`、`ImperialAuthorityValue`、`PapalInfluence`）等共 **103 个真实消费变体**并全部绑定对应玩法公式与 Tooltip 拆解。**已知简化**：不支持带动态触发条件的选组、同系比例限制、弃组、政策或历史年份赠送理念。
 - **AI 口径**：和平 AI 先为一年内可研究的科技保留预算，再从含已支持效果的组中选组并逐项购买。
 
@@ -107,7 +107,7 @@
 ## 5. 威望与正统度闭环
 
 - **威望（`prestige_milli`）**：范围 `[-100_000, 100_000]`，月度衰减合入 `204 Politics` 节点，接入战斗、和谈与原版静态修正来源，消费 `YearlyPrestige` 与 `PrestigeDecay` 修正键并在顶栏展示拆解。
-- **正统度（`legitimacy_milli`）**：接入 `YearlyLegitimacy` 修正驱动并联动 `GlobalUnrest` 与 `DiplomaticReputation`，在顶栏与宫廷 `election_info` 面板提供 Tooltip 拆解；两者随 `SaveCodec` v12 持久化。
+- **正统度（`legitimacy_milli`）**：接入 `YearlyLegitimacy` 修正驱动并联动 `GlobalUnrest` 与 `DiplomaticReputation`，在顶栏与宫廷 `election_info` 面板提供 Tooltip 拆解；两者随 `SaveCodec` v13 持久化。
 
 ---
 
@@ -165,7 +165,7 @@
 - **调试入口、错误文案与存档**：
   - 调试命令协议支持 `demand_independence`（`execute_command`）；`legal_actions` 在 `war:<TAG>` 作用域始终给出 `declare_war` 的合法性（殖民领对宗主即独立宣战），并在本国作为攻方领袖处于殖民领独立战争时额外给出 `demand_independence` 及和约报价或战争分不足错误。
   - 独立条款非法返回 `peace.invalid_independence`，殖民领与宗主战时外交动作受限返回 `diplomacy.at_war`，均提供英文玩家文案（`command_errors_l_english.yml`）。
-  - `SaveCodec` v12 保存 `War.capital_score_milli`、属国关系 `tariff_delta_permille`/`liberty_delta`、`ScriptState.country_flag_dates`、`DiplomacyRules` 的独立战争费用、守都分步长/上限与高独立倾向阈值字段，以及政府公开状态、进度余额与私有履历；v11 新增字段均带 serde 默认值以兼容旧档，v12 经 `11→12` 迁移读入旧档并按开局内容重建政府种子、恢复零余额/余数；当前版本常量为 `SAVE_SCHEMA_VERSION = 12` / `PROTOCOL_VERSION = 12` / `RULES_VERSION = 11`。读档校验独立战争须配置合法独立条款、攻守双方为殖民领—宗主且守都分不超过上限，非独立战争的守都分必须为 0；属国关系独立倾向偏置绝对值不超过 100、名义关税落在 0–1000‰ 且非殖民领属国不得带关税偏置；`country_flag_dates` 的旗标须仍处于置位状态且日期不晚于存档日；政府状态校验见第 16 节与 [ARCHITECTURE.md](./ARCHITECTURE.md)。
+  - `SaveCodec` v13 保存 `War.capital_score_milli`、属国关系 `tariff_delta_permille`/`liberty_delta`、`ScriptState.country_flag_dates`、`DiplomacyRules` 的独立战争费用、守都分步长/上限与高独立倾向阈值字段，以及政府公开状态、进度余额、私有履历与每国私有机制台账；v11/v12 新增字段均带 serde 默认值以兼容旧档，v12 经 `11→12` 迁移读入旧档并按开局内容重建政府种子、恢复零余额/余数，v13 经 `12→13` 迁移为每国补空机制台账并标记待恢复（旧档带 `government_mechanics` 字段则解码拒绝）；当前版本常量为 `SAVE_SCHEMA_VERSION = 13` / `PROTOCOL_VERSION = 13` / `RULES_VERSION = 12`。读档校验独立战争须配置合法独立条款、攻守双方为殖民领—宗主且守都分不超过上限，非独立战争的守都分必须为 0；属国关系独立倾向偏置绝对值不超过 100、名义关税落在 0–1000‰ 且非殖民领属国不得带关税偏置；`country_flag_dates` 的旗标须仍处于置位状态且日期不晚于存档日；政府状态与机制状态校验见第 16、17 节与 [ARCHITECTURE.md](./ARCHITECTURE.md)，非法机制状态返回 `save.invalid_mechanics`。
 - **界面与清债**：激活 `colonisationpanel.gui` 进度与按钮、顶栏 `icon_settler`/`text_settlers`；属国页与地图已接入殖民领展示（本地化国名、染图、半拼旗与殖民区/关税，详见 [GUI与渲染现状及余项](./GUI与渲染现状及余项.md)）。[`eu4_colonial_window.gd`](../godot/scenes/game/binders/eu4_colonial_window.gd) 已清偿全部 6 处 UI 硬编码红线违例。
 
 ---
@@ -178,7 +178,7 @@
 - **取消、自动终止与恢复**：宗主可主动 `CancelAnnexation`，清除进度并把占用的外交官转入返程（15 天后归队）；属国灭亡、属国关系消失或属国类型改变（不再是附庸）时自动取消并释放外交官；属国若正在吞并其他国家，随属国一并取消并释放其外交官。重新发起从 0 进度开始。
 - **完成继承**：吞并完成时，属国全部省份并入宗主并加入宗主核心；取消属国正在进行的造核、传教、转文化与招募队列，控制者由属国改为宗主（被第三方占领的省份保留占领状态）；每省本地自治度至少提高到 `AUTONOMY_AT_DIPLO_ANNEX`（原版默认 60%），并按新归属同步要塞状态；进行中的殖民地转归宗主、召回殖民者并结束原住民袭击；未在战斗中的属国陆军、将领、舰队（含货载陆军）转归宗主，若舰队护航任务与宗主既有任务在同一贸易节点冲突则取消该任务；属国的外交关系、同盟、军通、好感、宣称、包围网成员资格与外交官任务清理，正在改善与属国关系的外交官返程。宗主获得 `ANNEX_OR_INTEGRATE_PRESTIGE`（原版默认 +5）威望，并获得持续 **10 年**的 **−3 外交声誉**修正（`annexed_penalty_years = 10`、`annexed_dip_rep_penalty = -3`）。AI 在惩罚期内不会发起新的吞并；玩家仍可发起（好感、独立倾向等条件照常受修正影响）。`AnnexationStarted` / `AnnexationCancelled` / `AnnexationCompleted` 事件按当事方可见性广播。
 - **AI 行为边界**：和平 AI 在非战争、无外交声誉惩罚、当前 DIP ≥ 200 时评估附庸吞并：从外交报价合法且可接受的附庸中选择独立倾向最低者发起；若唯一/可用外交官正用于改善与目标关系，则先召回再发起；属国建立满（最低建属年限 − 2 年）后若好感仍未达门槛，AI 会优先对其改善关系；已暂停的吞并不阻塞宗主在有空闲外交官时对另一附庸并行发起吞并。AI 不会对殖民领、联合统治或其他非附庸属国发起外交吞并。
-- **存档与恢复**：v12 存档保存 `DiplomacyRules`（含独立战争费用、守都分与高独立倾向阈值）、进行中的吞并、外交官任务、外交声誉惩罚到期日、属国关系关税/独立倾向偏置、独立战争守都分、`country_flag_dates` 以及政府公开状态/进度余额/私有履历；v11 新增字段带 serde 默认值兼容旧档，v12 经 `11→12` 迁移读入旧档并按开局内容重建政府种子、恢复零余额/余数，当前版本常量为存档 v12 / 协议 12 / 规则 11（`v1..v12` 迁移链）。读档时校验属国关系（合法宗主、关税偏置范围、独立倾向偏置与无循环）、附庸吞并条件、独立战争状态与政府状态，非法状态拒绝载入（校验口径见 [ARCHITECTURE.md](./ARCHITECTURE.md)）。
+- **存档与恢复**：v13 存档保存 `DiplomacyRules`（含独立战争费用、守都分与高独立倾向阈值）、进行中的吞并、外交官任务、外交声誉惩罚到期日、属国关系关税/独立倾向偏置、独立战争守都分、`country_flag_dates` 以及政府公开状态/进度余额/私有履历与每国私有机制台账；v11/v12 新增字段带 serde 默认值兼容旧档，v12 经 `11→12` 迁移读入旧档并按开局内容重建政府种子、恢复零余额/余数，v13 经 `12→13` 迁移为每国补空机制台账并标记待恢复（旧档带 `government_mechanics` 字段则解码拒绝），当前版本常量为存档 v13 / 协议 13 / 规则 12（`v1..v13` 迁移链）。读档时校验属国关系（合法宗主、关税偏置范围、独立倾向偏置与无循环）、附庸吞并条件、独立战争状态、政府状态与机制状态，非法状态拒绝载入（校验口径见 [ARCHITECTURE.md](./ARCHITECTURE.md)）。
 
 ---
 
@@ -229,7 +229,7 @@
 
 ## 16. 政府改革与政府等级
 
-- **政体与改革声明**：读取 `common/governments`（政体基础项、`reform_levels` 层级与候选、`legacy_government` 旧制列表、`exclusive_reforms` 互斥组与配色）、`common/government_reforms`（图标、行为标志与许可、`fixed_rank`、`legacy_equivalent`、`potential`/`trigger`/条件载荷、修正、入退钩子、AI 权重、自定义属性与政体能力）、`common/government_ranks`（等级修正）与 `common/government_mechanics`（机制的 `available` 资格门）；`pre_dharma_mapping` 将旧政体 ID 映射到现代政体并在首层落入兼容旧制项。当前 EU4 1.37.5 内容覆盖五类政体（君主、共和、神权、部落、原住民）。同一 ID 的改革声明以后加载文件整份替换，不继承旧字段；缺引用、层级歧义、基础项带钩子、映射不完整等进入装配诊断。未知条件保持三值“未知”，不当作已满足。
+- **政体与改革声明**：读取 `common/governments`（政体基础项、`reform_levels` 层级与候选、`legacy_government` 旧制列表、`exclusive_reforms` 互斥组与配色）、`common/government_reforms`（图标、行为标志与许可、`fixed_rank`、`legacy_equivalent`、`potential`/`trigger`/条件载荷、修正、入退钩子、AI 权重、自定义属性与政体能力）、`common/government_ranks`（等级修正）与 `common/government_mechanics`（机制完整声明：`available` 资格门、资源、交互与修正窗口，详见第 17 节）；`pre_dharma_mapping` 将旧政体 ID 映射到现代政体并在首层落入兼容旧制项。当前 EU4 1.37.5 内容覆盖五类政体（君主、共和、神权、部落、原住民）。同一 ID 的改革或机制声明以后加载文件整份替换，不继承旧字段；缺引用、层级歧义、基础项带钩子、映射不完整、机制声明非法或重名等进入装配诊断。未知条件保持三值“未知”，不当作已满足。
 - **基础项、旧制与费用**：基础改革（`basic_reform`）提供常驻能力与标志，不占改革槽位；旧制改革（`legacy_government`）在首层以兼容占位存在，与首槽互斥且不能手动直接选用，替换旧制占位的手动改选当前不支持（返回 `government.legacy_conversion_unsupported`）。手动选择规则：
   - 首层空位或任一已开放层的空位免费补选（`Select`，费用 0）；
   - 推进尚未开放的下一层按“基础费用 + 每多一层递增费用”收费（`Advance`，从第 2 层起；当前引擎默认第 2 层 100 点、第 3 层 140 点，此后每层加 40 点）；
@@ -244,13 +244,81 @@
   4. **总月率修正**：`MonthlyReformProgressModifier`（千分比，换算系数不低于 0）最后统一作用于“增长率修正后的自治基础 + 固定月增”。
 
   计算使用精确有理数，年化净额只在年化处舍入一次至百万分点；月结把年化净额的 1/12 累加到进度余额，并以分母 `12,000` 的余数精确结转（`12 × 1000`，余数始终位于 `[0, 12000)` 并随档保存）。月净增量为负时照常从余额与余数中扣减，扣至 0 及以下时余额与余数清零（不出现负余额）；进度无上限；余数只在月结时结转，界面展示与报价预测不会提前消费余数。配置非法、余数越界或算术溢出会记录诊断并跳过相应结算，不会静默污染余额。报价中的“还需几个月/预计日期”复用同一余额、余数与年化净额推算，年化净额不大于 0 且余额不足时不给出预计日期。
-- **动态修正与阶级资格**：当前政体的基础项、已选改革（含旧制项）与有效等级贡献国家修正，修正来源分别标注为 `GovernmentReform { id }` 与 `GovernmentRank { rank }`；DLC 闭包可判定的条件载荷直接计入，条件含运行期或未知门时界面只展示可静态确定部分并标注仍有条件效果未计入。采用、移除或跨政体切换时重算阶级资格：新满足资格的阶级建立初始槽位（忠诚 50%，土地份额 0）；失去资格的阶级把土地份额并入王领、清除其待处理议程并执行失效效果，若该阶级有活跃议程、持有带撤回钩子或含未支持失效效果的特权、或阶级土地份额不守恒，则拒绝本次改选/切换。变更结束后按最终上限收敛一次专制主义值。
+- **动态修正与阶级资格**：当前政体的基础项、已选改革（含旧制项）与有效等级贡献国家修正，修正来源分别标注为 `GovernmentReform { id }`、`GovernmentRank { rank }` 与机制窗口的 `GovernmentPower { mechanic_id, power_id }`（见第 17 节）；DLC 闭包可判定的条件载荷直接计入，条件含运行期或未知门时界面只展示可静态确定部分并标注仍有条件效果未计入。采用、移除或跨政体切换时重算阶级资格：新满足资格的阶级建立初始槽位（忠诚 50%，土地份额 0）；失去资格的阶级把土地份额并入王领、清除其待处理议程并执行失效效果，若该阶级有活跃议程、持有带撤回钩子或含未支持失效效果的特权、或阶级土地份额不守恒，则拒绝本次改选/切换。变更结束后按最终上限收敛一次专制主义值。
 - **历史与当前查询语义**：开局按 `history/countries` 文件顺序重放政体、等级与改革增删构造运行状态，只构建状态，不执行改革效果、不扣进度、不运行 AI；历史冲突/未知引用等记录诊断。正式政府内容下，`government` 与 `has_reform` 查询当前生效政体/选中项；`have_had_reform` 查询私有履历中的“曾经采用”（含已移除项与旧制项）；`has_reform_on_level` 查询指定层是否占用；`has_unlocked_government_reform` 查询永久许可；`government_reform_progress`（千分点）、`government_rank`、`reform_level` 读取同一运行态。未装配正式政府声明的旧夹具/旧档回退到 per-tag 静态展示映射，该映射仅作种子/兼容回退，不参与正式运行态与内容指纹。
 - **脚本触发与五类写效果**：
-  - 触发与条件：`government`（未知政体 ID 返回未知，经 `NOT` 也不会变成真）、`has_reform`、`have_had_reform`、`has_reform_on_level`、`has_government_mechanic`、`has_unlocked_government_reform`、`is_revolutionary`、`has_parliament`、`has_government_attribute`/`has_government_attribute_short_desc`、`has_disabled_estate`/`has_enabled_estate`/`has_unlocked_estate` 与指标 `government_reform_progress`/`government_rank`/`reform_level`。其中 `is_revolutionary` 与 `has_parliament` 只读取改革声明/条件中的 `revolutionary` 与 `has_parliament` 标志，革命与议会玩法本身尚未实装；`has_government_mechanic` 仅在当前政体授予该能力、机制声明了 `available` 门且该门确定为真时为真（未授予能力为假，缺声明或未知条件返回未知），机制的资源积累与交互动作尚未实装。
+  - 触发与条件：`government`（未知政体 ID 返回未知，经 `NOT` 也不会变成真）、`has_reform`、`have_had_reform`、`has_reform_on_level`、`has_government_mechanic`、`has_unlocked_government_reform`、`is_revolutionary`、`has_parliament`、`has_government_attribute`/`has_government_attribute_short_desc`、`has_disabled_estate`/`has_enabled_estate`/`has_unlocked_estate` 与指标 `government_reform_progress`/`government_rank`/`reform_level`。其中 `is_revolutionary` 与 `has_parliament` 只读取改革声明/条件中的 `revolutionary` 与 `has_parliament` 标志，革命与议会玩法本身尚未实装；`has_government_mechanic` 仅在当前政体授予该能力、机制声明了 `available` 门且该门确定为真时为真（未授予能力为假，缺声明或未知条件返回未知）；机制的资源与交互规则见第 17 节。
   - `add_government_reform`：在当前层强制采用或替换（旧制项落入首层兼容占位；不扣进度、不经过手动报价的锁定/前置层门槛），仍校验互斥、钩子可执行、阶级安全与递归；`remove_government_reform`：移除已选或旧制项并保留“曾采用”履历，基础项不可移除；`change_government`：跨政体切换，按新政府声明保留能落入对应层或旧制位的已选项，失项按旧层从高到低执行移除钩子，旧/新基础项带任何钩子时拒绝切换；`change_government_reform_progress`：按有符号点数换算千分点增减，负值最多扣至 0，零变化不标脏；`unlock_government_reform`：幂等写入永久许可，不占槽、不扣费、不改变当前修正。效果中的 `tooltip`/`log` 不执行。
-  - 与政府写入同事务的已知但未实现配套动作（如 `lose_reforms`、`adopt_reform_progress`、`set_government_rank`、`add_government_power`、`set_government_power` 等）会使整笔事务以 `government.unsupported_companion` 拒绝，不会静默跳过；钩子或候选中出现未支持语句/非法政府效果时分别拒绝为 `government.unsupported_effect`/`government.unsupported_base_reform`/`government.invalid_effect`。
+  - 与政府写入同事务的已知但未实现配套动作（如 `lose_reforms`、`adopt_reform_progress`、`set_government_rank` 等）会使整笔事务以 `government.unsupported_companion` 拒绝，不会静默跳过；机制资源写效果已实现（见第 17 节），钩子或候选中出现未支持语句/非法政府效果时分别拒绝为 `government.unsupported_effect`/`government.unsupported_base_reform`/`government.invalid_effect`。
   - **统一事务与顺序**：采用/替换、移除与跨政体切换都在统一暂存事务内执行，任一步失败整笔回滚（状态、已扣费用、事件、标志与变更日志均不落盘）。成功顺序为：旧项 `removed_effect` → 槽位/政体提交 → 阶级资格同步（含失效效果）→ 发出政府事件 → 新项 `effect` / 失项 `post_removed_effect` → 专制上限收敛与结构不变量复核；同一改革在移除钩子中递归移除自身或重复触发时返回 `government.recursion_cycle`。
 - **命令、事件与 AI**：手动采用/替换的唯一命令是 `EnactGovernmentReform`，提交时携带与当前报价一致的 `expected_government`、`expected_current` 与 `expected_cost_milli`；报价过期返回 `government.quote_changed`，余额不足返回 `government.insufficient_progress`，已选/基础项返回 `government.already_selected`，校验通过后按报价一次性扣除进度并走同一事务。采用/移除/政体切换产生 `GovernmentReformChanged` 与 `GovernmentChanged` 事件（联机事件线编码 56/57）。和平 AI 在每月 1 日检查最早缺失层：仅考虑该层 `potential` 明确通过、已在前述报价中可负担且动作为采用或推进的候选（不替换已占槽）；按改革 `ai` 权重计算最终权重（权重为 0 或未知零分支保守跳过，同权按声明顺序），至多选一个提交锁定报价命令，并将候选、跳过原因与余额变化记入调试 trace/诊断。
-- **界面、查询与联机隐私**：原版 `countryreformview.gui` 直绑改革窗，按层级展示候选、当前选中修正与说明、进度条和确认对话框；顶栏显示 `government_reforms_button` 与真实进度比例条，政府页显示五类政体图标帧与等级名；无原版资产时提供 `UiSpec` 备用窗，`expand_administration_button` 当前保持禁用并提示尚未支持，神权/原住民图标帧按五帧美术互补定位（尚未经原版实机核对）。只读 `GovernmentOverview`（完整层级/候选）与 `GovernmentSummary`（轻量摘要）仅对本国席位及聚焦该国的旁观者开放，联机经 `QueryCache` 异步刷新并以加载态代替伪造候选；玩家可见错误走原版英文词条优先、项目英文 `.yml`/`.po` 回退的结构化映射。联机中公开政体、基础等级与各层槽位按已知国同步（公开字段位 20，首次发现与重新发现均投影公开状态）；进度余额（私有字段位 3）与完整履历（私有列表位 30：曾采用/永久许可/已开放层/余数）仅发给本国席位及聚焦该国的旁观者，他国余额恒为 0 且履历不可见；失联或遗忘后清空并按重新发现重投影，换席重建视图且不跨视图重放事件；动态国家登记必须携带公开政府状态。存档 v12 保存上述公开状态、进度余额与私有履历；旧档经 `11→12` 迁移后按开局内容重建政府种子、余额与余数归零，严格校验见 [ARCHITECTURE.md](./ARCHITECTURE.md)。
-- **未覆盖范围**：政府机制的资源积累与交互动作、革命与议会玩法、行政扩张按钮、通用等级修改命令、旧制占位的手动转换、未列出的政府配套脚本效果，以及原版逐项数值与自然长局校准尚未实现或不作保证。
+- **界面、查询与联机隐私**：原版 `countryreformview.gui` 直绑改革窗，按层级展示候选、当前选中修正与说明、进度条和确认对话框；顶栏显示 `government_reforms_button` 与真实进度比例条，政府页显示五类政体图标帧与等级名；无原版资产时提供 `UiSpec` 备用窗，`expand_administration_button` 当前保持禁用并提示尚未支持，神权/原住民图标帧按五帧美术互补定位（尚未经原版实机核对）。只读 `GovernmentOverview`（完整层级/候选）与 `GovernmentSummary`（轻量摘要）仅对本国席位及聚焦该国的旁观者开放，联机经 `QueryCache` 异步刷新并以加载态代替伪造候选；玩家可见错误走原版英文词条优先、项目英文 `.yml`/`.po` 回退的结构化映射。联机中公开政体、基础等级与各层槽位按已知国同步（公开字段位 20，首次发现与重新发现均投影公开状态）；进度余额（私有字段位 3）与完整履历（私有列表位 30：曾采用/永久许可/已开放层/余数）仅发给本国席位及聚焦该国的旁观者，他国余额恒为 0 且履历不可见；失联或遗忘后清空并按重新发现重投影，换席重建视图且不跨视图重放事件；动态国家登记必须携带公开政府状态。存档 v13 保存上述公开状态、进度余额与私有履历，并另存每国私有机制台账；旧档经 `11→12` 迁移后按开局内容重建政府种子、余额与余数归零，再经 `12→13` 迁移补空机制台账，严格校验见 [ARCHITECTURE.md](./ARCHITECTURE.md)；机制查询、交互与隐私见第 17 节。
+- **未覆盖范围**：革命与议会玩法、行政扩张按钮、通用等级修改命令、旧制占位的手动转换、未列出的政府配套脚本效果，以及原版逐项数值与自然长局校准尚未实现或不作保证；政府机制的支持面、阻断与未校准边界见第 17 节。
+
+---
+
+## 17. 国家机制（政府能力资源与交互）
+
+### 17.1 声明、资格门与支持面
+
+- **声明解析**：读取 `common/government_mechanics` 下的机制声明（`available` 资格门、`powers` 资源、`interactions` 交互、`alert_icon_gfx`/`alert_icon_index` 等显示字段）。同一 ID 的后声明整份覆盖前声明，不继承旧字段；非法结构、重名资源/交互、修正窗口非法、跨机制同名资源导致生成键歧义、`cost_type` 缺失或未指向本机制资源、改革引用缺失机制等记入装配诊断。当前 EU4 1.37.5 内容共解析 **30 个机制、37 个资源、67 个交互（64 个唯一动作 ID）**。
+- **资格门**：机制必须同时满足「当前政体生效改革层（默认项、基础项、已选层与旧制项）通过直接或条件载荷授予该能力」且 `available` 门确定为真。缺少 `available` 声明或条件求值为未知时资格为未知（阻断）；未授予为假；资格实时按日期与人类席位求值，不缓存永久激活位。条件载荷按 DLC 与条件求值，未知条件保持三值“未知”。
+- **支持性检查**：每个机制、资源与交互在声明层做纯读支持性检查，区分阻断项（声明/触发器/效果/费用/冷却/修正/事件）与非阻断报告项（显示、AI 权重、校准提示、数值覆盖缺口）。按首个阻断码分类：
+  - **资源**：37 个中 18 个通过声明支持，19 个阻断——`UnverifiedSource` 15、`UnsupportedKey` 3、`UnsupportedTrigger` 1。
+  - **交互**：67 个中 6 个通过声明支持，61 个阻断——`UnverifiedSource` 30、`UnsupportedTrigger` 17、`UnsupportedCost` 6、`UnsupportedKey` 4、`UnsupportedEffect` 2、`EmptyModifier` 2。
+  - 阻断原因涵盖缺省冷却语义缺失、有类型无价格、未校准缩放、外部依赖/未接入来源、未支持触发器/效果/键与空修正等；`tribal_federation_mechanic` 的 `tribal_allegiance` 通过声明支持但带 `unverified_development_scaling` 校准阻断，其 3 项交互（与幕府机制 3 项）均以 `UnsupportedCost` 阻断。
+
+**实际支持表摘要**
+
+| 类别 | 支持的交互（6 项） | 支持的资源（18 项，按机制归组） |
+| --- | --- | --- |
+| 支持性检查通过 | `iqta_mechanic.lenient_taxation`、`mamluk_mechanic.promote_culture_in_government`、`perfectionism_mechanic.inward_focus` / `outward_focus` / `expansion_focus`、`russian_mechanic.RUSABIL_SUDEBNIK` | `cossacks_mechanic`（ADM/DIP/MIL 3 项）、`land_of_the_christian_sun_mechanic`（`christian_japan_1..3`）、`mamluk_mechanic`（ADM/DIP/MIL 3 项）、`russian_mechanic`（ADM/DIP/MIL 3 项）、`russian_rule_mechanic`（`russian_administrative_rule`、`russian_diplomatic_rule`）、`the_three_royal_fires_mechanic`（`adur_burzhen_mihr`、`adur_farnbag`、`adur_gushnasp`）、`tribal_federation_mechanic.tribal_allegiance`（带校准阻断，见下） |
+
+> 说明：`tribal_allegiance` 在声明支持性检查中通过，但因发展度封顶缩放未校准，运行时月结、读写与费用结算仍按 `Unsupported` 阻断，其 3 项交互均被 `UnsupportedCost` 阻断；其余 61 个交互 / 19 个资源不可执行。
+
+### 17.2 资源字段、单位与月结
+
+- **单位与精度**：余额以千分点整数 `value_milli` 记账（1 点 = 1000 毫点），另存不足 1 毫点的微点余数 `remainder_micro`（绝对值 < 1000，与千分点商同号；零商允许正负余数；1 点 = 1,000,000 微点）。月增以微点/月计（1 点/月 = 1,000,000 微点），交互费用与 `has_government_power` 阈值以毫点计。资源声明 `min`（缺省 0）、`max`（必须声明）、`default`（缺省 0，须落在 `[min, max]`）、`base_monthly_growth`（缺省 0）、`monarch_power`（ADM/DIP/MIL）、`development_scaled_monthly_growth`（正系数，按 `NCountry.COUNTRY_DEVELOPMENT_SCALE` 折算）、`development_scaled_capped_monthly_growth` 与 `development_scale_cap`、`reset_on_new_ruler`、`increases_with_global`、`is_good`、`modifiers`（修正窗口）、`on_max_reached`/`on_min_reached` 端点效果、`gui`/`show_before_interactions`。缺省字段的“省略”与显式 0 在内容指纹中保持区分；默认三元组（声明初值、余数 0、未冻结）不写入稀疏台账。
+- **月结顺序与月初快照**：每月 `215 Government` 节点先结算政府改革进度，再结算政府机制，随后才进入 `213 Hre` 等后续月度节点。只有拥有自有活跃陆地省份、非叛军、当前改革层实际引用该机制且资格确定为真的国家参与；每个国家的月增先基于同一个月初状态计算成计划，再统一应用写入（因此其它国家的当月月结计划不会看到这些写入；端点效果在整国计划安装后执行）。资格未知的机制跳过并记录诊断。
+- **月增构成**：
+  1. 基础月增：`base_monthly_growth`。
+  2. 君主技能月增：按 `monarch_power` 选择君主 ADM/DIP/MIL 技能乘以换算系数；当前换算系数未校准（`RULER_MONTHLY_MICRO_PER_SKILL = None`），该项为 0 并显式报告 `ruler_unverified`，不猜测斜率、不读取库存。
+  3. 发展度缩放月增：仅支持正系数 `development_scaled_monthly_growth`，按本国自有陆地总发展度与 `NCountry.COUNTRY_DEVELOPMENT_SCALE` 四舍五入到微点；负系数、带封顶的缩放与双极资源窗口属于未校准项，运行时按 `Unsupported` 阻断。
+  4. 其它月增来源：生效定时国家修正、改革/等级条件载荷的 `power_values`、以及其它已授予且受支持机制的修正窗口 `power_values`（按当前余额计算窗口比例），来源逐条记录；`increases_with_global = no` 时这些来源被抑制并单独统计。
+  5. 月增总和按声明 `[min, max]` 钳制到精确真值；余额无额外上限，声明上限即边界；冻结时月增不落地（`held_frozen`），既不触发端点也不写表。
+- **增益修正**：资源可被 `monthly_<power>`（月增）与 `<power>_gain_modifier`（相对增益）引用；只有资源 ID 在最终机制表中全局唯一时才能解析这两个生成键。正向 `add_government_power` 按 `1 + 增益 / 1,000,000` 缩放一次并四舍五入到微点；增益为负，或负向写入同时存在非零增益时，均视为未校准组合，返回 `mechanic.uncalibrated_gain`，不猜测数值。
+- **端点边沿**：资源真值从边界内部跨入 `max` 或 `min` 时触发 `on_max_reached` / `on_min_reached`；已停在边界继续停留或从边界返回内部不触发。月结、脚本写效果与交互扣费共用同一边沿判定；君主继位重置直接写回初值，不触发端点。含端点效果的月结批次在整国事务中执行，失败则回滚整国当月写入、端点副作用与事件，并记录 `mechanic.endpoint_failed` 诊断；端点递归回到同一边沿返回 `mechanic.cycle`。脚本或交互写端点同样受递归防环与整笔回滚保护。
+- **冻结、设值与重置**：`Freeze` 置冻结标志（后续月增不落地，增/设/消费被拒绝），`Unfreeze` 解除；`set_government_power` 直接覆盖为钳制后的整毫点值并将余数清零，`add_government_power` 在精确真值上累加并保留微点余数；`Reset` 回到钳制后的声明初值、余数清零并保留冻结标志。
+- **新君与 Pretender 继位重置**：君主自然驾崩（`204 Politics`）与 Pretender 叛军满足要求后继位时，对已授予、已支持且声明 `reset_on_new_ruler = yes` 的资源重置为钳制后的声明初值、余数归零；保留冻结与冷却，不触发端点，不消耗君主随机流（Pretender 新君技能仍用叛军随机流生成）。
+- **开局历史**：`history/countries` 仅装配机制/改革效果实际引用的初始国家修正（按 DLC 与日期条件求值，永久/限时修正写入初始脚本修正表）；依赖 `ai = no` 等席位条件的 `add_government_power` 不会在开局自动执行，仅记入待补发集合 `history_requires_seat`（当前尚未接入自动补发）。
+
+### 17.3 交互、事务与事件
+
+- **交互声明**：`cost_type`（本机制内资源 ID）+ `cost`（毫点，须非负）、`cooldown_years`（必须声明；缺失阻断为 `mechanic.missing_cooldown_semantics`，0 表示无冷却）、`cooldown_token`（缺省用动作 ID）、`trigger`、`effect`、`ai_chance`/`gui`/`icon`/`center` 等。费用必须类型与金额成对声明，或声明免费动作；无声明费用的动作若效果含外部扣款（负向国库/点数/稳定/进度等）或负向资源写入，按 `mechanic.unsupported_cost` 阻断。多个机制的同名默认冷却动作在正年限下存在令牌歧义时阻断。
+- **报价与锁定**：`quote_government_interaction` 同时服务查询、`legal_actions` 与提交，返回资格、支持性、阻断码、可负担性、冷却到期日、效果类别范围与锁定快照 `InteractionExpectation`（当前政体 ID、交互序号 `serial`、支付快照 `None` 或 `{power_id, cost_milli, balance_milli, remainder_micro}`、归一冷却令牌、尚未到期的 `ready_on`、`cooldown_years`）。触发器按扣款前状态求值，效果在扣款后执行；资格未授予、未知门、未支持、触发器不满足、冷却中、冻结或余额不足分别返回稳定阻断码，均不改状态。
+- **命令提交**：`UseGovernmentInteraction`（`Command` 第 104 变体）只接受当前可游玩国家提交本国动作；`expected` 必须与当前报价逐字段一致（已过期的 `ready_on` 归一为 `None` 后比较），否则返回 `mechanic.stale_quote`。校验通过后按精确毫点扣费，写入共享冷却（正年限为 `date + years × 12 月`，同令牌跨动作共享；0 年不写冷却）并递增 `interaction_serial`（序号单调递增，阻止旧报价重放，即使余额变化后回到原值）。动作效果必须产生至少一项可观测变更（变更日志推进），否则返回 `mechanic.unsupported_effect`。整笔提交在克隆世界 + 暂存事件中执行，任一步失败整笔回滚费用、冷却、序号、效果、事件与随机流；扣费前递归预检效果树中的未支持效果、政府钩子可执行性、端点递归与缺定义。成功后发出 `GovernmentInteractionUsed { country, mechanic_id, interaction_id }`（`EventKind`/`EventType` 第 59 变体，联机事件线 58），只携带国家与动作名，不携带账本、费用或余额。日初 `105 TimedModifiers` 清理到期冷却；到期日当天即使尚未清理，报价也按 `date < ready_on` 视为可用。
+- **脚本触发与效果**：
+  - `has_government_power = { mechanic_type = ... power_type = ... value = N }`：比较精确真值是否 ≥ `N` 毫点；未授予为假，未知机制/资源、未支持或命中校准阻断为未知。
+  - `government_power_frozen = { mechanic_type = ... power_type = ... }`：读取冻结标志，语义同上。
+  - `local_autonomy_above_min = N`（省份作用域）：有效自治减去下限（首都为 0，非核心省取非核心下限）是否 ≥ N 毫点；仅陆地省有效，其它返回未知。
+  - `add_government_power` / `set_government_power = { mechanic_type = ... power_type = ... value = N }`：严格对象解析，增/设走统一稀疏表、边界钳制与端点判定；`add_government_power` 的正增量按增益修正缩放一次，负增量与负增益按未校准阻断；冻结时拒绝增/设。
+  - `freeze_government_power` / `unfreeze_government_power = { mechanic_type = ... power_type = ... }`：切换冻结标志。
+  - `add_local_autonomy_no_authority_effect = N`（省份作用域）：仅自有非首都陆地省，静默调整原始自治值并钳制到 0–100%，不走手动自治的冷却、专制与叛乱惩罚。
+  - 与政府写入同事务的未实现配套动作（`lose_reforms`、`adopt_reform_progress`、`set_government_rank` 等）仍使整笔事务以 `government.unsupported_companion` 拒绝；机制写入本身不再视为未支持伴随动作。
+
+### 17.4 动态修正、静态链接与真实收益
+
+- **动态修正窗口**：资源声明 `scaled_modifier` / `reverse_scaled_modifier` / `range_modifier` 等修正窗口（`start_value` 缺省 0、`end_value` 缺省 100 点、`extend_beyond_value`、`trigger`、`values`、`power_values`）。`scaled` 按 `(真值 - 起点) / (终点 - 起点)` 钳制到 0–1；`reverse_scaled` 取 `1 - 比例`；`range` 在区间内为 1、区间外不生效；缩放窗口在 `extend_beyond_value = no` 时超出区间不生效。窗口按当前余额计算，不修改余额，结果以 `ModifierSource::GovernmentPower { mechanic_id, power_id }` 进入统一修正聚合；窗口递归有栈防环，未授予机制或未支持/校准阻断的资源不参与。
+- **真实消费方**：接入统一修正聚合后由真实玩法公式读取，例如缩放窗口对 `EmbracementCost` 的修正会改变拥抱思潮报价，交互附带的定时修正（如 `promote_culture_in_government_modifier` 的 `AllPowerCost`）会进入修正拆解并影响对应报价；不会只在查询里展示数值而不生效。
+- **静态修正链接与生成键**：只装配被机制或改革效果引用的 `common/static_modifiers` 条目；同名修正跨目录冲突时标记歧义并阻断引用该修正的动作，已知但格式非法的键阻断，空修正阻断；未映射的普通修正键（如 `yearly_corruption`）只作为非阻断的数值覆盖缺口报告，不伪造数值。`monthly_<power>` 与 `<power>_gain_modifier` 生成键仅在资源 ID 全局唯一时解析；未接入来源目录中出现非零生成键时按 `UnverifiedSource` 阻断该资源。
+- **定时与改革/等级来源**：事件修正、改革与等级声明可携带资源 `power_values`，按月增/增益来源计入资源月增分解；相关数值键纳入内容指纹的语义域，显示字段（图标、GUI 绑定、提示键、AI 权重等）不进入内容指纹。
+
+### 17.5 未校准、阻断与暂缓边界
+
+- **阻断与未校准**：其余 61 个交互 / 19 个资源按支持性缺口阻断，主要包括缺省冷却语义缺失、有类型无价格、未校准缩放、外部依赖/未接入来源、未支持触发器/效果/键与空修正；`tribal_federation_mechanic` 的 `tribal_allegiance` 通过声明支持但发展度封顶缩放未校准，运行时结算/读写阻断，其 3 项交互（与幕府 3 项）均按 `UnsupportedCost` 阻断。君主技能月增长未校准（`RULER_MONTHLY_MICRO_PER_SKILL = None`）；负向发展缩放、发展度封顶缩放与双极资源缩放窗口未校准并按 `Unsupported` 阻断；未映射修正键（如 `yearly_corruption`）只报告覆盖缺口，不伪造数值；未接入来源目录中的生成资源键按 `UnverifiedSource` 阻断；`history_requires_seat` 未自动补发；政府机制 AI 决策尚未启用（`ai_chance` 仅解析与报告，不驱动 AI）；原版机制条/交互模板 UI 暂缓，当前仅通过查询 RPC、调试协议与 MCP 操作；未在真实 EU4 引擎内执行数值校准，不宣称与原版数值逐项等价。
+
+### 17.6 查询、MCP 操作与联机隐私
+
+- **查询与 MCP**：`QueryRequest::GovernmentMechanics` 无目标国家参数，只返回当前玩家本国的机制、资源报价、交互报价与支持性缺口（观察焦点只读，`can_submit = false`；无焦点或未知焦点返回 `NoCountry`；`LedgerPolicy::Limited` 不削弱本国视图），`QueryCache` 以 `GOVERNMENT_MECHANICS | GOVERNMENT | MODIFIERS | SCRIPT` 为私有失效域并丢弃过期、异席、切席或重置后的迟到回复。调试协议 `query_state` 支持 `government_mechanics` 作用域（仅当前玩家、无参数）并在 `country` 报告附带仅本国的轻量资源摘要；`legal_actions` 在 `government_mechanics` 作用域（可选 `mechanic_id` 过滤）输出 `use_government_interaction` 动作、报价与 `can_submit`；`execute_command` 接受 `use_government_interaction` 并严格校验完整 `expected` 快照；观察者席位只读不可提交。MCP 仍为 13 工具，仅更新查询/合法动作/执行命令的工具描述，不新增工具或独立余额接口。
+- **联机隐私与同步**：公开政府字段位于 `CountryPublicPatch` bits 0..20（bit 20 为公开政府）；机制私有台账位于 `CountryOwnPatch` bit 4（整行 `government_mechanics`），仅发给本国席位及聚焦该国的旁观者，他国余额/余数/冻结/冷却/序号裁剪为空；`ListPatch` 最高 bit 30 为私有 `own_government_history`，bit 31 留空；变更脏域新增 `GOVERNMENT_MECHANICS`（`DirtyDomains` 共 24 域，bit 23）；机制 `Record` 使用内容字典中的机制/资源/动作/冷却令牌名与帧内动态符号编码，解码校验重复、计数边界、非法布尔与 `i16` 余数溢出，增量/恢复再由状态校验拒绝越界真值与非规范余数；事件 58 `GovernmentInteractionUsed` 仅发给对应本国与聚焦旁观者，不携带账本。遗忘清空私有台账，重新发现只投影公开状态，换席/切换焦点重建基线并清空待合批与事件环，Resume 不跨视图重放；慢客合批时机制整行按最新状态覆盖而非并集，事件按序追加且不同目标拒绝合并。
+- **存档与严格校验**：存档 v13 保存每国私有机制台账，12→13 旧档迁移补空台账并标记待恢复（旧档带 `government_mechanics` 字段则解码拒绝，旧档须恢复/重新捕获后方可再编码）；新档严格校验未知机制/资源、空资源表、越界真值、非规范余数、冗余默认行、未知或无正年限来源的冷却令牌、过期或超出最大声明年限的冷却日期，非法状态返回 `save.invalid_mechanics` 并拒绝载入。旧档 `history_requires_seat` 不自动补发。
