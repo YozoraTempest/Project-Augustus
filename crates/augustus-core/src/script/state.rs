@@ -192,6 +192,7 @@ pub enum ScriptError {
     InvalidDate,
     Government(crate::GovernmentError),
     Mechanic(crate::world::MechanicBlock),
+    Faith(crate::FaithBlock),
 }
 
 impl ScriptError {
@@ -207,6 +208,7 @@ impl ScriptError {
             Self::InvalidDate => "script.invalid_date",
             Self::Government(error) => error.error_code(),
             Self::Mechanic(block) => block.error_code(),
+            Self::Faith(block) => block.error_code(),
         }
     }
 }
@@ -226,5 +228,11 @@ impl From<crate::GovernmentReformBlock> for ScriptError {
 impl From<crate::world::MechanicError> for ScriptError {
     fn from(error: crate::world::MechanicError) -> Self {
         Self::Mechanic(error.block())
+    }
+}
+
+impl From<crate::FaithBlock> for ScriptError {
+    fn from(error: crate::FaithBlock) -> Self {
+        Self::Faith(error)
     }
 }

@@ -117,8 +117,42 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "monthly_reform_progress_modifier" => MonthlyReformProgressModifier,
         "monthly_reform_progress" => MonthlyReformProgress,
         "monthly_reform_progress_building" => MonthlyReformProgressBuilding,
+        "monthly_piety" => MonthlyPiety,
+        "monthly_karma" => MonthlyKarma,
+        "yearly_harmony" => YearlyHarmony,
+        "monthly_fervor_increase" => MonthlyFervorIncrease,
         _ => return None,
     })
+}
+
+/// 四个固定信仰收入键按脚本原始小数以 `Flat(Money)` 保存，换算到 micro 时不得提前舍入。
+pub(crate) fn is_fixed_faith_income_key(key: ModifierKey) -> bool {
+    matches!(
+        key,
+        ModifierKey::MonthlyPiety
+            | ModifierKey::MonthlyKarma
+            | ModifierKey::YearlyHarmony
+            | ModifierKey::MonthlyFervorIncrease
+    )
+}
+
+pub(crate) fn fixed_faith_income_key_name(key: ModifierKey) -> Option<&'static str> {
+    match key {
+        ModifierKey::MonthlyPiety => Some("monthly_piety"),
+        ModifierKey::MonthlyKarma => Some("monthly_karma"),
+        ModifierKey::YearlyHarmony => Some("yearly_harmony"),
+        ModifierKey::MonthlyFervorIncrease => Some("monthly_fervor_increase"),
+        _ => None,
+    }
+}
+
+fn faith_income_micro(amount: Money) -> Option<Money> {
+    let scaled = amount.checked_mul(Money::from(augustus_core::FAITH_MICRO_PER_UNIT))?;
+    if scaled != scaled.trunc() {
+        return None;
+    }
+    i64::try_from(scaled).ok()?;
+    Some(amount)
 }
 
 pub(crate) fn parse_modifier_value(key: &str, raw: &str) -> Option<(ModifierKey, ModifierValue)> {
@@ -162,7 +196,18 @@ pub(crate) fn parse_modifier_value(key: &str, raw: &str) -> Option<(ModifierKey,
         | ReducedLibertyDesire
         | MonthlyReformProgress
         | MonthlyReformProgressBuilding
-        | ToleranceHeathen => ModifierValue::Flat(amount),
+        | ToleranceHeathen
+        | MonthlyPiety
+        | MonthlyKarma
+        | YearlyHarmony
+        | MonthlyFervorIncrease => {
+            let amount = if is_fixed_faith_income_key(kind) {
+                faith_income_micro(amount)?
+            } else {
+                amount
+            };
+            ModifierValue::Flat(amount)
+        }
         _ => {
             // EU4 interest is expressed in percentage points.
             let scale = if key == "interest" { 10 } else { 1000 };
@@ -232,5 +277,47 @@ impl Compiler<'_> {
             }
         }
         bundle
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fixed_faith_income_keys_parse_as_flat_decimal_money() {
+        for (name, key) in [
+            ("monthly_piety", ModifierKey::MonthlyPiety),
+            ("monthly_karma", ModifierKey::MonthlyKarma),
+            ("yearly_harmony", ModifierKey::YearlyHarmony),
+            (
+                "monthly_fervor_increase",
+                ModifierKey::MonthlyFervorIncrease,
+            ),
+        ] {
+            assert_eq!(parse_modifier_key(name), Some(key));
+            assert!(is_fixed_faith_income_key(key));
+        }
+        assert!(!is_fixed_faith_income_key(ModifierKey::TechnologyCost));
+        let (key, value) = parse_modifier_value("monthly_piety", "-0.0025").unwrap();
+        assert_eq!(key, ModifierKey::MonthlyPiety);
+        match value {
+            ModifierValue::Flat(amount) => {
+                assert_eq!(
+                    amount * Money::from(augustus_core::FAITH_MICRO_PER_UNIT),
+                    Money::from(-2_500)
+                );
+            }
+            ModifierValue::Permille(_) => panic!("faith income key must stay flat"),
+        }
+        let (_, value) = parse_modifier_value("yearly_harmony", "1").unwrap();
+        assert_eq!(value, ModifierValue::Flat(Money::ONE));
+    }
+
+    #[test]
+    fn fixed_faith_income_keys_reject_sub_micro_precision_and_malformed_values() {
+        assert!(parse_modifier_value("monthly_piety", "0.0000001").is_none());
+        assert!(parse_modifier_value("monthly_karma", "not_a_number").is_none());
+        assert!(parse_modifier_value("yearly_harmony", "0.000001").is_some());
     }
 }

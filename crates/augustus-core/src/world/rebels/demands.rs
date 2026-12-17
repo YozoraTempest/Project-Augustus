@@ -220,8 +220,15 @@ impl World {
                         .sum::<u64>()
                 };
                 if total(true) * 2 >= total(false) {
-                    self.countries.get_mut(tag).unwrap().religion = f.religion;
-                    self.country_religion_changed(tag);
+                    if let Some(religion) = f.religion.as_deref() {
+                        let _ = self.change_state_religion(
+                            tag,
+                            religion,
+                            date,
+                            crate::FaithChangeOrigin::Rebel,
+                            None,
+                        );
+                    }
                 } else {
                     self.countries
                         .get_mut(tag)
@@ -254,6 +261,7 @@ impl World {
                     country.legitimacy_milli = 100000;
                 }
                 self.on_ruler_changed(tag, date);
+                self.on_ruler_changed_faith(tag, date, crate::world::FaithRulerChange::Usurpation);
             }
             Particularist | Noble | Peasant => {
                 if behavior == Particularist

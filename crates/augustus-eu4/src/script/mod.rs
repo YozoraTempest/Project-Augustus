@@ -29,7 +29,7 @@ use crate::{
 use augustus_core::script::ScriptCatalog;
 pub(crate) use compiler::{Compiler, Field, Macros};
 pub use compiler::{ScriptDiagnostic, UnknownContext};
-pub(crate) use event_modifiers::parse_modifier_value;
+pub(crate) use event_modifiers::{is_fixed_faith_income_key, parse_modifier_value};
 use jomini::{
     TextTape,
     common::Date,
@@ -120,7 +120,24 @@ pub(crate) fn compile_with_macros(
     );
     catalog.uncovered_power_modifier_keys =
         scan_uncovered_power_modifier_keys(stack, &government_rules, &static_compiled);
-    faith_resources::link(&mut faith_rules, &mut faith_report, &catalog, diagnostics);
+    let ambiguous_fixed_keys: std::collections::BTreeSet<String> = diagnostics
+        .iter()
+        .filter_map(|diagnostic| match diagnostic {
+            ScriptDiagnostic::InvalidValue { key, value, .. }
+                if value == "ambiguous_faith_income_key" =>
+            {
+                Some(key.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    faith_resources::link(
+        &mut faith_rules,
+        &mut faith_report,
+        &catalog,
+        diagnostics,
+        &ambiguous_fixed_keys,
+    );
     catalog.government_rules = government_rules;
     catalog.government_report = government_report;
     catalog.faith_rules = faith_rules;
@@ -431,6 +448,18 @@ impl Compiler<'_> {
                 continue;
             }
             if let Some(generated) = rules.resolve_generated_power_key(&f.key) {
+                if event_modifiers::parse_modifier_key(&f.key)
+                    .is_some_and(event_modifiers::is_fixed_faith_income_key)
+                {
+                    self.diagnostics.push(ScriptDiagnostic::InvalidValue {
+                        path: self.path.clone(),
+                        key: f.key.clone(),
+                        value: "ambiguous_faith_income_key".into(),
+                    });
+                    unsupported.push(f.key.clone());
+                    invalid.push(f.key.clone());
+                    continue;
+                }
                 let amount = f.value.as_deref().and_then(parse_power_modifier_amount);
                 match amount {
                     Some(amount) => power_values.push(augustus_core::PowerModifierValue {

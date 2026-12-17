@@ -75,6 +75,7 @@ impl World {
                 continue;
             }
             self.on_ruler_changed(&tag, date);
+            self.on_ruler_changed_faith(&tag, date, super::FaithRulerChange::NaturalDeath);
             self.change_log.country(D::MODIFIERS | D::MONARCH_PWR, &tag);
             self.lift_excommunication(&tag, date, sink.as_deref_mut());
             if !self.hre.dissolved && self.hre.emperor.as_ref() == Some(&tag) {

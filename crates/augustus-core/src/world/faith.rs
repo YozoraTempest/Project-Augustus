@@ -11,14 +11,18 @@ use std::fmt;
 use serde::de::{self, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::events::{EventKind, EventSink, FervorFocusChangeReason, emit};
 use crate::script::{Evaluator, ScopeContext, TriBool};
 use crate::{
-    FaithFeatures, FaithResourceKind, FaithResourceRules, FaithSupportGap, FaithSupportStatus,
-    FaithSwitchState, GameDate, ReligionRules, World,
+    DirtyDomains, FaithFeatures, FaithIncomeCondition, FaithResourceKind, FaithResourceRules,
+    FaithSupportGap, FaithSupportGapCode, FaithSupportStatus, FaithSwitchState, FervorExpectation,
+    GameDate, ModifierAccumulator, ModifierEntry, ModifierKey, ModifierScope, ModifierSource,
+    ModifierValue, Money, ReligionRules, World,
 };
 
 /// 信仰资源读取或占位命令的稳定阻断码，对外统一使用 `faith.*` 前缀。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[serde(rename_all = "snake_case")]
 pub enum FaithBlock {
     #[error("unknown country")]
     UnknownCountry,
@@ -247,6 +251,119 @@ pub struct FaithBalanceView {
     pub gaps: Vec<FaithSupportGap>,
 }
 
+/// 国家改教来源；仅用于事务域标记与后续脚本/事件接线，不改变首期默认重置语义。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FaithChangeOrigin {
+    Script,
+    Rebel,
+    Manual,
+    History,
+}
+
+/// 换君事件类别：只有自然死亡才按声明向零恢复业力，篡位不算死亡。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FaithRulerChange {
+    NaturalDeath,
+    Usurpation,
+}
+
+/// 一次月结或报价预测中停止的热忱焦点及原因。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct FervorFocusStop {
+    pub focus_id: String,
+    pub reason: FervorFocusChangeReason,
+}
+
+/// 月收入拆分中的一条来源分量。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct FaithMonthlySource {
+    pub source: ModifierSource,
+    pub amount_micro: i64,
+}
+
+/// 某项信仰资源的当月结算分解；纯读，供查询与月结共用。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct FaithMonthlyBreakdown {
+    pub country: String,
+    pub kind: FaithResourceKind,
+    pub religion: String,
+    pub date: GameDate,
+    pub current_micro: i64,
+    pub min_micro: i64,
+    pub max_micro: i64,
+    pub declared_base_micro: i64,
+    pub condition_micro: i64,
+    pub external_micro: i64,
+    pub gross_income_micro: i64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<FaithMonthlySource>,
+    pub active_foci: BTreeSet<String>,
+    pub projected_foci: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stopped_foci: Vec<FervorFocusStop>,
+    pub renewal_micro: i64,
+    pub renewal_paid_micro: i64,
+    pub available_micro: i64,
+    pub clipped: bool,
+    pub insufficient: bool,
+    pub net_change_micro: i64,
+    pub projected_micro: i64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gaps: Vec<FaithSupportGap>,
+}
+
+/// 一次热忱焦点启停请求的只读报价与预期快照。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct FervorFocusQuote {
+    pub country: String,
+    pub focus_id: String,
+    pub active: bool,
+    pub religion: String,
+    pub revision: u64,
+    pub balance_micro: i64,
+    pub min_micro: i64,
+    pub max_micro: i64,
+    pub cost_micro: i64,
+    pub previously_active: bool,
+    pub available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block: Option<FaithBlock>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected: Option<FervorExpectation>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FaithChangeMode {
+    Adjust,
+    Spend,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FaithChangeCause {
+    Conversion,
+    RulerChange,
+    FocusCommand,
+}
+
+/// 一次精确资源改动的计划与审计结果；安装前不修改运行态。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FaithChangePlan {
+    pub tag: String,
+    pub kind: FaithResourceKind,
+    pub mode: FaithChangeMode,
+    pub before_micro: i64,
+    pub requested_micro: i64,
+    pub applied_micro: i64,
+    pub after_micro: i64,
+    pub clipped: bool,
+    pub revision: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum FaithStateError {
     #[error("country is inactive for faith resources")]
@@ -292,8 +409,8 @@ fn valid_bounds(rules: &FaithResourceRules, kind: FaithResourceKind) -> Option<V
     Some(ValidBounds { min, max, default })
 }
 
-struct ResolvedFaith<'a> {
-    religion: String,
+struct ResolvedFaithRef<'a> {
+    religion: &'a str,
     feature: &'a FaithFeatures,
     bounds: ValidBounds,
 }
@@ -305,7 +422,7 @@ impl World {
         tag: &str,
         kind: FaithResourceKind,
     ) -> Result<FaithBalanceView, FaithBlock> {
-        let resolved = self.resolve_faith_resource(tag, kind)?;
+        let resolved = self.resolve_faith_resource_ref(tag, kind)?;
         let state = &self.country(tag).expect("resolved country").faith_resources;
         let (value_micro, source) = match state.balance {
             Some(balance) => {
@@ -334,7 +451,7 @@ impl World {
         Ok(FaithBalanceView {
             country: tag.to_owned(),
             kind,
-            religion: resolved.religion,
+            religion: resolved.religion.to_owned(),
             value_micro,
             min_micro: resolved.bounds.min,
             max_micro: resolved.bounds.max,
@@ -351,23 +468,23 @@ impl World {
         self.country(tag).map(crate::Country::faith_resources)
     }
 
-    fn resolve_faith_resource(
-        &self,
-        tag: &str,
+    fn resolve_faith_resource_ref<'a>(
+        &'a self,
+        tag: &'a str,
         kind: FaithResourceKind,
-    ) -> Result<ResolvedFaith<'_>, FaithBlock> {
+    ) -> Result<ResolvedFaithRef<'a>, FaithBlock> {
         let country = self.country(tag).ok_or(FaithBlock::UnknownCountry)?;
         if !self.is_playable_country(tag) {
             return Err(FaithBlock::Inactive);
         }
         let religion = country
             .religion
-            .clone()
+            .as_deref()
             .filter(|religion| !religion.is_empty())
             .ok_or(FaithBlock::Inactive)?;
         let rules = &self.script_catalog.faith_rules;
-        let Some(feature) = rules.feature(&religion) else {
-            if rules.features.is_empty() || self.religion_rules.faiths.contains_key(&religion) {
+        let Some(feature) = rules.feature(religion) else {
+            if rules.features.is_empty() || self.religion_rules.faiths.contains_key(religion) {
                 return Err(FaithBlock::Inactive);
             }
             return Err(FaithBlock::UnknownReligion);
@@ -383,18 +500,61 @@ impl World {
         if feature.active_resource() != Some(kind) {
             return Err(FaithBlock::UnsupportedRule);
         }
-        if !self.enabled_religions.contains(&religion) {
+        if !self.enabled_religions.contains(religion) {
             return Err(FaithBlock::Inactive);
         }
         if feature.support.status == FaithSupportStatus::Blocked {
             return Err(FaithBlock::UnsupportedRule);
         }
         let bounds = valid_bounds(rules, kind).ok_or(FaithBlock::UnsupportedRule)?;
-        Ok(ResolvedFaith {
+        Ok(ResolvedFaithRef {
             religion,
             feature,
             bounds,
         })
+    }
+
+    fn resolve_active_faith_ref<'a>(
+        &'a self,
+        tag: &'a str,
+    ) -> Result<(FaithResourceKind, ResolvedFaithRef<'a>), FaithBlock> {
+        let country = self.country(tag).ok_or(FaithBlock::UnknownCountry)?;
+        if !self.is_playable_country(tag) {
+            return Err(FaithBlock::Inactive);
+        }
+        let religion = country
+            .religion
+            .as_deref()
+            .filter(|religion| !religion.is_empty())
+            .ok_or(FaithBlock::Inactive)?;
+        let rules = &self.script_catalog.faith_rules;
+        let Some(feature) = rules.feature(religion) else {
+            if rules.features.is_empty() || self.religion_rules.faiths.contains_key(religion) {
+                return Err(FaithBlock::Inactive);
+            }
+            return Err(FaithBlock::UnknownReligion);
+        };
+        if feature.has_switch_conflict() {
+            return Err(FaithBlock::UnsupportedRule);
+        }
+        let Some(kind) = feature.active_resource() else {
+            return Err(FaithBlock::Inactive);
+        };
+        if !self.enabled_religions.contains(religion) {
+            return Err(FaithBlock::Inactive);
+        }
+        if feature.support.status == FaithSupportStatus::Blocked {
+            return Err(FaithBlock::UnsupportedRule);
+        }
+        let bounds = valid_bounds(rules, kind).ok_or(FaithBlock::UnsupportedRule)?;
+        Ok((
+            kind,
+            ResolvedFaithRef {
+                religion,
+                feature,
+                bounds,
+            },
+        ))
     }
 
     /// 对最终世界中的一国私有信仰状态执行严格校验；存档恢复与同步候选校验共用。
@@ -592,6 +752,1648 @@ impl World {
             country.faith_resources = state;
         }
         Ok(issues)
+    }
+
+    /// 某项信仰资源的当月结算分解与预测；纯读，不创建行、不改变修订号。
+    pub fn faith_monthly_breakdown(
+        &self,
+        tag: &str,
+        date: GameDate,
+        humans: Option<&[&str]>,
+    ) -> Result<FaithMonthlyBreakdown, FaithBlock> {
+        let (kind, resolved) = self.resolve_active_faith_ref(tag)?;
+        let bounds = resolved.bounds;
+        let religion = resolved.religion.to_owned();
+        let state = self
+            .country(tag)
+            .expect("resolved faith country")
+            .faith_resources
+            .clone();
+        let mut detail = Some(Vec::new());
+        let core = self.compute_faith_monthly_core(
+            tag,
+            FaithMonthlyInputs {
+                kind,
+                religion: &religion,
+                bounds,
+                date,
+                humans,
+            },
+            &mut detail,
+        )?;
+        let mut gaps = resolved.feature.support.gaps.clone();
+        for (segment, income) in &self.script_catalog.faith_rules.static_income {
+            if !income.values.contains_key(&kind)
+                || income.support.status == FaithSupportStatus::Supported
+            {
+                continue;
+            }
+            let code = if income.support.status == FaithSupportStatus::Blocked {
+                FaithSupportGapCode::InvalidValue
+            } else {
+                FaithSupportGapCode::DeferredSource
+            };
+            if !gaps
+                .iter()
+                .any(|gap| gap.code == code && gap.key.as_deref() == Some(segment.as_str()))
+            {
+                gaps.push(FaithSupportGap {
+                    code,
+                    id: segment.clone(),
+                    path: "common/static_modifiers".into(),
+                    key: Some(segment.clone()),
+                });
+            }
+        }
+        gaps.sort();
+        gaps.dedup();
+        let net_change_micro = core
+            .projected_micro
+            .checked_sub(core.current_micro)
+            .ok_or(FaithBlock::Overflow)?;
+        Ok(FaithMonthlyBreakdown {
+            country: tag.to_owned(),
+            kind,
+            religion,
+            date,
+            current_micro: core.current_micro,
+            min_micro: bounds.min,
+            max_micro: bounds.max,
+            declared_base_micro: core.declared_base_micro,
+            condition_micro: core.condition_micro,
+            external_micro: core.external_micro,
+            gross_income_micro: core.gross_income_micro,
+            sources: detail.unwrap_or_default(),
+            active_foci: state.active_foci,
+            projected_foci: core.projected_foci,
+            stopped_foci: core.stopped_foci,
+            renewal_micro: core.renewal_micro,
+            renewal_paid_micro: core.renewal_paid_micro,
+            available_micro: core.available_micro,
+            clipped: core.clipped,
+            insufficient: core.insufficient,
+            net_change_micro,
+            projected_micro: core.projected_micro,
+            gaps,
+        })
+    }
+
+    /// 生成一次热忱焦点启停报价；不改变状态，失败且没有支付数据时不生成 expected。
+    pub fn quote_fervor_focus(
+        &self,
+        tag: &str,
+        focus_id: &str,
+        active: bool,
+        date: GameDate,
+        humans: Option<&[&str]>,
+    ) -> Result<FervorFocusQuote, FaithBlock> {
+        let (kind, resolved) = self.resolve_active_faith_ref(tag)?;
+        if kind != FaithResourceKind::Fervor {
+            return Err(FaithBlock::Inactive);
+        }
+        let bounds = resolved.bounds;
+        let religion = resolved.religion.to_owned();
+        let rules = &self.script_catalog.faith_rules;
+        let Some(focus) = rules.foci.get(focus_id) else {
+            return Err(FaithBlock::UnknownFocus);
+        };
+        let state = &self
+            .country(tag)
+            .expect("resolved faith country")
+            .faith_resources;
+        let truth = stored_truth_micro(state, kind, bounds)?;
+        validate_focus_shape(state, kind, rules)?;
+        let previously_active = state.active_foci.contains(focus_id);
+        let revision = state.revision;
+        let mut block = None;
+        match active {
+            true => {
+                if !focus.is_action_supported() {
+                    let has_effect_gap = !focus.unsupported_effect_keys.is_empty()
+                        || focus
+                            .blocking
+                            .iter()
+                            .any(|gap| gap.code == FaithSupportGapCode::UnsupportedEffect);
+                    return Err(if has_effect_gap {
+                        FaithBlock::UnsupportedEffect
+                    } else {
+                        FaithBlock::UnsupportedRule
+                    });
+                }
+                let Some(cost) = focus.cost_micro.filter(|cost| *cost >= 0) else {
+                    return Err(FaithBlock::InvalidValue);
+                };
+                if previously_active {
+                    block = Some(FaithBlock::AlreadySet);
+                } else if focus.potential_false {
+                    block = Some(FaithBlock::ConditionFailed);
+                } else {
+                    let eval = Evaluator::new(self, date, humans);
+                    let scope = ScopeContext::country(tag);
+                    block = match eval.eval_tri(&scope, &focus.potential) {
+                        TriBool::False => Some(FaithBlock::ConditionFailed),
+                        TriBool::Unknown => Some(FaithBlock::UnknownCondition),
+                        TriBool::True => match eval.eval_tri(&scope, &focus.trigger) {
+                            TriBool::False => Some(FaithBlock::ConditionFailed),
+                            TriBool::Unknown => Some(FaithBlock::UnknownCondition),
+                            TriBool::True if truth < cost => Some(FaithBlock::Insufficient),
+                            TriBool::True => None,
+                        },
+                    };
+                }
+            }
+            false => {
+                if !previously_active {
+                    block = Some(FaithBlock::AlreadySet);
+                }
+            }
+        }
+        let cost_micro = focus.cost_micro.filter(|cost| *cost >= 0).unwrap_or(0);
+        let expected = Some(FervorExpectation {
+            focus_id: focus_id.to_owned(),
+            active,
+            religion: religion.clone(),
+            revision,
+            balance_micro: truth,
+            cost_micro,
+            previously_active,
+        });
+        Ok(FervorFocusQuote {
+            country: tag.to_owned(),
+            focus_id: focus_id.to_owned(),
+            active,
+            religion,
+            revision,
+            balance_micro: truth,
+            min_micro: bounds.min,
+            max_micro: bounds.max,
+            cost_micro,
+            previously_active,
+            available: block.is_none(),
+            block,
+            expected,
+        })
+    }
+
+    /// 提交一次已经通过报价与预期校验的焦点启停；只修改候选世界中的私有状态与脏域。
+    pub(crate) fn apply_fervor_focus_change(
+        &mut self,
+        tag: &str,
+        focus_id: &str,
+        active: bool,
+        _date: GameDate,
+    ) -> Result<(), FaithBlock> {
+        let (kind, resolved) = self.resolve_active_faith_ref(tag)?;
+        if kind != FaithResourceKind::Fervor {
+            return Err(FaithBlock::Inactive);
+        }
+        let bounds = resolved.bounds;
+        let focus = self
+            .script_catalog
+            .faith_rules
+            .foci
+            .get(focus_id)
+            .ok_or(FaithBlock::UnknownFocus)?
+            .clone();
+        let state = self
+            .country(tag)
+            .expect("resolved faith country")
+            .faith_resources
+            .clone();
+        let truth = stored_truth_micro(&state, kind, bounds)?;
+        validate_focus_shape(&state, kind, &self.script_catalog.faith_rules)?;
+        let mut new_foci = state.active_foci.clone();
+        let mut new_truth = truth;
+        if active {
+            if new_foci.contains(focus_id) {
+                return Err(FaithBlock::AlreadySet);
+            }
+            if !focus.is_action_supported() || focus.potential_false {
+                return Err(FaithBlock::UnsupportedRule);
+            }
+            let Some(cost) = focus.cost_micro.filter(|cost| *cost >= 0) else {
+                return Err(FaithBlock::InvalidValue);
+            };
+            let plan = self.plan_faith_change(
+                tag,
+                kind,
+                cost,
+                FaithChangeMode::Spend,
+                FaithChangeCause::FocusCommand,
+            )?;
+            new_truth = plan.after_micro;
+            new_foci.insert(focus_id.to_owned());
+        } else if !new_foci.remove(focus_id) {
+            return Err(FaithBlock::AlreadySet);
+        }
+        let revision = state.revision.checked_add(1).ok_or(FaithBlock::Overflow)?;
+        let balance = (new_truth != bounds.default).then_some(FaithBalance::new(kind, new_truth));
+        let new_state = FaithResourceState::new(revision, balance, new_foci);
+        if new_state == state {
+            return Err(FaithBlock::AlreadySet);
+        }
+        self.write_faith_state(tag, new_state);
+        Ok(())
+    }
+
+    /// 月结入口：Government 分支在政府进度与 B 机制端点全部提交之后调用。
+    pub(crate) fn settle_monthly_faith(
+        &mut self,
+        date: GameDate,
+        humans: Option<&[&str]>,
+        mut sink: Option<&mut EventSink>,
+    ) {
+        let landless: Vec<String> = self
+            .country_entries()
+            .filter(|(tag, country)| {
+                country.faith_resources().has_content() && !self.is_playable_country(tag)
+            })
+            .map(|(tag, _)| tag.clone())
+            .collect();
+        for tag in landless {
+            self.clear_ineligible_faith_state(
+                &tag,
+                date,
+                FervorFocusChangeReason::EligibilityLost,
+                sink.as_deref_mut(),
+            );
+        }
+        let rules = &self.script_catalog.faith_rules;
+        if rules.features.is_empty() && rules.foci.is_empty() {
+            return;
+        }
+        let tags: Vec<String> = self
+            .country_entries()
+            .filter(|(tag, country)| {
+                *tag != crate::REBEL_TAG
+                    && self.owned_land_provinces(tag).next().is_some()
+                    && country
+                        .religion
+                        .as_deref()
+                        .and_then(|religion| self.script_catalog.faith_rules.feature(religion))
+                        .is_some_and(|feature| {
+                            feature.active_resource().is_some()
+                                || country.faith_resources().has_content()
+                        })
+            })
+            .map(|(tag, _)| tag.clone())
+            .collect();
+        struct PlannedFaithMonth {
+            tag: String,
+            base_state: FaithResourceState,
+            new_state: FaithResourceState,
+            stops: Vec<FervorFocusStop>,
+        }
+        let mut plans = Vec::new();
+        for tag in tags {
+            let Ok((kind, resolved)) = self.resolve_active_faith_ref(&tag) else {
+                continue;
+            };
+            let bounds = resolved.bounds;
+            let religion = resolved.religion.to_owned();
+            let mut detail = None;
+            let core = match self.compute_faith_monthly_core(
+                &tag,
+                FaithMonthlyInputs {
+                    kind,
+                    religion: &religion,
+                    bounds,
+                    date,
+                    humans,
+                },
+                &mut detail,
+            ) {
+                Ok(core) => core,
+                Err(error) => {
+                    self.push_faith_diagnostic(
+                        &tag,
+                        date,
+                        error.error_code(),
+                        format!("monthly faith settlement skipped: {error}"),
+                    );
+                    continue;
+                }
+            };
+            let old_state = self
+                .country(&tag)
+                .expect("resolved faith country")
+                .faith_resources
+                .clone();
+            let balance = (core.projected_micro != bounds.default)
+                .then_some(FaithBalance::new(kind, core.projected_micro));
+            if balance == old_state.balance && core.projected_foci == old_state.active_foci {
+                continue;
+            }
+            let Some(revision) = old_state.revision.checked_add(1) else {
+                self.push_faith_diagnostic(
+                    &tag,
+                    date,
+                    "faith.overflow",
+                    "monthly faith settlement rejected: revision overflow".into(),
+                );
+                continue;
+            };
+            plans.push(PlannedFaithMonth {
+                tag,
+                base_state: old_state,
+                new_state: FaithResourceState::new(revision, balance, core.projected_foci),
+                stops: core.stopped_foci,
+            });
+        }
+        for plan in plans {
+            let current_ok = self
+                .country(&plan.tag)
+                .is_some_and(|country| country.faith_resources == plan.base_state);
+            if !current_ok {
+                self.push_faith_diagnostic(
+                    &plan.tag,
+                    date,
+                    "faith.stale_plan",
+                    "monthly faith plan skipped: state changed before install".into(),
+                );
+                continue;
+            }
+            let validation = {
+                let country = self.country(&plan.tag).expect("checked country");
+                let religion = country.religion.as_deref().unwrap_or("");
+                let rules = &self.script_catalog.faith_rules;
+                let enabled = self.enabled_religions.contains(religion);
+                validate_faith_shape(rules, Some(religion), enabled, true, &plan.new_state)
+            };
+            if validation.is_err() {
+                self.push_faith_diagnostic(
+                    &plan.tag,
+                    date,
+                    "faith.invalid_state",
+                    "monthly faith plan rejected: invalid resulting state".into(),
+                );
+                continue;
+            }
+            if !self.write_faith_state(&plan.tag, plan.new_state) {
+                continue;
+            }
+            for stop in plan.stops {
+                let country = plan.tag.clone();
+                let focus_id = stop.focus_id;
+                let reason = stop.reason;
+                emit(sink.as_deref_mut(), date, move || {
+                    EventKind::FervorFocusChanged {
+                        country,
+                        focus_id,
+                        active: false,
+                        reason,
+                    }
+                });
+            }
+        }
+    }
+
+    /// 按最终领土归属核对失地国家的信仰清理；再获地时从默认开始。
+    pub fn reconcile_faith_eligibility(
+        &mut self,
+        tag: &str,
+        date: GameDate,
+        sink: Option<&mut EventSink>,
+    ) -> bool {
+        if self.country(tag).is_none() || self.is_playable_country(tag) {
+            return false;
+        }
+        self.clear_ineligible_faith_state(tag, date, FervorFocusChangeReason::EligibilityLost, sink)
+    }
+
+    /// 脚本事务写完旗或条件后复核本国活跃焦点；国门失效者按 ID 顺序停止并记原因。
+    pub fn reconcile_faith_focus_gates(
+        &mut self,
+        tag: &str,
+        date: GameDate,
+        humans: Option<&[&str]>,
+        mut sink: Option<&mut EventSink>,
+    ) -> bool {
+        let Ok((kind, resolved)) = self.resolve_active_faith_ref(tag) else {
+            return false;
+        };
+        if kind != FaithResourceKind::Fervor {
+            return false;
+        }
+        let bounds = resolved.bounds;
+        let state = self
+            .country(tag)
+            .expect("resolved faith country")
+            .faith_resources
+            .clone();
+        if state.active_foci.is_empty() {
+            return false;
+        }
+        let Ok(truth) = stored_truth_micro(&state, kind, bounds) else {
+            return false;
+        };
+        if validate_focus_shape(&state, kind, &self.script_catalog.faith_rules).is_err() {
+            return false;
+        }
+        let rules = &self.script_catalog.faith_rules;
+        let eval = Evaluator::new(self, date, humans);
+        let scope = ScopeContext::country(tag);
+        let mut kept = BTreeSet::new();
+        let mut stopped = Vec::new();
+        for id in &state.active_foci {
+            let Some(focus) = rules.foci.get(id) else {
+                return false;
+            };
+            let eligible = eval.eval_tri(&scope, &focus.potential) == TriBool::True
+                && eval.eval_tri(&scope, &focus.trigger) == TriBool::True;
+            if eligible {
+                kept.insert(id.clone());
+            } else {
+                stopped.push(id.clone());
+            }
+        }
+        if stopped.is_empty() {
+            return false;
+        }
+        let Some(revision) = state.revision.checked_add(1) else {
+            self.push_faith_diagnostic(
+                tag,
+                date,
+                "faith.overflow",
+                "focus eligibility reconciliation rejected: revision overflow".into(),
+            );
+            return false;
+        };
+        let balance = (truth != bounds.default).then_some(FaithBalance::new(kind, truth));
+        let new_state = FaithResourceState::new(revision, balance, kept);
+        if !self.write_faith_state(tag, new_state) {
+            return false;
+        }
+        for focus_id in stopped {
+            let country = tag.to_owned();
+            emit(sink.as_deref_mut(), date, move || {
+                EventKind::FervorFocusChanged {
+                    country,
+                    focus_id,
+                    active: false,
+                    reason: FervorFocusChangeReason::EligibilityLost,
+                }
+            });
+        }
+        true
+    }
+
+    fn clear_ineligible_faith_state(
+        &mut self,
+        tag: &str,
+        date: GameDate,
+        reason: FervorFocusChangeReason,
+        mut sink: Option<&mut EventSink>,
+    ) -> bool {
+        let Some(old_state) = self
+            .country(tag)
+            .map(|country| country.faith_resources.clone())
+        else {
+            return false;
+        };
+        if !old_state.has_content() {
+            return false;
+        }
+        let Some(revision) = old_state.revision.checked_add(1) else {
+            self.push_faith_diagnostic(
+                tag,
+                date,
+                "faith.overflow",
+                "faith state cleanup rejected: revision overflow".into(),
+            );
+            return false;
+        };
+        let new_state = FaithResourceState::new(revision, None, BTreeSet::new());
+        if !self.write_faith_state(tag, new_state) {
+            return false;
+        }
+        for focus_id in old_state.active_foci {
+            let country = tag.to_owned();
+            emit(sink.as_deref_mut(), date, move || {
+                EventKind::FervorFocusChanged {
+                    country,
+                    focus_id,
+                    active: false,
+                    reason,
+                }
+            });
+        }
+        true
+    }
+
+    /// 国家改教的权威入口：同教保留状态，异教重置余额与焦点并只递增一次修订号。
+    pub fn change_state_religion(
+        &mut self,
+        tag: &str,
+        target: &str,
+        date: GameDate,
+        _origin: FaithChangeOrigin,
+        mut sink: Option<&mut EventSink>,
+    ) -> Result<(), FaithBlock> {
+        let Some(country) = self.country(tag) else {
+            return Err(FaithBlock::UnknownCountry);
+        };
+        if target.is_empty()
+            || (!self.religion_rules.faiths.contains_key(target)
+                && !self
+                    .script_catalog
+                    .faith_rules
+                    .features
+                    .contains_key(target))
+        {
+            return Err(FaithBlock::UnknownReligion);
+        }
+        let old_religion = country
+            .religion
+            .clone()
+            .filter(|religion| !religion.is_empty());
+        if old_religion.as_deref() == Some(target) {
+            self.country_religion_changed(tag);
+            return Ok(());
+        }
+        let old_state = country.faith_resources.clone();
+        let revision = old_state
+            .revision
+            .checked_add(1)
+            .ok_or(FaithBlock::Overflow)?;
+        let new_state = FaithResourceState::new(revision, None, BTreeSet::new());
+        let domains = self.faith_change_domains(&old_state, &new_state);
+        {
+            let country = self.country_mut(tag).expect("checked country");
+            country.religion = Some(target.to_owned());
+            country.faith_resources = new_state;
+        }
+        self.country_religion_changed(tag);
+        self.change_log.country(domains, tag);
+        self.clamp_country_army_morale(tag);
+        for focus_id in old_state.active_foci {
+            let country = tag.to_owned();
+            emit(sink.as_deref_mut(), date, move || {
+                EventKind::FervorFocusChanged {
+                    country,
+                    focus_id,
+                    active: false,
+                    reason: FervorFocusChangeReason::Converted,
+                }
+            });
+        }
+        Ok(())
+    }
+
+    /// 新君继位：虔诚按旧真值乘比例，业力仅自然死亡向零平移，其余保留。
+    pub(crate) fn on_ruler_changed_faith(
+        &mut self,
+        tag: &str,
+        date: GameDate,
+        cause: FaithRulerChange,
+    ) {
+        let Ok((kind, resolved)) = self.resolve_active_faith_ref(tag) else {
+            return;
+        };
+        let bounds = resolved.bounds;
+        let rules = self.script_catalog.faith_rules.clone();
+        let old_state = self
+            .country(tag)
+            .expect("resolved faith country")
+            .faith_resources
+            .clone();
+        let truth = match stored_truth_micro(&old_state, kind, bounds) {
+            Ok(truth) => truth,
+            Err(_) => return,
+        };
+        let new_truth = match kind {
+            FaithResourceKind::Piety => {
+                if old_state.balance.is_none() {
+                    return;
+                }
+                let Some(ratio) = rules.params.piety.ruler_keep_ratio_micro else {
+                    self.push_faith_diagnostic(
+                        tag,
+                        date,
+                        "faith.missing_parameter",
+                        "PIETY_PERCENTAGE_AT_NEW_RULER missing; ruler piety scaling skipped".into(),
+                    );
+                    return;
+                };
+                if ratio < 0 {
+                    self.push_faith_diagnostic(
+                        tag,
+                        date,
+                        "faith.invalid_parameter",
+                        "PIETY_PERCENTAGE_AT_NEW_RULER invalid; ruler piety scaling skipped".into(),
+                    );
+                    return;
+                }
+                let scaled = checked_round_half_away(
+                    i128::from(truth)
+                        .checked_mul(i128::from(ratio))
+                        .unwrap_or(0),
+                    1_000_000,
+                );
+                let Some(scaled) = scaled else {
+                    return;
+                };
+                scaled
+                    .clamp(i128::from(bounds.min), i128::from(bounds.max))
+                    .try_into()
+                    .unwrap_or(truth)
+            }
+            FaithResourceKind::Karma => {
+                if cause != FaithRulerChange::NaturalDeath {
+                    return;
+                }
+                let Some(row) = old_state.balance else {
+                    return;
+                };
+                let Some(restore) = rules.params.karma.restore_on_ruler_death_micro else {
+                    self.push_faith_diagnostic(
+                        tag,
+                        date,
+                        "faith.missing_parameter",
+                        "KARMA_RESTORE_ON_RULER_DEATH missing; ruler karma restore skipped".into(),
+                    );
+                    return;
+                };
+                if restore < 0 {
+                    self.push_faith_diagnostic(
+                        tag,
+                        date,
+                        "faith.invalid_parameter",
+                        "KARMA_RESTORE_ON_RULER_DEATH invalid; ruler karma restore skipped".into(),
+                    );
+                    return;
+                }
+                let moved = if row.micro > 0 {
+                    (i128::from(row.micro) - i128::from(restore)).max(0)
+                } else if row.micro < 0 {
+                    (i128::from(row.micro) + i128::from(restore)).min(0)
+                } else {
+                    0
+                };
+                moved
+                    .clamp(i128::from(bounds.min), i128::from(bounds.max))
+                    .try_into()
+                    .unwrap_or(truth)
+            }
+            FaithResourceKind::Harmony | FaithResourceKind::Fervor => return,
+        };
+        if new_truth == truth {
+            return;
+        }
+        let Some(delta) = new_truth.checked_sub(truth) else {
+            self.push_faith_diagnostic(
+                tag,
+                date,
+                "faith.overflow",
+                "ruler faith change overflowed".into(),
+            );
+            return;
+        };
+        let Ok(plan) = self.plan_faith_change(
+            tag,
+            kind,
+            delta,
+            FaithChangeMode::Adjust,
+            FaithChangeCause::RulerChange,
+        ) else {
+            self.push_faith_diagnostic(
+                tag,
+                date,
+                "faith.invalid_state",
+                "ruler faith change rejected: state could not be planned".into(),
+            );
+            return;
+        };
+        if let Err(error) = self.install_faith_state(&plan, FaithChangeCause::RulerChange) {
+            self.push_faith_diagnostic(
+                tag,
+                date,
+                error.error_code(),
+                format!("ruler faith change skipped: {error}"),
+            );
+        }
+    }
+
+    /// 生成一次精确的信仰资源改动计划；Adjust 截断到边界，Spend 要求足额且非负。
+    pub(crate) fn plan_faith_change(
+        &self,
+        tag: &str,
+        kind: FaithResourceKind,
+        delta_micro: i64,
+        mode: FaithChangeMode,
+        _cause: FaithChangeCause,
+    ) -> Result<FaithChangePlan, FaithBlock> {
+        let resolved = self.resolve_faith_resource_ref(tag, kind)?;
+        let bounds = resolved.bounds;
+        let state = &self
+            .country(tag)
+            .expect("resolved faith country")
+            .faith_resources;
+        let before = stored_truth_micro(state, kind, bounds)?;
+        validate_focus_shape(state, kind, &self.script_catalog.faith_rules)?;
+        let direction = match mode {
+            FaithChangeMode::Adjust => delta_micro,
+            FaithChangeMode::Spend => {
+                if delta_micro < 0 {
+                    return Err(FaithBlock::InvalidValue);
+                }
+                if before < delta_micro {
+                    return Err(FaithBlock::Insufficient);
+                }
+                delta_micro.checked_neg().ok_or(FaithBlock::Overflow)?
+            }
+        };
+        let raw = i128::from(before)
+            .checked_add(i128::from(direction))
+            .ok_or(FaithBlock::Overflow)?;
+        if mode == FaithChangeMode::Spend && raw < i128::from(bounds.min) {
+            return Err(FaithBlock::Insufficient);
+        }
+        let clamped = raw.clamp(i128::from(bounds.min), i128::from(bounds.max));
+        let after = i64::try_from(clamped).map_err(|_| FaithBlock::Overflow)?;
+        let applied = after.checked_sub(before).ok_or(FaithBlock::Overflow)?;
+        Ok(FaithChangePlan {
+            tag: tag.to_owned(),
+            kind,
+            mode,
+            before_micro: before,
+            requested_micro: delta_micro,
+            applied_micro: applied,
+            after_micro: after,
+            clipped: clamped != raw,
+            revision: state.revision,
+        })
+    }
+
+    /// 安装一次已规划的资源改动；无实际变化不写行、不递增修订号。
+    pub(crate) fn install_faith_state(
+        &mut self,
+        plan: &FaithChangePlan,
+        _cause: FaithChangeCause,
+    ) -> Result<(), FaithBlock> {
+        let resolved = self.resolve_faith_resource_ref(&plan.tag, plan.kind)?;
+        let bounds = resolved.bounds;
+        let state = self
+            .country(&plan.tag)
+            .ok_or(FaithBlock::UnknownCountry)?
+            .faith_resources
+            .clone();
+        let current = stored_truth_micro(&state, plan.kind, bounds)?;
+        if current != plan.before_micro || state.revision != plan.revision {
+            return Err(FaithBlock::InvalidState);
+        }
+        if plan.after_micro.checked_sub(plan.before_micro) != Some(plan.applied_micro) {
+            return Err(FaithBlock::InvalidState);
+        }
+        match plan.mode {
+            FaithChangeMode::Adjust => {
+                if plan.clipped && plan.after_micro != bounds.min && plan.after_micro != bounds.max
+                {
+                    return Err(FaithBlock::InvalidState);
+                }
+            }
+            FaithChangeMode::Spend => {
+                if plan.requested_micro < 0 || plan.clipped || plan.after_micro > plan.before_micro
+                {
+                    return Err(FaithBlock::InvalidState);
+                }
+            }
+        }
+        if plan.after_micro == plan.before_micro {
+            return Ok(());
+        }
+        let revision = state.revision.checked_add(1).ok_or(FaithBlock::Overflow)?;
+        let balance = (plan.after_micro != bounds.default)
+            .then_some(FaithBalance::new(plan.kind, plan.after_micro));
+        let new_state = FaithResourceState::new(revision, balance, state.active_foci);
+        self.write_faith_state(&plan.tag, new_state);
+        Ok(())
+    }
+
+    /// 普通传教完成时按省份发展度扣和谐度；仅由 province 事务入口显式调用。
+    pub(super) fn charge_harmony_conversion_loss(
+        &mut self,
+        tag: &str,
+        development: u64,
+        date: GameDate,
+    ) {
+        let Ok((kind, _)) = self.resolve_active_faith_ref(tag) else {
+            return;
+        };
+        if kind != FaithResourceKind::Harmony {
+            return;
+        }
+        let Some(loss_micro) = self
+            .script_catalog
+            .faith_rules
+            .params
+            .harmony
+            .loss_per_dev_converted_micro
+        else {
+            self.push_faith_diagnostic(
+                tag,
+                date,
+                "faith.missing_parameter",
+                "HARMONY_LOSS_PER_DEV_CONVERTED missing; conversion harmony loss skipped".into(),
+            );
+            return;
+        };
+        if loss_micro < 0 {
+            self.push_faith_diagnostic(
+                tag,
+                date,
+                "faith.invalid_parameter",
+                "HARMONY_LOSS_PER_DEV_CONVERTED invalid; conversion harmony loss skipped".into(),
+            );
+            return;
+        }
+        let loss = match i128::from(loss_micro)
+            .checked_mul(i128::from(development))
+            .and_then(|value| i64::try_from(value).ok())
+        {
+            Some(loss) => loss,
+            None => {
+                self.push_faith_diagnostic(
+                    tag,
+                    date,
+                    "faith.overflow",
+                    "conversion harmony loss overflowed".into(),
+                );
+                return;
+            }
+        };
+        let Ok(plan) = self.plan_faith_change(
+            tag,
+            kind,
+            -loss,
+            FaithChangeMode::Adjust,
+            FaithChangeCause::Conversion,
+        ) else {
+            return;
+        };
+        if let Err(error) = self.install_faith_state(&plan, FaithChangeCause::Conversion) {
+            self.push_faith_diagnostic(
+                tag,
+                date,
+                error.error_code(),
+                format!("conversion harmony loss skipped: {error}"),
+            );
+        }
+    }
+
+    /// 收集宗教被动分量与已启用热忱焦点的持续修正；只读已安装真值，不调用月结或报价。
+    pub(crate) fn collect_faith_resource_modifiers(
+        &self,
+        tag: &str,
+        key: ModifierKey,
+        out: &mut ModifierAccumulator,
+    ) {
+        let rules = &self.script_catalog.faith_rules;
+        if rules.passive.is_empty() && rules.foci.is_empty() {
+            return;
+        }
+        if !self.faith_modifier_key_relevant(key) {
+            return;
+        }
+        let Ok((kind, resolved)) = self.resolve_active_faith_ref(tag) else {
+            return;
+        };
+        let bounds = resolved.bounds;
+        let state = &self
+            .country(tag)
+            .expect("resolved faith country")
+            .faith_resources;
+        let Ok(truth) = stored_truth_micro(state, kind, bounds) else {
+            return;
+        };
+        if kind == FaithResourceKind::Fervor && !state.active_foci.is_empty() {
+            for id in &state.active_foci {
+                let Some(focus) = rules.foci.get(id) else {
+                    continue;
+                };
+                if !focus.is_action_supported() || focus.potential_false {
+                    continue;
+                }
+                for (declared, value) in &focus.effect_modifiers {
+                    if *declared != key || modifier_value_is_zero(*value) {
+                        continue;
+                    }
+                    out.push(ModifierEntry {
+                        scope: ModifierScope::Country,
+                        source: ModifierSource::FervorFocus {
+                            focus_id: id.clone(),
+                        },
+                        value: *value,
+                    });
+                }
+            }
+        }
+        match kind {
+            FaithResourceKind::Piety => {
+                let (segment, numerator, denominator) = if truth > 0 && bounds.max > 0 {
+                    ("positive_piety", i128::from(truth), i128::from(bounds.max))
+                } else if truth < 0 && bounds.min < 0 {
+                    (
+                        "negative_piety",
+                        -i128::from(truth),
+                        -i128::from(bounds.min),
+                    )
+                } else {
+                    return;
+                };
+                let Some(passive) = rules.passive.get(segment) else {
+                    return;
+                };
+                if !matches!(
+                    passive.support.status,
+                    FaithSupportStatus::Supported | FaithSupportStatus::Partial
+                ) {
+                    return;
+                }
+                let mut source = None;
+                for (declared, value) in &passive.modifiers {
+                    if *declared != key {
+                        continue;
+                    }
+                    let Some(scaled) = scale_faith_modifier(*value, numerator, denominator) else {
+                        continue;
+                    };
+                    if modifier_value_is_zero(scaled) {
+                        continue;
+                    }
+                    let source = source.get_or_insert_with(|| ModifierSource::FaithResource {
+                        religion: resolved.religion.to_owned(),
+                        kind,
+                        section: segment.to_owned(),
+                    });
+                    out.push(ModifierEntry {
+                        scope: ModifierScope::Country,
+                        source: source.clone(),
+                        value: scaled,
+                    });
+                }
+            }
+            FaithResourceKind::Karma => {
+                let params = &rules.params.karma;
+                let (Some(too_low), Some(too_high), Some(just_low), Some(just_high)) = (
+                    params.too_low_micro,
+                    params.too_high_micro,
+                    params.just_right_low_micro,
+                    params.just_right_high_micro,
+                ) else {
+                    return;
+                };
+                let segment = if truth < too_low {
+                    "karma_too_low"
+                } else if truth > too_high {
+                    "karma_too_high"
+                } else if truth >= just_low && truth <= just_high {
+                    "karma_just_right"
+                } else {
+                    return;
+                };
+                let Some(passive) = rules.passive.get(segment) else {
+                    return;
+                };
+                if !matches!(
+                    passive.support.status,
+                    FaithSupportStatus::Supported | FaithSupportStatus::Partial
+                ) {
+                    return;
+                }
+                let mut source = None;
+                for (declared, value) in &passive.modifiers {
+                    if *declared != key || modifier_value_is_zero(*value) {
+                        continue;
+                    }
+                    let source = source.get_or_insert_with(|| ModifierSource::FaithResource {
+                        religion: resolved.religion.to_owned(),
+                        kind,
+                        section: segment.to_owned(),
+                    });
+                    out.push(ModifierEntry {
+                        scope: ModifierScope::Country,
+                        source: source.clone(),
+                        value: *value,
+                    });
+                }
+            }
+            FaithResourceKind::Harmony | FaithResourceKind::Fervor => {}
+        }
+    }
+
+    fn faith_modifier_key_relevant(&self, key: ModifierKey) -> bool {
+        let catalog_ptr = std::sync::Arc::as_ptr(&self.script_catalog) as usize;
+        if let Some((cached_ptr, keys)) = self.faith_modifier_keys.get()
+            && *cached_ptr == catalog_ptr
+        {
+            return keys.contains(&key);
+        }
+        let keys = faith_modifier_keys_for(&self.script_catalog.faith_rules);
+        let relevant = keys.contains(&key);
+        let _ = self.faith_modifier_keys.set((catalog_ptr, keys));
+        relevant
+    }
+
+    fn write_faith_state(&mut self, tag: &str, new_state: FaithResourceState) -> bool {
+        let old_state = {
+            let Some(country) = self.country_mut(tag) else {
+                return false;
+            };
+            if country.faith_resources == new_state {
+                return false;
+            }
+            std::mem::replace(&mut country.faith_resources, new_state.clone())
+        };
+        let domains = self.faith_change_domains(&old_state, &new_state);
+        self.change_log.country(domains, tag);
+        self.clamp_country_army_morale(tag);
+        true
+    }
+
+    fn push_faith_diagnostic(&mut self, tag: &str, date: GameDate, code: &str, message: String) {
+        if self.government_diagnostics().iter().any(|diagnostic| {
+            diagnostic.tag == tag && diagnostic.code == code && diagnostic.message == message
+        }) {
+            return;
+        }
+        World::push_government_diagnostic(self, tag, date, code, message);
+    }
+
+    fn faith_change_domains(
+        &self,
+        old: &FaithResourceState,
+        new: &FaithResourceState,
+    ) -> DirtyDomains {
+        let mut domains = DirtyDomains::FAITH | DirtyDomains::SCRIPT | DirtyDomains::MODIFIERS;
+        let rules = &self.script_catalog.faith_rules;
+        let kind_of = |state: &FaithResourceState| {
+            state
+                .balance
+                .map(FaithBalance::kind)
+                .or_else(|| (!state.active_foci.is_empty()).then_some(FaithResourceKind::Fervor))
+        };
+        for kind in [kind_of(old), kind_of(new)].into_iter().flatten() {
+            match kind {
+                FaithResourceKind::Piety => {
+                    domains.insert(
+                        DirtyDomains::TREASURY
+                            | DirtyDomains::MANPOWER
+                            | DirtyDomains::MILITARY
+                            | DirtyDomains::PROVINCE_ECO,
+                    );
+                }
+                FaithResourceKind::Karma => {
+                    domains.insert(DirtyDomains::DIPLOMACY | DirtyDomains::MILITARY);
+                }
+                FaithResourceKind::Harmony | FaithResourceKind::Fervor => {}
+            }
+        }
+        if old.active_foci != new.active_foci {
+            for id in old.active_foci.iter().chain(new.active_foci.iter()) {
+                if let Some(focus) = rules.foci.get(id) {
+                    for (key, _) in &focus.effect_modifiers {
+                        domains = domains | modifier_key_domains(*key);
+                    }
+                }
+            }
+        }
+        domains
+    }
+
+    fn compute_faith_monthly_core(
+        &self,
+        tag: &str,
+        inputs: FaithMonthlyInputs<'_>,
+        detail: &mut Option<Vec<FaithMonthlySource>>,
+    ) -> Result<FaithMonthlyCore, FaithBlock> {
+        let FaithMonthlyInputs {
+            kind,
+            religion,
+            bounds,
+            date,
+            humans,
+        } = inputs;
+        let rules = &self.script_catalog.faith_rules;
+        let state = &self
+            .country(tag)
+            .ok_or(FaithBlock::UnknownCountry)?
+            .faith_resources;
+        let current = stored_truth_micro(state, kind, bounds)?;
+        validate_focus_shape(state, kind, rules)?;
+        let mut income = IncomeAccumulator::new(
+            kind == FaithResourceKind::Harmony,
+            i128::from(date.month()),
+            detail.take(),
+        );
+        if kind == FaithResourceKind::Harmony
+            && let Some(base) = rules.params.harmony.yearly_increase_micro
+            && base != 0
+        {
+            let source = income.detail.is_some().then_some(ModifierSource::BaseRule);
+            income.push(IncomeCategory::DeclaredBase, i128::from(base), source)?;
+        }
+        for (segment, declared) in &rules.static_income {
+            let Some(&value_micro) = declared.values.get(&kind) else {
+                continue;
+            };
+            match declared.support.status {
+                FaithSupportStatus::Blocked => return Err(FaithBlock::UnsupportedRule),
+                FaithSupportStatus::Deferred => continue,
+                FaithSupportStatus::Supported | FaithSupportStatus::Partial => {}
+            }
+            let Some(condition) = declared.condition else {
+                continue;
+            };
+            if condition.is_deferred() {
+                continue;
+            }
+            let Some((numerator, denominator)) = self.income_condition_factor(tag, condition, date)
+            else {
+                continue;
+            };
+            if numerator == 0 {
+                continue;
+            }
+            let amount = checked_round_half_away(
+                i128::from(value_micro)
+                    .checked_mul(numerator)
+                    .ok_or(FaithBlock::Overflow)?,
+                denominator,
+            )
+            .ok_or(FaithBlock::Overflow)?;
+            let category = if condition == FaithIncomeCondition::Base {
+                IncomeCategory::DeclaredBase
+            } else {
+                IncomeCategory::Condition
+            };
+            let source = income
+                .detail
+                .is_some()
+                .then(|| ModifierSource::FaithResource {
+                    religion: religion.to_owned(),
+                    kind,
+                    section: segment.clone(),
+                });
+            income.push(category, amount, source)?;
+        }
+        let income_key = faith_income_modifier_key(kind);
+        let breakdown = self
+            .country_modifier_breakdown(tag, income_key)
+            .ok_or(FaithBlock::UnknownCountry)?;
+        for entry in breakdown.entries {
+            let amount = match entry.value {
+                ModifierValue::Flat(amount) => amount,
+                ModifierValue::Permille(_) => return Err(FaithBlock::InvalidValue),
+            };
+            let micro = money_to_micro_exact(amount).ok_or(FaithBlock::InvalidValue)?;
+            if micro == 0 {
+                continue;
+            }
+            let source = income.detail.is_some().then_some(entry.source);
+            income.push(IncomeCategory::External, i128::from(micro), source)?;
+        }
+        let totals = income.finish()?;
+        let declared_base_micro = totals.declared_base;
+        let condition_micro = totals.condition;
+        let external_micro = totals.external;
+        let gross_income_micro = totals.gross;
+        *detail = totals.detail;
+        let raw = i128::from(current)
+            .checked_add(i128::from(gross_income_micro))
+            .ok_or(FaithBlock::Overflow)?;
+        let clamped = raw.clamp(i128::from(bounds.min), i128::from(bounds.max));
+        let clipped = clamped != raw;
+        let available = i64::try_from(clamped).map_err(|_| FaithBlock::Overflow)?;
+        let mut stopped_foci = Vec::new();
+        let mut projected_foci = BTreeSet::new();
+        let mut renewal_total = 0i128;
+        if kind == FaithResourceKind::Fervor && !state.active_foci.is_empty() {
+            let eval = Evaluator::new(self, date, humans);
+            let scope = ScopeContext::country(tag);
+            for id in &state.active_foci {
+                let Some(focus) = rules.foci.get(id) else {
+                    return Err(FaithBlock::InvalidState);
+                };
+                if !focus.is_action_supported() || focus.potential_false {
+                    return Err(FaithBlock::InvalidState);
+                }
+                let eligible = eval.eval_tri(&scope, &focus.potential) == TriBool::True
+                    && eval.eval_tri(&scope, &focus.trigger) == TriBool::True;
+                if !eligible {
+                    stopped_foci.push(FervorFocusStop {
+                        focus_id: id.clone(),
+                        reason: FervorFocusChangeReason::EligibilityLost,
+                    });
+                    continue;
+                }
+                let Some(cost) = focus.cost_micro.filter(|cost| *cost >= 0) else {
+                    return Err(FaithBlock::UnsupportedRule);
+                };
+                renewal_total = renewal_total
+                    .checked_add(i128::from(cost))
+                    .ok_or(FaithBlock::Overflow)?;
+                projected_foci.insert(id.clone());
+            }
+        }
+        let renewal_micro = i64::try_from(renewal_total).map_err(|_| FaithBlock::Overflow)?;
+        let (renewal_paid_micro, projected_micro, insufficient) = if renewal_micro == 0 {
+            (0, available, false)
+        } else if available >= renewal_micro {
+            (
+                renewal_micro,
+                available
+                    .checked_sub(renewal_micro)
+                    .ok_or(FaithBlock::Overflow)?,
+                false,
+            )
+        } else {
+            for id in &projected_foci {
+                stopped_foci.push(FervorFocusStop {
+                    focus_id: id.clone(),
+                    reason: FervorFocusChangeReason::Insufficient,
+                });
+            }
+            projected_foci.clear();
+            (0, available, true)
+        };
+        stopped_foci.sort_by(|a, b| a.focus_id.cmp(&b.focus_id));
+        Ok(FaithMonthlyCore {
+            current_micro: current,
+            declared_base_micro,
+            condition_micro,
+            external_micro,
+            gross_income_micro,
+            available_micro: available,
+            clipped,
+            renewal_micro,
+            renewal_paid_micro,
+            projected_micro,
+            projected_foci,
+            stopped_foci,
+            insufficient,
+        })
+    }
+
+    fn income_condition_factor(
+        &self,
+        tag: &str,
+        condition: FaithIncomeCondition,
+        date: GameDate,
+    ) -> Option<(i128, i128)> {
+        use FaithIncomeCondition::*;
+        let country = self.country(tag)?;
+        Some(match condition {
+            Base => (1, 1),
+            PositiveStability => (i128::from(country.stability.max(0)), 1),
+            NegativeStability => (i128::from(country.stability.min(0)), 1),
+            Prestige => (i128::from(country.prestige_milli), 100_000),
+            ReligiousUnity => (
+                i128::from(self.religious_unity_permille(tag).unwrap_or(0)),
+                1_000,
+            ),
+            Peace => {
+                if self.wars_of(tag).next().is_none() {
+                    (1, 1)
+                } else {
+                    (0, 1)
+                }
+            }
+            Bankruptcy => (
+                if country
+                    .finances
+                    .bankrupt_until()
+                    .is_some_and(|until| date < until)
+                {
+                    1
+                } else {
+                    0
+                },
+                1,
+            ),
+            DefenderOfFaith | Devotion => return None,
+        })
+    }
+}
+
+struct FaithMonthlyCore {
+    current_micro: i64,
+    declared_base_micro: i64,
+    condition_micro: i64,
+    external_micro: i64,
+    gross_income_micro: i64,
+    available_micro: i64,
+    clipped: bool,
+    renewal_micro: i64,
+    renewal_paid_micro: i64,
+    projected_micro: i64,
+    projected_foci: BTreeSet<String>,
+    stopped_foci: Vec<FervorFocusStop>,
+    insufficient: bool,
+}
+
+struct FaithMonthlyInputs<'a> {
+    kind: FaithResourceKind,
+    religion: &'a str,
+    bounds: ValidBounds,
+    date: GameDate,
+    humans: Option<&'a [&'a str]>,
+}
+
+struct IncomeTotals {
+    declared_base: i64,
+    condition: i64,
+    external: i64,
+    gross: i64,
+    detail: Option<Vec<FaithMonthlySource>>,
+}
+
+#[derive(Clone, Copy)]
+enum IncomeCategory {
+    DeclaredBase,
+    Condition,
+    External,
+}
+
+struct IncomeAccumulator {
+    yearly: bool,
+    month: i128,
+    prefix: i128,
+    previous_monthly: i128,
+    total: i128,
+    declared_base: i128,
+    condition: i128,
+    external: i128,
+    detail: Option<Vec<FaithMonthlySource>>,
+}
+
+impl IncomeAccumulator {
+    fn new(yearly: bool, month: i128, detail: Option<Vec<FaithMonthlySource>>) -> Self {
+        Self {
+            yearly,
+            month,
+            prefix: 0,
+            previous_monthly: 0,
+            total: 0,
+            declared_base: 0,
+            condition: 0,
+            external: 0,
+            detail,
+        }
+    }
+
+    fn push(
+        &mut self,
+        category: IncomeCategory,
+        amount: i128,
+        source: Option<ModifierSource>,
+    ) -> Result<(), FaithBlock> {
+        let monthly = if self.yearly {
+            let prefix = self
+                .prefix
+                .checked_add(amount)
+                .ok_or(FaithBlock::Overflow)?;
+            let current = yearly_prefix_monthly(prefix, self.month).ok_or(FaithBlock::Overflow)?;
+            let component = current
+                .checked_sub(self.previous_monthly)
+                .ok_or(FaithBlock::Overflow)?;
+            self.prefix = prefix;
+            self.previous_monthly = current;
+            component
+        } else {
+            self.total = self.total.checked_add(amount).ok_or(FaithBlock::Overflow)?;
+            amount
+        };
+        let bucket = match category {
+            IncomeCategory::DeclaredBase => &mut self.declared_base,
+            IncomeCategory::Condition => &mut self.condition,
+            IncomeCategory::External => &mut self.external,
+        };
+        *bucket = bucket.checked_add(monthly).ok_or(FaithBlock::Overflow)?;
+        if let (Some(detail), Some(source)) = (&mut self.detail, source)
+            && monthly != 0
+        {
+            detail.push(FaithMonthlySource {
+                source,
+                amount_micro: i64::try_from(monthly).map_err(|_| FaithBlock::Overflow)?,
+            });
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> Result<IncomeTotals, FaithBlock> {
+        let gross = if self.yearly {
+            self.previous_monthly
+        } else {
+            self.total
+        };
+        Ok(IncomeTotals {
+            declared_base: i64::try_from(self.declared_base).map_err(|_| FaithBlock::Overflow)?,
+            condition: i64::try_from(self.condition).map_err(|_| FaithBlock::Overflow)?,
+            external: i64::try_from(self.external).map_err(|_| FaithBlock::Overflow)?,
+            gross: i64::try_from(gross).map_err(|_| FaithBlock::Overflow)?,
+            detail: self.detail,
+        })
+    }
+}
+
+fn yearly_prefix_monthly(prefix: i128, month: i128) -> Option<i128> {
+    let current = checked_round_half_away(prefix.checked_mul(month)?, 12)?;
+    let previous = checked_round_half_away(prefix.checked_mul(month - 1)?, 12)?;
+    current.checked_sub(previous)
+}
+
+fn checked_round_half_away(numerator: i128, denominator: i128) -> Option<i128> {
+    if denominator == 0 {
+        return None;
+    }
+    let negative = (numerator < 0) != (denominator < 0);
+    let numerator = numerator.checked_abs()?;
+    let denominator = denominator.checked_abs()?;
+    let quotient = numerator.checked_div(denominator)?;
+    let remainder = numerator.checked_rem(denominator)?;
+    let magnitude = if remainder.checked_mul(2)? >= denominator {
+        quotient.checked_add(1)?
+    } else {
+        quotient
+    };
+    if negative {
+        magnitude.checked_neg()
+    } else {
+        Some(magnitude)
+    }
+}
+
+fn stored_truth_micro(
+    state: &FaithResourceState,
+    kind: FaithResourceKind,
+    bounds: ValidBounds,
+) -> Result<i64, FaithBlock> {
+    match state.balance {
+        Some(balance) => {
+            if balance.kind != kind
+                || balance.micro < bounds.min
+                || balance.micro > bounds.max
+                || balance.micro == bounds.default
+            {
+                Err(FaithBlock::InvalidState)
+            } else {
+                Ok(balance.micro)
+            }
+        }
+        None => Ok(bounds.default),
+    }
+}
+
+fn validate_focus_shape(
+    state: &FaithResourceState,
+    kind: FaithResourceKind,
+    rules: &FaithResourceRules,
+) -> Result<(), FaithBlock> {
+    if state.active_foci.is_empty() {
+        return Ok(());
+    }
+    if kind != FaithResourceKind::Fervor {
+        return Err(FaithBlock::InvalidState);
+    }
+    for id in &state.active_foci {
+        match rules.foci.get(id) {
+            Some(focus) if focus.is_action_supported() && !focus.potential_false => {}
+            _ => return Err(FaithBlock::InvalidState),
+        }
+    }
+    Ok(())
+}
+
+fn faith_income_modifier_key(kind: FaithResourceKind) -> ModifierKey {
+    match kind {
+        FaithResourceKind::Piety => ModifierKey::MonthlyPiety,
+        FaithResourceKind::Karma => ModifierKey::MonthlyKarma,
+        FaithResourceKind::Harmony => ModifierKey::YearlyHarmony,
+        FaithResourceKind::Fervor => ModifierKey::MonthlyFervorIncrease,
+    }
+}
+
+fn money_to_micro_exact(value: Money) -> Option<i64> {
+    let scaled = value.checked_mul(Money::from(crate::FAITH_MICRO_PER_UNIT))?;
+    if scaled != scaled.trunc() {
+        return None;
+    }
+    i64::try_from(scaled).ok()
+}
+
+fn modifier_value_is_zero(value: ModifierValue) -> bool {
+    match value {
+        ModifierValue::Flat(amount) => amount.is_zero(),
+        ModifierValue::Permille(permille) => permille == 0,
+    }
+}
+
+fn scale_faith_modifier(
+    value: ModifierValue,
+    numerator: i128,
+    denominator: i128,
+) -> Option<ModifierValue> {
+    match value {
+        ModifierValue::Flat(amount) => {
+            let micro = money_to_micro_exact(amount)?;
+            let scaled =
+                checked_round_half_away(i128::from(micro).checked_mul(numerator)?, denominator)?;
+            let scaled = i64::try_from(scaled).ok()?;
+            Some(ModifierValue::Flat(Money::new(scaled, 6)))
+        }
+        ModifierValue::Permille(permille) => {
+            let scaled =
+                checked_round_half_away(i128::from(permille).checked_mul(numerator)?, denominator)?;
+            Some(ModifierValue::Permille(i64::try_from(scaled).ok()?))
+        }
+    }
+}
+
+fn faith_modifier_keys_for(rules: &FaithResourceRules) -> BTreeSet<ModifierKey> {
+    let mut keys = BTreeSet::new();
+    for segment in [
+        "positive_piety",
+        "negative_piety",
+        "karma_just_right",
+        "karma_too_high",
+        "karma_too_low",
+    ] {
+        if let Some(passive) = rules.passive.get(segment)
+            && matches!(
+                passive.support.status,
+                FaithSupportStatus::Supported | FaithSupportStatus::Partial
+            )
+        {
+            keys.extend(passive.modifiers.iter().map(|(key, _)| *key));
+        }
+    }
+    for focus in rules.foci.values() {
+        if focus.is_action_supported() && !focus.potential_false {
+            keys.extend(focus.effect_modifiers.iter().map(|(key, _)| *key));
+        }
+    }
+    keys
+}
+
+fn modifier_key_domains(key: ModifierKey) -> DirtyDomains {
+    use ModifierKey::*;
+    match key {
+        LandMoraleModifier
+        | NavalMoraleModifier
+        | Discipline
+        | InfantryPower
+        | CavalryPower
+        | ArtilleryPower
+        | Defensiveness
+        | LandForcelimitFlat
+        | LandForcelimitModifier
+        | NavalForcelimitFlat
+        | NavalForcelimitModifier
+        | ManpowerRecoverySpeed
+        | GlobalManpowerModifier
+        | GlobalManpower => DirtyDomains::MILITARY | DirtyDomains::MANPOWER,
+        TradeEfficiency
+        | GlobalTradePower
+        | GoodsProducedModifier
+        | GoodsProducedFlat
+        | GlobalTariffs
+        | VassalIncome
+        | ProductionEfficiency
+        | LocalProductionEfficiency => {
+            DirtyDomains::TRADE | DirtyDomains::TREASURY | DirtyDomains::PROVINCE_ECO
+        }
+        GlobalTaxModifier
+        | GlobalTaxIncome
+        | DevelopmentCost
+        | LocalDevelopmentCost
+        | TechnologyCost
+        | IdeaCost
+        | BuildCost
+        | BuildTime
+        | StabilityCostModifier
+        | AllPowerCost
+        | WarExhaustion
+        | MonthlyAutonomyChange
+        | LocalAutonomyEffect
+        | GlobalAutonomy
+        | HarshTreatmentCost
+        | CoreCreationCost
+        | YearsOfNationalism => DirtyDomains::TREASURY | DirtyDomains::PROVINCE_ECO,
+        GlobalUnrest | LocalUnrest => DirtyDomains::REBELS | DirtyDomains::PROVINCE_ECO,
+        AllEstateLoyaltyEquilibrium | AllEstateInfluenceModifier => DirtyDomains::ESTATES,
+        DiplomaticReputation
+        | ImproveRelationModifier
+        | DiplomaticUpkeep
+        | DiplomaticAnnexationCost
+        | AeImpact => DirtyDomains::DIPLOMACY,
+        EmbracementCost => DirtyDomains::INSTITUTIONS,
+        ToleranceOwn
+        | ToleranceHeretic
+        | ToleranceHeathen
+        | GlobalMissionaryStrength
+        | GlobalHereticMissionaryStrength => DirtyDomains::PROVINCE_ECO,
+        _ => DirtyDomains::EMPTY,
     }
 }
 
