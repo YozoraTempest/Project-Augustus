@@ -1064,6 +1064,12 @@ pub struct ScriptCatalog {
     // 装配报告只含路径、来源序号与诊断，不进入内容序列化或指纹。
     #[serde(skip)]
     pub government_report: crate::GovernmentAssemblyReport,
+    /// 信仰资源声明、静态参数、静态收入/被动分量与热忱焦点。
+    #[serde(default)]
+    pub faith_rules: crate::FaithResourceRules,
+    // 信仰装配报告只含来源、覆盖、引用与缺口，不进入内容序列化或指纹。
+    #[serde(skip)]
+    pub faith_report: crate::FaithAssemblyReport,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

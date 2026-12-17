@@ -527,13 +527,22 @@ impl OpeningWorld {
         macros.geography = region_names(&script_geography_table);
         let dlcs = crate::script::enabled_dlcs(stack, &mut script_diagnostics);
         let mut catalog = if scripts {
-            crate::script::compile_with_macros(stack, &macros, &mut script_diagnostics)
+            crate::script::compile_with_macros(stack, &macros, defines, &mut script_diagnostics)
         } else {
             let mut catalog = augustus_core::script::ScriptCatalog::default();
             let (rules, report) =
                 crate::script::governments::compile(stack, &macros, &dlcs, &mut script_diagnostics);
             catalog.government_rules = rules;
             catalog.government_report = report;
+            let (mut faith_rules, mut faith_report) = crate::script::faith_resources::compile(
+                stack,
+                &macros,
+                defines,
+                &mut script_diagnostics,
+            );
+            crate::script::faith_resources::link_minimal(&mut faith_rules, &mut faith_report);
+            catalog.faith_rules = faith_rules;
+            catalog.faith_report = faith_report;
             catalog
         };
         catalog.enabled_dlcs = dlcs.clone();
@@ -553,8 +562,7 @@ impl OpeningWorld {
                 Ok::<_, Error>((definitions, rules))
             });
             let monuments = scope.spawn(|| great_projects::load(&content, at));
-            let people =
-                scope.spawn(|| (religions::load(&content), history::load_advisors(&content)));
+            let people = scope.spawn(|| (religions::load(stack), history::load_advisors(&content)));
             let histories = history::apply_countries(
                 &content,
                 at,
