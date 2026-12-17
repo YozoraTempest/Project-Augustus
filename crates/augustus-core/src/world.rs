@@ -25,6 +25,7 @@ mod institutions;
 mod leaders;
 mod loans;
 mod manpower;
+mod mechanics;
 mod military;
 mod missions;
 mod unit_selection;
@@ -73,6 +74,10 @@ pub use government::{
     GovernmentReplayIssueKind, GovernmentSourceSummary, REFORM_PROGRESS_MILLI_PER_POINT,
     REFORM_PROGRESS_REMAINDER_DENOMINATOR, default_base_rank, default_government_history,
     effective_rank_for, replay_government_history,
+};
+pub use mechanics::{
+    GovernmentMechanicState, MechanicStateError, POWER_MICRO_PER_MILLI, POWER_REMAINDER_LIMIT,
+    PowerBalance, validate_mechanic_state,
 };
 pub use peace_ai::{
     GovernmentAiCandidateTrace, GovernmentAiTrace, PeaceAiAction, PeaceAiDecision, PeaceAiTrace,

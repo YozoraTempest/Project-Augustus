@@ -119,8 +119,9 @@ pub use province::{
 };
 pub use rust_decimal::Decimal as Money;
 pub use save::{
-    MIN_SUPPORTED_SAVE_SCHEMA_VERSION, RestoredGame, SAVE_SCHEMA_VERSION, SaveCodec,
-    SaveCodecError, SaveEnvelope, SaveError, SavedGame,
+    GOVERNMENT_SCHEMA_VERSION, MECHANICS_SCHEMA_VERSION, MIN_SUPPORTED_SAVE_SCHEMA_VERSION,
+    RestoredGame, SAVE_SCHEMA_VERSION, SaveCodec, SaveCodecError, SaveEnvelope, SaveError,
+    SavedGame,
 };
 pub use simulation::{DayAdvance, Simulation};
 pub use timed_task::{RefundPolicy, TaskProgress, TaskRefund, TimedTask};
@@ -145,6 +146,10 @@ pub use world::{
     GovernmentReplayIssueKind, GovernmentSourceSummary, REFORM_PROGRESS_MILLI_PER_POINT,
     REFORM_PROGRESS_REMAINDER_DENOMINATOR, default_base_rank, default_government_history,
     effective_rank_for, replay_government_history,
+};
+pub use world::{
+    GovernmentMechanicState, MechanicStateError, POWER_MICRO_PER_MILLI, POWER_REMAINDER_LIMIT,
+    PowerBalance, validate_mechanic_state,
 };
 pub use world::{
     Idea, IdeaEffect, IdeaError, IdeaGroup, IdeaGroupProgress, IdeaQuote, IdeaRules,

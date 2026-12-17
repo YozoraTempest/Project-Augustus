@@ -244,7 +244,10 @@ impl ClientSyncQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use augustus_core::{EventKind, GameDate, SimulationEvent};
+    use augustus_core::{
+        EventKind, GameDate, GovernmentMechanicState, PowerBalance, SimulationEvent,
+        sync::{CountryOwnPatch, CountryPublicPatch},
+    };
 
     fn delta(target: SeatSyncTarget, date: GameDate) -> AuthoritativeDelta {
         AuthoritativeDelta {
@@ -278,6 +281,36 @@ mod tests {
         }
     }
 
+    fn mechanics_state(
+        serial: u64,
+        value_milli: i64,
+        frozen: bool,
+        cooldowns: &[(&str, GameDate)],
+    ) -> GovernmentMechanicState {
+        let mut state = GovernmentMechanicState::default();
+        if value_milli != 0 || frozen {
+            state.powers.insert(
+                "crown_mechanics".into(),
+                BTreeMap::from([(
+                    "authority".into(),
+                    PowerBalance::new(value_milli, 0, frozen),
+                )]),
+            );
+        }
+        for &(token, ready_on) in cooldowns {
+            state.cooldowns.insert(token.into(), ready_on);
+        }
+        state.interaction_serial = serial;
+        state
+    }
+
+    fn own_state(state: GovernmentMechanicState) -> CountryOwnPatch {
+        CountryOwnPatch {
+            government_mechanics: Some(state),
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn resume_event_ring_does_not_cross_views() {
         let date = GameDate::new(1444, 11, 11).unwrap();
@@ -303,6 +336,192 @@ mod tests {
 
         let mut fra_again = delta(SeatSyncTarget::Country("FRA".into()), date);
         queue.begin_baseline(4, Some(1), &mut fra_again);
+        assert!(fra_again.events.is_empty());
+    }
+
+    #[test]
+    fn coalesced_own_mechanics_replace_whole_row() {
+        let date = GameDate::new(1444, 11, 11).unwrap();
+        let ready_a = date.checked_add_months(12).unwrap();
+        let ready_b = date.checked_add_months(24).unwrap();
+        let target = SeatSyncTarget::Country("FRA".into());
+
+        let merge = |first: GovernmentMechanicState, second: Option<GovernmentMechanicState>| {
+            let mut first_delta = delta(target.clone(), date);
+            first_delta.own = Some(own_state(first));
+            let mut merged = CoalescedDelta {
+                server_tick: 1,
+                clock: ClockState::default(),
+                delta: first_delta,
+            };
+            let mut second_delta = delta(target.clone(), date);
+            second_delta.own = second.map(own_state);
+            merged.merge(second_delta);
+            merged.delta.own.unwrap().government_mechanics.unwrap()
+        };
+
+        // 先消费后清零：整行替换为清零后的完整状态，不做差值叠加。
+        let cleared = merge(
+            mechanics_state(1, 9_000, false, &[("shared_focus", ready_a)]),
+            Some(mechanics_state(2, 0, false, &[])),
+        );
+        assert_eq!(cleared, mechanics_state(2, 0, false, &[]));
+
+        // 冻结再解冻：最后一次写入覆盖 frozen。
+        let unfrozen = merge(
+            mechanics_state(1, 7_000, true, &[]),
+            Some(mechanics_state(2, 7_000, false, &[])),
+        );
+        assert_eq!(unfrozen, mechanics_state(2, 7_000, false, &[]));
+
+        // 两次同日合法消费：保留最终余额与跳号后的序号，不累加扣款。
+        let spent_twice = merge(
+            mechanics_state(1, 7_000, false, &[]),
+            Some(mechanics_state(2, 3_000, false, &[])),
+        );
+        assert_eq!(spent_twice, mechanics_state(2, 3_000, false, &[]));
+
+        // 过期再写：冷却整表覆盖，不并集旧 token。
+        let rewritten = merge(
+            mechanics_state(3, 1_000, false, &[("shared_focus", ready_a)]),
+            Some(mechanics_state(
+                4,
+                1_000,
+                false,
+                &[("other_token", ready_b)],
+            )),
+        );
+        assert_eq!(
+            rewritten.cooldowns,
+            BTreeMap::from([("other_token".to_owned(), ready_b)])
+        );
+
+        // 外层 None 沿用上一份私有状态。
+        let kept = merge(
+            mechanics_state(7, 4_500, true, &[("shared_focus", ready_a)]),
+            None,
+        );
+        assert_eq!(
+            kept,
+            mechanics_state(7, 4_500, true, &[("shared_focus", ready_a)])
+        );
+
+        // 跨目标不合批。
+        let mut cross = CoalescedDelta {
+            server_tick: 1,
+            clock: ClockState::default(),
+            delta: delta(target, date),
+        };
+        let before = cross.delta.clone();
+        cross.merge(delta(SeatSyncTarget::Country("ENG".into()), date));
+        assert_eq!(cross.delta, before);
+    }
+
+    #[test]
+    fn forgotten_then_rediscovered_never_restores_private_mechanics() {
+        let date = GameDate::new(1444, 11, 11).unwrap();
+        let target = SeatSyncTarget::Country("FRA".into());
+        let mut first = delta(target.clone(), date);
+        first.forgotten.insert("ENG".into());
+        let mut merged = CoalescedDelta {
+            server_tick: 1,
+            clock: ClockState::default(),
+            delta: first.clone(),
+        };
+        let mut rediscovered = delta(target.clone(), date);
+        rediscovered.countries.insert(
+            "ENG".into(),
+            CountryPublicPatch {
+                government: Some(None),
+                ..Default::default()
+            },
+        );
+        merged.merge(rediscovered);
+        assert!(!merged.delta.forgotten.contains("ENG"));
+        assert!(merged.delta.countries.contains_key("ENG"));
+        assert_eq!(merged.delta.countries["ENG"].government, Some(None));
+        assert!(merged.delta.own.is_none());
+
+        let mut merged = CoalescedDelta {
+            server_tick: 1,
+            clock: ClockState::default(),
+            delta: first,
+        };
+        let mut rediscovered = delta(target.clone(), date);
+        rediscovered
+            .countries
+            .insert("ENG".into(), CountryPublicPatch::default());
+        merged.merge(rediscovered);
+        let mut forgotten = delta(target, date);
+        forgotten.forgotten.insert("ENG".into());
+        merged.merge(forgotten);
+        assert!(merged.delta.forgotten.contains("ENG"));
+        assert!(!merged.delta.countries.contains_key("ENG"));
+    }
+
+    #[test]
+    fn coalesced_events_keep_independent_order() {
+        let date = GameDate::new(1444, 11, 11).unwrap();
+        let target = SeatSyncTarget::Country("FRA".into());
+        let mut one = event(date);
+        one.seq = 1;
+        let mut two = event(date);
+        two.seq = 2;
+        let mut first = delta(target.clone(), date);
+        first.events = vec![one.clone()];
+        let mut second = delta(target, date);
+        second.events = vec![two.clone()];
+        let mut merged = CoalescedDelta {
+            server_tick: 1,
+            clock: ClockState::default(),
+            delta: first,
+        };
+        merged.merge(second);
+        assert_eq!(merged.delta.events, vec![one, two]);
+    }
+
+    #[test]
+    fn begin_baseline_clears_recent_pending_and_cross_seat_resume() {
+        let date = GameDate::new(1444, 11, 11).unwrap();
+        let mut queue = ClientSyncQueue::default();
+        let mut first = [event(date)];
+        queue.remember(&mut first);
+        assert_eq!(first[0].seq, 1);
+        let mut fra = delta(SeatSyncTarget::Country("FRA".into()), date);
+        queue.begin_baseline(1, None, &mut fra);
+        queue.pending = Some(CoalescedDelta {
+            server_tick: 1,
+            clock: ClockState::default(),
+            delta: delta(SeatSyncTarget::Country("FRA".into()), date),
+        });
+        queue.queued_ticks = 4;
+
+        let mut eng = delta(SeatSyncTarget::Country("ENG".into()), date);
+        queue.begin_baseline(2, Some(1), &mut eng);
+        assert!(eng.events.is_empty());
+        assert!(queue.pending.is_none());
+        assert!(queue.recent.is_empty());
+        assert_eq!(queue.queued_ticks, 0);
+        assert_eq!(queue.target, Some(SeatSyncTarget::Country("ENG".into())));
+
+        let mut second = [event(date)];
+        queue.remember(&mut second);
+        assert_eq!(second[0].seq, 2);
+        queue.pending = Some(CoalescedDelta {
+            server_tick: 2,
+            clock: ClockState::default(),
+            delta: delta(SeatSyncTarget::Country("ENG".into()), date),
+        });
+        let mut eng_resume = delta(SeatSyncTarget::Country("ENG".into()), date);
+        queue.begin_baseline(3, Some(1), &mut eng_resume);
+        assert_eq!(eng_resume.events, second);
+        assert!(queue.pending.is_none());
+        let mut eng_current = delta(SeatSyncTarget::Country("ENG".into()), date);
+        queue.begin_baseline(4, Some(2), &mut eng_current);
+        assert!(eng_current.events.is_empty());
+
+        let mut fra_again = delta(SeatSyncTarget::Country("FRA".into()), date);
+        queue.begin_baseline(5, Some(1), &mut fra_again);
         assert!(fra_again.events.is_empty());
     }
 }
