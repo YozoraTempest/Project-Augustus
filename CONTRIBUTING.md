@@ -7,12 +7,12 @@
 | 目录 | 职责边界 |
 | --- | --- |
 | `crates/augustus-engine` | 零 EU4/Godot 依赖的通用引擎原语：纯 Rust VFS、引擎无关 UI IR、基础时钟历法、通用脏位与并发计算原语。 |
-| `crates/augustus-core` | 大战略模拟核心：单一真相源 `World`、确定性日结、统一命令与错误、脚本核、多席视野与存档编解码。 |
+| `crates/augustus-core` | 大战略模拟核心：单一真相源 `World`、确定性日结、统一命令与错误、政府改革声明与运行态、脚本核、多席视野与存档编解码。 |
 | `crates/augustus-net` | 纯 `std::net`（零 `tokio`/`async-std`）服务端权威 TCP 传输层与同步 `rustls` 公网中继：二进制增量同步、慢客合批、断线热重连、按需查询 RPC 及直连/`relay://`/`relays://` 房间码配对与 TLS。 |
-| `crates/augustus-eu4` | EU4 游戏内容与适配层：Mod/Playset 拓扑加载、地图/历史/规则/书签/DLC、脚本编译、`defines.lua`、UI/FX 源解析与音视频/舰船资产适配（0 行 `.gdshader`）。 |
-| `crates/augustus-godot` | 薄 GDExtension 桥接层：提供会话、地图与资产三大桥接实例，负责有界读模型、Mod/DLC 桥接、动态 `.gdshader` 发射与资源缓存。 |
+| `crates/augustus-eu4` | EU4 游戏内容与适配层：Mod/Playset 拓扑加载、地图/历史/规则/书签/DLC、政府改革声明装配与历史回放、脚本编译、`defines.lua`、UI/FX 源解析与音视频/舰船资产适配（0 行 `.gdshader`）。 |
+| `crates/augustus-godot` | 薄 GDExtension 桥接层：提供会话、地图与资产三大桥接实例，负责有界读模型（含政府改革总览/摘要）、Mod/DLC 桥接、动态 `.gdshader` 发射与资源缓存。 |
 | `apps/augustus-cli` | 无头 CLI 与调试工具（workspace 默认构建成员）：地图/UI 检查、脚本审计、多年无头推演与 MCP 调试服务（不依赖进程内 Godot 与 `augustus-net`）。 |
-| `apps/augustus-server` | 独立零 `tokio` / 零 `rmcp` 无头专用服务端：`serve` 房间托管（直连或 `--relay` 中继、定期干净 v11 自动存档）、`relay` 独立明文/TLS 中继与 `probe` 联机验收探针。 |
+| `apps/augustus-server` | 独立零 `tokio` / 零 `rmcp` 无头专用服务端：`serve` 房间托管（直连或 `--relay` 中继、定期干净 v12 自动存档）、`relay` 独立明文/TLS 中继与 `probe` 联机验收探针。 |
 | `examples/sample-module` | 最小非 EU4 示例模块（仅依赖 `augustus-engine`），用于验证引擎独立性、VFS 与存档往返。 |
 | `tests/fixtures/` | 100% 原创共享测试夹具（位于 `godot/` 导入树之外，不含 EU4 版权资产）：纯模拟微世界 `mini_eu4/` 与离线原创正弦音频 `audio/`。 |
 | `godot/` | Godot 表现层：单轨声明式 UI 运行时、按逻辑 `name` 绑定的薄 Binder、启动器 Mod 管理器、2D/3D 地图与局内调试壳。 |
@@ -76,7 +76,7 @@ python scripts/godot_ci_check.py --godot "<GODOT_4_7_2_EXECUTABLE>"
 ```
 
 说明：
-- **`cargo test --workspace --locked`（87 项公开契约测试）**：`augustus-engine` 10 项（VFS 5、时间 3、存档 2，含封套原子写与受支持版本迁移机制）+ `augustus-eu4` 25 项（书签解析 3、音乐目录 2、脚本与规则解析 20，含殖民领四年脉冲与关税事件链）+ `augustus-core` 集成测试 35 项（时代与灾难 5、殖民领独立战争与外交吞并 3、阶级贸易文化 4、神罗教廷与宗教改革 6、存档迁移/版本拒收/非法动态国家与吞并状态拒收 15、脚本 2，覆盖 `v3`/`v5`/`v6`/`v7`/`v8`/`v9`/`v10→v11` 语义迁移并验证 `v1..v11` 迁移链；版本常量保持存档 v11、锁步协议 11、规则 10 与 TCP 协议 4，当前新增的守都分、关税/独立倾向偏置与旗标日期等字段均带 serde 默认以兼容旧 v11 存档）+ `augustus-godot` 错误文案渲染 1 项（殖民领独立和约与战时外交的玩家文案）+ `mini_eu4` CLI 4 项（加载与单字段覆盖、跨月续跑对拍、双开局确定性、`legal_actions` 招兵对拍）+ `augustus-net` 中继传输 1 项（明文与 TLS 多客端命令及断线恢复）+ `mini_eu4` 进程内房间权限/双席位视野与隐私 11 项（含 `LimitedLedger`、动态殖民领与吞并进度遮挡）。
+- **`cargo test --workspace --locked`（137 项公开契约测试）**：`augustus-engine` 10 项（VFS 5、时间 3、存档 2，含封套原子写与受支持版本迁移机制）+ `augustus-eu4` 31 项（书签解析 3、音乐目录 2、脚本与规则解析 24，含政府声明/触发器/效果编译、殖民领四年脉冲与关税事件链；改革窗 GUI 适配 2）+ `augustus-core` 集成测试 67 项（时代与灾难 5、殖民领独立战争与外交吞并 4、阶级贸易文化 4、政府改革 17、神罗教廷与宗教改革 6、存档迁移/版本拒收/非法状态拒收 23、脚本 8，覆盖 `v3`/`v5`/`v6`/`v7`/`v8`/`v9`/`v10→v11`/`v11→v12` 语义迁移并验证 `v1..v12` 迁移链；版本常量为存档 v12、锁步协议 12、规则 11 与 TCP 协议 4，旧档 11→12 迁移由开局内容重建政府种子、余额与余数归零，旧档解码须恢复/重捕获后方可再编码）+ `augustus-godot` 错误文案渲染 1 项（殖民领独立和约与战时外交的玩家文案）+ `mini_eu4` CLI 12 项（加载与单字段覆盖、跨月续跑对拍、双开局确定性、`legal_actions` 招兵对拍、政府月度进度/精确余数/零增长与固定月增、政府总览与报价合法动作、和平 AI 选择与诊断）+ `augustus-net` 2 项（中继传输 1 项：明文与 TLS 多客端命令及断线恢复；客户端同步队列 1 项：换席不跨视图重放 Resume 事件环）+ `mini_eu4` 进程内房间权限/双席位视野与隐私 14 项（含 `LimitedLedger`、动态殖民领、吞并进度遮挡及政府公开/私有字段与履历隐私）。
 - **`scripts/godot_ci_check.py`**（严判退出码、180s 超时、错误/泄漏日志及唯一完成标记，预先写入 `extension_list.cfg` 规避冷启动退出崩溃 `godotengine/godot#111645`）顺序执行 5 项校验：
   1. `import`（headless 导入刷新）
   2. `load check`（加载全部受版控生产 `.gd` 与 5 个核心 `.tscn`）
@@ -96,7 +96,7 @@ python scripts/godot_ci_check.py --godot "<GODOT_4_7_2_EXECUTABLE>"
   # 快速护栏（~30s，高风险 PR 合入前推荐）：冷启动进 FRA HUD 恢复暂停后直退（防止单机退出崩溃与泄漏回归）+ 原版/Mod 书签与音频抽检
   python scripts/verify_real_eu4.py --mode quick --game-dir "<EU4_DIR>" --godot "<GODOT_4_7_2_EXECUTABLE>"
 
-  # 完整护栏（~127s，发版前必跑）：额外执行 release augustus-server probe --case all（4 项 JSON 全绿、V2 隐私审计含动态国家/吞并且 leaks == 0、V5 恢复判定）与 headless-sim 365 天存读档对拍
+  # 完整护栏（~127s，发版前必跑）：额外执行 release augustus-server probe --case all（4 项 JSON 全绿、V2 隐私审计含动态国家/吞并/政府隐私且 leaks == 0、V5 恢复判定）与 headless-sim 365 天存读档对拍
   python scripts/verify_real_eu4.py --mode full --game-dir "<EU4_DIR>" --godot "<GODOT_4_7_2_EXECUTABLE>"
   ```
   脚本只读传入游戏目录，隔离临时用户目录与 Godot 副本，支持 `--mods "目录一,目录二"` 与 `--skip-build`；缺少有效游戏目录时打印 `SKIPPED / NOT RUN` 并以退出码 `2` 退出。
