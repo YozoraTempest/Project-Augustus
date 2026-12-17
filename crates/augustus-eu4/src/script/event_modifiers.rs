@@ -2,7 +2,7 @@
 
 use super::compiler::{Compiler, Field};
 use augustus_core::{
-    ModifierKey, ModifierValue, Money,
+    GovernmentRules, ModifierKey, ModifierValue, Money,
     script::{ModifierDef, ScriptCatalog},
 };
 
@@ -172,13 +172,22 @@ pub(crate) fn parse_modifier_value(key: &str, raw: &str) -> Option<(ModifierKey,
     Some((kind, value))
 }
 
-pub(super) fn compile(c: &mut Compiler<'_>, f: &Field, out: &mut ScriptCatalog) {
-    let values = c.modifiers(f).into_iter().collect();
+pub(super) fn compile(
+    c: &mut Compiler<'_>,
+    f: &Field,
+    out: &mut ScriptCatalog,
+    rules: &GovernmentRules,
+) {
+    let (values, power_values, unsupported_keys, invalid_keys) =
+        c.modifiers_with_power_values(f, rules);
     out.modifiers.insert(
         f.key.clone(),
         ModifierDef {
             id: f.key.clone(),
-            values,
+            values: values.into_iter().collect(),
+            power_values,
+            unsupported_keys,
+            invalid_keys,
         },
     );
 }

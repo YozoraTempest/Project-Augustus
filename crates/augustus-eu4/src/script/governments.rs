@@ -2,17 +2,19 @@
 
 //! 装配政体、政府改革与政府等级声明。
 
+use super::government_mechanics::{DeferredPowerModifierKey, MechanicParse, mechanic_definition};
 use super::{Compiler, Field, Macros, ScriptDiagnostic, declarations};
 use crate::content::ContentStack;
 use augustus_core::{
-    ConditionalGate, DeclaredFlag, DuplicateReformDeclaration, GovernmentAssemblyIssue,
-    GovernmentAssemblyReport, GovernmentDeclarationSource, GovernmentDef, GovernmentMechanicDef,
-    GovernmentRankDef, GovernmentRules, ModifierKey, ModifierValue, PreDharmaMapping,
-    ReformConditional, ReformDef, ReformFlags, ReformHookSupport, ReformPermits, ReformTier,
-    classify_conditional_gate,
+    ConditionalGate, DeclaredFlag, DuplicateMechanicDeclaration, DuplicateReformDeclaration,
+    GovernmentAssemblyIssue, GovernmentAssemblyReport, GovernmentDeclarationSource, GovernmentDef,
+    GovernmentRankDef, GovernmentRules, MechanicReference, ModifierKey, ModifierValue,
+    PowerModifierValue, PreDharmaMapping, ReformConditional, ReformDef, ReformFlags,
+    ReformHookSupport, ReformPermits, ReformTier, classify_conditional_gate,
     script::{EffectStmt, TriggerExpr, WeightSpec},
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 pub(crate) fn compile(
     stack: &ContentStack,
@@ -48,7 +50,58 @@ pub(crate) fn compile(
         raw_governments.push((f.key.clone(), government_definition(c, f)));
     });
 
+    let mut mechanic_declaration_count = 0usize;
+    let mut mechanic_entries: BTreeMap<String, MechanicParse> = BTreeMap::new();
+    declarations(
+        stack,
+        "common/government_mechanics",
+        macros,
+        diagnostics,
+        |c, f| {
+            mechanic_declaration_count += 1;
+            let ordinal = mechanic_declaration_count;
+            let id = f.key.clone();
+            let parsed = mechanic_definition(c, f);
+            let source = GovernmentDeclarationSource {
+                path: c.path.clone(),
+                ordinal,
+            };
+            if let Some(previous) = report.mechanic_sources.get(&id) {
+                report
+                    .duplicate_mechanic_declarations
+                    .push(DuplicateMechanicDeclaration {
+                        id: id.clone(),
+                        previous: previous.clone(),
+                        replacement: source.clone(),
+                    });
+            }
+            report.mechanic_sources.insert(id.clone(), source);
+            // 整份替换，后一份声明不能继承前一份同 ID 的 powers/interactions。
+            mechanic_entries.insert(id, parsed);
+        },
+    );
+    report.mechanic_declarations = mechanic_declaration_count;
+    let mut deferred_modifiers: BTreeMap<String, Vec<DeferredPowerModifierKey>> = BTreeMap::new();
+    for (id, parsed) in mechanic_entries {
+        let MechanicParse {
+            definition,
+            issues,
+            deferred,
+        } = parsed;
+        rules.mechanics.insert(id.clone(), definition);
+        report.issues.extend(issues);
+        if !deferred.is_empty() {
+            deferred_modifiers.insert(id, deferred);
+        }
+    }
+    super::government_mechanics::finalize_power_modifier_keys(
+        &mut rules,
+        &deferred_modifiers,
+        diagnostics,
+    );
+
     let mut declaration_count = 0usize;
+    let mut parsed_reforms: Vec<(String, ReformDef)> = Vec::new();
     declarations(
         stack,
         "common/government_reforms",
@@ -58,7 +111,7 @@ pub(crate) fn compile(
             declaration_count += 1;
             let ordinal = declaration_count;
             let id = f.key.clone();
-            let def = reform_definition(c, f, dlcs);
+            let def = reform_definition(c, f, dlcs, &rules);
             let source = GovernmentDeclarationSource {
                 path: c.path.clone(),
                 ordinal,
@@ -73,15 +126,19 @@ pub(crate) fn compile(
                     });
             }
             report.reform_sources.insert(id.clone(), source);
-            // 整份替换，后一份声明不能继承前一份同 ID 的字段。
-            rules.reforms.insert(id, def);
+            parsed_reforms.push((id, def));
         },
     );
     report.declarations = declaration_count;
+    for (id, def) in parsed_reforms {
+        // 整份替换，后一份声明不能继承前一份同 ID 的字段。
+        rules.reforms.insert(id, def);
+    }
     if rules.reforms.contains_key("defaults_reform") {
         rules.default_reform = Some("defaults_reform".into());
     }
 
+    let mut parsed_ranks: Vec<GovernmentRankDef> = Vec::new();
     declarations(
         stack,
         "common/government_ranks",
@@ -102,59 +159,19 @@ pub(crate) fn compile(
                 });
                 return;
             }
-            let (modifiers, unsupported_modifiers) = c.modifiers_with_unsupported(f);
-            rules.ranks.insert(
+            let (modifiers, power_values, unsupported_modifiers, _) =
+                c.modifiers_with_power_values(f, &rules);
+            parsed_ranks.push(GovernmentRankDef {
                 rank,
-                GovernmentRankDef {
-                    rank,
-                    modifiers,
-                    unsupported_modifiers,
-                },
-            );
+                modifiers,
+                power_values,
+                unsupported_modifiers,
+            });
         },
     );
-
-    declarations(
-        stack,
-        "common/government_mechanics",
-        macros,
-        diagnostics,
-        |c, f| {
-            let id = f.key.clone();
-            if f.value.is_some() || f.non_object {
-                c.invalid(f);
-                rules.mechanics.insert(
-                    id.clone(),
-                    GovernmentMechanicDef {
-                        id,
-                        declared_available: false,
-                        available: TriggerExpr::Always(true),
-                        unsupported_keys: Vec::new(),
-                    },
-                );
-                return;
-            }
-            let (declared_available, available) = match f.get("available") {
-                None => (false, TriggerExpr::Always(true)),
-                Some(block) if block.value.is_none() && !block.non_object => {
-                    (true, c.conditions(block, &[], false))
-                }
-                Some(block) => {
-                    c.invalid(block);
-                    (false, TriggerExpr::Always(true))
-                }
-            };
-            rules.mechanics.insert(
-                id.clone(),
-                GovernmentMechanicDef {
-                    id,
-                    declared_available,
-                    available,
-                    unsupported_keys: Vec::new(),
-                },
-            );
-        },
-    );
+    for rank in parsed_ranks {
+        rules.ranks.insert(rank.rank, rank);
+    }
 
     for (legacy_id, government, legacy_government) in mapping_candidates {
         if let (Some(government), Some(legacy_government)) = (government, legacy_government) {
@@ -186,6 +203,7 @@ fn validate(rules: &mut GovernmentRules, report: &mut GovernmentAssemblyReport) 
         governments,
         reforms,
         pre_dharma_mapping,
+        mechanics,
         ..
     } = rules;
     for (government_id, government) in governments.iter_mut() {
@@ -316,6 +334,129 @@ fn validate(rules: &mut GovernmentRules, report: &mut GovernmentAssemblyReport) 
                 });
         }
     }
+
+    for (mechanic_id, mechanic) in mechanics.iter() {
+        let mut power_counts: BTreeMap<&str, usize> = BTreeMap::new();
+        for power in &mechanic.powers {
+            *power_counts.entry(power.id.as_str()).or_insert(0) += 1;
+        }
+        for (power, count) in power_counts {
+            if count > 1 {
+                report
+                    .issues
+                    .push(GovernmentAssemblyIssue::DuplicateMechanicPower {
+                        mechanic: mechanic_id.clone(),
+                        power: power.to_owned(),
+                    });
+            }
+        }
+        let mut interaction_counts: BTreeMap<&str, usize> = BTreeMap::new();
+        for interaction in &mechanic.interactions {
+            *interaction_counts
+                .entry(interaction.id.as_str())
+                .or_insert(0) += 1;
+        }
+        for (interaction, count) in interaction_counts {
+            if count > 1 {
+                report
+                    .issues
+                    .push(GovernmentAssemblyIssue::DuplicateMechanicInteraction {
+                        mechanic: mechanic_id.clone(),
+                        interaction: interaction.to_owned(),
+                    });
+            }
+        }
+        for interaction in &mechanic.interactions {
+            if interaction.cost.is_some() && interaction.cost_type.is_none() {
+                report
+                    .issues
+                    .push(GovernmentAssemblyIssue::MissingMechanicCostType {
+                        mechanic: mechanic_id.clone(),
+                        interaction: interaction.id.clone(),
+                    });
+            }
+            if let Some(cost_type) = &interaction.cost_type {
+                let matches = mechanic
+                    .powers
+                    .iter()
+                    .filter(|power| power.id == *cost_type)
+                    .count();
+                if matches == 0 {
+                    report
+                        .issues
+                        .push(GovernmentAssemblyIssue::MissingMechanicPowerReference {
+                            mechanic: mechanic_id.clone(),
+                            interaction: interaction.id.clone(),
+                            power: cost_type.clone(),
+                        });
+                }
+            }
+        }
+    }
+
+    let mut power_mechanics: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for (mechanic_id, mechanic) in mechanics.iter() {
+        for power in &mechanic.powers {
+            power_mechanics
+                .entry(power.id.as_str())
+                .or_default()
+                .insert(mechanic_id.as_str());
+        }
+    }
+    for (power, mechanics) in power_mechanics {
+        if mechanics.len() > 1 {
+            report
+                .issues
+                .push(GovernmentAssemblyIssue::AmbiguousMechanicPowerKey {
+                    power: power.to_owned(),
+                    mechanics: mechanics.into_iter().map(str::to_owned).collect(),
+                });
+        }
+    }
+
+    for (reform_id, reform) in reforms.iter() {
+        let source = report
+            .reform_sources
+            .get(reform_id)
+            .cloned()
+            .unwrap_or_else(|| GovernmentDeclarationSource {
+                path: PathBuf::new(),
+                ordinal: 0,
+            });
+        let mut record = |mechanic: &str, conditional: Option<usize>| {
+            let defined = mechanics.contains_key(mechanic);
+            report.mechanic_references.push(MechanicReference {
+                mechanic_id: mechanic.to_owned(),
+                reform_id: reform_id.clone(),
+                conditional,
+                source: source.clone(),
+                defined,
+            });
+            *report
+                .mechanic_reference_counts
+                .entry(mechanic.to_owned())
+                .or_insert(0) += 1;
+            if !defined {
+                report
+                    .issues
+                    .push(GovernmentAssemblyIssue::MissingMechanicReference {
+                        reform_id: reform_id.clone(),
+                        conditional,
+                        mechanic: mechanic.to_owned(),
+                    });
+            }
+        };
+        for mechanic in &reform.government_abilities {
+            record(mechanic, None);
+        }
+        for (index, conditional) in reform.conditionals.iter().enumerate() {
+            for mechanic in &conditional.government_abilities {
+                record(mechanic, Some(index));
+            }
+        }
+    }
+    report.issues.sort();
+    report.issues.dedup();
 }
 
 fn government_definition(c: &mut Compiler<'_>, f: &Field) -> GovernmentDef {
@@ -380,7 +521,12 @@ fn government_definition(c: &mut Compiler<'_>, f: &Field) -> GovernmentDef {
     def
 }
 
-fn reform_definition(c: &mut Compiler<'_>, f: &Field, dlcs: &BTreeSet<String>) -> ReformDef {
+fn reform_definition(
+    c: &mut Compiler<'_>,
+    f: &Field,
+    dlcs: &BTreeSet<String>,
+    rules: &GovernmentRules,
+) -> ReformDef {
     let mut def = ReformDef {
         id: f.key.clone(),
         icon: None,
@@ -396,6 +542,7 @@ fn reform_definition(c: &mut Compiler<'_>, f: &Field, dlcs: &BTreeSet<String>) -
         removed_effect: Vec::new(),
         post_removed_effect: Vec::new(),
         modifiers: Vec::new(),
+        power_values: Vec::new(),
         unsupported_modifiers: Vec::new(),
         ai: WeightSpec::default(),
         custom_attributes: Vec::new(),
@@ -420,7 +567,14 @@ fn reform_definition(c: &mut Compiler<'_>, f: &Field, dlcs: &BTreeSet<String>) -
                 None => c.invalid(child),
             },
             "modifiers" => {
-                parse_modifiers(c, child, &mut def.modifiers, &mut def.unsupported_modifiers);
+                parse_modifiers(
+                    c,
+                    child,
+                    rules,
+                    &mut def.modifiers,
+                    &mut def.power_values,
+                    &mut def.unsupported_modifiers,
+                );
             }
             "ai" => {
                 if object_block(child) {
@@ -433,7 +587,7 @@ fn reform_definition(c: &mut Compiler<'_>, f: &Field, dlcs: &BTreeSet<String>) -
             "trigger" => def.trigger = c.conditions(child, &[], false),
             "conditional" => {
                 if object_block(child) {
-                    def.conditionals.push(conditional(c, child, dlcs));
+                    def.conditionals.push(conditional(c, child, dlcs, rules));
                 } else {
                     c.invalid(child);
                 }
@@ -526,12 +680,18 @@ fn reform_definition(c: &mut Compiler<'_>, f: &Field, dlcs: &BTreeSet<String>) -
     def
 }
 
-fn conditional(c: &mut Compiler<'_>, f: &Field, dlcs: &BTreeSet<String>) -> ReformConditional {
+fn conditional(
+    c: &mut Compiler<'_>,
+    f: &Field,
+    dlcs: &BTreeSet<String>,
+    rules: &GovernmentRules,
+) -> ReformConditional {
     let mut allow = None;
     let mut flags = ReformFlags::default();
     let mut custom_attributes = Vec::new();
     let mut government_abilities = Vec::new();
     let mut modifiers = Vec::new();
+    let mut power_values = Vec::new();
     let mut unsupported_modifiers = Vec::new();
     let mut states_general_mechanic = false;
     let mut factions = Vec::new();
@@ -548,7 +708,14 @@ fn conditional(c: &mut Compiler<'_>, f: &Field, dlcs: &BTreeSet<String>) -> Refo
                 parse_list_block(c, child, &mut government_abilities);
             }
             "modifiers" | "modifier" => {
-                parse_modifiers(c, child, &mut modifiers, &mut unsupported_modifiers);
+                parse_modifiers(
+                    c,
+                    child,
+                    rules,
+                    &mut modifiers,
+                    &mut power_values,
+                    &mut unsupported_modifiers,
+                );
             }
             "states_general_mechanic" => {
                 states_general_mechanic |= parse_states_general_mechanic(c, child);
@@ -589,6 +756,7 @@ fn conditional(c: &mut Compiler<'_>, f: &Field, dlcs: &BTreeSet<String>) -> Refo
         custom_attributes,
         government_abilities,
         modifiers,
+        power_values,
         unsupported_modifiers,
         states_general_mechanic,
         factions,
@@ -601,15 +769,18 @@ fn conditional(c: &mut Compiler<'_>, f: &Field, dlcs: &BTreeSet<String>) -> Refo
 fn parse_modifiers(
     c: &mut Compiler<'_>,
     field: &Field,
+    rules: &GovernmentRules,
     out: &mut Vec<(ModifierKey, ModifierValue)>,
+    power_out: &mut Vec<PowerModifierValue>,
     unsupported: &mut Vec<String>,
 ) {
     if !object_block(field) {
         c.invalid(field);
         return;
     }
-    let (values, raw) = c.modifiers_with_unsupported(field);
+    let (values, power_values, raw, _) = c.modifiers_with_power_values(field, rules);
     out.extend(values);
+    power_out.extend(power_values);
     unsupported.extend(raw);
 }
 

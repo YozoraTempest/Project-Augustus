@@ -4,9 +4,10 @@ mod common;
 #[path = "common/crisis.rs"]
 mod crisis;
 use augustus_core::{
-    Country, FULL_PROGRESS, GameDate, GameSpeed, InstitutionDef, InstitutionOrigin,
-    InstitutionRules, InstitutionState, Province, ProvinceKind, RestoredGame, SAVE_SCHEMA_VERSION,
-    SaveCodec, SaveCodecError, World, script::TriggerExpr,
+    Country, FULL_PROGRESS, GOVERNMENT_SCHEMA_VERSION, GameDate, GameSpeed, InstitutionDef,
+    InstitutionOrigin, InstitutionRules, InstitutionState, MECHANICS_SCHEMA_VERSION, Province,
+    ProvinceKind, RestoredGame, SAVE_SCHEMA_VERSION, SaveCodec, SaveCodecError, World,
+    script::TriggerExpr,
 };
 use crisis::crisis;
 use serde_json::{Value, json};
@@ -35,10 +36,16 @@ fn realm(mut country: Country) -> World {
 // Only reuse the unchanged entity fields. Build the historical envelope and clock directly.
 fn historical(world: &World, version: u32) -> Value {
     let mut country = json!(world.country("AAA").unwrap());
-    if version < SAVE_SCHEMA_VERSION {
+    if version < GOVERNMENT_SCHEMA_VERSION {
         let fields = country.as_object_mut().unwrap();
         fields.remove("government");
         fields.remove("reform_progress_milli");
+    }
+    if version < MECHANICS_SCHEMA_VERSION {
+        country
+            .as_object_mut()
+            .unwrap()
+            .remove("government_mechanics");
     }
     if version < 6 {
         let fields = country.as_object_mut().unwrap();
@@ -56,6 +63,14 @@ fn historical(world: &World, version: u32) -> Value {
             "military": {"armies": {}, "next_army_id": 1, "recruitments": {}}
         }
     })
+}
+
+fn strip_mechanics_fields(save: &mut Value) {
+    if let Some(countries) = save["game"]["countries"].as_array_mut() {
+        for country in countries.iter_mut().filter_map(Value::as_object_mut) {
+            country.remove("government_mechanics");
+        }
+    }
 }
 
 fn restore(world: &World, save: Value) -> RestoredGame {
@@ -489,6 +504,7 @@ fn v8_save_migrates_to_v9_and_initializes_conserved_estates() {
     let (mut world, mut sim, save) = coastal_save(&content);
     let mut legacy = save.clone();
     legacy["schema_version"] = json!(8);
+    strip_mechanics_fields(&mut legacy);
     legacy["game"].as_object_mut().unwrap().remove("estates");
     let mut null = legacy.clone();
     null["game"]["estates"] = Value::Null;
@@ -691,8 +707,10 @@ fn v9_save_migrates_to_v10_and_restores_hre_and_papacy_deterministically() {
     let content = imperial_content();
     let (mut world, mut sim, mut save) = imperial_save(&content);
     save["schema_version"] = json!(10);
+    strip_mechanics_fields(&mut save);
     let mut legacy = save.clone();
     legacy["schema_version"] = json!(9);
+    strip_mechanics_fields(&mut legacy);
     let transitional = restore(&content, legacy.clone());
     assert_eq!(transitional.world.hre(), world.hre());
     assert_eq!(transitional.world.papacy().reform_desire_milli, 42_000);
@@ -741,6 +759,7 @@ fn rejects_corrupt_v10_hre_mutual_reforms_and_overflowing_papal_influence() {
     let content = imperial_content();
     let (_, _, mut save) = imperial_save(&content);
     save["schema_version"] = json!(10);
+    strip_mechanics_fields(&mut save);
     restore(&content, save.clone());
     let mut dissolved = save.clone();
     dissolved["game"]["hre"] = json!({"dissolved": true});
@@ -876,6 +895,7 @@ fn v10_save_migrates_to_v11_and_roundtrips_dynamic_colony_and_annexation() {
     let content = colonial_realm(false);
     let mut legacy = campaign_save(&content, &Simulation::new(opening()));
     legacy["schema_version"] = json!(10);
+    strip_mechanics_fields(&mut legacy);
     legacy["game"]
         .as_object_mut()
         .unwrap()
@@ -1036,12 +1056,17 @@ fn rejects_corrupt_v11_dynamic_tag_and_orphan_annexation() {
 mod government_persistence {
     use super::*;
     use augustus_core::{
-        Command, GovernmentDef, GovernmentHistory, GovernmentProgressRules, GovernmentPublic,
-        GovernmentRankDef, GovernmentRules, ModifierKey as K, ModifierValue, Money, ReformDef,
+        Command, GovernmentDef, GovernmentHistory, GovernmentMechanicDef, GovernmentMechanicState,
+        GovernmentProgressRules, GovernmentPublic, GovernmentRankDef, GovernmentRules,
+        MechanicInteraction, MechanicPower, ModifierKey as K, ModifierValue, Money, PowerBalance,
+        PowerModifier, PowerModifierKind, PowerModifierValue, PowerModifierValueKind, ReformDef,
         ReformPermits, ReformTier, SaveEnvelope, SaveError, SavedGame, Simulation, lockstep::Host,
         script::TriggerExpr as T,
     };
     use std::collections::{BTreeMap, BTreeSet};
+
+    type SaveMutation = Box<dyn Fn(&mut Value)>;
+    type RulesMutation = Box<dyn Fn(&mut GovernmentRules)>;
 
     fn reform(id: &str) -> ReformDef {
         ReformDef {
@@ -1059,6 +1084,7 @@ mod government_persistence {
             removed_effect: Vec::new(),
             post_removed_effect: Vec::new(),
             modifiers: Vec::new(),
+            power_values: Vec::new(),
             unsupported_modifiers: Vec::new(),
             ai: Default::default(),
             custom_attributes: Vec::new(),
@@ -1204,6 +1230,7 @@ mod government_persistence {
                         K::MaxAbsolutism,
                         ModifierValue::Flat(Money::from(i32::from(rank) - 1)),
                     )],
+                    power_values: Vec::new(),
                     unsupported_modifiers: Vec::new(),
                 },
             );
@@ -1213,6 +1240,107 @@ mod government_persistence {
             augustus_core::government::PreDharmaMapping {
                 government: "monarchy".into(),
                 legacy_government: "legacy_a".into(),
+            },
+        );
+        rules
+    }
+
+    fn mechanics_rules() -> GovernmentRules {
+        let mut rules = rules();
+        rules.mechanics.insert(
+            "crown_mechanics".into(),
+            GovernmentMechanicDef {
+                id: "crown_mechanics".into(),
+                declared_available: true,
+                available: T::Always(true),
+                unsupported_keys: Vec::new(),
+                powers: vec![
+                    MechanicPower {
+                        id: "authority".into(),
+                        min: Some(-100_000),
+                        max: 150_000,
+                        default: Some(0),
+                        base_monthly_growth: Some(0),
+                        monarch_power: None,
+                        development_scaled_monthly_growth: None,
+                        development_scaled_capped_monthly_growth: None,
+                        development_scale_cap: None,
+                        reset_on_new_ruler: Some(true),
+                        increases_with_global: None,
+                        is_good: Some(true),
+                        modifiers: vec![PowerModifier {
+                            kind: PowerModifierKind::Scaled,
+                            start_value: Some(0),
+                            end_value: Some(150_000),
+                            extend_beyond_value: Some(false),
+                            trigger: T::Always(true),
+                            values: vec![(K::MaxAbsolutism, ModifierValue::Flat(Money::from(-1)))],
+                            power_values: Vec::new(),
+                            unsupported_keys: Vec::new(),
+                        }],
+                        on_max_reached: Vec::new(),
+                        on_min_reached: Vec::new(),
+                        gui: None,
+                        show_before_interactions: Some(true),
+                        unsupported_keys: Vec::new(),
+                    },
+                    MechanicPower {
+                        id: "focus".into(),
+                        min: None,
+                        max: 100_000,
+                        default: Some(50_000),
+                        base_monthly_growth: Some(250_000),
+                        monarch_power: None,
+                        development_scaled_monthly_growth: None,
+                        development_scaled_capped_monthly_growth: None,
+                        development_scale_cap: None,
+                        reset_on_new_ruler: None,
+                        increases_with_global: None,
+                        is_good: None,
+                        modifiers: Vec::new(),
+                        on_max_reached: Vec::new(),
+                        on_min_reached: Vec::new(),
+                        gui: None,
+                        show_before_interactions: None,
+                        unsupported_keys: Vec::new(),
+                    },
+                ],
+                interactions: vec![
+                    MechanicInteraction {
+                        id: "spend_authority".into(),
+                        cost_type: Some("authority".into()),
+                        cost: Some(10_000),
+                        cooldown_years: Some(5),
+                        cooldown_token: Some("shared_focus".into()),
+                        cooldown_desc: Some("SHARED_FOCUS_DESC".into()),
+                        trigger: T::Always(true),
+                        effect: Vec::new(),
+                        ai_chance: None,
+                        ai_empty: false,
+                        gui: None,
+                        icon: None,
+                        center: None,
+                        unsupported_keys: Vec::new(),
+                    },
+                    MechanicInteraction {
+                        id: "free_action".into(),
+                        cost_type: None,
+                        cost: None,
+                        cooldown_years: Some(0),
+                        cooldown_token: None,
+                        cooldown_desc: None,
+                        trigger: T::Always(true),
+                        effect: Vec::new(),
+                        ai_chance: None,
+                        ai_empty: false,
+                        gui: None,
+                        icon: None,
+                        center: None,
+                        unsupported_keys: Vec::new(),
+                    },
+                ],
+                alert_icon_gfx: Some("GFX_crown_mechanic".into()),
+                alert_icon_index: Some(3),
             },
         );
         rules
@@ -1363,13 +1491,14 @@ mod government_persistence {
     }
 
     fn previous_schema_without_government(mut save: Value) -> Value {
-        save["schema_version"] = json!(SAVE_SCHEMA_VERSION - 1);
+        save["schema_version"] = json!(GOVERNMENT_SCHEMA_VERSION - 1);
         if let Some(game) = save["game"].as_object_mut() {
             game.remove("government_history");
             if let Some(countries) = game.get_mut("countries").and_then(Value::as_array_mut) {
                 for country in countries.iter_mut().filter_map(Value::as_object_mut) {
                     country.remove("government");
                     country.remove("reform_progress_milli");
+                    country.remove("government_mechanics");
                 }
             }
         }
@@ -1789,7 +1918,8 @@ mod government_persistence {
             ),
         ] {
             let mut old = save.clone();
-            old["schema_version"] = json!(SAVE_SCHEMA_VERSION - 1);
+            old["schema_version"] = json!(GOVERNMENT_SCHEMA_VERSION - 1);
+            strip_mechanics_fields(&mut old);
             mutate(&mut old);
             assert!(decode_save(&old).is_err(), "{reason} must be rejected");
         }
@@ -1927,17 +2057,52 @@ mod government_persistence {
     #[test]
     fn legacy_schema_chain_restores_and_reencodes_through_previous_versions() {
         let template_world = template();
-        let opening_world = government_realm();
         for version in 1..SAVE_SCHEMA_VERSION {
-            let (content, save) = if version <= 7 {
-                (template_world.clone(), historical(&template_world, version))
+            let (content, save, previous) = if version <= 7 {
+                (
+                    template_world.clone(),
+                    historical(&template_world, version),
+                    None,
+                )
             } else {
-                let (_, _, _, progressed_save) = progressed();
-                let mut old = previous_schema_without_government(progressed_save);
+                let (opening, world, _, progressed_save) = progressed();
+                let (mut old, previous) = if version < GOVERNMENT_SCHEMA_VERSION {
+                    (previous_schema_without_government(progressed_save), None)
+                } else {
+                    let mut old = progressed_save;
+                    strip_mechanics_fields(&mut old);
+                    (old, Some(world))
+                };
                 old["schema_version"] = json!(version);
-                (opening_world.clone(), old)
+                (opening, old, previous)
             };
             let restored = restore(&content, save);
+            if let Some(previous) = previous {
+                assert_eq!(
+                    restored.world.government("AAA"),
+                    previous.government("AAA"),
+                    "version {version}"
+                );
+                assert_eq!(
+                    restored.world.government_history("AAA"),
+                    previous.government_history("AAA"),
+                    "version {version}"
+                );
+                assert_eq!(
+                    restored.world.country("AAA").unwrap().reform_progress_milli,
+                    previous.country("AAA").unwrap().reform_progress_milli,
+                    "version {version}"
+                );
+                assert!(
+                    restored
+                        .world
+                        .country("AAA")
+                        .unwrap()
+                        .government_mechanics()
+                        .is_empty(),
+                    "version {version}"
+                );
+            }
             let resaved = resave(&restored.world, &restored.simulation, &content);
             assert_eq!(
                 resaved.world.country("AAA").unwrap().stability,
@@ -2063,5 +2228,725 @@ mod government_persistence {
             augustus_core::lockstep::content_fingerprint(&first).unwrap(),
             augustus_core::lockstep::content_fingerprint(&second).unwrap()
         );
+    }
+
+    fn mechanics_realm() -> World {
+        government_realm().with_government_rules(mechanics_rules())
+    }
+
+    fn valid_mechanics_state(cooldown: GameDate) -> GovernmentMechanicState {
+        GovernmentMechanicState {
+            powers: BTreeMap::from([(
+                "crown_mechanics".to_owned(),
+                BTreeMap::from([
+                    (
+                        "authority".to_owned(),
+                        PowerBalance::new(12_345, 500, false),
+                    ),
+                    ("focus".to_owned(), PowerBalance::new(0, 0, true)),
+                ]),
+            )]),
+            cooldowns: BTreeMap::from([("shared_focus".to_owned(), cooldown)]),
+            interaction_serial: 7,
+        }
+    }
+
+    #[test]
+    fn v12_save_migrates_to_v13_and_preserves_real_government_state() {
+        let opening_world = mechanics_realm();
+        let mut world = opening_world.clone();
+        let mut simulation = Simulation::new(opening());
+        simulation.advance_days(&mut world, 40, None);
+        let progress = world.country("AAA").unwrap().reform_progress_milli;
+        let remainder = world.government_history("AAA").unwrap().remainder;
+        assert!(progress > 0 && remainder > 0);
+
+        let save = captured_save(&world, &simulation, Some("AAA"));
+        let mut v12 = save.clone();
+        v12["schema_version"] = json!(GOVERNMENT_SCHEMA_VERSION);
+        strip_mechanics_fields(&mut v12);
+        assert_eq!(v12["schema_version"], json!(MECHANICS_SCHEMA_VERSION - 1));
+
+        let envelope = decode_save(&v12).unwrap();
+        assert_eq!(envelope.schema_version, SAVE_SCHEMA_VERSION);
+        assert!(matches!(
+            SaveCodec::encode_json(&envelope),
+            Err(SaveCodecError::Encode(_))
+        ));
+        let restored = envelope.game.restore(&opening_world).unwrap();
+        assert_eq!(restored.world.government("AAA"), world.government("AAA"));
+        assert_eq!(
+            restored.world.government_history("AAA"),
+            world.government_history("AAA")
+        );
+        assert_eq!(
+            restored.world.country("AAA").unwrap().reform_progress_milli,
+            progress
+        );
+        for tag in ["AAA", "BBB", "NOG"] {
+            assert!(
+                restored
+                    .world
+                    .country(tag)
+                    .unwrap()
+                    .government_mechanics()
+                    .is_empty()
+            );
+        }
+
+        let resaved = captured_save(&restored.world, &restored.simulation, Some("AAA"));
+        assert_eq!(resaved["schema_version"], json!(SAVE_SCHEMA_VERSION));
+        let again = decode_save(&resaved)
+            .unwrap()
+            .game
+            .restore(&opening_world)
+            .unwrap();
+        assert_eq!(
+            again.world.government_history("AAA"),
+            restored.world.government_history("AAA")
+        );
+        assert!(
+            again
+                .world
+                .country("AAA")
+                .unwrap()
+                .government_mechanics()
+                .is_empty()
+        );
+
+        // 二次读取同一份 v12 不重复迁移或累积状态。
+        let second = decode_save(&v12)
+            .unwrap()
+            .game
+            .restore(&opening_world)
+            .unwrap();
+        assert_eq!(
+            second.world.government_history("AAA"),
+            restored.world.government_history("AAA")
+        );
+        assert!(
+            second
+                .world
+                .country("AAA")
+                .unwrap()
+                .government_mechanics()
+                .is_empty()
+        );
+
+        // 旧档提前出现任意 B 字段都按 Decode 冲突拒绝。
+        let mut conflict = v12.clone();
+        let mut aaa = country_value(&conflict, "AAA");
+        aaa["government_mechanics"] = json!({
+            "powers": {}, "cooldowns": {}, "interaction_serial": 0
+        });
+        replace_country(&mut conflict, "AAA", aaa);
+        assert!(decode_save(&conflict).is_err());
+        let mut null_conflict = v12.clone();
+        let mut aaa = country_value(&null_conflict, "AAA");
+        aaa["government_mechanics"] = Value::Null;
+        replace_country(&mut null_conflict, "AAA", aaa);
+        assert!(decode_save(&null_conflict).is_err());
+    }
+
+    #[test]
+    fn v13_mechanics_state_roundtrips_and_rejects_invalid_shapes() {
+        let opening_world = mechanics_realm();
+        let simulation = Simulation::new(opening());
+        let save = captured_save(&opening_world, &simulation, Some("AAA"));
+        let restored = decode_save(&save)
+            .unwrap()
+            .game
+            .restore(&opening_world)
+            .unwrap();
+        for tag in ["AAA", "BBB", "NOG"] {
+            assert!(
+                restored
+                    .world
+                    .country(tag)
+                    .unwrap()
+                    .government_mechanics()
+                    .is_empty()
+            );
+        }
+
+        let cooldown = opening().checked_add_months(12).unwrap();
+        let state = valid_mechanics_state(cooldown);
+        let with_state = |value: Value| {
+            let mut bad = save.clone();
+            let mut aaa = country_value(&bad, "AAA");
+            aaa["government_mechanics"] = value;
+            replace_country(&mut bad, "AAA", aaa);
+            bad
+        };
+        let valid_value = json!({
+            "powers": {
+                "crown_mechanics": {
+                    "authority": {"value_milli": 12_345, "remainder_micro": 500, "frozen": false},
+                    "focus": {"value_milli": 0, "remainder_micro": 0, "frozen": true}
+                }
+            },
+            "cooldowns": {"shared_focus": cooldown},
+            "interaction_serial": 7
+        });
+        let restored = decode_save(&with_state(valid_value.clone()))
+            .unwrap()
+            .game
+            .restore(&opening_world)
+            .unwrap();
+        assert_eq!(
+            restored
+                .world
+                .country("AAA")
+                .unwrap()
+                .government_mechanics(),
+            &state
+        );
+        let resaved = captured_save(&restored.world, &restored.simulation, Some("AAA"));
+        let again = decode_save(&resaved)
+            .unwrap()
+            .game
+            .restore(&opening_world)
+            .unwrap();
+        assert_eq!(
+            again.world.country("AAA").unwrap().government_mechanics(),
+            &state
+        );
+
+        let explicit_zero = GovernmentMechanicState {
+            powers: BTreeMap::from([(
+                "crown_mechanics".to_owned(),
+                BTreeMap::from([("focus".to_owned(), PowerBalance::new(0, 0, false))]),
+            )]),
+            cooldowns: BTreeMap::new(),
+            interaction_serial: 0,
+        };
+        let restored_zero = decode_save(&with_state(json!({
+            "powers": {"crown_mechanics": {
+                "focus": {"value_milli": 0, "remainder_micro": 0, "frozen": false}
+            }},
+            "cooldowns": {},
+            "interaction_serial": 0
+        })))
+        .unwrap()
+        .game
+        .restore(&opening_world)
+        .unwrap();
+        assert_eq!(
+            restored_zero
+                .world
+                .country("AAA")
+                .unwrap()
+                .government_mechanics(),
+            &explicit_zero
+        );
+
+        let negative = with_state(json!({
+            "powers": {"crown_mechanics": {
+                "authority": {"value_milli": -500, "remainder_micro": -750, "frozen": false}
+            }},
+            "cooldowns": {},
+            "interaction_serial": 0
+        }));
+        let restored_negative = decode_save(&negative)
+            .unwrap()
+            .game
+            .restore(&opening_world)
+            .unwrap();
+        assert_eq!(
+            restored_negative
+                .world
+                .country("AAA")
+                .unwrap()
+                .government_mechanics()
+                .power("crown_mechanics", "authority"),
+            Some(&PowerBalance::new(-500, -750, false))
+        );
+        let zero_quotient = with_state(json!({
+            "powers": {"crown_mechanics": {
+                "authority": {"value_milli": 0, "remainder_micro": -1, "frozen": false}
+            }},
+            "cooldowns": {},
+            "interaction_serial": 0
+        }));
+        let restored_zero_quotient = decode_save(&zero_quotient)
+            .unwrap()
+            .game
+            .restore(&opening_world)
+            .unwrap();
+        assert_eq!(
+            restored_zero_quotient
+                .world
+                .country("AAA")
+                .unwrap()
+                .government_mechanics()
+                .power("crown_mechanics", "authority"),
+            Some(&PowerBalance::new(0, -1, false))
+        );
+
+        let field_errors: Vec<(&str, SaveMutation)> = vec![
+            (
+                "missing country mechanics",
+                Box::new(|bad: &mut Value| {
+                    let mut aaa = country_value(bad, "AAA");
+                    aaa.as_object_mut().unwrap().remove("government_mechanics");
+                    replace_country(bad, "AAA", aaa);
+                }),
+            ),
+            (
+                "missing powers",
+                Box::new(|bad: &mut Value| {
+                    let mut aaa = country_value(bad, "AAA");
+                    aaa["government_mechanics"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("powers");
+                    replace_country(bad, "AAA", aaa);
+                }),
+            ),
+            (
+                "missing cooldowns",
+                Box::new(|bad: &mut Value| {
+                    let mut aaa = country_value(bad, "AAA");
+                    aaa["government_mechanics"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("cooldowns");
+                    replace_country(bad, "AAA", aaa);
+                }),
+            ),
+            (
+                "missing interaction serial",
+                Box::new(|bad: &mut Value| {
+                    let mut aaa = country_value(bad, "AAA");
+                    aaa["government_mechanics"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("interaction_serial");
+                    replace_country(bad, "AAA", aaa);
+                }),
+            ),
+            (
+                "missing value milli",
+                Box::new(|bad: &mut Value| {
+                    let mut aaa = country_value(bad, "AAA");
+                    aaa["government_mechanics"]["powers"]["crown_mechanics"]["authority"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("value_milli");
+                    replace_country(bad, "AAA", aaa);
+                }),
+            ),
+            (
+                "missing remainder micro",
+                Box::new(|bad: &mut Value| {
+                    let mut aaa = country_value(bad, "AAA");
+                    aaa["government_mechanics"]["powers"]["crown_mechanics"]["authority"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("remainder_micro");
+                    replace_country(bad, "AAA", aaa);
+                }),
+            ),
+            (
+                "missing frozen",
+                Box::new(|bad: &mut Value| {
+                    let mut aaa = country_value(bad, "AAA");
+                    aaa["government_mechanics"]["powers"]["crown_mechanics"]["authority"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("frozen");
+                    replace_country(bad, "AAA", aaa);
+                }),
+            ),
+            (
+                "non boolean frozen",
+                Box::new(|bad: &mut Value| {
+                    let mut aaa = country_value(bad, "AAA");
+                    aaa["government_mechanics"]["powers"]["crown_mechanics"]["authority"]["frozen"] =
+                        json!(1);
+                    replace_country(bad, "AAA", aaa);
+                }),
+            ),
+            (
+                "negative serial",
+                Box::new(|bad: &mut Value| {
+                    let mut aaa = country_value(bad, "AAA");
+                    aaa["government_mechanics"]["interaction_serial"] = json!(-1);
+                    replace_country(bad, "AAA", aaa);
+                }),
+            ),
+            (
+                "invalid cooldown date",
+                Box::new(|bad: &mut Value| {
+                    let mut aaa = country_value(bad, "AAA");
+                    aaa["government_mechanics"]["cooldowns"]["shared_focus"] = json!("1444.13.1");
+                    replace_country(bad, "AAA", aaa);
+                }),
+            ),
+            (
+                "unknown state field",
+                Box::new(|bad: &mut Value| {
+                    let mut aaa = country_value(bad, "AAA");
+                    aaa["government_mechanics"]["extra"] = json!(1);
+                    replace_country(bad, "AAA", aaa);
+                }),
+            ),
+        ];
+        for (reason, mutate) in field_errors {
+            let mut bad = with_state(valid_value.clone());
+            mutate(&mut bad);
+            assert!(decode_save(&bad).is_err(), "{reason} must fail decoding");
+        }
+
+        let duplicate_mechanics = with_state(json!({
+            "powers": {
+                "__DUP_MECH_A__": {"authority": {"value_milli": 1, "remainder_micro": 0, "frozen": false}},
+                "__DUP_MECH_B__": {"authority": {"value_milli": 2, "remainder_micro": 0, "frozen": false}}
+            },
+            "cooldowns": {},
+            "interaction_serial": 0
+        }));
+        let duplicate_powers = with_state(json!({
+            "powers": {
+                "crown_mechanics": {
+                    "__DUP_POWER_A__": {"value_milli": 1, "remainder_micro": 0, "frozen": false},
+                    "__DUP_POWER_B__": {"value_milli": 2, "remainder_micro": 0, "frozen": false}
+                }
+            },
+            "cooldowns": {},
+            "interaction_serial": 0
+        }));
+        let duplicate_tokens = with_state(json!({
+            "powers": {},
+            "cooldowns": {
+                "__DUP_TOKEN_A__": cooldown,
+                "__DUP_TOKEN_B__": cooldown
+            },
+            "interaction_serial": 0
+        }));
+        for (bad, replacements) in [
+            (
+                duplicate_mechanics,
+                vec![
+                    ("__DUP_MECH_A__", "crown_mechanics"),
+                    ("__DUP_MECH_B__", "crown_mechanics"),
+                ],
+            ),
+            (
+                duplicate_powers,
+                vec![
+                    ("__DUP_POWER_A__", "authority"),
+                    ("__DUP_POWER_B__", "authority"),
+                ],
+            ),
+            (
+                duplicate_tokens,
+                vec![
+                    ("__DUP_TOKEN_A__", "shared_focus"),
+                    ("__DUP_TOKEN_B__", "shared_focus"),
+                ],
+            ),
+        ] {
+            let mut text = serde_json::to_string(&bad).unwrap();
+            for (needle, target) in replacements {
+                text = text.replace(&format!("\"{needle}\""), &format!("\"{target}\""));
+            }
+            assert!(
+                SaveCodec::decode_json(text.as_bytes()).is_err(),
+                "duplicate keys must fail decoding"
+            );
+        }
+
+        let bad_states = [
+            (
+                "unknown mechanic",
+                json!({
+                    "powers": {"ghost_mechanics": {"authority": {"value_milli": 1, "remainder_micro": 0, "frozen": false}}},
+                    "cooldowns": {}, "interaction_serial": 0
+                }),
+            ),
+            (
+                "unknown power",
+                json!({
+                    "powers": {"crown_mechanics": {"ghost_power": {"value_milli": 1, "remainder_micro": 0, "frozen": false}}},
+                    "cooldowns": {}, "interaction_serial": 0
+                }),
+            ),
+            (
+                "empty power table",
+                json!({"powers": {"crown_mechanics": {}}, "cooldowns": {}, "interaction_serial": 0}),
+            ),
+            (
+                "above max",
+                json!({
+                    "powers": {"crown_mechanics": {"authority": {"value_milli": 150_001, "remainder_micro": 0, "frozen": false}}},
+                    "cooldowns": {}, "interaction_serial": 0
+                }),
+            ),
+            (
+                "below min",
+                json!({
+                    "powers": {"crown_mechanics": {"authority": {"value_milli": -100_001, "remainder_micro": 0, "frozen": false}}},
+                    "cooldowns": {}, "interaction_serial": 0
+                }),
+            ),
+            (
+                "max boundary remainder",
+                json!({
+                    "powers": {"crown_mechanics": {"authority": {"value_milli": 150_000, "remainder_micro": 1, "frozen": false}}},
+                    "cooldowns": {}, "interaction_serial": 0
+                }),
+            ),
+            (
+                "min boundary remainder",
+                json!({
+                    "powers": {"crown_mechanics": {"authority": {"value_milli": -100_000, "remainder_micro": -1, "frozen": false}}},
+                    "cooldowns": {}, "interaction_serial": 0
+                }),
+            ),
+            (
+                "remainder magnitude",
+                json!({
+                    "powers": {"crown_mechanics": {"authority": {"value_milli": 100, "remainder_micro": 1000, "frozen": false}}},
+                    "cooldowns": {}, "interaction_serial": 0
+                }),
+            ),
+            (
+                "remainder sign mismatch",
+                json!({
+                    "powers": {"crown_mechanics": {"authority": {"value_milli": 100, "remainder_micro": -1, "frozen": false}}},
+                    "cooldowns": {}, "interaction_serial": 0
+                }),
+            ),
+            (
+                "zero quotient with negative remainder",
+                json!({
+                    "powers": {"crown_mechanics": {"focus": {"value_milli": 0, "remainder_micro": -1, "frozen": false}}},
+                    "cooldowns": {}, "interaction_serial": 0
+                }),
+            ),
+            (
+                "redundant default row",
+                json!({
+                    "powers": {"crown_mechanics": {"focus": {"value_milli": 50_000, "remainder_micro": 0, "frozen": false}}},
+                    "cooldowns": {}, "interaction_serial": 0
+                }),
+            ),
+            (
+                "undeclared cooldown token",
+                json!({
+                    "powers": {}, "cooldowns": {"ghost_token": cooldown}, "interaction_serial": 0
+                }),
+            ),
+            (
+                "cooldown token without positive years",
+                json!({
+                    "powers": {}, "cooldowns": {"free_action": cooldown}, "interaction_serial": 0
+                }),
+            ),
+            (
+                "expired cooldown",
+                json!({
+                    "powers": {}, "cooldowns": {"shared_focus": opening()}, "interaction_serial": 0
+                }),
+            ),
+            (
+                "unreachable cooldown",
+                json!({
+                    "powers": {},
+                    "cooldowns": {"shared_focus": opening().checked_add_months(60).unwrap().checked_add_days(1).unwrap()},
+                    "interaction_serial": 0
+                }),
+            ),
+        ];
+        for (reason, value) in bad_states {
+            let bad = with_state(value);
+            let envelope =
+                decode_save(&bad).unwrap_or_else(|error| panic!("{reason} should decode: {error}"));
+            let error = match envelope.game.restore(&opening_world) {
+                Err(error) => error,
+                Ok(_) => panic!("{reason} must be rejected"),
+            };
+            assert!(
+                matches!(error, SaveError::InvalidMechanics),
+                "{reason}: {error:?}"
+            );
+            assert_eq!(error.error_code(), "save.invalid_mechanics");
+        }
+    }
+
+    #[test]
+    fn mechanic_declarations_and_state_use_distinct_fingerprint_domains() {
+        let world = mechanics_realm();
+        let simulation = Simulation::new(opening());
+        let mut host_world = world.clone();
+        let host = Host::local(&mut host_world, 1, Some("AAA")).unwrap();
+        let state = host.fingerprint(&world, &simulation).unwrap();
+        let content = augustus_core::lockstep::content_fingerprint(&world).unwrap();
+
+        let mut state_save = captured_save(&world, &simulation, Some("AAA"));
+        let cooldown = opening().checked_add_months(12).unwrap();
+        let mut aaa = country_value(&state_save, "AAA");
+        aaa["government_mechanics"] = json!({
+            "powers": {"crown_mechanics": {
+                "authority": {"value_milli": 12_345, "remainder_micro": 500, "frozen": false},
+                "focus": {"value_milli": 0, "remainder_micro": 0, "frozen": true}
+            }},
+            "cooldowns": {"shared_focus": cooldown},
+            "interaction_serial": 7
+        });
+        replace_country(&mut state_save, "AAA", aaa);
+        let state_world = decode_save(&state_save)
+            .unwrap()
+            .game
+            .restore(&world)
+            .unwrap()
+            .world;
+        assert_eq!(
+            state_world.country("AAA").unwrap().government_mechanics(),
+            &valid_mechanics_state(cooldown)
+        );
+        assert_eq!(
+            state.diff_domains(&host.fingerprint(&state_world, &simulation).unwrap()),
+            ["countries"]
+        );
+        assert_eq!(
+            content,
+            augustus_core::lockstep::content_fingerprint(&state_world).unwrap()
+        );
+
+        let base_rules = mechanics_rules();
+        let mut display_rules = base_rules.clone();
+        let mechanic = display_rules.mechanics.get_mut("crown_mechanics").unwrap();
+        mechanic.alert_icon_gfx = Some("GFX_other".into());
+        mechanic.alert_icon_index = Some(9);
+        let power = mechanic
+            .powers
+            .iter_mut()
+            .find(|power| power.id == "authority")
+            .unwrap();
+        power.gui = Some("OTHER_GOVERNMENT_BAR".into());
+        power.show_before_interactions = Some(false);
+        let interaction = mechanic
+            .interactions
+            .iter_mut()
+            .find(|interaction| interaction.id == "spend_authority")
+            .unwrap();
+        interaction.cooldown_desc = Some("OTHER_TRANSLATION_KEY".into());
+        interaction.icon = Some("other_icon".into());
+        interaction.gui = Some("OTHER_INTERACTION_GUI".into());
+        interaction.center = Some(false);
+        assert_eq!(
+            content,
+            augustus_core::lockstep::content_fingerprint(
+                &world.clone().with_government_rules(display_rules)
+            )
+            .unwrap()
+        );
+
+        let semantic_changes: Vec<(&str, RulesMutation)> = vec![
+            (
+                "available gate",
+                Box::new(|rules| {
+                    rules
+                        .mechanics
+                        .get_mut("crown_mechanics")
+                        .unwrap()
+                        .available = T::Always(false);
+                }),
+            ),
+            (
+                "interaction cost",
+                Box::new(|rules| {
+                    rules
+                        .mechanics
+                        .get_mut("crown_mechanics")
+                        .unwrap()
+                        .interactions[0]
+                        .cost = Some(20_000);
+                }),
+            ),
+            (
+                "cooldown years",
+                Box::new(|rules| {
+                    rules
+                        .mechanics
+                        .get_mut("crown_mechanics")
+                        .unwrap()
+                        .interactions[0]
+                        .cooldown_years = Some(10);
+                }),
+            ),
+            (
+                "cooldown token",
+                Box::new(|rules| {
+                    rules
+                        .mechanics
+                        .get_mut("crown_mechanics")
+                        .unwrap()
+                        .interactions[0]
+                        .cooldown_token = Some("other_focus".into());
+                }),
+            ),
+            (
+                "power max",
+                Box::new(|rules| {
+                    rules.mechanics.get_mut("crown_mechanics").unwrap().powers[0].max = 200_000;
+                }),
+            ),
+            (
+                "power default omitted versus explicit zero",
+                Box::new(|rules| {
+                    rules.mechanics.get_mut("crown_mechanics").unwrap().powers[0].default = None;
+                }),
+            ),
+            (
+                "power base monthly omitted versus explicit zero",
+                Box::new(|rules| {
+                    rules.mechanics.get_mut("crown_mechanics").unwrap().powers[0]
+                        .base_monthly_growth = None;
+                }),
+            ),
+            (
+                "declared flag omitted versus explicit",
+                Box::new(|rules| {
+                    rules.mechanics.get_mut("crown_mechanics").unwrap().powers[0]
+                        .reset_on_new_ruler = None;
+                }),
+            ),
+            (
+                "power modifier trigger",
+                Box::new(|rules| {
+                    rules.mechanics.get_mut("crown_mechanics").unwrap().powers[0].modifiers[0]
+                        .trigger = T::Always(false);
+                }),
+            ),
+            (
+                "reform power values",
+                Box::new(|rules| {
+                    rules
+                        .reforms
+                        .get_mut("alpha_reform")
+                        .unwrap()
+                        .power_values
+                        .push(PowerModifierValue {
+                            power_id: "authority".into(),
+                            kind: PowerModifierValueKind::Monthly,
+                            amount: 1_000_000,
+                        });
+                }),
+            ),
+        ];
+        for (reason, mutate) in semantic_changes {
+            let mut rules = base_rules.clone();
+            mutate(&mut rules);
+            let changed = world.clone().with_government_rules(rules);
+            assert_eq!(
+                content
+                    .diff_domains(&augustus_core::lockstep::content_fingerprint(&changed).unwrap()),
+                ["government_rules"],
+                "{reason}"
+            );
+        }
     }
 }

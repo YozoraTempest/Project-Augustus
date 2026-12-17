@@ -41,6 +41,36 @@ impl World {
         self
     }
 
+    /// 装配开局历史中可证明必要且有期限的初始国家修正（仅新开局调用）。
+    pub fn with_initial_country_modifiers(
+        mut self,
+        modifiers: BTreeMap<String, Vec<(String, Option<GameDate>)>>,
+    ) -> Self {
+        for (tag, entries) in modifiers {
+            if self.country(&tag).is_none() {
+                continue;
+            }
+            let row = self.script_state.country_modifiers.entry(tag).or_default();
+            for (id, expires_on) in entries {
+                if !self.script_catalog.modifiers.contains_key(&id) {
+                    continue;
+                }
+                row.retain(|modifier| modifier.id != id);
+                row.push(TimedModifier {
+                    id,
+                    expires_on,
+                    hidden: false,
+                });
+            }
+        }
+        self
+    }
+
+    pub fn with_history_requires_seat(mut self, tags: BTreeSet<String>) -> Self {
+        self.history_requires_seat = tags;
+        self
+    }
+
     pub fn script_catalog(&self) -> &ScriptCatalog {
         &self.script_catalog
     }
@@ -130,11 +160,34 @@ impl World {
         for t in changes {
             self.modifiers_changed(&t)
         }
+        let expired_cooldowns: Vec<(String, Vec<String>)> = self
+            .country_entries()
+            .filter_map(|(tag, country)| {
+                let expired: Vec<String> = country
+                    .government_mechanics()
+                    .cooldowns
+                    .iter()
+                    .filter(|(_, ready_on)| **ready_on <= date)
+                    .map(|(token, _)| token.clone())
+                    .collect();
+                (!expired.is_empty()).then(|| (tag.clone(), expired))
+            })
+            .collect();
+        for (tag, tokens) in expired_cooldowns {
+            if let Some(country) = self.countries.get_mut(&tag) {
+                for token in tokens {
+                    country.government_mechanics.cooldowns.remove(&token);
+                }
+                self.change_log
+                    .country(D::GOVERNMENT_MECHANICS | D::SCRIPT, &tag);
+            }
+        }
     }
 
     fn modifiers_changed(&mut self, t: &ScopeTarget) {
         let domains = D::SCRIPT
             | D::MODIFIERS
+            | D::GOVERNMENT_MECHANICS
             | D::TREASURY
             | D::MANPOWER
             | D::MILITARY

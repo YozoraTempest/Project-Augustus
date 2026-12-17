@@ -266,6 +266,7 @@ impl World {
             .add_subject_since(overlord, tag, SubjectKind::Colony, Some(date));
         self.transfer_provinces_to_colony(overlord, tag, provinces, date, sink.as_deref_mut());
         self.initialize_colonial_government(tag, date);
+        self.invalidate_government_mechanic_scope(tag);
         let mut memory = self.exploration_memory().clone();
         let mut explored = memory.get(overlord).cloned().unwrap_or_default();
         explored.extend(

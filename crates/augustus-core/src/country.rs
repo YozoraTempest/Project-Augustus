@@ -3,7 +3,8 @@
 //! 国家实体的标识与状态，由 World 统一持有。
 
 use crate::{
-    CountryFinances, CountryMilitary, GameDate, GovernmentPublic, ManpowerPool, MonarchPowerPool,
+    CountryFinances, CountryMilitary, GameDate, GovernmentMechanicState, GovernmentPublic,
+    ManpowerPool, MonarchPowerPool,
 };
 use serde::{Deserialize, Serialize};
 
@@ -99,6 +100,8 @@ pub struct Country {
     pub government: Option<GovernmentPublic>,
     /// 当前可用改革进度，单位为千分点（0.001 点）；始终为非负值。
     pub reform_progress_milli: i64,
+    /// 政府机制的私有台账；只属于本国，空表按值保存。
+    pub(crate) government_mechanics: GovernmentMechanicState,
 }
 
 fn present_government<'de, D>(deserializer: D) -> Result<Option<GovernmentPublic>, D::Error>
@@ -157,6 +160,7 @@ impl Country {
             dynamic_meta: None,
             government: None,
             reform_progress_milli: 0,
+            government_mechanics: GovernmentMechanicState::default(),
         }
     }
 
@@ -173,6 +177,11 @@ impl Country {
 
     pub fn tag(&self) -> &str {
         &self.tag
+    }
+
+    /// 只读查看本国政府机制私有台账。
+    pub fn government_mechanics(&self) -> &GovernmentMechanicState {
+        &self.government_mechanics
     }
 }
 

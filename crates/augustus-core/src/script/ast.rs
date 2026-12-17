@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use crate::government::PowerModifierValue;
+use crate::world::PowerChange;
 use crate::{ModifierKey, ModifierValue};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -297,6 +299,19 @@ pub enum TriggerExpr {
     HasReformOnLevel(u32),
     HasGovernmentMechanic(String),
     HasUnlockedGovernmentReform(String),
+    /// 某国政府机制资源的当前值至少达到阈值（毫点）。
+    HasGovernmentPower {
+        mechanic_id: String,
+        power_id: String,
+        at_least_milli: i64,
+    },
+    /// 某国政府机制资源当前处于冻结状态。
+    GovernmentPowerFrozen {
+        mechanic_id: String,
+        power_id: String,
+    },
+    /// 省份有效自治减去非核心下限后至少达到阈值（毫点），仅省份作用域有效。
+    LocalAutonomyAboveMin(i64),
     IsRevolutionary,
     HasParliament,
     HighestValueTradeNode,
@@ -563,6 +578,14 @@ pub enum EffectStmt {
     UnsupportedGovernment(String),
     /// 已识别的政府效果参数非法或被禁用，执行时必须失败而不是静默跳过。
     InvalidGovernmentEffect(String),
+    /// 直接改写政府机制资源（增、设、冻结、解冻）。消耗与月度结算不走此分支。
+    GovernmentPowerChange {
+        mechanic_id: String,
+        power_id: String,
+        change: PowerChange,
+    },
+    /// 省份静默调整原始自治值，不产生玩家手动路径的冷却、专制或叛乱惩罚。
+    AddLocalAutonomyNoAuthorityEffect(i32),
 }
 
 impl EffectStmt {
@@ -629,6 +652,14 @@ impl EffectStmt {
             RemoveGovernmentReform(id) => out.push(GovernmentEffectRef::RemoveReform(id.clone())),
             ChangeGovernment(kind) => out.push(GovernmentEffectRef::ChangeGovernment(kind.clone())),
             UnlockGovernmentReform(id) => out.push(GovernmentEffectRef::UnlockReform(id.clone())),
+            GovernmentPowerChange {
+                mechanic_id,
+                power_id,
+                ..
+            } => out.push(GovernmentEffectRef::GovernmentPower {
+                mechanic_id: mechanic_id.clone(),
+                power_id: power_id.clone(),
+            }),
             Scope(_, body) => {
                 for effect in body {
                     effect.government_effect_refs(out);
@@ -672,6 +703,255 @@ impl EffectStmt {
             _ => {}
         }
     }
+
+    /// 按声明顺序列出效果树中实际出现的效果类别键；只描述范围，不含条件树或参数。
+    pub fn collect_effect_keys(&self, out: &mut Vec<&'static str>) {
+        fn push(out: &mut Vec<&'static str>, key: &'static str) {
+            if !out.contains(&key) {
+                out.push(key);
+            }
+        }
+        use EffectStmt::*;
+        match self {
+            Scope(_, body) => {
+                for effect in body {
+                    effect.collect_effect_keys(out);
+                }
+            }
+            If {
+                branches,
+                otherwise,
+            } => {
+                for (_, body) in branches {
+                    for effect in body {
+                        effect.collect_effect_keys(out);
+                    }
+                }
+                for effect in otherwise {
+                    effect.collect_effect_keys(out);
+                }
+            }
+            Random { body, .. }
+            | GeoEffect { body, .. }
+            | EveryProvince { body, .. }
+            | EveryOwnedProvince { body, .. }
+            | RandomOwnedProvince { body, .. }
+            | EveryCountry { body, .. }
+            | RandomCountry { body, .. }
+            | EveryNeighborCountry { body, .. }
+            | EveryNeighborProvince { body, .. }
+            | EverySubjectCountry { body, .. }
+            | EveryElector { body, .. } => {
+                for effect in body {
+                    effect.collect_effect_keys(out);
+                }
+            }
+            RandomList(items) => {
+                for (_, body) in items {
+                    for effect in body {
+                        effect.collect_effect_keys(out);
+                    }
+                }
+            }
+            AddImperialInfluence(_) => push(out, "add_imperial_influence"),
+            AddPapalInfluence(_) => push(out, "add_papal_influence"),
+            AddReformDesire(_) => push(out, "add_reform_desire"),
+            AddReformDesireScale(_) => push(out, "add_reform_desire_scale"),
+            AddCuriaTreasury(_) => push(out, "add_curia_treasury"),
+            AddMercantilism(_) => push(out, "add_mercantilism"),
+            SetInEmpire(_) => push(out, "set_in_empire"),
+            Elector(_) => push(out, "elector"),
+            SetHreReligionTreaty(_) => push(out, "set_hre_religion_treaty"),
+            ImperialBanAllowed(_) => push(out, "imperial_ban_allowed"),
+            InternalHreCb(_) => push(out, "internal_hre_cb"),
+            HreInheritable(_) => push(out, "hre_inheritable"),
+            EnableImperialRealmWar(_) => push(out, "enable_imperial_realm_war"),
+            AddReformCenter(_) => push(out, "add_reform_center"),
+            AddEstateLoyalty { .. } => push(out, "add_estate_loyalty"),
+            AddEstateInfluenceModifier { .. } => push(out, "add_estate_influence_modifier"),
+            AddEstateLoyaltyModifier { .. } => push(out, "add_estate_loyalty_modifier"),
+            ChangeEstateLandShare { .. } => push(out, "change_estate_land_share"),
+            SetEstatePrivilege(_) => push(out, "set_estate_privilege"),
+            RemoveEstatePrivilege(_) => push(out, "remove_estate_privilege"),
+            AddYearsOfEstateLandIncome(_) => push(out, "add_years_of_estate_land_income"),
+            AutoCompleteEstateAgenda => push(out, "auto_complete_estate_agenda"),
+            AddAbsolutism(_) => push(out, "add_absolutism"),
+            AddSplendor(_) => push(out, "add_splendor"),
+            AddDisasterProgress { .. } => push(out, "add_disaster_progress"),
+            EndDisaster(_) => push(out, "end_disaster"),
+            EnableReligion(_) => push(out, "enable_religion"),
+            CreateColony(_) => push(out, "create_colony"),
+            AddColonysize(_) => push(out, "add_colonysize"),
+            AddNationalism(_) => push(out, "add_nationalism"),
+            SpawnRebels { .. } => push(out, "spawn_rebels"),
+            Unsupported | UnsupportedNamed(_) | UnsupportedGovernment(_) => {
+                push(out, "unsupported_effect")
+            }
+            AddStabilityOrAdmPower(_) => push(out, "add_stability_or_adm_power"),
+            SaveEventTargetAs(_) => push(out, "save_event_target_as"),
+            SaveGlobalEventTargetAs(_) => push(out, "save_global_event_target_as"),
+            ClearGlobalEventTarget(_) => push(out, "clear_global_event_target"),
+            AddLibertyDesire(_) => push(out, "add_liberty_desire"),
+            AddTariffValue(_) => push(out, "add_tariff_value"),
+            CreateGeneral(_) => push(out, "create_general"),
+            SetCountryFlag(_) => push(out, "set_country_flag"),
+            ClrCountryFlag(_) => push(out, "clr_country_flag"),
+            SetGlobalFlag(_) => push(out, "set_global_flag"),
+            ClrGlobalFlag(_) => push(out, "clr_global_flag"),
+            SetProvinceFlag(_) => push(out, "set_province_flag"),
+            ClrProvinceFlag(_) => push(out, "clr_province_flag"),
+            AddModifier { .. } => push(out, "add_country_modifier"),
+            RemoveModifier(_) => push(out, "remove_country_modifier"),
+            AddTreasury(_) => push(out, "add_treasury"),
+            AddYearsOfIncome(_) => push(out, "add_years_of_income"),
+            AddAdmPower(_) => push(out, "add_adm_power"),
+            AddDipPower(_) => push(out, "add_dip_power"),
+            AddMilPower(_) => push(out, "add_mil_power"),
+            AddStability(_) => push(out, "add_stability"),
+            Variable(_, _, _) => push(out, "variable"),
+            AddPrestige(_) => push(out, "add_prestige"),
+            AddLegitimacy(_) => push(out, "add_legitimacy"),
+            AddWarExhaustion(_) => push(out, "add_war_exhaustion"),
+            AddManpower(_) => push(out, "add_manpower"),
+            AddYearlyManpower(_) => push(out, "add_yearly_manpower"),
+            Alliance(_, _) => push(out, "alliance"),
+            CreateVassal(_) => push(out, "create_vassal"),
+            CreateSubject { .. } => push(out, "create_subject"),
+            AddTruce(_) => push(out, "add_truce"),
+            AddTechnology(_, _) => push(out, "add_technology"),
+            AddSailors(_) => push(out, "add_sailors"),
+            AddYearlySailors(_) => push(out, "add_yearly_sailors"),
+            AddClaim(_) => push(out, "add_claim"),
+            AddPermanentClaim(_) => push(out, "add_permanent_claim"),
+            AddCore(_) => push(out, "add_core"),
+            RemoveCore(_) => push(out, "remove_core"),
+            ChangeReligion(_) => push(out, "change_religion"),
+            ChangePrimaryCulture(_) => push(out, "change_primary_culture"),
+            AddAcceptedCulture(_) => push(out, "add_accepted_culture"),
+            AddOpinion { .. } => push(out, "add_opinion"),
+            AddBaseTax(_) => push(out, "add_base_tax"),
+            AddInstitutionEmbracement { .. } => push(out, "add_institution_embracement"),
+            AddBaseProduction(_) => push(out, "add_base_production"),
+            AddBaseManpower(_) => push(out, "add_base_manpower"),
+            AddLocalAutonomy(_) => push(out, "add_local_autonomy"),
+            ChangeCulture(_) => push(out, "change_culture"),
+            AddBuilding(_) => push(out, "add_building"),
+            RemoveBuilding(_) => push(out, "remove_building"),
+            CedeProvince(_) => push(out, "cede_province"),
+            ScheduleEvent { .. } => push(out, "schedule_event"),
+            AddGovernmentReform(_) => push(out, "add_government_reform"),
+            RemoveGovernmentReform(_) => push(out, "remove_government_reform"),
+            ChangeGovernment(_) => push(out, "change_government"),
+            ChangeGovernmentReformProgress(_) => push(out, "change_government_reform_progress"),
+            UnlockGovernmentReform(_) => push(out, "unlock_government_reform"),
+            InvalidGovernmentEffect(_) => push(out, "invalid_government_effect"),
+            GovernmentPowerChange { .. } => push(out, "government_power_change"),
+            AddLocalAutonomyNoAuthorityEffect(_) => {
+                push(out, "add_local_autonomy_no_authority_effect")
+            }
+        }
+    }
+
+    /// 效果树中隐式扣除国家资源而声明未给出 `cost_type`/`cost` 的原因键。
+    pub fn undeclared_cost_key(&self) -> Option<&'static str> {
+        use EffectStmt::*;
+        match self {
+            Scope(_, body) => body.iter().find_map(EffectStmt::undeclared_cost_key),
+            If {
+                branches,
+                otherwise,
+            } => branches
+                .iter()
+                .flat_map(|(_, body)| body.iter())
+                .chain(otherwise.iter())
+                .find_map(EffectStmt::undeclared_cost_key),
+            Random { body, .. }
+            | GeoEffect { body, .. }
+            | EveryProvince { body, .. }
+            | EveryOwnedProvince { body, .. }
+            | RandomOwnedProvince { body, .. }
+            | EveryCountry { body, .. }
+            | RandomCountry { body, .. }
+            | EveryNeighborCountry { body, .. }
+            | EveryNeighborProvince { body, .. }
+            | EverySubjectCountry { body, .. }
+            | EveryElector { body, .. } => body.iter().find_map(EffectStmt::undeclared_cost_key),
+            RandomList(items) => items
+                .iter()
+                .flat_map(|(_, body)| body.iter())
+                .find_map(EffectStmt::undeclared_cost_key),
+            AddTreasury(value) if *value < 0 => Some("add_treasury"),
+            AddYearsOfIncome(years) if *years < 0 => Some("add_years_of_income"),
+            AddAdmPower(value) if *value < 0 => Some("add_adm_power"),
+            AddDipPower(value) if *value < 0 => Some("add_dip_power"),
+            AddMilPower(value) if *value < 0 => Some("add_mil_power"),
+            AddStability(value) if *value < 0 => Some("add_stability"),
+            AddPrestige(value) if *value < 0 => Some("add_prestige"),
+            AddLegitimacy(value) if *value < 0 => Some("add_legitimacy"),
+            AddManpower(value) if *value < 0 => Some("add_manpower"),
+            AddYearlyManpower(value) if *value < 0 => Some("add_yearly_manpower"),
+            AddSailors(value) if *value < 0 => Some("add_sailors"),
+            AddYearlySailors(value) if *value < 0 => Some("add_yearly_sailors"),
+            ChangeGovernmentReformProgress(value) if *value < 0 => {
+                Some("change_government_reform_progress")
+            }
+            GovernmentPowerChange { change, .. } => match change {
+                PowerChange::SpendMilli(cost) if *cost > 0 => Some("government_power_spend"),
+                PowerChange::AddMilli(delta) if *delta < 0 => Some("government_power_deduction"),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// 递归收集效果树引用的定时事件 ID，供外部费用预检继续展开。
+    pub fn collect_scheduled_event_ids(&self, out: &mut Vec<String>) {
+        use EffectStmt::*;
+        match self {
+            ScheduleEvent { id, .. } => out.push(id.clone()),
+            Scope(_, body) => {
+                for effect in body {
+                    effect.collect_scheduled_event_ids(out);
+                }
+            }
+            If {
+                branches,
+                otherwise,
+            } => {
+                for (_, body) in branches {
+                    for effect in body {
+                        effect.collect_scheduled_event_ids(out);
+                    }
+                }
+                for effect in otherwise {
+                    effect.collect_scheduled_event_ids(out);
+                }
+            }
+            Random { body, .. }
+            | GeoEffect { body, .. }
+            | EveryProvince { body, .. }
+            | EveryOwnedProvince { body, .. }
+            | RandomOwnedProvince { body, .. }
+            | EveryCountry { body, .. }
+            | RandomCountry { body, .. }
+            | EveryNeighborCountry { body, .. }
+            | EveryNeighborProvince { body, .. }
+            | EverySubjectCountry { body, .. }
+            | EveryElector { body, .. } => {
+                for effect in body {
+                    effect.collect_scheduled_event_ids(out);
+                }
+            }
+            RandomList(items) => {
+                for (_, body) in items {
+                    for effect in body {
+                        effect.collect_scheduled_event_ids(out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// 效果树内引用的政府对象，供离线校验。
@@ -681,6 +961,10 @@ pub enum GovernmentEffectRef {
     RemoveReform(String),
     UnlockReform(String),
     ChangeGovernment(String),
+    GovernmentPower {
+        mechanic_id: String,
+        power_id: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -688,6 +972,14 @@ pub enum GovernmentEffectRef {
 pub struct ModifierDef {
     pub id: String,
     pub values: BTreeMap<ModifierKey, ModifierValue>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub power_values: Vec<PowerModifierValue>,
+    /// 当前普通修正键集未映射的键；仅作为数值覆盖缺口，不伪造数值。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unsupported_keys: Vec<String>,
+    /// 已知键但数值格式非法；引用该修正的动作必须硬阻断。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub invalid_keys: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -763,6 +1055,12 @@ pub struct ScriptCatalog {
     pub custom_guis: BTreeMap<String, CustomGuiDef>,
     #[serde(default)]
     pub government_rules: crate::GovernmentRules,
+    /// 同名跨目录冲突的修正名；保留既有事件定义并阻断歧义动作。
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub ambiguous_modifiers: BTreeSet<String>,
+    /// 在未接入来源目录中发现非零值的生成资源修正键；对应被动族不得结算。
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub uncovered_power_modifier_keys: BTreeSet<String>,
     // 装配报告只含路径、来源序号与诊断，不进入内容序列化或指纹。
     #[serde(skip)]
     pub government_report: crate::GovernmentAssemblyReport,

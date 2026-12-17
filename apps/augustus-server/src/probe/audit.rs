@@ -2,12 +2,28 @@
 
 use super::*;
 use augustus_core::{
-    Army, CountryEstateState, CountryPapacySlot, Fleet, GameDate, HreState, MilitaryState, Money,
-    PapacyState, RandomStream, SAVE_SCHEMA_VERSION, SaveEnvelope, ShipKind, Simulation,
+    Army, Command, CountryEstateState, CountryPapacySlot, EventKind, Fleet, GameDate, HreState,
+    MilitaryState, Money, PapacyState, RandomStream, SAVE_SCHEMA_VERSION, SaveEnvelope, ShipKind,
+    Simulation, World,
+    lockstep::content_fingerprint,
     query::{CountryRow, LedgerPage, LedgerPageKind, QueryError, QueryRequest, QueryResponse},
 };
-use augustus_net::lobby::Source;
+use augustus_net::{
+    lobby::Source,
+    v4::{
+        codec::{self, WireDictionary},
+        wire::CommandResult,
+    },
+};
 use std::collections::{BTreeMap, BTreeSet};
+
+/// 真实原版资源只带基础层；政府机制对照在专用夹具里启用真实声明所需的 DLC 闭包。
+const PROBE_DLC_IDS: [&str; 4] = [
+    "Domination",
+    "Third Rome",
+    "Cradle of Civilization",
+    "King of Kings",
+];
 
 fn forces<'a>(
     sight: &[u8],
@@ -427,6 +443,11 @@ fn memory(w: &World) -> Result<()> {
             return Err(format!("foreign estate state leaked: {tag}").into());
         }
     }
+    for (tag, country) in w.country_entries() {
+        if tag != "FRA" && !country.government_mechanics().is_empty() {
+            return Err(format!("foreign government mechanics leaked: {tag}").into());
+        }
+    }
     if w.fleets().values().any(|f| f.country == "MNG") {
         return Err("Ming patrol fleet leaked into FRA shadow".into());
     }
@@ -823,6 +844,118 @@ fn inject_hre_and_papacy(
     Ok(())
 }
 
+fn mechanic_state_value(powers: Value, cooldowns: Value, serial: u64) -> Value {
+    json!({
+        "powers": powers,
+        "cooldowns": cooldowns,
+        "interaction_serial": serial,
+    })
+}
+
+fn set_country_mechanic_state(game: &mut Value, tag: &str, state: Value) -> Result<()> {
+    let country = game["countries"]
+        .as_array_mut()
+        .ok_or("missing saved countries")?
+        .iter_mut()
+        .find(|country| country["tag"] == tag)
+        .ok_or_else(|| format!("missing saved country {tag}"))?;
+    country["government_mechanics"] = state;
+    Ok(())
+}
+
+/// 真实数据上的休眠行夹具：正常读取、存档与同步都必须保留这些私有行，但不能外泄。
+fn inject_territory_mechanics(game: &mut Value, date: GameDate) -> Result<()> {
+    let states = [
+        (
+            "FRA",
+            mechanic_state_value(
+                json!({
+                    "russian_mechanic": {
+                        "russian_adm_power": {
+                            "value_milli": 12_345,
+                            "remainder_micro": 500,
+                            "frozen": false
+                        }
+                    },
+                    "mamluk_mechanic": {
+                        "mamluk_adm_power": {
+                            "value_milli": 0,
+                            "remainder_micro": 0,
+                            "frozen": true
+                        }
+                    }
+                }),
+                json!({
+                    "perfectionism_mechanic": date.checked_add_months(12).ok_or("invalid date")?
+                }),
+                7,
+            ),
+        ),
+        (
+            "ENG",
+            mechanic_state_value(
+                json!({
+                    "mamluk_mechanic": {
+                        "mamluk_adm_power": {
+                            "value_milli": 7_777,
+                            "remainder_micro": 100,
+                            "frozen": false
+                        }
+                    }
+                }),
+                json!({
+                    "promote_culture_in_government": date.checked_add_months(6).ok_or("invalid date")?
+                }),
+                3,
+            ),
+        ),
+        (
+            "MNG",
+            mechanic_state_value(
+                json!({
+                    "russian_mechanic": {
+                        "russian_adm_power": {
+                            "value_milli": 54_321,
+                            "remainder_micro": 0,
+                            "frozen": false
+                        }
+                    }
+                }),
+                json!({
+                    "iqta_mechanic": date.checked_add_months(24).ok_or("invalid date")?
+                }),
+                5,
+            ),
+        ),
+    ];
+    for (tag, state) in states {
+        set_country_mechanic_state(game, tag, state)?;
+    }
+    Ok(())
+}
+
+fn probe_dlc_world(o: &Opening, game_dir: &std::path::Path) -> Result<World> {
+    use augustus_eu4::{
+        content::{ContentLayer, ContentStack, LayerKind, MountSource},
+        world::OpeningWorld,
+    };
+    let scratch = tempfile::tempdir()?;
+    let mut layers = ContentStack::single_base(game_dir).layers().to_vec();
+    for id in PROBE_DLC_IDS {
+        layers.push(ContentLayer {
+            id: id.into(),
+            kind: LayerKind::Dlc,
+            source: MountSource::Directory(scratch.path().into()),
+            replace_paths: vec![],
+        });
+    }
+    let stack = ContentStack::from_layers(layers);
+    let (opening, _) =
+        OpeningWorld::load_requested(&stack, Some(&o.scenario.date.to_string()), None, None)
+            .map_err(|error| format!("mechanic probe DLC asset load failed: {error}"))?;
+    Ok(opening.state().clone())
+}
+
 fn territory(o: &Opening) -> Result<Territory> {
     let w = &o.world;
     let sight = w.visibility_for(Some("FRA"));
@@ -837,6 +970,7 @@ fn territory(o: &Opening) -> Result<Territory> {
     inject_estates(o, &mut game)?;
     let mut fleets = inject_fleets(o, &mut game, id, &sight)?;
     inject_hre_and_papacy(o, &mut game, id, &sight)?;
+    inject_territory_mechanics(&mut game, o.scenario.date)?;
     fleets.hre_hidden = id;
     let army_id = *w
         .armies()
@@ -1015,6 +1149,22 @@ fn audit_country(
         {
             return Err(format!("private government history packet for {own}").into());
         }
+        if let Some(state) = d
+            .own
+            .as_ref()
+            .and_then(|own_patch| own_patch.government_mechanics.as_ref())
+            && world.government_mechanics(own) != Some(state)
+        {
+            return Err(format!("private government mechanics packet for {own}").into());
+        }
+        if d.events.iter().any(|event| {
+            matches!(
+                &event.kind,
+                EventKind::GovernmentInteractionUsed { country, .. } if country != own
+            )
+        }) {
+            return Err(format!("foreign government interaction event leaked for {own}").into());
+        }
         if d.countries
             .iter()
             .any(|(tag, fields)| fields.government.is_some() && !known(tag))
@@ -1046,6 +1196,7 @@ fn audit_country(
     }
     if shadow.government_history(own) != world.government_history(own)
         || shadow.government(own) != world.government(own)
+        || shadow.government_mechanics(own) != world.government_mechanics(own)
     {
         return Err(format!("private government state mismatch for {own}").into());
     }
@@ -1054,7 +1205,9 @@ fn audit_country(
             continue;
         };
         if tag != own
-            && (country.reform_progress_milli != 0 || shadow.government_history(tag).is_some())
+            && (country.reform_progress_milli != 0
+                || shadow.government_history(tag).is_some()
+                || !country.government_mechanics().is_empty())
         {
             return Err(format!("private foreign government state for {own}").into());
         }
@@ -1136,6 +1289,890 @@ fn probe_envelope(game: Value, date: GameDate) -> Result<SaveEnvelope> {
         opening_date: date,
         game: serde_json::from_value(game)?,
     })
+}
+
+fn mechanic_probe_opening(o: &Opening, game_dir: &std::path::Path) -> Result<Opening> {
+    use augustus_core::{GovernmentHistory, SavedGame, Simulation};
+
+    let date = o.scenario.date;
+    let world = probe_dlc_world(o, game_dir)?;
+    let rules = world.government_rules();
+    let own_government = world
+        .government("FRA")
+        .cloned()
+        .ok_or("missing FRA government for mechanics probe")?;
+    let def = rules
+        .government(&own_government.kind)
+        .ok_or("missing FRA government definition for mechanics probe")?;
+    if !def
+        .tiers
+        .iter()
+        .any(|tier| tier.reforms.iter().any(|id| id == "mamluk_government"))
+    {
+        return Err("monarchy tiers do not declare the real mamluk_government reform".into());
+    }
+    let mut slots = vec![None; def.tiers.len()];
+    slots[0] = Some("mamluk_government".to_owned());
+    let base_rank =
+        if own_government.base_rank == 1 || rules.ranks.contains_key(&own_government.base_rank) {
+            own_government.base_rank
+        } else {
+            1
+        };
+    let mut game =
+        serde_json::to_value(SavedGame::capture_observing(&world, &Simulation::new(date)))?;
+    let fra = game["countries"]
+        .as_array_mut()
+        .ok_or("missing saved countries for mechanics probe")?
+        .iter_mut()
+        .find(|country| country["tag"] == "FRA")
+        .ok_or("missing saved FRA for mechanics probe")?;
+    fra["government"] = json!({
+        "kind": own_government.kind,
+        "base_rank": base_rank,
+        "slots": slots
+            .iter()
+            .map(|slot| slot.clone().map_or(Value::Null, Value::String))
+            .collect::<Vec<_>>(),
+        "legacy": null
+    });
+    fra["reform_progress_milli"] = json!(0);
+    let long_history = GovernmentHistory {
+        ever: rules.reforms.keys().cloned().collect(),
+        unlocked: rules.reforms.keys().cloned().collect(),
+        opened: def.tiers.iter().map(|tier| tier.name.clone()).collect(),
+        remainder: 0,
+    };
+    game["government_history"]["FRA"] = serde_json::to_value(&long_history)?;
+
+    let long_ready = date
+        .checked_add_months(180)
+        .ok_or("invalid long cooldown date")?;
+    let iqta_ready = date
+        .checked_add_months(120)
+        .ok_or("invalid iqta cooldown date")?;
+    let fra_state = mechanic_state_value(
+        json!({
+            "mamluk_mechanic": {
+                "mamluk_adm_power": {
+                    "value_milli": 150_000,
+                    "remainder_micro": 0,
+                    "frozen": false
+                },
+                "mamluk_dip_power": {
+                    "value_milli": 25_000,
+                    "remainder_micro": 123,
+                    "frozen": false
+                },
+                "mamluk_mil_power": {
+                    "value_milli": 0,
+                    "remainder_micro": 0,
+                    "frozen": true
+                }
+            },
+            "russian_mechanic": {
+                "russian_adm_power": {
+                    "value_milli": 80_000,
+                    "remainder_micro": 500,
+                    "frozen": false
+                }
+            }
+        }),
+        json!({
+            "perfectionism_mechanic": long_ready.to_string(),
+            "iqta_mechanic": iqta_ready.to_string(),
+        }),
+        7,
+    );
+    set_country_mechanic_state(&mut game, "FRA", fra_state)?;
+    set_country_mechanic_state(
+        &mut game,
+        "ENG",
+        mechanic_state_value(
+            json!({
+                "mamluk_mechanic": {
+                    "mamluk_adm_power": {
+                        "value_milli": 7_777,
+                        "remainder_micro": 100,
+                        "frozen": false
+                    }
+                }
+            }),
+            json!({
+                "promote_culture_in_government": date
+                    .checked_add_months(6)
+                    .ok_or("invalid english cooldown date")?
+                    .to_string()
+            }),
+            3,
+        ),
+    )?;
+    set_country_mechanic_state(
+        &mut game,
+        "MNG",
+        mechanic_state_value(
+            json!({
+                "russian_mechanic": {
+                    "russian_adm_power": {
+                        "value_milli": 54_321,
+                        "remainder_micro": 0,
+                        "frozen": false
+                    }
+                }
+            }),
+            json!({
+                "iqta_mechanic": date
+                    .checked_add_months(24)
+                    .ok_or("invalid ming cooldown date")?
+                    .to_string()
+            }),
+            5,
+        ),
+    )?;
+    let envelope = probe_envelope(game, date)?;
+    let preview = envelope
+        .game
+        .clone()
+        .restore_with_observer(&world)
+        .map_err(|_| "mechanic probe preview restore failed")?;
+    if !preview.world.government_invariant_violations().is_empty() {
+        return Err("mechanic probe seeded government invariant violation".into());
+    }
+    let quote = preview
+        .world
+        .quote_government_interaction(
+            "FRA",
+            "mamluk_mechanic",
+            "promote_culture_in_government",
+            date,
+            Some(&["FRA"]),
+        )
+        .map_err(|_| "mechanic probe quote failed")?;
+    if !quote.available || !quote.supported {
+        return Err(format!("mechanic probe target is unavailable: {quote:?}").into());
+    }
+    let mut scenario = o.scenario.clone();
+    scenario.source = Source::CleanSave;
+    scenario.content = content_fingerprint(&world)?;
+    Ok(Opening {
+        world,
+        scenario,
+        save: Some(envelope),
+    })
+}
+
+fn mechanics_probe(o: &Opening, game_dir: &std::path::Path) -> Result<Value> {
+    use augustus_core::{LedgerPolicy, ModifierKey, ModifierSource, sync::SeatSyncTarget};
+
+    let date = o.scenario.date;
+    let opening = mechanic_probe_opening(o, game_dir)?;
+    let preview = opening
+        .save
+        .as_ref()
+        .ok_or("missing mechanics probe save")?
+        .game
+        .clone()
+        .restore_with_observer(&opening.world)
+        .map_err(|_| "mechanics probe preview restore failed")?;
+    let base_world = preview.world;
+    let fra_state = base_world
+        .government_mechanics("FRA")
+        .ok_or("missing FRA mechanics state")?
+        .clone();
+    let eng_state = base_world
+        .government_mechanics("ENG")
+        .ok_or("missing ENG mechanics state")?
+        .clone();
+    let sight_len = base_world.visibility_for(Some("FRA")).len();
+    let all_sight = vec![2u8; sight_len];
+    let humans = ["FRA", "ENG"];
+    let frame = || SeatFrame {
+        date,
+        humans: &humans,
+        events: &[],
+    };
+    let dict = WireDictionary::new(&base_world)?;
+
+    // 私有行只随本国席位基线下发；已知他国席位看不到余额、余数、冻结或序号。
+    let (fra_baseline, mut fra_cursor) = base_world.extract_seat_baseline(
+        SeatSyncTarget::Country("FRA".into()),
+        &all_sight,
+        frame(),
+    );
+    let fra_baseline_wire = codec::encode_baseline(&dict, &fra_baseline)?;
+    let fra_baseline_decoded = codec::decode_baseline(&dict, &fra_baseline_wire)?;
+    if fra_baseline_decoded
+        .initial
+        .own
+        .as_ref()
+        .and_then(|own| own.government_mechanics.as_ref())
+        != Some(&fra_state)
+    {
+        return Err("mechanics probe own baseline lost private state".into());
+    }
+    let (eng_baseline, mut eng_cursor) = base_world.extract_seat_baseline(
+        SeatSyncTarget::Country("ENG".into()),
+        &all_sight,
+        frame(),
+    );
+    let eng_baseline_wire = codec::encode_baseline(&dict, &eng_baseline)?;
+    let eng_baseline_decoded = codec::decode_baseline(&dict, &eng_baseline_wire)?;
+    if eng_baseline_decoded
+        .initial
+        .own
+        .as_ref()
+        .and_then(|own| own.government_mechanics.as_ref())
+        != Some(&eng_state)
+    {
+        return Err("mechanics probe known-other baseline lost own state".into());
+    }
+    let mut fra_shadow = base_world.clone();
+    fra_shadow
+        .apply_authoritative_baseline(&base_world, &fra_baseline_decoded)
+        .map_err(|_| "mechanics probe FRA baseline rejected")?;
+    if fra_shadow.country("FRA").map(|c| c.government_mechanics()) != Some(&fra_state)
+        || fra_shadow
+            .country("ENG")
+            .is_none_or(|c| !c.government_mechanics().is_empty())
+        || fra_shadow
+            .country("MNG")
+            .is_none_or(|c| !c.government_mechanics().is_empty())
+    {
+        return Err("mechanics probe FRA shadow privacy mismatch".into());
+    }
+    let mut eng_shadow = base_world.clone();
+    eng_shadow
+        .apply_authoritative_baseline(&base_world, &eng_baseline_decoded)
+        .map_err(|_| "mechanics probe ENG baseline rejected")?;
+    if eng_shadow.country("ENG").map(|c| c.government_mechanics()) != Some(&eng_state)
+        || eng_shadow
+            .country("FRA")
+            .is_none_or(|c| !c.government_mechanics().is_empty())
+        || eng_shadow
+            .country("MNG")
+            .is_none_or(|c| !c.government_mechanics().is_empty())
+    {
+        return Err("mechanics probe ENG shadow privacy mismatch".into());
+    }
+
+    // 观察者查询：聚焦只读可看报价但不可提交；无焦点或未知焦点不得给私有视图。
+    let QueryResponse::GovernmentMechanics(focus_view) = base_world.execute_query(
+        &SeatSyncTarget::Observer {
+            focus: Some("FRA".into()),
+        },
+        &all_sight,
+        LedgerPolicy::Standard,
+        date,
+        &QueryRequest::GovernmentMechanics,
+    ) else {
+        return Err("mechanics probe focused observer query failed".into());
+    };
+    if focus_view.country != "FRA"
+        || !focus_view.read_only
+        || focus_view.can_submit
+        || focus_view
+            .mechanics
+            .iter()
+            .flat_map(|mechanic| &mechanic.interactions)
+            .any(|interaction| interaction.can_submit)
+        || focus_view
+            .mechanics
+            .first()
+            .and_then(|mechanic| mechanic.powers.first())
+            .and_then(|power| power.value_milli)
+            != Some(150_000)
+    {
+        return Err("mechanics probe focused observer read-only mismatch".into());
+    }
+    let focus_json = serde_json::to_string(&*focus_view)?;
+    if focus_json.contains("7777") || focus_json.contains("54321") || focus_json.contains("ENG") {
+        return Err("mechanics probe focused observer leaked foreign state".into());
+    }
+    for focus in [None, Some("ZZ9".to_owned())] {
+        if base_world.execute_query(
+            &SeatSyncTarget::Observer { focus },
+            &all_sight,
+            LedgerPolicy::Standard,
+            date,
+            &QueryRequest::GovernmentMechanics,
+        ) != QueryResponse::Error(QueryError::NoCountry)
+        {
+            return Err("mechanics probe observer without valid focus was not rejected".into());
+        }
+    }
+
+    let mut session = Session::new(&opening, None, true, false)?;
+    let startup = session.trace.packets(session.room.world())?;
+    let before_baseline_bytes: usize = startup
+        .iter()
+        .filter(|packet| packet.base.is_some())
+        .map(|packet| packet.bytes)
+        .sum();
+    if before_baseline_bytes == 0 {
+        return Err("missing mechanics probe baseline".into());
+    }
+    let query_bytes = |s: &mut Session, request_id: u64| -> Result<(QueryResponse, usize)> {
+        let request = QueryRequest::GovernmentMechanics;
+        let request_bytes = serde_json::to_vec(&request)?.len();
+        let start = s.trace.wire_bytes();
+        let response = query_rpc(s, request_id, &request)?;
+        let bytes = (s.trace.wire_bytes().saturating_sub(start) as usize) + request_bytes;
+        Ok((response, bytes))
+    };
+    let (own_response, first_query_bytes) = query_bytes(&mut session, 201)?;
+    let QueryResponse::GovernmentMechanics(own_view) = own_response else {
+        return Err("mechanics probe own query failed".into());
+    };
+    if own_view.country != "FRA" || own_view.read_only || !own_view.can_submit {
+        return Err("mechanics probe own query scope mismatch".into());
+    }
+    let Some(mechanic) = own_view.mechanics.first() else {
+        return Err("mechanics probe own query missing active mechanic".into());
+    };
+    if mechanic.id != "mamluk_mechanic"
+        || mechanic.eligible != Some(true)
+        || !mechanic.supported
+        || mechanic.powers.len() != 3
+        || mechanic.powers[0].value_milli != Some(150_000)
+        || mechanic.powers[1].value_milli != Some(25_000)
+        || mechanic.powers[1].remainder_micro != Some(123)
+        || mechanic.powers[2].frozen != Some(true)
+    {
+        return Err("mechanics probe own query power mismatch".into());
+    }
+    let Some(promote) = mechanic
+        .interactions
+        .iter()
+        .find(|interaction| interaction.id == "promote_culture_in_government")
+    else {
+        return Err("mechanics probe missing promote interaction".into());
+    };
+    let Some(expected) = promote.expected.clone() else {
+        return Err("mechanics probe missing promote expectation".into());
+    };
+    if !promote.available
+        || !promote.can_submit
+        || promote.cost_type.as_deref() != Some("mamluk_adm_power")
+        || promote.cost_milli != Some(100_000)
+        || promote.cooldown_years != Some(1)
+        || expected.serial != 7
+        || expected.token != "promote_culture_in_government"
+        || expected.ready_on.is_some()
+    {
+        return Err("mechanics probe promote quote mismatch".into());
+    }
+    let own_json = serde_json::to_string(&*own_view)?;
+    if own_json.contains("7777") || own_json.contains("54321") || own_json.contains("ENG") {
+        return Err("mechanics probe own query leaked foreign private state".into());
+    }
+    let limited = session.room.world().execute_query(
+        &SeatSyncTarget::Country("FRA".into()),
+        &all_sight,
+        LedgerPolicy::Limited,
+        session.date(),
+        &QueryRequest::GovernmentMechanics,
+    );
+    if limited != QueryResponse::GovernmentMechanics(own_view.clone()) {
+        return Err("mechanics probe limited ledger weakened own view".into());
+    }
+    let before_command = session.room.world().clone();
+    let before_shadow_state = session
+        .fast
+        .shadow()
+        .and_then(|shadow| shadow.government_mechanics("FRA"))
+        .cloned();
+    if before_shadow_state.as_ref() != Some(&fra_state) {
+        return Err("mechanics probe shadow baseline state mismatch".into());
+    }
+
+    // 真实命令走完整锁步路径：扣费、冷却、序列号、政府机制交互事件与真实修正。
+    session
+        .fast
+        .send_command(Command::UseGovernmentInteraction {
+            country: "FRA".into(),
+            mechanic_id: "mamluk_mechanic".into(),
+            interaction_id: "promote_culture_in_government".into(),
+            expected: expected.clone(),
+        })?;
+    let receipt = wait(&mut session.room, &mut session.fast, |_, poll| {
+        !poll.receipts.is_empty()
+    })?;
+    let Some(command_receipt) = receipt.receipts.first() else {
+        return Err("mechanics probe command missing receipt".into());
+    };
+    if !matches!(command_receipt.result, CommandResult::Applied(_)) {
+        let reason = match &command_receipt.result {
+            CommandResult::Rejected { code, detail } => format!("{code}: {detail}"),
+            _ => "unexpected receipt".into(),
+        };
+        return Err(format!("mechanics probe command rejected: {reason}").into());
+    }
+    session.sync()?;
+    let after_world = session.room.world().clone();
+    let ready_on = date
+        .checked_add_months(12)
+        .ok_or("invalid cooldown date for mechanics probe")?;
+    let after_state = after_world
+        .government_mechanics("FRA")
+        .ok_or("missing post-command FRA mechanics state")?;
+    if after_state.interaction_serial != 8
+        || after_state
+            .power("mamluk_mechanic", "mamluk_adm_power")
+            .map(|balance| balance.value_milli)
+            != Some(50_000)
+        || after_state.cooldown("promote_culture_in_government") != Some(ready_on)
+    {
+        return Err("mechanics probe post-command state mismatch".into());
+    }
+    if !after_world
+        .script_state()
+        .country_modifiers
+        .get("FRA")
+        .is_some_and(|modifiers| {
+            modifiers.iter().any(|modifier| {
+                modifier.id == "promote_culture_in_government_modifier"
+                    && modifier.expires_on == date.checked_add_days(365)
+            })
+        })
+    {
+        return Err("mechanics probe real modifier effect missing".into());
+    }
+    let after_breakdown = after_world
+        .country_modifier_breakdown("FRA", ModifierKey::AllPowerCost)
+        .ok_or("mechanics probe modifier breakdown failed")?;
+    if !after_breakdown.entries.iter().any(|entry| {
+        entry.source
+            == ModifierSource::TimedModifier {
+                id: "promote_culture_in_government_modifier".into(),
+            }
+    }) {
+        return Err("mechanics probe modifier consumer did not observe effect".into());
+    }
+    let command_packets = session.trace.packets(&after_world)?;
+    let mut event58 = None;
+    let mut event58_delta_bytes = 0usize;
+    let mut own_patch_bytes = 0usize;
+    for packet in &command_packets {
+        let d = &packet.delta;
+        let has_event = d.events.iter().find(|event| {
+            matches!(
+                &event.kind,
+                EventKind::GovernmentInteractionUsed {
+                    country,
+                    mechanic_id,
+                    interaction_id,
+                } if country == "FRA"
+                    && mechanic_id == "mamluk_mechanic"
+                    && interaction_id == "promote_culture_in_government"
+            )
+        });
+        if let Some(event) = has_event {
+            if event58.is_some() {
+                return Err("mechanics probe emitted duplicate interaction event".into());
+            }
+            event58 = Some(event.clone());
+            event58_delta_bytes += packet.bytes;
+        }
+        if let Some(state) = d
+            .own
+            .as_ref()
+            .and_then(|own_patch| own_patch.government_mechanics.as_ref())
+        {
+            if state != after_state {
+                return Err("mechanics probe delta own state mismatch".into());
+            }
+            own_patch_bytes += packet.bytes;
+        }
+        if d.events.iter().any(|event| {
+            matches!(
+                &event.kind,
+                EventKind::GovernmentInteractionUsed { country, .. } if country != "FRA"
+            )
+        }) {
+            return Err("mechanics probe delta leaked foreign interaction event".into());
+        }
+    }
+    if event58.is_none() || event58_delta_bytes == 0 || own_patch_bytes == 0 {
+        return Err("mechanics probe missing event 58 or private delta".into());
+    }
+    let shadow_state = session
+        .fast
+        .shadow()
+        .and_then(|shadow| shadow.government_mechanics("FRA"))
+        .cloned();
+    if shadow_state.as_ref() != Some(after_state) {
+        return Err("mechanics probe shadow state after command mismatch".into());
+    }
+
+    // 旧报价重放必须整笔拒绝，余额、冷却与序号保持不变。
+    session
+        .fast
+        .send_command(Command::UseGovernmentInteraction {
+            country: "FRA".into(),
+            mechanic_id: "mamluk_mechanic".into(),
+            interaction_id: "promote_culture_in_government".into(),
+            expected: expected.clone(),
+        })?;
+    let duplicate = wait(&mut session.room, &mut session.fast, |_, poll| {
+        !poll.receipts.is_empty()
+    })?;
+    let duplicate_code = duplicate
+        .receipts
+        .first()
+        .and_then(|receipt| match &receipt.result {
+            CommandResult::Rejected { code, .. } => Some(code.clone()),
+            _ => None,
+        })
+        .ok_or("mechanics probe duplicate quote was not rejected")?;
+    if duplicate_code != "mechanic.stale_quote" {
+        return Err(format!("mechanics probe duplicate rejection code: {duplicate_code}").into());
+    }
+    session.sync()?;
+    let after_duplicate = session.room.world().clone();
+    if after_duplicate
+        .government_mechanics("FRA")
+        .map(|state| state.interaction_serial)
+        != Some(8)
+        || after_duplicate
+            .government_mechanics("FRA")
+            .and_then(|state| state.power("mamluk_mechanic", "mamluk_adm_power"))
+            .map(|balance| balance.value_milli)
+            != Some(50_000)
+        || after_duplicate
+            .government_mechanics("FRA")
+            .and_then(|state| state.cooldown("promote_culture_in_government"))
+            != Some(ready_on)
+    {
+        return Err("mechanics probe duplicate command mutated state".into());
+    }
+    let duplicate_packets = session.trace.packets(&after_duplicate)?;
+    if duplicate_packets.iter().any(|packet| {
+        packet.delta.events.iter().any(|event| {
+            matches!(
+                &event.kind,
+                EventKind::GovernmentInteractionUsed { country, .. } if country == "FRA"
+            )
+        })
+    }) {
+        return Err("mechanics probe duplicate command emitted event 58".into());
+    }
+
+    // 重新同步（热重连基线）必须恢复同一私有状态且不泄露他国。
+    session.fast.send_control(Control::Resync)?;
+    wait(&mut session.room, &mut session.fast, |_, poll| {
+        poll.baselines >= 1
+    })?;
+    session.sync()?;
+    let resync_packets = session.trace.packets(session.room.world())?;
+    let after_action_baseline_bytes: usize = resync_packets
+        .iter()
+        .filter(|packet| packet.base.is_some())
+        .map(|packet| packet.bytes)
+        .sum();
+    let resynced_shadow = session.fast.shadow().ok_or("missing resynced shadow")?;
+    if resynced_shadow.government_mechanics("FRA") != after_world.government_mechanics("FRA")
+        || resynced_shadow
+            .country("ENG")
+            .is_none_or(|country| !country.government_mechanics().is_empty())
+        || resynced_shadow
+            .country("MNG")
+            .is_none_or(|country| !country.government_mechanics().is_empty())
+    {
+        return Err("mechanics probe resync shadow privacy mismatch".into());
+    }
+    let (after_response, second_query_bytes) = query_bytes(&mut session, 202)?;
+    let QueryResponse::GovernmentMechanics(after_view) = after_response else {
+        return Err("mechanics probe post-command query failed".into());
+    };
+    let Some(after_promote) = after_view.mechanics.first().and_then(|mechanic| {
+        mechanic
+            .interactions
+            .iter()
+            .find(|interaction| interaction.id == "promote_culture_in_government")
+    }) else {
+        return Err("mechanics probe post-command view missing interaction".into());
+    };
+    if after_view.mechanics[0].powers[0].value_milli != Some(50_000)
+        || after_promote.ready_on != Some(ready_on)
+        || after_promote.can_submit
+        || after_promote
+            .expected
+            .as_ref()
+            .map(|expected| expected.serial)
+            != Some(8)
+    {
+        return Err("mechanics probe post-command view mismatch".into());
+    }
+
+    // 本国活跃席位与仅已知他国席位增量：政府机制交互事件与私有行只进入本国席位。
+    let after_dict = WireDictionary::new(&after_world)?;
+    let event = event58.as_ref().ok_or("missing event 58")?.clone();
+    let event_frame = || SeatFrame {
+        date,
+        humans: &humans,
+        events: std::slice::from_ref(&event),
+    };
+    let own_delta =
+        after_world.extract_seat_delta(&mut fra_cursor, event_frame(), &Default::default(), None);
+    let own_delta_wire = codec::encode_delta(&after_dict, &own_delta)?;
+    let own_delta_decoded = codec::decode_delta(&after_dict, &own_delta_wire)?;
+    if own_delta_decoded.events != vec![event.clone()]
+        || own_delta_decoded
+            .own
+            .as_ref()
+            .and_then(|own| own.government_mechanics.as_ref())
+            != Some(after_state)
+    {
+        return Err("mechanics probe own delta metadata mismatch".into());
+    }
+    let other_delta =
+        after_world.extract_seat_delta(&mut eng_cursor, event_frame(), &Default::default(), None);
+    let other_delta_wire = codec::encode_delta(&after_dict, &other_delta)?;
+    let other_delta_decoded = codec::decode_delta(&after_dict, &other_delta_wire)?;
+    if !other_delta_decoded.events.is_empty() || other_delta_decoded.own.is_some() {
+        return Err("mechanics probe known-other delta leaked own state or event".into());
+    }
+    fra_shadow.take_change_log();
+    fra_shadow
+        .apply_authoritative_patch(&base_world, &own_delta_decoded)
+        .map_err(|_| "mechanics probe own delta rejected")?;
+    eng_shadow
+        .apply_authoritative_patch(&base_world, &other_delta_decoded)
+        .map_err(|_| "mechanics probe known-other delta rejected")?;
+    if fra_shadow.government_mechanics("FRA") != Some(after_state)
+        || fra_shadow
+            .country("ENG")
+            .is_none_or(|country| !country.government_mechanics().is_empty())
+        || eng_shadow
+            .country("FRA")
+            .is_none_or(|country| !country.government_mechanics().is_empty())
+    {
+        return Err("mechanics probe delta shadow privacy mismatch".into());
+    }
+    let all_sizes = [
+        first_query_bytes,
+        second_query_bytes,
+        after_action_baseline_bytes,
+        own_delta_wire.len(),
+    ];
+    if all_sizes.iter().any(|&bytes| bytes == 0 || bytes > 65_536) {
+        return Err("mechanics probe query or delta bytes outside budget".into());
+    }
+    if before_command
+        .government_mechanics("FRA")
+        .map(|state| state.interaction_serial)
+        != Some(7)
+    {
+        return Err("mechanics probe pre-command world mutated".into());
+    }
+    let long_history_entries = after_world
+        .government_history("FRA")
+        .map_or(0, |history| history.ever.len());
+    Ok(json!({
+        "pass": true,
+        "own": "FRA",
+        "mechanic": "mamluk_mechanic",
+        "interaction": "promote_culture_in_government",
+        "event58": event,
+        "own_baseline_bytes": fra_baseline_wire.len(),
+        "known_other_baseline_bytes": eng_baseline_wire.len(),
+        "before_baseline_bytes": before_baseline_bytes,
+        "after_action_baseline_bytes": after_action_baseline_bytes,
+        "first_query_bytes": first_query_bytes,
+        "second_query_bytes": second_query_bytes,
+        "event58_delta_bytes": event58_delta_bytes,
+        "own_patch_bytes": own_patch_bytes,
+        "active_own_delta_bytes": own_delta_wire.len(),
+        "known_other_delta_bytes": other_delta_wire.len(),
+        "known_other_events": other_delta_decoded.events.len(),
+        "stale_rejection": duplicate_code,
+        "balance_before_milli": 150_000,
+        "balance_after_milli": 50_000,
+        "serial_before": 7,
+        "serial_after": 8,
+        "cooldown_ready_on": ready_on,
+        "long_history_entries": long_history_entries,
+        "history_requires_seat": opening
+            .world
+            .history_requires_seat()
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>(),
+        "observer_read_only": true,
+        "limited_ledger_own_equal": true,
+        "shadow_state_match": true
+    }))
+}
+
+pub(super) fn mechanics_bandwidth(o: &Opening, game_dir: &std::path::Path) -> Result<Value> {
+    use augustus_core::{SavedGame, sync::SeatSyncTarget};
+
+    let date = o.scenario.date;
+    let opening = mechanic_probe_opening(o, game_dir)?;
+    let preview = opening
+        .save
+        .as_ref()
+        .ok_or("missing mechanics bandwidth save")?
+        .game
+        .clone()
+        .restore_with_observer(&opening.world)
+        .map_err(|_| "mechanics bandwidth restore failed")?;
+    let world = preview.world;
+    let sight_len = world.visibility_for(Some("FRA")).len();
+    let all_sight = vec![2u8; sight_len];
+    let humans = ["FRA"];
+    let dict = WireDictionary::new(&world)?;
+    let (own_baseline, _) = world.extract_seat_baseline(
+        SeatSyncTarget::Country("FRA".into()),
+        &all_sight,
+        SeatFrame {
+            date,
+            humans: &humans,
+            events: &[],
+        },
+    );
+    let own_baseline_bytes = codec::encode_baseline(&dict, &own_baseline)?.len();
+    let (other_baseline, _) = world.extract_seat_baseline(
+        SeatSyncTarget::Country("ENG".into()),
+        &all_sight,
+        SeatFrame {
+            date,
+            humans: &humans,
+            events: &[],
+        },
+    );
+    let known_other_baseline_bytes = codec::encode_baseline(&dict, &other_baseline)?.len();
+    // 清空 FRA 私有行以隔离政府机制私有载荷增量。
+    let mut raw =
+        serde_json::to_value(SavedGame::capture_observing(&world, &Simulation::new(date)))?;
+    for country in raw["countries"]
+        .as_array_mut()
+        .ok_or("missing saved countries for mechanics bandwidth")?
+    {
+        if country["tag"] == "FRA" {
+            country["government_mechanics"] = json!({
+                "powers": {},
+                "cooldowns": {},
+                "interaction_serial": 0
+            });
+        }
+    }
+    let cleared_envelope = probe_envelope(raw, date)?;
+    let cleared_world = cleared_envelope
+        .game
+        .restore_with_observer(&opening.world)
+        .map_err(|_| "mechanics bandwidth cleared restore failed")?
+        .world;
+    let cleared_dict = WireDictionary::new(&cleared_world)?;
+    let (cleared_baseline, _) = cleared_world.extract_seat_baseline(
+        SeatSyncTarget::Country("FRA".into()),
+        &all_sight,
+        SeatFrame {
+            date,
+            humans: &humans,
+            events: &[],
+        },
+    );
+    let cleared_baseline_bytes = codec::encode_baseline(&cleared_dict, &cleared_baseline)?.len();
+    let private_payload_bytes = own_baseline_bytes.saturating_sub(cleared_baseline_bytes);
+
+    let mut s = Session::new(&opening, None, true, false)?;
+    let startup = s.trace.packets(s.room.world())?;
+    let heavy_startup_bytes: usize = startup
+        .iter()
+        .filter(|packet| packet.base.is_some())
+        .map(|packet| packet.bytes)
+        .sum();
+    let query = |session: &mut Session, request_id: u64| -> Result<(QueryResponse, usize)> {
+        let request = QueryRequest::GovernmentMechanics;
+        let request_bytes = serde_json::to_vec(&request)?.len();
+        let start = session.trace.wire_bytes();
+        let response = query_rpc(session, request_id, &request)?;
+        let bytes = (session.trace.wire_bytes().saturating_sub(start) as usize) + request_bytes;
+        Ok((response, bytes))
+    };
+    let (_, query_start_bytes) = query(&mut s, 301)?;
+    let first = s.date();
+    let mut hot = 0usize;
+    let mut queries = vec![query_start_bytes];
+    for day in 1..=365 {
+        s.day()?;
+        s.sync()?;
+        if day == 182 {
+            let (_, bytes) = query(&mut s, 302)?;
+            queries.push(bytes);
+            s.fast.send_control(Control::Resync)?;
+            wait(&mut s.room, &mut s.fast, |_, poll| poll.baselines >= 1)?;
+            s.sync()?;
+        }
+    }
+    let (_, query_end_bytes) = query(&mut s, 303)?;
+    queries.push(query_end_bytes);
+    let total = s.trace.wire_bytes();
+    let mut ordinary = vec![];
+    let mut month = vec![];
+    let mut baselines = startup
+        .iter()
+        .filter(|packet| packet.base.is_some())
+        .count();
+    for packet in s.trace.packets(&opening.world)? {
+        if packet.base.is_some() {
+            baselines += 1;
+            hot = packet.bytes;
+            continue;
+        }
+        if packet.delta.date == first {
+            continue;
+        }
+        if packet.delta.date.day() == 1 {
+            month.push(packet.bytes);
+        } else {
+            ordinary.push(packet.bytes);
+        }
+    }
+    let avg = if ordinary.is_empty() {
+        f64::INFINITY
+    } else {
+        ordinary.iter().sum::<usize>() as f64 / ordinary.len() as f64
+    };
+    let max = month
+        .iter()
+        .copied()
+        .max()
+        .ok_or("no heavy monthly packets")?;
+    let mbps = total as f64 * 8.0 * 8.0 * 15.0 / 365.0 / 1e6;
+    let query_max = queries.iter().copied().max().unwrap_or(usize::MAX);
+    let pass = baselines == 2
+        && ordinary.len() + month.len() == 365
+        && avg <= 2500.0
+        && max <= 15_000
+        && hot <= 250_000
+        && mbps < 1.5
+        && queries.iter().all(|&bytes| bytes > 0 && bytes <= 65_536)
+        && heavy_startup_bytes > 0
+        && heavy_startup_bytes <= 250_000
+        && private_payload_bytes > 0;
+    Ok(json!({
+        "pass": pass,
+        "days": 365,
+        "ordinary_days": ordinary.len(),
+        "ordinary_mean_bytes": avg,
+        "month_max_bytes": max,
+        "hot_bytes": hot,
+        "wire_bytes": total,
+        "eight_clients_mbps": mbps,
+        "baselines": baselines,
+        "queries": queries,
+        "query_max_bytes": query_max,
+        "heavy_startup_bytes": heavy_startup_bytes,
+        "active_own_baseline_bytes": own_baseline_bytes,
+        "cleared_own_baseline_bytes": cleared_baseline_bytes,
+        "private_payload_bytes": private_payload_bytes,
+        "known_other_baseline_bytes": known_other_baseline_bytes,
+        "multi_mechanic_state_rows": 4,
+        "cooldown_tokens": 2,
+        "long_a_history": true
+    }))
 }
 
 fn government_probe(o: &Opening) -> Result<Value> {
@@ -1540,7 +2577,7 @@ fn government_probe(o: &Opening) -> Result<Value> {
     }))
 }
 
-pub fn privacy(o: &Opening) -> Result<Value> {
+pub fn privacy(o: &Opening, game_dir: &std::path::Path) -> Result<Value> {
     let dynamic_hot = dynamic_privacy(o)?;
     let territory = territory(o)?;
     let id = territory.hidden_id;
@@ -1548,6 +2585,7 @@ pub fn privacy(o: &Opening) -> Result<Value> {
     let fleets = &territory.fleets;
     let mut counts = vec![];
     let mut popup_rpc_bytes = 0usize;
+    let mut mechanics_query_rpc_bytes = 0usize;
     for (opening, tag, limited) in [
         (&territory.base, "MNG", false),
         (&territory.changed, "ENG", true),
@@ -1586,6 +2624,47 @@ pub fn privacy(o: &Opening) -> Result<Value> {
             }
         }
         ledger(&mut s, limited)?;
+        let mechanics_request = QueryRequest::GovernmentMechanics;
+        let mechanics_request_bytes = serde_json::to_vec(&mechanics_request)?.len();
+        let rpc_start = s.trace.wire_bytes();
+        let own_mechanics = query_rpc(&mut s, 13, &mechanics_request)?;
+        let own_mechanics_bytes =
+            (s.trace.wire_bytes().saturating_sub(rpc_start) as usize) + mechanics_request_bytes;
+        let QueryResponse::GovernmentMechanics(own_mechanics) = own_mechanics else {
+            return Err("missing own government mechanics query reply".into());
+        };
+        if own_mechanics.country != "FRA" || own_mechanics.read_only || !own_mechanics.can_submit {
+            return Err("own government mechanics query scope mismatch".into());
+        }
+        let peer = s.other.as_mut().ok_or("missing mechanics peer")?;
+        let peer_trace = s
+            .other_trace
+            .as_ref()
+            .ok_or("missing mechanics peer trace")?;
+        let rpc_start = peer_trace.wire_bytes();
+        peer.send_query(14, serde_json::to_vec(&mechanics_request)?)?;
+        let peer_poll = wait(&mut s.room, peer, |_, poll| !poll.query_replies.is_empty())?;
+        let peer_mechanics_bytes =
+            (peer_trace.wire_bytes().saturating_sub(rpc_start) as usize) + mechanics_request_bytes;
+        let peer_reply = peer_poll
+            .query_replies
+            .first()
+            .ok_or("missing peer mechanics query reply")?;
+        let peer_mechanics: QueryResponse = serde_json::from_slice(&peer_reply.payload)?;
+        let QueryResponse::GovernmentMechanics(peer_mechanics) = peer_mechanics else {
+            return Err("missing peer government mechanics query reply".into());
+        };
+        if peer_mechanics.country != tag
+            || peer_mechanics.read_only
+            || !peer_mechanics.can_submit
+            || serde_json::to_string(&*peer_mechanics)?.contains("12345")
+            || serde_json::to_string(&*peer_mechanics)?.contains("FRA")
+        {
+            return Err("peer government mechanics query leaked foreign private state".into());
+        }
+        mechanics_query_rpc_bytes = mechanics_query_rpc_bytes
+            .max(own_mechanics_bytes)
+            .max(peer_mechanics_bytes);
         let foreign_quote = query_rpc(
             &mut s,
             10,
@@ -1696,11 +2775,20 @@ pub fn privacy(o: &Opening) -> Result<Value> {
         );
     }
     let government = government_probe(o)?;
-    let pass = government["pass"] == true && popup_rpc_bytes > 0 && popup_rpc_bytes <= 65_536;
+    let mechanics = mechanics_probe(o, game_dir)?;
+    let pass = government["pass"] == true
+        && mechanics["pass"] == true
+        && popup_rpc_bytes > 0
+        && popup_rpc_bytes <= 65_536
+        && mechanics_query_rpc_bytes > 0
+        && mechanics_query_rpc_bytes <= 65_536;
     Ok(json!({
         "pass": pass, "frames":counts, "hidden_transfer":id, "ledger_pages":6,
         "dynamic_hot_bytes":dynamic_hot,"hidden_ming_fleet":true, "english_waypoints_trimmed":true, "leaks":0,
-        "popup_rpc_bytes": popup_rpc_bytes, "government": government
+        "popup_rpc_bytes": popup_rpc_bytes,
+        "mechanics_query_rpc_bytes": mechanics_query_rpc_bytes,
+        "government": government,
+        "mechanics": mechanics
     }))
 }
 

@@ -53,9 +53,13 @@ mod province;
 pub mod query;
 pub use query::{
     AvailablePrivilegeView, CrownLandInteractionView, EstateAgendaView, EstateBreakdownEntry,
-    EstateSlotOverview, EstateTier, EstatesOverview, GovernmentOverview, GovernmentSummary,
-    GrantedPrivilegeView, LedgerPageKind, LedgerPolicy, ProtectTradeNodeQuote, QueryRequest,
-    QueryResponse,
+    EstateSlotOverview, EstateTier, EstatesOverview, GovernmentMechanicAlertView,
+    GovernmentMechanicDiagnosticView, GovernmentMechanicInteractionView,
+    GovernmentMechanicSummaryView, GovernmentMechanicView, GovernmentMechanicsSummary,
+    GovernmentMechanicsView, GovernmentOverview, GovernmentPowerMonthlyView,
+    GovernmentPowerSummaryView, GovernmentPowerThresholdView, GovernmentPowerView,
+    GovernmentSummary, GovernmentSupportGapView, GrantedPrivilegeView, LedgerPageKind,
+    LedgerPolicy, ProtectTradeNodeQuote, QueryRequest, QueryResponse,
 };
 pub mod rebel;
 pub use rebel::*;
@@ -82,7 +86,9 @@ pub use country::{
 
 pub use augustus_engine::rng::RandomStream;
 pub use augustus_engine::time::{GameClock, GameDate, GameSpeed};
-pub use command::{Command, CommandError, CommandOutcome};
+pub use command::{
+    Command, CommandError, CommandOutcome, InteractionExpectation, InteractionPaymentExpectation,
+};
 pub use diplomacy::{
     AcceptanceFactor, AcceptanceReason, AnnexationCancelReason, AnnexationProgress, BASE_DIPLOMATS,
     BASE_RELATION_SLOTS, DIPLOMAT_RETURN_DAYS, DiplomacyError, DiplomacyRules, DiplomacyState,
@@ -119,8 +125,9 @@ pub use province::{
 };
 pub use rust_decimal::Decimal as Money;
 pub use save::{
-    MIN_SUPPORTED_SAVE_SCHEMA_VERSION, RestoredGame, SAVE_SCHEMA_VERSION, SaveCodec,
-    SaveCodecError, SaveEnvelope, SaveError, SavedGame,
+    GOVERNMENT_SCHEMA_VERSION, MECHANICS_SCHEMA_VERSION, MIN_SUPPORTED_SAVE_SCHEMA_VERSION,
+    RestoredGame, SAVE_SCHEMA_VERSION, SaveCodec, SaveCodecError, SaveEnvelope, SaveError,
+    SavedGame,
 };
 pub use simulation::{DayAdvance, Simulation};
 pub use timed_task::{RefundPolicy, TaskProgress, TaskRefund, TimedTask};
@@ -145,6 +152,12 @@ pub use world::{
     GovernmentReplayIssueKind, GovernmentSourceSummary, REFORM_PROGRESS_MILLI_PER_POINT,
     REFORM_PROGRESS_REMAINDER_DENOMINATOR, default_base_rank, default_government_history,
     effective_rank_for, replay_government_history,
+};
+pub use world::{
+    GovernmentInteractionQuote, GovernmentMechanicState, MechanicBlock, MechanicError,
+    MechanicStateError, POWER_MICRO_PER_MILLI, POWER_REMAINDER_LIMIT, PowerBalance,
+    PowerBalanceView, PowerChange, PowerChangeOutcome, PowerEdge, PowerMonthlyBreakdown,
+    PowerMonthlySource, RULER_MONTHLY_MICRO_PER_SKILL, validate_mechanic_state,
 };
 pub use world::{
     Idea, IdeaEffect, IdeaError, IdeaGroup, IdeaGroupProgress, IdeaQuote, IdeaRules,

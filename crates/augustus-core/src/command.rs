@@ -475,6 +475,41 @@ pub enum Command {
         expected_current: Option<String>,
         expected_cost_milli: Option<i64>,
     },
+    UseGovernmentInteraction {
+        country: String,
+        mechanic_id: String,
+        interaction_id: String,
+        expected: InteractionExpectation,
+    },
+}
+
+/// 交互报价锁定的支付快照；无付费动作必须显式声明 `None`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InteractionPaymentExpectation {
+    None,
+    Power {
+        power_id: String,
+        cost_milli: i64,
+        balance_milli: i64,
+        remainder_micro: i16,
+    },
+}
+
+/// 提交 `UseGovernmentInteraction` 时必传的报价快照，不绑定 UI 帧或全局 tick。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct InteractionExpectation {
+    /// 当前政体 ID；无政体时使用显式空字符串。
+    pub government_kind: String,
+    /// 本国已成功提交的机制交互序号。
+    pub serial: u64,
+    pub payment: InteractionPaymentExpectation,
+    /// 归一后的冷却令牌（显式 token 或动作 ID）。
+    pub token: String,
+    /// 尚未到期的绝对可用日期；已过期或未锁定时为 None。
+    pub ready_on: Option<GameDate>,
+    pub cooldown_years: u32,
 }
 
 impl Command {
@@ -583,7 +618,8 @@ impl Command {
             | Self::MakePeaceTreaty { proposer, .. }
             | Self::MakePeaceWithDucats { proposer, .. }
             | Self::MakePeace { proposer, .. } => proposer,
-            Self::EnactGovernmentReform { country, .. } => country,
+            Self::EnactGovernmentReform { country, .. }
+            | Self::UseGovernmentInteraction { country, .. } => country,
         }
     }
 }
@@ -783,7 +819,8 @@ impl World {
             | Command::EnactDecision { .. }
             | Command::ResolveEventOption { .. }
             | Command::TriggerCustomGui { .. }
-            | Command::EnactGovernmentReform { .. } => {
+            | Command::EnactGovernmentReform { .. }
+            | Command::UseGovernmentInteraction { .. } => {
                 Ok(self.script_command(command, date, humans, sink)?)
             }
             Command::SelectLandUnit {

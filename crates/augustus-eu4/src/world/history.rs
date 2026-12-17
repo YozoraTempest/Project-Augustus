@@ -14,7 +14,7 @@ use super::province_chronicle;
 use super::{ColonyHistory, CountryPresentation, DiplomaticTie};
 use jomini::{
     common::{Date, PdsDate},
-    text::ValueReader,
+    text::{ObjectReader, ValueReader},
 };
 
 use crate::{
@@ -36,6 +36,10 @@ pub(super) struct CountryHistory {
     pub presentations: BTreeMap<String, CountryPresentation>,
     pub government_operations: BTreeMap<String, GovernmentOperationRecord>,
     pub government_operation_conflicts: BTreeSet<String>,
+    /// 历史中可证明必要且被机制效果实际引用的初始国家修正及到期日。
+    pub initial_modifiers: BTreeMap<String, Vec<(String, Option<GameDate>)>>,
+    /// 历史修正或资源写入需要玩家席位（例如 `ai = no`）而无法在装配期判定的国家。
+    pub history_requires_seat: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,6 +91,9 @@ pub(super) fn apply_countries(
     content: &ContentRoot,
     at: Date,
     countries: &mut BTreeMap<String, Country>,
+    dlcs: &BTreeSet<String>,
+    rules: &GovernmentRules,
+    known_modifiers: &BTreeMap<String, augustus_core::script::ModifierDef>,
 ) -> Result<CountryHistory, Error> {
     let files = match content.text_files("history/countries") {
         Ok(files) => files,
@@ -101,6 +108,8 @@ pub(super) fn apply_countries(
                 presentations: BTreeMap::new(),
                 government_operations: BTreeMap::new(),
                 government_operation_conflicts: BTreeSet::new(),
+                initial_modifiers: BTreeMap::new(),
+                history_requires_seat: BTreeSet::new(),
             });
         }
         Err(error) => return Err(error),
@@ -114,6 +123,15 @@ pub(super) fn apply_countries(
     let mut presentations = BTreeMap::new();
     let mut government_operations: BTreeMap<String, GovernmentOperationRecord> = BTreeMap::new();
     let mut government_operation_conflicts = BTreeSet::new();
+    let mut initial_modifiers_by_country: BTreeMap<String, Vec<(String, Option<GameDate>)>> =
+        BTreeMap::new();
+    let mut history_requires_seat = BTreeSet::new();
+    let allowed_modifiers: BTreeSet<String> = crate::script::referenced_static_modifiers(rules)
+        .into_iter()
+        .filter(|name| known_modifiers.contains_key(name))
+        .collect();
+    let opening_date = GameDate::new(at.year(), at.month(), at.day())
+        .ok_or_else(|| Error::invalid("opening date", "invalid opening date"))?;
     for path in files {
         let file = content.read(path)?;
         let tag = history_id(&file)?;
@@ -128,6 +146,8 @@ pub(super) fn apply_countries(
         let mut elector = false;
         let mut presentation = CountryPresentation::default();
         let mut government_ops: Vec<GovernmentOperation> = Vec::new();
+        let mut initial_modifiers: Vec<(String, Option<GameDate>)> = Vec::new();
+        let mut requires_seat = false;
         let mut technology_group = None;
         let mut unit_type = None;
         let tape = script::parse(&file)?;
@@ -150,6 +170,25 @@ pub(super) fn apply_countries(
                     continue;
                 }
                 script::equal(&file, operator, &name)?;
+                if matches!(
+                    name.as_ref(),
+                    "if" | "add_country_modifier"
+                        | "remove_country_modifier"
+                        | "add_government_power"
+                ) {
+                    apply_history_subset_effect(
+                        &file,
+                        &name,
+                        &value,
+                        day,
+                        opening_date,
+                        dlcs,
+                        &allowed_modifiers,
+                        &mut initial_modifiers,
+                        &mut requires_seat,
+                    )?;
+                    continue;
+                }
                 if matches!(name.as_ref(), "monarch" | "heir" | "queen") {
                     match name.as_ref() {
                         "monarch" => {
@@ -361,6 +400,12 @@ pub(super) fn apply_countries(
                     operations: government_ops,
                 },
             );
+            if !initial_modifiers.is_empty() {
+                initial_modifiers_by_country.insert(tag.clone(), initial_modifiers);
+            }
+            if requires_seat {
+                history_requires_seat.insert(tag.clone());
+            }
         } else {
             let previous = groups.get(&tag).expect("重复历史仍有第一次的科技组");
             if previous.technology_group != origin.technology_group
@@ -425,7 +470,17 @@ pub(super) fn apply_countries(
                 .is_some_and(|record| record.operations == government_ops);
             if !same_operations {
                 government_operations.remove(&tag);
-                government_operation_conflicts.insert(tag);
+                government_operation_conflicts.insert(tag.clone());
+            }
+            let existing = initial_modifiers_by_country.entry(tag.clone()).or_default();
+            for (id, expires_on) in initial_modifiers {
+                if let Some(position) = existing.iter().position(|(entry, _)| entry == &id) {
+                    existing.remove(position);
+                }
+                existing.push((id, expires_on));
+            }
+            if requires_seat {
+                history_requires_seat.insert(tag.clone());
             }
         }
     }
@@ -442,7 +497,336 @@ pub(super) fn apply_countries(
         presentations,
         government_operations,
         government_operation_conflicts,
+        initial_modifiers: initial_modifiers_by_country,
+        history_requires_seat,
     })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HistoryGate {
+    True,
+    False,
+    Unknown,
+    Seat,
+}
+
+impl HistoryGate {
+    fn from_bool(value: bool) -> Self {
+        if value { Self::True } else { Self::False }
+    }
+
+    fn and(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::False, _) | (_, Self::False) => Self::False,
+            (Self::Unknown, _) | (_, Self::Unknown) => Self::Unknown,
+            (Self::Seat, _) | (_, Self::Seat) => Self::Seat,
+            (Self::True, Self::True) => Self::True,
+        }
+    }
+
+    fn or(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::True, _) | (_, Self::True) => Self::True,
+            (Self::Unknown, _) | (_, Self::Unknown) => Self::Unknown,
+            (Self::Seat, _) | (_, Self::Seat) => Self::Seat,
+            (Self::False, Self::False) => Self::False,
+        }
+    }
+
+    fn negate(self) -> Self {
+        match self {
+            Self::True => Self::False,
+            Self::False => Self::True,
+            Self::Unknown | Self::Seat => Self::Unknown,
+        }
+    }
+}
+
+fn history_object_gate(
+    file: &ContentFile,
+    object: &ObjectReader<'_, '_, Utf8OrWindows1252>,
+    dlcs: &BTreeSet<String>,
+) -> Result<HistoryGate, Error> {
+    let mut gate = HistoryGate::True;
+    for (key, operator, value) in object.fields() {
+        let name = key.read_str();
+        script::equal(file, operator, &name)?;
+        let condition = match name.as_ref() {
+            "AND" | "and" => {
+                let child = value
+                    .read_object()
+                    .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
+                history_object_gate(file, &child, dlcs)?
+            }
+            "OR" | "or" => {
+                let child = value
+                    .read_object()
+                    .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
+                history_object_any_gate(file, &child, dlcs)?
+            }
+            "NOT" | "not" => {
+                let child = value
+                    .read_object()
+                    .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
+                history_object_gate(file, &child, dlcs)?.negate()
+            }
+            "has_dlc" => {
+                let dlc = value
+                    .read_string()
+                    .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
+                HistoryGate::from_bool(dlcs.contains(&dlc))
+            }
+            "ai" => HistoryGate::Seat,
+            _ => HistoryGate::Unknown,
+        };
+        gate = gate.and(condition);
+        if gate == HistoryGate::False {
+            break;
+        }
+    }
+    Ok(gate)
+}
+
+fn history_object_any_gate(
+    file: &ContentFile,
+    object: &ObjectReader<'_, '_, Utf8OrWindows1252>,
+    dlcs: &BTreeSet<String>,
+) -> Result<HistoryGate, Error> {
+    let mut gate = HistoryGate::False;
+    for (key, operator, value) in object.fields() {
+        let name = key.read_str();
+        script::equal(file, operator, &name)?;
+        let condition = match name.as_ref() {
+            "AND" | "and" => {
+                let child = value
+                    .read_object()
+                    .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
+                history_object_gate(file, &child, dlcs)?
+            }
+            "OR" | "or" => {
+                let child = value
+                    .read_object()
+                    .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
+                history_object_any_gate(file, &child, dlcs)?
+            }
+            "NOT" | "not" => {
+                let child = value
+                    .read_object()
+                    .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
+                history_object_gate(file, &child, dlcs)?.negate()
+            }
+            "has_dlc" => {
+                let dlc = value
+                    .read_string()
+                    .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
+                HistoryGate::from_bool(dlcs.contains(&dlc))
+            }
+            "ai" => HistoryGate::Seat,
+            _ => HistoryGate::Unknown,
+        };
+        gate = gate.or(condition);
+        if gate == HistoryGate::True {
+            break;
+        }
+    }
+    Ok(gate)
+}
+
+fn history_object_contains_key(
+    object: &ObjectReader<'_, '_, Utf8OrWindows1252>,
+    target: &str,
+) -> bool {
+    for (key, _operator, value) in object.fields() {
+        if key.read_str() == target {
+            return true;
+        }
+        if let Ok(child) = value.read_object()
+            && history_object_contains_key(&child, target)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn history_day_to_game_date(day: Date) -> Result<GameDate, Error> {
+    GameDate::new(day.year(), day.month(), day.day())
+        .ok_or_else(|| Error::invalid("history/countries", "invalid history date"))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_history_subset_effect(
+    file: &ContentFile,
+    name: &str,
+    value: &ValueReader<'_, '_, Utf8OrWindows1252>,
+    day: Option<Date>,
+    opening_date: GameDate,
+    dlcs: &BTreeSet<String>,
+    allowed_modifiers: &BTreeSet<String>,
+    initial_modifiers: &mut Vec<(String, Option<GameDate>)>,
+    requires_seat: &mut bool,
+) -> Result<(), Error> {
+    match name {
+        "if" => {
+            let object = value
+                .read_object()
+                .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
+            let mut has_limit = false;
+            let mut gate = HistoryGate::True;
+            for (key, operator, value) in object.fields() {
+                let field = key.read_str();
+                if field != "limit" {
+                    continue;
+                }
+                script::equal(file, operator, &field)?;
+                let limit = value
+                    .read_object()
+                    .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
+                gate = history_object_gate(file, &limit, dlcs)?;
+                has_limit = true;
+                break;
+            }
+            if !has_limit {
+                return Ok(());
+            }
+            match gate {
+                HistoryGate::True => apply_history_object_effects(
+                    file,
+                    &object,
+                    day,
+                    opening_date,
+                    dlcs,
+                    allowed_modifiers,
+                    initial_modifiers,
+                    requires_seat,
+                ),
+                HistoryGate::Seat => {
+                    if history_object_contains_key(&object, "add_government_power") {
+                        *requires_seat = true;
+                    }
+                    Ok(())
+                }
+                HistoryGate::False | HistoryGate::Unknown => Ok(()),
+            }
+        }
+        "add_country_modifier" => {
+            let object = value
+                .read_object()
+                .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
+            let mut modifier = None;
+            let mut duration: Option<i64> = None;
+            for (key, operator, value) in object.fields() {
+                let field = key.read_str();
+                match field.as_ref() {
+                    "name" => {
+                        script::equal(file, operator, &field)?;
+                        modifier = Some(
+                            value
+                                .read_string()
+                                .map_err(|error| Error::invalid(&file.path, error.to_string()))?,
+                        );
+                    }
+                    "duration" => {
+                        script::equal(file, operator, &field)?;
+                        let scalar = value
+                            .read_scalar()
+                            .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
+                        duration = Some(
+                            scalar
+                                .to_i64()
+                                .map_err(|error| Error::invalid(&file.path, error.to_string()))?,
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            let Some(modifier) = modifier else {
+                return Ok(());
+            };
+            if !allowed_modifiers.contains(&modifier) {
+                return Ok(());
+            }
+            let effective = match day {
+                Some(day) => history_day_to_game_date(day)?,
+                None => opening_date,
+            };
+            let expires_on = match duration {
+                None | Some(-1) => None,
+                Some(days) if days >= 0 => {
+                    let days = u32::try_from(days)
+                        .map_err(|_| Error::invalid(&file.path, "duration overflow"))?;
+                    let expires = effective
+                        .checked_add_days(days)
+                        .ok_or_else(|| Error::invalid(&file.path, "duration overflow"))?;
+                    if expires <= opening_date {
+                        return Ok(());
+                    }
+                    Some(expires)
+                }
+                Some(_) => return Ok(()),
+            };
+            if let Some(position) = initial_modifiers
+                .iter()
+                .position(|(entry, _)| entry == &modifier)
+            {
+                initial_modifiers.remove(position);
+            }
+            initial_modifiers.push((modifier, expires_on));
+            Ok(())
+        }
+        "remove_country_modifier" => {
+            let modifier = value
+                .read_string()
+                .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
+            if allowed_modifiers.contains(&modifier) {
+                initial_modifiers.retain(|(entry, _)| entry != &modifier);
+            }
+            Ok(())
+        }
+        "add_government_power" => {
+            *requires_seat = true;
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_history_object_effects(
+    file: &ContentFile,
+    object: &ObjectReader<'_, '_, Utf8OrWindows1252>,
+    day: Option<Date>,
+    opening_date: GameDate,
+    dlcs: &BTreeSet<String>,
+    allowed_modifiers: &BTreeSet<String>,
+    initial_modifiers: &mut Vec<(String, Option<GameDate>)>,
+    requires_seat: &mut bool,
+) -> Result<(), Error> {
+    for (key, operator, value) in object.fields() {
+        let name = key.read_str();
+        if name == "limit" {
+            continue;
+        }
+        if !matches!(
+            name.as_ref(),
+            "if" | "add_country_modifier" | "remove_country_modifier" | "add_government_power"
+        ) {
+            continue;
+        }
+        script::equal(file, operator, &name)?;
+        apply_history_subset_effect(
+            file,
+            &name,
+            &value,
+            day,
+            opening_date,
+            dlcs,
+            allowed_modifiers,
+            initial_modifiers,
+            requires_seat,
+        )?;
+    }
+    Ok(())
 }
 
 /// 用正式政体与改革声明重放历史顺序操作，生成国家运行态种子与私有履历行。
@@ -1274,4 +1658,229 @@ fn integer(
         .map_err(|error| Error::invalid(&file.path, error.to_string()))?
         .to_i64()
         .map_err(|error| Error::invalid(&file.path, error.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::content::{ContentLayer, ContentStack, LayerKind, MountSource};
+    use std::fs;
+
+    fn opening_fixture(files: &[(&str, &str)]) -> (ContentStack, tempfile::TempDir) {
+        let overlay = tempfile::tempdir().unwrap();
+        for (relative, text) in files {
+            let file = overlay.path().join(relative);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, text).unwrap();
+        }
+        let base = ContentStack::single_base(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/mini_eu4"
+        ));
+        let mut layers = base.layers().to_vec();
+        layers.push(ContentLayer {
+            id: "mod:history-contract".into(),
+            kind: LayerKind::Mod,
+            source: MountSource::Directory(overlay.path().into()),
+            replace_paths: vec![],
+        });
+        (ContentStack::from_layers(layers), overlay)
+    }
+
+    #[test]
+    fn country_history_keeps_only_referenced_initial_modifiers_and_flags_seat_power_writes() {
+        let (stack, _overlay) = opening_fixture(&[
+            (
+                "common/country_tags/mini.txt",
+                "FRA = \"countries/Fen.txt\"\nENG = \"countries/Ember.txt\"\n",
+            ),
+            (
+                "common/static_modifiers/01_history.txt",
+                "history_static = { max_absolutism = 5 }\nhistory_temp = { max_absolutism = 6 }\nunreferenced_static = { max_absolutism = 7 }\n",
+            ),
+            (
+                "common/event_modifiers/01_history.txt",
+                "no_perfectionism_focus = { yearly_corruption = 0.5 }\n",
+            ),
+            (
+                "common/government_mechanics/01_history.txt",
+                r#"
+history_mech = {
+    available = { always = yes }
+    interactions = {
+        strip = {
+            cooldown_years = 0
+            trigger = { }
+            effect = {
+                hidden_effect = {
+                    remove_country_modifier = history_static
+                    remove_country_modifier = history_temp
+                    remove_country_modifier = no_perfectionism_focus
+                }
+            }
+            ai_chance = { }
+        }
+    }
+}
+"#,
+            ),
+            (
+                "history/countries/FRA - Fen.txt",
+                r#"
+capital = 2
+technology_group = belt
+add_country_modifier = { name = history_static duration = -1 }
+add_country_modifier = { name = unreferenced_static duration = -1 }
+if = { limit = { has_dlc = "Domination" } add_country_modifier = { name = no_perfectionism_focus duration = -1 } }
+if = { limit = { NOT = { has_dlc = "Missing" } } add_country_modifier = { name = history_temp duration = 5 } }
+if = { limit = { has_dlc = "Missing" } add_country_modifier = { name = history_temp duration = -1 } }
+if = { limit = { ai = no } add_country_modifier = { name = history_temp duration = -1 } }
+if = { limit = { has_dlc = "Domination" ai = no } add_government_power = { mechanic_type = history_mech power_type = p value = 90 } }
+1444.11.1 = {
+    add_country_modifier = { name = history_static duration = 20 }
+    add_country_modifier = { name = history_static duration = 5 }
+}
+"#,
+            ),
+            (
+                "history/countries/ENG - Ember.txt",
+                r#"
+capital = 5
+technology_group = belt
+add_country_modifier = { name = history_static duration = -1 }
+1444.11.2 = { remove_country_modifier = history_static }
+if = { limit = { has_dlc = "Missing" } add_country_modifier = { name = history_static duration = -1 } }
+"#,
+            ),
+        ]);
+        let content = ContentRoot::from_stack(&stack);
+        let (definitions, _) = super::super::countries::load(&content).unwrap();
+        let mut countries = definitions.states.clone();
+        let (catalog, _) = crate::compile_script_catalog(&stack);
+        assert!(catalog.modifiers.contains_key("history_static"));
+        assert!(catalog.modifiers.contains_key("history_temp"));
+        assert!(catalog.modifiers.contains_key("no_perfectionism_focus"));
+        assert!(!catalog.modifiers.contains_key("unreferenced_static"));
+        let dlcs = BTreeSet::from(["Domination".to_owned()]);
+        let histories = apply_countries(
+            &content,
+            Date::parse("1444.11.11").unwrap(),
+            &mut countries,
+            &dlcs,
+            &catalog.government_rules,
+            &catalog.modifiers,
+        )
+        .unwrap();
+        assert_eq!(
+            histories.initial_modifiers["FRA"],
+            vec![
+                ("no_perfectionism_focus".to_owned(), None),
+                (
+                    "history_temp".to_owned(),
+                    Some(GameDate::new(1444, 11, 16).unwrap()),
+                ),
+                (
+                    "history_static".to_owned(),
+                    Some(GameDate::new(1444, 11, 21).unwrap()),
+                ),
+            ]
+        );
+        assert!(
+            !histories
+                .initial_modifiers
+                .get("ENG")
+                .is_some_and(|entries| !entries.is_empty())
+        );
+        assert_eq!(
+            histories.history_requires_seat,
+            BTreeSet::from(["FRA".to_owned()])
+        );
+        let without = BTreeSet::new();
+        let mut countries_without = definitions.states.clone();
+        let no_dlc = apply_countries(
+            &content,
+            Date::parse("1444.11.11").unwrap(),
+            &mut countries_without,
+            &without,
+            &catalog.government_rules,
+            &catalog.modifiers,
+        )
+        .unwrap();
+        assert!(
+            !no_dlc
+                .initial_modifiers
+                .get("FRA")
+                .is_some_and(|entries| entries
+                    .iter()
+                    .any(|(id, _)| id == "no_perfectionism_focus"))
+        );
+        assert!(no_dlc.history_requires_seat.is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires local EU4 1.37.5 runtime"]
+    fn real_eu4_korean_focus_modifier_and_venetian_seat_power_stay_conditional() {
+        let root = std::env::var_os("EU4_GAME_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(r"D:\Home\EU4\eu4-runtime"));
+        assert!(
+            root.join("common/government_mechanics").is_dir(),
+            "missing EU4 runtime at {}",
+            root.display()
+        );
+        let stack = ContentStack::single_base(&root);
+        let content = ContentRoot::from_stack(&stack);
+        let (definitions, _) = super::super::countries::load(&content).unwrap();
+        let (catalog, _) = crate::compile_script_catalog(&stack);
+        let modifier = &catalog.modifiers["no_perfectionism_focus"];
+        assert!(modifier.values.is_empty());
+        assert_eq!(modifier.unsupported_keys, ["yearly_corruption".to_owned()]);
+        let with_dlcs = BTreeSet::from([
+            "Domination".to_owned(),
+            "Winds of Change".to_owned(),
+            "Third Rome".to_owned(),
+            "Cradle of Civilization".to_owned(),
+            "King of Kings".to_owned(),
+        ]);
+        let mut countries = definitions.states.clone();
+        let histories = apply_countries(
+            &content,
+            Date::parse("1444.11.11").unwrap(),
+            &mut countries,
+            &with_dlcs,
+            &catalog.government_rules,
+            &catalog.modifiers,
+        )
+        .unwrap();
+        assert_eq!(
+            histories.initial_modifiers.get("KOR"),
+            Some(&vec![("no_perfectionism_focus".to_owned(), None)])
+        );
+        assert!(histories.history_requires_seat.contains("VEN"));
+        assert!(!histories.history_requires_seat.contains("KOR"));
+        assert!(
+            !histories
+                .initial_modifiers
+                .get("VEN")
+                .is_some_and(|entries| !entries.is_empty())
+        );
+        let without = BTreeSet::new();
+        let mut countries_without = definitions.states;
+        let no_dlc = apply_countries(
+            &content,
+            Date::parse("1444.11.11").unwrap(),
+            &mut countries_without,
+            &without,
+            &catalog.government_rules,
+            &catalog.modifiers,
+        )
+        .unwrap();
+        assert!(
+            !no_dlc
+                .initial_modifiers
+                .get("KOR")
+                .is_some_and(|entries| !entries.is_empty())
+        );
+        assert!(!no_dlc.history_requires_seat.contains("VEN"));
+    }
 }

@@ -561,6 +561,7 @@ impl World {
     ) -> Result<Self, SaveError> {
         let crate::save::WorldRestore {
             government,
+            mechanics,
             script,
             diplomacy,
             institutions,
@@ -822,6 +823,7 @@ impl World {
         restored = restored.restore_papacy(self, script.papacy, date)?;
         // Government state must exist before estates, absolutism and derived checks read it.
         restored.restore_government_state(self, government, date)?;
+        restored.restore_government_mechanics(mechanics, date)?;
         restored.restore_estates(script.estates, script.legacy_estates)?;
         restored.validate_era_state(date)?;
         restored.restore_institutions(institutions, date)?;
@@ -868,6 +870,28 @@ impl World {
             return Ok(());
         }
         self.validate_government_state(government.history)
+    }
+
+    fn restore_government_mechanics(
+        &mut self,
+        mechanics: crate::save::MechanicsRestore,
+        date: GameDate,
+    ) -> Result<(), SaveError> {
+        if mechanics.legacy {
+            if self
+                .country_entries()
+                .any(|(_, country)| !country.government_mechanics.is_empty())
+            {
+                return Err(SaveError::InvalidMechanics);
+            }
+            return Ok(());
+        }
+        let rules = self.government_rules();
+        for (_, country) in self.country_entries() {
+            crate::validate_mechanic_state(rules, &country.government_mechanics, date)
+                .map_err(|_| SaveError::InvalidMechanics)?;
+        }
+        Ok(())
     }
 
     fn rebuild_legacy_government(&mut self, opening: &World, date: GameDate) {

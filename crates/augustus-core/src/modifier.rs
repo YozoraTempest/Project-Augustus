@@ -171,52 +171,120 @@ pub enum ModifierScope {
 #[serde(rename_all = "snake_case")]
 pub enum ModifierSource {
     AnnexedSubjects,
-    LargeColonialNation { colony_tag: String },
-    SubjectStatus { kind: crate::SubjectKind },
-    HreStatus { role: String },
-    HreReform { reform_id: String },
+    LargeColonialNation {
+        colony_tag: String,
+    },
+    SubjectStatus {
+        kind: crate::SubjectKind,
+    },
+    HreStatus {
+        role: String,
+    },
+    HreReform {
+        reform_id: String,
+    },
     CuriaController,
-    GoldenBull { bull_id: String },
+    GoldenBull {
+        bull_id: String,
+    },
     BoughtIndulgence,
     Excommunicated,
     Separatism,
     RebelSuppression,
-    Climate { id: String },
-    AgeAbility { id: String },
+    Climate {
+        id: String,
+    },
+    AgeAbility {
+        id: String,
+    },
     GoldenEra,
-    Absolutism { permille: u32 },
-    Disaster { id: String },
-    EstateStatus { estate_id: String },
-    EstatePrivilege { privilege_id: String },
-    CrownLand { level_key: String },
-    InstitutionBonus { id: String },
-    InstitutionPenalty { id: String },
-    TimedModifier { id: String },
+    Absolutism {
+        permille: u32,
+    },
+    Disaster {
+        id: String,
+    },
+    EstateStatus {
+        estate_id: String,
+    },
+    EstatePrivilege {
+        privilege_id: String,
+    },
+    CrownLand {
+        level_key: String,
+    },
+    InstitutionBonus {
+        id: String,
+    },
+    InstitutionPenalty {
+        id: String,
+    },
+    TimedModifier {
+        id: String,
+    },
     Prestige,
     Legitimacy,
     BaseRule,
-    Building { id: String },
-    Stability { level: i8 },
-    Technology { branch: usize, level: u32 },
-    NationalTraditions { id: String },
-    Idea { group: String, idea: String },
-    IdeaGroupBonus { id: String },
-    NationalIdea { group: String, idea: String },
-    NationalAmbition { id: String },
-    GovernmentReform { id: String },
-    Religion { id: String },
-    LocalAutonomy { permille: u32 },
-    Overextension { permille: u32 },
+    Building {
+        id: String,
+    },
+    Stability {
+        level: i8,
+    },
+    Technology {
+        branch: usize,
+        level: u32,
+    },
+    NationalTraditions {
+        id: String,
+    },
+    Idea {
+        group: String,
+        idea: String,
+    },
+    IdeaGroupBonus {
+        id: String,
+    },
+    NationalIdea {
+        group: String,
+        idea: String,
+    },
+    NationalAmbition {
+        id: String,
+    },
+    GovernmentReform {
+        id: String,
+    },
+    Religion {
+        id: String,
+    },
+    LocalAutonomy {
+        permille: u32,
+    },
+    Overextension {
+        permille: u32,
+    },
     NonCorePenalty,
     ReligiousIntolerance,
     CulturalDifference,
     AutonomyChange,
-    ArmyMaintenance { permille: u32 },
+    ArmyMaintenance {
+        permille: u32,
+    },
     Bankruptcy,
-    Monument { province: u32 },
+    Monument {
+        province: u32,
+    },
     PeaceStatus,
     WarStatus,
-    GovernmentRank { rank: u8 },
+    GovernmentRank {
+        rank: u8,
+    },
+    /// 政府机制资源的缩放/区间修正窗口当前生效的贡献。
+    GovernmentPower {
+        mechanic_id: String,
+        power_id: String,
+    },
 }
 
 pub type ModifierValue = modifier::ModifierValue<Money>;

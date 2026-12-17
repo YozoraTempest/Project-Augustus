@@ -191,6 +191,7 @@ pub enum ScriptError {
     StepLimit,
     InvalidDate,
     Government(crate::GovernmentError),
+    Mechanic(crate::world::MechanicBlock),
 }
 
 impl ScriptError {
@@ -205,6 +206,7 @@ impl ScriptError {
             Self::StepLimit => "script.step_limit",
             Self::InvalidDate => "script.invalid_date",
             Self::Government(error) => error.error_code(),
+            Self::Mechanic(block) => block.error_code(),
         }
     }
 }
@@ -218,5 +220,11 @@ impl From<crate::GovernmentError> for ScriptError {
 impl From<crate::GovernmentReformBlock> for ScriptError {
     fn from(block: crate::GovernmentReformBlock) -> Self {
         Self::Government(crate::GovernmentError::from(block))
+    }
+}
+
+impl From<crate::world::MechanicError> for ScriptError {
+    fn from(error: crate::world::MechanicError) -> Self {
+        Self::Mechanic(error.block())
     }
 }

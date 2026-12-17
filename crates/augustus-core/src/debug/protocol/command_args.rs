@@ -2,7 +2,10 @@
 
 use std::collections::BTreeSet;
 
-use crate::{AutonomyAction, Command, ConstructionRefund, UnitKind};
+use crate::{
+    AutonomyAction, Command, ConstructionRefund, GameDate, InteractionExpectation,
+    InteractionPaymentExpectation, UnitKind,
+};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
@@ -455,11 +458,177 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
                 expected_cost_milli,
             }
         }
+        "use_government_interaction" => decode_government_interaction(values, &country)?,
         _ => {
             return Err(Failure::new(
                 "command.unknown_kind",
                 format!("Unsupported command: {kind}"),
             ));
         }
+    })
+}
+
+fn valid_mechanic_identifier(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 128
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+}
+
+fn invalid_mechanic_argument(field: &str) -> Failure {
+    Failure::new(
+        "command.invalid_argument",
+        format!("Invalid argument: {field}"),
+    )
+}
+
+/// 严格解析 `use_government_interaction`：动作国只取当前席位，完整 `expected`
+/// 必须与 `InteractionExpectation` 形状一致，拒绝额外目标、畸形 ID、缺参与多余字段。
+fn decode_government_interaction(
+    values: &Map<String, Value>,
+    country: &str,
+) -> Result<Command, Failure> {
+    for key in values.keys() {
+        match key.as_str() {
+            "mechanic_id" | "interaction_id" | "expected" => {}
+            "country" => {
+                let Some(explicit) = values.get("country").and_then(Value::as_str) else {
+                    return Err(invalid_mechanic_argument("country"));
+                };
+                if explicit != country {
+                    return Err(Failure::new(
+                        crate::MechanicBlock::NoPermission.error_code(),
+                        "Only the active player country can use its own government mechanics",
+                    ));
+                }
+            }
+            other => return Err(invalid_mechanic_argument(other)),
+        }
+    }
+    let identifier = |field: &str| -> Result<String, Failure> {
+        let Some(text) = values.get(field).and_then(Value::as_str) else {
+            return Err(invalid_mechanic_argument(field));
+        };
+        if !valid_mechanic_identifier(text) {
+            return Err(invalid_mechanic_argument(field));
+        }
+        Ok(text.to_owned())
+    };
+    let mechanic_id = identifier("mechanic_id")?;
+    let interaction_id = identifier("interaction_id")?;
+    let expected_map = values
+        .get("expected")
+        .and_then(Value::as_object)
+        .ok_or_else(|| invalid_mechanic_argument("expected"))?;
+    const EXPECTED_KEYS: [&str; 6] = [
+        "government_kind",
+        "serial",
+        "payment",
+        "token",
+        "ready_on",
+        "cooldown_years",
+    ];
+    if expected_map
+        .keys()
+        .any(|key| !EXPECTED_KEYS.contains(&key.as_str()))
+        || EXPECTED_KEYS
+            .iter()
+            .any(|key| !expected_map.contains_key(*key))
+    {
+        return Err(invalid_mechanic_argument("expected"));
+    }
+    let Some(government_kind) = expected_map.get("government_kind").and_then(Value::as_str) else {
+        return Err(invalid_mechanic_argument("expected"));
+    };
+    if !government_kind.is_empty() && !valid_mechanic_identifier(government_kind) {
+        return Err(invalid_mechanic_argument("expected"));
+    }
+    let serial = expected_map
+        .get("serial")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| invalid_mechanic_argument("expected"))?;
+    let token = expected_map
+        .get("token")
+        .and_then(Value::as_str)
+        .filter(|token| valid_mechanic_identifier(token))
+        .ok_or_else(|| invalid_mechanic_argument("expected"))?
+        .to_owned();
+    let cooldown_years = expected_map
+        .get("cooldown_years")
+        .and_then(Value::as_u64)
+        .and_then(|value| u32::try_from(value).ok())
+        .ok_or_else(|| invalid_mechanic_argument("expected"))?;
+    let ready_on = match expected_map.get("ready_on") {
+        Some(Value::Null) => None,
+        Some(value) => Some(
+            serde_json::from_value::<GameDate>(value.clone())
+                .map_err(|_| invalid_mechanic_argument("expected"))?,
+        ),
+        None => return Err(invalid_mechanic_argument("expected")),
+    };
+    let payment = match expected_map.get("payment") {
+        Some(Value::String(kind)) if kind == "none" => InteractionPaymentExpectation::None,
+        Some(Value::Object(payment)) => {
+            if payment.len() != 1 {
+                return Err(invalid_mechanic_argument("expected"));
+            }
+            let Some(Value::Object(power)) = payment.get("power") else {
+                return Err(invalid_mechanic_argument("expected"));
+            };
+            const PAYMENT_KEYS: [&str; 4] =
+                ["power_id", "cost_milli", "balance_milli", "remainder_micro"];
+            if power.len() != PAYMENT_KEYS.len()
+                || power
+                    .keys()
+                    .any(|key| !PAYMENT_KEYS.contains(&key.as_str()))
+            {
+                return Err(invalid_mechanic_argument("expected"));
+            }
+            let power_id = power
+                .get("power_id")
+                .and_then(Value::as_str)
+                .filter(|id| valid_mechanic_identifier(id))
+                .ok_or_else(|| invalid_mechanic_argument("expected"))?
+                .to_owned();
+            let cost_milli = power
+                .get("cost_milli")
+                .and_then(Value::as_i64)
+                .filter(|cost| *cost >= 0)
+                .ok_or_else(|| invalid_mechanic_argument("expected"))?;
+            let balance_milli = power
+                .get("balance_milli")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| invalid_mechanic_argument("expected"))?;
+            let remainder_micro = power
+                .get("remainder_micro")
+                .and_then(Value::as_i64)
+                .filter(|remainder| {
+                    (-(crate::POWER_REMAINDER_LIMIT - 1)..=(crate::POWER_REMAINDER_LIMIT - 1))
+                        .contains(remainder)
+                })
+                .and_then(|remainder| i16::try_from(remainder).ok())
+                .ok_or_else(|| invalid_mechanic_argument("expected"))?;
+            InteractionPaymentExpectation::Power {
+                power_id,
+                cost_milli,
+                balance_milli,
+                remainder_micro,
+            }
+        }
+        _ => return Err(invalid_mechanic_argument("expected")),
+    };
+    Ok(Command::UseGovernmentInteraction {
+        country: country.to_owned(),
+        mechanic_id,
+        interaction_id,
+        expected: InteractionExpectation {
+            government_kind: government_kind.to_owned(),
+            serial,
+            payment,
+            token,
+            ready_on,
+            cooldown_years,
+        },
     })
 }

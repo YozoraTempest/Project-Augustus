@@ -555,7 +555,14 @@ impl OpeningWorld {
             let monuments = scope.spawn(|| great_projects::load(&content, at));
             let people =
                 scope.spawn(|| (religions::load(&content), history::load_advisors(&content)));
-            let histories = history::apply_countries(&content, at, &mut countries.states);
+            let histories = history::apply_countries(
+                &content,
+                at,
+                &mut countries.states,
+                &dlcs,
+                &catalog.government_rules,
+                &catalog.modifiers,
+            );
             let (definitions, rules) = buildings.join().expect("buildings worker")?;
             let (religions, advisors) = people.join().expect("religion and advisor worker");
             Ok::<_, Error>((
@@ -703,6 +710,8 @@ impl OpeningWorld {
         let mut naval_rules = naval::load(&content, defines, map, &provinces)?;
         naval_rules.inland_seas.clone_from(&geography.inland_seas);
         let connections = navigation::connections(map, &provinces);
+        let initial_country_modifiers = std::mem::take(&mut country_history.initial_modifiers);
+        let history_requires_seat = std::mem::take(&mut country_history.history_requires_seat);
         let mut state = World::with_garrison_monuments(
             countries.states.into_values(),
             provinces,
@@ -799,6 +808,8 @@ impl OpeningWorld {
             .with_hre(hre_rules, hre)
             .with_mission_catalog(missions)
             .with_script_catalog(catalog)
+            .with_initial_country_modifiers(initial_country_modifiers)
+            .with_history_requires_seat(history_requires_seat)
             .with_initial_country_flags(country_history.flags)
             .with_institution_rules(institutions, opening_date)
             .with_disasters(
@@ -1366,6 +1377,26 @@ fn read_government_progress_rules(
         "GOVERNMENT_REFORM_HISTORIC_AUTONOMY",
         &mut rules.historic_autonomy_permille,
     )?;
+    rules.development_scale = match defines.money("NCountry", "COUNTRY_DEVELOPMENT_SCALE")? {
+        Some(value) => {
+            if value != value.trunc() {
+                return Err(Error::invalid(
+                    defines.source_path("NCountry", "COUNTRY_DEVELOPMENT_SCALE"),
+                    "NCountry.COUNTRY_DEVELOPMENT_SCALE must be an integer",
+                ));
+            }
+            i64::try_from(value)
+                .ok()
+                .filter(|value| *value >= 0)
+                .ok_or_else(|| {
+                    Error::invalid(
+                        defines.source_path("NCountry", "COUNTRY_DEVELOPMENT_SCALE"),
+                        "NCountry.COUNTRY_DEVELOPMENT_SCALE must be a nonnegative integer",
+                    )
+                })?
+        }
+        None => 0,
+    };
     Ok(rules)
 }
 

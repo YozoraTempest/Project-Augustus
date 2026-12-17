@@ -9,6 +9,14 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+pub mod mechanics;
+pub use mechanics::{
+    DEFAULT_MODIFIER_END_MILLI, GeneratedPowerModifierKey, GovernmentMechanicDef,
+    MechanicInteraction, MechanicPower, POWER_MICRO_PER_POINT, POWER_MILLI_PER_POINT,
+    PowerModifier, PowerModifierKind, PowerModifierValue, PowerModifierValueKind, SupportCategory,
+    SupportGap, SupportGapCode, SupportReport,
+};
+
 /// 改革直接字段的三态：缺省、显式 yes 或显式 no。
 pub type DeclaredFlag = Option<bool>;
 
@@ -180,6 +188,8 @@ pub struct ReformConditional {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modifiers: Vec<(ModifierKey, ModifierValue)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub power_values: Vec<PowerModifierValue>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unsupported_modifiers: Vec<String>,
     #[serde(default)]
     pub states_general_mechanic: bool,
@@ -224,6 +234,8 @@ pub struct ReformDef {
     pub post_removed_effect: Vec<EffectStmt>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modifiers: Vec<(ModifierKey, ModifierValue)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub power_values: Vec<PowerModifierValue>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unsupported_modifiers: Vec<String>,
     #[serde(default)]
@@ -341,20 +353,6 @@ impl ReformDef {
     }
 }
 
-/// 政府机制的生效资格；只描述 `available` 门，不包含资源积累或交互动作。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub struct GovernmentMechanicDef {
-    pub id: String,
-    /// 声明中是否存在 `available` 块；缺失时不能确认资格。
-    #[serde(default)]
-    pub declared_available: bool,
-    #[serde(default = "always_true")]
-    pub available: TriggerExpr,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub unsupported_keys: Vec<String>,
-}
-
 /// 改革钩子种类；编译期安全阻断按此记录位置。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -439,6 +437,8 @@ pub struct GovernmentRankDef {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modifiers: Vec<(ModifierKey, ModifierValue)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub power_values: Vec<PowerModifierValue>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unsupported_modifiers: Vec<String>,
 }
 
@@ -516,6 +516,20 @@ impl GovernmentRules {
                         }
                         if self.government(&kind).is_none() {
                             return Some(format!("unknown_government:{kind}"));
+                        }
+                    }
+                    GovernmentEffectRef::GovernmentPower {
+                        mechanic_id,
+                        power_id,
+                    } => {
+                        let Some(mechanic) = self.mechanic(&mechanic_id) else {
+                            return Some(format!("unknown_mechanic:{mechanic_id}"));
+                        };
+                        if mechanic.is_ambiguous_power(&power_id) {
+                            return Some(format!("ambiguous_power:{mechanic_id}:{power_id}"));
+                        }
+                        if mechanic.power(&power_id).is_none() {
+                            return Some(format!("unknown_power:{mechanic_id}:{power_id}"));
                         }
                     }
                 }
@@ -659,7 +673,7 @@ pub struct DuplicateReformDeclaration {
 }
 
 /// 政体/改革声明装配中的缺失、引用或歧义问题。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum GovernmentAssemblyIssue {
     MissingReformLevels {
@@ -717,6 +731,111 @@ pub enum GovernmentAssemblyIssue {
         government: String,
         reform_id: String,
     },
+    /// 机制根对象或直接字段结构非法。
+    InvalidMechanic {
+        mechanic: String,
+        reason: MechanicIssueReason,
+    },
+    /// 机制内资源定义非法。
+    InvalidMechanicPower {
+        mechanic: String,
+        power: String,
+        reason: MechanicIssueReason,
+    },
+    /// 机制内资源修正窗口非法。
+    InvalidMechanicPowerModifier {
+        mechanic: String,
+        power: String,
+        modifier: PowerModifierKind,
+        reason: MechanicIssueReason,
+    },
+    /// 机制内交互定义非法。
+    InvalidMechanicInteraction {
+        mechanic: String,
+        interaction: String,
+        reason: MechanicIssueReason,
+    },
+    /// 同一机制内资源 ID 重名，引用有歧义。
+    DuplicateMechanicPower {
+        mechanic: String,
+        power: String,
+    },
+    /// 同一机制内交互 ID 重名，引用有歧义。
+    DuplicateMechanicInteraction {
+        mechanic: String,
+        interaction: String,
+    },
+    /// 多个最终机制声明同名资源，生成修正键无法唯一对应。
+    AmbiguousMechanicPowerKey {
+        power: String,
+        mechanics: Vec<String>,
+    },
+    /// 交互的 `cost_type` 在本机制内找不到对应资源。
+    MissingMechanicPowerReference {
+        mechanic: String,
+        interaction: String,
+        power: String,
+    },
+    /// 交互只有 `cost` 而缺少 `cost_type`。
+    MissingMechanicCostType {
+        mechanic: String,
+        interaction: String,
+    },
+    /// 改革直授或条件载荷引用了最终机制表中不存在的机制。
+    MissingMechanicReference {
+        reform_id: String,
+        conditional: Option<usize>,
+        mechanic: String,
+    },
+}
+
+/// 机制声明解析失败或语义校验失败的原因码。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MechanicIssueReason {
+    NotObject,
+    NonEqualOperator,
+    DuplicateField,
+    MissingMax,
+    InvalidNumber,
+    InvalidBoolean,
+    InvalidString,
+    InvalidShape,
+    InvalidList,
+    UnknownMonarchPower,
+    InvalidPowerRange,
+    DefaultOutOfRange,
+    ConflictingDevelopmentGrowth,
+    UnpairedDevelopmentScaleCap,
+    InvalidModifierRange,
+    ZeroDenominator,
+    InvalidPowerModifier,
+    NegativeCost,
+    CostWithoutType,
+    InvalidCooldown,
+    NegativeCooldown,
+    InvalidAvailable,
+    DuplicateDeclaration,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct DuplicateMechanicDeclaration {
+    pub id: String,
+    pub previous: GovernmentDeclarationSource,
+    pub replacement: GovernmentDeclarationSource,
+}
+
+/// 改革直授或条件载荷中的一次机制引用，含最终来源与是否在最终机制表中解析成功。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct MechanicReference {
+    pub mechanic_id: String,
+    pub reform_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conditional: Option<usize>,
+    pub source: GovernmentDeclarationSource,
+    pub defined: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -730,6 +849,20 @@ pub struct GovernmentAssemblyReport {
     pub reform_sources: BTreeMap<String, GovernmentDeclarationSource>,
     #[serde(default)]
     pub duplicate_declarations: Vec<DuplicateReformDeclaration>,
+    /// 全部政府机制根块声明的数量，含重复 ID。
+    #[serde(default)]
+    pub mechanic_declarations: usize,
+    /// 每个生效机制 ID 的最后来源。
+    #[serde(default)]
+    pub mechanic_sources: BTreeMap<String, GovernmentDeclarationSource>,
+    #[serde(default)]
+    pub duplicate_mechanic_declarations: Vec<DuplicateMechanicDeclaration>,
+    /// 最终覆盖后遍历改革直接与全部条件载荷得到的机制引用。
+    #[serde(default)]
+    pub mechanic_references: Vec<MechanicReference>,
+    /// 每个机制 ID 被政府能力引用的次数（含丢失定义）。
+    #[serde(default)]
+    pub mechanic_reference_counts: BTreeMap<String, usize>,
     #[serde(default)]
     pub issues: Vec<GovernmentAssemblyIssue>,
 }

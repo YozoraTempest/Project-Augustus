@@ -306,6 +306,12 @@ pub enum EventKind {
         previous: String,
         current: String,
     },
+    /// 一次已成功提交的政府机制交互；只公布国家与动作名称，不携带账本或费用。
+    GovernmentInteractionUsed {
+        country: String,
+        mechanic_id: String,
+        interaction_id: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -369,6 +375,7 @@ pub enum EventType {
     StabilityChanged,
     GovernmentReformChanged,
     GovernmentChanged,
+    GovernmentInteractionUsed,
 }
 
 impl EventKind {
@@ -432,6 +439,7 @@ impl EventKind {
             Self::StabilityChanged { .. } => EventType::StabilityChanged,
             Self::GovernmentReformChanged { .. } => EventType::GovernmentReformChanged,
             Self::GovernmentChanged { .. } => EventType::GovernmentChanged,
+            Self::GovernmentInteractionUsed { .. } => EventType::GovernmentInteractionUsed,
         }
     }
 
@@ -538,7 +546,8 @@ impl EventKind {
             | Self::BankruptcyDeclared { country, .. }
             | Self::StabilityChanged { country, .. }
             | Self::GovernmentReformChanged { country, .. }
-            | Self::GovernmentChanged { country, .. } => country == tag,
+            | Self::GovernmentChanged { country, .. }
+            | Self::GovernmentInteractionUsed { country, .. } => country == tag,
         }
     }
 }

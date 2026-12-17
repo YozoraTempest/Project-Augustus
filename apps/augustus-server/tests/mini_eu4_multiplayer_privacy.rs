@@ -1670,7 +1670,7 @@ fn restored_world(
             .as_array_mut()
             .unwrap()
             .iter_mut()
-            .find(|country| country["tag"] == *tag)
+            .find(|country| country["tag"] == tag)
             .unwrap();
         country["mercantilism_milli"] = json!(milli);
     }
@@ -2837,7 +2837,7 @@ fn foreign_annexations_and_unexplored_dynamic_nations_are_redacted() {
 }
 
 fn government_sync_rules() -> augustus_core::GovernmentRules {
-    serde_json::from_value(json!({
+    let mut rules: augustus_core::GovernmentRules = serde_json::from_value(json!({
         "governments": {
             "monarchy": {
                 "id": "monarchy",
@@ -2858,7 +2858,8 @@ fn government_sync_rules() -> augustus_core::GovernmentRules {
         "reforms": {
             "crown_mechanic": {
                 "id": "crown_mechanic",
-                "flags": {"basic_reform": true, "monarchy": true}
+                "flags": {"basic_reform": true, "monarchy": true},
+                "government_abilities": ["crown_mechanics"]
             },
             "alpha_reform": {"id": "alpha_reform", "flags": {"monarchy": true}},
             "beta_reform": {"id": "beta_reform", "flags": {"monarchy": true}},
@@ -2870,10 +2871,58 @@ fn government_sync_rules() -> augustus_core::GovernmentRules {
             "3": {"rank": 3}
         }
     }))
-    .unwrap()
+    .unwrap();
+    rules.mechanics.insert(
+        "crown_mechanics".into(),
+        serde_json::from_value(json!({
+            "id": "crown_mechanics",
+            "declared_available": true,
+            "available": {"always": true},
+            "powers": [
+                {
+                    "id": "authority",
+                    "min": -100_000,
+                    "max": 150_000,
+                    "default": 0,
+                    "base_monthly_growth": 0
+                },
+                {
+                    "id": "focus",
+                    "max": 100_000,
+                    "default": 50_000,
+                    "base_monthly_growth": 250_000
+                }
+            ],
+            "interactions": [
+                {
+                    "id": "spend_authority",
+                    "cost_type": "authority",
+                    "cost": 10_000,
+                    "cooldown_years": 5,
+                    "cooldown_token": "shared_focus",
+                    "trigger": {"always": true},
+                    "effect": [{"add_stability": 1}]
+                },
+                {
+                    "id": "free_action",
+                    "cooldown_years": 0,
+                    "trigger": {"always": true},
+                    "effect": [{"add_stability": 1}]
+                }
+            ]
+        }))
+        .unwrap(),
+    );
+    rules
 }
 
 fn government_sync_world() -> (World, GameDate) {
+    government_sync_world_with(&[])
+}
+
+fn government_sync_world_with(
+    states: &[(&str, augustus_core::GovernmentMechanicState)],
+) -> (World, GameDate) {
     use augustus_core::{
         GovernmentHistory, GovernmentProgressRules, GovernmentPublic, SAVE_SCHEMA_VERSION,
         SaveCodec, SaveEnvelope, SavedGame, Simulation,
@@ -2931,6 +2980,15 @@ fn government_sync_world() -> (World, GameDate) {
             "remainder": 111
         }
     });
+    for (tag, state) in states {
+        let country = value["game"]["countries"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|country| country["tag"].as_str() == Some(*tag))
+            .unwrap();
+        country["government_mechanics"] = json!(state);
+    }
     let envelope = SaveCodec::decode_json(&serde_json::to_vec(&value).unwrap()).unwrap();
     let world = envelope.game.restore(&base).unwrap().world;
     assert_eq!(
@@ -2968,7 +3026,7 @@ fn sight(states: &[(u32, u8)]) -> Vec<u8> {
 #[test]
 fn government_public_and_private_fields_follow_seat_visibility() {
     use augustus_core::{
-        GovernmentHistory, GovernmentPublic, SightDelta,
+        GovernmentHistory, GovernmentMechanicState, GovernmentPublic, SightDelta,
         sync::{CountryOwnPatch, CountryPublicPatch},
     };
     use augustus_net::v4::codec;
@@ -2993,6 +3051,15 @@ fn government_public_and_private_fields_follow_seat_visibility() {
             .unwrap()
             .reform_progress_milli,
         Some(100_000)
+    );
+    assert_eq!(
+        fra_decoded
+            .initial
+            .own
+            .as_ref()
+            .unwrap()
+            .government_mechanics,
+        Some(GovernmentMechanicState::default())
     );
     assert_eq!(
         fra_decoded.initial.lists.own_government_history,
@@ -3511,4 +3578,2045 @@ fn government_reform_delta_is_private_and_coalesces_without_double_progress() {
     let before = cross.delta.clone();
     cross.merge(eng_wire.clone());
     assert_eq!(cross.delta, before);
+}
+
+fn sync_mechanic_state(
+    serial: u64,
+    value_milli: i64,
+    remainder_micro: i16,
+    frozen: bool,
+    cooldown: Option<GameDate>,
+) -> augustus_core::GovernmentMechanicState {
+    let mut state = augustus_core::GovernmentMechanicState::default();
+    if value_milli != 0 || remainder_micro != 0 || frozen {
+        state.powers.insert(
+            "crown_mechanics".into(),
+            BTreeMap::from([(
+                "authority".into(),
+                augustus_core::PowerBalance::new(value_milli, remainder_micro, frozen),
+            )]),
+        );
+    }
+    if let Some(ready_on) = cooldown {
+        state.cooldowns.insert("shared_focus".into(), ready_on);
+    }
+    state.interaction_serial = serial;
+    state
+}
+
+fn fra_mechanic_state(date: GameDate) -> augustus_core::GovernmentMechanicState {
+    let mut state = sync_mechanic_state(
+        7,
+        12_345,
+        500,
+        false,
+        Some(date.checked_add_months(12).unwrap()),
+    );
+    state
+        .powers
+        .get_mut("crown_mechanics")
+        .unwrap()
+        .insert("focus".into(), augustus_core::PowerBalance::new(0, 0, true));
+    state
+}
+
+#[test]
+fn mechanic_state_baselines_follow_seat_visibility_and_redact_foreign_balances() {
+    use augustus_net::v4::codec;
+    let date = GameDate::new(1444, 11, 11).unwrap();
+    let fra_state = fra_mechanic_state(date);
+    let eng_state = sync_mechanic_state(3, 7_777, 100, false, None);
+    let (base, date) =
+        government_sync_world_with(&[("FRA", fra_state.clone()), ("ENG", eng_state.clone())]);
+    assert_eq!(
+        base.country("FRA").unwrap().government_mechanics(),
+        &fra_state
+    );
+    assert_eq!(
+        base.country("ENG").unwrap().government_mechanics(),
+        &eng_state
+    );
+    let dict = WireDictionary::new(&base).unwrap();
+    let fra_sight = sight(&[(1, 2), (2, 2), (3, 2), (4, 0)]);
+    let all_sight = vec![2; 7];
+
+    // 本国席位：只收到本国私有行；未知的 ENG 连公开层也不出现。
+    let (fra_baseline, mut fra_cursor) = base.extract_seat_baseline(
+        SeatSyncTarget::Country("FRA".into()),
+        &fra_sight,
+        frame(date),
+    );
+    let fra_wire = codec::decode_baseline(
+        &dict,
+        &codec::encode_baseline(&dict, &fra_baseline).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        fra_wire.initial.own.as_ref().unwrap().government_mechanics,
+        Some(fra_state.clone())
+    );
+    assert!(fra_wire.initial.countries["FRA"].government.is_some());
+    assert!(!fra_wire.initial.countries.contains_key("ENG"));
+    assert_eq!(
+        fra_wire.initial.lists.own_government_history,
+        Some(base.government_history("FRA").cloned())
+    );
+    let mut fra_shadow = base.clone();
+    fra_shadow
+        .apply_authoritative_baseline(&base, &fra_wire)
+        .unwrap();
+    assert_eq!(
+        fra_shadow.country("FRA").unwrap().government_mechanics(),
+        &fra_state
+    );
+    assert!(
+        fra_shadow
+            .country("ENG")
+            .unwrap()
+            .government_mechanics()
+            .is_empty()
+    );
+    assert!(fra_shadow.country("ENG").unwrap().government.is_none());
+
+    // 另一已知席位：公开政府可见，但私有余额、冻结与序号不进入该席位影子。
+    let (eng_baseline, _eng_cursor) = base.extract_seat_baseline(
+        SeatSyncTarget::Country("ENG".into()),
+        &all_sight,
+        frame(date),
+    );
+    let eng_wire = codec::decode_baseline(
+        &dict,
+        &codec::encode_baseline(&dict, &eng_baseline).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        eng_wire.initial.own.as_ref().unwrap().government_mechanics,
+        Some(eng_state.clone())
+    );
+    assert!(eng_wire.initial.countries["FRA"].government.is_some());
+    assert!(eng_wire.initial.countries["ENG"].government.is_some());
+    let mut eng_shadow = base.clone();
+    eng_shadow
+        .apply_authoritative_baseline(&base, &eng_wire)
+        .unwrap();
+    assert_eq!(
+        eng_shadow.country("ENG").unwrap().government_mechanics(),
+        &eng_state
+    );
+    assert!(
+        eng_shadow
+            .country("FRA")
+            .unwrap()
+            .government_mechanics()
+            .is_empty()
+    );
+    assert!(eng_shadow.government_history("FRA").is_none());
+
+    // 聚焦观察者只读拿到焦点国私有行；已知他国公开层可见但无私有副本。
+    let (focus_baseline, _focus_cursor) = base.extract_seat_baseline(
+        SeatSyncTarget::Observer {
+            focus: Some("FRA".into()),
+        },
+        &all_sight,
+        frame(date),
+    );
+    let focus_wire = codec::decode_baseline(
+        &dict,
+        &codec::encode_baseline(&dict, &focus_baseline).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        focus_wire
+            .initial
+            .own
+            .as_ref()
+            .unwrap()
+            .government_mechanics,
+        Some(fra_state.clone())
+    );
+    assert!(focus_wire.initial.countries["ENG"].government.is_some());
+    let mut focus_shadow = base.clone();
+    focus_shadow
+        .apply_authoritative_baseline(&base, &focus_wire)
+        .unwrap();
+    assert_eq!(
+        focus_shadow.country("FRA").unwrap().government_mechanics(),
+        &fra_state
+    );
+    assert!(
+        focus_shadow
+            .country("ENG")
+            .unwrap()
+            .government_mechanics()
+            .is_empty()
+    );
+    assert!(focus_shadow.government_history("ENG").is_none());
+
+    // 无焦点观察者没有私有行；热基线清空旧影子中的私有余额。
+    let (observer_baseline, _observer_cursor) = base.extract_seat_baseline(
+        SeatSyncTarget::Observer { focus: None },
+        &all_sight,
+        frame(date),
+    );
+    let observer_wire = codec::decode_baseline(
+        &dict,
+        &codec::encode_baseline(&dict, &observer_baseline).unwrap(),
+    )
+    .unwrap();
+    assert!(observer_wire.initial.own.is_none());
+    assert!(observer_wire.initial.lists.own_government_history.is_none());
+    assert!(observer_wire.initial.countries["FRA"].government.is_some());
+    assert!(observer_wire.initial.countries["ENG"].government.is_some());
+    let mut observer_shadow = base.clone();
+    observer_shadow
+        .apply_authoritative_baseline(&base, &observer_wire)
+        .unwrap();
+    for tag in ["FRA", "ENG"] {
+        assert!(
+            observer_shadow
+                .country(tag)
+                .unwrap()
+                .government_mechanics()
+                .is_empty(),
+            "observer leaked {tag} private mechanics"
+        );
+        assert!(observer_shadow.government_history(tag).is_none());
+    }
+
+    // 席位内发现/遗忘/重发现不带走私有行。
+    let reveal = SightDelta {
+        revision: 2,
+        changes: vec![(4, 2)],
+        discovered: vec![],
+    };
+    let discovery = base.extract_seat_delta(
+        &mut fra_cursor,
+        frame(date),
+        &Default::default(),
+        Some(&reveal),
+    );
+    let discovery_wire =
+        codec::decode_delta(&dict, &codec::encode_delta(&dict, &discovery).unwrap()).unwrap();
+    assert!(discovery_wire.own.is_none());
+    assert!(discovery_wire.countries["ENG"].government.is_some());
+    fra_shadow
+        .apply_authoritative_patch(&base, &discovery_wire)
+        .unwrap();
+    assert!(
+        fra_shadow
+            .country("ENG")
+            .unwrap()
+            .government_mechanics()
+            .is_empty()
+    );
+    assert!(fra_shadow.government_history("ENG").is_none());
+
+    let loss = SightDelta {
+        revision: 3,
+        changes: vec![(4, 0)],
+        discovered: vec![],
+    };
+    let lost = base.extract_seat_delta(
+        &mut fra_cursor,
+        frame(date),
+        &Default::default(),
+        Some(&loss),
+    );
+    assert!(lost.forgotten.contains("ENG"));
+    let lost_wire =
+        codec::decode_delta(&dict, &codec::encode_delta(&dict, &lost).unwrap()).unwrap();
+    fra_shadow
+        .apply_authoritative_patch(&base, &lost_wire)
+        .unwrap();
+    assert!(fra_shadow.country("ENG").unwrap().government.is_none());
+    assert!(
+        fra_shadow
+            .country("ENG")
+            .unwrap()
+            .government_mechanics()
+            .is_empty()
+    );
+    assert!(fra_shadow.government_history("ENG").is_none());
+    assert_eq!(
+        fra_shadow.country("FRA").unwrap().government_mechanics(),
+        &fra_state
+    );
+
+    let regain = SightDelta {
+        revision: 4,
+        changes: vec![(4, 2)],
+        discovered: vec![],
+    };
+    let regained = base.extract_seat_delta(
+        &mut fra_cursor,
+        frame(date),
+        &Default::default(),
+        Some(&regain),
+    );
+    assert!(regained.countries["ENG"].government.is_some());
+    let regained_wire =
+        codec::decode_delta(&dict, &codec::encode_delta(&dict, &regained).unwrap()).unwrap();
+    assert!(regained_wire.own.is_none());
+    fra_shadow
+        .apply_authoritative_patch(&base, &regained_wire)
+        .unwrap();
+    assert!(fra_shadow.country("ENG").unwrap().government.is_some());
+    assert!(
+        fra_shadow
+            .country("ENG")
+            .unwrap()
+            .government_mechanics()
+            .is_empty()
+    );
+
+    // 换席后旧私有行清空，新席拿到自己的行；绑定旧目标的补丁被拒绝。
+    fra_shadow
+        .apply_authoritative_baseline(&base, &eng_wire)
+        .unwrap();
+    assert_eq!(
+        fra_shadow.country("ENG").unwrap().government_mechanics(),
+        &eng_state
+    );
+    assert!(
+        fra_shadow
+            .country("FRA")
+            .unwrap()
+            .government_mechanics()
+            .is_empty()
+    );
+    assert!(fra_shadow.government_history("FRA").is_none());
+    let revision = fra_shadow.change_log().revision;
+    assert!(
+        fra_shadow
+            .apply_authoritative_patch(&base, &fra_baseline.initial)
+            .is_err()
+    );
+    assert_eq!(fra_shadow.change_log().revision, revision);
+    assert_eq!(
+        fra_shadow.country("ENG").unwrap().government_mechanics(),
+        &eng_state
+    );
+}
+
+#[test]
+fn mechanic_state_patches_enforce_authorization_and_serial_monotonicity() {
+    use augustus_core::{
+        DynamicCountryKind, DynamicCountryMeta, EventKind, GovernmentPublic, SimulationEvent,
+        sync::{CountryOwnPatch, CountryPublicPatch, ProvinceSyncPatch},
+    };
+    use augustus_net::v4::codec;
+    let date = GameDate::new(1444, 11, 11).unwrap();
+    let fra_state = fra_mechanic_state(date);
+    let eng_state = sync_mechanic_state(3, 7_777, 100, false, None);
+    let (base, date) =
+        government_sync_world_with(&[("FRA", fra_state.clone()), ("ENG", eng_state.clone())]);
+    let dict = WireDictionary::new(&base).unwrap();
+    let all_sight = vec![2; 7];
+    let (fra_baseline, mut fra_cursor) = base.extract_seat_baseline(
+        SeatSyncTarget::Country("FRA".into()),
+        &all_sight,
+        frame(date),
+    );
+    let mut fra_shadow = base.clone();
+    fra_shadow
+        .apply_authoritative_baseline(&base, &fra_baseline)
+        .unwrap();
+    assert_eq!(
+        fra_shadow.country("FRA").unwrap().government_mechanics(),
+        &fra_state
+    );
+
+    // 基线必须携带本国私有行；缺失时拒绝且不影响影子与 revision。
+    let mut missing_baseline = fra_baseline.clone();
+    missing_baseline
+        .initial
+        .own
+        .as_mut()
+        .unwrap()
+        .government_mechanics = None;
+    let mut untouched = base.clone();
+    let revision = untouched.change_log().revision;
+    assert!(
+        untouched
+            .apply_authoritative_baseline(&base, &missing_baseline)
+            .is_err()
+    );
+    assert_eq!(untouched.change_log().revision, revision);
+    assert_eq!(
+        untouched.country("FRA").unwrap().government_mechanics(),
+        &fra_state
+    );
+
+    // 一帧内合法变更：余额、冻结、冷却与序号整体替换。
+    let changed_state = sync_mechanic_state(
+        8,
+        6_000,
+        250,
+        true,
+        Some(date.checked_add_months(24).unwrap()),
+    );
+    let (changed_world, _) =
+        government_sync_world_with(&[("FRA", changed_state.clone()), ("ENG", eng_state.clone())]);
+    let changed_delta =
+        changed_world.extract_seat_delta(&mut fra_cursor, frame(date), &Default::default(), None);
+    assert_eq!(
+        changed_delta.own.as_ref().unwrap().government_mechanics,
+        Some(changed_state.clone())
+    );
+    assert!(
+        changed_delta
+            .countries
+            .values()
+            .all(|patch| patch.government.is_none())
+    );
+    let changed_wire =
+        codec::decode_delta(&dict, &codec::encode_delta(&dict, &changed_delta).unwrap()).unwrap();
+    fra_shadow.take_change_log();
+    fra_shadow
+        .apply_authoritative_patch(&base, &changed_wire)
+        .unwrap();
+    assert_eq!(
+        fra_shadow.country("FRA").unwrap().government_mechanics(),
+        &changed_state
+    );
+    let domains = fra_shadow.take_change_log().domains;
+    assert!(domains.contains(
+        DirtyDomains::GOVERNMENT_MECHANICS | DirtyDomains::SCRIPT | DirtyDomains::MODIFIERS
+    ));
+    assert!(
+        !domains.contains(DirtyDomains::GOVERNMENT),
+        "private mechanics must not mark A government domain"
+    );
+
+    // 序号倒退：拒绝且影子、revision 不变。
+    let mut regressed = changed_wire.clone();
+    regressed
+        .own
+        .as_mut()
+        .unwrap()
+        .government_mechanics
+        .as_mut()
+        .unwrap()
+        .interaction_serial = 6;
+    let revision = fra_shadow.change_log().revision;
+    assert!(
+        fra_shadow
+            .apply_authoritative_patch(&base, &regressed)
+            .is_err()
+    );
+    assert_eq!(fra_shadow.change_log().revision, revision);
+    assert_eq!(
+        fra_shadow.country("FRA").unwrap().government_mechanics(),
+        &changed_state
+    );
+
+    // 非法状态（未知机制）：解码可过但校验拒绝。
+    let mut invalid = changed_wire.clone();
+    {
+        let state = invalid
+            .own
+            .as_mut()
+            .unwrap()
+            .government_mechanics
+            .as_mut()
+            .unwrap();
+        state.interaction_serial = 9;
+        state.powers.insert(
+            "ghost_mechanics".into(),
+            BTreeMap::from([(
+                "authority".into(),
+                augustus_core::PowerBalance::new(1, 0, false),
+            )]),
+        );
+    }
+    assert!(
+        fra_shadow
+            .apply_authoritative_patch(&base, &invalid)
+            .is_err()
+    );
+    assert_eq!(fra_shadow.change_log().revision, revision);
+
+    // 遗忘冲突：本国不得出现在遗忘集。
+    let mut forgotten_conflict = changed_wire.clone();
+    forgotten_conflict.forgotten.insert("FRA".into());
+    assert!(
+        fra_shadow
+            .apply_authoritative_patch(&base, &forgotten_conflict)
+            .is_err()
+    );
+    assert_eq!(fra_shadow.change_log().revision, revision);
+
+    // 非本国私有动作事件：拒绝；同一状态换成本国事件可应用。
+    let mut foreign_event = changed_wire.clone();
+    foreign_event.events = vec![SimulationEvent {
+        seq: 1,
+        date,
+        kind: EventKind::GovernmentReformChanged {
+            country: "ENG".into(),
+            tier_id: "council".into(),
+            previous: None,
+            current: Some("gamma_reform".into()),
+        },
+    }];
+    assert!(
+        fra_shadow
+            .apply_authoritative_patch(&base, &foreign_event)
+            .is_err()
+    );
+    assert_eq!(fra_shadow.change_log().revision, revision);
+    let mut own_event = changed_wire.clone();
+    own_event.events = vec![SimulationEvent {
+        seq: 1,
+        date,
+        kind: EventKind::GovernmentReformChanged {
+            country: "FRA".into(),
+            tier_id: "council".into(),
+            previous: None,
+            current: Some("gamma_reform".into()),
+        },
+    }];
+    {
+        let state = own_event
+            .own
+            .as_mut()
+            .unwrap()
+            .government_mechanics
+            .as_mut()
+            .unwrap();
+        state.interaction_serial = 9;
+        state
+            .powers
+            .get_mut("crown_mechanics")
+            .unwrap()
+            .get_mut("authority")
+            .unwrap()
+            .value_milli = 5_000;
+    }
+    fra_shadow
+        .apply_authoritative_patch(&base, &own_event)
+        .unwrap();
+    assert_eq!(
+        fra_shadow
+            .country("FRA")
+            .unwrap()
+            .government_mechanics()
+            .power("crown_mechanics", "authority")
+            .unwrap()
+            .value_milli,
+        5_000
+    );
+
+    // 无 own 目标携带私有补丁被拒绝。
+    let (observer_baseline, _) = base.extract_seat_baseline(
+        SeatSyncTarget::Observer { focus: None },
+        &all_sight,
+        frame(date),
+    );
+    let observer_wire = codec::decode_baseline(
+        &dict,
+        &codec::encode_baseline(&dict, &observer_baseline).unwrap(),
+    )
+    .unwrap();
+    let mut observer_shadow = base.clone();
+    observer_shadow
+        .apply_authoritative_baseline(&base, &observer_wire)
+        .unwrap();
+    let mut bad_observer = observer_wire.initial.clone();
+    bad_observer.own = Some(CountryOwnPatch {
+        government_mechanics: Some(changed_state.clone()),
+        ..Default::default()
+    });
+    let revision = observer_shadow.change_log().revision;
+    assert!(
+        observer_shadow
+            .apply_authoritative_patch(&base, &bad_observer)
+            .is_err()
+    );
+    assert_eq!(observer_shadow.change_log().revision, revision);
+    assert!(
+        observer_shadow
+            .country("FRA")
+            .unwrap()
+            .government_mechanics()
+            .is_empty()
+    );
+
+    // 跳号合批 + 动态国家同帧登记：本国拿到最新私有行，新国家没有私有副本。
+    let final_state = sync_mechanic_state(12, 2_000, 500, false, None);
+    let (final_world, _) =
+        government_sync_world_with(&[("FRA", final_state.clone()), ("ENG", eng_state.clone())]);
+    let mut final_delta =
+        final_world.extract_seat_delta(&mut fra_cursor, frame(date), &Default::default(), None);
+    final_delta.lists.dynamic_countries = Some(BTreeMap::from([(
+        "C00".into(),
+        DynamicCountryMeta {
+            kind: DynamicCountryKind::ColonialNation,
+            parent_tag: "ENG".into(),
+            colonial_region: "region_c00".into(),
+            color_rgb: [1, 2, 3],
+            name_key: "name_c00".into(),
+            founded_on: date,
+        },
+    )]));
+    final_delta.countries.insert(
+        "C00".into(),
+        CountryPublicPatch {
+            capital: Some(Some(6)),
+            absolutism_milli: Some(0),
+            government: Some(Some(GovernmentPublic {
+                kind: "monarchy".into(),
+                base_rank: 2,
+                slots: vec![Some("alpha_reform".into()), None],
+                legacy: None,
+            })),
+            ..Default::default()
+        },
+    );
+    final_delta.provinces.insert(
+        6,
+        ProvinceSyncPatch {
+            owner: Some(Some("C00".into())),
+            controller: Some(Some("C00".into())),
+            ..Default::default()
+        },
+    );
+    let final_wire =
+        codec::decode_delta(&dict, &codec::encode_delta(&dict, &final_delta).unwrap()).unwrap();
+    fra_shadow
+        .apply_authoritative_patch(&base, &final_wire)
+        .unwrap();
+    assert_eq!(
+        fra_shadow.country("FRA").unwrap().government_mechanics(),
+        &final_state
+    );
+    assert_eq!(
+        fra_shadow.country("C00").unwrap().government,
+        Some(GovernmentPublic {
+            kind: "monarchy".into(),
+            base_rank: 2,
+            slots: vec![Some("alpha_reform".into()), None],
+            legacy: None,
+        })
+    );
+    assert!(
+        fra_shadow
+            .country("C00")
+            .unwrap()
+            .government_mechanics()
+            .is_empty()
+    );
+    assert!(fra_shadow.government_history("C00").is_none());
+}
+
+#[test]
+fn legacy_protocol_versions_are_rejected_by_room_handshake() {
+    use augustus_net::v4::wire::Versions;
+    let opening = OpeningWorld::load(ROOT).unwrap();
+    let first = scenario(&opening, "MINI_OPENING");
+    let handshake = |versions: Versions| {
+        let lobby = Lobby::new(
+            first.clone(),
+            Capacity::default(),
+            "Host".into(),
+            "Mini".into(),
+        )
+        .unwrap();
+        let mut room =
+            AuthorityRoom::new(lobby, opening.state(), None, Default::default()).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = V4Link::new(
+            TcpStream::connect(listener.local_addr().unwrap()).unwrap(),
+            false,
+        )
+        .unwrap();
+        room.attach(V4Link::new(listener.accept().unwrap().0, true).unwrap());
+        client
+            .send(Message::Hello(Hello {
+                versions,
+                nickname: "Guest".into(),
+                role: Role::Human,
+                password: None,
+                admin_password: None,
+                content: first.content.clone(),
+            }))
+            .unwrap();
+        receive(&mut room, &client)
+    };
+    for old in [
+        r#"{"transport":4,"protocol":12,"rules":11,"rng":1,"schema":12}"#,
+        r#"{"transport":4,"protocol":13,"rules":12,"rng":1,"schema":12}"#,
+        r#"{"transport":3,"protocol":13,"rules":12,"rng":1,"schema":13}"#,
+    ] {
+        let versions: Versions = serde_json::from_str(old).unwrap();
+        let Message::Reject(reject) = handshake(versions) else {
+            panic!("legacy versions {old} must be rejected")
+        };
+        assert_eq!(reject.code, "version_mismatch");
+    }
+    // 正对照：当前版本握手成功。
+    assert!(matches!(
+        handshake(Versions::default()),
+        Message::Welcome { .. }
+    ));
+}
+
+#[test]
+fn government_interaction_event_wire_is_own_scoped_and_rejects_leaks() {
+    use augustus_core::{
+        CommandOutcome, DynamicCountryKind, DynamicCountryMeta, EventSink, InteractionExpectation,
+        InteractionPaymentExpectation, PowerChange, SimulationEvent,
+        lockstep::{FrameError, Host, Proposal},
+        sync::{CountryPublicPatch, ProvinceSyncPatch},
+    };
+    use augustus_net::v4::coalesce::{ClientSyncQueue, CoalescedDelta};
+
+    let (opening, date) = government_sync_world();
+    let mut world = opening.clone();
+    world
+        .change_government_power(
+            "FRA",
+            "crown_mechanics",
+            "authority",
+            PowerChange::SetMilli(50_000),
+            date,
+            None,
+            None,
+        )
+        .unwrap();
+    let dict = WireDictionary::new(&world).unwrap();
+    let all_sight = vec![2; 7];
+    let (fra_baseline, mut fra_cursor) = world.extract_seat_baseline(
+        SeatSyncTarget::Country("FRA".into()),
+        &all_sight,
+        frame(date),
+    );
+    let (eng_baseline, mut eng_cursor) = world.extract_seat_baseline(
+        SeatSyncTarget::Country("ENG".into()),
+        &all_sight,
+        frame(date),
+    );
+    let focus_target = SeatSyncTarget::Observer {
+        focus: Some("FRA".into()),
+    };
+    let (focus_baseline, mut focus_cursor) =
+        world.extract_seat_baseline(focus_target, &all_sight, frame(date));
+    let observer_target = SeatSyncTarget::Observer { focus: None };
+    let (observer_baseline, mut observer_cursor) =
+        world.extract_seat_baseline(observer_target, &all_sight, frame(date));
+    let mut fra_shadow = opening.clone();
+    fra_shadow
+        .apply_authoritative_baseline(&opening, &fra_baseline)
+        .unwrap();
+    let mut eng_shadow = opening.clone();
+    eng_shadow
+        .apply_authoritative_baseline(&opening, &eng_baseline)
+        .unwrap();
+    assert!(
+        eng_shadow
+            .country("FRA")
+            .unwrap()
+            .government_mechanics()
+            .is_empty()
+    );
+    let mut focus_shadow = opening.clone();
+    focus_shadow
+        .apply_authoritative_baseline(&opening, &focus_baseline)
+        .unwrap();
+    let mut observer_shadow = opening.clone();
+    observer_shadow
+        .apply_authoritative_baseline(&opening, &observer_baseline)
+        .unwrap();
+
+    let quote = world
+        .quote_government_interaction("FRA", "crown_mechanics", "spend_authority", date, None)
+        .unwrap();
+    assert!(quote.available, "{quote:?}");
+    assert_eq!(quote.cooldown_years, Some(5));
+    let expected = quote.expected.clone().unwrap();
+    assert_eq!(expected.token, "shared_focus");
+    assert_eq!(
+        expected.payment,
+        augustus_core::InteractionPaymentExpectation::Power {
+            power_id: "authority".into(),
+            cost_milli: 10_000,
+            balance_milli: 50_000,
+            remainder_micro: 0,
+        }
+    );
+    world.take_change_log();
+    let mut sink = EventSink::for_commit();
+    let outcome = world
+        .execute_with_events(
+            Command::UseGovernmentInteraction {
+                country: "FRA".into(),
+                mechanic_id: "crown_mechanics".into(),
+                interaction_id: "spend_authority".into(),
+                expected: expected.clone(),
+            },
+            date,
+            Some(&mut sink),
+        )
+        .unwrap();
+    assert_eq!(outcome, CommandOutcome::Applied);
+    assert_eq!(
+        world
+            .country("FRA")
+            .unwrap()
+            .government_mechanics()
+            .interaction_serial,
+        1
+    );
+    assert_eq!(
+        world
+            .country("FRA")
+            .unwrap()
+            .government_mechanics()
+            .power("crown_mechanics", "authority")
+            .unwrap()
+            .value_milli,
+        40_000
+    );
+    let ready_on = date.checked_add_months(60).unwrap();
+    assert_eq!(
+        world
+            .country("FRA")
+            .unwrap()
+            .government_mechanics()
+            .cooldown("shared_focus"),
+        Some(ready_on)
+    );
+    let events: Vec<SimulationEvent> = sink.drain().collect();
+    assert_eq!(
+        events,
+        vec![SimulationEvent {
+            seq: 1,
+            date,
+            kind: EventKind::GovernmentInteractionUsed {
+                country: "FRA".into(),
+                mechanic_id: "crown_mechanics".into(),
+                interaction_id: "spend_authority".into(),
+            },
+        }]
+    );
+    // 同一报价重复提交被序号与余额快照拒绝，不再次发事件或改状态。
+    let revision = world.change_log().revision;
+    let duplicate = world
+        .execute_with_events(
+            Command::UseGovernmentInteraction {
+                country: "FRA".into(),
+                mechanic_id: "crown_mechanics".into(),
+                interaction_id: "spend_authority".into(),
+                expected,
+            },
+            date,
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(duplicate.error_code(), "mechanic.stale_quote");
+    assert_eq!(world.change_log().revision, revision);
+    assert_eq!(
+        world
+            .country("FRA")
+            .unwrap()
+            .government_mechanics()
+            .power("crown_mechanics", "authority")
+            .unwrap()
+            .value_milli,
+        40_000
+    );
+    // 席位绑定与实际控制国在接收侧拒绝跨国、错对端与无席位观察者提交。
+    let bogus = InteractionExpectation {
+        government_kind: "monarchy".into(),
+        serial: 1,
+        payment: InteractionPaymentExpectation::None,
+        token: "shared_focus".into(),
+        ready_on: None,
+        cooldown_years: 5,
+    };
+    let mut seat_world = world.clone();
+    let mut host = Host::local(&mut seat_world, 1, Some("FRA")).unwrap();
+    let cross_country = host
+        .submit(
+            1,
+            Proposal {
+                generation: 1,
+                seat: 1,
+                sequence: 1,
+                command: Command::UseGovernmentInteraction {
+                    country: "ENG".into(),
+                    mechanic_id: "crown_mechanics".into(),
+                    interaction_id: "spend_authority".into(),
+                    expected: bogus.clone(),
+                },
+            },
+        )
+        .unwrap_err();
+    assert!(matches!(cross_country, FrameError::Actor(1)));
+    let wrong_peer = host
+        .submit(
+            2,
+            Proposal {
+                generation: 1,
+                seat: 1,
+                sequence: 1,
+                command: Command::UseGovernmentInteraction {
+                    country: "FRA".into(),
+                    mechanic_id: "crown_mechanics".into(),
+                    interaction_id: "spend_authority".into(),
+                    expected: bogus.clone(),
+                },
+            },
+        )
+        .unwrap_err();
+    assert!(matches!(wrong_peer, FrameError::Peer(1)));
+    assert_eq!(
+        host.submit(
+            1,
+            Proposal {
+                generation: 1,
+                seat: 1,
+                sequence: 1,
+                command: Command::UseGovernmentInteraction {
+                    country: "FRA".into(),
+                    mechanic_id: "crown_mechanics".into(),
+                    interaction_id: "spend_authority".into(),
+                    expected: bogus.clone(),
+                },
+            },
+        )
+        .unwrap(),
+        1
+    );
+    let mut observer_world = world.clone();
+    let mut observer_host = Host::local(&mut observer_world, 1, None).unwrap();
+    let seatless = observer_host
+        .submit(
+            1,
+            Proposal {
+                generation: 1,
+                seat: 1,
+                sequence: 1,
+                command: Command::UseGovernmentInteraction {
+                    country: "FRA".into(),
+                    mechanic_id: "crown_mechanics".into(),
+                    interaction_id: "spend_authority".into(),
+                    expected: bogus,
+                },
+            },
+        )
+        .unwrap_err();
+    assert!(matches!(seatless, FrameError::UnknownSeat(1)));
+
+    let log = world.take_change_log();
+    let with_events = || SeatFrame {
+        date,
+        humans: &["FRA", "ENG"],
+        events: &events,
+    };
+    let fra_delta = world.extract_seat_delta(&mut fra_cursor, with_events(), &log, None);
+    let fra_wire =
+        codec::decode_delta(&dict, &codec::encode_delta(&dict, &fra_delta).unwrap()).unwrap();
+    assert_eq!(fra_wire.events, events);
+    assert_eq!(
+        fra_wire.events[0].kind,
+        EventKind::GovernmentInteractionUsed {
+            country: "FRA".into(),
+            mechanic_id: "crown_mechanics".into(),
+            interaction_id: "spend_authority".into(),
+        }
+    );
+    assert_eq!(
+        fra_wire
+            .own
+            .as_ref()
+            .unwrap()
+            .government_mechanics
+            .as_ref()
+            .unwrap(),
+        world.country("FRA").unwrap().government_mechanics()
+    );
+    fra_shadow
+        .apply_authoritative_patch(&opening, &fra_wire)
+        .unwrap();
+    assert_eq!(
+        fra_shadow.country("FRA").unwrap().government_mechanics(),
+        world.country("FRA").unwrap().government_mechanics()
+    );
+
+    // 聚焦观察者（只读）同样只收到本国事件与私有行。
+    let focus_delta = world.extract_seat_delta(&mut focus_cursor, with_events(), &log, None);
+    let focus_wire =
+        codec::decode_delta(&dict, &codec::encode_delta(&dict, &focus_delta).unwrap()).unwrap();
+    assert_eq!(focus_wire.events, events);
+    assert!(focus_wire.own.is_some());
+    focus_shadow
+        .apply_authoritative_patch(&opening, &focus_wire)
+        .unwrap();
+    assert_eq!(
+        focus_shadow
+            .country("FRA")
+            .unwrap()
+            .government_mechanics()
+            .interaction_serial,
+        1
+    );
+
+    // 另一已知国家席位与无焦点观察者都收不到本国事件或私有账本。
+    let eng_delta = world.extract_seat_delta(&mut eng_cursor, with_events(), &log, None);
+    let eng_wire =
+        codec::decode_delta(&dict, &codec::encode_delta(&dict, &eng_delta).unwrap()).unwrap();
+    assert!(eng_wire.events.is_empty());
+    assert!(eng_wire.own.is_none());
+    let observer_delta = world.extract_seat_delta(&mut observer_cursor, with_events(), &log, None);
+    let observer_wire =
+        codec::decode_delta(&dict, &codec::encode_delta(&dict, &observer_delta).unwrap()).unwrap();
+    assert!(observer_wire.events.is_empty());
+    assert!(observer_wire.own.is_none());
+
+    // 向非本国席位注入本国事件：整笔拒绝且影子、revision 不变，随后好补丁仍可应用。
+    let revision = eng_shadow.change_log().revision;
+    let mut eng_leak = eng_wire.clone();
+    eng_leak.events = events.clone();
+    assert!(
+        eng_shadow
+            .apply_authoritative_patch(&opening, &eng_leak)
+            .is_err()
+    );
+    assert_eq!(eng_shadow.change_log().revision, revision);
+    assert!(
+        eng_shadow
+            .country("FRA")
+            .unwrap()
+            .government_mechanics()
+            .is_empty()
+    );
+    eng_shadow
+        .apply_authoritative_patch(&opening, &eng_wire)
+        .unwrap();
+    assert!(
+        eng_shadow
+            .country("FRA")
+            .unwrap()
+            .government_mechanics()
+            .is_empty()
+    );
+    assert!(
+        eng_shadow
+            .country("ENG")
+            .unwrap()
+            .government_mechanics()
+            .is_empty()
+    );
+    let revision = observer_shadow.change_log().revision;
+    let mut observer_leak = observer_wire.clone();
+    observer_leak.events = events.clone();
+    assert!(
+        observer_shadow
+            .apply_authoritative_patch(&opening, &observer_leak)
+            .is_err()
+    );
+    assert_eq!(observer_shadow.change_log().revision, revision);
+    observer_shadow
+        .apply_authoritative_patch(&opening, &observer_wire)
+        .unwrap();
+    assert!(
+        observer_shadow
+            .country("FRA")
+            .unwrap()
+            .government_mechanics()
+            .is_empty()
+    );
+    // 换席目标错配同样拒绝携带本国事件的补丁。
+    let mut wrong_seat = fra_wire.clone();
+    wrong_seat.target = SeatSyncTarget::Country("ENG".into());
+    let revision = eng_shadow.change_log().revision;
+    assert!(
+        eng_shadow
+            .apply_authoritative_patch(&opening, &wrong_seat)
+            .is_err()
+    );
+    assert_eq!(eng_shadow.change_log().revision, revision);
+
+    // 动态国家同帧登记 + 本国事件：事件泄露整笔拒绝；好补丁应用后新国家无私有复制。
+    let mut dynamic_leak = eng_wire.clone();
+    dynamic_leak.lists.dynamic_countries = Some(BTreeMap::from([(
+        "C00".into(),
+        DynamicCountryMeta {
+            kind: DynamicCountryKind::ColonialNation,
+            parent_tag: "ENG".into(),
+            colonial_region: "region_c00".into(),
+            color_rgb: [1, 2, 3],
+            name_key: "name_c00".into(),
+            founded_on: date,
+        },
+    )]));
+    dynamic_leak.countries.insert(
+        "C00".into(),
+        CountryPublicPatch {
+            capital: Some(Some(6)),
+            absolutism_milli: Some(0),
+            government: Some(Some(augustus_core::GovernmentPublic {
+                kind: "monarchy".into(),
+                base_rank: 2,
+                slots: vec![Some("alpha_reform".into()), None],
+                legacy: None,
+            })),
+            ..Default::default()
+        },
+    );
+    dynamic_leak.provinces.insert(
+        6,
+        ProvinceSyncPatch {
+            owner: Some(Some("C00".into())),
+            controller: Some(Some("C00".into())),
+            ..Default::default()
+        },
+    );
+    let mut rejected_dynamic = dynamic_leak.clone();
+    rejected_dynamic.events = events.clone();
+    let revision = eng_shadow.change_log().revision;
+    assert!(
+        eng_shadow
+            .apply_authoritative_patch(&opening, &rejected_dynamic)
+            .is_err()
+    );
+    assert_eq!(eng_shadow.change_log().revision, revision);
+    eng_shadow
+        .apply_authoritative_patch(&opening, &dynamic_leak)
+        .unwrap();
+    assert!(eng_shadow.country("C00").is_some());
+    assert!(
+        eng_shadow
+            .country("C00")
+            .unwrap()
+            .government_mechanics()
+            .is_empty()
+    );
+    assert!(
+        eng_shadow
+            .country("FRA")
+            .unwrap()
+            .government_mechanics()
+            .is_empty()
+    );
+
+    // 合批与续流保留事件 58 的顺序与内容。
+    let mut merged = CoalescedDelta {
+        server_tick: 1,
+        clock: Default::default(),
+        delta: fra_delta.clone(),
+    };
+    let second_event = SimulationEvent {
+        seq: 2,
+        date,
+        kind: EventKind::GovernmentInteractionUsed {
+            country: "FRA".into(),
+            mechanic_id: "crown_mechanics".into(),
+            interaction_id: "free_action".into(),
+        },
+    };
+    let mut second_delta = CoalescedDelta {
+        server_tick: 2,
+        clock: Default::default(),
+        delta: world.extract_seat_delta(&mut fra_cursor, frame(date), &Default::default(), None),
+    };
+    second_delta.delta.events = vec![second_event.clone()];
+    merged.merge(second_delta.delta);
+    assert_eq!(merged.delta.events, vec![events[0].clone(), second_event]);
+
+    // 断线续传事件环按序号重放事件 58，且不会重复返回已确认事件。
+    let mut resume = ClientSyncQueue::default();
+    let mut replayed = vec![SimulationEvent {
+        seq: 0,
+        date,
+        kind: events[0].kind.clone(),
+    }];
+    resume.remember(&mut replayed);
+    assert_eq!(replayed[0].seq, 1);
+    assert_eq!(resume.last_event_seq, 1);
+    let resumed = resume.begin(2, Some(0));
+    assert_eq!(resumed, replayed);
+    assert_eq!(
+        resumed[0].kind,
+        EventKind::GovernmentInteractionUsed {
+            country: "FRA".into(),
+            mechanic_id: "crown_mechanics".into(),
+            interaction_id: "spend_authority".into(),
+        }
+    );
+    assert!(resume.begin(3, Some(1)).is_empty());
+
+    // 坏补丁被拒后好补丁仍可应用；查询只投影本国私有账本，不泄露他国快照。
+    let QueryResponse::GovernmentMechanics(own_view) = fra_shadow.execute_query(
+        &SeatSyncTarget::Country("FRA".into()),
+        &all_sight,
+        LedgerPolicy::Standard,
+        date,
+        &QueryRequest::GovernmentMechanics,
+    ) else {
+        panic!("expected FRA mechanics view");
+    };
+    assert_eq!(own_view.country, "FRA");
+    assert_eq!(own_view.mechanics[0].powers[0].value_milli, Some(40_000));
+    let own_spend = &own_view.mechanics[0].interactions[0];
+    assert_eq!(own_spend.expected.as_ref().unwrap().serial, 1);
+    assert_eq!(own_spend.ready_on, Some(ready_on));
+    assert_eq!(
+        own_spend.block,
+        Some(augustus_core::MechanicBlock::Cooldown)
+    );
+    let QueryResponse::GovernmentMechanics(foreign_shadow_view) = eng_shadow.execute_query(
+        &SeatSyncTarget::Country("FRA".into()),
+        &all_sight,
+        LedgerPolicy::Standard,
+        date,
+        &QueryRequest::GovernmentMechanics,
+    ) else {
+        panic!("expected FRA mechanics view on foreign shadow");
+    };
+    assert_eq!(
+        foreign_shadow_view.mechanics[0].powers[0].value_milli,
+        Some(0)
+    );
+    assert_eq!(
+        foreign_shadow_view.mechanics[0].interactions[0]
+            .expected
+            .as_ref()
+            .unwrap()
+            .serial,
+        0
+    );
+    let QueryResponse::GovernmentMechanics(eng_own_view) = eng_shadow.execute_query(
+        &SeatSyncTarget::Country("ENG".into()),
+        &all_sight,
+        LedgerPolicy::Standard,
+        date,
+        &QueryRequest::GovernmentMechanics,
+    ) else {
+        panic!("expected ENG mechanics view");
+    };
+    assert_eq!(eng_own_view.mechanics[0].powers[0].value_milli, Some(0));
+    assert!(
+        !serde_json::to_string(&*foreign_shadow_view)
+            .unwrap()
+            .contains("40000")
+    );
+    assert!(
+        !serde_json::to_string(&*eng_own_view)
+            .unwrap()
+            .contains("40000")
+    );
+}
+
+#[test]
+fn government_mechanics_query_projects_only_own_private_state() {
+    use augustus_core::{MechanicBlock, SightDelta};
+    let date = GameDate::new(1444, 11, 11).unwrap();
+    let fra_state = fra_mechanic_state(date);
+    let eng_state = sync_mechanic_state(3, 7_777, 100, false, None);
+    let (base, date) =
+        government_sync_world_with(&[("FRA", fra_state.clone()), ("ENG", eng_state.clone())]);
+    let fra_sight = sight(&[(1, 2), (2, 2), (3, 2), (4, 0)]);
+    let all_sight = vec![2; 7];
+    let query = |world: &World, target: SeatSyncTarget, visibility: &[u8], policy: LedgerPolicy| {
+        world.execute_query(
+            &target,
+            visibility,
+            policy,
+            date,
+            &QueryRequest::GovernmentMechanics,
+        )
+    };
+    let fra_target = SeatSyncTarget::Country("FRA".into());
+    let eng_target = SeatSyncTarget::Country("ENG".into());
+    let focus_fra = SeatSyncTarget::Observer {
+        focus: Some("FRA".into()),
+    };
+    let focus_eng = SeatSyncTarget::Observer {
+        focus: Some("ENG".into()),
+    };
+    let observer_none = SeatSyncTarget::Observer { focus: None };
+    let QueryResponse::GovernmentMechanics(fra) = query(
+        &base,
+        fra_target.clone(),
+        &fra_sight,
+        LedgerPolicy::Standard,
+    ) else {
+        panic!("expected FRA mechanics view");
+    };
+    assert_eq!(fra.country, "FRA");
+    assert!(!fra.read_only && fra.can_submit);
+    assert_eq!(fra.mechanics[0].id, "crown_mechanics");
+    assert_eq!(fra.mechanics[0].eligible, Some(true));
+    assert!(fra.mechanics[0].supported);
+    let fra_authority = &fra.mechanics[0].powers[0];
+    assert_eq!(fra_authority.value_milli, Some(12_345));
+    assert_eq!(fra_authority.remainder_micro, Some(500));
+    assert_eq!(fra_authority.frozen, Some(false));
+    let fra_focus = &fra.mechanics[0].powers[1];
+    assert_eq!(fra_focus.value_milli, Some(0));
+    assert_eq!(fra_focus.frozen, Some(true));
+    let fra_spend = &fra.mechanics[0].interactions[0];
+    assert_eq!(fra_spend.block, Some(MechanicBlock::Cooldown));
+    let ready_on = date.checked_add_months(12).unwrap();
+    assert_eq!(fra_spend.ready_on, Some(ready_on));
+    assert_eq!(fra_spend.group_ready_on, Some(ready_on));
+    assert!(!fra_spend.can_submit);
+    let fra_expected = fra_spend.expected.as_ref().unwrap();
+    assert_eq!(fra_expected.serial, 7);
+    assert_eq!(fra_expected.ready_on, Some(ready_on));
+    assert_eq!(
+        fra_expected.payment,
+        augustus_core::InteractionPaymentExpectation::Power {
+            power_id: "authority".into(),
+            cost_milli: 10_000,
+            balance_milli: 12_345,
+            remainder_micro: 500,
+        }
+    );
+    let fra_free = &fra.mechanics[0].interactions[1];
+    assert!(fra_free.available && fra_free.can_submit);
+    assert_eq!(fra_free.expected.as_ref().unwrap().serial, 7);
+    let fra_json = serde_json::to_string(&*fra).unwrap();
+    assert!(!fra_json.contains("7777"));
+    assert!(!fra_json.contains("ENG"));
+    // 受限账本不削弱本国私有视图，但同样不泄露他国。
+    let QueryResponse::GovernmentMechanics(fra_limited) =
+        query(&base, fra_target.clone(), &fra_sight, LedgerPolicy::Limited)
+    else {
+        panic!("expected limited FRA view");
+    };
+    assert_eq!(*fra_limited, *fra);
+
+    // 另一席位只看到自己的私有余额、序号与冷却。
+    let QueryResponse::GovernmentMechanics(eng) = query(
+        &base,
+        eng_target.clone(),
+        &all_sight,
+        LedgerPolicy::Standard,
+    ) else {
+        panic!("expected ENG mechanics view");
+    };
+    assert_eq!(eng.country, "ENG");
+    let eng_authority = &eng.mechanics[0].powers[0];
+    assert_eq!(eng_authority.value_milli, Some(7_777));
+    assert_eq!(eng_authority.remainder_micro, Some(100));
+    let eng_spend = &eng.mechanics[0].interactions[0];
+    assert_eq!(eng_spend.ready_on, None);
+    assert_eq!(eng_spend.block, Some(MechanicBlock::InsufficientPower));
+    assert_eq!(eng_spend.affordable, Some(false));
+    assert_eq!(eng_spend.expected.as_ref().unwrap().serial, 3);
+    assert_eq!(
+        eng_spend.expected.as_ref().unwrap().payment,
+        augustus_core::InteractionPaymentExpectation::Power {
+            power_id: "authority".into(),
+            cost_milli: 10_000,
+            balance_milli: 7_777,
+            remainder_micro: 100,
+        }
+    );
+    let eng_json = serde_json::to_string(&*eng).unwrap();
+    assert!(!eng_json.contains("12345"));
+    assert!(!eng_json.contains("FRA"));
+
+    // 聚焦观察者只读可读报价，但 can_submit=false；他国/无焦点/未知焦点不可见。
+    let QueryResponse::GovernmentMechanics(focus_fra_view) =
+        query(&base, focus_fra.clone(), &all_sight, LedgerPolicy::Standard)
+    else {
+        panic!("expected focused observer view");
+    };
+    assert_eq!(focus_fra_view.country, "FRA");
+    assert!(focus_fra_view.read_only);
+    assert!(!focus_fra_view.can_submit);
+    assert_eq!(focus_fra_view.mechanics.len(), fra.mechanics.len());
+    assert_eq!(
+        focus_fra_view.mechanics[0].interactions[0].quote,
+        fra.mechanics[0].interactions[0].quote
+    );
+    for interaction in &focus_fra_view.mechanics[0].interactions {
+        assert!(!interaction.can_submit);
+    }
+    assert!(
+        !serde_json::to_string(&*focus_fra_view)
+            .unwrap()
+            .contains("7777")
+    );
+    let QueryResponse::GovernmentMechanics(focus_eng_view) =
+        query(&base, focus_eng, &all_sight, LedgerPolicy::Standard)
+    else {
+        panic!("expected focused ENG observer view");
+    };
+    assert_eq!(focus_eng_view.country, "ENG");
+    assert!(focus_eng_view.read_only);
+    assert_eq!(
+        focus_eng_view.mechanics[0].powers[0].value_milli,
+        Some(7_777)
+    );
+    assert!(
+        !serde_json::to_string(&*focus_eng_view)
+            .unwrap()
+            .contains("12345")
+    );
+    assert_eq!(
+        query(
+            &base,
+            observer_none.clone(),
+            &all_sight,
+            LedgerPolicy::Standard
+        ),
+        QueryResponse::Error(QueryError::NoCountry)
+    );
+    assert_eq!(
+        query(
+            &base,
+            SeatSyncTarget::Observer {
+                focus: Some("ZZZ".into())
+            },
+            &all_sight,
+            LedgerPolicy::Standard
+        ),
+        QueryResponse::Error(QueryError::NoCountry)
+    );
+
+    // Route A 影子：本国基线带私有行；他国席位基线不含本国私有行；换席清空旧私有行。
+    let (fra_baseline, mut fra_cursor) =
+        base.extract_seat_baseline(fra_target.clone(), &all_sight, frame(date));
+    let mut fra_shadow = base.clone();
+    fra_shadow
+        .apply_authoritative_baseline(&base, &fra_baseline)
+        .unwrap();
+    let QueryResponse::GovernmentMechanics(shadow_fra) = query(
+        &fra_shadow,
+        fra_target.clone(),
+        &all_sight,
+        LedgerPolicy::Standard,
+    ) else {
+        panic!("expected shadow FRA view");
+    };
+    assert_eq!(shadow_fra, fra);
+    let QueryResponse::GovernmentMechanics(shadow_focus) =
+        query(&fra_shadow, focus_fra, &all_sight, LedgerPolicy::Standard)
+    else {
+        panic!("expected shadow focused observer view");
+    };
+    assert!(shadow_focus.read_only && !shadow_focus.can_submit);
+    assert_eq!(
+        shadow_focus.mechanics[0].powers[0].value_milli,
+        Some(12_345)
+    );
+
+    let (eng_baseline, _eng_cursor) =
+        base.extract_seat_baseline(eng_target.clone(), &all_sight, frame(date));
+    let mut eng_shadow = base.clone();
+    eng_shadow
+        .apply_authoritative_baseline(&base, &eng_baseline)
+        .unwrap();
+    let QueryResponse::GovernmentMechanics(shadow_foreign_fra) = query(
+        &eng_shadow,
+        fra_target.clone(),
+        &all_sight,
+        LedgerPolicy::Standard,
+    ) else {
+        panic!("expected foreign-seat shadow FRA view");
+    };
+    assert_eq!(
+        shadow_foreign_fra.mechanics[0].powers[0].value_milli,
+        Some(0),
+        "foreign seat shadow must not hold FRA private balance"
+    );
+    assert_eq!(
+        shadow_foreign_fra.mechanics[0].interactions[0]
+            .expected
+            .as_ref()
+            .unwrap()
+            .serial,
+        0
+    );
+    assert_eq!(
+        shadow_foreign_fra.mechanics[0].interactions[0].ready_on,
+        None
+    );
+    let QueryResponse::GovernmentMechanics(shadow_eng) = query(
+        &eng_shadow,
+        eng_target.clone(),
+        &all_sight,
+        LedgerPolicy::Standard,
+    ) else {
+        panic!("expected shadow ENG view");
+    };
+    assert_eq!(shadow_eng, eng);
+
+    // 换席（应用本国基线到旧席位影子）后旧席私有行被清空，新席看到自己的账本。
+    eng_shadow
+        .apply_authoritative_baseline(&base, &fra_baseline)
+        .unwrap();
+    let QueryResponse::GovernmentMechanics(switched_fra) =
+        query(&eng_shadow, fra_target, &all_sight, LedgerPolicy::Standard)
+    else {
+        panic!("expected switched FRA view");
+    };
+    assert_eq!(
+        switched_fra.mechanics[0].powers[0].value_milli,
+        Some(12_345)
+    );
+    let QueryResponse::GovernmentMechanics(switched_eng) =
+        query(&eng_shadow, eng_target, &all_sight, LedgerPolicy::Standard)
+    else {
+        panic!("expected switched ENG view");
+    };
+    assert_eq!(
+        switched_eng.mechanics[0].powers[0].value_milli,
+        Some(0),
+        "old ENG private balance must be cleared after seat switch"
+    );
+    assert_eq!(
+        switched_eng.mechanics[0].interactions[0]
+            .expected
+            .as_ref()
+            .unwrap()
+            .serial,
+        0
+    );
+
+    // 同席内发现/重发现/遗忘他国不改变本国私有投影，也不带入他国私有行。
+    let reveal = SightDelta {
+        revision: 2,
+        changes: vec![(4, 2)],
+        discovered: vec![],
+    };
+    let discovery = base.extract_seat_delta(
+        &mut fra_cursor,
+        frame(date),
+        &Default::default(),
+        Some(&reveal),
+    );
+    fra_shadow
+        .apply_authoritative_patch(&base, &discovery)
+        .unwrap();
+    let QueryResponse::GovernmentMechanics(after_discovery) = query(
+        &fra_shadow,
+        SeatSyncTarget::Country("FRA".into()),
+        &all_sight,
+        LedgerPolicy::Standard,
+    ) else {
+        panic!("expected FRA view after discovery");
+    };
+    assert_eq!(
+        after_discovery.mechanics[0].powers[0].value_milli,
+        Some(12_345)
+    );
+    assert!(
+        !serde_json::to_string(&*after_discovery)
+            .unwrap()
+            .contains("7777")
+    );
+    assert!(
+        fra_shadow
+            .country("ENG")
+            .unwrap()
+            .government_mechanics()
+            .is_empty()
+    );
+    let loss = SightDelta {
+        revision: 3,
+        changes: vec![(4, 0)],
+        discovered: vec![],
+    };
+    let lost = base.extract_seat_delta(
+        &mut fra_cursor,
+        frame(date),
+        &Default::default(),
+        Some(&loss),
+    );
+    fra_shadow.apply_authoritative_patch(&base, &lost).unwrap();
+    let regain = SightDelta {
+        revision: 4,
+        changes: vec![(4, 2)],
+        discovered: vec![],
+    };
+    let regained = base.extract_seat_delta(
+        &mut fra_cursor,
+        frame(date),
+        &Default::default(),
+        Some(&regain),
+    );
+    fra_shadow
+        .apply_authoritative_patch(&base, &regained)
+        .unwrap();
+    let QueryResponse::GovernmentMechanics(after_regain) = query(
+        &fra_shadow,
+        SeatSyncTarget::Country("FRA".into()),
+        &all_sight,
+        LedgerPolicy::Standard,
+    ) else {
+        panic!("expected FRA view after regain");
+    };
+    assert_eq!(
+        after_regain.mechanics[0].powers[0].value_milli,
+        Some(12_345)
+    );
+    assert!(
+        fra_shadow
+            .country("ENG")
+            .unwrap()
+            .government_mechanics()
+            .is_empty()
+    );
+}
+
+#[test]
+fn government_mechanics_query_blob_scopes_to_requesting_seat() {
+    fn query_over_wire(
+        room: &mut AuthorityRoom,
+        client: &V4Link,
+        request_id: u64,
+        request: QueryRequest,
+    ) -> QueryResponse {
+        use augustus_net::v4::wire::QueryRequestPayload;
+        client
+            .send(Message::QueryRequest(QueryRequestPayload {
+                request_id,
+                payload: serde_json::to_vec(&request).unwrap(),
+            }))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            room.poll().unwrap();
+            if let Some(Frame::QueryBlob {
+                request_id: id,
+                data,
+                ..
+            }) = client.poll().unwrap()
+            {
+                assert_eq!(id, request_id);
+                return serde_json::from_slice(&codec::expand(&data, codec::MAX_FRAME).unwrap())
+                    .unwrap();
+            }
+            assert!(Instant::now() < deadline, "missing mechanics query reply");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+    let date = GameDate::new(1444, 11, 11).unwrap();
+    let fra_state = fra_mechanic_state(date);
+    let eng_state = sync_mechanic_state(3, 7_777, 100, false, None);
+    let (world, date) = government_sync_world_with(&[("FRA", fra_state), ("ENG", eng_state)]);
+    let mut opening = OpeningWorld::load(ROOT).unwrap();
+    *opening.state_mut() = world;
+    let (mut room, client, _) = room_for(&opening);
+    room.start().unwrap();
+    // 客户端席位（ENG）通过 QueryBlob 只拿到自己的私有账本。
+    let QueryResponse::GovernmentMechanics(eng) =
+        query_over_wire(&mut room, &client, 1, QueryRequest::GovernmentMechanics)
+    else {
+        panic!("expected ENG mechanics view over wire");
+    };
+    assert_eq!(eng.country, "ENG");
+    assert_eq!(eng.mechanics[0].powers[0].value_milli, Some(7_777));
+    assert_eq!(
+        eng.mechanics[0].interactions[0]
+            .expected
+            .as_ref()
+            .unwrap()
+            .serial,
+        3
+    );
+    let eng_json = serde_json::to_string(&*eng).unwrap();
+    assert!(!eng_json.contains("12345"));
+    assert!(!eng_json.contains("FRA"));
+    // 主机席位（FRA）只拿到自己的私有账本、冷却与序号。
+    let Some(QueryResponse::GovernmentMechanics(fra)) =
+        room.query_local(&QueryRequest::GovernmentMechanics)
+    else {
+        panic!("expected FRA mechanics view on host");
+    };
+    assert_eq!(fra.country, "FRA");
+    assert_eq!(fra.mechanics[0].powers[0].value_milli, Some(12_345));
+    assert_eq!(
+        fra.mechanics[0].interactions[0].ready_on,
+        Some(date.checked_add_months(12).unwrap())
+    );
+    assert_eq!(
+        fra.mechanics[0].interactions[0]
+            .expected
+            .as_ref()
+            .unwrap()
+            .serial,
+        7
+    );
+    let fra_json = serde_json::to_string(&*fra).unwrap();
+    assert!(!fra_json.contains("7777"));
+    assert!(!fra_json.contains("ENG"));
+    // 连续两次查询同一帧返回一致结果。
+    let QueryResponse::GovernmentMechanics(eng_again) =
+        query_over_wire(&mut room, &client, 2, QueryRequest::GovernmentMechanics)
+    else {
+        panic!("expected second ENG mechanics view");
+    };
+    assert_eq!(*eng_again, *eng);
+}
+
+#[test]
+fn mechanic_state_limited_ledger_blob_and_interaction_event_patch_guard() {
+    use augustus_core::{
+        CommandOutcome, EventSink, GovernmentMechanicState, InteractionExpectation,
+        InteractionPaymentExpectation, PowerBalance, PowerChange, lockstep::Host,
+        sync::CountryOwnPatch,
+    };
+    let date = GameDate::new(1444, 11, 11).unwrap();
+    let fra_state = fra_mechanic_state(date);
+    let eng_state = sync_mechanic_state(3, 7_777, 100, false, None);
+    let (world, date) =
+        government_sync_world_with(&[("FRA", fra_state.clone()), ("ENG", eng_state.clone())]);
+    let mut opening = OpeningWorld::load(ROOT).unwrap();
+    *opening.state_mut() = world.clone();
+    let (mut room, client, _) = room_for(&opening);
+    room.lobby.limited_ledger = true;
+    room.start().unwrap();
+
+    // 受限账本下 QueryBlob 仍只返回当前席位自己的私有行，不因账本裁剪而暴露他国或失效。
+    let query_over_wire = |room: &mut AuthorityRoom,
+                           client: &V4Link,
+                           request_id: u64,
+                           request: QueryRequest|
+     -> QueryResponse {
+        use augustus_net::v4::wire::QueryRequestPayload;
+        client
+            .send(Message::QueryRequest(QueryRequestPayload {
+                request_id,
+                payload: serde_json::to_vec(&request).unwrap(),
+            }))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            room.poll().unwrap();
+            if let Some(Frame::QueryBlob {
+                request_id: id,
+                data,
+                ..
+            }) = client.poll().unwrap()
+            {
+                assert_eq!(id, request_id);
+                return serde_json::from_slice(&codec::expand(&data, codec::MAX_FRAME).unwrap())
+                    .unwrap();
+            }
+            assert!(Instant::now() < deadline, "missing limited mechanics reply");
+            thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let QueryResponse::GovernmentMechanics(eng_view) =
+        query_over_wire(&mut room, &client, 1, QueryRequest::GovernmentMechanics)
+    else {
+        panic!("expected ENG limited mechanics view");
+    };
+    assert_eq!(eng_view.country, "ENG");
+    assert!(!eng_view.read_only && eng_view.can_submit);
+    assert_eq!(eng_view.mechanics[0].powers[0].value_milli, Some(7_777));
+    assert_eq!(
+        eng_view.mechanics[0].interactions[0]
+            .expected
+            .as_ref()
+            .unwrap()
+            .serial,
+        3
+    );
+    let eng_json = serde_json::to_string(&*eng_view).unwrap();
+    assert!(!eng_json.contains("12345") && !eng_json.contains("FRA"));
+    let Some(QueryResponse::GovernmentMechanics(fra_view)) =
+        room.query_local(&QueryRequest::GovernmentMechanics)
+    else {
+        panic!("expected FRA limited mechanics view on host");
+    };
+    assert_eq!(fra_view.country, "FRA");
+    assert_eq!(fra_view.mechanics[0].powers[0].value_milli, Some(12_345));
+    assert_eq!(
+        fra_view.mechanics[0].interactions[0]
+            .expected
+            .as_ref()
+            .unwrap()
+            .serial,
+        7
+    );
+    let fra_json = serde_json::to_string(&*fra_view).unwrap();
+    assert!(!fra_json.contains("7777") && !fra_json.contains("ENG"));
+
+    // 受限账本下聚焦观察者仍是只读：可读报价，不能提交，也不泄露其他席位。
+    let all_sight = vec![2; 7];
+    let QueryResponse::GovernmentMechanics(focus_limited) = world.execute_query(
+        &SeatSyncTarget::Observer {
+            focus: Some("FRA".into()),
+        },
+        &all_sight,
+        LedgerPolicy::Limited,
+        date,
+        &QueryRequest::GovernmentMechanics,
+    ) else {
+        panic!("expected limited focused view");
+    };
+    assert!(focus_limited.read_only && !focus_limited.can_submit);
+    assert!(
+        focus_limited
+            .mechanics
+            .iter()
+            .flat_map(|mechanic| &mechanic.interactions)
+            .all(|interaction| !interaction.can_submit)
+    );
+    let focus_json = serde_json::to_string(&*focus_limited).unwrap();
+    assert!(!focus_json.contains("7777") && !focus_json.contains("ENG"));
+    let mut observer_seat = world.clone();
+    let mut observer_host = Host::local(&mut observer_seat, 1, None).unwrap();
+    let rejected = observer_host
+        .submit(
+            1,
+            augustus_core::lockstep::Proposal {
+                generation: 1,
+                seat: 1,
+                sequence: 1,
+                command: Command::UseGovernmentInteraction {
+                    country: "FRA".into(),
+                    mechanic_id: "crown_mechanics".into(),
+                    interaction_id: "free_action".into(),
+                    expected: InteractionExpectation {
+                        government_kind: "monarchy".into(),
+                        serial: 7,
+                        payment: InteractionPaymentExpectation::None,
+                        token: "free_action".into(),
+                        ready_on: None,
+                        cooldown_years: 0,
+                    },
+                },
+            },
+        )
+        .unwrap_err();
+    assert!(matches!(
+        rejected,
+        augustus_core::lockstep::FrameError::UnknownSeat(1)
+    ));
+
+    // 真实政府机制交互事件与状态变化经权威补丁路径：坏补丁（越席事件、坏 own 位、序号倒退）被拒后下一好补丁可应用。
+    let dict = WireDictionary::new(&world).unwrap();
+    let humans = ["FRA", "ENG"];
+    let frame = || SeatFrame {
+        date,
+        humans: &humans,
+        events: &[],
+    };
+    let (fra_baseline, mut fra_cursor) =
+        world.extract_seat_baseline(SeatSyncTarget::Country("FRA".into()), &all_sight, frame());
+    let (eng_baseline, mut eng_cursor) =
+        world.extract_seat_baseline(SeatSyncTarget::Country("ENG".into()), &all_sight, frame());
+    let fra_baseline_wire = codec::decode_baseline(
+        &dict,
+        &codec::encode_baseline(&dict, &fra_baseline).unwrap(),
+    )
+    .unwrap();
+    let eng_baseline_wire = codec::decode_baseline(
+        &dict,
+        &codec::encode_baseline(&dict, &eng_baseline).unwrap(),
+    )
+    .unwrap();
+    let mut fra_shadow = world.clone();
+    fra_shadow
+        .apply_authoritative_baseline(&world, &fra_baseline_wire)
+        .unwrap();
+    let mut eng_shadow = world.clone();
+    eng_shadow
+        .apply_authoritative_baseline(&world, &eng_baseline_wire)
+        .unwrap();
+    assert_eq!(
+        fra_shadow.country("FRA").unwrap().government_mechanics(),
+        &fra_state
+    );
+    assert!(
+        eng_shadow
+            .country("FRA")
+            .unwrap()
+            .government_mechanics()
+            .is_empty()
+    );
+
+    let mut action_world = world.clone();
+    action_world
+        .change_government_power(
+            "FRA",
+            "crown_mechanics",
+            "authority",
+            PowerChange::SetMilli(50_000),
+            date,
+            None,
+            None,
+        )
+        .unwrap();
+    let quote = action_world
+        .quote_government_interaction("FRA", "crown_mechanics", "free_action", date, None)
+        .unwrap();
+    assert!(quote.available, "{quote:?}");
+    let mut sink = EventSink::for_commit();
+    let outcome = action_world
+        .execute_with_events(
+            Command::UseGovernmentInteraction {
+                country: "FRA".into(),
+                mechanic_id: "crown_mechanics".into(),
+                interaction_id: "free_action".into(),
+                expected: quote.expected.unwrap(),
+            },
+            date,
+            Some(&mut sink),
+        )
+        .unwrap();
+    assert_eq!(outcome, CommandOutcome::Applied);
+    let events: Vec<SimulationEvent> = sink.drain().collect();
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        events[0].kind,
+        EventKind::GovernmentInteractionUsed {
+            country: "FRA".into(),
+            mechanic_id: "crown_mechanics".into(),
+            interaction_id: "free_action".into(),
+        }
+    );
+    let log = action_world.take_change_log();
+    let event_frame = || SeatFrame {
+        date,
+        humans: &humans,
+        events: &events,
+    };
+    let fra_delta = action_world.extract_seat_delta(&mut fra_cursor, event_frame(), &log, None);
+    let fra_delta_wire =
+        codec::decode_delta(&dict, &codec::encode_delta(&dict, &fra_delta).unwrap()).unwrap();
+    let eng_delta = action_world.extract_seat_delta(&mut eng_cursor, event_frame(), &log, None);
+    let eng_delta_wire =
+        codec::decode_delta(&dict, &codec::encode_delta(&dict, &eng_delta).unwrap()).unwrap();
+    assert_eq!(fra_delta_wire.events, events);
+    assert!(eng_delta_wire.events.is_empty() && eng_delta_wire.own.is_none());
+    assert_eq!(
+        eng_delta_wire
+            .countries
+            .values()
+            .filter_map(|patch| patch.government.as_ref())
+            .count(),
+        0,
+        "foreign seats must not receive private government mechanics"
+    );
+
+    // 坏补丁 1：越席政府机制交互事件注入已知他国影子，整笔拒绝且影子/revision 不变；随后好补丁可应用。
+    let mut leak_eng = eng_delta_wire.clone();
+    leak_eng.events = events.clone();
+    let revision = eng_shadow.change_log().revision;
+    assert!(
+        eng_shadow
+            .apply_authoritative_patch(&world, &leak_eng)
+            .is_err()
+    );
+    assert_eq!(eng_shadow.change_log().revision, revision);
+    assert!(
+        eng_shadow
+            .country("FRA")
+            .unwrap()
+            .government_mechanics()
+            .is_empty()
+    );
+    eng_shadow
+        .apply_authoritative_patch(&world, &eng_delta_wire)
+        .unwrap();
+    assert!(
+        eng_shadow
+            .country("FRA")
+            .unwrap()
+            .government_mechanics()
+            .is_empty()
+    );
+    assert_eq!(
+        eng_shadow.country("ENG").unwrap().government_mechanics(),
+        &eng_state
+    );
+
+    // 坏补丁 2：无 own 席位携带私有行（坏 own 位），整笔拒绝；好观察者基线仍可应用。
+    let (observer_baseline, _) = world.extract_seat_baseline(
+        SeatSyncTarget::Observer { focus: None },
+        &all_sight,
+        frame(),
+    );
+    let observer_wire = codec::decode_baseline(
+        &dict,
+        &codec::encode_baseline(&dict, &observer_baseline).unwrap(),
+    )
+    .unwrap();
+    let mut observer_shadow = world.clone();
+    observer_shadow
+        .apply_authoritative_baseline(&world, &observer_wire)
+        .unwrap();
+    let mut bad_own_bit = observer_wire.initial.clone();
+    bad_own_bit.own = Some(CountryOwnPatch {
+        government_mechanics: Some(GovernmentMechanicState {
+            powers: BTreeMap::from([(
+                "crown_mechanics".into(),
+                BTreeMap::from([("authority".into(), PowerBalance::new(1, 0, false))]),
+            )]),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    let revision = observer_shadow.change_log().revision;
+    assert!(
+        observer_shadow
+            .apply_authoritative_patch(&world, &bad_own_bit)
+            .is_err()
+    );
+    assert_eq!(observer_shadow.change_log().revision, revision);
+    observer_shadow
+        .apply_authoritative_patch(&world, &observer_wire.initial)
+        .unwrap();
+    assert!(
+        observer_shadow
+            .country("FRA")
+            .unwrap()
+            .government_mechanics()
+            .is_empty()
+    );
+
+    // 坏补丁 3：序号倒退被拒，随后同一好补丁应用到本国影子并携带新私行与交互事件。
+    let mut regressed = fra_delta_wire.clone();
+    regressed
+        .own
+        .as_mut()
+        .unwrap()
+        .government_mechanics
+        .as_mut()
+        .unwrap()
+        .interaction_serial = 6;
+    let revision = fra_shadow.change_log().revision;
+    assert!(
+        fra_shadow
+            .apply_authoritative_patch(&world, &regressed)
+            .is_err()
+    );
+    assert_eq!(fra_shadow.change_log().revision, revision);
+    fra_shadow
+        .apply_authoritative_patch(&world, &fra_delta_wire)
+        .unwrap();
+    let mut after_state = fra_state.clone();
+    after_state.interaction_serial = 8;
+    after_state
+        .powers
+        .get_mut("crown_mechanics")
+        .unwrap()
+        .get_mut("authority")
+        .unwrap()
+        .value_milli = 50_000;
+    after_state
+        .powers
+        .get_mut("crown_mechanics")
+        .unwrap()
+        .get_mut("authority")
+        .unwrap()
+        .remainder_micro = 0;
+    assert_eq!(
+        fra_shadow.country("FRA").unwrap().government_mechanics(),
+        &after_state
+    );
+    assert_eq!(
+        fra_shadow.country("FRA").unwrap().government_mechanics(),
+        action_world.country("FRA").unwrap().government_mechanics()
+    );
+    assert_eq!(fra_delta_wire.events, events);
 }

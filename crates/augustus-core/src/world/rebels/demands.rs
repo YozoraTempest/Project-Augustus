@@ -235,18 +235,25 @@ impl World {
                 }
             }
             Pretender => {
-                let mut skill = || self.rebels.rng.next_bounded(7) as u32;
-                let country = self.countries.get_mut(tag).unwrap();
-                country.monarch = Some(crate::CourtPerson {
-                    name: f.leader.unwrap_or(f.kind),
-                    adm: skill(),
-                    dip: skill(),
-                    mil: skill(),
-                    dynasty: None,
-                    birth_date: None,
-                    female: false,
-                });
-                country.legitimacy_milli = 100000;
+                let (adm, dip, mil) = (
+                    self.rebels.rng.next_bounded(7) as u32,
+                    self.rebels.rng.next_bounded(7) as u32,
+                    self.rebels.rng.next_bounded(7) as u32,
+                );
+                {
+                    let country = self.countries.get_mut(tag).unwrap();
+                    country.monarch = Some(crate::CourtPerson {
+                        name: f.leader.unwrap_or(f.kind),
+                        adm,
+                        dip,
+                        mil,
+                        dynasty: None,
+                        birth_date: None,
+                        female: false,
+                    });
+                    country.legitimacy_milli = 100000;
+                }
+                self.on_ruler_changed(tag, date);
             }
             Particularist | Noble | Peasant => {
                 if behavior == Particularist

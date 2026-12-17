@@ -29,6 +29,7 @@ const DEFAULT_COST_INCREASE_MILLI: i64 = 40 * REFORM_PROGRESS_MILLI_PER_POINT;
 const DEFAULT_CHANGE_PROGRESS_COST_MILLI: i64 = 50 * REFORM_PROGRESS_MILLI_PER_POINT;
 const DEFAULT_YEARLY_BASE_PROGRESS_MILLI: i64 = 10 * REFORM_PROGRESS_MILLI_PER_POINT;
 const DEFAULT_HISTORIC_AUTONOMY_PERMILLE: i64 = 250;
+const DEFAULT_COUNTRY_DEVELOPMENT_SCALE: i64 = 600;
 
 /// 建议默认进度公式由所选策略标记。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -53,6 +54,8 @@ pub struct GovernmentProgressRules {
     pub yearly_base_progress_milli: i64,
     /// `GOVERNMENT_REFORM_HISTORIC_AUTONOMY` 的原始千分位保留值。
     pub historic_autonomy_permille: i64,
+    /// `NCountry.COUNTRY_DEVELOPMENT_SCALE`；0 表示在所需定义缺失时阻断非零发展缩放月增。
+    pub development_scale: i64,
     /// 公式策略，随内容指纹一起生效。
     pub strategy: GovernmentProgressPolicy,
 }
@@ -65,6 +68,7 @@ impl Default for GovernmentProgressRules {
             change_progress_cost_milli: DEFAULT_CHANGE_PROGRESS_COST_MILLI,
             yearly_base_progress_milli: DEFAULT_YEARLY_BASE_PROGRESS_MILLI,
             historic_autonomy_permille: DEFAULT_HISTORIC_AUTONOMY_PERMILLE,
+            development_scale: DEFAULT_COUNTRY_DEVELOPMENT_SCALE,
             strategy: GovernmentProgressPolicy::default(),
         }
     }
@@ -1003,6 +1007,18 @@ fn conditional_applies(
     conditional: &ReformConditional,
     date: GameDate,
 ) -> TriBool {
+    conditional_applies_with_humans(world, tag, reform_id, index, conditional, date, None)
+}
+
+fn conditional_applies_with_humans(
+    world: &World,
+    tag: &str,
+    reform_id: &str,
+    index: usize,
+    conditional: &ReformConditional,
+    date: GameDate,
+    humans: Option<&[&str]>,
+) -> TriBool {
     match conditional.gate {
         ConditionalGate::Dlc(value) => TriBool::from(value),
         ConditionalGate::Unknown => TriBool::Unknown,
@@ -1017,7 +1033,7 @@ fn conditional_applies(
             }
             CONDITIONAL_STACK.with(|stack| stack.borrow_mut().push(key.clone()));
             let result = if world.country(tag).is_some() {
-                Evaluator::new(world, date, None)
+                Evaluator::new(world, date, humans)
                     .eval_tri(&ScopeContext::country(tag), &conditional.allow)
             } else {
                 TriBool::Unknown
@@ -1033,13 +1049,8 @@ fn conditional_applies(
     }
 }
 
-fn push_reform_layer<'a>(
-    rules: &'a GovernmentRules,
-    id: &str,
-    seen: &mut BTreeSet<String>,
-    layers: &mut Vec<&'a ReformDef>,
-) {
-    if seen.insert(id.to_owned())
+fn push_reform_layer<'a>(rules: &'a GovernmentRules, id: &str, layers: &mut Vec<&'a ReformDef>) {
+    if !layers.iter().any(|reform| reform.id == id)
         && let Some(def) = rules.reform(id)
     {
         layers.push(def);
@@ -1503,6 +1514,17 @@ impl World {
     }
 
     pub fn has_ability(&self, tag: &str, ability: &str) -> Option<bool> {
+        self.has_ability_at(tag, ability, self.government_eval_date(), None)
+    }
+
+    /// 带求值日期与人类席位集合的资格查询；月结、动作与脚本共用同一三值求值。
+    pub(crate) fn has_ability_at(
+        &self,
+        tag: &str,
+        ability: &str,
+        date: GameDate,
+        humans: Option<&[&str]>,
+    ) -> Option<bool> {
         self.country(tag)?;
         if !self.has_government_content() {
             return Some(false);
@@ -1517,7 +1539,6 @@ impl World {
         {
             return Some(false);
         }
-        let date = self.government_eval_date();
         let mut granted = false;
         let mut unknown = false;
         for reform in self.government_reform_layers(government) {
@@ -1536,7 +1557,15 @@ impl World {
                 {
                     continue;
                 }
-                match conditional_applies(self, tag, &reform.id, index, conditional, date) {
+                match conditional_applies_with_humans(
+                    self,
+                    tag,
+                    &reform.id,
+                    index,
+                    conditional,
+                    date,
+                    humans,
+                ) {
                     TriBool::True => granted = true,
                     TriBool::False => {}
                     TriBool::Unknown => unknown = true,
@@ -1604,11 +1633,22 @@ impl World {
 
     /// 机制资格：已声明、当前授予且 `available` 确定通过。资源与动作仍为未知。
     pub fn has_government_mechanic(&self, tag: &str, id: &str) -> Option<bool> {
+        self.has_government_mechanic_at(tag, id, self.government_eval_date(), None)
+    }
+
+    /// 带日期与人类席位的机制资格查询；资格始终实时求值，不缓存永真激活位。
+    pub fn has_government_mechanic_at(
+        &self,
+        tag: &str,
+        id: &str,
+        date: GameDate,
+        humans: Option<&[&str]>,
+    ) -> Option<bool> {
         self.country(tag)?;
         if !self.has_government_content() {
             return None;
         }
-        if !self.has_ability(tag, id)? {
+        if !self.has_ability_at(tag, id, date, humans)? {
             return Some(false);
         }
         let mechanic = self.government_rules().mechanic(id)?;
@@ -1620,7 +1660,7 @@ impl World {
             return None;
         }
         MECHANIC_STACK.with(|stack| stack.borrow_mut().push(key.clone()));
-        let result = Evaluator::new(self, self.government_eval_date(), None)
+        let result = Evaluator::new(self, date, humans)
             .eval_tri(&ScopeContext::country(tag), &mechanic.available);
         MECHANIC_STACK.with(|stack| {
             let mut stack = stack.borrow_mut();
@@ -1633,6 +1673,89 @@ impl World {
             TriBool::False => Some(false),
             TriBool::Unknown => None,
         }
+    }
+
+    /// 当前生效改革层直接与全部条件载荷声明的机制引用（有序去重）。
+    pub(crate) fn referenced_government_mechanics(&self, tag: &str) -> BTreeSet<String> {
+        let rules = self.government_rules();
+        let mut referenced = BTreeSet::new();
+        let Some(government) = self
+            .country(tag)
+            .and_then(|country| country.government.as_ref())
+        else {
+            return referenced;
+        };
+        if rules.government(&government.kind).is_none() {
+            return referenced;
+        }
+        for reform in self.government_reform_layers(government) {
+            referenced.extend(reform.government_abilities.iter().cloned());
+            for conditional in &reform.conditionals {
+                referenced.extend(conditional.government_abilities.iter().cloned());
+            }
+        }
+        referenced
+    }
+
+    /// 改制、授予或资格变化时保守标记机制私有域及相关失效域。
+    pub(crate) fn invalidate_government_mechanic_scope(&mut self, tag: &str) {
+        self.change_log
+            .country(D::GOVERNMENT_MECHANICS | D::MODIFIERS | D::SCRIPT, tag);
+    }
+
+    /// 汇总当前改革层、条件载荷与等级提供的生成资源修正值及真实来源。
+    pub(crate) fn collect_government_power_values(
+        &self,
+        tag: &str,
+        date: GameDate,
+        humans: Option<&[&str]>,
+    ) -> Vec<(crate::government::PowerModifierValue, ModifierSource)> {
+        let rules = self.government_rules();
+        let mut out = Vec::new();
+        if rules.governments.is_empty() {
+            return out;
+        }
+        let Some(government) = self.country(tag).and_then(|c| c.government.as_ref()) else {
+            return out;
+        };
+        if rules.government(&government.kind).is_none() {
+            return out;
+        }
+        for reform in self.government_modifier_layers(government) {
+            let source = ModifierSource::GovernmentReform {
+                id: reform.id.clone(),
+            };
+            for value in &reform.power_values {
+                out.push((value.clone(), source.clone()));
+            }
+            for (index, conditional) in reform.conditionals.iter().enumerate() {
+                if conditional.power_values.is_empty() {
+                    continue;
+                }
+                if conditional_applies_with_humans(
+                    self,
+                    tag,
+                    &reform.id,
+                    index,
+                    conditional,
+                    date,
+                    humans,
+                ) == TriBool::True
+                {
+                    for value in &conditional.power_values {
+                        out.push((value.clone(), source.clone()));
+                    }
+                }
+            }
+        }
+        let rank = effective_rank_for(rules, government);
+        if let Some(def) = rules.rank(rank) {
+            let source = ModifierSource::GovernmentRank { rank };
+            for value in &def.power_values {
+                out.push((value.clone(), source.clone()));
+            }
+        }
+        out
     }
 
     /// 只查私有 `unlocked` 集合；仅授予许可不改变当前槽位或修正。
@@ -1713,18 +1836,25 @@ impl World {
     fn government_reform_layers<'a>(&'a self, government: &GovernmentPublic) -> Vec<&'a ReformDef> {
         let rules: &'a GovernmentRules = self.government_rules();
         let mut layers = Vec::new();
-        let mut seen = BTreeSet::new();
         if let Some(id) = rules.default_reform.as_deref() {
-            push_reform_layer(rules, id, &mut seen, &mut layers);
+            push_reform_layer(rules, id, &mut layers);
         }
         if let Some(id) = rules
             .government(&government.kind)
             .and_then(|def| def.basic_reform.as_deref())
         {
-            push_reform_layer(rules, id, &mut seen, &mut layers);
+            push_reform_layer(rules, id, &mut layers);
         }
-        for id in government.selected_reforms() {
-            push_reform_layer(rules, id, &mut seen, &mut layers);
+        if let Some(id) = government.legacy.as_deref() {
+            push_reform_layer(rules, id, &mut layers);
+        }
+        for (index, slot) in government.slots.iter().enumerate() {
+            if index == 0 && government.legacy.is_some() {
+                continue;
+            }
+            if let Some(id) = slot.as_deref() {
+                push_reform_layer(rules, id, &mut layers);
+            }
         }
         layers
     }
@@ -1733,22 +1863,7 @@ impl World {
         &'a self,
         government: &GovernmentPublic,
     ) -> Vec<&'a ReformDef> {
-        let rules: &'a GovernmentRules = self.government_rules();
-        let mut layers = Vec::new();
-        let mut seen = BTreeSet::new();
-        if let Some(id) = rules.default_reform.as_deref() {
-            push_reform_layer(rules, id, &mut seen, &mut layers);
-        }
-        if let Some(id) = rules
-            .government(&government.kind)
-            .and_then(|def| def.basic_reform.as_deref())
-        {
-            push_reform_layer(rules, id, &mut seen, &mut layers);
-        }
-        for id in government.selected_reforms() {
-            push_reform_layer(rules, id, &mut seen, &mut layers);
-        }
-        layers
+        self.government_reform_layers(government)
     }
 
     fn resolve_government_flag_state(
@@ -2745,6 +2860,7 @@ impl World {
                 }
                 self.government_history.insert(tag.to_owned(), history);
                 self.change_log.country(D::GOVERNMENT, tag);
+                self.invalidate_government_mechanic_scope(tag);
             }
             Resolution::Ambiguous(candidates) => self.push_government_diagnostic(
                 tag,
