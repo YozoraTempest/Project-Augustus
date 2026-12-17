@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use crate::{DiplomaticAction, PeaceError, UnitKind, format_warscore_milli};
+use crate::{DiplomaticAction, GameDate, PeaceError, UnitKind, format_warscore_milli};
 use serde_json::{Map, Value, json};
 
 use super::command_args::{self, Args};
@@ -13,6 +13,60 @@ fn action(kind: &str, args: Value, quote: Result) -> Value {
     };
     json!({"kind": kind, "args": args, "quote": quote, "available": error.is_none(),
         "error_code": error.as_ref().map(|error| error.code), "message": error.map(|error| error.message)})
+}
+
+fn faith_focus_action(
+    world: &crate::World,
+    country: &str,
+    focus_id: &str,
+    active: bool,
+    date: GameDate,
+    humans: Option<&[&str]>,
+) -> Value {
+    let quote = world.quote_fervor_focus(country, focus_id, active, date, humans);
+    let mut action_args = json!({"focus_id": focus_id, "active": active});
+    let (available, error_code, message, quote_value) = match &quote {
+        Ok(quote) => {
+            if let Some(expected) = &quote.expected {
+                action_args["expected"] = json!(expected);
+            }
+            match quote.block {
+                Some(block) if !quote.available => (
+                    false,
+                    Some(block.error_code()),
+                    Some(block.to_string()),
+                    json!(quote),
+                ),
+                None if quote.available => (true, None, None, json!(quote)),
+                _ => {
+                    let block = crate::FaithBlock::UnsupportedRule;
+                    (
+                        false,
+                        Some(block.error_code()),
+                        Some(block.to_string()),
+                        json!(quote),
+                    )
+                }
+            }
+        }
+        Err(error) => (
+            false,
+            Some(error.error_code()),
+            Some(error.to_string()),
+            Value::Null,
+        ),
+    };
+    let result = match (available, error_code, message) {
+        (true, _, _) => Ok(json!({})),
+        (false, Some(code), message) => Err(Failure::new(code, message.unwrap_or_default())),
+        (false, None, _) => {
+            let block = crate::FaithBlock::UnsupportedRule;
+            Err(Failure::new(block.error_code(), block.to_string()))
+        }
+    };
+    let mut entry = action("set_fervor_focus", action_args, result);
+    entry["quote"] = quote_value;
+    entry
 }
 
 impl SessionRead<'_> {
@@ -393,6 +447,62 @@ impl SessionRead<'_> {
                         .map_or(Value::Null, |quote| json!(quote));
                     entry["can_submit"] = json!(available);
                     actions.push(entry);
+                }
+            }
+        } else if scope == "faith_resources" {
+            if !world.is_playable_country(country) {
+                return Err(Failure::new(
+                    crate::FaithBlock::Inactive.error_code(),
+                    "Country cannot use faith resources",
+                ));
+            }
+            for key in values.keys() {
+                if key != "focus_id" {
+                    return Err(args.invalid(key));
+                }
+            }
+            let filter = args.optional::<String>("focus_id")?;
+            if filter
+                .as_deref()
+                .is_some_and(|id| id.trim().is_empty() || id.trim() != id)
+            {
+                return Err(args.invalid("focus_id"));
+            }
+            let humans = [country];
+            let view =
+                crate::query::build_faith_resources(world, country, date, Some(&humans), false);
+            let selected: Vec<&str> = match filter.as_deref() {
+                Some(id) => view
+                    .focuses
+                    .iter()
+                    .filter(|focus| focus.id == id)
+                    .map(|focus| focus.id.as_str())
+                    .collect(),
+                None => view.focuses.iter().map(|focus| focus.id.as_str()).collect(),
+            };
+            if selected.is_empty() {
+                if let Some(id) = filter.as_deref() {
+                    actions.push(faith_focus_action(
+                        world,
+                        country,
+                        id,
+                        true,
+                        date,
+                        Some(&humans),
+                    ));
+                }
+            } else {
+                for focus_id in selected {
+                    for active in [true, false] {
+                        actions.push(faith_focus_action(
+                            world,
+                            country,
+                            focus_id,
+                            active,
+                            date,
+                            Some(&humans),
+                        ));
+                    }
                 }
             }
         } else {

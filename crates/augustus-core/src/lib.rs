@@ -53,7 +53,8 @@ mod province;
 pub mod query;
 pub use query::{
     AvailablePrivilegeView, CrownLandInteractionView, EstateAgendaView, EstateBreakdownEntry,
-    EstateSlotOverview, EstateTier, EstatesOverview, GovernmentMechanicAlertView,
+    EstateSlotOverview, EstateTier, EstatesOverview, FaithFocusView, FaithResourceStatus,
+    FaithResourcesSummary, FaithResourcesView, GovernmentMechanicAlertView,
     GovernmentMechanicDiagnosticView, GovernmentMechanicInteractionView,
     GovernmentMechanicSummaryView, GovernmentMechanicView, GovernmentMechanicsSummary,
     GovernmentMechanicsView, GovernmentOverview, GovernmentPowerMonthlyView,

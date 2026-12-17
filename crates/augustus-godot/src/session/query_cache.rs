@@ -43,6 +43,20 @@ pub(super) fn invalidation_domain(req: &QueryRequest) -> DirtyDomains {
                 | DirtyDomains::MODIFIERS
                 | DirtyDomains::SCRIPT
         }
+        QueryRequest::FaithResources => {
+            DirtyDomains::FAITH
+                | DirtyDomains::MODIFIERS
+                | DirtyDomains::SCRIPT
+                | DirtyDomains::GOVERNMENT
+                | DirtyDomains::GOVERNMENT_MECHANICS
+                | DirtyDomains::PROVINCE_ECO
+                | DirtyDomains::DIPLOMACY
+                | DirtyDomains::PAPACY
+                | DirtyDomains::AGES
+                | DirtyDomains::CLOCK
+                | DirtyDomains::TREASURY
+                | DirtyDomains::MILITARY
+        }
         QueryRequest::HreOverview => DirtyDomains::HRE | DirtyDomains::DIPLOMACY,
         QueryRequest::PapacyOverview => DirtyDomains::PAPACY | DirtyDomains::AGES,
         QueryRequest::FleetTradeMissionQuote { .. } => DirtyDomains::TRADE | DirtyDomains::MILITARY,
@@ -120,7 +134,7 @@ impl QueryCache {
             let Some(flight) = self.flight.remove(&id) else {
                 continue;
             };
-            if flight.epoch != epoch || tick < flight.sent_tick {
+            if flight.epoch != epoch || tick < flight.sent_tick || tick < self.seat_tick {
                 continue;
             }
             let req = flight.request;
@@ -204,7 +218,9 @@ impl AugustusSession {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use augustus_core::GovernmentMechanicsView;
+    use augustus_core::{
+        FaithBlock, FaithResourceStatus, FaithResourcesView, GovernmentMechanicsView,
+    };
 
     fn empty_mechanics_response() -> QueryResponse {
         QueryResponse::GovernmentMechanics(Box::new(GovernmentMechanicsView {
@@ -215,6 +231,112 @@ mod tests {
             mechanics: Vec::new(),
             diagnostics: Vec::new(),
         }))
+    }
+
+    fn empty_faith_response() -> QueryResponse {
+        QueryResponse::FaithResources(Box::new(FaithResourcesView {
+            country: "FRA".into(),
+            as_of: GameDate::new(1444, 11, 11).unwrap(),
+            religion: Some("fervor_faith".into()),
+            status: FaithResourceStatus::Inactive,
+            block: Some(FaithBlock::Inactive),
+            revision: 0,
+            read_only: false,
+            can_submit: true,
+            resource: None,
+            monthly: None,
+            focuses: Vec::new(),
+            gaps: Vec::new(),
+        }))
+    }
+
+    #[test]
+    fn faith_resources_reply_marks_faith_domains_and_accepts_current_tick() {
+        let mut cache = QueryCache::default();
+        let now = Instant::now();
+        let req = QueryRequest::FaithResources;
+        let domain = invalidation_domain(&req);
+        for required in [
+            DirtyDomains::FAITH,
+            DirtyDomains::MODIFIERS,
+            DirtyDomains::SCRIPT,
+            DirtyDomains::GOVERNMENT,
+            DirtyDomains::GOVERNMENT_MECHANICS,
+            DirtyDomains::PROVINCE_ECO,
+            DirtyDomains::DIPLOMACY,
+            DirtyDomains::PAPACY,
+            DirtyDomains::AGES,
+            DirtyDomains::CLOCK,
+            DirtyDomains::TREASURY,
+        ] {
+            assert!(domain.contains(required), "missing domain for {req:?}");
+        }
+        assert_ne!(domain, DirtyDomains::DIPLOMACY);
+        assert!(domain.contains(DirtyDomains::FAITH));
+        let (hit, issued) = cache.request(req.clone(), 5, now);
+        assert!(hit.is_none());
+        let (id, sent) = issued.expect("initial request");
+        assert_eq!(sent, req);
+        let response = empty_faith_response();
+        let accepted = cache.receive(Some(5), false, vec![(id, 5, response.clone())]);
+        assert_eq!(accepted.len(), 1);
+        assert_eq!(accepted[0].domain, domain);
+        assert_eq!(cache.entries.len(), 1);
+        let (hit, issued) = cache.request(req, 5, now);
+        assert!(
+            issued.is_none(),
+            "fresh same-tick faith entry must not refetch"
+        );
+        assert_eq!(hit.as_deref(), Some(&response));
+    }
+
+    #[test]
+    fn faith_resources_stale_tick_and_old_epoch_replies_are_discarded() {
+        let mut cache = QueryCache::default();
+        let now = Instant::now();
+        let req = QueryRequest::FaithResources;
+        let response = empty_faith_response();
+
+        // 请求发出后席位 tick 前进：旧 tick 迟到响应不得写入缓存。
+        let (_, issued) = cache.request(req.clone(), 5, now);
+        let (old_id, _) = issued.expect("request at tick 5");
+        assert!(cache.receive(Some(6), false, Vec::new()).is_empty());
+        assert!(
+            cache
+                .receive(Some(6), false, vec![(old_id, 5, response.clone())])
+                .is_empty()
+        );
+        assert!(cache.entries.is_empty());
+        let (_, issued) = cache.request(req.clone(), 6, now);
+        let (current_id, _) = issued.expect("request at tick 6");
+        assert_eq!(
+            cache
+                .receive(Some(6), false, vec![(current_id, 6, response.clone())])
+                .len(),
+            1
+        );
+
+        // 早于请求 tick 的过期响应丢弃。
+        let (_, issued) = cache.request(req.clone(), 7, now);
+        let (stale_id, _) = issued.expect("request at tick 7");
+        assert!(
+            cache
+                .receive(Some(7), false, vec![(stale_id, 6, response.clone())])
+                .is_empty()
+        );
+
+        // reset 或换焦点递增 epoch，旧飞行请求的迟到响应一律丢弃。
+        let (_, issued) = cache.request(req.clone(), 7, now);
+        let (epoch_id, _) = issued.expect("request before reset");
+        assert!(cache.receive(Some(7), true, Vec::new()).is_empty());
+        assert!(
+            cache
+                .receive(Some(7), false, vec![(epoch_id, 7, response.clone())])
+                .is_empty()
+        );
+        let (hit, issued) = cache.request(req, 7, now);
+        assert!(hit.is_none(), "reset clears prior faith entries");
+        assert!(issued.is_some());
     }
 
     #[test]
