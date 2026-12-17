@@ -198,29 +198,36 @@ impl Field {
 
 type Params<'a> = BTreeMap<&'a str, &'a str>;
 
-fn arguments(call: &Field) -> Option<Params<'_>> {
+fn arguments(call: &Field) -> Result<Params<'_>, ExpansionError> {
     if call.op != Operator::Equal {
-        return None;
+        return Err(ExpansionError::Unsupported);
     }
     if call.value.as_deref() == Some("yes") {
-        return Some(Params::new());
+        return Ok(Params::new());
     }
     if call.non_object {
-        return None;
+        return Err(ExpansionError::Unsupported);
     }
-    call.fields
-        .iter()
-        .map(|arg| {
-            if arg.op != Operator::Equal || arg.kind != FieldKind::Normal {
-                return None;
-            }
-            Some((arg.key.as_str(), arg.value.as_deref()?))
-        })
-        .collect()
+    let mut params = Params::new();
+    for arg in &call.fields {
+        if arg.op != Operator::Equal || arg.kind != FieldKind::Normal {
+            return Err(ExpansionError::Unsupported);
+        }
+        let Some(value) = arg.value.as_deref() else {
+            return Err(ExpansionError::NonScalarArgument(arg.key.clone()));
+        };
+        if params.insert(arg.key.as_str(), value).is_some() {
+            return Err(ExpansionError::DuplicateArgument(arg.key.clone()));
+        }
+    }
+    Ok(params)
 }
 
 enum ExpansionError {
     Unbound(String),
+    MalformedDollar,
+    DuplicateArgument(String),
+    NonScalarArgument(String),
     Limit,
     Budget,
     Unsupported,
@@ -230,7 +237,10 @@ fn substitute(mut text: &str, params: &Params) -> Result<String, ExpansionError>
     let mut out = String::new();
     while let Some((prefix, tail)) = text.split_once('$') {
         let Some((name, rest)) = tail.split_once('$') else {
-            break;
+            return Err(ExpansionError::MalformedDollar);
+        };
+        if name.is_empty() {
+            return Err(ExpansionError::MalformedDollar);
         };
         out.push_str(prefix);
         out.push_str(
@@ -316,10 +326,10 @@ impl<'a> Compiler<'a> {
             context,
             path: self.path.clone(),
             key: f.key.clone(),
-        })
+        });
     }
     pub fn invalid(&mut self, f: &Field) {
-        self.diagnostics.push(f.invalid(self.path.clone()))
+        self.diagnostics.push(f.invalid(self.path.clone()));
     }
     pub fn expand<T>(
         &mut self,
@@ -337,10 +347,11 @@ impl<'a> Compiler<'a> {
         let result =
             if self.calls.len() >= MAX_MACRO_DEPTH || self.calls.contains(&def.key.as_str()) {
                 Err(ExpansionError::Limit)
-            } else if let Some(params) = arguments(f) {
-                instantiate_field(def, &params, remaining)
             } else {
-                Err(ExpansionError::Unsupported)
+                match arguments(f) {
+                    Ok(params) => instantiate_field(def, &params, remaining),
+                    Err(error) => Err(error),
+                }
             };
         let error = match result {
             Ok(expanded) => {
@@ -370,6 +381,22 @@ impl<'a> Compiler<'a> {
                 key: name,
                 value: format!("${param}$"),
             },
+            ExpansionError::MalformedDollar => ScriptDiagnostic::UnsupportedParameterizedMacro {
+                path,
+                name: format!("{name}[malformed_placeholder]"),
+            },
+            ExpansionError::DuplicateArgument(arg) => {
+                ScriptDiagnostic::UnsupportedParameterizedMacro {
+                    path,
+                    name: format!("{name}[duplicate:{arg}]"),
+                }
+            }
+            ExpansionError::NonScalarArgument(arg) => {
+                ScriptDiagnostic::UnsupportedParameterizedMacro {
+                    path,
+                    name: format!("{name}[non_scalar:{arg}]"),
+                }
+            }
         };
         self.diagnostics.push(diagnostic);
         None

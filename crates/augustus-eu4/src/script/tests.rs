@@ -9485,3 +9485,856 @@ fn faith_semantics_fingerprint_ignores_paths_display_and_ai_and_tracks_rules() {
     let (param_changed, _) = declaration_catalog(&refs, &[]);
     assert_eq!(changed_content(param_changed), ["faith_rules"]);
 }
+
+#[test]
+fn faith_triggers_effects_and_macros_compile_with_strict_diagnostics() {
+    use augustus_core::FaithResourceKind;
+    use augustus_core::script::{
+        CompareOp, EffectStmt as E, FervorSelector, Metric, ScopeRef, TriggerExpr as T,
+    };
+
+    let files = [
+        (
+            "common/religions/00_faith.txt",
+            r#"
+group_one = {
+    sunni = { icon = 1 uses_piety = yes }
+    buddhist = { icon = 2 uses_karma = yes }
+    confucian = { icon = 3 uses_harmony = yes }
+    reformed = { icon = 4 fervor = yes }
+    plain = { icon = 5 }
+}
+"#,
+        ),
+        (
+            "common/scripted_effects/01_faith.txt",
+            r#"
+change_piety_effect = { add_piety = $amount$ }
+double_signed = { add_piety = -$amount$ }
+signed_piety = { add_piety = $SIGN$0.1 }
+faith_gain = { add_piety = $AMOUNT$ }
+faith_broken = { add_piety = $UNCLOSED }
+"#,
+        ),
+        (
+            "events/faith_script.txt",
+            r#"
+country_event = {
+    id = faith.triggers
+    is_triggered_only = yes
+    trigger = {
+        uses_piety = yes
+        uses_karma = no
+        uses_fervor = yes
+        uses_harmony = no
+        piety = 0.5
+        karma >= -50
+        harmony = 85
+        fervor < 40
+        NOT = { uses_fervor = no }
+        has_active_fervor = no
+        has_active_fervor = yes
+        has_active_fervor = fervor_trade
+        capital_scope = { is_reformation_center = yes }
+        is_reformation_center = no
+    }
+    immediate = {
+        add_piety = 0.10
+        add_karma = -10
+        add_harmony = 5
+        add_fervor = 25
+        change_religion = catholic
+        change_religion = ROOT
+        change_religion = FROM
+        change_religion = event_target:the_target
+        change_religion = emperor
+        add_church_power = 25
+        add_active_fervor = fervor_trade
+        change_personal_deity = shiva
+    }
+    option = { name = ok }
+}
+country_event = {
+    id = faith.macros
+    is_triggered_only = yes
+    trigger = { always = yes }
+    immediate = {
+        faith_gain = { AMOUNT = 0.25 }
+        faith_gain = { AMOUNT = -0.25 }
+        double_signed = { amount = 0.1 }
+        change_piety_effect = { amount = 0.1 }
+        signed_piety = { SIGN = - }
+        signed_piety = { SIGN = + }
+        faith_gain = { }
+        faith_gain = { AMOUNT = 1 AMOUNT = 2 }
+        faith_gain = { AMOUNT = { value = 1 } }
+        faith_broken = yes
+        change_piety_effect = { amount = 0.0000001 }
+        change_piety_effect = { amount = nope }
+        double_signed = { amount = -0.1 }
+    }
+    option = { name = ok }
+}
+country_event = {
+    id = faith.invalid
+    is_triggered_only = yes
+    trigger = {
+        uses_piety = maybe
+        piety = 0.0000001
+        piety = { value = 0.5 }
+        harmony = nope
+        has_active_fervor = { }
+        is_reformation_center = maybe
+    }
+    immediate = {
+        add_piety = { value = 1 }
+        add_karma = nope
+        add_fervor = 0.0000001
+        change_religion = variable:ruler_religion
+        change_religion = { name = catholic }
+        change_religion = yes
+    }
+    option = { name = ok }
+}
+country_event = {
+    id = faith.unsupported
+    is_triggered_only = yes
+    trigger = {
+        uses_devotion = yes
+        has_personal_deity = shiva
+        num_of_aspects = 3
+        is_defender_of_faith = yes
+        has_church_aspect = pacifism_aspect
+    }
+    immediate = { add_devotion = 5 add_republican_tradition = 2 update_fervor_effects = yes }
+    option = { name = ok }
+}
+"#,
+        ),
+    ];
+    let (catalog, diagnostics) = declaration_catalog(&files, &[]);
+
+    let triggers = &catalog.events["faith.triggers"].trigger;
+    let T::And(terms) = triggers else {
+        panic!("expected AND trigger: {triggers:?}");
+    };
+    assert_eq!(
+        terms,
+        &vec![
+            T::UsesFaithResource(FaithResourceKind::Piety),
+            T::Not(Box::new(T::UsesFaithResource(FaithResourceKind::Karma))),
+            T::UsesFaithResource(FaithResourceKind::Fervor),
+            T::Not(Box::new(T::UsesFaithResource(FaithResourceKind::Harmony))),
+            T::Compare(
+                Metric::FaithResource(FaithResourceKind::Piety),
+                CompareOp::Ge,
+                500_000,
+            ),
+            T::Compare(
+                Metric::FaithResource(FaithResourceKind::Karma),
+                CompareOp::Ge,
+                -50_000_000,
+            ),
+            T::Compare(
+                Metric::FaithResource(FaithResourceKind::Harmony),
+                CompareOp::Ge,
+                85_000_000,
+            ),
+            T::Compare(
+                Metric::FaithResource(FaithResourceKind::Fervor),
+                CompareOp::Lt,
+                40_000_000,
+            ),
+            T::Not(Box::new(T::Not(Box::new(T::UsesFaithResource(
+                FaithResourceKind::Fervor
+            ))))),
+            T::HasActiveFervor(FervorSelector::None),
+            T::HasActiveFervor(FervorSelector::Any),
+            T::HasActiveFervor(FervorSelector::Focus("fervor_trade".into())),
+            T::Scope(ScopeRef::Capital, Box::new(T::IsReformationCenter)),
+            T::Not(Box::new(T::IsReformationCenter)),
+        ]
+    );
+    assert_eq!(
+        catalog.events["faith.triggers"].immediate,
+        vec![
+            E::AddFaithResource {
+                kind: FaithResourceKind::Piety,
+                delta_micro: 100_000,
+            },
+            E::AddFaithResource {
+                kind: FaithResourceKind::Karma,
+                delta_micro: -10_000_000,
+            },
+            E::AddFaithResource {
+                kind: FaithResourceKind::Harmony,
+                delta_micro: 5_000_000,
+            },
+            E::AddFaithResource {
+                kind: FaithResourceKind::Fervor,
+                delta_micro: 25_000_000,
+            },
+            E::ChangeReligion("catholic".into()),
+            E::ChangeReligionScoped(ScopeRef::Root),
+            E::ChangeReligionScoped(ScopeRef::From),
+            E::ChangeReligionScoped(ScopeRef::EventTarget("the_target".into())),
+            E::ChangeReligionScoped(ScopeRef::Emperor),
+            E::UnsupportedNamed("add_church_power".into()),
+            E::UnsupportedNamed("add_active_fervor".into()),
+            E::UnsupportedNamed("change_personal_deity".into()),
+        ]
+    );
+
+    let macro_immediate = &catalog.events["faith.macros"].immediate;
+    let expected_prefix = [
+        E::AddFaithResource {
+            kind: FaithResourceKind::Piety,
+            delta_micro: 250_000,
+        },
+        E::AddFaithResource {
+            kind: FaithResourceKind::Piety,
+            delta_micro: -250_000,
+        },
+        E::AddFaithResource {
+            kind: FaithResourceKind::Piety,
+            delta_micro: -100_000,
+        },
+        E::AddFaithResource {
+            kind: FaithResourceKind::Piety,
+            delta_micro: 100_000,
+        },
+        E::AddFaithResource {
+            kind: FaithResourceKind::Piety,
+            delta_micro: -100_000,
+        },
+        E::AddFaithResource {
+            kind: FaithResourceKind::Piety,
+            delta_micro: 100_000,
+        },
+    ];
+    assert_eq!(&macro_immediate[..expected_prefix.len()], &expected_prefix);
+    assert_eq!(
+        macro_immediate
+            .iter()
+            .filter(|effect| matches!(effect, E::Unsupported))
+            .count(),
+        4,
+        "{macro_immediate:?}"
+    );
+    assert_eq!(
+        macro_immediate
+            .iter()
+            .filter(|effect| matches!(
+                effect,
+                E::InvalidFaithEffect(key) if key == "add_piety"
+            ))
+            .count(),
+        3,
+        "{macro_immediate:?}"
+    );
+
+    let invalid_trigger = &catalog.events["faith.invalid"].trigger;
+    let T::And(terms) = invalid_trigger else {
+        panic!("expected AND trigger: {invalid_trigger:?}");
+    };
+    assert_eq!(terms.len(), 6);
+    assert!(terms.iter().all(|term| matches!(term, T::Unsupported)));
+    assert_eq!(
+        catalog.events["faith.invalid"].immediate,
+        vec![
+            E::InvalidFaithEffect("add_piety".into()),
+            E::InvalidFaithEffect("add_karma".into()),
+            E::InvalidFaithEffect("add_fervor".into()),
+            E::InvalidFaithEffect("change_religion".into()),
+            E::InvalidFaithEffect("change_religion".into()),
+            E::InvalidFaithEffect("change_religion".into()),
+        ]
+    );
+
+    let unsupported_trigger = &catalog.events["faith.unsupported"].trigger;
+    let T::And(terms) = unsupported_trigger else {
+        panic!("expected AND trigger: {unsupported_trigger:?}");
+    };
+    assert_eq!(terms.len(), 5);
+    assert!(terms.iter().all(|term| matches!(term, T::Unsupported)));
+    assert_eq!(
+        catalog.events["faith.unsupported"].immediate,
+        vec![
+            E::UnsupportedNamed("add_devotion".into()),
+            E::UnsupportedNamed("add_republican_tradition".into()),
+            E::UnsupportedNamed("update_fervor_effects".into()),
+        ]
+    );
+
+    let invalid_keys = |key: &str| {
+        diagnostics
+            .iter()
+            .filter(|diagnostic| {
+                matches!(
+                    diagnostic,
+                    ScriptDiagnostic::InvalidValue { key: found, .. } if found == key
+                )
+            })
+            .count()
+    };
+    for key in [
+        "uses_piety",
+        "harmony",
+        "has_active_fervor",
+        "is_reformation_center",
+        "add_piety",
+        "add_karma",
+        "add_fervor",
+        "change_religion",
+    ] {
+        assert!(
+            invalid_keys(key) > 0,
+            "missing invalid diagnostic for {key}"
+        );
+    }
+    assert_eq!(invalid_keys("piety"), 2);
+    assert_eq!(invalid_keys("add_piety"), 4);
+    assert_eq!(invalid_keys("change_religion"), 3);
+    for key in [
+        "add_church_power",
+        "add_active_fervor",
+        "change_personal_deity",
+        "add_devotion",
+        "add_republican_tradition",
+        "update_fervor_effects",
+        "uses_devotion",
+        "has_personal_deity",
+        "num_of_aspects",
+        "is_defender_of_faith",
+        "has_church_aspect",
+    ] {
+        assert!(
+            diagnostics.iter().any(|diagnostic| matches!(
+                diagnostic,
+                ScriptDiagnostic::UnknownStatement { key: found, .. } if found == key
+            )),
+            "missing unknown diagnostic for {key}"
+        );
+    }
+    assert!(diagnostics.iter().any(|diagnostic| matches!(
+        diagnostic,
+        ScriptDiagnostic::InvalidValue { key, value, .. }
+            if key == "faith_gain" && value == "$AMOUNT$"
+    )));
+    for expected in [
+        "faith_broken[malformed_placeholder]",
+        "faith_gain[duplicate:AMOUNT]",
+        "faith_gain[non_scalar:AMOUNT]",
+    ] {
+        assert!(
+            diagnostics.iter().any(|diagnostic| matches!(
+                diagnostic,
+                ScriptDiagnostic::UnsupportedParameterizedMacro { name, .. } if name == expected
+            )),
+            "missing macro diagnostic {expected}"
+        );
+    }
+}
+
+#[test]
+fn faith_event_audit_locates_mixed_writes_options_after_and_mechanics() {
+    use augustus_core::SupportGapCode;
+    use augustus_core::script::{EffectStmt as E, ScriptSection, ScriptSupportCode};
+
+    let files = [
+        (
+            "events/audit.txt",
+            r#"
+country_event = {
+    id = audit.clean
+    is_triggered_only = yes
+    trigger = { uses_piety = yes }
+    immediate = { add_piety = 0.1 set_country_flag = clean_immediate }
+    option = { name = ok trigger = { always = yes } effect = { set_country_flag = picked } }
+    after = { add_karma = 5 }
+}
+country_event = {
+    id = audit.mixed
+    is_triggered_only = yes
+    trigger = { piety = 0.5 }
+    immediate = { add_piety = 0.1 add_church_power = 25 }
+    option = { name = ok }
+}
+country_event = {
+    id = audit.all_bad
+    is_triggered_only = yes
+    trigger = { uses_fervor = yes }
+    option = { name = first effect = { some_future_effect = yes } }
+    option = { name = second effect = { add_church_power = 5 } }
+}
+country_event = {
+    id = audit.mixed_options
+    is_triggered_only = yes
+    trigger = { uses_fervor = yes }
+    option = { name = bad effect = { add_church_power = 5 } }
+    option = { name = good effect = { add_piety = 0.1 } }
+}
+country_event = {
+    id = audit.after_bad
+    is_triggered_only = yes
+    trigger = { uses_karma = yes }
+    immediate = { add_karma = 5 }
+    option = { name = good effect = { set_country_flag = nope } }
+    after = { remove_country_modifier = missing_modifier }
+}
+country_event = {
+    id = audit.nested
+    is_triggered_only = yes
+    trigger = { uses_piety = yes }
+    immediate = { country_event = { id = audit.target days = 0 } }
+}
+country_event = {
+    id = audit.target
+    is_triggered_only = yes
+    trigger = { always = yes }
+    immediate = { set_country_flag = target_immediate }
+    option = { name = good effect = { set_country_flag = target_good } }
+    option = { name = bad effect = { add_devotion = 5 } }
+}
+country_event = {
+    id = audit.cycle
+    is_triggered_only = yes
+    trigger = { uses_piety = yes }
+    immediate = { country_event = { id = audit.cycle days = 1 } }
+}
+country_event = {
+    id = audit.missing_nested
+    is_triggered_only = yes
+    trigger = { uses_piety = yes }
+    immediate = { country_event = { id = audit.absent days = 1 } }
+}
+country_event = {
+    id = audit.dynamic_trigger
+    is_triggered_only = yes
+    trigger = { OR = { uses_piety = yes some_unknown_trigger = yes } }
+    immediate = { add_piety = 0.1 }
+    option = { name = ok }
+}
+country_event = {
+    id = audit.ai
+    is_triggered_only = yes
+    trigger = { uses_piety = yes }
+    option = {
+        name = ok
+        trigger = { always = yes }
+        ai_chance = { modifier = { factor = 1 some_unknown_weight_trigger = yes } }
+        effect = { add_piety = 0.1 }
+    }
+}
+country_event = {
+    id = audit.reformation
+    is_triggered_only = yes
+    trigger = { capital_scope = { is_reformation_center = yes } }
+    immediate = { set_country_flag = center }
+    option = { name = ok }
+}
+country_event = {
+    id = audit.dead_branch
+    is_triggered_only = yes
+    trigger = { uses_piety = yes }
+    immediate = {
+        if = { limit = { always = no } add_church_power = 5 }
+        add_piety = 0.1
+    }
+    option = { name = ok }
+}
+country_event = {
+    id = audit.live_branch
+    is_triggered_only = yes
+    trigger = { uses_piety = yes }
+    immediate = {
+        if = { limit = { uses_piety = yes } add_church_power = 5 }
+        add_piety = 0.1
+    }
+    option = { name = ok }
+}
+country_event = {
+    id = audit.modifier
+    is_triggered_only = yes
+    trigger = { uses_piety = yes }
+    immediate = { add_country_modifier = { name = missing_modifier duration = 10 } }
+    option = { name = ok }
+}
+country_event = {
+    id = audit.unsupported_trigger
+    is_triggered_only = yes
+    trigger = { has_personal_deity = shiva }
+    immediate = { add_piety = 0.1 }
+    option = { name = ok }
+}
+country_event = {
+    id = audit.mtth_bad
+    is_triggered_only = no
+    trigger = { always = yes }
+    mean_time_to_happen = {
+        days = 10
+        modifier = { factor = 0.5 uses_piety = yes some_unknown_chance = yes }
+    }
+    immediate = { add_piety = 0.1 }
+    option = { name = ok }
+}
+"#,
+        ),
+        (
+            "decisions/audit.txt",
+            r#"
+country_decisions = {
+    dec_clean = {
+        potential = { piety = 0.5 }
+        allow = { uses_piety = yes }
+        effect = { add_piety = -0.1 }
+        ai_will_do = { factor = 1 }
+    }
+    dec_mixed = {
+        potential = { uses_karma = yes }
+        allow = { always = yes }
+        effect = { add_karma = 5 add_devotion = 5 }
+        ai_will_do = { factor = 1 }
+    }
+    dec_ai = {
+        potential = { uses_piety = yes }
+        allow = { always = yes }
+        effect = { add_piety = 0.1 }
+        ai_will_do = { modifier = { factor = 1 some_unknown_ai = yes } }
+    }
+}
+"#,
+        ),
+        (
+            "common/government_mechanics/01_faith_mix.txt",
+            r#"
+faith_mix_mechanic = {
+    available = { always = yes }
+    powers = { faith_power = { max = 100 } }
+    interactions = {
+        invite_cardinal = {
+            cost_type = faith_power
+            cost = 10
+            cooldown_years = 0
+            trigger = { always = yes }
+            effect = {
+                if = {
+                    limit = { always = yes }
+                    add_fervor = 20
+                }
+                else = {
+                    add_church_power = 25
+                    add_patriarch_authority = 0.1
+                }
+            }
+        }
+        undeclared_faith = {
+            cooldown_years = 0
+            trigger = { always = yes }
+            effect = { add_piety = -0.1 }
+        }
+        mixed_faith = {
+            cost_type = faith_power
+            cost = 10
+            cooldown_years = 0
+            trigger = { always = yes }
+            effect = { add_piety = -0.1 }
+        }
+        reward_only = {
+            cost_type = faith_power
+            cost = 10
+            cooldown_years = 0
+            trigger = { always = yes }
+            effect = { add_fervor = 20 }
+        }
+        faith_triggered = {
+            cooldown_years = 0
+            trigger = { uses_piety = yes }
+            effect = { add_piety = 0.1 }
+        }
+    }
+}
+"#,
+        ),
+    ];
+    let (catalog, _) = declaration_catalog(&files, &[]);
+
+    let clean = catalog.audit_event("audit.clean").unwrap();
+    assert!(clean.is_supported(), "{clean:?}");
+    assert!(clean.dispatchable());
+    assert!(clean.reads_faith_trigger);
+    assert_eq!(clean.option_mask(), vec![true]);
+    assert_eq!(clean.legal_option_indices(), vec![0]);
+    assert!(clean.immediate.has_faith_write());
+    assert_eq!(clean.after.faith_writes.len(), 1);
+
+    let mixed = catalog.audit_event("audit.mixed").unwrap();
+    assert!(!mixed.is_supported());
+    assert!(mixed.immediate.gaps.iter().any(|gap| {
+        gap.code == ScriptSupportCode::UnsupportedFaithEffect
+            && gap.key.as_deref() == Some("add_church_power")
+            && gap.section == ScriptSection::Immediate
+            && gap.path.contains("events/audit.mixed.immediate[1]")
+    }));
+    assert!(mixed.immediate.has_unsupported_faith_write());
+    assert!(mixed
+        .immediate
+        .faith_writes
+        .iter()
+        .any(|write| matches!(write, augustus_core::script::FaithWriteRef::Unsupported(key) if key == "add_church_power")));
+
+    let all_bad = catalog.audit_event("audit.all_bad").unwrap();
+    assert!(all_bad.all_options_blocked());
+    assert_eq!(all_bad.option_mask(), vec![false, false]);
+    assert!(!all_bad.is_supported());
+
+    let mixed_options = catalog.audit_event("audit.mixed_options").unwrap();
+    assert_eq!(mixed_options.option_mask(), vec![false, true]);
+    assert_eq!(mixed_options.legal_option_indices(), vec![1]);
+    assert!(mixed_options.is_supported());
+    assert!(!mixed_options.all_options_blocked());
+
+    let after_bad = catalog.audit_event("audit.after_bad").unwrap();
+    assert!(!after_bad.after.is_supported());
+    assert!(after_bad.after.gaps.iter().any(|gap| {
+        gap.code == ScriptSupportCode::UnknownModifier
+            && gap.key.as_deref() == Some("missing_modifier")
+            && gap.path.contains("events/audit.after_bad.after[0]")
+    }));
+    assert_eq!(after_bad.option_mask(), vec![false]);
+    assert!(!after_bad.is_supported());
+
+    let nested = catalog.audit_event("audit.nested").unwrap();
+    assert!(!nested.is_supported());
+    assert!(nested.immediate.scheduled_events.contains("audit.target"));
+    assert!(nested.immediate.gaps.iter().any(|gap| {
+        gap.code == ScriptSupportCode::UnsupportedFaithEffect
+            && gap.key.as_deref() == Some("add_devotion")
+            && gap.section == ScriptSection::NestedEvent
+            && gap.path.contains(
+                "events/audit.nested.immediate[0].event[audit.target].option[1].effect[0]",
+            )
+    }));
+
+    let cycle = catalog.audit_event("audit.cycle").unwrap();
+    assert!(cycle.immediate.gaps.iter().any(|gap| {
+        gap.code == ScriptSupportCode::CyclicEvent && gap.key.as_deref() == Some("audit.cycle")
+    }));
+    assert!(!cycle.is_supported());
+
+    let missing_nested = catalog.audit_event("audit.missing_nested").unwrap();
+    assert!(missing_nested.immediate.gaps.iter().any(|gap| {
+        gap.code == ScriptSupportCode::UnknownEvent && gap.key.as_deref() == Some("audit.absent")
+    }));
+
+    let dynamic_trigger = catalog.audit_event("audit.dynamic_trigger").unwrap();
+    assert!(!dynamic_trigger.trigger_clean());
+    assert!(!dynamic_trigger.is_supported());
+    assert!(dynamic_trigger.trigger_gaps.iter().any(|gap| {
+        gap.code == ScriptSupportCode::UnsupportedTrigger
+            && gap.path.contains("events/audit.dynamic_trigger.trigger")
+    }));
+
+    let ai = catalog.audit_event("audit.ai").unwrap();
+    assert!(ai.is_supported());
+    assert!(ai.options[0].executable());
+    assert!(!ai.options[0].ai_gaps.is_empty());
+    assert!(
+        ai.options[0]
+            .ai_gaps
+            .iter()
+            .all(|gap| gap.code == ScriptSupportCode::UnsupportedAi && !gap.code.is_blocking())
+    );
+
+    let reformation = catalog.audit_event("audit.reformation").unwrap();
+    assert!(reformation.reads_faith_trigger);
+    assert!(reformation.is_supported());
+
+    let dead = catalog.audit_event("audit.dead_branch").unwrap();
+    assert!(dead.is_supported(), "{dead:?}");
+    let live = catalog.audit_event("audit.live_branch").unwrap();
+    assert!(!live.is_supported());
+    assert!(live.immediate.gaps.iter().any(|gap| {
+        gap.code == ScriptSupportCode::UnsupportedFaithEffect
+            && gap
+                .path
+                .contains("events/audit.live_branch.immediate[0].if[0].body[0]")
+    }));
+
+    let modifier = catalog.audit_event("audit.modifier").unwrap();
+    assert!(modifier.immediate.gaps.iter().any(|gap| {
+        gap.code == ScriptSupportCode::UnknownModifier
+            && gap.path.contains("events/audit.modifier.immediate[0]")
+    }));
+
+    let unsupported_trigger = catalog.audit_event("audit.unsupported_trigger").unwrap();
+    assert!(!unsupported_trigger.reads_faith_trigger);
+    assert!(!unsupported_trigger.is_supported());
+    assert!(
+        unsupported_trigger
+            .trigger_gaps
+            .iter()
+            .any(|gap| gap.code == ScriptSupportCode::UnsupportedTrigger)
+    );
+
+    let mtth_bad = catalog.audit_event("audit.mtth_bad").unwrap();
+    assert!(mtth_bad.reads_faith_trigger);
+    assert!(!mtth_bad.is_supported());
+    assert!(mtth_bad.trigger_gaps.iter().any(|gap| {
+        gap.code == ScriptSupportCode::UnsupportedTrigger
+            && gap.path.contains("events/audit.mtth_bad.mtth.modifier[0]")
+    }));
+
+    let dec_clean = catalog.audit_decision("dec_clean").unwrap();
+    assert!(dec_clean.is_supported());
+    assert!(dec_clean.reads_faith_trigger);
+    assert_eq!(dec_clean.effect.faith_writes.len(), 1);
+    let dec_mixed = catalog.audit_decision("dec_mixed").unwrap();
+    assert!(!dec_mixed.is_supported());
+    assert!(dec_mixed.effect.gaps.iter().any(|gap| {
+        gap.code == ScriptSupportCode::UnsupportedFaithEffect
+            && gap.key.as_deref() == Some("add_devotion")
+            && gap.path.contains("decisions/dec_mixed.effect[1]")
+    }));
+    let dec_ai = catalog.audit_decision("dec_ai").unwrap();
+    assert!(dec_ai.is_supported());
+    assert!(!dec_ai.ai_gaps.is_empty());
+
+    let raw = catalog.audit_effects(&[
+        E::ChangeReligion("ROOT".into()),
+        E::AddFaithResource {
+            kind: augustus_core::FaithResourceKind::Piety,
+            delta_micro: 100_000,
+        },
+    ]);
+    assert!(!raw.is_supported());
+    assert!(raw.gaps.iter().any(|gap| {
+        gap.code == ScriptSupportCode::UnsupportedReligionTarget
+            && gap.key.as_deref() == Some("ROOT")
+    }));
+
+    assert!(catalog.mechanic_support("faith_mix_mechanic").supported);
+    let invite = catalog.interaction_support("faith_mix_mechanic", "invite_cardinal");
+    assert!(!invite.supported, "{invite:?}");
+    assert!(invite.gaps.iter().any(|gap| {
+        gap.code == SupportGapCode::UnsupportedEffect
+            && gap.detail.as_deref() == Some("add_church_power")
+    }));
+    assert!(invite.gaps.iter().any(|gap| {
+        gap.code == SupportGapCode::UnsupportedEffect
+            && gap.detail.as_deref() == Some("add_patriarch_authority")
+    }));
+    let undeclared = catalog.interaction_support("faith_mix_mechanic", "undeclared_faith");
+    assert!(!undeclared.supported);
+    assert!(undeclared.gaps.iter().any(|gap| {
+        gap.code == SupportGapCode::UnsupportedCost
+            && gap.detail.as_deref() == Some("undeclared_cost:add_piety")
+    }));
+    let mixed_faith = catalog.interaction_support("faith_mix_mechanic", "mixed_faith");
+    assert!(!mixed_faith.supported);
+    assert!(mixed_faith.gaps.iter().any(|gap| {
+        gap.code == SupportGapCode::UnsupportedCost
+            && gap.detail.as_deref() == Some("mixed_faith_cost:add_piety")
+    }));
+    let reward = catalog.interaction_support("faith_mix_mechanic", "reward_only");
+    assert!(reward.supported, "{reward:?}");
+    let triggered = catalog.interaction_support("faith_mix_mechanic", "faith_triggered");
+    assert!(triggered.supported, "{triggered:?}");
+}
+
+#[test]
+#[ignore = "requires local EU4 1.37.5 runtime"]
+fn real_eu4_faith_scripts_audit_reports_blocks_and_locations() {
+    use std::path::PathBuf;
+
+    let root = std::env::var_os("EU4_GAME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"D:\Home\EU4\eu4-runtime"));
+    assert!(root.join("events").is_dir());
+    let (catalog, diagnostics) = crate::compile_script_catalog(&ContentStack::single_base(&root));
+    let mut reads_faith = 0usize;
+    let mut supported = 0usize;
+    let mut blocked = 0usize;
+    let mut with_faith_write = 0usize;
+    let mut scheduled_nested = 0usize;
+    let mut scoped_religion = 0usize;
+    fn contains_scoped(effects: &[EffectStmt]) -> bool {
+        effects.iter().any(|effect| match effect {
+            EffectStmt::ChangeReligionScoped(_) => true,
+            EffectStmt::Scope(_, body) => contains_scoped(body),
+            EffectStmt::If {
+                branches,
+                otherwise,
+            } => {
+                branches.iter().any(|(_, body)| contains_scoped(body)) || contains_scoped(otherwise)
+            }
+            EffectStmt::Random { body, .. }
+            | EffectStmt::EveryProvince { body, .. }
+            | EffectStmt::EveryOwnedProvince { body, .. }
+            | EffectStmt::RandomOwnedProvince { body, .. }
+            | EffectStmt::EveryCountry { body, .. }
+            | EffectStmt::RandomCountry { body, .. }
+            | EffectStmt::EveryNeighborCountry { body, .. }
+            | EffectStmt::EveryNeighborProvince { body, .. }
+            | EffectStmt::EverySubjectCountry { body, .. }
+            | EffectStmt::EveryElector { body, .. } => contains_scoped(body),
+            EffectStmt::RandomList(items) => items.iter().any(|(_, body)| contains_scoped(body)),
+            _ => false,
+        })
+    }
+    for (id, event) in &catalog.events {
+        let audit = catalog.audit_event(id).expect("event audit exists");
+        if audit.reads_faith_trigger {
+            reads_faith += 1;
+            if audit.is_supported() {
+                supported += 1;
+            } else {
+                blocked += 1;
+            }
+            for gap in audit
+                .immediate
+                .gaps
+                .iter()
+                .chain(audit.after.gaps.iter())
+                .chain(audit.trigger_gaps.iter())
+            {
+                assert!(
+                    gap.path.contains(id.as_str()),
+                    "unlocatable gap for {id}: {gap:?}"
+                );
+            }
+        }
+        if audit.immediate.has_faith_write() || audit.after.has_faith_write() {
+            with_faith_write += 1;
+        }
+        scheduled_nested +=
+            audit.immediate.scheduled_events.len() + audit.after.scheduled_events.len();
+        if contains_scoped(&event.immediate)
+            || contains_scoped(&event.after)
+            || event
+                .options
+                .iter()
+                .any(|option| contains_scoped(&option.effect))
+        {
+            scoped_religion += 1;
+        }
+    }
+    let invalid_faith = diagnostics
+        .iter()
+        .filter(|diagnostic| {
+            matches!(
+                diagnostic,
+                ScriptDiagnostic::InvalidValue { key, .. }
+                    if key == "change_religion"
+            )
+        })
+        .count();
+    println!(
+        "events={} reads_faith={reads_faith} supported={supported} blocked={blocked} with_faith_write={with_faith_write} scheduled_nested={scheduled_nested} scoped_religion_events={scoped_religion} invalid_change_religion={invalid_faith}",
+        catalog.events.len()
+    );
+    assert!(reads_faith > 0);
+    assert!(supported > 0);
+    assert!(with_faith_write > 0);
+    assert!(scoped_religion > 0);
+}

@@ -376,6 +376,7 @@ impl World {
             },
         );
         self.colony_changed(tag, id);
+        self.reconcile_faith_eligibility([tag]);
         self.change_colony_size(id, 0, date, sink);
     }
     pub(crate) fn abandon_colony(&mut self, tag: &str, id: u32, date: GameDate) -> Result<(), E> {
@@ -406,6 +407,7 @@ impl World {
         self.control_changed = true;
         self.visibility.invalidate_territory();
         self.colony_changed(tag, id);
+        self.reconcile_faith_eligibility([tag]);
         Ok(())
     }
 }

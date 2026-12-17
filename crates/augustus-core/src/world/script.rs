@@ -2,8 +2,10 @@
 
 use super::World;
 use crate::{
-    DirtyDomains as D, GameDate, ModifierAccumulator, ModifierEntry, ModifierKey, ModifierScope,
-    ModifierSource, Money, OpinionModifier, OpinionModifierKind, script::*,
+    DirtyDomains as D, FaithBalance, FaithBlock, FaithResourceKind, FaithResourceState,
+    FaithSupportStatus, FaithSwitchState, GameDate, ModifierAccumulator, ModifierEntry,
+    ModifierKey, ModifierScope, ModifierSource, Money, OpinionModifier, OpinionModifierKind,
+    script::*,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -401,12 +403,239 @@ impl World {
                     )
                 }
             }
+            AddFaithResource { kind, delta_micro } => {
+                let Some(tag) = c.current.country() else {
+                    return Err(ScriptError::InvalidScope);
+                };
+                self.script_adjust_faith_resource(tag, *kind, *delta_micro)?;
+            }
+            ChangeReligion(religion) => {
+                self.validate_script_religion(religion)?;
+                match &c.current {
+                    ScopeTarget::Country(tag) => self.script_set_country_religion(tag, religion)?,
+                    ScopeTarget::Province(id) => self.script_set_province_religion(*id, religion),
+                }
+            }
+            ChangeReligionScoped(reference) => {
+                let target = c
+                    .resolve(self, reference)
+                    .ok_or(ScriptError::InvalidScope)?;
+                let religion = match target {
+                    ScopeTarget::Country(tag) => self
+                        .country(&tag)
+                        .and_then(|country| country.religion.clone()),
+                    ScopeTarget::Province(id) => self
+                        .province(id)
+                        .and_then(|province| province.religion.clone()),
+                }
+                .filter(|religion| !religion.is_empty())
+                .ok_or(ScriptError::Unavailable)?;
+                self.validate_script_religion(&religion)?;
+                match &c.current {
+                    ScopeTarget::Country(tag) => {
+                        self.script_set_country_religion(tag, &religion)?
+                    }
+                    ScopeTarget::Province(id) => self.script_set_province_religion(*id, &religion),
+                }
+            }
+            InvalidFaithEffect(_) => return Err(ScriptError::Unavailable),
             _ => match &c.current {
                 ScopeTarget::Country(t) => self.script_country_change(t, e, date),
                 ScopeTarget::Province(p) => self.script_province_change(*p, e),
             },
         }
         Ok(())
+    }
+
+    fn validate_script_religion(&self, religion: &str) -> Result<(), ScriptError> {
+        if religion.is_empty()
+            || religion.trim() != religion
+            || religion
+                .chars()
+                .any(|c| c.is_whitespace() || matches!(c, '$' | '{' | '}' | '"'))
+        {
+            return Err(ScriptError::Unavailable);
+        }
+        // 极简模块可以没有宗教目录；已有注册表时必须命中已注册宗教。
+        if !self.religion_rules.faiths.is_empty()
+            && !self.religion_rules.faiths.contains_key(religion)
+        {
+            return Err(ScriptError::Unavailable);
+        }
+        Ok(())
+    }
+
+    fn script_adjust_faith_resource(
+        &mut self,
+        tag: &str,
+        kind: FaithResourceKind,
+        delta_micro: i64,
+    ) -> Result<(), ScriptError> {
+        let view = self
+            .faith_resource(tag, kind)
+            .map_err(|block| match block {
+                FaithBlock::UnknownCountry | FaithBlock::InvalidScope => ScriptError::InvalidScope,
+                _ => ScriptError::Unavailable,
+            })?;
+        if delta_micro == 0 {
+            return Ok(());
+        }
+        let sum = i128::from(view.value_micro) + i128::from(delta_micro);
+        let clamped = sum.clamp(i128::from(view.min_micro), i128::from(view.max_micro)) as i64;
+        if clamped == view.value_micro {
+            return Ok(());
+        }
+        let revision = view
+            .revision
+            .checked_add(1)
+            .ok_or(ScriptError::Unavailable)?;
+        let balance = (clamped != view.default_micro).then_some(FaithBalance::new(kind, clamped));
+        let country = self.country_mut(tag).ok_or(ScriptError::InvalidScope)?;
+        country.faith_resources = FaithResourceState::new(revision, balance, view.active_foci);
+        self.change_log.country(D::FAITH, tag);
+        self.modifiers_changed(&ScopeTarget::Country(tag.to_owned()));
+        Ok(())
+    }
+
+    fn script_set_country_religion(
+        &mut self,
+        tag: &str,
+        religion: &str,
+    ) -> Result<(), ScriptError> {
+        let Some(country) = self.country(tag) else {
+            return Err(ScriptError::InvalidScope);
+        };
+        let unchanged = country.religion.as_deref() == Some(religion);
+        if unchanged {
+            // 同教保留余额与焦点；现有教廷幂等副作用仍沿原路径调用一次。
+            self.country_religion_changed(tag);
+            self.change_log.country(
+                D::MODIFIERS | D::PROVINCE_ECO | D::TREASURY | D::SCRIPT,
+                tag,
+            );
+            return Ok(());
+        }
+        let next_revision = country
+            .faith_resources()
+            .revision()
+            .checked_add(1)
+            .ok_or(ScriptError::Unavailable)?;
+        let country = self.country_mut(tag).ok_or(ScriptError::InvalidScope)?;
+        country.religion = Some(religion.to_owned());
+        // 异教重置余额与焦点；保留并推进修订号，防止 A→B→A 重放旧值。
+        country.faith_resources = FaithResourceState::new(next_revision, None, BTreeSet::new());
+        self.invalidate_government_mechanic_scope(tag);
+        self.country_religion_changed(tag);
+        self.change_log.country(
+            D::FAITH | D::MODIFIERS | D::PROVINCE_ECO | D::TREASURY | D::DIPLOMACY | D::SCRIPT,
+            tag,
+        );
+        Ok(())
+    }
+
+    fn script_set_province_religion(&mut self, id: u32, religion: &str) {
+        let Some(province) = self.provinces.get(&id) else {
+            return;
+        };
+        if province.kind != crate::ProvinceKind::Land {
+            return;
+        }
+        let province = self.provinces.get_mut(&id).unwrap();
+        province.religion = Some(religion.to_owned());
+        province.conversion = None;
+        self.conversions.remove(&id);
+        self.maintain_cardinals(false);
+        self.change_log.province(
+            D::SCRIPT | D::PROVINCE_ECO | D::MODIFIERS | D::TREASURY | D::MANPOWER,
+            id,
+            self.provinces[&id].owner.as_deref(),
+        );
+    }
+
+    fn faith_state_eligible(&self, tag: &str) -> bool {
+        let Some(country) = self.countries.get(tag) else {
+            return false;
+        };
+        if !self.is_playable_country(tag) {
+            return false;
+        }
+        let Some(religion) = country
+            .religion
+            .as_deref()
+            .filter(|religion| !religion.is_empty())
+        else {
+            return false;
+        };
+        if !self.enabled_religions.contains(religion) {
+            return false;
+        }
+        let rules = &self.script_catalog.faith_rules;
+        let Some(feature) = rules.feature(religion) else {
+            return false;
+        };
+        if feature.has_switch_conflict() || feature.support.status == FaithSupportStatus::Blocked {
+            return false;
+        }
+        let Some(kind) = feature.active_resource() else {
+            return false;
+        };
+        if feature.switch_state(kind) != FaithSwitchState::Yes {
+            return false;
+        }
+        let bounds = rules.bounds(kind);
+        let (Some(max), Some(default)) = (bounds.max_micro, bounds.default_micro) else {
+            return false;
+        };
+        if bounds.min_micro > max || default < bounds.min_micro || default > max {
+            return false;
+        }
+        let state = country.faith_resources();
+        if let Some(balance) = state.balance()
+            && (balance.kind() != kind
+                || balance.micro() < bounds.min_micro
+                || balance.micro() > max
+                || balance.micro() == default)
+        {
+            return false;
+        }
+        if !state.active_foci().is_empty() {
+            if kind != FaithResourceKind::Fervor {
+                return false;
+            }
+            for id in state.active_foci() {
+                let Some(focus) = rules.focus(id) else {
+                    return false;
+                };
+                if !focus.is_action_supported() || focus.potential_false {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// 领土/宗教最终归属变化后保守清理不再有资格的私有信仰状态；保留并推进修订号。
+    pub(crate) fn reconcile_faith_eligibility<'a>(
+        &mut self,
+        tags: impl IntoIterator<Item = &'a str>,
+    ) {
+        let mut seen = BTreeSet::new();
+        for tag in tags {
+            if !seen.insert(tag) {
+                continue;
+            }
+            let Some(state) = self.countries.get(tag).map(|c| c.faith_resources().clone()) else {
+                continue;
+            };
+            if !state.has_content() || self.faith_state_eligible(tag) {
+                continue;
+            }
+            let revision = state.revision().saturating_add(1);
+            let country = self.countries.get_mut(tag).expect("known country");
+            country.faith_resources = FaithResourceState::new(revision, None, BTreeSet::new());
+            self.change_log
+                .country(D::FAITH | D::SCRIPT | D::MODIFIERS, tag);
+        }
     }
 
     fn script_relation(&mut self, t: &str, other: &str, e: &EffectStmt, date: GameDate) {
@@ -544,9 +773,8 @@ impl World {
                 m.available = m.available.saturating_add_signed(n);
                 D::MANPOWER
             }
-            ChangeReligion(x) | ChangePrimaryCulture(x) | AddAcceptedCulture(x) => {
+            ChangePrimaryCulture(x) | AddAcceptedCulture(x) => {
                 match e {
-                    ChangeReligion(_) => a.religion = Some(x.clone()),
                     ChangePrimaryCulture(_) => a.primary_culture = Some(x.clone()),
                     _ => {
                         a.accepted_cultures.insert(x.clone());
@@ -556,9 +784,6 @@ impl World {
             }
             _ => return,
         };
-        if matches!(e, ChangeReligion(_)) {
-            self.country_religion_changed(t);
-        }
         if matches!(e,AddPrestige(n) if *n<0) {
             self.clamp_country_army_morale(t);
         }
@@ -612,12 +837,6 @@ impl World {
                         .saturating_add_signed(*n)
                         .min(crate::MAX_AUTONOMY_MILLI)
                 }
-            }
-            ChangeReligion(x) => {
-                p.religion = Some(x.clone());
-                p.conversion = None;
-                self.conversions.remove(&id);
-                self.maintain_cardinals(false);
             }
             ChangeCulture(x) => {
                 p.culture = Some(x.clone());

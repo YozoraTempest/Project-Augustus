@@ -1287,6 +1287,7 @@ impl World {
         }
         for tag in countries.clone() {
             changed_forts.extend(self.ensure_owned_capital(tag));
+            self.reconcile_faith_eligibility([tag]);
         }
         for id in changed_forts {
             self.sync_province_fort(id);

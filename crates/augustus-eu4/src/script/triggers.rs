@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use super::compiler::{Compiler, Field, UnknownContext, scope};
-use augustus_core::Money;
-use augustus_core::script::{CompareOp, Metric, TriggerExpr as T};
+use augustus_core::script::{CompareOp, FervorSelector, Metric, TriggerExpr as T};
+use augustus_core::{FaithResourceKind, Money};
 use jomini::text::Operator;
 
 fn metric(f: &Field) -> Option<(Metric, i64)> {
@@ -102,6 +102,37 @@ fn strict_whole(f: &Field) -> Option<i64> {
         return None;
     }
     i64::try_from(value.trunc()).ok()
+}
+
+fn faith_metric(k: &str) -> Option<FaithResourceKind> {
+    Some(match k {
+        "piety" => FaithResourceKind::Piety,
+        "karma" => FaithResourceKind::Karma,
+        "harmony" => FaithResourceKind::Harmony,
+        "fervor" => FaithResourceKind::Fervor,
+        _ => return None,
+    })
+}
+
+/// 严格解析信仰资源阈值：标量、不变量化到百万分之一、不丢失精度、不溢出。
+fn strict_faith_micro(f: &Field) -> Option<i64> {
+    if !f.fields.is_empty() {
+        return None;
+    }
+    let raw = f.value.as_deref()?.trim();
+    if raw.is_empty()
+        || raw
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '$' | '{' | '}' | '"'))
+    {
+        return None;
+    }
+    let value = raw.parse::<Money>().ok()?;
+    let scaled = value.checked_mul(Money::from(1_000_000))?;
+    if scaled != scaled.trunc() {
+        return None;
+    }
+    i64::try_from(scaled).ok()
 }
 
 pub(super) fn strict_scalar_milli(f: &Field) -> Option<i64> {
@@ -259,6 +290,17 @@ impl Compiler<'_> {
         {
             return compare(f, Metric::InstitutionProgress(k.into()), 1000);
         }
+        if let Some(kind) = faith_metric(k) {
+            let Some(op) = comparison(f.op) else {
+                self.invalid(f);
+                return Some(T::Unsupported);
+            };
+            let Some(value) = strict_faith_micro(f) else {
+                self.invalid(f);
+                return Some(T::Unsupported);
+            };
+            return Some(T::Compare(Metric::FaithResource(kind), op, value));
+        }
         if let Some((m, scale)) = metric(f) {
             if matches!(m, Metric::GovernmentRank | Metric::ReformLevel) {
                 let Some(op) = comparison(f.op) else {
@@ -391,6 +433,22 @@ impl Compiler<'_> {
             "in_golden_age" | "is_in_golden_age" => boolean(T::InGoldenAge)?,
             "has_had_golden_age" => boolean(T::HasHadGoldenAge)?,
             "is_religion_enabled" => T::IsReligionEnabled(v?.into()),
+            "uses_piety" => boolean(T::UsesFaithResource(FaithResourceKind::Piety))?,
+            "uses_karma" => boolean(T::UsesFaithResource(FaithResourceKind::Karma))?,
+            "uses_fervor" => boolean(T::UsesFaithResource(FaithResourceKind::Fervor))?,
+            "uses_harmony" => boolean(T::UsesFaithResource(FaithResourceKind::Harmony))?,
+            "has_active_fervor" => match scalar_id(f)? {
+                "no" | "false" => T::HasActiveFervor(FervorSelector::None),
+                "yes" | "true" => T::HasActiveFervor(FervorSelector::Any),
+                id if id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') => {
+                    T::HasActiveFervor(FervorSelector::Focus(id.into()))
+                }
+                _ => {
+                    self.invalid(f);
+                    T::Unsupported
+                }
+            },
+            "is_reformation_center" => boolean(T::IsReformationCenter)?,
             "all_state_province" => T::AllStateProvince(Box::new(self.conditions(f, &[], false))),
             "all_subject_country" => T::AllSubjectCountry(Box::new(self.conditions(f, &[], false))),
             "exclude_from_progress" => self.conditions(f, &[], false),

@@ -1973,3 +1973,955 @@ fn pretender_enforcement_resets_declared_powers_without_monarch_rng() {
         4_000
     );
 }
+
+fn script_faith_feature(
+    religion: &str,
+    kind: Option<augustus_core::FaithResourceKind>,
+) -> augustus_core::FaithFeatures {
+    let mut features = augustus_core::FaithFeatures {
+        religion: religion.to_owned(),
+        group: "test_group".into(),
+        ..augustus_core::FaithFeatures::default()
+    };
+    if let Some(kind) = kind {
+        features
+            .switches
+            .insert(kind, augustus_core::FaithSwitchState::Yes);
+    }
+    features
+}
+
+fn script_focus() -> augustus_core::FervorFocusDef {
+    augustus_core::FervorFocusDef {
+        id: "fervor_trade".into(),
+        cost_micro: Some(3_000_000),
+        cost_declared: true,
+        potential: T::Always(true),
+        potential_declared: true,
+        trigger: T::Always(true),
+        trigger_declared: true,
+        trigger_empty: true,
+        effect_modifiers: Vec::new(),
+        effect_declared: true,
+        effect_empty: false,
+        unsupported_effect_keys: Vec::new(),
+        invalid_effect_keys: Vec::new(),
+        ai_will_do: WeightSpec::default(),
+        ai_will_do_declared: false,
+        unsupported_keys: Vec::new(),
+        unknown_keys: Vec::new(),
+        potential_false: false,
+        support: augustus_core::FaithSupport {
+            scope: augustus_core::FaithSupportScope::Action,
+            status: augustus_core::FaithSupportStatus::Supported,
+            gaps: Vec::new(),
+        },
+        blocking: Vec::new(),
+    }
+}
+
+fn script_faith_rules() -> (
+    augustus_core::ReligionRules,
+    augustus_core::FaithResourceRules,
+) {
+    use augustus_core::{
+        Faith, FaithResourceKind as Kind, FaithResourceRules, FaithSupport, FaithSupportGap,
+        FaithSupportGapCode, FaithSupportScope, FaithSupportStatus, FaithSwitchState,
+        ReligionRules,
+    };
+    let mut religions = ReligionRules::default();
+    for id in [
+        "sunni",
+        "catholic",
+        "buddhist",
+        "confucian",
+        "reformed",
+        "blocked_rel",
+        "conflict_rel",
+        "mystery",
+    ] {
+        religions.faiths.insert(id.into(), Faith::default());
+    }
+    let mut rules = FaithResourceRules::default();
+    rules.params.harmony.default_micro = Some(50_000_000);
+    rules.params.fervor.max_micro = Some(100_000_000);
+    for (religion, kind) in [
+        ("sunni", Some(Kind::Piety)),
+        ("catholic", None),
+        ("buddhist", Some(Kind::Karma)),
+        ("confucian", Some(Kind::Harmony)),
+        ("reformed", Some(Kind::Fervor)),
+    ] {
+        rules
+            .features
+            .insert(religion.into(), script_faith_feature(religion, kind));
+    }
+    let mut blocked = script_faith_feature("blocked_rel", Some(Kind::Piety));
+    blocked.support = FaithSupport {
+        scope: FaithSupportScope::Resource,
+        status: FaithSupportStatus::Blocked,
+        gaps: vec![FaithSupportGap {
+            code: FaithSupportGapCode::MissingParameter,
+            id: "blocked_rel".into(),
+            path: "test".into(),
+            key: Some("PIETY_COST".into()),
+        }],
+    };
+    rules.features.insert("blocked_rel".into(), blocked);
+    let mut conflict = script_faith_feature("conflict_rel", Some(Kind::Piety));
+    conflict.switches.insert(Kind::Karma, FaithSwitchState::Yes);
+    rules.features.insert("conflict_rel".into(), conflict);
+    rules.foci.insert("fervor_trade".into(), script_focus());
+    (religions, rules)
+}
+
+fn script_faith_world(
+    rules: augustus_core::FaithResourceRules,
+    religions: augustus_core::ReligionRules,
+) -> World {
+    use augustus_core::{Country, PapacyRules, PapacyState, Province, ProvinceKind};
+    let tags = [
+        ("AAA", "sunni"),
+        ("BBB", "catholic"),
+        ("CCC", "buddhist"),
+        ("DDD", "confucian"),
+        ("EEE", "reformed"),
+        ("FFF", "blocked_rel"),
+        ("GGG", "conflict_rel"),
+        ("HHH", "mystery"),
+    ];
+    let mut countries = Vec::new();
+    let mut provinces = BTreeMap::new();
+    for (index, (tag, religion)) in tags.iter().enumerate() {
+        let id = u32::try_from(index + 1).unwrap();
+        let mut country = Country::new(*tag);
+        country.capital = Some(id);
+        country.religion = Some((*religion).into());
+        countries.push(country);
+        let mut province = Province::new(ProvinceKind::Land);
+        province.owner = Some((*tag).into());
+        province.controller = Some((*tag).into());
+        province.religion = Some((*religion).into());
+        province.development.tax = Some(1);
+        province.development.production = Some(1);
+        province.development.manpower = Some(1);
+        provinces.insert(id, province);
+    }
+    let mut landless = Country::new("III");
+    landless.religion = Some("sunni".into());
+    countries.push(landless);
+    let mut papacy = PapacyState::default();
+    papacy.reformation_centers.insert(1, "protestant".into());
+    let active: Vec<u32> = (1..=u32::try_from(tags.len()).unwrap()).collect();
+    World::new(
+        countries,
+        provinces,
+        active,
+        [],
+        common::military_rules(),
+        [],
+    )
+    .unwrap()
+    .with_religion_rules(religions)
+    .with_age_rules(common::age_rules(), opening())
+    .with_papacy(PapacyRules::default(), papacy)
+    .with_script_catalog(ScriptCatalog {
+        faith_rules: rules,
+        ..ScriptCatalog::default()
+    })
+}
+
+#[test]
+fn faith_resource_triggers_follow_authorization_values_and_unknown_negation() {
+    use augustus_core::script::{CompareOp, FervorSelector};
+    use augustus_core::{FaithHistoryOp, FaithResourceKind as Kind};
+
+    let (religions, rules) = script_faith_rules();
+    let mut world = script_faith_world(rules, religions);
+    let issues = world
+        .install_opening_faith_history(
+            "AAA",
+            &[
+                FaithHistoryOp::SetReligion("sunni".into()),
+                FaithHistoryOp::Adjust {
+                    kind: Kind::Piety,
+                    delta_micro: 250_000,
+                },
+            ],
+        )
+        .unwrap();
+    assert!(issues.is_empty(), "{issues:?}");
+    let eval = Evaluator::new(&world, opening(), None);
+    let country = |tag: &str| ScopeContext::country(tag);
+    let uses = |kind| T::UsesFaithResource(kind);
+    let compare = |kind, op, value| T::Compare(Metric::FaithResource(kind), op, value);
+
+    assert_eq!(
+        eval.eval_tri(&country("AAA"), &uses(Kind::Piety)),
+        TriBool::True
+    );
+    assert_eq!(
+        eval.eval_tri(&country("BBB"), &uses(Kind::Piety)),
+        TriBool::False
+    );
+    assert_eq!(
+        eval.eval_tri(&country("CCC"), &uses(Kind::Karma)),
+        TriBool::True
+    );
+    assert_eq!(
+        eval.eval_tri(&country("DDD"), &uses(Kind::Harmony)),
+        TriBool::True
+    );
+    assert_eq!(
+        eval.eval_tri(&country("EEE"), &uses(Kind::Fervor)),
+        TriBool::True
+    );
+    assert_eq!(
+        eval.eval_tri(&country("FFF"), &uses(Kind::Piety)),
+        TriBool::Unknown
+    );
+    assert_eq!(
+        eval.eval_tri(&country("GGG"), &uses(Kind::Piety)),
+        TriBool::Unknown
+    );
+    assert_eq!(
+        eval.eval_tri(&country("HHH"), &uses(Kind::Piety)),
+        TriBool::Unknown
+    );
+    // 无地与无机制都是 False；Unknown 在 NOT 下保持 Unknown。
+    assert_eq!(
+        eval.eval_tri(&country("III"), &uses(Kind::Piety)),
+        TriBool::False
+    );
+    assert_eq!(
+        eval.eval_tri(&country("BBB"), &T::Not(Box::new(uses(Kind::Piety)))),
+        TriBool::True
+    );
+    assert_eq!(
+        eval.eval_tri(&country("FFF"), &T::Not(Box::new(uses(Kind::Piety)))),
+        TriBool::Unknown
+    );
+    assert_eq!(
+        eval.eval_tri(&country("HHH"), &T::Not(Box::new(uses(Kind::Piety)))),
+        TriBool::Unknown
+    );
+
+    assert_eq!(
+        eval.eval_tri(
+            &country("AAA"),
+            &compare(Kind::Piety, CompareOp::Ge, 250_000)
+        ),
+        TriBool::True
+    );
+    assert_eq!(
+        eval.eval_tri(
+            &country("AAA"),
+            &compare(Kind::Piety, CompareOp::Ge, 250_001)
+        ),
+        TriBool::False
+    );
+    assert_eq!(
+        eval.eval_tri(
+            &country("AAA"),
+            &compare(Kind::Piety, CompareOp::Eq, 250_000)
+        ),
+        TriBool::True
+    );
+    assert_eq!(
+        eval.eval_tri(
+            &country("AAA"),
+            &T::Not(Box::new(compare(Kind::Piety, CompareOp::Ge, 300_000)))
+        ),
+        TriBool::True
+    );
+    // 无授权数值比较是 Unknown，不能被 NOT 反转为通过。
+    assert_eq!(
+        eval.eval_tri(&country("BBB"), &compare(Kind::Piety, CompareOp::Ge, 0)),
+        TriBool::Unknown
+    );
+    assert_eq!(
+        eval.eval_tri(
+            &country("BBB"),
+            &T::Not(Box::new(compare(Kind::Piety, CompareOp::Ge, 0)))
+        ),
+        TriBool::Unknown
+    );
+    assert_eq!(
+        eval.eval_tri(&country("III"), &compare(Kind::Piety, CompareOp::Ge, 0)),
+        TriBool::Unknown
+    );
+    assert_eq!(
+        eval.eval_tri(
+            &country("DDD"),
+            &compare(Kind::Harmony, CompareOp::Ge, 50_000_000)
+        ),
+        TriBool::True
+    );
+    assert_eq!(
+        eval.eval_tri(
+            &country("DDD"),
+            &compare(Kind::Harmony, CompareOp::Ge, 50_000_001)
+        ),
+        TriBool::False
+    );
+    assert_eq!(
+        eval.eval_tri(&country("EEE"), &compare(Kind::Fervor, CompareOp::Ge, 0)),
+        TriBool::True
+    );
+    assert_eq!(
+        eval.eval_tri(&country("EEE"), &compare(Kind::Fervor, CompareOp::Ge, 1)),
+        TriBool::False
+    );
+
+    let selector = |selector| T::HasActiveFervor(selector);
+    assert_eq!(
+        eval.eval_tri(&country("EEE"), &selector(FervorSelector::None)),
+        TriBool::True
+    );
+    assert_eq!(
+        eval.eval_tri(&country("EEE"), &selector(FervorSelector::Any)),
+        TriBool::False
+    );
+    assert_eq!(
+        eval.eval_tri(
+            &country("EEE"),
+            &selector(FervorSelector::Focus("fervor_trade".into()))
+        ),
+        TriBool::False
+    );
+    assert_eq!(
+        eval.eval_tri(
+            &country("EEE"),
+            &selector(FervorSelector::Focus("unknown_focus".into()))
+        ),
+        TriBool::Unknown
+    );
+    // 无资格国家不能以空集合放行。
+    assert_eq!(
+        eval.eval_tri(&country("AAA"), &selector(FervorSelector::None)),
+        TriBool::Unknown
+    );
+    assert_eq!(
+        eval.eval_tri(
+            &country("AAA"),
+            &T::Not(Box::new(selector(FervorSelector::None)))
+        ),
+        TriBool::Unknown
+    );
+
+    let center = ScopeContext::new(ScopeTarget::Province(1));
+    let non_center = ScopeContext::new(ScopeTarget::Province(2));
+    let missing = ScopeContext::new(ScopeTarget::Province(99));
+    assert_eq!(
+        eval.eval_tri(&center, &T::IsReformationCenter),
+        TriBool::True
+    );
+    assert_eq!(
+        eval.eval_tri(&non_center, &T::IsReformationCenter),
+        TriBool::False
+    );
+    assert_eq!(
+        eval.eval_tri(&non_center, &T::Not(Box::new(T::IsReformationCenter))),
+        TriBool::True
+    );
+    assert_eq!(
+        eval.eval_tri(&missing, &T::IsReformationCenter),
+        TriBool::Unknown
+    );
+    assert_eq!(
+        eval.eval_tri(&country("AAA"), &T::IsReformationCenter),
+        TriBool::Unknown
+    );
+}
+
+fn script_faith_effect_world(decisions: Vec<(&str, Vec<E>)>) -> World {
+    use augustus_core::{Country, Faith, Province, ProvinceKind, ReligionRules};
+    let (_, rules) = script_faith_rules();
+    let mut religions = ReligionRules::default();
+    for id in ["sunni", "catholic"] {
+        religions.faiths.insert(id.into(), Faith::default());
+    }
+    let mut countries = Vec::new();
+    let mut provinces = BTreeMap::new();
+    for (id, tag, religion) in [(1u32, "AAA", "sunni"), (2, "BBB", "catholic")] {
+        let mut country = Country::new(tag);
+        country.capital = Some(id);
+        country.religion = Some(religion.into());
+        countries.push(country);
+        let mut province = Province::new(ProvinceKind::Land);
+        province.owner = Some(tag.into());
+        province.controller = Some(tag.into());
+        province.religion = Some(religion.into());
+        province.development.tax = Some(1);
+        province.development.production = Some(1);
+        province.development.manpower = Some(1);
+        provinces.insert(id, province);
+    }
+    let mut catalog = ScriptCatalog {
+        faith_rules: rules,
+        ..ScriptCatalog::default()
+    };
+    for (id, effect) in decisions {
+        catalog
+            .decisions
+            .insert(id.into(), simple_decision(id, effect));
+    }
+    World::new(
+        countries,
+        provinces,
+        [1, 2],
+        [],
+        common::military_rules(),
+        [],
+    )
+    .unwrap()
+    .with_religion_rules(religions)
+    .with_age_rules(common::age_rules(), opening())
+    .with_script_catalog(catalog)
+}
+
+#[test]
+fn faith_script_effects_commit_clip_reset_and_rollback() {
+    use augustus_core::script::ScopeRef;
+    use augustus_core::{FaithHistoryOp, FaithResourceKind as Kind};
+
+    let mut world = script_faith_effect_world(vec![
+        (
+            "add_script",
+            vec![
+                E::AddFaithResource {
+                    kind: Kind::Piety,
+                    delta_micro: 250_000,
+                },
+                E::SetCountryFlag("paid".into()),
+                E::AddFaithResource {
+                    kind: Kind::Piety,
+                    delta_micro: -2_000_000,
+                },
+            ],
+        ),
+        (
+            "add_zero",
+            vec![E::AddFaithResource {
+                kind: Kind::Piety,
+                delta_micro: 0,
+            }],
+        ),
+        (
+            "fail_unauthorized",
+            vec![
+                E::SetCountryFlag("rollback_flag".into()),
+                E::AddFaithResource {
+                    kind: Kind::Piety,
+                    delta_micro: 100_000,
+                },
+                E::AddFaithResource {
+                    kind: Kind::Fervor,
+                    delta_micro: 100,
+                },
+            ],
+        ),
+        (
+            "fail_province_scope",
+            vec![E::Scope(
+                ScopeRef::ProvinceId(1),
+                vec![E::AddFaithResource {
+                    kind: Kind::Piety,
+                    delta_micro: 100_000,
+                }],
+            )],
+        ),
+        (
+            "invalid_faith",
+            vec![
+                E::SetCountryFlag("invalid_flag".into()),
+                E::InvalidFaithEffect("add_piety".into()),
+            ],
+        ),
+        ("convert_same", vec![E::ChangeReligion("sunni".into())]),
+        (
+            "convert_province_from_country",
+            vec![E::Scope(
+                ScopeRef::ProvinceId(1),
+                vec![E::ChangeReligionScoped(ScopeRef::CountryTag("BBB".into()))],
+            )],
+        ),
+        (
+            "convert_then_piety",
+            vec![
+                E::ChangeReligion("catholic".into()),
+                E::AddFaithResource {
+                    kind: Kind::Piety,
+                    delta_micro: 100_000,
+                },
+            ],
+        ),
+        (
+            "convert_unknown",
+            vec![E::ChangeReligion("missing_religion".into())],
+        ),
+        (
+            "convert_missing_scope",
+            vec![E::ChangeReligionScoped(ScopeRef::ProvinceId(99))],
+        ),
+        (
+            "convert_from_province",
+            vec![E::ChangeReligionScoped(ScopeRef::ProvinceId(2))],
+        ),
+    ]);
+    let issues = world
+        .install_opening_faith_history(
+            "AAA",
+            &[
+                FaithHistoryOp::SetReligion("sunni".into()),
+                FaithHistoryOp::Adjust {
+                    kind: Kind::Piety,
+                    delta_micro: 250_000,
+                },
+            ],
+        )
+        .unwrap();
+    assert!(issues.is_empty(), "{issues:?}");
+    let date = opening();
+    let enact = |world: &mut World, decision: &str| {
+        world.execute(
+            Command::EnactDecision {
+                country: "AAA".into(),
+                decision_id: decision.into(),
+            },
+            date,
+        )
+    };
+    let balance = |world: &World| {
+        world
+            .faith_resources("AAA")
+            .unwrap()
+            .balance()
+            .map(augustus_core::FaithBalance::micro)
+    };
+    let revision = |world: &World| world.faith_resources("AAA").unwrap().revision();
+
+    let _ = world.take_change_log();
+    enact(&mut world, "add_script").unwrap();
+    assert_eq!(balance(&world), Some(-1_000_000));
+    assert_eq!(revision(&world), 2);
+    assert!(
+        world
+            .script_state()
+            .country_flags
+            .get("AAA")
+            .is_some_and(|flags| flags.contains("paid"))
+    );
+    let log = world.take_change_log();
+    assert!(log.domains.contains(DirtyDomains::FAITH));
+    assert!(log.domains.contains(DirtyDomains::SCRIPT));
+    assert!(log.countries.contains("AAA"));
+
+    enact(&mut world, "add_zero").unwrap();
+    assert_eq!(balance(&world), Some(-1_000_000));
+    assert_eq!(revision(&world), 2);
+    let log = world.take_change_log();
+    assert!(!log.domains.contains(DirtyDomains::FAITH));
+
+    for decision in ["fail_unauthorized", "fail_province_scope", "invalid_faith"] {
+        assert!(enact(&mut world, decision).is_err(), "{decision}");
+        assert_eq!(balance(&world), Some(-1_000_000), "{decision}");
+        assert_eq!(revision(&world), 2, "{decision}");
+    }
+    assert!(
+        !world
+            .script_state()
+            .country_flags
+            .get("AAA")
+            .is_some_and(|flags| flags.contains("rollback_flag"))
+    );
+    assert!(
+        !world
+            .script_state()
+            .country_flags
+            .get("AAA")
+            .is_some_and(|flags| flags.contains("invalid_flag"))
+    );
+
+    enact(&mut world, "convert_same").unwrap();
+    assert_eq!(
+        world.country("AAA").unwrap().religion.as_deref(),
+        Some("sunni")
+    );
+    assert_eq!(balance(&world), Some(-1_000_000));
+    assert_eq!(revision(&world), 2);
+
+    let _ = world.take_change_log();
+    enact(&mut world, "convert_province_from_country").unwrap();
+    assert_eq!(
+        world.province(1).unwrap().religion.as_deref(),
+        Some("catholic")
+    );
+    assert_eq!(
+        world.country("AAA").unwrap().religion.as_deref(),
+        Some("sunni")
+    );
+    assert_eq!(balance(&world), Some(-1_000_000));
+    assert_eq!(revision(&world), 2);
+    let log = world.take_change_log();
+    assert!(!log.domains.contains(DirtyDomains::FAITH));
+
+    assert!(enact(&mut world, "convert_unknown").is_err());
+    assert!(enact(&mut world, "convert_missing_scope").is_err());
+    assert!(enact(&mut world, "convert_then_piety").is_err());
+    assert_eq!(
+        world.country("AAA").unwrap().religion.as_deref(),
+        Some("sunni")
+    );
+    assert_eq!(balance(&world), Some(-1_000_000));
+    assert_eq!(revision(&world), 2);
+
+    enact(&mut world, "convert_from_province").unwrap();
+    assert_eq!(
+        world.country("AAA").unwrap().religion.as_deref(),
+        Some("catholic")
+    );
+    assert_eq!(balance(&world), None);
+    assert_eq!(revision(&world), 3);
+    assert!(!world.faith_resources("AAA").unwrap().has_content());
+    assert_eq!(
+        world.faith_resource("AAA", Kind::Piety).unwrap_err(),
+        augustus_core::FaithBlock::Inactive
+    );
+
+    // 无资格国家上的信仰增量必须失败而不是空过。
+    let mut other = world.clone();
+    let error = other
+        .execute(
+            Command::EnactDecision {
+                country: "BBB".into(),
+                decision_id: "add_script".into(),
+            },
+            date,
+        )
+        .unwrap_err();
+    assert_eq!(error.error_code(), "script.unavailable");
+    assert!(other.faith_resources("BBB").unwrap().is_empty());
+}
+
+#[test]
+fn faith_pulse_index_gates_newly_reachable_events_and_keeps_old_events() {
+    use augustus_core::{Country, Faith, Province, ProvinceKind, ReligionRules};
+
+    let (_, rules) = script_faith_rules();
+    let mut religions = ReligionRules::default();
+    for id in ["sunni", "catholic"] {
+        religions.faiths.insert(id.into(), Faith::default());
+    }
+    let mut catalog = ScriptCatalog {
+        faith_rules: rules,
+        ..ScriptCatalog::default()
+    };
+    let event = |id: &str, trigger: T, immediate: Vec<E>| EventDef {
+        id: id.into(),
+        kind: ScopeKind::Country,
+        title_key: format!("{id}.t"),
+        desc_key: format!("{id}.d"),
+        picture_key: None,
+        trigger,
+        mtth: Some(MtthSpec {
+            base_days_milli: 1,
+            modifiers: Vec::new(),
+        }),
+        is_triggered_only: false,
+        fire_only_once: false,
+        hidden: true,
+        immediate,
+        options: Vec::new(),
+        after: Vec::new(),
+    };
+    catalog.events.insert(
+        "pulse.clean".into(),
+        event(
+            "pulse.clean",
+            T::UsesFaithResource(augustus_core::FaithResourceKind::Piety),
+            vec![
+                E::AddFaithResource {
+                    kind: augustus_core::FaithResourceKind::Piety,
+                    delta_micro: 100_000,
+                },
+                E::SetCountryFlag("clean_fired".into()),
+            ],
+        ),
+    );
+    catalog.events.insert(
+        "pulse.broken".into(),
+        event(
+            "pulse.broken",
+            T::UsesFaithResource(augustus_core::FaithResourceKind::Piety),
+            vec![
+                E::SetCountryFlag("broken_tried".into()),
+                E::UnsupportedNamed("add_church_power".into()),
+            ],
+        ),
+    );
+    catalog.events.insert(
+        "pulse.old_unknown".into(),
+        event(
+            "pulse.old_unknown",
+            T::Always(true),
+            vec![
+                E::SetCountryFlag("old_fired".into()),
+                E::UnsupportedNamed("some_unknown_effect".into()),
+            ],
+        ),
+    );
+    catalog.events.insert(
+        "pulse.old_faith_effect".into(),
+        event(
+            "pulse.old_faith_effect",
+            T::Always(true),
+            vec![
+                E::SetCountryFlag("legacy_fired".into()),
+                E::UnsupportedNamed("add_church_power".into()),
+            ],
+        ),
+    );
+    catalog.events.insert(
+        "pulse.dynamic_partial".into(),
+        event(
+            "pulse.dynamic_partial",
+            T::Or(vec![
+                T::UsesFaithResource(augustus_core::FaithResourceKind::Piety),
+                T::Unsupported,
+            ]),
+            vec![E::SetCountryFlag("partial_tried".into())],
+        ),
+    );
+    catalog.decisions.insert(
+        "ai.mixed".into(),
+        DecisionDef {
+            id: "ai.mixed".into(),
+            title_key: "ai.mixed".into(),
+            desc_key: "ai.mixed".into(),
+            major: false,
+            potential: T::UsesFaithResource(augustus_core::FaithResourceKind::Piety),
+            allow: T::Always(true),
+            effect: vec![
+                E::AddFaithResource {
+                    kind: augustus_core::FaithResourceKind::Piety,
+                    delta_micro: 100_000,
+                },
+                E::SetCountryFlag("ai_mixed_tried".into()),
+                E::UnsupportedNamed("some_unknown_effect".into()),
+            ],
+            ai_will_do: WeightSpec::default(),
+        },
+    );
+    catalog.decisions.insert(
+        "ai.clean".into(),
+        DecisionDef {
+            id: "ai.clean".into(),
+            title_key: "ai.clean".into(),
+            desc_key: "ai.clean".into(),
+            major: false,
+            potential: T::UsesFaithResource(augustus_core::FaithResourceKind::Piety),
+            allow: T::Always(true),
+            effect: vec![
+                E::AddFaithResource {
+                    kind: augustus_core::FaithResourceKind::Piety,
+                    delta_micro: 100_000,
+                },
+                E::SetCountryFlag("ai_clean_fired".into()),
+            ],
+            ai_will_do: WeightSpec::default(),
+        },
+    );
+    let mut country = Country::new("AAA");
+    country.capital = Some(1);
+    country.religion = Some("sunni".into());
+    let mut province = Province::new(ProvinceKind::Land);
+    province.owner = Some("AAA".into());
+    province.controller = Some("AAA".into());
+    province.religion = Some("sunni".into());
+    province.development.tax = Some(1);
+    province.development.production = Some(1);
+    province.development.manpower = Some(1);
+    let mut world = World::new(
+        [country, Country::new("ZZZ")],
+        [(1, province)].into(),
+        [1],
+        [],
+        common::military_rules(),
+        [],
+    )
+    .unwrap()
+    .with_religion_rules(religions)
+    .with_age_rules(common::age_rules(), opening())
+    .with_script_catalog(catalog);
+    let mut simulation = Simulation::new(opening());
+    // ZZZ 作为玩家席位；AAA 因此按 AI 结算并触发月度决议自动执行路径。
+    simulation.advance_days(&mut world, 35, Some("ZZZ"));
+
+    let flags = world
+        .script_state()
+        .country_flags
+        .get("AAA")
+        .cloned()
+        .unwrap_or_default();
+    assert!(flags.contains("clean_fired"), "{flags:?}");
+    assert!(flags.contains("old_fired"), "{flags:?}");
+    assert!(flags.contains("legacy_fired"), "{flags:?}");
+    assert!(flags.contains("ai_clean_fired"), "{flags:?}");
+    // 新词的残缺/未知分支或未支持伴随写不能借新触发词被放出。
+    assert!(!flags.contains("broken_tried"), "{flags:?}");
+    assert!(!flags.contains("partial_tried"), "{flags:?}");
+    assert!(!flags.contains("ai_mixed_tried"), "{flags:?}");
+    let view = world
+        .faith_resource("AAA", augustus_core::FaithResourceKind::Piety)
+        .unwrap();
+    assert!(view.value_micro >= 200_000, "{view:?}");
+    assert!(view.revision >= 2, "{view:?}");
+}
+
+#[test]
+fn debug_event_entry_handles_faith_effects_and_rolls_back_invalid_faith() {
+    use augustus_core::debug::{DebugCommand, DebugContext, DebugOutcome, execute_debug};
+    use augustus_core::{Country, Faith, Province, ProvinceKind, ReligionRules};
+
+    let (_, rules) = script_faith_rules();
+    let mut religions = ReligionRules::default();
+    for id in ["sunni", "catholic"] {
+        religions.faiths.insert(id.into(), Faith::default());
+    }
+    let event = |id: &str, immediate: Vec<E>| EventDef {
+        id: id.into(),
+        kind: ScopeKind::Country,
+        title_key: format!("{id}.t"),
+        desc_key: format!("{id}.d"),
+        picture_key: None,
+        trigger: T::Always(true),
+        mtth: None,
+        is_triggered_only: true,
+        fire_only_once: false,
+        hidden: false,
+        immediate,
+        options: Vec::new(),
+        after: Vec::new(),
+    };
+    let mut catalog = ScriptCatalog {
+        faith_rules: rules,
+        ..ScriptCatalog::default()
+    };
+    catalog.events.insert(
+        "debug.faith".into(),
+        event(
+            "debug.faith",
+            vec![
+                E::AddFaithResource {
+                    kind: augustus_core::FaithResourceKind::Piety,
+                    delta_micro: 100_000,
+                },
+                E::SetCountryFlag("debug_faith".into()),
+            ],
+        ),
+    );
+    catalog.events.insert(
+        "debug.invalid".into(),
+        event(
+            "debug.invalid",
+            vec![
+                E::SetCountryFlag("debug_rollback".into()),
+                E::InvalidFaithEffect("add_piety".into()),
+            ],
+        ),
+    );
+    let mut country = Country::new("AAA");
+    country.capital = Some(1);
+    country.religion = Some("sunni".into());
+    let mut province = Province::new(ProvinceKind::Land);
+    province.owner = Some("AAA".into());
+    province.controller = Some("AAA".into());
+    province.religion = Some("sunni".into());
+    province.development.tax = Some(1);
+    province.development.production = Some(1);
+    province.development.manpower = Some(1);
+    let mut world = World::new(
+        [country],
+        [(1, province)].into(),
+        [1],
+        [],
+        common::military_rules(),
+        [],
+    )
+    .unwrap()
+    .with_religion_rules(religions)
+    .with_age_rules(common::age_rules(), opening())
+    .with_script_catalog(catalog);
+    let mut simulation = Simulation::new(opening());
+    let mut player = Some("AAA".to_owned());
+    let mut tainted = false;
+    {
+        let mut context = DebugContext::when_enabled(
+            true,
+            &mut world,
+            &mut simulation,
+            &mut player,
+            &mut tainted,
+        )
+        .unwrap();
+        let outcome = execute_debug(
+            &mut context,
+            DebugCommand::Event {
+                event_id: "debug.faith".into(),
+                target: Some("AAA".into()),
+            },
+        )
+        .unwrap();
+        assert!(matches!(outcome, DebugOutcome::Applied));
+    }
+    assert!(
+        world
+            .script_state()
+            .country_flags
+            .get("AAA")
+            .is_some_and(|flags| flags.contains("debug_faith"))
+    );
+    assert_eq!(
+        world
+            .faith_resource("AAA", augustus_core::FaithResourceKind::Piety)
+            .unwrap()
+            .value_micro,
+        100_000
+    );
+
+    {
+        let mut context = DebugContext::when_enabled(
+            true,
+            &mut world,
+            &mut simulation,
+            &mut player,
+            &mut tainted,
+        )
+        .unwrap();
+        assert!(
+            execute_debug(
+                &mut context,
+                DebugCommand::Event {
+                    event_id: "debug.invalid".into(),
+                    target: Some("AAA".into()),
+                },
+            )
+            .is_err()
+        );
+    }
+    assert!(
+        !world
+            .script_state()
+            .country_flags
+            .get("AAA")
+            .is_some_and(|flags| flags.contains("debug_rollback"))
+    );
+    assert_eq!(
+        world
+            .faith_resource("AAA", augustus_core::FaithResourceKind::Piety)
+            .unwrap()
+            .value_micro,
+        100_000
+    );
+}

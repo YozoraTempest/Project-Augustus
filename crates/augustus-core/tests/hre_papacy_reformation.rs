@@ -409,3 +409,132 @@ fn reformation_retries_empty_origin_pool_and_spreads_only_within_range() {
         Some("protestant")
     );
 }
+
+#[test]
+fn reformation_center_trigger_and_enabled_religion_switch_follow_state() {
+    use augustus_core::script::{
+        DecisionDef, Evaluator, ScopeContext, ScopeTarget, ScriptCatalog, TriBool, WeightSpec,
+    };
+    use augustus_core::{
+        Country, Faith, FaithFeatures, FaithResourceRules, FaithSupportStatus, FaithSwitchState,
+        Province, ProvinceKind, ReligionRules,
+    };
+
+    let rules = PapacyRules {
+        papal_tag: "PAP".into(),
+        religion: "catholic".into(),
+        ..Default::default()
+    };
+    let mut state = PapacyState::default();
+    state.papal_tag = "PAP".into();
+    state.reformation_centers.insert(1, "protestant".into());
+    let world = realm(90_000, &[]).with_papacy(rules, state);
+    let eval = Evaluator::new(&world, date(1500, 1, 1), None);
+    let center = ScopeContext::new(ScopeTarget::Province(1));
+    let non_center = ScopeContext::new(ScopeTarget::Province(2));
+    assert_eq!(
+        eval.eval_tri(&center, &T::IsReformationCenter),
+        TriBool::True
+    );
+    assert_eq!(
+        eval.eval_tri(&non_center, &T::IsReformationCenter),
+        TriBool::False
+    );
+    assert_eq!(
+        eval.eval_tri(&ScopeContext::country("AAA"), &T::IsReformationCenter),
+        TriBool::Unknown
+    );
+    assert_eq!(
+        eval.eval_tri(&non_center, &T::Not(Box::new(T::IsReformationCenter))),
+        TriBool::True
+    );
+
+    let mut religions = ReligionRules::default();
+    religions.faiths.insert("sunni".into(), Faith::default());
+    religions.faiths.insert("catholic".into(), Faith::default());
+    let mut features = FaithFeatures {
+        religion: "sunni".into(),
+        group: "muslim".into(),
+        ..Default::default()
+    };
+    features.switches.insert(
+        augustus_core::FaithResourceKind::Piety,
+        FaithSwitchState::Yes,
+    );
+    assert_ne!(features.support.status, FaithSupportStatus::Blocked);
+    let mut faith_rules = FaithResourceRules::default();
+    faith_rules.features.insert("sunni".into(), features);
+    let decision = |id: &str, effect| DecisionDef {
+        id: id.into(),
+        title_key: id.into(),
+        desc_key: id.into(),
+        major: false,
+        potential: T::Always(true),
+        allow: T::Always(true),
+        effect,
+        ai_will_do: WeightSpec::default(),
+    };
+    let catalog = ScriptCatalog {
+        faith_rules,
+        decisions: [(
+            ("enable_sunni".to_owned()),
+            decision(
+                "enable_sunni",
+                vec![EffectStmt::EnableReligion("sunni".into())],
+            ),
+        )]
+        .into_iter()
+        .collect(),
+        ..Default::default()
+    };
+    let mut country = Country::new("AAA");
+    country.capital = Some(1);
+    country.religion = Some("sunni".into());
+    let mut province = Province::new(ProvinceKind::Land);
+    province.owner = Some("AAA".into());
+    province.controller = Some("AAA".into());
+    province.religion = Some("sunni".into());
+    province.development.tax = Some(1);
+    province.development.production = Some(1);
+    province.development.manpower = Some(1);
+    let mut world = World::new(
+        [country],
+        [(1, province)].into(),
+        [1],
+        [],
+        common::military_rules(),
+        [],
+    )
+    .unwrap()
+    .with_religion_rules(religions)
+    .with_script_catalog(catalog);
+    let date = date(1500, 1, 1);
+    let eval = Evaluator::new(&world, date, None);
+    let scope = ScopeContext::country("AAA");
+    let uses = T::UsesFaithResource(augustus_core::FaithResourceKind::Piety);
+    assert_eq!(eval.eval_tri(&scope, &uses), TriBool::False);
+    assert!(!eval.eval_bool(&scope, &T::IsReligionEnabled("sunni".into())));
+    assert_eq!(
+        world.faith_resource("AAA", augustus_core::FaithResourceKind::Piety),
+        Err(FaithBlock::Inactive)
+    );
+    world
+        .execute(
+            Command::EnactDecision {
+                country: "AAA".into(),
+                decision_id: "enable_sunni".into(),
+            },
+            date,
+        )
+        .unwrap();
+    let eval = Evaluator::new(&world, date, None);
+    assert_eq!(eval.eval_tri(&scope, &uses), TriBool::True);
+    assert!(eval.eval_bool(&scope, &T::IsReligionEnabled("sunni".into())));
+    assert_eq!(
+        world
+            .faith_resource("AAA", augustus_core::FaithResourceKind::Piety)
+            .unwrap()
+            .value_micro,
+        0
+    );
+}

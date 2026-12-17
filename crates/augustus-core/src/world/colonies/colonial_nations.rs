@@ -366,6 +366,7 @@ impl World {
             return;
         }
         self.reindex_owned_land();
+        self.reconcile_faith_eligibility([overlord, colony]);
         let ids: BTreeSet<u32> = moved.iter().copied().collect();
         let army_ids: Vec<u32> = self
             .military
