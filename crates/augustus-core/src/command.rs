@@ -843,10 +843,10 @@ impl World {
             | Command::ResolveEventOption { .. }
             | Command::TriggerCustomGui { .. }
             | Command::EnactGovernmentReform { .. }
-            | Command::UseGovernmentInteraction { .. } => {
+            | Command::UseGovernmentInteraction { .. }
+            | Command::SetFervorFocus { .. } => {
                 Ok(self.script_command(command, date, humans, sink)?)
             }
-            Command::SetFervorFocus { .. } => Err(crate::FaithBlock::UnsupportedRule.into()),
             Command::SelectLandUnit {
                 country,
                 kind,

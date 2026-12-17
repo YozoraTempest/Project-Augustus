@@ -1848,15 +1848,32 @@ fn compile_static_segments(
                                 .push(format!("duplicate:{}", child.key));
                         }
                     }
-                    let (modifiers, unsupported) = c.modifiers_with_unsupported(field);
-                    passive.modifiers = modifiers;
-                    for key in unsupported {
-                        if parse_modifier_key(&key).is_some() {
-                            if !passive.invalid_keys.contains(&key) {
-                                passive.invalid_keys.push(key);
+                    for child in &field.fields {
+                        if child.key == "num_of_age_rewards" {
+                            continue;
+                        }
+                        let parsed = child
+                            .value
+                            .as_deref()
+                            .and_then(|raw| parse_modifier_value(&child.key, raw));
+                        match parsed {
+                            Some((key, _))
+                                if super::event_modifiers::is_fixed_faith_income_key(key) =>
+                            {
+                                // 固定收入键单独进入条件收入解析，不作为被动段落修正重复收集。
+                                passive.unsupported_keys.push(child.key.clone());
                             }
-                        } else {
-                            passive.unsupported_keys.push(key);
+                            Some((key, value)) => passive.modifiers.push((key, value)),
+                            None if parse_modifier_key(&child.key).is_some() => {
+                                c.invalid(child);
+                                if !passive.invalid_keys.contains(&child.key) {
+                                    passive.invalid_keys.push(child.key.clone());
+                                }
+                            }
+                            None => {
+                                c.unknown(child);
+                                passive.unsupported_keys.push(child.key.clone());
+                            }
                         }
                     }
                     for key in &passive.invalid_keys {
@@ -2430,8 +2447,74 @@ pub(crate) fn link(
     report: &mut FaithAssemblyReport,
     catalog: &ScriptCatalog,
     diagnostics: &mut Vec<ScriptDiagnostic>,
+    ambiguous_fixed_income_keys: &BTreeSet<String>,
 ) {
+    audit_ambiguous_fixed_income_keys(rules, ambiguous_fixed_income_keys);
     link_common(rules, report, Some(catalog), diagnostics);
+    for key in ambiguous_fixed_income_keys {
+        report.gaps.push(gap(
+            FaithSupportGapCode::AmbiguousModifier,
+            key,
+            "common/event_modifiers",
+            Some(key),
+        ));
+    }
+    report.gaps.sort();
+    report.gaps.dedup();
+}
+
+fn income_kind_for_script_key(key: &str) -> Option<FaithResourceKind> {
+    FaithResourceKind::ALL
+        .into_iter()
+        .find(|kind| kind.income_key() == key)
+}
+
+fn audit_ambiguous_fixed_income_keys(
+    rules: &mut FaithResourceRules,
+    ambiguous_fixed_income_keys: &BTreeSet<String>,
+) {
+    if ambiguous_fixed_income_keys.is_empty() {
+        return;
+    }
+    let blocked: BTreeSet<FaithResourceKind> = ambiguous_fixed_income_keys
+        .iter()
+        .filter_map(|key| income_kind_for_script_key(key))
+        .collect();
+    if blocked.is_empty() {
+        return;
+    }
+    for income in rules.static_income.values_mut() {
+        if income.values.keys().any(|kind| blocked.contains(kind)) {
+            income.support.status = FaithSupportStatus::Blocked;
+            let key = blocked
+                .iter()
+                .find(|kind| income.values.contains_key(kind))
+                .map(|kind| kind.income_key().to_owned());
+            income.support.gaps.push(gap(
+                FaithSupportGapCode::AmbiguousModifier,
+                &income.segment,
+                "common/static_modifiers",
+                key.as_deref(),
+            ));
+            income.support.finalize();
+        }
+    }
+    for focus in rules.foci.values_mut() {
+        let ambiguous = focus.effect_modifiers.iter().any(|(key, _)| {
+            super::event_modifiers::fixed_faith_income_key_name(*key)
+                .is_some_and(|name| ambiguous_fixed_income_keys.contains(name))
+        });
+        if ambiguous {
+            focus.support.status = FaithSupportStatus::Blocked;
+            focus.support.gaps.push(gap(
+                FaithSupportGapCode::AmbiguousModifier,
+                &focus.id,
+                "common/fervor",
+                Some("effect"),
+            ));
+            focus.support.finalize();
+        }
+    }
 }
 
 pub(crate) fn link_minimal(rules: &mut FaithResourceRules, report: &mut FaithAssemblyReport) {

@@ -157,8 +157,9 @@ pub use world::{
 };
 pub use world::{CultureConversion, CultureError, CultureStatus, UnitSelectionError};
 pub use world::{
-    FaithBalance, FaithBalanceSource, FaithBalanceView, FaithBlock, FaithHistoryIssue,
-    FaithHistoryIssueCode, FaithHistoryOp, FaithResourceState,
+    FaithBalance, FaithBalanceSource, FaithBalanceView, FaithBlock, FaithChangeOrigin,
+    FaithHistoryIssue, FaithHistoryIssueCode, FaithHistoryOp, FaithMonthlyBreakdown,
+    FaithMonthlySource, FaithResourceState, FervorFocusQuote, FervorFocusStop,
 };
 pub use world::{
     GovernmentDiagnostic, GovernmentError, GovernmentHistory, GovernmentHistoryOp,

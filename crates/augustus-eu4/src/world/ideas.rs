@@ -543,7 +543,7 @@ impl IdeaModifier {
             return 0;
         };
         let key = self.key.as_str();
-        if value == 0.0 || key == "monthly_piety" || key.ends_with("_influence_modifier") {
+        if value == 0.0 || key.ends_with("_influence_modifier") {
             return 0;
         }
         let lower_is_better = key.ends_with("_cost")
@@ -632,6 +632,8 @@ fn is_percent(key: &str, value: f64) -> bool {
         "papal_influence",
         "yearly_corruption",
         "monthly_piety",
+        "monthly_karma",
+        "yearly_harmony",
         "monthly_fervor_increase",
         "diplomatic_reputation",
         "interest",

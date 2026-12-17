@@ -365,6 +365,7 @@ pub(super) fn run_day(
             Government => {
                 world.settle_monthly_government(date);
                 world.settle_monthly_mechanics(date, humans, sink.as_deref_mut());
+                world.settle_monthly_faith(date, humans, sink.as_deref_mut());
             }
             Hre => world.settle_hre(date, sink.as_deref_mut()),
             Papacy => world.settle_papacy(date, sink.as_deref_mut()),

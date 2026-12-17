@@ -1093,6 +1093,50 @@ impl Runner<'_> {
         Ok(())
     }
 
+    fn set_fervor_focus(
+        &mut self,
+        country: &str,
+        focus_id: &str,
+        active: bool,
+        expected: &crate::FervorExpectation,
+    ) -> Result {
+        if self.world.country(country).is_none() {
+            return Err(crate::FaithBlock::UnknownCountry.into());
+        }
+        if !self.world.is_playable_country(country) {
+            return Err(crate::FaithBlock::Inactive.into());
+        }
+        if expected.focus_id != focus_id || expected.active != active {
+            return Err(crate::FaithBlock::InvalidValue.into());
+        }
+        let quote =
+            self.world
+                .quote_fervor_focus(country, focus_id, active, self.date, self.humans)?;
+        let current = quote
+            .expected
+            .clone()
+            .ok_or(crate::FaithBlock::StaleQuote)?;
+        if current != *expected {
+            return Err(crate::FaithBlock::StaleQuote.into());
+        }
+        if let Some(block) = quote.block {
+            return Err(block.into());
+        }
+        if !quote.available {
+            return Err(crate::FaithBlock::UnsupportedRule.into());
+        }
+        self.world
+            .apply_fervor_focus_change(country, focus_id, active, self.date)?;
+        self.clear_script_caches();
+        self.emit(EventKind::FervorFocusChanged {
+            country: country.to_owned(),
+            focus_id: focus_id.to_owned(),
+            active,
+            reason: crate::FervorFocusChangeReason::Manual,
+        });
+        Ok(())
+    }
+
     fn roll(&mut self) -> u64 {
         self.world.script_state.rng.next_u64()
     }
@@ -2446,6 +2490,12 @@ impl World {
             } => {
                 r.use_government_interaction(&country, &mechanic_id, &interaction_id, &expected)?
             }
+            Command::SetFervorFocus {
+                country,
+                focus_id,
+                active,
+                expected,
+            } => r.set_fervor_focus(&country, &focus_id, active, &expected)?,
             _ => unreachable!(),
         }
         *self = next;
