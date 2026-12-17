@@ -375,6 +375,11 @@ pub(crate) fn observe_campaign(
                     EventKind::GovernmentChanged { current, .. } => {
                         format!("government:{current}")
                     }
+                    EventKind::GovernmentInteractionUsed {
+                        mechanic_id,
+                        interaction_id,
+                        ..
+                    } => format!("mechanic_interaction:{mechanic_id}:{interaction_id}"),
                     _ => continue,
                 };
                 *activity.entry(action).or_default() += 1;

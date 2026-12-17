@@ -20,8 +20,12 @@ use crate::{
 use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::government::mechanics::power_calibration_block;
 use crate::government::{GovernmentMechanicDef, GovernmentRules, MechanicPower};
-use crate::{Country, GameDate, POWER_MICRO_PER_POINT, POWER_MILLI_PER_POINT, World};
+use crate::{
+    Country, GameDate, InteractionExpectation, InteractionPaymentExpectation,
+    POWER_MICRO_PER_POINT, POWER_MILLI_PER_POINT, World,
+};
 
 /// 每毫点资源对应的微点数（1 毫点 = 1000 微点）。
 pub const POWER_MICRO_PER_MILLI: i64 = POWER_MICRO_PER_POINT / POWER_MILLI_PER_POINT;
@@ -86,6 +90,7 @@ pub enum MechanicBlock {
     InsufficientPower,
     Overflow,
     Cycle,
+    StaleQuote,
     InvalidState,
     UncalibratedGain,
     EndpointFailed,
@@ -115,6 +120,7 @@ impl MechanicBlock {
             Self::InsufficientPower => "mechanic.insufficient_power",
             Self::Overflow => "mechanic.overflow",
             Self::Cycle => "mechanic.cycle",
+            Self::StaleQuote => "mechanic.stale_quote",
             Self::InvalidState => "mechanic.invalid_state",
             Self::UncalibratedGain => "mechanic.uncalibrated_gain",
             Self::EndpointFailed => "mechanic.endpoint_failed",
@@ -166,8 +172,37 @@ pub enum MechanicError {
     },
     #[error("government mechanic arithmetic overflowed")]
     Overflow,
+    #[error("government mechanic interaction has no permission")]
+    NoPermission,
     #[error("mechanic `{mechanic}` power `{power}` evaluation cycle")]
     Cycle { mechanic: String, power: String },
+    #[error("mechanic `{mechanic}` interaction `{interaction}` trigger is not satisfied")]
+    TriggerFailed {
+        mechanic: String,
+        interaction: String,
+    },
+    #[error("mechanic `{mechanic}` interaction `{interaction}` is on cooldown until {ready_on}")]
+    Cooldown {
+        mechanic: String,
+        interaction: String,
+        ready_on: GameDate,
+    },
+    #[error("mechanic `{mechanic}` interaction `{interaction}` quote is stale")]
+    StaleQuote {
+        mechanic: String,
+        interaction: String,
+    },
+    #[error("mechanic `{mechanic}` interaction `{interaction}` is blocked: {block:?}")]
+    Blocked {
+        mechanic: String,
+        interaction: String,
+        block: MechanicBlock,
+    },
+    #[error("mechanic `{mechanic}` interaction `{interaction}` produced no observable change")]
+    NoObservableEffect {
+        mechanic: String,
+        interaction: String,
+    },
     #[error("mechanic `{mechanic}` power `{power}` has uncalibrated gain combination")]
     UncalibratedGain { mechanic: String, power: String },
     #[error("invalid government mechanic state: {0}")]
@@ -198,16 +233,23 @@ impl MechanicError {
                 | SupportGapCode::CyclicEvent
                 | SupportGapCode::EmptyEffect
                 | SupportGapCode::UnknownReference => MechanicBlock::UnsupportedEffect,
-                SupportGapCode::MissingCostAmount | SupportGapCode::NegativeCost => {
-                    MechanicBlock::UnsupportedCost
-                }
+                SupportGapCode::MissingCostAmount
+                | SupportGapCode::NegativeCost
+                | SupportGapCode::UnsupportedCost => MechanicBlock::UnsupportedCost,
+                SupportGapCode::AmbiguousCooldownToken => MechanicBlock::AmbiguousInteraction,
                 SupportGapCode::MissingCooldownSemantics => MechanicBlock::MissingCooldownSemantics,
                 _ => MechanicBlock::Unsupported,
             },
             Self::Frozen { .. } => MechanicBlock::Frozen,
             Self::InsufficientPower { .. } => MechanicBlock::InsufficientPower,
             Self::Overflow => MechanicBlock::Overflow,
+            Self::NoPermission => MechanicBlock::NoPermission,
             Self::Cycle { .. } => MechanicBlock::Cycle,
+            Self::TriggerFailed { .. } => MechanicBlock::TriggerFailed,
+            Self::Cooldown { .. } => MechanicBlock::Cooldown,
+            Self::StaleQuote { .. } => MechanicBlock::StaleQuote,
+            Self::Blocked { block, .. } => *block,
+            Self::NoObservableEffect { .. } => MechanicBlock::UnsupportedEffect,
             Self::UncalibratedGain { .. } => MechanicBlock::UncalibratedGain,
             Self::InvalidState(_) => MechanicBlock::InvalidState,
             Self::EndpointFailed { .. } => MechanicBlock::EndpointFailed,
@@ -283,7 +325,7 @@ pub struct PowerChangeOutcome {
     pub edge: Option<PowerEdge>,
 }
 
-/// 交互动作的只读权威报价（WP3 提供核心读法，提交事务由后续工作包接入）。
+/// 交互动作的只读权威报价；查询、合法动作与提交共用同一函数。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct GovernmentInteractionQuote {
@@ -292,13 +334,17 @@ pub struct GovernmentInteractionQuote {
     pub interaction_id: String,
     pub eligible: Option<bool>,
     pub supported: bool,
+    pub available: bool,
     pub block: Option<MechanicBlock>,
+    pub expected: Option<InteractionExpectation>,
     pub cost_type: Option<String>,
     pub cost_milli: Option<i64>,
     pub affordable: Option<bool>,
     pub ready_on: Option<GameDate>,
     pub cooldown_years: Option<u32>,
     pub cooldown_desc: Option<String>,
+    /// 动作效果类别范围（有序去重），不包含条件树或原始参数。
+    pub effect_keys: Vec<String>,
     pub missing: Vec<String>,
 }
 
@@ -1301,6 +1347,9 @@ impl World {
     }
 
     /// 只读交互报价：资格、支持性、触发、冷却、资源与严格可负担性一次求出。
+    ///
+    /// 提交事务复用同一函数对照 `expected`：过期令牌规范化为 `ready_on = None`，
+    /// 触发条件按扣款前状态求值，效果在扣款后执行。
     pub fn quote_government_interaction(
         &self,
         tag: &str,
@@ -1321,12 +1370,6 @@ impl World {
             .map(|gap| format!("{:?}", gap.code))
             .collect();
         let eligible = self.has_government_mechanic_at(tag, mechanic_id, date, humans);
-        let trigger = if eligible == Some(true) {
-            Evaluator::new(self, date, humans)
-                .eval_tri(&ScopeContext::country(tag), &interaction.trigger)
-        } else {
-            TriBool::Unknown
-        };
         let token = interaction
             .cooldown_token
             .as_deref()
@@ -1337,6 +1380,12 @@ impl World {
             .filter(|&ready_on| date < ready_on);
         let mut block = None;
         let mut affordable = None;
+        let mut expected = None;
+        let mut effect_keys = Vec::new();
+        for effect in &interaction.effect {
+            effect.collect_effect_keys(&mut effect_keys);
+        }
+        let effect_keys = effect_keys.into_iter().map(str::to_owned).collect();
         if eligible == Some(false) {
             block = Some(MechanicBlock::Inactive);
         } else if eligible.is_none() {
@@ -1347,46 +1396,87 @@ impl World {
                     .first_block
                     .unwrap_or(SupportGapCode::UnsupportedKey),
             ));
-        } else if trigger != TriBool::True {
-            if trigger == TriBool::Unknown {
-                missing.push("unknown_trigger".into());
-            }
-            block = Some(MechanicBlock::TriggerFailed);
-        } else if ready_on.is_some() {
-            block = Some(MechanicBlock::Cooldown);
-        } else if let (Some(cost_type), Some(cost_milli)) =
-            (interaction.cost_type.as_deref(), interaction.cost)
-        {
-            let (_, power) = lookup_power(rules, mechanic_id, cost_type)?;
-            let power = power.clone();
-            let balance = self.stored_power_balance(tag, mechanic_id, cost_type, &power);
-            let truth = truth_micro(balance).unwrap_or(0);
-            let cost_truth = i128::from(cost_milli)
-                .checked_mul(i128::from(POWER_MICRO_PER_MILLI))
-                .unwrap_or(i128::MAX);
-            if balance.frozen {
-                affordable = Some(false);
-                block = Some(MechanicBlock::Frozen);
-            } else if truth < cost_truth {
-                affordable = Some(false);
-                block = Some(MechanicBlock::InsufficientPower);
-            } else {
-                affordable = Some(true);
+        } else {
+            let trigger = Evaluator::new(self, date, humans)
+                .eval_tri(&ScopeContext::country(tag), &interaction.trigger);
+            let mut payment_balance: Option<PowerBalance> = None;
+            let payment = match (interaction.cost_type.as_deref(), interaction.cost) {
+                (Some(cost_type), Some(cost_milli)) => {
+                    let (_, power) = lookup_power(rules, mechanic_id, cost_type)?;
+                    let balance = self.stored_power_balance(tag, mechanic_id, cost_type, power);
+                    payment_balance = Some(balance);
+                    InteractionPaymentExpectation::Power {
+                        power_id: cost_type.to_owned(),
+                        cost_milli,
+                        balance_milli: balance.value_milli,
+                        remainder_micro: balance.remainder_micro,
+                    }
+                }
+                (None, None) => InteractionPaymentExpectation::None,
+                _ => {
+                    missing.push("unsupported_cost".into());
+                    block = Some(MechanicBlock::UnsupportedCost);
+                    InteractionPaymentExpectation::None
+                }
+            };
+            let government_kind = self
+                .country(tag)
+                .and_then(|country| country.government.as_ref())
+                .map(|government| government.kind.clone())
+                .unwrap_or_default();
+            let serial = self
+                .country(tag)
+                .map(|country| country.government_mechanics.interaction_serial)
+                .unwrap_or(0);
+            expected = Some(InteractionExpectation {
+                government_kind,
+                serial,
+                payment,
+                token: token.to_owned(),
+                ready_on,
+                cooldown_years: interaction.cooldown_years.unwrap_or(0),
+            });
+            if trigger != TriBool::True {
+                if trigger == TriBool::Unknown {
+                    missing.push("unknown_trigger".into());
+                }
+                block = Some(MechanicBlock::TriggerFailed);
+            } else if ready_on.is_some() {
+                block = Some(MechanicBlock::Cooldown);
+            } else if let Some(balance) = payment_balance {
+                let cost_milli = interaction.cost.unwrap_or(0);
+                let truth = truth_micro(balance).unwrap_or(0);
+                let cost_truth = i128::from(cost_milli)
+                    .checked_mul(i128::from(POWER_MICRO_PER_MILLI))
+                    .unwrap_or(i128::MAX);
+                if balance.frozen {
+                    affordable = Some(false);
+                    block = Some(MechanicBlock::Frozen);
+                } else if truth < cost_truth {
+                    affordable = Some(false);
+                    block = Some(MechanicBlock::InsufficientPower);
+                } else {
+                    affordable = Some(true);
+                }
             }
         }
+        let available = block.is_none();
         Ok(GovernmentInteractionQuote {
             country: tag.to_owned(),
             mechanic_id: mechanic_id.to_owned(),
             interaction_id: interaction_id.to_owned(),
             eligible,
             supported: support.supported,
+            available,
             block,
+            expected,
             cost_type: interaction.cost_type.clone(),
             cost_milli: interaction.cost,
             affordable,
             ready_on,
             cooldown_years: interaction.cooldown_years,
             cooldown_desc: interaction.cooldown_desc.clone(),
+            effect_keys,
             missing,
         })
     }
@@ -1888,17 +1978,20 @@ fn lookup_interaction<'a>(
 
 fn block_from_support_gap(code: SupportGapCode) -> MechanicBlock {
     match code {
-        SupportGapCode::UnknownGate
-        | SupportGapCode::UnsupportedTrigger
-        | SupportGapCode::UnknownMechanic
-        | SupportGapCode::UnknownPower
-        | SupportGapCode::AmbiguousPower
-        | SupportGapCode::UnknownInteraction
-        | SupportGapCode::AmbiguousInteraction => MechanicBlock::UnsupportedTrigger,
+        SupportGapCode::UnknownGate => MechanicBlock::UnknownGate,
+        SupportGapCode::UnknownMechanic => MechanicBlock::UnknownMechanic,
+        SupportGapCode::UnknownPower => MechanicBlock::UnknownPower,
+        SupportGapCode::AmbiguousPower => MechanicBlock::AmbiguousPower,
+        SupportGapCode::UnknownInteraction => MechanicBlock::UnknownInteraction,
+        SupportGapCode::AmbiguousInteraction | SupportGapCode::AmbiguousCooldownToken => {
+            MechanicBlock::AmbiguousInteraction
+        }
+        SupportGapCode::UnsupportedTrigger => MechanicBlock::UnsupportedTrigger,
         SupportGapCode::MissingCooldownSemantics => MechanicBlock::MissingCooldownSemantics,
         SupportGapCode::MissingCostAmount
         | SupportGapCode::NegativeCost
-        | SupportGapCode::CostWithoutType => MechanicBlock::UnsupportedCost,
+        | SupportGapCode::CostWithoutType
+        | SupportGapCode::UnsupportedCost => MechanicBlock::UnsupportedCost,
         _ => MechanicBlock::UnsupportedEffect,
     }
 }
@@ -1923,20 +2016,6 @@ fn power_has_passive_modifiers(power: &MechanicPower) -> bool {
         .modifiers
         .iter()
         .any(|modifier| !modifier.values.is_empty() || !modifier.power_values.is_empty())
-}
-
-fn power_calibration_block(power: &MechanicPower) -> Option<SupportGapCode> {
-    if power.development_scaled_capped_monthly_growth.is_some()
-        || power
-            .development_scaled_monthly_growth
-            .is_some_and(|growth| growth < 0)
-    {
-        return Some(SupportGapCode::UnverifiedDevelopmentScaling);
-    }
-    if power.effective_min() < 0 && power.max > 0 && power_has_passive_modifiers(power) {
-        return Some(SupportGapCode::UnverifiedBipolarWindow);
-    }
-    None
 }
 
 fn modifier_value_is_zero(value: ModifierValue) -> bool {

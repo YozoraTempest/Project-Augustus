@@ -86,5 +86,59 @@ events!(
     54 => AnnexationCompleted { overlord, subject, provinces },
     55 => ColonialNationFormed { overlord, colony, region, capital, provinces },
     56 => GovernmentReformChanged { country, tier_id, previous, current },
-    57 => GovernmentChanged { country, previous, current }
+    57 => GovernmentChanged { country, previous, current },
+    58 => GovernmentInteractionUsed { country, mechanic_id, interaction_id }
 );
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Reader, WireDictionary, Writer};
+    use super::*;
+    use std::collections::HashMap;
+
+    fn event_dictionary() -> WireDictionary {
+        let names = vec![
+            "FRA".to_owned(),
+            "crown_mechanics".to_owned(),
+            "spend_authority".to_owned(),
+        ];
+        let index: HashMap<String, u16> = names
+            .iter()
+            .enumerate()
+            .map(|(id, name)| (name.clone(), id as u16))
+            .collect();
+        WireDictionary { names, index }
+    }
+
+    #[test]
+    fn government_interaction_used_keeps_stable_wire_tag_58() {
+        let dict = event_dictionary();
+        let kind = EventKind::GovernmentInteractionUsed {
+            country: "FRA".into(),
+            mechanic_id: "crown_mechanics".into(),
+            interaction_id: "spend_authority".into(),
+        };
+        let mut writer = Writer::new(&dict);
+        kind.encode(&mut writer).unwrap();
+        assert_eq!(writer.bytes[0], 58);
+        assert_eq!(
+            writer.bytes.len(),
+            1 + 3 * 3,
+            "event payload carries only the three dictionary names"
+        );
+        let mut reader = Reader::new(&dict, &writer.bytes);
+        assert_eq!(EventKind::decode(&mut reader).unwrap(), kind);
+        assert!(reader.bytes.is_empty());
+
+        for bad in [
+            vec![58, 5, 0, 0, 5, 1, 0],
+            vec![58, 5, 0, 0, 5, 9, 0, 5, 2, 0],
+            vec![58, 0, 0, 0, 0, 1, 0, 0, 2, 0],
+        ] {
+            assert!(
+                EventKind::decode(&mut Reader::new(&dict, &bad)).is_err(),
+                "{bad:?}"
+            );
+        }
+    }
+}

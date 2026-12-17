@@ -9,6 +9,8 @@ use crate::{
     Command, CommandOutcome, DirtyDomains as D, EventKind, EventSink, GameDate, MechanicBlock,
     MechanicError, PowerChange, PowerChangeOutcome, PowerEdge, World,
 };
+use crate::{InteractionExpectation, InteractionPaymentExpectation};
+use std::collections::BTreeSet;
 
 pub const MAX_EFFECT_STEPS: usize = 4096;
 const PULSE_DAYS: i32 = 20;
@@ -236,6 +238,156 @@ pub(crate) fn government_tree_preflight(catalog: &ScriptCatalog, effects: &[Effe
     }
     for effect in effects {
         preflight_effect(catalog, effect)?;
+    }
+    Ok(())
+}
+
+/// 交互命令在扣费前递归核对效果树、政府钩子与动态端点的可执行性。
+pub(crate) fn interaction_effects_preflight(
+    catalog: &ScriptCatalog,
+    effects: &[EffectStmt],
+) -> Result {
+    fn walk(
+        catalog: &ScriptCatalog,
+        effect: &EffectStmt,
+        depth: u8,
+        visiting: &mut Vec<String>,
+    ) -> Result {
+        if depth > 8 {
+            return Err(ScriptError::StepLimit);
+        }
+        preflight_effect(catalog, effect)?;
+        let rules = &catalog.government_rules;
+        match effect {
+            EffectStmt::Scope(_, body) => {
+                for nested in body {
+                    walk(catalog, nested, depth + 1, visiting)?;
+                }
+            }
+            EffectStmt::If {
+                branches,
+                otherwise,
+            } => {
+                for (limit, body) in branches {
+                    preflight_trigger(catalog, limit)?;
+                    for nested in body {
+                        walk(catalog, nested, depth + 1, visiting)?;
+                    }
+                }
+                for nested in otherwise {
+                    walk(catalog, nested, depth + 1, visiting)?;
+                }
+            }
+            EffectStmt::Random { body, .. }
+            | EffectStmt::GeoEffect { body, .. }
+            | EffectStmt::EveryProvince { body, .. }
+            | EffectStmt::EveryOwnedProvince { body, .. }
+            | EffectStmt::RandomOwnedProvince { body, .. }
+            | EffectStmt::EveryCountry { body, .. }
+            | EffectStmt::RandomCountry { body, .. }
+            | EffectStmt::EveryNeighborCountry { body, .. }
+            | EffectStmt::EveryNeighborProvince { body, .. }
+            | EffectStmt::EverySubjectCountry { body, .. }
+            | EffectStmt::EveryElector { body, .. } => {
+                for nested in body {
+                    walk(catalog, nested, depth + 1, visiting)?;
+                }
+            }
+            EffectStmt::RandomList(items) => {
+                for (weights, body) in items {
+                    for factor in &weights.modifiers {
+                        preflight_trigger(catalog, &factor.trigger)?;
+                    }
+                    for nested in body {
+                        walk(catalog, nested, depth + 1, visiting)?;
+                    }
+                }
+            }
+            EffectStmt::GovernmentPowerChange {
+                mechanic_id,
+                power_id,
+                ..
+            } => {
+                let def = rules
+                    .mechanic(mechanic_id)
+                    .ok_or(ScriptError::Mechanic(MechanicBlock::UnknownMechanic))?;
+                if def.is_ambiguous_power(power_id) {
+                    return Err(ScriptError::Mechanic(MechanicBlock::AmbiguousPower));
+                }
+                let power = def
+                    .power(power_id)
+                    .ok_or(ScriptError::Mechanic(MechanicBlock::UnknownPower))?;
+                for (edge, endpoint) in [
+                    ("max", &power.on_max_reached),
+                    ("min", &power.on_min_reached),
+                ] {
+                    if endpoint.is_empty() {
+                        continue;
+                    }
+                    let key = format!("endpoint:{mechanic_id}:{power_id}:{edge}");
+                    if visiting.contains(&key) {
+                        return Err(ScriptError::Mechanic(MechanicBlock::Cycle));
+                    }
+                    visiting.push(key);
+                    for nested in endpoint {
+                        walk(catalog, nested, depth + 1, visiting)?;
+                    }
+                    visiting.pop();
+                }
+            }
+            EffectStmt::AddGovernmentReform(id) => {
+                let support = rules
+                    .reform_hook_support(id)
+                    .ok_or(ScriptError::Mechanic(MechanicBlock::UnsupportedEffect))?;
+                if !support.effect_supported {
+                    return Err(ScriptError::Mechanic(MechanicBlock::UnsupportedEffect));
+                }
+                let Some(reform) = rules.reform(id) else {
+                    return Err(ScriptError::Mechanic(MechanicBlock::UnsupportedEffect));
+                };
+                let key = format!("add_reform:{id}");
+                if !visiting.contains(&key) {
+                    visiting.push(key);
+                    for nested in &reform.effect {
+                        walk(catalog, nested, depth + 1, visiting)?;
+                    }
+                    visiting.pop();
+                }
+            }
+            EffectStmt::RemoveGovernmentReform(id) => {
+                let Some(reform) = rules.reform(id) else {
+                    return Err(ScriptError::Mechanic(MechanicBlock::UnsupportedEffect));
+                };
+                let support = rules
+                    .reform_hook_support(id)
+                    .ok_or(ScriptError::Mechanic(MechanicBlock::UnsupportedEffect))?;
+                if !support.removed_effect_supported || !support.post_removed_effect_supported {
+                    return Err(ScriptError::Mechanic(MechanicBlock::UnsupportedEffect));
+                }
+                let key = format!("remove_reform:{id}");
+                if !visiting.contains(&key) {
+                    visiting.push(key);
+                    for nested in &reform.removed_effect {
+                        walk(catalog, nested, depth + 1, visiting)?;
+                    }
+                    for nested in &reform.post_removed_effect {
+                        walk(catalog, nested, depth + 1, visiting)?;
+                    }
+                    visiting.pop();
+                }
+            }
+            EffectStmt::ChangeGovernment(kind)
+                if kind == "native_sponsor_scope" || rules.government(kind).is_none() =>
+            {
+                return Err(ScriptError::Mechanic(MechanicBlock::UnsupportedEffect));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    let mut visiting = Vec::new();
+    for effect in effects {
+        walk(catalog, effect, 0, &mut visiting)?;
     }
     Ok(())
 }
@@ -708,6 +860,237 @@ impl Runner<'_> {
             self.government_removal_stack.pop();
         }
         result
+    }
+
+    fn use_government_interaction(
+        &mut self,
+        country: &str,
+        mechanic_id: &str,
+        interaction_id: &str,
+        expected: &InteractionExpectation,
+    ) -> Result {
+        if !self.world.is_playable_country(country) {
+            return Err(MechanicError::NoPermission.into());
+        }
+        let catalog = self.world.script_catalog.clone();
+        let rules = &catalog.government_rules;
+        let def = rules
+            .mechanic(mechanic_id)
+            .ok_or_else(|| MechanicError::UnknownMechanic {
+                mechanic: mechanic_id.to_owned(),
+            })?;
+        if def.is_ambiguous_interaction(interaction_id) {
+            return Err(MechanicError::AmbiguousInteraction {
+                mechanic: mechanic_id.to_owned(),
+                interaction: interaction_id.to_owned(),
+            }
+            .into());
+        }
+        let interaction = def
+            .interaction(interaction_id)
+            .ok_or_else(|| MechanicError::UnknownInteraction {
+                mechanic: mechanic_id.to_owned(),
+                interaction: interaction_id.to_owned(),
+            })?
+            .clone();
+        let quote = self
+            .world
+            .quote_government_interaction(
+                country,
+                mechanic_id,
+                interaction_id,
+                self.date,
+                self.humans,
+            )
+            .map_err(ScriptError::from)?;
+        if quote.eligible == Some(false) {
+            return Err(MechanicError::Inactive {
+                mechanic: mechanic_id.to_owned(),
+                power: interaction_id.to_owned(),
+            }
+            .into());
+        }
+        if quote.eligible.is_none() {
+            return Err(MechanicError::UnknownGate {
+                mechanic: mechanic_id.to_owned(),
+                power: interaction_id.to_owned(),
+            }
+            .into());
+        }
+        if !quote.supported {
+            let block = quote.block.unwrap_or(MechanicBlock::UnsupportedEffect);
+            return Err(MechanicError::Blocked {
+                mechanic: mechanic_id.to_owned(),
+                interaction: interaction_id.to_owned(),
+                block,
+            }
+            .into());
+        }
+        let current = quote.expected.ok_or_else(|| MechanicError::Blocked {
+            mechanic: mechanic_id.to_owned(),
+            interaction: interaction_id.to_owned(),
+            block: MechanicBlock::StaleQuote,
+        })?;
+        let mut normalized = expected.clone();
+        if normalized
+            .ready_on
+            .is_some_and(|ready_on| !(self.date < ready_on))
+        {
+            normalized.ready_on = None;
+        }
+        if normalized != current {
+            return Err(MechanicError::StaleQuote {
+                mechanic: mechanic_id.to_owned(),
+                interaction: interaction_id.to_owned(),
+            }
+            .into());
+        }
+        if let Some(block) = quote.block {
+            return Err(match block {
+                MechanicBlock::TriggerFailed => MechanicError::TriggerFailed {
+                    mechanic: mechanic_id.to_owned(),
+                    interaction: interaction_id.to_owned(),
+                },
+                MechanicBlock::Cooldown => MechanicError::Cooldown {
+                    mechanic: mechanic_id.to_owned(),
+                    interaction: interaction_id.to_owned(),
+                    ready_on: quote.ready_on.unwrap_or(self.date),
+                },
+                MechanicBlock::InsufficientPower => {
+                    let (required_milli, available_micro) = match &current.payment {
+                        InteractionPaymentExpectation::Power {
+                            cost_milli,
+                            balance_milli,
+                            remainder_micro,
+                            ..
+                        } => (
+                            *cost_milli,
+                            balance_milli
+                                .checked_mul(crate::POWER_MICRO_PER_MILLI)
+                                .and_then(|value| value.checked_add(i64::from(*remainder_micro)))
+                                .unwrap_or(i64::MAX),
+                        ),
+                        InteractionPaymentExpectation::None => (0, 0),
+                    };
+                    MechanicError::InsufficientPower {
+                        required_milli,
+                        available_micro,
+                    }
+                }
+                other => MechanicError::Blocked {
+                    mechanic: mechanic_id.to_owned(),
+                    interaction: interaction_id.to_owned(),
+                    block: other,
+                },
+            }
+            .into());
+        }
+        let cooldown_years = interaction.cooldown_years.ok_or(ScriptError::Mechanic(
+            MechanicBlock::MissingCooldownSemantics,
+        ))?;
+        let months = cooldown_years
+            .checked_mul(12)
+            .ok_or(MechanicError::Overflow)?;
+        let ready_on = if cooldown_years == 0 {
+            None
+        } else {
+            Some(
+                self.date
+                    .checked_add_months(months)
+                    .ok_or(MechanicError::Overflow)?,
+            )
+        };
+        let token = interaction
+            .cooldown_token
+            .clone()
+            .unwrap_or_else(|| interaction.id.clone());
+        let next_serial = self
+            .world
+            .country(country)
+            .map(|country| country.government_mechanics.interaction_serial)
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or(MechanicError::Overflow)?;
+        interaction_effects_preflight(&catalog, &interaction.effect).map_err(
+            |error| match error {
+                ScriptError::Mechanic(_) => error,
+                _ => ScriptError::Mechanic(MechanicBlock::UnsupportedEffect),
+            },
+        )?;
+        let payment_edge = match &current.payment {
+            InteractionPaymentExpectation::Power {
+                power_id,
+                cost_milli,
+                ..
+            } => {
+                let outcome = self.world.apply_government_power_change_raw(
+                    country,
+                    mechanic_id,
+                    power_id,
+                    PowerChange::SpendMilli(*cost_milli),
+                    self.date,
+                    self.humans,
+                )?;
+                if outcome.changed {
+                    self.clear_script_caches();
+                    outcome.edge.map(|edge| (power_id.clone(), edge))
+                } else {
+                    None
+                }
+            }
+            InteractionPaymentExpectation::None => None,
+        };
+        {
+            let entry = self
+                .world
+                .country_mut(country)
+                .ok_or(MechanicError::UnknownCountry)?;
+            if let Some(ready_on) = ready_on {
+                entry.government_mechanics.cooldowns.insert(token, ready_on);
+            }
+            entry.government_mechanics.interaction_serial = next_serial;
+        }
+        self.world
+            .change_log
+            .country(D::GOVERNMENT_MECHANICS | D::SCRIPT, country);
+        let effect_revision = self.world.change_log.revision;
+        let countries_before: BTreeSet<String> =
+            self.world.change_log.countries.iter().cloned().collect();
+        if let Some((power_id, edge)) = payment_edge {
+            self.run_mechanic_endpoint(country, mechanic_id, &power_id, edge, 0)?;
+        }
+        let mut c = ScopeContext::country(country);
+        self.run(&mut c, &interaction.effect, 0)?;
+        if self.world.change_log.revision <= effect_revision {
+            return Err(MechanicError::NoObservableEffect {
+                mechanic: mechanic_id.to_owned(),
+                interaction: interaction_id.to_owned(),
+            }
+            .into());
+        }
+        self.finish_government_transaction(&mut c, country, 0)?;
+        let affected: Vec<String> = self
+            .world
+            .change_log
+            .countries
+            .iter()
+            .filter(|tag| *tag != country && !countries_before.contains(*tag))
+            .cloned()
+            .collect();
+        for tag in affected {
+            self.world.invalidate_government_mechanic_scope(&tag);
+            self.world.converge_government_absolutism(&tag);
+            self.world
+                .verify_government_invariants(&tag)
+                .map_err(ScriptError::from)?;
+        }
+        self.clear_script_caches();
+        self.emit(EventKind::GovernmentInteractionUsed {
+            country: country.to_owned(),
+            mechanic_id: mechanic_id.to_owned(),
+            interaction_id: interaction_id.to_owned(),
+        });
+        Ok(())
     }
 
     fn roll(&mut self) -> u64 {
@@ -2055,6 +2438,14 @@ impl World {
                 expected_current.as_deref(),
                 expected_cost_milli,
             )?,
+            Command::UseGovernmentInteraction {
+                country,
+                mechanic_id,
+                interaction_id,
+                expected,
+            } => {
+                r.use_government_interaction(&country, &mechanic_id, &interaction_id, &expected)?
+            }
             _ => unreachable!(),
         }
         *self = next;

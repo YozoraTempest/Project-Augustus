@@ -2858,7 +2858,8 @@ fn government_sync_rules() -> augustus_core::GovernmentRules {
         "reforms": {
             "crown_mechanic": {
                 "id": "crown_mechanic",
-                "flags": {"basic_reform": true, "monarchy": true}
+                "flags": {"basic_reform": true, "monarchy": true},
+                "government_abilities": ["crown_mechanics"]
             },
             "alpha_reform": {"id": "alpha_reform", "flags": {"monarchy": true}},
             "beta_reform": {"id": "beta_reform", "flags": {"monarchy": true}},
@@ -2899,12 +2900,14 @@ fn government_sync_rules() -> augustus_core::GovernmentRules {
                     "cost": 10_000,
                     "cooldown_years": 5,
                     "cooldown_token": "shared_focus",
-                    "trigger": {"always": true}
+                    "trigger": {"always": true},
+                    "effect": [{"add_stability": 1}]
                 },
                 {
                     "id": "free_action",
                     "cooldown_years": 0,
-                    "trigger": {"always": true}
+                    "trigger": {"always": true},
+                    "effect": [{"add_stability": 1}]
                 }
             ]
         }))
@@ -4255,4 +4258,491 @@ fn legacy_protocol_versions_are_rejected_by_room_handshake() {
         handshake(Versions::default()),
         Message::Welcome { .. }
     ));
+}
+
+#[test]
+fn government_interaction_event_wire_is_own_scoped_and_rejects_leaks() {
+    use augustus_core::{
+        CommandOutcome, DynamicCountryKind, DynamicCountryMeta, EventSink, InteractionExpectation,
+        InteractionPaymentExpectation, PowerChange, SimulationEvent,
+        lockstep::{FrameError, Host, Proposal},
+        sync::{CountryPublicPatch, ProvinceSyncPatch},
+    };
+    use augustus_net::v4::coalesce::{ClientSyncQueue, CoalescedDelta};
+
+    let (opening, date) = government_sync_world();
+    let mut world = opening.clone();
+    world
+        .change_government_power(
+            "FRA",
+            "crown_mechanics",
+            "authority",
+            PowerChange::SetMilli(50_000),
+            date,
+            None,
+            None,
+        )
+        .unwrap();
+    let dict = WireDictionary::new(&world).unwrap();
+    let all_sight = vec![2; 7];
+    let (fra_baseline, mut fra_cursor) = world.extract_seat_baseline(
+        SeatSyncTarget::Country("FRA".into()),
+        &all_sight,
+        frame(date),
+    );
+    let (eng_baseline, mut eng_cursor) = world.extract_seat_baseline(
+        SeatSyncTarget::Country("ENG".into()),
+        &all_sight,
+        frame(date),
+    );
+    let focus_target = SeatSyncTarget::Observer {
+        focus: Some("FRA".into()),
+    };
+    let (focus_baseline, mut focus_cursor) =
+        world.extract_seat_baseline(focus_target, &all_sight, frame(date));
+    let observer_target = SeatSyncTarget::Observer { focus: None };
+    let (observer_baseline, mut observer_cursor) =
+        world.extract_seat_baseline(observer_target, &all_sight, frame(date));
+    let mut fra_shadow = opening.clone();
+    fra_shadow
+        .apply_authoritative_baseline(&opening, &fra_baseline)
+        .unwrap();
+    let mut eng_shadow = opening.clone();
+    eng_shadow
+        .apply_authoritative_baseline(&opening, &eng_baseline)
+        .unwrap();
+    assert!(
+        eng_shadow
+            .country("FRA")
+            .unwrap()
+            .government_mechanics()
+            .is_empty()
+    );
+    let mut focus_shadow = opening.clone();
+    focus_shadow
+        .apply_authoritative_baseline(&opening, &focus_baseline)
+        .unwrap();
+    let mut observer_shadow = opening.clone();
+    observer_shadow
+        .apply_authoritative_baseline(&opening, &observer_baseline)
+        .unwrap();
+
+    let quote = world
+        .quote_government_interaction("FRA", "crown_mechanics", "spend_authority", date, None)
+        .unwrap();
+    assert!(quote.available, "{quote:?}");
+    assert_eq!(quote.cooldown_years, Some(5));
+    let expected = quote.expected.clone().unwrap();
+    assert_eq!(expected.token, "shared_focus");
+    assert_eq!(
+        expected.payment,
+        augustus_core::InteractionPaymentExpectation::Power {
+            power_id: "authority".into(),
+            cost_milli: 10_000,
+            balance_milli: 50_000,
+            remainder_micro: 0,
+        }
+    );
+    world.take_change_log();
+    let mut sink = EventSink::for_commit();
+    let outcome = world
+        .execute_with_events(
+            Command::UseGovernmentInteraction {
+                country: "FRA".into(),
+                mechanic_id: "crown_mechanics".into(),
+                interaction_id: "spend_authority".into(),
+                expected: expected.clone(),
+            },
+            date,
+            Some(&mut sink),
+        )
+        .unwrap();
+    assert_eq!(outcome, CommandOutcome::Applied);
+    assert_eq!(
+        world
+            .country("FRA")
+            .unwrap()
+            .government_mechanics()
+            .interaction_serial,
+        1
+    );
+    assert_eq!(
+        world
+            .country("FRA")
+            .unwrap()
+            .government_mechanics()
+            .power("crown_mechanics", "authority")
+            .unwrap()
+            .value_milli,
+        40_000
+    );
+    let ready_on = date.checked_add_months(60).unwrap();
+    assert_eq!(
+        world
+            .country("FRA")
+            .unwrap()
+            .government_mechanics()
+            .cooldown("shared_focus"),
+        Some(ready_on)
+    );
+    let events: Vec<SimulationEvent> = sink.drain().collect();
+    assert_eq!(
+        events,
+        vec![SimulationEvent {
+            seq: 1,
+            date,
+            kind: EventKind::GovernmentInteractionUsed {
+                country: "FRA".into(),
+                mechanic_id: "crown_mechanics".into(),
+                interaction_id: "spend_authority".into(),
+            },
+        }]
+    );
+    // 同一报价重复提交被序号与余额快照拒绝，不再次发事件或改状态。
+    let revision = world.change_log().revision;
+    let duplicate = world
+        .execute_with_events(
+            Command::UseGovernmentInteraction {
+                country: "FRA".into(),
+                mechanic_id: "crown_mechanics".into(),
+                interaction_id: "spend_authority".into(),
+                expected,
+            },
+            date,
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(duplicate.error_code(), "mechanic.stale_quote");
+    assert_eq!(world.change_log().revision, revision);
+    assert_eq!(
+        world
+            .country("FRA")
+            .unwrap()
+            .government_mechanics()
+            .power("crown_mechanics", "authority")
+            .unwrap()
+            .value_milli,
+        40_000
+    );
+    // 席位绑定与实际控制国在接收侧拒绝跨国、错对端与无席位观察者提交。
+    let bogus = InteractionExpectation {
+        government_kind: "monarchy".into(),
+        serial: 1,
+        payment: InteractionPaymentExpectation::None,
+        token: "shared_focus".into(),
+        ready_on: None,
+        cooldown_years: 5,
+    };
+    let mut seat_world = world.clone();
+    let mut host = Host::local(&mut seat_world, 1, Some("FRA")).unwrap();
+    let cross_country = host
+        .submit(
+            1,
+            Proposal {
+                generation: 1,
+                seat: 1,
+                sequence: 1,
+                command: Command::UseGovernmentInteraction {
+                    country: "ENG".into(),
+                    mechanic_id: "crown_mechanics".into(),
+                    interaction_id: "spend_authority".into(),
+                    expected: bogus.clone(),
+                },
+            },
+        )
+        .unwrap_err();
+    assert!(matches!(cross_country, FrameError::Actor(1)));
+    let wrong_peer = host
+        .submit(
+            2,
+            Proposal {
+                generation: 1,
+                seat: 1,
+                sequence: 1,
+                command: Command::UseGovernmentInteraction {
+                    country: "FRA".into(),
+                    mechanic_id: "crown_mechanics".into(),
+                    interaction_id: "spend_authority".into(),
+                    expected: bogus.clone(),
+                },
+            },
+        )
+        .unwrap_err();
+    assert!(matches!(wrong_peer, FrameError::Peer(1)));
+    assert_eq!(
+        host.submit(
+            1,
+            Proposal {
+                generation: 1,
+                seat: 1,
+                sequence: 1,
+                command: Command::UseGovernmentInteraction {
+                    country: "FRA".into(),
+                    mechanic_id: "crown_mechanics".into(),
+                    interaction_id: "spend_authority".into(),
+                    expected: bogus.clone(),
+                },
+            },
+        )
+        .unwrap(),
+        1
+    );
+    let mut observer_world = world.clone();
+    let mut observer_host = Host::local(&mut observer_world, 1, None).unwrap();
+    let seatless = observer_host
+        .submit(
+            1,
+            Proposal {
+                generation: 1,
+                seat: 1,
+                sequence: 1,
+                command: Command::UseGovernmentInteraction {
+                    country: "FRA".into(),
+                    mechanic_id: "crown_mechanics".into(),
+                    interaction_id: "spend_authority".into(),
+                    expected: bogus,
+                },
+            },
+        )
+        .unwrap_err();
+    assert!(matches!(seatless, FrameError::UnknownSeat(1)));
+
+    let log = world.take_change_log();
+    let with_events = || SeatFrame {
+        date,
+        humans: &["FRA", "ENG"],
+        events: &events,
+    };
+    let fra_delta = world.extract_seat_delta(&mut fra_cursor, with_events(), &log, None);
+    let fra_wire =
+        codec::decode_delta(&dict, &codec::encode_delta(&dict, &fra_delta).unwrap()).unwrap();
+    assert_eq!(fra_wire.events, events);
+    assert_eq!(
+        fra_wire.events[0].kind,
+        EventKind::GovernmentInteractionUsed {
+            country: "FRA".into(),
+            mechanic_id: "crown_mechanics".into(),
+            interaction_id: "spend_authority".into(),
+        }
+    );
+    assert_eq!(
+        fra_wire
+            .own
+            .as_ref()
+            .unwrap()
+            .government_mechanics
+            .as_ref()
+            .unwrap(),
+        world.country("FRA").unwrap().government_mechanics()
+    );
+    fra_shadow
+        .apply_authoritative_patch(&opening, &fra_wire)
+        .unwrap();
+    assert_eq!(
+        fra_shadow.country("FRA").unwrap().government_mechanics(),
+        world.country("FRA").unwrap().government_mechanics()
+    );
+
+    // 聚焦观察者（只读）同样只收到本国事件与私有行。
+    let focus_delta = world.extract_seat_delta(&mut focus_cursor, with_events(), &log, None);
+    let focus_wire =
+        codec::decode_delta(&dict, &codec::encode_delta(&dict, &focus_delta).unwrap()).unwrap();
+    assert_eq!(focus_wire.events, events);
+    assert!(focus_wire.own.is_some());
+    focus_shadow
+        .apply_authoritative_patch(&opening, &focus_wire)
+        .unwrap();
+    assert_eq!(
+        focus_shadow
+            .country("FRA")
+            .unwrap()
+            .government_mechanics()
+            .interaction_serial,
+        1
+    );
+
+    // 另一已知国家席位与无焦点观察者都收不到本国事件或私有账本。
+    let eng_delta = world.extract_seat_delta(&mut eng_cursor, with_events(), &log, None);
+    let eng_wire =
+        codec::decode_delta(&dict, &codec::encode_delta(&dict, &eng_delta).unwrap()).unwrap();
+    assert!(eng_wire.events.is_empty());
+    assert!(eng_wire.own.is_none());
+    let observer_delta = world.extract_seat_delta(&mut observer_cursor, with_events(), &log, None);
+    let observer_wire =
+        codec::decode_delta(&dict, &codec::encode_delta(&dict, &observer_delta).unwrap()).unwrap();
+    assert!(observer_wire.events.is_empty());
+    assert!(observer_wire.own.is_none());
+
+    // 向非本国席位注入本国事件：整笔拒绝且影子、revision 不变，随后好补丁仍可应用。
+    let revision = eng_shadow.change_log().revision;
+    let mut eng_leak = eng_wire.clone();
+    eng_leak.events = events.clone();
+    assert!(
+        eng_shadow
+            .apply_authoritative_patch(&opening, &eng_leak)
+            .is_err()
+    );
+    assert_eq!(eng_shadow.change_log().revision, revision);
+    assert!(
+        eng_shadow
+            .country("FRA")
+            .unwrap()
+            .government_mechanics()
+            .is_empty()
+    );
+    eng_shadow
+        .apply_authoritative_patch(&opening, &eng_wire)
+        .unwrap();
+    assert!(
+        eng_shadow
+            .country("FRA")
+            .unwrap()
+            .government_mechanics()
+            .is_empty()
+    );
+    assert!(
+        eng_shadow
+            .country("ENG")
+            .unwrap()
+            .government_mechanics()
+            .is_empty()
+    );
+    let revision = observer_shadow.change_log().revision;
+    let mut observer_leak = observer_wire.clone();
+    observer_leak.events = events.clone();
+    assert!(
+        observer_shadow
+            .apply_authoritative_patch(&opening, &observer_leak)
+            .is_err()
+    );
+    assert_eq!(observer_shadow.change_log().revision, revision);
+    observer_shadow
+        .apply_authoritative_patch(&opening, &observer_wire)
+        .unwrap();
+    assert!(
+        observer_shadow
+            .country("FRA")
+            .unwrap()
+            .government_mechanics()
+            .is_empty()
+    );
+    // 换席目标错配同样拒绝携带本国事件的补丁。
+    let mut wrong_seat = fra_wire.clone();
+    wrong_seat.target = SeatSyncTarget::Country("ENG".into());
+    let revision = eng_shadow.change_log().revision;
+    assert!(
+        eng_shadow
+            .apply_authoritative_patch(&opening, &wrong_seat)
+            .is_err()
+    );
+    assert_eq!(eng_shadow.change_log().revision, revision);
+
+    // 动态国家同帧登记 + 本国事件：事件泄露整笔拒绝；好补丁应用后新国家无私有复制。
+    let mut dynamic_leak = eng_wire.clone();
+    dynamic_leak.lists.dynamic_countries = Some(BTreeMap::from([(
+        "C00".into(),
+        DynamicCountryMeta {
+            kind: DynamicCountryKind::ColonialNation,
+            parent_tag: "ENG".into(),
+            colonial_region: "region_c00".into(),
+            color_rgb: [1, 2, 3],
+            name_key: "name_c00".into(),
+            founded_on: date,
+        },
+    )]));
+    dynamic_leak.countries.insert(
+        "C00".into(),
+        CountryPublicPatch {
+            capital: Some(Some(6)),
+            absolutism_milli: Some(0),
+            government: Some(Some(augustus_core::GovernmentPublic {
+                kind: "monarchy".into(),
+                base_rank: 2,
+                slots: vec![Some("alpha_reform".into()), None],
+                legacy: None,
+            })),
+            ..Default::default()
+        },
+    );
+    dynamic_leak.provinces.insert(
+        6,
+        ProvinceSyncPatch {
+            owner: Some(Some("C00".into())),
+            controller: Some(Some("C00".into())),
+            ..Default::default()
+        },
+    );
+    let mut rejected_dynamic = dynamic_leak.clone();
+    rejected_dynamic.events = events.clone();
+    let revision = eng_shadow.change_log().revision;
+    assert!(
+        eng_shadow
+            .apply_authoritative_patch(&opening, &rejected_dynamic)
+            .is_err()
+    );
+    assert_eq!(eng_shadow.change_log().revision, revision);
+    eng_shadow
+        .apply_authoritative_patch(&opening, &dynamic_leak)
+        .unwrap();
+    assert!(eng_shadow.country("C00").is_some());
+    assert!(
+        eng_shadow
+            .country("C00")
+            .unwrap()
+            .government_mechanics()
+            .is_empty()
+    );
+    assert!(
+        eng_shadow
+            .country("FRA")
+            .unwrap()
+            .government_mechanics()
+            .is_empty()
+    );
+
+    // 合批与续流保留事件 58 的顺序与内容。
+    let mut merged = CoalescedDelta {
+        server_tick: 1,
+        clock: Default::default(),
+        delta: fra_delta.clone(),
+    };
+    let second_event = SimulationEvent {
+        seq: 2,
+        date,
+        kind: EventKind::GovernmentInteractionUsed {
+            country: "FRA".into(),
+            mechanic_id: "crown_mechanics".into(),
+            interaction_id: "free_action".into(),
+        },
+    };
+    let mut second_delta = CoalescedDelta {
+        server_tick: 2,
+        clock: Default::default(),
+        delta: world.extract_seat_delta(&mut fra_cursor, frame(date), &Default::default(), None),
+    };
+    second_delta.delta.events = vec![second_event.clone()];
+    merged.merge(second_delta.delta);
+    assert_eq!(merged.delta.events, vec![events[0].clone(), second_event]);
+
+    // 断线续传事件环按序号重放事件 58，且不会重复返回已确认事件。
+    let mut resume = ClientSyncQueue::default();
+    let mut replayed = vec![SimulationEvent {
+        seq: 0,
+        date,
+        kind: events[0].kind.clone(),
+    }];
+    resume.remember(&mut replayed);
+    assert_eq!(replayed[0].seq, 1);
+    assert_eq!(resume.last_event_seq, 1);
+    let resumed = resume.begin(2, Some(0));
+    assert_eq!(resumed, replayed);
+    assert_eq!(
+        resumed[0].kind,
+        EventKind::GovernmentInteractionUsed {
+            country: "FRA".into(),
+            mechanic_id: "crown_mechanics".into(),
+            interaction_id: "spend_authority".into(),
+        }
+    );
+    assert!(resume.begin(3, Some(1)).is_empty());
 }

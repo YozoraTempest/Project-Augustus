@@ -82,7 +82,9 @@ pub use country::{
 
 pub use augustus_engine::rng::RandomStream;
 pub use augustus_engine::time::{GameClock, GameDate, GameSpeed};
-pub use command::{Command, CommandError, CommandOutcome};
+pub use command::{
+    Command, CommandError, CommandOutcome, InteractionExpectation, InteractionPaymentExpectation,
+};
 pub use diplomacy::{
     AcceptanceFactor, AcceptanceReason, AnnexationCancelReason, AnnexationProgress, BASE_DIPLOMATS,
     BASE_RELATION_SLOTS, DIPLOMAT_RETURN_DAYS, DiplomacyError, DiplomacyRules, DiplomacyState,

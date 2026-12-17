@@ -260,6 +260,10 @@ pub enum SupportGapCode {
     InvalidModifierRange,
     ZeroModifierRange,
     CostWithoutType,
+    /// 声明费用不可结算，或无声明费用的动作含有未声明的外部扣款。
+    UnsupportedCost,
+    /// 跨机制同名默认冷却动作的正年限组合尚未校准。
+    AmbiguousCooldownToken,
     NegativeCost,
     MissingCostAmount,
     MissingCooldownSemantics,
@@ -284,6 +288,27 @@ pub enum SupportGapCode {
     EmptyModifier,
     /// 已接通的修正仍有未映射键，只报告数值覆盖缺口而不伪造数值。
     NumericCoverageGap,
+}
+
+/// 资源是否因未校准的缩放组合而不能结算或写入。
+pub(crate) fn power_calibration_block(power: &MechanicPower) -> Option<SupportGapCode> {
+    if power.development_scaled_capped_monthly_growth.is_some()
+        || power
+            .development_scaled_monthly_growth
+            .is_some_and(|growth| growth < 0)
+    {
+        return Some(SupportGapCode::UnverifiedDevelopmentScaling);
+    }
+    if power.effective_min() < 0
+        && power.max > 0
+        && power
+            .modifiers
+            .iter()
+            .any(|modifier| !modifier.values.is_empty() || !modifier.power_values.is_empty())
+    {
+        return Some(SupportGapCode::UnverifiedBipolarWindow);
+    }
+    None
 }
 
 /// 缺口所属能力面；触发器与实际写入分开。
@@ -682,6 +707,27 @@ impl<'a> SupportAnalyzer<'a> {
                         path,
                         Some(format!("unknown_reform:{id}")),
                     );
+                } else if matches!(effect, AddGovernmentReform(_)) {
+                    if let Some(support) = self.rules.reform_hook_support(id)
+                        && !support.effect_supported
+                    {
+                        self.gap(
+                            SupportGapCode::UnsupportedEffect,
+                            SupportCategory::Effect,
+                            path,
+                            Some(format!("hook_effect:{id}")),
+                        );
+                    }
+                } else if matches!(effect, RemoveGovernmentReform(_))
+                    && let Some(support) = self.rules.reform_hook_support(id)
+                    && (!support.removed_effect_supported || !support.post_removed_effect_supported)
+                {
+                    self.gap(
+                        SupportGapCode::UnsupportedEffect,
+                        SupportCategory::Effect,
+                        path,
+                        Some(format!("hook_removed:{id}")),
+                    );
                 }
             }
             ChangeGovernment(kind) => {
@@ -769,6 +815,51 @@ impl<'a> SupportAnalyzer<'a> {
         if self.gaps.len() == gaps_before && self.cycle_count == cycles_before {
             self.verified_events.insert(id.to_owned());
         }
+    }
+
+    /// 无声明费用动作的外部扣款检查；继续展开定时事件链。
+    fn undeclared_cost_issue(
+        &self,
+        effects: &[EffectStmt],
+        depth: u8,
+        seen: &mut BTreeSet<String>,
+    ) -> Option<String> {
+        if depth > 8 {
+            return Some("undeclared_cost_depth".into());
+        }
+        for effect in effects {
+            if let Some(key) = effect.undeclared_cost_key() {
+                return Some(key.to_owned());
+            }
+            let mut ids = Vec::new();
+            effect.collect_scheduled_event_ids(&mut ids);
+            let Some(events) = self.events else {
+                continue;
+            };
+            for id in ids {
+                if !seen.insert(id.clone()) {
+                    continue;
+                }
+                let Some(event) = events.get(&id) else {
+                    continue;
+                };
+                if let Some(key) = self.undeclared_cost_issue(&event.immediate, depth + 1, seen) {
+                    return Some(key);
+                }
+                for option in &event.options {
+                    if static_trigger_value(&option.trigger) == Some(false) {
+                        continue;
+                    }
+                    if let Some(key) = self.undeclared_cost_issue(&option.effect, depth + 1, seen) {
+                        return Some(key);
+                    }
+                }
+                if let Some(key) = self.undeclared_cost_issue(&event.after, depth + 1, seen) {
+                    return Some(key);
+                }
+            }
+        }
+        None
     }
 }
 
@@ -1051,6 +1142,16 @@ fn analyze_interaction(
                 format!("{base}.cost_type"),
                 Some(cost_type.clone()),
             );
+        } else if occurrences == 1
+            && let Some(power) = def.power(cost_type)
+            && power_calibration_block(power).is_some()
+        {
+            a.gap(
+                SupportGapCode::UnsupportedCost,
+                SupportCategory::Cost,
+                format!("{base}.cost_type"),
+                Some(format!("power_calibration_pending:{cost_type}")),
+            );
         }
         if interaction.cost.is_none() {
             a.gap(
@@ -1058,6 +1159,35 @@ fn analyze_interaction(
                 SupportCategory::Cost,
                 format!("{base}.cost"),
                 Some(cost_type.clone()),
+            );
+        }
+    }
+    if interaction.cost_type.is_none() && interaction.cost.is_none() {
+        let mut seen = BTreeSet::new();
+        if let Some(key) = a.undeclared_cost_issue(&interaction.effect, 0, &mut seen) {
+            a.gap(
+                SupportGapCode::UnsupportedCost,
+                SupportCategory::Cost,
+                format!("{base}.effect"),
+                Some(format!("undeclared_cost:{key}")),
+            );
+        }
+    }
+    if interaction.cooldown_token.is_none() && interaction.cooldown_years.unwrap_or(0) > 0 {
+        let conflict = a.rules.mechanics.iter().any(|(mechanic_id, mechanic)| {
+            mechanic_id != &def.id
+                && mechanic.interactions.iter().any(|other| {
+                    other.id == interaction.id
+                        && other.cooldown_token.is_none()
+                        && other.cooldown_years.unwrap_or(0) > 0
+                })
+        });
+        if conflict {
+            a.gap(
+                SupportGapCode::AmbiguousCooldownToken,
+                SupportCategory::Cooldown,
+                format!("{base}.cooldown_token"),
+                Some(interaction.id.clone()),
             );
         }
     }

@@ -5662,3 +5662,1193 @@ fn real_eu4_government_prototype_scripts_and_modifier_links() {
     }
     println!("supported_powers={supported_powers:?}");
 }
+
+#[test]
+fn mechanic_interactions_block_unsettled_costs_undeclared_deductions_and_token_ambiguity() {
+    use augustus_core::SupportGapCode;
+    let (catalog, _) = declaration_catalog(
+        &[(
+            "common/government_mechanics/01_interaction_rules.txt",
+            r#"
+alpha_mech = {
+    available = { always = yes }
+    powers = {
+        capped = {
+            max = 100
+            development_scaled_capped_monthly_growth = -0.25
+            development_scale_cap = 1
+        }
+        negative = {
+            max = 100
+            development_scaled_monthly_growth = -1.0
+        }
+        ok_power = { max = 100 }
+    }
+    interactions = {
+        capped_cost = {
+            cost_type = capped
+            cost = 10
+            cooldown_years = 0
+            trigger = { }
+            effect = { add_stability = 1 }
+        }
+        negative_cost = {
+            cost_type = negative
+            cost = 10
+            cooldown_years = 0
+            trigger = { }
+            effect = { add_stability = 1 }
+        }
+        ok_cost = {
+            cost_type = ok_power
+            cost = 10
+            cooldown_years = 0
+            trigger = { }
+            effect = { add_stability = 1 }
+        }
+        free_ok = {
+            cooldown_years = 0
+            trigger = { }
+            effect = { add_stability = 1 }
+        }
+        free_tax_cost = {
+            cooldown_years = 0
+            trigger = { }
+            effect = { add_treasury = -10 }
+        }
+        free_stability_cost = {
+            cooldown_years = 0
+            trigger = { }
+            effect = { add_stability = -1 }
+        }
+        free_power_cost = {
+            cooldown_years = 0
+            trigger = { }
+            effect = {
+                add_government_power = {
+                    mechanic_type = alpha_mech
+                    power_type = ok_power
+                    value = -5
+                }
+            }
+        }
+        free_war_exhaustion_relief = {
+            cooldown_years = 0
+            trigger = { }
+            effect = { add_war_exhaustion = -1 }
+        }
+        default_conflict = {
+            cooldown_years = 5
+            trigger = { }
+            effect = { add_stability = 1 }
+        }
+        zero_same_name = {
+            cooldown_years = 0
+            trigger = { }
+            effect = { add_stability = 1 }
+        }
+        mixed_default = {
+            cooldown_years = 5
+            trigger = { }
+            effect = { add_stability = 1 }
+        }
+        explicit_only = {
+            cooldown_years = 5
+            cooldown_token = alpha_token
+            trigger = { }
+            effect = { add_stability = 1 }
+        }
+    }
+}
+beta_mech = {
+    available = { always = yes }
+    interactions = {
+        default_conflict = {
+            cooldown_years = 2
+            trigger = { }
+            effect = { add_stability = 1 }
+        }
+        zero_same_name = {
+            cooldown_years = 0
+            trigger = { }
+            effect = { add_stability = 1 }
+        }
+        mixed_default = {
+            cooldown_years = 5
+            cooldown_token = beta_token
+            trigger = { }
+            effect = { add_stability = 1 }
+        }
+        explicit_only = {
+            cooldown_years = 5
+            cooldown_token = beta_token
+            trigger = { }
+            effect = { add_stability = 1 }
+        }
+    }
+}
+"#,
+        )],
+        &[],
+    );
+    for (interaction, detail) in [
+        ("capped_cost", "power_calibration_pending:capped"),
+        ("negative_cost", "power_calibration_pending:negative"),
+    ] {
+        let report = catalog.interaction_support("alpha_mech", interaction);
+        assert!(!report.supported, "{interaction}: {report:?}");
+        assert_eq!(report.first_block, Some(SupportGapCode::UnsupportedCost));
+        assert!(
+            report.gaps.iter().any(|gap| {
+                gap.code == SupportGapCode::UnsupportedCost && gap.detail.as_deref() == Some(detail)
+            }),
+            "{interaction}: {report:?}"
+        );
+    }
+    for (interaction, detail) in [
+        ("free_tax_cost", "undeclared_cost:add_treasury"),
+        ("free_stability_cost", "undeclared_cost:add_stability"),
+        (
+            "free_power_cost",
+            "undeclared_cost:government_power_deduction",
+        ),
+    ] {
+        let report = catalog.interaction_support("alpha_mech", interaction);
+        assert!(!report.supported, "{interaction}: {report:?}");
+        assert_eq!(report.first_block, Some(SupportGapCode::UnsupportedCost));
+        assert!(
+            report.gaps.iter().any(|gap| {
+                gap.code == SupportGapCode::UnsupportedCost && gap.detail.as_deref() == Some(detail)
+            }),
+            "{interaction}: {report:?}"
+        );
+    }
+    for interaction in [
+        ("alpha_mech", "ok_cost"),
+        ("alpha_mech", "free_ok"),
+        ("alpha_mech", "free_war_exhaustion_relief"),
+        ("alpha_mech", "zero_same_name"),
+        ("beta_mech", "zero_same_name"),
+        ("alpha_mech", "mixed_default"),
+        ("beta_mech", "mixed_default"),
+        ("alpha_mech", "explicit_only"),
+        ("beta_mech", "explicit_only"),
+    ] {
+        let report = catalog.interaction_support(interaction.0, interaction.1);
+        assert!(
+            report.supported,
+            "{}.{}: {report:?}",
+            interaction.0, interaction.1
+        );
+    }
+    for mechanic in ["alpha_mech", "beta_mech"] {
+        let report = catalog.interaction_support(mechanic, "default_conflict");
+        assert!(!report.supported, "{mechanic}: {report:?}");
+        assert_eq!(
+            report.first_block,
+            Some(SupportGapCode::AmbiguousCooldownToken)
+        );
+    }
+}
+
+#[test]
+fn mechanic_interactions_check_reform_hook_support_before_execution() {
+    use augustus_core::SupportGapCode;
+    let (catalog, _) = declaration_catalog(
+        &[
+            (
+                "common/governments/01_hook_gov.txt",
+                r#"
+monarchy = {
+    reform_levels = {
+        crown = { reforms = { good_hook_reform bad_hook_reform bad_removed_reform } }
+    }
+    basic_reform = crown_mechanic
+}
+"#,
+            ),
+            (
+                "common/government_reforms/01_hook_reforms.txt",
+                r#"
+crown_mechanic = {
+    basic_reform = yes
+    monarchy = yes
+}
+good_hook_reform = { effect = { add_stability = 1 } }
+bad_hook_reform = { effect = { some_unknown_effect = yes } }
+bad_removed_reform = { removed_effect = { some_unknown_effect = yes } }
+"#,
+            ),
+            (
+                "common/government_mechanics/01_hook_mech.txt",
+                r#"
+hook_mech = {
+    available = { always = yes }
+    interactions = {
+        add_good = {
+            cooldown_years = 0
+            trigger = { }
+            effect = { add_government_reform = good_hook_reform }
+        }
+        add_bad = {
+            cooldown_years = 0
+            trigger = { }
+            effect = { add_government_reform = bad_hook_reform }
+        }
+        add_missing = {
+            cooldown_years = 0
+            trigger = { }
+            effect = { add_government_reform = ghost_reform }
+        }
+        remove_bad = {
+            cooldown_years = 0
+            trigger = { }
+            effect = { remove_government_reform = bad_removed_reform }
+        }
+        remove_good = {
+            cooldown_years = 0
+            trigger = { }
+            effect = { remove_government_reform = good_hook_reform }
+        }
+    }
+}
+"#,
+            ),
+        ],
+        &[],
+    );
+    assert!(
+        catalog
+            .interaction_support("hook_mech", "add_good")
+            .supported
+    );
+    assert!(
+        catalog
+            .interaction_support("hook_mech", "remove_good")
+            .supported
+    );
+    let bad_add = catalog.interaction_support("hook_mech", "add_bad");
+    assert!(!bad_add.supported, "{bad_add:?}");
+    assert_eq!(bad_add.first_block, Some(SupportGapCode::UnsupportedEffect));
+    assert!(
+        bad_add
+            .gaps
+            .iter()
+            .any(|gap| { gap.detail.as_deref() == Some("hook_effect:bad_hook_reform") })
+    );
+    let missing = catalog.interaction_support("hook_mech", "add_missing");
+    assert!(!missing.supported, "{missing:?}");
+    assert_eq!(missing.first_block, Some(SupportGapCode::UnknownReference));
+    assert!(
+        missing
+            .gaps
+            .iter()
+            .any(|gap| gap.detail.as_deref() == Some("unknown_reform:ghost_reform"))
+    );
+    let bad_remove = catalog.interaction_support("hook_mech", "remove_bad");
+    assert!(!bad_remove.supported, "{bad_remove:?}");
+    assert_eq!(
+        bad_remove.first_block,
+        Some(SupportGapCode::UnsupportedEffect)
+    );
+    assert!(
+        bad_remove
+            .gaps
+            .iter()
+            .any(|gap| { gap.detail.as_deref() == Some("hook_removed:bad_removed_reform") })
+    );
+}
+
+#[test]
+fn mechanic_interactions_block_invalid_or_empty_modifier_payloads() {
+    use augustus_core::SupportGapCode;
+    let (catalog, _) = declaration_catalog(
+        &[
+            (
+                "common/static_modifiers/01_bad_payloads.txt",
+                "broken_modifier = { max_absolutism = nope }\nempty_modifier = { yearly_corruption = 0.5 }\ngood_modifier = { max_absolutism = 1 }\n",
+            ),
+            (
+                "common/government_mechanics/01_bad_modifiers.txt",
+                r#"
+modifier_mech = {
+    available = { always = yes }
+    interactions = {
+        add_broken = {
+            cooldown_years = 0
+            trigger = { }
+            effect = { add_country_modifier = { name = broken_modifier duration = -1 } }
+        }
+        add_empty = {
+            cooldown_years = 0
+            trigger = { }
+            effect = { add_country_modifier = { name = empty_modifier duration = -1 } }
+        }
+        add_good = {
+            cooldown_years = 0
+            trigger = { }
+            effect = { add_country_modifier = { name = good_modifier duration = -1 } }
+        }
+    }
+}
+"#,
+            ),
+        ],
+        &[],
+    );
+    let broken = catalog.interaction_support("modifier_mech", "add_broken");
+    assert!(!broken.supported, "{broken:?}");
+    assert_eq!(broken.first_block, Some(SupportGapCode::InvalidModifier));
+    let empty = catalog.interaction_support("modifier_mech", "add_empty");
+    assert!(!empty.supported, "{empty:?}");
+    assert_eq!(empty.first_block, Some(SupportGapCode::EmptyModifier));
+    let good = catalog.interaction_support("modifier_mech", "add_good");
+    assert!(good.supported, "{good:?}");
+}
+
+#[test]
+#[ignore = "requires local EU4 1.37.5 runtime"]
+fn real_eu4_government_interaction_commands_apply_effects_and_cooldowns() {
+    use augustus_core::{
+        AutonomyAction, Command, CommandOutcome, EventKind, EventSink, GameDate,
+        InteractionPaymentExpectation, MechanicBlock, ModifierKey as K, ModifierSource,
+        ModifierValue, PowerChange, ProvinceKind, SupportGapCode, World,
+    };
+    let root = std::env::var_os("EU4_GAME_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"D:\Home\EU4\eu4-runtime"));
+    assert!(root.join("common/government_mechanics").is_dir());
+    let dlc = tempfile::tempdir().unwrap();
+    let mut layers = ContentStack::single_base(&root).layers().to_vec();
+    for id in [
+        "Domination",
+        "Third Rome",
+        "Cradle of Civilization",
+        "King of Kings",
+    ] {
+        layers.push(ContentLayer {
+            id: id.into(),
+            kind: LayerKind::Dlc,
+            source: MountSource::Directory(dlc.path().into()),
+            replace_paths: vec![],
+        });
+    }
+    let opening = OpeningWorld::load_requested(
+        &ContentStack::from_layers(layers),
+        Some("1444.11.11"),
+        None,
+        None,
+    )
+    .unwrap()
+    .0;
+    let start = opening.start_date();
+    let base = opening.state().clone();
+    let humans: Option<&[&str]> = None;
+    let catalog = base.script_catalog();
+    for (mechanic, interaction) in [
+        ("russian_mechanic", "RUSABIL_SUDEBNIK"),
+        ("mamluk_mechanic", "promote_culture_in_government"),
+        ("perfectionism_mechanic", "inward_focus"),
+        ("perfectionism_mechanic", "outward_focus"),
+        ("perfectionism_mechanic", "expansion_focus"),
+        ("iqta_mechanic", "lenient_taxation"),
+    ] {
+        let report = catalog.interaction_support(mechanic, interaction);
+        assert!(report.supported, "{mechanic}.{interaction}: {report:?}");
+    }
+    let tribal = catalog.interaction_support("tribal_federation_mechanic", "enlist_general");
+    assert!(!tribal.supported, "{tribal:?}");
+    assert_eq!(tribal.first_block, Some(SupportGapCode::UnsupportedCost));
+    assert!(tribal.gaps.iter().any(|gap| {
+        gap.detail.as_deref() == Some("power_calibration_pending:tribal_allegiance")
+    }));
+
+    // 俄国 ADM：RULER_MONTHLY_MICRO_PER_SKILL 尚未校准，测试以公开世界原语设置资源夹具，
+    // 不把夹具数值当作原版月增。
+    let mut russia = base.clone();
+    let initial = russia
+        .quote_government_interaction("MOS", "russian_mechanic", "RUSABIL_SUDEBNIK", start, humans)
+        .unwrap();
+    assert_eq!(initial.block, Some(MechanicBlock::TriggerFailed));
+    assert_eq!(
+        initial.expected.as_ref().unwrap().payment,
+        InteractionPaymentExpectation::Power {
+            power_id: "russian_adm_power".into(),
+            cost_milli: 100_000,
+            balance_milli: 0,
+            remainder_micro: 0,
+        }
+    );
+    assert_eq!(
+        initial.effect_keys,
+        ["add_local_autonomy_no_authority_effect"]
+    );
+    let target = russia
+        .owned_land_provinces("MOS")
+        .find(|&id| {
+            id != 295
+                && russia
+                    .province(id)
+                    .and_then(|province| province.controller.as_deref())
+                    == Some("MOS")
+        })
+        .unwrap();
+    assert_eq!(russia.province(target).unwrap().local_autonomy_milli, 0);
+    russia
+        .execute(
+            Command::ChangeAutonomy {
+                country: "MOS".into(),
+                province: target,
+                action: AutonomyAction::Raise,
+            },
+            start,
+        )
+        .unwrap();
+    let raised = russia.province(target).unwrap().local_autonomy_milli;
+    assert!(
+        russia
+            .province_effective_autonomy_above_min_milli(target)
+            .unwrap()
+            >= 5_000
+    );
+    let capital_autonomy = russia.province(295).unwrap().local_autonomy_milli;
+    let target_cooldown = russia.province(target).unwrap().autonomy_changed_until;
+    let foreign = russia
+        .province_entries()
+        .find(|(_, province)| {
+            province.kind == ProvinceKind::Land && province.owner.as_deref() != Some("MOS")
+        })
+        .map(|(&id, _)| id)
+        .unwrap();
+    let foreign_autonomy = russia.province(foreign).unwrap().local_autonomy_milli;
+    russia
+        .change_government_power(
+            "MOS",
+            "russian_mechanic",
+            "russian_adm_power",
+            PowerChange::SetMilli(100_000),
+            start,
+            humans,
+            None,
+        )
+        .unwrap();
+    let absolutism_before = russia.country("MOS").unwrap().absolutism_milli;
+    let quote = russia
+        .quote_government_interaction("MOS", "russian_mechanic", "RUSABIL_SUDEBNIK", start, humans)
+        .unwrap();
+    assert!(quote.available, "{quote:?}");
+    assert_eq!(quote.cost_type.as_deref(), Some("russian_adm_power"));
+    assert_eq!(quote.cost_milli, Some(100_000));
+    assert_eq!(quote.affordable, Some(true));
+    assert_eq!(quote.ready_on, None);
+    assert_eq!(quote.cooldown_years, Some(0));
+    assert_eq!(quote.cooldown_desc, None);
+    let expected = quote.expected.clone().unwrap();
+    let mut sink = EventSink::for_commit();
+    let outcome = russia
+        .execute_with_events(
+            Command::UseGovernmentInteraction {
+                country: "MOS".into(),
+                mechanic_id: "russian_mechanic".into(),
+                interaction_id: "RUSABIL_SUDEBNIK".into(),
+                expected: expected.clone(),
+            },
+            start,
+            Some(&mut sink),
+        )
+        .unwrap();
+    assert_eq!(outcome, CommandOutcome::Applied);
+    assert_eq!(
+        russia
+            .power_balance(
+                "MOS",
+                "russian_mechanic",
+                "russian_adm_power",
+                start,
+                humans
+            )
+            .unwrap()
+            .value_milli,
+        0
+    );
+    assert_eq!(
+        russia
+            .country("MOS")
+            .unwrap()
+            .government_mechanics()
+            .interaction_serial,
+        1
+    );
+    assert!(
+        russia
+            .country("MOS")
+            .unwrap()
+            .government_mechanics()
+            .cooldowns
+            .is_empty()
+    );
+    // 莫斯科公国拥有 weaker_russian_ability，因此静默降 5 点而非 10 点。
+    assert_eq!(
+        russia.province(target).unwrap().local_autonomy_milli,
+        raised - 5_000
+    );
+    assert_eq!(
+        russia.province(target).unwrap().autonomy_changed_until,
+        target_cooldown
+    );
+    assert_eq!(
+        russia.province(295).unwrap().local_autonomy_milli,
+        capital_autonomy
+    );
+    assert_eq!(
+        russia.province(foreign).unwrap().local_autonomy_milli,
+        foreign_autonomy
+    );
+    assert_eq!(
+        russia.country("MOS").unwrap().absolutism_milli,
+        absolutism_before
+    );
+    let events: Vec<_> = sink.drain().map(|event| event.kind).collect();
+    assert_eq!(
+        events,
+        vec![EventKind::GovernmentInteractionUsed {
+            country: "MOS".into(),
+            mechanic_id: "russian_mechanic".into(),
+            interaction_id: "RUSABIL_SUDEBNIK".into(),
+        }]
+    );
+    let revision = russia.change_log().revision;
+    let stale = russia
+        .execute_with_events(
+            Command::UseGovernmentInteraction {
+                country: "MOS".into(),
+                mechanic_id: "russian_mechanic".into(),
+                interaction_id: "RUSABIL_SUDEBNIK".into(),
+                expected,
+            },
+            start,
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(stale.error_code(), "mechanic.stale_quote");
+    assert_eq!(russia.change_log().revision, revision);
+    assert_eq!(
+        russia
+            .country("MOS")
+            .unwrap()
+            .government_mechanics()
+            .interaction_serial,
+        1
+    );
+    assert_eq!(
+        russia.province(target).unwrap().local_autonomy_milli,
+        raised - 5_000
+    );
+    let after = russia
+        .quote_government_interaction("MOS", "russian_mechanic", "RUSABIL_SUDEBNIK", start, humans)
+        .unwrap();
+    assert_eq!(after.block, Some(MechanicBlock::InsufficientPower));
+    assert_eq!(after.affordable, Some(false));
+    let poor = russia
+        .execute(
+            Command::UseGovernmentInteraction {
+                country: "MOS".into(),
+                mechanic_id: "russian_mechanic".into(),
+                interaction_id: "RUSABIL_SUDEBNIK".into(),
+                expected: after.expected.unwrap(),
+            },
+            start,
+        )
+        .unwrap_err();
+    assert_eq!(poor.error_code(), "mechanic.insufficient_power");
+    assert_eq!(russia.change_log().revision, revision);
+
+    // 马穆鲁克 ADM：真实付费修正、365 天期限与 1 年私有冷却。
+    let mut mamluks = base.clone();
+    mamluks
+        .change_government_power(
+            "MAM",
+            "mamluk_mechanic",
+            "mamluk_adm_power",
+            PowerChange::SetMilli(100_000),
+            start,
+            humans,
+            None,
+        )
+        .unwrap();
+    let quote = mamluks
+        .quote_government_interaction(
+            "MAM",
+            "mamluk_mechanic",
+            "promote_culture_in_government",
+            start,
+            humans,
+        )
+        .unwrap();
+    assert!(quote.available, "{quote:?}");
+    assert_eq!(quote.cooldown_years, Some(1));
+    assert_eq!(quote.effect_keys, ["add_country_modifier"]);
+    let expected = quote.expected.clone().unwrap();
+    assert_eq!(expected.token, "promote_culture_in_government");
+    assert_eq!(
+        expected.payment,
+        InteractionPaymentExpectation::Power {
+            power_id: "mamluk_adm_power".into(),
+            cost_milli: 100_000,
+            balance_milli: 100_000,
+            remainder_micro: 0,
+        }
+    );
+    let mut sink = EventSink::for_commit();
+    let outcome = mamluks
+        .execute_with_events(
+            Command::UseGovernmentInteraction {
+                country: "MAM".into(),
+                mechanic_id: "mamluk_mechanic".into(),
+                interaction_id: "promote_culture_in_government".into(),
+                expected: expected.clone(),
+            },
+            start,
+            Some(&mut sink),
+        )
+        .unwrap();
+    assert_eq!(outcome, CommandOutcome::Applied);
+    let ready = start.checked_add_months(12).unwrap();
+    assert_eq!(
+        mamluks
+            .country("MAM")
+            .unwrap()
+            .government_mechanics()
+            .cooldown("promote_culture_in_government"),
+        Some(ready)
+    );
+    assert_eq!(
+        mamluks
+            .country("MAM")
+            .unwrap()
+            .government_mechanics()
+            .interaction_serial,
+        1
+    );
+    assert_eq!(
+        mamluks
+            .power_balance("MAM", "mamluk_mechanic", "mamluk_adm_power", start, humans)
+            .unwrap()
+            .value_milli,
+        0
+    );
+    let promote_modifier = |world: &World| -> Vec<(Option<GameDate>, String)> {
+        world
+            .script_state()
+            .country_modifiers
+            .get("MAM")
+            .map(|row| {
+                row.iter()
+                    .filter(|modifier| modifier.id == "promote_culture_in_government_modifier")
+                    .map(|modifier| (modifier.expires_on, modifier.id.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    assert_eq!(
+        promote_modifier(&mamluks),
+        vec![(
+            Some(start.checked_add_days(365).unwrap()),
+            "promote_culture_in_government_modifier".into()
+        )]
+    );
+    assert!(
+        mamluks
+            .country_modifier_breakdown("MAM", K::AllPowerCost)
+            .unwrap()
+            .entries
+            .iter()
+            .any(|entry| {
+                entry.source
+                    == ModifierSource::TimedModifier {
+                        id: "promote_culture_in_government_modifier".into(),
+                    }
+                    && entry.value == ModifierValue::Permille(-50)
+            })
+    );
+    assert_eq!(
+        sink.drain().map(|event| event.kind).collect::<Vec<_>>(),
+        vec![EventKind::GovernmentInteractionUsed {
+            country: "MAM".into(),
+            mechanic_id: "mamluk_mechanic".into(),
+            interaction_id: "promote_culture_in_government".into(),
+        }]
+    );
+    let cooling = mamluks
+        .quote_government_interaction(
+            "MAM",
+            "mamluk_mechanic",
+            "promote_culture_in_government",
+            start,
+            humans,
+        )
+        .unwrap();
+    assert_eq!(cooling.block, Some(MechanicBlock::Cooldown));
+    assert_eq!(cooling.ready_on, Some(ready));
+    let revision = mamluks.change_log().revision;
+    let cooling_error = mamluks
+        .execute(
+            Command::UseGovernmentInteraction {
+                country: "MAM".into(),
+                mechanic_id: "mamluk_mechanic".into(),
+                interaction_id: "promote_culture_in_government".into(),
+                expected: cooling.expected.unwrap(),
+            },
+            start,
+        )
+        .unwrap_err();
+    assert_eq!(cooling_error.error_code(), "mechanic.cooldown");
+    assert_eq!(mamluks.change_log().revision, revision);
+    let stale = mamluks
+        .execute(
+            Command::UseGovernmentInteraction {
+                country: "MAM".into(),
+                mechanic_id: "mamluk_mechanic".into(),
+                interaction_id: "promote_culture_in_government".into(),
+                expected,
+            },
+            start,
+        )
+        .unwrap_err();
+    assert_eq!(stale.error_code(), "mechanic.stale_quote");
+    assert_eq!(promote_modifier(&mamluks).len(), 1);
+    // 到期日重置资源夹具后可再次支付，旧修正被替换而不是叠加。
+    mamluks
+        .change_government_power(
+            "MAM",
+            "mamluk_mechanic",
+            "mamluk_adm_power",
+            PowerChange::SetMilli(100_000),
+            ready,
+            humans,
+            None,
+        )
+        .unwrap();
+    let next = mamluks
+        .quote_government_interaction(
+            "MAM",
+            "mamluk_mechanic",
+            "promote_culture_in_government",
+            ready,
+            humans,
+        )
+        .unwrap();
+    assert!(next.available, "{next:?}");
+    assert_eq!(next.ready_on, None);
+    let mut sink = EventSink::for_commit();
+    let outcome = mamluks
+        .execute_with_events(
+            Command::UseGovernmentInteraction {
+                country: "MAM".into(),
+                mechanic_id: "mamluk_mechanic".into(),
+                interaction_id: "promote_culture_in_government".into(),
+                expected: next.expected.unwrap(),
+            },
+            ready,
+            Some(&mut sink),
+        )
+        .unwrap();
+    assert_eq!(outcome, CommandOutcome::Applied);
+    assert_eq!(
+        mamluks
+            .country("MAM")
+            .unwrap()
+            .government_mechanics()
+            .interaction_serial,
+        2
+    );
+    assert_eq!(
+        mamluks
+            .country("MAM")
+            .unwrap()
+            .government_mechanics()
+            .cooldown("promote_culture_in_government"),
+        Some(ready.checked_add_months(12).unwrap())
+    );
+    assert_eq!(
+        promote_modifier(&mamluks),
+        vec![(
+            Some(ready.checked_add_days(365).unwrap()),
+            "promote_culture_in_government_modifier".into()
+        )]
+    );
+    assert_eq!(sink.drain().count(), 1);
+
+    // 朝鲜三项焦点：无费用、20 年共享冷却、真实修正切换与移除。
+    let mut korea = base.clone();
+    let focus_modifiers = |world: &World| -> Vec<String> {
+        world
+            .script_state()
+            .country_modifiers
+            .get("KOR")
+            .map(|row| {
+                row.iter()
+                    .filter(|modifier| modifier.id.ends_with("_focus_modifier"))
+                    .map(|modifier| modifier.id.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let no_focus_left = |world: &World| -> bool {
+        world
+            .script_state()
+            .country_modifiers
+            .get("KOR")
+            .is_none_or(|row| {
+                row.iter()
+                    .all(|modifier| modifier.id != "no_perfectionism_focus")
+            })
+    };
+    let quote = korea
+        .quote_government_interaction(
+            "KOR",
+            "perfectionism_mechanic",
+            "inward_focus",
+            start,
+            humans,
+        )
+        .unwrap();
+    assert!(quote.available, "{quote:?}");
+    assert_eq!(quote.cost_type, None);
+    assert_eq!(quote.cost_milli, None);
+    assert_eq!(quote.cooldown_years, Some(20));
+    assert_eq!(
+        quote.effect_keys,
+        ["remove_country_modifier", "add_country_modifier"]
+    );
+    let expected = quote.expected.clone().unwrap();
+    assert_eq!(expected.payment, InteractionPaymentExpectation::None);
+    assert_eq!(expected.token, "perfectionism_mechanic");
+    assert_eq!(expected.cooldown_years, 20);
+    let mut sink = EventSink::for_commit();
+    let outcome = korea
+        .execute_with_events(
+            Command::UseGovernmentInteraction {
+                country: "KOR".into(),
+                mechanic_id: "perfectionism_mechanic".into(),
+                interaction_id: "inward_focus".into(),
+                expected,
+            },
+            start,
+            Some(&mut sink),
+        )
+        .unwrap();
+    assert_eq!(outcome, CommandOutcome::Applied);
+    let ready_one = start.checked_add_months(240).unwrap();
+    assert_eq!(
+        korea
+            .country("KOR")
+            .unwrap()
+            .government_mechanics()
+            .cooldown("perfectionism_mechanic"),
+        Some(ready_one)
+    );
+    assert_eq!(focus_modifiers(&korea), ["inward_focus_modifier"]);
+    assert!(no_focus_left(&korea));
+    let inward_inactive = korea
+        .script_state()
+        .country_modifiers
+        .get("KOR")
+        .unwrap()
+        .iter()
+        .find(|modifier| modifier.id == "inward_focus_modifier")
+        .unwrap()
+        .expires_on;
+    assert_eq!(inward_inactive, None);
+    assert!(
+        korea
+            .country_modifier_breakdown("KOR", K::CoreCreationCost)
+            .unwrap()
+            .entries
+            .iter()
+            .any(|entry| {
+                entry.source
+                    == ModifierSource::TimedModifier {
+                        id: "inward_focus_modifier".into(),
+                    }
+                    && entry.value == ModifierValue::Permille(330)
+            })
+    );
+    assert_eq!(
+        sink.drain().map(|event| event.kind).collect::<Vec<_>>(),
+        vec![EventKind::GovernmentInteractionUsed {
+            country: "KOR".into(),
+            mechanic_id: "perfectionism_mechanic".into(),
+            interaction_id: "inward_focus".into(),
+        }]
+    );
+    let outward_blocked = korea
+        .quote_government_interaction(
+            "KOR",
+            "perfectionism_mechanic",
+            "outward_focus",
+            start,
+            humans,
+        )
+        .unwrap();
+    assert_eq!(outward_blocked.block, Some(MechanicBlock::Cooldown));
+    assert_eq!(outward_blocked.ready_on, Some(ready_one));
+    assert_eq!(outward_blocked.expected.as_ref().unwrap().serial, 1);
+    let revision = korea.change_log().revision;
+    let blocked = korea
+        .execute(
+            Command::UseGovernmentInteraction {
+                country: "KOR".into(),
+                mechanic_id: "perfectionism_mechanic".into(),
+                interaction_id: "outward_focus".into(),
+                expected: outward_blocked.expected.unwrap(),
+            },
+            start,
+        )
+        .unwrap_err();
+    assert_eq!(blocked.error_code(), "mechanic.cooldown");
+    assert_eq!(korea.change_log().revision, revision);
+    assert_eq!(focus_modifiers(&korea), ["inward_focus_modifier"]);
+
+    let outward = korea
+        .quote_government_interaction(
+            "KOR",
+            "perfectionism_mechanic",
+            "outward_focus",
+            ready_one,
+            humans,
+        )
+        .unwrap();
+    assert!(outward.available, "{outward:?}");
+    let mut sink = EventSink::for_commit();
+    let outcome = korea
+        .execute_with_events(
+            Command::UseGovernmentInteraction {
+                country: "KOR".into(),
+                mechanic_id: "perfectionism_mechanic".into(),
+                interaction_id: "outward_focus".into(),
+                expected: outward.expected.unwrap(),
+            },
+            ready_one,
+            Some(&mut sink),
+        )
+        .unwrap();
+    assert_eq!(outcome, CommandOutcome::Applied);
+    let ready_two = ready_one.checked_add_months(240).unwrap();
+    assert_eq!(
+        korea
+            .country("KOR")
+            .unwrap()
+            .government_mechanics()
+            .cooldown("perfectionism_mechanic"),
+        Some(ready_two)
+    );
+    assert_eq!(focus_modifiers(&korea), ["outward_focus_modifier"]);
+    assert!(no_focus_left(&korea));
+    let outward_def = &korea.script_catalog().modifiers["outward_focus_modifier"];
+    let (outward_key, outward_value) = outward_def.values.iter().next().unwrap();
+    assert!(
+        korea
+            .country_modifier_breakdown("KOR", *outward_key)
+            .unwrap()
+            .entries
+            .iter()
+            .any(|entry| {
+                entry.source
+                    == ModifierSource::TimedModifier {
+                        id: "outward_focus_modifier".into(),
+                    }
+                    && entry.value == *outward_value
+            })
+    );
+    assert_eq!(sink.drain().count(), 1);
+    let after_outward = ready_one.checked_add_months(1).unwrap();
+    let expansion_blocked = korea
+        .quote_government_interaction(
+            "KOR",
+            "perfectionism_mechanic",
+            "expansion_focus",
+            after_outward,
+            humans,
+        )
+        .unwrap();
+    assert_eq!(expansion_blocked.block, Some(MechanicBlock::Cooldown));
+    assert_eq!(expansion_blocked.ready_on, Some(ready_two));
+
+    let expansion = korea
+        .quote_government_interaction(
+            "KOR",
+            "perfectionism_mechanic",
+            "expansion_focus",
+            ready_two,
+            humans,
+        )
+        .unwrap();
+    assert!(expansion.available, "{expansion:?}");
+    let mut sink = EventSink::for_commit();
+    let outcome = korea
+        .execute_with_events(
+            Command::UseGovernmentInteraction {
+                country: "KOR".into(),
+                mechanic_id: "perfectionism_mechanic".into(),
+                interaction_id: "expansion_focus".into(),
+                expected: expansion.expected.unwrap(),
+            },
+            ready_two,
+            Some(&mut sink),
+        )
+        .unwrap();
+    assert_eq!(outcome, CommandOutcome::Applied);
+    let ready_three = ready_two.checked_add_months(240).unwrap();
+    assert_eq!(
+        korea
+            .country("KOR")
+            .unwrap()
+            .government_mechanics()
+            .cooldown("perfectionism_mechanic"),
+        Some(ready_three)
+    );
+    assert_eq!(focus_modifiers(&korea), ["expansion_focus_modifier"]);
+    assert!(no_focus_left(&korea));
+    let expansion_def = &korea.script_catalog().modifiers["expansion_focus_modifier"];
+    let (expansion_key, expansion_value) = expansion_def.values.iter().next().unwrap();
+    assert!(
+        korea
+            .country_modifier_breakdown("KOR", *expansion_key)
+            .unwrap()
+            .entries
+            .iter()
+            .any(|entry| {
+                entry.source
+                    == ModifierSource::TimedModifier {
+                        id: "expansion_focus_modifier".into(),
+                    }
+                    && entry.value == *expansion_value
+            })
+    );
+    assert_eq!(
+        sink.drain().map(|event| event.kind).collect::<Vec<_>>(),
+        vec![EventKind::GovernmentInteractionUsed {
+            country: "KOR".into(),
+            mechanic_id: "perfectionism_mechanic".into(),
+            interaction_id: "expansion_focus".into(),
+        }]
+    );
+    assert_eq!(
+        korea
+            .country("KOR")
+            .unwrap()
+            .government_mechanics()
+            .interaction_serial,
+        3
+    );
+    let circle_back = korea
+        .quote_government_interaction(
+            "KOR",
+            "perfectionism_mechanic",
+            "inward_focus",
+            ready_two.checked_add_months(1).unwrap(),
+            humans,
+        )
+        .unwrap();
+    assert_eq!(circle_back.block, Some(MechanicBlock::Cooldown));
+    assert_eq!(circle_back.ready_on, Some(ready_three));
+
+    // 伊克塔：零费用无声明扣款、显式共享令牌与 20 年冷却，真实持久修正生效。
+    let mut iqta = base.clone();
+    let quote = iqta
+        .quote_government_interaction("ADE", "iqta_mechanic", "lenient_taxation", start, humans)
+        .unwrap();
+    assert!(quote.available, "{quote:?}");
+    assert_eq!(quote.cost_type, None);
+    assert_eq!(quote.cost_milli, None);
+    assert_eq!(quote.cooldown_years, Some(20));
+    assert_eq!(quote.expected.as_ref().unwrap().token, "iqta_mechanic");
+    assert_eq!(
+        quote.expected.as_ref().unwrap().payment,
+        InteractionPaymentExpectation::None
+    );
+    assert_eq!(
+        quote.effect_keys,
+        ["add_country_modifier", "add_adm_power", "add_stability"]
+    );
+    let mut sink = EventSink::for_commit();
+    let outcome = iqta
+        .execute_with_events(
+            Command::UseGovernmentInteraction {
+                country: "ADE".into(),
+                mechanic_id: "iqta_mechanic".into(),
+                interaction_id: "lenient_taxation".into(),
+                expected: quote.expected.unwrap(),
+            },
+            start,
+            Some(&mut sink),
+        )
+        .unwrap();
+    assert_eq!(outcome, CommandOutcome::Applied);
+    let iqta_ready = start.checked_add_months(240).unwrap();
+    assert_eq!(
+        iqta.country("ADE")
+            .unwrap()
+            .government_mechanics()
+            .cooldown("iqta_mechanic"),
+        Some(iqta_ready)
+    );
+    assert_eq!(
+        iqta.country("ADE")
+            .unwrap()
+            .government_mechanics()
+            .interaction_serial,
+        1
+    );
+    let lenient_row = &iqta.script_state().country_modifiers["ADE"];
+    assert_eq!(
+        lenient_row
+            .iter()
+            .filter(|modifier| modifier.id == "lenient_taxation_modifier")
+            .count(),
+        1
+    );
+    assert_eq!(
+        lenient_row
+            .iter()
+            .find(|modifier| modifier.id == "lenient_taxation_modifier")
+            .unwrap()
+            .expires_on,
+        Some(start.checked_add_days(7300).unwrap())
+    );
+    assert_eq!(
+        sink.drain().map(|event| event.kind).collect::<Vec<_>>(),
+        vec![EventKind::GovernmentInteractionUsed {
+            country: "ADE".into(),
+            mechanic_id: "iqta_mechanic".into(),
+            interaction_id: "lenient_taxation".into(),
+        }]
+    );
+    let cooling = iqta
+        .quote_government_interaction("ADE", "iqta_mechanic", "lenient_taxation", start, humans)
+        .unwrap();
+    assert_eq!(cooling.block, Some(MechanicBlock::Cooldown));
+    assert_eq!(cooling.ready_on, Some(iqta_ready));
+    let revision = iqta.change_log().revision;
+    let error = iqta
+        .execute(
+            Command::UseGovernmentInteraction {
+                country: "ADE".into(),
+                mechanic_id: "iqta_mechanic".into(),
+                interaction_id: "lenient_taxation".into(),
+                expected: cooling.expected.unwrap(),
+            },
+            start,
+        )
+        .unwrap_err();
+    assert_eq!(error.error_code(), "mechanic.cooldown");
+    assert_eq!(iqta.change_log().revision, revision);
+    assert_eq!(
+        iqta.script_state().country_modifiers["ADE"]
+            .iter()
+            .filter(|modifier| modifier.id == "lenient_taxation_modifier")
+            .count(),
+        1
+    );
+}
