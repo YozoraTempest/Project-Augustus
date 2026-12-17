@@ -5,7 +5,9 @@
 
 use super::{DeclaredFlag, GovernmentRules};
 use crate::MonarchPowerKind;
-use crate::script::{EffectStmt, EventDef, ScopeKind, ScriptCatalog, TriggerExpr, WeightSpec};
+use crate::script::{
+    EffectStmt, EventDef, ModifierDef, ScopeKind, ScriptCatalog, TriggerExpr, WeightSpec,
+};
 use crate::{ModifierKey, ModifierValue};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -266,6 +268,22 @@ pub enum SupportGapCode {
     UnverifiedEvent,
     CyclicEvent,
     UnknownReference,
+    /// 生成资源修正键在尚未接入的修正来源目录中存在非零值。
+    UnverifiedSource,
+    /// 发展度封顶/负向缩放语义尚未经原版实机校准。
+    UnverifiedDevelopmentScaling,
+    /// 双极资源（同时存在负下限与正上限）的缩放窗口未校准。
+    UnverifiedBipolarWindow,
+    /// 君主技能换算斜率尚未校准；作为非阻断校准缺口报告。
+    UnverifiedRulerConversion,
+    /// 同名修正跨目录冲突，已有事件定义保留但动作歧义必须阻断。
+    AmbiguousModifier,
+    /// 修正声明中存在已知但格式非法的键，引用该修正的动作必须阻断。
+    InvalidModifier,
+    /// 动作新增的修正没有可生效的有效载荷。
+    EmptyModifier,
+    /// 已接通的修正仍有未映射键，只报告数值覆盖缺口而不伪造数值。
+    NumericCoverageGap,
 }
 
 /// 缺口所属能力面；触发器与实际写入分开。
@@ -281,12 +299,19 @@ pub enum SupportCategory {
     Event,
     Display,
     Ai,
+    /// 已接通行为但存在未校准项的报告项。
+    Calibration,
+    /// 修正仍有未映射数值键的覆盖缺口报告项。
+    Coverage,
 }
 
 impl SupportCategory {
     /// 显示与 AI 权重缺键不阻断合法人类动作。
     pub fn is_blocking(self) -> bool {
-        !matches!(self, Self::Display | Self::Ai)
+        !matches!(
+            self,
+            Self::Display | Self::Ai | Self::Calibration | Self::Coverage
+        )
     }
 }
 
@@ -323,6 +348,9 @@ impl SupportReport {
 struct SupportAnalyzer<'a> {
     rules: &'a GovernmentRules,
     events: Option<&'a BTreeMap<String, EventDef>>,
+    modifiers: Option<&'a BTreeMap<String, ModifierDef>>,
+    ambiguous_modifiers: Option<&'a BTreeSet<String>>,
+    uncovered_power_keys: Option<&'a BTreeSet<String>>,
     gaps: Vec<SupportGap>,
     keys: BTreeSet<String>,
     event_path: Vec<String>,
@@ -335,12 +363,29 @@ impl<'a> SupportAnalyzer<'a> {
         Self {
             rules,
             events,
+            modifiers: None,
+            ambiguous_modifiers: None,
+            uncovered_power_keys: None,
             gaps: Vec::new(),
             keys: BTreeSet::new(),
             event_path: Vec::new(),
             verified_events: BTreeSet::new(),
             cycle_count: 0,
         }
+    }
+
+    fn with_catalog(
+        rules: &'a GovernmentRules,
+        events: Option<&'a BTreeMap<String, EventDef>>,
+        modifiers: &'a BTreeMap<String, ModifierDef>,
+        ambiguous_modifiers: &'a BTreeSet<String>,
+        uncovered_power_keys: &'a BTreeSet<String>,
+    ) -> Self {
+        let mut analyzer = Self::new(rules, events);
+        analyzer.modifiers = Some(modifiers);
+        analyzer.ambiguous_modifiers = Some(ambiguous_modifiers);
+        analyzer.uncovered_power_keys = Some(uncovered_power_keys);
+        analyzer
     }
 
     fn gap(
@@ -434,7 +479,49 @@ impl<'a> SupportAnalyzer<'a> {
                     Some(id.clone()),
                 );
             }
+            HasGovernmentPower {
+                mechanic_id,
+                power_id,
+                ..
+            }
+            | GovernmentPowerFrozen {
+                mechanic_id,
+                power_id,
+            } => self.check_power_reference(mechanic_id, power_id, path, category),
             _ => {}
+        }
+    }
+
+    fn check_power_reference(
+        &mut self,
+        mechanic_id: &str,
+        power_id: &str,
+        path: &str,
+        category: SupportCategory,
+    ) {
+        let Some(def) = self.rules.mechanic(mechanic_id) else {
+            self.gap(
+                SupportGapCode::UnknownMechanic,
+                category,
+                path,
+                Some(mechanic_id.to_owned()),
+            );
+            return;
+        };
+        if def.is_ambiguous_power(power_id) {
+            self.gap(
+                SupportGapCode::AmbiguousPower,
+                category,
+                path,
+                Some(format!("{mechanic_id}:{power_id}")),
+            );
+        } else if def.power(power_id).is_none() {
+            self.gap(
+                SupportGapCode::UnknownPower,
+                category,
+                path,
+                Some(format!("{mechanic_id}:{power_id}")),
+            );
         }
     }
 
@@ -473,6 +560,74 @@ impl<'a> SupportAnalyzer<'a> {
                     Some(format!("invalid:{key}")),
                 );
                 self.push_key(key.clone());
+            }
+            GovernmentPowerChange {
+                mechanic_id,
+                power_id,
+                ..
+            } => self.check_power_reference(mechanic_id, power_id, path, SupportCategory::Effect),
+            AddModifier { id, .. } | RemoveModifier(id) => {
+                let Some(modifiers) = self.modifiers else {
+                    return;
+                };
+                if self
+                    .ambiguous_modifiers
+                    .is_some_and(|ambiguous| ambiguous.contains(id))
+                {
+                    self.gap(
+                        SupportGapCode::AmbiguousModifier,
+                        SupportCategory::Effect,
+                        path,
+                        Some(id.clone()),
+                    );
+                    self.push_key(id.clone());
+                    return;
+                }
+                let Some(def) = modifiers.get(id) else {
+                    self.gap(
+                        SupportGapCode::UnknownReference,
+                        SupportCategory::Effect,
+                        path,
+                        Some(format!("unknown_modifier:{id}")),
+                    );
+                    self.push_key(id.clone());
+                    return;
+                };
+                if matches!(effect, RemoveModifier(_)) {
+                    if !def.unsupported_keys.is_empty() {
+                        self.gap(
+                            SupportGapCode::NumericCoverageGap,
+                            SupportCategory::Coverage,
+                            path,
+                            Some(format!("{id}:{}", def.unsupported_keys.join(","))),
+                        );
+                    }
+                } else if matches!(effect, AddModifier { .. }) {
+                    if !def.invalid_keys.is_empty() {
+                        self.gap(
+                            SupportGapCode::InvalidModifier,
+                            SupportCategory::Effect,
+                            path,
+                            Some(format!("{id}:{}", def.invalid_keys.join(","))),
+                        );
+                        self.push_key(id.clone());
+                    } else if def.values.is_empty() && def.power_values.is_empty() {
+                        self.gap(
+                            SupportGapCode::EmptyModifier,
+                            SupportCategory::Effect,
+                            path,
+                            Some(id.clone()),
+                        );
+                        self.push_key(id.clone());
+                    } else if !def.unsupported_keys.is_empty() {
+                        self.gap(
+                            SupportGapCode::NumericCoverageGap,
+                            SupportCategory::Coverage,
+                            path,
+                            Some(format!("{id}:{}", def.unsupported_keys.join(","))),
+                        );
+                    }
+                }
             }
             Scope(_, body) => self.check_effects(body, &format!("{path}.scope")),
             If {
@@ -680,6 +835,56 @@ fn analyze_power(a: &mut SupportAnalyzer<'_>, index: usize, power: &MechanicPowe
             Some(key.clone()),
         );
         a.push_key(key.clone());
+    }
+    if let Some(uncovered) = a.uncovered_power_keys {
+        for key in [
+            format!("monthly_{}", power.id),
+            format!("{}_gain_modifier", power.id),
+        ] {
+            if uncovered.contains(&key) {
+                a.gap(
+                    SupportGapCode::UnverifiedSource,
+                    SupportCategory::Declaration,
+                    format!("{base}.generated_keys"),
+                    Some(key.clone()),
+                );
+                a.push_key(key);
+            }
+        }
+    }
+    if power.development_scaled_capped_monthly_growth.is_some()
+        || power
+            .development_scaled_monthly_growth
+            .is_some_and(|growth| growth < 0)
+    {
+        a.gap(
+            SupportGapCode::UnverifiedDevelopmentScaling,
+            SupportCategory::Calibration,
+            format!("{base}.development_scaled_monthly_growth"),
+            Some("development_scale_calibration_pending".into()),
+        );
+    }
+    if power.effective_min() < 0
+        && power.max > 0
+        && power
+            .modifiers
+            .iter()
+            .any(|modifier| !modifier.values.is_empty() || !modifier.power_values.is_empty())
+    {
+        a.gap(
+            SupportGapCode::UnverifiedBipolarWindow,
+            SupportCategory::Calibration,
+            format!("{base}.modifiers"),
+            Some("bipolar_window_calibration_pending".into()),
+        );
+    }
+    if power.monarch_power.is_some() {
+        a.gap(
+            SupportGapCode::UnverifiedRulerConversion,
+            SupportCategory::Calibration,
+            format!("{base}.monarch_power"),
+            Some("ruler_coefficient_unverified".into()),
+        );
     }
     let min = power.effective_min();
     if min > power.max {
@@ -900,12 +1105,36 @@ fn analyze_interaction(
     }
 }
 
+struct SupportCatalog<'a> {
+    modifiers: &'a BTreeMap<String, ModifierDef>,
+    ambiguous_modifiers: &'a BTreeSet<String>,
+    uncovered_power_keys: &'a BTreeSet<String>,
+}
+
+fn analyzer_for<'a>(
+    rules: &'a GovernmentRules,
+    events: Option<&'a BTreeMap<String, EventDef>>,
+    catalog: Option<SupportCatalog<'a>>,
+) -> SupportAnalyzer<'a> {
+    match catalog {
+        Some(catalog) => SupportAnalyzer::with_catalog(
+            rules,
+            events,
+            catalog.modifiers,
+            catalog.ambiguous_modifiers,
+            catalog.uncovered_power_keys,
+        ),
+        None => SupportAnalyzer::new(rules, events),
+    }
+}
+
 fn mechanic_support_report(
     rules: &GovernmentRules,
     events: Option<&BTreeMap<String, EventDef>>,
+    catalog: Option<SupportCatalog<'_>>,
     mechanic_id: &str,
 ) -> SupportReport {
-    let mut analyzer = SupportAnalyzer::new(rules, events);
+    let mut analyzer = analyzer_for(rules, events, catalog);
     match rules.mechanic(mechanic_id) {
         Some(def) => analyze_mechanic(&mut analyzer, def),
         None => analyzer.gap(
@@ -921,10 +1150,11 @@ fn mechanic_support_report(
 fn power_support_report(
     rules: &GovernmentRules,
     events: Option<&BTreeMap<String, EventDef>>,
+    catalog: Option<SupportCatalog<'_>>,
     mechanic_id: &str,
     power_id: &str,
 ) -> SupportReport {
-    let mut analyzer = SupportAnalyzer::new(rules, events);
+    let mut analyzer = analyzer_for(rules, events, catalog);
     let Some(def) = rules.mechanic(mechanic_id) else {
         analyzer.gap(
             SupportGapCode::UnknownMechanic,
@@ -966,10 +1196,11 @@ fn power_support_report(
 fn interaction_support_report(
     rules: &GovernmentRules,
     events: Option<&BTreeMap<String, EventDef>>,
+    catalog: Option<SupportCatalog<'_>>,
     mechanic_id: &str,
     interaction_id: &str,
 ) -> SupportReport {
-    let mut analyzer = SupportAnalyzer::new(rules, events);
+    let mut analyzer = analyzer_for(rules, events, catalog);
     let Some(def) = rules.mechanic(mechanic_id) else {
         analyzer.gap(
             SupportGapCode::UnknownMechanic,
@@ -1051,24 +1282,37 @@ impl GovernmentRules {
 
     /// 纯读检查机制声明与结算资源（`available` 及全部 power），不读取事件目录。
     pub fn mechanic_support(&self, mechanic_id: &str) -> SupportReport {
-        mechanic_support_report(self, None, mechanic_id)
+        mechanic_support_report(self, None, None, mechanic_id)
     }
 
     /// 纯读检查单个资源的字段、修正窗口与端点，不读取事件目录。
     pub fn power_support(&self, mechanic_id: &str, power_id: &str) -> SupportReport {
-        power_support_report(self, None, mechanic_id, power_id)
+        power_support_report(self, None, None, mechanic_id, power_id)
     }
 
     /// 纯读检查单个交互的费用、冷却、触发器、效果与 AI/显示缺口分类，不读取事件目录。
     pub fn interaction_support(&self, mechanic_id: &str, interaction_id: &str) -> SupportReport {
-        interaction_support_report(self, None, mechanic_id, interaction_id)
+        interaction_support_report(self, None, None, mechanic_id, interaction_id)
     }
 }
 
 impl ScriptCatalog {
+    fn support_catalog(&self) -> SupportCatalog<'_> {
+        SupportCatalog {
+            modifiers: &self.modifiers,
+            ambiguous_modifiers: &self.ambiguous_modifiers,
+            uncovered_power_keys: &self.uncovered_power_modifier_keys,
+        }
+    }
+
     /// 以完整脚本目录（含事件）纯读检查机制声明与资源。
     pub fn mechanic_support(&self, mechanic_id: &str) -> SupportReport {
-        mechanic_support_report(&self.government_rules, Some(&self.events), mechanic_id)
+        mechanic_support_report(
+            &self.government_rules,
+            Some(&self.events),
+            Some(self.support_catalog()),
+            mechanic_id,
+        )
     }
 
     /// 以完整脚本目录（含事件）纯读检查单个资源。
@@ -1076,6 +1320,7 @@ impl ScriptCatalog {
         power_support_report(
             &self.government_rules,
             Some(&self.events),
+            Some(self.support_catalog()),
             mechanic_id,
             power_id,
         )
@@ -1086,6 +1331,7 @@ impl ScriptCatalog {
         interaction_support_report(
             &self.government_rules,
             Some(&self.events),
+            Some(self.support_catalog()),
             mechanic_id,
             interaction_id,
         )

@@ -518,6 +518,20 @@ impl GovernmentRules {
                             return Some(format!("unknown_government:{kind}"));
                         }
                     }
+                    GovernmentEffectRef::GovernmentPower {
+                        mechanic_id,
+                        power_id,
+                    } => {
+                        let Some(mechanic) = self.mechanic(&mechanic_id) else {
+                            return Some(format!("unknown_mechanic:{mechanic_id}"));
+                        };
+                        if mechanic.is_ambiguous_power(&power_id) {
+                            return Some(format!("ambiguous_power:{mechanic_id}:{power_id}"));
+                        }
+                        if mechanic.power(&power_id).is_none() {
+                            return Some(format!("unknown_power:{mechanic_id}:{power_id}"));
+                        }
+                    }
                 }
             }
         }

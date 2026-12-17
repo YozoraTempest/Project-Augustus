@@ -28,40 +28,53 @@ impl World {
             .cloned()
             .collect();
         for tag in tags {
-            let c = self.countries.get_mut(&tag).unwrap();
-            let old = c.monarch.as_ref().unwrap();
-            let odds = match old.age_at(date).unwrap_or(40) {
-                0..30 => 1,
-                30..50 => 2,
-                50..60 => 5,
-                60..70 => 12,
-                70..80 => 25,
-                80..100 => 50,
-                _ => 1200,
-            };
-            if self.monarch_rng.next_bounded(1200) >= odds {
+            let mut died = false;
+            {
+                let c = self.countries.get_mut(&tag).unwrap();
+                let (odds, old_name, old_dynasty) = {
+                    let old = c.monarch.as_ref().unwrap();
+                    (
+                        match old.age_at(date).unwrap_or(40) {
+                            0..30 => 1,
+                            30..50 => 2,
+                            50..60 => 5,
+                            60..70 => 12,
+                            70..80 => 25,
+                            80..100 => 50,
+                            _ => 1200,
+                        },
+                        old.name.clone(),
+                        old.dynasty.clone(),
+                    )
+                };
+                if self.monarch_rng.next_bounded(1200) < odds {
+                    let birth = GameDate::new(date.year().saturating_sub(25), date.month(), 1);
+                    let mut next = c.heir.take().unwrap_or_else(|| {
+                        let mut skill = || self.monarch_rng.next_bounded(6) as u32 + 1;
+                        crate::CourtPerson {
+                            name: format!("{tag} {}", date.year()),
+                            adm: skill(),
+                            dip: skill(),
+                            mil: skill(),
+                            dynasty: old_dynasty,
+                            birth_date: birth,
+                            female: false,
+                        }
+                    });
+                    next.birth_date = next.birth_date.or(birth);
+                    emit(sink.as_deref_mut(), date, || EventKind::MonarchDied {
+                        country: tag.clone(),
+                        old_ruler: old_name,
+                        new_ruler: next.name.clone(),
+                    });
+                    c.monarch = Some(next);
+                    died = true;
+                }
+            }
+            if !died {
                 continue;
             }
-            let birth = GameDate::new(date.year().saturating_sub(25), date.month(), 1);
-            let mut next = c.heir.take().unwrap_or_else(|| {
-                let mut skill = || self.monarch_rng.next_bounded(6) as u32 + 1;
-                crate::CourtPerson {
-                    name: format!("{tag} {}", date.year()),
-                    adm: skill(),
-                    dip: skill(),
-                    mil: skill(),
-                    dynasty: old.dynasty.clone(),
-                    birth_date: birth,
-                    female: false,
-                }
-            });
-            next.birth_date = next.birth_date.or(birth);
-            emit(sink.as_deref_mut(), date, || EventKind::MonarchDied {
-                country: tag.clone(),
-                old_ruler: old.name.clone(),
-                new_ruler: next.name.clone(),
-            });
-            c.monarch = Some(next);
+            self.on_ruler_changed(&tag, date);
             self.change_log.country(D::MODIFIERS | D::MONARCH_PWR, &tag);
             self.lift_excommunication(&tag, date, sink.as_deref_mut());
             if !self.hre.dissolved && self.hre.emperor.as_ref() == Some(&tag) {
@@ -499,6 +512,46 @@ impl World {
                 province.local_autonomy_milli.max(autonomy_floor(province))
             }
         })
+    }
+
+    /// 只读计算省份“有效自治减下限”：首都为零，非核心按真实非核心下限。
+    pub fn province_effective_autonomy_above_min_milli(&self, id: u32) -> Option<i64> {
+        let province = self.province(id)?;
+        if province.kind != ProvinceKind::Land {
+            return None;
+        }
+        let effective = self.province_effective_autonomy_milli(id)?;
+        let floor = if self.is_capital(id) {
+            0
+        } else {
+            autonomy_floor(province)
+        };
+        Some(i64::from(effective) - i64::from(floor))
+    }
+
+    /// 省份静默调整原始自治值：不走手动路径、不增减专制、不设冷却或叛乱惩罚。
+    pub(crate) fn adjust_local_autonomy_no_authority(&mut self, id: u32, delta_milli: i32) -> bool {
+        let Some(province) = self.provinces.get_mut(&id) else {
+            return false;
+        };
+        if province.kind != ProvinceKind::Land || province.owner.is_none() {
+            return false;
+        }
+        let Some(owner) = province.owner.clone() else {
+            return false;
+        };
+        if self.countries[&owner].capital == Some(id) {
+            return false;
+        }
+        let before = province.local_autonomy_milli;
+        let after = i64::from(before) + i64::from(delta_milli);
+        province.local_autonomy_milli = after.clamp(0, i64::from(crate::MAX_AUTONOMY_MILLI)) as u32;
+        if before == province.local_autonomy_milli {
+            return false;
+        }
+        let domains = D::SCRIPT | D::PROVINCE_ECO | D::MODIFIERS | D::TREASURY | D::MANPOWER;
+        self.change_log.province(domains, id, Some(owner.as_str()));
+        true
     }
 
     pub fn change_autonomy(

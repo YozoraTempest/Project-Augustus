@@ -2329,7 +2329,11 @@ country_event = {
             E::InvalidGovernmentEffect("change_government_reform_progress".into()),
             E::InvalidGovernmentEffect("change_government_reform_progress".into()),
             E::UnsupportedGovernment("lose_reforms".into()),
-            E::UnsupportedGovernment("add_government_power".into()),
+            E::GovernmentPowerChange {
+                mechanic_id: "open_mechanic".into(),
+                power_id: "p".into(),
+                change: augustus_core::PowerChange::AddMilli(10_000),
+            },
         ]
     );
     let invalid = |key: &str| {
@@ -3890,7 +3894,7 @@ country_event = {
     id = chain.bad_immediate
     is_triggered_only = yes
     immediate = {
-        add_government_power = {
+        add_government_power_scaled_to_seats = {
             mechanic_type = event_mechanic
             power_type = p
             value = 1
@@ -3972,14 +3976,14 @@ country_event = {
     );
     let immediate = report("unsupported_immediate");
     assert!(immediate.gaps.iter().any(|gap| {
-        gap.detail.as_deref() == Some("add_government_power")
+        gap.detail.as_deref() == Some("add_government_power_scaled_to_seats")
             && gap.path.contains("event[chain.bad_immediate]")
             && gap.path.contains("immediate[0]")
     }));
     assert!(
         immediate
             .unsupported_keys
-            .contains(&"add_government_power".to_owned())
+            .contains(&"add_government_power_scaled_to_seats".to_owned())
     );
     assert_eq!(
         first("unknown_trigger_action"),
@@ -4852,8 +4856,8 @@ fn real_eu4_government_mechanics_assembly_counts() {
         .values()
         .filter(|modifier| !modifier.power_values.is_empty())
         .count();
-    assert_eq!(modifiers_with_power_values, 24);
-    assert_eq!(modifier_power_values, 37);
+    assert_eq!(modifiers_with_power_values, 27);
+    assert_eq!(modifier_power_values, 40);
     assert_eq!(
         catalog.modifiers["non_accepted_culture"].power_values,
         [PowerModifierValue {
@@ -4889,8 +4893,8 @@ fn real_eu4_government_mechanics_assembly_counts() {
             )
         })
     };
-    assert!(unsupported_diagnostic("has_government_power"));
-    assert!(unsupported_diagnostic("add_government_power"));
+    assert!(!unsupported_diagnostic("has_government_power"));
+    assert!(!unsupported_diagnostic("add_government_power"));
     let mechanics_invalid = mechanics_diagnostics
         .iter()
         .filter(|diagnostic| matches!(diagnostic, ScriptDiagnostic::InvalidValue { .. }))
@@ -4921,11 +4925,9 @@ fn real_eu4_government_mechanics_assembly_counts() {
             .power_support("mamluk_mechanic", "mamluk_adm_power")
             .supported
     );
-    assert!(
-        catalog
-            .power_support("ottoman_decadence_mechanic", "ottoman_decadence")
-            .supported
-    );
+    let ottoman = catalog.power_support("ottoman_decadence_mechanic", "ottoman_decadence");
+    assert!(!ottoman.supported);
+    assert_eq!(ottoman.first_block, Some(SupportGapCode::UnverifiedSource));
     assert!(
         catalog
             .power_support("tribal_federation_mechanic", "tribal_allegiance")
@@ -4936,16 +4938,22 @@ fn real_eu4_government_mechanics_assembly_counts() {
             .interaction_support("mamluk_mechanic", "promote_culture_in_government")
             .supported
     );
-    assert_eq!(
-        catalog
-            .interaction_support("system_of_councils_mechanic", "royal_council_interaction")
-            .first_block,
-        Some(SupportGapCode::MissingCooldownSemantics)
+    let councils =
+        catalog.interaction_support("system_of_councils_mechanic", "royal_council_interaction");
+    assert_eq!(councils.first_block, Some(SupportGapCode::UnverifiedSource));
+    assert!(
+        councils
+            .gaps
+            .iter()
+            .any(|gap| gap.code == SupportGapCode::MissingCooldownSemantics)
     );
     let cossacks_raid =
         catalog.interaction_support("cossacks_mechanic", "cossacks_ability_raiding_parties");
-    assert!(cossacks_raid.supported);
-    assert_eq!(cossacks_raid.first_block, None);
+    assert!(!cossacks_raid.supported);
+    assert_eq!(
+        cossacks_raid.first_block,
+        Some(SupportGapCode::EmptyModifier)
+    );
     assert!(
         cossacks_raid.gaps.iter().any(
             |gap| gap.code == SupportGapCode::UnsupportedTrigger && !gap.category.is_blocking()
@@ -4953,14 +4961,26 @@ fn real_eu4_government_mechanics_assembly_counts() {
     );
     let arabic = catalog.mechanic_support("arabic_trade_influence");
     assert!(!arabic.supported);
-    assert_eq!(arabic.first_block, Some(SupportGapCode::UnsupportedKey));
     assert!(arabic.gaps.iter().any(|gap| {
         gap.code == SupportGapCode::UnsupportedKey
             && gap.detail.as_deref() == Some("placed_merchant_power")
     }));
     assert!(
+        arabic
+            .gaps
+            .iter()
+            .any(|gap| gap.code == SupportGapCode::UnverifiedSource)
+    );
+    let modernization =
+        catalog.power_support("russian_modernization_mechanic", "russian_modernization");
+    assert!(!modernization.supported);
+    assert_eq!(
+        modernization.first_block,
+        Some(SupportGapCode::UnverifiedSource)
+    );
+    assert!(
         catalog
-            .power_support("russian_modernization_mechanic", "russian_modernization")
+            .interaction_support("russian_mechanic", "RUSABIL_SUDEBNIK")
             .supported
     );
     assert_eq!(
@@ -4975,9 +4995,17 @@ fn real_eu4_government_mechanics_assembly_counts() {
     let arabic_power =
         catalog.power_support("arabic_trade_influence", "arabic_trade_influence_power");
     assert!(!arabic_power.supported);
-    assert_eq!(
-        arabic_power.first_block,
-        Some(SupportGapCode::UnsupportedKey)
+    assert!(
+        arabic_power
+            .gaps
+            .iter()
+            .any(|gap| gap.code == SupportGapCode::UnsupportedKey)
+    );
+    assert!(
+        arabic_power
+            .gaps
+            .iter()
+            .any(|gap| gap.code == SupportGapCode::UnverifiedSource)
     );
 
     let summary = format!(
@@ -5055,4 +5083,582 @@ fn real_eu4_government_mechanics_assembly_counts() {
     println!("{summary}");
     let out = std::env::temp_dir().join("augustus_government_mechanics_probe.txt");
     fs::write(out, &summary).unwrap();
+}
+
+#[test]
+fn government_power_scripts_parse_strict_objects_and_scalar_thresholds() {
+    use augustus_core::{
+        PowerChange,
+        script::{EffectStmt as E, TriggerExpr as T},
+    };
+
+    let (catalog, diagnostics) = declaration_catalog(
+        &[
+            (
+                "common/governments/01_parse.txt",
+                "monarchy = { reform_levels = { crown = { reforms = { parse_reform } } } basic_reform = parse_mechanic }\n",
+            ),
+            (
+                "common/government_reforms/01_parse.txt",
+                "parse_mechanic = { basic_reform = yes monarchy = yes government_abilities = { parse_mechanic } }\nparse_reform = { }\n",
+            ),
+            (
+                "common/government_mechanics/01_parse.txt",
+                r#"
+parse_mechanic = {
+    available = { always = yes }
+    powers = { p = { max = 100 } }
+    interactions = {
+        act = {
+            cost_type = p
+            cost = 10
+            cooldown_years = 0
+            trigger = {
+                has_government_power = { mechanic_type = parse_mechanic power_type = p value = 1.5 }
+                government_power_frozen = { mechanic_type = parse_mechanic power_type = p }
+                any_owned_province = { local_autonomy_above_min = 5 }
+            }
+            effect = {
+                add_government_power = { mechanic_type = parse_mechanic power_type = p value = 1.5 }
+                set_government_power = { mechanic_type = parse_mechanic power_type = p value = 2 }
+                freeze_government_power = { mechanic_type = parse_mechanic power_type = p }
+                unfreeze_government_power = { mechanic_type = parse_mechanic power_type = p }
+                add_local_autonomy_no_authority_effect = -5
+            }
+            ai_chance = { }
+        }
+    }
+}
+"#,
+            ),
+            (
+                "events/parse.txt",
+                r#"
+country_event = {
+    id = parse.good
+    is_triggered_only = yes
+    trigger = {
+        has_government_power = { mechanic_type = parse_mechanic power_type = p value = 1.5 }
+        government_power_frozen = { mechanic_type = parse_mechanic power_type = p }
+        local_autonomy_above_min = 5
+    }
+    immediate = {
+        add_government_power = { mechanic_type = parse_mechanic power_type = p value = 1.5 }
+        set_government_power = { mechanic_type = parse_mechanic power_type = p value = 2 }
+        freeze_government_power = { mechanic_type = parse_mechanic power_type = p }
+        unfreeze_government_power = { mechanic_type = parse_mechanic power_type = p }
+        add_local_autonomy_no_authority_effect = -5
+    }
+    option = { name = ok }
+}
+country_event = {
+    id = parse.bad
+    is_triggered_only = yes
+    trigger = {
+        has_government_power = { mechanic_type = parse_mechanic power_type = p value = { amount = 1 } }
+        government_power_frozen = { mechanic_type = parse_mechanic }
+        local_autonomy_above_min = { value = 5 }
+    }
+    immediate = {
+        add_government_power = { mechanic_type = parse_mechanic power_type = p }
+        set_government_power = { mechanic_type = parse_mechanic power_type = p value = { amount = 1 } }
+        freeze_government_power = { mechanic_type = parse_mechanic power_type = p extra = 1 }
+        unfreeze_government_power = { mechanic_type = parse_mechanic }
+        add_local_autonomy_no_authority_effect = { value = 5 }
+        add_government_power_scaled_to_seats = { mechanic_type = parse_mechanic power_type = p value = 10 }
+    }
+    option = { name = ok }
+}
+country_event = {
+    id = parse.duplicate
+    is_triggered_only = yes
+    trigger = {
+        has_government_power = { mechanic_type = parse_mechanic power_type = p value > 1 }
+    }
+    immediate = {
+        add_government_power = { mechanic_type = parse_mechanic mechanic_type = parse_mechanic power_type = p value = 10 }
+    }
+    option = { name = ok }
+}
+"#,
+            ),
+        ],
+        &[],
+    );
+    let mechanic = catalog.government_rules.mechanic("parse_mechanic").unwrap();
+    let action = mechanic.interaction("act").unwrap();
+    assert_eq!(
+        action.trigger,
+        T::And(vec![
+            T::HasGovernmentPower {
+                mechanic_id: "parse_mechanic".into(),
+                power_id: "p".into(),
+                at_least_milli: 1_500,
+            },
+            T::GovernmentPowerFrozen {
+                mechanic_id: "parse_mechanic".into(),
+                power_id: "p".into(),
+            },
+            T::AnyOwnedProvince(Box::new(T::LocalAutonomyAboveMin(5_000))),
+        ])
+    );
+    assert_eq!(
+        action.effect,
+        vec![
+            E::GovernmentPowerChange {
+                mechanic_id: "parse_mechanic".into(),
+                power_id: "p".into(),
+                change: PowerChange::AddMilli(1_500),
+            },
+            E::GovernmentPowerChange {
+                mechanic_id: "parse_mechanic".into(),
+                power_id: "p".into(),
+                change: PowerChange::SetMilli(2_000),
+            },
+            E::GovernmentPowerChange {
+                mechanic_id: "parse_mechanic".into(),
+                power_id: "p".into(),
+                change: PowerChange::Freeze,
+            },
+            E::GovernmentPowerChange {
+                mechanic_id: "parse_mechanic".into(),
+                power_id: "p".into(),
+                change: PowerChange::Unfreeze,
+            },
+            E::AddLocalAutonomyNoAuthorityEffect(-5_000),
+        ]
+    );
+    assert!(
+        catalog
+            .interaction_support("parse_mechanic", "act")
+            .supported
+    );
+    let good = &catalog.events["parse.good"];
+    assert_eq!(
+        good.trigger,
+        T::And(vec![
+            T::HasGovernmentPower {
+                mechanic_id: "parse_mechanic".into(),
+                power_id: "p".into(),
+                at_least_milli: 1_500,
+            },
+            T::GovernmentPowerFrozen {
+                mechanic_id: "parse_mechanic".into(),
+                power_id: "p".into(),
+            },
+            T::LocalAutonomyAboveMin(5_000),
+        ])
+    );
+    assert_eq!(good.immediate, action.effect);
+    let bad = &catalog.events["parse.bad"];
+    assert_eq!(
+        bad.trigger,
+        T::And(vec![T::Unsupported, T::Unsupported, T::Unsupported,])
+    );
+    assert_eq!(
+        bad.immediate,
+        vec![
+            E::InvalidGovernmentEffect("add_government_power".into()),
+            E::InvalidGovernmentEffect("set_government_power".into()),
+            E::InvalidGovernmentEffect("freeze_government_power".into()),
+            E::InvalidGovernmentEffect("unfreeze_government_power".into()),
+            E::InvalidGovernmentEffect("add_local_autonomy_no_authority_effect".into()),
+            E::UnsupportedGovernment("add_government_power_scaled_to_seats".into()),
+        ]
+    );
+    let duplicate = &catalog.events["parse.duplicate"];
+    assert_eq!(duplicate.trigger, T::Unsupported);
+    assert_eq!(
+        duplicate.immediate,
+        vec![E::InvalidGovernmentEffect("add_government_power".into())]
+    );
+    let invalid_keys: std::collections::BTreeSet<String> = diagnostics
+        .iter()
+        .filter_map(|diagnostic| match diagnostic {
+            ScriptDiagnostic::InvalidValue { path, key, .. } if path.ends_with("parse.txt") => {
+                Some(key.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    for key in [
+        "has_government_power",
+        "government_power_frozen",
+        "local_autonomy_above_min",
+        "add_government_power",
+        "set_government_power",
+        "freeze_government_power",
+        "unfreeze_government_power",
+        "add_local_autonomy_no_authority_effect",
+    ] {
+        assert!(
+            invalid_keys.contains(key),
+            "missing invalid diagnostic {key}"
+        );
+    }
+}
+
+#[test]
+fn static_modifier_links_flag_ambiguity_and_missing_payloads() {
+    use augustus_core::SupportGapCode;
+
+    let (catalog, diagnostics) = declaration_catalog(
+        &[
+            (
+                "common/static_modifiers/01_link.txt",
+                "shared_name = { max_absolutism = 1 }\noverride_name = { max_absolutism = 1 }\nempty_modifier = { yearly_corruption = 0.5 }\nbroken_modifier = { max_absolutism = nope }\n",
+            ),
+            (
+                "common/static_modifiers/02_link.txt",
+                "override_name = { max_absolutism = 2 }\n",
+            ),
+            (
+                "common/event_modifiers/01_link.txt",
+                "shared_name = { max_absolutism = 3 }\n",
+            ),
+            (
+                "common/government_mechanics/01_link.txt",
+                r#"
+link_mechanic = {
+    available = { always = yes }
+    interactions = {
+        use_conflict = {
+            cooldown_years = 0
+            trigger = { }
+            effect = { add_country_modifier = { name = shared_name duration = -1 } }
+            ai_chance = { }
+        }
+        use_override = {
+            cooldown_years = 0
+            trigger = { }
+            effect = { add_country_modifier = { name = override_name duration = -1 } }
+            ai_chance = { }
+        }
+        use_empty = {
+            cooldown_years = 0
+            trigger = { }
+            effect = { add_country_modifier = { name = empty_modifier duration = -1 } }
+            ai_chance = { }
+        }
+        use_broken = {
+            cooldown_years = 0
+            trigger = { }
+            effect = { add_country_modifier = { name = broken_modifier duration = -1 } }
+            ai_chance = { }
+        }
+        use_missing = {
+            cooldown_years = 0
+            trigger = { }
+            effect = { add_country_modifier = { name = never_declared duration = -1 } }
+            ai_chance = { }
+        }
+    }
+}
+"#,
+            ),
+        ],
+        &[],
+    );
+    assert!(catalog.ambiguous_modifiers.contains("shared_name"));
+    assert_eq!(
+        catalog.modifiers["shared_name"]
+            .values
+            .get(&ModifierKey::MaxAbsolutism),
+        Some(&ModifierValue::Flat(augustus_core::Money::from(3)))
+    );
+    assert_eq!(
+        catalog.modifiers["override_name"]
+            .values
+            .get(&ModifierKey::MaxAbsolutism),
+        Some(&ModifierValue::Flat(augustus_core::Money::from(2)))
+    );
+    assert!(catalog.modifiers["empty_modifier"].values.is_empty());
+    assert_eq!(
+        catalog.modifiers["empty_modifier"].unsupported_keys,
+        ["yearly_corruption".to_string()]
+    );
+    assert_eq!(
+        catalog.modifiers["broken_modifier"].invalid_keys,
+        ["max_absolutism".to_string()]
+    );
+    assert!(diagnostics.iter().any(|diagnostic| matches!(
+        diagnostic,
+        ScriptDiagnostic::InvalidValue { key, value, .. }
+            if key == "shared_name" && value == "ambiguous_cross_directory_modifier"
+    )));
+    let conflict = catalog.interaction_support("link_mechanic", "use_conflict");
+    assert!(!conflict.supported);
+    assert_eq!(
+        conflict.first_block,
+        Some(SupportGapCode::AmbiguousModifier)
+    );
+    assert!(conflict.gaps.iter().any(|gap| {
+        gap.code == SupportGapCode::AmbiguousModifier && gap.category.is_blocking()
+    }));
+    let override_report = catalog.interaction_support("link_mechanic", "use_override");
+    assert!(
+        !override_report
+            .gaps
+            .iter()
+            .any(|gap| gap.code == SupportGapCode::AmbiguousModifier)
+    );
+    let empty = catalog.interaction_support("link_mechanic", "use_empty");
+    assert!(!empty.supported);
+    assert_eq!(empty.first_block, Some(SupportGapCode::EmptyModifier));
+    let broken = catalog.interaction_support("link_mechanic", "use_broken");
+    assert!(!broken.supported);
+    assert_eq!(broken.first_block, Some(SupportGapCode::InvalidModifier));
+    let missing = catalog.interaction_support("link_mechanic", "use_missing");
+    assert!(!missing.supported);
+    assert!(
+        missing
+            .gaps
+            .iter()
+            .any(|gap| gap.code == SupportGapCode::UnknownReference
+                && gap.detail.as_deref() == Some("unknown_modifier:never_declared"))
+    );
+}
+
+#[test]
+fn country_history_initial_modifier_reaches_world_modifier_breakdown() {
+    let opening = opening(
+        &[
+            (
+                "common/static_modifiers/01_history.txt",
+                "history_static = { max_absolutism = 5 }\nunreferenced_static = { max_absolutism = 7 }\n",
+            ),
+            (
+                "common/event_modifiers/01_history.txt",
+                "no_perfectionism_focus = { yearly_corruption = 0.5 }\n",
+            ),
+            (
+                "common/government_mechanics/01_history.txt",
+                r#"
+history_mech = {
+    available = { always = yes }
+    interactions = {
+        strip = {
+            cooldown_years = 0
+            trigger = { }
+            effect = {
+                hidden_effect = {
+                    remove_country_modifier = history_static
+                    remove_country_modifier = no_perfectionism_focus
+                }
+            }
+            ai_chance = { }
+        }
+    }
+}
+"#,
+            ),
+            (
+                "history/countries/FRA - Fen.txt",
+                r#"
+capital = 2
+technology_group = belt
+add_country_modifier = { name = history_static duration = -1 }
+add_country_modifier = { name = unreferenced_static duration = -1 }
+if = { limit = { ai = no } add_government_power = { mechanic_type = history_mech power_type = p value = 50 } }
+"#,
+            ),
+        ],
+        "1444.11.11",
+    );
+    let world = opening.state();
+    assert!(world.history_requires_seat().contains("FRA"));
+    let entries: Vec<_> = world
+        .country_modifier_breakdown("FRA", ModifierKey::MaxAbsolutism)
+        .unwrap()
+        .entries
+        .into_iter()
+        .filter(|entry| {
+            matches!(
+                entry.source,
+                augustus_core::ModifierSource::TimedModifier { ref id } if id == "history_static"
+            )
+        })
+        .collect();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(
+        entries[0].value,
+        ModifierValue::Flat(augustus_core::Money::from(5))
+    );
+    assert!(
+        !world
+            .script_state()
+            .country_modifiers
+            .get("FRA")
+            .is_some_and(|modifiers| modifiers
+                .iter()
+                .any(|modifier| modifier.id == "unreferenced_static"))
+    );
+}
+
+#[test]
+#[ignore = "requires local EU4 1.37.5 runtime"]
+fn real_eu4_government_prototype_scripts_and_modifier_links() {
+    use augustus_core::{
+        ModifierKey as K, SupportGapCode,
+        script::{EffectStmt as E, TriggerExpr as T},
+    };
+    let root = std::env::var_os("EU4_GAME_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"D:\Home\EU4\eu4-runtime"));
+    assert!(
+        root.join("common/government_mechanics").is_dir(),
+        "missing EU4 runtime at {}",
+        root.display()
+    );
+    let (catalog, _) = crate::compile_script_catalog(&ContentStack::single_base(&root));
+    let rules = &catalog.government_rules;
+    let russian = rules.mechanic("russian_mechanic").unwrap();
+    let sudebnik = russian.interaction("RUSABIL_SUDEBNIK").unwrap();
+    assert_eq!(
+        sudebnik.trigger,
+        T::AnyOwnedProvince(Box::new(T::LocalAutonomyAboveMin(5_000)))
+    );
+    assert_eq!(
+        sudebnik.effect,
+        vec![E::If {
+            branches: vec![(
+                T::HasGovernmentAttribute("weaker_russian_ability".into()),
+                vec![E::EveryOwnedProvince {
+                    limit: T::Always(true),
+                    body: vec![E::AddLocalAutonomyNoAuthorityEffect(-5_000)],
+                }],
+            )],
+            otherwise: vec![E::EveryOwnedProvince {
+                limit: T::Always(true),
+                body: vec![E::AddLocalAutonomyNoAuthorityEffect(-10_000)],
+            }],
+        }]
+    );
+    assert!(catalog.mechanic_support("russian_mechanic").supported);
+    assert!(
+        catalog
+            .interaction_support("russian_mechanic", "RUSABIL_SUDEBNIK")
+            .supported
+    );
+    for power in [
+        "russian_adm_power",
+        "russian_dip_power",
+        "russian_mil_power",
+    ] {
+        let report = catalog.power_support("russian_mechanic", power);
+        assert!(report.supported, "{power}: {report:?}");
+    }
+    let mamluk = rules.mechanic("mamluk_mechanic").unwrap();
+    let promote = mamluk.interaction("promote_culture_in_government").unwrap();
+    assert_eq!(
+        promote.effect,
+        vec![E::If {
+            branches: vec![(
+                T::HasCountryFlag("promote_culture_government_duration_doubled_flag".into()),
+                vec![E::AddModifier {
+                    id: "promote_culture_in_government_modifier".into(),
+                    duration: Some(730),
+                    hidden: false,
+                }],
+            )],
+            otherwise: vec![E::AddModifier {
+                id: "promote_culture_in_government_modifier".into(),
+                duration: Some(365),
+                hidden: false,
+            }],
+        }]
+    );
+    assert!(
+        catalog
+            .interaction_support("mamluk_mechanic", "promote_culture_in_government")
+            .supported
+    );
+    let promote_modifier = &catalog.modifiers["promote_culture_in_government_modifier"];
+    assert_eq!(
+        promote_modifier.values.get(&K::AllPowerCost),
+        Some(&ModifierValue::Permille(-50))
+    );
+    assert!(promote_modifier.unsupported_keys.is_empty());
+    assert!(promote_modifier.invalid_keys.is_empty());
+    let inward = &catalog.modifiers["inward_focus_modifier"];
+    assert!(!inward.values.is_empty());
+    assert_eq!(
+        inward.values.get(&K::CoreCreationCost),
+        Some(&ModifierValue::Permille(330))
+    );
+    assert!(
+        inward
+            .unsupported_keys
+            .contains(&"province_warscore_cost".to_owned())
+    );
+    assert!(
+        inward
+            .unsupported_keys
+            .contains(&"stability_cost_to_declare_war".to_owned())
+    );
+    let outward = &catalog.modifiers["outward_focus_modifier"];
+    assert!(!outward.values.is_empty());
+    assert!(
+        outward
+            .unsupported_keys
+            .contains(&"burghers_loyalty_modifier".to_owned())
+    );
+    let expansion = &catalog.modifiers["expansion_focus_modifier"];
+    assert!(!expansion.values.is_empty());
+    assert!(
+        expansion
+            .unsupported_keys
+            .contains(&"development_cost_modifier".to_owned())
+    );
+    for key in ["inward_focus", "outward_focus", "expansion_focus"] {
+        let report = catalog.interaction_support("perfectionism_mechanic", key);
+        assert!(report.supported, "{key}: {report:?}");
+        assert!(report.gaps.iter().any(|gap| {
+            gap.code == SupportGapCode::NumericCoverageGap && !gap.category.is_blocking()
+        }));
+        assert!(report.gaps.iter().any(|gap| {
+            gap.code == SupportGapCode::NumericCoverageGap
+                && gap.detail.as_deref() == Some("no_perfectionism_focus:yearly_corruption")
+        }));
+    }
+    let no_focus = &catalog.modifiers["no_perfectionism_focus"];
+    assert!(no_focus.values.is_empty());
+    assert_eq!(no_focus.unsupported_keys, ["yearly_corruption".to_owned()]);
+    for (id, value) in [
+        ("equipped_streltsy_modifier", 100),
+        ("equipped_streltsy_modifier_weaker", 50),
+    ] {
+        let modifier = &catalog.modifiers[id];
+        assert_eq!(
+            modifier.values.get(&K::InfantryPower),
+            Some(&ModifierValue::Permille(value))
+        );
+        assert_eq!(
+            modifier.unsupported_keys,
+            ["is_streltsy_modifier".to_owned()]
+        );
+    }
+    let streltsy = russian.interaction("RUSABIL_STRELTSY").unwrap();
+    assert!(format!("{:?}", streltsy.effect).contains("equipped_streltsy_modifier"));
+    let mut supported_interactions = Vec::new();
+    for mechanic in rules.mechanics.values() {
+        for interaction in &mechanic.interactions {
+            if catalog
+                .interaction_support(&mechanic.id, &interaction.id)
+                .supported
+            {
+                supported_interactions.push(format!("{}.{}", mechanic.id, interaction.id));
+            }
+        }
+    }
+    println!("supported_interactions={supported_interactions:?}");
+    let mut supported_powers = Vec::new();
+    for mechanic in rules.mechanics.values() {
+        for power in &mechanic.powers {
+            if catalog.power_support(&mechanic.id, &power.id).supported {
+                supported_powers.push(format!("{}.{}", mechanic.id, power.id));
+            }
+        }
+    }
+    println!("supported_powers={supported_powers:?}");
 }

@@ -6,15 +6,16 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use augustus_core::{
     AbsolutismAction, ActiveEstateAgenda, AgeDef, AgeRules, BuildingDefinition, Command,
-    CommandOutcome, ConditionalGate, Country, CountryEstateSlot, CountryEstateState, DirtyDomains,
-    EstateDef, EstatePrivilegeDef, EstateRules, EstateState, EventKind, EventSink, GameDate,
-    GovernmentDef, GovernmentHistory, GovernmentHistoryOp, GovernmentInvariantViolation,
+    CommandOutcome, ConditionalGate, Country, CountryEstateSlot, CountryEstateState, CourtPerson,
+    DirtyDomains, EstateDef, EstatePrivilegeDef, EstateRules, EstateState, EventKind, EventSink,
+    GameDate, GovernmentDef, GovernmentHistory, GovernmentHistoryOp, GovernmentInvariantViolation,
     GovernmentMechanicDef, GovernmentProgressError, GovernmentProgressRules, GovernmentPublic,
     GovernmentRankDef, GovernmentReformAction, GovernmentReformBlock, GovernmentReplayIssueKind,
-    GovernmentRules, GrantedPrivilege, LedgerPolicy, ModifierKey as K, ModifierSource,
-    ModifierValue, Money, PoliticsRules, PreDharmaMapping, Province, ProvinceKind, QueryRequest,
-    QueryResponse, REBEL_TAG, ReformConditional, ReformDef, ReformFlags, ReformPermits, ReformTier,
-    Simulation, World,
+    GovernmentRules, GrantedPrivilege, LedgerPolicy, MechanicPower, ModifierKey as K,
+    ModifierSource, ModifierValue, Money, PoliticsRules, PowerChange, PowerEdge, PowerModifier,
+    PowerModifierKind, PowerModifierValue, PowerModifierValueKind, PreDharmaMapping, Province,
+    ProvinceKind, QueryRequest, QueryResponse, REBEL_TAG, ReformConditional, ReformDef,
+    ReformFlags, ReformPermits, ReformTier, Simulation, World,
     debug::protocol::{SessionEvents, SessionRead},
     replay_government_history,
     script::{
@@ -2775,4 +2776,1963 @@ fn government_legal_reports_stable_codes_for_hidden_locked_and_unsupported_refor
     };
     let observer_error = observer.legal("government", &lock_args).unwrap_err();
     assert_eq!(observer_error.code, "session.no_player");
+}
+
+fn mechanic_power(id: &str, max_points: i64) -> MechanicPower {
+    MechanicPower {
+        id: id.to_owned(),
+        min: None,
+        max: max_points * 1_000,
+        default: None,
+        base_monthly_growth: None,
+        monarch_power: None,
+        development_scaled_monthly_growth: None,
+        development_scaled_capped_monthly_growth: None,
+        development_scale_cap: None,
+        reset_on_new_ruler: None,
+        increases_with_global: None,
+        is_good: None,
+        modifiers: Vec::new(),
+        on_max_reached: Vec::new(),
+        on_min_reached: Vec::new(),
+        gui: None,
+        show_before_interactions: None,
+        unsupported_keys: Vec::new(),
+    }
+}
+
+fn mechanic(id: &str, powers: Vec<MechanicPower>) -> GovernmentMechanicDef {
+    GovernmentMechanicDef {
+        id: id.to_owned(),
+        declared_available: true,
+        available: T::Always(true),
+        unsupported_keys: Vec::new(),
+        powers,
+        interactions: Vec::new(),
+        alert_icon_gfx: None,
+        alert_icon_index: None,
+    }
+}
+
+fn power_window(
+    kind: PowerModifierKind,
+    start: i64,
+    end: i64,
+    values: Vec<(K, ModifierValue)>,
+) -> PowerModifier {
+    PowerModifier {
+        kind,
+        start_value: Some(start),
+        end_value: Some(end),
+        extend_beyond_value: None,
+        trigger: T::Always(true),
+        values,
+        power_values: Vec::new(),
+        unsupported_keys: Vec::new(),
+    }
+}
+
+fn mechanics_world_custom(
+    date: GameDate,
+    development_scale: i64,
+    mechanics: Vec<GovernmentMechanicDef>,
+    provinces: Vec<(u32, Province)>,
+    configure: impl FnOnce(&mut ScriptCatalog, &mut GovernmentRules),
+) -> World {
+    mechanics_world_with_court(
+        date,
+        development_scale,
+        mechanics,
+        provinces,
+        configure,
+        |_, _| {},
+    )
+}
+
+fn mechanics_world_with_court(
+    date: GameDate,
+    development_scale: i64,
+    mechanics: Vec<GovernmentMechanicDef>,
+    provinces: Vec<(u32, Province)>,
+    configure: impl FnOnce(&mut ScriptCatalog, &mut GovernmentRules),
+    configure_countries: impl FnOnce(&mut Country, &mut Country),
+) -> World {
+    let mut rules = GovernmentRules::default();
+    let mut base = reform("base_mech");
+    base.permits.allow_normal_conversion = Some(true);
+    base.flags.basic_reform = Some(true);
+    base.flags.monarchy = Some(true);
+    base.fixed_rank = Some(0);
+    base.government_abilities = mechanics.iter().map(|item| item.id.clone()).collect();
+    rules.reforms.insert("base_mech".into(), base);
+    rules.default_reform = Some("base_mech".into());
+    rules.governments.insert(
+        "monarchy".into(),
+        GovernmentDef {
+            id: "monarchy".into(),
+            basic_reform: Some("base_mech".into()),
+            tiers: Vec::new(),
+            exclusive_groups: Vec::new(),
+            legacy_reforms: Vec::new(),
+            reform_tiers: BTreeMap::new(),
+            ambiguous_reforms: BTreeSet::new(),
+            color_rgb: None,
+        },
+    );
+    for item in mechanics {
+        rules.mechanics.insert(item.id.clone(), item);
+    }
+    let mut catalog = ScriptCatalog {
+        government_rules: rules.clone(),
+        ..Default::default()
+    };
+    configure(&mut catalog, &mut rules);
+    catalog.government_rules = rules;
+    let mut aaa = Country::new("AAA");
+    aaa.government = Some(GovernmentPublic {
+        kind: "monarchy".into(),
+        base_rank: 1,
+        slots: Vec::new(),
+        legacy: None,
+    });
+    aaa.capital = Some(1);
+    aaa.monarch = Some(CourtPerson {
+        name: "Old Ruler".into(),
+        adm: 2,
+        dip: 3,
+        mil: 4,
+        dynasty: Some("Dynasty".into()),
+        birth_date: Some(day(1420, 1, 1)),
+        female: false,
+    });
+    let mut bbb = Country::new("BBB");
+    bbb.capital = Some(2);
+    configure_countries(&mut aaa, &mut bbb);
+    let active: Vec<u32> = provinces.iter().map(|(id, _)| *id).collect();
+    let map: BTreeMap<u32, Province> = provinces.into_iter().collect();
+    World::new([aaa, bbb], map, active, [], common::military_rules(), [])
+        .unwrap()
+        .with_age_rules(common::age_rules(), date)
+        .with_script_catalog(catalog)
+        .with_government_progress_rules(GovernmentProgressRules {
+            development_scale,
+            ..Default::default()
+        })
+}
+
+fn mechanics_world(
+    mechanics: Vec<GovernmentMechanicDef>,
+    configure: impl FnOnce(&mut ScriptCatalog, &mut GovernmentRules),
+) -> World {
+    mechanics_world_custom(
+        day(1450, 1, 1),
+        3,
+        mechanics,
+        vec![
+            (1, owned_province("AAA", (2, 2, 2), 0)),
+            (2, owned_province("BBB", (1, 1, 1), 0)),
+        ],
+        configure,
+    )
+}
+
+fn advance_to(world: &mut World, from: GameDate, days: u32) -> GameDate {
+    let mut simulation = Simulation::new(from);
+    simulation.advance_days(world, days, None);
+    simulation.clock().date()
+}
+
+#[test]
+fn monthly_mechanics_accumulate_remainders_clamp_and_use_month_start_snapshot() {
+    let mut slow = mechanic_power("p_slow", 100);
+    slow.base_monthly_growth = Some(400);
+    let mut negative = mechanic_power("p_neg", 100);
+    negative.min = Some(-10_000);
+    negative.default = Some(1_000);
+    negative.base_monthly_growth = Some(-400);
+    let mut a = mechanic_power("p_a", 100);
+    a.base_monthly_growth = Some(2_000_000);
+    let mut b = mechanic_power("p_b", 100);
+    b.base_monthly_growth = Some(1_000_000);
+    let mut window = power_window(PowerModifierKind::Range, 0, 100_000, Vec::new());
+    window.trigger = T::HasGovernmentPower {
+        mechanic_id: "alpha".into(),
+        power_id: "p_a".into(),
+        at_least_milli: 2_000,
+    };
+    window.power_values.push(PowerModifierValue {
+        power_id: "p_b".into(),
+        kind: PowerModifierValueKind::Monthly,
+        amount: 2_000_000,
+    });
+    b.modifiers.push(window);
+    let mut clamp = mechanic_power("p_clamp", 10);
+    clamp.max = 1_500;
+    clamp.default = Some(1_000);
+    clamp.base_monthly_growth = Some(1_000_000);
+    let mut world = mechanics_world(
+        vec![mechanic("alpha", vec![slow, negative, a, b, clamp])],
+        |_, _| {},
+    );
+    let start = day(1450, 1, 1);
+    assert_eq!(advance_to(&mut world, start, 31), day(1450, 2, 1));
+    let view = |world: &World, power: &str| {
+        world
+            .power_balance("AAA", "alpha", power, day(1450, 2, 1), None)
+            .unwrap()
+    };
+    assert_eq!(
+        (
+            view(&world, "p_slow").value_milli,
+            view(&world, "p_slow").remainder_micro
+        ),
+        (0, 400)
+    );
+    assert_eq!(
+        (
+            view(&world, "p_neg").value_milli,
+            view(&world, "p_neg").remainder_micro
+        ),
+        (999, 600)
+    );
+    assert_eq!(view(&world, "p_a").value_milli, 2_000);
+    assert_eq!(view(&world, "p_b").value_milli, 1_000);
+    assert_eq!(view(&world, "p_clamp").value_milli, 1_500);
+    assert_eq!(advance_to(&mut world, day(1450, 2, 1), 28), day(1450, 3, 1));
+    let view = |world: &World, power: &str| {
+        world
+            .power_balance("AAA", "alpha", power, day(1450, 3, 1), None)
+            .unwrap()
+    };
+    assert_eq!(
+        (
+            view(&world, "p_slow").value_milli,
+            view(&world, "p_slow").remainder_micro
+        ),
+        (0, 800)
+    );
+    assert_eq!(
+        (
+            view(&world, "p_neg").value_milli,
+            view(&world, "p_neg").remainder_micro
+        ),
+        (999, 200)
+    );
+    assert_eq!(view(&world, "p_a").value_milli, 4_000);
+    assert_eq!(view(&world, "p_b").value_milli, 4_000);
+    let breakdown = world
+        .power_monthly_breakdown("AAA", "alpha", "p_a", day(1450, 3, 1), None)
+        .unwrap();
+    assert_eq!(breakdown.raw_monthly_micro, 2_000_000);
+    assert!(breakdown.sources.is_empty());
+    assert_eq!(advance_to(&mut world, day(1450, 3, 1), 31), day(1450, 4, 1));
+    let view = |world: &World, power: &str| {
+        world
+            .power_balance("AAA", "alpha", power, day(1450, 4, 1), None)
+            .unwrap()
+    };
+    assert_eq!(view(&world, "p_b").value_milli, 7_000);
+    assert_eq!(view(&world, "p_clamp").value_milli, 1_500);
+    assert_eq!(
+        (
+            view(&world, "p_slow").value_milli,
+            view(&world, "p_slow").remainder_micro
+        ),
+        (1, 200)
+    );
+    let clamped = world
+        .power_monthly_breakdown("AAA", "alpha", "p_clamp", day(1450, 4, 1), None)
+        .unwrap();
+    assert_eq!(clamped.monthly_micro, 0);
+    assert!(clamped.capped);
+    assert!(
+        world
+            .change_log()
+            .domains
+            .contains(DirtyDomains::GOVERNMENT_MECHANICS)
+    );
+    assert!(world.change_log().domains.contains(DirtyDomains::SCRIPT));
+}
+
+#[test]
+fn monthly_mechanics_round_fixed_point_and_negative_remainders_exactly() {
+    let mut negative = mechanic_power("p_neg", 100);
+    negative.min = Some(-10_000);
+    negative.default = Some(0);
+    negative.base_monthly_growth = Some(-400);
+    let mut positive = mechanic_power("p_pos", 100);
+    positive.base_monthly_growth = Some(400);
+    let mut half = mechanic_power("p_half", 100);
+    half.development_scaled_monthly_growth = Some(1);
+    let mut world = mechanics_world(
+        vec![mechanic("alpha", vec![negative, positive, half])],
+        |_, _| {},
+    );
+    let start = day(1450, 1, 1);
+    world = world.with_government_progress_rules(GovernmentProgressRules {
+        development_scale: 12,
+        ..Default::default()
+    });
+    assert_eq!(advance_to(&mut world, start, 31), day(1450, 2, 1));
+    let view = |world: &World, power: &str| {
+        world
+            .power_balance("AAA", "alpha", power, day(1450, 2, 1), None)
+            .unwrap()
+    };
+    assert_eq!(
+        (
+            view(&world, "p_neg").value_milli,
+            view(&world, "p_neg").remainder_micro
+        ),
+        (0, -400)
+    );
+    assert_eq!(
+        (
+            view(&world, "p_pos").value_milli,
+            view(&world, "p_pos").remainder_micro
+        ),
+        (0, 400)
+    );
+    assert_eq!(
+        (
+            view(&world, "p_half").value_milli,
+            view(&world, "p_half").remainder_micro
+        ),
+        (0, 1)
+    );
+    assert_eq!(advance_to(&mut world, day(1450, 2, 1), 28), day(1450, 3, 1));
+    let view = |world: &World, power: &str| {
+        world
+            .power_balance("AAA", "alpha", power, day(1450, 3, 1), None)
+            .unwrap()
+    };
+    assert_eq!(
+        (
+            view(&world, "p_neg").value_milli,
+            view(&world, "p_neg").remainder_micro
+        ),
+        (0, -800)
+    );
+    assert_eq!(advance_to(&mut world, day(1450, 3, 1), 31), day(1450, 4, 1));
+    let view = |world: &World, power: &str| {
+        world
+            .power_balance("AAA", "alpha", power, day(1450, 4, 1), None)
+            .unwrap()
+    };
+    assert_eq!(
+        (
+            view(&world, "p_neg").value_milli,
+            view(&world, "p_neg").remainder_micro
+        ),
+        (-1, -200)
+    );
+    let breakdown = world
+        .power_monthly_breakdown("AAA", "alpha", "p_neg", day(1450, 4, 1), None)
+        .unwrap();
+    assert_eq!(breakdown.raw_monthly_micro, -400);
+    assert_eq!(breakdown.base_micro, -400);
+    assert_eq!(breakdown.balance.remainder_micro, -200);
+}
+
+#[test]
+fn mechanics_freeze_holds_monthly_and_rejects_paid_or_set_writes() {
+    let mut frozen_power = mechanic_power("p_freeze", 100);
+    frozen_power.default = Some(2_000);
+    frozen_power.base_monthly_growth = Some(1_000_000);
+    let mut spend = mechanic_power("p_spend", 100);
+    spend.base_monthly_growth = Some(400);
+    let mut world = mechanics_world(
+        vec![mechanic("alpha", vec![frozen_power, spend])],
+        |_, _| {},
+    );
+    let date = day(1450, 1, 1);
+    let frozen = world
+        .change_government_power(
+            "AAA",
+            "alpha",
+            "p_freeze",
+            PowerChange::Freeze,
+            date,
+            None,
+            None,
+        )
+        .unwrap();
+    assert!(frozen.changed);
+    assert_eq!(frozen.edge, None);
+    let revision = world.change_log().revision;
+    let again = world
+        .change_government_power(
+            "AAA",
+            "alpha",
+            "p_freeze",
+            PowerChange::Freeze,
+            date,
+            None,
+            None,
+        )
+        .unwrap();
+    assert!(!again.changed);
+    assert_eq!(world.change_log().revision, revision);
+    for change in [
+        PowerChange::SetMilli(0),
+        PowerChange::AddMilli(100),
+        PowerChange::SpendMilli(1),
+    ] {
+        let error = world
+            .change_government_power("AAA", "alpha", "p_freeze", change, date, None, None)
+            .unwrap_err();
+        assert_eq!(error.error_code(), "mechanic.frozen");
+    }
+    let frozen_monthly = world
+        .change_government_power(
+            "AAA",
+            "alpha",
+            "p_freeze",
+            PowerChange::MonthlyMicro(1_000_000),
+            date,
+            None,
+            None,
+        )
+        .unwrap();
+    assert!(!frozen_monthly.changed);
+    assert_eq!(frozen_monthly.new_value_milli, 2_000);
+    let breakdown = world
+        .power_monthly_breakdown("AAA", "alpha", "p_freeze", date, None)
+        .unwrap();
+    assert!(breakdown.held_frozen);
+    assert_eq!(breakdown.raw_monthly_micro, 1_000_000);
+    assert_eq!(breakdown.monthly_micro, 0);
+    assert_eq!(breakdown.projected_value_milli, 2_000);
+    let mut simulation = Simulation::new(date);
+    simulation.advance_days(&mut world, 31, None);
+    assert_eq!(
+        world
+            .power_balance("AAA", "alpha", "p_freeze", day(1450, 2, 1), None)
+            .unwrap()
+            .value_milli,
+        2_000
+    );
+    let unfrozen = world
+        .change_government_power(
+            "AAA",
+            "alpha",
+            "p_freeze",
+            PowerChange::Unfreeze,
+            day(1450, 2, 1),
+            None,
+            None,
+        )
+        .unwrap();
+    assert!(unfrozen.changed);
+    assert_eq!(unfrozen.new_value_milli, 2_000);
+    let again = world
+        .change_government_power(
+            "AAA",
+            "alpha",
+            "p_freeze",
+            PowerChange::Unfreeze,
+            day(1450, 2, 1),
+            None,
+            None,
+        )
+        .unwrap();
+    assert!(!again.changed);
+    simulation.advance_days(&mut world, 28, None);
+    assert_eq!(
+        world
+            .power_balance("AAA", "alpha", "p_freeze", day(1450, 3, 1), None)
+            .unwrap()
+            .value_milli,
+        3_000
+    );
+    let set_high = world
+        .change_government_power(
+            "AAA",
+            "alpha",
+            "p_freeze",
+            PowerChange::SetMilli(999_999),
+            day(1450, 3, 1),
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(set_high.new_value_milli, 100_000);
+    assert_eq!(set_high.edge, Some(PowerEdge::Max));
+    let set_low = world
+        .change_government_power(
+            "AAA",
+            "alpha",
+            "p_freeze",
+            PowerChange::SetMilli(-500),
+            day(1450, 3, 1),
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(set_low.new_value_milli, 0);
+    assert_eq!(set_low.edge, Some(PowerEdge::Min));
+    let fail = world
+        .change_government_power(
+            "AAA",
+            "alpha",
+            "p_freeze",
+            PowerChange::SpendMilli(1),
+            day(1450, 3, 1),
+            None,
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(fail.error_code(), "mechanic.insufficient_power");
+    assert_eq!(
+        world
+            .power_balance("AAA", "alpha", "p_freeze", day(1450, 3, 1), None)
+            .unwrap()
+            .value_milli,
+        0
+    );
+    simulation.advance_days(&mut world, 31, None);
+    assert_eq!(
+        world
+            .power_balance("AAA", "alpha", "p_spend", day(1450, 4, 1), None)
+            .unwrap()
+            .value_milli,
+        1
+    );
+    let spend_one = world
+        .change_government_power(
+            "AAA",
+            "alpha",
+            "p_spend",
+            PowerChange::SpendMilli(1),
+            day(1450, 4, 1),
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(spend_one.new_value_milli, 0);
+    assert_eq!(spend_one.new_remainder_micro, 200);
+    let short = world
+        .change_government_power(
+            "AAA",
+            "alpha",
+            "p_spend",
+            PowerChange::SpendMilli(1),
+            day(1450, 4, 1),
+            None,
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(short.error_code(), "mechanic.insufficient_power");
+    let remaining = world
+        .power_balance("AAA", "alpha", "p_spend", day(1450, 4, 1), None)
+        .unwrap();
+    assert_eq!((remaining.value_milli, remaining.remainder_micro), (0, 200));
+    let cleared = world
+        .change_government_power(
+            "AAA",
+            "alpha",
+            "p_spend",
+            PowerChange::SetMilli(0),
+            day(1450, 4, 1),
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(cleared.new_remainder_micro, 0);
+}
+
+#[test]
+fn monthly_mechanics_sources_gain_development_ruler_and_global_toggle() {
+    use augustus_core::script::{DecisionDef, EffectStmt as E, ModifierDef, WeightSpec};
+
+    let mut source = mechanic_power("p_src", 100);
+    source.base_monthly_growth = Some(1_000_000);
+    let mut development = mechanic_power("p_dev", 100);
+    development.development_scaled_monthly_growth = Some(1_000_000);
+    let mut ruler = mechanic_power("p_ruler", 100);
+    ruler.monarch_power = Some(augustus_core::MonarchPowerKind::Adm);
+    let mut no_global = mechanic_power("p_noglobal", 100);
+    no_global.base_monthly_growth = Some(1_000_000);
+    no_global.increases_with_global = Some(false);
+    let mut world = mechanics_world(
+        vec![mechanic(
+            "alpha",
+            vec![source, development, ruler, no_global],
+        )],
+        |catalog, rules| {
+            rules
+                .reforms
+                .get_mut("base_mech")
+                .unwrap()
+                .power_values
+                .push(PowerModifierValue {
+                    power_id: "p_src".into(),
+                    kind: PowerModifierValueKind::Monthly,
+                    amount: 300_000,
+                });
+            rules.ranks.insert(
+                1,
+                GovernmentRankDef {
+                    rank: 1,
+                    modifiers: Vec::new(),
+                    power_values: vec![PowerModifierValue {
+                        power_id: "p_src".into(),
+                        kind: PowerModifierValueKind::Monthly,
+                        amount: 200_000,
+                    }],
+                    unsupported_modifiers: Vec::new(),
+                },
+            );
+            catalog.modifiers.insert(
+                "boost".into(),
+                ModifierDef {
+                    id: "boost".into(),
+                    values: BTreeMap::new(),
+                    power_values: vec![
+                        PowerModifierValue {
+                            power_id: "p_src".into(),
+                            kind: PowerModifierValueKind::Monthly,
+                            amount: 500_000,
+                        },
+                        PowerModifierValue {
+                            power_id: "p_src".into(),
+                            kind: PowerModifierValueKind::Gain,
+                            amount: 250_000,
+                        },
+                        PowerModifierValue {
+                            power_id: "p_noglobal".into(),
+                            kind: PowerModifierValueKind::Monthly,
+                            amount: 400_000,
+                        },
+                        PowerModifierValue {
+                            power_id: "p_noglobal".into(),
+                            kind: PowerModifierValueKind::Gain,
+                            amount: 100_000,
+                        },
+                    ],
+                    unsupported_keys: Vec::new(),
+                    invalid_keys: Vec::new(),
+                },
+            );
+            catalog.modifiers.insert(
+                "negative_gain".into(),
+                ModifierDef {
+                    id: "negative_gain".into(),
+                    values: BTreeMap::new(),
+                    power_values: vec![PowerModifierValue {
+                        power_id: "p_src".into(),
+                        kind: PowerModifierValueKind::Gain,
+                        amount: -300_000,
+                    }],
+                    unsupported_keys: Vec::new(),
+                    invalid_keys: Vec::new(),
+                },
+            );
+            for (id, modifier) in [
+                ("boost_decision", "boost"),
+                ("negative_gain_decision", "negative_gain"),
+            ] {
+                catalog.decisions.insert(
+                    id.into(),
+                    DecisionDef {
+                        id: id.into(),
+                        title_key: id.into(),
+                        desc_key: id.into(),
+                        major: false,
+                        potential: T::Always(true),
+                        allow: T::Always(true),
+                        effect: vec![E::AddModifier {
+                            id: modifier.into(),
+                            duration: Some(360),
+                            hidden: false,
+                        }],
+                        ai_will_do: WeightSpec::default(),
+                    },
+                );
+            }
+            catalog.decisions.insert(
+                "fill_adm_power".into(),
+                DecisionDef {
+                    id: "fill_adm_power".into(),
+                    title_key: "fill_adm_power".into(),
+                    desc_key: "fill_adm_power".into(),
+                    major: false,
+                    potential: T::Always(true),
+                    allow: T::Always(true),
+                    effect: vec![E::AddAdmPower(999)],
+                    ai_will_do: WeightSpec::default(),
+                },
+            );
+        },
+    );
+    let date = day(1450, 1, 1);
+    world
+        .execute(
+            Command::EnactDecision {
+                country: "AAA".into(),
+                decision_id: "boost_decision".into(),
+            },
+            date,
+        )
+        .unwrap();
+    let source_breakdown = world
+        .power_monthly_breakdown("AAA", "alpha", "p_src", date, None)
+        .unwrap();
+    assert_eq!(source_breakdown.base_micro, 1_000_000);
+    assert_eq!(source_breakdown.monthly_sources_micro, 1_000_000);
+    assert_eq!(source_breakdown.raw_monthly_micro, 2_000_000);
+    assert_eq!(source_breakdown.gain_micro, 250_000);
+    assert_eq!(source_breakdown.sources.len(), 4);
+    assert!(source_breakdown.sources.iter().any(|entry| {
+        entry.source == ModifierSource::TimedModifier { id: "boost".into() }
+            && entry.kind == PowerModifierValueKind::Monthly
+    }));
+    assert!(source_breakdown.sources.iter().any(|entry| {
+        entry.source
+            == ModifierSource::GovernmentReform {
+                id: "base_mech".into(),
+            }
+    }));
+    assert!(
+        source_breakdown
+            .sources
+            .iter()
+            .any(|entry| { entry.source == ModifierSource::GovernmentRank { rank: 1 } })
+    );
+
+    let development_breakdown = world
+        .power_monthly_breakdown("AAA", "alpha", "p_dev", date, None)
+        .unwrap();
+    assert_eq!(development_breakdown.development_micro, 2_000_000);
+    assert_eq!(development_breakdown.raw_monthly_micro, 2_000_000);
+
+    let ruler_breakdown = world
+        .power_monthly_breakdown("AAA", "alpha", "p_ruler", date, None)
+        .unwrap();
+    world
+        .execute(
+            Command::EnactDecision {
+                country: "AAA".into(),
+                decision_id: "fill_adm_power".into(),
+            },
+            date,
+        )
+        .unwrap();
+    assert!(world.country("AAA").unwrap().monarch_power.adm > 0);
+    let ruler_after_inventory = world
+        .power_monthly_breakdown("AAA", "alpha", "p_ruler", date, None)
+        .unwrap();
+    assert_eq!(ruler_breakdown.ruler_micro, 0);
+    assert!(ruler_breakdown.ruler_unverified);
+    assert_eq!(ruler_breakdown.raw_monthly_micro, 0);
+    assert_eq!(ruler_after_inventory.ruler_micro, 0);
+    assert!(ruler_after_inventory.ruler_unverified);
+    assert_eq!(ruler_after_inventory.raw_monthly_micro, 0);
+
+    let no_global_breakdown = world
+        .power_monthly_breakdown("AAA", "alpha", "p_noglobal", date, None)
+        .unwrap();
+    assert_eq!(no_global_breakdown.base_micro, 1_000_000);
+    assert_eq!(no_global_breakdown.monthly_sources_micro, 0);
+    assert_eq!(
+        no_global_breakdown.suppressed_monthly_sources_micro,
+        400_000
+    );
+    assert_eq!(no_global_breakdown.gain_micro, 100_000);
+    assert_eq!(no_global_breakdown.raw_monthly_micro, 1_000_000);
+    let no_global_add = world
+        .change_government_power(
+            "AAA",
+            "alpha",
+            "p_noglobal",
+            PowerChange::AddMilli(1_000),
+            date,
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(no_global_add.new_value_milli, 1_100);
+
+    let added = world
+        .change_government_power(
+            "AAA",
+            "alpha",
+            "p_src",
+            PowerChange::AddMilli(1_000),
+            date,
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(added.new_value_milli, 1_250);
+    let set = world
+        .change_government_power(
+            "AAA",
+            "alpha",
+            "p_src",
+            PowerChange::SetMilli(500),
+            date,
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(set.new_value_milli, 500);
+    let negative_add = world
+        .change_government_power(
+            "AAA",
+            "alpha",
+            "p_src",
+            PowerChange::AddMilli(-1_000),
+            date,
+            None,
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(negative_add.error_code(), "mechanic.uncalibrated_gain");
+    assert_eq!(
+        world
+            .power_balance("AAA", "alpha", "p_src", date, None)
+            .unwrap()
+            .value_milli,
+        500
+    );
+    world
+        .execute(
+            Command::EnactDecision {
+                country: "AAA".into(),
+                decision_id: "negative_gain_decision".into(),
+            },
+            date,
+        )
+        .unwrap();
+    let negative_gain = world
+        .change_government_power(
+            "AAA",
+            "alpha",
+            "p_src",
+            PowerChange::AddMilli(1_000),
+            date,
+            None,
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(negative_gain.error_code(), "mechanic.uncalibrated_gain");
+    assert_eq!(
+        world
+            .power_balance("AAA", "alpha", "p_src", date, None)
+            .unwrap()
+            .value_milli,
+        500
+    );
+}
+
+#[test]
+fn monthly_mechanics_endpoint_edges_rollback_and_cycle_guard() {
+    use augustus_core::script::{DecisionDef, EffectStmt as E, WeightSpec};
+
+    let mut edge = mechanic_power("p_edge", 2);
+    edge.base_monthly_growth = Some(1_000_000);
+    edge.on_max_reached = vec![E::SetCountryFlag("maxed".into())];
+    edge.on_min_reached = vec![E::SetCountryFlag("mined".into())];
+    let mut initial_max = mechanic_power("p_init", 2);
+    initial_max.default = Some(2_000);
+    initial_max.base_monthly_growth = Some(1_000_000);
+    initial_max.on_max_reached = vec![E::SetCountryFlag("init_edge".into())];
+    let mut pay = mechanic_power("p_pay", 10);
+    pay.default = Some(2_000);
+    pay.on_min_reached = vec![E::SetCountryFlag("paid_min".into())];
+    let mut world = mechanics_world(
+        vec![mechanic("alpha", vec![edge, initial_max, pay])],
+        |catalog, _| {
+            catalog.decisions.insert(
+                "clear_flags".into(),
+                DecisionDef {
+                    id: "clear_flags".into(),
+                    title_key: "clear_flags".into(),
+                    desc_key: "clear_flags".into(),
+                    major: false,
+                    potential: T::Always(true),
+                    allow: T::Always(true),
+                    effect: vec![
+                        E::ClrCountryFlag("maxed".into()),
+                        E::ClrCountryFlag("mined".into()),
+                        E::ClrCountryFlag("paid_min".into()),
+                    ],
+                    ai_will_do: WeightSpec::default(),
+                },
+            );
+        },
+    );
+    let flag = |world: &World, name: &str| {
+        world
+            .script_state()
+            .country_flags
+            .get("AAA")
+            .is_some_and(|flags| flags.contains(name))
+    };
+    let clear = |world: &mut World, date: GameDate| {
+        world
+            .execute(
+                Command::EnactDecision {
+                    country: "AAA".into(),
+                    decision_id: "clear_flags".into(),
+                },
+                date,
+            )
+            .unwrap();
+    };
+    let start = day(1450, 1, 1);
+    assert!(!flag(&world, "maxed"));
+    assert_eq!(advance_to(&mut world, start, 59), day(1450, 3, 1));
+    assert_eq!(
+        world
+            .power_balance("AAA", "alpha", "p_edge", day(1450, 3, 1), None)
+            .unwrap()
+            .value_milli,
+        2_000
+    );
+    assert!(flag(&world, "maxed"));
+    assert!(!flag(&world, "init_edge"));
+    clear(&mut world, day(1450, 3, 1));
+    let same_max = world
+        .change_government_power(
+            "AAA",
+            "alpha",
+            "p_edge",
+            PowerChange::SetMilli(2_000),
+            day(1450, 3, 1),
+            None,
+            None,
+        )
+        .unwrap();
+    assert!(!same_max.changed);
+    assert_eq!(same_max.edge, None);
+    assert!(!flag(&world, "maxed"));
+    assert_eq!(advance_to(&mut world, day(1450, 3, 1), 31), day(1450, 4, 1));
+    assert!(!flag(&world, "maxed"));
+    let leave = world
+        .change_government_power(
+            "AAA",
+            "alpha",
+            "p_edge",
+            PowerChange::SetMilli(1_000),
+            day(1450, 4, 1),
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(leave.edge, None);
+    let rearm = world
+        .change_government_power(
+            "AAA",
+            "alpha",
+            "p_edge",
+            PowerChange::SetMilli(2_000),
+            day(1450, 4, 1),
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(rearm.edge, Some(PowerEdge::Max));
+    assert!(flag(&world, "maxed"));
+    clear(&mut world, day(1450, 4, 1));
+    let paid = world
+        .change_government_power(
+            "AAA",
+            "alpha",
+            "p_pay",
+            PowerChange::SpendMilli(2_000),
+            day(1450, 4, 1),
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(paid.edge, Some(PowerEdge::Min));
+    assert!(flag(&world, "paid_min"));
+    clear(&mut world, day(1450, 4, 1));
+    world
+        .change_government_power(
+            "AAA",
+            "alpha",
+            "p_pay",
+            PowerChange::SetMilli(1_000),
+            day(1450, 4, 1),
+            None,
+            None,
+        )
+        .unwrap();
+    world
+        .change_government_power(
+            "AAA",
+            "alpha",
+            "p_pay",
+            PowerChange::SpendMilli(1_000),
+            day(1450, 4, 1),
+            None,
+            None,
+        )
+        .unwrap();
+    assert!(flag(&world, "paid_min"));
+
+    let mut p1 = mechanic_power("p1", 2);
+    p1.base_monthly_growth = Some(1_000_000);
+    p1.on_max_reached = vec![
+        E::SetCountryFlag("rolled".into()),
+        E::GovernmentPowerChange {
+            mechanic_id: "alpha".into(),
+            power_id: "p_frozen".into(),
+            change: PowerChange::SetMilli(1_000),
+        },
+    ];
+    let mut frozen = mechanic_power("p_frozen", 10);
+    frozen.default = Some(0);
+    let mut rollback_world = mechanics_world(vec![mechanic("alpha", vec![p1, frozen])], |_, _| {});
+    rollback_world
+        .change_government_power(
+            "AAA",
+            "alpha",
+            "p_frozen",
+            PowerChange::Freeze,
+            start,
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(advance_to(&mut rollback_world, start, 59), day(1450, 3, 1));
+    assert_eq!(
+        rollback_world
+            .power_balance("AAA", "alpha", "p1", day(1450, 3, 1), None)
+            .unwrap()
+            .value_milli,
+        1_000
+    );
+    assert!(
+        !rollback_world
+            .script_state()
+            .country_flags
+            .get("AAA")
+            .is_some_and(|flags| flags.contains("rolled"))
+    );
+    assert!(
+        rollback_world
+            .government_diagnostics()
+            .iter()
+            .any(|entry| entry.code == "mechanic.endpoint_failed")
+    );
+
+    let mut a = mechanic_power("p_a", 2);
+    a.on_max_reached = vec![
+        E::SetCountryFlag("cycle_flag".into()),
+        E::GovernmentPowerChange {
+            mechanic_id: "alpha".into(),
+            power_id: "p_b".into(),
+            change: PowerChange::SetMilli(2_000),
+        },
+    ];
+    a.on_min_reached = vec![E::GovernmentPowerChange {
+        mechanic_id: "alpha".into(),
+        power_id: "p_b".into(),
+        change: PowerChange::SetMilli(0),
+    }];
+    let mut b = mechanic_power("p_b", 2);
+    b.on_max_reached = vec![E::GovernmentPowerChange {
+        mechanic_id: "alpha".into(),
+        power_id: "p_a".into(),
+        change: PowerChange::SetMilli(0),
+    }];
+    b.on_min_reached = vec![E::GovernmentPowerChange {
+        mechanic_id: "alpha".into(),
+        power_id: "p_a".into(),
+        change: PowerChange::SetMilli(2_000),
+    }];
+    let mut cycle_world = mechanics_world(vec![mechanic("alpha", vec![a, b])], |_, _| {});
+    let error = cycle_world
+        .change_government_power(
+            "AAA",
+            "alpha",
+            "p_a",
+            PowerChange::SetMilli(2_000),
+            start,
+            None,
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(error.error_code(), "mechanic.cycle");
+    assert_eq!(
+        cycle_world
+            .power_balance("AAA", "alpha", "p_a", start, None)
+            .unwrap()
+            .value_milli,
+        0
+    );
+    assert_eq!(
+        cycle_world
+            .power_balance("AAA", "alpha", "p_b", start, None)
+            .unwrap()
+            .value_milli,
+        0
+    );
+    assert!(
+        !cycle_world
+            .script_state()
+            .country_flags
+            .get("AAA")
+            .is_some_and(|flags| flags.contains("cycle_flag"))
+    );
+}
+
+#[test]
+fn ruler_change_resets_declared_powers_without_rng_or_endpoints() {
+    let mut reset = mechanic_power("p_reset", 100);
+    reset.base_monthly_growth = Some(1_000_000);
+    reset.reset_on_new_ruler = Some(true);
+    reset.on_min_reached = vec![EffectStmt::SetCountryFlag("reset_edge".into())];
+    let mut keep = mechanic_power("p_keep", 100);
+    keep.reset_on_new_ruler = Some(false);
+    let mut frozen = mechanic_power("p_frozen", 100);
+    frozen.base_monthly_growth = Some(1_000_000);
+    frozen.reset_on_new_ruler = Some(true);
+    let none = mechanic_power("p_none", 100);
+    let mut slow = mechanic_power("p_slow", 100);
+    slow.base_monthly_growth = Some(400);
+    slow.reset_on_new_ruler = Some(true);
+    let date = day(1450, 1, 1);
+    let mut world = mechanics_world_with_court(
+        date,
+        3,
+        vec![mechanic("alpha", vec![reset, keep, frozen, none, slow])],
+        vec![
+            (1, owned_province("AAA", (2, 2, 2), 0)),
+            (2, owned_province("BBB", (1, 1, 1), 0)),
+        ],
+        |_, _| {},
+        |aaa, _| {
+            aaa.monarch = Some(CourtPerson {
+                name: "Same Name".into(),
+                adm: 5,
+                dip: 5,
+                mil: 5,
+                dynasty: Some("Dynasty".into()),
+                birth_date: Some(day(1300, 1, 1)),
+                female: false,
+            });
+            aaa.heir = Some(CourtPerson {
+                name: "Same Name".into(),
+                adm: 3,
+                dip: 3,
+                mil: 3,
+                dynasty: Some("Dynasty".into()),
+                birth_date: Some(day(1420, 1, 1)),
+                female: false,
+            });
+        },
+    );
+    for power in ["p_reset", "p_keep", "p_frozen", "p_none"] {
+        world
+            .change_government_power(
+                "AAA",
+                "alpha",
+                power,
+                PowerChange::SetMilli(5_000),
+                date,
+                None,
+                None,
+            )
+            .unwrap();
+    }
+    world
+        .change_government_power(
+            "AAA",
+            "alpha",
+            "p_frozen",
+            PowerChange::Freeze,
+            date,
+            None,
+            None,
+        )
+        .unwrap();
+    let rng_before = world.monarch_rng_count();
+    let mut sink = EventSink::for_commit();
+    let mut simulation = Simulation::new(date);
+    simulation.advance_days_with_events(&mut world, 31, None, Some(&mut sink));
+    assert_eq!(simulation.clock().date(), day(1450, 2, 1));
+    assert_eq!(world.monarch_rng_count(), rng_before + 1);
+    assert_eq!(
+        world.country("AAA").unwrap().monarch.as_ref().unwrap().name,
+        "Same Name"
+    );
+    let balance = |world: &World, power: &str| {
+        world
+            .power_balance("AAA", "alpha", power, day(1450, 2, 1), None)
+            .unwrap()
+    };
+    let reset_view = balance(&world, "p_reset");
+    assert_eq!(
+        (reset_view.value_milli, reset_view.remainder_micro),
+        (1_000, 0)
+    );
+    assert_eq!(balance(&world, "p_keep").value_milli, 5_000);
+    assert_eq!(balance(&world, "p_none").value_milli, 5_000);
+    let frozen_view = balance(&world, "p_frozen");
+    assert_eq!(frozen_view.value_milli, 0);
+    assert!(frozen_view.frozen);
+    assert!(
+        !world
+            .script_state()
+            .country_flags
+            .get("AAA")
+            .is_some_and(|flags| flags.contains("reset_edge"))
+    );
+    assert!(
+        sink.drain()
+            .any(|event| matches!(event.kind, EventKind::MonarchDied { .. }))
+    );
+
+    let mut slow = mechanic_power("p_slow", 100);
+    slow.base_monthly_growth = Some(400);
+    slow.reset_on_new_ruler = Some(true);
+    let mut remainder_world = mechanics_world(vec![mechanic("alpha", vec![slow])], |_, _| {});
+    assert_eq!(advance_to(&mut remainder_world, date, 31), day(1450, 2, 1));
+    let before = remainder_world
+        .power_balance("AAA", "alpha", "p_slow", day(1450, 2, 1), None)
+        .unwrap();
+    assert_eq!((before.value_milli, before.remainder_micro), (0, 400));
+    let reset = remainder_world
+        .change_government_power(
+            "AAA",
+            "alpha",
+            "p_slow",
+            PowerChange::Reset,
+            day(1450, 2, 1),
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!((reset.new_value_milli, reset.new_remainder_micro), (0, 0));
+}
+
+#[test]
+fn mechanic_modifier_windows_scale_range_reverse_and_stay_read_only() {
+    let mut scaled = mechanic_power("p_scale", 100);
+    scaled.modifiers = vec![
+        power_window(
+            PowerModifierKind::Scaled,
+            0,
+            10_000,
+            vec![(K::MaxAbsolutism, ModifierValue::Flat(Money::from(10)))],
+        ),
+        power_window(
+            PowerModifierKind::ReverseScaled,
+            0,
+            10_000,
+            vec![(K::Diplomats, ModifierValue::Flat(Money::from(8)))],
+        ),
+        power_window(
+            PowerModifierKind::Range,
+            2_000,
+            5_000,
+            vec![(K::FreeLeaderPool, ModifierValue::Flat(Money::from(3)))],
+        ),
+        {
+            let mut window = power_window(
+                PowerModifierKind::Scaled,
+                0,
+                10_000,
+                vec![(K::Merchants, ModifierValue::Flat(Money::from(4)))],
+            );
+            window.extend_beyond_value = Some(false);
+            window
+        },
+    ];
+    let mut reversed = mechanic_power("p_rev", 100);
+    reversed.modifiers = vec![power_window(
+        PowerModifierKind::ReverseScaled,
+        10_000,
+        0,
+        vec![(K::Colonists, ModifierValue::Flat(Money::from(4)))],
+    )];
+    let world = mechanics_world(vec![mechanic("alpha", vec![scaled, reversed])], |_, _| {});
+    let date = day(1450, 1, 1);
+    let entries = |world: &World, key: K| -> Vec<ModifierValue> {
+        world
+            .country_modifier_breakdown("AAA", key)
+            .unwrap()
+            .entries
+            .into_iter()
+            .filter_map(|entry| match entry.source {
+                ModifierSource::GovernmentPower { mechanic_id, .. } if mechanic_id == "alpha" => {
+                    Some(entry.value)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let flat = |world: &World, key: K| -> Option<Money> {
+        let values = entries(world, key);
+        values.into_iter().next().map(|value| match value {
+            ModifierValue::Flat(amount) => amount,
+            ModifierValue::Permille(_) => panic!("expected flat"),
+        })
+    };
+    let mut world = world;
+    world
+        .change_government_power(
+            "AAA",
+            "alpha",
+            "p_scale",
+            PowerChange::SetMilli(3_000),
+            date,
+            None,
+            None,
+        )
+        .unwrap();
+    world
+        .change_government_power(
+            "AAA",
+            "alpha",
+            "p_rev",
+            PowerChange::SetMilli(3_000),
+            date,
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(flat(&world, K::MaxAbsolutism), Some(Money::from(3)));
+    assert_eq!(flat(&world, K::Diplomats), Some(Money::new(56, 1)));
+    assert_eq!(flat(&world, K::FreeLeaderPool), Some(Money::from(3)));
+    assert_eq!(flat(&world, K::Merchants), Some(Money::new(12, 1)));
+    assert_eq!(flat(&world, K::Colonists), Some(Money::new(12, 1)));
+    world
+        .change_government_power(
+            "AAA",
+            "alpha",
+            "p_scale",
+            PowerChange::SetMilli(5_000),
+            date,
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(flat(&world, K::MaxAbsolutism), Some(Money::from(5)));
+    assert_eq!(flat(&world, K::Diplomats), Some(Money::from(4)));
+    assert_eq!(flat(&world, K::FreeLeaderPool), Some(Money::from(3)));
+    world
+        .change_government_power(
+            "AAA",
+            "alpha",
+            "p_scale",
+            PowerChange::SetMilli(2_000),
+            date,
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(flat(&world, K::FreeLeaderPool), Some(Money::from(3)));
+    world
+        .change_government_power(
+            "AAA",
+            "alpha",
+            "p_scale",
+            PowerChange::SetMilli(6_000),
+            date,
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(flat(&world, K::FreeLeaderPool), None);
+    assert_eq!(flat(&world, K::MaxAbsolutism), Some(Money::from(6)));
+    assert_eq!(flat(&world, K::Diplomats), Some(Money::new(32, 1)));
+    world
+        .change_government_power(
+            "AAA",
+            "alpha",
+            "p_scale",
+            PowerChange::SetMilli(15_000),
+            date,
+            None,
+            None,
+        )
+        .unwrap();
+    world
+        .change_government_power(
+            "AAA",
+            "alpha",
+            "p_rev",
+            PowerChange::SetMilli(15_000),
+            date,
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(flat(&world, K::MaxAbsolutism), Some(Money::from(10)));
+    assert_eq!(flat(&world, K::Diplomats), None);
+    assert_eq!(flat(&world, K::Merchants), None);
+    assert_eq!(flat(&world, K::Colonists), Some(Money::from(4)));
+}
+
+#[test]
+fn embracement_cost_uses_calibrated_scaled_mechanic_modifier() {
+    use augustus_core::{InstitutionDef, InstitutionRules};
+
+    let mut modernization = mechanic_power("p_emb", 100);
+    modernization.modifiers = vec![power_window(
+        PowerModifierKind::Scaled,
+        0,
+        100_000,
+        vec![(K::EmbracementCost, ModifierValue::Permille(-500))],
+    )];
+    let start = day(1399, 12, 1);
+    let mut world = mechanics_world_custom(
+        start,
+        3,
+        vec![mechanic("alpha", vec![modernization])],
+        vec![
+            (1, owned_province("AAA", (2, 2, 2), 0)),
+            (2, owned_province("AAA", (2, 1, 1), 0)),
+        ],
+        |_, _| {},
+    );
+    let mut institutions = InstitutionRules::default();
+    institutions.definitions.push(InstitutionDef {
+        id: "feudalism".into(),
+        historical_start_year: 1400,
+        historical_start_province: Some(1),
+        bonus: Vec::new(),
+        history_trigger: T::Always(true),
+        can_start: T::ProvinceId(1),
+        can_embrace: T::Always(true),
+        spread_rules: Vec::new(),
+    });
+    world = world.with_institution_rules(institutions, start);
+    let mut simulation = Simulation::new(start);
+    simulation.advance_days(&mut world, 31, None);
+    assert_eq!(simulation.clock().date(), day(1400, 1, 1));
+    let before = world
+        .quote_embrace_institution("AAA", "feudalism", day(1400, 1, 2))
+        .unwrap();
+    assert_eq!(before, Money::from(10));
+    world
+        .change_government_power(
+            "AAA",
+            "alpha",
+            "p_emb",
+            PowerChange::SetMilli(50_000),
+            day(1400, 1, 2),
+            None,
+            None,
+        )
+        .unwrap();
+    let after = world
+        .quote_embrace_institution("AAA", "feudalism", day(1400, 1, 2))
+        .unwrap();
+    assert_eq!(after, Money::new(75, 1));
+}
+
+#[test]
+fn unverified_mechanic_calibration_blocks_settlement_and_passives() {
+    use augustus_core::{MechanicError, SupportGapCode};
+
+    let mut capped = mechanic_power("p_capped", 100);
+    capped.base_monthly_growth = Some(-300_000);
+    capped.development_scaled_capped_monthly_growth = Some(-250_000);
+    capped.development_scale_cap = Some(1_000_000);
+    let mut bipolar = mechanic_power("p_bipolar", 100);
+    bipolar.min = Some(-100_000);
+    bipolar.max = 100_000;
+    bipolar.modifiers = vec![power_window(
+        PowerModifierKind::Scaled,
+        0,
+        100_000,
+        vec![(K::MaxAbsolutism, ModifierValue::Flat(Money::from(1)))],
+    )];
+    let mut uncovered = mechanic_power("p_uncovered", 100);
+    uncovered.base_monthly_growth = Some(1_000_000);
+    let mut world = mechanics_world(
+        vec![mechanic("alpha", vec![capped, bipolar, uncovered])],
+        |catalog, _| {
+            catalog
+                .uncovered_power_modifier_keys
+                .insert("monthly_p_uncovered".into());
+        },
+    );
+    let date = day(1450, 1, 1);
+    let capped_support = world.script_catalog().power_support("alpha", "p_capped");
+    assert!(capped_support.supported);
+    assert!(capped_support.gaps.iter().any(|gap| gap.code
+        == SupportGapCode::UnverifiedDevelopmentScaling
+        && !gap.category.is_blocking()));
+    let bipolar_support = world.script_catalog().power_support("alpha", "p_bipolar");
+    assert!(bipolar_support.supported);
+    assert!(
+        bipolar_support
+            .gaps
+            .iter()
+            .any(|gap| gap.code == SupportGapCode::UnverifiedBipolarWindow
+                && !gap.category.is_blocking())
+    );
+    let uncovered_support = world.script_catalog().power_support("alpha", "p_uncovered");
+    assert!(!uncovered_support.supported);
+    assert_eq!(
+        uncovered_support.first_block,
+        Some(SupportGapCode::UnverifiedSource)
+    );
+    assert!(matches!(
+        world.power_monthly_breakdown("AAA", "alpha", "p_capped", date, None),
+        Err(MechanicError::Unsupported {
+            first: SupportGapCode::UnverifiedDevelopmentScaling,
+            ..
+        })
+    ));
+    assert!(matches!(
+        world.power_monthly_breakdown("AAA", "alpha", "p_bipolar", date, None),
+        Err(MechanicError::Unsupported {
+            first: SupportGapCode::UnverifiedBipolarWindow,
+            ..
+        })
+    ));
+    assert!(matches!(
+        world.power_monthly_breakdown("AAA", "alpha", "p_uncovered", date, None),
+        Err(MechanicError::Unsupported {
+            first: SupportGapCode::UnverifiedSource,
+            ..
+        })
+    ));
+    let entries: Vec<_> = world
+        .country_modifier_breakdown("AAA", K::MaxAbsolutism)
+        .unwrap()
+        .entries
+        .into_iter()
+        .filter(|entry| {
+            matches!(
+                entry.source,
+                ModifierSource::GovernmentPower { ref mechanic_id, .. } if mechanic_id == "alpha"
+            )
+        })
+        .collect();
+    assert!(entries.is_empty());
+    assert_eq!(advance_to(&mut world, date, 31), day(1450, 2, 1));
+    for power in ["p_capped", "p_bipolar", "p_uncovered"] {
+        let error = world
+            .power_balance("AAA", "alpha", power, day(1450, 2, 1), None)
+            .unwrap_err();
+        assert_eq!(error.error_code(), "mechanic.unsupported_effect");
+    }
+    assert!(world.government_diagnostics().is_empty());
+}
+
+#[test]
+fn government_interaction_quotes_report_gates_cost_and_freeze() {
+    use augustus_core::MechanicInteraction;
+    use augustus_core::script::{DecisionDef, EffectStmt as E, WeightSpec};
+
+    let mut power = mechanic_power("p", 100);
+    power.default = Some(0);
+    let interaction = |id: &str, cost: i64, trigger: T| MechanicInteraction {
+        id: id.into(),
+        cost_type: Some("p".into()),
+        cost: Some(cost),
+        cooldown_years: Some(0),
+        cooldown_token: None,
+        cooldown_desc: None,
+        trigger,
+        effect: vec![E::AddStability(1)],
+        ai_chance: None,
+        ai_empty: false,
+        gui: None,
+        icon: None,
+        center: None,
+        unsupported_keys: Vec::new(),
+    };
+    let mut mechanic_def = mechanic("alpha", vec![power]);
+    mechanic_def.interactions = vec![
+        interaction("act_ok", 10_000, T::Always(true)),
+        interaction("act_failed", 10_000, T::Always(false)),
+        interaction("act_expensive", 500_000, T::Always(true)),
+        MechanicInteraction {
+            effect: vec![E::UnsupportedGovernment("lose_reforms".into())],
+            ..interaction("act_bad_effect", 10_000, T::Always(true))
+        },
+    ];
+    let mut beta = mechanic("beta", vec![mechanic_power("p_beta", 1)]);
+    beta.available = T::HasCountryFlag("beta_on".into());
+    beta.interactions = vec![interaction_without_cost("act_beta")];
+    let mut gamma = mechanic("gamma", vec![mechanic_power("p_gamma", 1)]);
+    gamma.available = T::Unsupported;
+    gamma.interactions = vec![interaction_without_cost("act_gamma")];
+    let mut world = mechanics_world(vec![mechanic_def, beta, gamma], |catalog, _| {
+        catalog.decisions.insert(
+            "beta_on".into(),
+            DecisionDef {
+                id: "beta_on".into(),
+                title_key: "beta_on".into(),
+                desc_key: "beta_on".into(),
+                major: false,
+                potential: T::Always(true),
+                allow: T::Always(true),
+                effect: vec![E::SetCountryFlag("beta_on".into())],
+                ai_will_do: WeightSpec::default(),
+            },
+        );
+    });
+    let date = day(1450, 1, 1);
+    world
+        .change_government_power(
+            "AAA",
+            "alpha",
+            "p",
+            PowerChange::SetMilli(50_000),
+            date,
+            None,
+            None,
+        )
+        .unwrap();
+    let ok = world
+        .quote_government_interaction("AAA", "alpha", "act_ok", date, None)
+        .unwrap();
+    assert!(ok.supported);
+    assert_eq!(ok.eligible, Some(true));
+    assert_eq!(ok.block, None);
+    assert_eq!(ok.cost_type.as_deref(), Some("p"));
+    assert_eq!(ok.cost_milli, Some(10_000));
+    assert_eq!(ok.affordable, Some(true));
+    assert_eq!(ok.ready_on, None);
+    assert_eq!(ok.cooldown_years, Some(0));
+    let failed = world
+        .quote_government_interaction("AAA", "alpha", "act_failed", date, None)
+        .unwrap();
+    assert_eq!(
+        failed.block,
+        Some(augustus_core::MechanicBlock::TriggerFailed)
+    );
+    let expensive = world
+        .quote_government_interaction("AAA", "alpha", "act_expensive", date, None)
+        .unwrap();
+    assert_eq!(
+        expensive.block,
+        Some(augustus_core::MechanicBlock::InsufficientPower)
+    );
+    assert_eq!(expensive.affordable, Some(false));
+    world
+        .change_government_power("AAA", "alpha", "p", PowerChange::Freeze, date, None, None)
+        .unwrap();
+    let frozen = world
+        .quote_government_interaction("AAA", "alpha", "act_ok", date, None)
+        .unwrap();
+    assert_eq!(frozen.block, Some(augustus_core::MechanicBlock::Frozen));
+    assert_eq!(frozen.affordable, Some(false));
+    world
+        .change_government_power("AAA", "alpha", "p", PowerChange::Unfreeze, date, None, None)
+        .unwrap();
+    let bad_effect = world
+        .quote_government_interaction("AAA", "alpha", "act_bad_effect", date, None)
+        .unwrap();
+    assert!(!bad_effect.supported);
+    assert_eq!(
+        bad_effect.block,
+        Some(augustus_core::MechanicBlock::UnsupportedEffect)
+    );
+    let unknown = world
+        .quote_government_interaction("AAA", "missing", "act", date, None)
+        .unwrap_err();
+    assert_eq!(unknown.error_code(), "mechanic.unknown_mechanic");
+    let beta_inactive = world
+        .quote_government_interaction("AAA", "beta", "act_beta", date, None)
+        .unwrap();
+    assert_eq!(beta_inactive.eligible, Some(false));
+    assert_eq!(
+        beta_inactive.block,
+        Some(augustus_core::MechanicBlock::Inactive)
+    );
+    world
+        .execute(
+            Command::EnactDecision {
+                country: "AAA".into(),
+                decision_id: "beta_on".into(),
+            },
+            date,
+        )
+        .unwrap();
+    let beta_active = world
+        .quote_government_interaction("AAA", "beta", "act_beta", date, None)
+        .unwrap();
+    assert_eq!(beta_active.eligible, Some(true));
+    assert_eq!(beta_active.block, None);
+    let gamma_quote = world
+        .quote_government_interaction("AAA", "gamma", "act_gamma", date, None)
+        .unwrap();
+    assert_eq!(gamma_quote.eligible, None);
+    assert_eq!(
+        gamma_quote.block,
+        Some(augustus_core::MechanicBlock::UnknownGate)
+    );
+}
+
+fn interaction_without_cost(id: &str) -> augustus_core::MechanicInteraction {
+    augustus_core::MechanicInteraction {
+        id: id.into(),
+        cost_type: None,
+        cost: None,
+        cooldown_years: Some(0),
+        cooldown_token: None,
+        cooldown_desc: None,
+        trigger: T::Always(true),
+        effect: vec![EffectStmt::AddStability(1)],
+        ai_chance: None,
+        ai_empty: false,
+        gui: None,
+        icon: None,
+        center: None,
+        unsupported_keys: Vec::new(),
+    }
+}
+
+#[test]
+fn shared_cooldown_blocks_by_date_and_cleans_up_on_daily_tick() {
+    use augustus_core::{MechanicBlock, MechanicInteraction};
+
+    let mut power = mechanic_power("p", 100);
+    power.default = Some(0);
+    let mut mechanic_def = mechanic("alpha", vec![power]);
+    mechanic_def.interactions = vec![MechanicInteraction {
+        id: "act".into(),
+        cost_type: Some("p".into()),
+        cost: Some(10_000),
+        cooldown_years: Some(5),
+        cooldown_token: Some("shared".into()),
+        cooldown_desc: Some("SHARED".into()),
+        trigger: T::Always(true),
+        effect: vec![EffectStmt::AddStability(1)],
+        ai_chance: None,
+        ai_empty: false,
+        gui: None,
+        icon: None,
+        center: None,
+        unsupported_keys: Vec::new(),
+    }];
+    let mut world = mechanics_world(vec![mechanic_def], |_, _| {}).with_government_cooldown(
+        "AAA",
+        "shared",
+        day(1450, 3, 1),
+    );
+    let start = day(1450, 1, 1);
+    world
+        .change_government_power(
+            "AAA",
+            "alpha",
+            "p",
+            PowerChange::SetMilli(50_000),
+            start,
+            None,
+            None,
+        )
+        .unwrap();
+    world
+        .change_government_power("AAA", "alpha", "p", PowerChange::Freeze, start, None, None)
+        .unwrap();
+    let cooling = world
+        .quote_government_interaction("AAA", "alpha", "act", start, None)
+        .unwrap();
+    assert_eq!(cooling.block, Some(MechanicBlock::Cooldown));
+    assert_eq!(cooling.ready_on, Some(day(1450, 3, 1)));
+    assert_eq!(
+        world.government_cooldown("AAA", "shared", start),
+        Some(day(1450, 3, 1))
+    );
+    assert_eq!(
+        world.government_cooldown("AAA", "shared", day(1450, 3, 1)),
+        None
+    );
+    let ready = world
+        .quote_government_interaction("AAA", "alpha", "act", day(1450, 3, 1), None)
+        .unwrap();
+    assert_eq!(ready.block, Some(MechanicBlock::Frozen));
+    assert_eq!(ready.ready_on, None);
+    let mut simulation = Simulation::new(start);
+    simulation.advance_days(&mut world, 60, None);
+    assert_eq!(simulation.clock().date(), day(1450, 3, 2));
+    assert!(
+        world
+            .government_mechanics("AAA")
+            .unwrap()
+            .cooldown("shared")
+            .is_none()
+    );
+    assert!(
+        world
+            .change_log()
+            .domains
+            .contains(DirtyDomains::GOVERNMENT_MECHANICS)
+    );
+}
+
+#[test]
+fn inactive_mechanic_holds_balance_freeze_cooldown_and_does_not_catch_up() {
+    use augustus_core::script::{DecisionDef, EffectStmt as E, WeightSpec};
+    use augustus_core::{MechanicBlock, MechanicInteraction};
+
+    let mut power = mechanic_power("p", 100);
+    power.base_monthly_growth = Some(1_000_000);
+    power.modifiers = vec![power_window(
+        PowerModifierKind::Scaled,
+        0,
+        100_000,
+        vec![(K::MaxAbsolutism, ModifierValue::Flat(Money::from(2)))],
+    )];
+    let mut mechanic_def = mechanic("beta", vec![power]);
+    mechanic_def.available = T::HasCountryFlag("enabled".into());
+    mechanic_def.interactions = vec![MechanicInteraction {
+        id: "act".into(),
+        cost_type: Some("p".into()),
+        cost: Some(10_000),
+        cooldown_years: Some(5),
+        cooldown_token: Some("beta_token".into()),
+        cooldown_desc: Some("BETA".into()),
+        trigger: T::Always(true),
+        effect: vec![EffectStmt::AddStability(1)],
+        ai_chance: None,
+        ai_empty: false,
+        gui: None,
+        icon: None,
+        center: None,
+        unsupported_keys: Vec::new(),
+    }];
+    let mut world = mechanics_world(vec![mechanic_def], |catalog, _| {
+        for (id, effect) in [
+            ("enable", E::SetCountryFlag("enabled".into())),
+            ("disable", E::ClrCountryFlag("enabled".into())),
+        ] {
+            catalog.decisions.insert(
+                id.into(),
+                DecisionDef {
+                    id: id.into(),
+                    title_key: id.into(),
+                    desc_key: id.into(),
+                    major: false,
+                    potential: T::Always(true),
+                    allow: T::Always(true),
+                    effect: vec![effect],
+                    ai_will_do: WeightSpec::default(),
+                },
+            );
+        }
+    })
+    .with_government_cooldown("AAA", "beta_token", day(1451, 1, 1));
+    let start = day(1450, 1, 1);
+    let toggle = |world: &mut World, decision: &str, date: GameDate| {
+        world
+            .execute(
+                Command::EnactDecision {
+                    country: "AAA".into(),
+                    decision_id: decision.into(),
+                },
+                date,
+            )
+            .unwrap();
+    };
+    let power_shift = |world: &World| {
+        world
+            .country_modifier_breakdown("AAA", K::MaxAbsolutism)
+            .unwrap()
+            .entries
+            .into_iter()
+            .filter(|entry| {
+                matches!(
+                    entry.source,
+                    ModifierSource::GovernmentPower { ref mechanic_id, .. } if mechanic_id == "beta"
+                )
+            })
+            .count()
+    };
+    assert_eq!(
+        world
+            .power_balance("AAA", "beta", "p", start, None)
+            .unwrap_err()
+            .error_code(),
+        "mechanic.inactive"
+    );
+    assert_eq!(
+        world
+            .quote_government_interaction("AAA", "beta", "act", start, None)
+            .unwrap()
+            .block,
+        Some(MechanicBlock::Inactive)
+    );
+    assert_eq!(power_shift(&world), 0);
+    toggle(&mut world, "enable", start);
+    world
+        .change_government_power(
+            "AAA",
+            "beta",
+            "p",
+            PowerChange::SetMilli(5_000),
+            start,
+            None,
+            None,
+        )
+        .unwrap();
+    world
+        .change_government_power("AAA", "beta", "p", PowerChange::Freeze, start, None, None)
+        .unwrap();
+    assert_eq!(power_shift(&world), 1);
+    let cooling = world
+        .quote_government_interaction("AAA", "beta", "act", start, None)
+        .unwrap();
+    assert_eq!(cooling.block, Some(MechanicBlock::Cooldown));
+    assert_eq!(cooling.ready_on, Some(day(1451, 1, 1)));
+    assert_eq!(advance_to(&mut world, start, 31), day(1450, 2, 1));
+    assert_eq!(
+        world
+            .power_balance("AAA", "beta", "p", day(1450, 2, 1), None)
+            .unwrap()
+            .value_milli,
+        5_000
+    );
+    toggle(&mut world, "disable", day(1450, 2, 1));
+    assert_eq!(power_shift(&world), 0);
+    assert_eq!(
+        world
+            .power_balance("AAA", "beta", "p", day(1450, 2, 1), None)
+            .unwrap_err()
+            .error_code(),
+        "mechanic.inactive"
+    );
+    assert_eq!(advance_to(&mut world, day(1450, 2, 1), 59), day(1450, 4, 1));
+    assert_eq!(
+        world
+            .quote_government_interaction("AAA", "beta", "act", day(1450, 4, 1), None)
+            .unwrap()
+            .block,
+        Some(MechanicBlock::Inactive)
+    );
+    toggle(&mut world, "enable", day(1450, 4, 1));
+    assert_eq!(power_shift(&world), 1);
+    let restored = world
+        .power_balance("AAA", "beta", "p", day(1450, 4, 1), None)
+        .unwrap();
+    assert_eq!(restored.value_milli, 5_000);
+    assert!(restored.frozen);
+    let still_cooling = world
+        .quote_government_interaction("AAA", "beta", "act", day(1450, 4, 1), None)
+        .unwrap();
+    assert_eq!(still_cooling.block, Some(MechanicBlock::Cooldown));
+    assert_eq!(still_cooling.ready_on, Some(day(1451, 1, 1)));
+    world
+        .change_government_power(
+            "AAA",
+            "beta",
+            "p",
+            PowerChange::Unfreeze,
+            day(1450, 4, 1),
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(advance_to(&mut world, day(1450, 4, 1), 30), day(1450, 5, 1));
+    assert_eq!(
+        world
+            .power_balance("AAA", "beta", "p", day(1450, 5, 1), None)
+            .unwrap()
+            .value_milli,
+        6_000
+    );
 }

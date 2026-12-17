@@ -4,14 +4,17 @@ mod common;
 use std::collections::BTreeMap;
 
 use augustus_core::{
-    ActiveDisaster, Command, CommandOutcome, Country, DiplomacyState, DirtyDomains,
+    ActiveDisaster, Command, CommandOutcome, Country, CourtPerson, DiplomacyState, DirtyDomains,
     DisasterProgressRule, DisasterState, EventKind, EventSink, GameDate, GovernmentDef,
-    GovernmentHistory, GovernmentPublic, GovernmentRankDef, GovernmentReformBlock, GovernmentRules,
-    ModifierKey as K, ModifierValue, Money, Province, ProvinceKind, ReformDef, ReformTier,
-    Simulation, SubjectKind, World,
+    GovernmentHistory, GovernmentMechanicDef, GovernmentProgressRules, GovernmentPublic,
+    GovernmentRankDef, GovernmentReformBlock, GovernmentRules, MAX_AUTONOMY_MILLI, MechanicPower,
+    ModifierKey as K, ModifierValue, Money, NON_CORE_AUTONOMY_MILLI, PowerChange, Province,
+    ProvinceKind, RebelBehavior, RebelRules, RebelTypeDef, ReformDef, ReformTier, Simulation,
+    SubjectKind, World,
     script::{
-        DecisionDef, EffectStmt as E, Evaluator, EventDef, Factor, Metric, MtthSpec, ScopeContext,
-        ScopeKind, ScopeRef, ScriptCatalog, TriBool, TriggerExpr as T, WeightSpec,
+        DecisionDef, EffectStmt as E, Evaluator, EventDef, EventOptionDef, Factor, Metric,
+        MtthSpec, ScopeContext, ScopeKind, ScopeRef, ScopeTarget, ScriptCatalog, TriBool,
+        TriggerExpr as T, WeightSpec,
     },
 };
 
@@ -828,7 +831,7 @@ fn government_progress_edges_clamp_zero_without_silent_dirty_marks() {
     );
     assert_eq!(sink.drain().count(), 1);
     let mut sink = EventSink::for_commit();
-    world
+    let error = world
         .execute_with_events(
             Command::EnactDecision {
                 country: "AAA".into(),
@@ -837,7 +840,8 @@ fn government_progress_edges_clamp_zero_without_silent_dirty_marks() {
             opening(),
             Some(&mut sink),
         )
-        .unwrap();
+        .unwrap_err();
+    assert_eq!(error.error_code(), "government.unsupported_companion");
     assert_eq!(world.country("AAA").unwrap().reform_progress_milli, 0);
     assert!(
         !world
@@ -1020,4 +1024,952 @@ fn owner_local_pulse_memo_sees_same_day_government_change() {
     assert_eq!(world.has_reform_on_level("AAA", 0), Some(false));
     assert_eq!(world.have_had_reform("AAA", "alpha_reform"), Some(true));
     assert_eq!(world.government_invariant_violations(), Vec::new());
+}
+
+fn script_mechanic_power(id: &str, max_points: i64) -> MechanicPower {
+    MechanicPower {
+        id: id.to_owned(),
+        min: None,
+        max: max_points * 1_000,
+        default: None,
+        base_monthly_growth: None,
+        monarch_power: None,
+        development_scaled_monthly_growth: None,
+        development_scaled_capped_monthly_growth: None,
+        development_scale_cap: None,
+        reset_on_new_ruler: None,
+        increases_with_global: None,
+        is_good: None,
+        modifiers: Vec::new(),
+        on_max_reached: Vec::new(),
+        on_min_reached: Vec::new(),
+        gui: None,
+        show_before_interactions: None,
+        unsupported_keys: Vec::new(),
+    }
+}
+
+fn script_mechanic(id: &str, powers: Vec<MechanicPower>) -> GovernmentMechanicDef {
+    GovernmentMechanicDef {
+        id: id.to_owned(),
+        declared_available: true,
+        available: T::Always(true),
+        unsupported_keys: Vec::new(),
+        powers,
+        interactions: Vec::new(),
+        alert_icon_gfx: None,
+        alert_icon_index: None,
+    }
+}
+
+fn simple_decision(id: &str, effect: Vec<E>) -> DecisionDef {
+    DecisionDef {
+        id: id.into(),
+        title_key: id.into(),
+        desc_key: id.into(),
+        major: false,
+        potential: T::Always(true),
+        allow: T::Always(true),
+        effect,
+        ai_will_do: WeightSpec::default(),
+    }
+}
+
+fn script_mechanics_world(
+    mechanics: Vec<GovernmentMechanicDef>,
+    provinces: Vec<(u32, Province)>,
+    configure: impl FnOnce(&mut ScriptCatalog, &mut GovernmentRules),
+) -> World {
+    let mut rules = GovernmentRules::default();
+    let mut base = journey_reform("base_mech");
+    base.permits.allow_normal_conversion = Some(true);
+    base.flags.basic_reform = Some(true);
+    base.flags.monarchy = Some(true);
+    base.fixed_rank = Some(0);
+    base.government_abilities = mechanics.iter().map(|item| item.id.clone()).collect();
+    rules.reforms.insert("base_mech".into(), base);
+    rules.default_reform = Some("base_mech".into());
+    rules.governments.insert(
+        "monarchy".into(),
+        GovernmentDef {
+            id: "monarchy".into(),
+            basic_reform: Some("base_mech".into()),
+            tiers: Vec::new(),
+            exclusive_groups: Vec::new(),
+            legacy_reforms: Vec::new(),
+            reform_tiers: BTreeMap::new(),
+            ambiguous_reforms: Default::default(),
+            color_rgb: None,
+        },
+    );
+    for item in mechanics {
+        rules.mechanics.insert(item.id.clone(), item);
+    }
+    let mut catalog = ScriptCatalog {
+        government_rules: rules.clone(),
+        ..Default::default()
+    };
+    configure(&mut catalog, &mut rules);
+    catalog.government_rules = rules;
+    let mut aaa = Country::new("AAA");
+    aaa.government = Some(GovernmentPublic {
+        kind: "monarchy".into(),
+        base_rank: 1,
+        slots: Vec::new(),
+        legacy: None,
+    });
+    aaa.capital = Some(1);
+    aaa.monarch = Some(CourtPerson {
+        name: "Old Ruler".into(),
+        adm: 2,
+        dip: 2,
+        mil: 2,
+        dynasty: None,
+        birth_date: Some(GameDate::new(1420, 1, 1).unwrap()),
+        female: false,
+    });
+    let bbb = Country::new("BBB");
+    let ccc = Country::new("CCC");
+    let active: Vec<u32> = provinces.iter().map(|(id, _)| *id).collect();
+    World::new(
+        [aaa, bbb, ccc],
+        provinces.into_iter().collect(),
+        active,
+        [],
+        common::military_rules(),
+        [],
+    )
+    .unwrap()
+    .with_age_rules(common::age_rules(), opening())
+    .with_script_catalog(catalog)
+    .with_government_progress_rules(GovernmentProgressRules {
+        development_scale: 3,
+        ..Default::default()
+    })
+}
+
+fn autonomy_province(owner: &str, autonomy_milli: u32, core: bool) -> Province {
+    let mut province = Province::new(ProvinceKind::Land);
+    province.owner = Some(owner.into());
+    province.controller = Some(owner.into());
+    if core {
+        province.cores.insert(owner.into());
+    }
+    province.development.tax = Some(1);
+    province.development.production = Some(1);
+    province.development.manpower = Some(1);
+    province.local_autonomy_milli = autonomy_milli;
+    province
+}
+
+fn shared_mechanic_world(
+    configure: impl FnOnce(&mut ScriptCatalog, &mut GovernmentRules),
+) -> World {
+    script_mechanics_world(
+        vec![
+            script_mechanic(
+                "alpha",
+                vec![
+                    script_mechanic_power("p", 10),
+                    script_mechanic_power("p2", 10),
+                ],
+            ),
+            script_mechanic("beta", vec![script_mechanic_power("p", 10)]),
+        ],
+        vec![
+            (1, autonomy_province("AAA", 30_000, true)),
+            (2, autonomy_province("AAA", 90_000, false)),
+            (3, autonomy_province("CCC", 0, true)),
+        ],
+        configure,
+    )
+}
+
+#[test]
+fn government_power_triggers_follow_scope_eligibility_and_not_semantics() {
+    let mut world = shared_mechanic_world(|_, _| {});
+    let date = opening();
+    world
+        .change_government_power(
+            "AAA",
+            "alpha",
+            "p",
+            PowerChange::SetMilli(1_500),
+            date,
+            None,
+            None,
+        )
+        .unwrap();
+    let eval = Evaluator::new(&world, date, None);
+    let country = ScopeContext::country("AAA");
+    let threshold = |value| T::HasGovernmentPower {
+        mechanic_id: "alpha".into(),
+        power_id: "p".into(),
+        at_least_milli: value,
+    };
+    assert_eq!(eval.eval_tri(&country, &threshold(1_500)), TriBool::True);
+    assert_eq!(eval.eval_tri(&country, &threshold(1_501)), TriBool::False);
+    assert_eq!(
+        eval.eval_tri(
+            &country,
+            &T::HasGovernmentPower {
+                mechanic_id: "missing".into(),
+                power_id: "p".into(),
+                at_least_milli: 0,
+            }
+        ),
+        TriBool::Unknown
+    );
+    assert_eq!(
+        eval.eval_tri(
+            &country,
+            &T::HasGovernmentPower {
+                mechanic_id: "alpha".into(),
+                power_id: "missing".into(),
+                at_least_milli: 0,
+            }
+        ),
+        TriBool::Unknown
+    );
+    assert_eq!(
+        eval.eval_tri(&country, &T::Not(Box::new(threshold(1_501)))),
+        TriBool::True
+    );
+    assert_eq!(
+        eval.eval_tri(
+            &country,
+            &T::Not(Box::new(T::HasGovernmentPower {
+                mechanic_id: "missing".into(),
+                power_id: "p".into(),
+                at_least_milli: 0,
+            }))
+        ),
+        TriBool::Unknown
+    );
+    let province = ScopeContext::new(ScopeTarget::Province(1));
+    assert_eq!(eval.eval_tri(&province, &threshold(0)), TriBool::Unknown);
+    assert_eq!(
+        eval.eval_tri(&ScopeContext::country("BBB"), &threshold(0)),
+        TriBool::False
+    );
+    assert_eq!(
+        eval.eval_tri(
+            &ScopeContext::country("BBB"),
+            &T::Not(Box::new(threshold(0)))
+        ),
+        TriBool::True
+    );
+    let frozen = |mechanic_id: &str, power_id: &str| T::GovernmentPowerFrozen {
+        mechanic_id: mechanic_id.into(),
+        power_id: power_id.into(),
+    };
+    assert_eq!(
+        eval.eval_tri(&country, &frozen("alpha", "p")),
+        TriBool::False
+    );
+    world
+        .change_government_power("AAA", "alpha", "p", PowerChange::Freeze, date, None, None)
+        .unwrap();
+    let eval = Evaluator::new(&world, date, None);
+    assert_eq!(
+        eval.eval_tri(&country, &frozen("alpha", "p")),
+        TriBool::True
+    );
+    assert_eq!(
+        eval.eval_tri(&country, &T::Not(Box::new(frozen("alpha", "p")))),
+        TriBool::False
+    );
+    assert_eq!(
+        eval.eval_tri(&province, &frozen("alpha", "p")),
+        TriBool::Unknown
+    );
+    let autonomy = |value| T::LocalAutonomyAboveMin(value);
+    let capital = ScopeContext::new(ScopeTarget::Province(1));
+    let non_core = ScopeContext::new(ScopeTarget::Province(2));
+    assert_eq!(eval.eval_tri(&capital, &autonomy(0)), TriBool::True);
+    assert_eq!(eval.eval_tri(&capital, &autonomy(1)), TriBool::False);
+    let above_min = i64::from(90_000) - i64::from(NON_CORE_AUTONOMY_MILLI);
+    assert_eq!(
+        world.province_effective_autonomy_above_min_milli(2),
+        Some(above_min)
+    );
+    assert_eq!(
+        eval.eval_tri(&non_core, &autonomy(above_min)),
+        TriBool::True
+    );
+    assert_eq!(
+        eval.eval_tri(&non_core, &autonomy(above_min + 1)),
+        TriBool::False
+    );
+    assert_eq!(eval.eval_tri(&country, &autonomy(0)), TriBool::Unknown);
+    assert_eq!(
+        eval.eval_tri(&country, &T::Not(Box::new(autonomy(0)))),
+        TriBool::Unknown
+    );
+}
+
+#[test]
+fn government_power_effects_validate_shape_scope_frozen_and_companion_rollback() {
+    let mut world = shared_mechanic_world(|catalog, _| {
+        catalog.decisions.insert(
+            "add_power".into(),
+            simple_decision(
+                "add_power",
+                vec![
+                    E::AddTreasury(-5),
+                    E::GovernmentPowerChange {
+                        mechanic_id: "alpha".into(),
+                        power_id: "p".into(),
+                        change: PowerChange::AddMilli(1_000),
+                    },
+                ],
+            ),
+        );
+        catalog.decisions.insert(
+            "set_power".into(),
+            simple_decision(
+                "set_power",
+                vec![E::GovernmentPowerChange {
+                    mechanic_id: "beta".into(),
+                    power_id: "p".into(),
+                    change: PowerChange::SetMilli(2_000),
+                }],
+            ),
+        );
+        catalog.decisions.insert(
+            "freeze_power".into(),
+            simple_decision(
+                "freeze_power",
+                vec![E::GovernmentPowerChange {
+                    mechanic_id: "alpha".into(),
+                    power_id: "p".into(),
+                    change: PowerChange::Freeze,
+                }],
+            ),
+        );
+        catalog.decisions.insert(
+            "frozen_write".into(),
+            simple_decision(
+                "frozen_write",
+                vec![
+                    E::AddTreasury(-5),
+                    E::SetCountryFlag("before_frozen".into()),
+                    E::GovernmentPowerChange {
+                        mechanic_id: "alpha".into(),
+                        power_id: "p".into(),
+                        change: PowerChange::AddMilli(100),
+                    },
+                ],
+            ),
+        );
+        catalog.decisions.insert(
+            "unknown_power".into(),
+            simple_decision(
+                "unknown_power",
+                vec![E::GovernmentPowerChange {
+                    mechanic_id: "alpha".into(),
+                    power_id: "missing".into(),
+                    change: PowerChange::AddMilli(100),
+                }],
+            ),
+        );
+        catalog.decisions.insert(
+            "companion_after".into(),
+            simple_decision(
+                "companion_after",
+                vec![
+                    E::AddTreasury(-5),
+                    E::SetCountryFlag("companion_after".into()),
+                    E::GovernmentPowerChange {
+                        mechanic_id: "alpha".into(),
+                        power_id: "p".into(),
+                        change: PowerChange::AddMilli(100),
+                    },
+                    E::UnsupportedNamed("some_unknown_effect".into()),
+                ],
+            ),
+        );
+        catalog.decisions.insert(
+            "companion_before".into(),
+            simple_decision(
+                "companion_before",
+                vec![
+                    E::UnsupportedNamed("some_unknown_effect".into()),
+                    E::GovernmentPowerChange {
+                        mechanic_id: "alpha".into(),
+                        power_id: "p".into(),
+                        change: PowerChange::AddMilli(100),
+                    },
+                ],
+            ),
+        );
+        catalog.decisions.insert(
+            "unknown_limit".into(),
+            simple_decision(
+                "unknown_limit",
+                vec![E::If {
+                    branches: vec![(
+                        T::HasGovernmentPower {
+                            mechanic_id: "missing".into(),
+                            power_id: "p".into(),
+                            at_least_milli: 0,
+                        },
+                        vec![E::GovernmentPowerChange {
+                            mechanic_id: "alpha".into(),
+                            power_id: "p".into(),
+                            change: PowerChange::AddMilli(100),
+                        }],
+                    )],
+                    otherwise: vec![E::SetCountryFlag("else_ran".into())],
+                }],
+            ),
+        );
+        catalog.decisions.insert(
+            "known_false_limit".into(),
+            simple_decision(
+                "known_false_limit",
+                vec![E::If {
+                    branches: vec![(
+                        T::Always(false),
+                        vec![E::GovernmentPowerChange {
+                            mechanic_id: "alpha".into(),
+                            power_id: "p".into(),
+                            change: PowerChange::AddMilli(100),
+                        }],
+                    )],
+                    otherwise: vec![E::SetCountryFlag("else_ran".into())],
+                }],
+            ),
+        );
+        catalog.decisions.insert(
+            "wrong_scope".into(),
+            simple_decision(
+                "wrong_scope",
+                vec![
+                    E::AddTreasury(-5),
+                    E::Scope(
+                        ScopeRef::ProvinceId(1),
+                        vec![E::GovernmentPowerChange {
+                            mechanic_id: "alpha".into(),
+                            power_id: "p".into(),
+                            change: PowerChange::AddMilli(100),
+                        }],
+                    ),
+                ],
+            ),
+        );
+        catalog.decisions.insert(
+            "unsupported_alone".into(),
+            simple_decision(
+                "unsupported_alone",
+                vec![E::UnsupportedGovernment("lose_reforms".into())],
+            ),
+        );
+        catalog.decisions.insert(
+            "invalid_marker".into(),
+            simple_decision(
+                "invalid_marker",
+                vec![E::InvalidGovernmentEffect("add_government_power".into())],
+            ),
+        );
+    });
+    let date = opening();
+    let treasury = world.country("AAA").unwrap().finances.treasury();
+    let status = |world: &World, decision: &str| {
+        Evaluator::new(world, date, None)
+            .decision_status("AAA", &world.script_catalog().decisions[decision])
+    };
+    assert_eq!(status(&world, "add_power"), (true, true));
+    assert!(!status(&world, "unknown_power").1);
+    assert!(!status(&world, "unsupported_alone").1);
+    assert!(!status(&world, "invalid_marker").1);
+    world
+        .execute(
+            Command::EnactDecision {
+                country: "AAA".into(),
+                decision_id: "add_power".into(),
+            },
+            date,
+        )
+        .unwrap();
+    assert_eq!(
+        world
+            .power_balance("AAA", "alpha", "p", date, None)
+            .unwrap()
+            .value_milli,
+        1_000
+    );
+    assert_eq!(
+        world.country("AAA").unwrap().finances.treasury(),
+        treasury - Money::new(5, 3)
+    );
+    world
+        .execute(
+            Command::EnactDecision {
+                country: "AAA".into(),
+                decision_id: "set_power".into(),
+            },
+            date,
+        )
+        .unwrap();
+    assert_eq!(
+        world
+            .power_balance("AAA", "beta", "p", date, None)
+            .unwrap()
+            .value_milli,
+        2_000
+    );
+    world
+        .execute(
+            Command::EnactDecision {
+                country: "AAA".into(),
+                decision_id: "freeze_power".into(),
+            },
+            date,
+        )
+        .unwrap();
+    assert!(
+        world
+            .power_balance("AAA", "alpha", "p", date, None)
+            .unwrap()
+            .frozen
+    );
+    for (decision, code) in [
+        ("frozen_write", "mechanic.frozen"),
+        ("unknown_power", "mechanic.unknown_power"),
+        ("companion_after", "government.unsupported_companion"),
+        ("companion_before", "government.unsupported_companion"),
+        ("unknown_limit", "mechanic.unsupported_trigger"),
+        ("wrong_scope", "mechanic.invalid_scope"),
+        ("unsupported_alone", "government.unsupported_companion"),
+        ("invalid_marker", "government.invalid_effect"),
+    ] {
+        let error = world
+            .execute(
+                Command::EnactDecision {
+                    country: "AAA".into(),
+                    decision_id: decision.into(),
+                },
+                date,
+            )
+            .unwrap_err();
+        assert_eq!(error.error_code(), code, "{decision}");
+        assert_eq!(
+            world.country("AAA").unwrap().finances.treasury(),
+            treasury - Money::new(5, 3),
+            "{decision}"
+        );
+        assert!(
+            !world
+                .script_state()
+                .country_flags
+                .get("AAA")
+                .is_some_and(|flags| flags.contains("before_frozen")
+                    || flags.contains("else_ran")
+                    || flags.contains("companion_after")),
+            "{decision}"
+        );
+    }
+    assert_eq!(
+        world
+            .power_balance("AAA", "alpha", "p", date, None)
+            .unwrap()
+            .value_milli,
+        1_000
+    );
+    world
+        .execute(
+            Command::EnactDecision {
+                country: "AAA".into(),
+                decision_id: "known_false_limit".into(),
+            },
+            date,
+        )
+        .unwrap();
+    assert!(
+        world
+            .script_state()
+            .country_flags
+            .get("AAA")
+            .is_some_and(|flags| flags.contains("else_ran"))
+    );
+}
+
+#[test]
+fn silent_autonomy_effect_changes_only_owned_non_capital_raw_values() {
+    let mut world = shared_mechanic_world(|catalog, _| {
+        catalog.decisions.insert(
+            "drop_autonomy".into(),
+            simple_decision(
+                "drop_autonomy",
+                vec![E::Scope(
+                    ScopeRef::ProvinceId(2),
+                    vec![E::AddLocalAutonomyNoAuthorityEffect(-5_000)],
+                )],
+            ),
+        );
+        catalog.decisions.insert(
+            "capital_autonomy".into(),
+            simple_decision(
+                "capital_autonomy",
+                vec![E::Scope(
+                    ScopeRef::ProvinceId(1),
+                    vec![E::AddLocalAutonomyNoAuthorityEffect(-5_000)],
+                )],
+            ),
+        );
+        catalog.decisions.insert(
+            "wrong_scope_autonomy".into(),
+            simple_decision(
+                "wrong_scope_autonomy",
+                vec![E::AddLocalAutonomyNoAuthorityEffect(-5_000)],
+            ),
+        );
+    });
+    let date = opening();
+    let absolutism = world.country("AAA").unwrap().absolutism_milli;
+    let treasury = world.country("AAA").unwrap().finances.treasury();
+    world
+        .execute(
+            Command::EnactDecision {
+                country: "AAA".into(),
+                decision_id: "drop_autonomy".into(),
+            },
+            date,
+        )
+        .unwrap();
+    let province = world.province(2).unwrap();
+    assert_eq!(province.local_autonomy_milli, 85_000);
+    assert!(province.autonomy_changed_until.is_none());
+    assert_eq!(world.country("AAA").unwrap().absolutism_milli, absolutism);
+    assert_eq!(world.country("AAA").unwrap().finances.treasury(), treasury);
+    assert!(
+        world
+            .change_log()
+            .domains
+            .contains(DirtyDomains::PROVINCE_ECO)
+    );
+    world
+        .execute(
+            Command::EnactDecision {
+                country: "AAA".into(),
+                decision_id: "capital_autonomy".into(),
+            },
+            date,
+        )
+        .unwrap();
+    assert_eq!(world.province(1).unwrap().local_autonomy_milli, 0);
+    assert_eq!(world.province(3).unwrap().local_autonomy_milli, 0);
+    let error = world
+        .execute(
+            Command::EnactDecision {
+                country: "AAA".into(),
+                decision_id: "wrong_scope_autonomy".into(),
+            },
+            date,
+        )
+        .unwrap_err();
+    assert_eq!(error.error_code(), "mechanic.invalid_scope");
+    assert!(world.province(2).unwrap().local_autonomy_milli <= MAX_AUTONOMY_MILLI);
+}
+
+fn event_option(trigger: T, effect: Vec<E>) -> EventOptionDef {
+    EventOptionDef {
+        label_key: "option".into(),
+        trigger,
+        ai_chance: WeightSpec::default(),
+        effect,
+    }
+}
+
+fn scheduled_event(
+    id: &str,
+    options: Vec<EventOptionDef>,
+    after: Vec<E>,
+    hidden: bool,
+) -> EventDef {
+    EventDef {
+        id: id.into(),
+        kind: ScopeKind::Country,
+        title_key: id.into(),
+        desc_key: id.into(),
+        picture_key: None,
+        trigger: T::Always(true),
+        mtth: None,
+        is_triggered_only: false,
+        fire_only_once: false,
+        hidden,
+        immediate: Vec::new(),
+        options,
+        after,
+    }
+}
+
+#[test]
+fn event_options_and_decision_masks_withhold_unavailable_government_writes() {
+    let mut world = shared_mechanic_world(|catalog, _| {
+        let bad = || {
+            event_option(
+                T::Always(true),
+                vec![E::UnsupportedGovernment("lose_reforms".into())],
+            )
+        };
+        let good = |flag: &str| event_option(T::Always(true), vec![E::SetCountryFlag(flag.into())]);
+        catalog.events.insert(
+            "ev.withhold".into(),
+            scheduled_event("ev.withhold", vec![bad()], Vec::new(), false),
+        );
+        catalog.events.insert(
+            "ev.mixed".into(),
+            scheduled_event("ev.mixed", vec![bad(), good("picked")], Vec::new(), false),
+        );
+        catalog.events.insert(
+            "ev.after_bad".into(),
+            scheduled_event(
+                "ev.after_bad",
+                vec![good("after_bad_pick")],
+                vec![E::UnsupportedGovernment("lose_reforms".into())],
+                false,
+            ),
+        );
+        catalog.events.insert(
+            "ev.hidden_mixed".into(),
+            scheduled_event(
+                "ev.hidden_mixed",
+                vec![bad(), good("auto_picked")],
+                Vec::new(),
+                true,
+            ),
+        );
+        for (decision, event) in [
+            ("fire_withhold", "ev.withhold"),
+            ("fire_mixed", "ev.mixed"),
+            ("fire_after_bad", "ev.after_bad"),
+            ("fire_hidden_mixed", "ev.hidden_mixed"),
+        ] {
+            catalog.decisions.insert(
+                decision.into(),
+                simple_decision(
+                    decision,
+                    vec![E::ScheduleEvent {
+                        kind: ScopeKind::Country,
+                        id: event.into(),
+                        days: 0,
+                        random: 0,
+                    }],
+                ),
+            );
+        }
+    });
+    let date = opening();
+    let mut simulation = Simulation::new(date);
+    let fire = |world: &mut World, simulation: &mut Simulation, decision: &str| {
+        world
+            .execute(
+                Command::EnactDecision {
+                    country: "AAA".into(),
+                    decision_id: decision.into(),
+                },
+                simulation.clock().date(),
+            )
+            .unwrap();
+        simulation.advance_days(world, 1, None);
+    };
+    fire(&mut world, &mut simulation, "fire_withhold");
+    assert!(world.script_state().pending_events.is_empty());
+    assert!(
+        world
+            .government_diagnostics()
+            .iter()
+            .any(|entry| entry.code == "mechanic.option_unsupported")
+    );
+    fire(&mut world, &mut simulation, "fire_mixed");
+    let pending = world
+        .script_state()
+        .pending_events
+        .iter()
+        .find(|pending| pending.event_id == "ev.mixed")
+        .expect("mixed event pending")
+        .clone();
+    let legal = Evaluator::new(&world, simulation.clock().date(), None).legal_options(&pending);
+    assert_eq!(legal, vec![1]);
+    let wrong = world
+        .execute(
+            Command::ResolveEventOption {
+                country: "AAA".into(),
+                instance_id: pending.instance_id,
+                option_index: 0,
+            },
+            simulation.clock().date(),
+        )
+        .unwrap_err();
+    assert_eq!(wrong.error_code(), "script.invalid_option");
+    world
+        .execute(
+            Command::ResolveEventOption {
+                country: "AAA".into(),
+                instance_id: pending.instance_id,
+                option_index: 1,
+            },
+            simulation.clock().date(),
+        )
+        .unwrap();
+    assert!(
+        world
+            .script_state()
+            .country_flags
+            .get("AAA")
+            .is_some_and(|flags| flags.contains("picked"))
+    );
+    fire(&mut world, &mut simulation, "fire_after_bad");
+    assert!(
+        !world
+            .script_state()
+            .pending_events
+            .iter()
+            .any(|pending| pending.event_id == "ev.after_bad")
+    );
+    assert!(
+        !world
+            .script_state()
+            .country_flags
+            .get("AAA")
+            .is_some_and(|flags| flags.contains("after_bad_pick"))
+    );
+    fire(&mut world, &mut simulation, "fire_hidden_mixed");
+    assert!(
+        !world
+            .script_state()
+            .pending_events
+            .iter()
+            .any(|pending| pending.event_id == "ev.hidden_mixed")
+    );
+    assert!(
+        world
+            .script_state()
+            .country_flags
+            .get("AAA")
+            .is_some_and(|flags| flags.contains("auto_picked"))
+    );
+}
+
+#[test]
+fn pretender_enforcement_resets_declared_powers_without_monarch_rng() {
+    let mut reset = script_mechanic_power("p_reset", 100);
+    reset.reset_on_new_ruler = Some(true);
+    let keep = script_mechanic_power("p_keep", 100);
+    let mut explicit_keep = script_mechanic_power("p_keep_explicit", 100);
+    explicit_keep.reset_on_new_ruler = Some(false);
+    let mut world = script_mechanics_world(
+        vec![script_mechanic("alpha", vec![reset, keep, explicit_keep])],
+        vec![(1, autonomy_province("AAA", 0, true))],
+        |catalog, _| {
+            catalog.decisions.insert(
+                "spawn_pretender".into(),
+                simple_decision(
+                    "spawn_pretender",
+                    vec![E::SpawnRebels {
+                        kind: "pretender_rebels".into(),
+                        size: Money::ONE,
+                        friend: None,
+                        leader: Some("Pretender Name".into()),
+                        religion: None,
+                        culture: None,
+                        win: false,
+                        separatists_target: None,
+                    }],
+                ),
+            );
+        },
+    );
+    let date = opening();
+    for (power, value) in [
+        ("p_reset", 5_000),
+        ("p_keep", 3_000),
+        ("p_keep_explicit", 4_000),
+    ] {
+        world
+            .change_government_power(
+                "AAA",
+                "alpha",
+                power,
+                PowerChange::SetMilli(value),
+                date,
+                None,
+                None,
+            )
+            .unwrap();
+    }
+    let mut rules = RebelRules::default();
+    rules.types.insert(
+        "pretender_rebels".into(),
+        RebelTypeDef {
+            id: "pretender_rebels".into(),
+            behavior: RebelBehavior::Pretender,
+            religion: None,
+            morale_permille: 1_000,
+            infantry_pct: 50,
+            cavalry_pct: 50,
+            artillery_pct: 0,
+            general: true,
+            resilient: true,
+            can_negotiate: true,
+            defect_delay_months: 0,
+            spawn_weight: WeightSpec::default(),
+            siege_won_effects: Vec::new(),
+            demands_enforced_effects: Vec::new(),
+        },
+    );
+    world = world.with_rebel_rules(rules);
+    world
+        .execute(
+            Command::EnactDecision {
+                country: "AAA".into(),
+                decision_id: "spawn_pretender".into(),
+            },
+            date,
+        )
+        .unwrap();
+    let faction = *world
+        .rebels()
+        .factions
+        .keys()
+        .next()
+        .expect("pretender faction spawned");
+    let rng_before = world.monarch_rng_count();
+    world
+        .execute(
+            Command::AcceptRebelDemands {
+                country: "AAA".into(),
+                faction_id: faction,
+            },
+            date,
+        )
+        .unwrap();
+    assert_eq!(
+        world.country("AAA").unwrap().monarch.as_ref().unwrap().name,
+        "Pretender Name"
+    );
+    assert_eq!(world.monarch_rng_count(), rng_before);
+    assert_eq!(
+        world
+            .power_balance("AAA", "alpha", "p_reset", date, None)
+            .unwrap()
+            .value_milli,
+        0
+    );
+    assert_eq!(
+        world
+            .power_balance("AAA", "alpha", "p_keep", date, None)
+            .unwrap()
+            .value_milli,
+        3_000
+    );
+    assert_eq!(
+        world
+            .power_balance("AAA", "alpha", "p_keep_explicit", date, None)
+            .unwrap()
+            .value_milli,
+        4_000
+    );
 }

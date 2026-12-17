@@ -71,25 +71,192 @@ pub(crate) fn compile_with_macros(
             event_modifiers::compile(c, f, &mut catalog, &government_rules);
         },
     );
+    let referenced_static = referenced_static_modifiers(&government_rules);
+    let mut static_compiled: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     declarations(
         stack,
         "common/static_modifiers",
         macros,
         diagnostics,
         |c, f| {
-            if matches!(
-                f.key.as_str(),
-                "non_accepted_culture" | "same_culture_group"
-            ) {
-                event_modifiers::compile(c, f, &mut catalog, &government_rules);
+            let name = f.key.as_str();
+            if !matches!(name, "non_accepted_culture" | "same_culture_group")
+                && !referenced_static.contains(name)
+            {
+                return;
             }
+            if !static_compiled.contains(name) && catalog.modifiers.contains_key(name) {
+                catalog.ambiguous_modifiers.insert(name.to_owned());
+                c.diagnostics.push(ScriptDiagnostic::InvalidValue {
+                    path: c.path.clone(),
+                    key: name.to_owned(),
+                    value: "ambiguous_cross_directory_modifier".into(),
+                });
+                return;
+            }
+            event_modifiers::compile(c, f, &mut catalog, &government_rules);
+            static_compiled.insert(name.to_owned());
         },
     );
+    catalog.uncovered_power_modifier_keys =
+        scan_uncovered_power_modifier_keys(stack, &government_rules, &static_compiled);
     catalog.government_rules = government_rules;
     catalog.government_report = government_report;
     catalog.enabled_dlcs = dlcs;
     custom_gui::assign_province_scopes(stack, &mut catalog);
     catalog
+}
+
+fn collect_effect_modifier_names(
+    effects: &[augustus_core::script::EffectStmt],
+    out: &mut std::collections::BTreeSet<String>,
+) {
+    use augustus_core::script::EffectStmt::*;
+    for effect in effects {
+        match effect {
+            AddModifier { id, .. } | RemoveModifier(id) => {
+                out.insert(id.clone());
+            }
+            Scope(_, body) => collect_effect_modifier_names(body, out),
+            If {
+                branches,
+                otherwise,
+            } => {
+                for (_, body) in branches {
+                    collect_effect_modifier_names(body, out);
+                }
+                collect_effect_modifier_names(otherwise, out);
+            }
+            Random { body, .. }
+            | GeoEffect { body, .. }
+            | EveryProvince { body, .. }
+            | EveryOwnedProvince { body, .. }
+            | RandomOwnedProvince { body, .. }
+            | EveryCountry { body, .. }
+            | RandomCountry { body, .. }
+            | EveryNeighborCountry { body, .. }
+            | EveryNeighborProvince { body, .. }
+            | EverySubjectCountry { body, .. }
+            | EveryElector { body, .. } => collect_effect_modifier_names(body, out),
+            RandomList(items) => {
+                for (_, body) in items {
+                    collect_effect_modifier_names(body, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+pub(crate) fn referenced_static_modifiers(
+    rules: &augustus_core::GovernmentRules,
+) -> std::collections::BTreeSet<String> {
+    let mut names = std::collections::BTreeSet::new();
+    for mechanic in rules.mechanics.values() {
+        for interaction in &mechanic.interactions {
+            collect_effect_modifier_names(&interaction.effect, &mut names);
+        }
+        for power in &mechanic.powers {
+            collect_effect_modifier_names(&power.on_max_reached, &mut names);
+            collect_effect_modifier_names(&power.on_min_reached, &mut names);
+        }
+    }
+    for reform in rules.reforms.values() {
+        collect_effect_modifier_names(&reform.effect, &mut names);
+        collect_effect_modifier_names(&reform.removed_effect, &mut names);
+        collect_effect_modifier_names(&reform.post_removed_effect, &mut names);
+    }
+    names
+}
+
+fn collect_generated_key_values(
+    fields: &[Field],
+    generated: &std::collections::BTreeMap<String, ()>,
+    found: &mut std::collections::BTreeSet<String>,
+) {
+    for field in fields {
+        if generated.contains_key(&field.key) {
+            let nonzero = match field.value.as_deref() {
+                Some(raw) => raw
+                    .parse::<augustus_core::Money>()
+                    .map_or(true, |value| !value.is_zero()),
+                None => true,
+            };
+            if nonzero {
+                found.insert(field.key.clone());
+            }
+        }
+        collect_generated_key_values(&field.fields, generated, found);
+    }
+}
+
+fn scan_uncovered_power_modifier_keys(
+    stack: &ContentStack,
+    rules: &augustus_core::GovernmentRules,
+    static_compiled: &std::collections::BTreeSet<String>,
+) -> std::collections::BTreeSet<String> {
+    let mut generated = std::collections::BTreeMap::new();
+    for (power_id, occurrences) in rules.power_occurrences() {
+        if occurrences.len() != 1 {
+            continue;
+        }
+        generated.insert(format!("monthly_{power_id}"), ());
+        generated.insert(format!("{power_id}_gain_modifier"), ());
+    }
+    let mut uncovered = std::collections::BTreeSet::new();
+    if generated.is_empty() {
+        return uncovered;
+    }
+    let Ok(paths) = stack.list_files("common", "txt", true) else {
+        return uncovered;
+    };
+    const MODELED: [&str; 4] = [
+        "common/event_modifiers/",
+        "common/government_mechanics/",
+        "common/government_reforms/",
+        "common/government_ranks/",
+    ];
+    for path in paths {
+        let virtual_path = path.to_string_lossy().replace('\\', "/");
+        if MODELED
+            .iter()
+            .any(|prefix| virtual_path.starts_with(prefix))
+        {
+            continue;
+        }
+        let Ok(file) = stack.read(&path) else {
+            continue;
+        };
+        let has_monthly = file
+            .bytes
+            .windows(b"monthly_".len())
+            .any(|window| window == b"monthly_");
+        let has_gain = file
+            .bytes
+            .windows(b"_gain_modifier".len())
+            .any(|window| window == b"_gain_modifier");
+        if !has_monthly && !has_gain {
+            continue;
+        }
+        let Ok(tape) = parse(&file) else {
+            continue;
+        };
+        let Ok(fields) = Field::read(tape.eu4_reader(), 0) else {
+            continue;
+        };
+        if virtual_path.starts_with("common/static_modifiers/") {
+            for field in &fields {
+                let mut found = std::collections::BTreeSet::new();
+                collect_generated_key_values(&field.fields, &generated, &mut found);
+                if !static_compiled.contains(&field.key) {
+                    uncovered.extend(found);
+                }
+            }
+        } else {
+            collect_generated_key_values(&fields, &generated, &mut uncovered);
+        }
+    }
+    uncovered
 }
 
 pub(crate) fn enabled_dlcs(
@@ -215,6 +382,7 @@ impl Compiler<'_> {
         }
         (parsed, unsupported)
     }
+    #[allow(clippy::type_complexity)]
     pub(crate) fn modifiers_with_power_values(
         &mut self,
         block: &Field,
@@ -223,10 +391,12 @@ impl Compiler<'_> {
         Vec<(augustus_core::ModifierKey, augustus_core::ModifierValue)>,
         Vec<augustus_core::PowerModifierValue>,
         Vec<String>,
+        Vec<String>,
     ) {
         let mut parsed = Vec::new();
         let mut power_values = Vec::new();
         let mut unsupported = Vec::new();
+        let mut invalid = Vec::new();
         for f in &block.fields {
             if f.key == "num_of_age_rewards" {
                 continue;
@@ -234,6 +404,7 @@ impl Compiler<'_> {
             if f.op != Operator::Equal {
                 self.invalid(f);
                 unsupported.push(f.key.clone());
+                invalid.push(f.key.clone());
                 continue;
             }
             if let Some(generated) = rules.resolve_generated_power_key(&f.key) {
@@ -247,6 +418,7 @@ impl Compiler<'_> {
                     None => {
                         self.invalid(f);
                         unsupported.push(f.key.clone());
+                        invalid.push(f.key.clone());
                     }
                 }
                 continue;
@@ -260,12 +432,13 @@ impl Compiler<'_> {
             } else if event_modifiers::parse_modifier_key(&f.key).is_some() {
                 self.invalid(f);
                 unsupported.push(f.key.clone());
+                invalid.push(f.key.clone());
             } else {
                 self.unknown(f);
                 unsupported.push(f.key.clone());
             }
         }
-        (parsed, power_values, unsupported)
+        (parsed, power_values, unsupported, invalid)
     }
     fn effect_block(&mut self, f: &Field, key: &str) -> Vec<augustus_core::script::EffectStmt> {
         f.get(key).map(|b| self.effects(b, &[])).unwrap_or_default()

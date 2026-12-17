@@ -159,7 +159,7 @@ pub(crate) fn compile(
                 });
                 return;
             }
-            let (modifiers, power_values, unsupported_modifiers) =
+            let (modifiers, power_values, unsupported_modifiers, _) =
                 c.modifiers_with_power_values(f, &rules);
             parsed_ranks.push(GovernmentRankDef {
                 rank,
@@ -778,7 +778,7 @@ fn parse_modifiers(
         c.invalid(field);
         return;
     }
-    let (values, power_values, raw) = c.modifiers_with_power_values(field, rules);
+    let (values, power_values, raw, _) = c.modifiers_with_power_values(field, rules);
     out.extend(values);
     power_out.extend(power_values);
     unsupported.extend(raw);
