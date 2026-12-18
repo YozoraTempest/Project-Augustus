@@ -166,6 +166,8 @@ impl TriggerExpr {
                 x.support_for(want)
                     .min(if want { Partial } else { Blocked })
             }
+            // 政策引用是否有定义由目录审计报告；静态支持分类保持 Clean。
+            HasActivePolicy(_) => Clean,
             _ => Clean,
         }
     }
@@ -692,6 +694,14 @@ impl<'a> Evaluator<'a> {
             HasDisabledEstate(x) => w.has_disabled_estate(tag?, x)?,
             IsRevolutionary => w.is_revolutionary(tag?)?,
             HasParliament => w.has_parliament(tag?)?,
+            HasActivePolicy(id) => {
+                let tag = c.current.country()?;
+                let def = w.script_catalog.policy_rules.definition(id)?;
+                if !policy_definition_executable(def) {
+                    return None;
+                }
+                w.country(tag)?.policies().active().contains_key(id)
+            }
             HasReformOnLevel(level) => w.has_reform_on_level(tag?, *level)?,
             HasGovernmentMechanic(id) => {
                 w.has_government_mechanic_at(tag?, id, self.date, self.humans)?

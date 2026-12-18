@@ -491,55 +491,84 @@ impl GovernmentRules {
         self.mechanics.get(id)
     }
 
-    /// 返回效果树中首个未支持写入或无效政府引用的说明；全部可执行时返回 None。
-    pub fn effect_support_issue(&self, effects: &[EffectStmt]) -> Option<String> {
+    /// 返回效果树中按出现顺序去重后的全部未支持写入、未知条件与无效政府引用说明。
+    ///
+    /// 扫描覆盖嵌套条件、循环限制与随机权重条件；任一同伴缺口都会阻断整项。
+    pub fn effect_support_issues(&self, effects: &[EffectStmt]) -> Vec<String> {
+        let mut issues = Vec::new();
         for effect in effects {
             let mut writes = Vec::new();
             effect.unsupported_writes(&mut writes);
-            if let Some(key) = writes.into_iter().next() {
-                return Some(key);
+            for key in writes {
+                if !issues.contains(&key) {
+                    issues.push(key);
+                }
             }
             let mut refs = Vec::new();
             effect.government_effect_refs(&mut refs);
             for reference in refs {
-                match reference {
+                let issue = match reference {
                     GovernmentEffectRef::AddReform(id)
                     | GovernmentEffectRef::RemoveReform(id)
                     | GovernmentEffectRef::UnlockReform(id) => {
                         if self.reform(&id).is_none() {
-                            return Some(format!("unknown_reform:{id}"));
+                            Some(format!("unknown_reform:{id}"))
+                        } else {
+                            None
                         }
                     }
                     GovernmentEffectRef::ChangeGovernment(kind) => {
                         if kind == "native_sponsor_scope" {
-                            return Some("native_sponsor_scope".into());
-                        }
-                        if self.government(&kind).is_none() {
-                            return Some(format!("unknown_government:{kind}"));
+                            Some("native_sponsor_scope".into())
+                        } else if self.government(&kind).is_none() {
+                            Some(format!("unknown_government:{kind}"))
+                        } else {
+                            None
                         }
                     }
                     GovernmentEffectRef::GovernmentPower {
                         mechanic_id,
                         power_id,
                     } => {
-                        let Some(mechanic) = self.mechanic(&mechanic_id) else {
-                            return Some(format!("unknown_mechanic:{mechanic_id}"));
-                        };
-                        if mechanic.is_ambiguous_power(&power_id) {
-                            return Some(format!("ambiguous_power:{mechanic_id}:{power_id}"));
-                        }
-                        if mechanic.power(&power_id).is_none() {
-                            return Some(format!("unknown_power:{mechanic_id}:{power_id}"));
+                        if let Some(mechanic) = self.mechanic(&mechanic_id) {
+                            if mechanic.is_ambiguous_power(&power_id) {
+                                Some(format!("ambiguous_power:{mechanic_id}:{power_id}"))
+                            } else if mechanic.power(&power_id).is_none() {
+                                Some(format!("unknown_power:{mechanic_id}:{power_id}"))
+                            } else {
+                                None
+                            }
+                        } else {
+                            Some(format!("unknown_mechanic:{mechanic_id}"))
                         }
                     }
+                };
+                if let Some(issue) = issue
+                    && !issues.contains(&issue)
+                {
+                    issues.push(issue);
                 }
             }
         }
-        None
+        issues
+    }
+
+    /// 返回效果树中首个未支持写入或无效政府引用的说明；全部可执行时返回 None。
+    pub fn effect_support_issue(&self, effects: &[EffectStmt]) -> Option<String> {
+        self.effect_support_issues(effects).into_iter().next()
     }
 
     pub fn effects_supported(&self, effects: &[EffectStmt]) -> bool {
         self.effect_support_issue(effects).is_none()
+    }
+
+    /// 效果树是否包含会改变政体、改革或政府机制状态的写入；此类事务后须重查政策门。
+    pub fn effects_require_policy_gate_recheck(&self, effects: &[EffectStmt]) -> bool {
+        effects.iter().any(|effect| {
+            let mut refs = Vec::new();
+            effect.government_effect_refs(&mut refs);
+            !refs.is_empty()
+        })
     }
 
     /// 动态分析一个改革的入退钩子；声明校验后与编译期记录等价。

@@ -5,9 +5,10 @@
 
 use super::{DeclaredFlag, GovernmentRules};
 use crate::MonarchPowerKind;
+use crate::PolicyRules;
 use crate::script::{
     EffectStmt, EventDef, FervorSelector, ModifierDef, ScopeKind, ScriptCatalog, TriggerExpr,
-    WeightSpec,
+    WeightSpec, policy_definition_executable,
 };
 use crate::{FaithResourceRules, ModifierKey, ModifierValue};
 use serde::{Deserialize, Serialize};
@@ -378,6 +379,7 @@ struct SupportAnalyzer<'a> {
     ambiguous_modifiers: Option<&'a BTreeSet<String>>,
     uncovered_power_keys: Option<&'a BTreeSet<String>>,
     faith_rules: Option<&'a FaithResourceRules>,
+    policy_rules: Option<&'a PolicyRules>,
     gaps: Vec<SupportGap>,
     keys: BTreeSet<String>,
     event_path: Vec<String>,
@@ -394,6 +396,7 @@ impl<'a> SupportAnalyzer<'a> {
             ambiguous_modifiers: None,
             uncovered_power_keys: None,
             faith_rules: None,
+            policy_rules: None,
             gaps: Vec::new(),
             keys: BTreeSet::new(),
             event_path: Vec::new(),
@@ -409,12 +412,14 @@ impl<'a> SupportAnalyzer<'a> {
         ambiguous_modifiers: &'a BTreeSet<String>,
         uncovered_power_keys: &'a BTreeSet<String>,
         faith_rules: &'a FaithResourceRules,
+        policy_rules: &'a PolicyRules,
     ) -> Self {
         let mut analyzer = Self::new(rules, events);
         analyzer.modifiers = Some(modifiers);
         analyzer.ambiguous_modifiers = Some(ambiguous_modifiers);
         analyzer.uncovered_power_keys = Some(uncovered_power_keys);
         analyzer.faith_rules = Some(faith_rules);
+        analyzer.policy_rules = Some(policy_rules);
         analyzer
     }
 
@@ -532,7 +537,44 @@ impl<'a> SupportAnalyzer<'a> {
                 }
             }
             UsesFaithResource(_) | HasActiveFervor(_) | IsReformationCenter => {}
+            HasActivePolicy(id) => self.check_policy_reference(id, path, category),
             _ => {}
+        }
+    }
+
+    fn check_policy_reference(&mut self, id: &str, path: &str, category: SupportCategory) {
+        let Some(rules) = self.policy_rules else {
+            self.gap(
+                SupportGapCode::UnknownReference,
+                category,
+                path,
+                Some(format!("unknown_policy:{id}")),
+            );
+            return;
+        };
+        if let Some(def) = rules.definition(id) {
+            if !policy_definition_executable(def) {
+                self.gap(
+                    SupportGapCode::UnsupportedTrigger,
+                    category,
+                    path,
+                    Some(format!("policy_unsupported:{id}")),
+                );
+            }
+        } else if rules.disabled.contains_key(id) {
+            self.gap(
+                SupportGapCode::UnsupportedTrigger,
+                category,
+                path,
+                Some(format!("policy_disabled:{id}")),
+            );
+        } else {
+            self.gap(
+                SupportGapCode::UnknownReference,
+                category,
+                path,
+                Some(format!("unknown_policy:{id}")),
+            );
         }
     }
 
@@ -1282,6 +1324,7 @@ struct SupportCatalog<'a> {
     ambiguous_modifiers: &'a BTreeSet<String>,
     uncovered_power_keys: &'a BTreeSet<String>,
     faith_rules: &'a FaithResourceRules,
+    policy_rules: &'a PolicyRules,
 }
 
 fn analyzer_for<'a>(
@@ -1297,6 +1340,7 @@ fn analyzer_for<'a>(
             catalog.ambiguous_modifiers,
             catalog.uncovered_power_keys,
             catalog.faith_rules,
+            catalog.policy_rules,
         ),
         None => SupportAnalyzer::new(rules, events),
     }
@@ -1477,6 +1521,7 @@ impl ScriptCatalog {
             ambiguous_modifiers: &self.ambiguous_modifiers,
             uncovered_power_keys: &self.uncovered_power_modifier_keys,
             faith_rules: &self.faith_rules,
+            policy_rules: &self.policy_rules,
         }
     }
 

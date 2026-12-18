@@ -121,7 +121,7 @@ impl Compiler<'_> {
             let effects = self.nested(x, |c| {
                 if x.op != jomini::text::Operator::Equal {
                     c.invalid(x);
-                    return vec![E::Unsupported];
+                    return vec![E::UnsupportedNamed(x.key.clone())];
                 }
                 if x.key == "if" {
                     let mut branches = vec![(c.limit(x), c.effects(x, &["limit"]))];
@@ -148,7 +148,7 @@ impl Compiler<'_> {
                     "hidden_effect" | "custom_tooltip" | "effect" => c.effects(x, &["tooltip"]),
                     _ => vec![c.effect(x).unwrap_or_else(|| {
                         c.invalid(x);
-                        E::Unsupported
+                        E::UnsupportedNamed(x.key.clone())
                     })],
                 }
             });
