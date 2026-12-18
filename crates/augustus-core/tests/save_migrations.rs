@@ -1085,6 +1085,234 @@ fn rejects_corrupt_v11_dynamic_tag_and_orphan_annexation() {
     }
 }
 
+fn stale_morale_world(stability: i8) -> World {
+    use augustus_core::{EconomyRules, ModifierKey, ModifierValue};
+    let mut country = Country::new("AAA");
+    country.stability = stability;
+    let mut economy = EconomyRules::default();
+    economy.positive_stability_modifiers.insert(
+        ModifierKey::LandMoraleModifier,
+        ModifierValue::Permille(100),
+    );
+    realm(country).with_economy_rules(economy)
+}
+
+fn recruit_army_at_full_morale(world: &mut World, simulation: &mut augustus_core::Simulation) {
+    use augustus_core::{
+        Command, Money, UnitKind,
+        debug::{DebugCommand, DebugContext, execute_debug},
+    };
+    let mut player = Some("AAA".to_owned());
+    let mut tainted = false;
+    {
+        let mut context =
+            DebugContext::when_enabled(true, world, simulation, &mut player, &mut tainted).unwrap();
+        execute_debug(
+            &mut context,
+            DebugCommand::AddCash {
+                country: Some("AAA".into()),
+                amount: Money::from(10),
+            },
+        )
+        .unwrap();
+        execute_debug(
+            &mut context,
+            DebugCommand::AddManpower {
+                country: Some("AAA".into()),
+                amount: 1_000,
+            },
+        )
+        .unwrap();
+    }
+    let date = simulation.clock().date();
+    world
+        .execute(
+            Command::StartRecruitment {
+                country: "AAA".into(),
+                province: 1,
+                kind: UnitKind::Infantry,
+            },
+            date,
+        )
+        .unwrap();
+    simulation.advance_days(world, 1, None);
+}
+
+fn stale_morale_save() -> (Vec<u8>, World) {
+    use augustus_core::{
+        SaveEnvelope, SavedGame, Simulation,
+        debug::{DebugCommand, DebugContext, execute_debug},
+    };
+    let mut live = stale_morale_world(3);
+    let mut simulation = Simulation::new(opening());
+    assert_eq!(live.country_morale_milli("AAA"), 2_600);
+    recruit_army_at_full_morale(&mut live, &mut simulation);
+    assert_eq!(
+        live.armies().values().next().unwrap().regiments[0].morale,
+        2_600
+    );
+    // Debug stability changes bypass the monthly clamp, just like a live modifier
+    // drop that leaves the old regiment morale in place.
+    let mut player = Some("AAA".to_owned());
+    let mut tainted = false;
+    {
+        let mut context =
+            DebugContext::when_enabled(true, &mut live, &mut simulation, &mut player, &mut tainted)
+                .unwrap();
+        execute_debug(
+            &mut context,
+            DebugCommand::SetStability {
+                country: Some("AAA".into()),
+                value: 0,
+            },
+        )
+        .unwrap();
+    }
+    assert_eq!(live.country_morale_milli("AAA"), 2_000);
+    assert_eq!(
+        live.armies().values().next().unwrap().regiments[0].morale,
+        2_600
+    );
+    let envelope = SaveEnvelope {
+        schema_version: SAVE_SCHEMA_VERSION,
+        module_id: "test".into(),
+        content_root: "test".into(),
+        debug_tainted: false,
+        opening_date: opening(),
+        game: SavedGame::capture(&live, &simulation, "AAA"),
+    };
+    (
+        SaveCodec::encode_json(&envelope).unwrap(),
+        stale_morale_world(0),
+    )
+}
+
+#[test]
+fn stale_regiment_morale_above_dropped_cap_restores_and_roundtrips() {
+    use augustus_core::{SaveEnvelope, SavedGame};
+
+    let (bytes, content) = stale_morale_save();
+    let decoded = SaveCodec::decode_json(&bytes).unwrap();
+    let mut restored = decoded.game.restore(&content).unwrap();
+    assert_eq!(restored.world.country_morale_milli("AAA"), 2_000);
+    assert_eq!(restored.world.armies()[&1].regiments[0].morale, 2_600);
+    assert_eq!(
+        restored.simulation.clock().date(),
+        opening().checked_add_days(1).unwrap()
+    );
+
+    // A restored save that keeps the live stale morale must re-encode unchanged.
+    let recaptured = SaveEnvelope {
+        schema_version: SAVE_SCHEMA_VERSION,
+        module_id: "test".into(),
+        content_root: "test".into(),
+        debug_tainted: false,
+        opening_date: opening(),
+        game: SavedGame::capture(&restored.world, &restored.simulation, "AAA"),
+    };
+    assert_eq!(SaveCodec::encode_json(&recaptured).unwrap(), bytes);
+
+    // Continue past a monthly morale tick: recovery clamps the stale value to the
+    // current cap, and the resumed save stays deterministic and reloadable.
+    let mut companion = SaveCodec::decode_json(&bytes)
+        .unwrap()
+        .game
+        .restore(&content)
+        .unwrap();
+    restored
+        .simulation
+        .advance_days(&mut restored.world, 40, None);
+    companion
+        .simulation
+        .advance_days(&mut companion.world, 40, None);
+    assert_eq!(restored.world.armies()[&1].regiments[0].morale, 2_000);
+    let snapshot = |game: &augustus_core::RestoredGame| SaveEnvelope {
+        schema_version: SAVE_SCHEMA_VERSION,
+        module_id: "test".into(),
+        content_root: "test".into(),
+        debug_tainted: false,
+        opening_date: opening(),
+        game: SavedGame::capture(&game.world, &game.simulation, "AAA"),
+    };
+    let first = SaveCodec::encode_json(&snapshot(&restored)).unwrap();
+    assert_eq!(
+        first,
+        SaveCodec::encode_json(&snapshot(&companion)).unwrap()
+    );
+    let reloaded = SaveCodec::decode_json(&first)
+        .unwrap()
+        .game
+        .restore(&content);
+    assert!(reloaded.is_ok());
+}
+
+#[test]
+fn invalid_regiment_morale_still_rejected_while_legacy_placeholder_fills_to_cap() {
+    use augustus_core::SaveError;
+
+    let (bytes, content) = stale_morale_save();
+    let save: Value = serde_json::from_slice(&bytes).unwrap();
+    let with_morale = |morale: Value| {
+        let mut bad = save.clone();
+        bad["game"]["military"]["armies"]["1"]["regiments"][0]["morale"] = morale;
+        serde_json::to_vec(&bad).unwrap()
+    };
+
+    // Positive control: the live-legal stale value restores in this same setup.
+    assert!(
+        SaveCodec::decode_json(&bytes)
+            .unwrap()
+            .game
+            .restore(&content)
+            .is_ok()
+    );
+
+    // Negative and wrongly typed morale never decode into the unsigned field.
+    for value in [json!(-1), json!("2600"), json!(2600.5)] {
+        assert!(
+            SaveCodec::decode_json(&with_morale(value.clone())).is_err(),
+            "{value}"
+        );
+    }
+
+    // Values beyond any reachable ceiling are rejected as invalid military state.
+    for value in [json!(1_000_000), json!(u32::MAX - 1)] {
+        let error = match SaveCodec::decode_json(&with_morale(value.clone()))
+            .unwrap()
+            .game
+            .restore(&content)
+        {
+            Err(error) => error,
+            Ok(_) => panic!("{value} must be rejected"),
+        };
+        assert!(
+            matches!(error, SaveError::InvalidMilitary),
+            "{value}: {error:?}"
+        );
+        assert_eq!(error.error_code(), "save.invalid_military");
+    }
+
+    // The legacy sentinel (or missing field) fills with the current cap and is
+    // never persisted as an out-of-range value.
+    let placeholder = SaveCodec::decode_json(&with_morale(json!(u32::MAX)))
+        .unwrap()
+        .game
+        .restore(&content)
+        .unwrap();
+    assert_eq!(placeholder.world.armies()[&1].regiments[0].morale, 2_000);
+    let mut missing = save.clone();
+    missing["game"]["military"]["armies"]["1"]["regiments"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("morale");
+    let filled = SaveCodec::decode_json(&serde_json::to_vec(&missing).unwrap())
+        .unwrap()
+        .game
+        .restore(&content)
+        .unwrap();
+    assert_eq!(filled.world.armies()[&1].regiments[0].morale, 2_000);
+}
+
 mod government_persistence {
     use super::*;
     use augustus_core::{
