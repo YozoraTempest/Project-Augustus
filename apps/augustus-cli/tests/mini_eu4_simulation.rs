@@ -3573,6 +3573,156 @@ impl Drop for McpClient {
     }
 }
 
+fn write_colonial_nation_mod(root: &Path) {
+    let write = |relative: &str, text: &str| {
+        let file = root.join(relative);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    };
+    write(
+        "common/defines/00_colonial_fixture.lua",
+        "NDefines.NCountry.MAX_CROWN_COLONIES = 1\n",
+    );
+    write(
+        "common/colonial_regions/00_colonial_fixture.txt",
+        "valley = {\n    color = { 10 20 30 }\n    provinces = { 1 3 }\n}\n",
+    );
+}
+
+fn initialize_mcp_client(client: &mut McpClient, name: &str) {
+    let initialized = client.request(
+        "initialize",
+        json!({
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": name, "version": "1.0"}
+        }),
+    );
+    assert!(initialized.get("protocolVersion").is_some());
+    client.notify("notifications/initialized", json!({}));
+}
+
+#[test]
+fn session_load_reuses_opening_content_after_dynamic_colonial_nation() {
+    let directory = tempdir().unwrap();
+    write_colonial_nation_mod(&directory.path().join("mod"));
+    let manifest = directory.path().join("overlays.json");
+    fs::write(
+        &manifest,
+        serde_json::to_vec(&json!([{
+            "id": "mod:colonial_reload_fixture",
+            "kind": "mod",
+            "root": "mod",
+            "replace_paths": []
+        }]))
+        .unwrap(),
+    )
+    .unwrap();
+    let base_save = directory.path().join("base.json");
+    let after_save = directory.path().join("after.json");
+    let resumed_save = directory.path().join("resumed.json");
+
+    let mut client = McpClient::spawn();
+    initialize_mcp_client(&mut client, "colonial-reload-test");
+    let start = client.call(
+        "session_start",
+        json!({
+            "mode": "headless",
+            "game_dir": ROOT,
+            "country": "FRA",
+            "overlays": manifest
+        }),
+    );
+    assert_eq!(start["ok"], true, "{start}");
+    let opening = client.call("observe_summary", json!({}));
+    assert_eq!(opening["ok"], true, "{opening}");
+    assert!(
+        opening["data"]["colonial_nations"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let saved_base = client.call("session_save", json!({"path": base_save}));
+    assert_eq!(saved_base["ok"], true, "{saved_base}");
+
+    // Let the monthly colony scan found the first dynamic colonial nation.
+    let advanced = client.call("advance", json!({"days": 60, "stop_on": []}));
+    assert_eq!(advanced["ok"], true, "{advanced}");
+    let after = client.call("observe_summary", json!({}));
+    assert_eq!(after["ok"], true, "{after}");
+    let colonies = after["data"]["colonial_nations"].as_array().unwrap();
+    assert_eq!(colonies.len(), 1, "{after}");
+    assert_eq!(colonies[0]["tag"], "C00");
+    assert_eq!(colonies[0]["parent_tag"], "FRA");
+    assert_eq!(colonies[0]["region"], "valley");
+    let saved_after = client.call("session_save", json!({"path": after_save}));
+    assert_eq!(saved_after["ok"], true, "{saved_after}");
+
+    // The live world now contains the dynamic country; loading either save in
+    // the same session must still use the immutable opening content.
+    let loaded_base = client.call("session_load", json!({"path": base_save}));
+    assert_eq!(loaded_base["ok"], true, "{loaded_base}");
+    let restored_base = client.call("observe_summary", json!({}));
+    assert_eq!(restored_base["ok"], true, "{restored_base}");
+    assert_eq!(
+        restored_base["data"]["session"]["clock"]["date"],
+        "1444.11.11"
+    );
+    assert!(
+        restored_base["data"]["colonial_nations"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        restored_base["data"]["annexations"],
+        opening["data"]["annexations"]
+    );
+    let replayed = client.call("advance", json!({"days": 60, "stop_on": []}));
+    assert_eq!(replayed["ok"], true, "{replayed}");
+    let saved_resumed = client.call("session_save", json!({"path": resumed_save}));
+    assert_eq!(saved_resumed["ok"], true, "{saved_resumed}");
+    assert_eq!(
+        fs::read(&resumed_save).unwrap(),
+        fs::read(&after_save).unwrap(),
+        "resuming the base save must reproduce the same post-formation state"
+    );
+
+    let loaded_after = client.call("session_load", json!({"path": after_save}));
+    assert_eq!(loaded_after["ok"], true, "{loaded_after}");
+    let restored_after = client.call("observe_summary", json!({}));
+    assert_eq!(restored_after["ok"], true, "{restored_after}");
+    assert_eq!(
+        restored_after["data"]["session"]["clock"],
+        after["data"]["session"]["clock"]
+    );
+    assert_eq!(
+        restored_after["data"]["colonial_nations"],
+        after["data"]["colonial_nations"]
+    );
+    let loaded_again = client.call("session_load", json!({"path": base_save}));
+    assert_eq!(loaded_again["ok"], true, "{loaded_again}");
+    let loaded_after_again = client.call("session_load", json!({"path": after_save}));
+    assert_eq!(loaded_after_again["ok"], true, "{loaded_after_again}");
+
+    // A session whose own content lacks the colonial region must still reject
+    // the save as incompatible instead of accepting it.
+    let mut plain = McpClient::spawn();
+    initialize_mcp_client(&mut plain, "plain-content-test");
+    let plain_start = plain.call(
+        "session_start",
+        json!({
+            "mode": "headless",
+            "game_dir": ROOT,
+            "country": "FRA"
+        }),
+    );
+    assert_eq!(plain_start["ok"], true, "{plain_start}");
+    let rejected = plain.call("session_load", json!({"path": after_save}));
+    assert_eq!(rejected["ok"], false, "{rejected}");
+    assert_eq!(rejected["code"], "save.incompatible_content");
+}
+
 #[test]
 fn real_mcp_process_runs_government_mechanics_end_to_end_chain() {
     let directory = tempdir().unwrap();
