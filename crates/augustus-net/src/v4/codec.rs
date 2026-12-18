@@ -2114,11 +2114,26 @@ mod tests {
         let mut r = Reader::new(&dict, &w.bytes);
         assert_eq!(CountryOwnPatch::decode(&mut r).unwrap(), original);
         assert!(r.bytes.is_empty());
+        // 仅信仰行时 own 位图严格为 bit5，不牵连 B 的 bit4。
+        let faith_only = CountryOwnPatch {
+            faith_resources: Some(first.clone()),
+            ..Default::default()
+        };
+        let mut w_only = Writer::new(&dict);
+        faith_only.encode(&mut w_only).unwrap();
+        let only_mask = u32::from_le_bytes(w_only.bytes[..4].try_into().unwrap());
+        assert_eq!(only_mask, 1 << 5);
+        assert_eq!(
+            CountryOwnPatch::decode(&mut Reader::new(&dict, &w_only.bytes)).unwrap(),
+            faith_only
+        );
 
         // 尾随未知位 6 拒绝。
         let mut unknown = w.bytes.clone();
         unknown[..4].copy_from_slice(&(1u32 << 6).to_le_bytes());
         assert!(CountryOwnPatch::decode(&mut Reader::new(&dict, &unknown)).is_err());
+        // bit5 置位但行载荷截断必须拒绝。
+        assert!(CountryOwnPatch::decode(&mut Reader::new(&dict, &w_only.bytes[..5])).is_err());
 
         // 整行替换：清空余额与焦点仍保留修订号，且不保留旧焦点。
         let cleared = faith_state(2, None, &[]);
@@ -2132,6 +2147,57 @@ mod tests {
         );
         assert_eq!(merged.faith_resources, Some(cleared));
         assert_eq!(merged.government_mechanics, original.government_mechanics);
+        // 仅 B 行更新不覆盖信仰行。
+        let mut kept = original.clone();
+        Merge::merge(
+            &mut kept,
+            CountryOwnPatch {
+                government_mechanics: Some(state(6)),
+                ..Default::default()
+            },
+        );
+        assert_eq!(kept.faith_resources, Some(first));
+        assert_eq!(kept.government_mechanics, Some(state(6)));
+    }
+
+    #[test]
+    fn faith_state_record_preserves_signed_and_varint_boundaries() {
+        let dict = faith_dict();
+        for (revision, kind, micro, foci) in [
+            (0, FaithResourceKind::Piety, i64::MIN, &[][..]),
+            (
+                u64::MAX,
+                FaithResourceKind::Karma,
+                i64::MAX,
+                &["fervor_trade"][..],
+            ),
+            (7, FaithResourceKind::Harmony, -1, &[][..]),
+            (7, FaithResourceKind::Fervor, 0, &[][..]),
+            (1, FaithResourceKind::Fervor, 1, &["fervor_stability"][..]),
+        ] {
+            let original = faith_state(revision, Some((kind, micro)), foci);
+            let mut w = Writer::new(&dict);
+            original.encode(&mut w).unwrap();
+            assert_eq!(w.dynamic_names, 0);
+            let decoded = decode_faith_state(&dict, &w.bytes).unwrap();
+            assert_eq!(decoded, original, "{kind:?} {micro} {revision}");
+        }
+        // 变长整数第 10 字节超过 1 视为溢出，不得回绕。
+        let mut overflow = Writer::new(&dict);
+        overflow.bytes.extend([0x80; 9]);
+        overflow.bytes.push(0x02);
+        assert!(decode_faith_state(&dict, &overflow.bytes).is_err());
+        // 负余额 zigzag 边界编码后长度有限且可逆。
+        let min = faith_state(0, Some((FaithResourceKind::Piety, i64::MIN)), &[]);
+        let wire = encode_faith_state(&dict, &min);
+        assert!(wire.len() <= 16);
+        assert_eq!(decode_faith_state(&dict, &wire).unwrap(), min);
+        // 压缩/展开边界拒绝超限与截断输入（与帧载荷共用）。
+        let small = compress(&[1, 2, 3, 4], 64).unwrap();
+        assert_eq!(expand(&small, 64).unwrap(), vec![1, 2, 3, 4]);
+        assert!(compress(&[0; 128], 8).is_err());
+        assert!(expand(&small[..small.len() - 1], 64).is_err());
+        assert!(expand(&small, 2).is_err());
     }
 
     #[test]
@@ -2221,6 +2287,8 @@ mod tests {
         let first = WireDictionary::new(&world).unwrap();
         let second = WireDictionary::new(&world).unwrap();
         assert_eq!(first.names, second.names);
+        let unique: BTreeSet<_> = first.names.iter().collect();
+        assert_eq!(unique.len(), first.names.len());
         for name in ["unused_religion", "unused_focus_a", "unused_focus_b"] {
             assert!(first.index.contains_key(name), "missing {name}");
         }
