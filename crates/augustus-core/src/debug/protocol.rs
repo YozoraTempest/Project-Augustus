@@ -647,6 +647,7 @@ fn modifier_breakdown_value(
                 crate::ModifierSource::FaithResource { .. }
                     | crate::ModifierSource::FervorFocus { .. }
                     | crate::ModifierSource::GovernmentPower { .. }
+                    | crate::ModifierSource::Policy { .. }
             ) {
                 accumulator.push(entry);
             }

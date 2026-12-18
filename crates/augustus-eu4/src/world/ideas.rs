@@ -15,7 +15,7 @@ use crate::{
 };
 use augustus_core::{
     Country, Idea, IdeaEffect, IdeaGroup as PurchasableGroup, IdeaRules, MonarchPowerKind,
-    NationalIdeaRules,
+    NationalIdeaRules, PolicySlotSourceRef, PolicySlotValueIssue,
 };
 
 use super::history::CountryHistory;
@@ -88,6 +88,12 @@ struct IdeaGroup {
     trigger: Cond,
 }
 
+type LoadedIdeas = (
+    BTreeMap<String, NationalIdeas>,
+    IdeaRules,
+    Vec<PolicySlotValueIssue>,
+);
+
 /// 从内容栈读取文化组；理念和动态省名共用同一份对照表。
 pub(super) fn culture_groups(content: &ContentRoot) -> Result<BTreeMap<String, String>, Error> {
     let mut cultures = BTreeMap::new();
@@ -121,16 +127,17 @@ pub(super) fn load(
     countries: &BTreeMap<String, Country>,
     history: &CountryHistory,
     cultures: &BTreeMap<String, String>,
-) -> Result<(BTreeMap<String, NationalIdeas>, IdeaRules), Error> {
+) -> Result<LoadedIdeas, Error> {
     let files = match content.text_files("common/ideas") {
         Ok(files) => files,
         Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
-            return Ok((BTreeMap::new(), IdeaRules::default()));
+            return Ok((BTreeMap::new(), IdeaRules::default(), Vec::new()));
         }
         Err(error) => return Err(error),
     };
     let mut groups = Vec::new();
     let mut rules = IdeaRules::default();
+    let mut raw_slot_issues: BTreeMap<String, Vec<RawSlotIssue>> = BTreeMap::new();
     for path in files {
         let file = content.read(path)?;
         let tape = script::parse(&file)?;
@@ -140,6 +147,12 @@ pub(super) fn load(
             let Ok(object) = value.read_object() else {
                 continue;
             };
+            let mut issues = Vec::new();
+            scan_slot_issues(&file, &object, &mut issues)?;
+            raw_slot_issues.remove(&id);
+            if !issues.is_empty() {
+                raw_slot_issues.insert(id.clone(), issues);
+            }
             if !is_free(&file, &object)? {
                 let branch = match object
                     .fields()
@@ -272,7 +285,149 @@ pub(super) fn load(
             )
         })
         .collect();
-    Ok((assigned, rules))
+    let mut slot_value_issues = Vec::new();
+    for (decl_id, issues) in &raw_slot_issues {
+        if let Some(group) = rules.groups.get(decl_id) {
+            for issue in issues {
+                let source = if issue.block == "bonus" {
+                    PolicySlotSourceRef::IdeaGroupBonus {
+                        group: decl_id.clone(),
+                    }
+                } else if group.ideas.iter().any(|idea| idea.id == issue.block) {
+                    PolicySlotSourceRef::Idea {
+                        group: decl_id.clone(),
+                        idea: issue.block.clone(),
+                    }
+                } else {
+                    continue;
+                };
+                slot_value_issues.push(PolicySlotValueIssue {
+                    source,
+                    key: issue.key,
+                    script_key: issue.script_key.clone(),
+                    raw: issue.raw.clone(),
+                    detail: issue.detail.clone(),
+                });
+            }
+        }
+        for (tag, national) in &rules.national {
+            if national.id != *decl_id {
+                continue;
+            }
+            for issue in issues {
+                let source = match issue.block.as_str() {
+                    "start" => PolicySlotSourceRef::NationalTraditions {
+                        tag: tag.clone(),
+                        pack: decl_id.clone(),
+                    },
+                    "bonus" => PolicySlotSourceRef::NationalAmbition {
+                        tag: tag.clone(),
+                        pack: decl_id.clone(),
+                    },
+                    idea if national.ideas.iter().any(|entry| entry.id == idea) => {
+                        PolicySlotSourceRef::NationalIdea {
+                            tag: tag.clone(),
+                            pack: decl_id.clone(),
+                            idea: idea.to_owned(),
+                        }
+                    }
+                    _ => continue,
+                };
+                slot_value_issues.push(PolicySlotValueIssue {
+                    source,
+                    key: issue.key,
+                    script_key: issue.script_key.clone(),
+                    raw: issue.raw.clone(),
+                    detail: issue.detail.clone(),
+                });
+            }
+        }
+    }
+    slot_value_issues.sort();
+    slot_value_issues.dedup();
+    Ok((assigned, rules, slot_value_issues))
+}
+
+#[derive(Debug, Clone)]
+struct RawSlotIssue {
+    block: String,
+    key: augustus_core::ModifierKey,
+    script_key: String,
+    raw: String,
+    detail: String,
+}
+
+fn scan_slot_issues(
+    file: &ContentFile,
+    object: &jomini::text::ObjectReader<'_, '_, Utf8OrWindows1252>,
+    out: &mut Vec<RawSlotIssue>,
+) -> Result<(), Error> {
+    for (key, operator, value) in object.fields() {
+        let name = key.read_str();
+        if matches!(
+            name.as_ref(),
+            "category" | "free" | "trigger" | "ai_will_do"
+        ) {
+            continue;
+        }
+        if matches!(name.as_ref(), "start" | "bonus") {
+            script::equal(file, operator, &name)?;
+            let block = value
+                .read_object()
+                .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
+            scan_block_slot_issues(file, &name, &block, out)?;
+            continue;
+        }
+        let Ok(block) = value.read_object() else {
+            continue;
+        };
+        scan_block_slot_issues(file, &name, &block, out)?;
+    }
+    Ok(())
+}
+
+fn scan_block_slot_issues(
+    file: &ContentFile,
+    block: &str,
+    object: &jomini::text::ObjectReader<'_, '_, Utf8OrWindows1252>,
+    out: &mut Vec<RawSlotIssue>,
+) -> Result<(), Error> {
+    for (key, operator, value) in object.fields() {
+        let name = key.read_str();
+        let Some((modifier_key, _, _)) = augustus_core::policy_slot_key_info(&name) else {
+            continue;
+        };
+        if value.read_object().is_ok() {
+            out.push(RawSlotIssue {
+                block: block.to_owned(),
+                key: modifier_key,
+                script_key: name.into_owned(),
+                raw: "{object}".to_owned(),
+                detail: "invalid_policy_slot_value".to_owned(),
+            });
+            continue;
+        }
+        script::equal(file, operator, &name)?;
+        let scalar = value
+            .read_scalar()
+            .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
+        let raw = scalar.to_string();
+        if script::parse_modifier_value(&name, &raw).is_none() {
+            let detail = if raw.parse::<augustus_core::Money>().is_ok() {
+                "non_integer_policy_slot"
+            } else {
+                "invalid_policy_slot_value"
+            };
+            out.push(RawSlotIssue {
+                block: block.to_owned(),
+                key: modifier_key,
+                script_key: name.into_owned(),
+                raw,
+                detail: detail.to_owned(),
+            });
+        }
+    }
+    Ok(())
 }
 
 fn section(
@@ -676,4 +831,121 @@ fn text(
     value
         .read_string()
         .map_err(|error| Error::invalid(&file.path, error.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::content::{ContentLayer, ContentStack, LayerKind, MountSource};
+    use crate::world::OpeningWorld;
+    use std::fs;
+
+    #[test]
+    fn bad_slot_source_values_keep_source_diagnostics_for_bound_declarations() {
+        let overlay = tempfile::tempdir().unwrap();
+        let file = overlay.path().join("common/ideas/00_bad_slots.txt");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(
+            &file,
+            r#"bad_group = {
+    category = ADM
+    bonus = { }
+    bad_group_idea = {
+        possible_adm_policy = 0.5
+    }
+}
+ENG_bad_ideas = {
+    start = {
+        free_policy = 0.5
+    }
+    bonus = {
+        possible_policy = yes
+    }
+    bad_note = {
+        free_mil_policy = -1.5
+    }
+    trigger = {
+        tag = ENG
+    }
+    free = yes
+}
+"#,
+        )
+        .unwrap();
+        let base = ContentStack::single_base(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/mini_eu4"
+        ));
+        let mut layers = base.layers().to_vec();
+        layers.push(ContentLayer {
+            id: "mod:bad-policy-slots".into(),
+            kind: LayerKind::Mod,
+            source: MountSource::Directory(overlay.path().into()),
+            replace_paths: vec![],
+        });
+        let opening = OpeningWorld::load_requested(
+            &ContentStack::from_layers(layers),
+            Some("1444.11.11"),
+            None,
+            None,
+        )
+        .unwrap()
+        .0;
+        let world = opening.state();
+        let issues = &world.script_catalog().policy_rules.slot_value_issues;
+        assert_eq!(issues.len(), 4, "{issues:?}");
+        assert!(issues.iter().any(|issue| {
+            issue.source
+                == PolicySlotSourceRef::NationalTraditions {
+                    tag: "ENG".into(),
+                    pack: "ENG_bad_ideas".into(),
+                }
+                && issue.key == augustus_core::ModifierKey::FreePolicy
+                && issue.script_key == "free_policy"
+                && issue.raw == "0.5"
+                && issue.detail == "non_integer_policy_slot"
+        }));
+        assert!(issues.iter().any(|issue| {
+            issue.source
+                == PolicySlotSourceRef::NationalAmbition {
+                    tag: "ENG".into(),
+                    pack: "ENG_bad_ideas".into(),
+                }
+                && issue.key == augustus_core::ModifierKey::PossiblePolicy
+                && issue.raw == "yes"
+        }));
+        assert!(issues.iter().any(|issue| {
+            issue.source
+                == PolicySlotSourceRef::NationalIdea {
+                    tag: "ENG".into(),
+                    pack: "ENG_bad_ideas".into(),
+                    idea: "bad_note".into(),
+                }
+                && issue.key == augustus_core::ModifierKey::FreeMilPolicy
+                && issue.raw == "-1.5"
+        }));
+        assert!(issues.iter().any(|issue| {
+            issue.source
+                == PolicySlotSourceRef::Idea {
+                    group: "bad_group".into(),
+                    idea: "bad_group_idea".into(),
+                }
+                && issue.key == augustus_core::ModifierKey::PossibleAdmPolicy
+                && issue.raw == "0.5"
+        }));
+        assert!(
+            world
+                .idea_rules()
+                .national
+                .get("ENG")
+                .is_some_and(|national| national.id == "ENG_bad_ideas")
+        );
+        assert!(opening.script_diagnostics().iter().any(|diagnostic| {
+            matches!(
+                diagnostic,
+                crate::ScriptDiagnostic::InvalidValue { key, value, .. }
+                    if key == "free_policy" && value == "0.5"
+            )
+        }));
+    }
 }

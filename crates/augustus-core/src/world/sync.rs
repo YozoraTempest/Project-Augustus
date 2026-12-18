@@ -138,6 +138,7 @@ fields!(
     reform_progress_milli: i64,
     government_mechanics: GovernmentMechanicState,
     faith_resources: FaithResourceState,
+    policies: PolicyState,
 );
 
 /// Keyed upserts and tombstones. The baseline contains only upserts.
@@ -1048,6 +1049,7 @@ fn prune_country(c: &mut Country) {
     c.reform_progress_milli = 0;
     c.government_mechanics = GovernmentMechanicState::default();
     c.faith_resources = FaithResourceState::default();
+    c.policies = PolicyState::default();
 }
 
 /// Inputs from the same committed simulation tick. Supply the entire human
@@ -1358,6 +1360,24 @@ fn faith_candidate_world(patch: &AuthoritativeDelta, w: &World, tag: &str) -> Wo
     candidate
 }
 
+fn policy_candidate_world(patch: &AuthoritativeDelta, w: &World, tag: &str) -> World {
+    let mut candidate = faith_candidate_world(patch, w, tag);
+    if let Some(row) = patch.tables.country_modifiers.get(tag) {
+        match row {
+            Some(modifiers) => {
+                candidate
+                    .script_state
+                    .country_modifiers
+                    .insert(tag.to_owned(), modifiers.clone());
+            }
+            None => {
+                candidate.script_state.country_modifiers.remove(tag);
+            }
+        }
+    }
+    candidate
+}
+
 impl AuthoritativeDelta {
     fn validate(&self, w: &World, baseline_states: Option<&[u8]>) -> Result<(), InvalidPatch> {
         let baseline = baseline_states.is_some();
@@ -1542,6 +1562,7 @@ impl AuthoritativeDelta {
                         o.reform_progress_milli.is_some()
                             && o.government_mechanics.is_some()
                             && o.faith_resources.is_some()
+                            && o.policies.is_some()
                     })
                     || self.lists.own_government_history.is_none())
             {
@@ -1650,6 +1671,34 @@ impl AuthoritativeDelta {
                 }
                 None if baseline => return Err(InvalidPatch),
                 None => {}
+            }
+            let previous_policies = if baseline {
+                None
+            } else {
+                w.country(tag).map(Country::policies)
+            };
+            let own_policies = self.own.as_ref().and_then(|own| own.policies.as_ref());
+            let candidate = policy_candidate_world(self, w, tag);
+            match own_policies {
+                Some(state) => {
+                    if let Some(previous) = previous_policies
+                        && (state.revision() < previous.revision()
+                            || (state.revision() == previous.revision() && state != previous))
+                    {
+                        return Err(InvalidPatch);
+                    }
+                    candidate
+                        .validate_policy_state_at(tag, state, self.date)
+                        .map_err(|_| InvalidPatch)?;
+                }
+                None if baseline => return Err(InvalidPatch),
+                None => {
+                    if let Some(previous) = previous_policies {
+                        candidate
+                            .validate_policy_state_at(tag, previous, self.date)
+                            .map_err(|_| InvalidPatch)?;
+                    }
+                }
             }
         }
         for event in &self.events {
@@ -1851,6 +1900,7 @@ impl World {
             c.government = None;
             c.government_mechanics = GovernmentMechanicState::default();
             c.faith_resources = FaithResourceState::default();
+            c.policies = PolicyState::default();
             c.absolutism_milli = 0;
         }
         fresh.government_history.clear();
@@ -1921,6 +1971,7 @@ impl World {
             country.reform_progress_milli = 0;
             country.government_mechanics = GovernmentMechanicState::default();
             country.faith_resources = FaithResourceState::default();
+            country.policies = PolicyState::default();
             country.absolutism_milli = 0;
             self.government_history.remove(name);
             self.ages.countries.remove(name);
@@ -1941,6 +1992,7 @@ impl World {
                     | D::GOVERNMENT
                     | D::GOVERNMENT_MECHANICS
                     | D::FAITH
+                    | D::POLICIES
                     | D::SCRIPT,
                 name,
             );
@@ -1993,6 +2045,9 @@ impl World {
                 }
                 if own.faith_resources.is_some() {
                     log.country(D::FAITH | D::SCRIPT | D::MODIFIERS, tag);
+                }
+                if own.policies.is_some() {
+                    log.country(D::POLICIES | D::SCRIPT | D::MODIFIERS, tag);
                 }
             }
             if p.budget.is_some() {

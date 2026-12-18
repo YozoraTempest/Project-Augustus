@@ -13,9 +13,9 @@ use augustus_core::{
     FaithStaticIncome, FaithSupport, FaithSupportGap, FaithSupportGapCode, FaithSupportScope,
     FaithSupportStatus, FaithSwitchState, FervorFocusChangeReason, FervorFocusDef, FervorFocusStop,
     GameDate, IdeaEffect, IdeaRules, ModifierKey, ModifierSource, ModifierValue, Money,
-    NationalIdeaRules, Province, ProvinceKind, RebelBehavior, RebelRules, RebelTypeDef,
-    ReligionRules, RestoredGame, SAVE_SCHEMA_VERSION, SaveCodec, SaveCodecError, SaveEnvelope,
-    SaveError, SavedGame, Simulation, SimulationEvent, TradeGraph, TradeNode, World,
+    NationalIdeaRules, POLICY_SCHEMA_VERSION, Province, ProvinceKind, RebelBehavior, RebelRules,
+    RebelTypeDef, ReligionRules, RestoredGame, SAVE_SCHEMA_VERSION, SaveCodec, SaveCodecError,
+    SaveEnvelope, SaveError, SavedGame, Simulation, SimulationEvent, TradeGraph, TradeNode, World,
     lockstep::{Host, content_fingerprint},
     script::{DecisionDef, EffectStmt, ModifierDef, ScriptCatalog, TriggerExpr, WeightSpec},
     sync::{
@@ -1100,7 +1100,8 @@ fn v13_save_migrates_to_v14_with_canonical_empty_faith_shells() {
     let simulation = Simulation::new(opening());
     let current = save_json(&world, &simulation);
     assert_eq!(current["schema_version"], json!(SAVE_SCHEMA_VERSION));
-    assert_eq!(SAVE_SCHEMA_VERSION, FAITH_SCHEMA_VERSION);
+    assert_eq!(SAVE_SCHEMA_VERSION, POLICY_SCHEMA_VERSION);
+    assert_eq!(FAITH_SCHEMA_VERSION, POLICY_SCHEMA_VERSION - 1);
     assert!(
         current["game"]["countries"][0]
             .get("faith_resources")
@@ -1110,7 +1111,9 @@ fn v13_save_migrates_to_v14_with_canonical_empty_faith_shells() {
     let mut v13 = current.clone();
     v13["schema_version"] = json!(FAITH_SCHEMA_VERSION - 1);
     for country in v13["game"]["countries"].as_array_mut().unwrap() {
-        country.as_object_mut().unwrap().remove("faith_resources");
+        let country = country.as_object_mut().unwrap();
+        country.remove("faith_resources");
+        country.remove("policies");
     }
     let envelope = decode_save(&v13).unwrap();
     assert_eq!(envelope.schema_version, SAVE_SCHEMA_VERSION);

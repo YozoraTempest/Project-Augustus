@@ -6,11 +6,12 @@ mod binary;
 mod events;
 use super::invalid;
 use augustus_core::{
-    ActiveEstateAgenda, AnnexationProgress, CountryEstateSlot, CountryEstateState, DietAgendaOffer,
-    DynamicCountryKind, DynamicCountryMeta, FaithBalance, FaithResourceKind, FaithResourceState,
-    Fleet, FleetMission, GameDate, GovernmentHistory, GovernmentMechanicState, GovernmentPublic,
-    GrantedPrivilege, HreReformTrack, Money, MonthlyBudget, PowerBalance, ShipCondition, ShipKind,
-    TimedEstateModifier, TimedTask, UnitKind, Voyage, World, sync::*,
+    ActiveEstateAgenda, ActivePolicy, AnnexationProgress, CountryEstateSlot, CountryEstateState,
+    DietAgendaOffer, DynamicCountryKind, DynamicCountryMeta, FaithBalance, FaithResourceKind,
+    FaithResourceState, Fleet, FleetMission, GameDate, GovernmentHistory, GovernmentMechanicState,
+    GovernmentPublic, GrantedPrivilege, HreReformTrack, Money, MonthlyBudget, PolicyState,
+    PowerBalance, ShipCondition, ShipKind, TimedEstateModifier, TimedTask, UnitKind, Voyage, World,
+    sync::*,
 };
 use binary::{Reader, Writer};
 use flate2::{Compression, Decompress, FlushDecompress, Status, write::DeflateEncoder};
@@ -99,6 +100,8 @@ impl WireDictionary {
         }
         extra.extend(script.faith_rules.features.keys());
         extra.extend(script.faith_rules.foci.keys());
+        extra.extend(script.policy_rules.definitions.keys());
+        extra.extend(script.policy_rules.disabled.keys());
         for tag in &names {
             for k in UnitKind::ALL {
                 extra.extend(w.unit_models(tag, k).map(|m| &m.name));
@@ -494,6 +497,62 @@ impl Record for FaithResourceState {
             active_foci.insert(id);
         }
         Ok(Self::new(revision, balance, active_foci))
+    }
+}
+
+/// 政策记录使用规范 varint：拒绝过长编码、截断与 64 位溢出。
+fn read_canonical_var(r: &mut Reader) -> Result<u64> {
+    let mut value = 0u64;
+    for shift in (0..64).step_by(7) {
+        let byte = r.byte()?;
+        if shift == 63 && byte > 1 {
+            return Err(invalid());
+        }
+        value |= u64::from(byte & 127) << shift;
+        if byte < 128 {
+            if shift > 0 && byte == 0 {
+                return Err(invalid());
+            }
+            return Ok(value);
+        }
+    }
+    Err(invalid())
+}
+
+impl Record for PolicyState {
+    fn encode(&self, w: &mut Writer) -> Result<()> {
+        if self.active().len() > MAX_SYNC_COLLECTION {
+            return Err(invalid());
+        }
+        w.var(self.revision());
+        w.var(self.active().len() as u64);
+        for (id, active) in self.active() {
+            w.name(id);
+            write_date(w, active.started_on());
+        }
+        Ok(())
+    }
+
+    fn decode(r: &mut Reader) -> Result<Self> {
+        let revision = read_canonical_var(r)?;
+        let count = usize::try_from(read_canonical_var(r)?).map_err(|_| invalid())?;
+        if count > MAX_SYNC_COLLECTION || count > r.bytes.len() {
+            return Err(invalid());
+        }
+        let mut active = BTreeMap::new();
+        let mut previous: Option<String> = None;
+        for _ in 0..count {
+            let id = r.name()?;
+            if let Some(previous) = &previous
+                && id <= *previous
+            {
+                return Err(invalid());
+            }
+            let started_on = read_date(r)?;
+            previous = Some(id.clone());
+            active.insert(id, ActivePolicy::new(started_on));
+        }
+        Ok(Self::new(revision, active))
     }
 }
 
@@ -1196,6 +1255,9 @@ macro_rules! field_value_write {
     (faith_resources, $w:expr, $v:expr) => {
         $v.encode($w)?
     };
+    (policies, $w:expr, $v:expr) => {
+        $v.encode($w)?
+    };
     ($key:ident, $w:expr, $v:expr) => {
         $w.field($v)?
     };
@@ -1228,6 +1290,9 @@ macro_rules! field_value_read {
     };
     (faith_resources, $r:expr) => {
         FaithResourceState::decode($r)?
+    };
+    (policies, $r:expr) => {
+        PolicyState::decode($r)?
     };
     ($key:ident, $r:expr) => {
         $r.field()?
@@ -1338,7 +1403,8 @@ fields!(CountryOwnPatch,
     2 => manpower,
     3 => reform_progress_milli,
     4 => government_mechanics,
-    5 => faith_resources
+    5 => faith_resources,
+    6 => policies
 );
 
 fields!(ListPatch,
@@ -1684,11 +1750,21 @@ impl Record for AuthoritativeDelta {
         Ok(delta)
     }
 }
+fn validate_policy_dictionary(dict: &WireDictionary, d: &AuthoritativeDelta) -> Result<()> {
+    if let Some(state) = d.own.as_ref().and_then(|own| own.policies.as_ref())
+        && state.active().keys().any(|id| !dict.index.contains_key(id))
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 pub(super) fn raw_delta(
     dict: &WireDictionary,
     d: &AuthoritativeDelta,
     shared: Option<&mut PublicTickDelta>,
 ) -> Result<Vec<u8>> {
+    validate_policy_dictionary(dict, d)?;
     let mut w = Writer::new(dict);
     w.shared = shared;
     d.encode(&mut w)?;
@@ -1698,9 +1774,12 @@ pub fn encode_delta(dict: &WireDictionary, d: &AuthoritativeDelta) -> Result<Vec
     compress(&raw_delta(dict, d, None)?, MAX_FRAME)
 }
 pub fn decode_delta(dict: &WireDictionary, data: &[u8]) -> Result<AuthoritativeDelta> {
-    AuthoritativeDelta::decode(&mut Reader::new(dict, &expand(data, MAX_FRAME)?))
+    let delta = AuthoritativeDelta::decode(&mut Reader::new(dict, &expand(data, MAX_FRAME)?))?;
+    validate_policy_dictionary(dict, &delta)?;
+    Ok(delta)
 }
 pub fn encode_baseline(dict: &WireDictionary, b: &AuthoritativeBaseline) -> Result<Vec<u8>> {
+    validate_policy_dictionary(dict, &b.initial)?;
     let mut w = Writer::new(dict);
     w.bytes.extend((b.states.len() as u32).to_le_bytes());
     for row in b.states.chunks(4) {
@@ -1725,10 +1804,12 @@ pub fn decode_baseline(dict: &WireDictionary, data: &[u8]) -> Result<Authoritati
         .flat_map(|b| (0..4).map(move |i| b >> (2 * i) & 3))
         .take(len)
         .collect();
-    Ok(AuthoritativeBaseline {
+    let baseline = AuthoritativeBaseline {
         states,
         initial: AuthoritativeDelta::decode(&mut r)?,
-    })
+    };
+    validate_policy_dictionary(dict, &baseline.initial)?;
+    Ok(baseline)
 }
 
 #[cfg(test)]
@@ -1984,7 +2065,7 @@ mod tests {
         assert_eq!(decoded, original);
 
         let mut unknown_bit = encoded.clone();
-        unknown_bit[..4].copy_from_slice(&(1u32 << 6).to_le_bytes());
+        unknown_bit[..4].copy_from_slice(&(1u32 << 7).to_le_bytes());
         assert!(CountryOwnPatch::decode(&mut Reader::new(&dict, &unknown_bit)).is_err());
         assert!(CountryOwnPatch::decode(&mut Reader::new(&dict, &encoded[..4])).is_err());
 
@@ -2130,7 +2211,7 @@ mod tests {
 
         // 尾随未知位 6 拒绝。
         let mut unknown = w.bytes.clone();
-        unknown[..4].copy_from_slice(&(1u32 << 6).to_le_bytes());
+        unknown[..4].copy_from_slice(&(1u32 << 7).to_le_bytes());
         assert!(CountryOwnPatch::decode(&mut Reader::new(&dict, &unknown)).is_err());
         // bit5 置位但行载荷截断必须拒绝。
         assert!(CountryOwnPatch::decode(&mut Reader::new(&dict, &w_only.bytes[..5])).is_err());
@@ -2299,5 +2380,295 @@ mod tests {
                 .country_entries()
                 .all(|(_, c)| c.faith_resources().is_empty())
         );
+    }
+
+    fn policy_dict() -> WireDictionary {
+        let names = vec![
+            "FRA".to_owned(),
+            "adm_a".to_owned(),
+            "adm_b".to_owned(),
+            "dip_a".to_owned(),
+        ];
+        let index = names
+            .iter()
+            .enumerate()
+            .map(|(index, name)| (name.clone(), index as u16))
+            .collect();
+        WireDictionary { names, index }
+    }
+
+    fn policy_state(revision: u64, entries: &[(&str, (i16, u8, u8))]) -> PolicyState {
+        PolicyState::new(
+            revision,
+            entries
+                .iter()
+                .map(|(id, (year, month, day))| {
+                    (
+                        (*id).to_owned(),
+                        ActivePolicy::new(GameDate::new(*year, *month, *day).unwrap()),
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    fn encode_policy_state(dict: &WireDictionary, state: &PolicyState) -> Vec<u8> {
+        let mut w = Writer::new(dict);
+        state.encode(&mut w).unwrap();
+        w.bytes
+    }
+
+    fn decode_policy_state(dict: &WireDictionary, bytes: &[u8]) -> Result<PolicyState> {
+        let mut r = Reader::new(dict, bytes);
+        let state = PolicyState::decode(&mut r)?;
+        if !r.bytes.is_empty() {
+            return Err(invalid());
+        }
+        Ok(state)
+    }
+
+    #[test]
+    fn policy_state_record_roundtrips_revisions_and_rejects_corrupt_rows() {
+        let dict = policy_dict();
+        for (revision, entries) in [
+            (0, &[][..]),
+            (7, &[][..]),
+            (u64::MAX, &[("adm_a", (1444, 11, 11))][..]),
+            (
+                300,
+                &[("adm_a", (1444, 11, 11)), ("adm_b", (1450, 1, 1))][..],
+            ),
+            (1, &[("dip_a", (1444, 11, 11))][..]),
+        ] {
+            let original = policy_state(revision, entries);
+            let mut w = Writer::new(&dict);
+            original.encode(&mut w).unwrap();
+            assert_eq!(w.dynamic_names, 0);
+            assert_eq!(
+                decode_policy_state(&dict, &w.bytes).unwrap(),
+                original,
+                "revision {revision}"
+            );
+        }
+
+        let valid = encode_policy_state(&dict, &policy_state(7, &[("adm_a", (1444, 11, 11))]));
+        // 截断、尾随字节、非法计数与越界字典名称。
+        assert!(decode_policy_state(&dict, &valid[..valid.len() - 1]).is_err());
+        let mut trailing = valid.clone();
+        trailing.push(0);
+        assert!(decode_policy_state(&dict, &trailing).is_err());
+        let mut count = Writer::new(&dict);
+        count.var(0);
+        count.var(MAX_SYNC_COLLECTION as u64 + 1);
+        assert!(decode_policy_state(&dict, &count.bytes).is_err());
+        let mut unknown_name = Writer::new(&dict);
+        unknown_name.var(0);
+        unknown_name.var(1);
+        unknown_name.bytes.extend(99u16.to_le_bytes());
+        assert!(decode_policy_state(&dict, &unknown_name.bytes).is_err());
+        let mut bad_date = Writer::new(&dict);
+        bad_date.var(0);
+        bad_date.var(1);
+        bad_date.name("adm_a");
+        bad_date.bytes.extend(1444i16.to_le_bytes());
+        bad_date.bytes.extend([13, 1]);
+        assert!(decode_policy_state(&dict, &bad_date.bytes).is_err());
+        // 非规范 varint（过长编码与第 10 字节溢出）拒绝。
+        assert!(decode_policy_state(&dict, &[0x80, 0x00, 0x00]).is_err());
+        assert!(decode_policy_state(&dict, &[0x00, 0x80, 0x00]).is_err());
+        let mut overflow = vec![0x80; 9];
+        overflow.push(0x02);
+        overflow.extend([0, 0]);
+        assert!(decode_policy_state(&dict, &overflow).is_err());
+        // 重复与乱序 ID 拒绝。
+        let mut duplicate = Writer::new(&dict);
+        duplicate.var(1);
+        duplicate.var(2);
+        for _ in 0..2 {
+            duplicate.name("adm_a");
+            write_date(&mut duplicate, GameDate::new(1444, 11, 11).unwrap());
+        }
+        assert!(decode_policy_state(&dict, &duplicate.bytes).is_err());
+        let mut unsorted = Writer::new(&dict);
+        unsorted.var(1);
+        unsorted.var(2);
+        unsorted.name("adm_b");
+        write_date(&mut unsorted, GameDate::new(1444, 11, 11).unwrap());
+        unsorted.name("adm_a");
+        write_date(&mut unsorted, GameDate::new(1444, 11, 11).unwrap());
+        assert!(decode_policy_state(&dict, &unsorted.bytes).is_err());
+    }
+
+    #[test]
+    fn country_own_patch_uses_bit_six_for_policy_whole_row_replacement() {
+        let dict = policy_dict();
+        let first = policy_state(1, &[("adm_a", (1444, 11, 11))]);
+        let original = CountryOwnPatch {
+            policies: Some(first.clone()),
+            ..Default::default()
+        };
+        let mut w = Writer::new(&dict);
+        original.encode(&mut w).unwrap();
+        let mask = u32::from_le_bytes(w.bytes[..4].try_into().unwrap());
+        assert_eq!(mask, 1 << 6);
+        let encoded = w.bytes;
+        let mut r = Reader::new(&dict, &encoded);
+        assert_eq!(CountryOwnPatch::decode(&mut r).unwrap(), original);
+        assert!(r.bytes.is_empty());
+
+        let mut unknown_bit = encoded.clone();
+        unknown_bit[..4].copy_from_slice(&(1u32 << 7).to_le_bytes());
+        assert!(CountryOwnPatch::decode(&mut Reader::new(&dict, &unknown_bit)).is_err());
+        assert!(CountryOwnPatch::decode(&mut Reader::new(&dict, &encoded[..5])).is_err());
+        assert!(CountryOwnPatch::decode(&mut Reader::new(&dict, &encoded[..4])).is_err());
+
+        // Other private rows do not carry bit 6; null is not a valid row value.
+        let other = CountryOwnPatch {
+            faith_resources: Some(FaithResourceState::default()),
+            ..Default::default()
+        };
+        let mut w_other = Writer::new(&dict);
+        other.encode(&mut w_other).unwrap();
+        assert_eq!(
+            u32::from_le_bytes(w_other.bytes[..4].try_into().unwrap()),
+            1 << 5
+        );
+        assert!(serde_json::from_str::<CountryOwnPatch>(r#"{"policies":null}"#).is_err());
+        let absent: CountryOwnPatch = serde_json::from_str("{}").unwrap();
+        assert!(absent.policies.is_none());
+        let present: CountryOwnPatch = serde_json::from_str(
+            r#"{"policies":{"revision":1,"active":{"adm_a":{"started_on":"1444.11.11"}}}}"#,
+        )
+        .unwrap();
+        assert_eq!(present.policies, Some(first.clone()));
+
+        // Whole-row replacement: clear keeps a new revision and does not union.
+        let cleared = policy_state(2, &[]);
+        let mut merged = original.clone();
+        Merge::merge(
+            &mut merged,
+            CountryOwnPatch {
+                policies: Some(cleared.clone()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(merged.policies, Some(cleared));
+        let mut kept = original;
+        Merge::merge(
+            &mut kept,
+            CountryOwnPatch {
+                faith_resources: Some(FaithResourceState::default()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(kept.policies, Some(first));
+    }
+
+    #[test]
+    fn policy_wire_payload_rejects_unknown_dictionary_targets_and_keeps_own_roundtrip() {
+        let dict = policy_dict();
+        let delta = |policies: PolicyState| AuthoritativeDelta {
+            target: SeatSyncTarget::Country("FRA".into()),
+            date: GameDate::new(1444, 11, 11).unwrap(),
+            month_ticked: false,
+            visibility: vec![],
+            provinces: Default::default(),
+            province_progress: Default::default(),
+            countries: Default::default(),
+            forgotten: Default::default(),
+            bankrupt_until: Default::default(),
+            own: Some(CountryOwnPatch {
+                policies: Some(policies),
+                ..Default::default()
+            }),
+            budget: None,
+            tables: Default::default(),
+            lists: Default::default(),
+            events: vec![],
+        };
+        let state = policy_state(3, &[("adm_a", (1444, 11, 11))]);
+        let wire = encode_delta(&dict, &delta(state.clone())).unwrap();
+        let decoded = decode_delta(&dict, &wire).unwrap();
+        assert_eq!(decoded.own.unwrap().policies, Some(state));
+
+        // 未列入字典的未知政策 ID 在编码期拒绝。
+        let ghost = policy_state(4, &[("ghost_act", (1444, 11, 11))]);
+        assert!(encode_delta(&dict, &delta(ghost)).is_err());
+        // 解码侧越界字典索引拒绝：用含 ghost 的字典编码，再用缺少该名的字典解码。
+        let mut extended = policy_dict();
+        extended.index.insert("ghost_act".into(), 4);
+        extended.names.push("ghost_act".into());
+        let ghost = policy_state(4, &[("ghost_act", (1444, 11, 11))]);
+        let ghost_wire = encode_delta(&extended, &delta(ghost)).unwrap();
+        assert!(decode_delta(&dict, &ghost_wire).is_err());
+    }
+
+    #[test]
+    fn dictionary_includes_all_declared_policy_names_beyond_current_state() {
+        use augustus_core::script::{ScriptCatalog, TriggerExpr};
+        use augustus_core::{
+            MonarchPowerKind, PolicyClass, PolicyDef, PolicyDisabledDef, PolicyParams, PolicyRules,
+            PolicySupport,
+        };
+        let opening = augustus_eu4::world::OpeningWorld::load(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/mini_eu4"
+        ))
+        .unwrap();
+        let def = |id: &str| PolicyDef {
+            id: id.to_owned(),
+            power: MonarchPowerKind::Adm,
+            potential: TriggerExpr::Always(true),
+            allow: TriggerExpr::Always(true),
+            modifiers: vec![],
+            effect: vec![],
+            removed_effect: vec![],
+            effect_declared: true,
+            removed_effect_declared: true,
+            class: PolicyClass::FirstBatch,
+            support: PolicySupport::new(),
+        };
+        let rules = PolicyRules {
+            params: PolicyParams::default(),
+            definitions: BTreeMap::from([
+                ("unused_policy_a".to_owned(), def("unused_policy_a")),
+                ("unused_policy_b".to_owned(), def("unused_policy_b")),
+                ("FRA".to_owned(), def("FRA")),
+            ]),
+            disabled: BTreeMap::from([(
+                "disabled_policy".to_owned(),
+                PolicyDisabledDef {
+                    id: "disabled_policy".to_owned(),
+                    power: None,
+                    missing_fields: BTreeSet::new(),
+                    support: PolicySupport::new(),
+                },
+            )]),
+            slot_value_issues: vec![],
+        };
+        let catalog = ScriptCatalog {
+            policy_rules: rules,
+            ..ScriptCatalog::default()
+        };
+        let world = opening.state().clone().with_script_catalog(catalog);
+        let first = WireDictionary::new(&world).unwrap();
+        let second = WireDictionary::new(&world).unwrap();
+        assert_eq!(first.names, second.names);
+        let unique: BTreeSet<_> = first.names.iter().collect();
+        assert_eq!(unique.len(), first.names.len());
+        for name in [
+            "unused_policy_a",
+            "unused_policy_b",
+            "disabled_policy",
+            "FRA",
+        ] {
+            assert!(first.index.contains_key(name), "missing {name}");
+        }
+        assert_eq!(
+            first.names.iter().filter(|name| *name == "FRA").count(),
+            1,
+            "cross-domain duplicate string shares one code"
+        );
+        assert!(world.country("FRA").is_some());
     }
 }

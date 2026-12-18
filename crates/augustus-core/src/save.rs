@@ -17,7 +17,7 @@ use crate::{
 };
 
 /// Save schema version used by every core save envelope.
-pub const SAVE_SCHEMA_VERSION: u32 = 14;
+pub const SAVE_SCHEMA_VERSION: u32 = 15;
 pub const MIN_SUPPORTED_SAVE_SCHEMA_VERSION: u32 = 1;
 
 /// First schema version whose saves carry authoritative government state.
@@ -26,6 +26,8 @@ pub const GOVERNMENT_SCHEMA_VERSION: u32 = 12;
 pub const MECHANICS_SCHEMA_VERSION: u32 = 13;
 /// First schema version whose saves carry private faith resource state.
 pub const FAITH_SCHEMA_VERSION: u32 = 14;
+/// First schema version whose saves carry private policy state.
+pub const POLICY_SCHEMA_VERSION: u32 = 15;
 
 pub type SaveEnvelope = augustus_engine::save::SaveEnvelope<SavedGame>;
 
@@ -67,10 +69,15 @@ pub(crate) struct FaithRestore {
     pub legacy: bool,
 }
 
+pub(crate) struct PoliciesRestore {
+    pub legacy: bool,
+}
+
 pub(crate) struct WorldRestore {
     pub government: GovernmentRestore,
     pub mechanics: MechanicsRestore,
     pub faith: FaithRestore,
+    pub policies: PoliciesRestore,
     pub script: ScriptRestore,
     pub diplomacy: DiplomacyRestore,
     pub institutions: InstitutionRestore,
@@ -114,6 +121,9 @@ pub struct SavedGame {
     /// Old saves decode with canonical empty faith shells and must be restored before encoding.
     #[serde(skip)]
     legacy_faith: bool,
+    /// Old saves decode with canonical empty policy shells and must be restored before encoding.
+    #[serde(skip)]
+    legacy_policies: bool,
     government_history: BTreeMap<String, GovernmentHistory>,
 
     #[serde(default, skip_serializing_if = "crate::InstitutionState::is_empty")]
@@ -176,6 +186,8 @@ pub enum SaveError {
     InvalidMechanics,
     #[error("save faith resource state is invalid")]
     InvalidFaith,
+    #[error("save policy state is invalid")]
+    InvalidPolicies,
     #[error("save world state is invalid: {0}")]
     InvalidWorld(#[from] WorldError),
 }
@@ -213,6 +225,7 @@ impl SavedGame {
             legacy_government: false,
             legacy_mechanics: false,
             legacy_faith: false,
+            legacy_policies: false,
             government_history: world.government_histories().clone(),
             hre: Some(world.hre.clone()),
             papacy: Some(world.papacy.clone()),
@@ -275,6 +288,9 @@ impl SavedGame {
                 },
                 faith: FaithRestore {
                     legacy: self.legacy_faith,
+                },
+                policies: PoliciesRestore {
+                    legacy: self.legacy_policies,
                 },
                 script: ScriptRestore {
                     state: self.script,
@@ -343,6 +359,7 @@ impl SaveCodec {
         if envelope.game.legacy_government
             || envelope.game.legacy_mechanics
             || envelope.game.legacy_faith
+            || envelope.game.legacy_policies
         {
             return Err(SaveCodecError::Encode(
                 <serde_json::Error as serde::ser::Error>::custom(
@@ -371,6 +388,9 @@ impl SaveCodec {
             if header.schema_version < FAITH_SCHEMA_VERSION {
                 validate_legacy_faith_fields(&value)?;
             }
+            if header.schema_version < POLICY_SCHEMA_VERSION {
+                validate_legacy_policies_fields(&value)?;
+            }
         }
         let mut source_version = SAVE_SCHEMA_VERSION;
         let mut envelope: SaveEnvelope = decode_envelope_with_migration(
@@ -394,6 +414,7 @@ impl SaveCodec {
                         11 => migrate_v11_to_v12(value),
                         12 => migrate_v12_to_v13(value),
                         13 => migrate_v13_to_v14(value),
+                        14 => migrate_v14_to_v15(value),
                         _ => unreachable!(),
                     };
                 }
@@ -409,6 +430,7 @@ impl SaveCodec {
         envelope.game.legacy_government = source_version < GOVERNMENT_SCHEMA_VERSION;
         envelope.game.legacy_mechanics = source_version < MECHANICS_SCHEMA_VERSION;
         envelope.game.legacy_faith = source_version < FAITH_SCHEMA_VERSION;
+        envelope.game.legacy_policies = source_version < POLICY_SCHEMA_VERSION;
         Ok(envelope)
     }
 
@@ -492,6 +514,25 @@ fn validate_legacy_faith_fields(value: &Value) -> Result<(), SaveCodecError> {
         for country in countries.iter().filter_map(Value::as_object) {
             if country.contains_key("faith_resources") {
                 return Err(conflict("country.faith_resources"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_legacy_policies_fields(value: &Value) -> Result<(), SaveCodecError> {
+    let conflict = |detail: &'static str| {
+        SaveCodecError::Decode(<serde_json::Error as serde::de::Error>::custom(format!(
+            "legacy save contains conflicting policy state: {detail}"
+        )))
+    };
+    let Some(game) = value.get("game").and_then(Value::as_object) else {
+        return Ok(());
+    };
+    if let Some(countries) = game.get("countries").and_then(Value::as_array) {
+        for country in countries.iter().filter_map(Value::as_object) {
+            if country.contains_key("policies") {
+                return Err(conflict("country.policies"));
             }
         }
     }
@@ -682,6 +723,23 @@ fn migrate_v13_to_v14(mut envelope: Value) -> Value {
     envelope
 }
 
+fn migrate_v14_to_v15(mut envelope: Value) -> Value {
+    envelope["schema_version"] = json!(15);
+    if let Some(game) = envelope.get_mut("game").and_then(Value::as_object_mut)
+        && let Some(countries) = game.get_mut("countries").and_then(Value::as_array_mut)
+    {
+        for country in countries.iter_mut().filter_map(Value::as_object_mut) {
+            country.entry("policies").or_insert_with(|| {
+                json!({
+                    "revision": 0,
+                    "active": {}
+                })
+            });
+        }
+    }
+    envelope
+}
+
 fn migrate_v10_to_v11(mut envelope: Value) -> Value {
     // Serde defaults fill missing colony and annexation fields without overwriting saved state.
     envelope["schema_version"] = json!(11);
@@ -806,6 +864,7 @@ impl SaveError {
             Self::InvalidGovernment => "save.invalid_government",
             Self::InvalidMechanics => "save.invalid_mechanics",
             Self::InvalidFaith => "save.invalid_faith",
+            Self::InvalidPolicies => "save.invalid_policies",
             Self::InvalidWorld(_) => "save.invalid_world",
         }
     }

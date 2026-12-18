@@ -333,21 +333,31 @@ mod tests {
         let versions = Versions::default();
         assert_eq!(TCP_PROTOCOL_VERSION_V4, 4);
         assert_eq!(versions.transport, 4);
-        assert_eq!(versions.protocol, 14);
-        assert_eq!(versions.rules, 13);
+        assert_eq!(versions.protocol, 15);
+        assert_eq!(versions.rules, 14);
         assert_eq!(versions.rng, 1);
-        assert_eq!(versions.schema, 14);
+        assert_eq!(versions.schema, 15);
         assert_eq!(versions.protocol, PROTOCOL_VERSION);
         assert_eq!(versions.rules, RULES_VERSION);
         assert_eq!(versions.rng, RANDOM_VERSION);
         assert_eq!(versions.schema, SAVE_SCHEMA_VERSION);
 
-        let previous: Versions =
-            serde_json::from_str(r#"{"transport":4,"protocol":13,"rules":12,"rng":1,"schema":13}"#)
-                .unwrap();
-        assert!(previous != versions);
+        for old in [
+            // 上一真实组合与更早协议。
+            r#"{"transport":4,"protocol":14,"rules":13,"rng":1,"schema":14}"#,
+            r#"{"transport":4,"protocol":13,"rules":12,"rng":1,"schema":13}"#,
+            // 单维旧值都必须被拒绝，不允许只放宽某一维混跑。
+            r#"{"transport":4,"protocol":14,"rules":14,"rng":1,"schema":15}"#,
+            r#"{"transport":4,"protocol":15,"rules":13,"rng":1,"schema":15}"#,
+            r#"{"transport":4,"protocol":15,"rules":14,"rng":0,"schema":15}"#,
+            r#"{"transport":4,"protocol":15,"rules":14,"rng":1,"schema":14}"#,
+            r#"{"transport":4,"protocol":16,"rules":14,"rng":1,"schema":15}"#,
+        ] {
+            let old: Versions = serde_json::from_str(old).unwrap();
+            assert!(old != versions);
+        }
         let old_transport: Versions =
-            serde_json::from_str(r#"{"transport":3,"protocol":14,"rules":13,"rng":1,"schema":14}"#)
+            serde_json::from_str(r#"{"transport":3,"protocol":15,"rules":14,"rng":1,"schema":15}"#)
                 .unwrap();
         assert!(old_transport != versions);
     }
