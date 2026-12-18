@@ -7,9 +7,9 @@ Project Augustus 是基于 **Rust + Godot 4** 构建的开源通用大战略游�
 ## 核心特性
 
 - **通用引擎与 EU4 模块解耦**：纯 Rust 虚拟文件系统支持基础游戏、DLC 与 `.mod` 拓扑叠加，兼容原版编码与 UTF-8 汉化 Mod，同时通过独立示例模块验证引擎与具体规则解耦。
-- **确定性大战略模拟内核**：覆盖多书签历史开局、内政经济与威望正统、阶级/王领/特权与议会、政府改革动态闭环（五类政体与层级/旧制映射、改革履历与精确月度进度、脚本/命令/事件、和平 AI 与联机隐私）、政府机制资源与交互（30 个机制、37 个资源、67 个交互声明解析，真实支持 6 个交互与 18 个资源；月结/冻结/端点/继位重置、脚本读写、动态修正、命令/事件/查询/MCP 与联机隐私；其余按支持性缺口阻断，详见下表；AI 暂未主动使用，原版机制 UI 暂缓，原版数值未逐项实机校准）、多边外交、联盟战争与外交吞并、立体陆战与海陆联动、轻舰护航贸易、科技/理念/宗教/文化晋升与降级、叛军与分离主义、思潮与种田、任务树、殖民体系与殖民领动态国家（本地化国名、配色、半拼旗、关税与独立倾向）、殖民领独立战争与 EU4 原版殖民领事件链、时代与专制主义、灾难、神圣罗马帝国与教廷（含动态宗教改革欲望）及 Clausewitz 脚本执行，支持跨版本存档迁移（`v1..v13` 链式迁移）与多年离线确定性对拍。
+- **确定性大战略模拟内核**：覆盖多书签历史开局、内政经济与威望正统、阶级/王领/特权与议会、政府改革动态闭环（五类政体与层级/旧制映射、改革履历与精确月度进度、脚本/命令/事件、和平 AI 与联机隐私）、政府机制资源与交互（30 个机制、37 个资源、67 个交互声明解析，真实支持 6 个交互与 18 个资源；月结/冻结/端点/继位重置、脚本读写、动态修正、命令/事件/查询/MCP 与联机隐私；其余按支持性缺口阻断，详见下表；AI 暂未主动使用，原版机制 UI 暂缓，原版数值未逐项实机校准）、信仰资源首期（8 个国教支持虔诚/业力/和谐/热忱四类余额与月结、贸易/稳定热忱焦点、脚本读写与改教生命周期、查询/MCP 与联机隐私；8/28 宗教可操作，战争/外交焦点及 8 类候补目录阻断或延后，数值模型未与原版实机校准）、多边外交、联盟战争与外交吞并、立体陆战与海陆联动、轻舰护航贸易、科技/理念/宗教/文化晋升与降级、叛军与分离主义、思潮与种田、任务树、殖民体系与殖民领动态国家（本地化国名、配色、半拼旗、关税与独立倾向）、殖民领独立战争与 EU4 原版殖民领事件链、时代与专制主义、灾难、神圣罗马帝国与教廷（含动态宗教改革欲望）及 Clausewitz 脚本执行，支持跨版本存档迁移（`v1..v14` 链式迁移）与多年离线确定性对拍。
 - **服务端权威多人联机与独立专用服**：基于纯标准库 TCP 增量同步与同步 TLS 公网中继（`relay://` 明文 / `relays://` 加密、6 位房间码）实现房间托管与瘦客户端驱动，支持慢客合批不拖全房、断线热重连、多席战争迷雾防开图、竞技总账、旁观切国、掉线 AI 接管与干净存档开房。
-- **原版 UI 驱动与视听表现**：单轨声明式运行时直接读取原版 `.gui`/`.gfx` 与着色器效果，支持动态覆盖、Macrobuilder 与总账面板、政府改革窗（直绑 `countryreformview.gui`，含顶栏进度与政府页政体图标，缺资产时提供备用界面）、3D 兵模与舰船动画、舰队面板与海战兵牌、地图四类根图标与财政通胀折线、条件加权动态音乐及交互音效。政府机制的原版机制条与交互模板 UI 暂缓，当前仅提供数据、查询与 MCP 操作。
+- **原版 UI 驱动与视听表现**：单轨声明式运行时直接读取原版 `.gui`/`.gfx` 与着色器效果，支持动态覆盖、Macrobuilder 与总账面板、政府改革窗（直绑 `countryreformview.gui`，含顶栏进度与政府页政体图标，缺资产时提供备用界面）、3D 兵模与舰船动画、舰队面板与海战兵牌、地图四类根图标与财政通胀折线、条件加权动态音乐及交互音效。政府机制的原版机制条与交互模板 UI、信仰资源的原版宗教面板机制条/焦点交互模板与桥接面板 UI 暂缓，当前仅提供数据、查询与 MCP 操作；宗教页既有的背景、主副教名称/图标、宗教统一度与传教操作保持可用。
 - **无头工具链与自动化验证**：提供离线推演 CLI、无头专用服探针与 MCP 调试接口，配套轻量化双平台公共 CI 门禁与本机只读 EU4 实资产护栏。
 
 ### 政府机制支持面速览
@@ -20,6 +20,18 @@ Project Augustus 是基于 **Rust + Godot 4** 构建的开源通用大战略游�
 | 交互 | 67（64 个唯一动作 ID） | 6 | 61：来源未接入 30、未支持触发器 17、未支持费用 6、未支持键 4、未支持效果 2、空修正 2 |
 
 > 支持面清单与 6 项可执行交互、月结/冻结/端点/继任重置、脚本读写、动态修正、交互事务、查询/MCP 操作与联机隐私口径见 [GAMEPLAY_RULES.md](docs/GAMEPLAY_RULES.md#17-国家机制政府能力资源与交互)；原版机制条与交互模板 UI 暂缓，当前仅提供数据、查询与 MCP 操作。
+
+### 信仰资源支持面速览
+
+| 类别 | 声明范围 | 首期支持与阻断 |
+| --- | ---: | --- |
+| 国教与资源 | 8 / 28 宗教 | 可操作：`sunni`/`shiite`/`ibadi`（虔诚）、`buddhism`/`vajrayana`/`mahayana`（业力）、`confucianism`（和谐）、`reformed`（热忱）；其余 20 个非资源宗教仅保持识别/阻断，不授予余额 |
+| 热忱焦点 | 8 个 | `fervor_trade`/`fervor_stability` 及对应 `_buffed`（2 普通 + 2 增强）共 4 个可用（费用 8,000,000 micro）；`fervor_war`/`fervor_diplomacy` 及对应 `_buffed` 分别因缺 `morale_damage`/`spy_action_cost_modifier` 阻断付费（不扣费、不部分生效） |
+| 候补目录 | 8 类 / 149 项 | `church_aspects` 56、`personal_deities` 13、`defender_of_faith` 5、`holy_orders` 28、`fetishist_cults` 30、`isolationism` 5、`religious_reforms` 3、`religious_conversions` 9，首期不接入 |
+| 条件收入与被动 | 9 个收入来源 / 15 组被动 | 正负稳定、和平、破产、威望、宗教统一等条件收入与 `church_power`/`papal_influence`/`fervor`/`karma` 等被动组已支持；`defender_of_faith`/`devotion` 收入来源与高/低温和谐被动组延后；`±piety`/`defender_of_faith`/`devotion` 被动组部分支持 |
+| 数值、AI 与 UI 边界 | — | 数值模型未与原版实机校准（`bounds_calibrated=false`），月结投影与实际收入存在 2,500 micro/月偏差，预测结果非权威；AI 有 6 条 `trade_income_percentage` 缺口且不主动选择焦点（接管时沿用既有焦点，仍受月结续费、条件失效停用与余额不足全停约束）；原版宗教面板机制条、焦点交互模板、桥接读模型与 GDScript 面板暂缓 |
+
+> 四资源数值、热忱焦点报价与生命周期、脚本与改教规则、支持面限制、查询/MCP 与联机隐私口径见 [GAMEPLAY_RULES.md](docs/GAMEPLAY_RULES.md#18-信仰与国家资源)；8/28 宗教可操作、8 类候补目录 149 项延后，未与原版实机逐项数值校准，不宣称与原版数值等价。
 
 ## 快速开始
 
@@ -65,7 +77,7 @@ cargo run --release --locked -p augustus-server -- serve --game-dir "<EU4_DIR>" 
 | --- | --- | --- |
 | `headless-sim` / Godot | `--start-date` / `--bookmark` | 指定开局日期（如 `1618.5.23`）或书签名，二者互斥；省略时采用当前内容默认书签，`--load-save` 沿用存档日期。 |
 | `headless-sim` / Godot | `--no-scripts` / `--mod` / `--overlays` | 关闭脚本事件决议、挂载 Mod 目录或加载外置 UI 覆盖补丁（`augustus-cli` 另含 `ui inspect`/`window` 与 13 项 MCP 工具）。 |
-| [`augustus-server`](apps/augustus-server/src/main.rs) | `--bookmark` / `--save` | `--bookmark` 同时接受日期或书签名；省略时选用当前内容默认书签（仅空目录回退 `1444.11.11`），显式传日期则作手动开局。`--save` 仅接受干净 v13 存档且与 `--bookmark` 互斥。 |
+| [`augustus-server`](apps/augustus-server/src/main.rs) | `--bookmark` / `--save` | `--bookmark` 同时接受日期或书签名；省略时选用当前内容默认书签（仅空目录回退 `1444.11.11`），显式传日期则作手动开局。`--save` 仅接受干净 v14 存档且与 `--bookmark` 互斥。 |
 | `augustus-server serve` | `--mods` / `--playset` / `--no-scripts` | 通过逗号分隔 Mod 或读取 Paradox Playset 配置内容栈；另支持 `--bind` 或互斥的 `--relay relay(s)://host:port`（可配 `--tls-ca`）、`--password`、`--admin-password`、`--max-humans`、`--observers`、`--limited-ledger`、`--auto-start-when-ready`、`--autosave-months`。 |
 | `augustus-server relay` | `--bind` / `--tls-cert` / `--tls-key` | 在主机与客户端之间配对并透明转发 v4 字节流；默认仅监听 `127.0.0.1:17780`，对外监听须同时提供证书与私钥。另支持 `--max-rooms`、`--max-rooms-per-source`、`--max-peers-per-room`、`--pending-timeout`、`--idle-timeout`。 |
 
@@ -73,7 +85,7 @@ cargo run --release --locked -p augustus-server -- serve --game-dir "<EU4_DIR>" 
 
 ### 测试与验证
 
-公共 CI 当前包含 215 项工作区公开契约测试（另有 4 项需本机 EU4 运行时的用例默认忽略，共 219 项）与 5 项 Godot 无头校验；测试分层、共享夹具与治理规范详见 [CONTRIBUTING.md](CONTRIBUTING.md)，常用命令如下：
+公共 CI 当前包含 312 项工作区公开契约测试通过（另有 9 项需本机 EU4 运行时的用例默认忽略，共 321 项）与 5 项 Godot 无头校验；测试分层、共享夹具与治理规范详见 [CONTRIBUTING.md](CONTRIBUTING.md)，常用命令如下：
 
 ```bash
 python scripts/check_architecture.py
