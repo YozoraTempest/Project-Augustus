@@ -88,7 +88,8 @@ events!(
     56 => GovernmentReformChanged { country, tier_id, previous, current },
     57 => GovernmentChanged { country, previous, current },
     58 => GovernmentInteractionUsed { country, mechanic_id, interaction_id },
-    59 => FervorFocusChanged { country, focus_id, active, reason }
+    59 => FervorFocusChanged { country, focus_id, active, reason },
+    60 => PolicyChanged { country, policy_id, active, reason }
 );
 
 #[cfg(test)]
@@ -179,6 +180,81 @@ mod tests {
         unknown.bytes.push(59);
         unknown.field(&"FRA").unwrap();
         unknown.field(&"fervor_trade").unwrap();
+        unknown.field(&true).unwrap();
+        unknown.field(&"bogus_reason").unwrap();
+        assert!(EventKind::decode(&mut Reader::new(&dict, &unknown.bytes)).is_err());
+
+        // 尾字节与截断拒绝。
+        let mut trailing = writer.bytes.clone();
+        trailing.push(0);
+        let mut reader = Reader::new(&dict, &trailing);
+        assert!(EventKind::decode(&mut reader).is_ok());
+        assert!(!reader.bytes.is_empty());
+        assert!(EventKind::decode(&mut Reader::new(&dict, &writer.bytes[..5])).is_err());
+    }
+
+    #[test]
+    fn policy_changed_keeps_stable_wire_tag_60_and_rejects_unknown_reason() {
+        use augustus_core::PolicyChangeReason;
+        let names = vec![
+            "FRA".to_owned(),
+            "the_dissolution_act".to_owned(),
+            "manual".to_owned(),
+        ];
+        let index: HashMap<String, u16> = names
+            .iter()
+            .enumerate()
+            .map(|(id, name)| (name.clone(), id as u16))
+            .collect();
+        let dict = WireDictionary { names, index };
+        let kind = EventKind::PolicyChanged {
+            country: "FRA".into(),
+            policy_id: "the_dissolution_act".into(),
+            active: true,
+            reason: PolicyChangeReason::Manual,
+        };
+        let mut writer = Writer::new(&dict);
+        kind.encode(&mut writer).unwrap();
+        assert_eq!(writer.bytes[0], 60);
+        assert_eq!(
+            writer.bytes.len(),
+            1 + 3 + 3 + 1 + 3,
+            "tag, country name, policy name, bool value, reason name"
+        );
+        let mut reader = Reader::new(&dict, &writer.bytes);
+        assert_eq!(EventKind::decode(&mut reader).unwrap(), kind);
+        assert!(reader.bytes.is_empty());
+
+        for reason in [
+            PolicyChangeReason::Manual,
+            PolicyChangeReason::Insufficient,
+            PolicyChangeReason::Ineligible,
+            PolicyChangeReason::CapacityLost,
+            PolicyChangeReason::Removed,
+        ] {
+            for active in [true, false] {
+                let value = EventKind::PolicyChanged {
+                    country: "FRA".into(),
+                    policy_id: "the_dissolution_act".into(),
+                    active,
+                    reason,
+                };
+                let mut writer = Writer::new(&dict);
+                value.encode(&mut writer).unwrap();
+                assert_eq!(
+                    EventKind::decode(&mut Reader::new(&dict, &writer.bytes)).unwrap(),
+                    value
+                );
+                // Reason is carried as its stable snake_case wire name.
+                assert_eq!(reason.as_str(), serde_json::to_value(reason).unwrap());
+            }
+        }
+
+        // 未知原因码必须拒绝。
+        let mut unknown = Writer::new(&dict);
+        unknown.bytes.push(60);
+        unknown.field(&"FRA").unwrap();
+        unknown.field(&"the_dissolution_act").unwrap();
         unknown.field(&true).unwrap();
         unknown.field(&"bogus_reason").unwrap();
         assert!(EventKind::decode(&mut Reader::new(&dict, &unknown.bytes)).is_err());

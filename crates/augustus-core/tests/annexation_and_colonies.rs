@@ -9,9 +9,10 @@ use augustus_core::{
     DiplomacyRules, DiplomacyState, DiplomatTask, DynamicCountryKind, EconomyRules, EventKind,
     EventSink, Faith, FleetMission, GameDate, InstitutionDef, InstitutionRules, LandConnection,
     LedgerPolicy, MerchantAssignment, ModifierKey as K, ModifierSource, ModifierValue, Money,
-    NavalRules, OpinionModifier, OpinionModifierKind, PeaceAiAction, PoliticsRules, Province,
-    ProvinceKind, QueryRequest, QueryResponse, REBEL_TAG, ReligionRules, ShipDefinition, ShipKind,
-    Simulation, SubjectKind, TradeGraph, TradeNode, UnitKind, World,
+    NavalRules, OpinionModifier, OpinionModifierKind, PeaceAiAction, PolicyChangeReason, PolicyDef,
+    PolicyParams, PolicyRules, PoliticsRules, Province, ProvinceKind, QueryRequest, QueryResponse,
+    REBEL_TAG, ReligionRules, ShipDefinition, ShipKind, Simulation, SubjectKind, TradeGraph,
+    TradeNode, UnitKind, World,
     colony::{ColonialNameRule, ColonialRegionDef, ColonyRules},
     script::TriggerExpr as T,
     sync::SeatSyncTarget,
@@ -1306,6 +1307,17 @@ fn colonial_nation_forms_on_fifth_city_and_absorbs_subsequent_colonies() {
     use augustus_core::{FaithHistoryOp, FaithResourceKind};
     let start = day(1500, 1, 1);
     let mut world = colonial_world(1).with_script_catalog(faith_piety_catalog());
+    enable_test_policy(&mut world, "AAA", "adm_a", start);
+    assert_eq!(
+        world
+            .country("AAA")
+            .unwrap()
+            .policies()
+            .active()
+            .keys()
+            .collect::<Vec<_>>(),
+        vec!["adm_a"]
+    );
     let issues = world
         .install_opening_faith_history(
             "AAA",
@@ -1429,6 +1441,20 @@ fn colonial_nation_forms_on_fifth_city_and_absorbs_subsequent_colonies() {
     // 动态殖民领只继承国教，不复制宗主私有余额、焦点或修订号。
     assert!(colony.faith_resources().is_empty());
     assert_eq!(world.faith_resources("C00").unwrap().revision(), 0);
+    // 动态殖民领政策行为空且不复制宗主修订号；宗主政策保持启用。
+    assert!(colony.policies().is_empty());
+    assert_eq!(colony.policies().revision(), 0);
+    assert_eq!(
+        world
+            .country("AAA")
+            .unwrap()
+            .policies()
+            .active()
+            .keys()
+            .collect::<Vec<_>>(),
+        vec!["adm_a"]
+    );
+    assert_eq!(world.country("AAA").unwrap().policies().revision(), 1);
     assert_eq!(
         world
             .faith_resource("AAA", FaithResourceKind::Piety)
@@ -2196,8 +2222,59 @@ fn faith_piety_catalog() -> augustus_core::script::ScriptCatalog {
     rules.features.insert("catholic".into(), features);
     augustus_core::script::ScriptCatalog {
         faith_rules: rules,
+        policy_rules: policy_test_rules(),
         ..Default::default()
     }
+}
+
+fn policy_test_rules() -> PolicyRules {
+    use augustus_core::{MonarchPowerKind, PolicyClass};
+    let def = |id: &str, power: MonarchPowerKind| PolicyDef {
+        id: id.into(),
+        power,
+        potential: T::Always(true),
+        allow: T::Always(true),
+        modifiers: Vec::new(),
+        effect: Vec::new(),
+        removed_effect: Vec::new(),
+        effect_declared: true,
+        removed_effect_declared: true,
+        class: PolicyClass::FirstBatch,
+        support: augustus_core::PolicySupport::new(),
+    };
+    let params = PolicyParams {
+        possible_per_kind: Some(3),
+        free_per_kind: Some(1),
+        alternative_free: Some(1),
+        total_limit: Some(5),
+        monthly_cost: Some(1),
+        minimum_years: Some(10),
+    };
+    PolicyRules {
+        params,
+        definitions: [
+            ("adm_a".to_owned(), def("adm_a", MonarchPowerKind::Adm)),
+            ("dip_a".to_owned(), def("dip_a", MonarchPowerKind::Dip)),
+        ]
+        .into(),
+        ..Default::default()
+    }
+}
+
+fn enable_test_policy(world: &mut World, tag: &str, id: &str, date: GameDate) {
+    let quote = world.quote_policy(tag, id, true, date, None);
+    assert!(quote.available, "{tag} {id}: {:?}", quote.block);
+    world
+        .execute(
+            Command::SetPolicy {
+                country: tag.into(),
+                policy_id: id.into(),
+                active: true,
+                expected: quote.expected.expect("quote snapshot"),
+            },
+            date,
+        )
+        .unwrap();
 }
 
 #[test]
@@ -2319,4 +2396,79 @@ fn province_transfer_clears_faith_only_when_owner_becomes_landless() {
         }
     }
     assert!(world.owned_land_provinces("BBB").next().is_none());
+}
+
+#[test]
+fn annexation_clears_landless_subject_policies_and_keeps_overlord_policies() {
+    let start = day(1500, 1, 1);
+    let established = day(1485, 1, 1);
+    let mut world = annexation_world((2, 2, 2), established, 115_000, 5)
+        .with_age_rules(common::age_rules(), start)
+        .with_script_catalog(augustus_core::script::ScriptCatalog {
+            policy_rules: policy_test_rules(),
+            ..Default::default()
+        });
+    enable_test_policy(&mut world, "AAA", "adm_a", start);
+    enable_test_policy(&mut world, "BBB", "dip_a", start);
+    assert_eq!(world.country("AAA").unwrap().policies().revision(), 1);
+    assert_eq!(world.country("BBB").unwrap().policies().revision(), 1);
+    world
+        .execute(
+            Command::StartAnnexation {
+                actor: "AAA".into(),
+                target: "BBB".into(),
+            },
+            start,
+        )
+        .unwrap();
+    let mut simulation = Simulation::new(start);
+    let mut sink = EventSink::for_commit();
+    let mut completed_on = None;
+    for _ in 0..130 {
+        simulation.advance_days_with_events(&mut world, 1, None, Some(&mut sink));
+        if world.diplomacy().annexations().is_empty() {
+            completed_on = Some(simulation.clock().date());
+            break;
+        }
+    }
+    assert!(completed_on.is_some());
+    assert!(world.owned_land_provinces("BBB").next().is_none());
+    // 完成当日即清理失地属国，不能等下一月续费窗口才兜底。
+    let subject = world.country("BBB").unwrap().policies().clone();
+    assert!(!subject.has_content());
+    assert!(subject.active().is_empty());
+    assert_eq!(subject.revision(), 2);
+    let overlord = world.country("AAA").unwrap().policies().clone();
+    assert_eq!(overlord.revision(), 1);
+    assert_eq!(overlord.active().keys().collect::<Vec<_>>(), vec!["adm_a"]);
+    let policy_events: Vec<_> = sink
+        .drain()
+        .filter_map(|event| match event.kind {
+            EventKind::PolicyChanged {
+                country,
+                policy_id,
+                active,
+                reason,
+            } => Some((country, policy_id, active, reason)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        policy_events,
+        vec![(
+            "BBB".to_owned(),
+            "dip_a".to_owned(),
+            false,
+            PolicyChangeReason::Ineligible
+        )]
+    );
+    // 失地国家不再以任何政策修正受益。
+    assert!(
+        world
+            .country_modifier_breakdown("AAA", K::GlobalTaxModifier)
+            .unwrap()
+            .entries
+            .iter()
+            .all(|entry| !matches!(entry.source, ModifierSource::Policy { .. }))
+    );
 }

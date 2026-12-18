@@ -1018,7 +1018,8 @@ impl View<'_> {
             | GovernmentReformChanged { country, .. }
             | GovernmentChanged { country, .. }
             | GovernmentInteractionUsed { country, .. }
-            | FervorFocusChanged { country, .. } => self.own(country),
+            | FervorFocusChanged { country, .. }
+            | PolicyChanged { country, .. } => self.own(country),
         }
     }
 }
@@ -1296,7 +1297,8 @@ fn own_scoped_event_country(kind: &EventKind) -> Option<&str> {
         | GovernmentReformChanged { country, .. }
         | GovernmentChanged { country, .. }
         | GovernmentInteractionUsed { country, .. }
-        | FervorFocusChanged { country, .. } => Some(country),
+        | FervorFocusChanged { country, .. }
+        | PolicyChanged { country, .. } => Some(country),
         _ => None,
     }
 }
@@ -1715,6 +1717,17 @@ impl AuthoritativeDelta {
             } = &event.kind
                 && (!w.script_catalog.faith_rules.foci.contains_key(focus_id)
                     || (*active && *reason != FervorFocusChangeReason::Manual))
+            {
+                return Err(InvalidPatch);
+            }
+            if let EventKind::PolicyChanged {
+                policy_id,
+                active,
+                reason,
+                ..
+            } = &event.kind
+                && (!w.script_catalog.policy_rules.is_known(policy_id)
+                    || (*active && *reason != crate::PolicyChangeReason::Manual))
             {
                 return Err(InvalidPatch);
             }

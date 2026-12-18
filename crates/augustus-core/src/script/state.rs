@@ -193,6 +193,7 @@ pub enum ScriptError {
     Government(crate::GovernmentError),
     Mechanic(crate::world::MechanicBlock),
     Faith(crate::FaithBlock),
+    Policy(crate::PolicyBlock),
 }
 
 impl ScriptError {
@@ -209,6 +210,7 @@ impl ScriptError {
             Self::Government(error) => error.error_code(),
             Self::Mechanic(block) => block.error_code(),
             Self::Faith(block) => block.error_code(),
+            Self::Policy(block) => block.error_code(),
         }
     }
 }
@@ -234,5 +236,11 @@ impl From<crate::world::MechanicError> for ScriptError {
 impl From<crate::FaithBlock> for ScriptError {
     fn from(error: crate::FaithBlock) -> Self {
         Self::Faith(error)
+    }
+}
+
+impl From<crate::PolicyBlock> for ScriptError {
+    fn from(block: crate::PolicyBlock) -> Self {
+        Self::Policy(block)
     }
 }

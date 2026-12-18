@@ -319,6 +319,13 @@ pub enum EventKind {
         active: bool,
         reason: FervorFocusChangeReason,
     },
+    /// 一次真实生效的国家政策启停；仅目标本国可见，不携带余额、费用或账本。
+    PolicyChanged {
+        country: String,
+        policy_id: String,
+        active: bool,
+        reason: crate::PolicyChangeReason,
+    },
 }
 
 /// 热忱焦点启停的稳定原因码。
@@ -405,6 +412,7 @@ pub enum EventType {
     GovernmentChanged,
     GovernmentInteractionUsed,
     FervorFocusChanged,
+    PolicyChanged,
 }
 
 impl EventKind {
@@ -470,6 +478,7 @@ impl EventKind {
             Self::GovernmentChanged { .. } => EventType::GovernmentChanged,
             Self::GovernmentInteractionUsed { .. } => EventType::GovernmentInteractionUsed,
             Self::FervorFocusChanged { .. } => EventType::FervorFocusChanged,
+            Self::PolicyChanged { .. } => EventType::PolicyChanged,
         }
     }
 
@@ -578,7 +587,8 @@ impl EventKind {
             | Self::GovernmentReformChanged { country, .. }
             | Self::GovernmentChanged { country, .. }
             | Self::GovernmentInteractionUsed { country, .. }
-            | Self::FervorFocusChanged { country, .. } => country == tag,
+            | Self::FervorFocusChanged { country, .. }
+            | Self::PolicyChanged { country, .. } => country == tag,
         }
     }
 }
