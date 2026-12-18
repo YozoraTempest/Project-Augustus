@@ -1303,6 +1303,12 @@ pub struct ScriptCatalog {
     // 信仰装配报告只含来源、覆盖、引用与缺口，不进入内容序列化或指纹。
     #[serde(skip)]
     pub faith_report: crate::FaithAssemblyReport,
+    /// 国家政策声明、静态参数与支持性；只读声明，不含运行态。
+    #[serde(default)]
+    pub policy_rules: crate::PolicyRules,
+    // 政策装配报告只含来源、覆盖、参数、引用与缺口，不进入内容序列化或指纹。
+    #[serde(skip)]
+    pub policy_report: crate::PolicyAssemblyReport,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

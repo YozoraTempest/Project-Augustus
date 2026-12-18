@@ -19,6 +19,7 @@ mod institutions;
 pub mod lua_defines;
 pub(crate) mod missions;
 pub(crate) mod papacy;
+pub(crate) mod policies;
 #[cfg(test)]
 mod tests;
 mod triggers;
@@ -144,6 +145,11 @@ pub(crate) fn compile_with_macros(
     catalog.faith_report = faith_report;
     catalog.enabled_dlcs = dlcs;
     custom_gui::assign_province_scopes(stack, &mut catalog);
+    let (mut policy_rules, mut policy_report) =
+        policies::compile(stack, macros, defines, diagnostics);
+    policies::link(&mut policy_rules, &mut policy_report, Some(&catalog), None);
+    catalog.policy_rules = policy_rules;
+    catalog.policy_report = policy_report;
     catalog
 }
 
