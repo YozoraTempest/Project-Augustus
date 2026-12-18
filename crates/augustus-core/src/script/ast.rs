@@ -12,14 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// 与 `World` 运行期的可执行判定共用同一条件；未链接、受影响或带非空钩子的声明
 /// 不能被当作已知未启用的政策来求值。
 pub fn policy_definition_executable(def: &crate::PolicyDef) -> bool {
-    !policy_support_blocked(&def.support) && def.effect.is_empty() && def.removed_effect.is_empty()
-}
-
-fn policy_support_blocked(support: &crate::PolicySupport) -> bool {
-    !support.is_supported()
-        || support.gaps.iter().any(|gap| {
-            gap.code != crate::PolicySupportGapCode::UnresolvedReference && gap.code.is_blocking()
-        })
+    def.is_executable()
 }
 
 /// 已知但本期不执行的信仰相关效果键。
@@ -1231,6 +1224,47 @@ impl TriggerExpr {
             | AnyFriendlyCoastBorderProvince(inner) => inner.references_policy_lexeme(),
             CalcTrueIf { terms, .. } => terms.iter().any(Self::references_policy_lexeme),
             _ => false,
+        }
+    }
+
+    /// 按出现顺序收集触发树中引用的政策 ID（含嵌套作用域与条件）。
+    pub fn collect_policy_ids(&self, out: &mut Vec<String>) {
+        use TriggerExpr::*;
+        match self {
+            HasActivePolicy(id) => out.push(id.clone()),
+            And(terms) | Or(terms) => {
+                for term in terms {
+                    term.collect_policy_ids(out);
+                }
+            }
+            Not(inner) => inner.collect_policy_ids(out),
+            TriggerIf { limit, body } => {
+                limit.collect_policy_ids(out);
+                body.collect_policy_ids(out);
+            }
+            Scope(_, inner)
+            | GeoScope { body: inner, .. }
+            | CountOwned { body: inner, .. }
+            | NumOfOwnedProvincesWith { body: inner, .. }
+            | InstitutionOrigin(_, inner)
+            | AnyElector(inner)
+            | AllStateProvince(inner)
+            | AllSubjectCountry(inner)
+            | AnyOwnedProvince(inner)
+            | AllOwnedProvince(inner)
+            | AnyCountry(inner)
+            | AllCountry(inner)
+            | AnyNeighborCountry(inner)
+            | AllNeighborCountry(inner)
+            | AnyNeighborProvince(inner)
+            | AnySubjectCountry(inner)
+            | AnyFriendlyCoastBorderProvince(inner) => inner.collect_policy_ids(out),
+            CalcTrueIf { terms, .. } => {
+                for term in terms {
+                    term.collect_policy_ids(out);
+                }
+            }
+            _ => {}
         }
     }
 

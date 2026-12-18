@@ -10,7 +10,9 @@ use super::{Macros, ScriptDiagnostic, parse};
 use crate::Defines;
 use crate::content::{ContentFile, ContentStack, ordered_files};
 use crate::encoding::Eu4Tape;
-use augustus_core::script::{EffectStmt, ScriptCatalog, TriggerExpr, TriggerSupport};
+use augustus_core::script::{
+    EffectStmt, ScriptCatalog, TriggerExpr, TriggerSupport, policy_definition_executable,
+};
 use augustus_core::{
     IdeaRules, MonarchPowerKind, POLICY_DEFERRED_MODELS, PolicyAssemblyReport, PolicyClass,
     PolicyConsumer, PolicyDef, PolicyDisabledDef, PolicyDisabledRecord, PolicyModifier,
@@ -375,7 +377,7 @@ fn parse_effect_field(
             PolicySupportGap::new(PolicySupportGapCode::InvalidParameter, id, path, Some(name))
                 .with_detail("effect_not_object"),
         );
-        return (vec![EffectStmt::Unsupported], true);
+        return (vec![EffectStmt::UnsupportedNamed(name.to_owned())], true);
     }
     if field.fields.is_empty() {
         return (Vec::new(), true);
@@ -410,13 +412,43 @@ fn parse_effect_field(
                     Some(key),
                 ));
             }
-            _ => {
-                gaps.push(PolicySupportGap::new(
-                    PolicySupportGapCode::UnsupportedEffect,
-                    id,
-                    path,
-                    Some(name),
-                ));
+            ScriptDiagnostic::UnsupportedParameterizedMacro {
+                name: macro_name, ..
+            }
+            | ScriptDiagnostic::MacroCycleOrDepthExceeded {
+                name: macro_name, ..
+            } => {
+                gaps.push(
+                    PolicySupportGap::new(
+                        PolicySupportGapCode::UnsupportedEffect,
+                        id,
+                        path,
+                        Some(macro_name),
+                    )
+                    .with_detail("macro_expansion_failed"),
+                );
+            }
+            ScriptDiagnostic::DepthExceeded { key, .. } => {
+                gaps.push(
+                    PolicySupportGap::new(
+                        PolicySupportGapCode::UnsupportedEffect,
+                        id,
+                        path,
+                        Some(key),
+                    )
+                    .with_detail("depth_exceeded"),
+                );
+            }
+            ScriptDiagnostic::File { .. } => {
+                gaps.push(
+                    PolicySupportGap::new(
+                        PolicySupportGapCode::UnsupportedEffect,
+                        id,
+                        path,
+                        Some(name),
+                    )
+                    .with_detail("file_error"),
+                );
             }
         }
     }
@@ -675,12 +707,15 @@ fn parse_declaration(c: &mut Compiler<'_>, decl: &Field, id: &str, path: &str) -
                 value: None,
                 state: PolicyModifierState::UnmappedKey,
             });
-            base_gaps.push(PolicySupportGap::new(
-                PolicySupportGapCode::UnsupportedModifier,
-                id,
-                path,
-                Some(&key),
-            ));
+            base_gaps.push(
+                PolicySupportGap::new(
+                    PolicySupportGapCode::UnsupportedModifier,
+                    id,
+                    path,
+                    Some(&key),
+                )
+                .with_detail("unmapped_modifier_key"),
+            );
             continue;
         };
         let parsed = if field.op == Operator::Equal {
@@ -1355,6 +1390,18 @@ fn walk_gate(
                 *local_model = true;
             }
         }
+        HasActivePolicy(policy_id) => {
+            *local_model = true;
+            gaps.push(
+                PolicySupportGap::new(
+                    PolicySupportGapCode::UnsupportedTrigger,
+                    id,
+                    &source.path,
+                    Some("has_active_policy"),
+                )
+                .with_detail(format!("policy_gate_trigger:{policy_id}")),
+            );
+        }
         other if is_scope_like(other) => {
             *local_scope = true;
         }
@@ -1471,6 +1518,19 @@ fn walk_effect_references(
 ) {
     use EffectStmt::*;
     for effect in effects {
+        let mut policy_targets = Vec::new();
+        collect_effect_trigger_policy_ids(effect, &mut policy_targets);
+        for target in policy_targets {
+            gaps.push(
+                PolicySupportGap::new(
+                    PolicySupportGapCode::UnsupportedEffect,
+                    id,
+                    &source.path,
+                    Some(&target),
+                )
+                .with_detail(format!("effect_policy_trigger:{field_name}")),
+            );
+        }
         match effect {
             AddModifier { id: target, .. } | RemoveModifier(target) => {
                 let resolved = catalog.is_some_and(|catalog| {
@@ -1538,6 +1598,35 @@ fn walk_effect_references(
     }
 }
 
+fn collect_effect_trigger_policy_ids(effect: &EffectStmt, out: &mut Vec<String>) {
+    use EffectStmt::*;
+    match effect {
+        If { branches, .. } => {
+            for (limit, _) in branches {
+                limit.collect_policy_ids(out);
+            }
+        }
+        GeoEffect { limit, .. }
+        | EveryProvince { limit, .. }
+        | EveryOwnedProvince { limit, .. }
+        | RandomOwnedProvince { limit, .. }
+        | EveryCountry { limit, .. }
+        | RandomCountry { limit, .. }
+        | EveryNeighborCountry { limit, .. }
+        | EveryNeighborProvince { limit, .. }
+        | EverySubjectCountry { limit, .. }
+        | EveryElector { limit, .. } => limit.collect_policy_ids(out),
+        RandomList(items) => {
+            for (weights, _) in items {
+                for factor in &weights.modifiers {
+                    factor.trigger.collect_policy_ids(out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn push_effect_reference(
     kind: PolicyReferenceKind,
@@ -1593,29 +1682,13 @@ pub(crate) fn link(
     let param_blocking = blocking_param_gaps(&report.params);
 
     let mut references = Vec::new();
-    let mut event_gaps_by_target: BTreeMap<String, Vec<PolicySupportGap>> = BTreeMap::new();
     let mut event_missing_gaps = Vec::new();
     for mut reference in report.event_references.clone() {
         let known = rules.definitions.contains_key(&reference.target)
             || rules.disabled.contains_key(&reference.target);
         reference.resolved = known;
         reference.supported = false;
-        if known {
-            if rules.definitions.contains_key(&reference.target) {
-                event_gaps_by_target
-                    .entry(reference.target.clone())
-                    .or_default()
-                    .push(
-                        PolicySupportGap::new(
-                            PolicySupportGapCode::UnsupportedTrigger,
-                            reference.target.clone(),
-                            &reference.path,
-                            Some("has_active_policy"),
-                        )
-                        .with_detail(format!("event_reference:{}", reference.source)),
-                    );
-            }
-        } else {
+        if !known {
             event_missing_gaps.push(
                 PolicySupportGap::new(
                     PolicySupportGapCode::MissingReference,
@@ -1691,9 +1764,6 @@ pub(crate) fn link(
             &mut gaps,
             &mut references,
         );
-        if let Some(event_gaps) = event_gaps_by_target.get(id) {
-            gaps.extend(event_gaps.iter().cloned());
-        }
         def.class = classify_policy(def, &analysis, &gaps);
         for (code, key) in &param_blocking {
             gaps.push(PolicySupportGap::new(*code, id, DEFINES_PATH, Some(key)));
@@ -1701,6 +1771,16 @@ pub(crate) fn link(
         def.support.gaps = gaps;
         def.support.finalize();
         tallies.add(def.power, def.class);
+    }
+    // 事件/脚本触发器引用在定义支持性固化后解析：可执行声明视为已支持引用，
+    // 不支持、禁用或未链接声明保留为未支持引用报告。
+    for reference in &mut references {
+        if reference.kind == PolicyReferenceKind::EventActivePolicy {
+            reference.supported = rules
+                .definitions
+                .get(&reference.target)
+                .is_some_and(policy_definition_executable);
+        }
     }
 
     let mut unresolved = Vec::new();

@@ -536,6 +536,8 @@ pub fn evaluate_policy_gate(trigger: &TriggerExpr, facts: &PolicyGateFacts) -> T
                 TriBool::Unknown
             }
         }
+        // 政策启用状态不在纯门事实快照内；政策声明自身不得用状态触发器作门。
+        HasActivePolicy(_) => TriBool::Unknown,
         _ => TriBool::Unknown,
     }
 }
@@ -573,6 +575,22 @@ impl PolicyDef {
 
     pub fn is_supported(&self) -> bool {
         self.support.is_supported()
+    }
+
+    /// 可作为运行期触发器目标的有效声明：支持性无阻断且两个钩子为空。
+    pub fn is_executable(&self) -> bool {
+        self.support.is_supported()
+            && !self.support.gaps.iter().any(|gap| {
+                gap.code != crate::PolicySupportGapCode::UnresolvedReference
+                    && gap.code.is_blocking()
+            })
+            && self.effect.is_empty()
+            && self.removed_effect.is_empty()
+            && self.modifiers.iter().all(|modifier| {
+                modifier.is_consumed()
+                    && modifier.value.is_some()
+                    && modifier.target.is_some_and(policy_modifier_is_supported)
+            })
     }
 
     pub fn is_first_batch(&self) -> bool {
@@ -861,6 +879,21 @@ pub const POLICY_SLOT_MODIFIER_KEYS: [ModifierKey; 8] = [
     ModifierKey::FreeDipPolicy,
     ModifierKey::FreeMilPolicy,
 ];
+
+/// 首批八个有实际消费者与变化域的政策修正键；其余声明键不构成可执行修正。
+pub fn policy_modifier_is_supported(key: ModifierKey) -> bool {
+    matches!(
+        key,
+        ModifierKey::GlobalTaxModifier
+            | ModifierKey::GlobalAutonomy
+            | ModifierKey::ProductionEfficiency
+            | ModifierKey::TradeEfficiency
+            | ModifierKey::GoodsProducedModifier
+            | ModifierKey::ArtilleryPower
+            | ModifierKey::InfantryPower
+            | ModifierKey::Discipline
+    )
+}
 
 pub fn policy_slot_key_info(
     key: &str,

@@ -11926,7 +11926,7 @@ slot_key_act = {
     assert!(event_references.iter().all(|reference| {
         reference.target == "wired_act"
             && reference.resolved
-            && !reference.supported
+            && reference.supported
             && reference.key.as_deref() == Some("has_active_policy")
     }));
     assert_eq!(
@@ -11943,12 +11943,9 @@ slot_key_act = {
     );
     assert_eq!(report.counts.event_references, 3);
     let wired = rules.definition("wired_act").unwrap();
-    assert_eq!(wired.support.status, PolicySupportStatus::Blocked);
-    assert_eq!(wired.class, PolicyClass::BeyondFirstBatch);
-    assert!(wired.support.has_gap(
-        PolicySupportGapCode::UnsupportedTrigger,
-        Some("has_active_policy")
-    ));
+    assert_eq!(wired.support.status, PolicySupportStatus::Supported);
+    assert_eq!(wired.class, PolicyClass::FirstBatch);
+    assert!(wired.support.gaps.is_empty());
     let slot_key = rules.definition("slot_key_act").unwrap();
     assert_eq!(slot_key.class, PolicyClass::BeyondFirstBatch);
     assert_eq!(slot_key.modifiers[0].key, "free_policy");
@@ -13011,7 +13008,7 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         PolicySupportGapCode::MissingReference,
         Some("plutocracy_ideas")
     ));
-    assert!(mandatory.support.has_gap(
+    assert!(!mandatory.support.has_gap(
         PolicySupportGapCode::UnsupportedTrigger,
         Some("has_active_policy")
     ));
@@ -13301,11 +13298,11 @@ const POLICY_SCRIPT_EVENTS: &str = r#"
 country_event = {
     id = policy_script.clean
     is_triggered_only = yes
-    trigger = { policy_active_trigger = { policy = usable_policy_act } }
+    trigger = { has_active_policy = usable_policy_act }
     immediate = { set_country_flag = policy_script_clean }
     option = {
         name = policy_script.clean.a
-        trigger = { policy_active_trigger = { policy = usable_policy_act } }
+        trigger = { has_active_policy = usable_policy_act }
         effect = { set_country_flag = policy_script_picked }
     }
 }
@@ -13354,7 +13351,7 @@ country_event = {
     trigger = { always = yes }
     option = {
         name = policy_script.options.a
-        trigger = { policy_active_trigger = { policy = usable_policy_act } }
+        trigger = { has_active_policy = usable_policy_act }
         effect = { set_country_flag = policy_script_option_a }
     }
     option = {
@@ -13598,6 +13595,11 @@ fn policy_trigger_events_audit_scripts_and_macro_references() {
         PolicySupportGapCode::UnsupportedModifier,
         Some("strong_policy_switch")
     ));
+    assert!(strong.support.gaps.iter().any(|gap| {
+        gap.code == PolicySupportGapCode::UnsupportedModifier
+            && gap.key.as_deref() == Some("strong_policy_switch")
+            && gap.detail.as_deref() == Some("unmapped_modifier_key")
+    }));
     assert!(diagnostics.iter().any(|diagnostic| matches!(
         diagnostic,
         ScriptDiagnostic::UnknownStatement { key, .. } if key == "future_policy_switch"
@@ -13635,6 +13637,27 @@ fn policy_trigger_events_audit_scripts_and_macro_references() {
         event_refs
             .iter()
             .all(|reference| { reference.resolved && !reference.supported })
+    );
+    let usable_refs: Vec<_> = report
+        .references
+        .iter()
+        .filter(|reference| {
+            reference.kind == augustus_core::PolicyReferenceKind::EventActivePolicy
+                && reference.target == "usable_policy_act"
+        })
+        .collect();
+    assert!(!usable_refs.is_empty());
+    assert!(
+        usable_refs
+            .iter()
+            .all(|reference| { reference.resolved && reference.supported })
+    );
+    assert!(
+        usable
+            .support
+            .gaps
+            .iter()
+            .all(|gap| gap.code != PolicySupportGapCode::UnsupportedTrigger)
     );
 
     let clean = catalog.events["policy_script.clean"].clone();
@@ -13958,6 +13981,7 @@ fn policy_trigger_events_audit_scripts_and_macro_references() {
 #[test]
 #[ignore = "requires local EU4 1.37.5 runtime"]
 fn real_eu4_policy_events_audit_and_active_policy_references() {
+    use augustus_core::script::{Evaluator, ScopeContext, TriBool, TriggerExpr};
     use augustus_core::{
         PolicyClass, PolicySupportGapCode, PolicySupportStatus, script::ScriptSupportCode,
     };
@@ -14008,6 +14032,26 @@ fn real_eu4_policy_events_audit_and_active_policy_references() {
     assert!(!augustus_core::script::policy_definition_executable(
         mandatory
     ));
+    let scenario = opening(&[], "1444.11.11");
+    let eval_world = scenario
+        .state()
+        .clone()
+        .with_script_catalog(catalog.clone());
+    let eval = Evaluator::new(&eval_world, scenario.start_date(), None);
+    let fra = ScopeContext::country("FRA");
+    let mandatory_trigger = TriggerExpr::HasActivePolicy("mandatory_service".into());
+    assert_eq!(eval.eval_tri(&fra, &mandatory_trigger), TriBool::Unknown);
+    assert_eq!(
+        eval.eval_tri(&fra, &TriggerExpr::Not(Box::new(mandatory_trigger.clone()))),
+        TriBool::Unknown
+    );
+    assert!(!eval.eval_bool(&fra, &mandatory_trigger));
+    let prototype_trigger = TriggerExpr::HasActivePolicy("the_dissolution_act".into());
+    assert_eq!(eval.eval_tri(&fra, &prototype_trigger), TriBool::False);
+    assert_eq!(
+        eval.eval_tri(&fra, &TriggerExpr::Not(Box::new(prototype_trigger))),
+        TriBool::True
+    );
     let event_refs: Vec<_> = report
         .references
         .iter()
@@ -14104,4 +14148,120 @@ fn real_eu4_policy_events_audit_and_active_policy_references() {
         "policy script real EU4 probe written to {}",
         probe_path.display()
     );
+}
+
+#[test]
+fn policy_declaration_hooks_keep_named_trigger_and_malformed_gaps() {
+    use augustus_core::{
+        PolicyClass, PolicySupportGapCode, PolicySupportStatus,
+        script::{EffectStmt as E, TriggerExpr},
+    };
+    let files = vec![
+        (POLICY_DEFINES_PATCH_PATH, POLICY_DEFINES_PATCH),
+        (POLICY_IDEAS_PATH, POLICY_IDEAS),
+        (
+            "common/policies/00_policy_phase2.txt",
+            r#"
+usable_policy_act = {
+    monarch_power = ADM
+    potential = { always = yes }
+    allow = { always = yes }
+    global_tax_modifier = 0.1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+trigger_hook_policy = {
+    monarch_power = ADM
+    potential = { always = yes }
+    allow = { always = yes }
+    global_tax_modifier = 0.1
+    effect = {
+        if = {
+            limit = { has_active_policy = usable_policy_act }
+            set_country_flag = hook_effect_flag
+        }
+    }
+    removed_effect = {
+        if = {
+            limit = { NOT = { has_active_policy = usable_policy_act } }
+            set_country_flag = hook_removed_flag
+        }
+    }
+    ai_will_do = { factor = 1 }
+}
+malformed_hook_policy = {
+    monarch_power = DIP
+    potential = { always = yes }
+    allow = { always = yes }
+    global_tax_modifier = 0.1
+    effect = yes
+    removed_effect = {
+        nonexistent_hook_effect = yes
+    }
+    ai_will_do = { factor = 1 }
+}
+"#,
+        ),
+    ];
+    let (catalog, diagnostics) = policy_linked_catalog(&files, &["trade_ideas"]);
+    let rules = &catalog.policy_rules;
+    let usable = rules.definition("usable_policy_act").unwrap();
+    assert_eq!(usable.class, PolicyClass::FirstBatch);
+    assert_eq!(usable.support.status, PolicySupportStatus::Supported);
+    assert!(usable.support.gaps.is_empty());
+    assert!(augustus_core::script::policy_definition_executable(usable));
+
+    let hook = rules.definition("trigger_hook_policy").unwrap();
+    assert_eq!(hook.class, PolicyClass::BeyondFirstBatch);
+    assert_eq!(hook.support.status, PolicySupportStatus::Blocked);
+    assert!(
+        hook.support
+            .has_gap(PolicySupportGapCode::UnsupportedEffect, Some("effect"))
+    );
+    assert!(hook.support.has_gap(
+        PolicySupportGapCode::UnsupportedEffect,
+        Some("removed_effect")
+    ));
+    assert!(hook.support.gaps.iter().any(|gap| {
+        gap.code == PolicySupportGapCode::UnsupportedEffect
+            && gap.key.as_deref() == Some("usable_policy_act")
+            && gap.detail.as_deref() == Some("effect_policy_trigger:effect")
+    }));
+    assert!(hook.support.gaps.iter().any(|gap| {
+        gap.code == PolicySupportGapCode::UnsupportedEffect
+            && gap.key.as_deref() == Some("usable_policy_act")
+            && gap.detail.as_deref() == Some("effect_policy_trigger:removed_effect")
+    }));
+    assert!(matches!(
+        hook.effect.first(),
+        Some(E::If { branches, .. }) if matches!(
+            branches.first(),
+            Some((TriggerExpr::HasActivePolicy(id), _)) if id == "usable_policy_act"
+        )
+    ));
+
+    let malformed = rules.definition("malformed_hook_policy").unwrap();
+    assert_eq!(malformed.class, PolicyClass::BeyondFirstBatch);
+    assert_eq!(malformed.support.status, PolicySupportStatus::Blocked);
+    assert!(malformed.effect_declared && malformed.removed_effect_declared);
+    assert_eq!(malformed.effect, [E::UnsupportedNamed("effect".into())]);
+    assert_eq!(
+        malformed.removed_effect,
+        [E::UnsupportedNamed("nonexistent_hook_effect".into())]
+    );
+    assert!(malformed.support.gaps.iter().any(|gap| {
+        gap.code == PolicySupportGapCode::InvalidParameter
+            && gap.key.as_deref() == Some("effect")
+            && gap.detail.as_deref() == Some("effect_not_object")
+    }));
+    assert!(malformed.support.has_gap(
+        PolicySupportGapCode::UnsupportedEffect,
+        Some("nonexistent_hook_effect")
+    ));
+    assert!(diagnostics.iter().any(|diagnostic| matches!(
+        diagnostic,
+        ScriptDiagnostic::UnknownStatement { key, .. }
+            if key == "nonexistent_hook_effect"
+    )));
 }
