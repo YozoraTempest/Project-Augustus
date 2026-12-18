@@ -320,6 +320,11 @@ impl SessionRead<'_> {
         {
             data["faith_resources"] = summary;
         }
+        if let Some(summary) =
+            report::policies_report(self.world, tag, self.player == Some(tag), date)
+        {
+            data["policies"] = summary;
+        }
         for branch in crate::TECHNOLOGY_BRANCHES {
             if let Ok(quote) =
                 self.world
@@ -501,6 +506,19 @@ impl SessionRead<'_> {
                 let humans = [player];
                 let view =
                     crate::query::build_faith_resources(world, player, date, Some(&humans), false);
+                serde_json::to_value(view).map_err(|error| Failure::new("query.serialize", error))
+            }
+            "policies" => {
+                if let Some(key) = values.keys().next() {
+                    return Err(Failure::new(
+                        "query.invalid_argument",
+                        format!("Invalid argument: {key}"),
+                    ));
+                }
+                let player = self.player()?;
+                let humans = [player];
+                let view =
+                    crate::query::build_policies(world, player, date, Some(&humans), false, None);
                 serde_json::to_value(view).map_err(|error| Failure::new("query.serialize", error))
             }
             "clock" => Ok(report::clock_report(self.simulation)),

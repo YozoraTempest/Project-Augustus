@@ -85,9 +85,9 @@ struct KindArgs {
 
 #[derive(Deserialize, Serialize, schemars::JsonSchema)]
 struct LegalArgs {
-    /// country, province:<id>, war:<enemy>, diplomacy:<target>, government, government_mechanics, or faith_resources.
+    /// country, province:<id>, war:<enemy>, diplomacy:<target>, government, government_mechanics, policies, or faith_resources.
     scope: String,
-    /// Optional quote filters: building or kind for provinces, provinces and ducats_loans for war, mechanic_id for government_mechanics, focus_id for faith_resources.
+    /// Optional quote filters: building or kind for provinces, provinces and ducats_loans for war, mechanic_id for government_mechanics, policy_id for policies, focus_id for faith_resources.
     #[serde(default)]
     args: Map<String, Value>,
 }
@@ -274,7 +274,7 @@ impl AugustusMcp {
     }
 
     #[tool(
-        description = "Query kind and args: clock; country(tag?); province(id); armies(id?,tag?); battles(id?); peace(enemy,tag?); diplomacy(tag?); modifiers(key,tag? or province_id); world_summary; rebels(tag?); missions(tag?); colonies(tag?); decisions; pending_events; script_state; government; government_mechanics (current player only, args {}); faith_resources (current player only, args {}); custom_gui(widget_names,scope_country?,scope_province?). The country report includes lightweight government_mechanics and faith_resources summaries only for the active player. Modifier keys are snake_case (e.g. global_tax_modifier); breakdowns for other countries or provinces omit private resource sources and are marked restricted."
+        description = "Query kind and args: clock; country(tag?); province(id); armies(id?,tag?); battles(id?); peace(enemy,tag?); diplomacy(tag?); modifiers(key,tag? or province_id); world_summary; rebels(tag?); missions(tag?); colonies(tag?); decisions; pending_events; script_state; government; government_mechanics (current player only, args {}); policies (current player only, args {}); faith_resources (current player only, args {}); custom_gui(widget_names,scope_country?,scope_province?). The country report includes lightweight government_mechanics, policies, and faith_resources summaries only for the active player. Modifier keys are snake_case (e.g. global_tax_modifier); breakdowns for other countries or provinces omit private resource and policy sources and are marked restricted."
     )]
     async fn query_state(&self, Parameters(args): Parameters<KindArgs>) -> CallToolResult {
         self.game("query_state", json!(args), |game| {
@@ -284,7 +284,7 @@ impl AugustusMcp {
     }
 
     #[tool(
-        description = "Quote actions in scope country, province:<id>, war:<enemy>, diplomacy:<target>, government, government_mechanics (optional args.mechanic_id filter), or faith_resources (optional args.focus_id filter). Returned kind and args can be passed to execute_command; observer seats are read-only and cannot submit."
+        description = "Quote actions in scope country, province:<id>, war:<enemy>, diplomacy:<target>, government, government_mechanics (optional args.mechanic_id filter), policies (optional args.policy_id filter), or faith_resources (optional args.focus_id filter). Returned kind and args can be passed to execute_command; observer seats are read-only and cannot submit."
     )]
     async fn legal_actions(&self, Parameters(args): Parameters<LegalArgs>) -> CallToolResult {
         self.game("legal_actions", json!(args), |game| {
@@ -309,7 +309,7 @@ impl AugustusMcp {
     }
 
     #[tool(
-        description = "Execute for the active player. Kinds and arguments: harsh_treatment(faction_id); accept_rebel_demands(faction_id); provoke_revolt(faction_id); boost_stability(); embrace_institution(institution); develop_province(province_id,kind:tax|production|manpower); start_coring(province_id); cancel_coring(province_id); change_autonomy(province_id,action:raise|lower); start_construction(province_id,building); build_ship(province_id,kind:light|heavy|galley|transport); move_fleet(fleet_id,destination); merge_fleets(fleet_id,other); split_fleet(fleet_id,ships[]); start_recruitment(province_id,kind:infantry|cavalry); cancel_recruitment(province_id,order_id); move_army(army_id,destination); stop_army(army_id); retreat_army(army_id); merge_armies(target,sources[]); split_army(army_id,count); reorganize_army(source_id,target_id?,right_indices[]); disband_army(army_id); offer_alliance(target); break_alliance(target); request_military_access(target); cancel_military_access(target); improve_relations(target); recall_diplomat(target); demand_vassalization(target); release_subject(target); fabricate_claim(target,province_id); call_to_arms(war_id,ally); join_coalition(target); leave_coalition(target); declare_war(defender); make_peace(target,provinces[]?,ducats_loans?); set_fort_mothballed(province_id,mothballed); set_army_maintenance(ratio_permille); take_loan(); repay_loan(loan_id); declare_bankruptcy(); send_colonist(province_id); recall_colonist(province_id); abandon_colony(province_id); complete_mission(mission_id); enact_decision(decision_id); resolve_event_option(instance_id,option_index); trigger_custom_gui(widget_name,scope_country?,scope_province?); use_government_interaction(mechanic_id,interaction_id,expected from legal_actions scope government_mechanics); set_fervor_focus(focus_id,active,expected from legal_actions scope faith_resources)."
+        description = "Execute for the active player. Kinds and arguments: harsh_treatment(faction_id); accept_rebel_demands(faction_id); provoke_revolt(faction_id); boost_stability(); embrace_institution(institution); develop_province(province_id,kind:tax|production|manpower); start_coring(province_id); cancel_coring(province_id); change_autonomy(province_id,action:raise|lower); start_construction(province_id,building); build_ship(province_id,kind:light|heavy|galley|transport); move_fleet(fleet_id,destination); merge_fleets(fleet_id,other); split_fleet(fleet_id,ships[]); start_recruitment(province_id,kind:infantry|cavalry); cancel_recruitment(province_id,order_id); move_army(army_id,destination); stop_army(army_id); retreat_army(army_id); merge_armies(target,sources[]); split_army(army_id,count); reorganize_army(source_id,target_id?,right_indices[]); disband_army(army_id); offer_alliance(target); break_alliance(target); request_military_access(target); cancel_military_access(target); improve_relations(target); recall_diplomat(target); demand_vassalization(target); release_subject(target); fabricate_claim(target,province_id); call_to_arms(war_id,ally); join_coalition(target); leave_coalition(target); declare_war(defender); make_peace(target,provinces[]?,ducats_loans?); set_fort_mothballed(province_id,mothballed); set_army_maintenance(ratio_permille); take_loan(); repay_loan(loan_id); declare_bankruptcy(); send_colonist(province_id); recall_colonist(province_id); abandon_colony(province_id); complete_mission(mission_id); enact_decision(decision_id); resolve_event_option(instance_id,option_index); trigger_custom_gui(widget_name,scope_country?,scope_province?); use_government_interaction(mechanic_id,interaction_id,expected from legal_actions scope government_mechanics); set_fervor_focus(focus_id,active,expected from legal_actions scope faith_resources); set_policy(policy_id,active,expected from legal_actions scope policies)."
     )]
     async fn execute_command(&self, Parameters(args): Parameters<KindArgs>) -> CallToolResult {
         self.game("execute_command", json!(args), |game| {
