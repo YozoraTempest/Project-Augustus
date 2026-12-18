@@ -113,6 +113,12 @@ def probe(game, env):
         cases[case] = data
     if cases.keys() != {"v1", "v2", "v3", "v5"} or cases["v2"]["leaks"] != 0:
         raise ValueError("Expected four probe cases and zero v2 leaks")
+    for case in ("v2", "v3"):
+        faith = cases[case].get("faith")
+        if not isinstance(faith, dict) or faith.get("pass") is not True:
+            raise ValueError(f"Expected passing {case} faith subitem")
+    if cases["v2"]["faith"].get("leaks") != 0:
+        raise ValueError("Expected zero v2 faith leaks")
     # v5 pass includes the server's recovery deadline and receipt checks.
 
 

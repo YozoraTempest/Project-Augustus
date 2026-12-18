@@ -749,4 +749,73 @@ mod tests {
         queue.begin_baseline(6, Some(2), &mut fra_back);
         assert!(fra_back.events.is_empty());
     }
+
+    #[test]
+    fn coalesced_focus_events_stay_ordered_and_never_cross_targets_or_seats() {
+        let date = GameDate::new(1444, 11, 11).unwrap();
+        let target = SeatSyncTarget::Country("FRA".into());
+        let mut enable = focus_event(date, "fervor_trade", true);
+        enable.seq = 1;
+        let stop = SimulationEvent {
+            date,
+            seq: 2,
+            kind: EventKind::FervorFocusChanged {
+                country: "FRA".into(),
+                focus_id: "fervor_trade".into(),
+                active: false,
+                reason: FervorFocusChangeReason::Insufficient,
+            },
+        };
+        let cleared = faith_state(9, None, &[]);
+        let mut first = delta(target.clone(), date);
+        first.events = vec![enable.clone()];
+        first.own = Some(own_faith(faith_state(
+            8,
+            Some((FaithResourceKind::Fervor, 3_000_000)),
+            &["fervor_trade"],
+        )));
+        let mut merged = CoalescedDelta {
+            server_tick: 1,
+            clock: ClockState::default(),
+            delta: first,
+        };
+        let mut second = delta(target.clone(), date);
+        second.events = vec![stop.clone()];
+        second.own = Some(own_faith(cleared.clone()));
+        merged.merge(second);
+        // 启停事件保序，不因私有行整行覆盖而丢事件；最终态为清空行。
+        assert_eq!(merged.delta.events, vec![enable.clone(), stop.clone()]);
+        assert_eq!(
+            merged.delta.own.as_ref().unwrap().faith_resources,
+            Some(cleared)
+        );
+        // 跨目标增量不合批，事件也不得混入。
+        let mut cross = delta(SeatSyncTarget::Country("ENG".into()), date);
+        let mut foreign = focus_event(date, "fervor_stability", true);
+        foreign.seq = 3;
+        cross.events = vec![foreign];
+        let before = merged.delta.clone();
+        merged.merge(cross);
+        assert_eq!(merged.delta, before);
+
+        // 切席清理旧环，Resume 只重放当前席已确认缺口内的本人事件，且保持顺序。
+        let mut queue = ClientSyncQueue::default();
+        let mut fra_baseline = delta(target.clone(), date);
+        queue.begin_baseline(1, None, &mut fra_baseline);
+        let mut ring = [enable.clone(), stop.clone()];
+        queue.remember(&mut ring);
+        assert_eq!(ring[0].seq, 1);
+        assert_eq!(ring[1].seq, 2);
+        assert_eq!(queue.begin(2, Some(0)), ring.to_vec());
+        assert!(queue.begin(3, Some(2)).is_empty());
+        let mut eng_queue = [focus_event(date, "fervor_trade", false)];
+        queue.remember(&mut eng_queue);
+        assert_eq!(eng_queue[0].seq, 3);
+        let mut eng_baseline = delta(SeatSyncTarget::Country("ENG".into()), date);
+        queue.begin_baseline(4, Some(2), &mut eng_baseline);
+        assert!(eng_baseline.events.is_empty());
+        let mut stale_resume = delta(target, date);
+        queue.begin_baseline(5, Some(2), &mut stale_resume);
+        assert!(stale_resume.events.is_empty());
+    }
 }
