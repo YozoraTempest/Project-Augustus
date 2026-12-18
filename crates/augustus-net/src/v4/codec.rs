@@ -2186,6 +2186,7 @@ mod tests {
         let mut overflow = Writer::new(&dict);
         overflow.bytes.extend([0x80; 9]);
         overflow.bytes.push(0x02);
+        overflow.bytes.extend([0, 0]);
         assert!(decode_faith_state(&dict, &overflow.bytes).is_err());
         // 负余额 zigzag 边界编码后长度有限且可逆。
         let min = faith_state(0, Some((FaithResourceKind::Piety, i64::MIN)), &[]);
