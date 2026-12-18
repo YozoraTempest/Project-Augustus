@@ -6506,3 +6506,1106 @@ fn faith_seat_baseline(
     )
     .unwrap()
 }
+
+// ---------------------------------------------------------------------------
+// M6-D D1：国家政策私有行、事件 60、查询、受限投影与动态同帧
+// ---------------------------------------------------------------------------
+
+const POLICY_TEST_DEFINES: &str = r#"
+NDefines.NCountry.MAX_ACTIVE_POLICIES = 5
+NDefines.NCountry.MINIMUM_POLICY_TIME = 1
+NDefines.NCountry.POLICY_COST = 1
+NDefines.NCountry.BASE_POSSIBLE_POLICIES = 3
+NDefines.NCountry.BASE_FREE_POLICIES = 1
+NDefines.NCountry.FREE_POLICIES_PER_CATEGORY = 1
+NDefines.NCountry.PS_BUY_IDEA = 400
+"#;
+
+const POLICY_TEST_IDEAS: &str = r#"
+trade_ideas = {
+    category = DIP
+    bonus = {}
+    trade_idea = { trade_efficiency = 0.05 }
+}
+economic_ideas = {
+    category = ADM
+    bonus = {}
+    economic_idea = { production_efficiency = 0.05 }
+}
+"#;
+
+const POLICY_TEST_TECH: &str = r#"
+technology = {
+    year = 1444
+    allowed_idea_groups = 4
+}
+"#;
+
+const POLICY_TEST_DECLARATIONS: &str = r#"
+first_tax_act = {
+    monarch_power = ADM
+    potential = {
+        has_idea_group = trade_ideas
+        has_idea_group = economic_ideas
+    }
+    allow = {
+        full_idea_group = trade_ideas
+        full_idea_group = economic_ideas
+    }
+    global_tax_modifier = 0.15
+    global_autonomy = -0.05
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+first_monopoly_act = {
+    monarch_power = ADM
+    potential = {
+        has_idea_group = trade_ideas
+        has_idea_group = economic_ideas
+    }
+    allow = {
+        full_idea_group = trade_ideas
+        full_idea_group = economic_ideas
+    }
+    production_efficiency = 0.1
+    trade_efficiency = 0.1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+first_dip_act = {
+    monarch_power = DIP
+    potential = {
+        has_idea_group = trade_ideas
+        has_idea_group = economic_ideas
+    }
+    allow = {
+        full_idea_group = trade_ideas
+        full_idea_group = economic_ideas
+    }
+    trade_efficiency = 0.15
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+first_mil_act = {
+    monarch_power = MIL
+    potential = {
+        has_idea_group = trade_ideas
+        has_idea_group = economic_ideas
+    }
+    allow = {
+        full_idea_group = trade_ideas
+        full_idea_group = economic_ideas
+    }
+    discipline = 0.05
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+"#;
+
+fn policy_test_write(root: &std::path::Path) {
+    let write = |relative: &str, text: &str| {
+        let file = root.join(relative);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    };
+    write("common/defines/zz_policy_probe.lua", POLICY_TEST_DEFINES);
+    write("common/ideas/zz_policy_probe.txt", POLICY_TEST_IDEAS);
+    write("common/technologies/adm.txt", POLICY_TEST_TECH);
+    write(
+        "common/policies/zz_policy_probe.txt",
+        POLICY_TEST_DECLARATIONS,
+    );
+    write(
+        "common/country_tags/mini.txt",
+        "FRA = \"countries/Fen.txt\"\nENG = \"countries/Ember.txt\"\nMNG = \"countries/Ming.txt\"\nTUR = \"countries/Turk.txt\"\n",
+    );
+    write("common/countries/Ming.txt", "color = { 210 180 60 }\n");
+    write("common/countries/Turk.txt", "color = { 160 40 40 }\n");
+    write(
+        "history/countries/FRA - Fen.txt",
+        "capital = 2\ntechnology_group = belt\n",
+    );
+    write(
+        "history/countries/ENG - Ember.txt",
+        "capital = 5\ntechnology_group = belt\n",
+    );
+    write(
+        "history/countries/MNG - Ming.txt",
+        "capital = 6\ntechnology_group = belt\n",
+    );
+    write(
+        "history/countries/TUR - Turk.txt",
+        "capital = 4\ntechnology_group = belt\n",
+    );
+    write(
+        "history/provinces/6 - Moss.txt",
+        "owner = MNG\ncontroller = MNG\nadd_core = MNG\nbase_tax = 8\nbase_production = 6\nbase_manpower = 5\ntrade_goods = reed\n",
+    );
+    write(
+        "history/provinces/4 - Rose.txt",
+        "owner = TUR\ncontroller = TUR\nadd_core = TUR\nbase_tax = 8\nbase_production = 6\nbase_manpower = 5\ntrade_goods = reed\n",
+    );
+}
+
+fn policy_test_opening_with_technologies(tech: &str) -> OpeningWorld {
+    use augustus_eu4::content::{ContentLayer, ContentStack, LayerKind, MountSource};
+    let overlay = tempfile::tempdir().unwrap();
+    policy_test_write(overlay.path());
+    std::fs::write(overlay.path().join("common/technologies/adm.txt"), tech).unwrap();
+    let mut layers = ContentStack::single_base(ROOT).layers().to_vec();
+    layers.push(ContentLayer {
+        id: "mod:wp6_policy_privacy".into(),
+        kind: LayerKind::Mod,
+        source: MountSource::Directory(overlay.path().to_owned()),
+        replace_paths: vec![],
+    });
+    OpeningWorld::load_requested(
+        &ContentStack::from_layers(layers),
+        Some("1444.11.11"),
+        None,
+        None,
+    )
+    .unwrap()
+    .0
+}
+
+fn policy_test_opening() -> OpeningWorld {
+    policy_test_opening_with_technologies(POLICY_TEST_TECH)
+}
+
+fn policy_test_complete_groups(world: &mut World, date: GameDate, tag: &str) {
+    use augustus_core::{
+        Command, MonarchPowerKind,
+        debug::{DebugCommand, DebugContext, execute_debug},
+    };
+    let mut simulation = Simulation::new(date);
+    for kind in [
+        MonarchPowerKind::Adm,
+        MonarchPowerKind::Dip,
+        MonarchPowerKind::Mil,
+    ] {
+        let mut player = Some(tag.to_owned());
+        let mut tainted = false;
+        let mut context =
+            DebugContext::when_enabled(true, world, &mut simulation, &mut player, &mut tainted)
+                .unwrap();
+        execute_debug(
+            &mut context,
+            DebugCommand::AddPower {
+                country: Some(tag.to_owned()),
+                kind,
+                amount: 999,
+            },
+        )
+        .unwrap();
+    }
+    for group in ["trade_ideas", "economic_ideas"] {
+        world
+            .execute(
+                Command::SelectIdeaGroup {
+                    country: tag.to_owned(),
+                    group: group.to_owned(),
+                },
+                date,
+            )
+            .unwrap();
+    }
+    for (group, idea) in [
+        ("trade_ideas", "trade_idea"),
+        ("economic_ideas", "economic_idea"),
+    ] {
+        let quote = world.quote_idea(tag, group, idea).unwrap();
+        world
+            .execute(
+                Command::BuyIdea {
+                    country: tag.to_owned(),
+                    group: group.to_owned(),
+                    idea: idea.to_owned(),
+                    quoted_cost: quote.cost,
+                },
+                date,
+            )
+            .unwrap();
+    }
+}
+
+fn policy_test_enable(
+    world: &mut World,
+    tag: &str,
+    policy_id: &str,
+    active: bool,
+    date: GameDate,
+) -> Vec<SimulationEvent> {
+    let quote = world.quote_policy(tag, policy_id, active, date, Some(&[tag]));
+    assert!(quote.available, "{policy_id}: {:?}", quote.block);
+    let expected = quote.expected.unwrap();
+    let mut sink = augustus_core::EventSink::for_commit();
+    world
+        .execute_with_events(
+            Command::SetPolicy {
+                country: tag.to_owned(),
+                policy_id: policy_id.to_owned(),
+                active,
+                expected,
+            },
+            date,
+            Some(&mut sink),
+        )
+        .unwrap();
+    sink.drain().collect()
+}
+
+fn policy_test_world() -> (World, GameDate) {
+    let opening = policy_test_opening();
+    let date = opening.start_date();
+    let mut world = opening.state().clone();
+    for tag in ["FRA", "ENG", "MNG", "TUR"] {
+        policy_test_complete_groups(&mut world, date, tag);
+    }
+    (world, date)
+}
+
+fn policy_test_apply_relations(world: &World) -> World {
+    use augustus_core::SubjectKind;
+    let mut diplomacy = world.diplomacy().clone();
+    diplomacy.add_alliance("FRA", "ENG");
+    diplomacy.add_subject("FRA", "MNG", SubjectKind::Vassal);
+    world.clone().with_diplomacy(diplomacy)
+}
+
+fn policy_test_session_read<'a>(
+    world: &'a World,
+    simulation: &'a Simulation,
+    player: &'a str,
+) -> augustus_core::debug::protocol::SessionRead<'a> {
+    let country_name: &'a dyn Fn(&str) -> String = &faith_tag_name;
+    let province_name: &'a dyn Fn(u32) -> String = &faith_province_name;
+    augustus_core::debug::protocol::SessionRead {
+        world,
+        simulation,
+        player: Some(player),
+        events: None,
+        status: json!({}),
+        country_name,
+        province_name,
+    }
+}
+
+fn policy_test_event_country(event: &SimulationEvent, tag: &str, id: &str, active: bool) -> bool {
+    matches!(
+        &event.kind,
+        EventKind::PolicyChanged { country, policy_id, active: event_active, .. }
+            if country == tag && policy_id == id && *event_active == active
+    )
+}
+
+#[test]
+fn policy_private_rows_events_forgetting_and_bad_patch_follow_own_seat() {
+    use augustus_core::{
+        LedgerPolicy, WorldChangeLog,
+        lockstep::{FrameError, Host, Proposal},
+        sync::CountryOwnPatch,
+    };
+    let (mut world, date) = policy_test_world();
+    let ally_events = policy_test_enable(&mut world, "ENG", "first_dip_act", true, date);
+    let subject_events = policy_test_enable(&mut world, "MNG", "first_tax_act", true, date);
+    let other_events = policy_test_enable(&mut world, "TUR", "first_mil_act", true, date);
+    let pre_events = policy_test_enable(&mut world, "FRA", "first_monopoly_act", true, date);
+    for (events, tag, id) in [
+        (&ally_events, "ENG", "first_dip_act"),
+        (&subject_events, "MNG", "first_tax_act"),
+        (&other_events, "TUR", "first_mil_act"),
+        (&pre_events, "FRA", "first_monopoly_act"),
+    ] {
+        assert_eq!(events.len(), 1);
+        assert!(policy_test_event_country(&events[0], tag, id, true));
+    }
+    let pre_world = policy_test_apply_relations(&world);
+    let mut post_world = pre_world.clone();
+    let _ = post_world.take_change_log();
+    let mut own_events = vec![];
+    for id in ["first_tax_act", "first_dip_act"] {
+        let events = policy_test_enable(&mut post_world, "FRA", id, true, date);
+        assert_eq!(events.len(), 1);
+        assert!(policy_test_event_country(&events[0], "FRA", id, true));
+        own_events.extend(events);
+    }
+    let post_log = post_world.take_change_log();
+    let own_state = post_world.country("FRA").unwrap().policies().clone();
+    let ally_state = post_world.country("ENG").unwrap().policies().clone();
+    let subject_state = post_world.country("MNG").unwrap().policies().clone();
+    let other_state = post_world.country("TUR").unwrap().policies().clone();
+    assert_eq!(own_state.revision(), 3);
+    assert_eq!(
+        own_state.active().keys().cloned().collect::<Vec<_>>(),
+        ["first_dip_act", "first_monopoly_act", "first_tax_act"]
+    );
+    let all_sight = vec![2u8; post_world.visibility_for(Some("FRA")).len()];
+    let humans = ["FRA", "ENG", "MNG", "TUR"];
+    let frame = || SeatFrame {
+        date,
+        humans: &humans,
+        events: &[],
+    };
+    let event_frame = || SeatFrame {
+        date,
+        humans: &humans,
+        events: &own_events,
+    };
+    let dict = WireDictionary::new(&post_world).unwrap();
+    let states = [
+        ("FRA", &own_state),
+        ("ENG", &ally_state),
+        ("MNG", &subject_state),
+        ("TUR", &other_state),
+    ];
+    let assert_shadow = |shadow: &World, expected: Option<&str>| {
+        for (tag, state) in states {
+            let actual = shadow
+                .country(tag)
+                .map(|country| country.policies().clone())
+                .unwrap_or_default();
+            if expected == Some(tag) {
+                assert_eq!(&actual, state, "{tag} private policy state");
+            } else {
+                assert!(actual.is_empty(), "{tag} leaked private policy state");
+            }
+        }
+    };
+    let mut own_baseline_decoded = None;
+    for (label, target, expected) in [
+        ("own", SeatSyncTarget::Country("FRA".into()), Some("FRA")),
+        ("ally", SeatSyncTarget::Country("ENG".into()), Some("ENG")),
+        (
+            "subject",
+            SeatSyncTarget::Country("MNG".into()),
+            Some("MNG"),
+        ),
+        ("other", SeatSyncTarget::Country("TUR".into()), Some("TUR")),
+        (
+            "observer_focus_own",
+            SeatSyncTarget::Observer {
+                focus: Some("FRA".into()),
+            },
+            Some("FRA"),
+        ),
+        (
+            "observer_focus_ally",
+            SeatSyncTarget::Observer {
+                focus: Some("ENG".into()),
+            },
+            Some("ENG"),
+        ),
+        (
+            "observer_none",
+            SeatSyncTarget::Observer { focus: None },
+            None,
+        ),
+    ] {
+        let (baseline, _) = post_world.extract_seat_baseline(target, &all_sight, frame());
+        let wire = codec::encode_baseline(&dict, &baseline).unwrap();
+        let decoded = codec::decode_baseline(&dict, &wire).unwrap();
+        let expected_private = expected.map(|tag| {
+            states
+                .iter()
+                .find(|(candidate, _)| *candidate == tag)
+                .map(|(_, state)| *state)
+                .unwrap()
+        });
+        let decoded_private = decoded
+            .initial
+            .own
+            .as_ref()
+            .and_then(|own| own.policies.as_ref());
+        if expected.is_some() {
+            assert_eq!(decoded_private, expected_private, "{label} baseline row");
+        } else {
+            assert!(
+                decoded_private.is_none(),
+                "{label} baseline leaked policy row"
+            );
+        }
+        let mut shadow = post_world.clone();
+        shadow
+            .apply_authoritative_baseline(&post_world, &decoded)
+            .unwrap();
+        assert_shadow(&shadow, expected);
+        if label == "own" {
+            own_baseline_decoded = Some(decoded);
+        }
+    }
+    let (_, mut own_cursor) =
+        pre_world.extract_seat_baseline(SeatSyncTarget::Country("FRA".into()), &all_sight, frame());
+    let (_, mut ally_cursor) =
+        pre_world.extract_seat_baseline(SeatSyncTarget::Country("ENG".into()), &all_sight, frame());
+    let (_, mut subject_cursor) =
+        pre_world.extract_seat_baseline(SeatSyncTarget::Country("MNG".into()), &all_sight, frame());
+    let (_, mut other_cursor) =
+        pre_world.extract_seat_baseline(SeatSyncTarget::Country("TUR".into()), &all_sight, frame());
+    let observer_own = SeatSyncTarget::Observer {
+        focus: Some("FRA".into()),
+    };
+    let observer_ally = SeatSyncTarget::Observer {
+        focus: Some("ENG".into()),
+    };
+    let (_, mut observer_own_cursor) =
+        pre_world.extract_seat_baseline(observer_own.clone(), &all_sight, frame());
+    let (_, mut observer_ally_cursor) =
+        pre_world.extract_seat_baseline(observer_ally.clone(), &all_sight, frame());
+    let (_, mut observer_none_cursor) = pre_world.extract_seat_baseline(
+        SeatSyncTarget::Observer { focus: None },
+        &all_sight,
+        frame(),
+    );
+    let decode_delta = |delta: &augustus_core::sync::AuthoritativeDelta| {
+        codec::decode_delta(&dict, &codec::encode_delta(&dict, delta).unwrap()).unwrap()
+    };
+    let own_delta = decode_delta(&post_world.extract_seat_delta(
+        &mut own_cursor,
+        event_frame(),
+        &post_log,
+        None,
+    ));
+    let ally_delta = decode_delta(&post_world.extract_seat_delta(
+        &mut ally_cursor,
+        event_frame(),
+        &post_log,
+        None,
+    ));
+    let subject_delta = decode_delta(&post_world.extract_seat_delta(
+        &mut subject_cursor,
+        event_frame(),
+        &post_log,
+        None,
+    ));
+    let other_delta = decode_delta(&post_world.extract_seat_delta(
+        &mut other_cursor,
+        event_frame(),
+        &post_log,
+        None,
+    ));
+    let observer_own_delta = decode_delta(&post_world.extract_seat_delta(
+        &mut observer_own_cursor,
+        event_frame(),
+        &post_log,
+        None,
+    ));
+    let observer_ally_delta = decode_delta(&post_world.extract_seat_delta(
+        &mut observer_ally_cursor,
+        event_frame(),
+        &post_log,
+        None,
+    ));
+    let observer_none_delta = decode_delta(&post_world.extract_seat_delta(
+        &mut observer_none_cursor,
+        event_frame(),
+        &post_log,
+        None,
+    ));
+    assert_eq!(own_delta.events, own_events);
+    assert_eq!(
+        own_delta.own.as_ref().and_then(|own| own.policies.as_ref()),
+        Some(&own_state)
+    );
+    assert_eq!(observer_own_delta.events, own_events);
+    assert_eq!(
+        observer_own_delta
+            .own
+            .as_ref()
+            .and_then(|own| own.policies.as_ref()),
+        Some(&own_state)
+    );
+    for delta in [
+        &ally_delta,
+        &subject_delta,
+        &other_delta,
+        &observer_ally_delta,
+        &observer_none_delta,
+    ] {
+        assert!(delta.events.is_empty(), "leaked policy events");
+        assert!(
+            delta.own.as_ref().is_none_or(|own| own.policies.is_none()),
+            "leaked own policy row"
+        );
+    }
+    let (pre_own_baseline, _) =
+        pre_world.extract_seat_baseline(SeatSyncTarget::Country("FRA".into()), &all_sight, frame());
+    let pre_own_decoded = codec::decode_baseline(
+        &dict,
+        &codec::encode_baseline(&dict, &pre_own_baseline).unwrap(),
+    )
+    .unwrap();
+    let mut own_shadow = policy_test_opening().state().clone();
+    own_shadow
+        .apply_authoritative_baseline(&pre_world, &pre_own_decoded)
+        .unwrap();
+    own_shadow
+        .apply_authoritative_patch(&post_world, &own_delta)
+        .unwrap();
+    assert_eq!(own_shadow.country("FRA").unwrap().policies(), &own_state);
+    assert_shadow(&own_shadow, Some("FRA"));
+    let (pre_ally_baseline, _) =
+        pre_world.extract_seat_baseline(SeatSyncTarget::Country("ENG".into()), &all_sight, frame());
+    let pre_ally_decoded = codec::decode_baseline(
+        &dict,
+        &codec::encode_baseline(&dict, &pre_ally_baseline).unwrap(),
+    )
+    .unwrap();
+    let mut ally_shadow = policy_test_opening().state().clone();
+    ally_shadow
+        .apply_authoritative_baseline(&pre_world, &pre_ally_decoded)
+        .unwrap();
+    ally_shadow
+        .apply_authoritative_patch(&post_world, &ally_delta)
+        .unwrap();
+    assert_shadow(&ally_shadow, Some("ENG"));
+    // 错投事件 60 与夹带他国私有政策行都必须拒绝且不改变影子修订号。
+    let mut bad_event_delta = ally_delta.clone();
+    bad_event_delta.events = own_events.clone();
+    let revision = ally_shadow.change_log().revision;
+    assert!(
+        ally_shadow
+            .apply_authoritative_patch(&post_world, &bad_event_delta)
+            .is_err()
+    );
+    assert_eq!(ally_shadow.change_log().revision, revision);
+    let mut injected_row = ally_delta.clone();
+    injected_row.target = SeatSyncTarget::Observer { focus: None };
+    injected_row.own = Some(CountryOwnPatch {
+        policies: Some(own_state.clone()),
+        ..Default::default()
+    });
+    assert!(
+        ally_shadow
+            .apply_authoritative_patch(&post_world, &injected_row)
+            .is_err()
+    );
+    ally_shadow
+        .apply_authoritative_patch(&post_world, &ally_delta)
+        .unwrap();
+    assert_shadow(&ally_shadow, Some("ENG"));
+    // 换席清掉旧席私有行。
+    let mut switched = ally_shadow.clone();
+    switched
+        .apply_authoritative_baseline(&post_world, &own_baseline_decoded.unwrap())
+        .unwrap();
+    assert_shadow(&switched, Some("FRA"));
+    // 遗忘再发现：不重放事件、不恢复旧私有行。
+    let (_, mut forget_cursor) = post_world.extract_seat_baseline(
+        SeatSyncTarget::Country("FRA".into()),
+        &all_sight,
+        frame(),
+    );
+    let ally_provinces: Vec<u32> = post_world.owned_land_provinces("ENG").collect();
+    let lost = post_world.extract_seat_delta(
+        &mut forget_cursor,
+        frame(),
+        &Default::default(),
+        Some(&SightDelta {
+            revision: 2,
+            changes: ally_provinces.iter().map(|&id| (id, 0)).collect(),
+            discovered: vec![],
+        }),
+    );
+    let lost = decode_delta(&lost);
+    assert!(lost.forgotten.contains("ENG"));
+    assert!(!lost.countries.contains_key("ENG"));
+    assert!(lost.own.as_ref().is_none_or(|own| own.policies.is_none()));
+    let mut forgot_shadow = policy_test_opening().state().clone();
+    forgot_shadow
+        .apply_authoritative_baseline(
+            &post_world,
+            &codec::decode_baseline(
+                &dict,
+                &codec::encode_baseline(
+                    &dict,
+                    &post_world
+                        .extract_seat_baseline(
+                            SeatSyncTarget::Country("FRA".into()),
+                            &all_sight,
+                            frame(),
+                        )
+                        .0,
+                )
+                .unwrap(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    forgot_shadow
+        .apply_authoritative_patch(&post_world, &lost)
+        .unwrap();
+    assert!(
+        forgot_shadow
+            .country("ENG")
+            .is_none_or(|country| country.policies().is_empty())
+    );
+    let regained = post_world.extract_seat_delta(
+        &mut forget_cursor,
+        frame(),
+        &Default::default(),
+        Some(&SightDelta {
+            revision: 3,
+            changes: ally_provinces.iter().map(|&id| (id, 2)).collect(),
+            discovered: vec![],
+        }),
+    );
+    let regained = decode_delta(&regained);
+    assert!(regained.countries.contains_key("ENG"));
+    assert!(regained.events.is_empty());
+    assert!(
+        regained
+            .own
+            .as_ref()
+            .is_none_or(|own| own.policies.is_none())
+    );
+    forgot_shadow
+        .apply_authoritative_patch(&post_world, &regained)
+        .unwrap();
+    assert!(
+        forgot_shadow
+            .country("ENG")
+            .is_none_or(|country| country.policies().is_empty())
+    );
+    // 受限账本与客户端不可提交观察焦点。
+    let standard = post_world.execute_query(
+        &SeatSyncTarget::Country("FRA".into()),
+        &all_sight,
+        LedgerPolicy::Standard,
+        date,
+        &QueryRequest::Policies,
+    );
+    let limited = post_world.execute_query(
+        &SeatSyncTarget::Country("FRA".into()),
+        &all_sight,
+        LedgerPolicy::Limited,
+        date,
+        &QueryRequest::Policies,
+    );
+    assert_eq!(standard, limited);
+    let QueryResponse::Policies(view) = standard else {
+        panic!("expected own policy view");
+    };
+    assert!(view.can_submit);
+    let mut observer_world = post_world.clone();
+    let mut host = Host::local(&mut observer_world, 1, None).unwrap();
+    assert!(matches!(
+        host.submit(
+            1,
+            Proposal {
+                generation: 1,
+                seat: 1,
+                sequence: 1,
+                command: Command::SetPolicy {
+                    country: "FRA".into(),
+                    policy_id: "first_tax_act".into(),
+                    active: false,
+                    expected: view
+                        .policies
+                        .iter()
+                        .find(|policy| policy.id == "first_tax_act")
+                        .unwrap()
+                        .disable
+                        .expected
+                        .clone()
+                        .unwrap(),
+                },
+            },
+        ),
+        Err(FrameError::UnknownSeat(1))
+    ));
+    let _ = WorldChangeLog::default();
+}
+
+#[test]
+fn policy_query_blob_and_observer_focus_are_own_scoped_and_read_only() {
+    use augustus_core::LedgerPolicy;
+    let (mut world, date) = policy_test_world();
+    let ally_events = policy_test_enable(&mut world, "ENG", "first_mil_act", true, date);
+    assert_eq!(ally_events.len(), 1);
+    let tax_events = policy_test_enable(&mut world, "FRA", "first_tax_act", true, date);
+    let dip_events = policy_test_enable(&mut world, "FRA", "first_dip_act", true, date);
+    assert_eq!(tax_events.len() + dip_events.len(), 2);
+    let mut opening = policy_test_opening();
+    *opening.state_mut() = world.clone();
+    let (mut room, client, _) = room_for(&opening);
+    room.lobby.limited_ledger = true;
+    room.start().unwrap();
+    let query_over_wire = |room: &mut AuthorityRoom,
+                           client: &V4Link,
+                           request_id: u64,
+                           request: QueryRequest|
+     -> QueryResponse {
+        use augustus_net::v4::wire::QueryRequestPayload;
+        client
+            .send(Message::QueryRequest(QueryRequestPayload {
+                request_id,
+                payload: serde_json::to_vec(&request).unwrap(),
+            }))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            room.poll().unwrap();
+            if let Some(Frame::QueryBlob {
+                request_id: id,
+                data,
+                ..
+            }) = client.poll().unwrap()
+            {
+                assert_eq!(id, request_id);
+                return serde_json::from_slice(&codec::expand(&data, codec::MAX_FRAME).unwrap())
+                    .unwrap();
+            }
+            assert!(Instant::now() < deadline, "missing policy query reply");
+            thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let QueryResponse::Policies(eng_view) =
+        query_over_wire(&mut room, &client, 1, QueryRequest::Policies)
+    else {
+        panic!("expected ENG policy view over wire");
+    };
+    assert_eq!(eng_view.country, "ENG");
+    assert!(!eng_view.read_only && eng_view.can_submit);
+    assert_eq!(eng_view.revision, 1);
+    assert_eq!(
+        eng_view
+            .policies
+            .iter()
+            .filter(|policy| policy.active)
+            .map(|policy| policy.id.as_str())
+            .collect::<Vec<_>>(),
+        ["first_mil_act"]
+    );
+    let eng_json = serde_json::to_string(&*eng_view).unwrap();
+    assert!(!eng_json.contains("\"revision\":2"));
+    assert_eq!(
+        eng_view
+            .policies
+            .iter()
+            .filter(|policy| policy.active)
+            .count(),
+        1
+    );
+    assert_eq!(
+        eng_view
+            .capacity
+            .as_ref()
+            .map(|capacity| capacity.total_used),
+        Some(1)
+    );
+    let Some(QueryResponse::Policies(fra_view)) = room.query_local(&QueryRequest::Policies) else {
+        panic!("expected FRA policy view on host");
+    };
+    assert_eq!(fra_view.country, "FRA");
+    assert_eq!(fra_view.revision, 2);
+    assert_eq!(
+        fra_view
+            .policies
+            .iter()
+            .filter(|policy| policy.active)
+            .map(|policy| policy.id.as_str())
+            .collect::<Vec<_>>(),
+        ["first_dip_act", "first_tax_act"]
+    );
+    let all_sight = vec![2u8; world.visibility_for(Some("FRA")).len()];
+    let query = |target: SeatSyncTarget, policy: LedgerPolicy| {
+        world.execute_query(&target, &all_sight, policy, date, &QueryRequest::Policies)
+    };
+    let QueryResponse::Policies(observer_fra) = query(
+        SeatSyncTarget::Observer {
+            focus: Some("FRA".into()),
+        },
+        LedgerPolicy::Standard,
+    ) else {
+        panic!("expected focused observer policy view");
+    };
+    assert_eq!(observer_fra.country, "FRA");
+    assert!(observer_fra.read_only && !observer_fra.can_submit);
+    assert!(observer_fra.policies.iter().all(|policy| {
+        policy.enable.expected.is_none()
+            && policy.disable.expected.is_none()
+            && !policy.enable.can_submit
+            && !policy.disable.can_submit
+    }));
+    for observed in &observer_fra.policies {
+        let own = fra_view
+            .policies
+            .iter()
+            .find(|candidate| candidate.id == observed.id)
+            .unwrap();
+        assert_eq!(observed.active, own.active);
+        assert_eq!(observed.started_on, own.started_on);
+        assert_eq!(observed.enable.available, own.enable.available);
+        assert_eq!(observed.enable.block, own.enable.block);
+        assert_eq!(observed.disable.available, own.disable.available);
+        assert_eq!(observed.disable.block, own.disable.block);
+    }
+    let QueryResponse::Policies(observer_eng) = query(
+        SeatSyncTarget::Observer {
+            focus: Some("ENG".into()),
+        },
+        LedgerPolicy::Limited,
+    ) else {
+        panic!("expected focused observer ENG policy view");
+    };
+    assert!(observer_eng.read_only && !observer_eng.can_submit);
+    assert_eq!(observer_eng.revision, 1);
+    assert_eq!(
+        observer_eng
+            .policies
+            .iter()
+            .filter(|policy| policy.active)
+            .map(|policy| policy.id.as_str())
+            .collect::<Vec<_>>(),
+        ["first_mil_act"]
+    );
+    for target in [
+        SeatSyncTarget::Observer { focus: None },
+        SeatSyncTarget::Observer {
+            focus: Some("ZZZ".into()),
+        },
+    ] {
+        assert_eq!(
+            query(target, LedgerPolicy::Standard),
+            QueryResponse::Error(QueryError::NoCountry)
+        );
+    }
+    assert_eq!(
+        query(SeatSyncTarget::Country("FRA".into()), LedgerPolicy::Limited),
+        query(
+            SeatSyncTarget::Country("FRA".into()),
+            LedgerPolicy::Standard
+        )
+    );
+    let simulation = Simulation::new(date);
+    let own = policy_test_session_read(&world, &simulation, "FRA");
+    let own_country = own.query("country", &serde_json::Map::new()).unwrap();
+    assert_eq!(own_country["policies"]["country"], "FRA");
+    assert_eq!(own_country["policies"]["revision"], 2);
+    assert_eq!(own_country["policies"]["active_count"], 2);
+    assert_eq!(own_country["policies"]["total_used"], 2);
+    assert_eq!(own_country["policies"]["next_month_charge"], 0);
+    let foreign = own
+        .query(
+            "country",
+            &serde_json::Map::from_iter([("tag".to_owned(), json!("ENG"))]),
+        )
+        .unwrap();
+    assert!(foreign.get("policies").is_none());
+    let legal = own.legal("policies", &serde_json::Map::new()).unwrap();
+    assert_eq!(legal["scope"], "policies");
+    assert!(legal["actions"].as_array().unwrap().iter().any(|action| {
+        action["kind"] == "set_policy"
+            && action["args"]["policy_id"] == "first_dip_act"
+            && action["args"]["active"] == false
+    }));
+    assert_eq!(
+        own.query(
+            "policies",
+            &serde_json::Map::from_iter([("tag".to_owned(), json!("ENG"))]),
+        )
+        .unwrap_err()
+        .code,
+        "query.invalid_argument"
+    );
+}
+
+#[test]
+fn policy_restricted_modifier_breakdown_ignores_private_sources_for_foreign_view() {
+    let (mut world, date) = policy_test_world();
+    let pre = world.clone();
+    let events = policy_test_enable(&mut world, "FRA", "first_tax_act", true, date);
+    assert_eq!(events.len(), 1);
+    let events = policy_test_enable(&mut world, "FRA", "first_monopoly_act", true, date);
+    assert_eq!(events.len(), 1);
+    let simulation = Simulation::new(date);
+    let restricted = |key: &str, viewer: &str, world: &World| {
+        policy_test_session_read(world, &simulation, viewer)
+            .query(
+                "modifiers",
+                &serde_json::Map::from_iter([
+                    ("tag".to_owned(), json!("FRA")),
+                    ("key".to_owned(), json!(key)),
+                ]),
+            )
+            .unwrap()
+    };
+    let tax_post = restricted("global_tax_modifier", "ENG", &world);
+    let tax_pre = restricted("global_tax_modifier", "ENG", &pre);
+    assert_eq!(tax_post["restricted"], json!(true));
+    assert_eq!(tax_post, tax_pre);
+    let no_policy = |value: &Value| {
+        !value["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["source"].get("policy").is_some())
+    };
+    assert!(no_policy(&tax_post));
+    let own_tax = restricted("global_tax_modifier", "FRA", &world);
+    assert_eq!(own_tax["restricted"], json!(false));
+    assert!(
+        own_tax["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| { entry["source"]["policy"]["policy_id"] == "first_tax_act" })
+    );
+    let own_autonomy = restricted("global_autonomy", "FRA", &world);
+    assert!(
+        own_autonomy["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["source"]["policy"]["policy_id"] == "first_tax_act")
+    );
+    let prod_restricted_post = restricted("production_efficiency", "ENG", &world);
+    let prod_restricted_pre = restricted("production_efficiency", "ENG", &pre);
+    assert_eq!(prod_restricted_post, prod_restricted_pre);
+    assert!(no_policy(&prod_restricted_post));
+    let own_prod = restricted("production_efficiency", "FRA", &world);
+    assert!(
+        own_prod["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| { entry["source"]["policy"]["policy_id"] == "first_monopoly_act" })
+    );
+    let tax_post_other = restricted("global_tax_modifier", "ENG", &pre);
+    assert_eq!(tax_post_other, tax_pre);
+}
+
+#[test]
+fn policy_dynamic_colonial_nation_never_copies_overlord_private_state_same_frame() {
+    use augustus_core::{DynamicCountryKind, DynamicCountryMeta, SubjectKind, SubjectRelation};
+    let (world, date) = policy_test_world();
+    let base = policy_test_apply_relations(&world);
+    let sight_len = base.visibility_for(Some("FRA")).len();
+    let all_sight = vec![2u8; sight_len];
+    let humans = ["FRA", "ENG", "MNG", "TUR"];
+    let frame = || SeatFrame {
+        date,
+        humans: &humans,
+        events: &[],
+    };
+    let (_, mut cursor) = base.extract_seat_baseline(
+        SeatSyncTarget::Observer { focus: None },
+        &all_sight,
+        frame(),
+    );
+    let mut patch = base.extract_seat_delta(&mut cursor, frame(), &Default::default(), None);
+    let province_id = 3u32;
+    let province = patch.provinces.entry(province_id).or_default();
+    province.owner = Some(Some("C00".into()));
+    province.controller = Some(Some("C00".into()));
+    let country = patch.countries.entry("C00".into()).or_default();
+    country.capital = Some(Some(province_id));
+    country.absolutism_milli = Some(0);
+    country.government = Some(None);
+    patch
+        .lists
+        .dynamic_countries
+        .get_or_insert_default()
+        .insert(
+            "C00".into(),
+            DynamicCountryMeta {
+                kind: DynamicCountryKind::ColonialNation,
+                parent_tag: "FRA".into(),
+                colonial_region: "mini_region".into(),
+                color_rgb: [10, 20, 30],
+                name_key: "C00_NAME".into(),
+                founded_on: date,
+            },
+        );
+    patch.tables.subjects.insert(
+        "C00".into(),
+        Some(SubjectRelation {
+            overlord: "FRA".into(),
+            kind: SubjectKind::Colony,
+            established_on: Some(date),
+            tariff_delta_permille: 0,
+            liberty_delta: 0,
+        }),
+    );
+    let mut post = base.clone();
+    post.apply_authoritative_patch(&base, &patch).unwrap();
+    assert!(
+        post.country("C00")
+            .is_some_and(|country| country.policies().is_empty())
+    );
+    let events = policy_test_enable(&mut post, "FRA", "first_tax_act", true, date);
+    assert_eq!(events.len(), 1);
+    assert!(policy_test_event_country(
+        &events[0],
+        "FRA",
+        "first_tax_act",
+        true
+    ));
+    let refresh = WorldChangeLog {
+        month_ticked: true,
+        ..Default::default()
+    };
+    let fra_state = post.country("FRA").unwrap().policies().clone();
+    let dict = WireDictionary::new(&base).unwrap();
+    let (_, mut fra_cursor) =
+        base.extract_seat_baseline(SeatSyncTarget::Country("FRA".into()), &all_sight, frame());
+    let event_frame = || SeatFrame {
+        date,
+        humans: &humans,
+        events: &events,
+    };
+    let delta = post.extract_seat_delta(&mut fra_cursor, event_frame(), &refresh, None);
+    let delta = codec::decode_delta(&dict, &codec::encode_delta(&dict, &delta).unwrap()).unwrap();
+    assert!(delta.countries.contains_key("C00"));
+    assert!(
+        delta
+            .lists
+            .dynamic_countries
+            .as_ref()
+            .is_some_and(|list| list.contains_key("C00"))
+    );
+    assert_eq!(delta.events, events);
+    assert_eq!(
+        delta.own.as_ref().and_then(|own| own.policies.as_ref()),
+        Some(&fra_state)
+    );
+    assert_eq!(
+        post.country("C00").unwrap().policies(),
+        &augustus_core::PolicyState::default()
+    );
+    let (_, mut observer_focus_cursor) = base.extract_seat_baseline(
+        SeatSyncTarget::Observer {
+            focus: Some("FRA".into()),
+        },
+        &all_sight,
+        frame(),
+    );
+    let observer_focus =
+        post.extract_seat_delta(&mut observer_focus_cursor, event_frame(), &refresh, None);
+    let observer_focus =
+        codec::decode_delta(&dict, &codec::encode_delta(&dict, &observer_focus).unwrap()).unwrap();
+    assert_eq!(observer_focus.events, events);
+    assert_eq!(
+        observer_focus
+            .own
+            .as_ref()
+            .and_then(|own| own.policies.as_ref()),
+        Some(&fra_state)
+    );
+    let (_, mut observer_none_cursor) = base.extract_seat_baseline(
+        SeatSyncTarget::Observer { focus: None },
+        &all_sight,
+        frame(),
+    );
+    let observer_none =
+        post.extract_seat_delta(&mut observer_none_cursor, event_frame(), &refresh, None);
+    let observer_none =
+        codec::decode_delta(&dict, &codec::encode_delta(&dict, &observer_none).unwrap()).unwrap();
+    assert!(observer_none.events.is_empty());
+    assert!(observer_none.own.is_none());
+}

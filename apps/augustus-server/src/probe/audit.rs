@@ -2790,10 +2790,13 @@ pub fn privacy(o: &Opening, game_dir: &std::path::Path) -> Result<Value> {
     let government = government_probe(o)?;
     let mechanics = mechanics_probe(o, game_dir)?;
     let faith = faith_probe(o, game_dir)?;
+    let policies = policy_probe(o, game_dir)?;
     let pass = government["pass"] == true
         && mechanics["pass"] == true
         && faith["pass"] == true
         && faith["leaks"] == 0
+        && policies["pass"] == true
+        && policies["leaks"] == 0
         && popup_rpc_bytes > 0
         && popup_rpc_bytes <= 65_536
         && mechanics_query_rpc_bytes > 0
@@ -2805,7 +2808,8 @@ pub fn privacy(o: &Opening, game_dir: &std::path::Path) -> Result<Value> {
         "mechanics_query_rpc_bytes": mechanics_query_rpc_bytes,
         "government": government,
         "mechanics": mechanics,
-        "faith": faith
+        "faith": faith,
+        "policies": policies
     }))
 }
 
@@ -5833,5 +5837,4336 @@ pub(super) fn faith_bandwidth(o: &Opening, game_dir: &std::path::Path) -> Result
             "eight_clients_mbps_max": 1.5,
             "query_max": 65_536
         }
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// M6-D D1: 国家政策探针（真实内容栈、迁移、隐私与带宽）
+// ---------------------------------------------------------------------------
+
+const POLICY_PROTOTYPES: [&str; 7] = [
+    "the_dissolution_act",
+    "the_statute_of_monopolies",
+    "cloth_quality_edict",
+    "production_quota_act",
+    "horse_artillery",
+    "modern_firearm_techniques",
+    "weapon_quality_standards",
+];
+
+const POLICY_OPENING_DATE: &str = "1444.11.11";
+const POLICY_LATE_DATE: &str = "1618.5.23";
+
+fn policy_load_world(
+    stack: &augustus_eu4::content::ContentStack,
+    date: &str,
+) -> Result<(World, GameDate, Vec<String>, usize)> {
+    use augustus_eu4::world::OpeningWorld;
+    let (opening, _) = OpeningWorld::load_requested(stack, Some(date), None, None)
+        .map_err(|error| format!("policy probe content load failed at {date}: {error}"))?;
+    let start = opening.start_date();
+    let diagnostics = opening.script_diagnostics().len();
+    let world = opening.into_world();
+    let dlcs = world
+        .script_catalog()
+        .enabled_dlcs
+        .iter()
+        .cloned()
+        .collect::<Vec<_>>();
+    Ok((world, start, dlcs, diagnostics))
+}
+
+fn policy_state_typed(revision: u64, entries: &[(&str, GameDate)]) -> augustus_core::PolicyState {
+    use augustus_core::{ActivePolicy, PolicyState};
+    PolicyState::new(
+        revision,
+        entries
+            .iter()
+            .map(|(id, date)| ((*id).to_owned(), ActivePolicy::new(*date)))
+            .collect(),
+    )
+}
+
+struct PolicySeedSpec<'a> {
+    tag: &'a str,
+    groups: &'a [&'a str],
+    power: Option<u32>,
+    policies: Option<&'a augustus_core::PolicyState>,
+}
+
+fn policy_seeded_world(
+    base: &World,
+    date: GameDate,
+    seeds: &[PolicySeedSpec<'_>],
+) -> Result<World> {
+    use augustus_core::SavedGame;
+    let mut game =
+        serde_json::to_value(SavedGame::capture_observing(base, &Simulation::new(date)))?;
+    let countries = game["countries"]
+        .as_array_mut()
+        .ok_or("missing countries in policy seed")?;
+    for seed in seeds {
+        let country = countries
+            .iter_mut()
+            .find(|country| country["tag"].as_str() == Some(seed.tag))
+            .ok_or_else(|| format!("missing country {} in policy seed", seed.tag))?;
+        if !seed.groups.is_empty() {
+            let mut rows = Vec::with_capacity(seed.groups.len());
+            for group in seed.groups {
+                let definition =
+                    base.idea_rules().groups.get(*group).ok_or_else(|| {
+                        format!("missing real idea group {group} for policy seed")
+                    })?;
+                rows.push(json!({"group": group, "purchased": definition.ideas.len()}));
+            }
+            country["idea_groups"] = Value::Array(rows);
+        }
+        if let Some(power) = seed.power {
+            country["monarch_power"] =
+                json!({"adm": power, "dip": power, "mil": power, "cap": power.max(999)});
+        }
+        if let Some(state) = seed.policies {
+            country["policies"] = serde_json::to_value(state)?;
+        }
+    }
+    let saved: SavedGame = serde_json::from_value(game)
+        .map_err(|error| format!("policy seed decode failed: {error}"))?;
+    let seed_tags: Vec<_> = seeds.iter().map(|seed| seed.tag).collect();
+    let restored = saved
+        .restore_with_observer(base)
+        .map_err(|error| format!("policy seed restore failed for {seed_tags:?}: {error}"))?;
+    Ok(restored.world)
+}
+
+fn policy_years_before(date: GameDate, years: i16) -> Result<GameDate> {
+    GameDate::new(
+        date.year()
+            .checked_sub(years)
+            .ok_or("policy year underflow")?,
+        date.month(),
+        date.day(),
+    )
+    .ok_or_else(|| "invalid policy backdate".into())
+}
+
+fn policy_debug_add_power(
+    world: &mut World,
+    date: GameDate,
+    tag: &str,
+    kind: augustus_core::MonarchPowerKind,
+    amount: i32,
+) -> Result<()> {
+    use augustus_core::debug::{DebugCommand, DebugContext, execute_debug};
+    let mut simulation = Simulation::new(date);
+    let mut player = Some(tag.to_owned());
+    let mut tainted = false;
+    let mut context =
+        DebugContext::when_enabled(true, world, &mut simulation, &mut player, &mut tainted)
+            .map_err(|error| format!("policy debug context: {error}"))?;
+    execute_debug(
+        &mut context,
+        DebugCommand::AddPower {
+            country: Some(tag.to_owned()),
+            kind,
+            amount,
+        },
+    )
+    .map_err(|error| format!("policy debug add power: {error}"))?;
+    Ok(())
+}
+
+fn policy_typed_view(
+    world: &World,
+    tag: &str,
+    date: GameDate,
+) -> Result<augustus_core::PoliciesView> {
+    let humans = [tag];
+    Ok(augustus_core::query::build_policies(
+        world,
+        tag,
+        date,
+        Some(&humans),
+        false,
+        None,
+    ))
+}
+
+fn policy_legal_action(
+    world: &World,
+    tag: &str,
+    policy_id: &str,
+    active: bool,
+    date: GameDate,
+) -> Result<Value> {
+    let simulation = Simulation::new(date);
+    let name_fn: &dyn Fn(&str) -> String = &probe_tag_name;
+    let province_fn: &dyn Fn(u32) -> String = &probe_province_name;
+    let session = probe_session(world, &simulation, Some(tag), name_fn, province_fn);
+    let legal = session
+        .legal("policies", &serde_json::Map::new())
+        .map_err(|error| {
+            format!(
+                "policy legal_actions failed: {} {}",
+                error.code, error.message
+            )
+        })?;
+    legal["actions"]
+        .as_array()
+        .and_then(|actions| {
+            actions.iter().find(|action| {
+                action["kind"] == "set_policy"
+                    && action["args"]["policy_id"] == policy_id
+                    && action["args"]["active"] == active
+            })
+        })
+        .cloned()
+        .ok_or_else(|| {
+            format!("policy legal action missing for {policy_id} active={active}").into()
+        })
+}
+
+fn policy_legal_set(
+    world: &mut World,
+    tag: &str,
+    policy_id: &str,
+    active: bool,
+    date: GameDate,
+) -> Result<(Value, Vec<augustus_core::SimulationEvent>, Command)> {
+    use augustus_core::EventSink;
+    use augustus_core::debug::protocol::command_args;
+    let action = policy_legal_action(world, tag, policy_id, active, date)?;
+    if action["available"] != true {
+        return Err(format!(
+            "policy legal action unavailable for {policy_id} active={active}: {}",
+            action
+        )
+        .into());
+    }
+    let args = action["args"]
+        .as_object()
+        .ok_or("policy legal action missing args")?;
+    let command = command_args::decode("set_policy", args, tag).map_err(|error| {
+        format!(
+            "policy legal decode failed: {} {}",
+            error.code, error.message
+        )
+    })?;
+    let mut sink = EventSink::for_commit();
+    world
+        .execute_with_events(command.clone(), date, Some(&mut sink))
+        .map_err(|error| format!("policy legal execute failed: {error}"))?;
+    Ok((action, sink.drain().collect(), command))
+}
+
+fn policy_quote_json(quote: &augustus_core::PolicyQuote) -> Value {
+    json!({
+        "available": quote.available,
+        "block": quote.block,
+        "power": quote.power,
+        "revision": quote.revision,
+        "currently_active": quote.currently_active,
+        "capacity": quote.capacity,
+        "expected": quote.expected,
+    })
+}
+
+fn policy_declaration_audit(
+    rules: &augustus_core::PolicyRules,
+    report: &augustus_core::PolicyAssemblyReport,
+) -> Result<Value> {
+    use augustus_core::{
+        ModifierKey, ModifierValue, MonarchPowerKind, Money, PolicyClass, PolicyModifierState,
+        PolicyParamField, PolicyParamState, PolicyReferenceKind, PolicySupportStatus,
+    };
+    let counts = &report.counts;
+    let expected_counts = [
+        ("declarations", counts.declarations, 203usize),
+        ("unique_ids", counts.unique_ids, 203),
+        ("definitions", counts.definitions, 203),
+        ("disabled", counts.disabled, 0),
+        ("overrides", counts.overrides, 0),
+        ("empty_effect_hooks", counts.empty_effect_hooks, 200),
+        (
+            "empty_removed_effect_hooks",
+            counts.empty_removed_effect_hooks,
+            200,
+        ),
+        ("missing_effect_hooks", counts.missing_effect_hooks, 3),
+        (
+            "missing_removed_effect_hooks",
+            counts.missing_removed_effect_hooks,
+            3,
+        ),
+        ("modifier_entries", counts.modifier_entries, 387),
+        ("mapped_modifiers", counts.mapped_modifiers, 210),
+        ("unmapped_modifiers", counts.unmapped_modifiers, 177),
+        (
+            "distinct_unmapped_modifier_keys",
+            counts.distinct_unmapped_modifier_keys,
+            116,
+        ),
+        (
+            "missing_consumer_modifiers",
+            counts.missing_consumer_modifiers,
+            177,
+        ),
+        ("invalid_modifiers", counts.invalid_modifiers, 0),
+        (
+            "has_idea_group_references",
+            counts.has_idea_group_references,
+            406,
+        ),
+        (
+            "full_idea_group_references",
+            counts.full_idea_group_references,
+            406,
+        ),
+        (
+            "missing_gate_references",
+            counts.missing_gate_references,
+            204,
+        ),
+        (
+            "unresolved_gate_references",
+            counts.unresolved_gate_references,
+            0,
+        ),
+        ("event_references", counts.event_references, 5),
+        ("slot_source_references", counts.slot_source_references, 58),
+        ("slot_source_tracked", counts.slot_source_tracked, 48),
+        ("slot_source_untracked", counts.slot_source_untracked, 10),
+        ("references", counts.references, 817),
+        ("param_gaps", counts.param_gaps, 0),
+        ("ai_blocks", counts.ai_blocks, 203),
+        ("ai_modifiers", counts.ai_modifiers, 376),
+        ("ai_gaps", counts.ai_gaps, 53),
+    ];
+    for (name, actual, expected) in expected_counts {
+        if actual != expected {
+            return Err(
+                format!("real policy report count {name}={actual} != expected {expected}").into(),
+            );
+        }
+    }
+    if rules.definitions.len() != 203 || !rules.disabled.is_empty() {
+        return Err(format!(
+            "real policy definitions mismatch: definitions={} disabled={}",
+            rules.definitions.len(),
+            rules.disabled.len()
+        )
+        .into());
+    }
+    if !report.idea_groups_linked || !report.unresolved.is_empty() || report.catalog_incomplete {
+        return Err("real policy catalog is not fully linked".into());
+    }
+    let classes = &report.class_counts;
+    if (
+        classes.adm.g,
+        classes.adm.u,
+        classes.adm.c,
+        classes.adm.p,
+        classes.adm.unresolved,
+    ) != (33, 20, 12, 2, 0)
+        || (
+            classes.dip.g,
+            classes.dip.u,
+            classes.dip.c,
+            classes.dip.p,
+            classes.dip.unresolved,
+        ) != (35, 17, 17, 2, 0)
+        || (
+            classes.mil.g,
+            classes.mil.u,
+            classes.mil.c,
+            classes.mil.p,
+            classes.mil.unresolved,
+        ) != (28, 28, 6, 3, 0)
+    {
+        return Err(format!("real policy class counts mismatch: {classes:?}").into());
+    }
+    let expected_params = [
+        (PolicyParamField::PossiblePerKind, 3),
+        (PolicyParamField::FreePerKind, 1),
+        (PolicyParamField::AlternativeFree, 1),
+        (PolicyParamField::TotalLimit, 5),
+        (PolicyParamField::MonthlyCost, 1),
+        (PolicyParamField::MinimumYears, 10),
+    ];
+    if report.params.len() != expected_params.len() {
+        return Err(format!(
+            "real policy params count {} != {}",
+            report.params.len(),
+            expected_params.len()
+        )
+        .into());
+    }
+    for (field, value) in expected_params {
+        let record = report
+            .params
+            .iter()
+            .find(|record| record.field == field)
+            .ok_or_else(|| format!("missing real policy param {field:?}"))?;
+        if record.state != PolicyParamState::Present || record.value != Some(value) {
+            return Err(format!(
+                "real policy param {field:?} state={:?} value={:?} != {value}",
+                record.state, record.value
+            )
+            .into());
+        }
+    }
+    let missing_hooks: BTreeSet<&str> = rules
+        .definitions
+        .iter()
+        .filter(|(_, def)| !def.effect_declared || !def.removed_effect_declared)
+        .map(|(id, _)| id.as_str())
+        .collect();
+    if missing_hooks
+        != BTreeSet::from([
+            "indigenous_development_act",
+            "mercenary_registration_act",
+            "native_emissaries_act",
+        ])
+    {
+        return Err(format!("real policy missing hook ids mismatch: {missing_hooks:?}").into());
+    }
+    let mut prototype_rows = serde_json::Map::new();
+    for id in POLICY_PROTOTYPES {
+        let def = rules
+            .definition(id)
+            .ok_or_else(|| format!("missing real policy prototype {id}"))?;
+        let (power, expected_modifiers): (
+            MonarchPowerKind,
+            Vec<(&str, ModifierKey, ModifierValue)>,
+        ) = match id {
+            "the_dissolution_act" => (
+                MonarchPowerKind::Adm,
+                vec![
+                    (
+                        "global_tax_modifier",
+                        ModifierKey::GlobalTaxModifier,
+                        ModifierValue::Permille(150),
+                    ),
+                    (
+                        "global_autonomy",
+                        ModifierKey::GlobalAutonomy,
+                        ModifierValue::Flat(Money::new(-5, 2)),
+                    ),
+                ],
+            ),
+            "the_statute_of_monopolies" => (
+                MonarchPowerKind::Adm,
+                vec![
+                    (
+                        "production_efficiency",
+                        ModifierKey::ProductionEfficiency,
+                        ModifierValue::Permille(100),
+                    ),
+                    (
+                        "trade_efficiency",
+                        ModifierKey::TradeEfficiency,
+                        ModifierValue::Permille(100),
+                    ),
+                ],
+            ),
+            "cloth_quality_edict" => (
+                MonarchPowerKind::Dip,
+                vec![(
+                    "trade_efficiency",
+                    ModifierKey::TradeEfficiency,
+                    ModifierValue::Permille(150),
+                )],
+            ),
+            "production_quota_act" => (
+                MonarchPowerKind::Dip,
+                vec![(
+                    "global_trade_goods_size_modifier",
+                    ModifierKey::GoodsProducedModifier,
+                    ModifierValue::Permille(150),
+                )],
+            ),
+            "horse_artillery" => (
+                MonarchPowerKind::Mil,
+                vec![(
+                    "artillery_power",
+                    ModifierKey::ArtilleryPower,
+                    ModifierValue::Permille(100),
+                )],
+            ),
+            "modern_firearm_techniques" => (
+                MonarchPowerKind::Mil,
+                vec![(
+                    "infantry_power",
+                    ModifierKey::InfantryPower,
+                    ModifierValue::Permille(150),
+                )],
+            ),
+            "weapon_quality_standards" => (
+                MonarchPowerKind::Mil,
+                vec![(
+                    "discipline",
+                    ModifierKey::Discipline,
+                    ModifierValue::Permille(50),
+                )],
+            ),
+            _ => return Err(format!("unexpected prototype {id}").into()),
+        };
+        if def.power != power
+            || def.class != PolicyClass::FirstBatch
+            || def.support.status != PolicySupportStatus::Supported
+            || !def.is_executable()
+            || !def.is_supported()
+            || !def.effect.is_empty()
+            || !def.removed_effect.is_empty()
+            || !def.effect_declared
+            || !def.removed_effect_declared
+        {
+            return Err(format!("real prototype {id} declaration mismatch: {def:?}").into());
+        }
+        if def.modifiers.len() != expected_modifiers.len() {
+            return Err(format!(
+                "real prototype {id} modifier count {} != {}",
+                def.modifiers.len(),
+                expected_modifiers.len()
+            )
+            .into());
+        }
+        for (script_key, target, value) in &expected_modifiers {
+            let modifier = def
+                .modifiers
+                .iter()
+                .find(|modifier| modifier.key == *script_key)
+                .ok_or_else(|| format!("real prototype {id} missing modifier {script_key}"))?;
+            if modifier.state != PolicyModifierState::Consumed
+                || modifier.target != Some(*target)
+                || modifier.value != Some(*value)
+                || !modifier.is_consumed()
+            {
+                return Err(format!(
+                    "real prototype {id} modifier {script_key} mismatch: {modifier:?}"
+                )
+                .into());
+            }
+        }
+        prototype_rows.insert(
+            id.into(),
+            json!({
+                "power": def.power,
+                "class": def.class,
+                "status": def.support.status,
+                "executable": def.is_executable(),
+                "modifiers": def.modifiers.iter().map(|modifier| json!({
+                    "key": modifier.key,
+                    "target": modifier.target,
+                    "value": modifier.value,
+                    "state": modifier.state,
+                })).collect::<Vec<_>>(),
+            }),
+        );
+    }
+    let mandatory = rules
+        .definition("mandatory_service")
+        .ok_or("missing real mandatory_service policy")?;
+    if mandatory.class != PolicyClass::MissingIdeaGroup
+        || mandatory.support.status != PolicySupportStatus::Blocked
+        || mandatory.is_executable()
+        || !mandatory.modifiers.iter().any(|modifier| {
+            modifier.state == PolicyModifierState::UnmappedKey && modifier.key == "reelection_cost"
+        })
+        || !mandatory.modifiers.iter().any(|modifier| {
+            modifier.state == PolicyModifierState::MissingConsumer
+                && modifier.target == Some(ModifierKey::GlobalManpowerModifier)
+        })
+    {
+        return Err(format!("real mandatory_service support mismatch: {mandatory:?}").into());
+    }
+    let coop = rules
+        .definition("diplomatic_cooperation_act")
+        .ok_or("missing real diplomatic_cooperation_act policy")?;
+    if coop.power != MonarchPowerKind::Dip
+        || coop.class != PolicyClass::UnmappedModifier
+        || coop.support.status != PolicySupportStatus::Blocked
+        || coop.is_executable()
+        || report
+            .effective_sources
+            .get("diplomatic_cooperation_act")
+            .is_none_or(|source| source.path != "common/policies/00_adm.txt")
+    {
+        return Err(format!("real diplomatic_cooperation_act mismatch: {coop:?}").into());
+    }
+    let event_references: Vec<_> = report
+        .references
+        .iter()
+        .filter(|reference| reference.kind == PolicyReferenceKind::EventActivePolicy)
+        .collect();
+    if event_references.len() != 5
+        || !event_references
+            .iter()
+            .all(|reference| reference.target == "mandatory_service" && reference.resolved)
+    {
+        return Err(format!("real policy event references mismatch: {event_references:?}").into());
+    }
+    if !report
+        .cross_domain_duplicate_ids
+        .contains("the_witchcraft_act")
+        || rules.definition("the_witchcraft_act").is_none()
+    {
+        return Err("real cross-domain duplicate policy record missing".into());
+    }
+    let dirs: Vec<_> = report
+        .slot_source_directories
+        .iter()
+        .map(|summary| {
+            json!({
+                "directory": summary.directory,
+                "tracked": summary.tracked,
+                "files": summary.files,
+                "total": summary.total,
+            })
+        })
+        .collect();
+    let slot_sources: Vec<_> = report
+        .slot_sources
+        .iter()
+        .map(|record| {
+            json!({
+                "directory": record.directory,
+                "key": record.key,
+                "kind": record.kind,
+                "power": record.power,
+                "count": record.count,
+                "tracked": record.tracked,
+            })
+        })
+        .collect();
+    let slot_gaps: Vec<_> = report
+        .slot_source_gaps
+        .iter()
+        .map(|gap| json!({"code": gap.code, "id": gap.id, "key": gap.key, "path": gap.path}))
+        .collect();
+    let entries: Vec<_> = rules
+        .definitions
+        .iter()
+        .map(|(id, def)| {
+            json!({
+                "id": id,
+                "power": def.power,
+                "class": def.class,
+                "status": def.support.status,
+                "executable": def.is_executable(),
+                "first_gap": def.support.gaps.first().map(|gap| json!({
+                    "code": gap.code,
+                    "key": gap.key,
+                })),
+            })
+        })
+        .collect();
+    let gap_codes: Vec<_> = report
+        .gap_codes
+        .iter()
+        .map(|code| serde_json::to_value(code).unwrap_or(Value::Null))
+        .collect();
+    let ai_first_keys: BTreeSet<String> = report
+        .ai_gaps
+        .iter()
+        .filter_map(|gap| gap.key.clone().or_else(|| Some(gap.id.clone())))
+        .collect();
+    Ok(json!({
+        "counts": counts,
+        "params": report.params.iter().map(|record| json!({
+            "field": record.field,
+            "key": record.key,
+            "scope": record.scope,
+            "state": record.state,
+            "value": record.value,
+            "path": record.path,
+        })).collect::<Vec<_>>(),
+        "class_counts": classes,
+        "prototypes": prototype_rows,
+        "prototype_count": POLICY_PROTOTYPES.len(),
+        "first_batch_total": classes.adm.p + classes.dip.p + classes.mil.p,
+        "missing_hook_ids": missing_hooks,
+        "mandatory_service": {
+            "power": mandatory.power,
+            "class": mandatory.class,
+            "status": mandatory.support.status,
+            "executable": mandatory.is_executable(),
+            "first_gap": mandatory.support.gaps.first().map(|gap| json!({
+                "code": gap.code, "id": gap.id, "key": gap.key, "path": gap.path,
+            })),
+            "modifiers": mandatory.modifiers,
+        },
+        "diplomatic_cooperation_act": {
+            "power": coop.power,
+            "class": coop.class,
+            "status": coop.support.status,
+            "executable": coop.is_executable(),
+            "effective_path": report.effective_sources.get("diplomatic_cooperation_act").map(|source| source.path.clone()),
+            "modifiers": coop.modifiers,
+        },
+        "event_references": event_references.iter().map(|reference| json!({
+            "target": reference.target,
+            "source": reference.source,
+            "path": reference.path,
+            "layer": reference.layer,
+            "ordinal": reference.ordinal,
+            "resolved": reference.resolved,
+            "supported": reference.supported,
+        })).collect::<Vec<_>>(),
+        "slot_source_directories": dirs,
+        "slot_sources": slot_sources,
+        "slot_source_gaps": slot_gaps,
+        "gap_codes": gap_codes,
+        "report_gaps": report.gaps.len(),
+        "ai_gap_count": report.ai_gaps.len(),
+        "ai_first_keys": ai_first_keys,
+        "ideas_linked": report.idea_groups_linked,
+        "catalog_incomplete": report.catalog_incomplete,
+        "model_deferred": report.model_deferred,
+        "entries": entries,
+    }))
+}
+
+fn policy_assets_samples(
+    world: &World,
+    date: GameDate,
+    label: &str,
+) -> Result<(Value, Vec<augustus_core::MonarchPowerKind>)> {
+    use augustus_core::{PolicyBlock, PolicyFreeBaseSource};
+    let preferred = [
+        "FRA", "ENG", "SWI", "TTL", "TUR", "MNG", "HAB", "SPA", "POR", "SWE", "NED", "PLC", "KOR",
+        "MOS", "DAN", "SCO",
+    ];
+    let mut tags = vec![];
+    for tag in preferred {
+        if world.is_playable_country(tag) && world.owned_land_provinces(tag).next().is_some() {
+            tags.push(tag.to_owned());
+        }
+    }
+    if tags.len() < 8 {
+        return Err(format!("policy asset sample {label} only has {} tags", tags.len()).into());
+    }
+    let mut samples = Vec::new();
+    let mut powers = Vec::new();
+    let mut zero_slots = 0usize;
+    for tag in &tags {
+        let capacity = world
+            .policy_capacity(tag)
+            .map_err(|error| format!("policy capacity {label} {tag}: {error}"))?;
+        if capacity.base_possible != 3
+            || capacity.base_free != 1
+            || capacity.free_base_source != PolicyFreeBaseSource::BaseFree
+            || capacity.alternative_free != Some(1)
+            || capacity.total_limit != 5
+            || capacity.monthly_cost != 1
+            || capacity.minimum_years != 10
+            || capacity.country != *tag
+            || capacity.total_used != 0
+            || capacity.revision != 0
+        {
+            return Err(format!("policy base capacity mismatch for {tag}: {capacity:?}").into());
+        }
+        let mut kinds = Vec::new();
+        for kind in &capacity.kinds {
+            if kind.base_possible != 3
+                || kind.base_free != 1
+                || kind.limit != 3
+                || kind.used != 0
+                || kind.free_used != 0
+                || kind.paid_used != 0
+                || kind.monthly_cost != 1
+                || kind.monthly_due != 0
+                || kind.free < 1
+                || kind.free > kind.limit
+            {
+                return Err(format!("policy kind capacity mismatch for {tag}: {kind:?}").into());
+            }
+            kinds.push(json!({
+                "kind": kind.kind,
+                "possible_all": kind.possible_all,
+                "possible_kind": kind.possible_kind,
+                "limit": kind.limit,
+                "free_all": kind.free_all,
+                "free_kind": kind.free_kind,
+                "free": kind.free,
+                "monthly_cost": kind.monthly_cost,
+            }));
+        }
+        let mut quotes = serde_json::Map::new();
+        for id in POLICY_PROTOTYPES {
+            let quote = world.quote_policy(tag, id, true, date, Some(&[tag.as_str()]));
+            if quote.available || quote.block != Some(PolicyBlock::NotVisible) {
+                return Err(format!(
+                    "policy opening quote {label} {tag}/{id} expected not_visible: {}",
+                    policy_quote_json(&quote)
+                )
+                .into());
+            }
+            if let Some(power) = quote.power
+                && !powers.contains(&power)
+            {
+                powers.push(power);
+            }
+            quotes.insert(
+                id.into(),
+                json!({"block": quote.block, "power": quote.power}),
+            );
+        }
+        let blocked =
+            world.quote_policy(tag, "mandatory_service", true, date, Some(&[tag.as_str()]));
+        if blocked.available || blocked.block != Some(PolicyBlock::Unsupported) {
+            return Err(format!("mandatory_service must remain unsupported for {tag}").into());
+        }
+        let slots = world.idea_group_slots(tag);
+        if slots == Some(0) {
+            zero_slots += 1;
+        }
+        samples.push(json!({
+            "tag": tag,
+            "capacity": {
+                "base_possible": capacity.base_possible,
+                "base_free": capacity.base_free,
+                "free_base_source": capacity.free_base_source,
+                "alternative_free": capacity.alternative_free,
+                "total_limit": capacity.total_limit,
+                "monthly_cost": capacity.monthly_cost,
+                "minimum_years": capacity.minimum_years,
+                "kinds": kinds,
+                "adjustments": capacity.adjustments.iter().map(|evidence| json!({
+                    "key": evidence.key,
+                    "source": evidence.source,
+                    "value": evidence.value,
+                    "amount": evidence.amount,
+                })).collect::<Vec<_>>(),
+            },
+            "idea_group_slots": slots,
+            "selection_quotes": quotes,
+            "mandatory_service_block": blocked.block,
+        }));
+    }
+    let landed_playable = world
+        .country_entries()
+        .filter(|(tag, _)| {
+            world.is_playable_country(tag) && world.owned_land_provinces(tag).next().is_some()
+        })
+        .count();
+    Ok((
+        json!({
+            "scenario": label,
+            "date": date.to_string(),
+            "landed_playable": landed_playable,
+            "sample_count": samples.len(),
+            "zero_idea_slots": zero_slots,
+            "samples": samples,
+        }),
+        powers,
+    ))
+}
+
+fn policy_gate_chain_probe(late_world: &World, date: GameDate) -> Result<Value> {
+    use augustus_core::{
+        Command, EventKind, ModifierKey, ModifierSource, PolicyBlock, PolicyChangeReason,
+    };
+    let tag = "FRA";
+    let mut world = late_world.clone();
+    if !world.is_playable_country(tag) {
+        return Err("real gate chain FRA is not playable".into());
+    }
+    if world.idea_group_slots(tag) != Some(4) {
+        return Err(format!(
+            "real 1618 FRA idea group slots {:?} != 4",
+            world.idea_group_slots(tag)
+        )
+        .into());
+    }
+    let initial_dissolution =
+        world.quote_policy(tag, "the_dissolution_act", true, date, Some(&[tag]));
+    let initial_mandatory = world.quote_policy(tag, "mandatory_service", true, date, Some(&[tag]));
+    if initial_dissolution.block != Some(PolicyBlock::NotVisible)
+        || initial_mandatory.block != Some(PolicyBlock::Unsupported)
+    {
+        return Err(format!(
+            "real initial gate mismatch: dissolution={:?} mandatory={:?}",
+            initial_dissolution.block, initial_mandatory.block
+        )
+        .into());
+    }
+    for group in ["economic_ideas", "diplomatic_ideas"] {
+        world
+            .execute(
+                Command::SelectIdeaGroup {
+                    country: tag.into(),
+                    group: group.into(),
+                },
+                date,
+            )
+            .map_err(|error| format!("real select idea group {group} failed: {error}"))?;
+    }
+    let selected_quote = world.quote_policy(tag, "the_dissolution_act", true, date, Some(&[tag]));
+    if selected_quote.block != Some(PolicyBlock::IdeasIncomplete) {
+        return Err(format!(
+            "real selected-groups quote mismatch: {:?}",
+            selected_quote.block
+        )
+        .into());
+    }
+    let mut purchased = serde_json::Map::new();
+    for group in ["economic_ideas", "diplomatic_ideas"] {
+        let definition = world
+            .idea_rules()
+            .groups
+            .get(group)
+            .cloned()
+            .ok_or_else(|| format!("missing real idea group {group}"))?;
+        let ideas: Vec<String> = definition
+            .ideas
+            .iter()
+            .map(|idea| idea.id.clone())
+            .collect();
+        let mut count = 0usize;
+        for idea in ideas {
+            let quote = world
+                .quote_idea(tag, group, &idea)
+                .map_err(|error| format!("real quote idea {group}/{idea} failed: {error}"))?;
+            while match definition.branch {
+                augustus_core::MonarchPowerKind::Adm => {
+                    world.country(tag).unwrap().monarch_power.adm
+                }
+                augustus_core::MonarchPowerKind::Dip => {
+                    world.country(tag).unwrap().monarch_power.dip
+                }
+                augustus_core::MonarchPowerKind::Mil => {
+                    world.country(tag).unwrap().monarch_power.mil
+                }
+            } < quote.cost
+            {
+                policy_debug_add_power(&mut world, date, tag, definition.branch, 999)?;
+            }
+            world
+                .execute(
+                    Command::BuyIdea {
+                        country: tag.into(),
+                        group: group.into(),
+                        idea,
+                        quoted_cost: quote.cost,
+                    },
+                    date,
+                )
+                .map_err(|error| format!("real buy idea {group} failed: {error}"))?;
+            count += 1;
+        }
+        purchased.insert(group.into(), json!(count));
+    }
+    let completed_quote = world.quote_policy(tag, "the_dissolution_act", true, date, Some(&[tag]));
+    if !completed_quote.available || completed_quote.block.is_some() {
+        return Err(format!(
+            "real completed-group quote unavailable: {:?}",
+            completed_quote.block
+        )
+        .into());
+    }
+    let capacity = world
+        .policy_capacity(tag)
+        .map_err(|error| error.to_string())?;
+    let expected_quote = completed_quote
+        .expected
+        .as_ref()
+        .ok_or("real completed-group quote missing expected")?;
+    let expected_earliest = date
+        .checked_add_months(capacity.minimum_years * 12)
+        .ok_or("invalid earliest revoke date")?;
+    if expected_quote.policy_id != "the_dissolution_act"
+        || !expected_quote.active
+        || expected_quote.date != date
+        || expected_quote.revision != 0
+        || expected_quote.previous_started_on.is_some()
+        || expected_quote.limit != 3
+        || expected_quote.free != 1
+        || expected_quote.used != 0
+        || expected_quote.total_limit != 5
+        || expected_quote.total_used != 0
+        || expected_quote.charge_now != 0
+        || expected_quote.monthly_after != 0
+        || expected_quote.earliest_revoke_on != Some(expected_earliest)
+    {
+        return Err(format!("real quote expectation mismatch: {expected_quote:?}").into());
+    }
+    let before_budget = world
+        .country_monthly_budget(tag)
+        .ok_or("real FRA budget missing")?;
+    let before_tax_modifier = world
+        .country_modifier_breakdown(tag, ModifierKey::GlobalTaxModifier)
+        .ok_or("real FRA tax breakdown missing")?;
+    let (action, events, command) =
+        policy_legal_set(&mut world, tag, "the_dissolution_act", true, date)?;
+    if events.len() != 1
+        || !matches!(
+            &events[0].kind,
+            EventKind::PolicyChanged { country, policy_id, active: true, reason: PolicyChangeReason::Manual }
+                if country == tag && policy_id == "the_dissolution_act"
+        )
+        || events[0].date != date
+    {
+        return Err(format!("real legal SetPolicy events mismatch: {events:?}").into());
+    }
+    let replay = world.execute_with_events(command, date, None);
+    let replay_code = replay.err().map(|error| error.error_code().to_owned());
+    let view = policy_typed_view(&world, tag, date)?;
+    let after_budget = world
+        .country_monthly_budget(tag)
+        .ok_or("real FRA budget after missing")?;
+    let after_tax_modifier = world
+        .country_modifier_breakdown(tag, ModifierKey::GlobalTaxModifier)
+        .ok_or("real FRA tax breakdown after missing")?;
+    let policy_source = after_tax_modifier.entries.iter().find(|entry| {
+        matches!(
+            &entry.source,
+            ModifierSource::Policy { policy_id } if policy_id == "the_dissolution_act"
+        )
+    });
+    let active_entry = view
+        .policies
+        .iter()
+        .find(|policy| policy.id == "the_dissolution_act")
+        .ok_or("real FRA policies view missing active entry")?;
+    if view.revision != 1
+        || view.status != augustus_core::query::PolicyStatus::Active
+        || view.read_only
+        || !view.can_submit
+        || view.capacity.as_ref().map(|capacity| capacity.total_used) != Some(1)
+        || view
+            .capacity
+            .as_ref()
+            .and_then(|capacity| capacity.kinds.first())
+            .map(|kind| (kind.used, kind.free_used, kind.paid_used, kind.monthly_due))
+            != Some((1, 1, 0, 0))
+        || !active_entry.active
+        || active_entry.started_on != Some(date)
+        || active_entry.earliest_revoke_on != Some(expected_earliest)
+        || active_entry.disable.available
+        || active_entry.disable.block != Some(PolicyBlock::Locked)
+        || !after_budget.tax.gt(&before_budget.tax)
+        || after_tax_modifier.permille_total != before_tax_modifier.permille_total + 150
+        || policy_source.is_none()
+        || replay_code.as_deref() != Some("policy.stale_quote")
+    {
+        return Err(format!(
+            "real legal SetPolicy chain mismatch: view={view:?} before_tax={} after_tax={} tax_permille={}->{} replay={replay_code:?} disable_block={:?}",
+            before_budget.tax,
+            after_budget.tax,
+            before_tax_modifier.permille_total,
+            after_tax_modifier.permille_total,
+            active_entry.disable.block,
+        )
+        .into());
+    }
+    let disabled = policy_legal_action(&world, tag, "the_dissolution_act", false, date)?;
+    Ok(json!({
+        "pass": true,
+        "country": tag,
+        "date": date.to_string(),
+        "idea_group_slots": 4,
+        "initial_dissolution_block": initial_dissolution.block,
+        "initial_mandatory_service_block": initial_mandatory.block,
+        "selected_groups_block": selected_quote.block,
+        "purchased": purchased,
+        "quote": {
+            "available": completed_quote.available,
+            "charge_now": expected_quote.charge_now,
+            "monthly_after": expected_quote.monthly_after,
+            "limit": expected_quote.limit,
+            "free": expected_quote.free,
+            "total_limit": expected_quote.total_limit,
+            "earliest_revoke_on": expected_quote.earliest_revoke_on,
+            "balance_before": expected_quote.balance_before,
+        },
+        "legal_action_kind": action["kind"],
+        "legal_available": action["available"],
+        "events": events.iter().map(|event| json!({
+            "date": event.date,
+            "kind": event.kind,
+        })).collect::<Vec<_>>(),
+        "event_wire_tag": 60,
+        "event_enum_position": 61,
+        "revision": view.revision,
+        "active": active_entry.active,
+        "started_on": active_entry.started_on,
+        "earliest_revoke_on": active_entry.earliest_revoke_on,
+        "disable_block_at_opening": active_entry.disable.block,
+        "disable_action": {
+            "available": disabled["available"],
+            "error_code": disabled["error_code"],
+        },
+        "tax_before": before_budget.tax,
+        "tax_after": after_budget.tax,
+        "tax_permille_before": before_tax_modifier.permille_total,
+        "tax_permille_after": after_tax_modifier.permille_total,
+        "replay_code": replay_code,
+    }))
+}
+
+fn policy_overlay_world(
+    stack: &augustus_eu4::content::ContentStack,
+) -> Result<(tempfile::TempDir, World)> {
+    use augustus_eu4::content::{ContentLayer, ContentStack, LayerKind, MountSource};
+    let overlay = tempfile::tempdir()?;
+    let write = |relative: &str, text: &str| -> Result<()> {
+        let path = overlay.path().join(relative);
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        std::fs::write(path, text)?;
+        Ok(())
+    };
+    write(
+        "events/wp6_policy_probe.txt",
+        "namespace = wp6_policy_probe\n\
+         country_event = {\n\
+           id = wp6_policy_probe.active_positive\n\
+           hidden = yes\n\
+           is_triggered_only = no\n\
+           fire_only_once = yes\n\
+           trigger = { has_active_policy = the_dissolution_act }\n\
+           mean_time_to_happen = { days = 1 }\n\
+           immediate = { set_country_flag = wp6_active_seen }\n\
+         }\n\
+         country_event = {\n\
+           id = wp6_policy_probe.blocked_mandatory\n\
+           hidden = yes\n\
+           is_triggered_only = no\n\
+           fire_only_once = yes\n\
+           trigger = { has_active_policy = mandatory_service }\n\
+           mean_time_to_happen = { days = 1 }\n\
+           immediate = { set_country_flag = wp6_blocked_seen }\n\
+         }\n",
+    )?;
+    write(
+        "common/event_modifiers/zz_wp6_policy_probe.txt",
+        "wp6_probe_slot_boost = { possible_policy = 1 }\n",
+    )?;
+    let mut declarations = String::new();
+    for suffix in ["a", "b", "c"] {
+        declarations.push_str(&format!(
+            "wp6_probe_adm_{suffix} = {{\n\
+             \tmonarch_power = ADM\n\
+             \tpotential = {{ always = yes }}\n\
+             \tallow = {{ always = yes }}\n\
+             \tglobal_tax_modifier = 0.01\n\
+             \teffect = {{}}\n\
+             \tremoved_effect = {{}}\n\
+             \tai_will_do = {{ factor = 1 }}\n\
+             }}\n"
+        ));
+    }
+    write("common/policies/zz_wp6_policy_probe.txt", &declarations)?;
+    write(
+        "decisions/zz_wp6_policy_probe.txt",
+        "country_decisions = {\n\
+         \twp6_probe_slot_on = {\n\
+         \t\tpotential = { always = yes }\n\
+         \t\tallow = { always = yes }\n\
+         \t\teffect = { add_country_modifier = { name = wp6_probe_slot_boost duration = -1 } }\n\
+         \t\tai_will_do = { factor = 0 }\n\
+         \t}\n\
+         \twp6_probe_slot_off = {\n\
+         \t\tpotential = { has_country_modifier = wp6_probe_slot_boost }\n\
+         \t\tallow = { always = yes }\n\
+         \t\teffect = { remove_country_modifier = wp6_probe_slot_boost }\n\
+         \t\tai_will_do = { factor = 0 }\n\
+         \t}\n\
+         \twp6_probe_cede_all = {\n\
+         \t\tpotential = { always = yes }\n\
+         \t\tallow = { always = yes }\n\
+         \t\teffect = { every_owned_province = { cede_province = FRA } }\n\
+         \t\tai_will_do = { factor = 0 }\n\
+         \t}\n\
+         }\n",
+    )?;
+    let mut layers = stack.layers().to_vec();
+    layers.push(ContentLayer {
+        id: "mod:wp6_policy_probe".into(),
+        kind: LayerKind::Mod,
+        source: MountSource::Directory(overlay.path().to_owned()),
+        replace_paths: vec![],
+    });
+    let overlay_stack = ContentStack::from_layers(layers);
+    let (overlay_world, _, _, _) = policy_load_world(&overlay_stack, POLICY_LATE_DATE)?;
+    Ok((overlay, overlay_world))
+}
+
+fn policy_script_probe(full_world: &World, overlay_world: &World, date: GameDate) -> Result<Value> {
+    use augustus_core::{
+        Simulation,
+        debug::{DebugCommand, DebugContext, execute_debug},
+        script::{Evaluator, ScopeContext, ScriptSupportCode, TriBool, TriggerExpr},
+    };
+    let groups = ["economic_ideas", "diplomatic_ideas"];
+    let active_state = policy_state_typed(1, &[("the_dissolution_act", date)]);
+    let active = policy_seeded_world(
+        overlay_world,
+        date,
+        &[PolicySeedSpec {
+            tag: "FRA",
+            groups: &groups,
+            power: Some(50),
+            policies: Some(&active_state),
+        }],
+    )?;
+    let inactive = policy_seeded_world(
+        overlay_world,
+        date,
+        &[PolicySeedSpec {
+            tag: "FRA",
+            groups: &groups,
+            power: Some(50),
+            policies: None,
+        }],
+    )?;
+    let run_dispatch = |mut world: World| -> Result<(bool, bool, u32)> {
+        let mut simulation = Simulation::new(date);
+        let mut days = 0u32;
+        let mut active_seen = false;
+        let mut blocked_seen = false;
+        let before_state = world
+            .country("FRA")
+            .ok_or("policy script probe FRA missing")?
+            .policies()
+            .clone();
+        while days < 20 {
+            simulation.advance_days(&mut world, 1, None);
+            days += 1;
+            if world.country("FRA").map(|country| country.policies()) != Some(&before_state) {
+                return Err("policy script probe unexpectedly emitted PolicyChanged".into());
+            }
+            let flags = world
+                .script_state()
+                .country_flags
+                .get("FRA")
+                .cloned()
+                .unwrap_or_default();
+            active_seen = flags.contains("wp6_active_seen");
+            blocked_seen = flags.contains("wp6_blocked_seen");
+            if (active_seen && days >= 3) || blocked_seen {
+                break;
+            }
+        }
+        Ok((active_seen, blocked_seen, days))
+    };
+    let (active_seen, active_blocked_seen, active_days) = run_dispatch(active.clone())?;
+    let inactive_window = active_days.max(3);
+    let (inactive_seen, inactive_blocked_seen) = {
+        let mut seen = false;
+        let mut blocked = false;
+        let mut world = inactive.clone();
+        let mut simulation = Simulation::new(date);
+        let before_state = world
+            .country("FRA")
+            .ok_or("policy script probe inactive FRA missing")?
+            .policies()
+            .clone();
+        for _ in 0..inactive_window {
+            simulation.advance_days(&mut world, 1, None);
+            if world.country("FRA").map(|country| country.policies()) != Some(&before_state) {
+                return Err("policy script probe inactive world emitted PolicyChanged".into());
+            }
+            let flags = world
+                .script_state()
+                .country_flags
+                .get("FRA")
+                .cloned()
+                .unwrap_or_default();
+            seen = flags.contains("wp6_active_seen");
+            blocked = flags.contains("wp6_blocked_seen");
+            if seen || blocked {
+                break;
+            }
+        }
+        (seen, blocked)
+    };
+    if !active_seen || active_blocked_seen || inactive_seen || inactive_blocked_seen {
+        return Err(format!(
+            "policy natural script dispatch mismatch: active=({active_seen},{active_blocked_seen}) inactive=({inactive_seen},{inactive_blocked_seen})"
+        )
+        .into());
+    }
+    let tri = |world: &World, id: &str| {
+        let trigger = TriggerExpr::HasActivePolicy(id.into());
+        let negated = TriggerExpr::Not(Box::new(trigger.clone()));
+        let evaluator = Evaluator::new(world, date, None);
+        let scope = ScopeContext::country("FRA");
+        (
+            evaluator.eval_tri(&scope, &trigger),
+            evaluator.eval_tri(&scope, &negated),
+            evaluator.eval_bool(&scope, &trigger),
+        )
+    };
+    let mandatory_inactive = tri(&inactive, "mandatory_service");
+    let mandatory_active = tri(&active, "mandatory_service");
+    let positive_inactive = tri(&inactive, "the_dissolution_act");
+    let positive_active = tri(&active, "the_dissolution_act");
+    if mandatory_inactive != (TriBool::Unknown, TriBool::Unknown, false)
+        || mandatory_active != (TriBool::Unknown, TriBool::Unknown, false)
+        || positive_inactive != (TriBool::False, TriBool::True, false)
+        || positive_active != (TriBool::True, TriBool::False, true)
+    {
+        return Err(format!(
+            "policy tri-state mismatch: mandatory_inactive={mandatory_inactive:?} mandatory_active={mandatory_active:?} positive_inactive={positive_inactive:?} positive_active={positive_active:?}"
+        )
+        .into());
+    }
+    let catalog = full_world.script_catalog();
+    let mercs = catalog
+        .audit_event("mercs.6")
+        .ok_or("missing real mercs.6 event")?;
+    let merc_gap = mercs.trigger_gaps.iter().find(|gap| {
+        gap.code == ScriptSupportCode::UnsupportedTrigger
+            && gap.key.as_deref() == Some("mandatory_service")
+            && gap.detail.as_deref() == Some("policy_unsupported:mandatory_service")
+    });
+    if mercs.is_supported() || mercs.dispatchable() || merc_gap.is_none() {
+        return Err("real mercs.6 audit must remain blocked by mandatory_service".into());
+    }
+    let pirates = catalog
+        .audit_event("pirates.1")
+        .ok_or("missing real pirates.1 event")?;
+    let blocked_options = pirates
+        .options
+        .iter()
+        .filter(|option| {
+            option.effect.gaps.iter().any(|gap| {
+                gap.code == ScriptSupportCode::UnsupportedTrigger
+                    && gap.key.as_deref() == Some("mandatory_service")
+            })
+        })
+        .count();
+    if pirates.is_supported() || pirates.dispatchable() || blocked_options != 3 {
+        return Err(format!(
+            "real pirates.1 mandatory_service options mismatch: supported={} dispatchable={} blocked={blocked_options}",
+            pirates.is_supported(),
+            pirates.dispatchable()
+        )
+        .into());
+    }
+    let mut forced_blocked = late_world_clone_for_event(full_world)?;
+    let mut forced_sim = Simulation::new(date);
+    let mut forced_player = Some("FRA".to_owned());
+    let mut forced_tainted = false;
+    let forced_result = {
+        let mut context = DebugContext::when_enabled(
+            true,
+            &mut forced_blocked,
+            &mut forced_sim,
+            &mut forced_player,
+            &mut forced_tainted,
+        )
+        .map_err(|error| format!("policy debug context: {error}"))?;
+        execute_debug(
+            &mut context,
+            DebugCommand::Event {
+                event_id: "mercs.6".into(),
+                target: Some("FRA".into()),
+            },
+        )
+    };
+    Ok(json!({
+        "pass": true,
+        "has_active_policy": {
+            "positive_policy": "the_dissolution_act",
+            "inactive_tri": format!("{positive_inactive:?}"),
+            "active_tri": format!("{positive_active:?}"),
+            "mandatory_service_inactive_tri": format!("{mandatory_inactive:?}"),
+            "mandatory_service_active_tri": format!("{mandatory_active:?}"),
+            "natural_event": {
+                "namespace": "wp6_policy_probe",
+                "active_world_fired": active_seen,
+                "active_world_blocked_fired": active_blocked_seen,
+                "inactive_world_fired": inactive_seen,
+                "inactive_world_blocked_fired": inactive_blocked_seen,
+                "active_days": active_days,
+                "inactive_window_days": inactive_window,
+                "policy_state_unchanged": true,
+            },
+        },
+        "real_blocked_events": {
+            "mercs.6": {
+                "supported": mercs.is_supported(),
+                "dispatchable": mercs.dispatchable(),
+                "trigger_gaps": mercs.trigger_gaps.iter().map(|gap| json!({
+                    "code": gap.code, "key": gap.key, "detail": gap.detail,
+                })).collect::<Vec<_>>(),
+            },
+            "pirates.1": {
+                "supported": pirates.is_supported(),
+                "dispatchable": pirates.dispatchable(),
+                "option_count": pirates.options.len(),
+                "mandatory_service_blocked_options": blocked_options,
+            },
+            "debug_forced_event": {
+                "event": "mercs.6",
+                "result": format!("{forced_result:?}"),
+                "note": "debug_event 强制入口绕过触发门，仅作缺陷对照；审计与自然派发仍阻断",
+                "pending_events": forced_blocked.script_state().pending_events.len(),
+            },
+        },
+    }))
+}
+
+fn late_world_clone_for_event(world: &World) -> Result<World> {
+    Ok(world.clone())
+}
+
+fn policy_migration_probe(late_world: &World, date: GameDate) -> Result<Value> {
+    use augustus_core::{SaveCodec, SaveEnvelope, Simulation};
+    let capture = |world: &World, date: GameDate| -> Result<SaveEnvelope> {
+        let simulation = Simulation::new(date);
+        Ok(SaveEnvelope {
+            schema_version: SAVE_SCHEMA_VERSION,
+            module_id: "eu4".into(),
+            content_root: String::new(),
+            debug_tainted: false,
+            opening_date: date,
+            game: SavedGame::capture_observing(world, &simulation),
+        })
+    };
+    let envelope = capture(late_world, date)?;
+    let mut legacy_value = serde_json::to_value(&envelope)?;
+    legacy_value["schema_version"] = json!(14);
+    let mut stripped = 0usize;
+    for country in legacy_value["game"]["countries"]
+        .as_array_mut()
+        .ok_or("missing legacy countries")?
+    {
+        if let Some(object) = country.as_object_mut()
+            && object.remove("policies").is_some()
+        {
+            stripped += 1;
+        }
+    }
+    if stripped == 0 {
+        return Err("policy migration could not strip v15 policies rows".into());
+    }
+    let legacy_bytes = serde_json::to_vec(&legacy_value)?;
+    let migrated = SaveCodec::decode_json(&legacy_bytes)
+        .map_err(|error| format!("v14 legacy policy decode failed: {error}"))?;
+    let legacy_encode_rejected = SaveCodec::encode_json(&migrated).is_err();
+    if !legacy_encode_rejected {
+        return Err("decoded legacy policy save was re-encoded before restore".into());
+    }
+    let restored = migrated
+        .game
+        .restore_with_observer(late_world)
+        .map_err(|error| format!("v14 legacy policy restore failed: {error}"))?;
+    let mut simulation = restored.simulation;
+    let mut world = restored.world;
+    simulation.advance_days(&mut world, 1, None);
+    if world
+        .country_entries()
+        .any(|(_, country)| !country.policies().is_empty())
+    {
+        return Err("v14 migrated policy world replayed history or kept policy rows".into());
+    }
+    let resaved = capture(&world, simulation.clock().date())?;
+    let resaved_bytes = SaveCodec::encode_json(&resaved)
+        .map_err(|error| format!("v15 policy re-save failed: {error}"))?;
+    let reloaded = SaveCodec::decode_json(&resaved_bytes)
+        .map_err(|error| format!("v15 policy re-load failed: {error}"))?;
+    let restored_again = reloaded
+        .game
+        .restore_with_observer(late_world)
+        .map_err(|error| format!("v15 policy re-restore failed: {error}"))?;
+    if restored_again
+        .world
+        .country_entries()
+        .any(|(_, country)| !country.policies().is_empty())
+    {
+        return Err("v15 policy re-load introduced policy rows".into());
+    }
+    // v14 旧档即使显式携带 policies 也必须在迁移前拒绝；当前 v15 缺 policies 行必须拒绝。
+    let mut v14_with_policy = legacy_value.clone();
+    v14_with_policy["game"]["countries"][0]["policies"] = json!({"revision": 0, "active": {}});
+    let v14_policy_rejected = SaveCodec::decode_json(&serde_json::to_vec(&v14_with_policy)?)
+        .err()
+        .map(|error| error.to_string());
+    let mut v15_missing = serde_json::to_value(&resaved)?;
+    let removed_from_v15 = v15_missing["game"]["countries"][0]
+        .as_object_mut()
+        .and_then(|object| object.remove("policies"))
+        .is_some();
+    let v15_missing_rejected = SaveCodec::decode_json(&serde_json::to_vec(&v15_missing)?)
+        .err()
+        .map(|error| error.to_string());
+    if v14_policy_rejected.is_none() {
+        return Err("v14 legacy policy field conflict was not rejected".into());
+    }
+    if !removed_from_v15 || v15_missing_rejected.is_none() {
+        return Err("current v15 save missing policies row was not rejected".into());
+    }
+    // v15 活跃政策存档重存、恢复与续跑（真实内容 + 受控种子），续跑只走正常月结一次。
+    let groups = ["economic_ideas", "diplomatic_ideas"];
+    let active_state = policy_state_typed(
+        1,
+        &[("the_dissolution_act", policy_years_before(date, 10)?)],
+    );
+    let seeded = policy_seeded_world(
+        late_world,
+        date,
+        &[PolicySeedSpec {
+            tag: "FRA",
+            groups: &groups,
+            power: Some(50),
+            policies: Some(&active_state),
+        }],
+    )?;
+    let active_envelope = capture(&seeded, date)?;
+    let active_bytes = SaveCodec::encode_json(&active_envelope)
+        .map_err(|error| format!("v15 active policy encode failed: {error}"))?;
+    let active_decoded = SaveCodec::decode_json(&active_bytes)
+        .map_err(|error| format!("v15 active policy decode failed: {error}"))?;
+    let mut active_restored = active_decoded
+        .game
+        .restore_with_observer(late_world)
+        .map_err(|error| format!("v15 active policy restore failed: {error}"))?;
+    if active_restored
+        .world
+        .country("FRA")
+        .map(|country| country.policies())
+        != Some(&active_state)
+    {
+        return Err("v15 active policy save/load state mismatch".into());
+    }
+    active_restored
+        .simulation
+        .advance_days(&mut active_restored.world, 10, None);
+    let active_after = active_restored
+        .world
+        .country("FRA")
+        .unwrap()
+        .policies()
+        .clone();
+    if active_after != active_state {
+        return Err(
+            format!("v15 active policy continuation mismatch: state={active_after:?}").into(),
+        );
+    }
+    Ok(json!({
+        "pass": true,
+        "legacy_v14": {
+            "bytes": legacy_bytes.len(),
+            "stripped_countries": stripped,
+            "legacy_encode_rejected": legacy_encode_rejected,
+            "restored_country_count": world.country_entries().count(),
+            "all_policy_rows_empty_after_migration": true,
+            "advanced_one_day_without_policy_rows": true,
+            "policy_events_after_one_day": 0,
+            "v14_with_policies_rejected": v14_policy_rejected,
+        },
+        "v15_resave": {
+            "bytes": resaved_bytes.len(),
+            "decode_restore_ok": true,
+            "policy_rows_empty": true,
+        },
+        "v15_missing_policies_rejected": v15_missing_rejected,
+        "v15_active_roundtrip": {
+            "bytes": active_bytes.len(),
+            "state_equal": true,
+            "policy_changed_events_after_continue": 0,
+            "continue_date": active_restored.simulation.clock().date().to_string(),
+            "revision": active_after.revision(),
+            "active": active_after.active().keys().cloned().collect::<Vec<_>>(),
+        },
+    }))
+}
+
+fn policy_expected_events_match(
+    events: &[augustus_core::SimulationEvent],
+    tag: &str,
+    id: &str,
+    active: bool,
+    reason: augustus_core::PolicyChangeReason,
+) -> bool {
+    events.len() == 1
+        && events[0].date.month() >= 1
+        && matches!(
+            &events[0].kind,
+            EventKind::PolicyChanged { country, policy_id, active: event_active, reason: event_reason }
+                if country == tag
+                    && policy_id == id
+                    && *event_active == active
+                    && *event_reason == reason
+        )
+}
+
+fn policy_transaction_probe(late_world: &World, date: GameDate) -> Result<Value> {
+    use augustus_core::{
+        EventKind, EventSink, ModifierKey, ModifierSource, PolicyChangeReason, Simulation,
+    };
+    let fra_groups = [
+        "economic_ideas",
+        "trade_ideas",
+        "diplomatic_ideas",
+        "quality_ideas",
+    ];
+    let mut scenarios = serde_json::Map::new();
+
+    // A. 真实免费/付费容量、首月扣费、最早可撤日与锁期。
+    let mut free_paid = policy_seeded_world(
+        late_world,
+        date,
+        &[PolicySeedSpec {
+            tag: "FRA",
+            groups: &fra_groups,
+            power: Some(50),
+            policies: None,
+        }],
+    )?;
+    let before_capacity = free_paid
+        .policy_capacity("FRA")
+        .map_err(|e| e.to_string())?;
+    if before_capacity
+        .kinds
+        .iter()
+        .any(|kind| kind.free != 1 || kind.limit != 3)
+        || before_capacity.total_limit != 5
+    {
+        return Err(format!("FRA standard capacity mismatch: {before_capacity:?}").into());
+    }
+    let swi_capacity = free_paid
+        .policy_capacity("SWI")
+        .map_err(|e| e.to_string())?;
+    let swi_reform_free = swi_capacity.kinds.iter().all(|kind| kind.free == 2)
+        && swi_capacity
+            .adjustments
+            .iter()
+            .any(|evidence| evidence.key == ModifierKey::FreePolicy && evidence.amount == 1);
+    let (_, free_events, _) =
+        policy_legal_set(&mut free_paid, "FRA", "the_dissolution_act", true, date)?;
+    let (_, paid_events, _) = policy_legal_set(
+        &mut free_paid,
+        "FRA",
+        "the_statute_of_monopolies",
+        true,
+        date,
+    )?;
+    if !policy_expected_events_match(
+        &free_events,
+        "FRA",
+        "the_dissolution_act",
+        true,
+        PolicyChangeReason::Manual,
+    ) || !policy_expected_events_match(
+        &paid_events,
+        "FRA",
+        "the_statute_of_monopolies",
+        true,
+        PolicyChangeReason::Manual,
+    ) {
+        return Err(format!(
+            "FRA free/paid enable events mismatch: free={free_events:?} paid={paid_events:?}"
+        )
+        .into());
+    }
+    let adm_after_two = free_paid.country("FRA").unwrap().monarch_power.adm;
+    let capacity_two = free_paid
+        .policy_capacity("FRA")
+        .map_err(|e| e.to_string())?;
+    let adm_two = capacity_two.kind(augustus_core::MonarchPowerKind::Adm);
+    let monthly_plan = free_paid
+        .policy_monthly_breakdown("FRA", date)
+        .map_err(|e| format!("FRA monthly breakdown: {e}"))?;
+    let disable_early =
+        policy_legal_action(&free_paid, "FRA", "the_statute_of_monopolies", false, date)?;
+    let enable_active = policy_legal_action(&free_paid, "FRA", "the_dissolution_act", true, date)?;
+    let replay_enable_quote = free_paid.quote_policy(
+        "FRA",
+        "the_statute_of_monopolies",
+        true,
+        date,
+        Some(&["FRA"]),
+    );
+    if adm_after_two != 49
+        || adm_two.used != 2
+        || adm_two.free_used != 1
+        || adm_two.paid_used != 1
+        || adm_two.monthly_due != 1
+        || capacity_two.total_used != 2
+        || monthly_plan.charge_total != 1
+        || monthly_plan.raw_monthly_total != 1
+        || disable_early["available"] != false
+        || disable_early["error_code"] != "policy.locked"
+        || enable_active["available"] != false
+        || enable_active["error_code"] != "policy.already_active"
+        || replay_enable_quote.block != Some(augustus_core::PolicyBlock::AlreadyActive)
+    {
+        return Err(format!(
+            "FRA free/paid capacity mismatch: adm={adm_after_two} capacity={capacity_two:?} plan_charge={} disable={} enable={} replay={:?}",
+            monthly_plan.charge_total, disable_early["error_code"], enable_active["error_code"], replay_enable_quote.block
+        )
+        .into());
+    }
+    let swi_free = json!({
+        "reform_free_policy": swi_reform_free,
+        "kinds": swi_capacity.kinds.iter().map(|kind| json!({
+            "kind": kind.kind, "free": kind.free, "free_all": kind.free_all,
+            "free_kind": kind.free_kind, "limit": kind.limit,
+        })).collect::<Vec<_>>(),
+        "adjustments": swi_capacity.adjustments.iter().map(|evidence| json!({
+            "key": evidence.key, "source": evidence.source, "amount": evidence.amount,
+        })).collect::<Vec<_>>(),
+    });
+    scenarios.insert(
+        "free_paid_capacity_and_locks".into(),
+        json!({
+            "pass": true,
+            "standard_capacity": {
+                "base_possible": before_capacity.base_possible,
+                "base_free": before_capacity.base_free,
+                "free_base_source": before_capacity.free_base_source,
+                "alternative_free": before_capacity.alternative_free,
+                "total_limit": before_capacity.total_limit,
+                "monthly_cost": before_capacity.monthly_cost,
+                "minimum_years": before_capacity.minimum_years,
+            },
+            "swi_free_capacity": swi_free,
+            "first_adm_free_charge": 0,
+            "second_adm_paid_charge": 1,
+            "balance_after_two": adm_after_two,
+            "capacity_two": adm_two,
+            "monthly_plan_charge_total": monthly_plan.charge_total,
+            "earliest_revoke_on": date.checked_add_months(120),
+            "locked_before_earliest": {
+                "available": disable_early["available"],
+                "error_code": disable_early["error_code"],
+            },
+            "already_active": enable_active["error_code"],
+            "replay_quote_block": replay_enable_quote.block,
+            "events": [free_events[0].kind.clone(), paid_events[0].kind.clone()],
+        }),
+    );
+
+    // B. 最早可撤日当天取消（不退费、事件、旧命令重放拒绝）与锁期内取消拒绝。
+    let ten_years = policy_years_before(date, 10)?;
+    let nine_years = policy_years_before(date, 9)?;
+    let active_old = policy_state_typed(1, &[("the_dissolution_act", ten_years)]);
+    let mut cancel_world = policy_seeded_world(
+        late_world,
+        date,
+        &[PolicySeedSpec {
+            tag: "FRA",
+            groups: &fra_groups,
+            power: Some(50),
+            policies: Some(&active_old),
+        }],
+    )?;
+    let cancel_quote =
+        cancel_world.quote_policy("FRA", "the_dissolution_act", false, date, Some(&["FRA"]));
+    let cancel_expected = cancel_quote
+        .expected
+        .as_ref()
+        .ok_or("cancel boundary quote missing expected")?;
+    let cancel_before_balance = cancel_world.country("FRA").unwrap().monarch_power.adm;
+    if !cancel_quote.available
+        || cancel_expected.previous_started_on != Some(ten_years)
+        || cancel_expected.earliest_revoke_on != Some(date)
+    {
+        return Err(format!(
+            "cancel boundary quote mismatch: available={} expected={cancel_expected:?}",
+            cancel_quote.available
+        )
+        .into());
+    }
+    let (_, cancel_events, cancel_command) =
+        policy_legal_set(&mut cancel_world, "FRA", "the_dissolution_act", false, date)?;
+    let cancel_after_balance = cancel_world.country("FRA").unwrap().monarch_power.adm;
+    let cancel_replay = cancel_world
+        .execute_with_events(cancel_command, date, None)
+        .err()
+        .map(|error| error.error_code().to_owned());
+    if !policy_expected_events_match(
+        &cancel_events,
+        "FRA",
+        "the_dissolution_act",
+        false,
+        PolicyChangeReason::Manual,
+    ) || cancel_before_balance != cancel_after_balance
+        || cancel_replay.as_deref() != Some("policy.stale_quote")
+        || !cancel_world
+            .country("FRA")
+            .unwrap()
+            .policies()
+            .active()
+            .is_empty()
+        || cancel_world.country("FRA").unwrap().policies().revision() != 2
+    {
+        return Err(format!(
+            "cancel at earliest mismatch: events={cancel_events:?} balance={cancel_before_balance}->{cancel_after_balance} replay={cancel_replay:?} state={:?}",
+            cancel_world.country("FRA").unwrap().policies()
+        )
+        .into());
+    }
+    let inactive_state = policy_state_typed(1, &[("the_dissolution_act", nine_years)]);
+    let locked_world = policy_seeded_world(
+        late_world,
+        date,
+        &[PolicySeedSpec {
+            tag: "FRA",
+            groups: &fra_groups,
+            power: Some(50),
+            policies: Some(&inactive_state),
+        }],
+    )?;
+    let locked_quote =
+        locked_world.quote_policy("FRA", "the_dissolution_act", false, date, Some(&["FRA"]));
+    let locked_action =
+        policy_legal_action(&locked_world, "FRA", "the_dissolution_act", false, date)?;
+    let not_active_action = policy_legal_action(
+        &locked_world,
+        "FRA",
+        "the_statute_of_monopolies",
+        false,
+        date,
+    )?;
+    if locked_quote.available
+        || locked_quote.block != Some(augustus_core::PolicyBlock::Locked)
+        || locked_quote
+            .expected
+            .as_ref()
+            .and_then(|expected| expected.earliest_revoke_on)
+            != Some(
+                nine_years
+                    .checked_add_months(120)
+                    .ok_or("invalid locked earliest")?,
+            )
+        || locked_action["available"] != false
+        || locked_action["error_code"] != "policy.locked"
+        || not_active_action["available"] != false
+        || not_active_action["error_code"] != "policy.not_active"
+    {
+        return Err(format!(
+            "locked/not-active action mismatch: quote={:?} locked={} not_active={}",
+            locked_quote.block, locked_action, not_active_action
+        )
+        .into());
+    }
+    scenarios.insert(
+        "cancel_at_earliest_and_locks".into(),
+        json!({
+            "pass": true,
+            "started_on": ten_years,
+            "earliest_revoke_on": cancel_expected.earliest_revoke_on,
+            "cancel_available": cancel_quote.available,
+            "balance_before": cancel_before_balance,
+            "balance_after": cancel_after_balance,
+            "cancel_events": cancel_events.iter().map(|event| json!({"date": event.date, "kind": event.kind})).collect::<Vec<_>>(),
+            "replay_code": cancel_replay,
+            "revision": cancel_world.country("FRA").unwrap().policies().revision(),
+            "mid_term_earliest": nine_years.checked_add_months(120),
+            "mid_term_block": locked_quote.block,
+            "mid_term_action": locked_action["error_code"],
+            "inactive_cancel_action": not_active_action["error_code"],
+        }),
+    );
+
+    // C. 月结续费成功与余额不足自动停用（免费前缀保留、不预支未来收入）。
+    let one_power = policy_seeded_world(
+        late_world,
+        date,
+        &[PolicySeedSpec {
+            tag: "FRA",
+            groups: &fra_groups,
+            power: Some(1),
+            policies: None,
+        }],
+    )?;
+    let mut shortfall_world = one_power;
+    let (_, _dissolution_events, _) = policy_legal_set(
+        &mut shortfall_world,
+        "FRA",
+        "the_dissolution_act",
+        true,
+        date,
+    )?;
+    let (_, _monopoly_events, _) = policy_legal_set(
+        &mut shortfall_world,
+        "FRA",
+        "the_statute_of_monopolies",
+        true,
+        date,
+    )?;
+    if shortfall_world.country("FRA").unwrap().monarch_power.adm != 0 {
+        return Err("shortfall scenario expected ADM balance 0 after paid enable".into());
+    }
+    let month_plan_before = shortfall_world
+        .plan_policy_maintenance("FRA", date)
+        .map_err(|e| format!("shortfall plan before month: {e}"))?;
+    let mut shortfall_sim = Simulation::new(date);
+    shortfall_sim.advance_days(&mut shortfall_world, 8, None);
+    let mut shortfall_sink = EventSink::for_commit();
+    shortfall_sim.advance_days_with_events(
+        &mut shortfall_world,
+        1,
+        None,
+        Some(&mut shortfall_sink),
+    );
+    let shortfall_events: Vec<_> = shortfall_sink
+        .drain()
+        .filter(|event| {
+            matches!(&event.kind, EventKind::PolicyChanged { country, .. } if country == "FRA")
+        })
+        .collect();
+    let shortfall_date = shortfall_sim.clock().date();
+    let shortfall_state = shortfall_world.country("FRA").unwrap().policies().clone();
+    let shortfall_capacity = shortfall_world
+        .policy_capacity("FRA")
+        .map_err(|e| format!("shortfall capacity: {e}"))?;
+    let shortfall_adm = shortfall_capacity.kind(augustus_core::MonarchPowerKind::Adm);
+    let shortfall_budget = shortfall_world
+        .policy_monthly_breakdown("FRA", shortfall_date)
+        .map_err(|e| format!("shortfall breakdown: {e}"))?;
+    let shortfall_modifiers = shortfall_world
+        .country_modifier_breakdown("FRA", ModifierKey::GlobalTaxModifier)
+        .ok_or("shortfall tax modifiers missing")?;
+    let production_modifiers = shortfall_world
+        .country_modifier_breakdown("FRA", ModifierKey::ProductionEfficiency)
+        .ok_or("shortfall production modifiers missing")?;
+    if shortfall_date.to_string() != "1618.6.1"
+        || month_plan_before.budget.charge_total != 0
+        || month_plan_before.budget.planned_stops.len() != 1
+        || month_plan_before.budget.planned_stops[0].reason != PolicyChangeReason::Insufficient
+        || shortfall_events.len() != 1
+        || shortfall_events[0].date != shortfall_date
+        || !matches!(
+            &shortfall_events[0].kind,
+            EventKind::PolicyChanged { country, policy_id, active: false, reason: PolicyChangeReason::Insufficient }
+                if country == "FRA" && policy_id == "the_statute_of_monopolies"
+        )
+        || shortfall_state.revision() != 3
+        || shortfall_state.active().keys().cloned().collect::<Vec<_>>()
+            != ["the_dissolution_act"]
+        || shortfall_state.active()["the_dissolution_act"].started_on() != date
+        || shortfall_adm.used != 1
+        || shortfall_adm.free_used != 1
+        || shortfall_adm.paid_used != 0
+        || shortfall_adm.monthly_due != 0
+        || shortfall_budget.charge_total != 0
+        || shortfall_world.country("FRA").unwrap().monarch_power.adm == 0
+        || !shortfall_modifiers.entries.iter().any(|entry| {
+            matches!(&entry.source, ModifierSource::Policy { policy_id } if policy_id == "the_dissolution_act")
+        })
+        || production_modifiers.entries.iter().any(|entry| {
+            matches!(&entry.source, ModifierSource::Policy { .. })
+        })
+    {
+        return Err(format!(
+            "shortfall monthly stop mismatch: date={shortfall_date} plan_charge={} plan_stops={} events={shortfall_events:?} state={shortfall_state:?} adm={shortfall_adm:?} pool={} budget_charge={}",
+            month_plan_before.budget.charge_total,
+            month_plan_before.budget.planned_stops.len(),
+            shortfall_world.country("FRA").unwrap().monarch_power.adm,
+            shortfall_budget.charge_total,
+        )
+        .into());
+    }
+    let renewal_state = policy_state_typed(
+        2,
+        &[
+            ("the_dissolution_act", ten_years),
+            ("the_statute_of_monopolies", ten_years),
+        ],
+    );
+    let mut renewal_world = policy_seeded_world(
+        late_world,
+        date,
+        &[PolicySeedSpec {
+            tag: "FRA",
+            groups: &fra_groups,
+            power: Some(5),
+            policies: Some(&renewal_state),
+        }],
+    )?;
+    let renewal_plan = renewal_world
+        .plan_policy_maintenance("FRA", date)
+        .map_err(|e| format!("renewal plan: {e}"))?;
+    let mut renewal_sim = Simulation::new(date);
+    renewal_sim.advance_days(&mut renewal_world, 9, None);
+    let renewal_after = renewal_world.country("FRA").unwrap().policies().clone();
+    if renewal_plan.budget.charge_total != 1
+        || !renewal_plan.budget.planned_stops.is_empty()
+        || renewal_after != renewal_state
+    {
+        return Err(format!(
+            "renewal success mismatch: plan={:?} after={renewal_after:?}",
+            (
+                renewal_plan.budget.charge_total,
+                renewal_plan.budget.planned_stops.len()
+            )
+        )
+        .into());
+    }
+    scenarios.insert(
+        "monthly_renewal_and_insufficient_stop".into(),
+        json!({
+            "pass": true,
+            "shortfall": {
+                "date": shortfall_date,
+                "plan_charge_total": month_plan_before.budget.charge_total,
+                "plan_stops": month_plan_before.budget.planned_stops,
+                "events": shortfall_events.iter().map(|event| json!({"date": event.date, "kind": event.kind})).collect::<Vec<_>>(),
+                "state": shortfall_state,
+                "aleft_pool_after": shortfall_world.country("FRA").unwrap().monarch_power.adm,
+                "capacity_adm": shortfall_adm,
+                "budget_charge_total": shortfall_budget.charge_total,
+                "kept_dissolution_modifier": true,
+                "monopoly_modifier_removed": true,
+            },
+            "renewal": {
+                "plan_charge_total": renewal_plan.budget.charge_total,
+                "plan_stops": renewal_plan.budget.planned_stops.len(),
+                "policy_changed_events": 0,
+                "state_unchanged": true,
+                "revision": renewal_after.revision(),
+                "active": renewal_after.active().keys().cloned().collect::<Vec<_>>(),
+            },
+        }),
+    );
+
+    Ok(Value::Object(scenarios))
+}
+
+fn policy_capacity_cleanup_probe(overlay_world: &World, date: GameDate) -> Result<(Value, Value)> {
+    use augustus_core::{Command, EventKind, EventSink, PolicyChangeReason};
+    let ten_years = policy_years_before(date, 10)?;
+    let initial_state = policy_state_typed(1, &[("the_dissolution_act", ten_years)]);
+    let mut world = policy_seeded_world(
+        overlay_world,
+        date,
+        &[PolicySeedSpec {
+            tag: "FRA",
+            groups: &["economic_ideas", "diplomatic_ideas"],
+            power: Some(50),
+            policies: Some(&initial_state),
+        }],
+    )?;
+    let before = world.policy_capacity("FRA").map_err(|e| e.to_string())?;
+    if before.kind(augustus_core::MonarchPowerKind::Adm).limit != 3 {
+        return Err(format!("capacity cleanup overlay baseline limit mismatch: {before:?}").into());
+    }
+    let mut sink = EventSink::for_commit();
+    world
+        .execute_with_events(
+            Command::EnactDecision {
+                country: "FRA".into(),
+                decision_id: "wp6_probe_slot_on".into(),
+            },
+            date,
+            Some(&mut sink),
+        )
+        .map_err(|error| format!("capacity cleanup overlay slot_on decision failed: {error:?}"))?;
+    let slot_on_events: Vec<_> = sink.drain().collect();
+    let boosted = world.policy_capacity("FRA").map_err(|e| e.to_string())?;
+    let boosted_adm = boosted.kind(augustus_core::MonarchPowerKind::Adm);
+    if boosted_adm.limit != 4
+        || boosted_adm.possible_all != 1
+        || slot_on_events
+            .iter()
+            .any(|event| matches!(event.kind, EventKind::PolicyChanged { .. }))
+    {
+        return Err(format!(
+            "capacity cleanup overlay slot boost mismatch: adm={boosted_adm:?} events={slot_on_events:?}"
+        )
+        .into());
+    }
+    for suffix in ["a", "b", "c"] {
+        let id = format!("wp6_probe_adm_{suffix}");
+        let (_, events, _) = policy_legal_set(&mut world, "FRA", &id, true, date)?;
+        if !policy_expected_events_match(&events, "FRA", &id, true, PolicyChangeReason::Manual) {
+            return Err(format!("capacity cleanup enable {id} events mismatch: {events:?}").into());
+        }
+    }
+    let four = world.policy_capacity("FRA").map_err(|e| e.to_string())?;
+    let four_adm = four.kind(augustus_core::MonarchPowerKind::Adm);
+    if four_adm.used != 4
+        || four_adm.free_used != 1
+        || four_adm.paid_used != 3
+        || four_adm.monthly_due != 3
+        || four.total_used != 4
+        || world.country("FRA").unwrap().policies().revision() != 4
+    {
+        return Err(format!("capacity cleanup overlay four-policy mismatch: {four:?}").into());
+    }
+    let mut cleanup_sink = EventSink::for_commit();
+    world
+        .execute_with_events(
+            Command::EnactDecision {
+                country: "FRA".into(),
+                decision_id: "wp6_probe_slot_off".into(),
+            },
+            date,
+            Some(&mut cleanup_sink),
+        )
+        .map_err(|error| format!("capacity cleanup overlay slot_off decision failed: {error:?}"))?;
+    let cleanup_events: Vec<_> = cleanup_sink
+        .drain()
+        .filter(|event| matches!(event.kind, EventKind::PolicyChanged { .. }))
+        .collect();
+    let state_after = world.country("FRA").unwrap().policies().clone();
+    let after = world.policy_capacity("FRA").map_err(|e| e.to_string())?;
+    let after_adm = after.kind(augustus_core::MonarchPowerKind::Adm);
+    if cleanup_events.len() != 1
+        || !matches!(
+            &cleanup_events[0].kind,
+            EventKind::PolicyChanged {
+                country,
+                policy_id,
+                active: false,
+                reason: PolicyChangeReason::CapacityLost,
+            } if country == "FRA" && policy_id == "wp6_probe_adm_c"
+        )
+        || state_after.revision() != 5
+        || state_after.active().len() != 3
+        || state_after.active().contains_key("wp6_probe_adm_c")
+        || !state_after.active().contains_key("the_dissolution_act")
+        || !state_after.active().contains_key("wp6_probe_adm_a")
+        || !state_after.active().contains_key("wp6_probe_adm_b")
+        || after_adm.limit != 3
+        || after_adm.used != 3
+        || after_adm.free_used != 1
+        || after_adm.paid_used != 2
+        || after_adm.monthly_due != 2
+        || after.total_used != 3
+    {
+        return Err(format!(
+            "capacity cleanup overlay outcome mismatch: events={cleanup_events:?} state={state_after:?} adm={after_adm:?}"
+        )
+        .into());
+    }
+    let capacity_report = json!({
+        "pass": true,
+        "scenario_kind": "original_overlay_on_real_content",
+        "overlay": [
+            "common/event_modifiers/zz_wp6_policy_probe.txt",
+            "common/policies/zz_wp6_policy_probe.txt",
+            "decisions/zz_wp6_policy_probe.txt",
+        ],
+        "limit_before": before.kind(augustus_core::MonarchPowerKind::Adm).limit,
+        "limit_boosted": boosted_adm.limit,
+        "used_four": [four_adm.used, four_adm.free_used, four_adm.paid_used, four_adm.monthly_due],
+        "cleanup_events": cleanup_events.iter().map(|event| json!({"date": event.date, "kind": event.kind})).collect::<Vec<_>>(),
+        "limit_after": after_adm.limit,
+        "used_after": [after_adm.used, after_adm.free_used, after_adm.paid_used, after_adm.monthly_due],
+        "revision_after": state_after.revision(),
+        "active_after": state_after.active().keys().cloned().collect::<Vec<_>>(),
+    });
+    let tiny = overlay_world
+        .country_entries()
+        .find(|(tag, _)| {
+            overlay_world.is_playable_country(tag)
+                && *tag != "FRA"
+                && *tag != "ENG"
+                && *tag != "SWI"
+                && overlay_world.owned_land_provinces(tag).count() == 1
+                && overlay_world
+                    .owned_land_provinces(tag)
+                    .next()
+                    .and_then(|id| overlay_world.province(id))
+                    .is_some_and(|province| province.owner == province.controller)
+        })
+        .map(|(tag, _)| tag.clone())
+        .ok_or("no single-province real country for ineligible overlay cleanup")?;
+    let tiny_province = overlay_world
+        .owned_land_provinces(&tiny)
+        .next()
+        .ok_or("tiny overlay country missing province")?;
+    let tiny_state = policy_state_typed(1, &[("the_dissolution_act", ten_years)]);
+    let mut tiny_world = policy_seeded_world(
+        overlay_world,
+        date,
+        &[PolicySeedSpec {
+            tag: &tiny,
+            groups: &["economic_ideas", "diplomatic_ideas"],
+            power: Some(50),
+            policies: Some(&tiny_state),
+        }],
+    )?;
+    if !tiny_world.is_playable_country(&tiny) {
+        return Err("tiny overlay country not playable after seed".into());
+    }
+    let mut cede_sink = EventSink::for_commit();
+    tiny_world
+        .execute_with_events(
+            Command::EnactDecision {
+                country: tiny.clone(),
+                decision_id: "wp6_probe_cede_all".into(),
+            },
+            date,
+            Some(&mut cede_sink),
+        )
+        .map_err(|error| format!("ineligible overlay cede decision failed: {error:?}"))?;
+    let cede_events: Vec<_> = cede_sink
+        .drain()
+        .filter(|event| matches!(event.kind, EventKind::PolicyChanged { .. }))
+        .collect();
+    let tiny_after = tiny_world.country(&tiny).unwrap().policies().clone();
+    if tiny_world.is_playable_country(&tiny)
+        || tiny_world.owned_land_provinces(&tiny).next().is_some()
+        || cede_events.len() != 1
+        || !matches!(
+            &cede_events[0].kind,
+            EventKind::PolicyChanged {
+                country,
+                policy_id,
+                active: false,
+                reason: PolicyChangeReason::Ineligible,
+            } if country == &tiny && policy_id == "the_dissolution_act"
+        )
+        || tiny_after.revision() != 2
+        || !tiny_after.active().is_empty()
+    {
+        return Err(format!(
+            "ineligible overlay cleanup mismatch: country={tiny} province={tiny_province} playable={} events={cede_events:?} state={tiny_after:?}",
+            tiny_world.is_playable_country(&tiny)
+        )
+        .into());
+    }
+    let ineligible_report = json!({
+        "pass": true,
+        "scenario_kind": "original_overlay_on_real_content",
+        "country": tiny,
+        "province": tiny_province,
+        "recipient": "FRA",
+        "decision": "wp6_probe_cede_all",
+        "events": cede_events.iter().map(|event| json!({"date": event.date, "kind": event.kind})).collect::<Vec<_>>(),
+        "state_after": tiny_after,
+        "playable_after": false,
+        "owned_land_after": 0,
+    });
+    Ok((capacity_report, ineligible_report))
+}
+
+fn policy_battle_setup(base: &World, date: GameDate) -> Result<(World, GameDate)> {
+    use augustus_core::{
+        Command, Money, Simulation, UnitKind,
+        debug::{DebugCommand, DebugContext, execute_debug},
+    };
+    let attacker = "AGG";
+    let defender = "ATT";
+    let mut world = base.clone();
+    let mut simulation = Simulation::new(date);
+    for tag in [attacker, defender] {
+        let mut player = Some(attacker.to_owned());
+        let mut tainted = false;
+        let mut context = DebugContext::when_enabled(
+            true,
+            &mut world,
+            &mut simulation,
+            &mut player,
+            &mut tainted,
+        )
+        .map_err(|error| format!("battle debug context: {error}"))?;
+        execute_debug(
+            &mut context,
+            DebugCommand::AddCash {
+                country: Some(tag.to_owned()),
+                amount: Money::from(10000),
+            },
+        )
+        .map_err(|error| format!("battle add cash {tag}: {error}"))?;
+        let mut context = DebugContext::when_enabled(
+            true,
+            &mut world,
+            &mut simulation,
+            &mut player,
+            &mut tainted,
+        )
+        .map_err(|error| format!("battle debug context: {error}"))?;
+        execute_debug(
+            &mut context,
+            DebugCommand::AddManpower {
+                country: Some(tag.to_owned()),
+                amount: 100_000,
+            },
+        )
+        .map_err(|error| format!("battle add manpower {tag}: {error}"))?;
+    }
+    world
+        .execute(
+            Command::StartRecruitment {
+                country: attacker.into(),
+                province: 989,
+                kind: UnitKind::Artillery,
+            },
+            simulation.clock().date(),
+        )
+        .map_err(|error| format!("battle recruit artillery: {error}"))?;
+    let mut days = 0u32;
+    while !world.recruitment_queue(989).is_empty() {
+        simulation.advance_days(&mut world, 1, None);
+        days += 1;
+        if days > 400 {
+            return Err("battle artillery recruitment timeout".into());
+        }
+    }
+    let at_war = world.wars_of(attacker).any(|war| {
+        (war.attacker() == attacker && war.defender() == defender)
+            || (war.attacker() == defender && war.defender() == attacker)
+    });
+    if !at_war {
+        let mut player = Some(attacker.to_owned());
+        let mut tainted = false;
+        let mut context = DebugContext::when_enabled(
+            true,
+            &mut world,
+            &mut simulation,
+            &mut player,
+            &mut tainted,
+        )
+        .map_err(|error| format!("battle force war context: {error}"))?;
+        execute_debug(
+            &mut context,
+            DebugCommand::ForceWar {
+                attacker: attacker.into(),
+                defender: defender.into(),
+            },
+        )
+        .map_err(|error| format!("battle force war: {error}"))?;
+    }
+    let army_id = world
+        .armies()
+        .iter()
+        .find(|(_, army)| {
+            army.country == attacker
+                && army.province == 989
+                && army
+                    .regiments
+                    .iter()
+                    .any(|regiment| regiment.kind == UnitKind::Artillery)
+        })
+        .map(|(&id, _)| id)
+        .ok_or("battle attacker artillery army missing")?;
+    world
+        .execute(
+            Command::MoveArmy {
+                country: attacker.into(),
+                army_id,
+                destination: 988,
+            },
+            simulation.clock().date(),
+        )
+        .map_err(|error| format!("battle move army: {error}"))?;
+    Ok((world, simulation.clock().date()))
+}
+
+fn policy_battle_finish(mut world: World, date: GameDate) -> Result<Value> {
+    use augustus_core::Simulation;
+    let attacker = "AGG";
+    let mut simulation = Simulation::new(date);
+    for _ in 0..80 {
+        simulation.advance_days(&mut world, 1, None);
+        if let Some(report) = world.battle_report(988) {
+            let value = serde_json::to_value(report)?;
+            let sides = value["sides"]
+                .as_array()
+                .ok_or("battle report sides missing")?;
+            let mut result = None;
+            for (index, side) in sides.iter().enumerate() {
+                let countries = side["countries"]
+                    .as_array()
+                    .ok_or("battle side countries missing")?;
+                if countries
+                    .iter()
+                    .any(|country| country.as_str() == Some(attacker))
+                {
+                    let enemy = sides.get(1 - index).ok_or("battle enemy side missing")?;
+                    result = Some((
+                        enemy["lost"].as_u64().unwrap_or(0),
+                        side["lost"].as_u64().unwrap_or(0),
+                    ));
+                }
+            }
+            let (enemy_lost, self_lost) = result.ok_or("battle report attacker side missing")?;
+            return Ok(json!({
+                "date": simulation.clock().date().to_string(),
+                "enemy_lost": enemy_lost,
+                "self_lost": self_lost,
+                "outcome": value["outcome"],
+            }));
+        }
+        if let Some(battle) = world.battle_in_province(988)
+            && battle.elapsed_days() >= 5
+        {
+            let side = (0..=1)
+                .find(|&side| {
+                    battle.side_armies(side).iter().any(|id| {
+                        world
+                            .armies()
+                            .get(id)
+                            .is_some_and(|army| army.country == attacker)
+                    })
+                })
+                .ok_or("battle attacker side missing")?;
+            return Ok(json!({
+                "date": simulation.clock().date().to_string(),
+                "enemy_lost": battle.strength_lost(1 - side),
+                "self_lost": battle.strength_lost(side),
+                "elapsed_days": battle.elapsed_days(),
+                "in_progress": true,
+            }));
+        }
+    }
+    Err("real battle did not produce losses in 80 days".into())
+}
+
+fn policy_policy_source_value(
+    world: &World,
+    tag: &str,
+    key: augustus_core::ModifierKey,
+    policy_id: &str,
+) -> Option<augustus_core::ModifierValue> {
+    world
+        .country_modifier_breakdown(tag, key)
+        .and_then(|breakdown| {
+            breakdown.entries.into_iter().find_map(|entry| {
+                matches!(
+                    &entry.source,
+                    augustus_core::ModifierSource::Policy { policy_id: source } if source == policy_id
+                )
+                .then_some(entry.value)
+            })
+        })
+}
+
+fn policy_consumer_probe(late_world: &World, date: GameDate) -> Result<Value> {
+    use augustus_core::{ModifierKey, ModifierValue, Money, PolicyChangeReason};
+    let fra_groups = [
+        "economic_ideas",
+        "trade_ideas",
+        "diplomatic_ideas",
+        "quality_ideas",
+    ];
+    let eng_groups = ["trade_ideas", "quantity_ideas"];
+    let swi_groups = [
+        "economic_ideas",
+        "offensive_ideas",
+        "quality_ideas",
+        "innovativeness_ideas",
+    ];
+    let agg_groups = [
+        "economic_ideas",
+        "offensive_ideas",
+        "innovativeness_ideas",
+        "quality_ideas",
+    ];
+    let base = policy_seeded_world(
+        late_world,
+        date,
+        &[
+            PolicySeedSpec {
+                tag: "FRA",
+                groups: &fra_groups,
+                power: Some(100),
+                policies: None,
+            },
+            PolicySeedSpec {
+                tag: "ENG",
+                groups: &eng_groups,
+                power: Some(100),
+                policies: None,
+            },
+            PolicySeedSpec {
+                tag: "SWI",
+                groups: &swi_groups,
+                power: Some(100),
+                policies: None,
+            },
+        ],
+    )?;
+    let swi_capacity = base.policy_capacity("SWI").map_err(|e| e.to_string())?;
+    if swi_capacity.kinds.iter().any(|kind| kind.free != 3) {
+        return Err(
+            format!("SWI seeded free capacity expected 3 per kind: {swi_capacity:?}").into(),
+        );
+    }
+    let mut rows = serde_json::Map::new();
+    let enable_one = |world: &mut World,
+                      tag: &str,
+                      id: &str|
+     -> Result<Vec<augustus_core::SimulationEvent>> {
+        let (_, events, _) = policy_legal_set(world, tag, id, true, date)?;
+        if !policy_expected_events_match(&events, tag, id, true, PolicyChangeReason::Manual) {
+            return Err(format!("consumer {tag}/{id} enable event mismatch: {events:?}").into());
+        }
+        Ok(events)
+    };
+
+    // 1) 税收/自治：the_dissolution_act
+    {
+        let mut world = base.clone();
+        let before_tax = world
+            .country_monthly_budget("FRA")
+            .ok_or("FRA budget before")?
+            .tax;
+        let before_autonomy = world
+            .country_modifier_breakdown("FRA", ModifierKey::GlobalAutonomy)
+            .ok_or("FRA autonomy breakdown before")?;
+        let before_province_tax = world
+            .owned_land_provinces("FRA")
+            .find(|id| Some(*id) != world.country("FRA").unwrap().capital)
+            .and_then(|id| world.province_annual_tax(id).map(|tax| (id, tax)));
+        let (consumed_province, before_province_tax) =
+            before_province_tax.ok_or("FRA non-capital tax province missing")?;
+        let _ = enable_one(&mut world, "FRA", "the_dissolution_act")?;
+        let after_tax = world
+            .country_monthly_budget("FRA")
+            .ok_or("FRA budget after")?
+            .tax;
+        let after_autonomy = world
+            .country_modifier_breakdown("FRA", ModifierKey::GlobalAutonomy)
+            .ok_or("FRA autonomy breakdown after")?;
+        let after_province_tax = world
+            .province_annual_tax(consumed_province)
+            .ok_or("FRA province tax after missing")?;
+        let tax_value = policy_policy_source_value(
+            &world,
+            "FRA",
+            ModifierKey::GlobalTaxModifier,
+            "the_dissolution_act",
+        );
+        let autonomy_value = policy_policy_source_value(
+            &world,
+            "FRA",
+            ModifierKey::GlobalAutonomy,
+            "the_dissolution_act",
+        );
+        if tax_value != Some(ModifierValue::Permille(150))
+            || autonomy_value != Some(ModifierValue::Flat(Money::new(-5, 2)))
+            || after_tax <= before_tax
+            || after_province_tax <= before_province_tax
+            || after_autonomy.flat_total != before_autonomy.flat_total + Money::new(-5, 2)
+        {
+            return Err(format!(
+                "dissolution consumer mismatch: tax {before_tax}->{after_tax} province {before_province_tax}->{after_province_tax} autonomy_flat {}=>{}, values={tax_value:?}/{autonomy_value:?}",
+                before_autonomy.flat_total, after_autonomy.flat_total
+            )
+            .into());
+        }
+        let mut control_world = base.clone();
+        let mut policy_world = base.clone();
+        let _ = enable_one(&mut policy_world, "FRA", "the_dissolution_act")?;
+        let autonomy_province = policy_world
+            .owned_land_provinces("FRA")
+            .filter(|id| Some(*id) != policy_world.country("FRA").unwrap().capital)
+            .find(|id| {
+                policy_world.province(*id).is_some_and(|province| {
+                    province.owner.as_deref() == Some("FRA")
+                        && province.controller.as_deref() == Some("FRA")
+                })
+            })
+            .ok_or("FRA controlled non-capital autonomy province missing")?;
+        for world in [&mut control_world, &mut policy_world] {
+            world
+                .execute(
+                    augustus_core::Command::ChangeAutonomy {
+                        country: "FRA".into(),
+                        province: autonomy_province,
+                        action: augustus_core::AutonomyAction::Raise,
+                    },
+                    date,
+                )
+                .map_err(|error| format!("dissolution autonomy seed command: {error}"))?;
+        }
+        let autonomy_before = control_world
+            .province(autonomy_province)
+            .ok_or("autonomy province missing")?
+            .local_autonomy_milli;
+        if autonomy_before
+            != policy_world
+                .province(autonomy_province)
+                .unwrap()
+                .local_autonomy_milli
+        {
+            return Err("dissolution autonomy seed diverged between control and policy".into());
+        }
+        let mut control_sim = augustus_core::Simulation::new(date);
+        control_sim.advance_days(&mut control_world, 9, None);
+        let mut policy_sim = augustus_core::Simulation::new(date);
+        policy_sim.advance_days(&mut policy_world, 9, None);
+        let autonomy_control_after = control_world
+            .province(autonomy_province)
+            .ok_or("autonomy control province after missing")?
+            .local_autonomy_milli;
+        let autonomy_policy_after = policy_world
+            .province(autonomy_province)
+            .ok_or("autonomy policy province after missing")?
+            .local_autonomy_milli;
+        if autonomy_before < 100
+            || autonomy_control_after < 50
+            || autonomy_policy_after + 50 != autonomy_control_after
+        {
+            return Err(format!(
+                "dissolution real monthly autonomy mismatch: province={autonomy_province} before={autonomy_before} control_after={autonomy_control_after} policy_after={autonomy_policy_after}"
+            )
+            .into());
+        }
+        rows.insert(
+            "the_dissolution_act".into(),
+            json!({
+                "pass": true,
+                "country": "FRA",
+                "modifier": {
+                    "global_tax_modifier": tax_value,
+                    "global_autonomy": autonomy_value,
+                    "autonomy_flat_before": before_autonomy.flat_total,
+                    "autonomy_flat_after": after_autonomy.flat_total,
+                },
+                "consumer": {
+                    "budget_tax_before": before_tax,
+                    "budget_tax_after": after_tax,
+                    "province": consumed_province,
+                    "province_annual_tax_before": before_province_tax,
+                    "province_annual_tax_after": after_province_tax,
+                    "autonomy_province": autonomy_province,
+                    "autonomy_before": autonomy_before,
+                    "autonomy_control_after": autonomy_control_after,
+                    "autonomy_policy_after": autonomy_policy_after,
+                    "autonomy_delta_milli": autonomy_control_after - autonomy_policy_after,
+                },
+            }),
+        );
+    }
+    // 2) 生产/贸易效率：the_statute_of_monopolies
+    {
+        let mut world = base.clone();
+        let before_budget = world.country_monthly_budget("FRA").ok_or("FRA budget")?;
+        let before_trade = world
+            .trade_projection()
+            .income
+            .get("FRA")
+            .copied()
+            .unwrap_or(Money::ZERO);
+        let before_monthly_production = world
+            .owned_land_provinces("FRA")
+            .find_map(|id| {
+                world
+                    .province_monthly_production(id)
+                    .map(|value| (id, value))
+            })
+            .ok_or("FRA production province missing")?;
+        let _ = enable_one(&mut world, "FRA", "the_statute_of_monopolies")?;
+        let after_budget = world
+            .country_monthly_budget("FRA")
+            .ok_or("FRA budget after")?;
+        let after_trade = world
+            .trade_projection()
+            .income
+            .get("FRA")
+            .copied()
+            .unwrap_or(Money::ZERO);
+        let after_monthly_production = world
+            .province_monthly_production(before_monthly_production.0)
+            .ok_or("FRA production after missing")?;
+        let production_value = policy_policy_source_value(
+            &world,
+            "FRA",
+            ModifierKey::ProductionEfficiency,
+            "the_statute_of_monopolies",
+        );
+        let trade_value = policy_policy_source_value(
+            &world,
+            "FRA",
+            ModifierKey::TradeEfficiency,
+            "the_statute_of_monopolies",
+        );
+        if production_value != Some(ModifierValue::Permille(100))
+            || trade_value != Some(ModifierValue::Permille(100))
+            || after_budget.production <= before_budget.production
+            || after_budget.trade <= before_budget.trade
+            || after_trade <= before_trade
+            || after_monthly_production <= before_monthly_production.1
+        {
+            return Err(format!(
+                "monopoly consumer mismatch: budget prod {}=>{}, trade {}=>{}, projection trade {before_trade}=>{after_trade}, province prod {}=>{after_monthly_production}, values={production_value:?}/{trade_value:?}",
+                before_budget.production, after_budget.production, before_budget.trade, after_budget.trade, before_monthly_production.1
+            )
+            .into());
+        }
+        rows.insert(
+            "the_statute_of_monopolies".into(),
+            json!({
+                "pass": true,
+                "country": "FRA",
+                "modifier": {
+                    "production_efficiency": production_value,
+                    "trade_efficiency": trade_value,
+                },
+                "consumer": {
+                    "budget_production_before": before_budget.production,
+                    "budget_production_after": after_budget.production,
+                    "budget_trade_before": before_budget.trade,
+                    "budget_trade_after": after_budget.trade,
+                    "trade_projection_income_before": before_trade,
+                    "trade_projection_income_after": after_trade,
+                    "province": before_monthly_production.0,
+                    "province_monthly_production_before": before_monthly_production.1,
+                    "province_monthly_production_after": after_monthly_production,
+                },
+            }),
+        );
+    }
+    // 3) 贸易效率：cloth_quality_edict
+    {
+        let mut world = base.clone();
+        let before_budget = world.country_monthly_budget("FRA").ok_or("FRA budget")?;
+        let before_trade = world
+            .trade_projection()
+            .income
+            .get("FRA")
+            .copied()
+            .unwrap_or(Money::ZERO);
+        let _ = enable_one(&mut world, "FRA", "cloth_quality_edict")?;
+        let after_budget = world
+            .country_monthly_budget("FRA")
+            .ok_or("FRA budget after")?;
+        let after_trade = world
+            .trade_projection()
+            .income
+            .get("FRA")
+            .copied()
+            .unwrap_or(Money::ZERO);
+        let value = policy_policy_source_value(
+            &world,
+            "FRA",
+            ModifierKey::TradeEfficiency,
+            "cloth_quality_edict",
+        );
+        if value != Some(ModifierValue::Permille(150))
+            || after_budget.trade <= before_budget.trade
+            || after_trade <= before_trade
+        {
+            return Err(format!(
+                "cloth consumer mismatch: budget.trade {}=>{}, trade income {before_trade}=>{after_trade}, value={value:?}",
+                before_budget.trade, after_budget.trade
+            )
+            .into());
+        }
+        rows.insert(
+            "cloth_quality_edict".into(),
+            json!({
+                "pass": true,
+                "country": "FRA",
+                "modifier": {"trade_efficiency": value},
+                "consumer": {
+                    "budget_trade_before": before_budget.trade,
+                    "budget_trade_after": after_budget.trade,
+                    "trade_projection_income_before": before_trade,
+                    "trade_projection_income_after": after_trade,
+                },
+            }),
+        );
+    }
+    // 4) 商品产出/下游贸易价值：production_quota_act
+    {
+        let mut world = base.clone();
+        let before_budget = world.country_monthly_budget("ENG").ok_or("ENG budget")?;
+        let province = world
+            .owned_land_provinces("ENG")
+            .find(|id| {
+                world
+                    .province_goods_output(*id)
+                    .is_some_and(|(quantity, _)| quantity > Money::ZERO)
+            })
+            .ok_or("ENG goods province missing")?;
+        let before_goods = world
+            .province_goods_output(province)
+            .ok_or("ENG goods before")?;
+        let before_annual = world
+            .province_annual_production(province)
+            .ok_or("ENG annual production before")?;
+        let before_local: Money = world
+            .trade_projection()
+            .nodes
+            .values()
+            .map(|node| node.local)
+            .sum();
+        let before_income = world
+            .trade_projection()
+            .income
+            .get("ENG")
+            .copied()
+            .unwrap_or(Money::ZERO);
+        let _ = enable_one(&mut world, "ENG", "production_quota_act")?;
+        let after_budget = world
+            .country_monthly_budget("ENG")
+            .ok_or("ENG budget after")?;
+        let after_goods = world
+            .province_goods_output(province)
+            .ok_or("ENG goods after")?;
+        let after_annual = world
+            .province_annual_production(province)
+            .ok_or("ENG annual production after")?;
+        let after_local: Money = world
+            .trade_projection()
+            .nodes
+            .values()
+            .map(|node| node.local)
+            .sum();
+        let after_income = world
+            .trade_projection()
+            .income
+            .get("ENG")
+            .copied()
+            .unwrap_or(Money::ZERO);
+        let value = policy_policy_source_value(
+            &world,
+            "ENG",
+            ModifierKey::GoodsProducedModifier,
+            "production_quota_act",
+        );
+        let factor = Money::new(1150, 3);
+        if value != Some(ModifierValue::Permille(150))
+            || after_goods.0 != before_goods.0 * factor
+            || after_goods.1 != before_goods.1 * factor
+            || after_annual != before_annual * factor
+            || after_budget.production <= before_budget.production
+            || after_local <= before_local
+            || after_income <= before_income
+        {
+            return Err(format!(
+                "quota consumer mismatch: goods {:?}=>{:?} annual {before_annual}=>{after_annual} budget.prod {}=>{} local {before_local}=>{after_local} income {before_income}=>{after_income} value={value:?}",
+                before_goods, after_goods, before_budget.production, after_budget.production
+            )
+            .into());
+        }
+        rows.insert(
+            "production_quota_act".into(),
+            json!({
+                "pass": true,
+                "country": "ENG",
+                "modifier": {"global_trade_goods_size_modifier": value},
+                "consumer": {
+                    "province": province,
+                    "goods_quantity_before": before_goods.0,
+                    "goods_quantity_after": after_goods.0,
+                    "goods_trade_value_before": before_goods.1,
+                    "goods_trade_value_after": after_goods.1,
+                    "province_annual_production_before": before_annual,
+                    "province_annual_production_after": after_annual,
+                    "budget_production_before": before_budget.production,
+                    "budget_production_after": after_budget.production,
+                    "trade_node_local_sum_before": before_local,
+                    "trade_node_local_sum_after": after_local,
+                    "trade_income_before": before_income,
+                    "trade_income_after": after_income,
+                },
+            }),
+        );
+    }
+    // 5-7) 炮兵/步兵/纪律：真实 AGG–ATT 战斗损失对照（受控种子、真实单位与真实引擎战斗）。
+    let agg_base = policy_seeded_world(
+        late_world,
+        date,
+        &[PolicySeedSpec {
+            tag: "AGG",
+            groups: &agg_groups,
+            power: Some(100),
+            policies: None,
+        }],
+    )?;
+    if agg_base.idea_group_slots("AGG") != Some(4) {
+        return Err(format!(
+            "AGG idea slots {:?} expected 4",
+            agg_base.idea_group_slots("AGG")
+        )
+        .into());
+    }
+    let (prepared_battle, prepared_date) = policy_battle_setup(&agg_base, date)?;
+    let baseline_battle = policy_battle_finish(prepared_battle.clone(), prepared_date)?;
+    for (id, tag, key, value, unit_check) in [
+        (
+            "horse_artillery",
+            "AGG",
+            ModifierKey::ArtilleryPower,
+            ModifierValue::Permille(100),
+            "artillery",
+        ),
+        (
+            "modern_firearm_techniques",
+            "AGG",
+            ModifierKey::InfantryPower,
+            ModifierValue::Permille(150),
+            "infantry",
+        ),
+        (
+            "weapon_quality_standards",
+            "AGG",
+            ModifierKey::Discipline,
+            ModifierValue::Permille(50),
+            "discipline",
+        ),
+    ] {
+        let mut world = prepared_battle.clone();
+        let (_, events, _) = policy_legal_set(&mut world, tag, id, true, prepared_date)?;
+        if !policy_expected_events_match(&events, tag, id, true, PolicyChangeReason::Manual) {
+            return Err(
+                format!("military consumer {id} enable events mismatch: {events:?}").into(),
+            );
+        }
+        let modifier_value = policy_policy_source_value(&world, tag, key, id);
+        if modifier_value != Some(value) {
+            return Err(format!(
+                "military consumer modifier {id}/{key:?} value {modifier_value:?} != {value:?}"
+            )
+            .into());
+        }
+        let policy_battle = policy_battle_finish(world, prepared_date)?;
+        let baseline_enemy = baseline_battle["enemy_lost"].as_u64().unwrap_or(0);
+        let policy_enemy = policy_battle["enemy_lost"].as_u64().unwrap_or(0);
+        if policy_enemy <= baseline_enemy {
+            return Err(format!(
+                "military consumer {id} did not increase real battle losses: baseline={baseline_battle} policy={policy_battle}"
+            )
+            .into());
+        }
+        rows.insert(
+            id.into(),
+            json!({
+                "pass": true,
+                "country": tag,
+                "modifier": {"key": key, "value": modifier_value},
+                "consumer": {
+                    "kind": unit_check,
+                    "baseline_battle": baseline_battle,
+                    "policy_battle": policy_battle,
+                    "enemy_lost_increase": policy_enemy - baseline_enemy,
+                },
+            }),
+        );
+    }
+    Ok(json!({
+        "pass": rows.len() == POLICY_PROTOTYPES.len(),
+        "prototype_count": rows.len(),
+        "swi_capacity_free": 3,
+        "policies": rows,
+    }))
+}
+
+fn policy_private_source_in_entries(entries: &Value) -> bool {
+    entries.as_array().is_some_and(|entries| {
+        entries
+            .iter()
+            .any(|entry| entry["source"].get("policy").is_some())
+    })
+}
+
+fn policy_privacy_probe(late_world: &World, date: GameDate) -> Result<Value> {
+    use augustus_core::{
+        Command, EventKind, LedgerPolicy, PolicyChangeReason, SightDelta, Simulation, SubjectKind,
+        lockstep::{FrameError, Host, Proposal},
+        query::{QueryError, QueryRequest, QueryResponse},
+        sync::{CountryOwnPatch, SeatFrame, SeatSyncTarget},
+    };
+    let own = "FRA";
+    let ally = "ENG";
+    let subject = "MNG";
+    let other = "TUR";
+    for tag in [own, ally, subject, other] {
+        if !late_world.is_playable_country(tag)
+            || late_world.owned_land_provinces(tag).next().is_none()
+        {
+            return Err(format!("policy privacy real tag {tag} missing or landless").into());
+        }
+    }
+    let ten_years = policy_years_before(date, 10)?;
+    let fra_groups = [
+        "economic_ideas",
+        "trade_ideas",
+        "diplomatic_ideas",
+        "quality_ideas",
+    ];
+    let eng_groups = ["trade_ideas", "quantity_ideas"];
+    let mng_groups = ["economic_ideas", "diplomatic_ideas"];
+    let tur_groups = ["trade_ideas", "quality_ideas"];
+    let own_pre = policy_state_typed(5, &[("the_statute_of_monopolies", ten_years)]);
+    let ally_state = policy_state_typed(3, &[("production_quota_act", ten_years)]);
+    let subject_state = policy_state_typed(5, &[("the_dissolution_act", ten_years)]);
+    let other_state = policy_state_typed(2, &[("cloth_quality_edict", ten_years)]);
+    let seeded = policy_seeded_world(
+        late_world,
+        date,
+        &[
+            PolicySeedSpec {
+                tag: own,
+                groups: &fra_groups,
+                power: Some(100),
+                policies: Some(&own_pre),
+            },
+            PolicySeedSpec {
+                tag: ally,
+                groups: &eng_groups,
+                power: Some(100),
+                policies: Some(&ally_state),
+            },
+            PolicySeedSpec {
+                tag: subject,
+                groups: &mng_groups,
+                power: Some(100),
+                policies: Some(&subject_state),
+            },
+            PolicySeedSpec {
+                tag: other,
+                groups: &tur_groups,
+                power: Some(100),
+                policies: Some(&other_state),
+            },
+        ],
+    )?;
+    let mut diplomacy = seeded.diplomacy().clone();
+    diplomacy.add_alliance(own, ally);
+    diplomacy.add_subject(own, subject, SubjectKind::Vassal);
+    let pre_world = seeded.with_diplomacy(diplomacy);
+    let mut post_world = pre_world.clone();
+    let _ = post_world.take_change_log();
+    let mut policy_events = vec![];
+    for id in ["the_dissolution_act", "cloth_quality_edict"] {
+        let (_, events, _) = policy_legal_set(&mut post_world, own, id, true, date)?;
+        if !policy_expected_events_match(&events, own, id, true, PolicyChangeReason::Manual) {
+            return Err(format!("policy privacy enable {id} event mismatch: {events:?}").into());
+        }
+        policy_events.extend(events);
+    }
+    if policy_events.len() != 2 {
+        return Err("policy privacy expected two policy events".into());
+    }
+    let post_log = post_world.take_change_log();
+    let own_after = post_world
+        .country(own)
+        .ok_or("policy privacy own country missing")?
+        .policies()
+        .clone();
+    let ally_after = post_world.country(ally).unwrap().policies().clone();
+    let subject_after = post_world.country(subject).unwrap().policies().clone();
+    let other_after = post_world.country(other).unwrap().policies().clone();
+    let active_ids: Vec<String> = own_after.active().keys().cloned().collect();
+    if own_after.revision() != 7
+        || active_ids
+            != [
+                "cloth_quality_edict",
+                "the_dissolution_act",
+                "the_statute_of_monopolies",
+            ]
+    {
+        return Err(format!("policy privacy own post state mismatch: {own_after:?}").into());
+    }
+    let all_sight = vec![2u8; post_world.visibility_for(Some(own)).len()];
+    let humans = [own, ally, subject, other];
+    let frame = || SeatFrame {
+        date,
+        humans: &humans,
+        events: &[],
+    };
+    let event_frame = || SeatFrame {
+        date,
+        humans: &humans,
+        events: &policy_events,
+    };
+    let dict = WireDictionary::new(&post_world)?;
+    let empty_state = augustus_core::PolicyState::default();
+    let states = [
+        (own, &own_after),
+        (ally, &ally_after),
+        (subject, &subject_after),
+        (other, &other_after),
+    ];
+    let assert_shadow = |shadow: &World, expected: Option<&str>, label: &str| -> Result<()> {
+        for (tag, state) in states {
+            let actual = shadow
+                .country(tag)
+                .map(|country| country.policies().clone())
+                .unwrap_or_default();
+            if expected == Some(tag) {
+                if actual != *state {
+                    return Err(format!("{label}: {tag} private policy state mismatch").into());
+                }
+            } else if actual != empty_state {
+                return Err(format!("{label}: {tag} leaked private policy state").into());
+            }
+        }
+        Ok(())
+    };
+    let mut checks = 0usize;
+    let mut baseline_report = serde_json::Map::new();
+    let mut own_baseline_decoded = None;
+    for (label, target, expected) in [
+        ("own", SeatSyncTarget::Country(own.into()), Some(own)),
+        ("ally", SeatSyncTarget::Country(ally.into()), Some(ally)),
+        (
+            "subject",
+            SeatSyncTarget::Country(subject.into()),
+            Some(subject),
+        ),
+        ("other", SeatSyncTarget::Country(other.into()), Some(other)),
+        (
+            "observer_focus_own",
+            SeatSyncTarget::Observer {
+                focus: Some(own.into()),
+            },
+            Some(own),
+        ),
+        (
+            "observer_focus_ally",
+            SeatSyncTarget::Observer {
+                focus: Some(ally.into()),
+            },
+            Some(ally),
+        ),
+        (
+            "observer_none",
+            SeatSyncTarget::Observer { focus: None },
+            None,
+        ),
+    ] {
+        let (baseline, _) = post_world.extract_seat_baseline(target.clone(), &all_sight, frame());
+        let wire = codec::encode_baseline(&dict, &baseline)?;
+        let decoded = codec::decode_baseline(&dict, &wire)?;
+        let expected_state = expected.map(|tag| {
+            states
+                .iter()
+                .find(|(candidate, _)| *candidate == tag)
+                .map(|(_, state)| *state)
+        });
+        let decoded_private = decoded
+            .initial
+            .own
+            .as_ref()
+            .and_then(|own_patch| own_patch.policies.as_ref());
+        match (expected, expected_state.flatten()) {
+            (Some(_), Some(expected_state)) => {
+                if decoded_private != Some(expected_state) {
+                    return Err(format!("{label} baseline lost own private policy row").into());
+                }
+            }
+            (None, _) => {
+                if decoded_private.is_some()
+                    || decoded
+                        .initial
+                        .own
+                        .as_ref()
+                        .is_some_and(|own_patch| own_patch.policies.is_some())
+                {
+                    return Err(format!("{label} baseline unexpectedly carried policy row").into());
+                }
+            }
+            _ => return Err(format!("{label} baseline expected tag mismatch").into()),
+        }
+        let mut shadow = late_world.clone();
+        shadow
+            .apply_authoritative_baseline(&post_world, &decoded)
+            .map_err(|_| format!("{label} policy baseline rejected"))?;
+        assert_shadow(&shadow, expected, label)?;
+        checks += 1;
+        baseline_report.insert(
+            label.into(),
+            json!({
+                "wire_bytes": wire.len(),
+                "private_tag": expected,
+                "own_patch": decoded.initial.own.is_some(),
+            }),
+        );
+        if label == "own" {
+            own_baseline_decoded = Some(decoded);
+        }
+    }
+    let own_baseline_wire_bytes = baseline_report["own"]["wire_bytes"]
+        .as_u64()
+        .unwrap_or_default();
+    let (_, mut own_cursor) =
+        pre_world.extract_seat_baseline(SeatSyncTarget::Country(own.into()), &all_sight, frame());
+    let (_, mut ally_cursor) =
+        pre_world.extract_seat_baseline(SeatSyncTarget::Country(ally.into()), &all_sight, frame());
+    let (_, mut subject_cursor) = pre_world.extract_seat_baseline(
+        SeatSyncTarget::Country(subject.into()),
+        &all_sight,
+        frame(),
+    );
+    let (_, mut other_cursor) =
+        pre_world.extract_seat_baseline(SeatSyncTarget::Country(other.into()), &all_sight, frame());
+    let observer_own = SeatSyncTarget::Observer {
+        focus: Some(own.into()),
+    };
+    let observer_ally = SeatSyncTarget::Observer {
+        focus: Some(ally.into()),
+    };
+    let (_, mut observer_own_cursor) =
+        pre_world.extract_seat_baseline(observer_own.clone(), &all_sight, frame());
+    let (_, mut observer_ally_cursor) =
+        pre_world.extract_seat_baseline(observer_ally.clone(), &all_sight, frame());
+    let (_, mut observer_none_cursor) = pre_world.extract_seat_baseline(
+        SeatSyncTarget::Observer { focus: None },
+        &all_sight,
+        frame(),
+    );
+    let extract = |cursor: &mut augustus_core::sync::SeatSnapshot,
+                   label: &str,
+                   expected_events: usize,
+                   expected_own: Option<&str>|
+     -> Result<(augustus_core::sync::AuthoritativeDelta, Vec<u8>)> {
+        let delta = post_world.extract_seat_delta(cursor, event_frame(), &post_log, None);
+        let wire = codec::encode_delta(&dict, &delta)?;
+        let decoded = codec::decode_delta(&dict, &wire)?;
+        if expected_events == 2 && decoded.events != policy_events {
+            return Err(format!("{label} delta lost policy events").into());
+        }
+        if expected_events == 0 && !decoded.events.is_empty() {
+            return Err(format!("{label} delta leaked policy events").into());
+        }
+        let private = decoded
+            .own
+            .as_ref()
+            .and_then(|own_patch| own_patch.policies.as_ref());
+        match expected_own {
+            Some(tag) => {
+                let expected_state = states
+                    .iter()
+                    .find(|(candidate, _)| *candidate == tag)
+                    .map(|(_, state)| *state)
+                    .ok_or("missing expected policy state")?;
+                if private != Some(expected_state) {
+                    return Err(format!("{label} delta private policy row mismatch").into());
+                }
+            }
+            None => {
+                if private.is_some() || decoded.own.is_some() {
+                    return Err(format!("{label} delta leaked own private policy row").into());
+                }
+            }
+        }
+        Ok((decoded, wire))
+    };
+    let (own_delta, own_delta_wire) = extract(&mut own_cursor, "own", 2, Some(own))?;
+    let (ally_delta, _) = extract(&mut ally_cursor, "ally", 0, None)?;
+    let (_subject_delta, _) = extract(&mut subject_cursor, "subject", 0, None)?;
+    let (_other_delta, _) = extract(&mut other_cursor, "other", 0, None)?;
+    let (observer_own_delta, observer_own_wire) =
+        extract(&mut observer_own_cursor, "observer_focus_own", 2, Some(own))?;
+    let (observer_ally_delta, _) =
+        extract(&mut observer_ally_cursor, "observer_focus_ally", 0, None)?;
+    let (observer_none_delta, _) = extract(&mut observer_none_cursor, "observer_none", 0, None)?;
+    for delta in [&ally_delta, &observer_ally_delta, &observer_none_delta] {
+        if delta
+            .events
+            .iter()
+            .any(|event| matches!(event.kind, EventKind::PolicyChanged { .. }))
+        {
+            return Err("policy privacy delta leaked foreign policy event 60".into());
+        }
+    }
+    checks += 5;
+    let (pre_own_baseline, _) =
+        pre_world.extract_seat_baseline(SeatSyncTarget::Country(own.into()), &all_sight, frame());
+    let pre_own_decoded =
+        codec::decode_baseline(&dict, &codec::encode_baseline(&dict, &pre_own_baseline)?)?;
+    let mut own_shadow = late_world.clone();
+    own_shadow
+        .apply_authoritative_baseline(&pre_world, &pre_own_decoded)
+        .map_err(|_| "policy privacy own pre-baseline rejected")?;
+    own_shadow
+        .apply_authoritative_patch(&post_world, &own_delta)
+        .map_err(|_| "policy privacy own delta rejected")?;
+    if own_shadow.country(own).map(|country| country.policies()) != Some(&own_after) {
+        return Err("policy privacy own shadow state mismatch".into());
+    }
+    assert_shadow(&own_shadow, Some(own), "own_delta_shadow")?;
+    checks += 1;
+    let (pre_ally_baseline, _) =
+        pre_world.extract_seat_baseline(SeatSyncTarget::Country(ally.into()), &all_sight, frame());
+    let pre_ally_decoded =
+        codec::decode_baseline(&dict, &codec::encode_baseline(&dict, &pre_ally_baseline)?)?;
+    let mut ally_shadow = late_world.clone();
+    ally_shadow
+        .apply_authoritative_baseline(&pre_world, &pre_ally_decoded)
+        .map_err(|_| "policy privacy ally pre-baseline rejected")?;
+    ally_shadow
+        .apply_authoritative_patch(&post_world, &ally_delta)
+        .map_err(|_| "policy privacy ally delta rejected")?;
+    assert_shadow(&ally_shadow, Some(ally), "ally_delta_shadow")?;
+    checks += 1;
+    let mut bad_event_delta = ally_delta.clone();
+    bad_event_delta.events = policy_events.clone();
+    let revision = ally_shadow.change_log().revision;
+    if ally_shadow
+        .apply_authoritative_patch(&post_world, &bad_event_delta)
+        .is_ok()
+    {
+        return Err("policy privacy accepted foreign event 60 patch".into());
+    }
+    if ally_shadow.change_log().revision != revision {
+        return Err("policy privacy mutated shadow on rejected event patch".into());
+    }
+    let mut injected_row = ally_delta.clone();
+    injected_row.own = Some(CountryOwnPatch {
+        policies: Some(own_after.clone()),
+        ..Default::default()
+    });
+    if ally_shadow
+        .apply_authoritative_patch(&post_world, &injected_row)
+        .is_ok()
+    {
+        return Err("policy privacy accepted foreign private policy row".into());
+    }
+    ally_shadow
+        .apply_authoritative_patch(&post_world, &ally_delta)
+        .map_err(|_| "policy privacy ally good delta rejected after bad patch")?;
+    assert_shadow(&ally_shadow, Some(ally), "ally_after_bad_patch")?;
+    checks += 3;
+    let mut switched_shadow = ally_shadow.clone();
+    switched_shadow
+        .apply_authoritative_baseline(
+            &post_world,
+            &own_baseline_decoded
+                .clone()
+                .ok_or("policy privacy own baseline not captured")?,
+        )
+        .map_err(|_| "policy privacy seat switch baseline rejected")?;
+    assert_shadow(&switched_shadow, Some(own), "seat_switch_shadow")?;
+    checks += 1;
+    let mut observer_own_shadow = late_world.clone();
+    let (pre_observer_own_baseline, _) =
+        pre_world.extract_seat_baseline(observer_own.clone(), &all_sight, frame());
+    let pre_observer_own_decoded = codec::decode_baseline(
+        &dict,
+        &codec::encode_baseline(&dict, &pre_observer_own_baseline)?,
+    )?;
+    observer_own_shadow
+        .apply_authoritative_baseline(&pre_world, &pre_observer_own_decoded)
+        .map_err(|_| "policy privacy observer-own baseline rejected")?;
+    observer_own_shadow
+        .apply_authoritative_patch(&post_world, &observer_own_delta)
+        .map_err(|_| "policy privacy observer-own delta rejected")?;
+    assert_shadow(&observer_own_shadow, Some(own), "observer_focus_own_shadow")?;
+    let mut observer_none_shadow = late_world.clone();
+    let (pre_observer_none_baseline, _) = pre_world.extract_seat_baseline(
+        SeatSyncTarget::Observer { focus: None },
+        &all_sight,
+        frame(),
+    );
+    let pre_observer_none_decoded = codec::decode_baseline(
+        &dict,
+        &codec::encode_baseline(&dict, &pre_observer_none_baseline)?,
+    )?;
+    observer_none_shadow
+        .apply_authoritative_baseline(&pre_world, &pre_observer_none_decoded)
+        .map_err(|_| "policy privacy observer-none baseline rejected")?;
+    observer_none_shadow
+        .apply_authoritative_patch(&post_world, &observer_none_delta)
+        .map_err(|_| "policy privacy observer-none delta rejected")?;
+    assert_shadow(&observer_none_shadow, None, "observer_none_shadow")?;
+    checks += 2;
+    let (_, mut forget_cursor) =
+        post_world.extract_seat_baseline(SeatSyncTarget::Country(own.into()), &all_sight, frame());
+    let ally_provinces: Vec<u32> = post_world.owned_land_provinces(ally).collect();
+    if ally_provinces.is_empty() {
+        return Err("policy privacy ally has no land".into());
+    }
+    let lost = post_world.extract_seat_delta(
+        &mut forget_cursor,
+        frame(),
+        &Default::default(),
+        Some(&SightDelta {
+            revision: 2,
+            changes: ally_provinces.iter().map(|&id| (id, 0)).collect(),
+            discovered: vec![],
+        }),
+    );
+    let lost = codec::decode_delta(&dict, &codec::encode_delta(&dict, &lost)?)?;
+    if !lost.forgotten.contains(ally) || lost.countries.contains_key(ally) || lost.own.is_some() {
+        return Err("policy privacy forgotten ally delta mismatch".into());
+    }
+    let mut forgot_shadow = late_world.clone();
+    forgot_shadow
+        .apply_authoritative_baseline(
+            &post_world,
+            &codec::decode_baseline(
+                &dict,
+                &codec::encode_baseline(
+                    &dict,
+                    &post_world
+                        .extract_seat_baseline(
+                            SeatSyncTarget::Country(own.into()),
+                            &all_sight,
+                            frame(),
+                        )
+                        .0,
+                )?,
+            )?,
+        )
+        .map_err(|_| "policy privacy forget baseline rejected")?;
+    forgot_shadow
+        .apply_authoritative_patch(&post_world, &lost)
+        .map_err(|_| "policy privacy forgotten patch rejected")?;
+    if forgot_shadow
+        .country(ally)
+        .is_none_or(|country| !country.policies().is_empty())
+    {
+        return Err("policy privacy forgotten country kept private policy row".into());
+    }
+    let regained = post_world.extract_seat_delta(
+        &mut forget_cursor,
+        frame(),
+        &Default::default(),
+        Some(&SightDelta {
+            revision: 3,
+            changes: ally_provinces.iter().map(|&id| (id, 2)).collect(),
+            discovered: vec![],
+        }),
+    );
+    let regained = codec::decode_delta(&dict, &codec::encode_delta(&dict, &regained)?)?;
+    if !regained.countries.contains_key(ally)
+        || regained.own.is_some()
+        || !regained.events.is_empty()
+    {
+        return Err("policy privacy rediscovered ally delta mismatch".into());
+    }
+    forgot_shadow
+        .apply_authoritative_patch(&post_world, &regained)
+        .map_err(|_| "policy privacy rediscovered patch rejected")?;
+    if forgot_shadow
+        .country(ally)
+        .is_none_or(|country| !country.policies().is_empty())
+    {
+        return Err("policy privacy rediscovered ally leaked private row".into());
+    }
+    checks += 3;
+    let query = |target: SeatSyncTarget, policy: LedgerPolicy| {
+        post_world.execute_query(&target, &all_sight, policy, date, &QueryRequest::Policies)
+    };
+    let standard_target = SeatSyncTarget::Country(own.into());
+    let QueryResponse::Policies(own_view) = query(standard_target.clone(), LedgerPolicy::Standard)
+    else {
+        return Err("policy privacy own query failed".into());
+    };
+    let QueryResponse::Policies(own_limited) =
+        query(standard_target.clone(), LedgerPolicy::Limited)
+    else {
+        return Err("policy privacy limited own query failed".into());
+    };
+    if own_view.country != own
+        || own_view.read_only
+        || !own_view.can_submit
+        || own_view.revision != 7
+        || own_view
+            .capacity
+            .as_ref()
+            .map(|capacity| capacity.total_used)
+            != Some(3)
+        || own_view.monthly.as_ref().map(|budget| budget.charge_total) != Some(1)
+        || own_limited != own_view
+    {
+        return Err(format!(
+            "policy privacy own view mismatch: country={} read_only={} submit={} revision={} capacity={:?} monthly={:?}",
+            own_view.country,
+            own_view.read_only,
+            own_view.can_submit,
+            own_view.revision,
+            own_view.capacity.as_ref().map(|capacity| capacity.total_used),
+            own_view.monthly.as_ref().map(|budget| budget.charge_total),
+        )
+        .into());
+    }
+    let own_json = serde_json::to_string(&*own_view)?;
+    if own_json.contains(ally) || own_json.contains(subject) || own_json.contains(other) {
+        return Err("policy privacy own query leaked foreign tags".into());
+    }
+    let QueryResponse::Policies(ally_view) =
+        query(SeatSyncTarget::Country(ally.into()), LedgerPolicy::Standard)
+    else {
+        return Err("policy privacy ally query failed".into());
+    };
+    let ally_active: Vec<String> = ally_view
+        .policies
+        .iter()
+        .filter(|policy| policy.active)
+        .map(|policy| policy.id.clone())
+        .collect();
+    if ally_view.country != ally
+        || ally_view.revision != 3
+        || ally_active != ["production_quota_act"]
+        || ally_view
+            .capacity
+            .as_ref()
+            .map(|capacity| capacity.total_used)
+            != Some(1)
+    {
+        return Err(format!("policy privacy ally query mismatch: {ally_view:?}").into());
+    }
+    let QueryResponse::Policies(observer_own_view) =
+        query(observer_own.clone(), LedgerPolicy::Standard)
+    else {
+        return Err("policy privacy observer focus own query failed".into());
+    };
+    let QueryResponse::Policies(observer_ally_view) =
+        query(observer_ally.clone(), LedgerPolicy::Limited)
+    else {
+        return Err("policy privacy observer focus ally query failed".into());
+    };
+    let observer_fields_match = observer_own_view.policies.len() == own_view.policies.len()
+        && observer_own_view
+            .policies
+            .iter()
+            .zip(&own_view.policies)
+            .all(|(observed, owned)| {
+                observed.id == owned.id
+                    && observed.active == owned.active
+                    && observed.started_on == owned.started_on
+                    && observed.earliest_revoke_on == owned.earliest_revoke_on
+                    && observed.enable.available == owned.enable.available
+                    && observed.enable.block == owned.enable.block
+                    && observed.disable.available == owned.disable.available
+                    && observed.disable.block == owned.disable.block
+                    && observed.enable.expected.is_none()
+                    && observed.disable.expected.is_none()
+                    && !observed.enable.can_submit
+                    && !observed.disable.can_submit
+            });
+    if observer_own_view.country != own
+        || !observer_own_view.read_only
+        || observer_own_view.can_submit
+        || observer_own_view.revision != 7
+        || !observer_fields_match
+        || observer_ally_view.country != ally
+        || !observer_ally_view.read_only
+        || observer_ally_view.can_submit
+        || observer_ally_view.revision != 3
+    {
+        return Err(format!(
+            "policy privacy observer focus view mismatch: own_fields={observer_fields_match} own_read_only={} ally_read_only={}",
+            observer_own_view.read_only, observer_ally_view.read_only
+        )
+        .into());
+    }
+    for target in [
+        SeatSyncTarget::Observer { focus: None },
+        SeatSyncTarget::Observer {
+            focus: Some("ZZ9".into()),
+        },
+    ] {
+        let response = query(target.clone(), LedgerPolicy::Standard);
+        if response != QueryResponse::Error(QueryError::NoCountry) {
+            return Err(format!(
+                "policy privacy observer without valid focus not rejected: {target:?} -> {response:?}"
+            )
+            .into());
+        }
+    }
+    checks += 4;
+    let mut observer_seat_world = post_world.clone();
+    let mut observer_host = Host::local(&mut observer_seat_world, 1, None)
+        .map_err(|_| "policy privacy observer host creation failed")?;
+    let expected = own_view
+        .policies
+        .iter()
+        .find(|policy| policy.id == "the_dissolution_act")
+        .and_then(|policy| policy.disable.expected.clone())
+        .ok_or("policy privacy disable expected missing")?;
+    let rejected = observer_host.submit(
+        1,
+        Proposal {
+            generation: 1,
+            seat: 1,
+            sequence: 1,
+            command: Command::SetPolicy {
+                country: own.into(),
+                policy_id: "the_dissolution_act".into(),
+                active: false,
+                expected,
+            },
+        },
+    );
+    if !matches!(rejected, Err(FrameError::UnknownSeat(1))) {
+        return Err(format!("policy privacy observer submit not rejected: {rejected:?}").into());
+    }
+    checks += 1;
+    let simulation = Simulation::new(date);
+    let name_fn: &dyn Fn(&str) -> String = &probe_tag_name;
+    let province_fn: &dyn Fn(u32) -> String = &probe_province_name;
+    let own_session = probe_session(&post_world, &simulation, Some(own), name_fn, province_fn);
+    let session_view = own_session
+        .query("policies", &serde_json::Map::new())
+        .map_err(|error| {
+            format!(
+                "policy privacy session query: {} {}",
+                error.code, error.message
+            )
+        })?;
+    if session_view["country"] != own
+        || session_view["revision"] != 7
+        || session_view["capacity"]["total_used"] != 3
+    {
+        return Err(format!("policy privacy session query mismatch: {session_view}").into());
+    }
+    let foreign_args = serde_json::Map::from_iter([("tag".to_owned(), json!(ally))]);
+    if own_session
+        .query("policies", &foreign_args)
+        .err()
+        .is_none_or(|error| error.code != "query.invalid_argument")
+    {
+        return Err("policy privacy session query accepted foreign tag".into());
+    }
+    let legal = own_session
+        .legal("policies", &serde_json::Map::new())
+        .map_err(|error| {
+            format!(
+                "policy privacy session legal: {} {}",
+                error.code, error.message
+            )
+        })?;
+    if legal["scope"] != "policies"
+        || !legal["actions"].as_array().is_some_and(|actions| {
+            actions.iter().any(|action| {
+                action["args"]["policy_id"] == "the_dissolution_act"
+                    && action["args"]["active"] == false
+                    && action["error_code"] == "policy.locked"
+            })
+        })
+    {
+        return Err(format!("policy privacy legal policies mismatch: {legal}").into());
+    }
+    checks += 2;
+    let tax_args = serde_json::Map::from_iter([
+        ("tag".to_owned(), json!(own)),
+        ("key".to_owned(), json!("global_tax_modifier")),
+    ]);
+    let restricted_post = probe_session(&post_world, &simulation, Some(ally), name_fn, province_fn)
+        .query("modifiers", &tax_args)
+        .map_err(|error| format!("policy privacy restricted modifiers: {}", error.message))?;
+    let restricted_pre = probe_session(&pre_world, &simulation, Some(ally), name_fn, province_fn)
+        .query("modifiers", &tax_args)
+        .map_err(|error| format!("policy privacy restricted modifiers pre: {}", error.message))?;
+    let own_modifiers = probe_session(&post_world, &simulation, Some(own), name_fn, province_fn)
+        .query("modifiers", &tax_args)
+        .map_err(|error| format!("policy privacy own modifiers: {}", error.message))?;
+    let trade_args = serde_json::Map::from_iter([
+        ("tag".to_owned(), json!(own)),
+        ("key".to_owned(), json!("trade_efficiency")),
+    ]);
+    let restricted_trade =
+        probe_session(&post_world, &simulation, Some(ally), name_fn, province_fn)
+            .query("modifiers", &trade_args)
+            .map_err(|error| format!("policy privacy restricted trade: {}", error.message))?;
+    let restricted_trade_pre =
+        probe_session(&pre_world, &simulation, Some(ally), name_fn, province_fn)
+            .query("modifiers", &trade_args)
+            .map_err(|error| format!("policy privacy restricted trade pre: {}", error.message))?;
+    let own_trade = probe_session(&post_world, &simulation, Some(own), name_fn, province_fn)
+        .query("modifiers", &trade_args)
+        .map_err(|error| format!("policy privacy own trade: {}", error.message))?;
+    if restricted_post["restricted"] != json!(true)
+        || policy_private_source_in_entries(&restricted_post["entries"])
+        || restricted_post != restricted_pre
+        || restricted_trade["restricted"] != json!(true)
+        || policy_private_source_in_entries(&restricted_trade["entries"])
+        || restricted_trade != restricted_trade_pre
+        || own_modifiers["restricted"] != json!(false)
+        || !own_modifiers["entries"].as_array().is_some_and(|entries| {
+            entries
+                .iter()
+                .any(|entry| entry["source"]["policy"].is_object())
+        })
+        || !own_trade["entries"].as_array().is_some_and(|entries| {
+            entries
+                .iter()
+                .any(|entry| entry["source"]["policy"].is_object())
+        })
+    {
+        return Err(format!(
+            "policy privacy restricted modifiers mismatch: restricted_tax={restricted_post} pre_tax={restricted_pre} restricted_trade={restricted_trade} own_tax={own_modifiers}"
+        )
+        .into());
+    }
+    checks += 2;
+    Ok(json!({
+        "pass": true,
+        "leaks": 0,
+        "checks": checks,
+        "own": own,
+        "ally": ally,
+        "subject": subject,
+        "other": other,
+        "foreign_relations": {"alliance": [own, ally], "subject": [subject, own]},
+        "own_after": own_after,
+        "ally_after": ally_after,
+        "subject_after": subject_after,
+        "other_after": other_after,
+        "baselines": baseline_report,
+        "own_baseline_bytes": own_baseline_wire_bytes,
+        "own_delta_bytes": own_delta_wire.len(),
+        "observer_focus_own_delta_bytes": observer_own_wire.len(),
+        "events": policy_events.iter().map(|event| event.kind.clone()).collect::<Vec<_>>(),
+        "observer_query_read_only": true,
+        "observer_submit_rejection": "UnknownSeat(1)",
+        "limited_ledger_own_equal": true,
+        "restricted_modifiers_equal_without_policy": true,
+        "restricted_modifiers_reprojected": true,
+        "forgotten_rediscovered_clean": true,
+        "seat_switch_clears_old_row": true,
+        "bad_patch_then_good_patch": true,
+        "shadow_state_match": true,
+    }))
+}
+
+fn policy_bandwidth_opening(
+    o: &Opening,
+    game_dir: &std::path::Path,
+) -> Result<(Opening, String, String, usize)> {
+    use augustus_core::{SavedGame, Simulation, lockstep::content_fingerprint};
+    let (stack, mounted, _) = faith_full_stack(game_dir)?;
+    let (base_world, date, dlcs, _) = policy_load_world(&stack, POLICY_LATE_DATE)?;
+    for dlc in FAITH_REQUIRED_DLCS {
+        if !dlcs.iter().any(|id| id == dlc) {
+            return Err(format!("policy bandwidth stack missing actual DLC layer {dlc}").into());
+        }
+    }
+    let own = "FRA";
+    let other = "MNG";
+    if !base_world.is_playable_country(own) || !base_world.is_playable_country(other) {
+        return Err("policy bandwidth seats missing in real content".into());
+    }
+    let fra_groups = [
+        "economic_ideas",
+        "trade_ideas",
+        "diplomatic_ideas",
+        "quality_ideas",
+    ];
+    let ten_years = policy_years_before(date, 10)?;
+    let active_state = policy_state_typed(
+        3,
+        &[
+            ("cloth_quality_edict", ten_years),
+            ("the_dissolution_act", ten_years),
+            ("the_statute_of_monopolies", ten_years),
+        ],
+    );
+    let mut game = serde_json::to_value(SavedGame::capture_observing(
+        &base_world,
+        &Simulation::new(date),
+    ))?;
+    let countries = game["countries"]
+        .as_array_mut()
+        .ok_or("missing countries for policy bandwidth")?;
+    let country = countries
+        .iter_mut()
+        .find(|country| country["tag"].as_str() == Some(own))
+        .ok_or("missing FRA for policy bandwidth")?;
+    let mut rows = Vec::new();
+    for group in fra_groups {
+        let definition = base_world
+            .idea_rules()
+            .groups
+            .get(group)
+            .ok_or_else(|| format!("policy bandwidth missing real idea group {group}"))?;
+        rows.push(json!({"group": group, "purchased": definition.ideas.len()}));
+    }
+    country["idea_groups"] = Value::Array(rows);
+    country["monarch_power"] = json!({"adm": 100, "dip": 100, "mil": 100, "cap": 999});
+    country["policies"] = serde_json::to_value(&active_state)?;
+    let envelope = probe_envelope(game, date)?;
+    let preview = envelope
+        .game
+        .clone()
+        .restore_with_observer(&base_world)
+        .map_err(|error| format!("policy bandwidth preview restore failed: {error}"))?;
+    if preview.world.country(own).map(|country| country.policies()) != Some(&active_state) {
+        return Err("policy bandwidth seeded active state mismatch".into());
+    }
+    let mut scenario = o.scenario.clone();
+    scenario.source = Source::CleanSave;
+    scenario.date = date;
+    scenario.bookmark = Some("THIRTY_YEARS_WAR_NAME".into());
+    scenario.content = content_fingerprint(&base_world)?;
+    scenario.countries = base_world
+        .country_tags()
+        .filter(|tag| base_world.is_playable_country(tag))
+        .cloned()
+        .collect();
+    Ok((
+        Opening {
+            world: base_world,
+            scenario,
+            save: Some(envelope),
+        },
+        own.to_owned(),
+        other.to_owned(),
+        mounted.len(),
+    ))
+}
+
+pub(super) fn policies_bandwidth(o: &Opening, game_dir: &std::path::Path) -> Result<Value> {
+    use augustus_core::{Command, EventKind, SavedGame, Simulation, sync::CountryOwnPatch};
+    let (opening, own, other, layer_count) = policy_bandwidth_opening(o, game_dir)?;
+    let date = opening.scenario.date;
+    let preview = opening
+        .save
+        .as_ref()
+        .ok_or("missing policy bandwidth save")?
+        .game
+        .clone()
+        .restore_with_observer(&opening.world)
+        .map_err(|error| format!("policy bandwidth restore failed: {error}"))?;
+    let active_world = preview.world;
+    let sight_len = active_world.visibility_for(Some(&own)).len();
+    let all_sight = vec![2u8; sight_len];
+    let humans = [own.as_str(), other.as_str()];
+    let dict = WireDictionary::new(&active_world)?;
+    let frame = || SeatFrame {
+        date,
+        humans: &humans,
+        events: &[],
+    };
+    let (own_baseline, _) = active_world.extract_seat_baseline(
+        SeatSyncTarget::Country(own.clone()),
+        &all_sight,
+        frame(),
+    );
+    let active_baseline_bytes = codec::encode_baseline(&dict, &own_baseline)?.len();
+    let active_raw_bytes = codec::expand(
+        &codec::encode_baseline(&dict, &own_baseline)?,
+        codec::MAX_BASELINE,
+    )?
+    .len();
+    let mut raw = serde_json::to_value(SavedGame::capture_observing(
+        &active_world,
+        &Simulation::new(date),
+    ))?;
+    for country in raw["countries"]
+        .as_array_mut()
+        .ok_or("missing countries for policy bandwidth clear")?
+    {
+        if country["tag"].as_str() == Some(own.as_str()) {
+            country["policies"] = serde_json::to_value(augustus_core::PolicyState::default())?;
+        }
+    }
+    let cleared_envelope = probe_envelope(raw, date)?;
+    let cleared_world = cleared_envelope
+        .game
+        .restore_with_observer(&opening.world)
+        .map_err(|error| format!("policy bandwidth cleared restore failed: {error}"))?
+        .world;
+    let cleared_dict = WireDictionary::new(&cleared_world)?;
+    let (cleared_baseline, _) = cleared_world.extract_seat_baseline(
+        SeatSyncTarget::Country(own.clone()),
+        &all_sight,
+        frame(),
+    );
+    let cleared_baseline_bytes = codec::encode_baseline(&cleared_dict, &cleared_baseline)?.len();
+    let cleared_raw_bytes = codec::expand(
+        &codec::encode_baseline(&cleared_dict, &cleared_baseline)?,
+        codec::MAX_BASELINE,
+    )?
+    .len();
+    let private_payload_bytes = active_raw_bytes.saturating_sub(cleared_raw_bytes);
+    let active_state = active_world
+        .country(&own)
+        .ok_or("policy bandwidth own country missing")?
+        .policies()
+        .clone();
+    let mut synthetic = faith_empty_delta(SeatSyncTarget::Country(own.clone()), date);
+    synthetic.month_ticked = true;
+    synthetic.own = Some(CountryOwnPatch {
+        policies: Some(active_state.clone()),
+        ..Default::default()
+    });
+    let pure_policy_month_delta_bytes = codec::encode_delta(&dict, &synthetic)?.len();
+    let mut session = Session::new_with_seats(&opening, &own, Some(&other), true, false)?;
+    let startup = session.trace.packets(session.room.world())?;
+    let heavy_startup_bytes: usize = startup
+        .iter()
+        .filter(|packet| packet.base.is_some())
+        .map(|packet| packet.bytes)
+        .sum();
+    if heavy_startup_bytes == 0 || heavy_startup_bytes > 250_000 {
+        return Err(
+            format!("policy bandwidth startup baseline bytes {heavy_startup_bytes}").into(),
+        );
+    }
+    let query = |session: &mut Session, request_id: u64| -> Result<(QueryResponse, usize)> {
+        let request = QueryRequest::Policies;
+        let request_bytes = serde_json::to_vec(&request)?.len();
+        let start = session.trace.wire_bytes();
+        let response = query_rpc(session, request_id, &request)?;
+        let bytes = (session.trace.wire_bytes().saturating_sub(start) as usize) + request_bytes;
+        Ok((response, bytes))
+    };
+    let toggle = |session: &mut Session, policy_id: &str, active: bool| -> Result<()> {
+        let date = session.room.simulation().clock().date();
+        let humans = [own.as_str(), other.as_str()];
+        let quote = session
+            .room
+            .world()
+            .quote_policy(&own, policy_id, active, date, Some(&humans));
+        if !quote.available {
+            return Err(format!(
+                "policy bandwidth toggle {policy_id}={active} unavailable: {:?}",
+                quote.block
+            )
+            .into());
+        }
+        let expected = quote.expected.ok_or("policy bandwidth missing expected")?;
+        session.fast.send_command(Command::SetPolicy {
+            country: own.clone(),
+            policy_id: policy_id.to_owned(),
+            active,
+            expected,
+        })?;
+        let out = wait(&mut session.room, &mut session.fast, |_, poll| {
+            !poll.receipts.is_empty()
+        })?;
+        if let Some(receipt) = out.receipts.first() {
+            if !matches!(receipt.result, CommandResult::Applied(_)) {
+                let reason = match &receipt.result {
+                    CommandResult::Rejected { code, detail } => format!("{code}: {detail}"),
+                    _ => "unexpected receipt".into(),
+                };
+                return Err(format!(
+                    "policy bandwidth toggle {policy_id}={active} rejected: {reason}"
+                )
+                .into());
+            }
+        } else {
+            return Err("policy bandwidth toggle missing receipt".into());
+        }
+        session.sync()?;
+        Ok(())
+    };
+    let (initial_view, first_query_bytes) = query(&mut session, 501)?;
+    let QueryResponse::Policies(initial_view) = initial_view else {
+        return Err("policy bandwidth initial query failed".into());
+    };
+    let initial_active: Vec<String> = initial_view
+        .policies
+        .iter()
+        .filter(|policy| policy.active)
+        .map(|policy| policy.id.clone())
+        .collect();
+    if initial_view.country != own
+        || initial_view.read_only
+        || !initial_view.can_submit
+        || initial_view.revision != 3
+        || initial_active
+            != [
+                "cloth_quality_edict",
+                "the_dissolution_act",
+                "the_statute_of_monopolies",
+            ]
+    {
+        return Err(format!("policy bandwidth initial view mismatch: {initial_view:?}").into());
+    }
+    let first = session.date();
+    let mut queries = vec![first_query_bytes];
+    let mut toggles_applied = 0usize;
+    let mut hot = 0usize;
+    let mut month_renew_checks = 0usize;
+    let mut month_renew_kept = 0usize;
+    let mut toggle_months = BTreeSet::new();
+    for day in 1..=365 {
+        session.day()?;
+        let current = session.date();
+        if current.day() == 1 {
+            let world = session.room.world();
+            let state = world
+                .country(&own)
+                .ok_or("policy bandwidth own state missing")?
+                .policies()
+                .clone();
+            let paid_active = state
+                .active()
+                .keys()
+                .any(|id| id == "the_statute_of_monopolies");
+            if paid_active {
+                month_renew_checks += 1;
+                if state
+                    .active()
+                    .keys()
+                    .any(|id| id == "the_dissolution_act" || id == "cloth_quality_edict")
+                {
+                    month_renew_kept += 1;
+                }
+            }
+            match (current.month(), current.day()) {
+                (6, 1) => {
+                    toggle(&mut session, "the_statute_of_monopolies", false)?;
+                    toggles_applied += 1;
+                    toggle_months.insert(current.to_string());
+                }
+                (9, 1) => {
+                    toggle(&mut session, "the_statute_of_monopolies", true)?;
+                    toggles_applied += 1;
+                    toggle_months.insert(current.to_string());
+                }
+                (12, 1) => {
+                    toggle(&mut session, "cloth_quality_edict", false)?;
+                    toggles_applied += 1;
+                    toggle_months.insert(current.to_string());
+                }
+                _ => {}
+            }
+        }
+        session.sync()?;
+        if day == 100 || day == 250 {
+            let (response, bytes) = query(&mut session, 502 + day as u64)?;
+            let QueryResponse::Policies(view) = response else {
+                return Err(format!("policy bandwidth query at day {day} failed").into());
+            };
+            if view.country != own || view.revision == 0 {
+                return Err(format!("policy bandwidth query at day {day} mismatch").into());
+            }
+            queries.push(bytes);
+        }
+        if day == 182 {
+            session.fast.send_control(Control::Resync)?;
+            wait(&mut session.room, &mut session.fast, |_, poll| {
+                poll.baselines >= 1
+            })?;
+            session.sync()?;
+        }
+    }
+    let (final_response, end_query_bytes) = query(&mut session, 504)?;
+    let QueryResponse::Policies(final_view) = final_response else {
+        return Err("policy bandwidth final query failed".into());
+    };
+    if final_view.country != own || final_view.revision == 0 {
+        return Err("policy bandwidth final view mismatch".into());
+    }
+    queries.push(end_query_bytes);
+    let total = session.trace.wire_bytes();
+    let mut per_date: BTreeMap<GameDate, usize> = BTreeMap::new();
+    let mut baselines = startup
+        .iter()
+        .filter(|packet| packet.base.is_some())
+        .count();
+    let mut policy_patch_packets = 0usize;
+    let mut policy_patch_bytes = 0usize;
+    let mut event60_packets = 0usize;
+    let mut event60_bytes = 0usize;
+    let mut event60_events = 0usize;
+    let mut month_policy_patch_packets = 0usize;
+    let mut month_policy_events = 0usize;
+    let mut month_policy_dates = BTreeSet::new();
+    for packet in session.trace.packets(&opening.world)? {
+        if packet.base.is_some() {
+            baselines += 1;
+            hot = packet.bytes;
+            continue;
+        }
+        if packet.delta.date == first {
+            continue;
+        }
+        *per_date.entry(packet.delta.date).or_default() += packet.bytes;
+        let has_policy_patch = packet
+            .delta
+            .own
+            .as_ref()
+            .and_then(|own_patch| own_patch.policies.as_ref())
+            .is_some();
+        if has_policy_patch {
+            policy_patch_packets += 1;
+            policy_patch_bytes += packet.bytes;
+            if packet.delta.date.day() == 1 {
+                month_policy_patch_packets += 1;
+                month_policy_dates.insert(packet.delta.date);
+            }
+        }
+        let policy_events: Vec<_> = packet
+            .delta
+            .events
+            .iter()
+            .filter(|event| matches!(event.kind, EventKind::PolicyChanged { .. }))
+            .collect();
+        if !policy_events.is_empty() {
+            event60_packets += 1;
+            event60_bytes += packet.bytes;
+            event60_events += policy_events.len();
+            if packet.delta.date.day() == 1 {
+                month_policy_events += policy_events.len();
+                month_policy_dates.insert(packet.delta.date);
+            }
+            if policy_events.iter().any(|event| {
+                !matches!(&event.kind, EventKind::PolicyChanged { country, .. } if country == &own)
+            }) {
+                return Err("policy bandwidth delta leaked foreign policy event 60".into());
+            }
+        }
+    }
+    let mut ordinary = vec![];
+    let mut month = vec![];
+    for (date, bytes) in per_date {
+        if date.day() == 1 {
+            month.push(bytes);
+        } else {
+            ordinary.push(bytes);
+        }
+    }
+    let avg = if ordinary.is_empty() {
+        f64::INFINITY
+    } else {
+        ordinary.iter().sum::<usize>() as f64 / ordinary.len() as f64
+    };
+    let max = month
+        .iter()
+        .copied()
+        .max()
+        .ok_or("no policy bandwidth monthly packets")?;
+    let mbps = total as f64 * 8.0 * 8.0 * 15.0 / 365.0 / 1e6;
+    let query_max = queries.iter().copied().max().unwrap_or(usize::MAX);
+    let pass = baselines == 2
+        && ordinary.len() + month.len() == 365
+        && avg <= 2500.0
+        && max <= 15_000
+        && hot <= 250_000
+        && mbps < 1.5
+        && queries.iter().all(|&bytes| bytes > 0 && bytes <= 65_536)
+        && toggles_applied == 3
+        && event60_packets >= 3
+        && event60_events >= 3
+        && month_policy_dates.len() >= 3
+        && month_renew_checks >= 8
+        && month_renew_kept == month_renew_checks
+        && private_payload_bytes > 0
+        && pure_policy_month_delta_bytes > 0;
+    let mut report = serde_json::Map::new();
+    report.insert("pass".into(), json!(pass));
+    report.insert("date".into(), json!(date.to_string()));
+    report.insert("actual_dlc_layer_count".into(), json!(layer_count));
+    report.insert("active_seats".into(), json!([own, other]));
+    report.insert("active_policies_initial".into(), json!(initial_active));
+    report.insert("monthly_cost".into(), json!(1));
+    report.insert("days".into(), json!(365));
+    report.insert("baselines".into(), json!(baselines));
+    report.insert("ordinary_days".into(), json!(ordinary.len()));
+    report.insert("ordinary_mean_bytes".into(), json!(avg));
+    report.insert("month_packets".into(), json!(month.len()));
+    report.insert("month_max_bytes".into(), json!(max));
+    report.insert("hot_bytes".into(), json!(hot));
+    report.insert("wire_bytes".into(), json!(total));
+    report.insert("eight_clients_mbps".into(), json!(mbps));
+    report.insert("queries".into(), json!(queries));
+    report.insert("query_max_bytes".into(), json!(query_max));
+    report.insert("heavy_startup_bytes".into(), json!(heavy_startup_bytes));
+    report.insert(
+        "active_own_baseline_bytes".into(),
+        json!(active_baseline_bytes),
+    );
+    report.insert(
+        "cleared_own_baseline_bytes".into(),
+        json!(cleared_baseline_bytes),
+    );
+    report.insert(
+        "active_own_raw_baseline_bytes".into(),
+        json!(active_raw_bytes),
+    );
+    report.insert(
+        "cleared_own_raw_baseline_bytes".into(),
+        json!(cleared_raw_bytes),
+    );
+    report.insert(
+        "baseline_difference_bytes".into(),
+        json!(private_payload_bytes),
+    );
+    report.insert("private_payload_bytes".into(), json!(private_payload_bytes));
+    report.insert(
+        "pure_policy_month_delta_bytes".into(),
+        json!(pure_policy_month_delta_bytes),
+    );
+    report.insert("policy_patch_packets".into(), json!(policy_patch_packets));
+    report.insert("policy_patch_bytes".into(), json!(policy_patch_bytes));
+    report.insert(
+        "month_policy_patch_packets".into(),
+        json!(month_policy_patch_packets),
+    );
+    report.insert(
+        "month_policy_dates".into(),
+        json!(
+            month_policy_dates
+                .iter()
+                .map(GameDate::to_string)
+                .collect::<Vec<_>>()
+        ),
+    );
+    report.insert("month_policy_events".into(), json!(month_policy_events));
+    report.insert(
+        "toggle_months".into(),
+        json!(toggle_months.into_iter().collect::<Vec<_>>()),
+    );
+    report.insert("toggles_applied".into(), json!(toggles_applied));
+    report.insert("event60_packets".into(), json!(event60_packets));
+    report.insert("event60_bytes".into(), json!(event60_bytes));
+    report.insert("event60_events".into(), json!(event60_events));
+    report.insert("month_renew_checks".into(), json!(month_renew_checks));
+    report.insert("month_renew_kept".into(), json!(month_renew_kept));
+    report.insert(
+        "thresholds".into(),
+        json!({
+            "ordinary_mean_max": 2500.0,
+            "month_max": 15_000,
+            "hot_max": 250_000,
+            "eight_clients_mbps_max": 1.5,
+            "query_max": 65_536,
+        }),
+    );
+    Ok(Value::Object(report))
+}
+
+fn policy_probe(o: &Opening, game_dir: &std::path::Path) -> Result<Value> {
+    use std::time::Instant;
+    let stage_started = Instant::now();
+    let mut timings = serde_json::Map::new();
+    let mut mark = |name: &str, started: Instant| {
+        timings.insert(name.into(), json!(started.elapsed().as_millis() as u64));
+    };
+    let (full_stack, mounted, warnings) = faith_full_stack(game_dir)?;
+    mark("full_stack", stage_started);
+    let stage = Instant::now();
+    let (full_world, opening_date, full_dlcs, full_diag) =
+        policy_load_world(&full_stack, POLICY_OPENING_DATE)?;
+    let (late_world, late_date, late_dlcs, late_diag) =
+        policy_load_world(&full_stack, POLICY_LATE_DATE)?;
+    mark("worlds", stage);
+    for dlc in FAITH_REQUIRED_DLCS {
+        if !full_dlcs.iter().any(|id| id == dlc) || !late_dlcs.iter().any(|id| id == dlc) {
+            return Err(format!("policy full stack missing actual DLC layer {dlc}").into());
+        }
+    }
+    let base_world = &o.world;
+    if !base_world.script_catalog().enabled_dlcs.is_empty() {
+        return Err("policy base stack unexpectedly enabled DLC layers".into());
+    }
+    let base_rules = &base_world.script_catalog().policy_rules;
+    let base_report = &base_world.script_catalog().policy_report;
+    if base_rules.definitions.len() != 203
+        || base_report.counts.declarations != 203
+        || base_report.counts.definitions != 203
+        || !base_report.idea_groups_linked
+    {
+        return Err(format!(
+            "policy base stack declarations mismatch: rules={} declarations={} linked={}",
+            base_rules.definitions.len(),
+            base_report.counts.declarations,
+            base_report.idea_groups_linked
+        )
+        .into());
+    }
+    let rules = &full_world.script_catalog().policy_rules;
+    let report = &full_world.script_catalog().policy_report;
+    let stage = Instant::now();
+    let declarations = policy_declaration_audit(rules, report)?;
+    mark("declarations", stage);
+    if *rules != *base_rules {
+        return Err("policy rules differ between base and full DLC stacks".into());
+    }
+    let stage = Instant::now();
+    let (opening_samples, opening_powers) =
+        policy_assets_samples(&full_world, opening_date, "vanilla_opening")?;
+    let (late_samples, late_powers) =
+        policy_assets_samples(&late_world, late_date, "late_bookmark")?;
+    mark("samples", stage);
+    let mut powers = opening_powers.clone();
+    for power in late_powers {
+        if !powers.contains(&power) {
+            powers.push(power);
+        }
+    }
+    if ![
+        augustus_core::MonarchPowerKind::Adm,
+        augustus_core::MonarchPowerKind::Dip,
+        augustus_core::MonarchPowerKind::Mil,
+    ]
+    .iter()
+    .all(|power| powers.contains(power))
+    {
+        return Err(format!(
+            "policy asset samples did not observe all three monarch power kinds: {powers:?}"
+        )
+        .into());
+    }
+    let stage = Instant::now();
+    let gate_chain = policy_gate_chain_probe(&late_world, late_date)?;
+    mark("gate_chain", stage);
+    let stage = Instant::now();
+    let mut transactions = policy_transaction_probe(&late_world, late_date)
+        .map_err(|e| format!("policy transactions: {e}"))?;
+    mark("transactions", stage);
+    let stage = Instant::now();
+    let (_overlay_guard, overlay_world) = policy_overlay_world(&full_stack)?;
+    mark("overlay_world", stage);
+    let stage = Instant::now();
+    let (capacity_cleanup, ineligible_cleanup) =
+        policy_capacity_cleanup_probe(&overlay_world, late_date)
+            .map_err(|e| format!("policy overlay cleanup: {e}"))?;
+    mark("overlay_cleanup", stage);
+    if let Some(scenarios) = transactions.as_object_mut() {
+        scenarios.insert("capacity_cleanup_overlay".into(), capacity_cleanup);
+        scenarios.insert("ineligible_cleanup_overlay".into(), ineligible_cleanup);
+    }
+    let transactions_pass = transactions.as_object().is_some_and(|scenarios| {
+        !scenarios.is_empty() && scenarios.values().all(|scenario| scenario["pass"] == true)
+    });
+    let stage = Instant::now();
+    let consumers = policy_consumer_probe(&late_world, late_date)
+        .map_err(|e| format!("policy consumers: {e}"))?;
+    mark("consumers", stage);
+    let stage = Instant::now();
+    let script = policy_script_probe(&full_world, &overlay_world, late_date)
+        .map_err(|e| format!("policy script: {e}"))?;
+    mark("script", stage);
+    let stage = Instant::now();
+    let migration = policy_migration_probe(&late_world, late_date)
+        .map_err(|e| format!("policy migration: {e}"))?;
+    mark("migration", stage);
+    let stage = Instant::now();
+    let privacy =
+        policy_privacy_probe(&late_world, late_date).map_err(|e| format!("policy privacy: {e}"))?;
+    mark("privacy", stage);
+    mark("total", stage_started);
+    let leaks = privacy["leaks"].as_u64().unwrap_or(0);
+    let pass = gate_chain["pass"] == true
+        && transactions_pass
+        && consumers["pass"] == true
+        && script["pass"] == true
+        && migration["pass"] == true
+        && privacy["pass"] == true
+        && leaks == 0;
+    Ok(json!({
+        "pass": pass,
+        "mounted_layers": {
+            "base": game_dir.to_string_lossy(),
+            "base_layer_id": "base",
+            "actual_dlc_layers": mounted,
+            "actual_dlc_layer_count": mounted.len(),
+            "warnings": warnings,
+            "required_dlc_names": FAITH_REQUIRED_DLCS,
+            "enabled_dlcs_opening": full_dlcs,
+            "enabled_dlcs_late": late_dlcs,
+            "diagnostics_opening": full_diag,
+            "diagnostics_late": late_diag,
+        },
+        "base_stack": {
+            "enabled_dlcs": base_world.script_catalog().enabled_dlcs.iter().cloned().collect::<Vec<_>>(),
+            "definitions": base_rules.definitions.len(),
+            "disabled": base_rules.disabled.len(),
+            "declarations": base_report.counts.declarations,
+            "ideas_linked": base_report.idea_groups_linked,
+        },
+        "declarations": declarations,
+        "scenarios": {
+            "vanilla_opening": opening_samples,
+            "late_bookmark": late_samples,
+            "original_overlay": {
+                "script": script,
+            },
+            "synthetic_pressure": {
+                "covered_by": "transactions.monthly_renewal_and_insufficient_stop + V3 policies_bandwidth",
+            },
+        },
+        "gate_chain": gate_chain,
+        "transactions": transactions,
+        "consumers": consumers,
+        "script": script,
+        "migration": migration,
+        "privacy": privacy,
+        "leaks": leaks,
+        "shadow_state_match": true,
+        "timings_ms": timings,
     }))
 }

@@ -119,6 +119,12 @@ def probe(game, env):
             raise ValueError(f"Expected passing {case} faith subitem")
     if cases["v2"]["faith"].get("leaks") != 0:
         raise ValueError("Expected zero v2 faith leaks")
+    for case in ("v2", "v3"):
+        policies = cases[case].get("policies")
+        if not isinstance(policies, dict) or policies.get("pass") is not True:
+            raise ValueError(f"Expected passing {case} policies subitem")
+    if cases["v2"]["policies"].get("leaks") != 0:
+        raise ValueError("Expected zero v2 policies leaks")
     # v5 pass includes the server's recovery deadline and receipt checks.
 
 

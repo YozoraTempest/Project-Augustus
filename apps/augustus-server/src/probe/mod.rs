@@ -468,6 +468,7 @@ fn bandwidth(o: &Opening, game_dir: &std::path::Path) -> Result<Value> {
     let mbps = total as f64 * 8.0 * 8.0 * 15.0 / 365.0 / 1e6;
     let mechanics = audit::mechanics_bandwidth(o, game_dir)?;
     let faith = audit::faith_bandwidth(o, game_dir)?;
+    let policies = audit::policies_bandwidth(o, game_dir)?;
     let pass = baselines == 2
         && ordinary.len() + month.len() == 365
         && avg <= 2500.0
@@ -475,13 +476,15 @@ fn bandwidth(o: &Opening, game_dir: &std::path::Path) -> Result<Value> {
         && hot <= 250000
         && mbps < 1.5
         && mechanics["pass"] == true
-        && faith["pass"] == true;
+        && faith["pass"] == true
+        && policies["pass"] == true;
     Ok(json!({
         "pass":pass, "days":365, "ordinary_days":ordinary.len(),
         "ordinary_mean_bytes":avg, "month_bytes":month, "month_max_bytes":max,
         "hot_bytes":hot, "wire_bytes":total, "eight_clients_mbps":mbps,
         "mechanics": mechanics,
         "faith": faith,
+        "policies": policies,
         "b_reference": {
             "ordinary_mean_bytes": 309.43,
             "month_max_bytes": 9316,
