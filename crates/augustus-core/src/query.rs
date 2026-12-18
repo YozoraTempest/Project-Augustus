@@ -11,6 +11,7 @@ mod government;
 mod hre;
 mod naval;
 mod papacy;
+mod policies;
 pub use ages::*;
 pub use disasters::*;
 pub use estates::*;
@@ -22,6 +23,8 @@ pub use hre::*;
 mod ledger;
 pub use naval::*;
 pub use papacy::*;
+pub(crate) use policies::build_policies_summary;
+pub use policies::*;
 mod trade;
 pub use ledger::*;
 pub use trade::*;
@@ -71,6 +74,7 @@ pub enum QueryRequest {
     GovernmentMechanics,
     HreOverview,
     PapacyOverview,
+    Policies,
     FleetTradeMissionQuote {
         fleet_id: u32,
     },
@@ -117,6 +121,7 @@ pub enum QueryResponse {
     GovernmentMechanics(Box<GovernmentMechanicsView>),
     HreOverview(HreOverview),
     PapacyOverview(PapacyOverview),
+    Policies(Box<PoliciesView>),
     FleetTradeMissionQuote(Vec<ProtectTradeNodeQuote>),
     Error(QueryError),
 }
@@ -270,6 +275,9 @@ impl View<'_> {
             }
             QueryRequest::PapacyOverview => {
                 QueryResponse::PapacyOverview(self.papacy_overview(self.actor()?))
+            }
+            QueryRequest::Policies => {
+                QueryResponse::Policies(Box::new(self.policies(self.actor()?)))
             }
             QueryRequest::FleetTradeMissionQuote { fleet_id } => {
                 QueryResponse::FleetTradeMissionQuote(self.fleet_trade_mission_quote(*fleet_id)?)

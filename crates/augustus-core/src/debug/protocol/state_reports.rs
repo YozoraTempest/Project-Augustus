@@ -107,6 +107,15 @@ pub fn faith_resources_report(world: &World, tag: &str, own: bool) -> Option<Val
     serde_json::to_value(summary).ok()
 }
 
+/// 国家政策轻量摘要；只向当前玩家本国附带，不含候选列表、逐动作报价或私有明细。
+pub fn policies_report(world: &World, tag: &str, own: bool, date: GameDate) -> Option<Value> {
+    if !own || world.country(tag).is_none() {
+        return None;
+    }
+    let summary = crate::query::build_policies_summary(world, tag, date);
+    serde_json::to_value(summary).ok()
+}
+
 /// 政府状态报告；余额、费用、分项与预计日期仅向本国座位给出。
 pub fn government_report(
     world: &World,

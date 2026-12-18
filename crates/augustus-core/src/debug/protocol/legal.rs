@@ -449,6 +449,68 @@ impl SessionRead<'_> {
                     actions.push(entry);
                 }
             }
+        } else if scope == "policies" {
+            use crate::PolicyBlock;
+            if !world.is_playable_country(country) {
+                return Err(Failure::new(
+                    PolicyBlock::InvalidScope.error_code(),
+                    "Country cannot use policies",
+                ));
+            }
+            for key in values.keys() {
+                if key != "policy_id" {
+                    return Err(args.invalid(key));
+                }
+            }
+            let filter = match values.get("policy_id") {
+                None => None,
+                Some(Value::String(id)) if !id.trim().is_empty() && id.trim() == id => {
+                    Some(id.clone())
+                }
+                Some(_) => return Err(args.invalid("policy_id")),
+            };
+            let humans = [country];
+            let view = crate::query::build_policies(
+                world,
+                country,
+                date,
+                Some(&humans),
+                false,
+                filter.as_deref(),
+            );
+            for policy in view.policies {
+                let crate::query::PolicyEntryView {
+                    id,
+                    enable,
+                    disable,
+                    ..
+                } = policy;
+                for action_view in [enable, disable] {
+                    let mut action_args = json!({
+                        "policy_id": id,
+                        "active": action_view.active,
+                    });
+                    if let Some(expected) = &action_view.expected {
+                        action_args["expected"] = json!(expected);
+                    }
+                    let available = action_view.can_submit && action_view.available;
+                    let result = if available {
+                        Ok(json!({}))
+                    } else {
+                        let code = action_view
+                            .block
+                            .map(|block| block.error_code())
+                            .unwrap_or("policy.unsupported");
+                        Err(Failure::new(code, code))
+                    };
+                    let mut entry = action("set_policy", action_args, result);
+                    entry["quote"] = json!(action_view.quote);
+                    entry["available"] = json!(available);
+                    entry["can_submit"] = json!(action_view.can_submit);
+                    entry["block"] = json!(action_view.block);
+                    actions.push(entry);
+                }
+            }
         } else if scope == "faith_resources" {
             if !world.is_playable_country(country) {
                 return Err(Failure::new(

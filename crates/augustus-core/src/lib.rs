@@ -61,7 +61,9 @@ pub use query::{
     GovernmentMechanicsView, GovernmentOverview, GovernmentPowerMonthlyView,
     GovernmentPowerSummaryView, GovernmentPowerThresholdView, GovernmentPowerView,
     GovernmentSummary, GovernmentSupportGapView, GrantedPrivilegeView, LedgerPageKind,
-    LedgerPolicy, ProtectTradeNodeQuote, QueryRequest, QueryResponse,
+    LedgerPolicy, PoliciesSummary, PoliciesView, PolicyActionView, PolicyCatalogSummary,
+    PolicyEntryView, PolicyGapCategory, PolicyStatus, ProtectTradeNodeQuote, QueryRequest,
+    QueryResponse,
 };
 pub mod rebel;
 pub use rebel::*;
