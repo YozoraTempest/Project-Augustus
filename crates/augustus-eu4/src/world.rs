@@ -543,6 +543,11 @@ impl OpeningWorld {
             crate::script::faith_resources::link_minimal(&mut faith_rules, &mut faith_report);
             catalog.faith_rules = faith_rules;
             catalog.faith_report = faith_report;
+            let (mut policy_rules, mut policy_report) =
+                crate::script::policies::compile(stack, &macros, defines, &mut script_diagnostics);
+            crate::script::policies::link_minimal(&mut policy_rules, &mut policy_report);
+            catalog.policy_rules = policy_rules;
+            catalog.policy_report = policy_report;
             catalog
         };
         catalog.enabled_dlcs = dlcs.clone();
@@ -597,6 +602,18 @@ impl OpeningWorld {
             &country_history,
             &geography.province_view.cultures,
         )?;
+        if scripts {
+            let mut policy_rules = std::mem::take(&mut catalog.policy_rules);
+            let mut policy_report = std::mem::take(&mut catalog.policy_report);
+            crate::script::policies::link(
+                &mut policy_rules,
+                &mut policy_report,
+                Some(&catalog),
+                Some(&idea_rules),
+            );
+            catalog.policy_rules = policy_rules;
+            catalog.policy_report = policy_report;
+        }
         let government_names = government_names::load(
             &content,
             &countries.states,
