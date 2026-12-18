@@ -264,11 +264,121 @@ fn faith_preflight_effects(
         mechanic_endpoint_stack: Vec::new(),
         preflight_mode: true,
         faith_strict: true,
+        policy_strict: false,
     };
     for slice in slices {
         runner.run(&mut scope, slice, 0)?;
     }
     Ok(())
+}
+
+fn effects_have_policy_lexeme(effects: &[EffectStmt]) -> bool {
+    effects.iter().any(EffectStmt::references_policy_lexeme)
+}
+
+fn policy_error_for_gap(gap: &ScriptSupportGap) -> ScriptError {
+    let block = match gap.code {
+        ScriptSupportCode::UnknownTriggerReference => crate::PolicyBlock::Unknown,
+        ScriptSupportCode::UnsupportedTrigger
+            if gap
+                .detail
+                .as_deref()
+                .is_some_and(|detail| detail.starts_with("unknown_policy:")) =>
+        {
+            crate::PolicyBlock::Unknown
+        }
+        _ => crate::PolicyBlock::Unsupported,
+    };
+    ScriptError::Policy(block)
+}
+
+fn first_policy_gap_error(gaps: &[ScriptSupportGap]) -> Option<ScriptError> {
+    gaps.iter()
+        .find(|gap| gap.code.is_blocking())
+        .map(policy_error_for_gap)
+}
+
+fn gap_is_policy_related(gap: &ScriptSupportGap) -> bool {
+    gap.detail.as_deref().is_some_and(|detail| {
+        detail.starts_with("unknown_policy:")
+            || detail.starts_with("policy_unsupported:")
+            || detail.starts_with("policy_disabled:")
+            || detail.starts_with("effect_policy_trigger:")
+            || detail.starts_with("policy_gate_trigger:")
+    })
+}
+
+fn audit_tree_error(
+    faith_relevant: bool,
+    policy_relevant: bool,
+    gaps: &[ScriptSupportGap],
+) -> ScriptError {
+    if let Some(gap) = gaps.iter().find(|gap| gap.code.is_blocking()) {
+        if policy_relevant && (gap_is_policy_related(gap) || !faith_relevant) {
+            return policy_error_for_gap(gap);
+        }
+        return faith_support_error(gap.code);
+    }
+    if policy_relevant {
+        ScriptError::Policy(crate::PolicyBlock::Unsupported)
+    } else {
+        faith_support_error(ScriptSupportCode::UnsupportedEffect)
+    }
+}
+
+/// 政策词法相关效果树的整笔预检：先静态审计全部切片，再在候选世界试跑，
+/// 确保未知条件不被当作假走入收益分支。
+fn policy_preflight_effects(
+    world: &World,
+    catalog: &ScriptCatalog,
+    date: GameDate,
+    humans: Option<&[&str]>,
+    context: &ScopeContext,
+    slices: &[&[EffectStmt]],
+) -> Result {
+    for slice in slices {
+        let audit = catalog.audit_effects(slice);
+        if let Some(gap) = audit.gaps.iter().find(|gap| gap.code.is_blocking()) {
+            return Err(policy_error_for_gap(gap));
+        }
+    }
+    let mut candidate = world.clone();
+    let mut scope = context.clone();
+    let mut runner = Runner {
+        world: &mut candidate,
+        date,
+        humans,
+        sink: None,
+        remaining: MAX_EFFECT_STEPS,
+        income: IncomeCache::default(),
+        cache: None,
+        government_removal_stack: Vec::new(),
+        government_action_executed: false,
+        unsupported_government_action: false,
+        mechanic_endpoint_stack: Vec::new(),
+        preflight_mode: true,
+        faith_strict: false,
+        policy_strict: true,
+    };
+    for slice in slices {
+        runner.run(&mut scope, slice, 0)?;
+    }
+    Ok(())
+}
+
+fn policy_trigger_support_failure(
+    trigger: &TriggerExpr,
+    gaps: &[ScriptSupportGap],
+) -> Option<ScriptError> {
+    if trigger.support_status() != TriggerSupport::Clean
+        || gaps.iter().any(|gap| gap.code.is_blocking())
+    {
+        return Some(
+            first_policy_gap_error(gaps)
+                .unwrap_or(ScriptError::Policy(crate::PolicyBlock::Unsupported)),
+        );
+    }
+    None
 }
 
 fn trigger_support_failure(
@@ -316,19 +426,33 @@ impl Evaluator<'_> {
         let c = ScopeContext::country(t);
         let visible = self.world.country(t).is_some() && self.eval_bool(&c, &d.potential);
         let mut executable = government_tree_preflight(catalog, &d.effect).is_ok();
-        if executable && d.references_faith_lexeme() {
-            executable = catalog
+        let faith_relevant = d.references_faith_lexeme();
+        let policy_relevant = d.references_policy_lexeme();
+        if executable && (faith_relevant || policy_relevant) {
+            let audit_ok = catalog
                 .audit_decision(&d.id)
-                .is_some_and(|audit| audit.is_supported())
-                && faith_preflight_effects(
-                    self.world,
-                    catalog,
-                    self.date,
-                    self.humans,
-                    &c,
-                    &[d.effect.as_slice()],
-                )
-                .is_ok();
+                .is_some_and(|audit| audit.is_supported());
+            executable = audit_ok
+                && (!faith_relevant
+                    || faith_preflight_effects(
+                        self.world,
+                        catalog,
+                        self.date,
+                        self.humans,
+                        &c,
+                        &[d.effect.as_slice()],
+                    )
+                    .is_ok())
+                && (!policy_relevant
+                    || policy_preflight_effects(
+                        self.world,
+                        catalog,
+                        self.date,
+                        self.humans,
+                        &c,
+                        &[d.effect.as_slice()],
+                    )
+                    .is_ok());
         }
         (
             visible,
@@ -342,7 +466,9 @@ impl Evaluator<'_> {
             return vec![];
         };
         let c = p.context();
-        if def.references_faith_lexeme() {
+        let faith_relevant = def.references_faith_lexeme();
+        let policy_relevant = def.references_policy_lexeme();
+        if faith_relevant || policy_relevant {
             let Some(audit) = catalog.audit_event(&p.event_id) else {
                 return vec![];
             };
@@ -357,15 +483,29 @@ impl Evaluator<'_> {
                 if !option_audit.executable() || !self.eval_bool(&c, &option.trigger) {
                     continue;
                 }
-                if faith_preflight_effects(
-                    self.world,
-                    catalog,
-                    self.date,
-                    self.humans,
-                    &c,
-                    &[option.effect.as_slice(), def.after.as_slice()],
-                )
-                .is_err()
+                if faith_relevant
+                    && faith_preflight_effects(
+                        self.world,
+                        catalog,
+                        self.date,
+                        self.humans,
+                        &c,
+                        &[option.effect.as_slice(), def.after.as_slice()],
+                    )
+                    .is_err()
+                {
+                    continue;
+                }
+                if policy_relevant
+                    && policy_preflight_effects(
+                        self.world,
+                        catalog,
+                        self.date,
+                        self.humans,
+                        &c,
+                        &[option.effect.as_slice(), def.after.as_slice()],
+                    )
+                    .is_err()
                 {
                     continue;
                 }
@@ -404,20 +544,33 @@ impl Evaluator<'_> {
         let c = context(province, tag, Some(actor));
         let visible = self.eval_bool(&c, &def.visible);
         let mut enabled = visible && self.eval_bool(&c, &def.enabled);
-        if enabled && def.references_faith_lexeme() {
+        let faith_relevant = def.references_faith_lexeme();
+        let policy_relevant = def.references_policy_lexeme();
+        if enabled && (faith_relevant || policy_relevant) {
             let catalog = &self.world.script_catalog;
             enabled = catalog
                 .audit_custom_gui(&def.widget_name)
                 .is_some_and(|audit| audit.is_supported())
-                && faith_preflight_effects(
-                    self.world,
-                    catalog,
-                    self.date,
-                    self.humans,
-                    &c,
-                    &[def.effect.as_slice()],
-                )
-                .is_ok();
+                && (!faith_relevant
+                    || faith_preflight_effects(
+                        self.world,
+                        catalog,
+                        self.date,
+                        self.humans,
+                        &c,
+                        &[def.effect.as_slice()],
+                    )
+                    .is_ok())
+                && (!policy_relevant
+                    || policy_preflight_effects(
+                        self.world,
+                        catalog,
+                        self.date,
+                        self.humans,
+                        &c,
+                        &[def.effect.as_slice()],
+                    )
+                    .is_ok());
         }
         Ok((c, visible, enabled))
     }
@@ -587,6 +740,12 @@ pub(crate) fn interaction_effects_preflight(
             return Err(faith_support_error(code));
         }
     }
+    if effects_have_policy_lexeme(effects) {
+        let audit = catalog.audit_effects(effects);
+        if let Some(gap) = audit.gaps.iter().find(|gap| gap.code.is_blocking()) {
+            return Err(policy_error_for_gap(gap));
+        }
+    }
     fn walk(
         catalog: &ScriptCatalog,
         effect: &EffectStmt,
@@ -746,6 +905,7 @@ struct Runner<'a> {
     mechanic_endpoint_stack: Vec<(String, String, String, PowerEdge)>,
     preflight_mode: bool,
     faith_strict: bool,
+    policy_strict: bool,
 }
 
 impl Runner<'_> {
@@ -785,6 +945,7 @@ impl Runner<'_> {
                 mechanic_endpoint_stack: Vec::new(),
                 preflight_mode: false,
                 faith_strict: false,
+                policy_strict: false,
             };
             action(&mut runner)?;
             runner.reconcile_faith_gates();
@@ -1394,7 +1555,7 @@ impl Runner<'_> {
             .ok_or(MechanicError::Overflow)?;
         interaction_effects_preflight(&catalog, &interaction.effect).map_err(
             |error| match error {
-                ScriptError::Mechanic(_) => error,
+                ScriptError::Mechanic(_) | ScriptError::Policy(_) => error,
                 _ => ScriptError::Mechanic(MechanicBlock::UnsupportedEffect),
             },
         )?;
@@ -1410,6 +1571,21 @@ impl Runner<'_> {
             )
             .map_err(|error| match error {
                 ScriptError::Mechanic(_) => error,
+                _ => ScriptError::Mechanic(MechanicBlock::UnsupportedEffect),
+            })?;
+        }
+        let policy_interaction = effects_have_policy_lexeme(&interaction.effect);
+        if policy_interaction {
+            policy_preflight_effects(
+                &*self.world,
+                &catalog,
+                self.date,
+                self.humans,
+                &ScopeContext::country(country),
+                &[interaction.effect.as_slice()],
+            )
+            .map_err(|error| match error {
+                ScriptError::Mechanic(_) | ScriptError::Policy(_) => error,
                 _ => ScriptError::Mechanic(MechanicBlock::UnsupportedEffect),
             })?;
         }
@@ -1458,6 +1634,9 @@ impl Runner<'_> {
         let mut c = ScopeContext::country(country);
         if faith_interaction {
             self.faith_strict = true;
+        }
+        if policy_interaction {
+            self.policy_strict = true;
         }
         self.run(&mut c, &interaction.effect, 0)?;
         if self.world.change_log.revision <= effect_revision {
@@ -1623,12 +1802,18 @@ impl Runner<'_> {
         }
         government_tree_preflight(&self.world.script_catalog, body)?;
         let faith_relevant = self.faith_strict || effects_have_faith_lexeme(body);
+        let policy_relevant = self.policy_strict || effects_have_policy_lexeme(body);
         if !self.preflight_mode && faith_relevant {
             let catalog = self.world.script_catalog.clone();
             faith_preflight_effects(self.world, &catalog, self.date, self.humans, c, &[body])?;
         }
+        if !self.preflight_mode && policy_relevant {
+            let catalog = self.world.script_catalog.clone();
+            policy_preflight_effects(self.world, &catalog, self.date, self.humans, c, &[body])?;
+        }
         let strict_government = effects_have_government_write(body);
         let strict_faith = faith_relevant;
+        let strict_policy = policy_relevant;
         for stmt in body {
             self.step()?;
             match stmt {
@@ -2017,12 +2202,18 @@ impl Runner<'_> {
                     if strict_faith {
                         return Err(crate::FaithBlock::UnsupportedEffect.into());
                     }
+                    if strict_policy {
+                        return Err(ScriptError::Policy(crate::PolicyBlock::Unsupported));
+                    }
                 }
                 Scope(r, body) => {
                     if let Some(t) = c.resolve(self.world, r) {
                         self.run_in_scope(c, t, body, depth)?
                     } else if strict_faith && body.iter().any(EffectStmt::references_faith_lexeme) {
                         return Err(crate::FaithBlock::InvalidScope.into());
+                    } else if strict_policy && body.iter().any(EffectStmt::references_policy_lexeme)
+                    {
+                        return Err(ScriptError::Policy(crate::PolicyBlock::Unknown));
                     }
                 }
                 If {
@@ -2045,6 +2236,9 @@ impl Runner<'_> {
                             TriBool::Unknown if strict_faith => {
                                 return Err(crate::FaithBlock::UnknownCondition.into());
                             }
+                            TriBool::Unknown if strict_policy => {
+                                return Err(ScriptError::Policy(crate::PolicyBlock::Unknown));
+                            }
                             TriBool::Unknown => {}
                         }
                     }
@@ -2062,6 +2256,15 @@ impl Runner<'_> {
                             for factor in &weight.modifiers {
                                 if self.eval().eval_tri(c, &factor.trigger) == TriBool::Unknown {
                                     return Err(crate::FaithBlock::UnknownCondition.into());
+                                }
+                            }
+                        }
+                    }
+                    if strict_policy {
+                        for (weight, _) in items {
+                            for factor in &weight.modifiers {
+                                if self.eval().eval_tri(c, &factor.trigger) == TriBool::Unknown {
+                                    return Err(ScriptError::Policy(crate::PolicyBlock::Unknown));
                                 }
                             }
                         }
@@ -2154,6 +2357,9 @@ impl Runner<'_> {
                             }
                             TriBool::Unknown if strict_faith => {
                                 return Err(crate::FaithBlock::UnknownCondition.into());
+                            }
+                            TriBool::Unknown if strict_policy => {
+                                return Err(ScriptError::Policy(crate::PolicyBlock::Unknown));
                             }
                             TriBool::Unknown => {}
                         }
@@ -2310,6 +2516,9 @@ impl Runner<'_> {
                     if strict_faith {
                         return Err(crate::FaithBlock::UnsupportedEffect.into());
                     }
+                    if strict_policy {
+                        return Err(ScriptError::Policy(crate::PolicyBlock::Unsupported));
+                    }
                 }
                 UnsupportedGovernment(_) => {
                     if self.government_action_executed {
@@ -2340,30 +2549,51 @@ impl Runner<'_> {
         if !allowed {
             return Err(ScriptError::Unavailable);
         }
-        if d.references_faith_lexeme() {
+        let faith_relevant = d.references_faith_lexeme();
+        let policy_relevant = d.references_policy_lexeme();
+        if faith_relevant || policy_relevant {
             let audit = catalog
                 .audit_decision(&d.id)
                 .ok_or(ScriptError::Unavailable)?;
             if !audit.is_supported() {
-                let code = audit
+                let blocking = audit
                     .potential_gaps
                     .iter()
                     .chain(audit.allow_gaps.iter())
                     .chain(audit.effect.gaps.iter())
-                    .find(|gap| gap.code.is_blocking())
-                    .map(|gap| gap.code)
-                    .unwrap_or(ScriptSupportCode::UnsupportedTrigger);
-                return Err(faith_support_error(code));
+                    .find(|gap| gap.code.is_blocking());
+                return Err(match blocking {
+                    Some(gap) if policy_relevant && gap_is_policy_related(gap) => {
+                        policy_error_for_gap(gap)
+                    }
+                    Some(gap) if faith_relevant => faith_support_error(gap.code),
+                    Some(gap) => policy_error_for_gap(gap),
+                    None if policy_relevant => ScriptError::Policy(crate::PolicyBlock::Unsupported),
+                    None => faith_support_error(ScriptSupportCode::UnsupportedTrigger),
+                });
             }
-            faith_preflight_effects(
-                self.world,
-                &catalog,
-                self.date,
-                self.humans,
-                &ScopeContext::country(t),
-                &[d.effect.as_slice()],
-            )?;
-            self.faith_strict = true;
+            if faith_relevant {
+                faith_preflight_effects(
+                    self.world,
+                    &catalog,
+                    self.date,
+                    self.humans,
+                    &ScopeContext::country(t),
+                    &[d.effect.as_slice()],
+                )?;
+                self.faith_strict = true;
+            }
+            if policy_relevant {
+                policy_preflight_effects(
+                    self.world,
+                    &catalog,
+                    self.date,
+                    self.humans,
+                    &ScopeContext::country(t),
+                    &[d.effect.as_slice()],
+                )?;
+                self.policy_strict = true;
+            }
         }
         government_tree_preflight(&catalog, &d.effect)?;
         self.run(&mut ScopeContext::country(t), &d.effect, 0)?;
@@ -2399,46 +2629,64 @@ impl Runner<'_> {
         let mut c = context(province, tag, from);
         c.event_targets = event_targets;
         let relevant = d.references_faith_lexeme();
+        let policy_relevant = d.references_policy_lexeme();
         let catalog = self.world.script_catalog.clone();
-        let audit = if relevant {
+        let audit = if relevant || policy_relevant {
             catalog.audit_event(&d.id)
         } else {
             None
         };
+        if !force
+            && policy_relevant
+            && let Some(audit) = &audit
+            && let Some(error) = policy_trigger_support_failure(&d.trigger, &audit.trigger_gaps)
+        {
+            return Err(error);
+        }
         if !force
             && (!self.eval().eval_bool(&c, &d.trigger)
                 || self.world.script_state.fired_unique_events.contains(&d.id))
         {
             return Ok(());
         }
-        if relevant {
-            let Some(audit) = audit else {
+        if relevant || policy_relevant {
+            let Some(audit) = audit.as_ref() else {
                 return Err(ScriptError::UnknownEvent);
             };
-            if !force && let Some(error) = trigger_support_failure(&d.trigger, &audit.trigger_gaps)
-            {
-                return Err(error);
-            }
-            if !force && !audit.trigger_clean() {
-                return Err(faith_support_error(ScriptSupportCode::UnsupportedTrigger));
+            if !force {
+                if relevant
+                    && let Some(error) = trigger_support_failure(&d.trigger, &audit.trigger_gaps)
+                {
+                    return Err(error);
+                }
+                if policy_relevant
+                    && let Some(error) =
+                        policy_trigger_support_failure(&d.trigger, &audit.trigger_gaps)
+                {
+                    return Err(error);
+                }
+                if !audit.trigger_clean() {
+                    if policy_relevant {
+                        return Err(ScriptError::Policy(crate::PolicyBlock::Unsupported));
+                    }
+                    return Err(faith_support_error(ScriptSupportCode::UnsupportedTrigger));
+                }
             }
             if !audit.immediate.is_supported() {
-                return Err(faith_support_error(
-                    audit
-                        .immediate
-                        .first_block()
-                        .unwrap_or(ScriptSupportCode::UnsupportedEffect),
+                return Err(audit_tree_error(
+                    relevant,
+                    policy_relevant,
+                    &audit.immediate.gaps,
                 ));
             }
             if !audit.after.is_supported() {
-                return Err(faith_support_error(
-                    audit
-                        .after
-                        .first_block()
-                        .unwrap_or(ScriptSupportCode::UnsupportedEffect),
+                return Err(audit_tree_error(
+                    relevant,
+                    policy_relevant,
+                    &audit.after.gaps,
                 ));
             }
-            if !audit.options.is_empty() && !audit.has_executable_option() {
+            if relevant && (!audit.options.is_empty() && !audit.has_executable_option()) {
                 let code = audit
                     .options
                     .iter()
@@ -2448,7 +2696,12 @@ impl Runner<'_> {
                     .unwrap_or(ScriptSupportCode::UnsupportedTrigger);
                 return Err(faith_support_error(code));
             }
-            self.faith_strict = true;
+            if relevant {
+                self.faith_strict = true;
+            }
+            if policy_relevant {
+                self.policy_strict = true;
+            }
         }
         let auto_resolve_on = self
             .date
@@ -2486,6 +2739,20 @@ impl Runner<'_> {
             if let Some(&i) = legal.first() {
                 return self.choose(&p, d, i);
             }
+            if policy_relevant {
+                if let Some(gap) = audit.as_ref().and_then(|audit| {
+                    audit
+                        .options
+                        .iter()
+                        .flat_map(|option| {
+                            option.effect.gaps.iter().chain(option.trigger_gaps.iter())
+                        })
+                        .find(|gap| gap.code.is_blocking())
+                }) {
+                    return Err(policy_error_for_gap(gap));
+                }
+                return Err(ScriptError::Policy(crate::PolicyBlock::Unknown));
+            }
             if relevant {
                 return Err(crate::FaithBlock::ConditionFailed.into());
             }
@@ -2494,6 +2761,21 @@ impl Runner<'_> {
         if relevant {
             if legal.is_empty() {
                 return Err(crate::FaithBlock::ConditionFailed.into());
+            }
+            self.world.script_state.pending_events.push(p);
+            return Ok(());
+        }
+        if policy_relevant {
+            if legal.is_empty() {
+                self.world.push_policy_diagnostic(
+                    tag,
+                    self.date,
+                    "policy.option_unavailable",
+                    format!(
+                        "event `{}` has no legal option; kept pending for resolution",
+                        d.id
+                    ),
+                );
             }
             self.world.script_state.pending_events.push(p);
             return Ok(());
@@ -2524,8 +2806,24 @@ impl Runner<'_> {
 
     fn choose(&mut self, p: &PendingEvent, d: &EventDef, index: usize) -> Result {
         let mut c = p.context();
-        if d.references_faith_lexeme() {
+        let faith_relevant = d.references_faith_lexeme();
+        let policy_relevant = d.references_policy_lexeme();
+        if policy_relevant {
+            let catalog = self.world.script_catalog.clone();
+            policy_preflight_effects(
+                self.world,
+                &catalog,
+                self.date,
+                self.humans,
+                &c,
+                &[d.options[index].effect.as_slice(), d.after.as_slice()],
+            )?;
+        }
+        if faith_relevant {
             self.faith_strict = true;
+        }
+        if policy_relevant {
+            self.policy_strict = true;
         }
         self.run(&mut c, &d.options[index].effect, 0)?;
         self.run(&mut c, &d.after, 0)?;
@@ -2551,6 +2849,7 @@ impl Runner<'_> {
         let catalog = self.world.script_catalog.clone();
         let d = &catalog.events[&p.event_id];
         let relevant = d.references_faith_lexeme();
+        let policy_relevant = d.references_policy_lexeme();
         let legal = self.eval().legal_options(&p);
         let index = if let Some(i) = requested {
             if !legal.contains(&i) {
@@ -2560,6 +2859,19 @@ impl Runner<'_> {
         } else if legal.is_empty() {
             self.world.script_state.pending_events.remove(pos);
             self.world.change_log.country(D::SCRIPT, t);
+            if policy_relevant {
+                self.world.push_policy_diagnostic(
+                    t,
+                    self.date,
+                    "policy.option_unavailable",
+                    format!(
+                        "pending event `{}` has no legal option; resolving without option",
+                        p.event_id
+                    ),
+                );
+                self.policy_strict = true;
+                return self.run(&mut p.context(), &d.after, 0);
+            }
             if relevant {
                 return Ok(());
             }
@@ -2708,7 +3020,7 @@ impl Runner<'_> {
             self.world.change_log.mark(D::SCRIPT)
         }
         for e in due {
-            let _ = self.attempt(|r| {
+            let result = self.attempt(|r| {
                 r.fire(
                     &catalog.events[&e.event_id],
                     &e.target_country,
@@ -2718,6 +3030,17 @@ impl Runner<'_> {
                     false,
                 )
             });
+            if let Err(ScriptError::Policy(block)) = result {
+                self.world.push_policy_diagnostic(
+                    &e.target_country,
+                    self.date,
+                    block.error_code(),
+                    format!(
+                        "delayed event `{}` withheld by policy preflight: {block}",
+                        e.event_id
+                    ),
+                );
+            }
         }
         if monthly && self.date.month() == 1 && self.date.year() % 4 == 0 {
             self.subject_pulse();
@@ -2810,6 +3133,7 @@ impl World {
             mechanic_endpoint_stack: Vec::new(),
             preflight_mode: false,
             faith_strict: false,
+            policy_strict: false,
         }
         .day(monthly)
     }
@@ -2841,6 +3165,7 @@ impl World {
             mechanic_endpoint_stack: Vec::new(),
             preflight_mode: false,
             faith_strict: false,
+            policy_strict: false,
         }
         .attempt(|r| {
             prepare(r.world);
@@ -2888,6 +3213,7 @@ impl World {
             mechanic_endpoint_stack: Vec::new(),
             preflight_mode: false,
             faith_strict: false,
+            policy_strict: false,
         }
         .attempt(|r| r.fire(def, tag, None, None, Default::default(), false));
     }
@@ -2913,6 +3239,7 @@ impl World {
             mechanic_endpoint_stack: Vec::new(),
             preflight_mode: false,
             faith_strict: false,
+            policy_strict: false,
         }
         .attempt(|r| r.run(&mut context, effects, 0));
     }
@@ -2939,6 +3266,7 @@ impl World {
             mechanic_endpoint_stack: Vec::new(),
             preflight_mode: false,
             faith_strict: false,
+            policy_strict: false,
         }
         .attempt(|r| r.fire(def, tag, province, None, Default::default(), true))
     }
@@ -2968,6 +3296,7 @@ impl World {
             mechanic_endpoint_stack: Vec::new(),
             preflight_mode: false,
             faith_strict: false,
+            policy_strict: false,
         };
         match command {
             Command::CompleteMission {
@@ -2979,19 +3308,32 @@ impl World {
                     return Err(ScriptError::Unavailable);
                 }
                 let def = &missions.missions[&mission_id];
-                let relevant = def.trigger.references_faith_lexeme()
+                let faith_relevant = def.trigger.references_faith_lexeme()
                     || def
                         .provinces_to_highlight
                         .as_ref()
                         .is_some_and(TriggerExpr::references_faith_lexeme)
                     || def.effect.iter().any(EffectStmt::references_faith_lexeme);
-                if relevant {
+                let policy_relevant = def.trigger.references_policy_lexeme()
+                    || def
+                        .provinces_to_highlight
+                        .as_ref()
+                        .is_some_and(TriggerExpr::references_policy_lexeme)
+                    || def.effect.iter().any(EffectStmt::references_policy_lexeme);
+                if faith_relevant || policy_relevant {
                     let gaps = catalog.audit_trigger(
                         &def.trigger,
                         ScriptSection::Trigger,
                         "mission.trigger",
                     );
-                    if let Some(error) = trigger_support_failure(&def.trigger, &gaps) {
+                    if faith_relevant
+                        && let Some(error) = trigger_support_failure(&def.trigger, &gaps)
+                    {
+                        return Err(error);
+                    }
+                    if policy_relevant
+                        && let Some(error) = policy_trigger_support_failure(&def.trigger, &gaps)
+                    {
                         return Err(error);
                     }
                     if let Some(highlight) = &def.provinces_to_highlight {
@@ -3000,23 +3342,46 @@ impl World {
                             ScriptSection::Trigger,
                             "mission.provinces_to_highlight",
                         );
-                        if let Some(error) = trigger_support_failure(highlight, &gaps) {
+                        if faith_relevant
+                            && let Some(error) = trigger_support_failure(highlight, &gaps)
+                        {
+                            return Err(error);
+                        }
+                        if policy_relevant
+                            && let Some(error) = policy_trigger_support_failure(highlight, &gaps)
+                        {
                             return Err(error);
                         }
                     }
                     let audit = catalog.audit_effects(&def.effect);
-                    if let Some(code) = audit.first_block() {
-                        return Err(faith_support_error(code));
+                    if let Some(gap) = audit.gaps.iter().find(|gap| gap.code.is_blocking()) {
+                        if policy_relevant && (gap_is_policy_related(gap) || !faith_relevant) {
+                            return Err(policy_error_for_gap(gap));
+                        }
+                        return Err(faith_support_error(gap.code));
                     }
-                    faith_preflight_effects(
-                        &*r.world,
-                        &catalog,
-                        date,
-                        humans,
-                        &ScopeContext::country(&country),
-                        &[def.effect.as_slice()],
-                    )?;
-                    r.faith_strict = true;
+                    if faith_relevant {
+                        faith_preflight_effects(
+                            &*r.world,
+                            &catalog,
+                            date,
+                            humans,
+                            &ScopeContext::country(&country),
+                            &[def.effect.as_slice()],
+                        )?;
+                        r.faith_strict = true;
+                    }
+                    if policy_relevant {
+                        policy_preflight_effects(
+                            &*r.world,
+                            &catalog,
+                            date,
+                            humans,
+                            &ScopeContext::country(&country),
+                            &[def.effect.as_slice()],
+                        )?;
+                        r.policy_strict = true;
+                    }
                 }
                 r.world
                     .missions
@@ -3065,6 +3430,9 @@ impl World {
                 }
                 if def.references_faith_lexeme() {
                     r.faith_strict = true;
+                }
+                if def.references_policy_lexeme() {
+                    r.policy_strict = true;
                 }
                 r.run(&mut c, &def.effect, 0)?;
                 r.world.change_log.country(D::SCRIPT, &country);
@@ -3147,6 +3515,7 @@ impl World {
             mechanic_endpoint_stack: Vec::new(),
             preflight_mode: false,
             faith_strict: false,
+            policy_strict: false,
         };
         let mut outcome = None;
         runner.attempt(|r| {
@@ -3183,6 +3552,7 @@ pub(crate) fn settle_monthly_mechanic_plan_with_endpoints(
         mechanic_endpoint_stack: Vec::new(),
         preflight_mode: false,
         faith_strict: false,
+        policy_strict: false,
     };
     runner.attempt(|r| {
         r.world.install_monthly_plan(tag, writes);

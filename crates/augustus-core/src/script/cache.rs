@@ -395,4 +395,118 @@ mod tests {
             "{after_religion} -> {after_bonus}"
         );
     }
+
+    #[test]
+    fn policy_change_revision_invalidates_cached_mission_and_income() {
+        use crate::{
+            MonarchPowerKind, PolicyClass, PolicyDef, PolicyModifier, PolicyModifierState,
+            PolicyParams, PolicyRules, PolicySupport,
+        };
+        let date = GameDate::new(1450, 1, 1).unwrap();
+        let mut world = world();
+        let policy = PolicyDef {
+            id: "usable_act".into(),
+            power: MonarchPowerKind::Adm,
+            potential: TriggerExpr::Always(true),
+            allow: TriggerExpr::Always(true),
+            modifiers: vec![PolicyModifier {
+                key: "global_tax_modifier".into(),
+                target: Some(ModifierKey::GlobalTaxModifier),
+                value: Some(ModifierValue::Permille(150)),
+                state: PolicyModifierState::Consumed,
+            }],
+            effect: Vec::new(),
+            removed_effect: Vec::new(),
+            effect_declared: true,
+            removed_effect_declared: true,
+            class: PolicyClass::FirstBatch,
+            support: PolicySupport::new(),
+        };
+        let mut catalog = world.script_catalog().clone();
+        catalog.policy_rules = PolicyRules {
+            params: PolicyParams {
+                possible_per_kind: Some(3),
+                free_per_kind: Some(1),
+                alternative_free: Some(1),
+                total_limit: Some(5),
+                monthly_cost: Some(1),
+                minimum_years: Some(10),
+            },
+            definitions: BTreeMap::from([("usable_act".into(), policy)]),
+            ..Default::default()
+        };
+        world = world.with_script_catalog(catalog);
+        world = world.with_mission_catalog(crate::MissionCatalog {
+            files: 1,
+            series: vec![MissionSeriesDef {
+                id: "s1".into(),
+                slot: 0,
+                generic: true,
+                ai: false,
+                has_country_shield: false,
+                potential: TriggerExpr::And(vec![
+                    TriggerExpr::UsesFaithResource(FaithResourceKind::Piety),
+                    TriggerExpr::HasActivePolicy("usable_act".into()),
+                ]),
+                mission_ids: vec!["m1".into()],
+            }],
+            missions: BTreeMap::from([(
+                "m1".into(),
+                MissionDef {
+                    id: "m1".into(),
+                    series_id: "s1".into(),
+                    slot: 0,
+                    position: 0,
+                    art_key: String::new(),
+                    required_missions: Vec::new(),
+                    provinces_to_highlight: None,
+                    trigger: TriggerExpr::Always(true),
+                    effect: Vec::new(),
+                },
+            )]),
+        });
+        {
+            let country = world.country_mut("AAA").unwrap();
+            country.adm_tech = Some(0);
+            country.monarch_power.adm = 100;
+            country.monarch_power.dip = 100;
+            country.monarch_power.mil = 100;
+        }
+        let cache = EvaluationCache::default();
+        let income = IncomeCache::default();
+        let eval = Evaluator {
+            world: &world,
+            date,
+            humans: None,
+            income: None,
+            cache: Some(&cache),
+            discovery: None,
+            trade_rank: None,
+        };
+        assert_eq!(eval.has_mission("AAA", "m1", 0), TriBool::False);
+        let before_income = income.monthly(&world, "AAA").unwrap();
+
+        let quote = world.quote_policy("AAA", "usable_act", true, date, None);
+        assert!(quote.available, "{quote:?}");
+        let expected = quote.expected.clone().expect("activation expectation");
+        world
+            .apply_policy_command("AAA", "usable_act", true, &expected, date, None)
+            .unwrap();
+
+        let eval = Evaluator {
+            world: &world,
+            date,
+            humans: None,
+            income: None,
+            cache: Some(&cache),
+            discovery: None,
+            trade_rank: None,
+        };
+        assert_eq!(eval.has_mission("AAA", "m1", 0), TriBool::True);
+        let after_income = income.monthly(&world, "AAA").unwrap();
+        assert!(
+            after_income > before_income,
+            "{before_income} -> {after_income}"
+        );
+    }
 }

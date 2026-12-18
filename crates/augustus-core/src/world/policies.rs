@@ -6,7 +6,7 @@ use super::World;
 use crate::events::emit;
 use crate::policy::{
     POLICY_SLOT_MODIFIER_KEYS, PolicyParamField, PolicyParamState, PolicyParams,
-    PolicySlotSourceRef, PolicySupport, PolicySupportGapCode,
+    PolicySlotSourceRef,
 };
 use crate::script::TriBool;
 use crate::{
@@ -318,24 +318,8 @@ fn money_to_i64_exact(amount: Money) -> Option<i64> {
     i64::try_from(mantissa / factor).ok()
 }
 
-fn policy_support_unsupported(support: &PolicySupport) -> bool {
-    !support.is_supported()
-        || support.gaps.iter().any(|gap| {
-            gap.code != PolicySupportGapCode::UnresolvedReference && gap.code.is_blocking()
-        })
-}
-
 fn is_supported_policy(def: &PolicyDef) -> bool {
-    !policy_support_unsupported(&def.support)
-        && def.effect.is_empty()
-        && def.removed_effect.is_empty()
-        && def.modifiers.iter().all(|modifier| {
-            modifier.is_consumed()
-                && modifier.value.is_some()
-                && modifier
-                    .target
-                    .is_some_and(|key| policy_modifier_domains(key) != D::EMPTY)
-        })
+    def.is_executable()
 }
 
 /// 八个已接入消费的修正键影响的实际变化域。
@@ -1614,7 +1598,13 @@ impl World {
         })
     }
 
-    fn push_policy_diagnostic(&mut self, tag: &str, date: GameDate, code: &str, message: String) {
+    pub(crate) fn push_policy_diagnostic(
+        &mut self,
+        tag: &str,
+        date: GameDate,
+        code: &str,
+        message: String,
+    ) {
         if self.government_diagnostics().iter().any(|diagnostic| {
             diagnostic.tag == tag
                 && diagnostic.date == date

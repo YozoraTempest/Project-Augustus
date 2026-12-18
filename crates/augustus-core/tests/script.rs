@@ -4039,3 +4039,2011 @@ fn faith_custom_gui_preflight_checks_support_and_context_before_triggering() {
         100_000
     );
 }
+
+fn policy_trigger_def(
+    id: &str,
+    power: augustus_core::MonarchPowerKind,
+    potential: T,
+    allow: T,
+) -> augustus_core::PolicyDef {
+    use augustus_core::{PolicyClass, PolicyDef, PolicySupport};
+    PolicyDef {
+        id: id.into(),
+        power,
+        potential,
+        allow,
+        modifiers: Vec::new(),
+        effect: Vec::new(),
+        removed_effect: Vec::new(),
+        effect_declared: true,
+        removed_effect_declared: true,
+        class: PolicyClass::FirstBatch,
+        support: PolicySupport::new(),
+    }
+}
+
+fn policy_trigger_rules() -> augustus_core::PolicyRules {
+    use augustus_core::{
+        MonarchPowerKind, PolicyDisabledDef, PolicyParams, PolicyRules, PolicySupport,
+        PolicySupportGap, PolicySupportGapCode, PolicySupportStatus,
+    };
+    let mut failed = policy_trigger_def(
+        "blocked_act",
+        MonarchPowerKind::Adm,
+        T::Always(true),
+        T::Always(true),
+    );
+    failed.support = PolicySupport {
+        status: PolicySupportStatus::Blocked,
+        gaps: vec![PolicySupportGap::new(
+            PolicySupportGapCode::UnsupportedModifier,
+            "blocked_act",
+            "common/policies/test.txt",
+            Some("advisor_cost"),
+        )],
+    };
+    let mut hooked = policy_trigger_def(
+        "hooked_act",
+        MonarchPowerKind::Dip,
+        T::Always(true),
+        T::Always(true),
+    );
+    hooked.effect = vec![E::AddStability(1)];
+    let defs = [
+        policy_trigger_def(
+            "usable_act",
+            MonarchPowerKind::Adm,
+            T::Always(true),
+            T::Always(true),
+        ),
+        policy_trigger_def(
+            "other_act",
+            MonarchPowerKind::Mil,
+            T::Always(true),
+            T::Always(true),
+        ),
+        hooked,
+        failed,
+    ];
+    let mut rules = PolicyRules {
+        params: PolicyParams {
+            possible_per_kind: Some(3),
+            free_per_kind: Some(1),
+            alternative_free: Some(1),
+            total_limit: Some(5),
+            monthly_cost: Some(1),
+            minimum_years: Some(10),
+        },
+        definitions: defs.into_iter().map(|def| (def.id.clone(), def)).collect(),
+        ..Default::default()
+    };
+    let support = PolicySupport {
+        status: PolicySupportStatus::Blocked,
+        gaps: vec![PolicySupportGap::new(
+            PolicySupportGapCode::MissingParameter,
+            "disabled_act",
+            "common/policies/test.txt",
+            Some("allow"),
+        )],
+    };
+    rules.disabled.insert(
+        "disabled_act".into(),
+        PolicyDisabledDef {
+            id: "disabled_act".into(),
+            power: Some(MonarchPowerKind::Adm),
+            missing_fields: ["allow".to_owned()].into_iter().collect(),
+            support,
+        },
+    );
+    rules
+}
+
+fn policy_trigger_world(rules: augustus_core::PolicyRules, active: &[(&str, &str)]) -> World {
+    policy_script_world(rules, active, opening(), 0, Vec::new(), Vec::new())
+}
+
+fn policy_script_world(
+    rules: augustus_core::PolicyRules,
+    active: &[(&str, &str)],
+    started_on: GameDate,
+    power: u32,
+    events: Vec<EventDef>,
+    decisions: Vec<DecisionDef>,
+) -> World {
+    use augustus_core::{
+        ActivePolicy, PolicyState, SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope, SavedGame,
+        Simulation,
+    };
+    let mut land = Province::new(ProvinceKind::Land);
+    land.owner = Some("CCC".into());
+    land.controller = land.owner.clone();
+    land.development.tax = Some(1);
+    land.development.production = Some(1);
+    land.development.manpower = Some(1);
+    let mut other = land.clone();
+    other.owner = Some("AAA".into());
+    other.controller = other.owner.clone();
+    let mut aaa = Country::new("AAA");
+    aaa.capital = Some(2);
+    aaa.adm_tech = Some(0);
+    let mut ccc = Country::new("CCC");
+    ccc.capital = Some(1);
+    ccc.adm_tech = Some(0);
+    let mut catalog = ScriptCatalog {
+        policy_rules: rules,
+        ..Default::default()
+    };
+    for event in events {
+        catalog.events.insert(event.id.clone(), event);
+    }
+    for decision in decisions {
+        catalog.decisions.insert(decision.id.clone(), decision);
+    }
+    let base = World::new(
+        [aaa, Country::new("BBB"), ccc],
+        [(1, land), (2, other)].into(),
+        [1, 2],
+        [],
+        common::military_rules(),
+        [],
+    )
+    .unwrap()
+    .with_script_catalog(catalog);
+    let simulation = Simulation::new(opening());
+    let envelope = SaveEnvelope {
+        schema_version: SAVE_SCHEMA_VERSION,
+        module_id: "test".into(),
+        content_root: "test".into(),
+        debug_tainted: false,
+        opening_date: opening(),
+        game: SavedGame::capture(&base, &simulation, "AAA"),
+    };
+    let mut value = serde_json::to_value(&envelope).unwrap();
+    for country in value["game"]["countries"].as_array_mut().unwrap() {
+        let tag = country["tag"].as_str().unwrap().to_owned();
+        let active = active
+            .iter()
+            .find(|(candidate, _)| *candidate == tag)
+            .map(|(_, id)| {
+                PolicyState::new(
+                    1,
+                    [((*id).to_owned(), ActivePolicy::new(started_on))]
+                        .into_iter()
+                        .collect(),
+                )
+            })
+            .unwrap_or_default();
+        country["policies"] = serde_json::to_value(&active).unwrap();
+        country["monarch_power"]["adm"] = serde_json::json!(power);
+        country["monarch_power"]["dip"] = serde_json::json!(power);
+        country["monarch_power"]["mil"] = serde_json::json!(power);
+    }
+    let envelope = SaveCodec::decode_json(&serde_json::to_vec(&value).unwrap()).unwrap();
+    envelope.game.restore(&base).unwrap().world
+}
+
+fn policy_restore_world(world: &World, date: GameDate) -> World {
+    use augustus_core::{SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope, SavedGame, Simulation};
+    let simulation = Simulation::new(date);
+    let envelope = SaveEnvelope {
+        schema_version: SAVE_SCHEMA_VERSION,
+        module_id: "test".into(),
+        content_root: "test".into(),
+        debug_tainted: false,
+        opening_date: opening(),
+        game: SavedGame::capture(world, &simulation, "AAA"),
+    };
+    let value = serde_json::to_value(&envelope).unwrap();
+    let envelope = SaveCodec::decode_json(&serde_json::to_vec(&value).unwrap()).unwrap();
+    envelope.game.restore(world).unwrap().world
+}
+
+fn policy_test_event(
+    id: &str,
+    trigger: T,
+    immediate: Vec<E>,
+    options: Vec<EventOptionDef>,
+    after: Vec<E>,
+) -> EventDef {
+    EventDef {
+        id: id.into(),
+        kind: ScopeKind::Country,
+        title_key: format!("{id}_t"),
+        desc_key: format!("{id}_d"),
+        picture_key: None,
+        trigger,
+        mtth: None,
+        is_triggered_only: true,
+        fire_only_once: false,
+        hidden: false,
+        immediate,
+        options,
+        after,
+    }
+}
+
+#[test]
+fn active_policy_trigger_reads_country_state_only_for_executable_defs() {
+    use augustus_core::{PolicyGateFacts, evaluate_policy_gate};
+    let world = policy_trigger_world(policy_trigger_rules(), &[("AAA", "usable_act")]);
+    let date = opening();
+    let eval = Evaluator::new(&world, date, None);
+    let aaa = ScopeContext::country("AAA");
+    let bbb = ScopeContext::country("BBB");
+    let active = T::HasActivePolicy("usable_act".into());
+    assert_eq!(eval.eval_tri(&aaa, &active), TriBool::True);
+    assert_eq!(
+        eval.eval_tri(&aaa, &T::Not(Box::new(active.clone()))),
+        TriBool::False
+    );
+    assert_eq!(eval.eval_tri(&bbb, &active), TriBool::False);
+    assert_eq!(
+        eval.eval_tri(&bbb, &T::Not(Box::new(active.clone()))),
+        TriBool::True
+    );
+    for id in ["hooked_act", "blocked_act", "disabled_act", "missing_act"] {
+        let trigger = T::HasActivePolicy(id.into());
+        assert_eq!(eval.eval_tri(&aaa, &trigger), TriBool::Unknown, "{id}");
+        assert_eq!(
+            eval.eval_tri(&aaa, &T::Not(Box::new(trigger.clone()))),
+            TriBool::Unknown,
+            "not {id}"
+        );
+        assert_eq!(eval.eval_tri(&bbb, &trigger), TriBool::Unknown, "bbb {id}");
+    }
+    let inactive = T::HasActivePolicy("other_act".into());
+    assert_eq!(eval.eval_tri(&aaa, &inactive), TriBool::False);
+    let province = ScopeContext::new(ScopeTarget::Province(1));
+    assert_eq!(eval.eval_tri(&province, &active), TriBool::Unknown);
+    assert_eq!(
+        eval.eval_tri(&province, &T::Not(Box::new(active.clone()))),
+        TriBool::Unknown
+    );
+    assert!(!eval.eval_bool(&province, &active));
+    assert!(!eval.eval_bool(&province, &T::Not(Box::new(active.clone()))));
+    let missing = T::HasActivePolicy("missing_act".into());
+    assert!(!eval.eval_bool(&aaa, &missing));
+    assert!(!eval.eval_bool(&aaa, &T::Not(Box::new(missing))));
+    assert_eq!(
+        eval.eval_tri(
+            &province,
+            &T::Scope(ScopeRef::Owner, Box::new(active.clone()))
+        ),
+        TriBool::False
+    );
+    let second = ScopeContext::new(ScopeTarget::Province(2));
+    assert_eq!(
+        eval.eval_tri(
+            &second,
+            &T::Scope(ScopeRef::Owner, Box::new(active.clone()))
+        ),
+        TriBool::True
+    );
+    let unknown = T::HasActivePolicy("missing_act".into());
+    assert_eq!(
+        eval.eval_tri(&aaa, &T::And(vec![active.clone(), T::Always(false)])),
+        TriBool::False
+    );
+    assert_eq!(
+        eval.eval_tri(
+            &aaa,
+            &T::And(vec![active.clone(), T::Not(Box::new(unknown.clone()))])
+        ),
+        TriBool::Unknown
+    );
+    assert_eq!(
+        eval.eval_tri(&aaa, &T::Or(vec![T::Always(true), unknown.clone()])),
+        TriBool::True
+    );
+    assert_eq!(
+        eval.eval_tri(&aaa, &T::Or(vec![T::Always(false), unknown.clone()])),
+        TriBool::Unknown
+    );
+    let facts = PolicyGateFacts::with_groups(
+        ["trade_ideas".to_owned(), "economic_ideas".to_owned()],
+        ["trade_ideas".to_owned()],
+        std::iter::empty::<String>(),
+    );
+    assert_eq!(evaluate_policy_gate(&active, &facts), TriBool::Unknown);
+    let rule = world
+        .script_catalog()
+        .policy_rules
+        .definition("usable_act")
+        .unwrap();
+    assert_eq!(rule.evaluate_potential(&facts), TriBool::True);
+    assert_eq!(rule.evaluate_allow(&facts), TriBool::True);
+}
+
+#[test]
+fn policy_trigger_audit_reports_unknown_refs_and_whole_tree_companions() {
+    use augustus_core::script::{ScriptSection, ScriptSupportCode};
+    let mut catalog = ScriptCatalog {
+        policy_rules: policy_trigger_rules(),
+        ..Default::default()
+    };
+    let option = |id: &str, trigger: T, effect: Vec<E>| EventOptionDef {
+        label_key: id.into(),
+        trigger,
+        ai_chance: WeightSpec::default(),
+        effect,
+    };
+    catalog.events.insert(
+        "policy.clean".into(),
+        policy_test_event(
+            "policy.clean",
+            T::HasActivePolicy("usable_act".into()),
+            vec![E::SetCountryFlag("clean".into())],
+            vec![option(
+                "policy.clean.a",
+                T::HasActivePolicy("usable_act".into()),
+                vec![E::SetCountryFlag("picked".into())],
+            )],
+            vec![],
+        ),
+    );
+    catalog.events.insert(
+        "policy.unknown_negative".into(),
+        policy_test_event(
+            "policy.unknown_negative",
+            T::Not(Box::new(T::HasActivePolicy("missing_act".into()))),
+            vec![E::SetCountryFlag("x".into())],
+            vec![],
+            vec![],
+        ),
+    );
+    catalog.events.insert(
+        "policy.hooked_trigger".into(),
+        policy_test_event(
+            "policy.hooked_trigger",
+            T::HasActivePolicy("hooked_act".into()),
+            vec![E::SetCountryFlag("x".into())],
+            vec![],
+            vec![],
+        ),
+    );
+    catalog.events.insert(
+        "policy.options".into(),
+        policy_test_event(
+            "policy.options",
+            T::Always(true),
+            vec![],
+            vec![
+                option(
+                    "policy.options.a",
+                    T::HasActivePolicy("missing_act".into()),
+                    vec![E::SetCountryFlag("blocked_option".into())],
+                ),
+                option(
+                    "policy.options.b",
+                    T::Always(true),
+                    vec![E::SetCountryFlag("open_option".into())],
+                ),
+            ],
+            vec![],
+        ),
+    );
+    let mixed_effect = E::If {
+        branches: vec![
+            (
+                T::HasActivePolicy("missing_act".into()),
+                vec![
+                    E::SetCountryFlag("benefit".into()),
+                    E::UnsupportedNamed("external_policy_switch".into()),
+                ],
+            ),
+            (
+                T::HasActivePolicy("usable_act".into()),
+                vec![E::SetCountryFlag("second".into())],
+            ),
+        ],
+        otherwise: vec![E::UnsupportedNamed("no_safe_executor".into())],
+    };
+    catalog.events.insert(
+        "policy.mixed".into(),
+        policy_test_event(
+            "policy.mixed",
+            T::Always(true),
+            vec![mixed_effect.clone()],
+            vec![],
+            vec![],
+        ),
+    );
+    catalog.events.insert(
+        "policy.delayed_source".into(),
+        policy_test_event(
+            "policy.delayed_source",
+            T::Always(true),
+            vec![E::ScheduleEvent {
+                kind: ScopeKind::Country,
+                id: "policy.delayed_target".into(),
+                days: 1,
+                random: 0,
+            }],
+            vec![],
+            vec![],
+        ),
+    );
+    catalog.events.insert(
+        "policy.delayed_target".into(),
+        policy_test_event(
+            "policy.delayed_target",
+            T::HasActivePolicy("hooked_act".into()),
+            vec![E::SetCountryFlag("delayed".into())],
+            vec![],
+            vec![],
+        ),
+    );
+    catalog.events.insert(
+        "policy.after".into(),
+        policy_test_event(
+            "policy.after",
+            T::Always(true),
+            vec![],
+            vec![option(
+                "policy.after.a",
+                T::Always(true),
+                vec![E::SetCountryFlag("ok".into())],
+            )],
+            vec![mixed_effect.clone()],
+        ),
+    );
+    let mut decision_clean = simple_decision(
+        "policy_dec_clean",
+        vec![E::If {
+            branches: vec![(
+                T::HasActivePolicy("usable_act".into()),
+                vec![E::SetCountryFlag("safe".into())],
+            )],
+            otherwise: vec![E::SetCountryFlag("else".into())],
+        }],
+    );
+    decision_clean.potential = T::HasActivePolicy("usable_act".into());
+    catalog
+        .decisions
+        .insert(decision_clean.id.clone(), decision_clean);
+    let mut decision_unknown = simple_decision(
+        "policy_dec_unknown",
+        vec![E::If {
+            branches: vec![(
+                T::HasActivePolicy("missing_act".into()),
+                vec![E::AddStability(1)],
+            )],
+            otherwise: vec![],
+        }],
+    );
+    decision_unknown.allow = T::HasActivePolicy("missing_act".into());
+    catalog
+        .decisions
+        .insert(decision_unknown.id.clone(), decision_unknown);
+    let world = policy_trigger_world(catalog.policy_rules.clone(), &[("AAA", "usable_act")]);
+    let world = world.with_script_catalog(catalog);
+
+    let clean = world.script_catalog().audit_event("policy.clean").unwrap();
+    assert!(clean.is_supported(), "{clean:?}");
+    assert!(clean.dispatchable());
+    assert!(clean.trigger_gaps.is_empty());
+    assert_eq!(clean.option_mask(), vec![true]);
+    assert!(world.script_catalog().events["policy.clean"].references_policy_lexeme());
+
+    let unknown_negative = world
+        .script_catalog()
+        .audit_event("policy.unknown_negative")
+        .unwrap();
+    assert!(!unknown_negative.is_supported());
+    assert!(!unknown_negative.dispatchable());
+    assert!(unknown_negative.trigger_gaps.iter().any(|gap| {
+        gap.code == ScriptSupportCode::UnknownTriggerReference
+            && gap.key.as_deref() == Some("missing_act")
+            && gap.detail.as_deref() == Some("unknown_policy:missing_act")
+    }));
+    let eval = Evaluator::new(&world, opening(), None);
+    let negative = &world.script_catalog().events["policy.unknown_negative"].trigger;
+    assert_eq!(
+        eval.eval_tri(&ScopeContext::country("AAA"), negative),
+        TriBool::Unknown
+    );
+    assert!(!eval.eval_bool(&ScopeContext::country("AAA"), negative));
+
+    let hooked = world
+        .script_catalog()
+        .audit_event("policy.hooked_trigger")
+        .unwrap();
+    assert!(!hooked.is_supported());
+    assert!(hooked.trigger_gaps.iter().any(|gap| {
+        gap.code == ScriptSupportCode::UnsupportedTrigger
+            && gap.key.as_deref() == Some("hooked_act")
+            && gap.detail.as_deref() == Some("policy_unsupported:hooked_act")
+    }));
+    assert_eq!(
+        eval.eval_tri(
+            &ScopeContext::country("AAA"),
+            &T::HasActivePolicy("hooked_act".into())
+        ),
+        TriBool::Unknown
+    );
+
+    let options = world
+        .script_catalog()
+        .audit_event("policy.options")
+        .unwrap();
+    assert_eq!(options.option_mask(), vec![false, true]);
+    assert_eq!(options.legal_option_indices(), vec![1]);
+    assert!(options.is_supported());
+    assert!(
+        options.options[0]
+            .trigger_gaps
+            .iter()
+            .any(|gap| gap.code == ScriptSupportCode::UnknownTriggerReference)
+    );
+
+    let mixed = world.script_catalog().audit_event("policy.mixed").unwrap();
+    assert!(!mixed.is_supported());
+    assert!(!mixed.immediate.is_supported());
+    assert!(mixed.immediate.gaps.iter().any(|gap| {
+        gap.code == ScriptSupportCode::UnknownTriggerReference
+            && gap.key.as_deref() == Some("missing_act")
+            && gap
+                .path
+                .contains("events/policy.mixed.immediate[0].if[0].limit")
+    }));
+    assert!(mixed.immediate.gaps.iter().any(|gap| {
+        gap.code == ScriptSupportCode::UnsupportedEffect
+            && gap.key.as_deref() == Some("external_policy_switch")
+            && gap
+                .path
+                .contains("events/policy.mixed.immediate[0].if[0].body[1]")
+    }));
+    assert!(mixed.immediate.gaps.iter().any(|gap| {
+        gap.code == ScriptSupportCode::UnsupportedEffect
+            && gap.key.as_deref() == Some("no_safe_executor")
+            && gap
+                .path
+                .contains("events/policy.mixed.immediate[0].else[0]")
+    }));
+    let independent = world
+        .script_catalog()
+        .audit_effects(std::slice::from_ref(&mixed_effect));
+    assert!(!independent.is_supported());
+    assert!(independent.gaps.iter().any(|gap| {
+        gap.code == ScriptSupportCode::UnsupportedEffect
+            && gap.key.as_deref() == Some("external_policy_switch")
+    }));
+    assert!(mixed_effect.references_policy_lexeme());
+    assert!(!E::SetCountryFlag("plain".into()).references_policy_lexeme());
+
+    let delayed_source = world
+        .script_catalog()
+        .audit_event("policy.delayed_source")
+        .unwrap();
+    assert!(!delayed_source.is_supported());
+    assert!(
+        delayed_source
+            .immediate
+            .scheduled_events
+            .contains("policy.delayed_target")
+    );
+    assert!(delayed_source.immediate.gaps.iter().any(|gap| {
+        gap.code == ScriptSupportCode::UnsupportedTrigger
+            && gap.key.as_deref() == Some("hooked_act")
+            && gap.section == ScriptSection::NestedEvent
+            && gap.path.contains(
+                "events/policy.delayed_source.immediate[0].event[policy.delayed_target].trigger",
+            )
+    }));
+
+    let after = world.script_catalog().audit_event("policy.after").unwrap();
+    assert!(!after.is_supported());
+    assert!(!after.after.is_supported());
+    assert_eq!(after.option_mask(), vec![false]);
+    assert!(after.after.gaps.iter().any(|gap| {
+        gap.code == ScriptSupportCode::UnsupportedEffect
+            && gap.key.as_deref() == Some("no_safe_executor")
+    }));
+
+    let decision_clean = world
+        .script_catalog()
+        .audit_decision("policy_dec_clean")
+        .unwrap();
+    assert!(decision_clean.is_supported());
+    assert!(world.script_catalog().decisions["policy_dec_clean"].references_policy_lexeme());
+    let decision_unknown = world
+        .script_catalog()
+        .audit_decision("policy_dec_unknown")
+        .unwrap();
+    assert!(!decision_unknown.is_supported());
+    assert!(decision_unknown.allow_gaps.iter().any(|gap| {
+        gap.code == ScriptSupportCode::UnknownTriggerReference
+            && gap.key.as_deref() == Some("missing_act")
+    }));
+    assert!(decision_unknown.effect.gaps.iter().any(|gap| {
+        gap.code == ScriptSupportCode::UnknownTriggerReference
+            && gap
+                .path
+                .contains("decisions/policy_dec_unknown.effect[0].if[0].limit")
+    }));
+    let status = |tag: &str, id: &str| {
+        Evaluator::new(&world, opening(), None)
+            .decision_status(tag, &world.script_catalog().decisions[id])
+    };
+    assert_eq!(status("AAA", "policy_dec_clean"), (true, true));
+    assert_eq!(status("BBB", "policy_dec_clean"), (false, false));
+    assert_eq!(status("AAA", "policy_dec_unknown"), (true, false));
+}
+
+#[test]
+fn government_mechanics_support_audits_policy_triggers_and_companion_writes() {
+    use augustus_core::SupportGapCode;
+    let mut clean_mech = script_mechanic("policy_clean_mech", vec![script_mechanic_power("p", 10)]);
+    clean_mech.available = T::HasActivePolicy("usable_act".into());
+    let mut unknown_mech =
+        script_mechanic("policy_unknown_mech", vec![script_mechanic_power("p", 10)]);
+    unknown_mech.available = T::HasActivePolicy("missing_act".into());
+    let mut hooked_mech =
+        script_mechanic("policy_hooked_mech", vec![script_mechanic_power("p", 10)]);
+    hooked_mech.available = T::HasActivePolicy("hooked_act".into());
+    let mut clean_mech_with_actions = clean_mech.clone();
+    clean_mech_with_actions.id = "policy_clean_actions_mech".into();
+    clean_mech_with_actions.interactions = vec![
+        augustus_core::MechanicInteraction {
+            id: "unknown_ref".into(),
+            cost_type: None,
+            cost: None,
+            cooldown_years: Some(0),
+            cooldown_token: None,
+            cooldown_desc: None,
+            trigger: T::HasActivePolicy("missing_act".into()),
+            effect: vec![E::SetCountryFlag("blocked".into())],
+            ai_chance: None,
+            ai_empty: true,
+            gui: None,
+            icon: None,
+            center: None,
+            unsupported_keys: Vec::new(),
+        },
+        augustus_core::MechanicInteraction {
+            id: "mixed_effect".into(),
+            cost_type: None,
+            cost: None,
+            cooldown_years: Some(0),
+            cooldown_token: None,
+            cooldown_desc: None,
+            trigger: T::Always(true),
+            effect: vec![E::If {
+                branches: vec![(
+                    T::HasActivePolicy("missing_act".into()),
+                    vec![E::SetCountryFlag("x".into())],
+                )],
+                otherwise: vec![E::UnsupportedNamed("external_policy_switch".into())],
+            }],
+            ai_chance: None,
+            ai_empty: true,
+            gui: None,
+            icon: None,
+            center: None,
+            unsupported_keys: Vec::new(),
+        },
+    ];
+    let world = script_mechanics_world(
+        vec![
+            clean_mech,
+            unknown_mech,
+            hooked_mech,
+            clean_mech_with_actions,
+        ],
+        vec![(1, autonomy_province("AAA", 0, true))],
+        |catalog, _| {
+            catalog.policy_rules = policy_trigger_rules();
+        },
+    );
+    let catalog = world.script_catalog();
+    assert!(catalog.mechanic_support("policy_clean_mech").supported);
+    let unknown = catalog.mechanic_support("policy_unknown_mech");
+    assert!(!unknown.supported);
+    assert!(unknown.gaps.iter().any(|gap| {
+        gap.code == SupportGapCode::UnknownReference
+            && gap.detail.as_deref() == Some("unknown_policy:missing_act")
+    }));
+    let hooked = catalog.mechanic_support("policy_hooked_mech");
+    assert!(!hooked.supported);
+    assert!(hooked.gaps.iter().any(|gap| {
+        gap.code == SupportGapCode::UnsupportedTrigger
+            && gap.detail.as_deref() == Some("policy_unsupported:hooked_act")
+    }));
+    let unknown_ref = catalog.interaction_support("policy_clean_actions_mech", "unknown_ref");
+    assert!(!unknown_ref.supported);
+    assert!(unknown_ref.gaps.iter().any(|gap| {
+        gap.code == SupportGapCode::UnknownReference
+            && gap.detail.as_deref() == Some("unknown_policy:missing_act")
+    }));
+    let mixed = catalog.interaction_support("policy_clean_actions_mech", "mixed_effect");
+    assert!(!mixed.supported);
+    assert!(mixed.gaps.iter().any(|gap| {
+        gap.code == SupportGapCode::UnknownReference
+            && gap.detail.as_deref() == Some("unknown_policy:missing_act")
+    }));
+    assert!(mixed.gaps.iter().any(|gap| {
+        gap.code == SupportGapCode::UnsupportedEffect
+            && gap.detail.as_deref() == Some("external_policy_switch")
+    }));
+    let rules = world.government_rules();
+    let mixed_tree = [E::If {
+        branches: vec![(T::Unsupported, vec![E::SetCountryFlag("never".into())])],
+        otherwise: vec![E::UnsupportedNamed("external_policy_switch".into())],
+    }];
+    assert_eq!(
+        rules.effect_support_issues(&mixed_tree),
+        vec![
+            "unsupported_trigger".to_owned(),
+            "external_policy_switch".to_owned()
+        ]
+    );
+    assert_eq!(
+        rules.effect_support_issue(&mixed_tree),
+        Some("unsupported_trigger".into())
+    );
+    let policy_condition = [E::If {
+        branches: vec![(
+            T::HasActivePolicy("usable_act".into()),
+            vec![E::SetCountryFlag("ok".into())],
+        )],
+        otherwise: vec![],
+    }];
+    assert!(rules.effect_support_issues(&policy_condition).is_empty());
+    assert!(!rules.effects_require_policy_gate_recheck(&policy_condition));
+    let government_change = [
+        E::SetCountryFlag("lead".into()),
+        E::ChangeGovernment("republic".into()),
+    ];
+    assert!(rules.effects_require_policy_gate_recheck(&government_change));
+    let reform_change = [E::AddGovernmentReform("alpha_reform".into())];
+    assert!(rules.effects_require_policy_gate_recheck(&reform_change));
+}
+
+#[test]
+fn policy_pulse_plan_evaluates_per_owner_and_rejects_province_scope() {
+    use augustus_core::EventKind as Kind;
+    let mut catalog = ScriptCatalog {
+        policy_rules: policy_trigger_rules(),
+        ..Default::default()
+    };
+    let pulse = |id: &str, trigger: T, flag: &str| EventDef {
+        id: id.into(),
+        kind: ScopeKind::Province,
+        title_key: format!("{id}_t"),
+        desc_key: format!("{id}_d"),
+        picture_key: None,
+        trigger,
+        mtth: Some(MtthSpec {
+            base_days_milli: 1,
+            modifiers: Vec::new(),
+        }),
+        is_triggered_only: false,
+        fire_only_once: false,
+        hidden: true,
+        immediate: vec![E::SetProvinceFlag(flag.into())],
+        options: Vec::new(),
+        after: Vec::new(),
+    };
+    catalog.events.insert(
+        "pulse.owner_policy".into(),
+        pulse(
+            "pulse.owner_policy",
+            T::Scope(
+                ScopeRef::Owner,
+                Box::new(T::HasActivePolicy("usable_act".into())),
+            ),
+            "owner_policy_hit",
+        ),
+    );
+    catalog.events.insert(
+        "pulse.province_policy".into(),
+        pulse(
+            "pulse.province_policy",
+            T::HasActivePolicy("usable_act".into()),
+            "province_policy_hit",
+        ),
+    );
+    let mut world = policy_trigger_world(catalog.policy_rules.clone(), &[("AAA", "usable_act")]);
+    world = world.with_script_catalog(catalog);
+    let mut simulation = Simulation::new(opening());
+    let mut sink = EventSink::for_commit();
+    simulation.advance_days_with_events(&mut world, 21, None, Some(&mut sink));
+    let fired: Vec<_> = sink
+        .drain()
+        .filter_map(|event| match event.kind {
+            Kind::ScriptEventFired {
+                event_id, province, ..
+            } if event_id == "pulse.owner_policy" => Some(province),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fired, vec![Some(2)]);
+    assert!(
+        world
+            .script_state()
+            .province_flags
+            .get(&2)
+            .is_some_and(|flags| flags.contains("owner_policy_hit"))
+    );
+    assert!(
+        !world
+            .script_state()
+            .province_flags
+            .get(&1)
+            .is_some_and(|flags| flags.contains("owner_policy_hit"))
+    );
+    assert!(
+        !world
+            .script_state()
+            .province_flags
+            .values()
+            .any(|flags| flags.contains("province_policy_hit"))
+    );
+}
+
+fn policy_script_event(
+    id: &str,
+    trigger: T,
+    immediate: Vec<E>,
+    options: Vec<EventOptionDef>,
+    after: Vec<E>,
+    hidden: bool,
+) -> EventDef {
+    let mut event = policy_test_event(id, trigger, immediate, options, after);
+    event.hidden = hidden;
+    event
+}
+
+fn policy_script_option(id: &str, trigger: T, effect: Vec<E>) -> EventOptionDef {
+    EventOptionDef {
+        label_key: format!("{id}.label"),
+        trigger,
+        ai_chance: WeightSpec::default(),
+        effect,
+    }
+}
+
+fn policy_script_decision(id: &str, potential: T, allow: T, effect: Vec<E>) -> DecisionDef {
+    let mut decision = simple_decision(id, effect);
+    decision.potential = potential;
+    decision.allow = allow;
+    decision
+}
+
+#[test]
+fn policy_event_preflight_rolls_back_whole_item_and_delayed_target_rechecks() {
+    use augustus_core::PolicyChangeReason;
+    use augustus_core::debug::DebugOutcome;
+    use augustus_core::script::ScriptSupportCode;
+
+    let started = GameDate::new(1430, 1, 1).unwrap();
+    let mixed = policy_script_event(
+        "ev.policy_mixed",
+        T::Always(true),
+        vec![
+            E::SetCountryFlag("mixed_lead".into()),
+            E::If {
+                branches: vec![(
+                    T::HasActivePolicy("usable_act".into()),
+                    vec![
+                        E::SetCountryFlag("mixed_benefit".into()),
+                        E::UnsupportedNamed("external_policy_switch".into()),
+                    ],
+                )],
+                otherwise: vec![E::SetCountryFlag("mixed_else".into())],
+            },
+            E::SetCountryFlag("mixed_tail".into()),
+        ],
+        Vec::new(),
+        Vec::new(),
+        false,
+    );
+    let hidden = policy_script_event(
+        "ev.policy_hidden",
+        T::Always(true),
+        Vec::new(),
+        vec![policy_script_option(
+            "ev.policy_hidden.a",
+            T::Always(true),
+            vec![E::If {
+                branches: vec![(
+                    T::HasActivePolicy("usable_act".into()),
+                    vec![
+                        E::SetCountryFlag("hidden_benefit".into()),
+                        E::UnsupportedNamed("external_policy_switch".into()),
+                    ],
+                )],
+                otherwise: Vec::new(),
+            }],
+        )],
+        Vec::new(),
+        true,
+    );
+    let delayed_source = policy_script_event(
+        "ev.policy_delayed_source",
+        T::Always(true),
+        vec![E::ScheduleEvent {
+            kind: ScopeKind::Country,
+            id: "ev.policy_delayed_target".into(),
+            days: 1,
+            random: 0,
+        }],
+        Vec::new(),
+        Vec::new(),
+        false,
+    );
+    let delayed_target = policy_script_event(
+        "ev.policy_delayed_target",
+        T::Always(true),
+        vec![E::If {
+            branches: vec![(
+                T::HasActivePolicy("usable_act".into()),
+                vec![E::SetCountryFlag("delayed_true".into())],
+            )],
+            otherwise: vec![E::SetCountryFlag("delayed_false".into())],
+        }],
+        Vec::new(),
+        Vec::new(),
+        false,
+    );
+    let unknown_source = policy_script_event(
+        "ev.policy_unknown_source",
+        T::Always(true),
+        vec![E::ScheduleEvent {
+            kind: ScopeKind::Country,
+            id: "ev.policy_unknown_target".into(),
+            days: 1,
+            random: 0,
+        }],
+        Vec::new(),
+        Vec::new(),
+        false,
+    );
+    let unknown_target = policy_script_event(
+        "ev.policy_unknown_target",
+        T::Not(Box::new(T::HasActivePolicy("missing_act".into()))),
+        vec![E::SetCountryFlag("unknown_target_fired".into())],
+        Vec::new(),
+        Vec::new(),
+        false,
+    );
+    let delayed_gate_source = policy_script_event(
+        "ev.policy_delayed_gate_source",
+        T::Always(true),
+        vec![E::ScheduleEvent {
+            kind: ScopeKind::Country,
+            id: "ev.policy_delayed_gate_target".into(),
+            days: 1,
+            random: 0,
+        }],
+        Vec::new(),
+        Vec::new(),
+        false,
+    );
+    let delayed_gate_target = policy_script_event(
+        "ev.policy_delayed_gate_target",
+        T::HasActivePolicy("usable_act".into()),
+        vec![E::SetCountryFlag("delayed_gate_hit".into())],
+        Vec::new(),
+        Vec::new(),
+        false,
+    );
+    let world = policy_script_world(
+        policy_trigger_rules(),
+        &[("AAA", "usable_act")],
+        started,
+        900,
+        vec![
+            mixed,
+            hidden,
+            delayed_source,
+            delayed_target,
+            unknown_source,
+            unknown_target,
+            delayed_gate_source,
+            delayed_gate_target,
+        ],
+        Vec::new(),
+    );
+    let mut world = world;
+    let mut simulation = Simulation::new(opening());
+    let flag = |world: &World, name: &str| {
+        world
+            .script_state()
+            .country_flags
+            .get("AAA")
+            .is_some_and(|flags| flags.contains(name))
+    };
+
+    let mixed_audit = world
+        .script_catalog()
+        .audit_event("ev.policy_mixed")
+        .unwrap();
+    assert!(!mixed_audit.immediate.is_supported());
+    assert!(mixed_audit.immediate.gaps.iter().any(|gap| {
+        gap.code == ScriptSupportCode::UnsupportedEffect
+            && gap.key.as_deref() == Some("external_policy_switch")
+    }));
+    let hidden_audit = world
+        .script_catalog()
+        .audit_event("ev.policy_hidden")
+        .unwrap();
+    assert!(!hidden_audit.has_executable_option());
+
+    assert!(debug_event(&mut world, &mut simulation, "ev.policy_mixed", "AAA").is_err());
+    assert!(!flag(&world, "mixed_lead"));
+    assert!(!flag(&world, "mixed_benefit"));
+    assert!(!flag(&world, "mixed_else"));
+    assert!(!flag(&world, "mixed_tail"));
+    assert!(world.script_state().pending_events.is_empty());
+
+    assert!(debug_event(&mut world, &mut simulation, "ev.policy_hidden", "AAA").is_err());
+    assert!(!flag(&world, "hidden_benefit"));
+    assert!(world.script_state().pending_events.is_empty());
+
+    assert!(matches!(
+        debug_event(
+            &mut world,
+            &mut simulation,
+            "ev.policy_delayed_source",
+            "AAA"
+        ),
+        Ok(DebugOutcome::Applied)
+    ));
+    assert!(matches!(
+        debug_event(
+            &mut world,
+            &mut simulation,
+            "ev.policy_unknown_source",
+            "AAA"
+        ),
+        Ok(DebugOutcome::Applied)
+    ));
+    assert!(matches!(
+        debug_event(
+            &mut world,
+            &mut simulation,
+            "ev.policy_delayed_gate_source",
+            "AAA"
+        ),
+        Ok(DebugOutcome::Applied)
+    ));
+    assert_eq!(world.script_state().scheduled_events.len(), 3);
+
+    let mut sink = EventSink::for_commit();
+    let quote = world.quote_policy("AAA", "usable_act", false, opening(), None);
+    assert!(quote.available, "{quote:?}");
+    let expected = quote.expected.clone().expect("deactivation expectation");
+    world
+        .execute_with_events(
+            Command::SetPolicy {
+                country: "AAA".into(),
+                policy_id: "usable_act".into(),
+                active: false,
+                expected,
+            },
+            opening(),
+            Some(&mut sink),
+        )
+        .unwrap();
+    let events: Vec<_> = sink.drain().collect();
+    assert!(events.iter().any(|event| matches!(
+        &event.kind,
+        EventKind::PolicyChanged {
+            country,
+            policy_id,
+            active: false,
+            reason: PolicyChangeReason::Manual,
+        } if country == "AAA" && policy_id == "usable_act"
+    )));
+
+    let mut day_sink = EventSink::for_commit();
+    simulation.advance_days_with_events(&mut world, 1, Some("AAA"), Some(&mut day_sink));
+    assert!(world.script_state().scheduled_events.is_empty());
+    assert!(world.script_state().pending_events.is_empty());
+    assert!(flag(&world, "delayed_false"));
+    assert!(!flag(&world, "delayed_true"));
+    assert!(!flag(&world, "delayed_gate_hit"));
+    assert!(!flag(&world, "unknown_target_fired"));
+    let next_day = opening().checked_add_days(1).unwrap();
+    assert!(world.government_diagnostics().iter().any(|diagnostic| {
+        diagnostic.tag == "AAA"
+            && diagnostic.date == next_day
+            && diagnostic.code == "policy.unknown"
+            && diagnostic.message.contains("ev.policy_unknown_target")
+    }));
+}
+
+#[test]
+fn policy_decision_preflight_rolls_back_and_closes_when_policy_gate_fails() {
+    use augustus_core::PolicyChangeReason;
+
+    let started = GameDate::new(1430, 1, 1).unwrap();
+    let decisions = vec![
+        policy_script_decision(
+            "dec.policy_mixed",
+            T::Always(true),
+            T::HasActivePolicy("usable_act".into()),
+            vec![
+                E::SetCountryFlag("dec_lead".into()),
+                E::AddStability(1),
+                E::UnsupportedNamed("external_policy_switch".into()),
+            ],
+        ),
+        policy_script_decision(
+            "dec.policy_wrong_scope",
+            T::Always(true),
+            T::Always(true),
+            vec![
+                E::SetCountryFlag("scope_lead".into()),
+                E::Scope(
+                    ScopeRef::ProvinceId(1),
+                    vec![E::If {
+                        branches: vec![(
+                            T::HasActivePolicy("usable_act".into()),
+                            vec![E::SetCountryFlag("scope_true".into())],
+                        )],
+                        otherwise: vec![E::SetCountryFlag("scope_else".into())],
+                    }],
+                ),
+            ],
+        ),
+        policy_script_decision(
+            "dec.policy_unknown_branch",
+            T::Always(true),
+            T::Always(true),
+            vec![
+                E::SetCountryFlag("unknown_lead".into()),
+                E::If {
+                    branches: vec![(
+                        T::Not(Box::new(T::HasActivePolicy("missing_act".into()))),
+                        vec![E::SetCountryFlag("unknown_benefit".into())],
+                    )],
+                    otherwise: vec![E::SetCountryFlag("unknown_else".into())],
+                },
+            ],
+        ),
+        policy_script_decision(
+            "dec.policy_clean",
+            T::HasActivePolicy("usable_act".into()),
+            T::HasActivePolicy("usable_act".into()),
+            vec![
+                E::SetCountryFlag("clean_hit".into()),
+                E::If {
+                    branches: vec![(
+                        T::HasActivePolicy("usable_act".into()),
+                        vec![E::SetCountryFlag("clean_true".into())],
+                    )],
+                    otherwise: vec![E::SetCountryFlag("clean_else".into())],
+                },
+            ],
+        ),
+        policy_script_decision(
+            "dec.rng_probe",
+            T::Always(true),
+            T::Always(true),
+            vec![E::Random {
+                chance_milli: 500,
+                body: vec![E::SetCountryFlag("rng_probe_hit".into())],
+            }],
+        ),
+    ];
+    let mut world = policy_script_world(
+        policy_trigger_rules(),
+        &[("AAA", "usable_act")],
+        started,
+        900,
+        Vec::new(),
+        decisions,
+    );
+    let flag = |world: &World, name: &str| {
+        world
+            .script_state()
+            .country_flags
+            .get("AAA")
+            .is_some_and(|flags| flags.contains(name))
+    };
+    let stability = world.country("AAA").unwrap().stability;
+    let revision_before = world.change_log().revision;
+    let diagnostics_before = world.government_diagnostics().len();
+    let control = world.clone();
+
+    let mut sink = EventSink::for_commit();
+    let mixed = world
+        .execute_with_events(
+            Command::EnactDecision {
+                country: "AAA".into(),
+                decision_id: "dec.policy_mixed".into(),
+            },
+            opening(),
+            Some(&mut sink),
+        )
+        .unwrap_err();
+    assert_eq!(mixed.error_code(), "policy.unsupported");
+    assert!(sink.drain().next().is_none());
+    assert!(!flag(&world, "dec_lead"));
+    assert_eq!(world.country("AAA").unwrap().stability, stability);
+    assert!(
+        world
+            .script_state()
+            .enacted_decisions
+            .get("AAA")
+            .is_none_or(|ids| !ids.contains("dec.policy_mixed"))
+    );
+    let mixed_status = Evaluator::new(&world, opening(), None)
+        .decision_status("AAA", &world.script_catalog().decisions["dec.policy_mixed"]);
+    assert_eq!(mixed_status, (true, false));
+
+    let scope = world
+        .execute(
+            Command::EnactDecision {
+                country: "AAA".into(),
+                decision_id: "dec.policy_wrong_scope".into(),
+            },
+            opening(),
+        )
+        .unwrap_err();
+    assert_eq!(scope.error_code(), "policy.unknown");
+    assert!(!flag(&world, "scope_lead"));
+    assert!(!flag(&world, "scope_true"));
+    assert!(!flag(&world, "scope_else"));
+
+    let unknown = world
+        .execute(
+            Command::EnactDecision {
+                country: "AAA".into(),
+                decision_id: "dec.policy_unknown_branch".into(),
+            },
+            opening(),
+        )
+        .unwrap_err();
+    assert_eq!(unknown.error_code(), "policy.unknown");
+    assert!(!flag(&world, "unknown_lead"));
+    assert!(!flag(&world, "unknown_benefit"));
+    assert!(!flag(&world, "unknown_else"));
+    assert_eq!(world.change_log().revision, revision_before);
+    assert_eq!(world.government_diagnostics().len(), diagnostics_before);
+    let mut control = control;
+    world
+        .execute(
+            Command::EnactDecision {
+                country: "AAA".into(),
+                decision_id: "dec.rng_probe".into(),
+            },
+            opening(),
+        )
+        .unwrap();
+    control
+        .execute(
+            Command::EnactDecision {
+                country: "AAA".into(),
+                decision_id: "dec.rng_probe".into(),
+            },
+            opening(),
+        )
+        .unwrap();
+    assert_eq!(
+        flag(&world, "rng_probe_hit"),
+        flag(&control, "rng_probe_hit")
+    );
+
+    assert_eq!(
+        Evaluator::new(&world, opening(), None)
+            .decision_status("AAA", &world.script_catalog().decisions["dec.policy_clean"],),
+        (true, true)
+    );
+    world
+        .execute(
+            Command::EnactDecision {
+                country: "AAA".into(),
+                decision_id: "dec.policy_clean".into(),
+            },
+            opening(),
+        )
+        .unwrap();
+    assert!(flag(&world, "clean_hit"));
+    assert!(flag(&world, "clean_true"));
+    assert!(!flag(&world, "clean_else"));
+
+    let mut sink = EventSink::for_commit();
+    let quote = world.quote_policy("AAA", "usable_act", false, opening(), None);
+    let expected = quote.expected.clone().expect("deactivation expectation");
+    world
+        .execute_with_events(
+            Command::SetPolicy {
+                country: "AAA".into(),
+                policy_id: "usable_act".into(),
+                active: false,
+                expected,
+            },
+            opening(),
+            Some(&mut sink),
+        )
+        .unwrap();
+    assert!(sink.drain().any(|event| matches!(
+        event.kind,
+        EventKind::PolicyChanged {
+            ref country,
+            ref policy_id,
+            active: false,
+            reason: PolicyChangeReason::Manual,
+        } if country == "AAA" && policy_id == "usable_act"
+    )));
+    assert_eq!(
+        Evaluator::new(&world, opening(), None)
+            .decision_status("AAA", &world.script_catalog().decisions["dec.policy_clean"],),
+        (false, false)
+    );
+    let closed = world
+        .execute(
+            Command::EnactDecision {
+                country: "AAA".into(),
+                decision_id: "dec.policy_clean".into(),
+            },
+            opening(),
+        )
+        .unwrap_err();
+    assert_eq!(closed.error_code(), "script.unavailable");
+    let enacted = &world.script_state().enacted_decisions["AAA"];
+    assert_eq!(enacted.len(), 2);
+    assert!(enacted.contains("dec.policy_clean"));
+    assert!(enacted.contains("dec.rng_probe"));
+}
+
+#[test]
+fn policy_pending_event_revalidates_options_after_restore_and_policy_change() {
+    use augustus_core::debug::DebugOutcome;
+
+    let started = GameDate::new(1430, 1, 1).unwrap();
+    let event = policy_script_event(
+        "ev.policy_pending",
+        T::Always(true),
+        vec![E::SetCountryFlag("pending_fired".into())],
+        vec![
+            policy_script_option(
+                "ev.policy_pending.usable",
+                T::HasActivePolicy("usable_act".into()),
+                vec![E::SetCountryFlag("option_usable".into())],
+            ),
+            policy_script_option(
+                "ev.policy_pending.branch",
+                T::Always(true),
+                vec![E::If {
+                    branches: vec![(
+                        T::HasActivePolicy("usable_act".into()),
+                        vec![E::SetCountryFlag("effect_true".into())],
+                    )],
+                    otherwise: vec![E::SetCountryFlag("effect_false".into())],
+                }],
+            ),
+            policy_script_option(
+                "ev.policy_pending.blocked",
+                T::Always(true),
+                vec![
+                    E::SetCountryFlag("blocked_option".into()),
+                    E::If {
+                        branches: vec![(
+                            T::HasActivePolicy("usable_act".into()),
+                            vec![E::UnsupportedNamed("external_policy_switch".into())],
+                        )],
+                        otherwise: Vec::new(),
+                    },
+                ],
+            ),
+        ],
+        vec![E::If {
+            branches: vec![(
+                T::HasActivePolicy("usable_act".into()),
+                vec![E::SetCountryFlag("after_true".into())],
+            )],
+            otherwise: vec![E::SetCountryFlag("after_false".into())],
+        }],
+        false,
+    );
+    let world = policy_script_world(
+        policy_trigger_rules(),
+        &[("AAA", "usable_act")],
+        started,
+        900,
+        vec![event],
+        Vec::new(),
+    );
+    let mut world = world;
+    let mut simulation = Simulation::new(opening());
+    let flag = |world: &World, name: &str| {
+        world
+            .script_state()
+            .country_flags
+            .get("AAA")
+            .is_some_and(|flags| flags.contains(name))
+    };
+    assert!(matches!(
+        debug_event(&mut world, &mut simulation, "ev.policy_pending", "AAA"),
+        Ok(DebugOutcome::Applied)
+    ));
+    assert!(flag(&world, "pending_fired"));
+    assert_eq!(world.script_state().pending_events.len(), 1);
+    let pending = world.script_state().pending_events[0].clone();
+    let legal = Evaluator::new(&world, opening(), None).legal_options(&pending);
+    assert_eq!(legal, vec![0, 1]);
+
+    let mut restored = policy_restore_world(&world, opening());
+    assert_eq!(restored.script_state().pending_events.len(), 1);
+    let pending = restored.script_state().pending_events[0].clone();
+    assert_eq!(
+        pending.instance_id,
+        world.script_state().pending_events[0].instance_id
+    );
+    assert_eq!(
+        Evaluator::new(&restored, opening(), None).legal_options(&pending),
+        vec![0, 1]
+    );
+
+    let mut sink = EventSink::for_commit();
+    let quote = restored.quote_policy("AAA", "usable_act", false, opening(), None);
+    let expected = quote.expected.clone().expect("deactivation expectation");
+    restored
+        .execute_with_events(
+            Command::SetPolicy {
+                country: "AAA".into(),
+                policy_id: "usable_act".into(),
+                active: false,
+                expected,
+            },
+            opening(),
+            Some(&mut sink),
+        )
+        .unwrap();
+    assert!(sink.drain().any(|event| matches!(
+        event.kind,
+        EventKind::PolicyChanged {
+            active: false,
+            reason: augustus_core::PolicyChangeReason::Manual,
+            ..
+        }
+    )));
+    assert_eq!(
+        Evaluator::new(&restored, opening(), None).legal_options(&pending),
+        vec![1]
+    );
+    let stale = restored
+        .execute(
+            Command::ResolveEventOption {
+                country: "AAA".into(),
+                instance_id: pending.instance_id,
+                option_index: 0,
+            },
+            opening(),
+        )
+        .unwrap_err();
+    assert_eq!(stale.error_code(), "script.invalid_option");
+    assert_eq!(restored.script_state().pending_events.len(), 1);
+    let blocked_option = restored
+        .execute(
+            Command::ResolveEventOption {
+                country: "AAA".into(),
+                instance_id: pending.instance_id,
+                option_index: 2,
+            },
+            opening(),
+        )
+        .unwrap_err();
+    assert_eq!(blocked_option.error_code(), "script.invalid_option");
+    assert_eq!(restored.script_state().pending_events.len(), 1);
+
+    restored
+        .execute(
+            Command::ResolveEventOption {
+                country: "AAA".into(),
+                instance_id: pending.instance_id,
+                option_index: 1,
+            },
+            opening(),
+        )
+        .unwrap();
+    assert!(restored.script_state().pending_events.is_empty());
+    assert!(flag(&restored, "effect_false"));
+    assert!(flag(&restored, "after_false"));
+    assert!(!flag(&restored, "effect_true"));
+    assert!(!flag(&restored, "after_true"));
+    assert!(!flag(&restored, "option_usable"));
+    assert!(!flag(&restored, "blocked_option"));
+}
+
+#[test]
+fn policy_government_interaction_preflight_rejects_unknown_scope_without_payment() {
+    let mut mechanic = script_mechanic("policy_runtime_mech", vec![script_mechanic_power("p", 10)]);
+    mechanic.available = T::Always(true);
+    mechanic.interactions = vec![
+        augustus_core::MechanicInteraction {
+            id: "bad_scope".into(),
+            cost_type: None,
+            cost: None,
+            cooldown_years: Some(0),
+            cooldown_token: None,
+            cooldown_desc: None,
+            trigger: T::Always(true),
+            effect: vec![
+                E::SetCountryFlag("interaction_bad".into()),
+                E::Scope(
+                    ScopeRef::ProvinceId(1),
+                    vec![E::If {
+                        branches: vec![(
+                            T::HasActivePolicy("usable_act".into()),
+                            vec![E::SetCountryFlag("interaction_true".into())],
+                        )],
+                        otherwise: vec![E::SetCountryFlag("interaction_else".into())],
+                    }],
+                ),
+            ],
+            ai_chance: None,
+            ai_empty: true,
+            gui: None,
+            icon: None,
+            center: None,
+            unsupported_keys: Vec::new(),
+        },
+        augustus_core::MechanicInteraction {
+            id: "good_effect".into(),
+            cost_type: None,
+            cost: None,
+            cooldown_years: Some(0),
+            cooldown_token: None,
+            cooldown_desc: None,
+            trigger: T::Always(true),
+            effect: vec![
+                E::SetCountryFlag("interaction_good".into()),
+                E::If {
+                    branches: vec![(
+                        T::HasActivePolicy("usable_act".into()),
+                        vec![E::SetCountryFlag("interaction_good_true".into())],
+                    )],
+                    otherwise: Vec::new(),
+                },
+            ],
+            ai_chance: None,
+            ai_empty: true,
+            gui: None,
+            icon: None,
+            center: None,
+            unsupported_keys: Vec::new(),
+        },
+    ];
+    let mut world = script_mechanics_world(
+        vec![mechanic],
+        vec![(1, autonomy_province("AAA", 0, true))],
+        |catalog, _| {
+            catalog.policy_rules = policy_trigger_rules();
+        },
+    )
+    .with_government_history(BTreeMap::from([(
+        "AAA".into(),
+        GovernmentHistory {
+            ever: std::collections::BTreeSet::from(["base_mech".into()]),
+            unlocked: Default::default(),
+            opened: Default::default(),
+            remainder: 0,
+        },
+    )]));
+    let flag = |world: &World, name: &str| {
+        world
+            .script_state()
+            .country_flags
+            .get("AAA")
+            .is_some_and(|flags| flags.contains(name))
+    };
+    let bad_quote = world
+        .quote_government_interaction("AAA", "policy_runtime_mech", "bad_scope", opening(), None)
+        .unwrap();
+    assert!(bad_quote.supported && bad_quote.available, "{bad_quote:?}");
+    let mut sink = EventSink::for_commit();
+    let error = world
+        .execute_with_events(
+            Command::UseGovernmentInteraction {
+                country: "AAA".into(),
+                mechanic_id: "policy_runtime_mech".into(),
+                interaction_id: "bad_scope".into(),
+                expected: bad_quote.expected.unwrap(),
+            },
+            opening(),
+            Some(&mut sink),
+        )
+        .unwrap_err();
+    assert_eq!(error.error_code(), "policy.unknown");
+    assert!(sink.drain().next().is_none());
+    assert!(!flag(&world, "interaction_bad"));
+    assert!(!flag(&world, "interaction_true"));
+    assert!(!flag(&world, "interaction_else"));
+    let state = world.government_mechanics("AAA").unwrap();
+    assert!(state.cooldowns.is_empty());
+    assert_eq!(state.interaction_serial, 0);
+
+    let good_quote = world
+        .quote_government_interaction("AAA", "policy_runtime_mech", "good_effect", opening(), None)
+        .unwrap();
+    assert!(
+        good_quote.supported && good_quote.available,
+        "{good_quote:?}"
+    );
+    world
+        .execute(
+            Command::UseGovernmentInteraction {
+                country: "AAA".into(),
+                mechanic_id: "policy_runtime_mech".into(),
+                interaction_id: "good_effect".into(),
+                expected: good_quote.expected.unwrap(),
+            },
+            opening(),
+        )
+        .unwrap();
+    assert!(flag(&world, "interaction_good"));
+    assert!(!flag(&world, "interaction_good_true"));
+    assert_eq!(
+        world
+            .government_mechanics("AAA")
+            .unwrap()
+            .interaction_serial,
+        1
+    );
+}
+
+#[test]
+fn policy_mission_and_custom_gui_preflight_revalidates_and_rolls_back() {
+    use augustus_core::script::{CustomGuiDef, ScopeKind};
+    use augustus_core::{MissionCatalog, MissionDef, MissionSeriesDef};
+
+    let started = GameDate::new(1430, 1, 1).unwrap();
+    let world = policy_script_world(
+        policy_trigger_rules(),
+        &[("AAA", "usable_act")],
+        started,
+        900,
+        Vec::new(),
+        Vec::new(),
+    );
+    let mut catalog = world.script_catalog().clone();
+    let gui = |name: &str, enabled: T, effect: Vec<E>| CustomGuiDef {
+        frames: Vec::new(),
+        widget_name: name.into(),
+        kind: ScopeKind::Country,
+        label_key: None,
+        hint_key: None,
+        picture_key: None,
+        visible: T::Always(true),
+        enabled,
+        effect,
+    };
+    catalog.custom_guis.insert(
+        "gui_policy_clean".into(),
+        gui(
+            "gui_policy_clean",
+            T::HasActivePolicy("usable_act".into()),
+            vec![E::SetCountryFlag("gui_clean_hit".into())],
+        ),
+    );
+    catalog.custom_guis.insert(
+        "gui_policy_mixed".into(),
+        gui(
+            "gui_policy_mixed",
+            T::Always(true),
+            vec![
+                E::SetCountryFlag("gui_mixed_lead".into()),
+                E::If {
+                    branches: vec![(
+                        T::HasActivePolicy("usable_act".into()),
+                        vec![E::UnsupportedNamed("external_policy_switch".into())],
+                    )],
+                    otherwise: Vec::new(),
+                },
+            ],
+        ),
+    );
+    catalog.custom_guis.insert(
+        "gui_policy_wrong_scope".into(),
+        gui(
+            "gui_policy_wrong_scope",
+            T::Always(true),
+            vec![
+                E::SetCountryFlag("gui_scope_lead".into()),
+                E::Scope(
+                    ScopeRef::ProvinceId(1),
+                    vec![E::If {
+                        branches: vec![(
+                            T::HasActivePolicy("usable_act".into()),
+                            vec![E::SetCountryFlag("gui_scope_true".into())],
+                        )],
+                        otherwise: vec![E::SetCountryFlag("gui_scope_else".into())],
+                    }],
+                ),
+            ],
+        ),
+    );
+    catalog.custom_guis.insert(
+        "gui_policy_trigger_companion".into(),
+        gui(
+            "gui_policy_trigger_companion",
+            T::HasActivePolicy("usable_act".into()),
+            vec![
+                E::SetCountryFlag("gui_companion_hit".into()),
+                E::UnsupportedNamed("external_policy_switch".into()),
+            ],
+        ),
+    );
+    let mission = |id: &str, slot: u8, trigger: T, effect: Vec<E>| MissionDef {
+        id: id.into(),
+        series_id: format!("series_{id}"),
+        slot,
+        position: 0,
+        art_key: String::new(),
+        required_missions: Vec::new(),
+        provinces_to_highlight: None,
+        trigger,
+        effect,
+    };
+    let missions = vec![
+        (
+            mission(
+                "m_policy_clean",
+                0,
+                T::HasActivePolicy("usable_act".into()),
+                vec![
+                    E::SetCountryFlag("mission_clean_hit".into()),
+                    E::If {
+                        branches: vec![(
+                            T::HasActivePolicy("usable_act".into()),
+                            vec![E::SetCountryFlag("mission_clean_true".into())],
+                        )],
+                        otherwise: vec![E::SetCountryFlag("mission_clean_else".into())],
+                    },
+                ],
+            ),
+            0,
+            T::Always(true),
+        ),
+        (
+            mission(
+                "m_policy_mixed",
+                1,
+                T::Always(true),
+                vec![
+                    E::SetCountryFlag("mission_mixed_lead".into()),
+                    E::If {
+                        branches: vec![(
+                            T::HasActivePolicy("usable_act".into()),
+                            vec![E::UnsupportedNamed("external_policy_switch".into())],
+                        )],
+                        otherwise: Vec::new(),
+                    },
+                ],
+            ),
+            1,
+            T::Always(true),
+        ),
+        (
+            mission(
+                "m_policy_wrong_scope",
+                2,
+                T::Always(true),
+                vec![
+                    E::SetCountryFlag("mission_scope_lead".into()),
+                    E::Scope(
+                        ScopeRef::ProvinceId(1),
+                        vec![E::If {
+                            branches: vec![(
+                                T::HasActivePolicy("usable_act".into()),
+                                vec![E::SetCountryFlag("mission_scope_true".into())],
+                            )],
+                            otherwise: vec![E::SetCountryFlag("mission_scope_else".into())],
+                        }],
+                    ),
+                ],
+            ),
+            2,
+            T::Always(true),
+        ),
+        (
+            mission(
+                "m_policy_unknown_trigger",
+                3,
+                T::Not(Box::new(T::HasActivePolicy("missing_act".into()))),
+                vec![E::SetCountryFlag("mission_unknown_hit".into())],
+            ),
+            3,
+            T::Always(true),
+        ),
+        (
+            mission(
+                "m_policy_trigger_companion",
+                4,
+                T::HasActivePolicy("usable_act".into()),
+                vec![
+                    E::SetCountryFlag("mission_companion_lead".into()),
+                    E::UnsupportedNamed("external_policy_switch".into()),
+                ],
+            ),
+            4,
+            T::Always(true),
+        ),
+    ];
+    let mut mission_defs = BTreeMap::new();
+    let mut series = Vec::new();
+    for (def, slot, potential) in missions {
+        series.push(MissionSeriesDef {
+            id: format!("series_{}", def.id),
+            slot,
+            generic: true,
+            ai: false,
+            has_country_shield: false,
+            potential,
+            mission_ids: vec![def.id.clone()],
+        });
+        mission_defs.insert(def.id.clone(), def);
+    }
+    let mut world = world
+        .with_script_catalog(catalog)
+        .with_mission_catalog(MissionCatalog {
+            files: 1,
+            series,
+            missions: mission_defs,
+        });
+    let flag = |world: &World, name: &str| {
+        world
+            .script_state()
+            .country_flags
+            .get("AAA")
+            .is_some_and(|flags| flags.contains(name))
+    };
+    let completed = |world: &World, id: &str| {
+        world
+            .missions()
+            .completed
+            .get("AAA")
+            .is_some_and(|ids| ids.contains(id))
+    };
+
+    world
+        .execute(
+            Command::CompleteMission {
+                country: "AAA".into(),
+                mission_id: "m_policy_clean".into(),
+            },
+            opening(),
+        )
+        .unwrap();
+    assert!(completed(&world, "m_policy_clean"));
+    assert!(flag(&world, "mission_clean_hit"));
+    assert!(flag(&world, "mission_clean_true"));
+    assert!(!flag(&world, "mission_clean_else"));
+
+    let mixed = world
+        .execute(
+            Command::CompleteMission {
+                country: "AAA".into(),
+                mission_id: "m_policy_mixed".into(),
+            },
+            opening(),
+        )
+        .unwrap_err();
+    assert_eq!(mixed.error_code(), "policy.unsupported");
+    assert!(!completed(&world, "m_policy_mixed"));
+    assert!(!flag(&world, "mission_mixed_lead"));
+
+    let scope = world
+        .execute(
+            Command::CompleteMission {
+                country: "AAA".into(),
+                mission_id: "m_policy_wrong_scope".into(),
+            },
+            opening(),
+        )
+        .unwrap_err();
+    assert_eq!(scope.error_code(), "policy.unknown");
+    assert!(!completed(&world, "m_policy_wrong_scope"));
+    assert!(!flag(&world, "mission_scope_lead"));
+    assert!(!flag(&world, "mission_scope_true"));
+    assert!(!flag(&world, "mission_scope_else"));
+
+    let unknown = world
+        .execute(
+            Command::CompleteMission {
+                country: "AAA".into(),
+                mission_id: "m_policy_unknown_trigger".into(),
+            },
+            opening(),
+        )
+        .unwrap_err();
+    assert_eq!(unknown.error_code(), "script.unavailable");
+    assert!(!completed(&world, "m_policy_unknown_trigger"));
+    assert!(!flag(&world, "mission_unknown_hit"));
+
+    let companion = world
+        .execute(
+            Command::CompleteMission {
+                country: "AAA".into(),
+                mission_id: "m_policy_trigger_companion".into(),
+            },
+            opening(),
+        )
+        .unwrap_err();
+    assert_eq!(companion.error_code(), "policy.unsupported");
+    assert!(!completed(&world, "m_policy_trigger_companion"));
+    assert!(!flag(&world, "mission_companion_lead"));
+
+    let mut sink = EventSink::for_commit();
+    world
+        .execute_with_events(
+            Command::TriggerCustomGui {
+                country: "AAA".into(),
+                widget_name: "gui_policy_clean".into(),
+                scope_country: None,
+                scope_province: None,
+            },
+            opening(),
+            Some(&mut sink),
+        )
+        .unwrap();
+    assert!(flag(&world, "gui_clean_hit"));
+    assert!(
+        sink.drain()
+            .any(|event| matches!(event.kind, EventKind::CustomGuiTriggered { .. }))
+    );
+    for widget in [
+        "gui_policy_mixed",
+        "gui_policy_wrong_scope",
+        "gui_policy_trigger_companion",
+    ] {
+        let error = world
+            .execute(
+                Command::TriggerCustomGui {
+                    country: "AAA".into(),
+                    widget_name: widget.into(),
+                    scope_country: None,
+                    scope_province: None,
+                },
+                opening(),
+            )
+            .unwrap_err();
+        assert_eq!(error.error_code(), "script.unavailable", "{widget}");
+    }
+    assert!(!flag(&world, "gui_mixed_lead"));
+    assert!(!flag(&world, "gui_scope_lead"));
+    assert!(!flag(&world, "gui_scope_true"));
+    assert!(!flag(&world, "gui_scope_else"));
+    assert!(!flag(&world, "gui_companion_hit"));
+
+    let quote = world.quote_policy("AAA", "usable_act", false, opening(), None);
+    let expected = quote.expected.clone().expect("deactivation expectation");
+    world
+        .execute(
+            Command::SetPolicy {
+                country: "AAA".into(),
+                policy_id: "usable_act".into(),
+                active: false,
+                expected,
+            },
+            opening(),
+        )
+        .unwrap();
+    let locked = world
+        .execute(
+            Command::CompleteMission {
+                country: "AAA".into(),
+                mission_id: "m_policy_clean".into(),
+            },
+            opening(),
+        )
+        .unwrap_err();
+    assert_eq!(locked.error_code(), "script.unavailable");
+    let gui_locked = world
+        .execute(
+            Command::TriggerCustomGui {
+                country: "AAA".into(),
+                widget_name: "gui_policy_clean".into(),
+                scope_country: None,
+                scope_province: None,
+            },
+            opening(),
+        )
+        .unwrap_err();
+    assert_eq!(gui_locked.error_code(), "script.unavailable");
+}

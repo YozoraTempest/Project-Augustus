@@ -7,6 +7,14 @@ use crate::{FaithResourceKind, ModifierKey, ModifierValue};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// 可执行政策声明：支持性无阻断且两个钩子均为空。
+///
+/// 与 `World` 运行期的可执行判定共用同一条件；未链接、受影响或带非空钩子的声明
+/// 不能被当作已知未启用的政策来求值。
+pub fn policy_definition_executable(def: &crate::PolicyDef) -> bool {
+    def.is_executable()
+}
+
 /// 已知但本期不执行的信仰相关效果键。
 ///
 /// 这些键继续编译为保留名称的 `UnsupportedNamed`，在通用脚本路径保持既有容错；
@@ -354,6 +362,8 @@ pub enum TriggerExpr {
     HasDlc(String),
     IsBankrupt,
     HasIdeaGroup(String),
+    /// 当前国家是否有已启用且可执行的国家政策（仅国家作用域有定义）。
+    HasActivePolicy(String),
     HasIdea(String),
     HasInstitution(String),
     IsInstitutionEnabled(String),
@@ -680,7 +690,8 @@ impl EffectStmt {
                 branches,
                 otherwise,
             } => {
-                for (_, body) in branches {
+                for (limit, body) in branches {
+                    limit.unsupported_trigger_keys(out);
                     for effect in body {
                         effect.unsupported_writes(out);
                     }
@@ -689,33 +700,73 @@ impl EffectStmt {
                     effect.unsupported_writes(out);
                 }
             }
-            Random { body, .. }
-            | GeoEffect { body, .. }
-            | EveryProvince { body, .. }
-            | EveryOwnedProvince { body, .. }
-            | RandomOwnedProvince { body, .. }
-            | EveryCountry { body, .. }
-            | RandomCountry { body, .. }
-            | EveryNeighborCountry { body, .. }
-            | EveryNeighborProvince { body, .. }
-            | EverySubjectCountry { body, .. } => {
+            Random { body, .. } => {
                 for effect in body {
                     effect.unsupported_writes(out);
                 }
             }
-            EveryElector { body, .. } => {
+            GeoEffect { limit, body, .. }
+            | EveryProvince { limit, body }
+            | EveryOwnedProvince { limit, body }
+            | RandomOwnedProvince { limit, body }
+            | EveryCountry { limit, body }
+            | RandomCountry { limit, body }
+            | EveryNeighborCountry { limit, body }
+            | EveryNeighborProvince { limit, body }
+            | EverySubjectCountry { limit, body }
+            | EveryElector { limit, body } => {
+                limit.unsupported_trigger_keys(out);
                 for effect in body {
                     effect.unsupported_writes(out);
                 }
             }
             RandomList(items) => {
-                for (_, body) in items {
+                for (weights, body) in items {
+                    for factor in &weights.modifiers {
+                        factor.trigger.unsupported_trigger_keys(out);
+                    }
                     for effect in body {
                         effect.unsupported_writes(out);
                     }
                 }
             }
             _ => {}
+        }
+    }
+
+    /// 效果树（含嵌套条件、循环限制与随机权重条件）是否读取政策启用状态。
+    pub fn references_policy_lexeme(&self) -> bool {
+        use EffectStmt::*;
+        let any_body = |body: &[Self]| body.iter().any(Self::references_policy_lexeme);
+        match self {
+            Scope(_, body) | Random { body, .. } => any_body(body),
+            If {
+                branches,
+                otherwise,
+            } => {
+                branches
+                    .iter()
+                    .any(|(limit, body)| limit.references_policy_lexeme() || any_body(body))
+                    || any_body(otherwise)
+            }
+            RandomList(items) => items.iter().any(|(weights, body)| {
+                weights
+                    .modifiers
+                    .iter()
+                    .any(|factor| factor.trigger.references_policy_lexeme())
+                    || any_body(body)
+            }),
+            GeoEffect { limit, body, .. }
+            | EveryProvince { limit, body }
+            | EveryOwnedProvince { limit, body }
+            | RandomOwnedProvince { limit, body }
+            | EveryCountry { limit, body }
+            | RandomCountry { limit, body }
+            | EveryNeighborCountry { limit, body }
+            | EveryNeighborProvince { limit, body }
+            | EverySubjectCountry { limit, body }
+            | EveryElector { limit, body } => limit.references_policy_lexeme() || any_body(body),
+            _ => false,
         }
     }
 
@@ -1143,6 +1194,120 @@ impl TriggerExpr {
             _ => false,
         }
     }
+
+    /// 触发树（含嵌套作用域与条件）是否读取政策启用状态。
+    pub fn references_policy_lexeme(&self) -> bool {
+        use TriggerExpr::*;
+        match self {
+            HasActivePolicy(_) => true,
+            And(terms) | Or(terms) => terms.iter().any(Self::references_policy_lexeme),
+            Not(inner) => inner.references_policy_lexeme(),
+            TriggerIf { limit, body } => {
+                limit.references_policy_lexeme() || body.references_policy_lexeme()
+            }
+            Scope(_, inner)
+            | GeoScope { body: inner, .. }
+            | CountOwned { body: inner, .. }
+            | NumOfOwnedProvincesWith { body: inner, .. }
+            | InstitutionOrigin(_, inner)
+            | AnyElector(inner)
+            | AllStateProvince(inner)
+            | AllSubjectCountry(inner)
+            | AnyOwnedProvince(inner)
+            | AllOwnedProvince(inner)
+            | AnyCountry(inner)
+            | AllCountry(inner)
+            | AnyNeighborCountry(inner)
+            | AllNeighborCountry(inner)
+            | AnyNeighborProvince(inner)
+            | AnySubjectCountry(inner)
+            | AnyFriendlyCoastBorderProvince(inner) => inner.references_policy_lexeme(),
+            CalcTrueIf { terms, .. } => terms.iter().any(Self::references_policy_lexeme),
+            _ => false,
+        }
+    }
+
+    /// 按出现顺序收集触发树中引用的政策 ID（含嵌套作用域与条件）。
+    pub fn collect_policy_ids(&self, out: &mut Vec<String>) {
+        use TriggerExpr::*;
+        match self {
+            HasActivePolicy(id) => out.push(id.clone()),
+            And(terms) | Or(terms) => {
+                for term in terms {
+                    term.collect_policy_ids(out);
+                }
+            }
+            Not(inner) => inner.collect_policy_ids(out),
+            TriggerIf { limit, body } => {
+                limit.collect_policy_ids(out);
+                body.collect_policy_ids(out);
+            }
+            Scope(_, inner)
+            | GeoScope { body: inner, .. }
+            | CountOwned { body: inner, .. }
+            | NumOfOwnedProvincesWith { body: inner, .. }
+            | InstitutionOrigin(_, inner)
+            | AnyElector(inner)
+            | AllStateProvince(inner)
+            | AllSubjectCountry(inner)
+            | AnyOwnedProvince(inner)
+            | AllOwnedProvince(inner)
+            | AnyCountry(inner)
+            | AllCountry(inner)
+            | AnyNeighborCountry(inner)
+            | AllNeighborCountry(inner)
+            | AnyNeighborProvince(inner)
+            | AnySubjectCountry(inner)
+            | AnyFriendlyCoastBorderProvince(inner) => inner.collect_policy_ids(out),
+            CalcTrueIf { terms, .. } => {
+                for term in terms {
+                    term.collect_policy_ids(out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// 触发树中无条件未知、无法求值的触发词法标记；用于效果树伴随写扫描。
+    pub fn unsupported_trigger_keys(&self, out: &mut Vec<String>) {
+        use TriggerExpr::*;
+        match self {
+            Unsupported => out.push("unsupported_trigger".into()),
+            And(terms) | Or(terms) => {
+                for term in terms {
+                    term.unsupported_trigger_keys(out);
+                }
+            }
+            Not(inner) => inner.unsupported_trigger_keys(out),
+            TriggerIf { limit, body } => {
+                limit.unsupported_trigger_keys(out);
+                body.unsupported_trigger_keys(out);
+            }
+            Scope(_, inner)
+            | GeoScope { body: inner, .. }
+            | CountOwned { body: inner, .. }
+            | NumOfOwnedProvincesWith { body: inner, .. }
+            | InstitutionOrigin(_, inner)
+            | AnyElector(inner)
+            | AllStateProvince(inner)
+            | AllSubjectCountry(inner)
+            | AnyOwnedProvince(inner)
+            | AllOwnedProvince(inner)
+            | AnyCountry(inner)
+            | AllCountry(inner)
+            | AnyNeighborCountry(inner)
+            | AllNeighborCountry(inner)
+            | AnyNeighborProvince(inner)
+            | AnySubjectCountry(inner)
+            | AnyFriendlyCoastBorderProvince(inner) => inner.unsupported_trigger_keys(out),
+            CalcTrueIf { terms, .. } => {
+                for term in terms {
+                    term.unsupported_trigger_keys(out);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// 效果树内引用的政府对象，供离线校验。
@@ -1257,6 +1422,28 @@ impl EventDef {
                         .any(EffectStmt::references_faith_lexeme)
             })
     }
+
+    /// 事件定义是否读取政策启用状态（触发、权重、选项或效果内嵌条件）。
+    pub fn references_policy_lexeme(&self) -> bool {
+        self.trigger.references_policy_lexeme()
+            || self.mtth.as_ref().is_some_and(|mtth| {
+                mtth.modifiers
+                    .iter()
+                    .any(|factor| factor.trigger.references_policy_lexeme())
+            })
+            || self
+                .immediate
+                .iter()
+                .any(EffectStmt::references_policy_lexeme)
+            || self.after.iter().any(EffectStmt::references_policy_lexeme)
+            || self.options.iter().any(|option| {
+                option.trigger.references_policy_lexeme()
+                    || option
+                        .effect
+                        .iter()
+                        .any(EffectStmt::references_policy_lexeme)
+            })
+    }
 }
 
 impl DecisionDef {
@@ -1266,6 +1453,13 @@ impl DecisionDef {
             || self.allow.references_faith_lexeme()
             || self.effect.iter().any(EffectStmt::references_faith_lexeme)
     }
+
+    /// 决议定义是否读取政策启用状态。
+    pub fn references_policy_lexeme(&self) -> bool {
+        self.potential.references_policy_lexeme()
+            || self.allow.references_policy_lexeme()
+            || self.effect.iter().any(EffectStmt::references_policy_lexeme)
+    }
 }
 
 impl CustomGuiDef {
@@ -1274,6 +1468,13 @@ impl CustomGuiDef {
         self.visible.references_faith_lexeme()
             || self.enabled.references_faith_lexeme()
             || self.effect.iter().any(EffectStmt::references_faith_lexeme)
+    }
+
+    /// 自定义 GUI 动作是否读取政策启用状态。
+    pub fn references_policy_lexeme(&self) -> bool {
+        self.visible.references_policy_lexeme()
+            || self.enabled.references_policy_lexeme()
+            || self.effect.iter().any(EffectStmt::references_policy_lexeme)
     }
 }
 
@@ -1885,6 +2086,36 @@ impl<'a> ScriptAuditor<'a> {
                         path,
                         Some(id),
                         Some(format!("unknown_focus:{id}")),
+                    );
+                }
+            }
+            HasActivePolicy(id) => {
+                let rules = &self.catalog.policy_rules;
+                if let Some(def) = rules.definition(id) {
+                    if !policy_definition_executable(def) {
+                        self.gap(
+                            ScriptSupportCode::UnsupportedTrigger,
+                            section,
+                            path,
+                            Some(id),
+                            Some(format!("policy_unsupported:{id}")),
+                        );
+                    }
+                } else if rules.disabled.contains_key(id) {
+                    self.gap(
+                        ScriptSupportCode::UnsupportedTrigger,
+                        section,
+                        path,
+                        Some(id),
+                        Some(format!("policy_disabled:{id}")),
+                    );
+                } else {
+                    self.gap(
+                        ScriptSupportCode::UnknownTriggerReference,
+                        section,
+                        path,
+                        Some(id),
+                        Some(format!("unknown_policy:{id}")),
                     );
                 }
             }
