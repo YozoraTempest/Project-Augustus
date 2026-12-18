@@ -1200,6 +1200,7 @@ impl World {
         recipient: &str,
         with_core: bool,
         date: GameDate,
+        sink: Option<&mut EventSink>,
     ) {
         let previous = self.provinces[&id].owner.clone();
         if with_core {
@@ -1214,6 +1215,8 @@ impl World {
         self.finish_territorial_transfer(
             std::iter::once(recipient).chain(previous.as_deref()),
             BTreeSet::from([id]),
+            date,
+            sink,
         );
     }
 
@@ -1228,7 +1231,7 @@ impl World {
             self.transfer_province(id, tag, date);
             self.cancel_uncontrolled_recruitment(id, tag, date);
         }
-        self.finish_territorial_transfer(countries.iter().map(String::as_str), ids);
+        self.finish_territorial_transfer(countries.iter().map(String::as_str), ids, date, None);
     }
     fn transfer_province(&mut self, id: u32, recipient: &str, date: GameDate) {
         if let Some(colony) = self.colonies.active_colonies.get_mut(&id)
@@ -1280,6 +1283,8 @@ impl World {
         &mut self,
         countries: impl Iterator<Item = &'a str> + Clone,
         mut changed_forts: BTreeSet<u32>,
+        date: GameDate,
+        mut sink: Option<&mut EventSink>,
     ) {
         if !changed_forts.is_empty() {
             self.reindex_owned_land();
@@ -1287,6 +1292,7 @@ impl World {
         }
         for tag in countries.clone() {
             changed_forts.extend(self.ensure_owned_capital(tag));
+            self.reconcile_faith_eligibility(tag, date, sink.as_deref_mut());
         }
         for id in changed_forts {
             self.sync_province_fort(id);
@@ -1430,6 +1436,8 @@ impl World {
         self.finish_territorial_transfer(
             new_owners.iter().copied(),
             transferred.into_keys().collect(),
+            date,
+            sink.as_deref_mut(),
         );
         if changed {
             self.refresh_imperial_offices(date, sink.as_deref_mut());

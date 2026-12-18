@@ -501,8 +501,14 @@ pub fn execute_debug(
                 crate::script::EffectStmt::ClrCountryFlag(flag)
             };
             world
-                .script_change(&crate::script::ScopeContext::country(&tag), &effect, date)
+                .script_change(
+                    &crate::script::ScopeContext::country(&tag),
+                    &effect,
+                    date,
+                    None,
+                )
                 .map_err(|e| DebugError::InvalidArgument(e.error_code()))?;
+            world.reconcile_faith_focus_gates(&tag, date, None, None);
             DebugOutcome::Applied
         }
         Tag { country: tag } => {
@@ -630,7 +636,7 @@ pub fn execute_debug(
                 return Err(DebugError::InvalidArgument("missing_development"));
             }
             let tag = country(world, tag.as_deref())?;
-            world.transfer_debug_province(province, &tag, with_core, date);
+            world.transfer_debug_province(province, &tag, with_core, date, None);
             DebugOutcome::Applied
         }
         AddCore {

@@ -312,6 +312,34 @@ pub enum EventKind {
         mechanic_id: String,
         interaction_id: String,
     },
+    /// 一次真实生效的热忱焦点启停；仅目标本国可见，不携带余额或价格。
+    FervorFocusChanged {
+        country: String,
+        focus_id: String,
+        active: bool,
+        reason: FervorFocusChangeReason,
+    },
+}
+
+/// 热忱焦点启停的稳定原因码。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FervorFocusChangeReason {
+    Manual,
+    Insufficient,
+    EligibilityLost,
+    Converted,
+}
+
+impl FervorFocusChangeReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Insufficient => "insufficient",
+            Self::EligibilityLost => "eligibility_lost",
+            Self::Converted => "converted",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -376,6 +404,7 @@ pub enum EventType {
     GovernmentReformChanged,
     GovernmentChanged,
     GovernmentInteractionUsed,
+    FervorFocusChanged,
 }
 
 impl EventKind {
@@ -440,6 +469,7 @@ impl EventKind {
             Self::GovernmentReformChanged { .. } => EventType::GovernmentReformChanged,
             Self::GovernmentChanged { .. } => EventType::GovernmentChanged,
             Self::GovernmentInteractionUsed { .. } => EventType::GovernmentInteractionUsed,
+            Self::FervorFocusChanged { .. } => EventType::FervorFocusChanged,
         }
     }
 
@@ -547,7 +577,8 @@ impl EventKind {
             | Self::StabilityChanged { country, .. }
             | Self::GovernmentReformChanged { country, .. }
             | Self::GovernmentChanged { country, .. }
-            | Self::GovernmentInteractionUsed { country, .. } => country == tag,
+            | Self::GovernmentInteractionUsed { country, .. }
+            | Self::FervorFocusChanged { country, .. } => country == tag,
         }
     }
 }

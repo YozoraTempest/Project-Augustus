@@ -16,6 +16,7 @@ fn possible(expr: &TriggerExpr, want: bool, depth: u8, dlcs: &BTreeSet<String>) 
     let child = |e, value| possible(e, value, depth + 1, dlcs);
     match expr {
         Unsupported => false,
+        UsesFaithResource(_) | HasActiveFervor(_) | IsReformationCenter => true,
         Always(value) => *value == want,
         HasDlc(name) => dlcs.contains(name) == want,
         Not(e) => child(e, !want),
@@ -134,12 +135,27 @@ impl ScriptIndex {
             if d.is_triggered_only || d.mtth.is_none() || !possible(&d.trigger, true, 0, dlcs) {
                 continue;
             }
+            // 新信仰词法会让此前因触发器未知而沉睡的事件重新可达；这类事件必须
+            // 先通过整树静态审计，不能带着未支持伴随写或残缺分支进入脉冲计划。
+            if d.references_faith_lexeme()
+                && !catalog
+                    .audit_event(id)
+                    .is_some_and(|audit| audit.dispatchable())
+            {
+                continue;
+            }
             index
                 .pulses
                 .push(PulsePlan::new(id, d.kind, &d.trigger, dlcs));
         }
         for (id, d) in &catalog.decisions {
-            if possible(&d.potential, true, 0, dlcs) && possible(&d.allow, true, 0, dlcs) {
+            if possible(&d.potential, true, 0, dlcs)
+                && possible(&d.allow, true, 0, dlcs)
+                && (!d.references_faith_lexeme()
+                    || catalog
+                        .audit_decision(id)
+                        .is_some_and(|audit| audit.is_supported()))
+            {
                 index.decisions.insert(
                     id,
                     required_tag(&d.potential).or_else(|| required_tag(&d.allow)),
@@ -235,6 +251,8 @@ fn owner_local(e: &TriggerExpr) -> bool {
                 | HasReformOnLevel(_)
                 | HasGovernmentMechanic(_)
                 | HasUnlockedGovernmentReform(_)
+                | UsesFaithResource(_)
+                | HasActiveFervor(_)
                 | IsRevolutionary
                 | HasParliament
                 | HasGovernmentAttribute(_)
@@ -262,7 +280,8 @@ fn owner_local(e: &TriggerExpr) -> bool {
                     | Metric::MilTech
                     | Metric::GovernmentReformProgress
                     | Metric::GovernmentRank
-                    | Metric::ReformLevel,
+                    | Metric::ReformLevel
+                    | Metric::FaithResource(_),
                 _,
                 _
             )
@@ -287,6 +306,9 @@ fn cheap_local(e: &TriggerExpr) -> bool {
                 | HasReformOnLevel(_)
                 | HasGovernmentMechanic(_)
                 | HasUnlockedGovernmentReform(_)
+                | UsesFaithResource(_)
+                | HasActiveFervor(_)
+                | IsReformationCenter
                 | IsRevolutionary
                 | HasParliament
                 | HasGovernmentAttribute(_)
@@ -318,7 +340,8 @@ fn cheap_local(e: &TriggerExpr) -> bool {
                         | Metric::Development
                         | Metric::GovernmentReformProgress
                         | Metric::GovernmentRank
-                        | Metric::ReformLevel,
+                        | Metric::ReformLevel
+                        | Metric::FaithResource(_),
                     _,
                     _
                 )

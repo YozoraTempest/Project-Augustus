@@ -7,10 +7,10 @@ mod events;
 use super::invalid;
 use augustus_core::{
     ActiveEstateAgenda, AnnexationProgress, CountryEstateSlot, CountryEstateState, DietAgendaOffer,
-    DynamicCountryKind, DynamicCountryMeta, Fleet, FleetMission, GameDate, GovernmentHistory,
-    GovernmentMechanicState, GovernmentPublic, GrantedPrivilege, HreReformTrack, Money,
-    MonthlyBudget, PowerBalance, ShipCondition, ShipKind, TimedEstateModifier, TimedTask, UnitKind,
-    Voyage, World, sync::*,
+    DynamicCountryKind, DynamicCountryMeta, FaithBalance, FaithResourceKind, FaithResourceState,
+    Fleet, FleetMission, GameDate, GovernmentHistory, GovernmentMechanicState, GovernmentPublic,
+    GrantedPrivilege, HreReformTrack, Money, MonthlyBudget, PowerBalance, ShipCondition, ShipKind,
+    TimedEstateModifier, TimedTask, UnitKind, Voyage, World, sync::*,
 };
 use binary::{Reader, Writer};
 use flate2::{Compression, Decompress, FlushDecompress, Status, write::DeflateEncoder};
@@ -97,6 +97,8 @@ impl WireDictionary {
                     .flatten(),
             );
         }
+        extra.extend(script.faith_rules.features.keys());
+        extra.extend(script.faith_rules.foci.keys());
         for tag in &names {
             for k in UnitKind::ALL {
                 extra.extend(w.unit_models(tag, k).map(|m| &m.name));
@@ -437,6 +439,61 @@ impl Record for GovernmentMechanicState {
             cooldowns,
             interaction_serial,
         })
+    }
+}
+
+fn faith_balance_tag(kind: FaithResourceKind) -> u8 {
+    match kind {
+        FaithResourceKind::Piety => 1,
+        FaithResourceKind::Karma => 2,
+        FaithResourceKind::Harmony => 3,
+        FaithResourceKind::Fervor => 4,
+    }
+}
+
+impl Record for FaithResourceState {
+    fn encode(&self, w: &mut Writer) -> Result<()> {
+        w.var(self.revision());
+        match self.balance() {
+            Some(balance) => {
+                w.bytes.push(faith_balance_tag(balance.kind()));
+                write_signed(w, balance.micro());
+            }
+            None => w.bytes.push(0),
+        }
+        if self.active_foci().len() > MAX_SYNC_COLLECTION {
+            return Err(invalid());
+        }
+        w.var(self.active_foci().len() as u64);
+        for id in self.active_foci() {
+            w.name(id);
+        }
+        Ok(())
+    }
+
+    fn decode(r: &mut Reader) -> Result<Self> {
+        let revision = r.var()?;
+        let balance = match r.byte()? {
+            0 => None,
+            tag @ 1..=4 => {
+                let kind = FaithResourceKind::ALL[(tag as usize) - 1];
+                Some(FaithBalance::new(kind, read_signed(r)?))
+            }
+            _ => return Err(invalid()),
+        };
+        let mut active_foci = BTreeSet::new();
+        let mut previous: Option<String> = None;
+        for _ in 0..bounded_count(r, MAX_SYNC_COLLECTION)? {
+            let id = r.name()?;
+            if let Some(previous) = &previous
+                && id <= *previous
+            {
+                return Err(invalid());
+            }
+            previous = Some(id.clone());
+            active_foci.insert(id);
+        }
+        Ok(Self::new(revision, balance, active_foci))
     }
 }
 
@@ -1136,6 +1193,9 @@ macro_rules! field_value_write {
     (government_mechanics, $w:expr, $v:expr) => {
         $v.encode($w)?
     };
+    (faith_resources, $w:expr, $v:expr) => {
+        $v.encode($w)?
+    };
     ($key:ident, $w:expr, $v:expr) => {
         $w.field($v)?
     };
@@ -1165,6 +1225,9 @@ macro_rules! field_value_read {
     };
     (government_mechanics, $r:expr) => {
         GovernmentMechanicState::decode($r)?
+    };
+    (faith_resources, $r:expr) => {
+        FaithResourceState::decode($r)?
     };
     ($key:ident, $r:expr) => {
         $r.field()?
@@ -1274,7 +1337,8 @@ fields!(CountryOwnPatch,
     1 => monarch_power,
     2 => manpower,
     3 => reform_progress_milli,
-    4 => government_mechanics
+    4 => government_mechanics,
+    5 => faith_resources
 );
 
 fields!(ListPatch,
@@ -1719,6 +1783,47 @@ mod tests {
         Ok(state)
     }
 
+    fn faith_dict() -> WireDictionary {
+        let names = vec![
+            "fervor_trade".to_owned(),
+            "fervor_stability".to_owned(),
+            "dynamic_focus".to_owned(),
+        ];
+        let index = names
+            .iter()
+            .enumerate()
+            .map(|(index, name)| (name.clone(), index as u16))
+            .collect();
+        WireDictionary { names, index }
+    }
+
+    fn faith_state(
+        revision: u64,
+        balance: Option<(FaithResourceKind, i64)>,
+        foci: &[&str],
+    ) -> FaithResourceState {
+        FaithResourceState::new(
+            revision,
+            balance.map(|(kind, micro)| FaithBalance::new(kind, micro)),
+            foci.iter().map(|id| (*id).to_owned()).collect(),
+        )
+    }
+
+    fn encode_faith_state(dict: &WireDictionary, state: &FaithResourceState) -> Vec<u8> {
+        let mut w = Writer::new(dict);
+        state.encode(&mut w).unwrap();
+        w.bytes
+    }
+
+    fn decode_faith_state(dict: &WireDictionary, bytes: &[u8]) -> Result<FaithResourceState> {
+        let mut r = Reader::new(dict, bytes);
+        let state = FaithResourceState::decode(&mut r)?;
+        if !r.bytes.is_empty() {
+            return Err(invalid());
+        }
+        Ok(state)
+    }
+
     #[test]
     fn mechanic_state_record_roundtrips_signed_values_and_dates() {
         let dict = test_dict();
@@ -1879,7 +1984,7 @@ mod tests {
         assert_eq!(decoded, original);
 
         let mut unknown_bit = encoded.clone();
-        unknown_bit[..4].copy_from_slice(&(1u32 << 5).to_le_bytes());
+        unknown_bit[..4].copy_from_slice(&(1u32 << 6).to_le_bytes());
         assert!(CountryOwnPatch::decode(&mut Reader::new(&dict, &unknown_bit)).is_err());
         assert!(CountryOwnPatch::decode(&mut Reader::new(&dict, &encoded[..4])).is_err());
 
@@ -1890,6 +1995,210 @@ mod tests {
         };
         Merge::merge(&mut base, next.clone());
         assert_eq!(base, next);
+    }
+
+    #[test]
+    fn faith_state_record_roundtrips_signed_values_kinds_and_foci() {
+        let dict = faith_dict();
+        let empty = FaithResourceState::default();
+        assert_eq!(
+            decode_faith_state(&dict, &encode_faith_state(&dict, &empty)).unwrap(),
+            empty
+        );
+        for (revision, balance, foci) in [
+            (0, Some((FaithResourceKind::Piety, -1_000_000)), &[][..]),
+            (
+                7,
+                Some((FaithResourceKind::Karma, -25_000_000)),
+                &["fervor_trade"][..],
+            ),
+            (
+                u64::MAX,
+                Some((FaithResourceKind::Harmony, 0)),
+                &["fervor_stability", "fervor_trade"][..],
+            ),
+            (3, None, &["fervor_trade"][..]),
+            (4, Some((FaithResourceKind::Fervor, -1)), &[][..]),
+        ] {
+            let original = faith_state(revision, balance, foci);
+            let mut w = Writer::new(&dict);
+            original.encode(&mut w).unwrap();
+            assert_eq!(
+                w.dynamic_names, 0,
+                "content focus names come from the dictionary"
+            );
+            assert_eq!(decode_faith_state(&dict, &w.bytes).unwrap(), original);
+        }
+        let mut original = faith_state(9, None, &["unlisted_focus"]);
+        let mut w = Writer::new(&dict);
+        original.encode(&mut w).unwrap();
+        assert_eq!(w.dynamic_names, 1);
+        assert_eq!(decode_faith_state(&dict, &w.bytes).unwrap(), original);
+        original = faith_state(9, None, &[]);
+        assert_eq!(
+            decode_faith_state(&dict, &encode_faith_state(&dict, &original)).unwrap(),
+            original
+        );
+    }
+
+    #[test]
+    fn faith_state_record_rejects_corrupt_encodings() {
+        let dict = faith_dict();
+        let valid = encode_faith_state(
+            &dict,
+            &faith_state(
+                7,
+                Some((FaithResourceKind::Fervor, 4_000_000)),
+                &["fervor_stability", "fervor_trade"],
+            ),
+        );
+        let mut trailing = valid.clone();
+        trailing.push(0);
+        assert!(decode_faith_state(&dict, &trailing).is_err());
+        assert!(decode_faith_state(&dict, &valid[..valid.len() - 1]).is_err());
+
+        // 非法余额标签。
+        let mut bad_tag = Writer::new(&dict);
+        bad_tag.var(1);
+        bad_tag.bytes.push(5);
+        assert!(decode_faith_state(&dict, &bad_tag.bytes).is_err());
+
+        // 重复焦点、非稳定排序、未知名称索引与超限数量。
+        let mut duplicate = Writer::new(&dict);
+        duplicate.var(1);
+        duplicate.bytes.push(0);
+        duplicate.var(2);
+        duplicate.name("fervor_trade");
+        duplicate.name("fervor_trade");
+        assert!(decode_faith_state(&dict, &duplicate.bytes).is_err());
+
+        let mut unsorted = Writer::new(&dict);
+        unsorted.var(1);
+        unsorted.bytes.push(0);
+        unsorted.var(2);
+        unsorted.name("fervor_trade");
+        unsorted.name("fervor_stability");
+        assert!(decode_faith_state(&dict, &unsorted.bytes).is_err());
+
+        let mut unknown_name = Writer::new(&dict);
+        unknown_name.var(1);
+        unknown_name.bytes.push(0);
+        unknown_name.var(1);
+        unknown_name.bytes.extend(99u16.to_le_bytes());
+        assert!(decode_faith_state(&dict, &unknown_name.bytes).is_err());
+
+        let mut count = Writer::new(&dict);
+        count.var(0);
+        count.bytes.push(0);
+        count.var(MAX_SYNC_COLLECTION as u64 + 1);
+        assert!(decode_faith_state(&dict, &count.bytes).is_err());
+    }
+
+    #[test]
+    fn country_own_patch_uses_bit_five_for_faith_whole_row_replacement() {
+        let dict = faith_dict();
+        let first = faith_state(
+            1,
+            Some((FaithResourceKind::Fervor, 3_000_000)),
+            &["fervor_trade"],
+        );
+        let original = CountryOwnPatch {
+            government_mechanics: Some(state(5)),
+            faith_resources: Some(first.clone()),
+            ..Default::default()
+        };
+        let mut w = Writer::new(&dict);
+        original.encode(&mut w).unwrap();
+        let mask = u32::from_le_bytes(w.bytes[..4].try_into().unwrap());
+        assert_eq!(mask, (1 << 4) | (1 << 5));
+        let mut r = Reader::new(&dict, &w.bytes);
+        assert_eq!(CountryOwnPatch::decode(&mut r).unwrap(), original);
+        assert!(r.bytes.is_empty());
+        // 仅信仰行时 own 位图严格为 bit5，不牵连 B 的 bit4。
+        let faith_only = CountryOwnPatch {
+            faith_resources: Some(first.clone()),
+            ..Default::default()
+        };
+        let mut w_only = Writer::new(&dict);
+        faith_only.encode(&mut w_only).unwrap();
+        let only_mask = u32::from_le_bytes(w_only.bytes[..4].try_into().unwrap());
+        assert_eq!(only_mask, 1 << 5);
+        assert_eq!(
+            CountryOwnPatch::decode(&mut Reader::new(&dict, &w_only.bytes)).unwrap(),
+            faith_only
+        );
+
+        // 尾随未知位 6 拒绝。
+        let mut unknown = w.bytes.clone();
+        unknown[..4].copy_from_slice(&(1u32 << 6).to_le_bytes());
+        assert!(CountryOwnPatch::decode(&mut Reader::new(&dict, &unknown)).is_err());
+        // bit5 置位但行载荷截断必须拒绝。
+        assert!(CountryOwnPatch::decode(&mut Reader::new(&dict, &w_only.bytes[..5])).is_err());
+
+        // 整行替换：清空余额与焦点仍保留修订号，且不保留旧焦点。
+        let cleared = faith_state(2, None, &[]);
+        let mut merged = original.clone();
+        Merge::merge(
+            &mut merged,
+            CountryOwnPatch {
+                faith_resources: Some(cleared.clone()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(merged.faith_resources, Some(cleared));
+        assert_eq!(merged.government_mechanics, original.government_mechanics);
+        // 仅 B 行更新不覆盖信仰行。
+        let mut kept = original.clone();
+        Merge::merge(
+            &mut kept,
+            CountryOwnPatch {
+                government_mechanics: Some(state(6)),
+                ..Default::default()
+            },
+        );
+        assert_eq!(kept.faith_resources, Some(first));
+        assert_eq!(kept.government_mechanics, Some(state(6)));
+    }
+
+    #[test]
+    fn faith_state_record_preserves_signed_and_varint_boundaries() {
+        let dict = faith_dict();
+        for (revision, kind, micro, foci) in [
+            (0, FaithResourceKind::Piety, i64::MIN, &[][..]),
+            (
+                u64::MAX,
+                FaithResourceKind::Karma,
+                i64::MAX,
+                &["fervor_trade"][..],
+            ),
+            (7, FaithResourceKind::Harmony, -1, &[][..]),
+            (7, FaithResourceKind::Fervor, 0, &[][..]),
+            (1, FaithResourceKind::Fervor, 1, &["fervor_stability"][..]),
+        ] {
+            let original = faith_state(revision, Some((kind, micro)), foci);
+            let mut w = Writer::new(&dict);
+            original.encode(&mut w).unwrap();
+            assert_eq!(w.dynamic_names, 0);
+            let decoded = decode_faith_state(&dict, &w.bytes).unwrap();
+            assert_eq!(decoded, original, "{kind:?} {micro} {revision}");
+        }
+        // 变长整数第 10 字节超过 1 视为溢出，不得回绕。
+        let mut overflow = Writer::new(&dict);
+        overflow.bytes.extend([0x80; 9]);
+        overflow.bytes.push(0x02);
+        overflow.bytes.extend([0, 0]);
+        assert!(decode_faith_state(&dict, &overflow.bytes).is_err());
+        // 负余额 zigzag 边界编码后长度有限且可逆。
+        let min = faith_state(0, Some((FaithResourceKind::Piety, i64::MIN)), &[]);
+        let wire = encode_faith_state(&dict, &min);
+        assert!(wire.len() <= 16);
+        assert_eq!(decode_faith_state(&dict, &wire).unwrap(), min);
+        // 压缩/展开边界拒绝超限与截断输入（与帧载荷共用）。
+        let small = compress(&[1, 2, 3, 4], 64).unwrap();
+        assert_eq!(expand(&small, 64).unwrap(), vec![1, 2, 3, 4]);
+        assert!(compress(&[0; 128], 8).is_err());
+        assert!(expand(&small[..small.len() - 1], 64).is_err());
+        assert!(expand(&small, 2).is_err());
     }
 
     #[test]
@@ -1921,5 +2230,74 @@ mod tests {
         for name in ["mech_x", "power_x", "action_x", "token_x", "action_y"] {
             assert!(first.index.contains_key(name), "missing {name}");
         }
+    }
+
+    #[test]
+    fn dictionary_includes_all_declared_faith_names_beyond_current_state() {
+        use augustus_core::script::{ScriptCatalog, TriggerExpr, WeightSpec};
+        use augustus_core::{
+            FaithFeatures, FaithResourceRules, FaithSupport, FaithSupportScope, FervorFocusDef,
+        };
+        let opening = augustus_eu4::world::OpeningWorld::load(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/mini_eu4"
+        ))
+        .unwrap();
+        let focus = |id: &str| FervorFocusDef {
+            id: id.to_owned(),
+            cost_micro: Some(3_000_000),
+            cost_declared: true,
+            potential: TriggerExpr::Always(true),
+            potential_declared: true,
+            trigger: TriggerExpr::Always(true),
+            trigger_declared: true,
+            trigger_empty: true,
+            effect_modifiers: vec![],
+            effect_declared: true,
+            effect_empty: false,
+            unsupported_effect_keys: vec![],
+            invalid_effect_keys: vec![],
+            ai_will_do: WeightSpec::default(),
+            ai_will_do_declared: false,
+            unsupported_keys: vec![],
+            unknown_keys: vec![],
+            potential_false: false,
+            support: FaithSupport::new(FaithSupportScope::Action),
+            blocking: vec![],
+        };
+        let mut rules = FaithResourceRules::default();
+        rules.features.insert(
+            "unused_religion".to_owned(),
+            FaithFeatures {
+                religion: "unused_religion".to_owned(),
+                group: "unused_group".to_owned(),
+                ..FaithFeatures::default()
+            },
+        );
+        rules
+            .foci
+            .insert("unused_focus_a".to_owned(), focus("unused_focus_a"));
+        rules
+            .foci
+            .insert("unused_focus_b".to_owned(), focus("unused_focus_b"));
+        let catalog = ScriptCatalog {
+            faith_rules: rules,
+            ..ScriptCatalog::default()
+        };
+        let world = opening.state().clone().with_script_catalog(catalog);
+        let first = WireDictionary::new(&world).unwrap();
+        let second = WireDictionary::new(&world).unwrap();
+        assert_eq!(first.names, second.names);
+        let unique: BTreeSet<_> = first.names.iter().collect();
+        assert_eq!(unique.len(), first.names.len());
+        for name in ["unused_religion", "unused_focus_a", "unused_focus_b"] {
+            assert!(first.index.contains_key(name), "missing {name}");
+        }
+        // 未活跃或未持有也不影响字典内容。
+        assert!(
+            world
+                .country_entries()
+                .all(|(_, c)| c.faith_resources().is_empty())
+        );
     }
 }

@@ -36,6 +36,8 @@ impl DirtyDomains {
     pub const GOVERNMENT: Self = Self(DirtyBits::from_bits(1 << 22));
     /// 政府机制私有资源、冻结、冷却或交互序号发生变化。
     pub const GOVERNMENT_MECHANICS: Self = Self(DirtyBits::from_bits(1 << 23));
+    /// 信仰资源私有余额、焦点集合或修订号发生变化。
+    pub const FAITH: Self = Self(DirtyBits::from_bits(1 << 24));
     pub const ALL: Self = Self(DirtyBits::from_bits(
         Self::CLOCK.bits()
             | Self::TREASURY.bits()
@@ -60,6 +62,7 @@ impl DirtyDomains {
             | Self::DYNAMIC_COUNTRIES.bits()
             | Self::GOVERNMENT.bits()
             | Self::GOVERNMENT_MECHANICS.bits()
+            | Self::FAITH.bits()
             | Self::DISASTERS.bits(),
     ));
 

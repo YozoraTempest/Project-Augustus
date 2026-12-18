@@ -3,8 +3,8 @@
 use std::collections::BTreeSet;
 
 use crate::{
-    AutonomyAction, Command, ConstructionRefund, GameDate, InteractionExpectation,
-    InteractionPaymentExpectation, UnitKind,
+    AutonomyAction, Command, ConstructionRefund, FervorExpectation, GameDate,
+    InteractionExpectation, InteractionPaymentExpectation, UnitKind,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
@@ -459,6 +459,7 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
             }
         }
         "use_government_interaction" => decode_government_interaction(values, &country)?,
+        "set_fervor_focus" => decode_fervor_focus(values, &country)?,
         _ => {
             return Err(Failure::new(
                 "command.unknown_kind",
@@ -629,6 +630,110 @@ fn decode_government_interaction(
             token,
             ready_on,
             cooldown_years,
+        },
+    })
+}
+
+fn invalid_fervor_argument(field: &str) -> Failure {
+    Failure::new(
+        "command.invalid_argument",
+        format!("Invalid argument: {field}"),
+    )
+}
+
+/// 严格解析 `set_fervor_focus`：动作国只取当前席位，完整 `expected` 必须与
+/// `FervorExpectation` 同形，拒绝未知字段、错类型与额外目标。
+fn decode_fervor_focus(values: &Map<String, Value>, country: &str) -> Result<Command, Failure> {
+    for key in values.keys() {
+        match key.as_str() {
+            "focus_id" | "active" | "expected" => {}
+            "country" => {
+                let Some(explicit) = values.get("country").and_then(Value::as_str) else {
+                    return Err(invalid_fervor_argument("country"));
+                };
+                if explicit != country {
+                    return Err(Failure::new(
+                        crate::FaithBlock::InvalidScope.error_code(),
+                        "Only the active player country can set its own fervor focus",
+                    ));
+                }
+            }
+            other => return Err(invalid_fervor_argument(other)),
+        }
+    }
+    let focus_id = values
+        .get("focus_id")
+        .and_then(Value::as_str)
+        .filter(|text| !text.trim().is_empty() && text.trim() == *text)
+        .ok_or_else(|| invalid_fervor_argument("focus_id"))?
+        .to_owned();
+    let active = values
+        .get("active")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| invalid_fervor_argument("active"))?;
+    let expected_map = values
+        .get("expected")
+        .and_then(Value::as_object)
+        .ok_or_else(|| invalid_fervor_argument("expected"))?;
+    const EXPECTED_KEYS: [&str; 7] = [
+        "focus_id",
+        "active",
+        "religion",
+        "revision",
+        "balance_micro",
+        "cost_micro",
+        "previously_active",
+    ];
+    if expected_map.len() != EXPECTED_KEYS.len()
+        || EXPECTED_KEYS
+            .iter()
+            .any(|key| !expected_map.contains_key(*key))
+    {
+        return Err(invalid_fervor_argument("expected"));
+    }
+    let expected_focus = expected_map
+        .get("focus_id")
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())
+        .ok_or_else(|| invalid_fervor_argument("expected"))?
+        .to_owned();
+    let expected_active = expected_map
+        .get("active")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| invalid_fervor_argument("expected"))?;
+    let religion = expected_map
+        .get("religion")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid_fervor_argument("expected"))?
+        .to_owned();
+    let revision = expected_map
+        .get("revision")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| invalid_fervor_argument("expected"))?;
+    let balance_micro = expected_map
+        .get("balance_micro")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| invalid_fervor_argument("expected"))?;
+    let cost_micro = expected_map
+        .get("cost_micro")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| invalid_fervor_argument("expected"))?;
+    let previously_active = expected_map
+        .get("previously_active")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| invalid_fervor_argument("expected"))?;
+    Ok(Command::SetFervorFocus {
+        country: country.to_owned(),
+        focus_id,
+        active,
+        expected: FervorExpectation {
+            focus_id: expected_focus,
+            active: expected_active,
+            religion,
+            revision,
+            balance_micro,
+            cost_micro,
+            previously_active,
         },
     })
 }

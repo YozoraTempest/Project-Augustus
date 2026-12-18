@@ -11,6 +11,7 @@ mod effects;
 pub(crate) mod estates;
 mod event_modifiers;
 mod events;
+pub(crate) mod faith_resources;
 pub(crate) mod government_mechanics;
 pub(crate) mod governments;
 pub(crate) mod hre;
@@ -28,22 +29,38 @@ use crate::{
 use augustus_core::script::ScriptCatalog;
 pub(crate) use compiler::{Compiler, Field, Macros};
 pub use compiler::{ScriptDiagnostic, UnknownContext};
-pub(crate) use event_modifiers::parse_modifier_value;
+pub(crate) use event_modifiers::{is_fixed_faith_income_key, parse_modifier_value};
 use jomini::{
     TextTape,
     common::Date,
     text::{ObjectReader, Operator, ValueReader},
 };
+use std::path::PathBuf;
 
 pub fn compile_script_catalog(stack: &ContentStack) -> (ScriptCatalog, Vec<ScriptDiagnostic>) {
     let mut diagnostics = vec![];
     let (macros, _) = load_macros_and_institutions(stack, &mut diagnostics);
-    let catalog = compile_with_macros(stack, &macros, &mut diagnostics);
+    let defines = match crate::Defines::load(stack) {
+        Ok(defines) => defines,
+        Err(error) => {
+            diagnostics.push(ScriptDiagnostic::File {
+                path: PathBuf::from("common/defines.lua"),
+                message: error.to_string(),
+            });
+            crate::Defines::parse_base_and_patches(
+                (std::path::Path::new("common/defines.lua"), &[]),
+                &[],
+            )
+            .expect("empty defines table is valid")
+        }
+    };
+    let catalog = compile_with_macros(stack, &macros, &defines, &mut diagnostics);
     (catalog, diagnostics)
 }
 pub(crate) fn compile_with_macros(
     stack: &ContentStack,
     macros: &Macros,
+    defines: &crate::Defines,
     diagnostics: &mut Vec<ScriptDiagnostic>,
 ) -> ScriptCatalog {
     let dlcs = enabled_dlcs(stack, diagnostics);
@@ -71,7 +88,10 @@ pub(crate) fn compile_with_macros(
             event_modifiers::compile(c, f, &mut catalog, &government_rules);
         },
     );
-    let referenced_static = referenced_static_modifiers(&government_rules);
+    let (mut faith_rules, mut faith_report) =
+        faith_resources::compile(stack, macros, defines, diagnostics);
+    let mut referenced_static = referenced_static_modifiers(&government_rules);
+    referenced_static.extend(faith_resources::static_modifier_references(&faith_rules));
     let mut static_compiled: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     declarations(
         stack,
@@ -100,8 +120,28 @@ pub(crate) fn compile_with_macros(
     );
     catalog.uncovered_power_modifier_keys =
         scan_uncovered_power_modifier_keys(stack, &government_rules, &static_compiled);
+    let ambiguous_fixed_keys: std::collections::BTreeSet<String> = diagnostics
+        .iter()
+        .filter_map(|diagnostic| match diagnostic {
+            ScriptDiagnostic::InvalidValue { key, value, .. }
+                if value == "ambiguous_faith_income_key" =>
+            {
+                Some(key.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    faith_resources::link(
+        &mut faith_rules,
+        &mut faith_report,
+        &catalog,
+        diagnostics,
+        &ambiguous_fixed_keys,
+    );
     catalog.government_rules = government_rules;
     catalog.government_report = government_report;
+    catalog.faith_rules = faith_rules;
+    catalog.faith_report = faith_report;
     catalog.enabled_dlcs = dlcs;
     custom_gui::assign_province_scopes(stack, &mut catalog);
     catalog
@@ -408,6 +448,18 @@ impl Compiler<'_> {
                 continue;
             }
             if let Some(generated) = rules.resolve_generated_power_key(&f.key) {
+                if event_modifiers::parse_modifier_key(&f.key)
+                    .is_some_and(event_modifiers::is_fixed_faith_income_key)
+                {
+                    self.diagnostics.push(ScriptDiagnostic::InvalidValue {
+                        path: self.path.clone(),
+                        key: f.key.clone(),
+                        value: "ambiguous_faith_income_key".into(),
+                    });
+                    unsupported.push(f.key.clone());
+                    invalid.push(f.key.clone());
+                    continue;
+                }
                 let amount = f.value.as_deref().and_then(parse_power_modifier_amount);
                 match amount {
                     Some(amount) => power_values.push(augustus_core::PowerModifierValue {

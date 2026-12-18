@@ -5620,3 +5620,889 @@ fn mechanic_state_limited_ledger_blob_and_interaction_event_patch_guard() {
     );
     assert_eq!(fra_delta_wire.events, events);
 }
+
+const FAITH_TEST_DEFINES: &str = r#"
+NDefines.NCountry.MAX_FERVOR = 100.0
+NDefines.NCountry.PIETY_PERCENTAGE_AT_NEW_RULER = 0.5
+NDefines.NReligion = {
+    STARTING_HARMONY = 50.0,
+    YEARLY_HARMONY_INCREASE = 0.25,
+    KARMA_RESTORE_ON_RULER_DEATH = 25,
+}
+"#;
+
+const FAITH_TEST_RELIGIONS: &str = r#"
+faith_group = {
+    fervor_faith = { icon = 1 fervor = yes }
+    piety_faith = { icon = 2 uses_piety = yes }
+}
+"#;
+
+const FAITH_TEST_STATIC: &str = r#"
+base_values = { monthly_fervor_increase = 1 }
+peace = { monthly_fervor_increase = 1 }
+positive_piety = { technology_cost = -0.1 }
+negative_piety = { land_morale = 0.1 }
+"#;
+
+const FAITH_TEST_FOCI: &str = r#"
+fervor_trade = {
+    cost = 3
+    potential = { NOT = { has_country_flag = trade_closed } }
+    trigger = {}
+    effect = { global_trade_power = 0.1 trade_efficiency = 0.1 global_trade_goods_size_modifier = 0.05 }
+}
+fervor_stability = {
+    cost = 3
+    potential = { always = yes }
+    trigger = {}
+    effect = { development_cost = -0.1 global_unrest = -1 all_estate_loyalty_equilibrium = 0.1 }
+}
+"#;
+
+fn faith_test_write(root: &std::path::Path, fra: &str, eng: &str, mng: &str) {
+    let write = |relative: &str, text: &str| {
+        let path = root.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write("common/defines/faith.lua", FAITH_TEST_DEFINES);
+    write("common/religions/00_faith.txt", FAITH_TEST_RELIGIONS);
+    write("common/static_modifiers/zz_faith.txt", FAITH_TEST_STATIC);
+    write("common/fervor/00_foci.txt", FAITH_TEST_FOCI);
+    write(
+        "common/country_tags/mini.txt",
+        "FRA = \"countries/Fen.txt\"\nENG = \"countries/Ember.txt\"\nMNG = \"countries/Ming.txt\"\n",
+    );
+    write("common/countries/Ming.txt", "color = { 210 180 60 }\n");
+    write("history/countries/FRA - Fen.txt", fra);
+    write("history/countries/ENG - Ember.txt", eng);
+    write("history/countries/MNG - Ming.txt", mng);
+    write(
+        "history/provinces/6 - Moss.txt",
+        "owner = MNG\ncontroller = MNG\nadd_core = MNG\nbase_tax = 8\nbase_production = 6\nbase_manpower = 5\ntrade_goods = reed\n",
+    );
+}
+
+fn faith_test_opening_with(fra: &str, eng: &str, mng: &str) -> OpeningWorld {
+    use augustus_eu4::content::{ContentLayer, ContentStack, LayerKind, MountSource};
+    let overlay = tempfile::tempdir().unwrap();
+    faith_test_write(overlay.path(), fra, eng, mng);
+    let mut layers = ContentStack::single_base(ROOT).layers().to_vec();
+    layers.push(ContentLayer {
+        id: "mod:wp6_faith_privacy".into(),
+        kind: LayerKind::Mod,
+        source: MountSource::Directory(overlay.path().to_owned()),
+        replace_paths: vec![],
+    });
+    OpeningWorld::load_requested(
+        &ContentStack::from_layers(layers),
+        Some("1444.11.11"),
+        None,
+        None,
+    )
+    .unwrap()
+    .0
+}
+
+fn faith_test_opening() -> OpeningWorld {
+    faith_test_opening_with(
+        "capital = 2\ntechnology_group = belt\nreligion = fervor_faith\nadd_prestige = 100\nadd_fervor = 7\n",
+        "capital = 5\ntechnology_group = belt\nreligion = piety_faith\nadd_piety = 0.5\n",
+        "capital = 6\ntechnology_group = belt\nreligion = piety_faith\nadd_piety = 0.25\n",
+    )
+}
+
+fn faith_tag_name(tag: &str) -> String {
+    tag.to_owned()
+}
+
+fn faith_province_name(id: u32) -> String {
+    id.to_string()
+}
+
+fn faith_session_read<'a>(
+    world: &'a World,
+    simulation: &'a Simulation,
+    player: &'a str,
+) -> augustus_core::debug::protocol::SessionRead<'a> {
+    let country_name: &'a dyn Fn(&str) -> String = &faith_tag_name;
+    let province_name: &'a dyn Fn(u32) -> String = &faith_province_name;
+    augustus_core::debug::protocol::SessionRead {
+        world,
+        simulation,
+        player: Some(player),
+        events: None,
+        status: json!({}),
+        country_name,
+        province_name,
+    }
+}
+
+fn faith_enable_focus(
+    world: &mut World,
+    tag: &str,
+    focus_id: &str,
+    date: GameDate,
+) -> Vec<SimulationEvent> {
+    let quote = world
+        .quote_fervor_focus(tag, focus_id, true, date, None)
+        .unwrap();
+    assert!(quote.available, "{focus_id}: {:?}", quote.block);
+    let mut sink = augustus_core::EventSink::for_commit();
+    world
+        .execute_with_events(
+            Command::SetFervorFocus {
+                country: tag.to_owned(),
+                focus_id: focus_id.to_owned(),
+                active: true,
+                expected: quote.expected.unwrap(),
+            },
+            date,
+            Some(&mut sink),
+        )
+        .unwrap();
+    sink.drain().collect()
+}
+
+fn faith_apply_relations(world: &World) -> World {
+    use augustus_core::SubjectKind;
+    let mut diplomacy = world.diplomacy().clone();
+    diplomacy.add_alliance("FRA", "ENG");
+    diplomacy.add_subject("FRA", "MNG", SubjectKind::Vassal);
+    world.clone().with_diplomacy(diplomacy)
+}
+
+#[test]
+fn faith_private_rows_events_forgetting_and_bad_patch_follow_own_seat() {
+    use augustus_core::{
+        FervorFocusChangeReason,
+        lockstep::{FrameError, Host, Proposal},
+        sync::CountryOwnPatch,
+    };
+    let opening = faith_test_opening();
+    let date = opening.start_date();
+    let base_state = opening.state().clone();
+    let pre = faith_apply_relations(&base_state);
+    let mut post = pre.clone();
+    let _ = post.take_change_log();
+    let focus_events = faith_enable_focus(&mut post, "FRA", "fervor_trade", date);
+    assert_eq!(focus_events.len(), 1);
+    assert!(matches!(
+        &focus_events[0].kind,
+        EventKind::FervorFocusChanged { country, focus_id, active: true, reason: FervorFocusChangeReason::Manual }
+            if country == "FRA" && focus_id == "fervor_trade"
+    ));
+    let log = post.take_change_log();
+    let fra_state = post.faith_resources("FRA").unwrap().clone();
+    let eng_state = post.faith_resources("ENG").unwrap().clone();
+    let mng_state = post.faith_resources("MNG").unwrap().clone();
+    assert_eq!(fra_state.revision(), 1);
+    assert_eq!(
+        fra_state.balance().map(|balance| balance.micro()),
+        Some(4_000_000)
+    );
+    assert!(fra_state.active_foci().contains("fervor_trade"));
+    assert_eq!(
+        eng_state.balance().map(|balance| balance.micro()),
+        Some(500_000)
+    );
+    assert_eq!(
+        mng_state.balance().map(|balance| balance.micro()),
+        Some(250_000)
+    );
+    let sight_len = post.visibility_for(Some("FRA")).len();
+    let all_sight = vec![2u8; sight_len];
+    let humans = ["FRA", "ENG", "MNG"];
+    let frame = || SeatFrame {
+        date,
+        humans: &humans,
+        events: &[],
+    };
+    let event_frame = || SeatFrame {
+        date,
+        humans: &humans,
+        events: &focus_events,
+    };
+    let dict = WireDictionary::new(&post).unwrap();
+    let empty = augustus_core::FaithResourceState::default();
+    let states = [
+        ("FRA", &fra_state),
+        ("ENG", &eng_state),
+        ("MNG", &mng_state),
+    ];
+    let assert_shadow = |shadow: &World, expected: Option<&str>, label: &str| {
+        for (tag, state) in states {
+            let actual = shadow.faith_resources(tag).cloned().unwrap_or_default();
+            if expected == Some(tag) {
+                assert_eq!(&actual, state, "{label}: {tag}");
+            } else {
+                assert_eq!(actual, empty, "{label}: {tag} leaked");
+            }
+        }
+    };
+    let post_fra_baseline = {
+        let (baseline, _) =
+            post.extract_seat_baseline(SeatSyncTarget::Country("FRA".into()), &all_sight, frame());
+        codec::decode_baseline(&dict, &codec::encode_baseline(&dict, &baseline).unwrap()).unwrap()
+    };
+    for (label, target, expected, expected_state) in [
+        (
+            "FRA",
+            SeatSyncTarget::Country("FRA".into()),
+            Some("FRA"),
+            Some(&fra_state),
+        ),
+        (
+            "ENG-ally",
+            SeatSyncTarget::Country("ENG".into()),
+            Some("ENG"),
+            Some(&eng_state),
+        ),
+        (
+            "MNG-subject",
+            SeatSyncTarget::Country("MNG".into()),
+            Some("MNG"),
+            Some(&mng_state),
+        ),
+        (
+            "observer-focus-FRA",
+            SeatSyncTarget::Observer {
+                focus: Some("FRA".into()),
+            },
+            Some("FRA"),
+            Some(&fra_state),
+        ),
+        (
+            "observer-focus-ENG",
+            SeatSyncTarget::Observer {
+                focus: Some("ENG".into()),
+            },
+            Some("ENG"),
+            Some(&eng_state),
+        ),
+        (
+            "observer-none",
+            SeatSyncTarget::Observer { focus: None },
+            None,
+            None,
+        ),
+    ] {
+        let (baseline, _) = post.extract_seat_baseline(target, &all_sight, frame());
+        let wire = codec::encode_baseline(&dict, &baseline).unwrap();
+        let decoded = codec::decode_baseline(&dict, &wire).unwrap();
+        assert_eq!(
+            decoded
+                .initial
+                .own
+                .as_ref()
+                .and_then(|own| own.faith_resources.as_ref()),
+            expected_state,
+            "{label}"
+        );
+        let mut shadow = base_state.clone();
+        shadow
+            .apply_authoritative_baseline(&post, &decoded)
+            .unwrap();
+        assert_shadow(&shadow, expected, label);
+    }
+
+    let (_, mut fra_cursor) =
+        pre.extract_seat_baseline(SeatSyncTarget::Country("FRA".into()), &all_sight, frame());
+    let (_, mut eng_cursor) =
+        pre.extract_seat_baseline(SeatSyncTarget::Country("ENG".into()), &all_sight, frame());
+    let (_, mut mng_cursor) =
+        pre.extract_seat_baseline(SeatSyncTarget::Country("MNG".into()), &all_sight, frame());
+    let observer_fra = SeatSyncTarget::Observer {
+        focus: Some("FRA".into()),
+    };
+    let observer_eng = SeatSyncTarget::Observer {
+        focus: Some("ENG".into()),
+    };
+    let (_, mut focus_fra_cursor) =
+        pre.extract_seat_baseline(observer_fra.clone(), &all_sight, frame());
+    let (_, mut focus_eng_cursor) =
+        pre.extract_seat_baseline(observer_eng.clone(), &all_sight, frame());
+    let (_, mut observer_cursor) = pre.extract_seat_baseline(
+        SeatSyncTarget::Observer { focus: None },
+        &all_sight,
+        frame(),
+    );
+    let encode_decode = |delta: augustus_core::sync::AuthoritativeDelta| {
+        let wire = codec::encode_delta(&dict, &delta).unwrap();
+        codec::decode_delta(&dict, &wire).unwrap()
+    };
+    let fra_delta =
+        encode_decode(post.extract_seat_delta(&mut fra_cursor, event_frame(), &log, None));
+    assert_eq!(fra_delta.events, focus_events);
+    assert_eq!(
+        fra_delta
+            .own
+            .as_ref()
+            .and_then(|own| own.faith_resources.as_ref()),
+        Some(&fra_state)
+    );
+    let eng_delta =
+        encode_decode(post.extract_seat_delta(&mut eng_cursor, event_frame(), &log, None));
+    assert!(eng_delta.events.is_empty());
+    assert!(eng_delta.own.is_none());
+    let mng_delta =
+        encode_decode(post.extract_seat_delta(&mut mng_cursor, event_frame(), &log, None));
+    assert!(mng_delta.events.is_empty() && mng_delta.own.is_none());
+    let focus_fra_delta =
+        encode_decode(post.extract_seat_delta(&mut focus_fra_cursor, event_frame(), &log, None));
+    assert_eq!(focus_fra_delta.events, focus_events);
+    assert_eq!(
+        focus_fra_delta
+            .own
+            .as_ref()
+            .and_then(|own| own.faith_resources.as_ref()),
+        Some(&fra_state)
+    );
+    let focus_eng_delta =
+        encode_decode(post.extract_seat_delta(&mut focus_eng_cursor, event_frame(), &log, None));
+    assert!(focus_eng_delta.events.is_empty() && focus_eng_delta.own.is_none());
+    let observer_delta =
+        encode_decode(post.extract_seat_delta(&mut observer_cursor, event_frame(), &log, None));
+    assert!(observer_delta.events.is_empty() && observer_delta.own.is_none());
+
+    let (pre_fra_baseline, _) =
+        pre.extract_seat_baseline(SeatSyncTarget::Country("FRA".into()), &all_sight, frame());
+    let pre_fra_decoded = codec::decode_baseline(
+        &dict,
+        &codec::encode_baseline(&dict, &pre_fra_baseline).unwrap(),
+    )
+    .unwrap();
+    let mut fra_shadow = base_state.clone();
+    fra_shadow
+        .apply_authoritative_baseline(&pre, &pre_fra_decoded)
+        .unwrap();
+    fra_shadow
+        .apply_authoritative_patch(&post, &fra_delta)
+        .unwrap();
+    assert_shadow(&fra_shadow, Some("FRA"), "fra-delta");
+    let (pre_eng_baseline, _) =
+        pre.extract_seat_baseline(SeatSyncTarget::Country("ENG".into()), &all_sight, frame());
+    let pre_eng_decoded = codec::decode_baseline(
+        &dict,
+        &codec::encode_baseline(&dict, &pre_eng_baseline).unwrap(),
+    )
+    .unwrap();
+    let mut eng_shadow = base_state.clone();
+    eng_shadow
+        .apply_authoritative_baseline(&pre, &pre_eng_decoded)
+        .unwrap();
+    eng_shadow
+        .apply_authoritative_patch(&post, &eng_delta)
+        .unwrap();
+    assert_shadow(&eng_shadow, Some("ENG"), "eng-delta");
+
+    // 错投事件 59 与越席私有行整笔拒绝，坏包后好包仍可应用。
+    let mut bad_event = eng_delta.clone();
+    bad_event.events = focus_events.clone();
+    let revision = eng_shadow.change_log().revision;
+    assert!(
+        eng_shadow
+            .apply_authoritative_patch(&post, &bad_event)
+            .is_err()
+    );
+    assert_eq!(eng_shadow.change_log().revision, revision);
+    let mut bad_row = eng_delta.clone();
+    bad_row.own = Some(CountryOwnPatch {
+        faith_resources: Some(fra_state.clone()),
+        ..Default::default()
+    });
+    assert!(
+        eng_shadow
+            .apply_authoritative_patch(&post, &bad_row)
+            .is_err()
+    );
+    assert_eq!(eng_shadow.change_log().revision, revision);
+    eng_shadow
+        .apply_authoritative_patch(&post, &eng_delta)
+        .unwrap();
+    assert_shadow(&eng_shadow, Some("ENG"), "eng-good-after-bad");
+
+    // 换席：旧席私有行被清空，只保留新席。
+    eng_shadow
+        .apply_authoritative_baseline(&post, &post_fra_baseline)
+        .unwrap();
+    assert_shadow(&eng_shadow, Some("FRA"), "seat-switch");
+
+    // 遗忘后重发现：不恢复旧私有行或补发旧事件。
+    let (_, mut forget_cursor) =
+        post.extract_seat_baseline(SeatSyncTarget::Country("FRA".into()), &all_sight, frame());
+    let eng_provinces: Vec<u32> = post.owned_land_provinces("ENG").collect();
+    assert!(!eng_provinces.is_empty());
+    let lost = encode_decode(post.extract_seat_delta(
+        &mut forget_cursor,
+        frame(),
+        &Default::default(),
+        Some(&SightDelta {
+            revision: 2,
+            changes: eng_provinces.iter().map(|&id| (id, 0)).collect(),
+            discovered: vec![],
+        }),
+    ));
+    assert!(lost.forgotten.contains("ENG"));
+    assert!(!lost.countries.contains_key("ENG"));
+    assert!(lost.own.is_none());
+    fra_shadow.apply_authoritative_patch(&post, &lost).unwrap();
+    assert!(
+        fra_shadow
+            .country("ENG")
+            .is_none_or(|country| country.faith_resources().is_empty())
+    );
+    assert!(
+        fra_shadow
+            .faith_resources("ENG")
+            .unwrap_or(&empty)
+            .is_empty()
+    );
+    let regained = encode_decode(post.extract_seat_delta(
+        &mut forget_cursor,
+        frame(),
+        &Default::default(),
+        Some(&SightDelta {
+            revision: 3,
+            changes: eng_provinces.iter().map(|&id| (id, 2)).collect(),
+            discovered: vec![],
+        }),
+    ));
+    assert!(regained.countries.contains_key("ENG"));
+    assert!(regained.own.is_none());
+    assert!(regained.events.is_empty());
+    fra_shadow
+        .apply_authoritative_patch(&post, &regained)
+        .unwrap();
+    assert!(fra_shadow.country("ENG").is_some());
+    assert!(
+        fra_shadow
+            .country("ENG")
+            .unwrap()
+            .faith_resources()
+            .is_empty()
+    );
+    assert_shadow(&fra_shadow, Some("FRA"), "rediscovered");
+
+    // 席位越权提交被锁步主机拒绝。
+    let mut eng_world = post.clone();
+    let mut host = Host::local(&mut eng_world, 1, Some("ENG")).unwrap();
+    let rejected = host.submit(
+        1,
+        Proposal {
+            generation: 1,
+            seat: 1,
+            sequence: 1,
+            command: Command::SetFervorFocus {
+                country: "FRA".into(),
+                focus_id: "fervor_trade".into(),
+                active: false,
+                expected: augustus_core::FervorExpectation {
+                    focus_id: "fervor_trade".into(),
+                    active: false,
+                    religion: "fervor_faith".into(),
+                    revision: 1,
+                    balance_micro: 4_000_000,
+                    cost_micro: 3_000_000,
+                    previously_active: true,
+                },
+            },
+        },
+    );
+    assert!(matches!(rejected, Err(FrameError::Actor(1))));
+}
+
+#[test]
+fn faith_query_blob_and_observer_focus_are_own_scoped_and_read_only() {
+    use augustus_core::{FaithResourceStatus, LedgerPolicy};
+    let opening = faith_test_opening();
+    let date = opening.start_date();
+    let mut world = faith_apply_relations(&opening.state().clone());
+    let _ = faith_enable_focus(&mut world, "FRA", "fervor_trade", date);
+    let mut opening = faith_test_opening();
+    *opening.state_mut() = world.clone();
+    let (mut room, client, _) = room_for(&opening);
+    room.lobby.limited_ledger = true;
+    room.start().unwrap();
+    let query_over_wire = |room: &mut AuthorityRoom,
+                           client: &V4Link,
+                           request_id: u64,
+                           request: QueryRequest|
+     -> QueryResponse {
+        use augustus_net::v4::wire::QueryRequestPayload;
+        client
+            .send(Message::QueryRequest(QueryRequestPayload {
+                request_id,
+                payload: serde_json::to_vec(&request).unwrap(),
+            }))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            room.poll().unwrap();
+            if let Some(Frame::QueryBlob {
+                request_id: id,
+                data,
+                ..
+            }) = client.poll().unwrap()
+            {
+                assert_eq!(id, request_id);
+                return serde_json::from_slice(&codec::expand(&data, codec::MAX_FRAME).unwrap())
+                    .unwrap();
+            }
+            assert!(Instant::now() < deadline, "missing faith query reply");
+            thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let QueryResponse::FaithResources(eng_view) =
+        query_over_wire(&mut room, &client, 1, QueryRequest::FaithResources)
+    else {
+        panic!("expected ENG faith view over wire");
+    };
+    assert_eq!(eng_view.country, "ENG");
+    assert!(!eng_view.read_only && eng_view.can_submit);
+    assert_eq!(eng_view.status, FaithResourceStatus::Active);
+    assert_eq!(
+        eng_view.resource.as_ref().map(|view| view.value_micro),
+        Some(500_000)
+    );
+    assert!(eng_view.focuses.is_empty());
+    let eng_json = serde_json::to_string(&*eng_view).unwrap();
+    assert!(!eng_json.contains("4000000"));
+    assert!(!eng_json.contains("FRA"));
+    let Some(QueryResponse::FaithResources(fra_view)) =
+        room.query_local(&QueryRequest::FaithResources)
+    else {
+        panic!("expected FRA faith view on host");
+    };
+    assert_eq!(fra_view.country, "FRA");
+    assert_eq!(
+        fra_view.resource.as_ref().map(|view| view.value_micro),
+        Some(4_000_000)
+    );
+    let trade = fra_view
+        .focuses
+        .iter()
+        .find(|focus| focus.id == "fervor_trade")
+        .unwrap();
+    assert!(trade.active && trade.can_disable && !trade.can_enable);
+    assert!(trade.expected.is_some());
+    let fra_json = serde_json::to_string(&*fra_view).unwrap();
+    assert!(!fra_json.contains("500000"));
+    assert!(!fra_json.contains("ENG"));
+
+    let all_sight = vec![2u8; world.visibility_for(Some("FRA")).len()];
+    let query = |target: SeatSyncTarget, policy: LedgerPolicy| {
+        world.execute_query(
+            &target,
+            &all_sight,
+            policy,
+            date,
+            &QueryRequest::FaithResources,
+        )
+    };
+    let QueryResponse::FaithResources(observer_fra) = query(
+        SeatSyncTarget::Observer {
+            focus: Some("FRA".into()),
+        },
+        LedgerPolicy::Standard,
+    ) else {
+        panic!("expected focused observer view");
+    };
+    assert_eq!(observer_fra.country, "FRA");
+    assert!(observer_fra.read_only && !observer_fra.can_submit);
+    assert!(
+        observer_fra
+            .focuses
+            .iter()
+            .all(|focus| focus.expected.is_none())
+    );
+    for focus in &observer_fra.focuses {
+        let own = fra_view
+            .focuses
+            .iter()
+            .find(|candidate| candidate.id == focus.id)
+            .unwrap();
+        assert_eq!(focus.can_enable, own.can_enable);
+        assert_eq!(focus.can_disable, own.can_disable);
+        assert_eq!(focus.block, own.block);
+    }
+    let QueryResponse::FaithResources(observer_eng) = query(
+        SeatSyncTarget::Observer {
+            focus: Some("ENG".into()),
+        },
+        LedgerPolicy::Limited,
+    ) else {
+        panic!("expected limited focused observer view");
+    };
+    assert!(observer_eng.read_only && !observer_eng.can_submit);
+    assert_eq!(
+        observer_eng.resource.as_ref().map(|view| view.value_micro),
+        Some(500_000)
+    );
+    for target in [
+        SeatSyncTarget::Observer { focus: None },
+        SeatSyncTarget::Observer {
+            focus: Some("ZZZ".into()),
+        },
+    ] {
+        assert_eq!(
+            query(target, LedgerPolicy::Standard),
+            QueryResponse::Error(QueryError::NoCountry)
+        );
+    }
+    let limited_fra = query(SeatSyncTarget::Country("FRA".into()), LedgerPolicy::Limited);
+    let standard_fra = query(
+        SeatSyncTarget::Country("FRA".into()),
+        LedgerPolicy::Standard,
+    );
+    assert_eq!(limited_fra, standard_fra);
+
+    // 调试国家报告只给本人摘要，他国无信仰摘要。
+    let simulation = Simulation::new(date);
+    let own = faith_session_read(&world, &simulation, "FRA");
+    let own_country = own.query("country", &serde_json::Map::new()).unwrap();
+    assert_eq!(own_country["faith_resources"]["country"], "FRA");
+    assert_eq!(own_country["faith_resources"]["kind"], "fervor");
+    assert_eq!(own_country["faith_resources"]["value_micro"], 4_000_000);
+    assert_eq!(own_country["faith_resources"]["focus_count"], 1);
+    let foreign = own
+        .query(
+            "country",
+            &serde_json::Map::from_iter([("tag".to_owned(), json!("ENG"))]),
+        )
+        .unwrap();
+    assert!(foreign.get("faith_resources").is_none());
+    let legal = own
+        .legal("faith_resources", &serde_json::Map::new())
+        .unwrap();
+    assert_eq!(legal["scope"], "faith_resources");
+    assert!(
+        legal["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|action| action["kind"] == "set_fervor_focus")
+    );
+}
+
+#[test]
+fn faith_restricted_modifier_breakdown_ignores_private_sources_for_foreign_view() {
+    use augustus_core::Simulation;
+    let opening = faith_test_opening();
+    let date = opening.start_date();
+    let pre = opening.state().clone();
+    let mut post = pre.clone();
+    let _ = faith_enable_focus(&mut post, "FRA", "fervor_trade", date);
+    let simulation = Simulation::new(date);
+    let args = serde_json::Map::from_iter([
+        ("tag".to_owned(), json!("FRA")),
+        ("key".to_owned(), json!("global_trade_power")),
+    ]);
+    let restricted_post = faith_session_read(&post, &simulation, "ENG")
+        .query("modifiers", &args)
+        .unwrap();
+    let restricted_pre = faith_session_read(&pre, &simulation, "ENG")
+        .query("modifiers", &args)
+        .unwrap();
+    assert_eq!(restricted_post["restricted"], json!(true));
+    assert_eq!(restricted_post, restricted_pre);
+    let no_private = |value: &Value| {
+        !value["entries"].as_array().unwrap().iter().any(|entry| {
+            entry["source"].get("fervor_focus").is_some()
+                || entry["source"].get("faith_resource").is_some()
+                || entry["source"].get("government_power").is_some()
+        })
+    };
+    assert!(no_private(&restricted_post));
+    let own = faith_session_read(&post, &simulation, "FRA")
+        .query("modifiers", &args)
+        .unwrap();
+    assert_eq!(own["restricted"], json!(false));
+    assert!(
+        own["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| { entry["source"]["fervor_focus"]["focus_id"] == "fervor_trade" })
+    );
+
+    // 宗教被动来源同样对非本人重新投影，且不随正负虔诚变化。
+    let negative = faith_test_opening_with(
+        "capital = 2\ntechnology_group = belt\nreligion = fervor_faith\nadd_prestige = 100\nadd_fervor = 7\n",
+        "capital = 5\ntechnology_group = belt\nreligion = piety_faith\nadd_piety = 0.5\n",
+        "capital = 6\ntechnology_group = belt\nreligion = piety_faith\nadd_piety = -0.5\n",
+    );
+    let positive = faith_test_opening();
+    let piety_args = serde_json::Map::from_iter([
+        ("tag".to_owned(), json!("MNG")),
+        ("key".to_owned(), json!("technology_cost")),
+    ]);
+    let positive_restricted = faith_session_read(positive.state(), &simulation, "ENG")
+        .query("modifiers", &piety_args)
+        .unwrap();
+    let negative_restricted = faith_session_read(negative.state(), &simulation, "ENG")
+        .query("modifiers", &piety_args)
+        .unwrap();
+    assert_eq!(positive_restricted["restricted"], json!(true));
+    assert_eq!(positive_restricted, negative_restricted);
+    assert!(no_private(&positive_restricted));
+    let positive_own = faith_session_read(positive.state(), &simulation, "MNG")
+        .query("modifiers", &piety_args)
+        .unwrap();
+    let negative_morale_args = serde_json::Map::from_iter([
+        ("tag".to_owned(), json!("MNG")),
+        ("key".to_owned(), json!("land_morale_modifier")),
+    ]);
+    let negative_own = faith_session_read(negative.state(), &simulation, "MNG")
+        .query("modifiers", &negative_morale_args)
+        .unwrap();
+    let has_section = |value: &Value, section: &str| {
+        value["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["source"]["faith_resource"]["section"] == section)
+    };
+    assert!(has_section(&positive_own, "positive_piety"));
+    assert!(has_section(&negative_own, "negative_piety"));
+}
+
+#[test]
+fn faith_dynamic_colonial_nation_never_copies_overlord_private_state_same_frame() {
+    use augustus_core::{DynamicCountryKind, DynamicCountryMeta, SubjectKind, SubjectRelation};
+    let opening = faith_test_opening();
+    let date = opening.start_date();
+    let base = opening.state().clone();
+    let sight_len = base.visibility_for(Some("FRA")).len();
+    let all_sight = vec![2u8; sight_len];
+    let humans = ["FRA", "ENG", "MNG"];
+    let frame = || SeatFrame {
+        date,
+        humans: &humans,
+        events: &[],
+    };
+    let (_, mut cursor) = base.extract_seat_baseline(
+        SeatSyncTarget::Observer { focus: None },
+        &all_sight,
+        frame(),
+    );
+    let mut patch = base.extract_seat_delta(&mut cursor, frame(), &Default::default(), None);
+    let province_id = 3u32;
+    let province = patch.provinces.entry(province_id).or_default();
+    province.owner = Some(Some("C00".into()));
+    province.controller = Some(Some("C00".into()));
+    let country = patch.countries.entry("C00".into()).or_default();
+    country.capital = Some(Some(province_id));
+    country.absolutism_milli = Some(0);
+    country.government = Some(None);
+    patch
+        .lists
+        .dynamic_countries
+        .get_or_insert_default()
+        .insert(
+            "C00".into(),
+            DynamicCountryMeta {
+                kind: DynamicCountryKind::ColonialNation,
+                parent_tag: "FRA".into(),
+                colonial_region: "mini_region".into(),
+                color_rgb: [10, 20, 30],
+                name_key: "C00_NAME".into(),
+                founded_on: date,
+            },
+        );
+    patch.tables.subjects.insert(
+        "C00".into(),
+        Some(SubjectRelation {
+            overlord: "FRA".into(),
+            kind: SubjectKind::Colony,
+            established_on: Some(date),
+            tariff_delta_permille: 0,
+            liberty_delta: 0,
+        }),
+    );
+    let mut post = base.clone();
+    post.apply_authoritative_patch(&base, &patch).unwrap();
+    assert!(post.country("C00").is_some());
+    assert!(post.country("C00").unwrap().faith_resources().is_empty());
+    let focus_events = faith_enable_focus(&mut post, "FRA", "fervor_trade", date);
+    let refresh = WorldChangeLog {
+        month_ticked: true,
+        ..Default::default()
+    };
+    let fra_state = post.faith_resources("FRA").unwrap().clone();
+    let dict = WireDictionary::new(&base).unwrap();
+    let (_, mut fra_cursor) =
+        base.extract_seat_baseline(SeatSyncTarget::Country("FRA".into()), &all_sight, frame());
+    let event_frame = || SeatFrame {
+        date,
+        humans: &humans,
+        events: &focus_events,
+    };
+    let delta = post.extract_seat_delta(&mut fra_cursor, event_frame(), &refresh, None);
+    let delta = codec::decode_delta(&dict, &codec::encode_delta(&dict, &delta).unwrap()).unwrap();
+    assert!(delta.countries.contains_key("C00"));
+    assert!(
+        delta
+            .lists
+            .dynamic_countries
+            .as_ref()
+            .is_some_and(|list| list.contains_key("C00"))
+    );
+    assert_eq!(delta.events, focus_events);
+    assert_eq!(
+        delta
+            .own
+            .as_ref()
+            .and_then(|own| own.faith_resources.as_ref()),
+        Some(&fra_state)
+    );
+    let pre_fra = faith_seat_baseline(&base, "FRA", &all_sight, date);
+    let mut shadow = base.clone();
+    shadow
+        .apply_authoritative_baseline(&base, &pre_fra)
+        .unwrap();
+    shadow.apply_authoritative_patch(&post, &delta).unwrap();
+    assert_eq!(shadow.faith_resources("FRA"), Some(&fra_state));
+    assert!(shadow.country("C00").is_some());
+    assert!(shadow.country("C00").unwrap().faith_resources().is_empty());
+    assert!(shadow.country("MNG").unwrap().faith_resources().is_empty());
+    // 已知他国席位同一帧只看到动态国家公共字段，没有 FRA 私有事件或余额。
+    let (_, mut eng_cursor) =
+        base.extract_seat_baseline(SeatSyncTarget::Country("ENG".into()), &all_sight, frame());
+    let eng_delta = codec::decode_delta(
+        &dict,
+        &codec::encode_delta(
+            &dict,
+            &post.extract_seat_delta(&mut eng_cursor, event_frame(), &refresh, None),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(eng_delta.events.is_empty());
+    assert!(eng_delta.own.is_none());
+    assert!(eng_delta.countries.contains_key("C00"));
+}
+
+fn faith_seat_baseline(
+    world: &World,
+    tag: &str,
+    sight: &[u8],
+    date: GameDate,
+) -> augustus_core::sync::AuthoritativeBaseline {
+    let humans = [tag];
+    let (baseline, _) = world.extract_seat_baseline(
+        SeatSyncTarget::Country(tag.into()),
+        sight,
+        SeatFrame {
+            date,
+            humans: &humans,
+            events: &[],
+        },
+    );
+    codec::decode_baseline(
+        &WireDictionary::new(world).unwrap(),
+        &codec::encode_baseline(&WireDictionary::new(world).unwrap(), &baseline).unwrap(),
+    )
+    .unwrap()
+}

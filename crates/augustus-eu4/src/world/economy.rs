@@ -129,6 +129,9 @@ pub(super) fn load(content: &ContentRoot, defines: &crate::Defines) -> Result<Ec
                 .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
             if field.is_empty() {
                 let mut rates = modifier_values(&file, &object)?;
+                // 四类信仰固定收入键由信仰规则的条件收入解析统一结算，不进入普通静态修正表，
+                // 避免同一段声明既按月结解释器又按 BaseRule 重复计入。
+                rates.retain(|key, _| !script::is_fixed_faith_income_key(*key));
                 if block == "base_values" {
                     rates.remove(&ModifierKey::Merchants);
                     rates.remove(&ModifierKey::NumAcceptedCultures);

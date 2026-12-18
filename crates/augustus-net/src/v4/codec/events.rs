@@ -87,7 +87,8 @@ events!(
     55 => ColonialNationFormed { overlord, colony, region, capital, provinces },
     56 => GovernmentReformChanged { country, tier_id, previous, current },
     57 => GovernmentChanged { country, previous, current },
-    58 => GovernmentInteractionUsed { country, mechanic_id, interaction_id }
+    58 => GovernmentInteractionUsed { country, mechanic_id, interaction_id },
+    59 => FervorFocusChanged { country, focus_id, active, reason }
 );
 
 #[cfg(test)]
@@ -139,6 +140,150 @@ mod tests {
                 EventKind::decode(&mut Reader::new(&dict, &bad)).is_err(),
                 "{bad:?}"
             );
+        }
+    }
+
+    #[test]
+    fn fervor_focus_changed_keeps_stable_wire_tag_59_and_rejects_unknown_reason() {
+        let names = vec![
+            "FRA".to_owned(),
+            "fervor_trade".to_owned(),
+            "manual".to_owned(),
+        ];
+        let index: HashMap<String, u16> = names
+            .iter()
+            .enumerate()
+            .map(|(id, name)| (name.clone(), id as u16))
+            .collect();
+        let dict = WireDictionary { names, index };
+        let kind = EventKind::FervorFocusChanged {
+            country: "FRA".into(),
+            focus_id: "fervor_trade".into(),
+            active: true,
+            reason: augustus_core::FervorFocusChangeReason::Manual,
+        };
+        let mut writer = Writer::new(&dict);
+        kind.encode(&mut writer).unwrap();
+        assert_eq!(writer.bytes[0], 59);
+        assert_eq!(
+            writer.bytes.len(),
+            1 + 3 + 3 + 1 + 3,
+            "tag, country name, focus name, bool value, reason name"
+        );
+        let mut reader = Reader::new(&dict, &writer.bytes);
+        assert_eq!(EventKind::decode(&mut reader).unwrap(), kind);
+        assert!(reader.bytes.is_empty());
+
+        // 未知原因码必须拒绝。
+        let mut unknown = Writer::new(&dict);
+        unknown.bytes.push(59);
+        unknown.field(&"FRA").unwrap();
+        unknown.field(&"fervor_trade").unwrap();
+        unknown.field(&true).unwrap();
+        unknown.field(&"bogus_reason").unwrap();
+        assert!(EventKind::decode(&mut Reader::new(&dict, &unknown.bytes)).is_err());
+
+        // 尾字节与截断拒绝。
+        let mut trailing = writer.bytes.clone();
+        trailing.push(0);
+        let mut reader = Reader::new(&dict, &trailing);
+        assert!(EventKind::decode(&mut reader).is_ok());
+        assert!(!reader.bytes.is_empty());
+        assert!(EventKind::decode(&mut Reader::new(&dict, &writer.bytes[..5])).is_err());
+    }
+
+    #[test]
+    fn fervor_focus_changed_roundtrips_all_reason_codes_and_is_own_scoped() {
+        use augustus_core::{
+            FervorFocusChangeReason, SimulationEvent,
+            sync::{SeatFrame, SeatSyncTarget},
+        };
+        let names = vec!["FRA".to_owned(), "fervor_trade".to_owned()];
+        let index = names
+            .iter()
+            .enumerate()
+            .map(|(id, name)| (name.clone(), id as u16))
+            .collect();
+        let dict = WireDictionary { names, index };
+        for reason in [
+            FervorFocusChangeReason::Manual,
+            FervorFocusChangeReason::Insufficient,
+            FervorFocusChangeReason::EligibilityLost,
+            FervorFocusChangeReason::Converted,
+        ] {
+            for active in [true, false] {
+                let kind = EventKind::FervorFocusChanged {
+                    country: "FRA".into(),
+                    focus_id: "fervor_trade".into(),
+                    active,
+                    reason,
+                };
+                let mut writer = Writer::new(&dict);
+                kind.encode(&mut writer).unwrap();
+                assert_eq!(writer.bytes[0], 59);
+                let mut reader = Reader::new(&dict, &writer.bytes);
+                assert_eq!(EventKind::decode(&mut reader).unwrap(), kind);
+                assert!(reader.bytes.is_empty());
+                // 原因码以稳定 snake_case 写入载荷，不得退化为 Rust 判别值。
+                assert_eq!(reason.as_str(), serde_json::to_value(reason).unwrap());
+                assert!(
+                    writer
+                        .bytes
+                        .windows(reason.as_str().len())
+                        .any(|window| window == reason.as_str().as_bytes())
+                );
+            }
+        }
+
+        // 事件 59 只进入目标本国席位（或聚焦该国的观察焦点），不进入已知他国或无焦点观察者。
+        let opening = augustus_eu4::world::OpeningWorld::load(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/mini_eu4"
+        ))
+        .unwrap();
+        let date = opening.start_date();
+        let world = opening.state().clone();
+        let event = SimulationEvent {
+            date,
+            seq: 7,
+            kind: EventKind::FervorFocusChanged {
+                country: "FRA".into(),
+                focus_id: "fervor_trade".into(),
+                active: true,
+                reason: FervorFocusChangeReason::Manual,
+            },
+        };
+        let humans = ["FRA", "ENG"];
+        let frame = || SeatFrame {
+            date,
+            humans: &humans,
+            events: std::slice::from_ref(&event),
+        };
+        let sight = vec![2u8; world.visibility_for(Some("FRA")).len()];
+        let wire_dict = WireDictionary::new(&world).unwrap();
+        for (target, expected) in [
+            (SeatSyncTarget::Country("FRA".into()), true),
+            (SeatSyncTarget::Country("ENG".into()), false),
+            (
+                SeatSyncTarget::Observer {
+                    focus: Some("FRA".into()),
+                },
+                true,
+            ),
+            (
+                SeatSyncTarget::Observer {
+                    focus: Some("ENG".into()),
+                },
+                false,
+            ),
+            (SeatSyncTarget::Observer { focus: None }, false),
+        ] {
+            let (_, mut cursor) = world.extract_seat_baseline(target.clone(), &sight, frame());
+            let delta = world.extract_seat_delta(&mut cursor, frame(), &Default::default(), None);
+            assert_eq!(!delta.events.is_empty(), expected, "{target:?}");
+            let wire = super::super::encode_delta(&wire_dict, &delta).unwrap();
+            let decoded = super::super::decode_delta(&wire_dict, &wire).unwrap();
+            assert_eq!(decoded.events, delta.events, "{target:?}");
         }
     }
 }

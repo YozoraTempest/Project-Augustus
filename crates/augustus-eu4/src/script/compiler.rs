@@ -198,29 +198,36 @@ impl Field {
 
 type Params<'a> = BTreeMap<&'a str, &'a str>;
 
-fn arguments(call: &Field) -> Option<Params<'_>> {
+fn arguments(call: &Field) -> Result<Params<'_>, ExpansionError> {
     if call.op != Operator::Equal {
-        return None;
+        return Err(ExpansionError::Unsupported);
     }
     if call.value.as_deref() == Some("yes") {
-        return Some(Params::new());
+        return Ok(Params::new());
     }
     if call.non_object {
-        return None;
+        return Err(ExpansionError::Unsupported);
     }
-    call.fields
-        .iter()
-        .map(|arg| {
-            if arg.op != Operator::Equal || arg.kind != FieldKind::Normal {
-                return None;
-            }
-            Some((arg.key.as_str(), arg.value.as_deref()?))
-        })
-        .collect()
+    let mut params = Params::new();
+    for arg in &call.fields {
+        if arg.op != Operator::Equal || arg.kind != FieldKind::Normal {
+            return Err(ExpansionError::Unsupported);
+        }
+        let Some(value) = arg.value.as_deref() else {
+            return Err(ExpansionError::NonScalarArgument(arg.key.clone()));
+        };
+        if params.insert(arg.key.as_str(), value).is_some() {
+            return Err(ExpansionError::DuplicateArgument(arg.key.clone()));
+        }
+    }
+    Ok(params)
 }
 
 enum ExpansionError {
     Unbound(String),
+    MalformedDollar,
+    DuplicateArgument(String),
+    NonScalarArgument(String),
     Limit,
     Budget,
     Unsupported,
@@ -230,7 +237,10 @@ fn substitute(mut text: &str, params: &Params) -> Result<String, ExpansionError>
     let mut out = String::new();
     while let Some((prefix, tail)) = text.split_once('$') {
         let Some((name, rest)) = tail.split_once('$') else {
-            break;
+            return Err(ExpansionError::MalformedDollar);
+        };
+        if name.is_empty() {
+            return Err(ExpansionError::MalformedDollar);
         };
         out.push_str(prefix);
         out.push_str(
@@ -315,11 +325,34 @@ impl<'a> Compiler<'a> {
         self.diagnostics.push(ScriptDiagnostic::UnknownStatement {
             context,
             path: self.path.clone(),
-            key: f.key.clone(),
-        })
+            key: self.trace_key(&f.key),
+        });
     }
     pub fn invalid(&mut self, f: &Field) {
-        self.diagnostics.push(f.invalid(self.path.clone()))
+        let diagnostic = f.invalid(self.path.clone());
+        let diagnostic = match diagnostic {
+            ScriptDiagnostic::InvalidValue { path, key, value } => ScriptDiagnostic::InvalidValue {
+                path,
+                key: self.trace_key(&key),
+                value,
+            },
+            other => other,
+        };
+        self.diagnostics.push(diagnostic);
+    }
+    fn trace_key(&self, key: &str) -> String {
+        if self.calls.is_empty() {
+            key.to_owned()
+        } else {
+            format!("{key}@{}", self.calls.join(">"))
+        }
+    }
+    fn trace_macro_name(&self, name: &str) -> String {
+        if self.calls.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{name}@{}", self.calls.join(">"))
+        }
     }
     pub fn expand<T>(
         &mut self,
@@ -337,10 +370,11 @@ impl<'a> Compiler<'a> {
         let result =
             if self.calls.len() >= MAX_MACRO_DEPTH || self.calls.contains(&def.key.as_str()) {
                 Err(ExpansionError::Limit)
-            } else if let Some(params) = arguments(f) {
-                instantiate_field(def, &params, remaining)
             } else {
-                Err(ExpansionError::Unsupported)
+                match arguments(f) {
+                    Ok(params) => instantiate_field(def, &params, remaining),
+                    Err(error) => Err(error),
+                }
             };
         let error = match result {
             Ok(expanded) => {
@@ -353,9 +387,10 @@ impl<'a> Compiler<'a> {
         };
         let path = self.path.clone();
         let name = f.key.clone();
+        let traced = self.trace_macro_name(&name);
         let diagnostic = match error {
             ExpansionError::Unsupported => {
-                ScriptDiagnostic::UnsupportedParameterizedMacro { path, name }
+                ScriptDiagnostic::UnsupportedParameterizedMacro { path, name: traced }
             }
             ExpansionError::Budget => {
                 self.macro_budget = None;
@@ -364,12 +399,30 @@ impl<'a> Compiler<'a> {
                     name: self.calls.first().copied().unwrap_or(&name).to_owned(),
                 }
             }
-            ExpansionError::Limit => ScriptDiagnostic::MacroCycleOrDepthExceeded { path, name },
+            ExpansionError::Limit => {
+                ScriptDiagnostic::MacroCycleOrDepthExceeded { path, name: traced }
+            }
             ExpansionError::Unbound(param) => ScriptDiagnostic::InvalidValue {
                 path,
-                key: name,
+                key: traced,
                 value: format!("${param}$"),
             },
+            ExpansionError::MalformedDollar => ScriptDiagnostic::UnsupportedParameterizedMacro {
+                path,
+                name: format!("{traced}[malformed_placeholder]"),
+            },
+            ExpansionError::DuplicateArgument(arg) => {
+                ScriptDiagnostic::UnsupportedParameterizedMacro {
+                    path,
+                    name: format!("{traced}[duplicate:{arg}]"),
+                }
+            }
+            ExpansionError::NonScalarArgument(arg) => {
+                ScriptDiagnostic::UnsupportedParameterizedMacro {
+                    path,
+                    name: format!("{traced}[non_scalar:{arg}]"),
+                }
+            }
         };
         self.diagnostics.push(diagnostic);
         None
@@ -378,7 +431,7 @@ impl<'a> Compiler<'a> {
         if self.depth >= MAX_SCOPE_DEPTH {
             self.diagnostics.push(ScriptDiagnostic::DepthExceeded {
                 path: self.path.clone(),
-                key: f.key.clone(),
+                key: self.trace_key(&f.key),
             });
             return None;
         }

@@ -245,7 +245,8 @@ impl ClientSyncQueue {
 mod tests {
     use super::*;
     use augustus_core::{
-        EventKind, GameDate, GovernmentMechanicState, PowerBalance, SimulationEvent,
+        EventKind, FaithBalance, FaithResourceKind, FaithResourceState, FervorFocusChangeReason,
+        GameDate, GovernmentMechanicState, PowerBalance, SimulationEvent,
         sync::{CountryOwnPatch, CountryPublicPatch},
     };
 
@@ -320,6 +321,38 @@ mod tests {
         CountryOwnPatch {
             government_mechanics: Some(state),
             ..Default::default()
+        }
+    }
+
+    fn faith_state(
+        revision: u64,
+        balance: Option<(FaithResourceKind, i64)>,
+        foci: &[&str],
+    ) -> FaithResourceState {
+        FaithResourceState::new(
+            revision,
+            balance.map(|(kind, micro)| FaithBalance::new(kind, micro)),
+            foci.iter().map(|id| (*id).to_owned()).collect(),
+        )
+    }
+
+    fn own_faith(state: FaithResourceState) -> CountryOwnPatch {
+        CountryOwnPatch {
+            faith_resources: Some(state),
+            ..Default::default()
+        }
+    }
+
+    fn focus_event(date: GameDate, focus: &str, active: bool) -> SimulationEvent {
+        SimulationEvent {
+            date,
+            seq: 0,
+            kind: EventKind::FervorFocusChanged {
+                country: "FRA".into(),
+                focus_id: focus.into(),
+                active,
+                reason: FervorFocusChangeReason::Manual,
+            },
         }
     }
 
@@ -592,5 +625,197 @@ mod tests {
         let mut fra_again = delta(SeatSyncTarget::Country("FRA".into()), date);
         queue.begin_baseline(5, Some(1), &mut fra_again);
         assert!(fra_again.events.is_empty());
+    }
+
+    #[test]
+    fn coalesced_own_faith_replace_whole_row_without_accumulating() {
+        let date = GameDate::new(1444, 11, 11).unwrap();
+        let target = SeatSyncTarget::Country("FRA".into());
+        let merge = |first: FaithResourceState, second: Option<FaithResourceState>| {
+            let mut first_delta = delta(target.clone(), date);
+            first_delta.own = Some(own_faith(first));
+            let mut merged = CoalescedDelta {
+                server_tick: 1,
+                clock: ClockState::default(),
+                delta: first_delta,
+            };
+            let mut second_delta = delta(target.clone(), date);
+            second_delta.own = second.map(own_faith);
+            merged.merge(second_delta);
+            merged.delta.own.unwrap().faith_resources.unwrap()
+        };
+
+        // 启用后扣费：后写整行覆盖，不累加金额。
+        let paid = merge(
+            faith_state(1, Some((FaithResourceKind::Fervor, 7_000_000)), &[]),
+            Some(faith_state(
+                2,
+                Some((FaithResourceKind::Fervor, 4_000_000)),
+                &["fervor_trade"],
+            )),
+        );
+        assert_eq!(
+            paid,
+            faith_state(
+                2,
+                Some((FaithResourceKind::Fervor, 4_000_000)),
+                &["fervor_trade"]
+            )
+        );
+
+        // 续费到零再取消焦点：余额行清除但修订号保留，焦点集合整体替换而非并集。
+        let cleared = merge(paid, Some(faith_state(3, None, &["fervor_trade"])));
+        assert_eq!(cleared, faith_state(3, None, &["fervor_trade"]));
+        let canceled = merge(cleared, Some(faith_state(4, None, &[])));
+        assert_eq!(canceled, faith_state(4, None, &[]));
+
+        // 多焦点增删覆盖旧集合，不把旧焦点并回来。
+        let switched = merge(
+            faith_state(5, None, &["fervor_trade", "fervor_stability"]),
+            Some(faith_state(6, None, &["fervor_stability"])),
+        );
+        assert_eq!(switched, faith_state(6, None, &["fervor_stability"]));
+
+        // 外层 None 保持上一份私有行不变。
+        let kept = merge(
+            faith_state(7, Some((FaithResourceKind::Karma, -12_000_000)), &[]),
+            None,
+        );
+        assert_eq!(
+            kept,
+            faith_state(7, Some((FaithResourceKind::Karma, -12_000_000)), &[])
+        );
+
+        // 跨目标不合批。
+        let mut cross = CoalescedDelta {
+            server_tick: 1,
+            clock: ClockState::default(),
+            delta: delta(target, date),
+        };
+        let before = cross.delta.clone();
+        let mut other = delta(SeatSyncTarget::Country("ENG".into()), date);
+        other.own = Some(own_faith(faith_state(1, None, &[])));
+        cross.merge(other);
+        assert_eq!(cross.delta, before);
+    }
+
+    #[test]
+    fn fervor_focus_events_keep_order_and_resume_ring_stays_own_scoped() {
+        let date = GameDate::new(1444, 11, 11).unwrap();
+        let target = SeatSyncTarget::Country("FRA".into());
+        let mut enable = focus_event(date, "fervor_trade", true);
+        enable.seq = 1;
+        let mut disable = focus_event(date, "fervor_trade", false);
+        disable.seq = 2;
+        let mut first = delta(target.clone(), date);
+        first.events = vec![enable.clone()];
+        let mut second = delta(target.clone(), date);
+        second.events = vec![disable.clone()];
+        let mut merged = CoalescedDelta {
+            server_tick: 1,
+            clock: ClockState::default(),
+            delta: first,
+        };
+        merged.merge(second);
+        assert_eq!(merged.delta.events, vec![enable.clone(), disable.clone()]);
+
+        let mut queue = ClientSyncQueue::default();
+        let mut fra_baseline = delta(target.clone(), date);
+        queue.begin_baseline(1, None, &mut fra_baseline);
+        assert!(fra_baseline.events.is_empty());
+        let mut remembered = [focus_event(date, "fervor_trade", true)];
+        queue.remember(&mut remembered);
+        assert_eq!(remembered[0].seq, 1);
+        let replay = queue.begin(2, Some(0));
+        assert_eq!(replay, remembered);
+        assert_eq!(replay[0].kind, enable.kind);
+        assert!(queue.begin(3, Some(1)).is_empty());
+
+        // 切到观察焦点后旧环清空，不能重放旧席事件。
+        let mut second_ring = [focus_event(date, "fervor_trade", false)];
+        queue.remember(&mut second_ring);
+        assert_eq!(second_ring[0].seq, 2);
+        let mut observer = delta(SeatSyncTarget::Observer { focus: None }, date);
+        queue.begin_baseline(4, Some(1), &mut observer);
+        assert!(observer.events.is_empty());
+        let mut observer_ring = [focus_event(date, "fervor_trade", true)];
+        queue.remember(&mut observer_ring);
+        assert_eq!(observer_ring[0].seq, 3);
+        let mut observer_resume = delta(SeatSyncTarget::Observer { focus: None }, date);
+        queue.begin_baseline(5, Some(1), &mut observer_resume);
+        assert_eq!(observer_resume.events, observer_ring);
+
+        let mut fra_back = delta(target, date);
+        queue.begin_baseline(6, Some(2), &mut fra_back);
+        assert!(fra_back.events.is_empty());
+    }
+
+    #[test]
+    fn coalesced_focus_events_stay_ordered_and_never_cross_targets_or_seats() {
+        let date = GameDate::new(1444, 11, 11).unwrap();
+        let target = SeatSyncTarget::Country("FRA".into());
+        let mut enable = focus_event(date, "fervor_trade", true);
+        enable.seq = 1;
+        let stop = SimulationEvent {
+            date,
+            seq: 2,
+            kind: EventKind::FervorFocusChanged {
+                country: "FRA".into(),
+                focus_id: "fervor_trade".into(),
+                active: false,
+                reason: FervorFocusChangeReason::Insufficient,
+            },
+        };
+        let cleared = faith_state(9, None, &[]);
+        let mut first = delta(target.clone(), date);
+        first.events = vec![enable.clone()];
+        first.own = Some(own_faith(faith_state(
+            8,
+            Some((FaithResourceKind::Fervor, 3_000_000)),
+            &["fervor_trade"],
+        )));
+        let mut merged = CoalescedDelta {
+            server_tick: 1,
+            clock: ClockState::default(),
+            delta: first,
+        };
+        let mut second = delta(target.clone(), date);
+        second.events = vec![stop.clone()];
+        second.own = Some(own_faith(cleared.clone()));
+        merged.merge(second);
+        // 启停事件保序，不因私有行整行覆盖而丢事件；最终态为清空行。
+        assert_eq!(merged.delta.events, vec![enable.clone(), stop.clone()]);
+        assert_eq!(
+            merged.delta.own.as_ref().unwrap().faith_resources,
+            Some(cleared)
+        );
+        // 跨目标增量不合批，事件也不得混入。
+        let mut cross = delta(SeatSyncTarget::Country("ENG".into()), date);
+        let mut foreign = focus_event(date, "fervor_stability", true);
+        foreign.seq = 3;
+        cross.events = vec![foreign];
+        let before = merged.delta.clone();
+        merged.merge(cross);
+        assert_eq!(merged.delta, before);
+
+        // 切席清理旧环，Resume 只重放当前席已确认缺口内的本人事件，且保持顺序。
+        let mut queue = ClientSyncQueue::default();
+        let mut fra_baseline = delta(target.clone(), date);
+        queue.begin_baseline(1, None, &mut fra_baseline);
+        let mut ring = [enable.clone(), stop.clone()];
+        queue.remember(&mut ring);
+        assert_eq!(ring[0].seq, 1);
+        assert_eq!(ring[1].seq, 2);
+        assert_eq!(queue.begin(2, Some(0)), ring.to_vec());
+        assert!(queue.begin(3, Some(2)).is_empty());
+        let mut eng_queue = [focus_event(date, "fervor_trade", false)];
+        queue.remember(&mut eng_queue);
+        assert_eq!(eng_queue[0].seq, 3);
+        let mut eng_baseline = delta(SeatSyncTarget::Country("ENG".into()), date);
+        queue.begin_baseline(4, Some(2), &mut eng_baseline);
+        assert!(eng_baseline.events.is_empty());
+        let mut stale_resume = delta(target, date);
+        queue.begin_baseline(5, Some(2), &mut stale_resume);
+        assert!(stale_resume.events.is_empty());
     }
 }

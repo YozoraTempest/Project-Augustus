@@ -4,7 +4,10 @@ use super::{
     ast::*,
     cache::{EvaluationCache, IncomeCache},
 };
-use crate::{GameDate, Money, ProvinceKind, World};
+use crate::{
+    FaithBlock, FaithResourceKind, FaithSupportStatus, FaithSwitchState, GameDate, Money,
+    ProvinceKind, World,
+};
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -335,6 +338,70 @@ pub(super) fn subject_countries<'a>(
         .map(|(t, _)| ScopeTarget::Country(t.clone()))
 }
 
+/// `uses_piety` 等授权条件的三值结果：`None` 表示规则不明，求值器映射为 Unknown。
+fn faith_uses_authorized(w: &World, tag: &str, kind: FaithResourceKind) -> Option<bool> {
+    let country = w.country(tag)?;
+    let Some(religion) = country.religion.as_deref().filter(|id| !id.is_empty()) else {
+        return Some(false);
+    };
+    let rules = &w.script_catalog.faith_rules;
+    if rules.features.is_empty() {
+        return None;
+    }
+    let feature = rules.feature(religion)?;
+    if feature.has_switch_conflict() || feature.support.status == FaithSupportStatus::Blocked {
+        return None;
+    }
+    match feature.switch_state(kind) {
+        FaithSwitchState::Yes => match w.faith_resource(tag, kind) {
+            Ok(_) => Some(true),
+            Err(FaithBlock::Inactive) => Some(false),
+            Err(_) => None,
+        },
+        FaithSwitchState::No | FaithSwitchState::Missing => Some(false),
+        FaithSwitchState::Invalid => None,
+    }
+}
+
+/// 数值资源触发器读取权威真值（micro）；任何未授权或规则不明都返回 `None`（Unknown）。
+fn faith_metric_value(w: &World, tag: &str, kind: FaithResourceKind) -> Option<i64> {
+    if w.script_catalog.faith_rules.features.is_empty() {
+        return None;
+    }
+    w.faith_resource(tag, kind)
+        .ok()
+        .map(|view| view.value_micro)
+}
+
+/// `has_active_fervor` 的三值结果；无资格、未知焦点或坏状态均返回 `None`（Unknown）。
+fn has_active_fervor_value(w: &World, tag: &str, selector: &FervorSelector) -> Option<bool> {
+    let country = w.country(tag)?;
+    let religion = country.religion.as_deref().filter(|id| !id.is_empty())?;
+    let rules = &w.script_catalog.faith_rules;
+    if rules.features.is_empty() {
+        return None;
+    }
+    let feature = rules.feature(religion)?;
+    if feature.has_switch_conflict()
+        || feature.support.status == FaithSupportStatus::Blocked
+        || feature.active_resource() != Some(FaithResourceKind::Fervor)
+        || feature.switch_state(FaithResourceKind::Fervor) != FaithSwitchState::Yes
+    {
+        return None;
+    }
+    let view = w.faith_resource(tag, FaithResourceKind::Fervor).ok()?;
+    Some(match selector {
+        FervorSelector::None => view.active_foci.is_empty(),
+        FervorSelector::Any => !view.active_foci.is_empty(),
+        FervorSelector::Focus(id) => {
+            if !rules.foci.contains_key(id) {
+                return None;
+            }
+            view.active_foci.contains(id)
+        }
+    })
+}
+
 /// None disables AI for every seat.
 #[derive(Clone, Copy)]
 pub struct Evaluator<'a> {
@@ -379,10 +446,14 @@ impl<'a> Evaluator<'a> {
             return TriBool::False;
         }
         if let Some(cache) = self.cache
-            && let Some(found) =
-                cache.has_mission(self.world.mission_catalog(), tag, id, depth, |candidates| {
-                    self.mission_slot_winner(tag, depth, candidates)
-                })
+            && let Some(found) = cache.has_mission(
+                self.world,
+                self.world.mission_catalog(),
+                tag,
+                id,
+                depth,
+                |candidates| self.mission_slot_winner(tag, depth, candidates),
+            )
         {
             return found.into();
         }
@@ -778,6 +849,12 @@ impl<'a> Evaluator<'a> {
                 .get(tag?)
                 .is_some_and(|state| state.has_had_golden_age),
             IsReligionEnabled(id) => w.enabled_religions.contains(id),
+            UsesFaithResource(kind) => faith_uses_authorized(w, tag?, *kind)?,
+            HasActiveFervor(selector) => has_active_fervor_value(w, tag?, selector)?,
+            IsReformationCenter => {
+                province()?;
+                w.papacy.reformation_centers.contains_key(&id?)
+            }
             Always(v) => *v,
             HasSavedEventTarget(name) => {
                 c.event_targets.contains_key(name) || s.global_event_targets.contains_key(name)
@@ -1228,6 +1305,7 @@ impl<'a> Evaluator<'a> {
             MilTech => a()?.mil_tech?.into(),
             OverextensionPercentage => w.country_overextension_permille(t?)?.into(),
             ReligiousUnity => w.religious_unity_permille(t?)?.into(),
+            FaithResource(kind) => faith_metric_value(w, t?, *kind)?,
             NumOfCities => w.owned_land_provinces(t?).count() as i64,
             TotalDevelopment => w
                 .owned_land_provinces(t?)

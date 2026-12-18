@@ -481,6 +481,12 @@ pub enum Command {
         interaction_id: String,
         expected: InteractionExpectation,
     },
+    SetFervorFocus {
+        country: String,
+        focus_id: String,
+        active: bool,
+        expected: FervorExpectation,
+    },
 }
 
 /// 交互报价锁定的支付快照；无付费动作必须显式声明 `None`。
@@ -510,6 +516,19 @@ pub struct InteractionExpectation {
     /// 尚未到期的绝对可用日期；已过期或未锁定时为 None。
     pub ready_on: Option<GameDate>,
     pub cooldown_years: u32,
+}
+
+/// 提交 `SetFervorFocus` 时必传的报价快照；前两项必须与外层命令字段一致。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub struct FervorExpectation {
+    pub focus_id: String,
+    pub active: bool,
+    pub religion: String,
+    pub revision: u64,
+    pub balance_micro: i64,
+    pub cost_micro: i64,
+    pub previously_active: bool,
 }
 
 impl Command {
@@ -619,7 +638,8 @@ impl Command {
             | Self::MakePeaceWithDucats { proposer, .. }
             | Self::MakePeace { proposer, .. } => proposer,
             Self::EnactGovernmentReform { country, .. }
-            | Self::UseGovernmentInteraction { country, .. } => country,
+            | Self::UseGovernmentInteraction { country, .. }
+            | Self::SetFervorFocus { country, .. } => country,
         }
     }
 }
@@ -710,6 +730,8 @@ pub enum CommandError {
     Economy(#[from] EconomyError),
     #[error(transparent)]
     Government(#[from] crate::GovernmentError),
+    #[error(transparent)]
+    Faith(#[from] crate::FaithBlock),
 }
 
 impl From<crate::peace::TreatyError> for CommandError {
@@ -761,6 +783,7 @@ impl CommandError {
             Self::Peace(error) => error.error_code(),
             Self::Economy(error) => error.error_code(),
             Self::Government(error) => error.error_code(),
+            Self::Faith(error) => error.error_code(),
         }
     }
 }
@@ -820,7 +843,8 @@ impl World {
             | Command::ResolveEventOption { .. }
             | Command::TriggerCustomGui { .. }
             | Command::EnactGovernmentReform { .. }
-            | Command::UseGovernmentInteraction { .. } => {
+            | Command::UseGovernmentInteraction { .. }
+            | Command::SetFervorFocus { .. } => {
                 Ok(self.script_command(command, date, humans, sink)?)
             }
             Command::SelectLandUnit {

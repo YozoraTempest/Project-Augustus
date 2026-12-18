@@ -333,21 +333,21 @@ mod tests {
         let versions = Versions::default();
         assert_eq!(TCP_PROTOCOL_VERSION_V4, 4);
         assert_eq!(versions.transport, 4);
-        assert_eq!(versions.protocol, 13);
-        assert_eq!(versions.rules, 12);
+        assert_eq!(versions.protocol, 14);
+        assert_eq!(versions.rules, 13);
         assert_eq!(versions.rng, 1);
-        assert_eq!(versions.schema, 13);
+        assert_eq!(versions.schema, 14);
         assert_eq!(versions.protocol, PROTOCOL_VERSION);
         assert_eq!(versions.rules, RULES_VERSION);
         assert_eq!(versions.rng, RANDOM_VERSION);
         assert_eq!(versions.schema, SAVE_SCHEMA_VERSION);
 
         let previous: Versions =
-            serde_json::from_str(r#"{"transport":4,"protocol":12,"rules":11,"rng":1,"schema":12}"#)
+            serde_json::from_str(r#"{"transport":4,"protocol":13,"rules":12,"rng":1,"schema":13}"#)
                 .unwrap();
         assert!(previous != versions);
         let old_transport: Versions =
-            serde_json::from_str(r#"{"transport":3,"protocol":13,"rules":12,"rng":1,"schema":13}"#)
+            serde_json::from_str(r#"{"transport":3,"protocol":14,"rules":13,"rng":1,"schema":14}"#)
                 .unwrap();
         assert!(old_transport != versions);
     }

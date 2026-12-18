@@ -271,7 +271,20 @@ impl super::World {
                 let Conversion {
                     country, target, ..
                 } = project.clone();
+                let owner = self.provinces[&id].owner.clone();
+                let previous_religion = self.provinces[&id].religion.clone();
+                let development = self.provinces[&id].development.total().unwrap_or(0);
                 self.provinces.get_mut(&id).unwrap().religion = Some(target);
+                let charged = owner.as_deref() == Some(country.as_str())
+                    && previous_religion.as_deref() != self.provinces[&id].religion.as_deref()
+                    && self
+                        .countries
+                        .get(&country)
+                        .and_then(|country| country.religion.as_deref())
+                        == self.provinces[&id].religion.as_deref();
+                if charged {
+                    self.charge_harmony_conversion_loss(&country, development, date);
+                }
                 self.maintain_cardinals(false);
                 self.clear_conversion(id, &country);
             }

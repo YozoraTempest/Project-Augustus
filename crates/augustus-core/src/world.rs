@@ -11,6 +11,7 @@ mod diplomacy;
 mod disasters;
 mod economy;
 mod estates;
+mod faith;
 mod government;
 mod hre;
 mod ideas;
@@ -65,6 +66,12 @@ use crate::{
 };
 
 pub use ai::{ArmyChoice, PeaceChoice, RecruitChoice, WarAiDecision, WarDiplomacyChoice};
+pub(crate) use faith::FaithRulerChange;
+pub use faith::{
+    FaithBalance, FaithBalanceSource, FaithBalanceView, FaithBlock, FaithChangeOrigin,
+    FaithHistoryIssue, FaithHistoryIssueCode, FaithHistoryOp, FaithMonthlyBreakdown,
+    FaithMonthlySource, FaithResourceState, FervorFocusQuote, FervorFocusStop,
+};
 pub use government::{
     GovernmentDiagnostic, GovernmentError, GovernmentHistory, GovernmentHistoryOp,
     GovernmentInvariantViolation, GovernmentModifierLine, GovernmentNextTierQuote,
@@ -179,6 +186,7 @@ pub struct World {
     imperial_keys: Shared<std::sync::OnceLock<BTreeSet<ModifierKey>>>,
     papal_keys: Shared<std::sync::OnceLock<BTreeSet<ModifierKey>>>,
     estate_keys: Shared<std::sync::OnceLock<BTreeSet<ModifierKey>>>,
+    faith_modifier_keys: Shared<std::sync::OnceLock<(usize, BTreeSet<ModifierKey>)>>,
     pub(crate) modifier_date: Option<crate::GameDate>,
     pub(crate) hre: crate::HreState,
     pub(crate) hre_rules: Shared<crate::HreRules>,
@@ -470,6 +478,7 @@ impl World {
             imperial_keys: Default::default(),
             papal_keys: Default::default(),
             estate_keys: Default::default(),
+            faith_modifier_keys: Default::default(),
             modifier_date: None,
             hre: Default::default(),
             papacy: Default::default(),
@@ -946,6 +955,7 @@ impl World {
         self.collect_economy_country_modifiers(tag, key, modifiers);
         self.collect_country_rule_modifiers(tag, key, modifiers);
         self.collect_faith_modifiers(tag, key, modifiers);
+        self.collect_faith_resource_modifiers(tag, key, modifiers);
         if key == ModifierKey::GarrisonSizeModifier {
             for (owner, entry) in siege::monument_garrison_modifiers(
                 |id| self.province(id),

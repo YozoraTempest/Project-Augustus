@@ -3,7 +3,7 @@
 use super::compiler::{Compiler, Field, UnknownContext, scope};
 use super::triggers::{strict_power_object, strict_scalar_milli};
 use augustus_core::{
-    Money, PowerChange,
+    FaithResourceKind, Money, PowerChange,
     script::{EffectStmt as E, ScopeKind, WeightSpec},
 };
 
@@ -35,6 +35,65 @@ fn unlock_arg(f: &Field) -> Option<String> {
         .then(|| scalar_arg(child))
         .flatten()
         .map(str::to_owned)
+}
+
+/// 严格解析信仰资源增量：标量、百万分之一、不丢精度且不溢出。
+fn faith_micro(f: &Field) -> Option<i64> {
+    if f.op != jomini::text::Operator::Equal || !f.fields.is_empty() {
+        return None;
+    }
+    let raw = f.value.as_deref()?.trim();
+    if raw.is_empty()
+        || raw
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '$' | '{' | '}' | '"'))
+    {
+        return None;
+    }
+    let value = raw.parse::<Money>().ok()?;
+    let scaled = value.checked_mul(Money::from(1_000_000))?;
+    if scaled != scaled.trunc() {
+        return None;
+    }
+    i64::try_from(scaled).ok()
+}
+
+fn faith_kind(key: &str) -> Option<FaithResourceKind> {
+    Some(match key {
+        "add_piety" => FaithResourceKind::Piety,
+        "add_karma" => FaithResourceKind::Karma,
+        "add_harmony" => FaithResourceKind::Harmony,
+        "add_fervor" => FaithResourceKind::Fervor,
+        _ => return None,
+    })
+}
+
+/// `change_religion` 的严格目标解析：注册字面 ID 或现有作用域引用。
+fn religion_effect(f: &Field) -> Option<E> {
+    if f.op != jomini::text::Operator::Equal || !f.fields.is_empty() {
+        return None;
+    }
+    let raw = f.value.as_deref()?;
+    if raw.is_empty()
+        || raw.trim() != raw
+        || raw
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '$' | '{' | '}' | '"'))
+        || matches!(raw, "yes" | "no" | "true" | "false")
+    {
+        return None;
+    }
+    if raw.starts_with("event_target:") || raw.starts_with("global_event_target:") {
+        return scope(raw).map(E::ChangeReligionScoped);
+    }
+    // variable:/new_variable: 等特殊 token 本期未接，拒绝而不是落库成原始字符串。
+    if raw.contains(':') {
+        return None;
+    }
+    if let Some(target) = scope(raw) {
+        return Some(E::ChangeReligionScoped(target));
+    }
+    Some(E::ChangeReligion(raw.to_owned()))
 }
 
 /// 与政府改制配套、但尚未实现的已知动作；在事件执行路径中与政府写入同现即拒绝。
@@ -254,7 +313,23 @@ impl Compiler<'_> {
             "clr_global_flag" => E::ClrGlobalFlag(v?.into()),
             "set_province_flag" => E::SetProvinceFlag(v?.into()),
             "clr_province_flag" => E::ClrProvinceFlag(v?.into()),
-            "change_religion" => E::ChangeReligion(v?.into()),
+            "add_piety" | "add_karma" | "add_harmony" | "add_fervor" => {
+                let kind = faith_kind(k)?;
+                match faith_micro(f) {
+                    Some(delta_micro) => E::AddFaithResource { kind, delta_micro },
+                    None => {
+                        self.invalid(f);
+                        E::InvalidFaithEffect(k.to_owned())
+                    }
+                }
+            }
+            "change_religion" => match religion_effect(f) {
+                Some(effect) => effect,
+                None => {
+                    self.invalid(f);
+                    E::InvalidFaithEffect(k.to_owned())
+                }
+            },
             "change_primary_culture" => E::ChangePrimaryCulture(v?.into()),
             "add_accepted_culture" => E::AddAcceptedCulture(v?.into()),
             "change_culture" => E::ChangeCulture(v?.into()),
@@ -446,6 +521,10 @@ impl Compiler<'_> {
                 body: self.effects(f, &["limit"]),
             },
             _ if v.is_none() && scope(k).is_some() => E::Scope(scope(k)?, self.effects(f, &[])),
+            k if augustus_core::script::is_known_unsupported_faith_effect(k) => {
+                self.unknown_in(f, UnknownContext::Effect);
+                E::UnsupportedNamed(k.to_owned())
+            }
             _ => {
                 self.unknown_in(f, UnknownContext::Effect);
                 if government_companion_key(k) {

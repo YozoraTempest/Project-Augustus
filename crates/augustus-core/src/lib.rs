@@ -53,7 +53,8 @@ mod province;
 pub mod query;
 pub use query::{
     AvailablePrivilegeView, CrownLandInteractionView, EstateAgendaView, EstateBreakdownEntry,
-    EstateSlotOverview, EstateTier, EstatesOverview, GovernmentMechanicAlertView,
+    EstateSlotOverview, EstateTier, EstatesOverview, FaithFocusView, FaithResourceStatus,
+    FaithResourcesSummary, FaithResourcesView, GovernmentMechanicAlertView,
     GovernmentMechanicDiagnosticView, GovernmentMechanicInteractionView,
     GovernmentMechanicSummaryView, GovernmentMechanicView, GovernmentMechanicsSummary,
     GovernmentMechanicsView, GovernmentOverview, GovernmentPowerMonthlyView,
@@ -64,7 +65,19 @@ pub use query::{
 pub mod rebel;
 pub use rebel::*;
 mod religion;
-pub use religion::{Conversion, ConversionError, Faith, ReligionRules};
+pub use religion::{
+    Conversion, ConversionError, Faith, ReligionRules,
+    resources::{
+        ChurchFlavor, FAITH_MICRO_PER_UNIT, FaithAssemblyCounts, FaithAssemblyReport,
+        FaithBlockedScope, FaithDeclarationKind, FaithDeferredCatalog, FaithDeferredEntry,
+        FaithFeatures, FaithGroupDef, FaithIncomeCondition, FaithNumericParams,
+        FaithOverrideRecord, FaithParamRecord, FaithParamState, FaithPassiveSegment,
+        FaithReferenceRecord, FaithResourceBounds, FaithResourceKind, FaithResourceRules,
+        FaithSourceRecord, FaithStaticIncome, FaithSupport, FaithSupportGap, FaithSupportGapCode,
+        FaithSupportScope, FaithSupportStatus, FaithSwitchState, FervorFocusDef, FervorParams,
+        HarmonyParams, KarmaParams, PietyParams, merge_group_scalars,
+    },
+};
 mod save;
 mod simulation;
 mod timed_task;
@@ -87,7 +100,8 @@ pub use country::{
 pub use augustus_engine::rng::RandomStream;
 pub use augustus_engine::time::{GameClock, GameDate, GameSpeed};
 pub use command::{
-    Command, CommandError, CommandOutcome, InteractionExpectation, InteractionPaymentExpectation,
+    Command, CommandError, CommandOutcome, FervorExpectation, InteractionExpectation,
+    InteractionPaymentExpectation,
 };
 pub use diplomacy::{
     AcceptanceFactor, AcceptanceReason, AnnexationCancelReason, AnnexationProgress, BASE_DIPLOMATS,
@@ -97,7 +111,7 @@ pub use diplomacy::{
 };
 pub use dirty::{DirtyDomains, WorldChangeLog};
 pub use economy::{CountryFinances, MonthlyBudget, MonthlySettlement};
-pub use events::{EventKind, EventSink, EventType, SimulationEvent};
+pub use events::{EventKind, EventSink, EventType, FervorFocusChangeReason, SimulationEvent};
 pub use loan::{BankruptcyState, EconomyError, EconomyRules, Loan};
 pub use manpower::{ManpowerPool, ManpowerRules, ManpowerSummary};
 pub use military::{
@@ -125,9 +139,9 @@ pub use province::{
 };
 pub use rust_decimal::Decimal as Money;
 pub use save::{
-    GOVERNMENT_SCHEMA_VERSION, MECHANICS_SCHEMA_VERSION, MIN_SUPPORTED_SAVE_SCHEMA_VERSION,
-    RestoredGame, SAVE_SCHEMA_VERSION, SaveCodec, SaveCodecError, SaveEnvelope, SaveError,
-    SavedGame,
+    FAITH_SCHEMA_VERSION, GOVERNMENT_SCHEMA_VERSION, MECHANICS_SCHEMA_VERSION,
+    MIN_SUPPORTED_SAVE_SCHEMA_VERSION, RestoredGame, SAVE_SCHEMA_VERSION, SaveCodec,
+    SaveCodecError, SaveEnvelope, SaveError, SavedGame,
 };
 pub use simulation::{DayAdvance, Simulation};
 pub use timed_task::{RefundPolicy, TaskProgress, TaskRefund, TimedTask};
@@ -143,6 +157,11 @@ pub use world::{
     WorldError,
 };
 pub use world::{CultureConversion, CultureError, CultureStatus, UnitSelectionError};
+pub use world::{
+    FaithBalance, FaithBalanceSource, FaithBalanceView, FaithBlock, FaithChangeOrigin,
+    FaithHistoryIssue, FaithHistoryIssueCode, FaithHistoryOp, FaithMonthlyBreakdown,
+    FaithMonthlySource, FaithResourceState, FervorFocusQuote, FervorFocusStop,
+};
 pub use world::{
     GovernmentDiagnostic, GovernmentError, GovernmentHistory, GovernmentHistoryOp,
     GovernmentInvariantViolation, GovernmentModifierLine, GovernmentNextTierQuote,

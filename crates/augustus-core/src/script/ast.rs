@@ -1,10 +1,58 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use super::eval::{MAX_SCOPE_DEPTH, TriggerSupport};
 use crate::government::PowerModifierValue;
 use crate::world::PowerChange;
-use crate::{ModifierKey, ModifierValue};
+use crate::{FaithResourceKind, ModifierKey, ModifierValue};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+
+/// 已知但本期不执行的信仰相关效果键。
+///
+/// 这些键继续编译为保留名称的 `UnsupportedNamed`，在通用脚本路径保持既有容错；
+/// 静态审计会把它们识别为信仰写链并阻断新近可达的事件与决议。
+pub const KNOWN_UNSUPPORTED_FAITH_EFFECTS: &[&str] = &[
+    "add_active_fervor",
+    "add_cardinal",
+    "add_church_aspect",
+    "add_church_power",
+    "add_devotion",
+    "add_harmonization_progress",
+    "add_harmonized_religion",
+    "add_isolationism",
+    "add_patriarch_authority",
+    "add_republican_tradition",
+    "add_scaled_republican_tradition",
+    "change_cult",
+    "change_personal_deity",
+    "change_to_secondary_religion",
+    "clear_previous_primary_cults",
+    "remove_active_fervor",
+    "remove_cardinal",
+    "remove_church_aspect",
+    "select_primary_cult",
+    "set_hre_heretic_religion",
+    "set_hre_religion",
+    "set_personal_deity",
+    "set_religious_school",
+    "unlock_church_aspect",
+    "update_fervor_effects",
+];
+
+/// 是否为已知但本期尚未实现的信仰相关效果键。
+pub fn is_known_unsupported_faith_effect(key: &str) -> bool {
+    KNOWN_UNSUPPORTED_FAITH_EFFECTS.contains(&key)
+}
+
+/// 信仰资源增量效果对应的脚本键名。
+pub const fn faith_effect_key(kind: FaithResourceKind) -> &'static str {
+    match kind {
+        FaithResourceKind::Piety => "add_piety",
+        FaithResourceKind::Karma => "add_karma",
+        FaithResourceKind::Harmony => "add_harmony",
+        FaithResourceKind::Fervor => "add_fervor",
+    }
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScopeKind {
@@ -153,6 +201,17 @@ pub enum Metric {
     GovernmentRank,
     /// 从第一层起连续有项的层数（正整数）。
     ReformLevel,
+    /// 信仰资源当前真值，单位为百万分之一（1.0 = 1_000_000）。
+    FaithResource(FaithResourceKind),
+}
+
+/// `has_active_fervor` 的选择器：空集合、非空集合或具体焦点成员。
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FervorSelector {
+    None,
+    Any,
+    Focus(String),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -204,6 +263,12 @@ pub enum TriggerExpr {
     InGoldenAge,
     HasHadGoldenAge,
     IsReligionEnabled(String),
+    /// 当前国家对某类信仰资源的实际授权（`uses_piety` 等）。
+    UsesFaithResource(FaithResourceKind),
+    /// 当前国家活跃热忱焦点集合的成员判断。
+    HasActiveFervor(FervorSelector),
+    /// 当前省份是否存在于教廷宗教改革中心表。
+    IsReformationCenter,
     AllStateProvince(Box<Self>),
     AllSubjectCountry(Box<Self>),
     NumOfOwnedProvincesWith {
@@ -540,7 +605,14 @@ pub enum EffectStmt {
     AddPermanentClaim(ScopeRef),
     AddCore(ScopeRef),
     RemoveCore(ScopeRef),
+    /// 按 Adjust 顺序增减当前国家的信仰资源，单位百万分之一。
+    AddFaithResource {
+        kind: FaithResourceKind,
+        delta_micro: i64,
+    },
     ChangeReligion(String),
+    /// `change_religion = ROOT/FROM/event_target:...`：运行时按目标作用域读取宗教再写入当前作用域。
+    ChangeReligionScoped(ScopeRef),
     ChangePrimaryCulture(String),
     AddAcceptedCulture(String),
     AddOpinion {
@@ -578,6 +650,8 @@ pub enum EffectStmt {
     UnsupportedGovernment(String),
     /// 已识别的政府效果参数非法或被禁用，执行时必须失败而不是静默跳过。
     InvalidGovernmentEffect(String),
+    /// 已识别的信仰效果参数非法或被禁用，执行时必须失败而不是静默跳过。
+    InvalidFaithEffect(String),
     /// 直接改写政府机制资源（增、设、冻结、解冻）。消耗与月度结算不走此分支。
     GovernmentPowerChange {
         mechanic_id: String,
@@ -596,6 +670,7 @@ impl EffectStmt {
             Unsupported => out.push("unsupported_effect".into()),
             UnsupportedNamed(key) | UnsupportedGovernment(key) => out.push(key.clone()),
             InvalidGovernmentEffect(key) => out.push(format!("invalid:{key}")),
+            InvalidFaithEffect(key) => out.push(format!("invalid:{key}")),
             Scope(_, body) => {
                 for effect in body {
                     effect.unsupported_writes(out);
@@ -826,6 +901,8 @@ impl EffectStmt {
             AddCore(_) => push(out, "add_core"),
             RemoveCore(_) => push(out, "remove_core"),
             ChangeReligion(_) => push(out, "change_religion"),
+            ChangeReligionScoped(_) => push(out, "change_religion"),
+            AddFaithResource { kind, .. } => push(out, faith_effect_key(*kind)),
             ChangePrimaryCulture(_) => push(out, "change_primary_culture"),
             AddAcceptedCulture(_) => push(out, "add_accepted_culture"),
             AddOpinion { .. } => push(out, "add_opinion"),
@@ -845,6 +922,7 @@ impl EffectStmt {
             ChangeGovernmentReformProgress(_) => push(out, "change_government_reform_progress"),
             UnlockGovernmentReform(_) => push(out, "unlock_government_reform"),
             InvalidGovernmentEffect(_) => push(out, "invalid_government_effect"),
+            InvalidFaithEffect(_) => push(out, "invalid_faith_effect"),
             GovernmentPowerChange { .. } => push(out, "government_power_change"),
             AddLocalAutonomyNoAuthorityEffect(_) => {
                 push(out, "add_local_autonomy_no_authority_effect")
@@ -894,6 +972,9 @@ impl EffectStmt {
             AddYearlySailors(value) if *value < 0 => Some("add_yearly_sailors"),
             ChangeGovernmentReformProgress(value) if *value < 0 => {
                 Some("change_government_reform_progress")
+            }
+            AddFaithResource { kind, delta_micro } if *delta_micro < 0 => {
+                Some(faith_effect_key(*kind))
             }
             GovernmentPowerChange { change, .. } => match change {
                 PowerChange::SpendMilli(cost) if *cost > 0 => Some("government_power_spend"),
@@ -950,6 +1031,116 @@ impl EffectStmt {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// 效果树中首个负向信仰资源扣减的脚本键，用于识别未声明的混合支付。
+    pub fn faith_deduction_key(&self) -> Option<&'static str> {
+        use EffectStmt::*;
+        match self {
+            Scope(_, body) => body.iter().find_map(Self::faith_deduction_key),
+            If {
+                branches,
+                otherwise,
+            } => branches
+                .iter()
+                .flat_map(|(_, body)| body.iter())
+                .chain(otherwise.iter())
+                .find_map(Self::faith_deduction_key),
+            Random { body, .. }
+            | GeoEffect { body, .. }
+            | EveryProvince { body, .. }
+            | EveryOwnedProvince { body, .. }
+            | RandomOwnedProvince { body, .. }
+            | EveryCountry { body, .. }
+            | RandomCountry { body, .. }
+            | EveryNeighborCountry { body, .. }
+            | EveryNeighborProvince { body, .. }
+            | EverySubjectCountry { body, .. }
+            | EveryElector { body, .. } => body.iter().find_map(Self::faith_deduction_key),
+            RandomList(items) => items
+                .iter()
+                .flat_map(|(_, body)| body.iter())
+                .find_map(Self::faith_deduction_key),
+            AddFaithResource { kind, delta_micro } if *delta_micro < 0 => {
+                Some(faith_effect_key(*kind))
+            }
+            _ => None,
+        }
+    }
+
+    /// 效果树是否直接或嵌套引用了本期新增的信仰词法。
+    pub fn references_faith_lexeme(&self) -> bool {
+        use EffectStmt::*;
+        match self {
+            AddFaithResource { .. }
+            | ChangeReligion(_)
+            | ChangeReligionScoped(_)
+            | InvalidFaithEffect(_) => true,
+            Scope(_, body) => body.iter().any(Self::references_faith_lexeme),
+            If {
+                branches,
+                otherwise,
+            } => {
+                branches.iter().any(|(limit, body)| {
+                    limit.references_faith_lexeme()
+                        || body.iter().any(Self::references_faith_lexeme)
+                }) || otherwise.iter().any(Self::references_faith_lexeme)
+            }
+            Random { body, .. }
+            | GeoEffect { body, .. }
+            | EveryProvince { body, .. }
+            | EveryOwnedProvince { body, .. }
+            | RandomOwnedProvince { body, .. }
+            | EveryCountry { body, .. }
+            | RandomCountry { body, .. }
+            | EveryNeighborCountry { body, .. }
+            | EveryNeighborProvince { body, .. }
+            | EverySubjectCountry { body, .. }
+            | EveryElector { body, .. } => body.iter().any(Self::references_faith_lexeme),
+            RandomList(items) => items.iter().any(|(weights, body)| {
+                weights
+                    .modifiers
+                    .iter()
+                    .any(|factor| factor.trigger.references_faith_lexeme())
+                    || body.iter().any(Self::references_faith_lexeme)
+            }),
+            _ => false,
+        }
+    }
+}
+
+impl TriggerExpr {
+    /// 触发树是否直接或嵌套引用了本期新增的信仰词法。
+    pub fn references_faith_lexeme(&self) -> bool {
+        use TriggerExpr::*;
+        match self {
+            UsesFaithResource(_) | HasActiveFervor(_) | IsReformationCenter => true,
+            Compare(Metric::FaithResource(_), ..) => true,
+            And(terms) | Or(terms) => terms.iter().any(Self::references_faith_lexeme),
+            Not(inner) => inner.references_faith_lexeme(),
+            TriggerIf { limit, body } => {
+                limit.references_faith_lexeme() || body.references_faith_lexeme()
+            }
+            Scope(_, inner)
+            | GeoScope { body: inner, .. }
+            | CountOwned { body: inner, .. }
+            | NumOfOwnedProvincesWith { body: inner, .. }
+            | InstitutionOrigin(_, inner)
+            | AnyElector(inner)
+            | AllStateProvince(inner)
+            | AllSubjectCountry(inner)
+            | AnyOwnedProvince(inner)
+            | AllOwnedProvince(inner)
+            | AnyCountry(inner)
+            | AllCountry(inner)
+            | AnyNeighborCountry(inner)
+            | AllNeighborCountry(inner)
+            | AnyNeighborProvince(inner)
+            | AnySubjectCountry(inner)
+            | AnyFriendlyCoastBorderProvince(inner) => inner.references_faith_lexeme(),
+            CalcTrueIf { terms, .. } => terms.iter().any(Self::references_faith_lexeme),
+            _ => false,
         }
     }
 }
@@ -1044,6 +1235,48 @@ pub struct CustomGuiDef {
     pub effect: Vec<EffectStmt>,
 }
 
+impl EventDef {
+    /// 事件定义是否消费或写入本期新增的信仰词法（不含旧脚本的已知未支持伴随词）。
+    pub fn references_faith_lexeme(&self) -> bool {
+        self.trigger.references_faith_lexeme()
+            || self.mtth.as_ref().is_some_and(|mtth| {
+                mtth.modifiers
+                    .iter()
+                    .any(|factor| factor.trigger.references_faith_lexeme())
+            })
+            || self
+                .immediate
+                .iter()
+                .any(EffectStmt::references_faith_lexeme)
+            || self.after.iter().any(EffectStmt::references_faith_lexeme)
+            || self.options.iter().any(|option| {
+                option.trigger.references_faith_lexeme()
+                    || option
+                        .effect
+                        .iter()
+                        .any(EffectStmt::references_faith_lexeme)
+            })
+    }
+}
+
+impl DecisionDef {
+    /// 决议定义是否消费或写入本期新增的信仰词法。
+    pub fn references_faith_lexeme(&self) -> bool {
+        self.potential.references_faith_lexeme()
+            || self.allow.references_faith_lexeme()
+            || self.effect.iter().any(EffectStmt::references_faith_lexeme)
+    }
+}
+
+impl CustomGuiDef {
+    /// 自定义 GUI 动作是否消费或写入本期新增的信仰词法。
+    pub fn references_faith_lexeme(&self) -> bool {
+        self.visible.references_faith_lexeme()
+            || self.enabled.references_faith_lexeme()
+            || self.effect.iter().any(EffectStmt::references_faith_lexeme)
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScriptCatalog {
     #[serde(default)]
@@ -1064,6 +1297,12 @@ pub struct ScriptCatalog {
     // 装配报告只含路径、来源序号与诊断，不进入内容序列化或指纹。
     #[serde(skip)]
     pub government_report: crate::GovernmentAssemblyReport,
+    /// 信仰资源声明、静态参数、静态收入/被动分量与热忱焦点。
+    #[serde(default)]
+    pub faith_rules: crate::FaithResourceRules,
+    // 信仰装配报告只含来源、覆盖、引用与缺口，不进入内容序列化或指纹。
+    #[serde(skip)]
+    pub faith_report: crate::FaithAssemblyReport,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -1072,4 +1311,1213 @@ pub enum GeoKind {
     Region,
     Superregion,
     Continent,
+}
+
+/// 脚本对象静态支持性缺口的稳定分类。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScriptSupportCode {
+    UnsupportedTrigger,
+    UnsupportedEffect,
+    UnsupportedFaithEffect,
+    InvalidFaithEffect,
+    InvalidEffect,
+    UnknownTriggerReference,
+    UnsupportedAi,
+    UnknownModifier,
+    AmbiguousModifier,
+    InvalidModifier,
+    EmptyModifier,
+    ModifierCoverage,
+    UnknownEvent,
+    EventKindMismatch,
+    CyclicEvent,
+    UnknownReference,
+    UnknownFocus,
+    UnsupportedReligionTarget,
+    BudgetExceeded,
+}
+
+impl ScriptSupportCode {
+    /// 仅数值覆盖缺口不阻断执行；其余缺口都必须阻断对应写链或条件。
+    pub fn is_blocking(self) -> bool {
+        !matches!(self, Self::ModifierCoverage | Self::UnsupportedAi)
+    }
+}
+
+/// 缺口所在的脚本部件。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScriptSection {
+    Trigger,
+    Potential,
+    Allow,
+    Immediate,
+    After,
+    OptionTrigger(usize),
+    OptionEffect(usize),
+    CustomGuiVisible,
+    CustomGuiEnabled,
+    CustomGuiEffect,
+    NestedEvent,
+}
+
+/// 一条可定位到事件/决议/选项/嵌套事件路径的支持性缺口。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptSupportGap {
+    pub code: ScriptSupportCode,
+    pub section: ScriptSection,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// 效果树中出现的信仰写动作摘要。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FaithWriteRef {
+    Adjust {
+        kind: FaithResourceKind,
+        delta_micro: i64,
+    },
+    ChangeReligion(String),
+    ChangeReligionScoped(ScopeRef),
+    Unsupported(String),
+    Invalid(String),
+}
+
+/// 单个效果树的静态支持性结果；包含可定位缺口与写集合。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScriptTreeAudit {
+    pub gaps: Vec<ScriptSupportGap>,
+    pub unsupported_effects: Vec<String>,
+    pub faith_writes: Vec<FaithWriteRef>,
+    pub scheduled_events: BTreeSet<String>,
+}
+
+impl ScriptTreeAudit {
+    pub fn is_supported(&self) -> bool {
+        !self.gaps.iter().any(|gap| gap.code.is_blocking())
+    }
+
+    pub fn first_block(&self) -> Option<ScriptSupportCode> {
+        self.gaps
+            .iter()
+            .find(|gap| gap.code.is_blocking())
+            .map(|gap| gap.code)
+    }
+
+    pub fn has_faith_write(&self) -> bool {
+        !self.faith_writes.is_empty()
+    }
+
+    /// 是否包含本期新词法或新写法产生的信仰写入口；旧脚本的已知未支持词不计入。
+    pub fn has_faith_lexeme_write(&self) -> bool {
+        self.faith_writes
+            .iter()
+            .any(|write| !matches!(write, FaithWriteRef::Unsupported(_)))
+    }
+
+    pub fn has_unsupported_faith_write(&self) -> bool {
+        self.faith_writes.iter().any(|write| {
+            matches!(
+                write,
+                FaithWriteRef::Unsupported(_) | FaithWriteRef::Invalid(_)
+            )
+        })
+    }
+}
+
+/// 单个事件选项的静态可用性与效果支持性。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventOptionScriptAudit {
+    pub index: usize,
+    pub trigger_support: TriggerSupport,
+    pub trigger_gaps: Vec<ScriptSupportGap>,
+    /// 触发条件不能被静态证明为恒假。
+    pub statically_available: bool,
+    pub effect: ScriptTreeAudit,
+    /// AI 权重条件中的非阻断缺口（不影响玩家选项合法性）。
+    pub ai_gaps: Vec<ScriptSupportGap>,
+}
+
+impl EventOptionScriptAudit {
+    /// 触发条件静态干净、未被证明恒假且选项效果写链完整时可执行。
+    pub fn executable(&self) -> bool {
+        self.trigger_support == TriggerSupport::Clean
+            && !self.trigger_gaps.iter().any(|gap| gap.code.is_blocking())
+            && self.statically_available
+            && self.effect.is_supported()
+    }
+}
+
+/// 事件的完整静态审计结果，供派发、合法选项与待选掩码共用。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventScriptAudit {
+    pub id: String,
+    pub trigger_support: TriggerSupport,
+    pub trigger_gaps: Vec<ScriptSupportGap>,
+    pub reads_faith_trigger: bool,
+    pub immediate: ScriptTreeAudit,
+    pub after: ScriptTreeAudit,
+    pub options: Vec<EventOptionScriptAudit>,
+}
+
+impl EventScriptAudit {
+    pub fn trigger_clean(&self) -> bool {
+        self.trigger_support == TriggerSupport::Clean
+            && !self.trigger_gaps.iter().any(|gap| gap.code.is_blocking())
+    }
+
+    /// 合法选项的静态掩码；`after` 写链不完整时与现有执行路径一致地全部禁用。
+    pub fn option_mask(&self) -> Vec<bool> {
+        let after_ok = self.after.is_supported();
+        self.options
+            .iter()
+            .map(|option| after_ok && option.executable())
+            .collect()
+    }
+
+    pub fn legal_option_indices(&self) -> Vec<usize> {
+        let mask = self.option_mask();
+        self.options
+            .iter()
+            .filter(|option| mask.get(option.index).copied().unwrap_or(false))
+            .map(|option| option.index)
+            .collect()
+    }
+
+    pub fn has_executable_option(&self) -> bool {
+        !self.legal_option_indices().is_empty()
+    }
+
+    /// 有选项的事件所有选项都坏时不得视作合法派发。
+    pub fn all_options_blocked(&self) -> bool {
+        !self.options.is_empty() && !self.has_executable_option()
+    }
+
+    /// 静态可派发：触发条件干净、immediate/after 完整，且无选项或至少存在一个合法选项。
+    pub fn is_supported(&self) -> bool {
+        self.trigger_clean()
+            && self.immediate.is_supported()
+            && self.after.is_supported()
+            && (self.options.is_empty() || self.has_executable_option())
+    }
+
+    /// 供索引与派发预检共用的别名，语义与 `is_supported` 相同。
+    pub fn dispatchable(&self) -> bool {
+        self.is_supported()
+    }
+}
+
+/// 决议的完整静态审计结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecisionScriptAudit {
+    pub id: String,
+    pub potential_support: TriggerSupport,
+    pub potential_gaps: Vec<ScriptSupportGap>,
+    pub allow_support: TriggerSupport,
+    pub allow_gaps: Vec<ScriptSupportGap>,
+    pub reads_faith_trigger: bool,
+    pub effect: ScriptTreeAudit,
+    /// AI 权重条件中的非阻断缺口。
+    pub ai_gaps: Vec<ScriptSupportGap>,
+}
+
+impl DecisionScriptAudit {
+    fn trigger_clean(support: TriggerSupport, gaps: &[ScriptSupportGap]) -> bool {
+        support == TriggerSupport::Clean && !gaps.iter().any(|gap| gap.code.is_blocking())
+    }
+
+    pub fn is_supported(&self) -> bool {
+        Self::trigger_clean(self.potential_support, &self.potential_gaps)
+            && Self::trigger_clean(self.allow_support, &self.allow_gaps)
+            && self.effect.is_supported()
+    }
+}
+
+/// 自定义 GUI 动作的静态审计结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomGuiScriptAudit {
+    pub name: String,
+    pub visible_support: TriggerSupport,
+    pub visible_gaps: Vec<ScriptSupportGap>,
+    pub enabled_support: TriggerSupport,
+    pub enabled_gaps: Vec<ScriptSupportGap>,
+    pub reads_faith_trigger: bool,
+    pub effect: ScriptTreeAudit,
+}
+
+impl CustomGuiScriptAudit {
+    pub fn is_supported(&self) -> bool {
+        self.visible_support == TriggerSupport::Clean
+            && !self.visible_gaps.iter().any(|gap| gap.code.is_blocking())
+            && self.enabled_support == TriggerSupport::Clean
+            && !self.enabled_gaps.iter().any(|gap| gap.code.is_blocking())
+            && self.effect.is_supported()
+    }
+}
+
+/// 仅从语法常量推断触发条件；不做任何世界态求值。
+pub fn static_trigger_value(trigger: &TriggerExpr) -> Option<bool> {
+    use TriggerExpr::*;
+    match trigger {
+        Always(value) => Some(*value),
+        Not(inner) => static_trigger_value(inner).map(|value| !value),
+        And(terms) => {
+            let mut value = Some(true);
+            for term in terms {
+                match static_trigger_value(term) {
+                    Some(false) => return Some(false),
+                    Some(true) => {}
+                    None => value = None,
+                }
+            }
+            value
+        }
+        Or(terms) => {
+            let mut value = Some(false);
+            for term in terms {
+                match static_trigger_value(term) {
+                    Some(true) => return Some(true),
+                    Some(false) => {}
+                    None => value = None,
+                }
+            }
+            value
+        }
+        _ => None,
+    }
+}
+
+fn dynamic_religion_token(value: &str) -> bool {
+    if value.is_empty()
+        || value.trim() != value
+        || value
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '$' | '{' | '}' | '"'))
+    {
+        return true;
+    }
+    if matches!(
+        value,
+        "ROOT"
+            | "root"
+            | "FROM"
+            | "from"
+            | "PREV"
+            | "prev"
+            | "emperor"
+            | "EMPEROR"
+            | "colonial_parent"
+            | "overlord"
+            | "owner"
+            | "controller"
+            | "sea_zone"
+            | "home_trade_node"
+            | "capital_scope"
+    ) || value.starts_with("event_target:")
+        || value.starts_with("global_event_target:")
+        || value.contains(':')
+    {
+        return true;
+    }
+    let bytes = value.as_bytes();
+    (bytes.len() == 3
+        && bytes[0].is_ascii_uppercase()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()))
+        || bytes.iter().all(u8::is_ascii_digit)
+}
+
+const MAX_AUDIT_NODES: usize = 4096;
+
+struct ScriptAuditor<'a> {
+    catalog: &'a ScriptCatalog,
+    gaps: Vec<ScriptSupportGap>,
+    unsupported_effects: Vec<String>,
+    faith_writes: Vec<FaithWriteRef>,
+    scheduled_events: BTreeSet<String>,
+    event_stack: Vec<String>,
+    expanded_events: BTreeSet<String>,
+    nodes: usize,
+    budget_exhausted: bool,
+}
+
+impl<'a> ScriptAuditor<'a> {
+    fn new(catalog: &'a ScriptCatalog) -> Self {
+        Self {
+            catalog,
+            gaps: Vec::new(),
+            unsupported_effects: Vec::new(),
+            faith_writes: Vec::new(),
+            scheduled_events: BTreeSet::new(),
+            event_stack: Vec::new(),
+            expanded_events: BTreeSet::new(),
+            nodes: 0,
+            budget_exhausted: false,
+        }
+    }
+
+    fn enter(&mut self, section: ScriptSection, path: &str, depth: u8) -> bool {
+        if depth > MAX_SCOPE_DEPTH {
+            self.push_budget(section, path);
+            return false;
+        }
+        self.nodes += 1;
+        if self.nodes > MAX_AUDIT_NODES {
+            self.push_budget(section, path);
+            return false;
+        }
+        true
+    }
+
+    fn push_budget(&mut self, section: ScriptSection, path: &str) {
+        if !self.budget_exhausted {
+            self.budget_exhausted = true;
+            self.gaps.push(ScriptSupportGap {
+                code: ScriptSupportCode::BudgetExceeded,
+                section,
+                path: path.to_owned(),
+                key: None,
+                detail: Some("audit_budget_exhausted".into()),
+            });
+        }
+    }
+
+    fn gap(
+        &mut self,
+        code: ScriptSupportCode,
+        section: ScriptSection,
+        path: &str,
+        key: Option<&str>,
+        detail: Option<String>,
+    ) {
+        self.gaps.push(ScriptSupportGap {
+            code,
+            section,
+            path: path.to_owned(),
+            key: key.map(str::to_owned),
+            detail,
+        });
+    }
+
+    fn push_unsupported_effect(&mut self, key: &str) {
+        if !self
+            .unsupported_effects
+            .iter()
+            .any(|existing| existing == key)
+        {
+            self.unsupported_effects.push(key.to_owned());
+        }
+    }
+
+    fn check_power_reference(
+        &mut self,
+        mechanic_id: &str,
+        power_id: &str,
+        code: ScriptSupportCode,
+        section: ScriptSection,
+        path: &str,
+    ) {
+        let rules = &self.catalog.government_rules;
+        if rules.mechanics.is_empty() {
+            return;
+        }
+        let Some(mechanic) = rules.mechanic(mechanic_id) else {
+            self.gap(
+                code,
+                section,
+                path,
+                Some(mechanic_id),
+                Some(format!("unknown_mechanic:{mechanic_id}")),
+            );
+            return;
+        };
+        if mechanic.is_ambiguous_power(power_id) {
+            self.gap(
+                code,
+                section,
+                path,
+                Some(power_id),
+                Some(format!("ambiguous_power:{mechanic_id}:{power_id}")),
+            );
+        } else if mechanic.power(power_id).is_none() {
+            self.gap(
+                code,
+                section,
+                path,
+                Some(power_id),
+                Some(format!("unknown_power:{mechanic_id}:{power_id}")),
+            );
+        }
+    }
+
+    fn check_trigger(
+        &mut self,
+        trigger: &TriggerExpr,
+        section: ScriptSection,
+        path: &str,
+        depth: u8,
+    ) {
+        if !self.enter(section, path, depth) {
+            return;
+        }
+        use TriggerExpr::*;
+        match trigger {
+            Unsupported => self.gap(
+                ScriptSupportCode::UnsupportedTrigger,
+                section,
+                path,
+                None,
+                Some("unsupported_trigger".into()),
+            ),
+            And(terms) | Or(terms) => {
+                for (index, term) in terms.iter().enumerate() {
+                    self.check_trigger(term, section, &format!("{path}[{index}]"), depth + 1);
+                }
+            }
+            Not(inner) => self.check_trigger(inner, section, &format!("{path}.not"), depth + 1),
+            TriggerIf { limit, body } => {
+                self.check_trigger(limit, section, &format!("{path}.limit"), depth + 1);
+                self.check_trigger(body, section, &format!("{path}.body"), depth + 1);
+            }
+            Scope(_, inner) => {
+                self.check_trigger(inner, section, &format!("{path}.scope"), depth + 1)
+            }
+            GeoScope { body, .. } => {
+                self.check_trigger(body, section, &format!("{path}.area"), depth + 1)
+            }
+            CountOwned { body, .. } => {
+                self.check_trigger(body, section, &format!("{path}.count"), depth + 1)
+            }
+            NumOfOwnedProvincesWith { body, .. } => {
+                self.check_trigger(body, section, &format!("{path}.provinces"), depth + 1)
+            }
+            CalcTrueIf { terms, .. } => {
+                for (index, term) in terms.iter().enumerate() {
+                    self.check_trigger(term, section, &format!("{path}.terms[{index}]"), depth + 1);
+                }
+            }
+            InstitutionOrigin(_, inner) => {
+                self.check_trigger(inner, section, &format!("{path}.origin"), depth + 1)
+            }
+            AnyElector(inner)
+            | AllStateProvince(inner)
+            | AllSubjectCountry(inner)
+            | AnyOwnedProvince(inner)
+            | AllOwnedProvince(inner)
+            | AnyCountry(inner)
+            | AllCountry(inner)
+            | AnyNeighborCountry(inner)
+            | AllNeighborCountry(inner)
+            | AnyNeighborProvince(inner)
+            | AnySubjectCountry(inner)
+            | AnyFriendlyCoastBorderProvince(inner) => {
+                self.check_trigger(inner, section, &format!("{path}.body"), depth + 1)
+            }
+            HasGovernmentMechanic(id) => {
+                let rules = &self.catalog.government_rules;
+                if !rules.mechanics.is_empty() && rules.mechanic(id).is_none() {
+                    self.gap(
+                        ScriptSupportCode::UnknownTriggerReference,
+                        section,
+                        path,
+                        Some(id),
+                        Some(format!("unknown_mechanic:{id}")),
+                    );
+                }
+            }
+            HasGovernmentPower {
+                mechanic_id,
+                power_id,
+                ..
+            }
+            | GovernmentPowerFrozen {
+                mechanic_id,
+                power_id,
+            } => self.check_power_reference(
+                mechanic_id,
+                power_id,
+                ScriptSupportCode::UnknownTriggerReference,
+                section,
+                path,
+            ),
+            HasReform(id) | HaveHadReform(id) | HasUnlockedGovernmentReform(id) => {
+                let rules = &self.catalog.government_rules;
+                if !rules.reforms.is_empty() && rules.reform(id).is_none() {
+                    self.gap(
+                        ScriptSupportCode::UnknownTriggerReference,
+                        section,
+                        path,
+                        Some(id),
+                        Some(format!("unknown_reform:{id}")),
+                    );
+                }
+            }
+            Government(kind) => {
+                let rules = &self.catalog.government_rules;
+                if !rules.governments.is_empty() && rules.government(kind).is_none() {
+                    self.gap(
+                        ScriptSupportCode::UnknownTriggerReference,
+                        section,
+                        path,
+                        Some(kind),
+                        Some(format!("unknown_government:{kind}")),
+                    );
+                }
+            }
+            HasActiveFervor(FervorSelector::Focus(id)) => {
+                let foci = &self.catalog.faith_rules.foci;
+                if !foci.is_empty() && !foci.contains_key(id) {
+                    self.gap(
+                        ScriptSupportCode::UnknownFocus,
+                        section,
+                        path,
+                        Some(id),
+                        Some(format!("unknown_focus:{id}")),
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn check_effects(
+        &mut self,
+        effects: &[EffectStmt],
+        section: ScriptSection,
+        path: &str,
+        depth: u8,
+    ) {
+        for (index, effect) in effects.iter().enumerate() {
+            self.check_effect(effect, section, &format!("{path}[{index}]"), depth);
+        }
+    }
+
+    fn check_weight_ai(
+        &mut self,
+        weight: &WeightSpec,
+        section: ScriptSection,
+        path: &str,
+        depth: u8,
+    ) -> Vec<ScriptSupportGap> {
+        let mut scratch = ScriptAuditor::new(self.catalog);
+        for (index, factor) in weight.modifiers.iter().enumerate() {
+            scratch.check_trigger(
+                &factor.trigger,
+                section,
+                &format!("{path}.modifier[{index}]"),
+                depth,
+            );
+        }
+        let mut gaps = scratch.finish().gaps;
+        for gap in &mut gaps {
+            gap.detail = Some(match gap.detail.take() {
+                Some(detail) => format!("ai:{detail}"),
+                None => "ai".to_owned(),
+            });
+            if gap.code != ScriptSupportCode::BudgetExceeded {
+                gap.code = ScriptSupportCode::UnsupportedAi;
+            }
+        }
+        gaps
+    }
+
+    fn check_effect(&mut self, effect: &EffectStmt, section: ScriptSection, path: &str, depth: u8) {
+        if !self.enter(section, path, depth) {
+            return;
+        }
+        use EffectStmt::*;
+        match effect {
+            Unsupported => {
+                self.gap(
+                    ScriptSupportCode::UnsupportedEffect,
+                    section,
+                    path,
+                    Some("unsupported_effect"),
+                    None,
+                );
+                self.push_unsupported_effect("unsupported_effect");
+            }
+            UnsupportedNamed(key) => {
+                if is_known_unsupported_faith_effect(key) {
+                    self.gap(
+                        ScriptSupportCode::UnsupportedFaithEffect,
+                        section,
+                        path,
+                        Some(key),
+                        None,
+                    );
+                    self.faith_writes
+                        .push(FaithWriteRef::Unsupported(key.clone()));
+                } else {
+                    self.gap(
+                        ScriptSupportCode::UnsupportedEffect,
+                        section,
+                        path,
+                        Some(key),
+                        None,
+                    );
+                }
+                self.push_unsupported_effect(key);
+            }
+            UnsupportedGovernment(key) => {
+                self.gap(
+                    ScriptSupportCode::UnsupportedEffect,
+                    section,
+                    path,
+                    Some(key),
+                    None,
+                );
+                self.push_unsupported_effect(key);
+            }
+            InvalidGovernmentEffect(key) => {
+                self.gap(
+                    ScriptSupportCode::InvalidEffect,
+                    section,
+                    path,
+                    Some(key),
+                    Some(format!("invalid:{key}")),
+                );
+                self.push_unsupported_effect(key);
+            }
+            InvalidFaithEffect(key) => {
+                self.gap(
+                    ScriptSupportCode::InvalidFaithEffect,
+                    section,
+                    path,
+                    Some(key),
+                    Some(format!("invalid:{key}")),
+                );
+                self.faith_writes.push(FaithWriteRef::Invalid(key.clone()));
+                self.push_unsupported_effect(key);
+            }
+            AddFaithResource { kind, delta_micro } => {
+                self.faith_writes.push(FaithWriteRef::Adjust {
+                    kind: *kind,
+                    delta_micro: *delta_micro,
+                });
+            }
+            ChangeReligion(target) => {
+                if dynamic_religion_token(target) {
+                    self.gap(
+                        ScriptSupportCode::UnsupportedReligionTarget,
+                        section,
+                        path,
+                        Some(target),
+                        None,
+                    );
+                    self.faith_writes
+                        .push(FaithWriteRef::Invalid("change_religion".into()));
+                } else {
+                    self.faith_writes
+                        .push(FaithWriteRef::ChangeReligion(target.clone()));
+                }
+            }
+            ChangeReligionScoped(scope) => {
+                self.faith_writes
+                    .push(FaithWriteRef::ChangeReligionScoped(scope.clone()));
+            }
+            Scope(_, body) => {
+                self.check_effects(body, section, &format!("{path}.scope"), depth + 1)
+            }
+            If {
+                branches,
+                otherwise,
+            } => {
+                for (index, (limit, body)) in branches.iter().enumerate() {
+                    let branch_path = format!("{path}.if[{index}]");
+                    self.check_trigger(limit, section, &format!("{branch_path}.limit"), depth + 1);
+                    if static_trigger_value(limit) != Some(false) {
+                        self.check_effects(
+                            body,
+                            section,
+                            &format!("{branch_path}.body"),
+                            depth + 1,
+                        );
+                    }
+                }
+                self.check_effects(otherwise, section, &format!("{path}.else"), depth + 1);
+            }
+            Random { body, .. } => {
+                self.check_effects(body, section, &format!("{path}.random"), depth + 1)
+            }
+            RandomList(items) => {
+                for (index, (weights, body)) in items.iter().enumerate() {
+                    for (factor_index, factor) in weights.modifiers.iter().enumerate() {
+                        self.check_trigger(
+                            &factor.trigger,
+                            section,
+                            &format!("{path}.random_list[{index}].modifier[{factor_index}]"),
+                            depth + 1,
+                        );
+                    }
+                    self.check_effects(
+                        body,
+                        section,
+                        &format!("{path}.random_list[{index}].body"),
+                        depth + 1,
+                    );
+                }
+            }
+            GeoEffect { limit, body, .. }
+            | EveryProvince { limit, body }
+            | EveryOwnedProvince { limit, body }
+            | RandomOwnedProvince { limit, body }
+            | EveryCountry { limit, body }
+            | RandomCountry { limit, body }
+            | EveryNeighborCountry { limit, body }
+            | EveryNeighborProvince { limit, body }
+            | EverySubjectCountry { limit, body }
+            | EveryElector { limit, body } => {
+                self.check_trigger(limit, section, &format!("{path}.limit"), depth + 1);
+                if static_trigger_value(limit) != Some(false) {
+                    self.check_effects(body, section, &format!("{path}.body"), depth + 1);
+                }
+            }
+            ScheduleEvent { kind, id, .. } => {
+                self.scheduled_events.insert(id.clone());
+                self.check_scheduled_event(*kind, id, section, path, depth + 1);
+            }
+            AddModifier { id, .. } | RemoveModifier(id) => {
+                if self.catalog.ambiguous_modifiers.contains(id) {
+                    self.gap(
+                        ScriptSupportCode::AmbiguousModifier,
+                        section,
+                        path,
+                        Some(id),
+                        None,
+                    );
+                    return;
+                }
+                let Some(def) = self.catalog.modifiers.get(id) else {
+                    self.gap(
+                        ScriptSupportCode::UnknownModifier,
+                        section,
+                        path,
+                        Some(id),
+                        Some(format!("unknown_modifier:{id}")),
+                    );
+                    return;
+                };
+                if matches!(effect, RemoveModifier(_)) {
+                    if !def.unsupported_keys.is_empty() {
+                        self.gap(
+                            ScriptSupportCode::ModifierCoverage,
+                            section,
+                            path,
+                            Some(id),
+                            Some(format!("{id}:{}", def.unsupported_keys.join(","))),
+                        );
+                    }
+                } else if !def.invalid_keys.is_empty() {
+                    self.gap(
+                        ScriptSupportCode::InvalidModifier,
+                        section,
+                        path,
+                        Some(id),
+                        Some(format!("{id}:{}", def.invalid_keys.join(","))),
+                    );
+                } else if def.values.is_empty() && def.power_values.is_empty() {
+                    self.gap(
+                        ScriptSupportCode::EmptyModifier,
+                        section,
+                        path,
+                        Some(id),
+                        None,
+                    );
+                } else if !def.unsupported_keys.is_empty() {
+                    self.gap(
+                        ScriptSupportCode::ModifierCoverage,
+                        section,
+                        path,
+                        Some(id),
+                        Some(format!("{id}:{}", def.unsupported_keys.join(","))),
+                    );
+                }
+            }
+            AddGovernmentReform(id) | RemoveGovernmentReform(id) | UnlockGovernmentReform(id) => {
+                let rules = &self.catalog.government_rules;
+                if rules.reforms.is_empty() {
+                    return;
+                }
+                if rules.reform(id).is_none() {
+                    self.gap(
+                        ScriptSupportCode::UnknownReference,
+                        section,
+                        path,
+                        Some(id),
+                        Some(format!("unknown_reform:{id}")),
+                    );
+                    return;
+                }
+                if let Some(support) = rules.reform_hook_support(id) {
+                    let unsupported = match effect {
+                        AddGovernmentReform(_) => !support.effect_supported,
+                        RemoveGovernmentReform(_) => {
+                            !support.removed_effect_supported
+                                || !support.post_removed_effect_supported
+                        }
+                        _ => false,
+                    };
+                    if unsupported {
+                        self.gap(
+                            ScriptSupportCode::UnsupportedEffect,
+                            section,
+                            path,
+                            Some(id),
+                            Some(format!("hook_effect:{id}")),
+                        );
+                    }
+                }
+            }
+            ChangeGovernment(kind) => {
+                let rules = &self.catalog.government_rules;
+                if rules.governments.is_empty() {
+                    return;
+                }
+                if kind == "native_sponsor_scope" {
+                    self.gap(
+                        ScriptSupportCode::UnsupportedEffect,
+                        section,
+                        path,
+                        Some(kind),
+                        Some("native_sponsor_scope".into()),
+                    );
+                } else if rules.government(kind).is_none() {
+                    self.gap(
+                        ScriptSupportCode::UnknownReference,
+                        section,
+                        path,
+                        Some(kind),
+                        Some(format!("unknown_government:{kind}")),
+                    );
+                }
+            }
+            GovernmentPowerChange {
+                mechanic_id,
+                power_id,
+                ..
+            } => self.check_power_reference(
+                mechanic_id,
+                power_id,
+                ScriptSupportCode::UnknownReference,
+                section,
+                path,
+            ),
+            _ => {}
+        }
+    }
+
+    fn check_scheduled_event(
+        &mut self,
+        kind: ScopeKind,
+        id: &str,
+        section: ScriptSection,
+        path: &str,
+        depth: u8,
+    ) {
+        let Some(event) = self.catalog.events.get(id) else {
+            self.gap(
+                ScriptSupportCode::UnknownEvent,
+                section,
+                path,
+                Some(id),
+                Some(format!("missing:{id}")),
+            );
+            return;
+        };
+        if event.kind != kind {
+            self.gap(
+                ScriptSupportCode::EventKindMismatch,
+                section,
+                path,
+                Some(id),
+                Some(format!("kind_mismatch:{id}")),
+            );
+            return;
+        }
+        if self.event_stack.iter().any(|entry| entry == id) {
+            self.gap(
+                ScriptSupportCode::CyclicEvent,
+                section,
+                path,
+                Some(id),
+                None,
+            );
+            return;
+        }
+        if self.expanded_events.contains(id) {
+            return;
+        }
+        self.expanded_events.insert(id.to_owned());
+        self.event_stack.push(id.to_owned());
+        let base = format!("{path}.event[{id}]");
+        let nested = ScriptSection::NestedEvent;
+        self.check_trigger(
+            &event.trigger,
+            nested,
+            &format!("{base}.trigger"),
+            depth + 1,
+        );
+        self.check_effects(
+            &event.immediate,
+            nested,
+            &format!("{base}.immediate"),
+            depth + 1,
+        );
+        for (index, option) in event.options.iter().enumerate() {
+            let option_path = format!("{base}.option[{index}]");
+            if static_trigger_value(&option.trigger) == Some(false) {
+                continue;
+            }
+            self.check_trigger(
+                &option.trigger,
+                nested,
+                &format!("{option_path}.trigger"),
+                depth + 1,
+            );
+            self.check_effects(
+                &option.effect,
+                nested,
+                &format!("{option_path}.effect"),
+                depth + 1,
+            );
+        }
+        self.check_effects(&event.after, nested, &format!("{base}.after"), depth + 1);
+        self.event_stack.pop();
+    }
+
+    fn finish(mut self) -> ScriptTreeAudit {
+        let mut seen = BTreeSet::new();
+        self.gaps.retain(|gap| {
+            seen.insert((
+                gap.code,
+                gap.section,
+                gap.path.clone(),
+                gap.key.clone(),
+                gap.detail.clone(),
+            ))
+        });
+        ScriptTreeAudit {
+            gaps: self.gaps,
+            unsupported_effects: self.unsupported_effects,
+            faith_writes: self.faith_writes,
+            scheduled_events: self.scheduled_events,
+        }
+    }
+}
+
+fn trigger_gaps(
+    catalog: &ScriptCatalog,
+    trigger: &TriggerExpr,
+    section: ScriptSection,
+    path: &str,
+) -> Vec<ScriptSupportGap> {
+    let mut auditor = ScriptAuditor::new(catalog);
+    auditor.check_trigger(trigger, section, path, 0);
+    auditor.finish().gaps
+}
+
+impl ScriptCatalog {
+    /// 审计单个效果树的引用、未支持伴随写与嵌套定时事件。
+    pub fn audit_effects(&self, effects: &[EffectStmt]) -> ScriptTreeAudit {
+        let mut auditor = ScriptAuditor::new(self);
+        auditor.check_effects(effects, ScriptSection::Immediate, "effects", 0);
+        auditor.finish()
+    }
+
+    /// 审计触发条件树的语法支持性与引用闭合。
+    pub fn audit_trigger(
+        &self,
+        trigger: &TriggerExpr,
+        section: ScriptSection,
+        path: &str,
+    ) -> Vec<ScriptSupportGap> {
+        trigger_gaps(self, trigger, section, path)
+    }
+
+    /// 审计事件触发、immediate、选项与 after，并准备合法选项静态掩码。
+    pub fn audit_event(&self, id: &str) -> Option<EventScriptAudit> {
+        let event = self.events.get(id)?;
+        let base = format!("events/{id}");
+        let mut trigger_support = event.trigger.support_status();
+        let mut trigger_auditor = ScriptAuditor::new(self);
+        trigger_auditor.check_trigger(
+            &event.trigger,
+            ScriptSection::Trigger,
+            &format!("{base}.trigger"),
+            0,
+        );
+        let mut reads_faith_trigger = event.trigger.references_faith_lexeme();
+        if let Some(mtth) = &event.mtth {
+            for (index, factor) in mtth.modifiers.iter().enumerate() {
+                let support = factor.trigger.support_status();
+                if support > trigger_support {
+                    trigger_support = support;
+                }
+                reads_faith_trigger |= factor.trigger.references_faith_lexeme();
+                trigger_auditor.check_trigger(
+                    &factor.trigger,
+                    ScriptSection::Trigger,
+                    &format!("{base}.mtth.modifier[{index}]"),
+                    0,
+                );
+            }
+        }
+        let event_trigger_gaps = trigger_auditor.finish().gaps;
+        reads_faith_trigger = reads_faith_trigger
+            || event
+                .options
+                .iter()
+                .any(|option| option.trigger.references_faith_lexeme());
+        let mut auditor = ScriptAuditor::new(self);
+        auditor.check_effects(
+            &event.immediate,
+            ScriptSection::Immediate,
+            &format!("{base}.immediate"),
+            0,
+        );
+        let immediate = auditor.finish();
+        let mut auditor = ScriptAuditor::new(self);
+        auditor.check_effects(
+            &event.after,
+            ScriptSection::After,
+            &format!("{base}.after"),
+            0,
+        );
+        let after = auditor.finish();
+        let options = event
+            .options
+            .iter()
+            .enumerate()
+            .map(|(index, option)| {
+                let option_base = format!("{base}.option[{index}]");
+                let trigger_support = option.trigger.support_status();
+                let option_trigger_gaps = trigger_gaps(
+                    self,
+                    &option.trigger,
+                    ScriptSection::OptionTrigger(index),
+                    &format!("{option_base}.trigger"),
+                );
+                let mut auditor = ScriptAuditor::new(self);
+                auditor.check_effects(
+                    &option.effect,
+                    ScriptSection::OptionEffect(index),
+                    &format!("{option_base}.effect"),
+                    0,
+                );
+                let ai_gaps = auditor.check_weight_ai(
+                    &option.ai_chance,
+                    ScriptSection::OptionEffect(index),
+                    &format!("{option_base}.ai_chance"),
+                    0,
+                );
+                EventOptionScriptAudit {
+                    index,
+                    trigger_support,
+                    trigger_gaps: option_trigger_gaps,
+                    statically_available: static_trigger_value(&option.trigger) != Some(false),
+                    effect: auditor.finish(),
+                    ai_gaps,
+                }
+            })
+            .collect();
+        Some(EventScriptAudit {
+            id: event.id.clone(),
+            trigger_support,
+            trigger_gaps: event_trigger_gaps,
+            reads_faith_trigger,
+            immediate,
+            after,
+            options,
+        })
+    }
+
+    /// 审计决议 potential/allow/effect，并准备静态支持结果。
+    pub fn audit_decision(&self, id: &str) -> Option<DecisionScriptAudit> {
+        let decision = self.decisions.get(id)?;
+        let base = format!("decisions/{id}");
+        let potential_support = decision.potential.support_status();
+        let potential_gaps = trigger_gaps(
+            self,
+            &decision.potential,
+            ScriptSection::Potential,
+            &format!("{base}.potential"),
+        );
+        let allow_support = decision.allow.support_status();
+        let allow_gaps = trigger_gaps(
+            self,
+            &decision.allow,
+            ScriptSection::Allow,
+            &format!("{base}.allow"),
+        );
+        let reads_faith_trigger = decision.potential.references_faith_lexeme()
+            || decision.allow.references_faith_lexeme();
+        let mut auditor = ScriptAuditor::new(self);
+        auditor.check_effects(
+            &decision.effect,
+            ScriptSection::Immediate,
+            &format!("{base}.effect"),
+            0,
+        );
+        let ai_gaps = auditor.check_weight_ai(
+            &decision.ai_will_do,
+            ScriptSection::Immediate,
+            &format!("{base}.ai_will_do"),
+            0,
+        );
+        Some(DecisionScriptAudit {
+            id: decision.id.clone(),
+            potential_support,
+            potential_gaps,
+            allow_support,
+            allow_gaps,
+            reads_faith_trigger,
+            effect: auditor.finish(),
+            ai_gaps,
+        })
+    }
+
+    /// 审计自定义 GUI 动作的 visible/enabled/effect。
+    pub fn audit_custom_gui(&self, name: &str) -> Option<CustomGuiScriptAudit> {
+        let gui = self.custom_guis.get(name)?;
+        let base = format!("custom_gui/{name}");
+        let visible_support = gui.visible.support_status();
+        let visible_gaps = trigger_gaps(
+            self,
+            &gui.visible,
+            ScriptSection::CustomGuiVisible,
+            &format!("{base}.visible"),
+        );
+        let enabled_support = gui.enabled.support_status();
+        let enabled_gaps = trigger_gaps(
+            self,
+            &gui.enabled,
+            ScriptSection::CustomGuiEnabled,
+            &format!("{base}.enabled"),
+        );
+        let reads_faith_trigger =
+            gui.visible.references_faith_lexeme() || gui.enabled.references_faith_lexeme();
+        let mut auditor = ScriptAuditor::new(self);
+        auditor.check_effects(
+            &gui.effect,
+            ScriptSection::CustomGuiEffect,
+            &format!("{base}.effect"),
+            0,
+        );
+        Some(CustomGuiScriptAudit {
+            name: gui.widget_name.clone(),
+            visible_support,
+            visible_gaps,
+            enabled_support,
+            enabled_gaps,
+            reads_faith_trigger,
+            effect: auditor.finish(),
+        })
+    }
 }

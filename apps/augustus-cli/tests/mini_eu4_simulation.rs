@@ -4,16 +4,17 @@ use std::{cell::Cell, fs, path::Path, time::Instant};
 
 use augustus_cli::HeadlessRun;
 use augustus_core::{
-    Command, DirtyDomains, EventKind, EventSink, GameDate, GovernmentProgressRules,
-    GovernmentReformAction, GovernmentReformBlock, LedgerPolicy, ModifierKey, ModifierSource,
-    Money, PoliticsRules, ProvinceKind, QueryRequest, QueryResponse, SAVE_SCHEMA_VERSION,
-    SaveCodec, SaveEnvelope, SavedGame, Simulation, UnitKind, World,
+    Command, DirtyDomains, EventKind, EventSink, FaithBlock, FaithResourceKind,
+    FaithResourceStatus, FaithResourcesView, FervorExpectation, FervorFocusChangeReason, GameDate,
+    GovernmentProgressRules, GovernmentReformAction, GovernmentReformBlock, LedgerPolicy,
+    ModifierKey, ModifierSource, Money, PoliticsRules, ProvinceKind, QueryRequest, QueryResponse,
+    SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope, SavedGame, Simulation, UnitKind, World,
     debug::{
         DebugContext,
         protocol::{SessionEvents, SessionRead},
     },
     query::QueryError,
-    sync::SeatSyncTarget,
+    sync::{SeatFrame, SeatSyncTarget},
 };
 use augustus_eu4::{
     assets::validate_eu4_install,
@@ -3760,5 +3761,2176 @@ fn real_mcp_process_runs_government_mechanics_end_to_end_chain() {
     assert_eq!(
         reloaded["data"]["mechanics"][0]["powers"][0]["value_milli"],
         10_000
+    );
+}
+
+const FAITH_DEFINES: &str = r#"
+NDefines.NCountry.MAX_FERVOR = 100.0
+NDefines.NCountry.PIETY_PERCENTAGE_AT_NEW_RULER = 0.5
+NDefines.NReligion = {
+    STARTING_HARMONY = 50.0,
+    YEARLY_HARMONY_INCREASE = 0.25,
+    KARMA_RESTORE_ON_RULER_DEATH = 25,
+}
+"#;
+
+const FAITH_RELIGIONS: &str = r#"
+faith_group = {
+    fervor_faith = { icon = 1 fervor = yes }
+    piety_faith = { icon = 2 uses_piety = yes }
+    plain_faith = { icon = 3 }
+}
+"#;
+
+const FAITH_STATIC: &str = r#"
+base_values = { monthly_fervor_increase = 1 }
+peace = { monthly_fervor_increase = 1 }
+prestige = { monthly_fervor_increase = 1 }
+defender_of_faith = { monthly_fervor_increase = 1 }
+positive_piety = { technology_cost = -0.1 }
+"#;
+
+const FAITH_FOCI: &str = r#"
+fervor_trade = {
+    cost = 3
+    potential = { NOT = { has_country_flag = trade_closed } }
+    trigger = {}
+    effect = { global_trade_power = 0.1 trade_efficiency = 0.1 global_trade_goods_size_modifier = 0.05 }
+}
+fervor_stability = {
+    cost = 3
+    potential = { always = yes }
+    trigger = {}
+    effect = { development_cost = -0.1 global_unrest = -1 all_estate_loyalty_equilibrium = 0.1 }
+}
+fervor_war = {
+    cost = 8
+    trigger = {}
+    effect = { land_morale = 0.1 naval_morale = 0.1 morale_damage = 0.05 }
+}
+fervor_closed = {
+    cost = 3
+    trigger = { has_country_flag = missing_gate }
+    effect = { trade_efficiency = 0.1 }
+}
+fervor_bad_trigger = {
+    cost = 3
+    trigger = { unknown_moon_trigger = yes }
+    effect = { trade_efficiency = 0.1 }
+}
+fervor_false_potential = {
+    cost = 3
+    potential = { always = no }
+    trigger = {}
+    effect = { trade_efficiency = 0.1 }
+}
+fervor_unknown_gate = {
+    cost = 3
+    trigger = { piety = 0 }
+    effect = { trade_efficiency = 0.1 }
+}
+"#;
+
+const FRA_FAITH_HISTORY_7: &str = "capital = 2\ntechnology_group = belt\nreligion = fervor_faith\nadd_prestige = 100\nadd_fervor = 7\n";
+const FRA_FAITH_HISTORY_3: &str = "capital = 2\ntechnology_group = belt\nreligion = fervor_faith\nadd_prestige = 100\nadd_fervor = 3\n";
+const ENG_FAITH_HISTORY_PIETY: &str =
+    "capital = 5\ntechnology_group = belt\nreligion = piety_faith\nadd_piety = 0.5\n";
+
+fn write_faith_mod(root: &Path, fra_history: &str, eng_history: &str, static_text: &str) {
+    let write = |relative: &str, text: &str| {
+        let file = root.join(relative);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    };
+    write("common/defines/faith.lua", FAITH_DEFINES);
+    write("common/religions/00_faith.txt", FAITH_RELIGIONS);
+    write("common/static_modifiers/zz_faith.txt", static_text);
+    write("common/fervor/00_foci.txt", FAITH_FOCI);
+    write("history/countries/FRA - Fen.txt", fra_history);
+    write("history/countries/ENG - Ember.txt", eng_history);
+}
+
+fn faith_opening_with(fra_history: &str, eng_history: &str, static_text: &str) -> OpeningWorld {
+    let overlay = tempdir().unwrap();
+    write_faith_mod(overlay.path(), fra_history, eng_history, static_text);
+    let mut layers = ContentStack::single_base(ROOT).layers().to_vec();
+    layers.push(ContentLayer {
+        id: "mod:wp5_faith_fixture".into(),
+        kind: LayerKind::Mod,
+        source: MountSource::Directory(overlay.path().to_owned()),
+        replace_paths: vec![],
+    });
+    OpeningWorld::load_from_stack(&ContentStack::from_layers(layers)).unwrap()
+}
+
+fn faith_opening() -> OpeningWorld {
+    faith_opening_with(FRA_FAITH_HISTORY_7, ENG_FAITH_HISTORY_PIETY, FAITH_STATIC)
+}
+
+fn faith_start() -> (World, Simulation, GameDate) {
+    let opening = faith_opening();
+    let start = opening.start_date();
+    let world = opening.into_world();
+    (world, Simulation::new(start), start)
+}
+
+fn faith_view(session: &SessionRead<'_>) -> FaithResourcesView {
+    serde_json::from_value(session.query("faith_resources", &Map::new()).unwrap()).unwrap()
+}
+
+#[test]
+fn faith_resources_query_projects_authoritative_state_and_isolates_seats() {
+    use augustus_core::FaithSupportGapCode;
+
+    let (world, simulation, start) = faith_start();
+    let session = session_read(&world, &simulation, Some("FRA"));
+    let revision = world.change_log().revision;
+    let before = serde_json::to_value(SavedGame::capture(&world, &simulation, "FRA")).unwrap();
+    let view = faith_view(&session);
+    let after = serde_json::to_value(SavedGame::capture(&world, &simulation, "FRA")).unwrap();
+    assert_eq!(before, after, "read-only query must not mutate world state");
+    assert_eq!(world.change_log().revision, revision);
+    assert_eq!(view.country, "FRA");
+    assert_eq!(view.as_of, start);
+    assert_eq!(view.religion.as_deref(), Some("fervor_faith"));
+    assert_eq!(view.status, FaithResourceStatus::Active);
+    assert_eq!(view.block, None);
+    assert!(!view.read_only);
+    assert!(view.can_submit);
+    assert_eq!(view.revision, 0);
+
+    let resource = view.resource.clone().expect("accessible resource");
+    assert_eq!(
+        resource,
+        world
+            .faith_resource("FRA", FaithResourceKind::Fervor)
+            .unwrap()
+    );
+    assert_eq!(resource.kind, FaithResourceKind::Fervor);
+    assert_eq!(resource.value_micro, 7_000_000);
+    assert_eq!(resource.min_micro, 0);
+    assert_eq!(resource.max_micro, 100_000_000);
+    assert_eq!(resource.default_micro, 0);
+    assert_eq!(resource.source, augustus_core::FaithBalanceSource::Stored);
+
+    let monthly = view.monthly.clone().expect("monthly breakdown");
+    assert_eq!(
+        monthly,
+        world
+            .faith_monthly_breakdown("FRA", start, Some(&["FRA"]))
+            .unwrap()
+    );
+    assert_eq!(monthly.declared_base_micro, 1_000_000);
+    assert_eq!(monthly.condition_micro, 2_000_000);
+    assert_eq!(monthly.external_micro, 0);
+    assert_eq!(monthly.gross_income_micro, 3_000_000);
+    assert_eq!(monthly.renewal_micro, 0);
+    assert_eq!(monthly.projected_micro, 10_000_000);
+    assert_eq!(monthly.net_change_micro, 3_000_000);
+    assert!(monthly.gaps.iter().any(|gap| {
+        gap.code == FaithSupportGapCode::DeferredSource && gap.id == "defender_of_faith"
+    }));
+
+    assert_eq!(
+        view.focuses
+            .iter()
+            .map(|focus| focus.id.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "fervor_bad_trigger",
+            "fervor_closed",
+            "fervor_false_potential",
+            "fervor_stability",
+            "fervor_trade",
+            "fervor_unknown_gate",
+            "fervor_war",
+        ]
+    );
+    let trade = view
+        .focuses
+        .iter()
+        .find(|focus| focus.id == "fervor_trade")
+        .unwrap();
+    let trade_quote = world
+        .quote_fervor_focus("FRA", "fervor_trade", true, start, Some(&["FRA"]))
+        .unwrap();
+    assert!(!trade.active);
+    assert_eq!(trade.cost_micro, Some(3_000_000));
+    assert!(trade.can_enable);
+    assert!(!trade.can_disable);
+    assert_eq!(trade.block, None);
+    assert_eq!(trade.expected, trade_quote.expected);
+    let stability = view
+        .focuses
+        .iter()
+        .find(|focus| focus.id == "fervor_stability")
+        .unwrap();
+    assert!(stability.can_enable);
+    assert_eq!(stability.cost_micro, Some(3_000_000));
+    let closed = view
+        .focuses
+        .iter()
+        .find(|focus| focus.id == "fervor_closed")
+        .unwrap();
+    assert!(!closed.can_enable);
+    assert!(!closed.can_disable);
+    assert_eq!(closed.block, Some(FaithBlock::ConditionFailed));
+    assert_eq!(
+        world
+            .quote_fervor_focus("FRA", "fervor_closed", true, start, Some(&["FRA"]))
+            .unwrap()
+            .block,
+        Some(FaithBlock::ConditionFailed)
+    );
+    assert!(closed.expected.is_some());
+    let false_potential = view
+        .focuses
+        .iter()
+        .find(|focus| focus.id == "fervor_false_potential")
+        .unwrap();
+    assert_eq!(false_potential.block, Some(FaithBlock::ConditionFailed));
+    assert!(false_potential.expected.is_some());
+    let war = view
+        .focuses
+        .iter()
+        .find(|focus| focus.id == "fervor_war")
+        .unwrap();
+    assert_eq!(war.block, Some(FaithBlock::UnsupportedEffect));
+    assert_eq!(war.cost_micro, Some(8_000_000));
+    assert_eq!(war.expected, None);
+    assert!(war.gaps.iter().any(|gap| {
+        gap.code == FaithSupportGapCode::UnsupportedEffect
+            && gap.key.as_deref() == Some("morale_damage")
+    }));
+    let bad_trigger = view
+        .focuses
+        .iter()
+        .find(|focus| focus.id == "fervor_bad_trigger")
+        .unwrap();
+    assert_eq!(bad_trigger.block, Some(FaithBlock::UnsupportedRule));
+    assert_eq!(bad_trigger.expected, None);
+    let unknown_gate = view
+        .focuses
+        .iter()
+        .find(|focus| focus.id == "fervor_unknown_gate")
+        .unwrap();
+    assert_eq!(unknown_gate.block, Some(FaithBlock::UnknownCondition));
+    assert!(unknown_gate.expected.is_some());
+    assert!(view.gaps.iter().any(|gap| {
+        gap.code == FaithSupportGapCode::DeferredSource && gap.id == "defender_of_faith"
+    }));
+    assert!(view.gaps.iter().any(|gap| {
+        gap.code == FaithSupportGapCode::UnsupportedEffect && gap.id == "fervor_war"
+    }));
+
+    // 与核心 Query 分支同源；受限账本不改变本国私有行读取。
+    let request = QueryRequest::FaithResources;
+    let payload = serde_json::to_vec(&request).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<QueryRequest>(&payload).unwrap(),
+        request
+    );
+    let response = world.execute_query(
+        &SeatSyncTarget::Country("FRA".into()),
+        &[],
+        LedgerPolicy::Standard,
+        start,
+        &request,
+    );
+    let QueryResponse::FaithResources(core_view) = response else {
+        panic!("expected faith resources view");
+    };
+    assert_eq!(*core_view, view);
+    let QueryResponse::FaithResources(limited_view) = world.execute_query(
+        &SeatSyncTarget::Country("FRA".into()),
+        &[],
+        LedgerPolicy::Limited,
+        start,
+        &request,
+    ) else {
+        panic!("expected limited faith resources view");
+    };
+    assert_eq!(*limited_view, view);
+
+    // 观察焦点只读：保留可读数值与操作性，但去掉 expected 且不可提交。
+    let QueryResponse::FaithResources(observer_view) = world.execute_query(
+        &SeatSyncTarget::Observer {
+            focus: Some("FRA".into()),
+        },
+        &[],
+        LedgerPolicy::Standard,
+        start,
+        &request,
+    ) else {
+        panic!("expected observer faith view");
+    };
+    assert!(observer_view.read_only);
+    assert!(!observer_view.can_submit);
+    assert_eq!(observer_view.status, FaithResourceStatus::Active);
+    assert_eq!(observer_view.resource, view.resource);
+    assert_eq!(observer_view.monthly, view.monthly);
+    assert_eq!(observer_view.focuses.len(), view.focuses.len());
+    for (own_focus, observed_focus) in view.focuses.iter().zip(&observer_view.focuses) {
+        assert_eq!(own_focus.id, observed_focus.id);
+        assert_eq!(own_focus.active, observed_focus.active);
+        assert_eq!(own_focus.cost_micro, observed_focus.cost_micro);
+        assert_eq!(own_focus.can_enable, observed_focus.can_enable);
+        assert_eq!(own_focus.can_disable, observed_focus.can_disable);
+        assert_eq!(own_focus.block, observed_focus.block);
+        assert_eq!(observed_focus.expected, None);
+    }
+    let QueryResponse::FaithResources(observer_eng) = world.execute_query(
+        &SeatSyncTarget::Observer {
+            focus: Some("ENG".into()),
+        },
+        &[],
+        LedgerPolicy::Standard,
+        start,
+        &request,
+    ) else {
+        panic!("expected observer ENG view");
+    };
+    assert_eq!(observer_eng.country, "ENG");
+    assert!(observer_eng.read_only);
+    assert_eq!(observer_eng.religion.as_deref(), Some("piety_faith"));
+    assert_eq!(
+        observer_eng.resource.as_ref().unwrap().kind,
+        FaithResourceKind::Piety
+    );
+    assert_eq!(observer_eng.resource.as_ref().unwrap().value_micro, 500_000);
+    assert!(observer_eng.focuses.is_empty());
+    assert!(
+        !serde_json::to_string(&*observer_eng)
+            .unwrap()
+            .contains("7000000")
+    );
+    assert_eq!(
+        world.execute_query(
+            &SeatSyncTarget::Observer { focus: None },
+            &[],
+            LedgerPolicy::Standard,
+            start,
+            &request,
+        ),
+        QueryResponse::Error(QueryError::NoCountry)
+    );
+    let QueryResponse::FaithResources(eng_view) = world.execute_query(
+        &SeatSyncTarget::Country("ENG".into()),
+        &[],
+        LedgerPolicy::Standard,
+        start,
+        &request,
+    ) else {
+        panic!("expected ENG view");
+    };
+    assert_eq!(eng_view.country, "ENG");
+    assert!(!eng_view.read_only);
+    assert_eq!(eng_view.resource.as_ref().unwrap().value_micro, 500_000);
+    assert!(eng_view.focuses.is_empty());
+    assert!(
+        !serde_json::to_string(&eng_view)
+            .unwrap()
+            .contains("7000000")
+    );
+    assert_eq!(
+        world.execute_query(
+            &SeatSyncTarget::Country("ZZZ".into()),
+            &[],
+            LedgerPolicy::Standard,
+            start,
+            &request,
+        ),
+        QueryResponse::Error(QueryError::NoCountry)
+    );
+
+    // 额外字段、他国 tag 与本机无玩家席位一律拒绝。
+    for args in [
+        Map::from_iter([("tag".to_owned(), json!("ENG"))]),
+        Map::from_iter([("country".to_owned(), json!("ENG"))]),
+        Map::from_iter([("focus_id".to_owned(), json!("fervor_trade"))]),
+        Map::from_iter([("tag".to_owned(), json!(1))]),
+    ] {
+        assert_eq!(
+            session.query("faith_resources", &args).unwrap_err().code,
+            "query.invalid_argument"
+        );
+    }
+    assert_eq!(
+        session_read(&world, &simulation, None)
+            .query("faith_resources", &Map::new())
+            .unwrap_err()
+            .code,
+        "session.no_player"
+    );
+
+    // country 报告仅在本国附带轻量摘要，不含报价或明细。
+    let own_country = session.query("country", &Map::new()).unwrap();
+    let summary = &own_country["faith_resources"];
+    assert_eq!(summary["country"], "FRA");
+    assert_eq!(summary["religion"], "fervor_faith");
+    assert_eq!(summary["kind"], "fervor");
+    assert_eq!(summary["value_micro"], 7_000_000);
+    assert_eq!(summary["focus_count"], 0);
+    let summary_text = summary.to_string();
+    assert!(!summary_text.contains("focuses"));
+    assert!(!summary_text.contains("monthly"));
+    assert!(!summary_text.contains("fervor_trade"));
+    let mut foreign_args = Map::new();
+    foreign_args.insert("tag".into(), json!("ENG"));
+    let foreign_country = session.query("country", &foreign_args).unwrap();
+    assert!(foreign_country.get("faith_resources").is_none());
+    let observer_foreign = session_read(&world, &simulation, None)
+        .query("country", &foreign_args)
+        .unwrap();
+    assert!(observer_foreign.get("faith_resources").is_none());
+    let eng_country = session_read(&world, &simulation, Some("ENG"))
+        .query("country", &Map::new())
+        .unwrap();
+    assert_eq!(eng_country["faith_resources"]["kind"], "piety");
+    assert_eq!(eng_country["faith_resources"]["value_micro"], 500_000);
+    assert!(eng_country["faith_resources"].get("focuses").is_none());
+
+    // 无宗教/未装配世界状态缺失返回空项与原因，不伪造 0。
+    let base_opening = opening();
+    let base_start = base_opening.start_date();
+    let base_world = base_opening.into_world();
+    let base_simulation = Simulation::new(base_start);
+    let base_session = session_read(&base_world, &base_simulation, Some("FRA"));
+    let missing = faith_view(&base_session);
+    assert_eq!(missing.country, "FRA");
+    assert_eq!(missing.religion, None);
+    assert_eq!(missing.status, FaithResourceStatus::Inactive);
+    assert_eq!(missing.block, Some(FaithBlock::Inactive));
+    assert_eq!(missing.resource, None);
+    assert_eq!(missing.monthly, None);
+    assert!(missing.focuses.is_empty());
+    assert_eq!(missing.revision, 0);
+    let base_country = base_session.query("country", &Map::new()).unwrap();
+    assert_eq!(base_country["faith_resources"]["kind"], Value::Null);
+    assert_eq!(base_country["faith_resources"]["value_micro"], Value::Null);
+    assert_eq!(base_country["faith_resources"]["focus_count"], 0);
+}
+
+fn legal_focus_action(menu: &Value, focus_id: &str, active: bool) -> Value {
+    menu["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|action| action["args"]["focus_id"] == focus_id && action["args"]["active"] == active)
+        .unwrap_or_else(|| panic!("missing legal action {focus_id} active={active}"))
+        .clone()
+}
+
+fn protocol_error_code(
+    world: &mut World,
+    simulation: &Simulation,
+    player: Option<&str>,
+    kind: &str,
+    args: &Map<String, Value>,
+) -> String {
+    SessionEvents::default()
+        .execute(world, simulation, player, kind, args)
+        .err()
+        .unwrap_or_else(|| panic!("expected {kind} to be rejected"))
+        .code
+        .to_owned()
+}
+
+#[test]
+fn faith_legal_actions_share_quotes_and_execute_through_protocol() {
+    let (mut world, mut simulation, start) = faith_start();
+    let session = session_read(&world, &simulation, Some("FRA"));
+    let menu = session.legal("faith_resources", &Map::new()).unwrap();
+    assert_eq!(menu["scope"], "faith_resources");
+    let actions = menu["actions"].as_array().unwrap();
+    assert_eq!(actions.len(), 14);
+    let focus_ids = [
+        "fervor_bad_trigger",
+        "fervor_closed",
+        "fervor_false_potential",
+        "fervor_stability",
+        "fervor_trade",
+        "fervor_unknown_gate",
+        "fervor_war",
+    ];
+    for (index, action) in actions.iter().enumerate() {
+        let focus_id = focus_ids[index / 2];
+        let active = index % 2 == 0;
+        assert_eq!(action["kind"], "set_fervor_focus");
+        assert_eq!(action["args"]["focus_id"], focus_id);
+        assert_eq!(action["args"]["active"], active);
+        let quote = world.quote_fervor_focus("FRA", focus_id, active, start, Some(&["FRA"]));
+        match quote {
+            Ok(quote) => {
+                assert_eq!(action["quote"], json!(quote));
+                assert_eq!(action["available"], quote.available);
+                assert_eq!(action["args"]["expected"], json!(quote.expected));
+                if let Some(block) = quote.block {
+                    assert_eq!(action["error_code"], block.error_code());
+                } else {
+                    assert!(action["error_code"].is_null());
+                }
+            }
+            Err(error) => {
+                assert!(action["quote"].is_null());
+                assert_eq!(action["available"], false);
+                assert!(action["args"].get("expected").is_none());
+                assert_eq!(action["error_code"], error.error_code());
+            }
+        }
+    }
+    let disabled_unknown_gate = legal_focus_action(&menu, "fervor_unknown_gate", true);
+    assert_eq!(disabled_unknown_gate["available"], false);
+    assert_eq!(
+        disabled_unknown_gate["error_code"],
+        "faith.unknown_condition"
+    );
+    let disabled_war = legal_focus_action(&menu, "fervor_war", true);
+    assert_eq!(disabled_war["available"], false);
+    assert_eq!(disabled_war["error_code"], "faith.unsupported_effect");
+    assert!(disabled_war["quote"].is_null());
+    assert!(disabled_war["args"].get("expected").is_none());
+    let disabled_bad_trigger = legal_focus_action(&menu, "fervor_bad_trigger", true);
+    assert_eq!(disabled_bad_trigger["error_code"], "faith.unsupported_rule");
+    assert!(disabled_bad_trigger["args"].get("expected").is_none());
+    let disabled_closed = legal_focus_action(&menu, "fervor_closed", true);
+    assert_eq!(disabled_closed["error_code"], "faith.condition_failed");
+    assert!(disabled_closed["args"]["expected"].is_object());
+    let disabled_false = legal_focus_action(&menu, "fervor_false_potential", true);
+    assert_eq!(disabled_false["error_code"], "faith.condition_failed");
+
+    // 未知/不兼容焦点过滤保持稳定规则错误码。
+    let unknown = session
+        .legal(
+            "faith_resources",
+            &Map::from_iter([("focus_id".to_owned(), json!("ghost_focus"))]),
+        )
+        .unwrap();
+    let unknown_actions = unknown["actions"].as_array().unwrap();
+    assert_eq!(unknown_actions.len(), 1);
+    assert_eq!(unknown_actions[0]["kind"], "set_fervor_focus");
+    assert_eq!(unknown_actions[0]["available"], false);
+    assert_eq!(unknown_actions[0]["error_code"], "faith.unknown_focus");
+    assert_eq!(unknown_actions[0]["args"]["focus_id"], "ghost_focus");
+    assert!(unknown_actions[0]["args"].get("expected").is_none());
+    assert!(unknown_actions[0]["quote"].is_null());
+    let filtered = session
+        .legal(
+            "faith_resources",
+            &Map::from_iter([("focus_id".to_owned(), json!("fervor_war"))]),
+        )
+        .unwrap();
+    assert_eq!(filtered["actions"].as_array().unwrap().len(), 2);
+    let filtered_enable = legal_focus_action(&filtered, "fervor_war", true);
+    assert_eq!(filtered_enable["available"], false);
+    assert_eq!(filtered_enable["error_code"], "faith.unsupported_effect");
+    assert!(filtered_enable["quote"].is_null());
+    let filtered_disable = legal_focus_action(&filtered, "fervor_war", false);
+    assert_eq!(filtered_disable["available"], false);
+    assert_eq!(filtered_disable["error_code"], "faith.already_set");
+    for bad_args in [
+        Map::from_iter([("tag".to_owned(), json!("ENG"))]),
+        Map::from_iter([("country".to_owned(), json!("ENG"))]),
+        Map::from_iter([("focus_id".to_owned(), json!(5))]),
+        Map::from_iter([("focus_id".to_owned(), json!(" fervor_trade "))]),
+        Map::from_iter([("focus_ids".to_owned(), json!(["fervor_trade"]))]),
+    ] {
+        assert_eq!(
+            session
+                .legal("faith_resources", &bad_args)
+                .unwrap_err()
+                .code,
+            "legal.invalid_argument"
+        );
+    }
+    assert_eq!(
+        session_read(&world, &simulation, None)
+            .legal("faith_resources", &Map::new())
+            .unwrap_err()
+            .code,
+        "session.no_player"
+    );
+    // 他国席位只读取本国报价，不泄露 FRA 私有余额。
+    let eng_menu = session_read(&world, &simulation, Some("ENG"))
+        .legal("faith_resources", &Map::new())
+        .unwrap();
+    assert!(eng_menu["actions"].as_array().unwrap().is_empty());
+    assert!(!eng_menu.to_string().contains("7000000"));
+    let eng_unknown = session_read(&world, &simulation, Some("ENG"))
+        .legal(
+            "faith_resources",
+            &Map::from_iter([("focus_id".to_owned(), json!("fervor_trade"))]),
+        )
+        .unwrap();
+    assert_eq!(eng_unknown["actions"][0]["error_code"], "faith.inactive");
+    assert!(!eng_unknown.to_string().contains("7000000"));
+
+    // 可用项原样交 execute_command：扣费、焦点集合、修订号与私有事件一致。
+    let trade_enable = legal_focus_action(&menu, "fervor_trade", true);
+    assert_eq!(trade_enable["available"], true);
+    assert!(trade_enable["error_code"].is_null());
+    let trade_args = trade_enable["args"].as_object().unwrap().clone();
+    let reply = SessionEvents::default()
+        .execute(
+            &mut world,
+            &simulation,
+            Some("FRA"),
+            "set_fervor_focus",
+            &trade_args,
+        )
+        .unwrap();
+    assert_eq!(reply.events.len(), 1);
+    assert_eq!(
+        reply.events[0].kind,
+        EventKind::FervorFocusChanged {
+            country: "FRA".into(),
+            focus_id: "fervor_trade".into(),
+            active: true,
+            reason: FervorFocusChangeReason::Manual,
+        }
+    );
+    let state = world.faith_resources("FRA").unwrap();
+    assert_eq!(state.revision(), 1);
+    assert_eq!(
+        state.active_foci().iter().cloned().collect::<Vec<_>>(),
+        ["fervor_trade"]
+    );
+    assert_eq!(
+        world
+            .faith_resource("FRA", FaithResourceKind::Fervor)
+            .unwrap()
+            .value_micro,
+        4_000_000
+    );
+    let domains = world.change_log().domains;
+    assert!(domains.contains(DirtyDomains::FAITH));
+    assert!(domains.contains(DirtyDomains::SCRIPT));
+    assert!(domains.contains(DirtyDomains::MODIFIERS));
+    assert!(domains.contains(DirtyDomains::TRADE));
+
+    let after_session = session_read(&world, &simulation, Some("FRA"));
+    let view = faith_view(&after_session);
+    assert_eq!(view.revision, 1);
+    assert_eq!(view.resource.as_ref().unwrap().value_micro, 4_000_000);
+    let monthly = view.monthly.as_ref().unwrap();
+    assert_eq!(monthly.current_micro, 4_000_000);
+    assert_eq!(monthly.available_micro, 7_000_000);
+    assert_eq!(monthly.renewal_micro, 3_000_000);
+    assert_eq!(monthly.renewal_paid_micro, 3_000_000);
+    assert_eq!(monthly.projected_micro, 4_000_000);
+    assert_eq!(monthly.net_change_micro, 0);
+    assert!(!monthly.insufficient);
+    assert_eq!(
+        monthly.projected_foci.iter().cloned().collect::<Vec<_>>(),
+        ["fervor_trade"]
+    );
+    let after_trade = view
+        .focuses
+        .iter()
+        .find(|focus| focus.id == "fervor_trade")
+        .unwrap();
+    assert!(after_trade.active);
+    assert!(!after_trade.can_enable);
+    assert!(after_trade.can_disable);
+    assert_eq!(after_trade.block, None);
+    let disable_quote = world
+        .quote_fervor_focus("FRA", "fervor_trade", false, start, Some(&["FRA"]))
+        .unwrap();
+    assert_eq!(after_trade.expected, disable_quote.expected);
+
+    let after_menu = after_session.legal("faith_resources", &Map::new()).unwrap();
+    assert_eq!(after_menu["actions"].as_array().unwrap().len(), 14);
+    let already = legal_focus_action(&after_menu, "fervor_trade", true);
+    assert_eq!(already["available"], false);
+    assert_eq!(already["error_code"], "faith.already_set");
+    assert!(already["args"]["expected"].is_object());
+    assert_eq!(
+        protocol_error_code(
+            &mut world,
+            &simulation,
+            Some("FRA"),
+            "set_fervor_focus",
+            already["args"].as_object().unwrap(),
+        ),
+        "faith.already_set"
+    );
+    assert_eq!(world.faith_resources("FRA").unwrap().revision(), 1);
+    assert_eq!(
+        protocol_error_code(
+            &mut world,
+            &simulation,
+            Some("FRA"),
+            "set_fervor_focus",
+            &trade_args,
+        ),
+        "faith.stale_quote"
+    );
+    assert_eq!(world.faith_resources("FRA").unwrap().revision(), 1);
+    assert_eq!(
+        world
+            .faith_resource("FRA", FaithResourceKind::Fervor)
+            .unwrap()
+            .value_micro,
+        4_000_000
+    );
+
+    // 启用第二个焦点后余额不足覆盖续费：预测全停，月结按 ID 顺序发两条事件。
+    let stability_enable = legal_focus_action(&after_menu, "fervor_stability", true);
+    assert_eq!(stability_enable["available"], true);
+    let stability_reply = SessionEvents::default()
+        .execute(
+            &mut world,
+            &simulation,
+            Some("FRA"),
+            "set_fervor_focus",
+            stability_enable["args"].as_object().unwrap(),
+        )
+        .unwrap();
+    assert_eq!(stability_reply.events.len(), 1);
+    assert_eq!(world.faith_resources("FRA").unwrap().revision(), 2);
+    assert_eq!(
+        world
+            .faith_resource("FRA", FaithResourceKind::Fervor)
+            .unwrap()
+            .value_micro,
+        1_000_000
+    );
+    assert_eq!(
+        world
+            .faith_resources("FRA")
+            .unwrap()
+            .active_foci()
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>(),
+        ["fervor_stability", "fervor_trade"]
+    );
+    let two_session = session_read(&world, &simulation, Some("FRA"));
+    let two_view = faith_view(&two_session);
+    let two_monthly = two_view.monthly.as_ref().unwrap();
+    assert_eq!(two_monthly.current_micro, 1_000_000);
+    assert_eq!(two_monthly.gross_income_micro, 3_000_000);
+    assert_eq!(two_monthly.available_micro, 4_000_000);
+    assert_eq!(two_monthly.renewal_micro, 6_000_000);
+    assert_eq!(two_monthly.renewal_paid_micro, 0);
+    assert_eq!(two_monthly.projected_micro, 4_000_000);
+    assert_eq!(two_monthly.net_change_micro, 3_000_000);
+    assert!(two_monthly.insufficient);
+    assert!(two_monthly.projected_foci.is_empty());
+    assert_eq!(
+        two_monthly
+            .stopped_foci
+            .iter()
+            .map(|stop| (stop.focus_id.as_str(), stop.reason))
+            .collect::<Vec<_>>(),
+        [
+            ("fervor_stability", FervorFocusChangeReason::Insufficient),
+            ("fervor_trade", FervorFocusChangeReason::Insufficient),
+        ]
+    );
+
+    let mut sink = EventSink::new(16);
+    let advanced =
+        simulation.advance_days_with_events(&mut world, 20, Some("FRA"), Some(&mut sink));
+    assert_eq!(advanced.days, 20);
+    assert_eq!(
+        simulation.clock().date(),
+        GameDate::new(1444, 12, 1).unwrap()
+    );
+    let faith_events: Vec<_> = sink
+        .drain()
+        .filter(|event| matches!(event.kind, EventKind::FervorFocusChanged { .. }))
+        .collect();
+    assert_eq!(faith_events.len(), 2);
+    assert_eq!(
+        faith_events[0].kind,
+        EventKind::FervorFocusChanged {
+            country: "FRA".into(),
+            focus_id: "fervor_stability".into(),
+            active: false,
+            reason: FervorFocusChangeReason::Insufficient,
+        }
+    );
+    assert_eq!(
+        faith_events[1].kind,
+        EventKind::FervorFocusChanged {
+            country: "FRA".into(),
+            focus_id: "fervor_trade".into(),
+            active: false,
+            reason: FervorFocusChangeReason::Insufficient,
+        }
+    );
+    let settled_session = session_read(&world, &simulation, Some("FRA"));
+    let settled = faith_view(&settled_session);
+    assert_eq!(settled.revision, 3);
+    let settled_value = settled.resource.as_ref().unwrap().value_micro;
+    assert!(
+        (3_900_000..4_000_000).contains(&settled_value),
+        "{settled_value}"
+    );
+    assert!(
+        world
+            .faith_resources("FRA")
+            .unwrap()
+            .active_foci()
+            .is_empty()
+    );
+    let settled_monthly = settled.monthly.as_ref().unwrap();
+    assert_eq!(settled_monthly.current_micro, settled_value);
+    assert_eq!(settled_monthly.renewal_micro, 0);
+    assert!(settled_monthly.projected_micro > settled_value);
+    assert_eq!(
+        settled_monthly.projected_micro - settled_value,
+        settled_monthly.net_change_micro
+    );
+    assert!(!settled_monthly.insufficient);
+
+    // 取消不退款；重复取消与无活跃项凭新报价取消都返回 already_set。
+    let (mut world, simulation, start) = faith_start();
+    let session = session_read(&world, &simulation, Some("FRA"));
+    let menu = session.legal("faith_resources", &Map::new()).unwrap();
+    let enable = legal_focus_action(&menu, "fervor_trade", true);
+    SessionEvents::default()
+        .execute(
+            &mut world,
+            &simulation,
+            Some("FRA"),
+            "set_fervor_focus",
+            enable["args"].as_object().unwrap(),
+        )
+        .unwrap();
+    let after_enable = session_read(&world, &simulation, Some("FRA"));
+    let cancel = legal_focus_action(
+        &after_enable.legal("faith_resources", &Map::new()).unwrap(),
+        "fervor_trade",
+        false,
+    );
+    assert_eq!(cancel["available"], true);
+    let cancel_args = cancel["args"].as_object().unwrap().clone();
+    let cancel_reply = SessionEvents::default()
+        .execute(
+            &mut world,
+            &simulation,
+            Some("FRA"),
+            "set_fervor_focus",
+            &cancel_args,
+        )
+        .unwrap();
+    assert_eq!(cancel_reply.events.len(), 1);
+    assert_eq!(
+        cancel_reply.events[0].kind,
+        EventKind::FervorFocusChanged {
+            country: "FRA".into(),
+            focus_id: "fervor_trade".into(),
+            active: false,
+            reason: FervorFocusChangeReason::Manual,
+        }
+    );
+    assert_eq!(world.faith_resources("FRA").unwrap().revision(), 2);
+    assert!(
+        world
+            .faith_resources("FRA")
+            .unwrap()
+            .active_foci()
+            .is_empty()
+    );
+    assert_eq!(
+        world
+            .faith_resource("FRA", FaithResourceKind::Fervor)
+            .unwrap()
+            .value_micro,
+        4_000_000
+    );
+    assert_eq!(
+        protocol_error_code(
+            &mut world,
+            &simulation,
+            Some("FRA"),
+            "set_fervor_focus",
+            &cancel_args,
+        ),
+        "faith.stale_quote"
+    );
+    let inactive_cancel_quote = world
+        .quote_fervor_focus("FRA", "fervor_trade", false, start, Some(&["FRA"]))
+        .unwrap();
+    assert_eq!(inactive_cancel_quote.block, Some(FaithBlock::AlreadySet));
+    let inactive_cancel_args = json!({
+        "focus_id": "fervor_trade",
+        "active": false,
+        "expected": inactive_cancel_quote.expected.unwrap(),
+    });
+    assert_eq!(
+        protocol_error_code(
+            &mut world,
+            &simulation,
+            Some("FRA"),
+            "set_fervor_focus",
+            inactive_cancel_args.as_object().unwrap(),
+        ),
+        "faith.already_set"
+    );
+    assert_eq!(world.faith_resources("FRA").unwrap().revision(), 2);
+    assert_eq!(
+        world
+            .faith_resource("FRA", FaithResourceKind::Fervor)
+            .unwrap()
+            .value_micro,
+        4_000_000
+    );
+}
+
+#[test]
+fn faith_focus_quotes_block_insufficient_and_paid_to_zero_stays_active() {
+    // 余额不足：查询与 legal 同源阻断且不产生状态变化。
+    let insufficient_opening = faith_opening_with(
+        "capital = 2\ntechnology_group = belt\nreligion = fervor_faith\nadd_prestige = 100\nadd_fervor = 2\n",
+        ENG_FAITH_HISTORY_PIETY,
+        FAITH_STATIC,
+    );
+    let start = insufficient_opening.start_date();
+    let mut world = insufficient_opening.into_world();
+    let simulation = Simulation::new(start);
+    let session = session_read(&world, &simulation, Some("FRA"));
+    let view = faith_view(&session);
+    assert_eq!(view.status, FaithResourceStatus::Active);
+    assert_eq!(view.resource.as_ref().unwrap().value_micro, 2_000_000);
+    let trade = view
+        .focuses
+        .iter()
+        .find(|focus| focus.id == "fervor_trade")
+        .unwrap();
+    assert!(!trade.can_enable);
+    assert_eq!(trade.block, Some(FaithBlock::Insufficient));
+    assert!(trade.expected.is_some());
+    let menu = session.legal("faith_resources", &Map::new()).unwrap();
+    let enable = legal_focus_action(&menu, "fervor_trade", true);
+    assert_eq!(enable["available"], false);
+    assert_eq!(enable["error_code"], "faith.insufficient");
+    assert!(enable["args"]["expected"].is_object());
+    let revision = world.change_log().revision;
+    assert_eq!(
+        protocol_error_code(
+            &mut world,
+            &simulation,
+            Some("FRA"),
+            "set_fervor_focus",
+            enable["args"].as_object().unwrap(),
+        ),
+        "faith.insufficient"
+    );
+    assert_eq!(world.change_log().revision, revision);
+    assert_eq!(world.faith_resources("FRA").unwrap().revision(), 0);
+    assert!(
+        world
+            .faith_resources("FRA")
+            .unwrap()
+            .active_foci()
+            .is_empty()
+    );
+    assert_eq!(
+        world
+            .faith_resource("FRA", FaithResourceKind::Fervor)
+            .unwrap()
+            .value_micro,
+        2_000_000
+    );
+    // 未知条件焦点在提交时保守阻断且无副作用。
+    let unknown_gate = legal_focus_action(&menu, "fervor_unknown_gate", true);
+    assert_eq!(unknown_gate["error_code"], "faith.unknown_condition");
+    assert_eq!(
+        protocol_error_code(
+            &mut world,
+            &simulation,
+            Some("FRA"),
+            "set_fervor_focus",
+            unknown_gate["args"].as_object().unwrap(),
+        ),
+        "faith.unknown_condition"
+    );
+    assert_eq!(world.change_log().revision, revision);
+    assert_eq!(world.faith_resources("FRA").unwrap().revision(), 0);
+
+    // 恰好付清到零：焦点仍合法 active，取消可行且不退款。
+    let zero_opening =
+        faith_opening_with(FRA_FAITH_HISTORY_3, ENG_FAITH_HISTORY_PIETY, FAITH_STATIC);
+    let zero_start = zero_opening.start_date();
+    let mut zero_world = zero_opening.into_world();
+    let zero_simulation = Simulation::new(zero_start);
+    let zero_session = session_read(&zero_world, &zero_simulation, Some("FRA"));
+    let zero_menu = zero_session.legal("faith_resources", &Map::new()).unwrap();
+    let zero_enable = legal_focus_action(&zero_menu, "fervor_trade", true);
+    assert_eq!(zero_enable["available"], true);
+    SessionEvents::default()
+        .execute(
+            &mut zero_world,
+            &zero_simulation,
+            Some("FRA"),
+            "set_fervor_focus",
+            zero_enable["args"].as_object().unwrap(),
+        )
+        .unwrap();
+    let after_zero = session_read(&zero_world, &zero_simulation, Some("FRA"));
+    let zero_view = faith_view(&after_zero);
+    assert_eq!(zero_view.revision, 1);
+    let zero_resource = zero_view.resource.as_ref().unwrap();
+    assert_eq!(zero_resource.value_micro, 0);
+    let zero_trade = zero_view
+        .focuses
+        .iter()
+        .find(|focus| focus.id == "fervor_trade")
+        .unwrap();
+    assert!(zero_trade.active);
+    assert!(!zero_trade.can_enable);
+    assert!(zero_trade.can_disable);
+    assert_eq!(zero_trade.block, None);
+    let zero_monthly = zero_view.monthly.as_ref().unwrap();
+    assert_eq!(zero_monthly.current_micro, 0);
+    assert_eq!(zero_monthly.available_micro, 3_000_000);
+    assert_eq!(zero_monthly.renewal_micro, 3_000_000);
+    assert_eq!(zero_monthly.renewal_paid_micro, 3_000_000);
+    assert_eq!(zero_monthly.projected_micro, 0);
+    assert!(!zero_monthly.insufficient);
+    assert_eq!(
+        zero_monthly
+            .projected_foci
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>(),
+        ["fervor_trade"]
+    );
+    let zero_cancel = legal_focus_action(
+        &after_zero.legal("faith_resources", &Map::new()).unwrap(),
+        "fervor_trade",
+        false,
+    );
+    assert_eq!(zero_cancel["available"], true);
+    SessionEvents::default()
+        .execute(
+            &mut zero_world,
+            &zero_simulation,
+            Some("FRA"),
+            "set_fervor_focus",
+            zero_cancel["args"].as_object().unwrap(),
+        )
+        .unwrap();
+    assert_eq!(zero_world.faith_resources("FRA").unwrap().revision(), 2);
+    assert!(
+        zero_world
+            .faith_resources("FRA")
+            .unwrap()
+            .active_foci()
+            .is_empty()
+    );
+    assert_eq!(
+        zero_world
+            .faith_resource("FRA", FaithResourceKind::Fervor)
+            .unwrap()
+            .value_micro,
+        0
+    );
+}
+
+#[test]
+fn set_fervor_focus_decode_rejects_malformed_and_foreign_inputs() {
+    use augustus_core::debug::protocol::command_args::decode;
+
+    let (mut world, simulation, _start) = faith_start();
+    let session = session_read(&world, &simulation, Some("FRA"));
+    let menu = session.legal("faith_resources", &Map::new()).unwrap();
+    let enable = legal_focus_action(&menu, "fervor_trade", true);
+    let valid_args = enable["args"].as_object().unwrap().clone();
+    let decoded = decode("set_fervor_focus", &valid_args, "FRA").unwrap();
+    let Command::SetFervorFocus {
+        country,
+        focus_id,
+        active,
+        expected,
+    } = decoded
+    else {
+        panic!("expected SetFervorFocus");
+    };
+    assert_eq!(country, "FRA");
+    assert_eq!(focus_id, "fervor_trade");
+    assert!(active);
+    assert_eq!(
+        expected,
+        serde_json::from_value::<FervorExpectation>(enable["args"]["expected"].clone()).unwrap()
+    );
+    let mut same_country = valid_args.clone();
+    same_country.insert("country".into(), json!("FRA"));
+    let same_decoded = decode("set_fervor_focus", &same_country, "FRA").unwrap();
+    assert_eq!(same_decoded.actor_country(), "FRA");
+    let engine_decoded = decode("set_fervor_focus", &valid_args, "ENG").unwrap();
+    assert_eq!(engine_decoded.actor_country(), "ENG");
+    assert_eq!(
+        protocol_error_code(
+            &mut world,
+            &simulation,
+            Some("ENG"),
+            "set_fervor_focus",
+            &valid_args,
+        ),
+        "faith.inactive"
+    );
+    assert_eq!(
+        protocol_error_code(
+            &mut world,
+            &simulation,
+            None,
+            "set_fervor_focus",
+            &valid_args,
+        ),
+        "session.no_player"
+    );
+
+    let mut missing_expected = valid_args.clone();
+    missing_expected.remove("expected");
+    let mut missing_focus = valid_args.clone();
+    missing_focus.remove("focus_id");
+    let mut missing_active = valid_args.clone();
+    missing_active.remove("active");
+    let mut bad_focus_type = valid_args.clone();
+    bad_focus_type.insert("focus_id".into(), json!(7));
+    let mut empty_focus = valid_args.clone();
+    empty_focus.insert("focus_id".into(), json!(" "));
+    let mut padded_focus = valid_args.clone();
+    padded_focus.insert("focus_id".into(), json!(" fervor_trade"));
+    let mut bad_active_number = valid_args.clone();
+    bad_active_number.insert("active".into(), json!(1));
+    let mut bad_active_string = valid_args.clone();
+    bad_active_string.insert("active".into(), json!("true"));
+    let mut expected_null = valid_args.clone();
+    expected_null.insert("expected".into(), Value::Null);
+    let mut expected_string = valid_args.clone();
+    expected_string.insert("expected".into(), json!("valid"));
+    let mut expected_array = valid_args.clone();
+    expected_array.insert("expected".into(), json!([1]));
+    let mut extra_expected = valid_args.clone();
+    extra_expected["expected"]
+        .as_object_mut()
+        .unwrap()
+        .insert("available".into(), json!(true));
+    let mut expected_bad_focus = valid_args.clone();
+    expected_bad_focus["expected"]["focus_id"] = json!(5);
+    let mut expected_empty_focus = valid_args.clone();
+    expected_empty_focus["expected"]["focus_id"] = json!("");
+    let mut expected_bad_active = valid_args.clone();
+    expected_bad_active["expected"]["active"] = json!(1);
+    let mut expected_bad_religion = valid_args.clone();
+    expected_bad_religion["expected"]["religion"] = json!(true);
+    let mut expected_bad_revision_type = valid_args.clone();
+    expected_bad_revision_type["expected"]["revision"] = json!("0");
+    let mut expected_negative_revision = valid_args.clone();
+    expected_negative_revision["expected"]["revision"] = json!(-1);
+    let mut expected_bad_balance_type = valid_args.clone();
+    expected_bad_balance_type["expected"]["balance_micro"] = json!("7000000");
+    let mut expected_float_balance = valid_args.clone();
+    expected_float_balance["expected"]["balance_micro"] = json!(7_000_000.0);
+    let mut expected_bool_cost = valid_args.clone();
+    expected_bool_cost["expected"]["cost_micro"] = json!(true);
+    let mut expected_bad_previously = valid_args.clone();
+    expected_bad_previously["expected"]["previously_active"] = json!(1);
+    let mut extra_target = valid_args.clone();
+    extra_target.insert("target".into(), json!("ENG"));
+    let mut extra_level = valid_args.clone();
+    extra_level.insert("level".into(), json!(2));
+    let mut extra_cost = valid_args.clone();
+    extra_cost.insert("cost_micro".into(), json!(0));
+    let mut extra_tag = valid_args.clone();
+    extra_tag.insert("tag".into(), json!("ENG"));
+    let mut foreign_country = valid_args.clone();
+    foreign_country.insert("country".into(), json!("ENG"));
+    let mut bad_country_type = valid_args.clone();
+    bad_country_type.insert("country".into(), json!(5));
+    for (label, args, code) in [
+        (
+            "missing expected",
+            missing_expected,
+            "command.invalid_argument",
+        ),
+        (
+            "missing focus_id",
+            missing_focus,
+            "command.invalid_argument",
+        ),
+        ("missing active", missing_active, "command.invalid_argument"),
+        ("focus type", bad_focus_type, "command.invalid_argument"),
+        ("empty focus", empty_focus, "command.invalid_argument"),
+        ("padded focus", padded_focus, "command.invalid_argument"),
+        (
+            "active number",
+            bad_active_number,
+            "command.invalid_argument",
+        ),
+        (
+            "active string",
+            bad_active_string,
+            "command.invalid_argument",
+        ),
+        ("expected null", expected_null, "command.invalid_argument"),
+        (
+            "expected string",
+            expected_string,
+            "command.invalid_argument",
+        ),
+        ("expected array", expected_array, "command.invalid_argument"),
+        ("expected extra", extra_expected, "command.invalid_argument"),
+        (
+            "expected focus",
+            expected_bad_focus,
+            "command.invalid_argument",
+        ),
+        (
+            "expected empty focus",
+            expected_empty_focus,
+            "command.invalid_argument",
+        ),
+        (
+            "expected active",
+            expected_bad_active,
+            "command.invalid_argument",
+        ),
+        (
+            "expected religion",
+            expected_bad_religion,
+            "command.invalid_argument",
+        ),
+        (
+            "expected revision type",
+            expected_bad_revision_type,
+            "command.invalid_argument",
+        ),
+        (
+            "expected revision negative",
+            expected_negative_revision,
+            "command.invalid_argument",
+        ),
+        (
+            "expected balance type",
+            expected_bad_balance_type,
+            "command.invalid_argument",
+        ),
+        (
+            "expected balance float",
+            expected_float_balance,
+            "command.invalid_argument",
+        ),
+        (
+            "expected cost bool",
+            expected_bool_cost,
+            "command.invalid_argument",
+        ),
+        (
+            "expected previously",
+            expected_bad_previously,
+            "command.invalid_argument",
+        ),
+        ("extra target", extra_target, "command.invalid_argument"),
+        ("extra level", extra_level, "command.invalid_argument"),
+        ("extra cost", extra_cost, "command.invalid_argument"),
+        ("extra tag", extra_tag, "command.invalid_argument"),
+        ("foreign country", foreign_country, "faith.invalid_scope"),
+        (
+            "bad country type",
+            bad_country_type,
+            "command.invalid_argument",
+        ),
+    ] {
+        assert_eq!(
+            protocol_error_code(
+                &mut world,
+                &simulation,
+                Some("FRA"),
+                "set_fervor_focus",
+                &args,
+            ),
+            code,
+            "{label}"
+        );
+    }
+    for field in [
+        "focus_id",
+        "active",
+        "religion",
+        "revision",
+        "balance_micro",
+        "cost_micro",
+        "previously_active",
+    ] {
+        let mut missing_field = valid_args.clone();
+        missing_field["expected"]
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+        assert_eq!(
+            protocol_error_code(
+                &mut world,
+                &simulation,
+                Some("FRA"),
+                "set_fervor_focus",
+                &missing_field,
+            ),
+            "command.invalid_argument",
+            "missing expected.{field}"
+        );
+    }
+    assert_eq!(
+        decode("set_fervor_focus", &valid_args, "FRA")
+            .unwrap()
+            .actor_country(),
+        "FRA"
+    );
+
+    // 结构合法但字段不一致/伪造/未知焦点在报价与命令层保持稳定 faith.* 错误码。
+    let mut mismatched_focus = valid_args.clone();
+    mismatched_focus["expected"]["focus_id"] = json!("fervor_stability");
+    let mut mismatched_active = valid_args.clone();
+    mismatched_active["expected"]["active"] = json!(false);
+    let mut tampered_revision = valid_args.clone();
+    tampered_revision["expected"]["revision"] = json!(1);
+    let mut tampered_religion = valid_args.clone();
+    tampered_religion["expected"]["religion"] = json!("catholic");
+    let mut tampered_balance = valid_args.clone();
+    tampered_balance["expected"]["balance_micro"] = json!(1);
+    let mut tampered_cost = valid_args.clone();
+    tampered_cost["expected"]["cost_micro"] = json!(0);
+    let mut tampered_previously = valid_args.clone();
+    tampered_previously["expected"]["previously_active"] = json!(true);
+    let mut unknown_focus = valid_args.clone();
+    unknown_focus.insert("focus_id".into(), json!("ghost_focus"));
+    unknown_focus["expected"]["focus_id"] = json!("ghost_focus");
+    for (label, args, expected) in [
+        ("mismatched focus", mismatched_focus, "faith.invalid_value"),
+        (
+            "mismatched active",
+            mismatched_active,
+            "faith.invalid_value",
+        ),
+        ("tampered revision", tampered_revision, "faith.stale_quote"),
+        ("tampered religion", tampered_religion, "faith.stale_quote"),
+        ("tampered balance", tampered_balance, "faith.stale_quote"),
+        ("tampered cost", tampered_cost, "faith.stale_quote"),
+        (
+            "tampered previously",
+            tampered_previously,
+            "faith.stale_quote",
+        ),
+        ("unknown focus", unknown_focus, "faith.unknown_focus"),
+    ] {
+        assert!(
+            decode("set_fervor_focus", &args, "FRA").is_ok(),
+            "{label} should decode structurally"
+        );
+        assert_eq!(
+            protocol_error_code(
+                &mut world,
+                &simulation,
+                Some("FRA"),
+                "set_fervor_focus",
+                &args,
+            ),
+            expected,
+            "{label}"
+        );
+    }
+    assert_eq!(world.faith_resources("FRA").unwrap().revision(), 0);
+    assert!(
+        world
+            .faith_resources("FRA")
+            .unwrap()
+            .active_foci()
+            .is_empty()
+    );
+    assert_eq!(
+        world
+            .faith_resource("FRA", FaithResourceKind::Fervor)
+            .unwrap()
+            .value_micro,
+        7_000_000
+    );
+}
+
+#[test]
+fn faith_private_sources_are_reprojected_and_seat_projection_stays_own_only() {
+    let (mut world, simulation, _start) = faith_start();
+    let own_before = session_read(&world, &simulation, Some("FRA"))
+        .query(
+            "modifiers",
+            &Map::from_iter([("key".to_owned(), json!("global_trade_power"))]),
+        )
+        .unwrap();
+    assert_eq!(own_before["restricted"], false);
+    assert!(!own_before.to_string().contains("fervor_focus"));
+    let foreign_before = session_read(&world, &simulation, Some("ENG"))
+        .query(
+            "modifiers",
+            &Map::from_iter([
+                ("key".to_owned(), json!("global_trade_power")),
+                ("tag".to_owned(), json!("FRA")),
+            ]),
+        )
+        .unwrap();
+    assert_eq!(foreign_before["restricted"], true);
+    assert!(!foreign_before.to_string().contains("fervor_focus"));
+    let own_piety = session_read(&world, &simulation, Some("ENG"))
+        .query(
+            "modifiers",
+            &Map::from_iter([("key".to_owned(), json!("technology_cost"))]),
+        )
+        .unwrap();
+    assert_eq!(own_piety["restricted"], false);
+    assert!(
+        own_piety.to_string().contains("faith_resource"),
+        "{own_piety}"
+    );
+    assert_eq!(own_piety["permille_total"], -50);
+
+    // 本国启用焦点后：本国明细包含私有来源，外国重新投影与启用前完全相同。
+    let session = session_read(&world, &simulation, Some("FRA"));
+    let menu = session.legal("faith_resources", &Map::new()).unwrap();
+    let enable = legal_focus_action(&menu, "fervor_trade", true);
+    SessionEvents::default()
+        .execute(
+            &mut world,
+            &simulation,
+            Some("FRA"),
+            "set_fervor_focus",
+            enable["args"].as_object().unwrap(),
+        )
+        .unwrap();
+    let own_after = session_read(&world, &simulation, Some("FRA"))
+        .query(
+            "modifiers",
+            &Map::from_iter([("key".to_owned(), json!("global_trade_power"))]),
+        )
+        .unwrap();
+    assert_eq!(own_after["restricted"], false);
+    assert_eq!(own_after["permille_total"], 100);
+    let own_text = own_after.to_string();
+    assert!(own_text.contains("fervor_focus"));
+    assert!(own_text.contains("fervor_trade"));
+    let foreign_after = session_read(&world, &simulation, Some("ENG"))
+        .query(
+            "modifiers",
+            &Map::from_iter([
+                ("key".to_owned(), json!("global_trade_power")),
+                ("tag".to_owned(), json!("FRA")),
+            ]),
+        )
+        .unwrap();
+    assert_eq!(foreign_after["restricted"], true);
+    assert_eq!(foreign_after, foreign_before);
+    assert!(!foreign_after.to_string().contains("fervor_focus"));
+    assert!(!foreign_after.to_string().contains("faith_resource"));
+    assert_eq!(foreign_after["permille_total"], 0);
+    let observer_after = session_read(&world, &simulation, None)
+        .query(
+            "modifiers",
+            &Map::from_iter([
+                ("key".to_owned(), json!("global_trade_power")),
+                ("tag".to_owned(), json!("FRA")),
+            ]),
+        )
+        .unwrap();
+    assert_eq!(observer_after["restricted"], true);
+    assert_eq!(observer_after, foreign_before);
+    let foreign_piety = session_read(&world, &simulation, Some("FRA"))
+        .query(
+            "modifiers",
+            &Map::from_iter([
+                ("key".to_owned(), json!("technology_cost")),
+                ("tag".to_owned(), json!("ENG")),
+            ]),
+        )
+        .unwrap();
+    assert_eq!(foreign_piety["restricted"], true);
+    assert!(!foreign_piety.to_string().contains("faith_resource"));
+    assert_eq!(foreign_piety["permille_total"], 0);
+
+    // 省份明细按省份归属授权：本国所属省完整，非本国省剔除私有来源。
+    let province_own = session_read(&world, &simulation, Some("FRA"))
+        .query(
+            "modifiers",
+            &Map::from_iter([
+                ("key".to_owned(), json!("global_trade_power")),
+                ("province_id".to_owned(), json!(1)),
+            ]),
+        )
+        .unwrap();
+    assert_eq!(province_own["restricted"], false);
+    assert!(province_own.to_string().contains("fervor_focus"));
+    let province_foreign = session_read(&world, &simulation, Some("ENG"))
+        .query(
+            "modifiers",
+            &Map::from_iter([
+                ("key".to_owned(), json!("global_trade_power")),
+                ("province_id".to_owned(), json!(1)),
+            ]),
+        )
+        .unwrap();
+    assert_eq!(province_foreign["restricted"], true);
+    assert!(!province_foreign.to_string().contains("fervor_focus"));
+    assert_eq!(province_foreign["permille_total"], 0);
+    let foreign_province_own = session_read(&world, &simulation, Some("FRA"))
+        .query(
+            "modifiers",
+            &Map::from_iter([
+                ("key".to_owned(), json!("technology_cost")),
+                ("province_id".to_owned(), json!(4)),
+            ]),
+        )
+        .unwrap();
+    assert_eq!(foreign_province_own["restricted"], true);
+    assert!(!foreign_province_own.to_string().contains("faith_resource"));
+    let piety_province_own = session_read(&world, &simulation, Some("ENG"))
+        .query(
+            "modifiers",
+            &Map::from_iter([
+                ("key".to_owned(), json!("technology_cost")),
+                ("province_id".to_owned(), json!(4)),
+            ]),
+        )
+        .unwrap();
+    assert_eq!(piety_province_own["restricted"], false);
+    assert!(piety_province_own.to_string().contains("faith_resource"));
+    let observer_province = session_read(&world, &simulation, None)
+        .query(
+            "modifiers",
+            &Map::from_iter([
+                ("key".to_owned(), json!("global_trade_power")),
+                ("province_id".to_owned(), json!(1)),
+            ]),
+        )
+        .unwrap();
+    assert_eq!(observer_province["restricted"], true);
+    assert!(!observer_province.to_string().contains("fervor_focus"));
+
+    // 席位投影与增量：本国行仅进入本国 own 行；他国基线与增量不含私有字段。
+    let opening = faith_opening();
+    let source_start = opening.start_date();
+    let mut source = opening.into_world();
+    let humans = ["FRA", "ENG"];
+    let no_events: [augustus_core::SimulationEvent; 0] = [];
+    let frame = SeatFrame {
+        date: source_start,
+        humans: &humans,
+        events: &no_events,
+    };
+    let fra_sight = source.visibility_for(Some("FRA"));
+    let eng_sight = source.visibility_for(Some("ENG"));
+    let observer_sight = source.visibility_for(None);
+    let (fra_base, mut fra_snapshot) = source.extract_seat_baseline(
+        SeatSyncTarget::Country("FRA".into()),
+        &fra_sight,
+        SeatFrame {
+            date: frame.date,
+            humans: frame.humans,
+            events: frame.events,
+        },
+    );
+    let (eng_base, mut eng_snapshot) = source.extract_seat_baseline(
+        SeatSyncTarget::Country("ENG".into()),
+        &eng_sight,
+        SeatFrame {
+            date: frame.date,
+            humans: frame.humans,
+            events: frame.events,
+        },
+    );
+    let (observer_base, _observer_snapshot) = source.extract_seat_baseline(
+        SeatSyncTarget::Observer { focus: None },
+        &observer_sight,
+        SeatFrame {
+            date: frame.date,
+            humans: frame.humans,
+            events: frame.events,
+        },
+    );
+    assert!(
+        fra_base
+            .initial
+            .own
+            .as_ref()
+            .unwrap()
+            .faith_resources
+            .is_some()
+    );
+    assert!(
+        eng_base
+            .initial
+            .own
+            .as_ref()
+            .unwrap()
+            .faith_resources
+            .is_some()
+    );
+    assert!(observer_base.initial.own.is_none());
+    assert!(
+        !serde_json::to_string(&observer_base)
+            .unwrap()
+            .contains("fervor_trade")
+    );
+    for baseline in [&fra_base, &eng_base] {
+        let countries = serde_json::to_value(&baseline.initial.countries).unwrap();
+        for (tag, fields) in countries.as_object().unwrap() {
+            assert!(fields.get("faith_resources").is_none(), "{tag}");
+            assert!(fields.get("balance").is_none(), "{tag}");
+            assert!(fields.get("active_foci").is_none(), "{tag}");
+        }
+    }
+    let eng_baseline_text = serde_json::to_string(&eng_base).unwrap();
+    assert!(!eng_baseline_text.contains("fervor_trade"));
+    assert!(!eng_baseline_text.contains("7000000"));
+    assert!(!eng_baseline_text.contains("4000000"));
+
+    // 在源世界启用 FRA 焦点；ENG 席位增量与基线一致地不携带 FRA 私有行。
+    let source_simulation = Simulation::new(source_start);
+    let source_session = session_read(&source, &source_simulation, Some("FRA"));
+    let source_menu = source_session
+        .legal("faith_resources", &Map::new())
+        .unwrap();
+    let source_enable = legal_focus_action(&source_menu, "fervor_trade", true);
+    SessionEvents::default()
+        .execute(
+            &mut source,
+            &source_simulation,
+            Some("FRA"),
+            "set_fervor_focus",
+            source_enable["args"].as_object().unwrap(),
+        )
+        .unwrap();
+    let source_log = source.change_log().clone();
+    let eng_delta = source.extract_seat_delta(
+        &mut eng_snapshot,
+        SeatFrame {
+            date: frame.date,
+            humans: frame.humans,
+            events: frame.events,
+        },
+        &source_log,
+        None,
+    );
+    assert!(eng_delta.own.is_none());
+    let eng_delta_text = serde_json::to_string(&eng_delta).unwrap();
+    assert!(!eng_delta_text.contains("fervor_trade"));
+    assert!(!eng_delta_text.contains("4000000"));
+    assert!(!eng_delta_text.contains("faith_resources"));
+    let fra_delta = source.extract_seat_delta(
+        &mut fra_snapshot,
+        SeatFrame {
+            date: frame.date,
+            humans: frame.humans,
+            events: frame.events,
+        },
+        &source_log,
+        None,
+    );
+    let fra_own_delta = fra_delta
+        .own
+        .as_ref()
+        .unwrap()
+        .faith_resources
+        .as_ref()
+        .expect("own faith delta");
+    assert_eq!(fra_own_delta.revision(), 1);
+    assert!(fra_own_delta.active_foci().contains("fervor_trade"));
+    assert_eq!(fra_own_delta.balance().unwrap().micro(), 4_000_000);
+
+    // 镜像验证：ENG 席位基线清除 FRA 私有行；切到 FRA 席位后 own 行正确，再切回清除。
+    let mirror_opening = faith_opening();
+    let mut mirror = mirror_opening.state().clone();
+    mirror
+        .apply_authoritative_baseline(mirror_opening.state(), &eng_base)
+        .unwrap();
+    assert!(mirror.country("FRA").unwrap().faith_resources().is_empty());
+    assert_eq!(
+        mirror
+            .country("ENG")
+            .unwrap()
+            .faith_resources()
+            .balance()
+            .unwrap()
+            .micro(),
+        500_000
+    );
+    mirror
+        .apply_authoritative_patch(mirror_opening.state(), &eng_delta)
+        .unwrap();
+    assert!(mirror.country("FRA").unwrap().faith_resources().is_empty());
+    mirror
+        .apply_authoritative_baseline(mirror_opening.state(), &fra_base)
+        .unwrap();
+    assert!(
+        mirror
+            .country("FRA")
+            .unwrap()
+            .faith_resources()
+            .active_foci()
+            .is_empty()
+    );
+    assert!(mirror.country("ENG").unwrap().faith_resources().is_empty());
+    mirror
+        .apply_authoritative_patch(mirror_opening.state(), &fra_delta)
+        .unwrap();
+    assert_eq!(
+        mirror
+            .country("FRA")
+            .unwrap()
+            .faith_resources()
+            .active_foci()
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>(),
+        ["fervor_trade"]
+    );
+    assert!(mirror.country("ENG").unwrap().faith_resources().is_empty());
+    let mirror_session = session_read(&mirror, &source_simulation, Some("FRA"));
+    let mirror_view = faith_view(&mirror_session);
+    assert_eq!(mirror_view.resource.unwrap().value_micro, 4_000_000);
+    assert_eq!(mirror_view.revision, 1);
+    mirror
+        .apply_authoritative_baseline(mirror_opening.state(), &eng_base)
+        .unwrap();
+    assert!(mirror.country("FRA").unwrap().faith_resources().is_empty());
+}
+
+#[test]
+fn faith_bad_static_configuration_blocks_monthly_without_fabricating_zero() {
+    let bad_static = r#"
+base_values = { monthly_fervor_increase = 1 monthly_fervor_increase = 2 }
+positive_piety = { technology_cost = -0.1 }
+"#;
+    let opening = faith_opening_with(FRA_FAITH_HISTORY_7, ENG_FAITH_HISTORY_PIETY, bad_static);
+    let start = opening.start_date();
+    let world = opening.into_world();
+    let simulation = Simulation::new(start);
+    let session = session_read(&world, &simulation, Some("FRA"));
+    let view = faith_view(&session);
+    assert_eq!(view.religion.as_deref(), Some("fervor_faith"));
+    assert_eq!(view.status, FaithResourceStatus::Blocked);
+    assert_eq!(view.block, Some(FaithBlock::UnsupportedRule));
+    assert_eq!(view.resource.as_ref().unwrap().value_micro, 7_000_000);
+    assert_eq!(view.monthly, None);
+    assert!(
+        !serde_json::to_string(&view)
+            .unwrap()
+            .contains("gross_income_micro")
+    );
+    // 轻摘要仍只给出可读余额，不把缺失的月结伪装成 0。
+    let summary = &session.query("country", &Map::new()).unwrap()["faith_resources"];
+    assert_eq!(summary["kind"], "fervor");
+    assert_eq!(summary["value_micro"], 7_000_000);
+    let menu = session.legal("faith_resources", &Map::new()).unwrap();
+    assert_eq!(menu["actions"].as_array().unwrap().len(), 14);
+}
+
+#[test]
+fn real_mcp_process_runs_faith_resources_end_to_end_chain() {
+    let directory = tempdir().unwrap();
+    write_faith_mod(
+        &directory.path().join("mod"),
+        FRA_FAITH_HISTORY_7,
+        ENG_FAITH_HISTORY_PIETY,
+        FAITH_STATIC,
+    );
+    let manifest = directory.path().join("overlays.json");
+    fs::write(
+        &manifest,
+        serde_json::to_vec(&json!([{
+            "id": "mod:wp5_faith_mcp_fixture",
+            "kind": "mod",
+            "root": "mod",
+            "replace_paths": []
+        }]))
+        .unwrap(),
+    )
+    .unwrap();
+    let save_path = directory.path().join("faith_chain.json");
+    let mut client = McpClient::spawn();
+    let initialized = client.request(
+        "initialize",
+        json!({
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "wp5-faith-test", "version": "1.0"}
+        }),
+    );
+    assert!(initialized.get("protocolVersion").is_some());
+    client.notify("notifications/initialized", json!({}));
+
+    // 不新增 MCP 工具：仍是 13 个，且三处描述包含新查询/合法动作/命令接线。
+    let tools = client.request("tools/list", json!({}));
+    let tools = tools["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 13);
+    let description = |name: &str| -> String {
+        tools.iter().find(|tool| tool["name"] == name).unwrap()["description"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert!(description("query_state").contains("faith_resources"));
+    assert!(description("legal_actions").contains("faith_resources"));
+    assert!(description("execute_command").contains("set_fervor_focus"));
+    assert!(description("query_state").contains("restricted"));
+    let tool_names: Vec<_> = tools
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert!(!tool_names.iter().any(|name| name.contains("cash")));
+    assert!(!tool_names.iter().any(|name| name.contains("faith")));
+
+    let start = client.call(
+        "session_start",
+        json!({
+            "mode": "headless",
+            "game_dir": ROOT,
+            "country": "FRA",
+            "overlays": manifest
+        }),
+    );
+    assert_eq!(start["ok"], true, "{start}");
+    assert_eq!(start["data"]["country"], "FRA");
+
+    let initial = client.call(
+        "query_state",
+        json!({"kind": "faith_resources", "args": {}}),
+    );
+    assert_eq!(initial["ok"], true, "{initial}");
+    let initial_view = &initial["data"];
+    assert_eq!(initial_view["country"], "FRA");
+    assert_eq!(initial_view["religion"], "fervor_faith");
+    assert_eq!(initial_view["status"], "active");
+    assert_eq!(initial_view["read_only"], false);
+    assert_eq!(initial_view["can_submit"], true);
+    assert_eq!(initial_view["revision"], 0);
+    assert_eq!(initial_view["resource"]["kind"], "fervor");
+    assert_eq!(initial_view["resource"]["value_micro"], 7_000_000);
+    assert_eq!(initial_view["resource"]["min_micro"], 0);
+    assert_eq!(initial_view["resource"]["max_micro"], 100_000_000);
+    assert_eq!(initial_view["resource"]["default_micro"], 0);
+    assert_eq!(initial_view["resource"]["source"], "stored");
+    assert_eq!(initial_view["monthly"]["declared_base_micro"], 1_000_000);
+    assert_eq!(initial_view["monthly"]["gross_income_micro"], 3_000_000);
+    assert_eq!(initial_view["monthly"]["projected_micro"], 10_000_000);
+    assert!(
+        initial_view["monthly"]["gaps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|gap| gap["code"] == "deferred_source" && gap["id"] == "defender_of_faith")
+    );
+    assert_eq!(initial_view["focuses"].as_array().unwrap().len(), 7);
+    let initial_trade = initial_view["focuses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|focus| focus["id"] == "fervor_trade")
+        .unwrap();
+    assert_eq!(initial_trade["active"], false);
+    assert_eq!(initial_trade["cost_micro"], 3_000_000);
+    assert_eq!(initial_trade["can_enable"], true);
+    assert_eq!(initial_trade["can_disable"], false);
+    assert!(initial_trade["block"].is_null());
+    assert_eq!(initial_trade["expected"]["balance_micro"], 7_000_000);
+    assert_eq!(initial_trade["expected"]["revision"], 0);
+    let initial_war = initial_view["focuses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|focus| focus["id"] == "fervor_war")
+        .unwrap();
+    assert_eq!(initial_war["block"], "unsupported_effect");
+    assert!(initial_war["expected"].is_null());
+    assert_eq!(
+        client.call(
+            "query_state",
+            json!({"kind": "faith_resources", "args": {"tag": "ENG"}})
+        )["code"],
+        "query.invalid_argument"
+    );
+    assert_eq!(
+        client.call(
+            "query_state",
+            json!({"kind": "faith_resources", "args": {"focus_id": "fervor_trade"}})
+        )["code"],
+        "query.invalid_argument"
+    );
+
+    // 本国 country 报告附轻量摘要，外国报告不含摘要。
+    let own_country = client.call("query_state", json!({"kind": "country", "args": {}}));
+    assert_eq!(own_country["ok"], true, "{own_country}");
+    assert_eq!(
+        own_country["data"]["faith_resources"],
+        json!({
+            "country": "FRA",
+            "religion": "fervor_faith",
+            "kind": "fervor",
+            "value_micro": 7_000_000,
+            "focus_count": 0,
+        })
+    );
+    let foreign_country = client.call(
+        "query_state",
+        json!({"kind": "country", "args": {"tag": "ENG"}}),
+    );
+    assert_eq!(foreign_country["ok"], true, "{foreign_country}");
+    assert!(foreign_country["data"].get("faith_resources").is_none());
+
+    let legal = client.call(
+        "legal_actions",
+        json!({"scope": "faith_resources", "args": {}}),
+    );
+    assert_eq!(legal["ok"], true, "{legal}");
+    let actions = legal["data"]["actions"].as_array().unwrap();
+    assert_eq!(actions.len(), 14);
+    let enable = actions
+        .iter()
+        .find(|action| {
+            action["args"]["focus_id"] == "fervor_trade" && action["args"]["active"] == true
+        })
+        .unwrap()
+        .clone();
+    assert_eq!(enable["kind"], "set_fervor_focus");
+    assert_eq!(enable["available"], true);
+    assert_eq!(enable["error_code"], Value::Null);
+    assert_eq!(enable["args"]["expected"]["focus_id"], "fervor_trade");
+    assert_eq!(enable["args"]["expected"]["active"], true);
+    assert_eq!(enable["args"]["expected"]["religion"], "fervor_faith");
+    assert_eq!(enable["args"]["expected"]["balance_micro"], 7_000_000);
+    assert_eq!(enable["args"]["expected"]["cost_micro"], 3_000_000);
+    assert_eq!(enable["args"]["expected"]["previously_active"], false);
+    assert!(actions.iter().any(|action| {
+        action["args"]["focus_id"] == "fervor_war"
+            && action["args"]["active"] == true
+            && action["available"] == false
+            && action["error_code"] == "faith.unsupported_effect"
+    }));
+    let unknown_legal = client.call(
+        "legal_actions",
+        json!({"scope": "faith_resources", "args": {"focus_id": "ghost_focus"}}),
+    );
+    assert_eq!(unknown_legal["ok"], true, "{unknown_legal}");
+    assert_eq!(
+        unknown_legal["data"]["actions"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(
+        unknown_legal["data"]["actions"][0]["error_code"],
+        "faith.unknown_focus"
+    );
+    assert!(
+        unknown_legal["data"]["actions"][0]["args"]
+            .get("expected")
+            .is_none()
+    );
+
+    // 可用项原样提交：余额、焦点、修订号与私有事件 59 同时可见。
+    let executed = client.call(
+        "execute_command",
+        json!({"kind": enable["kind"], "args": enable["args"]}),
+    );
+    assert_eq!(executed["ok"], true, "{executed}");
+    let delta = executed["events_delta"].as_array().unwrap();
+    assert_eq!(delta.len(), 1, "{executed}");
+    assert_eq!(delta[0]["kind"]["type"], "fervor_focus_changed");
+    assert_eq!(delta[0]["kind"]["country"], "FRA");
+    assert_eq!(delta[0]["kind"]["focus_id"], "fervor_trade");
+    assert_eq!(delta[0]["kind"]["active"], true);
+    assert_eq!(delta[0]["kind"]["reason"], "manual");
+    let polled = client.call(
+        "poll_events",
+        json!({
+            "since_seq": 0,
+            "since_ai_seq": 0,
+            "country": "FRA",
+            "types": ["fervor_focus_changed"]
+        }),
+    );
+    assert_eq!(polled["ok"], true, "{polled}");
+    assert!(
+        polled["events_delta"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event["kind"]["type"] == "fervor_focus_changed"
+                && event["kind"]["focus_id"] == "fervor_trade"
+                && event["kind"]["active"] == true)
+    );
+    let wrong_type = client.call(
+        "poll_events",
+        json!({
+            "since_seq": 0,
+            "since_ai_seq": 0,
+            "country": "FRA",
+            "types": ["war_declared"]
+        }),
+    );
+    assert!(wrong_type["events_delta"].as_array().unwrap().is_empty());
+    let foreign_poll = client.call(
+        "poll_events",
+        json!({
+            "since_seq": 0,
+            "since_ai_seq": 0,
+            "country": "ENG",
+            "types": ["fervor_focus_changed"]
+        }),
+    );
+    assert!(foreign_poll["events_delta"].as_array().unwrap().is_empty());
+
+    let after = client.call(
+        "query_state",
+        json!({"kind": "faith_resources", "args": {}}),
+    );
+    assert_eq!(after["ok"], true, "{after}");
+    let after_view = &after["data"];
+    assert_eq!(after_view["revision"], 1);
+    assert_eq!(after_view["resource"]["value_micro"], 4_000_000);
+    assert_eq!(after_view["monthly"]["renewal_micro"], 3_000_000);
+    assert_eq!(after_view["monthly"]["renewal_paid_micro"], 3_000_000);
+    assert_eq!(after_view["monthly"]["projected_micro"], 4_000_000);
+    let after_trade = after_view["focuses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|focus| focus["id"] == "fervor_trade")
+        .unwrap();
+    assert_eq!(after_trade["active"], true);
+    assert_eq!(after_trade["can_enable"], false);
+    assert_eq!(after_trade["can_disable"], true);
+    assert_eq!(after_trade["expected"]["previously_active"], true);
+    assert_eq!(after_trade["expected"]["active"], false);
+    let own_modifiers = client.call(
+        "query_state",
+        json!({"kind": "modifiers", "args": {"key": "global_trade_power"}}),
+    );
+    assert_eq!(own_modifiers["ok"], true, "{own_modifiers}");
+    assert_eq!(own_modifiers["data"]["restricted"], false);
+    assert!(own_modifiers["data"].to_string().contains("fervor_focus"));
+    let restricted_modifiers = client.call(
+        "query_state",
+        json!({"kind": "modifiers", "args": {"key": "global_trade_power", "tag": "ENG"}}),
+    );
+    assert_eq!(restricted_modifiers["ok"], true, "{restricted_modifiers}");
+    assert_eq!(restricted_modifiers["data"]["restricted"], true);
+    assert!(
+        !restricted_modifiers["data"]
+            .to_string()
+            .contains("fervor_focus")
+    );
+
+    // 原包重放被拒绝；新查询给出 already_set 禁用项与可用取消项。
+    let replay = client.call(
+        "execute_command",
+        json!({"kind": enable["kind"], "args": enable["args"]}),
+    );
+    assert_eq!(replay["ok"], false, "{replay}");
+    assert_eq!(replay["code"], "faith.stale_quote");
+    let after_legal = client.call(
+        "legal_actions",
+        json!({"scope": "faith_resources", "args": {}}),
+    );
+    assert_eq!(after_legal["ok"], true, "{after_legal}");
+    let after_actions = after_legal["data"]["actions"].as_array().unwrap();
+    let already = after_actions
+        .iter()
+        .find(|action| {
+            action["args"]["focus_id"] == "fervor_trade" && action["args"]["active"] == true
+        })
+        .unwrap();
+    assert_eq!(already["available"], false);
+    assert_eq!(already["error_code"], "faith.already_set");
+    let cancel = after_actions
+        .iter()
+        .find(|action| {
+            action["args"]["focus_id"] == "fervor_trade" && action["args"]["active"] == false
+        })
+        .unwrap()
+        .clone();
+    assert_eq!(cancel["available"], true);
+    assert_eq!(cancel["args"]["expected"]["active"], false);
+    assert_eq!(cancel["args"]["expected"]["previously_active"], true);
+    let already_execution = client.call(
+        "execute_command",
+        json!({"kind": already["kind"], "args": already["args"]}),
+    );
+    assert_eq!(already_execution["ok"], false, "{already_execution}");
+    assert_eq!(already_execution["code"], "faith.already_set");
+
+    let cancelled = client.call(
+        "execute_command",
+        json!({"kind": cancel["kind"], "args": cancel["args"]}),
+    );
+    assert_eq!(cancelled["ok"], true, "{cancelled}");
+    let cancel_events = cancelled["events_delta"].as_array().unwrap();
+    assert_eq!(cancel_events.len(), 1, "{cancelled}");
+    assert_eq!(cancel_events[0]["kind"]["type"], "fervor_focus_changed");
+    assert_eq!(cancel_events[0]["kind"]["active"], false);
+    assert_eq!(cancel_events[0]["kind"]["reason"], "manual");
+    let after_cancel = client.call(
+        "query_state",
+        json!({"kind": "faith_resources", "args": {}}),
+    );
+    assert_eq!(after_cancel["ok"], true, "{after_cancel}");
+    assert_eq!(after_cancel["data"]["revision"], 2);
+    assert_eq!(after_cancel["data"]["resource"]["value_micro"], 4_000_000);
+    let after_cancel_trade = after_cancel["data"]["focuses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|focus| focus["id"] == "fervor_trade")
+        .unwrap();
+    assert_eq!(after_cancel_trade["active"], false);
+    assert_eq!(after_cancel_trade["can_enable"], true);
+    let replay_cancel = client.call(
+        "execute_command",
+        json!({"kind": cancel["kind"], "args": cancel["args"]}),
+    );
+    assert_eq!(replay_cancel["ok"], false, "{replay_cancel}");
+    assert_eq!(replay_cancel["code"], "faith.stale_quote");
+
+    // 无活跃焦点时凭新 expected 取消被 already_set 拒绝。
+    let filtered = client.call(
+        "legal_actions",
+        json!({"scope": "faith_resources", "args": {"focus_id": "fervor_trade"}}),
+    );
+    let fresh_enable = filtered["data"]["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|action| action["args"]["active"] == true)
+        .unwrap();
+    let mut fake_cancel = fresh_enable["args"].clone();
+    fake_cancel["active"] = json!(false);
+    fake_cancel["expected"]["active"] = json!(false);
+    let fake_cancel_result = client.call(
+        "execute_command",
+        json!({"kind": "set_fervor_focus", "args": fake_cancel}),
+    );
+    assert_eq!(fake_cancel_result["ok"], false, "{fake_cancel_result}");
+    assert_eq!(fake_cancel_result["code"], "faith.already_set");
+
+    // 存读档后查询一致。
+    let saved = client.call("session_save", json!({"path": save_path}));
+    assert_eq!(saved["ok"], true, "{saved}");
+    let loaded = client.call("session_load", json!({"path": save_path}));
+    assert_eq!(loaded["ok"], true, "{loaded}");
+    let reloaded = client.call(
+        "query_state",
+        json!({"kind": "faith_resources", "args": {}}),
+    );
+    assert_eq!(reloaded["ok"], true, "{reloaded}");
+    assert_eq!(reloaded["data"], after_cancel["data"]);
+    assert_eq!(reloaded["data"]["revision"], 2);
+    assert_eq!(reloaded["data"]["resource"]["value_micro"], 4_000_000);
+    let reloaded_country = client.call("query_state", json!({"kind": "country", "args": {}}));
+    assert_eq!(reloaded_country["ok"], true, "{reloaded_country}");
+    assert_eq!(
+        reloaded_country["data"]["faith_resources"]["focus_count"],
+        0
+    );
+    assert_eq!(
+        reloaded_country["data"]["faith_resources"]["value_micro"],
+        4_000_000
     );
 }

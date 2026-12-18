@@ -352,7 +352,7 @@ impl World {
         id: u32,
         population: u32,
         date: GameDate,
-        sink: Option<&mut crate::events::EventSink>,
+        mut sink: Option<&mut crate::events::EventSink>,
     ) {
         if !self.is_active_land(id)
             || self.provinces[&id].owner.is_some()
@@ -376,6 +376,7 @@ impl World {
             },
         );
         self.colony_changed(tag, id);
+        self.reconcile_faith_eligibility(tag, date, sink.as_deref_mut());
         self.change_colony_size(id, 0, date, sink);
     }
     pub(crate) fn abandon_colony(&mut self, tag: &str, id: u32, date: GameDate) -> Result<(), E> {
@@ -406,6 +407,7 @@ impl World {
         self.control_changed = true;
         self.visibility.invalidate_territory();
         self.colony_changed(tag, id);
+        self.reconcile_faith_eligibility(tag, date, None);
         Ok(())
     }
 }

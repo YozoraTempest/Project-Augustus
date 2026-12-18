@@ -112,6 +112,10 @@ pub enum ModifierKey {
     MonthlyReformProgressModifier,
     MonthlyReformProgress,
     MonthlyReformProgressBuilding,
+    MonthlyPiety,
+    MonthlyKarma,
+    YearlyHarmony,
+    MonthlyFervorIncrease,
 }
 impl ModifierKey {
     pub(crate) fn is_political_rate(self) -> bool {
@@ -284,6 +288,16 @@ pub enum ModifierSource {
     GovernmentPower {
         mechanic_id: String,
         power_id: String,
+    },
+    /// 宗教静态条件收入或被动分量当前生效的贡献。
+    FaithResource {
+        religion: String,
+        kind: crate::FaithResourceKind,
+        section: String,
+    },
+    /// 已启用热忱焦点提供的持续修正。
+    FervorFocus {
+        focus_id: String,
     },
 }
 

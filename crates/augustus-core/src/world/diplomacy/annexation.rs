@@ -384,6 +384,8 @@ impl World {
             self.cancel_uncontrolled_recruitment(id, overlord, date);
         }
         self.reindex_owned_land();
+        self.reconcile_faith_eligibility(overlord, date, sink.as_deref_mut());
+        self.reconcile_faith_eligibility(subject, date, sink.as_deref_mut());
         let moved_armies: Vec<u32> = self
             .military
             .armies

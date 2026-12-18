@@ -10,7 +10,7 @@ use jomini::text::{ObjectReader, ValueReader};
 use super::economy::{ModifierValues, modifier_values};
 use crate::{
     Error,
-    content::{ContentFile, ContentRoot},
+    content::{ContentFile, ContentStack, ordered_files},
     script,
 };
 
@@ -21,18 +21,17 @@ pub(super) struct Religions {
     pub rules: augustus_core::ReligionRules,
 }
 
-pub(super) fn load(content: &ContentRoot) -> Result<Religions, Error> {
-    let files = match content.text_files("common/religions") {
-        Ok(files) => files,
-        Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(Religions::default());
-        }
-        Err(error) => return Err(error),
-    };
+pub(super) fn load(stack: &ContentStack) -> Result<Religions, Error> {
     let mut religions = Religions::default();
-    load_static_rules(content, &mut religions.rules)?;
-    for path in files {
-        let file = content.read(path)?;
+    load_static_rules(stack, &mut religions.rules)?;
+    for file in ordered_files(stack, "common/religions", "txt", false) {
+        let file = match file {
+            Ok(file) => file,
+            Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Religions::default());
+            }
+            Err(error) => return Err(error),
+        };
         let tape = script::parse(&file)?;
         for (key, operator, value) in tape.eu4_reader().fields() {
             let name = key.read_str();
@@ -47,13 +46,13 @@ pub(super) fn load(content: &ContentRoot) -> Result<Religions, Error> {
 }
 
 fn load_static_rules(
-    content: &ContentRoot,
+    stack: &ContentStack,
     rules: &mut augustus_core::ReligionRules,
 ) -> Result<(), Error> {
     // These are the ordinary country/province modifiers, not religious mechanics
     // such as councils, secondary faith, monuments or religious schools.
-    for path in content.text_files("common/static_modifiers")? {
-        let file = content.read(path)?;
+    for file in ordered_files(stack, "common/static_modifiers", "txt", false) {
+        let file = file?;
         let tape = script::parse(&file)?;
         for (key, _, value) in tape.eu4_reader().fields() {
             let section = key.read_str();
@@ -164,6 +163,14 @@ fn insert(
     frame: u32,
     object: &ObjectReader<'_, '_, Utf8OrWindows1252>,
 ) -> Result<(), Error> {
+    if let Some(previous) = religions.rules.faiths.get(name)
+        && previous.group != group
+    {
+        return Err(Error::invalid(
+            &file.path,
+            format!("{name}: declared in multiple religion groups"),
+        ));
+    }
     if let Some(previous) = religions.icons.insert(name.to_owned(), frame)
         && previous != frame
     {
@@ -191,6 +198,8 @@ fn insert(
             .transpose()?,
         ..Default::default()
     };
+    // 重复 ID 整项替换：后一声明没有 country 块时不得沿用旧收入。
+    religions.income.remove(name);
     if let Some((_, operator, value)) = object
         .fields()
         .find(|(key, _, _)| key.read_str() == "country")

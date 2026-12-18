@@ -98,6 +98,15 @@ pub fn government_mechanics_report(
     serde_json::to_value(summary).ok()
 }
 
+/// 信仰资源轻量摘要；只向当前玩家本国附带，不含焦点报价或分项明细。
+pub fn faith_resources_report(world: &World, tag: &str, own: bool) -> Option<Value> {
+    if !own || world.country(tag).is_none() {
+        return None;
+    }
+    let summary = crate::query::build_faith_resources_summary(world, tag);
+    serde_json::to_value(summary).ok()
+}
+
 /// 政府状态报告；余额、费用、分项与预计日期仅向本国座位给出。
 pub fn government_report(
     world: &World,

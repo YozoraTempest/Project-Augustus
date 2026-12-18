@@ -380,6 +380,16 @@ pub(crate) fn observe_campaign(
                         interaction_id,
                         ..
                     } => format!("mechanic_interaction:{mechanic_id}:{interaction_id}"),
+                    EventKind::FervorFocusChanged {
+                        focus_id,
+                        active,
+                        reason,
+                        ..
+                    } => format!(
+                        "fervor_focus:{focus_id}:{}:{}",
+                        if active { "on" } else { "off" },
+                        reason.as_str()
+                    ),
                     _ => continue,
                 };
                 *activity.entry(action).or_default() += 1;

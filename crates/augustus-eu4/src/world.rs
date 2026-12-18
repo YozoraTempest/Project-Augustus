@@ -527,13 +527,22 @@ impl OpeningWorld {
         macros.geography = region_names(&script_geography_table);
         let dlcs = crate::script::enabled_dlcs(stack, &mut script_diagnostics);
         let mut catalog = if scripts {
-            crate::script::compile_with_macros(stack, &macros, &mut script_diagnostics)
+            crate::script::compile_with_macros(stack, &macros, defines, &mut script_diagnostics)
         } else {
             let mut catalog = augustus_core::script::ScriptCatalog::default();
             let (rules, report) =
                 crate::script::governments::compile(stack, &macros, &dlcs, &mut script_diagnostics);
             catalog.government_rules = rules;
             catalog.government_report = report;
+            let (mut faith_rules, mut faith_report) = crate::script::faith_resources::compile(
+                stack,
+                &macros,
+                defines,
+                &mut script_diagnostics,
+            );
+            crate::script::faith_resources::link_minimal(&mut faith_rules, &mut faith_report);
+            catalog.faith_rules = faith_rules;
+            catalog.faith_report = faith_report;
             catalog
         };
         catalog.enabled_dlcs = dlcs.clone();
@@ -553,8 +562,7 @@ impl OpeningWorld {
                 Ok::<_, Error>((definitions, rules))
             });
             let monuments = scope.spawn(|| great_projects::load(&content, at));
-            let people =
-                scope.spawn(|| (religions::load(&content), history::load_advisors(&content)));
+            let people = scope.spawn(|| (religions::load(stack), history::load_advisors(&content)));
             let histories = history::apply_countries(
                 &content,
                 at,
@@ -712,6 +720,8 @@ impl OpeningWorld {
         let connections = navigation::connections(map, &provinces);
         let initial_country_modifiers = std::mem::take(&mut country_history.initial_modifiers);
         let history_requires_seat = std::mem::take(&mut country_history.history_requires_seat);
+        let faith_history = std::mem::take(&mut country_history.faith_history);
+        let faith_history_conflicts = std::mem::take(&mut country_history.faith_history_conflicts);
         let mut state = World::with_garrison_monuments(
             countries.states.into_values(),
             provinces,
@@ -854,6 +864,12 @@ impl OpeningWorld {
         )?
         .with_age_rules(age_rules, opening_date)
         .with_opening_papacy(papacy_rules, opening_date);
+        history::install_faith_states(
+            &mut opening.state,
+            &faith_history,
+            &faith_history_conflicts,
+            &mut opening.script_diagnostics,
+        );
         Ok(opening)
     }
 

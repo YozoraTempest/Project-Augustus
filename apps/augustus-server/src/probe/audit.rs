@@ -2,7 +2,8 @@
 
 use super::*;
 use augustus_core::{
-    Army, Command, CountryEstateState, CountryPapacySlot, EventKind, Fleet, GameDate, HreState,
+    Army, Command, CountryEstateState, CountryPapacySlot, EventKind, FaithBalance, FaithBlock,
+    FaithResourceKind, FaithResourceState, FaithSupportStatus, Fleet, GameDate, HreState,
     MilitaryState, Money, PapacyState, RandomStream, SAVE_SCHEMA_VERSION, SaveEnvelope, ShipKind,
     Simulation, World,
     lockstep::content_fingerprint,
@@ -2074,7 +2075,17 @@ pub(super) fn mechanics_bandwidth(o: &Opening, game_dir: &std::path::Path) -> Re
         },
     );
     let cleared_baseline_bytes = codec::encode_baseline(&cleared_dict, &cleared_baseline)?.len();
-    let private_payload_bytes = own_baseline_bytes.saturating_sub(cleared_baseline_bytes);
+    let active_raw_bytes = codec::expand(
+        &codec::encode_baseline(&dict, &own_baseline)?,
+        codec::MAX_BASELINE,
+    )?
+    .len();
+    let cleared_raw_bytes = codec::expand(
+        &codec::encode_baseline(&cleared_dict, &cleared_baseline)?,
+        codec::MAX_BASELINE,
+    )?
+    .len();
+    let private_payload_bytes = active_raw_bytes.saturating_sub(cleared_raw_bytes);
 
     let mut s = Session::new(&opening, None, true, false)?;
     let startup = s.trace.packets(s.room.world())?;
@@ -2167,6 +2178,8 @@ pub(super) fn mechanics_bandwidth(o: &Opening, game_dir: &std::path::Path) -> Re
         "heavy_startup_bytes": heavy_startup_bytes,
         "active_own_baseline_bytes": own_baseline_bytes,
         "cleared_own_baseline_bytes": cleared_baseline_bytes,
+        "active_own_raw_baseline_bytes": active_raw_bytes,
+        "cleared_own_raw_baseline_bytes": cleared_raw_bytes,
         "private_payload_bytes": private_payload_bytes,
         "known_other_baseline_bytes": known_other_baseline_bytes,
         "multi_mechanic_state_rows": 4,
@@ -2776,8 +2789,11 @@ pub fn privacy(o: &Opening, game_dir: &std::path::Path) -> Result<Value> {
     }
     let government = government_probe(o)?;
     let mechanics = mechanics_probe(o, game_dir)?;
+    let faith = faith_probe(o, game_dir)?;
     let pass = government["pass"] == true
         && mechanics["pass"] == true
+        && faith["pass"] == true
+        && faith["leaks"] == 0
         && popup_rpc_bytes > 0
         && popup_rpc_bytes <= 65_536
         && mechanics_query_rpc_bytes > 0
@@ -2788,7 +2804,8 @@ pub fn privacy(o: &Opening, game_dir: &std::path::Path) -> Result<Value> {
         "popup_rpc_bytes": popup_rpc_bytes,
         "mechanics_query_rpc_bytes": mechanics_query_rpc_bytes,
         "government": government,
-        "mechanics": mechanics
+        "mechanics": mechanics,
+        "faith": faith
     }))
 }
 
@@ -2940,4 +2957,2881 @@ fn dynamic_privacy(o: &Opening) -> Result<usize> {
         return Err("dynamic shadow mismatch".into());
     }
     Ok(wire.len())
+}
+
+const FAITH_RESOURCE_RELIGIONS: [(&str, FaithResourceKind); 8] = [
+    ("sunni", FaithResourceKind::Piety),
+    ("shiite", FaithResourceKind::Piety),
+    ("ibadi", FaithResourceKind::Piety),
+    ("buddhism", FaithResourceKind::Karma),
+    ("vajrayana", FaithResourceKind::Karma),
+    ("mahayana", FaithResourceKind::Karma),
+    ("confucianism", FaithResourceKind::Harmony),
+    ("reformed", FaithResourceKind::Fervor),
+];
+
+const FAITH_REQUIRED_DLCS: [&str; 4] = [
+    "Mandate of Heaven",
+    "Common Sense",
+    "Wealth of Nations",
+    "Cradle of Civilization",
+];
+
+const FAITH_OPENING_DATE: &str = "1444.11.11";
+const FAITH_LATE_DATE: &str = "1618.5.23";
+const FAITH_ALL_FOCI: [&str; 8] = [
+    "fervor_trade",
+    "fervor_trade_buffed",
+    "fervor_stability",
+    "fervor_stability_buffed",
+    "fervor_war",
+    "fervor_war_buffed",
+    "fervor_diplomacy",
+    "fervor_diplomacy_buffed",
+];
+const FAITH_SUPPORTED_FOCI: [&str; 4] = [
+    "fervor_trade",
+    "fervor_trade_buffed",
+    "fervor_stability",
+    "fervor_stability_buffed",
+];
+
+fn faith_full_stack(
+    game_dir: &std::path::Path,
+) -> Result<(augustus_eu4::content::ContentStack, Vec<Value>, usize)> {
+    use augustus_eu4::{
+        assets::dlc::{DlcSelection, selected_archives},
+        content::{ContentLayer, ContentStack, LayerKind, MountSource, ZipLayer},
+    };
+    use std::sync::Arc;
+    let base = ContentStack::single_base(game_dir);
+    let mut layers = base.layers().to_vec();
+    let mut mounted = vec![];
+    let mut warnings = 0usize;
+    let archives = selected_archives(&base, &DlcSelection::default(), |_| warnings += 1)?;
+    for archive in archives {
+        let size = std::fs::metadata(&archive.archive_path)
+            .map(|metadata| metadata.len())
+            .unwrap_or(0);
+        if size == 0 {
+            return Err(format!("empty DLC archive {}", archive.archive_path.display()).into());
+        }
+        let zip = ZipLayer::open(&archive.archive_path).map_err(|error| {
+            format!(
+                "cannot open DLC archive {}: {error}",
+                archive.archive_path.display()
+            )
+        })?;
+        layers.push(ContentLayer {
+            id: archive.layer_id.clone(),
+            kind: LayerKind::Dlc,
+            source: MountSource::Zip(Arc::new(zip)),
+            replace_paths: vec![],
+        });
+        mounted.push(json!({
+            "id": archive.layer_id,
+            "path": archive.archive_path.to_string_lossy(),
+            "bytes": size,
+        }));
+    }
+    if mounted.is_empty() {
+        return Err("no actual DLC archive layers mounted".into());
+    }
+    Ok((ContentStack::from_layers(layers), mounted, warnings))
+}
+
+fn faith_load_world(
+    stack: &augustus_eu4::content::ContentStack,
+    date: &str,
+) -> Result<(World, GameDate, Vec<String>, usize)> {
+    use augustus_eu4::world::OpeningWorld;
+    let (opening, _) = OpeningWorld::load_requested(stack, Some(date), None, None)
+        .map_err(|error| format!("faith probe content load failed at {date}: {error}"))?;
+    let start = opening.start_date();
+    let diagnostics = opening.script_diagnostics().len();
+    let world = opening.into_world();
+    let dlcs = world
+        .script_catalog()
+        .enabled_dlcs
+        .iter()
+        .cloned()
+        .collect::<Vec<_>>();
+    Ok((world, start, dlcs, diagnostics))
+}
+
+fn faith_landed_tags(world: &World, religion: &str) -> Vec<String> {
+    world
+        .country_entries()
+        .filter(|(tag, country)| {
+            country.religion.as_deref() == Some(religion)
+                && world.is_playable_country(tag)
+                && world.owned_land_provinces(tag).next().is_some()
+        })
+        .map(|(tag, _)| tag.clone())
+        .collect()
+}
+
+fn faith_pick_tag(world: &World, religion: &str, preferred: &[&str]) -> Result<String> {
+    let tags = faith_landed_tags(world, religion);
+    for tag in preferred {
+        if tags.iter().any(|candidate| candidate == tag) {
+            return Ok((*tag).to_owned());
+        }
+    }
+    tags.into_iter()
+        .next()
+        .ok_or_else(|| format!("no landed playable {religion} tag").into())
+}
+
+fn faith_state_value(
+    revision: u64,
+    balance: Option<(FaithResourceKind, i64)>,
+    foci: &[&str],
+) -> Value {
+    serde_json::to_value(FaithResourceState::new(
+        revision,
+        balance.map(|(kind, micro)| FaithBalance::new(kind, micro)),
+        foci.iter().map(|id| (*id).to_owned()).collect(),
+    ))
+    .expect("faith state serializes")
+}
+
+fn faith_seeded_world(base: &World, date: GameDate, seeds: &[(&str, Value)]) -> Result<World> {
+    use augustus_core::SavedGame;
+    let mut game =
+        serde_json::to_value(SavedGame::capture_observing(base, &Simulation::new(date)))?;
+    let countries = game["countries"]
+        .as_array_mut()
+        .ok_or("missing countries in faith seed")?;
+    for (tag, state) in seeds {
+        let country = countries
+            .iter_mut()
+            .find(|country| country["tag"].as_str() == Some(*tag))
+            .ok_or_else(|| format!("missing country {tag} in faith seed"))?;
+        country["faith_resources"] = state.clone();
+    }
+    let envelope = probe_envelope(game, date)?;
+    let restored = envelope
+        .game
+        .restore_with_observer(base)
+        .map_err(|error| format!("faith seed restore failed: {error}"))?;
+    Ok(restored.world)
+}
+
+fn faith_micro_world_probe() -> Result<Value> {
+    use augustus_core::EventSink;
+    use augustus_eu4::{
+        content::{ContentLayer, ContentStack, LayerKind, MountSource},
+        world::OpeningWorld,
+    };
+    use std::fs;
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/mini_eu4");
+    let overlay = tempfile::tempdir()?;
+    let write = |relative: &str, text: &str| -> Result<()> {
+        let path = overlay.path().join(relative);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(path, text)?;
+        Ok(())
+    };
+    write(
+        "common/defines/faith.lua",
+        "NDefines.NCountry.MAX_FERVOR = 100.0\n\
+         NDefines.NCountry.PIETY_PERCENTAGE_AT_NEW_RULER = 0.5\n\
+         NDefines.NReligion = {\n\
+           STARTING_HARMONY = 50.0,\n\
+           YEARLY_HARMONY_INCREASE = 0.25,\n\
+           KARMA_RESTORE_ON_RULER_DEATH = 25,\n\
+         }\n",
+    )?;
+    write(
+        "common/religions/00_faith.txt",
+        "faith_group = {\n\
+           harmony_faith = { icon = 1 uses_harmony = yes }\n\
+           piety_faith = { icon = 2 uses_piety = yes }\n\
+         }\n",
+    )?;
+    write(
+        "history/countries/FRA - Fen.txt",
+        "capital = 2\ntechnology_group = belt\nreligion = harmony_faith\n",
+    )?;
+    write(
+        "history/countries/ENG - Ember.txt",
+        "capital = 5\ntechnology_group = belt\nreligion = piety_faith\n",
+    )?;
+    write(
+        "events/faith_pulse.txt",
+        "namespace = faith_pulse\n\
+         country_event = {\n\
+           id = faith_pulse.clean\n\
+           hidden = yes\n\
+           is_triggered_only = no\n\
+           fire_only_once = yes\n\
+           trigger = { uses_harmony = yes }\n\
+           mean_time_to_happen = { days = 1 }\n\
+           immediate = {\n\
+             add_harmony = 5\n\
+             set_country_flag = clean_natural\n\
+           }\n\
+         }\n\
+         country_event = {\n\
+           id = faith_pulse.rejected\n\
+           hidden = yes\n\
+           is_triggered_only = no\n\
+           fire_only_once = yes\n\
+           trigger = { uses_harmony = yes }\n\
+           mean_time_to_happen = { days = 1 }\n\
+           immediate = {\n\
+             add_piety = 0.1\n\
+             set_country_flag = rejected_natural\n\
+           }\n\
+         }\n",
+    )?;
+    let mut layers = ContentStack::single_base(fixture).layers().to_vec();
+    layers.push(ContentLayer {
+        id: "mod:wp6_faith_micro".into(),
+        kind: LayerKind::Mod,
+        source: MountSource::Directory(overlay.path().to_owned()),
+        replace_paths: vec![],
+    });
+    let (opening, _) = OpeningWorld::load_requested(
+        &ContentStack::from_layers(layers),
+        Some("1444.12.2"),
+        None,
+        None,
+    )
+    .map_err(|error| format!("faith micro world load failed: {error}"))?;
+    let start = opening.start_date();
+    let mut world = opening.into_world();
+    let before = world
+        .faith_resource("FRA", FaithResourceKind::Harmony)
+        .map_err(|error| format!("faith micro world FRA resource: {error}"))?;
+    let mut simulation = Simulation::new(start);
+    let mut sink = EventSink::for_commit();
+    simulation.advance_days_with_events(&mut world, 20, Some("FRA"), Some(&mut sink));
+    let after = world
+        .faith_resource("FRA", FaithResourceKind::Harmony)
+        .map_err(|error| format!("faith micro world FRA resource after: {error}"))?;
+    let flags = world
+        .script_state()
+        .country_flags
+        .get("FRA")
+        .cloned()
+        .unwrap_or_default();
+    let expected = (i128::from(before.value_micro) + 5_000_000)
+        .clamp(i128::from(before.min_micro), i128::from(before.max_micro))
+        as i64;
+    if flags.contains("rejected_natural")
+        || !flags.contains("clean_natural")
+        || after.value_micro != expected
+    {
+        return Err(format!(
+            "faith micro world natural dispatch mismatch: flags={flags:?} before={} after={} expected={expected}",
+            before.value_micro, after.value_micro
+        )
+        .into());
+    }
+    Ok(json!({
+        "pass": true,
+        "world": "original_mini_eu4_overlay",
+        "date": simulation.clock().date().to_string(),
+        "clean_event": "faith_pulse.clean",
+        "rejected_event": "faith_pulse.rejected",
+        "clean_fired": true,
+        "rejected_fired": false,
+        "harmony_before_micro": before.value_micro,
+        "harmony_after_micro": after.value_micro,
+        "expected_after_micro": expected,
+        "flags": flags.into_iter().collect::<Vec<_>>(),
+    }))
+}
+
+fn faith_real_event_probe(full: &World, base_world: &World, date: GameDate) -> Result<Value> {
+    use augustus_core::debug::{DebugCommand, DebugContext, execute_debug};
+    use augustus_core::script::{Evaluator, ScopeContext};
+    use augustus_core::{Command, EventSink, FaithResourceKind, Simulation};
+
+    if !full
+        .script_catalog()
+        .enabled_dlcs
+        .contains("Mandate of Heaven")
+    {
+        return Err("faith probe full stack did not enable Mandate of Heaven".into());
+    }
+    if !base_world.script_catalog().enabled_dlcs.is_empty() {
+        return Err("faith probe base stack unexpectedly enabled DLCs".into());
+    }
+    let event = full
+        .script_catalog()
+        .events
+        .get("confucian_events.19")
+        .ok_or("missing real confucian_events.19")?;
+    let audit = full
+        .script_catalog()
+        .audit_event("confucian_events.19")
+        .ok_or("missing real confucian_events.19 audit")?;
+    if !audit.trigger_clean() || !audit.is_supported() || audit.option_mask() != vec![true, true] {
+        return Err("confucian_events.19 audit is not clean/supported".into());
+    }
+    let tag = faith_pick_tag(full, "confucianism", &["MNG"])?;
+    let scope = ScopeContext::country(&tag);
+    let trigger_full = Evaluator::new(full, date, None).eval_bool(&scope, &event.trigger);
+    let trigger_base = Evaluator::new(base_world, date, None).eval_bool(&scope, &event.trigger);
+    let non_confucian = full
+        .country_entries()
+        .find(|(tag, country)| {
+            country.religion.as_deref() != Some("confucianism")
+                && full.is_playable_country(tag)
+                && full.owned_land_provinces(tag).next().is_some()
+        })
+        .map(|(tag, _)| tag.clone())
+        .ok_or("no non-confucian tag")?;
+    let trigger_other = Evaluator::new(full, date, None)
+        .eval_bool(&ScopeContext::country(&non_confucian), &event.trigger);
+    if !trigger_full || trigger_base || trigger_other {
+        return Err(format!(
+            "confucian_events.19 trigger mismatch: full={trigger_full} base={trigger_base} other={trigger_other}"
+        )
+        .into());
+    }
+
+    let fire = |world: &mut World, simulation: &mut Simulation| -> Result<()> {
+        let mut player = Some(tag.clone());
+        let mut tainted = false;
+        let mut context =
+            DebugContext::when_enabled(true, world, simulation, &mut player, &mut tainted)
+                .map_err(|error| format!("faith event debug context failed: {error}"))?;
+        execute_debug(
+            &mut context,
+            DebugCommand::Event {
+                event_id: "confucian_events.19".into(),
+                target: Some(tag.clone()),
+            },
+        )
+        .map_err(|error| format!("faith event fire failed: {error}"))?;
+        Ok(())
+    };
+    let resolve_option = |world: &mut World,
+                          simulation: &mut Simulation,
+                          option_index: usize|
+     -> Result<Value> {
+        let pending = world
+            .script_state()
+            .pending_events
+            .iter()
+            .find(|pending| pending.event_id == "confucian_events.19")
+            .cloned()
+            .ok_or("confucian_events.19 did not become pending")?;
+        let legal = Evaluator::new(world, simulation.clock().date(), None).legal_options(&pending);
+        if legal != vec![0, 1] {
+            return Err(format!("confucian_events.19 legal options mismatch: {legal:?}").into());
+        }
+        let mut sink = EventSink::for_commit();
+        world
+            .execute_with_events(
+                Command::ResolveEventOption {
+                    country: tag.clone(),
+                    instance_id: pending.instance_id,
+                    option_index,
+                },
+                simulation.clock().date(),
+                Some(&mut sink),
+            )
+            .map_err(|error| format!("confucian_events.19 option resolve failed: {error}"))?;
+        Ok(json!({"legal_options": legal}))
+    };
+
+    let plus_world = full.clone();
+    let before_plus = plus_world
+        .faith_resource(&tag, FaithResourceKind::Harmony)
+        .map_err(|error| format!("confucian {tag} harmony read: {error}"))?;
+    let mut world_plus = plus_world;
+    let mut simulation_plus = Simulation::new(date);
+    fire(&mut world_plus, &mut simulation_plus)?;
+    let plus_resolved = resolve_option(&mut world_plus, &mut simulation_plus, 0)?;
+    let after_plus = world_plus
+        .faith_resource(&tag, FaithResourceKind::Harmony)
+        .map_err(|error| format!("confucian {tag} harmony read after +: {error}"))?;
+    let expected_plus = (i128::from(before_plus.value_micro) + 10_000_000).clamp(
+        i128::from(before_plus.min_micro),
+        i128::from(before_plus.max_micro),
+    ) as i64;
+    let banned = world_plus
+        .script_state()
+        .country_modifiers
+        .get(&tag)
+        .and_then(|modifiers| {
+            modifiers
+                .iter()
+                .find(|modifier| modifier.id == "harmony_banned_book")
+        })
+        .cloned()
+        .ok_or("option A missing harmony_banned_book modifier")?;
+    let expected_expiry = date
+        .checked_add_days(1825)
+        .ok_or("invalid date for banned book")?;
+    if banned.expires_on != Some(expected_expiry) {
+        return Err(format!(
+            "harmony_banned_book expiry mismatch: {:?}",
+            banned.expires_on
+        )
+        .into());
+    }
+    if after_plus.value_micro != expected_plus
+        || Evaluator::new(&world_plus, date, None).eval_bool(&scope, &event.trigger)
+    {
+        return Err("confucian_events.19 option A state mismatch".into());
+    }
+
+    let minus_world = full.clone();
+    let before_minus = minus_world
+        .faith_resource(&tag, FaithResourceKind::Harmony)
+        .map_err(|error| format!("confucian {tag} harmony read: {error}"))?;
+    let mut world_minus = minus_world;
+    let mut simulation_minus = Simulation::new(date);
+    fire(&mut world_minus, &mut simulation_minus)?;
+    let minus_resolved = resolve_option(&mut world_minus, &mut simulation_minus, 1)?;
+    let after_minus = world_minus
+        .faith_resource(&tag, FaithResourceKind::Harmony)
+        .map_err(|error| format!("confucian {tag} harmony read after -: {error}"))?;
+    let expected_minus = (i128::from(before_minus.value_micro) - 10_000_000).clamp(
+        i128::from(before_minus.min_micro),
+        i128::from(before_minus.max_micro),
+    ) as i64;
+    let flag_date = world_minus
+        .script_state()
+        .country_flag_dates
+        .get(&tag)
+        .and_then(|flags| flags.get("harmony_book_timer"))
+        .copied();
+    let before_threshold = date
+        .checked_add_days(1824)
+        .ok_or("invalid threshold date")?;
+    let at_threshold = date
+        .checked_add_days(1825)
+        .ok_or("invalid threshold date")?;
+    let refire_before =
+        Evaluator::new(&world_minus, before_threshold, None).eval_bool(&scope, &event.trigger);
+    let refire_at =
+        Evaluator::new(&world_minus, at_threshold, None).eval_bool(&scope, &event.trigger);
+    if after_minus.value_micro != expected_minus
+        || flag_date != Some(date)
+        || refire_before
+        || !refire_at
+    {
+        return Err("confucian_events.19 option B state mismatch".into());
+    }
+
+    Ok(json!({
+        "pass": true,
+        "event": "confucian_events.19",
+        "tag": tag,
+        "trigger_full_stack": trigger_full,
+        "trigger_base_stack_no_dlc": trigger_base,
+        "trigger_non_confucian": trigger_other,
+        "forced_via_debug_event": true,
+        "option_a": {
+            "harmony_before_micro": before_plus.value_micro,
+            "harmony_after_micro": after_plus.value_micro,
+            "expected_after_micro": expected_plus,
+            "modifier": "harmony_banned_book",
+            "modifier_expires_on": expected_expiry.to_string(),
+            "refire_blocked_by_modifier": true,
+            "resolve": plus_resolved,
+        },
+        "option_b": {
+            "harmony_before_micro": before_minus.value_micro,
+            "harmony_after_micro": after_minus.value_micro,
+            "expected_after_micro": expected_minus,
+            "flag": "harmony_book_timer",
+            "flag_date": flag_date.map(|value| value.to_string()),
+            "refire_before_1825": refire_before,
+            "refire_at_1825": refire_at,
+            "resolve": minus_resolved,
+        },
+    }))
+}
+
+fn faith_declaration_audit(
+    rules: &augustus_core::FaithResourceRules,
+    report: &augustus_core::FaithAssemblyReport,
+) -> Result<Value> {
+    if rules.groups.len() != 7 || rules.features.len() != 28 || rules.foci.len() != 8 {
+        return Err(format!(
+            "real faith declaration counts mismatch: groups={} religions={} foci={}",
+            rules.groups.len(),
+            rules.features.len(),
+            rules.foci.len()
+        )
+        .into());
+    }
+    if report.counts.focus_declarations != 8
+        || report.counts.groups != 7
+        || report.counts.religions != 28
+    {
+        return Err(format!(
+            "faith declaration report counts mismatch: {:?}",
+            report.counts
+        )
+        .into());
+    }
+    let mut religions = serde_json::Map::new();
+    for (religion, kind) in FAITH_RESOURCE_RELIGIONS {
+        let feature = rules
+            .feature(religion)
+            .ok_or_else(|| format!("missing real religion {religion}"))?;
+        if feature.active_resource() != Some(kind) {
+            return Err(format!(
+                "real religion {religion} active resource {:?} != {kind:?}",
+                feature.active_resource()
+            )
+            .into());
+        }
+        if feature.support.status == FaithSupportStatus::Blocked {
+            return Err(format!("real resource religion {religion} is blocked").into());
+        }
+        religions.insert(
+            religion.into(),
+            json!({
+                "group": feature.group,
+                "kind": kind.as_str(),
+                "switch": feature.switch_state(kind),
+                "support": feature.support.status,
+                "first_gap": feature.support.gaps.first().map(|gap| json!({
+                    "code": gap.code, "id": gap.id, "path": gap.path, "key": gap.key
+                })),
+                "script_support": feature.script_support.status,
+            }),
+        );
+    }
+    let mut foci = serde_json::Map::new();
+    for id in FAITH_ALL_FOCI {
+        let def = rules
+            .focus(id)
+            .ok_or_else(|| format!("missing real focus {id}"))?;
+        let expected_supported = FAITH_SUPPORTED_FOCI.contains(&id);
+        if def.is_action_supported() != expected_supported {
+            return Err(format!(
+                "real focus {id} supported={} expected={expected_supported}",
+                def.is_action_supported()
+            )
+            .into());
+        }
+        let first_missing = def.unsupported_effect_keys.first().cloned().or_else(|| {
+            def.blocking
+                .first()
+                .and_then(|gap| gap.key.clone())
+                .or_else(|| def.blocking.first().map(|gap| format!("{:?}", gap.code)))
+        });
+        if !expected_supported {
+            let wanted = if id.starts_with("fervor_war") {
+                "morale_damage"
+            } else {
+                "spy_action_cost_modifier"
+            };
+            if first_missing.as_deref() != Some(wanted) {
+                return Err(format!(
+                    "real focus {id} first missing key {first_missing:?} != {wanted}"
+                )
+                .into());
+            }
+        }
+        foci.insert(
+            id.into(),
+            json!({
+                "cost_micro": def.cost_micro,
+                "supported": def.is_action_supported(),
+                "status": def.support.status,
+                "first_missing_key": first_missing,
+                "unsupported_effect_keys": def.unsupported_effect_keys,
+                "effect_modifiers": def.effect_modifiers.len(),
+            }),
+        );
+    }
+    let params = &rules.params;
+    if params.piety.ruler_keep_ratio_micro != Some(0)
+        || params.karma.too_high_micro != Some(33_000_000)
+        || params.karma.too_low_micro != Some(-33_000_000)
+        || params.karma.just_right_high_micro != Some(33_000_000)
+        || params.karma.just_right_low_micro != Some(-33_000_000)
+        || params.karma.restore_on_ruler_death_micro != Some(25_000_000)
+        || params.harmony.default_micro != Some(50_000_000)
+        || params.harmony.yearly_increase_micro != Some(250_000)
+        || params.fervor.max_micro != Some(100_000_000)
+    {
+        return Err("real faith numeric parameters mismatch".into());
+    }
+    let deferred = report
+        .deferred
+        .iter()
+        .map(|catalog| {
+            json!({
+                "title": catalog.title,
+                "directory": catalog.directory,
+                "files": catalog.files.len(),
+                "entries": catalog.entry_count,
+                "pending_fields": catalog.pending_fields.len(),
+                "references": catalog.references.len(),
+                "missing_references": catalog.missing_references.len(),
+                "gaps": catalog.gaps.len(),
+            })
+        })
+        .collect::<Vec<_>>();
+    if report.counts.deferred_catalogs != 8 || report.counts.deferred_entries != 149 {
+        return Err(format!(
+            "real deferred catalog counts mismatch: catalogs={} entries={}",
+            report.counts.deferred_catalogs, report.counts.deferred_entries
+        )
+        .into());
+    }
+    let mut ai_gap_keys: BTreeSet<String> = BTreeSet::new();
+    for gap in &report.ai_gaps {
+        if let Some(key) = &gap.key {
+            ai_gap_keys.insert(key.clone());
+        } else {
+            ai_gap_keys.insert(gap.id.clone());
+        }
+    }
+    let ai_gaps = report
+        .ai_gaps
+        .iter()
+        .map(|gap| {
+            json!({
+                "code": gap.code, "id": gap.id, "key": gap.key, "path": gap.path
+            })
+        })
+        .collect::<Vec<_>>();
+    let gap_codes = report
+        .gap_codes
+        .iter()
+        .map(|code| serde_json::to_value(code).unwrap_or(Value::Null))
+        .collect::<Vec<_>>();
+    Ok(json!({
+        "counts": report.counts,
+        "religions": religions,
+        "foci": foci,
+        "params": {
+            "piety": params.piety,
+            "karma": params.karma,
+            "harmony": params.harmony,
+            "fervor": params.fervor,
+            "bounds_calibrated": false,
+            "param_records": report.params.len(),
+        },
+        "static_income": rules.static_income.iter().map(|(id, income)| {
+            json!({
+                "id": id,
+                "condition": income.condition,
+                "values": income.values,
+                "support": income.support.status,
+            })
+        }).collect::<Vec<_>>(),
+        "passive": rules.passive.iter().map(|(id, passive)| {
+            json!({
+                "id": id,
+                "declared": passive.declared,
+                "modifiers": passive.modifiers.len(),
+                "unsupported": passive.unsupported_keys.len(),
+                "invalid": passive.invalid_keys.len(),
+                "support": passive.support.status,
+            })
+        }).collect::<Vec<_>>(),
+        "deferred": deferred,
+        "deferred_catalogs": report.counts.deferred_catalogs,
+        "deferred_entries": report.counts.deferred_entries,
+        "blocked_scopes": report.blocked.len(),
+        "report_gaps": report.gaps.len(),
+        "gap_codes": gap_codes,
+        "ai_gap_count": report.ai_gaps.len(),
+        "ai_gap_keys": ai_gap_keys.into_iter().collect::<Vec<_>>(),
+        "ai_gaps": ai_gaps,
+        "display_gap_count": report.display_gaps.len(),
+        "overrides": report.overrides.len(),
+        "catalog_incomplete": report.catalog_incomplete,
+    }))
+}
+
+fn faith_sample_religion(
+    world: &World,
+    date: GameDate,
+    religion: &str,
+    kind: FaithResourceKind,
+) -> Result<Value> {
+    let tags = faith_landed_tags(world, religion);
+    let mut samples = vec![];
+    for tag in tags.iter().take(2) {
+        let view = world
+            .faith_resource(tag, kind)
+            .map_err(|error| format!("faith sample {tag}/{religion}: {error}"))?;
+        for other in FaithResourceKind::ALL {
+            if other == kind {
+                continue;
+            }
+            if world.faith_resource(tag, other).is_ok() {
+                return Err(format!("{tag}/{religion} unexpectedly admits {other:?}").into());
+            }
+        }
+        let monthly = world
+            .faith_monthly_breakdown(tag, date, Some(&[tag.as_str()]))
+            .map_err(|error| format!("faith monthly sample {tag}/{religion}: {error}"))?;
+        samples.push(json!({
+            "tag": tag,
+            "religion": view.religion,
+            "kind": view.kind,
+            "value_micro": view.value_micro,
+            "min_micro": view.min_micro,
+            "max_micro": view.max_micro,
+            "default_micro": view.default_micro,
+            "source": view.source,
+            "revision": view.revision,
+            "active_foci": view.active_foci,
+            "monthly": {
+                "declared_base_micro": monthly.declared_base_micro,
+                "condition_micro": monthly.condition_micro,
+                "external_micro": monthly.external_micro,
+                "gross_income_micro": monthly.gross_income_micro,
+                "renewal_micro": monthly.renewal_micro,
+                "projected_micro": monthly.projected_micro,
+                "gaps": monthly.gaps.len(),
+            },
+        }));
+    }
+    Ok(json!({
+        "religion": religion,
+        "kind": kind.as_str(),
+        "tags": tags,
+        "samples": samples,
+    }))
+}
+
+fn faith_assets_samples(
+    world: &World,
+    date: GameDate,
+    label: &str,
+) -> Result<(Value, BTreeSet<FaithResourceKind>)> {
+    let mut religions = serde_json::Map::new();
+    let mut kinds = BTreeSet::new();
+    let mut missing = vec![];
+    for (religion, kind) in FAITH_RESOURCE_RELIGIONS {
+        let sample = faith_sample_religion(world, date, religion, kind)?;
+        if sample["tags"]
+            .as_array()
+            .is_some_and(|tags| !tags.is_empty())
+        {
+            kinds.insert(kind);
+        } else {
+            missing.push(religion);
+        }
+        religions.insert(religion.into(), sample);
+    }
+    Ok((
+        json!({
+            "scenario": label,
+            "date": date.to_string(),
+            "religions": religions,
+            "missing_religions": missing,
+        }),
+        kinds,
+    ))
+}
+
+fn faith_quote_summary(world: &World, tag: &str, date: GameDate) -> Result<Value> {
+    let mut out = serde_json::Map::new();
+    let humans = [tag];
+    for id in FAITH_ALL_FOCI {
+        let entry = match world.quote_fervor_focus(tag, id, true, date, Some(&humans)) {
+            Ok(quote) => json!({
+                "available": quote.available,
+                "block": quote.block,
+                "cost_micro": quote.cost_micro,
+                "balance_micro": quote.balance_micro,
+                "revision": quote.revision,
+            }),
+            Err(error) => json!({"error_code": error.error_code()}),
+        };
+        out.insert(id.into(), entry);
+    }
+    Ok(Value::Object(out))
+}
+
+fn faith_next_month(date: GameDate) -> Result<GameDate> {
+    let (year, month) = if date.month() == 12 {
+        (date.year() + 1, 1)
+    } else {
+        (date.year(), date.month() + 1)
+    };
+    GameDate::new(year, month, 1).ok_or_else(|| "invalid next month date".into())
+}
+
+fn faith_transaction_probe(
+    late_world: &World,
+    date: GameDate,
+    own: &str,
+    other: &str,
+) -> Result<Value> {
+    use augustus_core::debug::{DebugCommand, DebugContext, execute_debug};
+    use augustus_core::{
+        Command, EventKind, EventSink, FaithResourceKind, FervorFocusChangeReason, ModifierKey,
+        ModifierSource, Simulation,
+    };
+    use std::collections::BTreeSet;
+
+    let humans = [own, other];
+    let enable = |world: &mut World, focus_id: &str, sink: &mut EventSink| -> Result<(i64, i64)> {
+        let quote = world
+            .quote_fervor_focus(own, focus_id, true, date, Some(&humans))
+            .map_err(|error| format!("quote {focus_id} failed: {error}"))?;
+        if !quote.available {
+            return Err(format!("focus {focus_id} quote unavailable: {:?}", quote.block).into());
+        }
+        let expected = quote
+            .expected
+            .clone()
+            .ok_or("focus quote missing expected")?;
+        let before = quote.balance_micro;
+        world
+            .execute_with_events(
+                Command::SetFervorFocus {
+                    country: own.to_owned(),
+                    focus_id: focus_id.to_owned(),
+                    active: true,
+                    expected,
+                },
+                date,
+                Some(sink),
+            )
+            .map_err(|error| format!("enable {focus_id} failed: {error}"))?;
+        let view = world
+            .faith_resource(own, FaithResourceKind::Fervor)
+            .map_err(|error| format!("fervor view after enable {focus_id}: {error}"))?;
+        Ok((before, view.value_micro))
+    };
+    // Scenario A: exact cost payment then insufficient renewal stop on real content.
+    let mut world_a = faith_seeded_world(
+        late_world,
+        date,
+        &[(
+            own,
+            faith_state_value(0, Some((FaithResourceKind::Fervor, 8_000_000)), &[]),
+        )],
+    )?;
+    let mut sink = EventSink::for_commit();
+    let (before_a, after_a) = enable(&mut world_a, "fervor_trade", &mut sink)?;
+    let events_a: Vec<_> = sink.drain().collect();
+    if before_a != 8_000_000
+        || after_a != 0
+        || events_a.len() != 1
+        || !matches!(
+            &events_a[0].kind,
+            EventKind::FervorFocusChanged { country, focus_id, active: true, reason: FervorFocusChangeReason::Manual }
+                if country == own && focus_id == "fervor_trade"
+        )
+    {
+        return Err(format!(
+            "faith scenario A enable mismatch: {before_a}->{after_a} events={events_a:?}"
+        )
+        .into());
+    }
+    let view_a = world_a
+        .faith_resource(own, FaithResourceKind::Fervor)
+        .map_err(|error| format!("scenario A view: {error}"))?;
+    if view_a.revision != 1
+        || !view_a.active_foci.contains("fervor_trade")
+        || view_a.source != augustus_core::FaithBalanceSource::Default
+    {
+        return Err(format!("faith scenario A state mismatch: {view_a:?}").into());
+    }
+    let breakdown_a = world_a
+        .faith_monthly_breakdown(own, date, Some(&humans))
+        .map_err(|error| format!("scenario A breakdown: {error}"))?;
+    if !breakdown_a.insufficient
+        || breakdown_a.renewal_micro != 8_000_000
+        || breakdown_a.gross_income_micro >= 8_000_000
+        || !breakdown_a.projected_foci.is_empty()
+        || breakdown_a.projected_micro != breakdown_a.available_micro
+    {
+        return Err(
+            format!("faith scenario A insufficient breakdown mismatch: {breakdown_a:?}").into(),
+        );
+    }
+    let next_month = faith_next_month(date)?;
+    let breakdown_a_next = world_a
+        .faith_monthly_breakdown(own, next_month, Some(&humans))
+        .map_err(|error| format!("scenario A next breakdown: {error}"))?;
+    if !breakdown_a_next.insufficient
+        || breakdown_a_next.renewal_micro != 8_000_000
+        || !breakdown_a_next.projected_foci.is_empty()
+    {
+        return Err(
+            format!("faith scenario A next breakdown mismatch: {breakdown_a_next:?}").into(),
+        );
+    }
+    let days = date
+        .days_until(next_month)
+        .try_into()
+        .map_err(|_| "invalid days until next month")?;
+    let mut simulation = Simulation::new(date);
+    let mut sink_month = EventSink::for_commit();
+    simulation.advance_days_with_events(&mut world_a, days, Some(own), Some(&mut sink_month));
+    let stop_events: Vec<_> = sink_month
+        .drain()
+        .filter(|event| {
+            matches!(
+                &event.kind,
+                EventKind::FervorFocusChanged { country, .. } if country == own
+            )
+        })
+        .collect();
+    let view_a_after = world_a
+        .faith_resource(own, FaithResourceKind::Fervor)
+        .map_err(|error| format!("scenario A view after month: {error}"))?;
+    if view_a_after.value_micro <= 0
+        || view_a_after.value_micro >= 8_000_000
+        || view_a_after.revision != 2
+        || !view_a_after.active_foci.is_empty()
+        || stop_events.len() != 1
+        || stop_events[0].date != next_month
+        || !matches!(
+            &stop_events[0].kind,
+            EventKind::FervorFocusChanged { country, focus_id, active: false, reason: FervorFocusChangeReason::Insufficient }
+                if country == own && focus_id == "fervor_trade"
+        )
+    {
+        return Err(format!(
+            "faith scenario A monthly stop mismatch: view={view_a_after:?} events={stop_events:?} expected={}",
+            breakdown_a_next.projected_micro
+        )
+        .into());
+    }
+
+    // Scenario B: two foci, cancel without refund, stale replay and renewal.
+    let mut world_b = faith_seeded_world(
+        late_world,
+        date,
+        &[(
+            own,
+            faith_state_value(0, Some((FaithResourceKind::Fervor, 30_000_000)), &[]),
+        )],
+    )?;
+    let mut sink_b = EventSink::for_commit();
+    let (_, after_trade) = enable(&mut world_b, "fervor_trade", &mut sink_b)?;
+    let quote_stability = world_b
+        .quote_fervor_focus(own, "fervor_stability", true, date, Some(&humans))
+        .map_err(|error| format!("quote stability: {error}"))?;
+    let stability_expected = quote_stability
+        .expected
+        .clone()
+        .ok_or("stability quote missing expected")?;
+    world_b
+        .execute_with_events(
+            Command::SetFervorFocus {
+                country: own.to_owned(),
+                focus_id: "fervor_stability".to_owned(),
+                active: true,
+                expected: stability_expected.clone(),
+            },
+            date,
+            Some(&mut sink_b),
+        )
+        .map_err(|error| format!("enable stability: {error}"))?;
+    let events_b: Vec<_> = sink_b.drain().collect();
+    let view_b = world_b
+        .faith_resource(own, FaithResourceKind::Fervor)
+        .map_err(|error| format!("scenario B view: {error}"))?;
+    if after_trade != 22_000_000
+        || view_b.value_micro != 14_000_000
+        || view_b.revision != 2
+        || view_b.active_foci
+            != BTreeSet::from(["fervor_stability".to_owned(), "fervor_trade".to_owned()])
+        || events_b.len() != 2
+    {
+        return Err(format!("faith scenario B multi-focus mismatch: view={view_b:?}").into());
+    }
+    let trade_breakdown = world_b
+        .country_modifier_breakdown(own, ModifierKey::GlobalTradePower)
+        .ok_or("scenario B missing GlobalTradePower breakdown")?;
+    let stability_breakdown = world_b
+        .country_modifier_breakdown(own, ModifierKey::DevelopmentCost)
+        .ok_or("scenario B missing DevelopmentCost breakdown")?;
+    let has_focus = |breakdown: &augustus_core::ModifierBreakdown, focus: &str| {
+        breakdown.entries.iter().any(|entry| {
+            entry.source
+                == ModifierSource::FervorFocus {
+                    focus_id: focus.to_owned(),
+                }
+        })
+    };
+    if !has_focus(&trade_breakdown, "fervor_trade")
+        || !has_focus(&stability_breakdown, "fervor_stability")
+    {
+        return Err("faith scenario B focus effects missing from modifiers".into());
+    }
+    let quote_cancel = world_b
+        .quote_fervor_focus(own, "fervor_stability", false, date, Some(&humans))
+        .map_err(|error| format!("quote cancel stability: {error}"))?;
+    let cancel_expected = quote_cancel
+        .expected
+        .clone()
+        .ok_or("cancel quote missing expected")?;
+    world_b
+        .execute_with_events(
+            Command::SetFervorFocus {
+                country: own.to_owned(),
+                focus_id: "fervor_stability".to_owned(),
+                active: false,
+                expected: cancel_expected,
+            },
+            date,
+            Some(&mut sink_b),
+        )
+        .map_err(|error| format!("cancel stability: {error}"))?;
+    let cancel_events: Vec<_> = sink_b.drain().collect();
+    let view_cancel = world_b
+        .faith_resource(own, FaithResourceKind::Fervor)
+        .map_err(|error| format!("scenario B cancel view: {error}"))?;
+    if view_cancel.value_micro != 14_000_000
+        || view_cancel.revision != 3
+        || view_cancel.active_foci != BTreeSet::from(["fervor_trade".to_owned()])
+        || cancel_events.len() != 1
+        || !matches!(
+            &cancel_events[0].kind,
+            EventKind::FervorFocusChanged { country, focus_id, active: false, reason: FervorFocusChangeReason::Manual }
+                if country == own && focus_id == "fervor_stability"
+        )
+    {
+        return Err(format!("faith scenario B cancel mismatch: view={view_cancel:?}").into());
+    }
+    let stale_error = world_b
+        .execute_with_events(
+            Command::SetFervorFocus {
+                country: own.to_owned(),
+                focus_id: "fervor_stability".to_owned(),
+                active: true,
+                expected: stability_expected,
+            },
+            date,
+            None,
+        )
+        .err()
+        .ok_or("stale focus replay unexpectedly applied")?;
+    if stale_error.error_code() != "faith.stale_quote" {
+        return Err(format!("stale focus replay code {}", stale_error.error_code()).into());
+    }
+    let already_quote = world_b
+        .quote_fervor_focus(own, "fervor_trade", true, date, Some(&humans))
+        .map_err(|error| format!("already-set quote: {error}"))?;
+    if already_quote.available || already_quote.block != Some(FaithBlock::AlreadySet) {
+        return Err(format!("already-set quote mismatch: {already_quote:?}").into());
+    }
+    let already_error = world_b
+        .execute(
+            Command::SetFervorFocus {
+                country: own.to_owned(),
+                focus_id: "fervor_trade".to_owned(),
+                active: true,
+                expected: already_quote
+                    .expected
+                    .clone()
+                    .ok_or("already-set quote missing expected")?,
+            },
+            date,
+        )
+        .err()
+        .ok_or("already-set command unexpectedly applied")?;
+    if already_error.error_code() != "faith.already_set" {
+        return Err(format!("already-set rejection code {}", already_error.error_code()).into());
+    }
+    let breakdown_b = world_b
+        .faith_monthly_breakdown(own, next_month, Some(&humans))
+        .map_err(|error| format!("scenario B breakdown: {error}"))?;
+    let mut sink_b_month = EventSink::for_commit();
+    let mut simulation_b = Simulation::new(date);
+    simulation_b.advance_days_with_events(&mut world_b, days, Some(own), Some(&mut sink_b_month));
+    if sink_b_month.drain().any(|event| {
+        matches!(
+            &event.kind,
+            EventKind::FervorFocusChanged { country, .. } if country == own
+        )
+    }) {
+        return Err("faith scenario B renewal unexpectedly stopped a focus".into());
+    }
+    let view_b_after = world_b
+        .faith_resource(own, FaithResourceKind::Fervor)
+        .map_err(|error| format!("scenario B view after month: {error}"))?;
+    let actual_income_b = view_b_after
+        .value_micro
+        .checked_add(8_000_000)
+        .and_then(|value| value.checked_sub(14_000_000))
+        .ok_or("scenario B income arithmetic overflow")?;
+    if actual_income_b <= 0
+        || view_b_after.value_micro <= 0
+        || view_b_after.revision != 4
+        || view_b_after.active_foci != BTreeSet::from(["fervor_trade".to_owned()])
+    {
+        return Err(format!(
+            "faith scenario B renewal mismatch: view={view_b_after:?} breakdown={breakdown_b:?}"
+        )
+        .into());
+    }
+    let blocked = |focus: &str| -> Result<String> {
+        match world_b.quote_fervor_focus(own, focus, true, date, Some(&humans)) {
+            Err(error) => Ok(error.error_code().to_owned()),
+            Ok(quote) => {
+                Err(format!("blocked focus {focus} unexpectedly quoted: {quote:?}").into())
+            }
+        }
+    };
+    let war_error = blocked("fervor_war")?;
+    let diplomacy_error = blocked("fervor_diplomacy")?;
+    if war_error != "faith.unsupported_effect" || diplomacy_error != "faith.unsupported_effect" {
+        return Err(format!(
+            "blocked focus errors mismatch: war={war_error} diplomacy={diplomacy_error}"
+        )
+        .into());
+    }
+
+    // Scenario C: buffed focus gate via country flag and declared effects.
+    let mut world_c = faith_seeded_world(
+        late_world,
+        date,
+        &[(
+            own,
+            faith_state_value(0, Some((FaithResourceKind::Fervor, 20_000_000)), &[]),
+        )],
+    )?;
+    let mut simulation_c = Simulation::new(date);
+    let mut player_c = Some(own.to_owned());
+    let mut tainted = false;
+    {
+        let mut context = DebugContext::when_enabled(
+            true,
+            &mut world_c,
+            &mut simulation_c,
+            &mut player_c,
+            &mut tainted,
+        )
+        .map_err(|error| format!("scenario C debug context: {error}"))?;
+        execute_debug(
+            &mut context,
+            DebugCommand::CountryFlag {
+                country: Some(own.to_owned()),
+                flag: "ned_buff_fervor_actions".into(),
+                set: true,
+            },
+        )
+        .map_err(|error| format!("scenario C flag command: {error}"))?;
+    }
+    let base_quote = world_c
+        .quote_fervor_focus(own, "fervor_trade", true, date, Some(&humans))
+        .map_err(|error| format!("scenario C base quote: {error}"))?;
+    if base_quote.available || base_quote.block != Some(augustus_core::FaithBlock::ConditionFailed)
+    {
+        return Err(format!("scenario C base focus gate mismatch: {base_quote:?}").into());
+    }
+    let mut sink_c = EventSink::for_commit();
+    let (before_c, after_c) = enable(&mut world_c, "fervor_trade_buffed", &mut sink_c)?;
+    let events_c: Vec<_> = sink_c.drain().collect();
+    let buffed_breakdown = world_c
+        .country_modifier_breakdown(own, ModifierKey::GlobalTradePower)
+        .ok_or("scenario C missing GlobalTradePower breakdown")?;
+    if before_c != 20_000_000
+        || after_c != 12_000_000
+        || events_c.len() != 1
+        || !has_focus(&buffed_breakdown, "fervor_trade_buffed")
+    {
+        return Err("faith scenario C buffed focus mismatch".into());
+    }
+    Ok(json!({
+        "pass": true,
+        "own": own,
+        "fervor_cost_micro": 8_000_000,
+        "scenario_a_insufficient": {
+            "tag": own,
+            "balance_before_micro": before_a,
+            "balance_after_enable_micro": after_a,
+            "revision_after_enable": view_a.revision,
+            "enable_event": events_a[0].kind,
+            "monthly_gross_income_micro": breakdown_a.gross_income_micro,
+            "monthly_available_micro": breakdown_a.available_micro,
+            "projected_foci": breakdown_a.projected_foci,
+            "insufficient": breakdown_a.insufficient,
+            "balance_after_month_micro": view_a_after.value_micro,
+            "next_month_projection_micro": breakdown_a_next.projected_micro,
+            "projection_delta_micro": view_a_after.value_micro - breakdown_a_next.projected_micro,
+            "revision_after_month": view_a_after.revision,
+            "monthly_event": stop_events[0].kind,
+            "monthly_event_date": stop_events[0].date.to_string(),
+            "monthly_event_reason": FervorFocusChangeReason::Insufficient,
+        },
+        "scenario_b_multi_focus_cancel_renew": {
+            "balance_after_trade_micro": after_trade,
+            "balance_after_stability_micro": view_b.value_micro,
+            "active_foci": view_b.active_foci,
+            "enable_events": events_b.iter().map(|event| event.kind.clone()).collect::<Vec<_>>(),
+            "trade_modifier_entries": trade_breakdown.entries.len(),
+            "stability_modifier_entries": stability_breakdown.entries.len(),
+            "cancel_active_foci": view_cancel.active_foci,
+            "cancel_balance_micro": view_cancel.value_micro,
+            "cancel_event": cancel_events[0].kind,
+            "stale_rejection": stale_error.error_code(),
+            "already_set_rejection": already_error.error_code(),
+            "war_rejection": war_error,
+            "diplomacy_rejection": diplomacy_error,
+            "monthly_gross_income_micro": breakdown_b.gross_income_micro,
+            "monthly_renewal_micro": breakdown_b.renewal_micro,
+            "monthly_projected_micro": breakdown_b.projected_micro,
+            "balance_after_month_micro": view_b_after.value_micro,
+            "actual_income_micro": actual_income_b,
+            "projection_delta_micro": view_b_after.value_micro - breakdown_b.projected_micro,
+            "revision_after_month": view_b_after.revision,
+            "foci_after_month": view_b_after.active_foci,
+        },
+        "scenario_c_buffed_gate_and_effect": {
+            "flag": "ned_buff_fervor_actions",
+            "base_focus_block": base_quote.block,
+            "buffed_balance_before_micro": before_c,
+            "buffed_balance_after_micro": after_c,
+            "buffed_event": events_c[0].kind,
+            "buffed_effect_observed": true,
+        },
+    }))
+}
+
+fn faith_passive_probe(world: &World, date: GameDate) -> Result<Value> {
+    use augustus_core::{FaithResourceKind, ModifierBreakdown, ModifierKey, ModifierSource};
+    use std::collections::BTreeSet;
+
+    let mut buddhist = None;
+    for religion in ["buddhism", "vajrayana", "mahayana"] {
+        if let Some(tag) = faith_landed_tags(world, religion).into_iter().next() {
+            buddhist = Some((tag, religion));
+            break;
+        }
+    }
+    let (karma_tag, karma_religion) = buddhist.ok_or("no landed buddhist tag for karma probe")?;
+    let tier = |breakdown: &ModifierBreakdown, kind: FaithResourceKind| -> Option<String> {
+        breakdown
+            .entries
+            .iter()
+            .find_map(|entry| match &entry.source {
+                ModifierSource::FaithResource {
+                    kind: entry_kind,
+                    section,
+                    ..
+                } if *entry_kind == kind => Some(section.clone()),
+                _ => None,
+            })
+    };
+    let mut karma = vec![];
+    for (value, expected_diplo, expected_discipline) in [
+        (34_000_000i64, Some("karma_too_high"), None),
+        (
+            33_000_000,
+            Some("karma_just_right"),
+            Some("karma_just_right"),
+        ),
+        (0, Some("karma_just_right"), Some("karma_just_right")),
+        (
+            -33_000_000,
+            Some("karma_just_right"),
+            Some("karma_just_right"),
+        ),
+        (-34_000_000, None, Some("karma_too_low")),
+    ] {
+        let state = if value == 0 {
+            faith_state_value(0, None, &[])
+        } else {
+            faith_state_value(1, Some((FaithResourceKind::Karma, value)), &[])
+        };
+        let seeded = faith_seeded_world(world, date, &[(&karma_tag, state)])?;
+        let view = seeded
+            .faith_resource(&karma_tag, FaithResourceKind::Karma)
+            .map_err(|error| format!("karma probe view {value}: {error}"))?;
+        if view.value_micro != value {
+            return Err(format!("karma seeded value mismatch: {}", view.value_micro).into());
+        }
+        let diplo = seeded
+            .country_modifier_breakdown(&karma_tag, ModifierKey::DiplomaticReputation)
+            .ok_or("karma probe missing DiplomaticReputation breakdown")?;
+        let discipline = seeded
+            .country_modifier_breakdown(&karma_tag, ModifierKey::Discipline)
+            .ok_or("karma probe missing Discipline breakdown")?;
+        let diplo_tier = tier(&diplo, FaithResourceKind::Karma);
+        let discipline_tier = tier(&discipline, FaithResourceKind::Karma);
+        if diplo_tier.as_deref() != expected_diplo
+            || discipline_tier.as_deref() != expected_discipline
+        {
+            return Err(format!(
+                "karma tier mismatch at {value}: diplo={diplo_tier:?} discipline={discipline_tier:?}"
+            )
+            .into());
+        }
+        karma.push(json!({
+            "value_micro": value,
+            "source": view.source,
+            "diplomatic_reputation_tier": diplo_tier,
+            "diplomatic_reputation_flat_total": diplo.flat_total,
+            "discipline_tier": discipline_tier,
+            "discipline_permille_total": discipline.permille_total,
+        }));
+    }
+
+    let sunni = faith_pick_tag(world, "sunni", &["TUR"])?;
+    let mut piety = vec![];
+    for value in [1_000_000i64, -1_000_000] {
+        let seeded = faith_seeded_world(
+            world,
+            date,
+            &[(
+                &sunni,
+                faith_state_value(1, Some((FaithResourceKind::Piety, value)), &[]),
+            )],
+        )?;
+        let view = seeded
+            .faith_resource(&sunni, FaithResourceKind::Piety)
+            .map_err(|error| format!("piety probe view {value}: {error}"))?;
+        let tech = seeded
+            .country_modifier_breakdown(&sunni, ModifierKey::TechnologyCost)
+            .ok_or("piety probe missing TechnologyCost breakdown")?;
+        let morale = seeded
+            .country_modifier_breakdown(&sunni, ModifierKey::LandMoraleModifier)
+            .ok_or("piety probe missing LandMoraleModifier breakdown")?;
+        let tech_tier = tier(&tech, FaithResourceKind::Piety);
+        let morale_tier = tier(&morale, FaithResourceKind::Piety);
+        let expected_tech = (value > 0).then_some("positive_piety");
+        let expected_morale = (value < 0).then_some("negative_piety");
+        if view.value_micro != value
+            || tech_tier.as_deref() != expected_tech
+            || morale_tier.as_deref() != expected_morale
+        {
+            return Err(format!(
+                "piety passive mismatch at {value}: value={} tech={tech_tier:?} morale={morale_tier:?}",
+                view.value_micro
+            )
+            .into());
+        }
+        piety.push(json!({
+            "value_micro": value,
+            "source": view.source,
+            "technology_cost_tier": tech_tier,
+            "technology_cost_permille_total": tech.permille_total,
+            "land_morale_tier": morale_tier,
+            "land_morale_permille_total": morale.permille_total,
+        }));
+    }
+
+    let confucian = faith_pick_tag(world, "confucianism", &["MNG"])?;
+    let seeded = faith_seeded_world(
+        world,
+        date,
+        &[(
+            &confucian,
+            faith_state_value(1, Some((FaithResourceKind::Harmony, 60_000_000)), &[]),
+        )],
+    )?;
+    let view = seeded
+        .faith_resource(&confucian, FaithResourceKind::Harmony)
+        .map_err(|error| format!("harmony probe view: {error}"))?;
+    let monthly = seeded
+        .faith_monthly_breakdown(&confucian, date, Some(&[confucian.as_str()]))
+        .map_err(|error| format!("harmony probe breakdown: {error}"))?;
+    if view.default_micro != 50_000_000
+        || view.min_micro != 0
+        || view.max_micro != 100_000_000
+        || view.value_micro != 60_000_000
+    {
+        return Err(format!("harmony defaults/bounds mismatch: {view:?}").into());
+    }
+    let _ = BTreeSet::<String>::new();
+    Ok(json!({
+        "karma": {
+            "tag": karma_tag,
+            "religion": karma_religion,
+            "tiers": karma,
+        },
+        "piety": {
+            "tag": sunni,
+            "samples": piety,
+        },
+        "harmony": {
+            "tag": confucian,
+            "value_micro": view.value_micro,
+            "min_micro": view.min_micro,
+            "max_micro": view.max_micro,
+            "default_micro": view.default_micro,
+            "declared_base_micro": monthly.declared_base_micro,
+            "condition_micro": monthly.condition_micro,
+            "gross_income_micro": monthly.gross_income_micro,
+            "projected_micro": monthly.projected_micro,
+            "gaps": monthly.gaps.len(),
+        },
+    }))
+}
+
+fn probe_tag_name(tag: &str) -> String {
+    tag.to_owned()
+}
+
+fn probe_province_name(id: u32) -> String {
+    id.to_string()
+}
+
+fn probe_session<'a>(
+    world: &'a World,
+    simulation: &'a Simulation,
+    player: Option<&'a str>,
+    country_name: &'a dyn Fn(&str) -> String,
+    province_name: &'a dyn Fn(u32) -> String,
+) -> augustus_core::debug::protocol::SessionRead<'a> {
+    augustus_core::debug::protocol::SessionRead {
+        world,
+        simulation,
+        player,
+        events: None,
+        status: json!({}),
+        country_name,
+        province_name,
+    }
+}
+
+fn faith_private_source_in_entries(entries: &Value) -> bool {
+    entries.as_array().is_some_and(|entries| {
+        entries.iter().any(|entry| {
+            let source = &entry["source"];
+            source.get("fervor_focus").is_some()
+                || source.get("faith_resource").is_some()
+                || source.get("government_power").is_some()
+        })
+    })
+}
+
+fn faith_privacy_probe(late_world: &World, date: GameDate) -> Result<Value> {
+    use augustus_core::{
+        Command, EventKind, EventSink, FaithResourceKind, FervorExpectation,
+        FervorFocusChangeReason, LedgerPolicy, SightDelta, Simulation, SubjectKind,
+        lockstep::{FrameError, Host, Proposal},
+        query::{QueryError, QueryRequest, QueryResponse},
+        sync::{CountryOwnPatch, SeatFrame, SeatSyncTarget},
+    };
+    use std::collections::BTreeSet;
+
+    let own = faith_pick_tag(
+        late_world,
+        "reformed",
+        &["SWI", "TTL", "GNV", "NED", "SCO", "EFR"],
+    )?;
+    let ally = faith_pick_tag(late_world, "confucianism", &["MNG"])?;
+    let subject = faith_pick_tag(late_world, "sunni", &["TUR"])?;
+    let other = late_world
+        .country_entries()
+        .filter(|(tag, country)| {
+            ["buddhism", "vajrayana", "mahayana"]
+                .contains(&country.religion.as_deref().unwrap_or(""))
+                && late_world.is_playable_country(tag)
+                && late_world.owned_land_provinces(tag).next().is_some()
+                && *tag != &own
+                && *tag != &ally
+                && *tag != &subject
+        })
+        .map(|(tag, _)| tag.clone())
+        .next()
+        .ok_or("no real buddhist tag for faith privacy")?;
+    let own_state = faith_state_value(7, Some((FaithResourceKind::Fervor, 20_000_000)), &[]);
+    let ally_state = faith_state_value(3, Some((FaithResourceKind::Harmony, 65_000_000)), &[]);
+    let subject_state = faith_state_value(5, Some((FaithResourceKind::Piety, 123_456)), &[]);
+    let other_state = faith_state_value(2, Some((FaithResourceKind::Karma, -12_345_678)), &[]);
+    let seeded = faith_seeded_world(
+        late_world,
+        date,
+        &[
+            (&own, own_state.clone()),
+            (&ally, ally_state.clone()),
+            (&subject, subject_state.clone()),
+            (&other, other_state.clone()),
+        ],
+    )?;
+    let mut diplomacy = seeded.diplomacy().clone();
+    diplomacy.add_alliance(&own, &ally);
+    diplomacy.add_subject(&own, &subject, SubjectKind::Vassal);
+    let pre_world = seeded.with_diplomacy(diplomacy);
+    let mut post_world = pre_world.clone();
+    let _ = post_world.take_change_log();
+    let humans = [
+        own.as_str(),
+        ally.as_str(),
+        subject.as_str(),
+        other.as_str(),
+    ];
+    let mut focus_events = vec![];
+    let mut sink = EventSink::for_commit();
+    for focus_id in ["fervor_trade", "fervor_stability"] {
+        let quote = post_world
+            .quote_fervor_focus(&own, focus_id, true, date, Some(&humans))
+            .map_err(|error| format!("privacy focus quote {focus_id}: {error}"))?;
+        if !quote.available {
+            return Err(format!("privacy focus {focus_id} unavailable: {:?}", quote.block).into());
+        }
+        let expected = quote.expected.ok_or("privacy focus missing expected")?;
+        post_world
+            .execute_with_events(
+                Command::SetFervorFocus {
+                    country: own.clone(),
+                    focus_id: focus_id.to_owned(),
+                    active: true,
+                    expected,
+                },
+                date,
+                Some(&mut sink),
+            )
+            .map_err(|error| format!("privacy enable {focus_id}: {error}"))?;
+    }
+    focus_events.extend(sink.drain());
+    if focus_events.len() != 2
+        || !focus_events.iter().all(|event| matches!(
+            &event.kind,
+            EventKind::FervorFocusChanged { country, active: true, reason: FervorFocusChangeReason::Manual, .. }
+                if country == &own
+        ))
+    {
+        return Err(format!("privacy focus events mismatch: {focus_events:?}").into());
+    }
+    let post_log = post_world.take_change_log();
+    let own_after = post_world
+        .faith_resources(&own)
+        .cloned()
+        .ok_or("privacy missing own post state")?;
+    let ally_after = post_world
+        .faith_resources(&ally)
+        .cloned()
+        .ok_or("privacy missing ally post state")?;
+    let subject_after = post_world
+        .faith_resources(&subject)
+        .cloned()
+        .ok_or("privacy missing subject post state")?;
+    let other_after = post_world
+        .faith_resources(&other)
+        .cloned()
+        .ok_or("privacy missing other post state")?;
+    if own_after.revision() != 9
+        || own_after.balance().map(|balance| balance.micro()) != Some(4_000_000)
+        || own_after.active_foci()
+            != &BTreeSet::from(["fervor_stability".to_owned(), "fervor_trade".to_owned()])
+    {
+        return Err(format!("privacy own post state mismatch: {own_after:?}").into());
+    }
+    let all_sight = vec![2u8; post_world.visibility_for(Some(&own)).len()];
+    let frame = || SeatFrame {
+        date,
+        humans: &humans,
+        events: &[],
+    };
+    let event_frame = || SeatFrame {
+        date,
+        humans: &humans,
+        events: &focus_events,
+    };
+    let dict = WireDictionary::new(&post_world)?;
+    let empty_state = FaithResourceState::default();
+    let states = [
+        (own.as_str(), &own_after),
+        (ally.as_str(), &ally_after),
+        (subject.as_str(), &subject_after),
+        (other.as_str(), &other_after),
+    ];
+    let assert_shadow = |shadow: &World, expected: Option<&str>, label: &str| -> Result<()> {
+        for (tag, state) in states {
+            let actual = shadow.faith_resources(tag).cloned().unwrap_or_default();
+            if expected == Some(tag) {
+                if actual != *state {
+                    return Err(format!("{label}: {tag} private state mismatch").into());
+                }
+            } else if actual != empty_state {
+                return Err(format!("{label}: {tag} leaked private state").into());
+            }
+        }
+        Ok(())
+    };
+
+    let mut checks = 0usize;
+    let mut baseline_report = serde_json::Map::new();
+    let mut own_baseline_decoded = None;
+    for (label, target, expected) in [
+        (
+            "own",
+            SeatSyncTarget::Country(own.clone()),
+            Some(own.as_str()),
+        ),
+        (
+            "ally",
+            SeatSyncTarget::Country(ally.clone()),
+            Some(ally.as_str()),
+        ),
+        (
+            "subject",
+            SeatSyncTarget::Country(subject.clone()),
+            Some(subject.as_str()),
+        ),
+        (
+            "other",
+            SeatSyncTarget::Country(other.clone()),
+            Some(other.as_str()),
+        ),
+        (
+            "observer_focus_own",
+            SeatSyncTarget::Observer {
+                focus: Some(own.clone()),
+            },
+            Some(own.as_str()),
+        ),
+        (
+            "observer_focus_ally",
+            SeatSyncTarget::Observer {
+                focus: Some(ally.clone()),
+            },
+            Some(ally.as_str()),
+        ),
+        (
+            "observer_none",
+            SeatSyncTarget::Observer { focus: None },
+            None,
+        ),
+    ] {
+        let (baseline, _) = post_world.extract_seat_baseline(target.clone(), &all_sight, frame());
+        let wire = codec::encode_baseline(&dict, &baseline)?;
+        let decoded = codec::decode_baseline(&dict, &wire)?;
+        let private_tag = expected.map(|tag| {
+            states
+                .iter()
+                .find(|(candidate, _)| *candidate == tag)
+                .map(|(_, state)| *state)
+        });
+        let decoded_private = decoded
+            .initial
+            .own
+            .as_ref()
+            .and_then(|own_patch| own_patch.faith_resources.as_ref());
+        match (expected, private_tag.flatten()) {
+            (Some(_), Some(expected_state)) => {
+                if decoded_private != Some(expected_state) {
+                    return Err(format!("{label} baseline lost private faith row").into());
+                }
+            }
+            (None, _) => {
+                if decoded_private.is_some()
+                    || decoded
+                        .initial
+                        .own
+                        .as_ref()
+                        .is_some_and(|own_patch| own_patch.faith_resources.is_some())
+                {
+                    return Err(format!("{label} baseline unexpectedly carried faith row").into());
+                }
+            }
+            _ => return Err(format!("{label} baseline expected tag mismatch").into()),
+        }
+        let mut shadow = late_world.clone();
+        shadow
+            .apply_authoritative_baseline(&post_world, &decoded)
+            .map_err(|_| format!("{label} baseline rejected"))?;
+        assert_shadow(&shadow, expected, label)?;
+        checks += 1;
+        baseline_report.insert(
+            label.into(),
+            json!({
+                "wire_bytes": wire.len(),
+                "private_tag": expected,
+                "own_patch": decoded.initial.own.is_some(),
+            }),
+        );
+        if label == "own" {
+            own_baseline_decoded = Some(decoded);
+        }
+    }
+    let own_baseline_wire_bytes = baseline_report["own"]["wire_bytes"]
+        .as_u64()
+        .unwrap_or_default();
+
+    // Cursors over the pre-command world for one-frame delta projection.
+    let (_, mut own_cursor) =
+        pre_world.extract_seat_baseline(SeatSyncTarget::Country(own.clone()), &all_sight, frame());
+    let (_, mut ally_cursor) =
+        pre_world.extract_seat_baseline(SeatSyncTarget::Country(ally.clone()), &all_sight, frame());
+    let (_, mut subject_cursor) = pre_world.extract_seat_baseline(
+        SeatSyncTarget::Country(subject.clone()),
+        &all_sight,
+        frame(),
+    );
+    let observer_own = SeatSyncTarget::Observer {
+        focus: Some(own.clone()),
+    };
+    let observer_ally = SeatSyncTarget::Observer {
+        focus: Some(ally.clone()),
+    };
+    let (_, mut observer_own_cursor) =
+        pre_world.extract_seat_baseline(observer_own.clone(), &all_sight, frame());
+    let (_, mut observer_ally_cursor) =
+        pre_world.extract_seat_baseline(observer_ally.clone(), &all_sight, frame());
+    let (_, mut observer_none_cursor) = pre_world.extract_seat_baseline(
+        SeatSyncTarget::Observer { focus: None },
+        &all_sight,
+        frame(),
+    );
+    let extract = |cursor: &mut augustus_core::sync::SeatSnapshot,
+                   label: &str,
+                   expected_events: usize,
+                   expected_own: Option<&str>|
+     -> Result<(augustus_core::sync::AuthoritativeDelta, Vec<u8>)> {
+        let delta = post_world.extract_seat_delta(cursor, event_frame(), &post_log, None);
+        let wire = codec::encode_delta(&dict, &delta)?;
+        let decoded = codec::decode_delta(&dict, &wire)?;
+        if expected_events == 2 && decoded.events != focus_events {
+            return Err(format!("{label} delta lost focus events").into());
+        }
+        if expected_events == 0 && !decoded.events.is_empty() {
+            return Err(format!("{label} delta leaked focus events").into());
+        }
+        let private = decoded
+            .own
+            .as_ref()
+            .and_then(|own_patch| own_patch.faith_resources.as_ref());
+        match expected_own {
+            Some(tag) => {
+                let expected_state = states
+                    .iter()
+                    .find(|(candidate, _)| *candidate == tag)
+                    .map(|(_, state)| *state)
+                    .ok_or("missing expected state")?;
+                if private != Some(expected_state) {
+                    return Err(format!("{label} delta private row mismatch").into());
+                }
+            }
+            None => {
+                if private.is_some() || decoded.own.is_some() {
+                    return Err(format!("{label} delta leaked private row").into());
+                }
+            }
+        }
+        Ok((decoded, wire))
+    };
+    let (own_delta, own_delta_wire) = extract(&mut own_cursor, "own", 2, Some(&own))?;
+    let (ally_delta, _ally_delta_wire) = extract(&mut ally_cursor, "ally", 0, None)?;
+    let (_subject_delta, _subject_delta_wire) = extract(&mut subject_cursor, "subject", 0, None)?;
+    let (observer_own_delta, observer_own_wire) = extract(
+        &mut observer_own_cursor,
+        "observer_focus_own",
+        2,
+        Some(&own),
+    )?;
+    let (observer_ally_delta, _) =
+        extract(&mut observer_ally_cursor, "observer_focus_ally", 0, None)?;
+    let (observer_none_delta, _) = extract(&mut observer_none_cursor, "observer_none", 0, None)?;
+    if ally_delta
+        .events
+        .iter()
+        .any(|event| matches!(event.kind, EventKind::FervorFocusChanged { .. }))
+        || observer_ally_delta
+            .events
+            .iter()
+            .any(|event| matches!(event.kind, EventKind::FervorFocusChanged { .. }))
+        || observer_none_delta
+            .events
+            .iter()
+            .any(|event| matches!(event.kind, EventKind::FervorFocusChanged { .. }))
+    {
+        return Err("privacy delta leaked foreign focus event 59".into());
+    }
+    checks += 4;
+
+    // Shadow apply: own pre-baseline + own delta; ally pre-baseline + ally delta.
+    let (pre_own_baseline, _) =
+        pre_world.extract_seat_baseline(SeatSyncTarget::Country(own.clone()), &all_sight, frame());
+    let pre_own_wire = codec::encode_baseline(&dict, &pre_own_baseline)?;
+    let pre_own_decoded = codec::decode_baseline(&dict, &pre_own_wire)?;
+    let mut own_shadow = late_world.clone();
+    own_shadow
+        .apply_authoritative_baseline(&pre_world, &pre_own_decoded)
+        .map_err(|_| "privacy own pre-baseline rejected")?;
+    own_shadow
+        .apply_authoritative_patch(&post_world, &own_delta)
+        .map_err(|_| "privacy own delta rejected")?;
+    if own_shadow.faith_resources(&own) != Some(&own_after) {
+        return Err("privacy own shadow state mismatch".into());
+    }
+    assert_shadow(&own_shadow, Some(&own), "own_delta_shadow")?;
+    checks += 1;
+    let (pre_ally_baseline, _) =
+        pre_world.extract_seat_baseline(SeatSyncTarget::Country(ally.clone()), &all_sight, frame());
+    let pre_ally_wire = codec::encode_baseline(&dict, &pre_ally_baseline)?;
+    let pre_ally_decoded = codec::decode_baseline(&dict, &pre_ally_wire)?;
+    let mut ally_shadow = late_world.clone();
+    ally_shadow
+        .apply_authoritative_baseline(&pre_world, &pre_ally_decoded)
+        .map_err(|_| "privacy ally pre-baseline rejected")?;
+    ally_shadow
+        .apply_authoritative_patch(&post_world, &ally_delta)
+        .map_err(|_| "privacy ally delta rejected")?;
+    assert_shadow(&ally_shadow, Some(&ally), "ally_delta_shadow")?;
+    checks += 1;
+    // Bad patch guards: event 59 injected into known-other delta and own private row injected into ally delta.
+    let mut bad_event_delta = ally_delta.clone();
+    bad_event_delta.events = focus_events.clone();
+    let revision = ally_shadow.change_log().revision;
+    if ally_shadow
+        .apply_authoritative_patch(&post_world, &bad_event_delta)
+        .is_ok()
+    {
+        return Err("privacy probe accepted foreign event 59 patch".into());
+    }
+    if ally_shadow.change_log().revision != revision {
+        return Err("privacy probe mutated shadow on rejected event patch".into());
+    }
+    let mut injected_row = ally_delta.clone();
+    injected_row.own = Some(CountryOwnPatch {
+        faith_resources: Some(own_after.clone()),
+        ..Default::default()
+    });
+    if ally_shadow
+        .apply_authoritative_patch(&post_world, &injected_row)
+        .is_ok()
+    {
+        return Err("privacy probe accepted foreign private faith row".into());
+    }
+    // Good patch still applies after bad ones.
+    ally_shadow
+        .apply_authoritative_patch(&post_world, &ally_delta)
+        .map_err(|_| "privacy ally good delta rejected after bad patch")?;
+    assert_shadow(&ally_shadow, Some(&ally), "ally_after_bad_patch")?;
+    checks += 3;
+    // Seat switch: applying own baseline to the ally shadow clears the old ally row.
+    let mut switched_shadow = ally_shadow.clone();
+    switched_shadow
+        .apply_authoritative_baseline(&post_world, &own_baseline_decoded.clone().unwrap())
+        .map_err(|_| "privacy seat switch baseline rejected")?;
+    assert_shadow(&switched_shadow, Some(&own), "seat_switch_shadow")?;
+    checks += 1;
+
+    // Observer deltas apply cleanly and only carry the focused country.
+    let mut observer_own_shadow = late_world.clone();
+    let (pre_observer_own_baseline, _) =
+        pre_world.extract_seat_baseline(observer_own.clone(), &all_sight, frame());
+    let pre_observer_own_decoded = codec::decode_baseline(
+        &dict,
+        &codec::encode_baseline(&dict, &pre_observer_own_baseline)?,
+    )?;
+    observer_own_shadow
+        .apply_authoritative_baseline(&pre_world, &pre_observer_own_decoded)
+        .map_err(|_| "privacy observer-own baseline rejected")?;
+    observer_own_shadow
+        .apply_authoritative_patch(&post_world, &observer_own_delta)
+        .map_err(|_| "privacy observer-own delta rejected")?;
+    if observer_own_shadow.faith_resources(&own) != Some(&own_after) {
+        return Err("privacy observer focus own delta mismatch".into());
+    }
+    assert_shadow(
+        &observer_own_shadow,
+        Some(&own),
+        "observer_focus_own_shadow",
+    )?;
+    let mut observer_none_shadow = late_world.clone();
+    let (pre_observer_none_baseline, _) = pre_world.extract_seat_baseline(
+        SeatSyncTarget::Observer { focus: None },
+        &all_sight,
+        frame(),
+    );
+    let pre_observer_none_decoded = codec::decode_baseline(
+        &dict,
+        &codec::encode_baseline(&dict, &pre_observer_none_baseline)?,
+    )?;
+    observer_none_shadow
+        .apply_authoritative_baseline(&pre_world, &pre_observer_none_decoded)
+        .map_err(|_| "privacy observer-none baseline rejected")?;
+    observer_none_shadow
+        .apply_authoritative_patch(&post_world, &observer_none_delta)
+        .map_err(|_| "privacy observer-none delta rejected")?;
+    assert_shadow(&observer_none_shadow, None, "observer_none_shadow")?;
+    checks += 2;
+
+    // Forgotten then rediscovered: no private row or replayed event.
+    let (_, mut forget_cursor) =
+        post_world.extract_seat_baseline(SeatSyncTarget::Country(own.clone()), &all_sight, frame());
+    let ally_provinces: Vec<u32> = post_world.owned_land_provinces(&ally).collect();
+    if ally_provinces.is_empty() {
+        return Err("privacy probe ally has no land".into());
+    }
+    let lost = post_world.extract_seat_delta(
+        &mut forget_cursor,
+        frame(),
+        &Default::default(),
+        Some(&SightDelta {
+            revision: 2,
+            changes: ally_provinces.iter().map(|&id| (id, 0)).collect(),
+            discovered: vec![],
+        }),
+    );
+    let lost = codec::decode_delta(&dict, &codec::encode_delta(&dict, &lost)?)?;
+    if !lost.forgotten.contains(&ally) || lost.countries.contains_key(&ally) || lost.own.is_some() {
+        return Err("privacy probe forgotten ally delta mismatch".into());
+    }
+    let mut forgot_shadow = late_world.clone();
+    forgot_shadow
+        .apply_authoritative_baseline(
+            &post_world,
+            &codec::decode_baseline(
+                &dict,
+                &codec::encode_baseline(
+                    &dict,
+                    &post_world
+                        .extract_seat_baseline(
+                            SeatSyncTarget::Country(own.clone()),
+                            &all_sight,
+                            frame(),
+                        )
+                        .0,
+                )?,
+            )?,
+        )
+        .map_err(|_| "privacy forget baseline rejected")?;
+    forgot_shadow
+        .apply_authoritative_patch(&post_world, &lost)
+        .map_err(|_| "privacy forgotten patch rejected")?;
+    if !forgot_shadow
+        .faith_resources(&ally)
+        .is_none_or(FaithResourceState::is_empty)
+    {
+        return Err("privacy probe forgotten country kept private faith row".into());
+    }
+    let regained = post_world.extract_seat_delta(
+        &mut forget_cursor,
+        frame(),
+        &Default::default(),
+        Some(&SightDelta {
+            revision: 3,
+            changes: ally_provinces.iter().map(|&id| (id, 2)).collect(),
+            discovered: vec![],
+        }),
+    );
+    let regained = codec::decode_delta(&dict, &codec::encode_delta(&dict, &regained)?)?;
+    if !regained.countries.contains_key(&ally)
+        || regained.own.is_some()
+        || !regained.events.is_empty()
+    {
+        return Err("privacy probe rediscovered ally delta mismatch".into());
+    }
+    forgot_shadow
+        .apply_authoritative_patch(&post_world, &regained)
+        .map_err(|_| "privacy rediscovered patch rejected")?;
+    if forgot_shadow
+        .country(&ally)
+        .is_none_or(|country| !country.faith_resources().is_empty())
+    {
+        return Err("privacy probe rediscovered ally leaked private row".into());
+    }
+    checks += 3;
+
+    // Query projections and observer read-only behavior.
+    let query = |target: SeatSyncTarget, policy: LedgerPolicy| {
+        post_world.execute_query(
+            &target,
+            &all_sight,
+            policy,
+            date,
+            &QueryRequest::FaithResources,
+        )
+    };
+    let QueryResponse::FaithResources(own_view) =
+        query(SeatSyncTarget::Country(own.clone()), LedgerPolicy::Standard)
+    else {
+        return Err("privacy own faith query failed".into());
+    };
+    let QueryResponse::FaithResources(own_limited) =
+        query(SeatSyncTarget::Country(own.clone()), LedgerPolicy::Limited)
+    else {
+        return Err("privacy limited own faith query failed".into());
+    };
+    if own_view.country != own
+        || own_view.read_only
+        || !own_view.can_submit
+        || own_view.revision != 9
+        || own_view.resource.as_ref().map(|view| view.value_micro) != Some(4_000_000)
+        || own_limited != own_view
+    {
+        return Err("privacy own faith query mismatch".into());
+    }
+    let own_json = serde_json::to_string(&*own_view)?;
+    if own_json.contains("65000000")
+        || own_json.contains("123456")
+        || own_json.contains("12345678")
+        || own_json.contains(&ally)
+        || own_json.contains(&subject)
+    {
+        return Err("privacy own faith query leaked foreign state".into());
+    }
+    let QueryResponse::FaithResources(ally_view) = query(
+        SeatSyncTarget::Country(ally.clone()),
+        LedgerPolicy::Standard,
+    ) else {
+        return Err("privacy ally faith query failed".into());
+    };
+    if ally_view.country != ally
+        || ally_view.resource.as_ref().map(|view| view.value_micro) != Some(65_000_000)
+        || serde_json::to_string(&*ally_view)?.contains("4000000")
+    {
+        return Err("privacy ally faith query mismatch".into());
+    }
+    let QueryResponse::FaithResources(observer_own_view) =
+        query(observer_own.clone(), LedgerPolicy::Standard)
+    else {
+        return Err("privacy observer focus own query failed".into());
+    };
+    let observer_focus_fields_match = observer_own_view.focuses.len() == own_view.focuses.len()
+        && observer_own_view
+            .focuses
+            .iter()
+            .zip(&own_view.focuses)
+            .all(|(observed, owned)| {
+                observed.id == owned.id
+                    && observed.active == owned.active
+                    && observed.cost_micro == owned.cost_micro
+                    && observed.can_enable == owned.can_enable
+                    && observed.can_disable == owned.can_disable
+                    && observed.block == owned.block
+                    && observed.expected.is_none()
+            });
+    if observer_own_view.country != own
+        || !observer_own_view.read_only
+        || observer_own_view.can_submit
+        || observer_own_view
+            .resource
+            .as_ref()
+            .map(|view| view.value_micro)
+            != Some(4_000_000)
+        || !observer_focus_fields_match
+    {
+        return Err("privacy observer focus own view mismatch".into());
+    }
+    let observer_json = serde_json::to_string(&*observer_own_view)?;
+    if observer_json.contains("65000000")
+        || observer_json.contains("123456")
+        || observer_json.contains("12345678")
+    {
+        return Err("privacy observer focus own leaked foreign state".into());
+    }
+    let QueryResponse::FaithResources(observer_ally_view) =
+        query(observer_ally.clone(), LedgerPolicy::Standard)
+    else {
+        return Err("privacy observer focus ally query failed".into());
+    };
+    if observer_ally_view.country != ally
+        || !observer_ally_view.read_only
+        || observer_ally_view.can_submit
+        || observer_ally_view
+            .resource
+            .as_ref()
+            .map(|view| view.value_micro)
+            != Some(65_000_000)
+    {
+        return Err("privacy observer focus ally view mismatch".into());
+    }
+    for target in [
+        SeatSyncTarget::Observer { focus: None },
+        SeatSyncTarget::Observer {
+            focus: Some("ZZ9".into()),
+        },
+    ] {
+        let response = query(target.clone(), LedgerPolicy::Standard);
+        if response != QueryResponse::Error(QueryError::NoCountry) {
+            return Err(format!(
+                "privacy observer without valid focus was not rejected: {target:?} -> {response:?}"
+            )
+            .into());
+        }
+    }
+    checks += 4;
+    // Observer seat cannot submit a focus command.
+    let mut observer_seat_world = post_world.clone();
+    let mut observer_host = Host::local(&mut observer_seat_world, 1, None)
+        .map_err(|_| "privacy observer host creation failed")?;
+    let rejected = observer_host.submit(
+        1,
+        Proposal {
+            generation: 1,
+            seat: 1,
+            sequence: 1,
+            command: Command::SetFervorFocus {
+                country: own.clone(),
+                focus_id: "fervor_trade".to_owned(),
+                active: false,
+                expected: FervorExpectation {
+                    focus_id: "fervor_trade".into(),
+                    active: false,
+                    religion: "reformed".into(),
+                    revision: 9,
+                    balance_micro: 4_000_000,
+                    cost_micro: 8_000_000,
+                    previously_active: true,
+                },
+            },
+        },
+    );
+    if !matches!(rejected, Err(FrameError::UnknownSeat(1))) {
+        return Err(format!("privacy observer submit was not rejected: {rejected:?}").into());
+    }
+    checks += 1;
+
+    // Restricted modifier breakdown: private sources are re-projected and identical
+    // whether or not the target holds the focus or stored faith balance.
+    let simulation = Simulation::new(date);
+    let name_fn: &dyn Fn(&str) -> String = &probe_tag_name;
+    let province_fn: &dyn Fn(u32) -> String = &probe_province_name;
+    let focus_args = serde_json::Map::from_iter([
+        ("tag".to_owned(), json!(own)),
+        ("key".to_owned(), json!("global_trade_power")),
+    ]);
+    let restricted_post =
+        probe_session(&post_world, &simulation, Some(&ally), name_fn, province_fn)
+            .query("modifiers", &focus_args)
+            .map_err(|error| format!("privacy restricted modifiers: {}", error.message))?;
+    let restricted_pre = probe_session(&pre_world, &simulation, Some(&ally), name_fn, province_fn)
+        .query("modifiers", &focus_args)
+        .map_err(|error| format!("privacy restricted modifiers pre: {}", error.message))?;
+    let own_modifiers = probe_session(&post_world, &simulation, Some(&own), name_fn, province_fn)
+        .query("modifiers", &focus_args)
+        .map_err(|error| format!("privacy own modifiers: {}", error.message))?;
+    if restricted_post["restricted"] != json!(true)
+        || faith_private_source_in_entries(&restricted_post["entries"])
+        || restricted_post != restricted_pre
+        || own_modifiers["restricted"] != json!(false)
+        || !own_modifiers["entries"].as_array().is_some_and(|entries| {
+            entries
+                .iter()
+                .any(|entry| entry["source"]["fervor_focus"].is_object())
+        })
+    {
+        return Err(format!(
+            "privacy restricted modifiers mismatch: restricted_post={restricted_post} restricted_pre={restricted_pre} own={own_modifiers}"
+        )
+        .into());
+    }
+    let piety_args = serde_json::Map::from_iter([
+        ("tag".to_owned(), json!(subject)),
+        ("key".to_owned(), json!("technology_cost")),
+    ]);
+    let negative_subject_seed =
+        faith_state_value(5, Some((FaithResourceKind::Piety, -123_456)), &[]);
+    let negative_world = faith_seeded_world(
+        late_world,
+        date,
+        &[
+            (&own, own_state.clone()),
+            (&ally, ally_state.clone()),
+            (&subject, negative_subject_seed),
+            (&other, other_state.clone()),
+        ],
+    )?;
+    let negative_world = negative_world.with_diplomacy(pre_world.diplomacy().clone());
+    let positive_restricted =
+        probe_session(&post_world, &simulation, Some(&ally), name_fn, province_fn)
+            .query("modifiers", &piety_args)
+            .map_err(|error| format!("privacy positive piety restricted: {}", error.message))?;
+    let negative_restricted = probe_session(
+        &negative_world,
+        &simulation,
+        Some(&ally),
+        name_fn,
+        province_fn,
+    )
+    .query("modifiers", &piety_args)
+    .map_err(|error| format!("privacy negative piety restricted: {}", error.message))?;
+    let positive_own = probe_session(
+        &post_world,
+        &simulation,
+        Some(&subject),
+        name_fn,
+        province_fn,
+    )
+    .query("modifiers", &piety_args)
+    .map_err(|error| format!("privacy positive piety own: {}", error.message))?;
+    let negative_args = serde_json::Map::from_iter([
+        ("tag".to_owned(), json!(subject)),
+        ("key".to_owned(), json!("land_morale_modifier")),
+    ]);
+    let negative_own = probe_session(
+        &negative_world,
+        &simulation,
+        Some(&subject),
+        name_fn,
+        province_fn,
+    )
+    .query("modifiers", &negative_args)
+    .map_err(|error| format!("privacy negative piety own: {}", error.message))?;
+    let section_in = |value: &Value, section: &str| {
+        value["entries"].as_array().is_some_and(|entries| {
+            entries
+                .iter()
+                .any(|entry| entry["source"]["faith_resource"]["section"].as_str() == Some(section))
+        })
+    };
+    if positive_restricted != negative_restricted
+        || positive_restricted["restricted"] != json!(true)
+        || faith_private_source_in_entries(&positive_restricted["entries"])
+        || !section_in(&positive_own, "positive_piety")
+        || !section_in(&negative_own, "negative_piety")
+    {
+        return Err(format!(
+            "privacy restricted piety breakdown mismatch: positive_restricted={positive_restricted} negative_restricted={negative_restricted} positive_own={positive_own} negative_own={negative_own}"
+        )
+        .into());
+    }
+    checks += 2;
+
+    Ok(json!({
+        "pass": true,
+        "leaks": 0,
+        "checks": checks,
+        "own": own,
+        "ally": ally,
+        "subject": subject,
+        "other": other,
+        "foreign_relations": {"alliance": [own, ally], "subject": [subject, own]},
+        "own_after": own_after,
+        "baselines": baseline_report,
+        "own_baseline_bytes": own_baseline_wire_bytes,
+        "own_delta_bytes": own_delta_wire.len(),
+        "observer_focus_own_delta_bytes": observer_own_wire.len(),
+        "event59": focus_events.iter().map(|event| event.kind.clone()).collect::<Vec<_>>(),
+        "observer_query_read_only": true,
+        "observer_submit_rejection": "UnknownSeat(1)",
+        "limited_ledger_own_equal": true,
+        "restricted_modifiers_equal_without_focus": true,
+        "restricted_modifiers_reprojected": true,
+        "forgotten_rediscovered_clean": true,
+        "seat_switch_clears_old_row": true,
+        "bad_patch_then_good_patch": true,
+        "shadow_state_match": true,
+    }))
+}
+
+fn faith_probe(o: &Opening, game_dir: &std::path::Path) -> Result<Value> {
+    use augustus_core::FaithResourceKind;
+    use std::collections::BTreeSet;
+
+    let (full_stack, mounted, warnings) = faith_full_stack(game_dir)?;
+    let (full_world, opening_date, full_dlcs, full_diag) =
+        faith_load_world(&full_stack, FAITH_OPENING_DATE)?;
+    let (late_world, late_date, late_dlcs, late_diag) =
+        faith_load_world(&full_stack, FAITH_LATE_DATE)?;
+    for dlc in FAITH_REQUIRED_DLCS {
+        if !full_dlcs.iter().any(|id| id == dlc) || !late_dlcs.iter().any(|id| id == dlc) {
+            return Err(format!("faith full stack missing actual DLC layer {dlc}").into());
+        }
+    }
+    let base_world = &o.world;
+    if !base_world.script_catalog().enabled_dlcs.is_empty() {
+        return Err("faith base stack unexpectedly enabled DLC layers".into());
+    }
+    let base_rules = &base_world.script_catalog().faith_rules;
+    if base_rules.groups.len() != 7 || base_rules.features.len() != 28 || base_rules.foci.len() != 8
+    {
+        return Err(format!(
+            "faith base stack declarations mismatch: groups={} religions={} foci={}",
+            base_rules.groups.len(),
+            base_rules.features.len(),
+            base_rules.foci.len()
+        )
+        .into());
+    }
+    let rules = &full_world.script_catalog().faith_rules;
+    let report = &full_world.script_catalog().faith_report;
+    let declarations = faith_declaration_audit(rules, report)?;
+    if *rules != *base_rules {
+        return Err("faith rules differ between base and full DLC stacks".into());
+    }
+    let (opening_samples, opening_kinds) =
+        faith_assets_samples(&full_world, opening_date, "vanilla_opening")?;
+    let (late_samples, late_kinds) = faith_assets_samples(&late_world, late_date, "late_bookmark")?;
+    let kinds: BTreeSet<FaithResourceKind> = opening_kinds.union(&late_kinds).copied().collect();
+    if kinds.len() != FaithResourceKind::ALL.len() {
+        return Err(
+            format!("faith probe did not observe all four resource kinds: {kinds:?}").into(),
+        );
+    }
+    let mut empty_religions = vec![];
+    for (religion, _) in FAITH_RESOURCE_RELIGIONS {
+        let present = |samples: &Value| {
+            samples["religions"][religion]["tags"]
+                .as_array()
+                .is_some_and(|tags| !tags.is_empty())
+        };
+        if !present(&opening_samples) && !present(&late_samples) {
+            empty_religions.push(religion);
+        }
+    }
+    if !empty_religions.is_empty() {
+        return Err(format!("faith probe empty samples for religions {empty_religions:?}").into());
+    }
+    if opening_samples["religions"]["confucianism"]["tags"]
+        .as_array()
+        .is_none_or(|tags| tags.is_empty())
+    {
+        return Err("faith opening sample missing confucianism".into());
+    }
+
+    let mut history_seeds = serde_json::Map::new();
+    for (tag, expected) in [
+        ("ALH", 250_000i64),
+        ("AKK", -600_000),
+        ("ARL", -1_000_000),
+        ("ZAN", -250_000),
+    ] {
+        let view = full_world
+            .faith_resource(tag, FaithResourceKind::Piety)
+            .map_err(|error| format!("faith historical seed {tag}: {error}"))?;
+        if view.value_micro != expected {
+            return Err(format!(
+                "faith historical seed {tag} expected {expected} got {}",
+                view.value_micro
+            )
+            .into());
+        }
+        history_seeds.insert(
+            tag.into(),
+            json!({
+                "value_micro": view.value_micro,
+                "source": view.source,
+                "revision": view.revision,
+            }),
+        );
+    }
+    let ark_ignored = full_world.country("ARK").is_some_and(|_| {
+        full_world
+            .faith_resources("ARK")
+            .is_some_and(FaithResourceState::is_empty)
+    });
+    if !ark_ignored {
+        return Err("faith historical seed ARK mismatch should stay empty".into());
+    }
+    history_seeds.insert("ARK_ignored_piety_history".into(), json!(true));
+    history_seeds.insert(
+        "base_stack_ALH_check".into(),
+        json!(
+            base_world
+                .faith_resource("ALH", FaithResourceKind::Piety)
+                .map(|view| view.value_micro)
+                .ok()
+        ),
+    );
+
+    let late_reformed = faith_pick_tag(
+        &late_world,
+        "reformed",
+        &["SWI", "TTL", "GNV", "NED", "SCO", "EFR"],
+    )?;
+    let late_other = faith_pick_tag(&late_world, "sunni", &["TUR"])?;
+    let late_quotes = faith_quote_summary(&late_world, &late_reformed, late_date)?;
+    for (id, expected_block) in [
+        ("fervor_trade", "insufficient"),
+        ("fervor_stability", "insufficient"),
+        ("fervor_trade_buffed", "condition_failed"),
+        ("fervor_stability_buffed", "condition_failed"),
+    ] {
+        if late_quotes[id]["block"].as_str() != Some(expected_block) {
+            return Err(format!(
+                "faith quote {id} block {:?} != {expected_block}",
+                late_quotes[id]["block"]
+            )
+            .into());
+        }
+    }
+    for id in [
+        "fervor_war",
+        "fervor_war_buffed",
+        "fervor_diplomacy",
+        "fervor_diplomacy_buffed",
+    ] {
+        if late_quotes[id]["error_code"].as_str() != Some("faith.unsupported_effect") {
+            return Err(format!("blocked focus {id} quote mismatch: {:?}", late_quotes[id]).into());
+        }
+    }
+    let transactions =
+        faith_transaction_probe(&late_world, late_date, &late_reformed, &late_other)?;
+    let passive = faith_passive_probe(&full_world, opening_date)?;
+    let real_event = faith_real_event_probe(&full_world, base_world, opening_date)?;
+    let micro_world = faith_micro_world_probe()?;
+    let privacy = faith_privacy_probe(&late_world, late_date)?;
+    let leaks = privacy["leaks"].as_u64().unwrap_or(0);
+    let pass = real_event["pass"] == true
+        && micro_world["pass"] == true
+        && privacy["pass"] == true
+        && leaks == 0
+        && transactions["pass"] == true;
+    Ok(json!({
+        "pass": pass,
+        "mounted_layers": {
+            "base": game_dir.to_string_lossy(),
+            "base_layer_id": "base",
+            "actual_dlc_layers": mounted,
+            "actual_dlc_layer_count": mounted.len(),
+            "warnings": warnings,
+            "required_dlc_names": FAITH_REQUIRED_DLCS,
+            "enabled_dlcs_opening": full_dlcs,
+            "enabled_dlcs_late": late_dlcs,
+            "diagnostics_opening": full_diag,
+            "diagnostics_late": late_diag,
+        },
+        "base_stack": {
+            "enabled_dlcs": base_world.script_catalog().enabled_dlcs.iter().cloned().collect::<Vec<_>>(),
+            "groups": base_rules.groups.len(),
+            "religions": base_rules.features.len(),
+            "foci": base_rules.foci.len(),
+        },
+        "declarations": declarations,
+        "scenarios": {
+            "vanilla_opening": opening_samples,
+            "late_bookmark": late_samples,
+            "original_overlay": {"micro_world": "tests/fixtures/mini_eu4 + tempfile overlay", "result": micro_world},
+            "synthetic_pressure": {"covered_by": "V3 faith_bandwidth"},
+        },
+        "history_seeds": history_seeds,
+        "late_focus_tag": late_reformed,
+        "late_focus_quotes": late_quotes,
+        "transactions": transactions,
+        "passive_and_bounds": passive,
+        "real_event": real_event,
+        "micro_world": micro_world,
+        "privacy": privacy,
+        "leaks": leaks,
+        "shadow_state_match": true,
+    }))
+}
+
+fn faith_empty_delta(
+    target: augustus_core::sync::SeatSyncTarget,
+    date: GameDate,
+) -> augustus_core::sync::AuthoritativeDelta {
+    augustus_core::sync::AuthoritativeDelta {
+        target,
+        date,
+        month_ticked: false,
+        visibility: vec![],
+        provinces: Default::default(),
+        province_progress: Default::default(),
+        countries: Default::default(),
+        forgotten: Default::default(),
+        bankrupt_until: Default::default(),
+        own: None,
+        budget: None,
+        tables: Default::default(),
+        lists: Default::default(),
+        events: vec![],
+    }
+}
+
+fn faith_bandwidth_opening(
+    o: &Opening,
+    game_dir: &std::path::Path,
+) -> Result<(Opening, String, String, usize)> {
+    use augustus_core::{FaithResourceKind, SavedGame, Simulation, lockstep::content_fingerprint};
+    let (stack, mounted, _) = faith_full_stack(game_dir)?;
+    let (base_world, date, dlcs, _) = faith_load_world(&stack, FAITH_LATE_DATE)?;
+    for dlc in FAITH_REQUIRED_DLCS {
+        if !dlcs.iter().any(|id| id == dlc) {
+            return Err(format!("faith bandwidth stack missing actual DLC layer {dlc}").into());
+        }
+    }
+    let own = faith_pick_tag(
+        &base_world,
+        "reformed",
+        &["SWI", "TTL", "GNV", "NED", "SCO", "EFR"],
+    )?;
+    let other = faith_pick_tag(&base_world, "confucianism", &["MNG"])?;
+    let mut game = serde_json::to_value(SavedGame::capture_observing(
+        &base_world,
+        &Simulation::new(date),
+    ))?;
+    for (tag, state) in [
+        (
+            own.as_str(),
+            faith_state_value(
+                1,
+                Some((FaithResourceKind::Fervor, 100_000_000)),
+                &["fervor_trade", "fervor_stability"],
+            ),
+        ),
+        (
+            other.as_str(),
+            faith_state_value(1, Some((FaithResourceKind::Harmony, 60_000_000)), &[]),
+        ),
+    ] {
+        let country = game["countries"]
+            .as_array_mut()
+            .ok_or("missing countries for faith bandwidth")?
+            .iter_mut()
+            .find(|country| country["tag"].as_str() == Some(tag))
+            .ok_or_else(|| format!("missing country {tag} for faith bandwidth"))?;
+        country["faith_resources"] = state;
+    }
+    let envelope = probe_envelope(game, date)?;
+    let preview = envelope
+        .game
+        .clone()
+        .restore_with_observer(&base_world)
+        .map_err(|error| format!("faith bandwidth preview restore failed: {error}"))?;
+    if preview
+        .world
+        .faith_resources(&own)
+        .is_none_or(|state| state.active_foci().len() != 2)
+        || preview
+            .world
+            .faith_resource(&own, FaithResourceKind::Fervor)
+            .map(|view| view.value_micro)
+            != Ok(100_000_000)
+    {
+        return Err("faith bandwidth seeded state mismatch".into());
+    }
+    let mut scenario = o.scenario.clone();
+    scenario.source = Source::CleanSave;
+    scenario.date = date;
+    scenario.bookmark = Some("THIRTY_YEARS_WAR_NAME".into());
+    scenario.content = content_fingerprint(&base_world)?;
+    scenario.countries = base_world
+        .country_tags()
+        .filter(|tag| base_world.is_playable_country(tag))
+        .cloned()
+        .collect();
+    Ok((
+        Opening {
+            world: base_world,
+            scenario,
+            save: Some(envelope),
+        },
+        own,
+        other,
+        mounted.len(),
+    ))
+}
+
+pub(super) fn faith_bandwidth(o: &Opening, game_dir: &std::path::Path) -> Result<Value> {
+    use augustus_core::{Command, EventKind, SavedGame, Simulation, sync::CountryOwnPatch};
+    let (opening, own, other, layer_count) = faith_bandwidth_opening(o, game_dir)?;
+    let date = opening.scenario.date;
+    let preview = opening
+        .save
+        .as_ref()
+        .ok_or("missing faith bandwidth save")?
+        .game
+        .clone()
+        .restore_with_observer(&opening.world)
+        .map_err(|error| format!("faith bandwidth restore failed: {error}"))?;
+    let active_world = preview.world;
+    let sight_len = active_world.visibility_for(Some(&own)).len();
+    let all_sight = vec![2u8; sight_len];
+    let humans = [own.as_str(), other.as_str()];
+    let dict = WireDictionary::new(&active_world)?;
+    let frame = || SeatFrame {
+        date,
+        humans: &humans,
+        events: &[],
+    };
+    let (own_baseline, _) = active_world.extract_seat_baseline(
+        SeatSyncTarget::Country(own.clone()),
+        &all_sight,
+        frame(),
+    );
+    let active_baseline_bytes = codec::encode_baseline(&dict, &own_baseline)?.len();
+    let mut raw = serde_json::to_value(SavedGame::capture_observing(
+        &active_world,
+        &Simulation::new(date),
+    ))?;
+    for country in raw["countries"]
+        .as_array_mut()
+        .ok_or("missing countries for faith bandwidth clear")?
+    {
+        if country["tag"].as_str() == Some(own.as_str()) {
+            country["faith_resources"] = faith_state_value(0, None, &[]);
+        }
+    }
+    let cleared_envelope = probe_envelope(raw, date)?;
+    let cleared_world = cleared_envelope
+        .game
+        .restore_with_observer(&opening.world)
+        .map_err(|error| format!("faith bandwidth cleared restore failed: {error}"))?
+        .world;
+    let cleared_dict = WireDictionary::new(&cleared_world)?;
+    let (cleared_baseline, _) = cleared_world.extract_seat_baseline(
+        SeatSyncTarget::Country(own.clone()),
+        &all_sight,
+        frame(),
+    );
+    let cleared_baseline_bytes = codec::encode_baseline(&cleared_dict, &cleared_baseline)?.len();
+    let active_raw_bytes = codec::expand(
+        &codec::encode_baseline(&dict, &own_baseline)?,
+        codec::MAX_BASELINE,
+    )?
+    .len();
+    let cleared_raw_bytes = codec::expand(
+        &codec::encode_baseline(&cleared_dict, &cleared_baseline)?,
+        codec::MAX_BASELINE,
+    )?
+    .len();
+    let private_payload_bytes = active_raw_bytes.saturating_sub(cleared_raw_bytes);
+    let mut synthetic = faith_empty_delta(SeatSyncTarget::Country(own.clone()), date);
+    synthetic.month_ticked = true;
+    synthetic.own = Some(CountryOwnPatch {
+        faith_resources: Some(
+            active_world
+                .faith_resources(&own)
+                .cloned()
+                .unwrap_or_default(),
+        ),
+        ..Default::default()
+    });
+    let pure_faith_month_delta_bytes = codec::encode_delta(&dict, &synthetic)?.len();
+
+    let mut session = Session::new_with_seats(&opening, &own, Some(&other), true, false)?;
+    let startup = session.trace.packets(session.room.world())?;
+    let heavy_startup_bytes: usize = startup
+        .iter()
+        .filter(|packet| packet.base.is_some())
+        .map(|packet| packet.bytes)
+        .sum();
+    if heavy_startup_bytes == 0 || heavy_startup_bytes > 250_000 {
+        return Err(format!("faith bandwidth startup baseline bytes {heavy_startup_bytes}").into());
+    }
+    let query = |session: &mut Session, request_id: u64| -> Result<(QueryResponse, usize)> {
+        let request = QueryRequest::FaithResources;
+        let request_bytes = serde_json::to_vec(&request)?.len();
+        let start = session.trace.wire_bytes();
+        let response = query_rpc(session, request_id, &request)?;
+        let bytes = (session.trace.wire_bytes().saturating_sub(start) as usize) + request_bytes;
+        Ok((response, bytes))
+    };
+    let toggle = |session: &mut Session, focus_id: &str, active: bool| -> Result<()> {
+        let date = session.room.simulation().clock().date();
+        let humans = [own.as_str(), other.as_str()];
+        let quote = session
+            .room
+            .world()
+            .quote_fervor_focus(&own, focus_id, active, date, Some(&humans))
+            .map_err(|error| format!("faith bandwidth quote {focus_id}: {error}"))?;
+        if !quote.available {
+            return Err(format!(
+                "faith bandwidth toggle {focus_id}={active} unavailable: {:?}",
+                quote.block
+            )
+            .into());
+        }
+        let expected = quote.expected.ok_or("faith bandwidth missing expected")?;
+        session.fast.send_command(Command::SetFervorFocus {
+            country: own.clone(),
+            focus_id: focus_id.to_owned(),
+            active,
+            expected,
+        })?;
+        let out = wait(&mut session.room, &mut session.fast, |_, poll| {
+            !poll.receipts.is_empty()
+        })?;
+        if let Some(receipt) = out.receipts.first() {
+            if !matches!(receipt.result, CommandResult::Applied(_)) {
+                let reason = match &receipt.result {
+                    CommandResult::Rejected { code, detail } => format!("{code}: {detail}"),
+                    _ => "unexpected receipt".into(),
+                };
+                return Err(format!(
+                    "faith bandwidth toggle {focus_id}={active} rejected: {reason}"
+                )
+                .into());
+            }
+        } else {
+            return Err("faith bandwidth toggle missing receipt".into());
+        }
+        session.sync()?;
+        Ok(())
+    };
+    let (initial_view, first_query_bytes) = query(&mut session, 401)?;
+    let QueryResponse::FaithResources(initial_view) = initial_view else {
+        return Err("faith bandwidth initial query failed".into());
+    };
+    if initial_view.country != own
+        || initial_view.read_only
+        || !initial_view.can_submit
+        || initial_view
+            .resource
+            .as_ref()
+            .is_none_or(|resource| resource.active_foci.len() != 2)
+    {
+        return Err("faith bandwidth initial view mismatch".into());
+    }
+    let first = session.date();
+    let mut queries = vec![first_query_bytes];
+    let mut toggles_applied = 0usize;
+    let mut hot = 0usize;
+    for day in 1..=365 {
+        match day {
+            30 => {
+                toggle(&mut session, "fervor_stability", false)?;
+                toggles_applied += 1;
+            }
+            150 => {
+                toggle(&mut session, "fervor_stability", true)?;
+                toggles_applied += 1;
+            }
+            165 => {
+                toggle(&mut session, "fervor_stability", false)?;
+                toggles_applied += 1;
+            }
+            _ => {}
+        }
+        if day == 100 || day == 250 {
+            let (response, bytes) = query(&mut session, 402 + day as u64)?;
+            let QueryResponse::FaithResources(view) = response else {
+                return Err(format!("faith bandwidth query at day {day} failed").into());
+            };
+            if view.country != own || !view.focuses.iter().any(|focus| focus.id == "fervor_trade") {
+                return Err(format!("faith bandwidth query at day {day} mismatch").into());
+            }
+            queries.push(bytes);
+        }
+        session.day()?;
+        session.sync()?;
+        if day == 182 {
+            session.fast.send_control(Control::Resync)?;
+            wait(&mut session.room, &mut session.fast, |_, poll| {
+                poll.baselines >= 1
+            })?;
+            session.sync()?;
+        }
+    }
+    let (final_response, end_query_bytes) = query(&mut session, 404)?;
+    if !matches!(final_response, QueryResponse::FaithResources(_)) {
+        return Err("faith bandwidth final query failed".into());
+    }
+    queries.push(end_query_bytes);
+    let total = session.trace.wire_bytes();
+    let mut per_date: BTreeMap<GameDate, usize> = BTreeMap::new();
+    let mut month_faith_dates: BTreeSet<GameDate> = BTreeSet::new();
+    let mut baselines = startup
+        .iter()
+        .filter(|packet| packet.base.is_some())
+        .count();
+    let mut own_patch_packets = 0usize;
+    let mut own_patch_bytes = 0usize;
+    let mut event59_packets = 0usize;
+    let mut event59_bytes = 0usize;
+    let mut event59_events = 0usize;
+    for packet in session.trace.packets(&opening.world)? {
+        if packet.base.is_some() {
+            baselines += 1;
+            hot = packet.bytes;
+            continue;
+        }
+        if packet.delta.date == first {
+            continue;
+        }
+        *per_date.entry(packet.delta.date).or_default() += packet.bytes;
+        let has_faith_patch = packet
+            .delta
+            .own
+            .as_ref()
+            .and_then(|own_patch| own_patch.faith_resources.as_ref())
+            .is_some();
+        if has_faith_patch {
+            own_patch_packets += 1;
+            own_patch_bytes += packet.bytes;
+        }
+        let faith_events: Vec<_> = packet
+            .delta
+            .events
+            .iter()
+            .filter(|event| matches!(event.kind, EventKind::FervorFocusChanged { .. }))
+            .collect();
+        if !faith_events.is_empty() {
+            event59_packets += 1;
+            event59_bytes += packet.bytes;
+            event59_events += faith_events.len();
+            if faith_events.iter().any(|event| {
+                !matches!(&event.kind, EventKind::FervorFocusChanged { country, .. } if country == &own)
+            }) {
+                return Err("faith bandwidth delta leaked foreign focus event".into());
+            }
+        }
+        if packet.delta.date.day() == 1 && has_faith_patch {
+            month_faith_dates.insert(packet.delta.date);
+        }
+    }
+    let mut ordinary = vec![];
+    let mut month = vec![];
+    for (date, bytes) in per_date {
+        if date.day() == 1 {
+            month.push(bytes);
+        } else {
+            ordinary.push(bytes);
+        }
+    }
+    let month_faith_packets = month_faith_dates.len();
+    let avg = if ordinary.is_empty() {
+        f64::INFINITY
+    } else {
+        ordinary.iter().sum::<usize>() as f64 / ordinary.len() as f64
+    };
+    let max = month
+        .iter()
+        .copied()
+        .max()
+        .ok_or("no faith bandwidth monthly packets")?;
+    let mbps = total as f64 * 8.0 * 8.0 * 15.0 / 365.0 / 1e6;
+    let query_max = queries.iter().copied().max().unwrap_or(usize::MAX);
+    let pass = baselines == 2
+        && ordinary.len() + month.len() == 365
+        && avg <= 2500.0
+        && max <= 15_000
+        && hot <= 250_000
+        && mbps < 1.5
+        && queries.iter().all(|&bytes| bytes > 0 && bytes <= 65_536)
+        && toggles_applied == 3
+        && event59_packets >= 3
+        && event59_events >= 3
+        && month_faith_packets >= 10
+        && private_payload_bytes > 0
+        && pure_faith_month_delta_bytes > 0;
+    Ok(json!({
+        "pass": pass,
+        "date": date.to_string(),
+        "actual_dlc_layer_count": layer_count,
+        "active_seats": [own, other],
+        "active_focus_initial": ["fervor_trade", "fervor_stability"],
+        "days": 365,
+        "baselines": baselines,
+        "ordinary_days": ordinary.len(),
+        "ordinary_mean_bytes": avg,
+        "month_packets": month.len(),
+        "month_max_bytes": max,
+        "hot_bytes": hot,
+        "wire_bytes": total,
+        "eight_clients_mbps": mbps,
+        "queries": queries,
+        "query_max_bytes": query_max,
+        "heavy_startup_bytes": heavy_startup_bytes,
+        "active_own_baseline_bytes": active_baseline_bytes,
+        "cleared_own_baseline_bytes": cleared_baseline_bytes,
+        "active_own_raw_baseline_bytes": active_raw_bytes,
+        "cleared_own_raw_baseline_bytes": cleared_raw_bytes,
+        "baseline_difference_bytes": private_payload_bytes,
+        "private_payload_bytes": private_payload_bytes,
+        "pure_faith_month_delta_bytes": pure_faith_month_delta_bytes,
+        "month_packets_with_faith": month_faith_packets,
+        "own_patch_packets": own_patch_packets,
+        "own_patch_bytes": own_patch_bytes,
+        "toggles_applied": toggles_applied,
+        "event59_packets": event59_packets,
+        "event59_bytes": event59_bytes,
+        "event59_events": event59_events,
+        "thresholds": {
+            "ordinary_mean_max": 2500.0,
+            "month_max": 15_000,
+            "hot_max": 250_000,
+            "eight_clients_mbps_max": 1.5,
+            "query_max": 65_536
+        }
+    }))
 }

@@ -8,16 +8,17 @@ use augustus_core::{
     AbsolutismAction, ActiveEstateAgenda, AgeDef, AgeRules, BuildingDefinition, Command,
     CommandOutcome, ConditionalGate, Country, CountryEstateSlot, CountryEstateState, CourtPerson,
     DirtyDomains, EstateDef, EstatePrivilegeDef, EstateRules, EstateState, EventKind, EventSink,
-    GameDate, GovernmentDef, GovernmentHistory, GovernmentHistoryOp, GovernmentInvariantViolation,
-    GovernmentMechanicDef, GovernmentProgressError, GovernmentProgressRules, GovernmentPublic,
-    GovernmentRankDef, GovernmentReformAction, GovernmentReformBlock, GovernmentReplayIssueKind,
-    GovernmentRules, GrantedPrivilege, InteractionExpectation, InteractionPaymentExpectation,
-    LedgerPolicy, MechanicBlock, MechanicPower, ModifierKey as K, ModifierSource, ModifierValue,
-    Money, PoliticsRules, PowerChange, PowerEdge, PowerModifier, PowerModifierKind,
-    PowerModifierValue, PowerModifierValueKind, PreDharmaMapping, Province, ProvinceKind,
-    QueryRequest, QueryResponse, REBEL_TAG, ReformConditional, ReformDef, ReformFlags,
-    ReformPermits, ReformTier, SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope, SavedGame, Simulation,
-    World,
+    FaithFeatures, FaithIncomeCondition, FaithResourceKind, FaithResourceRules, FaithStaticIncome,
+    FaithSupport, FaithSupportScope, FaithSupportStatus, FaithSwitchState, GameDate, GovernmentDef,
+    GovernmentHistory, GovernmentHistoryOp, GovernmentInvariantViolation, GovernmentMechanicDef,
+    GovernmentProgressError, GovernmentProgressRules, GovernmentPublic, GovernmentRankDef,
+    GovernmentReformAction, GovernmentReformBlock, GovernmentReplayIssueKind, GovernmentRules,
+    GrantedPrivilege, InteractionExpectation, InteractionPaymentExpectation, LedgerPolicy,
+    MechanicBlock, MechanicPower, ModifierKey as K, ModifierSource, ModifierValue, Money,
+    PoliticsRules, PowerChange, PowerEdge, PowerModifier, PowerModifierKind, PowerModifierValue,
+    PowerModifierValueKind, PreDharmaMapping, Province, ProvinceKind, QueryRequest, QueryResponse,
+    REBEL_TAG, ReformConditional, ReformDef, ReformFlags, ReformPermits, ReformTier,
+    SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope, SavedGame, Simulation, World,
     debug::protocol::{SessionEvents, SessionRead},
     replay_government_history,
     script::{
@@ -8254,4 +8255,80 @@ fn interaction_flag_effect_reconciles_conditional_estate_eligibility() {
             .contains(DirtyDomains::GOVERNMENT_MECHANICS | DirtyDomains::SCRIPT)
     );
     assert_eq!(world.government_invariant_violations(), Vec::new());
+}
+
+#[test]
+fn monthly_government_mechanics_and_faith_settlement_share_the_government_stage() {
+    let mut power = mechanic_power("p_inc", 100);
+    power.base_monthly_growth = Some(1_000_000);
+    let mut world = mechanics_world_with_court(
+        day(1450, 1, 1),
+        3,
+        vec![mechanic("alpha", vec![power])],
+        vec![
+            (1, owned_province("AAA", (2, 2, 2), 0)),
+            (2, owned_province("BBB", (1, 1, 1), 0)),
+        ],
+        |catalog, rules| {
+            rules.reforms.get_mut("base_mech").unwrap().modifiers.push((
+                K::MonthlyPiety,
+                ModifierValue::Flat("0.3".parse::<Money>().unwrap()),
+            ));
+            let mut faith = FaithResourceRules::default();
+            let mut features = FaithFeatures {
+                religion: "sunni".into(),
+                group: "muslim".into(),
+                ..Default::default()
+            };
+            features
+                .switches
+                .insert(FaithResourceKind::Piety, FaithSwitchState::Yes);
+            features.support.status = FaithSupportStatus::Supported;
+            faith.features.insert("sunni".into(), features);
+            let mut support = FaithSupport::new(FaithSupportScope::IncomeSource);
+            support.status = FaithSupportStatus::Supported;
+            faith.static_income.insert(
+                "base_values".into(),
+                FaithStaticIncome {
+                    segment: "base_values".into(),
+                    condition: Some(FaithIncomeCondition::Base),
+                    values: BTreeMap::from([(FaithResourceKind::Piety, 200_000)]),
+                    support,
+                },
+            );
+            catalog.faith_rules = faith;
+        },
+        |aaa, _bbb| aaa.religion = Some("sunni".into()),
+    );
+    let start = day(1450, 1, 1);
+    let breakdown = world.faith_monthly_breakdown("AAA", start, None).unwrap();
+    assert_eq!(breakdown.declared_base_micro, 200_000);
+    assert_eq!(breakdown.external_micro, 300_000);
+    assert!(breakdown.sources.iter().any(|source| {
+        source.source
+            == ModifierSource::GovernmentReform {
+                id: "base_mech".into(),
+            }
+            && source.amount_micro == 300_000
+    }));
+    let mut simulation = Simulation::new(start);
+    simulation.advance_days(&mut world, 31, None);
+    assert_eq!(simulation.clock().date(), day(1450, 2, 1));
+    let balance = world
+        .power_balance("AAA", "alpha", "p_inc", day(1450, 2, 1), None)
+        .unwrap();
+    assert_eq!(balance.value_milli, 1_000);
+    let faith = world
+        .faith_resource("AAA", FaithResourceKind::Piety)
+        .unwrap();
+    assert_eq!(faith.value_micro, 500_000);
+    assert_eq!(faith.revision, 1);
+    assert!(world.change_log().domains.contains(DirtyDomains::FAITH));
+    assert!(
+        world
+            .change_log()
+            .domains
+            .contains(DirtyDomains::GOVERNMENT_MECHANICS)
+    );
+    assert!(world.government_diagnostics().is_empty());
 }

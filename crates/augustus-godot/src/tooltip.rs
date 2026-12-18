@@ -183,6 +183,8 @@ impl<'a> Text<'a> {
                 ModifierSource::WarStatus => ("IS_ATWAR".into(), String::new()),
                 ModifierSource::GovernmentRank { rank } => ("GOV_RANK".into(), format!(" {rank}")),
                 ModifierSource::GovernmentPower { power_id, .. } => (power_id, String::new()),
+                ModifierSource::FaithResource { section, .. } => (section, String::new()),
+                ModifierSource::FervorFocus { focus_id } => (focus_id, String::new()),
             };
             let source = (self.loc)(&source)
                 .or_else(|| PROJECT_ENGLISH.raw(&source))
