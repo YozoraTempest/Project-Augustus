@@ -4,7 +4,7 @@
 
 use crate::{
     CountryFinances, CountryMilitary, FaithResourceState, GameDate, GovernmentMechanicState,
-    GovernmentPublic, ManpowerPool, MonarchPowerPool,
+    GovernmentPublic, ManpowerPool, MonarchPowerPool, PolicyState,
 };
 use serde::{Deserialize, Serialize};
 
@@ -104,6 +104,8 @@ pub struct Country {
     pub(crate) government_mechanics: GovernmentMechanicState,
     /// 信仰资源的私有余额、活跃焦点与修订号；只属于本国。
     pub(crate) faith_resources: FaithResourceState,
+    /// 国家政策的私有启用集合与修订号；只属于本国。
+    pub(crate) policies: PolicyState,
 }
 
 fn present_government<'de, D>(deserializer: D) -> Result<Option<GovernmentPublic>, D::Error>
@@ -164,6 +166,7 @@ impl Country {
             reform_progress_milli: 0,
             government_mechanics: GovernmentMechanicState::default(),
             faith_resources: FaithResourceState::default(),
+            policies: PolicyState::default(),
         }
     }
 
@@ -190,6 +193,11 @@ impl Country {
     /// 只读查看本国信仰资源私有状态。
     pub fn faith_resources(&self) -> &FaithResourceState {
         &self.faith_resources
+    }
+
+    /// 只读查看本国政策私有状态。
+    pub fn policies(&self) -> &PolicyState {
+        &self.policies
     }
 }
 

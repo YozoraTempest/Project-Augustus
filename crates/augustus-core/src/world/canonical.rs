@@ -760,13 +760,27 @@ fn policy_disabled_semantics(def: &crate::PolicyDisabledDef) -> PolicyDisabledSe
 }
 
 #[derive(Serialize)]
+struct PolicySlotIssueSemantics<'a> {
+    source: &'a crate::policy::PolicySlotSourceRef,
+    key: ModifierKey,
+}
+
+#[derive(Serialize)]
 struct PolicyRulesSemantics<'a> {
     params: &'a crate::PolicyParams,
     definitions: BTreeMap<&'a str, PolicyDefSemantics<'a>>,
     disabled: BTreeMap<&'a str, PolicyDisabledSemantics<'a>>,
+    slot_issues: Vec<PolicySlotIssueSemantics<'a>>,
 }
 
 fn policy_rules_semantics(rules: &PolicyRules) -> PolicyRulesSemantics<'_> {
+    let mut slot_issues: Vec<(&crate::policy::PolicySlotSourceRef, ModifierKey)> = rules
+        .slot_value_issues
+        .iter()
+        .map(|issue| (&issue.source, issue.key))
+        .collect();
+    slot_issues.sort();
+    slot_issues.dedup();
     PolicyRulesSemantics {
         params: &rules.params,
         definitions: rules
@@ -778,6 +792,10 @@ fn policy_rules_semantics(rules: &PolicyRules) -> PolicyRulesSemantics<'_> {
             .disabled
             .iter()
             .map(|(id, def)| (id.as_str(), policy_disabled_semantics(def)))
+            .collect(),
+        slot_issues: slot_issues
+            .into_iter()
+            .map(|(source, key)| PolicySlotIssueSemantics { source, key })
             .collect(),
     }
 }

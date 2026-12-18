@@ -11885,21 +11885,34 @@ slot_key_act = {
             && gap.id == "common/policies"
             && gap.key.as_deref() == Some("free_policy")
     }));
-    for key in [
-        "possible_policy",
-        "possible_adm_policy",
-        "possible_dip_policy",
-        "possible_mil_policy",
-        "free_policy",
-        "free_adm_policy",
-        "free_dip_policy",
-        "free_mil_policy",
+    for (key, expected) in [
+        (
+            "possible_policy",
+            augustus_core::ModifierKey::PossiblePolicy,
+        ),
+        (
+            "possible_adm_policy",
+            augustus_core::ModifierKey::PossibleAdmPolicy,
+        ),
+        (
+            "possible_dip_policy",
+            augustus_core::ModifierKey::PossibleDipPolicy,
+        ),
+        (
+            "possible_mil_policy",
+            augustus_core::ModifierKey::PossibleMilPolicy,
+        ),
+        ("free_policy", augustus_core::ModifierKey::FreePolicy),
+        ("free_adm_policy", augustus_core::ModifierKey::FreeAdmPolicy),
+        ("free_dip_policy", augustus_core::ModifierKey::FreeDipPolicy),
+        ("free_mil_policy", augustus_core::ModifierKey::FreeMilPolicy),
     ] {
         assert_eq!(
             super::event_modifiers::parse_modifier_key(key),
-            None,
-            "{key} must remain reference-only"
+            Some(expected),
+            "{key} joins the runtime modifier keys"
         );
+        assert!(super::event_modifiers::parse_modifier_value(key, "1").is_some());
     }
 
     let event_references: Vec<_> = report
@@ -11935,21 +11948,22 @@ slot_key_act = {
         Some("has_active_policy")
     ));
     let slot_key = rules.definition("slot_key_act").unwrap();
-    assert_eq!(slot_key.class, PolicyClass::UnmappedModifier);
+    assert_eq!(slot_key.class, PolicyClass::BeyondFirstBatch);
     assert_eq!(slot_key.modifiers[0].key, "free_policy");
-    assert_eq!(slot_key.modifiers[0].target, None);
+    assert_eq!(slot_key.modifiers[0].target, Some(ModifierKey::FreePolicy));
+    assert_eq!(
+        slot_key.modifiers[0].value,
+        Some(ModifierValue::Flat(augustus_core::Money::ONE))
+    );
     assert_eq!(
         slot_key.modifiers[0].state,
-        PolicyModifierState::UnmappedKey
+        PolicyModifierState::MissingConsumer
     );
-    assert_ne!(
-        slot_key.modifiers[0].target,
-        Some(ModifierKey::StabilityCostModifier)
+    assert!(
+        slot_key
+            .support
+            .has_gap(PolicySupportGapCode::MissingConsumer, Some("free_policy"))
     );
-    assert!(slot_key.support.has_gap(
-        PolicySupportGapCode::UnsupportedModifier,
-        Some("free_policy")
-    ));
     assert!(
         report
             .model_deferred

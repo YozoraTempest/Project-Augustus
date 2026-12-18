@@ -121,6 +121,14 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "monthly_karma" => MonthlyKarma,
         "yearly_harmony" => YearlyHarmony,
         "monthly_fervor_increase" => MonthlyFervorIncrease,
+        "possible_policy" => PossiblePolicy,
+        "possible_adm_policy" => PossibleAdmPolicy,
+        "possible_dip_policy" => PossibleDipPolicy,
+        "possible_mil_policy" => PossibleMilPolicy,
+        "free_policy" => FreePolicy,
+        "free_adm_policy" => FreeAdmPolicy,
+        "free_dip_policy" => FreeDipPolicy,
+        "free_mil_policy" => FreeMilPolicy,
         _ => return None,
     })
 }
@@ -159,6 +167,12 @@ pub(crate) fn parse_modifier_value(key: &str, raw: &str) -> Option<(ModifierKey,
     use ModifierKey::*;
     let kind = parse_modifier_key(key)?;
     let amount = raw.parse::<Money>().ok()?;
+    if is_policy_slot_key(kind) {
+        if amount != amount.trunc() {
+            return None;
+        }
+        return Some((kind, ModifierValue::Flat(amount)));
+    }
     let value = match kind {
         Colonists
         | ImperialAuthorityValue
@@ -215,6 +229,11 @@ pub(crate) fn parse_modifier_value(key: &str, raw: &str) -> Option<(ModifierKey,
         }
     };
     Some((kind, value))
+}
+
+/// 八个政策槽位键必须是整格 Flat Money；比例或非整数值不得截断放过。
+pub(crate) fn is_policy_slot_key(key: ModifierKey) -> bool {
+    augustus_core::POLICY_SLOT_MODIFIER_KEYS.contains(&key)
 }
 
 pub(super) fn compile(
@@ -319,5 +338,39 @@ mod tests {
         assert!(parse_modifier_value("monthly_piety", "0.0000001").is_none());
         assert!(parse_modifier_value("monthly_karma", "not_a_number").is_none());
         assert!(parse_modifier_value("yearly_harmony", "0.000001").is_some());
+    }
+
+    #[test]
+    fn policy_slot_keys_parse_only_flat_integer_cells() {
+        for (name, key) in [
+            ("possible_policy", ModifierKey::PossiblePolicy),
+            ("possible_adm_policy", ModifierKey::PossibleAdmPolicy),
+            ("possible_dip_policy", ModifierKey::PossibleDipPolicy),
+            ("possible_mil_policy", ModifierKey::PossibleMilPolicy),
+            ("free_policy", ModifierKey::FreePolicy),
+            ("free_adm_policy", ModifierKey::FreeAdmPolicy),
+            ("free_dip_policy", ModifierKey::FreeDipPolicy),
+            ("free_mil_policy", ModifierKey::FreeMilPolicy),
+        ] {
+            assert_eq!(parse_modifier_key(name), Some(key));
+            assert!(is_policy_slot_key(key));
+            assert_eq!(
+                parse_modifier_value(name, "-2"),
+                Some((key, ModifierValue::Flat(Money::from(-2))))
+            );
+            assert_eq!(
+                parse_modifier_value(name, "3"),
+                Some((key, ModifierValue::Flat(Money::from(3))))
+            );
+            assert!(parse_modifier_value(name, "0.5").is_none());
+            assert!(parse_modifier_value(name, "-0.5").is_none());
+            assert!(parse_modifier_value(name, "1.000").is_some());
+            assert!(parse_modifier_value(name, "5%").is_none());
+            assert!(parse_modifier_value(name, "not_a_number").is_none());
+        }
+        assert_eq!(
+            parse_modifier_value("possible_policy", "1.000"),
+            Some((ModifierKey::PossiblePolicy, ModifierValue::Flat(Money::ONE)))
+        );
     }
 }

@@ -142,8 +142,8 @@ pub use province::{
 pub use rust_decimal::Decimal as Money;
 pub use save::{
     FAITH_SCHEMA_VERSION, GOVERNMENT_SCHEMA_VERSION, MECHANICS_SCHEMA_VERSION,
-    MIN_SUPPORTED_SAVE_SCHEMA_VERSION, RestoredGame, SAVE_SCHEMA_VERSION, SaveCodec,
-    SaveCodecError, SaveEnvelope, SaveError, SavedGame,
+    MIN_SUPPORTED_SAVE_SCHEMA_VERSION, POLICY_SCHEMA_VERSION, RestoredGame, SAVE_SCHEMA_VERSION,
+    SaveCodec, SaveCodecError, SaveEnvelope, SaveError, SavedGame,
 };
 pub use simulation::{DayAdvance, Simulation};
 pub use timed_task::{RefundPolicy, TaskProgress, TaskRefund, TimedTask};
@@ -185,3 +185,8 @@ pub use world::{
     NationalIdeaRules,
 };
 pub use world::{MultiSeatFog, SeatViewKind, SeatVisibility, SightDelta, sync};
+pub use world::{
+    POLICY_KINDS, PolicyBudget, PolicyBudgetItem, PolicyCapacity, PolicyChangeReason,
+    PolicyExpectation, PolicyFreeBaseSource, PolicyKindBudget, PolicyKindCapacity,
+    PolicyModifierEvidence, PolicyPlannedStop, PolicyQuote, PolicySettlement,
+};

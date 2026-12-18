@@ -563,6 +563,7 @@ impl World {
             government,
             mechanics,
             faith,
+            policies,
             script,
             diplomacy,
             institutions,
@@ -829,6 +830,7 @@ impl World {
         restored.restore_estates(script.estates, script.legacy_estates)?;
         restored.validate_era_state(date)?;
         restored.restore_institutions(institutions, date)?;
+        restored.restore_policies(policies, date)?;
         for (id, men) in garrisons {
             let cap = restored.province_garrison_cap(id);
             restored.provinces.get_mut(&id).unwrap().garrison = Some(men.min(cap));
@@ -917,6 +919,31 @@ impl World {
         for (tag, state) in entries {
             self.validate_faith_state_at(&tag, &state, date)
                 .map_err(|_| SaveError::InvalidFaith)?;
+        }
+        Ok(())
+    }
+
+    fn restore_policies(
+        &mut self,
+        policies: crate::save::PoliciesRestore,
+        date: GameDate,
+    ) -> Result<(), SaveError> {
+        if policies.legacy {
+            if self
+                .country_entries()
+                .any(|(_, country)| !country.policies.is_empty())
+            {
+                return Err(SaveError::InvalidPolicies);
+            }
+            return Ok(());
+        }
+        let entries: Vec<(String, crate::PolicyState)> = self
+            .country_entries()
+            .map(|(tag, country)| (tag.clone(), country.policies().clone()))
+            .collect();
+        for (tag, state) in entries {
+            self.validate_policy_state_at(&tag, &state, date)
+                .map_err(|_| SaveError::InvalidPolicies)?;
         }
         Ok(())
     }

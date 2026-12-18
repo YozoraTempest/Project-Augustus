@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! 国家政策声明层：不可变规则、静态参数、支持性分类与纯三值门求值。
-//! 本模块不保存国家状态，也不提供 World 运行方法；运行态与结算留给后续阶段。
+//! 国家政策声明层与私有状态壳：不可变规则、静态参数、支持性分类、纯三值门求值
+//! 以及国家政策状态与槽位来源诊断的数据模型；World 运行方法见 `world::policies`。
 
 use crate::script::{EffectStmt, TriBool, TriggerExpr};
-use crate::{ModifierKey, ModifierValue, MonarchPowerKind};
+use crate::{GameDate, ModifierKey, ModifierValue, MonarchPowerKind};
+use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 /// 支持性缺口所属脚本域前缀；政策缺口不得借用其他域前缀。
 pub const POLICY_SUPPORT_DOMAIN: &str = "policy";
@@ -598,6 +600,9 @@ pub struct PolicyRules {
     pub definitions: BTreeMap<String, PolicyDef>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub disabled: BTreeMap<String, PolicyDisabledDef>,
+    /// 理念来源槽位键的坏值诊断；只阻断实际生效且依赖该项的国家。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slot_value_issues: Vec<PolicySlotValueIssue>,
 }
 
 impl PolicyRules {
@@ -612,6 +617,329 @@ impl PolicyRules {
     pub fn is_known(&self, id: &str) -> bool {
         self.definitions.contains_key(id) || self.disabled.contains_key(id)
     }
+}
+
+/// 一条已启用国家政策的持久事实：首次启用日。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct ActivePolicy {
+    started_on: GameDate,
+}
+
+impl ActivePolicy {
+    pub const fn new(started_on: GameDate) -> Self {
+        Self { started_on }
+    }
+
+    pub const fn started_on(&self) -> GameDate {
+        self.started_on
+    }
+}
+
+impl<'de> Deserialize<'de> for ActivePolicy {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        const FIELDS: &[&str] = &["started_on"];
+        struct ActivePolicyVisitor;
+
+        impl<'de> Visitor<'de> for ActivePolicyVisitor {
+            type Value = ActivePolicy;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("an active policy object")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut access: A) -> Result<Self::Value, A::Error> {
+                let mut started_on: Option<GameDate> = None;
+                while let Some(key) = access.next_key::<String>()? {
+                    match key.as_str() {
+                        "started_on" => {
+                            if started_on.is_some() {
+                                return Err(de::Error::duplicate_field("started_on"));
+                            }
+                            started_on = Some(access.next_value()?);
+                        }
+                        other => return Err(de::Error::unknown_field(other, FIELDS)),
+                    }
+                }
+                Ok(ActivePolicy {
+                    started_on: started_on.ok_or_else(|| de::Error::missing_field("started_on"))?,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("ActivePolicy", FIELDS, ActivePolicyVisitor)
+    }
+}
+
+struct UniqueActiveMap(BTreeMap<String, ActivePolicy>);
+
+impl<'de> Deserialize<'de> for UniqueActiveMap {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ActiveMapVisitor;
+
+        impl<'de> Visitor<'de> for ActiveMapVisitor {
+            type Value = UniqueActiveMap;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a sorted map of unique active policies")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut access: A) -> Result<Self::Value, A::Error> {
+                let mut map = BTreeMap::new();
+                let mut previous: Option<String> = None;
+                while let Some(key) = access.next_key::<String>()? {
+                    if let Some(previous) = &previous
+                        && key <= *previous
+                    {
+                        return Err(de::Error::custom(
+                            "active policy identifiers must be sorted and unique",
+                        ));
+                    }
+                    let value = access.next_value::<ActivePolicy>()?;
+                    previous = Some(key.clone());
+                    map.insert(key, value);
+                }
+                Ok(UniqueActiveMap(map))
+            }
+        }
+
+        deserializer.deserialize_map(ActiveMapVisitor)
+    }
+}
+
+/// 国家私有政策状态：单调修订号与按 ID 排序的已启用项；当前版本字段缺一不可。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct PolicyState {
+    revision: u64,
+    active: BTreeMap<String, ActivePolicy>,
+}
+
+impl PolicyState {
+    pub fn new(revision: u64, active: BTreeMap<String, ActivePolicy>) -> Self {
+        Self { revision, active }
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn active(&self) -> &BTreeMap<String, ActivePolicy> {
+        &self.active
+    }
+
+    pub fn started_on(&self, id: &str) -> Option<GameDate> {
+        self.active.get(id).map(ActivePolicy::started_on)
+    }
+
+    /// 语义为空且修订号为零的规范空壳；旧档迁移只产生这种形状。
+    pub fn is_empty(&self) -> bool {
+        self.revision == 0 && self.active.is_empty()
+    }
+
+    pub fn has_content(&self) -> bool {
+        !self.active.is_empty()
+    }
+}
+
+impl<'de> Deserialize<'de> for PolicyState {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        const FIELDS: &[&str] = &["revision", "active"];
+        struct StateVisitor;
+
+        impl<'de> Visitor<'de> for StateVisitor {
+            type Value = PolicyState;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a policy state object")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut access: A) -> Result<Self::Value, A::Error> {
+                let mut revision: Option<u64> = None;
+                let mut active: Option<BTreeMap<String, ActivePolicy>> = None;
+                while let Some(key) = access.next_key::<String>()? {
+                    match key.as_str() {
+                        "revision" => {
+                            if revision.is_some() {
+                                return Err(de::Error::duplicate_field("revision"));
+                            }
+                            revision = Some(access.next_value()?);
+                        }
+                        "active" => {
+                            if active.is_some() {
+                                return Err(de::Error::duplicate_field("active"));
+                            }
+                            let UniqueActiveMap(map) = access.next_value()?;
+                            active = Some(map);
+                        }
+                        other => return Err(de::Error::unknown_field(other, FIELDS)),
+                    }
+                }
+                Ok(PolicyState {
+                    revision: revision.ok_or_else(|| de::Error::missing_field("revision"))?,
+                    active: active.ok_or_else(|| de::Error::missing_field("active"))?,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("PolicyState", FIELDS, StateVisitor)
+    }
+}
+
+/// 政策容量、资格、报价、维持与恢复共用的稳定阻断码，统一带 `policy.` 前缀。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[serde(rename_all = "snake_case")]
+pub enum PolicyBlock {
+    #[error("country is outside the policy scope")]
+    UnknownCountry,
+    #[error("unknown policy")]
+    Unknown,
+    #[error("policy declaration or rule is unsupported")]
+    Unsupported,
+    #[error("policy is not visible for this country")]
+    NotVisible,
+    #[error("policy idea requirements are not complete")]
+    IdeasIncomplete,
+    #[error("no policy slot is available in this category")]
+    NoSlot,
+    #[error("total active policy limit is reached")]
+    TotalLimit,
+    #[error("policy minimum duration has not elapsed")]
+    Locked,
+    #[error("insufficient monarch power for the policy charge")]
+    Insufficient,
+    #[error("policy quote is stale")]
+    StaleQuote,
+    #[error("policy is already active")]
+    AlreadyActive,
+    #[error("policy is not active")]
+    NotActive,
+    #[error("policy arithmetic or date overflowed")]
+    Overflow,
+    #[error("invalid policy scope")]
+    InvalidScope,
+    #[error("required policy parameter is missing")]
+    MissingParameter,
+    #[error("invalid policy parameter or slot value")]
+    InvalidParameter,
+    #[error("invalid policy state")]
+    InvalidState,
+    #[error("invalid policy date or start date")]
+    InvalidDate,
+}
+
+impl PolicyBlock {
+    pub const fn error_code(self) -> &'static str {
+        match self {
+            Self::UnknownCountry | Self::InvalidScope => "policy.invalid_scope",
+            Self::Unknown => "policy.unknown",
+            Self::Unsupported => "policy.unsupported",
+            Self::NotVisible => "policy.not_visible",
+            Self::IdeasIncomplete => "policy.ideas_incomplete",
+            Self::NoSlot => "policy.no_slot",
+            Self::TotalLimit => "policy.total_limit",
+            Self::Locked => "policy.locked",
+            Self::Insufficient => "policy.insufficient",
+            Self::StaleQuote => "policy.stale_quote",
+            Self::AlreadyActive => "policy.already_active",
+            Self::NotActive => "policy.not_active",
+            Self::Overflow => "policy.overflow",
+            Self::MissingParameter => "policy.missing_parameter",
+            Self::InvalidParameter => "policy.invalid_parameter",
+            Self::InvalidState => "policy.invalid_state",
+            Self::InvalidDate => "policy.invalid_date",
+        }
+    }
+}
+
+/// 槽位来源 8 键同时属于政策规则与修正枚举。
+pub const POLICY_SLOT_MODIFIER_KEYS: [ModifierKey; 8] = [
+    ModifierKey::PossiblePolicy,
+    ModifierKey::PossibleAdmPolicy,
+    ModifierKey::PossibleDipPolicy,
+    ModifierKey::PossibleMilPolicy,
+    ModifierKey::FreePolicy,
+    ModifierKey::FreeAdmPolicy,
+    ModifierKey::FreeDipPolicy,
+    ModifierKey::FreeMilPolicy,
+];
+
+pub fn policy_slot_key_info(
+    key: &str,
+) -> Option<(ModifierKey, PolicySlotSourceKind, Option<MonarchPowerKind>)> {
+    Some(match key {
+        "possible_policy" => (
+            ModifierKey::PossiblePolicy,
+            PolicySlotSourceKind::Possible,
+            None,
+        ),
+        "possible_adm_policy" => (
+            ModifierKey::PossibleAdmPolicy,
+            PolicySlotSourceKind::Possible,
+            Some(MonarchPowerKind::Adm),
+        ),
+        "possible_dip_policy" => (
+            ModifierKey::PossibleDipPolicy,
+            PolicySlotSourceKind::Possible,
+            Some(MonarchPowerKind::Dip),
+        ),
+        "possible_mil_policy" => (
+            ModifierKey::PossibleMilPolicy,
+            PolicySlotSourceKind::Possible,
+            Some(MonarchPowerKind::Mil),
+        ),
+        "free_policy" => (ModifierKey::FreePolicy, PolicySlotSourceKind::Free, None),
+        "free_adm_policy" => (
+            ModifierKey::FreeAdmPolicy,
+            PolicySlotSourceKind::Free,
+            Some(MonarchPowerKind::Adm),
+        ),
+        "free_dip_policy" => (
+            ModifierKey::FreeDipPolicy,
+            PolicySlotSourceKind::Free,
+            Some(MonarchPowerKind::Dip),
+        ),
+        "free_mil_policy" => (
+            ModifierKey::FreeMilPolicy,
+            PolicySlotSourceKind::Free,
+            Some(MonarchPowerKind::Mil),
+        ),
+        _ => return None,
+    })
+}
+
+/// 坏槽位来源值所属的已装配来源；未绑定国家的原始声明不进入运行态阻断。
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum PolicySlotSourceRef {
+    NationalTraditions {
+        tag: String,
+        pack: String,
+    },
+    NationalIdea {
+        tag: String,
+        pack: String,
+        idea: String,
+    },
+    NationalAmbition {
+        tag: String,
+        pack: String,
+    },
+    Idea {
+        group: String,
+        idea: String,
+    },
+    IdeaGroupBonus {
+        group: String,
+    },
+}
+
+/// 某来源上非法槽位值（非整数、比例或损坏脚本）的保留诊断与依赖记录。
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct PolicySlotValueIssue {
+    pub source: PolicySlotSourceRef,
+    pub key: ModifierKey,
+    pub script_key: String,
+    pub raw: String,
+    pub detail: String,
 }
 
 /// 声明来源定位：层、相对文件与文件内序号。
