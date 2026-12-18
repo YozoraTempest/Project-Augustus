@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! 国家政策的私有状态校验、容量/费用/报价数学与只读月结计划骨架。
-//! 本模块只读取世界状态，不写余额、不产生事件、不执行月结或历史回放。
+//! 国家政策的私有状态校验、容量/费用/报价数学、启停事务、月结续费与清理事件。
 
 use super::World;
+use crate::events::emit;
 use crate::policy::{
     POLICY_SLOT_MODIFIER_KEYS, PolicyParamField, PolicyParamState, PolicyParams,
     PolicySlotSourceRef, PolicySupport, PolicySupportGapCode,
 };
+use crate::script::TriBool;
 use crate::{
-    ActivePolicy, GameDate, ModifierAccumulator, ModifierEntry, ModifierKey, ModifierScope,
-    ModifierSource, ModifierValue, MonarchPowerKind, Money, PolicyBlock, PolicyDef, PolicyState,
+    ActivePolicy, DirtyDomains as D, EventKind, EventSink, GameDate, ModifierAccumulator,
+    ModifierEntry, ModifierKey, ModifierScope, ModifierSource, ModifierValue, MonarchPowerKind,
+    Money, PolicyBlock, PolicyDef, PolicyModifierState, PolicyState,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -129,6 +131,7 @@ fn checked_monthly_due_total(capacity: &PolicyCapacity) -> Option<u64> {
 
 /// 一次政策启停报价的预期快照；与后续命令和重报价校验共用同一份数据。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub struct PolicyExpectation {
     pub policy_id: String,
     pub active: bool,
@@ -144,7 +147,6 @@ pub struct PolicyExpectation {
     pub balance_before: u32,
     pub charge_now: u64,
     pub monthly_after: u64,
-    pub monthly_total_after: u64,
     pub earliest_revoke_on: Option<GameDate>,
 }
 
@@ -168,7 +170,7 @@ pub struct PolicyQuote {
     pub expected: Option<PolicyExpectation>,
 }
 
-/// 政策停止的稳定原因，与后续事件原因码一致；本阶段不产生事件。
+/// 政策停止的稳定原因，与 PolicyChanged 事件原因码一致。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PolicyChangeReason {
@@ -180,7 +182,7 @@ pub enum PolicyChangeReason {
 }
 
 impl PolicyChangeReason {
-    /// 稳定事件原因编号，留待后续事件阶段使用。
+    /// 稳定事件原因编号。
     pub const fn code(self) -> u8 {
         match self {
             Self::Manual => 1,
@@ -281,7 +283,7 @@ impl PolicyBudget {
     }
 }
 
-/// 只读月结计划骨架：保留项、停止项、扣费与余额预览，提交留待后续阶段。
+/// 一次政策结算的候选结果：保留项、停止项、扣费与余额预览，实际写入由事务提交。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PolicySettlement {
     pub country: String,
@@ -327,6 +329,29 @@ fn is_supported_policy(def: &PolicyDef) -> bool {
     !policy_support_unsupported(&def.support)
         && def.effect.is_empty()
         && def.removed_effect.is_empty()
+        && def.modifiers.iter().all(|modifier| {
+            modifier.is_consumed()
+                && modifier.value.is_some()
+                && modifier
+                    .target
+                    .is_some_and(|key| policy_modifier_domains(key) != D::EMPTY)
+        })
+}
+
+/// 八个已接入消费的修正键影响的实际变化域。
+fn policy_modifier_domains(key: ModifierKey) -> D {
+    match key {
+        ModifierKey::GlobalTaxModifier | ModifierKey::GlobalAutonomy => {
+            D::TREASURY | D::PROVINCE_ECO
+        }
+        ModifierKey::ProductionEfficiency
+        | ModifierKey::TradeEfficiency
+        | ModifierKey::GoodsProducedModifier => D::TREASURY | D::PROVINCE_ECO | D::TRADE,
+        ModifierKey::ArtilleryPower | ModifierKey::InfantryPower | ModifierKey::Discipline => {
+            D::MILITARY
+        }
+        _ => D::EMPTY,
+    }
 }
 
 impl World {
@@ -755,6 +780,16 @@ impl World {
         state: &PolicyState,
         date: GameDate,
     ) -> Result<(PolicyBudget, BTreeMap<String, ActivePolicy>), PolicyBlock> {
+        self.compute_policy_budget(tag, state, date, true)
+    }
+
+    fn compute_policy_budget(
+        &self,
+        tag: &str,
+        state: &PolicyState,
+        date: GameDate,
+        charge_monthly: bool,
+    ) -> Result<(PolicyBudget, BTreeMap<String, ActivePolicy>), PolicyBlock> {
         let capacity = self.compute_policy_capacity_for(tag, state)?;
         let rules = &self.script_catalog.policy_rules;
         let facts = self.policy_gate_facts(tag);
@@ -852,23 +887,27 @@ impl World {
                 let mut kept = retained_row;
                 let mut charged = 0u64;
                 if retained_row && !is_free {
-                    if capacity.monthly_cost == 0 {
-                        affordable_paid = affordable_paid.saturating_add(1);
-                    } else if balance >= capacity.monthly_cost {
-                        balance -= capacity.monthly_cost;
-                        charge = charge
-                            .checked_add(u64::from(capacity.monthly_cost))
-                            .ok_or(PolicyBlock::Overflow)?;
-                        affordable_paid = affordable_paid.saturating_add(1);
-                        charged = u64::from(capacity.monthly_cost);
+                    if charge_monthly {
+                        if capacity.monthly_cost == 0 {
+                            affordable_paid = affordable_paid.saturating_add(1);
+                        } else if balance >= capacity.monthly_cost {
+                            balance -= capacity.monthly_cost;
+                            charge = charge
+                                .checked_add(u64::from(capacity.monthly_cost))
+                                .ok_or(PolicyBlock::Overflow)?;
+                            affordable_paid = affordable_paid.saturating_add(1);
+                            charged = u64::from(capacity.monthly_cost);
+                        } else {
+                            kept = false;
+                            kind_stops.push(PolicyPlannedStop {
+                                policy_id: (*id).to_owned(),
+                                power: kind,
+                                started_on: *started_on,
+                                reason: PolicyChangeReason::Insufficient,
+                            });
+                        }
                     } else {
-                        kept = false;
-                        kind_stops.push(PolicyPlannedStop {
-                            policy_id: (*id).to_owned(),
-                            power: kind,
-                            started_on: *started_on,
-                            reason: PolicyChangeReason::Insufficient,
-                        });
+                        affordable_paid = affordable_paid.saturating_add(1);
                     }
                 }
                 if kept && let Some(active) = state.active().get(*id) {
@@ -946,7 +985,7 @@ impl World {
         Ok(budget)
     }
 
-    /// 只读月结计划骨架：不扣余额、不写私行、不产生事件，提交留待后续阶段。
+    /// 只读月结计划：计算保留项、停止项与扣费预览，不扣余额、不写私行、不产生事件。
     pub fn plan_policy_maintenance(
         &self,
         tag: &str,
@@ -974,15 +1013,637 @@ impl World {
         })
     }
 
-    /// 只读资格/容量清理计划骨架；事务与事件提交留待后续阶段。
+    /// 清理失格、超额或失去领土国家的政策；不收取月费，失败不产生部分写入。
     pub fn reconcile_policies(
-        &self,
+        &mut self,
+        tag: &str,
+        date: GameDate,
+        reason: PolicyChangeReason,
+        humans: Option<&[&str]>,
+    ) -> Result<PolicySettlement, PolicyBlock> {
+        self.reconcile_policies_with_events(tag, date, reason, humans, None)
+    }
+
+    pub(crate) fn reconcile_policies_with_events(
+        &mut self,
         tag: &str,
         date: GameDate,
         _reason: PolicyChangeReason,
-        _humans: Option<&[&str]>,
+        humans: Option<&[&str]>,
+        mut sink: Option<&mut EventSink>,
     ) -> Result<PolicySettlement, PolicyBlock> {
-        self.plan_policy_maintenance(tag, date)
+        let Some(country) = self.country(tag) else {
+            return Err(PolicyBlock::UnknownCountry);
+        };
+        let old_state = country.policies().clone();
+        if old_state.active().is_empty() {
+            let budget = if self.is_playable_country(tag) {
+                self.compute_policy_budget(tag, &old_state, date, false)
+                    .map(|(budget, _)| budget)
+                    .unwrap_or_else(|_| {
+                        self.fallback_policy_budget(tag, date, &old_state, Vec::new())
+                    })
+            } else {
+                self.fallback_policy_budget(tag, date, &old_state, Vec::new())
+            };
+            return Ok(PolicySettlement {
+                country: tag.to_owned(),
+                date,
+                revision: old_state.revision(),
+                budget,
+                kept_active: BTreeMap::new(),
+                stops: Vec::new(),
+                state_write_required: false,
+            });
+        }
+        if !self.is_playable_country(tag) {
+            let stops = self.all_active_policy_stops(&old_state, PolicyChangeReason::Ineligible);
+            let budget = self.fallback_policy_budget(tag, date, &old_state, stops);
+            return self.commit_policy_settlement(
+                tag,
+                date,
+                &old_state,
+                budget,
+                BTreeMap::new(),
+                false,
+                &mut sink,
+            );
+        }
+        if let Some(block) = self.policy_state_structure_block(tag, &old_state, Some(date)) {
+            self.push_policy_diagnostic(
+                tag,
+                date,
+                block.error_code(),
+                format!("policy reconciliation skipped: {block}"),
+            );
+            let budget = self
+                .compute_policy_budget(tag, &old_state, date, false)
+                .map(|(budget, _)| budget)
+                .unwrap_or_else(|_| self.fallback_policy_budget(tag, date, &old_state, Vec::new()));
+            return Ok(PolicySettlement {
+                country: tag.to_owned(),
+                date,
+                revision: old_state.revision(),
+                budget,
+                kept_active: old_state.active().clone(),
+                stops: Vec::new(),
+                state_write_required: false,
+            });
+        }
+        if self.policy_gate_unknown(tag, &old_state) {
+            self.push_policy_diagnostic(
+                tag,
+                date,
+                PolicyBlock::Unknown.error_code(),
+                "policy reconciliation skipped: unknown policy gate".into(),
+            );
+            let budget = self
+                .compute_policy_budget(tag, &old_state, date, false)
+                .map(|(budget, _)| budget)
+                .unwrap_or_else(|_| self.fallback_policy_budget(tag, date, &old_state, Vec::new()));
+            return Ok(PolicySettlement {
+                country: tag.to_owned(),
+                date,
+                revision: old_state.revision(),
+                budget,
+                kept_active: old_state.active().clone(),
+                stops: Vec::new(),
+                state_write_required: false,
+            });
+        }
+        let _ = humans;
+        let (budget, kept_active) = match self.compute_policy_budget(tag, &old_state, date, false) {
+            Ok(pair) => pair,
+            Err(block) => {
+                self.push_policy_diagnostic(
+                    tag,
+                    date,
+                    block.error_code(),
+                    format!("policy reconciliation skipped: {block}"),
+                );
+                let budget = self.fallback_policy_budget(tag, date, &old_state, Vec::new());
+                return Ok(PolicySettlement {
+                    country: tag.to_owned(),
+                    date,
+                    revision: old_state.revision(),
+                    budget,
+                    kept_active: old_state.active().clone(),
+                    stops: Vec::new(),
+                    state_write_required: false,
+                });
+            }
+        };
+        if budget.planned_stops.is_empty() {
+            return Ok(PolicySettlement {
+                country: tag.to_owned(),
+                date,
+                revision: old_state.revision(),
+                budget,
+                kept_active,
+                stops: Vec::new(),
+                state_write_required: false,
+            });
+        }
+        self.commit_policy_settlement(tag, date, &old_state, budget, kept_active, false, &mut sink)
+    }
+
+    /// 脚本事务末统一复核当前有活跃政策的国家；只清理失格/超额，不收费。
+    pub(crate) fn reconcile_active_policy_gates(
+        &mut self,
+        date: GameDate,
+        humans: Option<&[&str]>,
+        mut sink: Option<&mut EventSink>,
+    ) -> bool {
+        let tags: Vec<String> = self
+            .country_entries()
+            .filter(|(_, country)| country.policies().has_content())
+            .map(|(tag, _)| tag.clone())
+            .collect();
+        let mut changed = false;
+        for tag in tags {
+            let before = self.country(&tag).map(|country| country.policies().clone());
+            let _ = self.reconcile_policies_with_events(
+                &tag,
+                date,
+                PolicyChangeReason::Ineligible,
+                humans,
+                sink.as_deref_mut(),
+            );
+            if self.country(&tag).map(|country| country.policies().clone()) != before {
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// 每月 1 日在 TimedModifiers 内、定时修正过期之后执行一次的续费与清理。
+    pub(crate) fn settle_monthly_policies(
+        &mut self,
+        date: GameDate,
+        humans: Option<&[&str]>,
+        mut sink: Option<&mut EventSink>,
+    ) {
+        let tags: Vec<String> = self
+            .country_entries()
+            .filter(|(_, country)| country.policies().has_content())
+            .map(|(tag, _)| tag.clone())
+            .collect();
+        if tags.is_empty() {
+            return;
+        }
+        for tag in tags {
+            if !self.is_playable_country(&tag) {
+                let _ = self.reconcile_policies_with_events(
+                    &tag,
+                    date,
+                    PolicyChangeReason::Ineligible,
+                    humans,
+                    sink.as_deref_mut(),
+                );
+                continue;
+            }
+            let Some(old_state) = self.country(&tag).map(|country| country.policies().clone())
+            else {
+                continue;
+            };
+            if let Some(block) = self.policy_state_structure_block(&tag, &old_state, Some(date)) {
+                self.push_policy_diagnostic(
+                    &tag,
+                    date,
+                    block.error_code(),
+                    format!("monthly policy settlement skipped: {block}"),
+                );
+                continue;
+            }
+            if self.policy_gate_unknown(&tag, &old_state) {
+                self.push_policy_diagnostic(
+                    &tag,
+                    date,
+                    PolicyBlock::Unknown.error_code(),
+                    "monthly policy settlement skipped: unknown policy gate".into(),
+                );
+                continue;
+            }
+            let (budget, kept_active) =
+                match self.compute_policy_budget(&tag, &old_state, date, true) {
+                    Ok(pair) => pair,
+                    Err(block) => {
+                        self.push_policy_diagnostic(
+                            &tag,
+                            date,
+                            block.error_code(),
+                            format!("monthly policy settlement skipped: {block}"),
+                        );
+                        continue;
+                    }
+                };
+            if budget.planned_stops.is_empty() && budget.charge_total == 0 {
+                continue;
+            }
+            if let Err(block) = self.commit_policy_settlement(
+                &tag,
+                date,
+                &old_state,
+                budget,
+                kept_active,
+                true,
+                &mut sink,
+            ) {
+                self.push_policy_diagnostic(
+                    &tag,
+                    date,
+                    block.error_code(),
+                    format!("monthly policy settlement skipped: {block}"),
+                );
+            }
+        }
+    }
+
+    /// 提交一次已通过最终快照校验的政策启停；失败不改变状态、余额或事件。
+    pub(crate) fn apply_policy_command(
+        &mut self,
+        country: &str,
+        policy_id: &str,
+        active: bool,
+        expected: &PolicyExpectation,
+        date: GameDate,
+        humans: Option<&[&str]>,
+    ) -> Result<(), PolicyBlock> {
+        if self.country(country).is_none() {
+            return Err(PolicyBlock::UnknownCountry);
+        }
+        if expected.policy_id != policy_id || expected.active != active {
+            return Err(PolicyBlock::StaleQuote);
+        }
+        let quote = self.quote_policy(country, policy_id, active, date, humans);
+        let Some(current) = quote.expected.as_ref() else {
+            return Err(quote.block.unwrap_or(PolicyBlock::Unsupported));
+        };
+        if current != expected {
+            return Err(PolicyBlock::StaleQuote);
+        }
+        if let Some(block) = quote.block {
+            return Err(block);
+        }
+        if !quote.available {
+            return Err(PolicyBlock::Unsupported);
+        }
+        let state = self
+            .country(country)
+            .expect("checked country")
+            .policies()
+            .clone();
+        let Some(def) = self.script_catalog.policy_rules.definitions.get(policy_id) else {
+            return Err(
+                if self
+                    .script_catalog
+                    .policy_rules
+                    .disabled
+                    .contains_key(policy_id)
+                {
+                    PolicyBlock::Unsupported
+                } else {
+                    PolicyBlock::Unknown
+                },
+            );
+        };
+        let kind = def.power;
+        let domains = self.policy_change_domains(def);
+        let revision = state
+            .revision()
+            .checked_add(1)
+            .ok_or(PolicyBlock::Overflow)?;
+        if active {
+            if state.active().contains_key(policy_id) {
+                return Err(PolicyBlock::AlreadyActive);
+            }
+            let charge = u32::try_from(expected.charge_now).map_err(|_| PolicyBlock::Overflow)?;
+            let mut active_map = state.active().clone();
+            active_map.insert(policy_id.to_owned(), ActivePolicy::new(date));
+            let new_state = PolicyState::new(revision, active_map);
+            {
+                let country = self
+                    .countries
+                    .get_mut(country)
+                    .ok_or(PolicyBlock::UnknownCountry)?;
+                if charge > 0 {
+                    country
+                        .monarch_power
+                        .spend(kind, charge)
+                        .map_err(|_| PolicyBlock::Insufficient)?;
+                }
+                country.policies = new_state;
+            }
+            self.change_log.country(domains, country);
+        } else {
+            if !state.active().contains_key(policy_id) {
+                return Err(PolicyBlock::NotActive);
+            }
+            let mut active_map = state.active().clone();
+            active_map.remove(policy_id);
+            let new_state = PolicyState::new(revision, active_map);
+            {
+                let country = self
+                    .countries
+                    .get_mut(country)
+                    .ok_or(PolicyBlock::UnknownCountry)?;
+                country.policies = new_state;
+            }
+            self.change_log.country(domains, country);
+        }
+        Ok(())
+    }
+
+    fn policy_state_structure_block(
+        &self,
+        tag: &str,
+        state: &PolicyState,
+        date: Option<GameDate>,
+    ) -> Option<PolicyBlock> {
+        if self.country(tag).is_none() {
+            return Some(PolicyBlock::UnknownCountry);
+        }
+        if !self.is_playable_country(tag) {
+            return Some(PolicyBlock::InvalidScope);
+        }
+        let params = match self.resolve_policy_params() {
+            Ok(params) => params,
+            Err(block) => return Some(block),
+        };
+        if self.active_slot_value_issue(tag) {
+            return Some(PolicyBlock::InvalidParameter);
+        }
+        if state.active().is_empty() {
+            return None;
+        }
+        if state.revision() == 0 {
+            return Some(PolicyBlock::InvalidState);
+        }
+        if state.revision() == u64::MAX {
+            return Some(PolicyBlock::Overflow);
+        }
+        let months = match params.minimum_years.checked_mul(12) {
+            Some(months) => months,
+            None => return Some(PolicyBlock::Overflow),
+        };
+        let rules = &self.script_catalog.policy_rules;
+        for (id, active) in state.active() {
+            let def = match rules.definitions.get(id) {
+                Some(def) => def,
+                None if rules.disabled.contains_key(id) => return Some(PolicyBlock::Unsupported),
+                None => return Some(PolicyBlock::Unknown),
+            };
+            if !is_supported_policy(def) {
+                return Some(PolicyBlock::Unsupported);
+            }
+            if let Some(date) = date {
+                if active.started_on() > date {
+                    return Some(PolicyBlock::InvalidDate);
+                }
+                if active.started_on().checked_add_months(months).is_none() {
+                    return Some(PolicyBlock::Overflow);
+                }
+            }
+        }
+        None
+    }
+
+    fn policy_gate_unknown(&self, tag: &str, state: &PolicyState) -> bool {
+        let facts = self.policy_gate_facts(tag);
+        let rules = &self.script_catalog.policy_rules;
+        state.active().keys().any(|id| {
+            rules.definitions.get(id).is_some_and(|def| {
+                matches!(def.evaluate_potential(&facts), TriBool::Unknown)
+                    || matches!(def.evaluate_allow(&facts), TriBool::Unknown)
+            })
+        })
+    }
+
+    fn policy_change_domains(&self, def: &PolicyDef) -> D {
+        let mut domains = D::POLICIES | D::SCRIPT | D::MODIFIERS | D::MONARCH_PWR;
+        for modifier in &def.modifiers {
+            if modifier.state == PolicyModifierState::Consumed
+                && let Some(target) = modifier.target
+            {
+                domains.insert(policy_modifier_domains(target));
+            }
+        }
+        domains
+    }
+
+    fn all_active_policy_stops(
+        &self,
+        state: &PolicyState,
+        reason: PolicyChangeReason,
+    ) -> Vec<PolicyPlannedStop> {
+        let rules = &self.script_catalog.policy_rules;
+        let mut stops: Vec<_> = state
+            .active()
+            .iter()
+            .map(|(id, active)| PolicyPlannedStop {
+                policy_id: id.clone(),
+                power: rules
+                    .definitions
+                    .get(id)
+                    .map_or(MonarchPowerKind::Adm, |def| def.power),
+                started_on: active.started_on(),
+                reason,
+            })
+            .collect();
+        stops.sort();
+        stops
+    }
+
+    fn fallback_policy_budget(
+        &self,
+        tag: &str,
+        date: GameDate,
+        state: &PolicyState,
+        stops: Vec<PolicyPlannedStop>,
+    ) -> PolicyBudget {
+        let kinds = POLICY_KINDS.map(|kind| {
+            let balance = self.policy_balance(tag, kind);
+            PolicyKindBudget {
+                kind,
+                items: Vec::new(),
+                free_count: 0,
+                paid_count: 0,
+                raw_monthly_cost: 0,
+                affordable_paid: 0,
+                charge: 0,
+                balance_before: balance,
+                balance_after: balance,
+                stops: stops
+                    .iter()
+                    .filter(|stop| stop.power == kind)
+                    .cloned()
+                    .collect(),
+            }
+        });
+        let capacity_kinds = POLICY_KINDS.map(|kind| PolicyKindCapacity {
+            kind,
+            base_possible: 0,
+            possible_all: 0,
+            possible_kind: 0,
+            limit: 0,
+            base_free: 0,
+            free_all: 0,
+            free_kind: 0,
+            free: 0,
+            used: 0,
+            free_used: 0,
+            paid_used: 0,
+            monthly_cost: 0,
+            monthly_due: 0,
+        });
+        PolicyBudget {
+            country: tag.to_owned(),
+            date,
+            revision: state.revision(),
+            capacity: PolicyCapacity {
+                country: tag.to_owned(),
+                revision: state.revision(),
+                base_possible: 0,
+                base_free: 0,
+                free_base_source: PolicyFreeBaseSource::BaseFree,
+                alternative_free: None,
+                total_limit: 0,
+                monthly_cost: 0,
+                minimum_years: 0,
+                total_used: 0,
+                kinds: capacity_kinds,
+                adjustments: Vec::new(),
+            },
+            kinds,
+            raw_monthly_total: 0,
+            charge_total: 0,
+            planned_stops: stops,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn commit_policy_settlement(
+        &mut self,
+        tag: &str,
+        date: GameDate,
+        old_state: &PolicyState,
+        budget: PolicyBudget,
+        kept_active: BTreeMap<String, ActivePolicy>,
+        charge_monthly: bool,
+        sink: &mut Option<&mut EventSink>,
+    ) -> Result<PolicySettlement, PolicyBlock> {
+        let stops = budget.planned_stops.clone();
+        let state_changed = !stops.is_empty();
+        let mut spends = [0u32; 3];
+        if charge_monthly {
+            for kind_budget in &budget.kinds {
+                let value = u32::try_from(kind_budget.charge).map_err(|_| PolicyBlock::Overflow)?;
+                if value > self.policy_balance(tag, kind_budget.kind) {
+                    return Err(PolicyBlock::Insufficient);
+                }
+                spends[kind_index(kind_budget.kind)] = value;
+            }
+        }
+        let new_revision = if state_changed {
+            old_state
+                .revision()
+                .checked_add(1)
+                .ok_or(PolicyBlock::Overflow)?
+        } else {
+            old_state.revision()
+        };
+        let charge_total: u64 = spends.iter().map(|&value| u64::from(value)).sum();
+        if state_changed || charge_total > 0 {
+            let domains = if state_changed {
+                let mut domains = D::POLICIES | D::SCRIPT | D::MODIFIERS | D::MONARCH_PWR;
+                for stop in &stops {
+                    if let Some(def) = self
+                        .script_catalog
+                        .policy_rules
+                        .definitions
+                        .get(&stop.policy_id)
+                    {
+                        domains = domains | self.policy_change_domains(def);
+                    }
+                }
+                domains
+            } else {
+                D::MONARCH_PWR
+            };
+            {
+                let country = self
+                    .countries
+                    .get_mut(tag)
+                    .ok_or(PolicyBlock::UnknownCountry)?;
+                if state_changed {
+                    country.policies = PolicyState::new(new_revision, kept_active.clone());
+                }
+                for kind in POLICY_KINDS {
+                    let spend = spends[kind_index(kind)];
+                    if spend > 0 {
+                        country
+                            .monarch_power
+                            .spend(kind, spend)
+                            .map_err(|_| PolicyBlock::Insufficient)?;
+                    }
+                }
+            }
+            self.change_log.country(domains, tag);
+            for stop in &stops {
+                let country = tag.to_owned();
+                let policy_id = stop.policy_id.clone();
+                let reason = stop.reason;
+                emit(sink.as_deref_mut(), date, move || {
+                    EventKind::PolicyChanged {
+                        country,
+                        policy_id,
+                        active: false,
+                        reason,
+                    }
+                });
+            }
+        }
+        Ok(PolicySettlement {
+            country: tag.to_owned(),
+            date,
+            revision: old_state.revision(),
+            budget,
+            kept_active,
+            stops,
+            state_write_required: state_changed,
+        })
+    }
+
+    fn push_policy_diagnostic(&mut self, tag: &str, date: GameDate, code: &str, message: String) {
+        if self.government_diagnostics().iter().any(|diagnostic| {
+            diagnostic.tag == tag
+                && diagnostic.date == date
+                && diagnostic.code == code
+                && diagnostic.message == message
+        }) {
+            return;
+        }
+        self.push_government_diagnostic(tag, date, code, message);
+    }
+
+    pub(crate) fn policy_planned_monthly_charges(&self, tag: &str) -> [u64; 3] {
+        let Some(country) = self.country(tag) else {
+            return [0; 3];
+        };
+        if !self.is_playable_country(tag) || country.policies().active().is_empty() {
+            return [0; 3];
+        }
+        let date = self
+            .modifier_date
+            .unwrap_or_else(|| GameDate::new(1, 1, 1).expect("valid calendar date"));
+        match self.compute_policy_budget(tag, country.policies(), date, true) {
+            Ok((budget, _)) => [
+                budget.kinds[0].charge,
+                budget.kinds[1].charge,
+                budget.kinds[2].charge,
+            ],
+            Err(_) => [0; 3],
+        }
     }
 
     /// 纯只读报价：不改变状态，返回当前容量、阻断码与预期快照。
@@ -1062,14 +1723,11 @@ impl World {
         let mut block = gate_block;
         let mut charge_now = 0u64;
         let mut monthly_after = cap_before.monthly_due;
-        let mut monthly_total_after = match checked_monthly_due_total(&capacity) {
-            Some(total) => total,
-            None => {
-                quote.block = Some(PolicyBlock::Overflow);
-                quote.expected = None;
-                return quote;
-            }
-        };
+        if checked_monthly_due_total(&capacity).is_none() {
+            quote.block = Some(PolicyBlock::Overflow);
+            quote.expected = None;
+            return quote;
+        }
         let previous_started_on = state.started_on(policy_id);
         let mut earliest_revoke_on = None;
         if active {
@@ -1100,15 +1758,9 @@ impl World {
                 };
                 let after_kind = &cap_after.kinds[index];
                 monthly_after = after_kind.monthly_due;
-                monthly_total_after = match checked_monthly_due_total(&cap_after) {
-                    Some(total) => total,
-                    None => {
-                        if block.is_none() {
-                            block = Some(PolicyBlock::Overflow);
-                        }
-                        cap_before.monthly_due
-                    }
-                };
+                if checked_monthly_due_total(&cap_after).is_none() && block.is_none() {
+                    block = Some(PolicyBlock::Overflow);
+                }
                 if after_kind.used > after_kind.limit && block.is_none() {
                     block = Some(PolicyBlock::NoSlot);
                 }
@@ -1159,8 +1811,6 @@ impl World {
                 if let Ok(cap_after) = self.compute_policy_capacity_for(tag, &tentative) {
                     let after_kind = &cap_after.kinds[index];
                     monthly_after = after_kind.monthly_due;
-                    monthly_total_after =
-                        checked_monthly_due_total(&cap_after).unwrap_or(monthly_total_after);
                 }
             }
         }
@@ -1184,13 +1834,12 @@ impl World {
             balance_before: pool,
             charge_now,
             monthly_after,
-            monthly_total_after,
             earliest_revoke_on,
         });
         quote
     }
 
-    /// 按当前活动集收集政策修正；只读且按目标键过滤，消费接线留待后续阶段。
+    /// 按当前活动集收集政策修正；只读、按目标键筛选，不重算资格或月费。
     pub fn collect_policy_modifiers(
         &self,
         tag: &str,
@@ -1200,13 +1849,26 @@ impl World {
         let Some(country) = self.country(tag) else {
             return;
         };
+        let state = country.policies();
+        if state.active().is_empty() || !self.is_playable_country(tag) {
+            return;
+        }
+        if self
+            .policy_state_structure_block(tag, state, None)
+            .is_some()
+        {
+            return;
+        }
         let rules = &self.script_catalog.policy_rules;
-        for policy_id in country.policies().active().keys() {
+        for policy_id in state.active().keys() {
             let Some(def) = rules.definitions.get(policy_id) else {
                 continue;
             };
+            if !is_supported_policy(def) {
+                continue;
+            }
             for modifier in &def.modifiers {
-                if modifier.state == crate::PolicyModifierState::Consumed
+                if modifier.state == PolicyModifierState::Consumed
                     && modifier.target == Some(key)
                     && let Some(value) = modifier.value
                 {

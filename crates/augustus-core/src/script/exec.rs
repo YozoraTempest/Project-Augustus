@@ -788,6 +788,7 @@ impl Runner<'_> {
             };
             action(&mut runner)?;
             runner.reconcile_faith_gates();
+            runner.reconcile_policy_gates();
         }
         *self.world = next;
         self.income = IncomeCache::default();
@@ -802,6 +803,18 @@ impl Runner<'_> {
 
     fn reconcile_faith_gates(&mut self) -> bool {
         let changed = self.world.reconcile_active_faith_focus_gates(
+            self.date,
+            self.humans,
+            self.sink.as_deref_mut(),
+        );
+        if changed {
+            self.clear_script_caches();
+        }
+        changed
+    }
+
+    fn reconcile_policy_gates(&mut self) -> bool {
+        let changed = self.world.reconcile_active_policy_gates(
             self.date,
             self.humans,
             self.sink.as_deref_mut(),
@@ -943,6 +956,15 @@ impl Runner<'_> {
         self.world.converge_government_absolutism(tag);
         self.world
             .verify_government_invariants(tag)
+            .map_err(ScriptError::from)?;
+        self.world
+            .reconcile_policies_with_events(
+                tag,
+                self.date,
+                crate::PolicyChangeReason::Ineligible,
+                self.humans,
+                self.sink.as_deref_mut(),
+            )
             .map_err(ScriptError::from)?;
         self.clear_script_caches();
         Ok(())
@@ -1510,6 +1532,31 @@ impl Runner<'_> {
             focus_id: focus_id.to_owned(),
             active,
             reason: crate::FervorFocusChangeReason::Manual,
+        });
+        Ok(())
+    }
+
+    fn set_policy(
+        &mut self,
+        country: &str,
+        policy_id: &str,
+        active: bool,
+        expected: &crate::PolicyExpectation,
+    ) -> Result {
+        self.world.apply_policy_command(
+            country,
+            policy_id,
+            active,
+            expected,
+            self.date,
+            self.humans,
+        )?;
+        self.clear_script_caches();
+        self.emit(EventKind::PolicyChanged {
+            country: country.to_owned(),
+            policy_id: policy_id.to_owned(),
+            active,
+            reason: crate::PolicyChangeReason::Manual,
         });
         Ok(())
     }
@@ -3053,9 +3100,16 @@ impl World {
                 active,
                 expected,
             } => r.set_fervor_focus(&country, &focus_id, active, &expected)?,
+            Command::SetPolicy {
+                country,
+                policy_id,
+                active,
+                expected,
+            } => r.set_policy(&country, &policy_id, active, &expected)?,
             _ => unreachable!(),
         }
         r.reconcile_faith_gates();
+        r.reconcile_policy_gates();
         *self = next;
         if let Some(sink) = sink {
             for event in staged.drain() {

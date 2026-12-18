@@ -345,7 +345,12 @@ pub(super) fn run_day(
             ColonistTasks => world.settle_colonist_tasks(date, sink.as_deref_mut()),
             Ages => world.settle_ages(date, humans, sink.as_deref_mut()),
             Colonies => world.settle_colonies(date, sink.as_deref_mut()),
-            TimedModifiers => world.expire_script_modifiers(date),
+            TimedModifiers => {
+                world.expire_script_modifiers(date, sink.as_deref_mut());
+                if monthly {
+                    world.settle_monthly_policies(date, humans, sink.as_deref_mut());
+                }
+            }
             MonthlyDiplomacy => world.settle_monthly_diplomacy(date, sink.as_deref_mut()),
             BudgetForecast | TributeTerms => {
                 unreachable!("preparation nodes run on a read-only world")

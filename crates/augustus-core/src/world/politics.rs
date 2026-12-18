@@ -92,15 +92,25 @@ impl World {
         &self.politics_rules
     }
 
-    /// 返回国家 `tag` 每月行政、外交、军事点数的净收入，外交包含超出关系槽的扣减。
+    /// 未计政策续费的每月经常性点数净收入；外交包含关系槽惩罚，军事包含将领维护。
     /// 收入不计点数池的上下限；国家不存在时返回 `None`。
-    pub fn monthly_monarch_power(&self, tag: &str) -> Option<[i64; 3]> {
+    pub fn monthly_power_before_policies(&self, tag: &str) -> Option<[i64; 3]> {
         let [adm, dip, mil] = self.gross_monarch_power(tag)?;
         Some([
             i64::from(adm),
             i64::from(dip) - i64::from(self.relation_slot_penalty(tag)),
             i64::from(mil) - i64::from(self.leader_upkeep(tag)),
         ])
+    }
+
+    /// 返回国家 `tag` 每月行政、外交、军事点数的经常性净变化，已扣除一次计划政策续费。
+    /// 收入不计点数池的上下限；国家不存在时返回 `None`。
+    pub fn monthly_monarch_power(&self, tag: &str) -> Option<[i64; 3]> {
+        let mut net = self.monthly_power_before_policies(tag)?;
+        for (value, charge) in net.iter_mut().zip(self.policy_planned_monthly_charges(tag)) {
+            *value = value.saturating_sub(i64::try_from(charge).unwrap_or(i64::MAX));
+        }
+        Some(net)
     }
 
     /// Annual decay and net monthly changes, in thousandths of a point.

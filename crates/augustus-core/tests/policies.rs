@@ -6,16 +6,17 @@ mod common;
 use std::collections::BTreeMap;
 
 use augustus_core::{
-    ActivePolicy, Command, Country, DirtyDomains, GameDate, Idea, IdeaEffect, IdeaGroup, IdeaRules,
-    ModifierKey, ModifierSource, ModifierValue, MonarchPowerKind, MonarchPowerPool, Money,
-    NationalIdeaRules, PolicyBlock, PolicyDef, PolicyFreeBaseSource, PolicyModifier,
-    PolicyModifierState, PolicyParams, PolicyRules, PolicySlotSourceRef, PolicySlotValueIssue,
-    PolicyState, PolicySupport, Province, ProvinceKind, RestoredGame, SAVE_SCHEMA_VERSION,
-    SaveCodec, SaveEnvelope, SaveError, SavedGame, Simulation, TechnologyLevel, TechnologyRules,
-    World,
+    ActivePolicy, Command, CommandError, CommandOutcome, Country, DirtyDomains, EventKind,
+    EventSink, EventType, GameDate, Idea, IdeaEffect, IdeaGroup, IdeaRules, ModifierKey,
+    ModifierSource, ModifierValue, MonarchPowerKind, MonarchPowerPool, Money, NationalIdeaRules,
+    PolicyBlock, PolicyChangeReason, PolicyDef, PolicyExpectation, PolicyFreeBaseSource,
+    PolicyModifier, PolicyModifierState, PolicyParams, PolicyRules, PolicySlotSourceRef,
+    PolicySlotValueIssue, PolicyState, PolicySupport, Province, ProvinceKind, REBEL_TAG,
+    RestoredGame, SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope, SaveError, SavedGame, Simulation,
+    TechnologyLevel, TechnologyRules, UnitKind, World,
     lockstep::Host,
-    script::{ScriptCatalog, TriggerExpr},
-    sync::{SeatFrame, SeatSyncTarget},
+    script::{ModifierDef, ScriptCatalog, TriggerExpr},
+    sync::{AuthoritativeDelta, SeatFrame, SeatSyncTarget},
 };
 use serde_json::{Value, json};
 
@@ -119,7 +120,18 @@ fn technology_rules() -> TechnologyRules {
     rules
 }
 
-fn realm(mut country: Country, rules: PolicyRules, ideas: IdeaRules) -> World {
+fn realm(country: Country, rules: PolicyRules, ideas: IdeaRules) -> World {
+    realm_catalog(
+        country,
+        ScriptCatalog {
+            policy_rules: rules,
+            ..ScriptCatalog::default()
+        },
+        ideas,
+    )
+}
+
+fn realm_catalog(mut country: Country, catalog: ScriptCatalog, ideas: IdeaRules) -> World {
     country.capital = Some(1);
     country.adm_tech = Some(0);
     country.monarch_power = MonarchPowerPool {
@@ -145,10 +157,7 @@ fn realm(mut country: Country, rules: PolicyRules, ideas: IdeaRules) -> World {
     .unwrap()
     .with_technology_rules(technology_rules())
     .with_idea_rules(ideas)
-    .with_script_catalog(ScriptCatalog {
-        policy_rules: rules,
-        ..ScriptCatalog::default()
-    })
+    .with_script_catalog(catalog)
 }
 
 fn policy_world(rules: PolicyRules, ideas: IdeaRules) -> World {
@@ -1030,7 +1039,7 @@ fn policy_state_restore_validates_semantics_and_preserves_world_on_error() {
 }
 
 #[test]
-fn policy_operations_are_read_only_and_do_not_consume_modifiers_yet() {
+fn policy_queries_are_read_only_and_active_policies_consume_modifiers() {
     let mut def = definition_with_modifier(
         "tax_act",
         MonarchPowerKind::Adm,
@@ -1040,7 +1049,7 @@ fn policy_operations_are_read_only_and_do_not_consume_modifiers_yet() {
     );
     def.allow = TriggerExpr::Always(true);
     let content = policy_world(rules_with(default_params(), vec![def]), idea_rules(vec![]));
-    let world = restored_world(&content, state(1, &[("tax_act", opening())]));
+    let mut world = restored_world(&content, state(1, &[("tax_act", opening())]));
     let before_log = world.change_log().revision;
     let before_fp = Host::local(&mut world.clone(), 1, Some("AAA"))
         .unwrap()
@@ -1070,8 +1079,7 @@ fn policy_operations_are_read_only_and_do_not_consume_modifiers_yet() {
             .unwrap()
             .entries
             .iter()
-            .all(|entry| !matches!(entry.source, ModifierSource::Policy { .. })),
-        "policy modifier consumption remains deferred"
+            .any(|entry| matches!(entry.source, ModifierSource::Policy { .. }))
     );
     let mut accumulator = augustus_core::ModifierAccumulator::new(ModifierKey::GlobalTaxModifier);
     world.collect_policy_modifiers("AAA", ModifierKey::GlobalTaxModifier, &mut accumulator);
@@ -1566,4 +1574,2817 @@ fn policy_sync_candidate_world_revalidates_public_idea_changes_before_commit() {
     assert_eq!(shadow.country("AAA").unwrap().policies(), &state(2, &[]));
     assert!(shadow.country("AAA").unwrap().idea_groups().is_empty());
     assert!(shadow.change_log().domains.contains(DirtyDomains::POLICIES));
+}
+
+fn quote_command(world: &World, tag: &str, id: &str, active: bool, date: GameDate) -> Command {
+    let quote = world.quote_policy(tag, id, active, date, None);
+    let expected = quote
+        .expected
+        .expect("quote carries an expectation snapshot");
+    Command::SetPolicy {
+        country: tag.to_owned(),
+        policy_id: id.to_owned(),
+        active,
+        expected,
+    }
+}
+
+fn command_from_expected(
+    tag: &str,
+    id: &str,
+    active: bool,
+    expected: PolicyExpectation,
+) -> Command {
+    Command::SetPolicy {
+        country: tag.to_owned(),
+        policy_id: id.to_owned(),
+        active,
+        expected,
+    }
+}
+
+fn restored_with_power(
+    content: &World,
+    policies: PolicyState,
+    adm: u32,
+    dip: u32,
+    mil: u32,
+) -> World {
+    let simulation = Simulation::new(opening());
+    let mut value = save_value(content, &simulation);
+    value["game"]["countries"][0]["policies"] = serde_json::to_value(&policies).unwrap();
+    value["game"]["countries"][0]["monarch_power"]["adm"] = json!(adm);
+    value["game"]["countries"][0]["monarch_power"]["dip"] = json!(dip);
+    value["game"]["countries"][0]["monarch_power"]["mil"] = json!(mil);
+    let envelope = SaveCodec::decode_json(&serde_json::to_vec(&value).unwrap()).unwrap();
+    envelope.game.restore(content).unwrap().world
+}
+
+fn policy_events(sink: &mut EventSink) -> Vec<(String, String, bool, PolicyChangeReason)> {
+    sink.drain()
+        .filter_map(|event| match event.kind {
+            EventKind::PolicyChanged {
+                country,
+                policy_id,
+                active,
+                reason,
+            } => Some((country, policy_id, active, reason)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn set_policy_command_enables_cancels_charges_and_emits_manual_events() {
+    let rules = rules_with(
+        default_params(),
+        vec![
+            allowed_def("adm_a", MonarchPowerKind::Adm),
+            allowed_def("adm_b", MonarchPowerKind::Adm),
+            allowed_def("adm_c", MonarchPowerKind::Adm),
+        ],
+    );
+    let mut world = policy_world(rules, idea_rules(vec![]));
+
+    // 启用免费格：预付零费，立刻发出 manual 开启事件并推进私有修订号。
+    let first_quote = world.quote_policy("AAA", "adm_a", true, opening(), None);
+    assert!(first_quote.available, "{:?}", first_quote.block);
+    let first_expected = first_quote.expected.clone().unwrap();
+    assert_eq!(first_expected.charge_now, 0);
+    assert_eq!(first_expected.previous_started_on, None);
+    assert_eq!(first_expected.limit, 3);
+    assert_eq!(first_expected.free, 1);
+    assert_eq!(first_expected.used, 0);
+    assert_eq!(first_expected.total_limit, 5);
+    assert_eq!(first_expected.total_used, 0);
+    assert_eq!(first_expected.balance_before, 50_000);
+    assert_eq!(first_expected.monthly_after, 0);
+    assert_eq!(first_expected.earliest_revoke_on, Some(date(1454, 11, 11)));
+    let first_command = quote_command(&world, "AAA", "adm_a", true, opening());
+    let mut sink = EventSink::for_commit();
+    assert_eq!(
+        world
+            .execute_with_events(first_command.clone(), opening(), Some(&mut sink))
+            .unwrap(),
+        CommandOutcome::Applied
+    );
+    let state = world.country("AAA").unwrap().policies().clone();
+    assert_eq!(state.revision(), 1);
+    assert_eq!(state.started_on("adm_a"), Some(opening()));
+    assert_eq!(world.country("AAA").unwrap().monarch_power.adm, 50_000);
+    assert_eq!(
+        policy_events(&mut sink),
+        vec![(
+            "AAA".to_owned(),
+            "adm_a".to_owned(),
+            true,
+            PolicyChangeReason::Manual
+        )]
+    );
+    let domains = world.change_log().domains;
+    assert!(domains.contains(DirtyDomains::POLICIES));
+    assert!(domains.contains(DirtyDomains::SCRIPT));
+    assert!(domains.contains(DirtyDomains::MODIFIERS));
+    assert!(domains.contains(DirtyDomains::MONARCH_PWR));
+
+    // 同日启用第二个同类项：占第 1 个付费格，立即扣除完整一个月差额 1 点。
+    let second_quote = world.quote_policy("AAA", "adm_b", true, opening(), None);
+    assert!(second_quote.available, "{:?}", second_quote.block);
+    let second_expected = second_quote.expected.clone().unwrap();
+    assert_eq!(second_expected.charge_now, 1);
+    assert_eq!(second_expected.monthly_after, 1);
+    assert_eq!(second_expected.balance_before, 50_000);
+    assert_eq!(second_expected.previous_started_on, None);
+    let second_command = quote_command(&world, "AAA", "adm_b", true, opening());
+    let mut sink = EventSink::for_commit();
+    world
+        .execute_with_events(second_command.clone(), opening(), Some(&mut sink))
+        .unwrap();
+    let state = world.country("AAA").unwrap().policies().clone();
+    assert_eq!(state.revision(), 2);
+    assert_eq!(state.active().len(), 2);
+    assert_eq!(world.country("AAA").unwrap().monarch_power.adm, 49_999);
+    assert_eq!(
+        policy_events(&mut sink),
+        vec![(
+            "AAA".to_owned(),
+            "adm_b".to_owned(),
+            true,
+            PolicyChangeReason::Manual
+        )]
+    );
+
+    // 已有项再次开启：新报价 blocking already_active，提交该报价返回 already_active。
+    let already_quote = world.quote_policy("AAA", "adm_a", true, opening(), None);
+    assert_eq!(already_quote.block, Some(PolicyBlock::AlreadyActive));
+    assert!(!already_quote.available);
+    let mut sink = EventSink::for_commit();
+    let error = world
+        .execute_with_events(
+            command_from_expected(
+                "AAA",
+                "adm_a",
+                true,
+                already_quote.expected.clone().unwrap(),
+            ),
+            opening(),
+            Some(&mut sink),
+        )
+        .unwrap_err();
+    assert_eq!(error.error_code(), "policy.already_active");
+    assert!(policy_events(&mut sink).is_empty());
+    assert_eq!(world.country("AAA").unwrap().policies(), &state);
+    assert_eq!(world.country("AAA").unwrap().monarch_power.adm, 49_999);
+
+    // 重放已成功报价：修订号与余额变化使快照不匹配，优先 stale_quote。
+    let before_replay = world.country("AAA").unwrap().policies().clone();
+    let mut sink = EventSink::for_commit();
+    let error = world
+        .execute_with_events(second_command.clone(), opening(), Some(&mut sink))
+        .unwrap_err();
+    assert_eq!(error.error_code(), "policy.stale_quote");
+    assert!(policy_events(&mut sink).is_empty());
+    assert_eq!(world.country("AAA").unwrap().policies(), &before_replay);
+    assert_eq!(world.country("AAA").unwrap().monarch_power.adm, 49_999);
+    let mut sink = EventSink::for_commit();
+    let error = world
+        .execute_with_events(first_command, opening(), Some(&mut sink))
+        .unwrap_err();
+    assert_eq!(error.error_code(), "policy.stale_quote");
+    assert_eq!(world.country("AAA").unwrap().policies(), &before_replay);
+
+    // 最早可撤日前一日手动撤下被 locked 阻断；边界日可撤且不退费。
+    let locked_quote = world.quote_policy("AAA", "adm_a", false, date(1454, 11, 10), None);
+    assert_eq!(locked_quote.block, Some(PolicyBlock::Locked));
+    let locked_expected = locked_quote.expected.clone().unwrap();
+    assert_eq!(locked_expected.earliest_revoke_on, Some(date(1454, 11, 11)));
+    let mut sink = EventSink::for_commit();
+    let error = world
+        .execute_with_events(
+            command_from_expected("AAA", "adm_a", false, locked_expected),
+            date(1454, 11, 10),
+            Some(&mut sink),
+        )
+        .unwrap_err();
+    assert_eq!(error.error_code(), "policy.locked");
+    assert!(policy_events(&mut sink).is_empty());
+    assert!(
+        world
+            .country("AAA")
+            .unwrap()
+            .policies()
+            .active()
+            .contains_key("adm_a")
+    );
+
+    let boundary_quote = world.quote_policy("AAA", "adm_a", false, date(1454, 11, 11), None);
+    assert!(boundary_quote.available, "{:?}", boundary_quote.block);
+    let boundary_expected = boundary_quote.expected.clone().unwrap();
+    assert_eq!(boundary_expected.charge_now, 0);
+    assert_eq!(boundary_expected.previous_started_on, Some(opening()));
+    assert_eq!(
+        boundary_expected.earliest_revoke_on,
+        Some(date(1454, 11, 11))
+    );
+    let mut sink = EventSink::for_commit();
+    world
+        .execute_with_events(
+            command_from_expected("AAA", "adm_a", false, boundary_expected),
+            date(1454, 11, 11),
+            Some(&mut sink),
+        )
+        .unwrap();
+    let state = world.country("AAA").unwrap().policies().clone();
+    assert_eq!(state.revision(), 3);
+    assert!(!state.active().contains_key("adm_a"));
+    assert!(state.active().contains_key("adm_b"));
+    assert_eq!(world.country("AAA").unwrap().monarch_power.adm, 49_999);
+    assert_eq!(
+        policy_events(&mut sink),
+        vec![(
+            "AAA".to_owned(),
+            "adm_a".to_owned(),
+            false,
+            PolicyChangeReason::Manual
+        )]
+    );
+
+    // 空项再撤：新报价 not_active，提交返回 not_active。
+    let not_active_quote = world.quote_policy("AAA", "adm_a", false, date(1454, 11, 11), None);
+    assert_eq!(not_active_quote.block, Some(PolicyBlock::NotActive));
+    let mut sink = EventSink::for_commit();
+    let error = world
+        .execute_with_events(
+            command_from_expected("AAA", "adm_a", false, not_active_quote.expected.unwrap()),
+            date(1454, 11, 11),
+            Some(&mut sink),
+        )
+        .unwrap_err();
+    assert_eq!(error.error_code(), "policy.not_active");
+    assert!(policy_events(&mut sink).is_empty());
+
+    // 同日重开重新计时并重新按当前边际成本扣费。
+    let reopen_quote = world.quote_policy("AAA", "adm_a", true, date(1454, 11, 11), None);
+    assert!(reopen_quote.available, "{:?}", reopen_quote.block);
+    let reopen_expected = reopen_quote.expected.clone().unwrap();
+    assert_eq!(reopen_expected.previous_started_on, None);
+    assert_eq!(reopen_expected.charge_now, 1);
+    assert_eq!(reopen_expected.earliest_revoke_on, Some(date(1464, 11, 11)));
+    let mut sink = EventSink::for_commit();
+    world
+        .execute_with_events(
+            command_from_expected("AAA", "adm_a", true, reopen_expected),
+            date(1454, 11, 11),
+            Some(&mut sink),
+        )
+        .unwrap();
+    let state = world.country("AAA").unwrap().policies().clone();
+    assert_eq!(state.revision(), 4);
+    assert_eq!(state.started_on("adm_a"), Some(date(1454, 11, 11)));
+    assert_eq!(world.country("AAA").unwrap().monarch_power.adm, 49_998);
+    assert_eq!(
+        policy_events(&mut sink),
+        vec![(
+            "AAA".to_owned(),
+            "adm_a".to_owned(),
+            true,
+            PolicyChangeReason::Manual
+        )]
+    );
+}
+
+#[test]
+fn set_policy_blocks_unknown_hidden_gates_capacity_totals_scope_and_overflow() {
+    let ideas = idea_rules(vec![
+        (
+            "trade_ideas",
+            MonarchPowerKind::Adm,
+            &["trade_a", "trade_b"],
+        ),
+        ("economic_ideas", MonarchPowerKind::Dip, &["econ_a"]),
+    ]);
+    let gate = TriggerExpr::And(vec![
+        TriggerExpr::HasIdeaGroup("economic_ideas".into()),
+        TriggerExpr::FullIdeaGroup("trade_ideas".into()),
+        TriggerExpr::FullIdeaGroup("economic_ideas".into()),
+    ]);
+    let mut unsupported = supported_def(
+        "unsupported_act",
+        MonarchPowerKind::Adm,
+        TriggerExpr::Always(true),
+        TriggerExpr::Always(true),
+    );
+    unsupported.support.add(
+        augustus_core::PolicySupportGapCode::UnsupportedEffect,
+        "unsupported_act",
+        "test",
+        Some("effect"),
+    );
+    unsupported.support.finalize();
+    let mut rules = rules_with(
+        default_params(),
+        vec![
+            supported_def(
+                "gated_act",
+                MonarchPowerKind::Adm,
+                TriggerExpr::HasIdeaGroup("trade_ideas".into()),
+                gate,
+            ),
+            supported_def(
+                "hidden_act",
+                MonarchPowerKind::Adm,
+                TriggerExpr::Always(false),
+                TriggerExpr::Always(true),
+            ),
+            supported_def(
+                "unknown_potential",
+                MonarchPowerKind::Adm,
+                TriggerExpr::HasIdeaGroup("missing_ideas".into()),
+                TriggerExpr::Always(true),
+            ),
+            supported_def(
+                "unknown_allow",
+                MonarchPowerKind::Dip,
+                TriggerExpr::Always(true),
+                TriggerExpr::Not(Box::new(TriggerExpr::Unsupported)),
+            ),
+            unsupported,
+            allowed_def("adm_a", MonarchPowerKind::Adm),
+        ],
+    );
+    rules.disabled.insert(
+        "disabled_act".into(),
+        augustus_core::PolicyDisabledDef {
+            id: "disabled_act".into(),
+            power: Some(MonarchPowerKind::Adm),
+            missing_fields: Default::default(),
+            support: PolicySupport::new(),
+        },
+    );
+    let mut world = policy_world(rules, ideas);
+    let base_expected = world
+        .quote_policy("AAA", "adm_a", true, opening(), None)
+        .expected
+        .unwrap();
+
+    let failing = |world: &mut World, id: &str, expected: PolicyExpectation| -> CommandError {
+        let mut sink = EventSink::for_commit();
+        let error = world
+            .execute_with_events(
+                command_from_expected("AAA", id, true, expected),
+                opening(),
+                Some(&mut sink),
+            )
+            .unwrap_err();
+        assert!(policy_events(&mut sink).is_empty());
+        error
+    };
+
+    // 未知/禁用/未支持/隐藏/未知门全部在报价与命令两侧返回稳定阻断码。
+    assert_eq!(
+        world
+            .quote_policy("AAA", "ghost_act", true, opening(), None)
+            .block,
+        Some(PolicyBlock::Unknown)
+    );
+    let mut expected = base_expected.clone();
+    expected.policy_id = "ghost_act".into();
+    assert_eq!(
+        failing(&mut world, "ghost_act", expected).error_code(),
+        "policy.unknown"
+    );
+    let mut expected = base_expected.clone();
+    expected.policy_id = "disabled_act".into();
+    assert_eq!(
+        failing(&mut world, "disabled_act", expected).error_code(),
+        "policy.unsupported"
+    );
+    let mut expected = base_expected.clone();
+    expected.policy_id = "unsupported_act".into();
+    assert_eq!(
+        failing(&mut world, "unsupported_act", expected).error_code(),
+        "policy.unsupported"
+    );
+    let hidden_quote = world.quote_policy("AAA", "hidden_act", true, opening(), None);
+    assert_eq!(hidden_quote.block, Some(PolicyBlock::NotVisible));
+    assert_eq!(
+        failing(&mut world, "hidden_act", hidden_quote.expected.unwrap()).error_code(),
+        "policy.not_visible"
+    );
+    let unknown_potential = world.quote_policy("AAA", "unknown_potential", true, opening(), None);
+    assert_eq!(unknown_potential.block, Some(PolicyBlock::Unknown));
+    assert_eq!(
+        failing(
+            &mut world,
+            "unknown_potential",
+            unknown_potential.expected.unwrap()
+        )
+        .error_code(),
+        "policy.unknown"
+    );
+    let unknown_allow = world.quote_policy("AAA", "unknown_allow", true, opening(), None);
+    assert_eq!(unknown_allow.block, Some(PolicyBlock::Unknown));
+    assert_eq!(
+        failing(&mut world, "unknown_allow", unknown_allow.expected.unwrap()).error_code(),
+        "policy.unknown"
+    );
+    let gated_quote = world.quote_policy("AAA", "gated_act", true, opening(), None);
+    assert_eq!(gated_quote.block, Some(PolicyBlock::NotVisible));
+    assert_eq!(
+        failing(&mut world, "gated_act", gated_quote.expected.unwrap()).error_code(),
+        "policy.not_visible"
+    );
+
+    // 只选一组或只完成一组不能开启；两组齐备后正例成功。
+    select_and_complete_group(&mut world, "trade_ideas", &["trade_a", "trade_b"]);
+    let gated_quote = world.quote_policy("AAA", "gated_act", true, opening(), None);
+    assert_eq!(gated_quote.block, Some(PolicyBlock::IdeasIncomplete));
+    assert_eq!(
+        failing(&mut world, "gated_act", gated_quote.expected.unwrap()).error_code(),
+        "policy.ideas_incomplete"
+    );
+    world
+        .execute(
+            Command::SelectIdeaGroup {
+                country: "AAA".into(),
+                group: "economic_ideas".into(),
+            },
+            opening(),
+        )
+        .unwrap();
+    let gated_quote = world.quote_policy("AAA", "gated_act", true, opening(), None);
+    assert_eq!(gated_quote.block, Some(PolicyBlock::IdeasIncomplete));
+    let econ_quote = world.quote_idea("AAA", "economic_ideas", "econ_a").unwrap();
+    world
+        .execute(
+            Command::BuyIdea {
+                country: "AAA".into(),
+                group: "economic_ideas".into(),
+                idea: "econ_a".into(),
+                quoted_cost: econ_quote.cost,
+            },
+            opening(),
+        )
+        .unwrap();
+    let mut sink = EventSink::for_commit();
+    world
+        .execute_with_events(
+            quote_command(&world, "AAA", "gated_act", true, opening()),
+            opening(),
+            Some(&mut sink),
+        )
+        .unwrap();
+    assert!(
+        world
+            .country("AAA")
+            .unwrap()
+            .policies()
+            .active()
+            .contains_key("gated_act")
+    );
+    assert_eq!(
+        policy_events(&mut sink),
+        vec![(
+            "AAA".to_owned(),
+            "gated_act".to_owned(),
+            true,
+            PolicyChangeReason::Manual
+        )]
+    );
+
+    // 每系容量已满：NoSlot，且命令不改变状态。
+    let slot_rules = rules_with(
+        default_params(),
+        vec![
+            allowed_def("adm_a", MonarchPowerKind::Adm),
+            allowed_def("adm_b", MonarchPowerKind::Adm),
+            allowed_def("adm_c", MonarchPowerKind::Adm),
+            allowed_def("adm_d", MonarchPowerKind::Adm),
+        ],
+    );
+    let content = policy_world(slot_rules, idea_rules(vec![]));
+    let mut full = restored_world(
+        &content,
+        state(
+            2,
+            &[
+                ("adm_a", date(1444, 11, 9)),
+                ("adm_b", date(1444, 11, 10)),
+                ("adm_c", date(1444, 11, 11)),
+            ],
+        ),
+    );
+    let no_slot = full.quote_policy("AAA", "adm_d", true, opening(), None);
+    assert_eq!(no_slot.block, Some(PolicyBlock::NoSlot));
+    let before = full.country("AAA").unwrap().policies().clone();
+    let mut sink = EventSink::for_commit();
+    let error = full
+        .execute_with_events(
+            command_from_expected("AAA", "adm_d", true, no_slot.expected.unwrap()),
+            opening(),
+            Some(&mut sink),
+        )
+        .unwrap_err();
+    assert_eq!(error.error_code(), "policy.no_slot");
+    assert_eq!(full.country("AAA").unwrap().policies(), &before);
+    assert!(policy_events(&mut sink).is_empty());
+
+    // 总上限：已有 1 项达到 total_limit=1。
+    let mut one_total = default_params();
+    one_total.total_limit = Some(1);
+    let content = policy_world(
+        rules_with(
+            one_total,
+            vec![
+                allowed_def("adm_a", MonarchPowerKind::Adm),
+                allowed_def("dip_a", MonarchPowerKind::Dip),
+            ],
+        ),
+        idea_rules(vec![]),
+    );
+    let mut capped = restored_world(&content, state(1, &[("adm_a", opening())]));
+    let total = capped.quote_policy("AAA", "dip_a", true, opening(), None);
+    assert_eq!(total.block, Some(PolicyBlock::TotalLimit));
+    let mut sink = EventSink::for_commit();
+    let error = capped
+        .execute_with_events(
+            command_from_expected("AAA", "dip_a", true, total.expected.unwrap()),
+            opening(),
+            Some(&mut sink),
+        )
+        .unwrap_err();
+    assert_eq!(error.error_code(), "policy.total_limit");
+    assert!(
+        capped
+            .country("AAA")
+            .unwrap()
+            .policies()
+            .active()
+            .contains_key("adm_a")
+    );
+
+    // 日期溢出：32767-12-31 加 120 月不可表示。
+    let overflow_rules = rules_with(
+        default_params(),
+        vec![allowed_def("adm_a", MonarchPowerKind::Adm)],
+    );
+    let mut late = policy_world(overflow_rules, idea_rules(vec![]));
+    let late_quote = late.quote_policy("AAA", "adm_a", true, date(32767, 12, 31), None);
+    assert_eq!(late_quote.block, Some(PolicyBlock::Overflow));
+    let mut late_expected = base_expected.clone();
+    late_expected.date = date(32767, 12, 31);
+    let mut sink = EventSink::for_commit();
+    let error = late
+        .execute_with_events(
+            command_from_expected("AAA", "adm_a", true, late_expected),
+            date(32767, 12, 31),
+            Some(&mut sink),
+        )
+        .unwrap_err();
+    assert_eq!(error.error_code(), "policy.overflow");
+    assert!(late.country("AAA").unwrap().policies().active().is_empty());
+
+    // 未知/无领土国家返回 invalid_scope，不泄漏目标存在性之外的细节。
+    let mut expected = base_expected.clone();
+    expected.policy_id = "adm_a".into();
+    let mut sink = EventSink::for_commit();
+    let error = late
+        .execute_with_events(
+            command_from_expected("ZZZ", "adm_a", true, expected.clone()),
+            opening(),
+            Some(&mut sink),
+        )
+        .unwrap_err();
+    assert_eq!(error.error_code(), "policy.invalid_scope");
+    let landless = World::new(
+        [Country::new("AAA")],
+        BTreeMap::new(),
+        [],
+        [],
+        common::military_rules(),
+        [],
+    )
+    .unwrap()
+    .with_script_catalog(ScriptCatalog {
+        policy_rules: rules_with(
+            default_params(),
+            vec![allowed_def("adm_a", MonarchPowerKind::Adm)],
+        ),
+        ..ScriptCatalog::default()
+    });
+    assert_eq!(
+        landless
+            .quote_policy("AAA", "adm_a", true, opening(), None)
+            .block,
+        Some(PolicyBlock::InvalidScope)
+    );
+    let mut landless = landless;
+    let mut sink = EventSink::for_commit();
+    let error = landless
+        .execute_with_events(
+            command_from_expected("AAA", "adm_a", true, expected),
+            opening(),
+            Some(&mut sink),
+        )
+        .unwrap_err();
+    assert_eq!(error.error_code(), "policy.invalid_scope");
+    assert!(landless.country("AAA").unwrap().policies().is_empty());
+}
+
+#[test]
+fn set_policy_expected_tampering_outer_mismatch_and_extra_fields_are_rejected() {
+    let rules = rules_with(
+        default_params(),
+        vec![
+            allowed_def("adm_a", MonarchPowerKind::Adm),
+            allowed_def("adm_b", MonarchPowerKind::Adm),
+        ],
+    );
+    let world = policy_world(rules, idea_rules(vec![]));
+    let quote = world.quote_policy("AAA", "adm_b", true, opening(), None);
+    assert!(quote.available, "{:?}", quote.block);
+    let expected = quote.expected.clone().unwrap();
+    let valid = command_from_expected("AAA", "adm_b", true, expected.clone());
+    // JSON 往返与未知费用字段拒绝（客户端不得自传费用或余额）。
+    let roundtrip: Command = serde_json::from_value(serde_json::to_value(&valid).unwrap()).unwrap();
+    assert_eq!(roundtrip, valid);
+    let mut extra = serde_json::to_value(&valid).unwrap();
+    extra["expected"]["cost"] = json!(0);
+    assert!(serde_json::from_value::<Command>(extra).is_err());
+
+    let tampered: Vec<PolicyExpectation> = vec![
+        PolicyExpectation {
+            date: date(1444, 11, 12),
+            ..expected.clone()
+        },
+        PolicyExpectation {
+            revision: 1,
+            ..expected.clone()
+        },
+        PolicyExpectation {
+            power: MonarchPowerKind::Dip,
+            ..expected.clone()
+        },
+        PolicyExpectation {
+            previous_started_on: Some(opening()),
+            ..expected.clone()
+        },
+        PolicyExpectation {
+            limit: 4,
+            ..expected.clone()
+        },
+        PolicyExpectation {
+            free: 2,
+            ..expected.clone()
+        },
+        PolicyExpectation {
+            used: 1,
+            ..expected.clone()
+        },
+        PolicyExpectation {
+            total_limit: 6,
+            ..expected.clone()
+        },
+        PolicyExpectation {
+            total_used: 1,
+            ..expected.clone()
+        },
+        PolicyExpectation {
+            balance_before: 1,
+            ..expected.clone()
+        },
+        PolicyExpectation {
+            charge_now: 2,
+            ..expected.clone()
+        },
+        PolicyExpectation {
+            monthly_after: 2,
+            ..expected.clone()
+        },
+        PolicyExpectation {
+            earliest_revoke_on: None,
+            ..expected.clone()
+        },
+    ];
+    let mut world = world;
+    for bad in tampered {
+        let before = world.country("AAA").unwrap().policies().clone();
+        let mut sink = EventSink::for_commit();
+        let error = world
+            .execute_with_events(
+                command_from_expected("AAA", "adm_b", true, bad),
+                opening(),
+                Some(&mut sink),
+            )
+            .unwrap_err();
+        assert_eq!(error.error_code(), "policy.stale_quote");
+        assert_eq!(world.country("AAA").unwrap().policies(), &before);
+        assert_eq!(world.country("AAA").unwrap().monarch_power.adm, 50_000);
+        assert!(policy_events(&mut sink).is_empty());
+    }
+    // 外层 ID/方向必须与 expected 一致。
+    for (id, active) in [("adm_a", true), ("adm_b", false)] {
+        let before = world.country("AAA").unwrap().policies().clone();
+        let mut sink = EventSink::for_commit();
+        let error = world
+            .execute_with_events(
+                Command::SetPolicy {
+                    country: "AAA".into(),
+                    policy_id: id.into(),
+                    active,
+                    expected: expected.clone(),
+                },
+                opening(),
+                Some(&mut sink),
+            )
+            .unwrap_err();
+        assert_eq!(error.error_code(), "policy.stale_quote");
+        assert_eq!(world.country("AAA").unwrap().policies(), &before);
+        assert!(policy_events(&mut sink).is_empty());
+    }
+
+    // 同修订号下余额被其他命令花掉后，旧报价只给旧余额也不能通过。
+    let rules = rules_with(
+        default_params(),
+        vec![
+            allowed_def("adm_a", MonarchPowerKind::Adm),
+            allowed_def("adm_b", MonarchPowerKind::Adm),
+        ],
+    );
+    let ideas = idea_rules(vec![("trade_ideas", MonarchPowerKind::Adm, &["trade_a"])]);
+    let content = policy_world(rules, ideas);
+    let mut world = restored_with_power(&content, state(1, &[("adm_a", opening())]), 1_000, 0, 0);
+    let old_quote = world.quote_policy("AAA", "adm_b", true, opening(), None);
+    assert_eq!(old_quote.expected.as_ref().unwrap().balance_before, 1_000);
+    assert_eq!(old_quote.expected.as_ref().unwrap().charge_now, 1);
+    world
+        .execute(
+            Command::SelectIdeaGroup {
+                country: "AAA".into(),
+                group: "trade_ideas".into(),
+            },
+            opening(),
+        )
+        .unwrap();
+    let idea_quote = world.quote_idea("AAA", "trade_ideas", "trade_a").unwrap();
+    world
+        .execute(
+            Command::BuyIdea {
+                country: "AAA".into(),
+                group: "trade_ideas".into(),
+                idea: "trade_a".into(),
+                quoted_cost: idea_quote.cost,
+            },
+            opening(),
+        )
+        .unwrap();
+    assert_eq!(world.country("AAA").unwrap().monarch_power.adm, 600);
+    assert_eq!(world.country("AAA").unwrap().policies().revision(), 1);
+    let mut sink = EventSink::for_commit();
+    let error = world
+        .execute_with_events(
+            command_from_expected("AAA", "adm_b", true, old_quote.expected.unwrap()),
+            opening(),
+            Some(&mut sink),
+        )
+        .unwrap_err();
+    assert_eq!(error.error_code(), "policy.stale_quote");
+    assert_eq!(world.country("AAA").unwrap().monarch_power.adm, 600);
+    assert!(policy_events(&mut sink).is_empty());
+}
+
+#[test]
+fn set_policy_failures_roll_back_state_balance_events_and_dirty_log() {
+    // 余额不足：报价阻断 insufficient，提交后整笔不变。
+    let rules = rules_with(
+        default_params(),
+        vec![
+            allowed_def("adm_a", MonarchPowerKind::Adm),
+            allowed_def("adm_b", MonarchPowerKind::Adm),
+        ],
+    );
+    let content = policy_world(rules, idea_rules(vec![]));
+    let mut world = restored_with_power(&content, state(1, &[("adm_a", opening())]), 0, 0, 0);
+    let quote = world.quote_policy("AAA", "adm_b", true, opening(), None);
+    assert_eq!(quote.block, Some(PolicyBlock::Insufficient));
+    let expected = quote.expected.clone().unwrap();
+    let before_policies = world.country("AAA").unwrap().policies().clone();
+    let before_value = save_value(&world, &Simulation::new(opening()));
+    let before_revision = world.change_log().revision;
+    let before_domains = world.change_log().domains;
+    let mut sink = EventSink::for_commit();
+    let error = world
+        .execute_with_events(
+            command_from_expected("AAA", "adm_b", true, expected),
+            opening(),
+            Some(&mut sink),
+        )
+        .unwrap_err();
+    assert_eq!(error.error_code(), "policy.insufficient");
+    assert_eq!(world.country("AAA").unwrap().policies(), &before_policies);
+    assert_eq!(world.country("AAA").unwrap().monarch_power.adm, 0);
+    assert_eq!(world.change_log().revision, before_revision);
+    assert_eq!(world.change_log().domains, before_domains);
+    assert!(policy_events(&mut sink).is_empty());
+    assert_eq!(
+        save_value(&world, &Simulation::new(opening())),
+        before_value
+    );
+
+    // 过期报价同样不产生任何状态、余额、事件或脏域增量。
+    let stale = world.quote_policy("AAA", "adm_b", true, opening(), None);
+    let mut old_expected = stale.expected.unwrap();
+    old_expected.revision = 0;
+    let mut sink = EventSink::for_commit();
+    let error = world
+        .execute_with_events(
+            command_from_expected("AAA", "adm_b", true, old_expected),
+            opening(),
+            Some(&mut sink),
+        )
+        .unwrap_err();
+    assert_eq!(error.error_code(), "policy.stale_quote");
+    assert_eq!(world.change_log().revision, before_revision);
+    assert_eq!(world.change_log().domains, before_domains);
+    assert!(policy_events(&mut sink).is_empty());
+}
+
+#[test]
+fn set_policy_seat_actor_rejection_and_failed_input_watermark() {
+    let rules = rules_with(
+        default_params(),
+        vec![
+            allowed_def("adm_a", MonarchPowerKind::Adm),
+            allowed_def("adm_b", MonarchPowerKind::Adm),
+        ],
+    );
+    let mut world = policy_world(rules, idea_rules(vec![]));
+    let mut host = Host::local(&mut world, 1, Some("AAA")).unwrap();
+    let expected = world
+        .quote_policy("AAA", "adm_a", true, opening(), None)
+        .expected
+        .unwrap();
+    // 非本人：席位只控制 AAA，以他国名义提交在进入世界前被拒绝，且不暴露目标是否存在。
+    for country in ["ZZZ", "BBB"] {
+        let error = host
+            .submit(
+                1,
+                augustus_core::lockstep::Proposal {
+                    generation: 1,
+                    seat: 1,
+                    sequence: 1,
+                    command: command_from_expected(country, "adm_a", true, expected.clone()),
+                },
+            )
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            augustus_core::lockstep::FrameError::Actor(1)
+        ));
+    }
+    assert_eq!(host.sequence(1), Some(0));
+    assert!(world.country("AAA").unwrap().policies().active().is_empty());
+
+    // 合法席位提交成功报价。
+    let valid = quote_command(&world, "AAA", "adm_a", true, opening());
+    let frame_number = host
+        .submit(
+            1,
+            augustus_core::lockstep::Proposal {
+                generation: 1,
+                seat: 1,
+                sequence: 1,
+                command: valid,
+            },
+        )
+        .unwrap();
+    assert_eq!(frame_number, 1);
+    let mut simulation = Simulation::new(opening());
+    let mut sink = EventSink::for_commit();
+    let (_, outcome) = host
+        .seal_local(
+            &mut world,
+            &mut simulation,
+            Vec::new(),
+            false,
+            Some(&mut sink),
+        )
+        .unwrap();
+    assert!(outcome.receipts[0].result.is_ok());
+    assert_eq!(host.sequence(1), Some(1));
+    assert!(
+        world
+            .country("AAA")
+            .unwrap()
+            .policies()
+            .active()
+            .contains_key("adm_a")
+    );
+    assert_eq!(
+        policy_events(&mut sink),
+        vec![(
+            "AAA".to_owned(),
+            "adm_a".to_owned(),
+            true,
+            PolicyChangeReason::Manual
+        )]
+    );
+
+    // 被接纳但规则失败的输入仍推进水位；世界、事件与私有行不半提交。
+    let locked = command_from_expected(
+        "AAA",
+        "adm_a",
+        false,
+        world
+            .quote_policy("AAA", "adm_a", false, opening(), None)
+            .expected
+            .unwrap(),
+    );
+    let before = world.country("AAA").unwrap().policies().clone();
+    host.submit(
+        1,
+        augustus_core::lockstep::Proposal {
+            generation: 1,
+            seat: 1,
+            sequence: 2,
+            command: locked,
+        },
+    )
+    .unwrap();
+    let mut sink = EventSink::for_commit();
+    let (_, outcome) = host
+        .seal_local(
+            &mut world,
+            &mut simulation,
+            Vec::new(),
+            false,
+            Some(&mut sink),
+        )
+        .unwrap();
+    assert_eq!(
+        outcome.receipts[0]
+            .result
+            .as_ref()
+            .unwrap_err()
+            .error_code(),
+        "policy.locked"
+    );
+    assert_eq!(host.sequence(1), Some(2));
+    assert_eq!(world.country("AAA").unwrap().policies(), &before);
+    assert!(policy_events(&mut sink).is_empty());
+
+    // 水位推进后下一序号仍可继续合法提交。
+    let next = quote_command(&world, "AAA", "adm_b", true, opening());
+    host.submit(
+        1,
+        augustus_core::lockstep::Proposal {
+            generation: 1,
+            seat: 1,
+            sequence: 3,
+            command: next,
+        },
+    )
+    .unwrap();
+    let (_, outcome) = host
+        .seal_local(
+            &mut world,
+            &mut simulation,
+            Vec::new(),
+            false,
+            Some(&mut sink),
+        )
+        .unwrap();
+    assert!(outcome.receipts[0].result.is_ok());
+    assert!(
+        world
+            .country("AAA")
+            .unwrap()
+            .policies()
+            .active()
+            .contains_key("adm_b")
+    );
+}
+
+fn advance_to_first_month_tick(world: &mut World, from: GameDate) -> EventSink {
+    let mut simulation = Simulation::new(from);
+    let target = date(1444, 12, 1);
+    let days = u32::try_from(from.days_until(target)).unwrap();
+    let mut sink = EventSink::for_commit();
+    simulation.advance_days_with_events(world, days, None, Some(&mut sink));
+    assert_eq!(simulation.clock().date(), target);
+    sink
+}
+
+fn renewal_world(
+    params: PolicyParams,
+    definitions: Vec<PolicyDef>,
+    policies: PolicyState,
+    adm: u32,
+    dip: u32,
+    mil: u32,
+) -> World {
+    let content = policy_world(rules_with(params, definitions), idea_rules(vec![]));
+    restored_with_power(&content, policies, adm, dip, mil)
+}
+
+#[test]
+fn monthly_renewal_keeps_free_prefix_charges_from_balance_and_stops_shortfall() {
+    let defs = || {
+        vec![
+            allowed_def("adm_a", MonarchPowerKind::Adm),
+            allowed_def("adm_b", MonarchPowerKind::Adm),
+            allowed_def("adm_c", MonarchPowerKind::Adm),
+        ]
+    };
+    // 余额 1：免费前缀 adm_a + 最早付费 adm_b 保留，adm_c 因不足停止；
+    // 当日后到账 Politics 收入不可预借，否则 adm_c 会被保留且无事件。
+    let world = renewal_world(
+        default_params(),
+        defs(),
+        state(
+            4,
+            &[
+                ("adm_c", date(1444, 11, 11)),
+                ("adm_b", date(1444, 11, 10)),
+                ("adm_a", date(1444, 11, 9)),
+            ],
+        ),
+        1,
+        0,
+        0,
+    );
+    let mut world = world;
+    let gain_adm = world.monthly_power_before_policies("AAA").unwrap()[0];
+    assert!(gain_adm > 0);
+    let mut sink = advance_to_first_month_tick(&mut world, opening());
+    let after_state = world.country("AAA").unwrap().policies().clone();
+    assert_eq!(after_state.revision(), 5);
+    assert!(after_state.active().contains_key("adm_a"));
+    assert!(after_state.active().contains_key("adm_b"));
+    assert!(!after_state.active().contains_key("adm_c"));
+    assert_eq!(
+        world.country("AAA").unwrap().monarch_power.adm,
+        gain_adm as u32
+    );
+    assert_eq!(
+        policy_events(&mut sink),
+        vec![(
+            "AAA".to_owned(),
+            "adm_c".to_owned(),
+            false,
+            PolicyChangeReason::Insufficient
+        )]
+    );
+    let domains = world.change_log().domains;
+    assert!(domains.contains(DirtyDomains::POLICIES));
+    assert!(domains.contains(DirtyDomains::SCRIPT));
+    assert!(domains.contains(DirtyDomains::MODIFIERS));
+    assert!(domains.contains(DirtyDomains::MONARCH_PWR));
+
+    // 余额恰好足额：两项付费都保留，私有修订号不变，续费成功不发事件。
+    let mut exact = renewal_world(
+        default_params(),
+        defs(),
+        state(
+            4,
+            &[
+                ("adm_a", date(1444, 11, 9)),
+                ("adm_b", date(1444, 11, 10)),
+                ("adm_c", date(1444, 11, 11)),
+            ],
+        ),
+        2,
+        0,
+        0,
+    );
+    let gain_adm = exact.monthly_power_before_policies("AAA").unwrap()[0];
+    let mut sink = advance_to_first_month_tick(&mut exact, opening());
+    let after_state = exact.country("AAA").unwrap().policies().clone();
+    assert_eq!(after_state.revision(), 4);
+    assert_eq!(after_state.active().len(), 3);
+    assert_eq!(
+        exact.country("AAA").unwrap().monarch_power.adm,
+        gain_adm as u32
+    );
+    assert!(policy_events(&mut sink).is_empty());
+    assert!(!exact.change_log().domains.contains(DirtyDomains::POLICIES));
+
+    // 余额 0：只保留免费前缀，两项付费均以稳定顺序停止。
+    let mut empty = renewal_world(
+        default_params(),
+        defs(),
+        state(
+            4,
+            &[
+                ("adm_c", date(1444, 11, 11)),
+                ("adm_b", date(1444, 11, 10)),
+                ("adm_a", date(1444, 11, 9)),
+            ],
+        ),
+        0,
+        0,
+        0,
+    );
+    let mut sink = advance_to_first_month_tick(&mut empty, opening());
+    let after_state = empty.country("AAA").unwrap().policies().clone();
+    assert_eq!(
+        after_state.active().keys().collect::<Vec<_>>(),
+        vec!["adm_a"]
+    );
+    assert_eq!(after_state.revision(), 5);
+    assert_eq!(
+        policy_events(&mut sink),
+        vec![
+            (
+                "AAA".to_owned(),
+                "adm_b".to_owned(),
+                false,
+                PolicyChangeReason::Insufficient
+            ),
+            (
+                "AAA".to_owned(),
+                "adm_c".to_owned(),
+                false,
+                PolicyChangeReason::Insufficient
+            ),
+        ]
+    );
+
+    // 同日启用多项按 ID 升序决定免费前缀与付费次序。
+    let mut same_day = renewal_world(
+        default_params(),
+        defs(),
+        state(
+            2,
+            &[
+                ("adm_c", opening()),
+                ("adm_b", opening()),
+                ("adm_a", opening()),
+            ],
+        ),
+        1,
+        0,
+        0,
+    );
+    let mut sink = advance_to_first_month_tick(&mut same_day, opening());
+    let after_state = same_day.country("AAA").unwrap().policies().clone();
+    assert_eq!(
+        after_state.active().keys().collect::<Vec<_>>(),
+        vec!["adm_a", "adm_b"]
+    );
+    assert_eq!(
+        policy_events(&mut sink),
+        vec![(
+            "AAA".to_owned(),
+            "adm_c".to_owned(),
+            false,
+            PolicyChangeReason::Insufficient
+        )]
+    );
+
+    // 最早启用项先占免费格：即使 ID 较大也优先免费保留。
+    let mut earliest_free = renewal_world(
+        default_params(),
+        defs(),
+        state(
+            2,
+            &[
+                ("adm_c", date(1444, 11, 9)),
+                ("adm_a", date(1444, 11, 10)),
+                ("adm_b", date(1444, 11, 11)),
+            ],
+        ),
+        0,
+        0,
+        0,
+    );
+    let mut sink = advance_to_first_month_tick(&mut earliest_free, opening());
+    let after_state = earliest_free.country("AAA").unwrap().policies().clone();
+    assert_eq!(
+        after_state.active().keys().collect::<Vec<_>>(),
+        vec!["adm_c"]
+    );
+    assert_eq!(
+        policy_events(&mut sink),
+        vec![
+            (
+                "AAA".to_owned(),
+                "adm_a".to_owned(),
+                false,
+                PolicyChangeReason::Insufficient
+            ),
+            (
+                "AAA".to_owned(),
+                "adm_b".to_owned(),
+                false,
+                PolicyChangeReason::Insufficient
+            ),
+        ]
+    );
+
+    // 三系分账：军事余额不能替外交续费。
+    let mut params = default_params();
+    params.free_per_kind = Some(0);
+    let cross_defs = vec![
+        allowed_def("adm_a", MonarchPowerKind::Adm),
+        allowed_def("dip_a", MonarchPowerKind::Dip),
+    ];
+    let mut cross = renewal_world(
+        params,
+        cross_defs,
+        state(
+            1,
+            &[("adm_a", date(1444, 11, 9)), ("dip_a", date(1444, 11, 10))],
+        ),
+        1,
+        0,
+        50_000,
+    );
+    let mut sink = advance_to_first_month_tick(&mut cross, opening());
+    let after_state = cross.country("AAA").unwrap().policies().clone();
+    assert!(after_state.active().contains_key("adm_a"));
+    assert!(!after_state.active().contains_key("dip_a"));
+    assert_eq!(
+        policy_events(&mut sink),
+        vec![(
+            "AAA".to_owned(),
+            "dip_a".to_owned(),
+            false,
+            PolicyChangeReason::Insufficient
+        )]
+    );
+
+    // 零费：不扣余额、不进入除法，所有保留项原样存续且修订号不变。
+    let mut zero_cost = default_params();
+    zero_cost.monthly_cost = Some(0);
+    let mut zero = renewal_world(
+        zero_cost,
+        defs(),
+        state(
+            3,
+            &[
+                ("adm_a", opening()),
+                ("adm_b", opening()),
+                ("adm_c", opening()),
+            ],
+        ),
+        0,
+        0,
+        0,
+    );
+    let mut sink = advance_to_first_month_tick(&mut zero, opening());
+    let after_state = zero.country("AAA").unwrap().policies().clone();
+    assert_eq!(after_state.revision(), 3);
+    assert_eq!(after_state.active().len(), 3);
+    assert!(policy_events(&mut sink).is_empty());
+    assert!(!zero.change_log().domains.contains(DirtyDomains::POLICIES));
+
+    // 无变化月：仅免费项生效，不写私行、不标 POLICIES、不发事件。
+    let mut free_only = renewal_world(
+        default_params(),
+        defs(),
+        state(1, &[("adm_a", opening())]),
+        0,
+        0,
+        0,
+    );
+    let mut sink = advance_to_first_month_tick(&mut free_only, opening());
+    let after_state = free_only.country("AAA").unwrap().policies().clone();
+    assert_eq!(after_state.revision(), 1);
+    assert!(after_state.active().contains_key("adm_a"));
+    assert!(policy_events(&mut sink).is_empty());
+    assert!(
+        !free_only
+            .change_log()
+            .domains
+            .contains(DirtyDomains::POLICIES)
+    );
+}
+
+#[test]
+fn monthly_monarch_power_subtracts_planned_policy_fee_once_before_capped_income() {
+    let mut params = default_params();
+    params.free_per_kind = Some(0);
+    let mut world = renewal_world(
+        params,
+        vec![allowed_def("adm_a", MonarchPowerKind::Adm)],
+        state(1, &[("adm_a", opening())]),
+        50_000,
+        5_000,
+        5_000,
+    );
+    let before = world.monthly_power_before_policies("AAA").unwrap();
+    let gain = before[0];
+    assert!(gain > 1);
+    let net = world.monthly_monarch_power("AAA").unwrap();
+    assert_eq!(net, [gain - 1, before[1], before[2]]);
+    let budget = world.policy_monthly_breakdown("AAA", opening()).unwrap();
+    assert_eq!(budget.charge_total, 1);
+    assert_eq!(budget.kind(MonarchPowerKind::Adm).balance_before, 50_000);
+    assert_eq!(budget.kind(MonarchPowerKind::Adm).balance_after, 49_999);
+
+    let mut sink = advance_to_first_month_tick(&mut world, opening());
+    // 续费先从封顶池扣除 1，再由 Politics 按原收入分支入账并封顶回 cap。
+    assert_eq!(world.country("AAA").unwrap().monarch_power.adm, 50_000);
+    assert_eq!(world.country("AAA").unwrap().policies().revision(), 1);
+    assert!(policy_events(&mut sink).is_empty());
+    assert_eq!(world.monthly_power_before_policies("AAA").unwrap(), before);
+    assert_eq!(world.monthly_monarch_power("AAA").unwrap(), net);
+    // 单独月结不二次扣费：未封顶的池只扣一次再入账。
+    let mut paid_params = default_params();
+    paid_params.free_per_kind = Some(0);
+    let mut low = renewal_world(
+        paid_params,
+        vec![allowed_def("adm_a", MonarchPowerKind::Adm)],
+        state(1, &[("adm_a", opening())]),
+        10,
+        10,
+        10,
+    );
+    let gain_low = low.monthly_power_before_policies("AAA").unwrap()[0];
+    let mut sink = advance_to_first_month_tick(&mut low, opening());
+    assert_eq!(
+        low.country("AAA").unwrap().monarch_power.adm,
+        (10 - 1) + gain_low as u32
+    );
+    assert!(policy_events(&mut sink).is_empty());
+}
+
+#[test]
+fn timed_modifier_expiry_stops_over_capacity_policies_and_reuses_free_source_once() {
+    // 容量缩减：初始定时修正提供 +1 格，到期后超出新上限的最晚项以 capacity_lost 停止。
+    let mut params = default_params();
+    params.possible_per_kind = Some(2);
+    let catalog = |id: &str, key: ModifierKey, value: i64| {
+        let mut catalog = ScriptCatalog {
+            policy_rules: rules_with(
+                params.clone(),
+                vec![
+                    allowed_def("adm_a", MonarchPowerKind::Adm),
+                    allowed_def("adm_b", MonarchPowerKind::Adm),
+                    allowed_def("adm_c", MonarchPowerKind::Adm),
+                ],
+            ),
+            ..ScriptCatalog::default()
+        };
+        catalog.modifiers.insert(
+            id.into(),
+            ModifierDef {
+                id: id.into(),
+                values: BTreeMap::from([(key, ModifierValue::Flat(Money::from(value)))]),
+                power_values: Vec::new(),
+                unsupported_keys: Vec::new(),
+                invalid_keys: Vec::new(),
+            },
+        );
+        catalog
+    };
+    let expires = date(1444, 11, 12);
+    let content = realm_catalog(
+        Country::new("AAA"),
+        catalog("slot_boost", ModifierKey::PossiblePolicy, 1),
+        idea_rules(vec![]),
+    )
+    .with_initial_country_modifiers(BTreeMap::from([(
+        "AAA".to_owned(),
+        vec![("slot_boost".to_owned(), Some(expires))],
+    )]));
+    assert_eq!(
+        content
+            .policy_capacity("AAA")
+            .unwrap()
+            .kind(MonarchPowerKind::Adm)
+            .limit,
+        3
+    );
+    let mut world = restored_world(
+        &content,
+        state(
+            4,
+            &[
+                ("adm_a", date(1444, 11, 9)),
+                ("adm_b", date(1444, 11, 10)),
+                ("adm_c", date(1444, 11, 11)),
+            ],
+        ),
+    );
+    let balance_before = world.country("AAA").unwrap().monarch_power.adm;
+    let mut simulation = Simulation::new(opening());
+    let mut sink = EventSink::for_commit();
+    // Nov 12：定时修正每日过期节点删除容量来源并立即触发政策复核。
+    simulation.advance_days_with_events(&mut world, 1, None, Some(&mut sink));
+    assert_eq!(simulation.clock().date(), expires);
+    let after_state = world.country("AAA").unwrap().policies().clone();
+    assert_eq!(after_state.revision(), 5);
+    assert_eq!(
+        after_state.active().keys().collect::<Vec<_>>(),
+        vec!["adm_a", "adm_b"]
+    );
+    assert_eq!(
+        world.country("AAA").unwrap().monarch_power.adm,
+        balance_before
+    );
+    assert_eq!(
+        policy_events(&mut sink),
+        vec![(
+            "AAA".to_owned(),
+            "adm_c".to_owned(),
+            false,
+            PolicyChangeReason::CapacityLost
+        )]
+    );
+    assert!(world.change_log().domains.contains(DirtyDomains::POLICIES));
+    assert!(world.change_log().domains.contains(DirtyDomains::SCRIPT));
+    assert!(world.change_log().domains.contains(DirtyDomains::MODIFIERS));
+    assert!(
+        world
+            .change_log()
+            .domains
+            .contains(DirtyDomains::MONARCH_PWR)
+    );
+    // 到期清理不自动重开：后续月结仍保持两项。
+    let mut later = EventSink::for_commit();
+    simulation.advance_days_with_events(&mut world, 19, None, Some(&mut later));
+    assert_eq!(simulation.clock().date(), date(1444, 12, 1));
+    assert_eq!(
+        world
+            .country("AAA")
+            .unwrap()
+            .policies()
+            .active()
+            .keys()
+            .collect::<Vec<_>>(),
+        vec!["adm_a", "adm_b"]
+    );
+    assert!(policy_events(&mut later).is_empty());
+
+    // 免费源到期：第二免费格消失，当月不追补也不退费，下一次续费按新免费额扣 1。
+    let free_expires = date(1444, 11, 15);
+    let mut free_catalog = ScriptCatalog {
+        policy_rules: rules_with(
+            default_params(),
+            vec![
+                allowed_def("adm_a", MonarchPowerKind::Adm),
+                allowed_def("adm_b", MonarchPowerKind::Adm),
+            ],
+        ),
+        ..ScriptCatalog::default()
+    };
+    free_catalog.modifiers.insert(
+        "bonus_free".into(),
+        ModifierDef {
+            id: "bonus_free".into(),
+            values: BTreeMap::from([(
+                ModifierKey::FreePolicy,
+                ModifierValue::Flat(Money::from(1)),
+            )]),
+            power_values: Vec::new(),
+            unsupported_keys: Vec::new(),
+            invalid_keys: Vec::new(),
+        },
+    );
+    let content = realm_catalog(Country::new("AAA"), free_catalog, idea_rules(vec![]))
+        .with_initial_country_modifiers(BTreeMap::from([(
+            "AAA".to_owned(),
+            vec![("bonus_free".to_owned(), Some(free_expires))],
+        )]));
+    assert_eq!(
+        content
+            .policy_capacity("AAA")
+            .unwrap()
+            .kind(MonarchPowerKind::Adm)
+            .free,
+        2
+    );
+    let mut free = restored_with_power(
+        &content,
+        state(
+            2,
+            &[("adm_a", date(1444, 11, 9)), ("adm_b", date(1444, 11, 10))],
+        ),
+        5,
+        0,
+        0,
+    );
+    let opening_budget = free.policy_monthly_breakdown("AAA", opening()).unwrap();
+    assert_eq!(opening_budget.charge_total, 0);
+    assert!(opening_budget.kind(MonarchPowerKind::Adm).items[0].free);
+    assert!(opening_budget.kind(MonarchPowerKind::Adm).items[1].free);
+    let gain_adm = free.monthly_power_before_policies("AAA").unwrap()[0];
+    let mut sink = advance_to_first_month_tick(&mut free, opening());
+    let after_state = free.country("AAA").unwrap().policies().clone();
+    assert_eq!(after_state.revision(), 2);
+    assert_eq!(after_state.active().len(), 2);
+    assert_eq!(
+        free.country("AAA").unwrap().monarch_power.adm,
+        (5 - 1) + gain_adm as u32
+    );
+    assert!(policy_events(&mut sink).is_empty());
+    let late_budget = free
+        .policy_monthly_breakdown("AAA", date(1444, 12, 1))
+        .unwrap();
+    assert_eq!(late_budget.kind(MonarchPowerKind::Adm).charge, 1);
+    assert_eq!(
+        late_budget.kind(MonarchPowerKind::Adm).balance_before,
+        (5 - 1) + gain_adm as u32
+    );
+}
+
+#[test]
+fn idea_group_changes_clean_ineligible_policies_at_command_end() {
+    let mut params = default_params();
+    params.possible_per_kind = Some(5);
+    params.total_limit = Some(5);
+    let rules = rules_with(
+        params,
+        vec![
+            supported_def(
+                "not_selected",
+                MonarchPowerKind::Adm,
+                TriggerExpr::Always(true),
+                TriggerExpr::Not(Box::new(TriggerExpr::HasIdeaGroup("trade_ideas".into()))),
+            ),
+            supported_def(
+                "not_completed",
+                MonarchPowerKind::Adm,
+                TriggerExpr::Always(true),
+                TriggerExpr::Not(Box::new(TriggerExpr::FullIdeaGroup("trade_ideas".into()))),
+            ),
+            allowed_def("adm_keep", MonarchPowerKind::Adm),
+        ],
+    );
+    let ideas = idea_rules(vec![("trade_ideas", MonarchPowerKind::Adm, &["trade_a"])]);
+    let content = policy_world(rules, ideas);
+    let mut world = restored_with_power(
+        &content,
+        state(
+            1,
+            &[
+                ("not_selected", opening()),
+                ("not_completed", opening()),
+                ("adm_keep", opening()),
+            ],
+        ),
+        50_000,
+        0,
+        0,
+    );
+    assert_eq!(world.country("AAA").unwrap().policies().active().len(), 3);
+    let mut sink = EventSink::for_commit();
+    world
+        .execute_with_events(
+            Command::SelectIdeaGroup {
+                country: "AAA".into(),
+                group: "trade_ideas".into(),
+            },
+            opening(),
+            Some(&mut sink),
+        )
+        .unwrap();
+    let after = world.country("AAA").unwrap().policies().clone();
+    assert_eq!(after.revision(), 2);
+    assert!(!after.active().contains_key("not_selected"));
+    assert!(after.active().contains_key("not_completed"));
+    assert!(after.active().contains_key("adm_keep"));
+    assert_eq!(
+        policy_events(&mut sink),
+        vec![(
+            "AAA".to_owned(),
+            "not_selected".to_owned(),
+            false,
+            PolicyChangeReason::Ineligible
+        )]
+    );
+    assert!(world.change_log().domains.contains(DirtyDomains::POLICIES));
+    assert!(world.change_log().domains.contains(DirtyDomains::MODIFIERS));
+
+    let quote = world.quote_idea("AAA", "trade_ideas", "trade_a").unwrap();
+    let mut sink = EventSink::for_commit();
+    world
+        .execute_with_events(
+            Command::BuyIdea {
+                country: "AAA".into(),
+                group: "trade_ideas".into(),
+                idea: "trade_a".into(),
+                quoted_cost: quote.cost,
+            },
+            opening(),
+            Some(&mut sink),
+        )
+        .unwrap();
+    let after = world.country("AAA").unwrap().policies().clone();
+    assert_eq!(after.revision(), 3);
+    assert!(!after.active().contains_key("not_completed"));
+    assert!(after.active().contains_key("adm_keep"));
+    assert_eq!(
+        policy_events(&mut sink),
+        vec![(
+            "AAA".to_owned(),
+            "not_completed".to_owned(),
+            false,
+            PolicyChangeReason::Ineligible
+        )]
+    );
+    // 再次交易不改动已清理项，也不重开。
+    assert_eq!(
+        world
+            .country("AAA")
+            .unwrap()
+            .policies()
+            .active()
+            .keys()
+            .collect::<Vec<_>>(),
+        vec!["adm_keep"]
+    );
+}
+
+#[test]
+fn monthly_policy_fee_combines_with_relation_slot_penalty_without_double_charge() {
+    use augustus_core::{DiplomacyState, EconomyRules, ModifierValue};
+    let mut params = default_params();
+    params.free_per_kind = Some(0);
+    let mut aaa = Country::new("AAA");
+    aaa.capital = Some(1);
+    aaa.adm_tech = Some(0);
+    aaa.monarch_power = MonarchPowerPool {
+        adm: 10,
+        dip: 4,
+        mil: 10,
+        cap: 100,
+    };
+    let mut bbb = Country::new("BBB");
+    bbb.capital = Some(2);
+    bbb.adm_tech = Some(0);
+    let mut province_one = Province::new(ProvinceKind::Land);
+    province_one.owner = Some("AAA".into());
+    province_one.controller = province_one.owner.clone();
+    province_one.development.tax = Some(1);
+    province_one.development.production = Some(1);
+    province_one.development.manpower = Some(1);
+    let mut province_two = Province::new(ProvinceKind::Land);
+    province_two.owner = Some("BBB".into());
+    province_two.controller = province_two.owner.clone();
+    province_two.development.tax = Some(1);
+    province_two.development.production = Some(1);
+    province_two.development.manpower = Some(1);
+    let mut diplomacy = DiplomacyState::default();
+    diplomacy.add_alliance("AAA", "BBB");
+    let mut economy = EconomyRules::default();
+    economy.opening_modifiers.insert(
+        "AAA".to_owned(),
+        vec![(
+            ModifierKey::DiplomaticUpkeep,
+            ModifierSource::BaseRule,
+            ModifierValue::Flat(Money::from(-4)),
+        )],
+    );
+    let rules = rules_with(params, vec![allowed_def("dip_a", MonarchPowerKind::Dip)]);
+    let content = World::new(
+        [aaa, bbb],
+        [(1, province_one), (2, province_two)].into(),
+        [1, 2],
+        [],
+        common::military_rules(),
+        [],
+    )
+    .unwrap()
+    .with_technology_rules(technology_rules())
+    .with_idea_rules(idea_rules(vec![]))
+    .with_script_catalog(ScriptCatalog {
+        policy_rules: rules,
+        ..ScriptCatalog::default()
+    })
+    .with_diplomacy(diplomacy)
+    .with_economy_rules(economy);
+    assert_eq!(content.relation_slot_penalty("AAA"), 1);
+    let mut world = restored_with_power(&content, state(1, &[("dip_a", opening())]), 10, 4, 10);
+    assert_eq!(world.relation_slot_penalty("AAA"), 1);
+    let before = world.monthly_power_before_policies("AAA").unwrap();
+    let net = world.monthly_monarch_power("AAA").unwrap();
+    assert_eq!(before[1], net[1] + 1, "policy fee subtracted once from net");
+    assert_eq!(
+        before[1],
+        6 - 1,
+        "relation slot penalty preserved in gross net"
+    );
+    let budget = world.policy_monthly_breakdown("AAA", opening()).unwrap();
+    assert_eq!(budget.charge_total, 1);
+    assert_eq!(budget.kind(MonarchPowerKind::Dip).balance_before, 4);
+    assert_eq!(budget.kind(MonarchPowerKind::Dip).balance_after, 3);
+    let dip_net = net[1];
+    let mut sink = advance_to_first_month_tick(&mut world, opening());
+    assert_eq!(
+        world.country("AAA").unwrap().monarch_power.dip,
+        4 + dip_net as u32
+    );
+    assert_eq!(world.country("AAA").unwrap().monarch_power.dip, 8);
+    assert_eq!(world.country("AAA").unwrap().policies().revision(), 1);
+    assert!(policy_events(&mut sink).is_empty());
+    assert_eq!(world.monthly_monarch_power("AAA").unwrap(), net);
+}
+
+fn prototype_policy_def(
+    id: &str,
+    power: MonarchPowerKind,
+    modifiers: &[(&str, ModifierKey, ModifierValue)],
+) -> PolicyDef {
+    PolicyDef {
+        modifiers: modifiers
+            .iter()
+            .map(|&(key, target, value)| PolicyModifier {
+                key: key.to_owned(),
+                target: Some(target),
+                value: Some(value),
+                state: PolicyModifierState::Consumed,
+            })
+            .collect(),
+        ..allowed_def(id, power)
+    }
+}
+
+fn economic_policy_world(definitions: Vec<PolicyDef>) -> World {
+    use augustus_core::{
+        GovernmentDef, GovernmentProgressRules, GovernmentPublic, GovernmentRules, TradeGraph,
+        TradeNode,
+    };
+    let mut aaa = Country::new("AAA");
+    aaa.capital = Some(1);
+    aaa.adm_tech = Some(0);
+    aaa.dip_tech = Some(0);
+    aaa.mil_tech = Some(0);
+    aaa.primary_culture = Some("home".into());
+    aaa.religion = Some("catholic".into());
+    aaa.monarch_power = MonarchPowerPool {
+        adm: 50_000,
+        dip: 50_000,
+        mil: 50_000,
+        cap: 50_000,
+    };
+    aaa.government = Some(GovernmentPublic {
+        kind: "monarchy".into(),
+        base_rank: 1,
+        slots: Vec::new(),
+        legacy: None,
+    });
+    let mut bbb = Country::new("BBB");
+    bbb.capital = Some(3);
+    bbb.adm_tech = Some(0);
+    let land = |id: u32, owner: &str, dev: (u32, u32, u32), autonomy: u32| {
+        let mut province = Province::new(ProvinceKind::Land);
+        province.owner = Some(owner.to_owned());
+        province.controller = province.owner.clone();
+        province.cores.insert(owner.to_owned());
+        province.development.tax = Some(dev.0);
+        province.development.production = Some(dev.1);
+        province.development.manpower = Some(dev.2);
+        province.local_autonomy_milli = autonomy;
+        (id, province)
+    };
+    let graph = TradeGraph::new(BTreeMap::from([(
+        "bay".to_owned(),
+        TradeNode {
+            members: [1, 2, 3].into(),
+            outgoing: Default::default(),
+        },
+    )]))
+    .unwrap();
+    let mut government_rules = GovernmentRules::default();
+    government_rules.governments.insert(
+        "monarchy".into(),
+        GovernmentDef {
+            id: "monarchy".into(),
+            ..Default::default()
+        },
+    );
+    let mut params = default_params();
+    params.minimum_years = Some(0);
+    World::new(
+        [aaa, bbb, Country::new(REBEL_TAG)],
+        [
+            land(1, "AAA", (10, 10, 10), 0),
+            land(2, "AAA", (10, 10, 10), 10_000),
+            land(3, "BBB", (2, 2, 2), 0),
+        ]
+        .into(),
+        [1, 2, 3],
+        [],
+        common::military_rules(),
+        [],
+    )
+    .unwrap()
+    .with_technology_rules(technology_rules())
+    .with_idea_rules(idea_rules(vec![]))
+    .with_script_catalog(ScriptCatalog {
+        policy_rules: rules_with(params, definitions),
+        ..ScriptCatalog::default()
+    })
+    .with_trade_graph(graph)
+    .with_government_rules(government_rules)
+    .with_government_progress_rules(GovernmentProgressRules::default())
+    .with_age_rules(common::age_rules(), opening())
+}
+
+fn enable_policy_at(world: &mut World, id: &str, date: GameDate) {
+    let command = quote_command(world, "AAA", id, true, date);
+    world.execute(command, date).unwrap();
+}
+
+fn cancel_policy_at(world: &mut World, id: &str, date: GameDate) {
+    let command = quote_command(world, "AAA", id, false, date);
+    world.execute(command, date).unwrap();
+}
+
+#[test]
+fn prototype_policy_modifiers_drive_real_tax_autonomy_production_goods_and_trade() {
+    use augustus_core::TradeProjection;
+    let definitions = vec![
+        prototype_policy_def(
+            "the_dissolution_act",
+            MonarchPowerKind::Adm,
+            &[
+                (
+                    "global_tax_modifier",
+                    ModifierKey::GlobalTaxModifier,
+                    ModifierValue::Permille(150),
+                ),
+                (
+                    "global_autonomy",
+                    ModifierKey::GlobalAutonomy,
+                    ModifierValue::Flat(Money::new(-5, 2)),
+                ),
+            ],
+        ),
+        prototype_policy_def(
+            "the_statute_of_monopolies",
+            MonarchPowerKind::Adm,
+            &[
+                (
+                    "production_efficiency",
+                    ModifierKey::ProductionEfficiency,
+                    ModifierValue::Permille(100),
+                ),
+                (
+                    "trade_efficiency",
+                    ModifierKey::TradeEfficiency,
+                    ModifierValue::Permille(100),
+                ),
+            ],
+        ),
+        prototype_policy_def(
+            "cloth_quality_edict",
+            MonarchPowerKind::Dip,
+            &[(
+                "trade_efficiency",
+                ModifierKey::TradeEfficiency,
+                ModifierValue::Permille(150),
+            )],
+        ),
+        prototype_policy_def(
+            "production_quota_act",
+            MonarchPowerKind::Dip,
+            &[(
+                "global_trade_goods_size_modifier",
+                ModifierKey::GoodsProducedModifier,
+                ModifierValue::Permille(150),
+            )],
+        ),
+    ];
+    let mut world = economic_policy_world(definitions.clone());
+    let base_tax = world.province_annual_tax(1).unwrap();
+    let base_prod = world.province_monthly_production(1).unwrap();
+    let base_annual_prod = world.province_annual_production(1).unwrap();
+    let base_goods = world.province_goods_output(1).unwrap();
+    let base_projection = world.trade_projection();
+    let base_income = base_projection
+        .income
+        .get("AAA")
+        .copied()
+        .unwrap_or_default();
+    let base_local = base_projection.nodes["bay"].local;
+    let base_budget = world.country_monthly_budget("AAA").unwrap();
+    assert!(base_tax > Money::ZERO);
+    assert!(base_prod > Money::ZERO);
+    assert!(base_goods.0 > Money::ZERO);
+    assert!(base_income > Money::ZERO);
+    assert!(base_budget.production > Money::ZERO);
+    assert!(base_budget.trade > Money::ZERO);
+
+    // 垄断法令：生产效率 +10% 进入省产出与预算，贸易效率 +10% 进入下一份实际贸易收入与缓存。
+    enable_policy_at(&mut world, "the_statute_of_monopolies", opening());
+    assert_eq!(
+        world.province_annual_production(1).unwrap(),
+        base_annual_prod * Money::new(1100, 3)
+    );
+    assert_eq!(
+        world.province_monthly_production(1).unwrap().round_dp(6),
+        (base_prod * Money::new(1100, 3)).round_dp(6)
+    );
+    let after_budget = world.country_monthly_budget("AAA").unwrap();
+    assert_eq!(
+        after_budget.production.round_dp(6),
+        (base_budget.production * Money::new(1100, 3)).round_dp(6)
+    );
+    assert_eq!(
+        after_budget.trade.round_dp(6),
+        (base_budget.trade * Money::new(1100, 3))
+            .trunc_with_scale(3)
+            .round_dp(6)
+    );
+    let statute_projection = world.trade_projection();
+    assert_eq!(
+        statute_projection.income["AAA"],
+        (base_income * Money::new(1100, 3)).trunc_with_scale(3)
+    );
+    assert!(
+        world
+            .country_modifier_breakdown("AAA", ModifierKey::ProductionEfficiency)
+            .unwrap()
+            .entries
+            .iter()
+            .any(|entry| matches!(
+                &entry.source,
+                ModifierSource::Policy { policy_id } if policy_id == "the_statute_of_monopolies"
+            ))
+    );
+    cancel_policy_at(&mut world, "the_statute_of_monopolies", opening());
+    assert_eq!(world.province_monthly_production(1).unwrap(), base_prod);
+    assert_eq!(
+        world
+            .trade_projection()
+            .income
+            .get("AAA")
+            .copied()
+            .unwrap_or_default(),
+        base_income
+    );
+
+    // 布料质量敕令：贸易效率 +15% 立即进入实际贸易收入，不沿用同月旧效率。
+    enable_policy_at(&mut world, "cloth_quality_edict", opening());
+    let cloth_projection: TradeProjection = world.trade_projection();
+    assert_eq!(
+        cloth_projection.income["AAA"],
+        (base_income * Money::new(1150, 3)).trunc_with_scale(3)
+    );
+    assert_eq!(
+        world.country_monthly_budget("AAA").unwrap().trade,
+        (base_budget.trade * Money::new(1150, 3)).trunc_with_scale(3)
+    );
+    // 同一月再叠加垄断法令：税率按 25% 合计，而不是旧 10% 或旧 15% 缓存。
+    enable_policy_at(&mut world, "the_statute_of_monopolies", opening());
+    assert_eq!(
+        world.trade_projection().income["AAA"],
+        (base_income * Money::new(1250, 3)).trunc_with_scale(3)
+    );
+    assert_eq!(
+        world.country_monthly_budget("AAA").unwrap().trade,
+        (base_budget.trade * Money::new(1250, 3)).trunc_with_scale(3)
+    );
+    cancel_policy_at(&mut world, "cloth_quality_edict", opening());
+    cancel_policy_at(&mut world, "the_statute_of_monopolies", opening());
+
+    // 生产配额：商品产出 +15% 同时放大省产出值、下游贸易节点与贸易收入。
+    enable_policy_at(&mut world, "production_quota_act", opening());
+    let quota_goods = world.province_goods_output(1).unwrap();
+    assert_eq!(quota_goods.0, base_goods.0 * Money::new(1150, 3));
+    assert_eq!(quota_goods.1, base_goods.1 * Money::new(1150, 3));
+    let quota_projection = world.trade_projection();
+    assert!(quota_projection.nodes["bay"].local > base_local);
+    assert!(quota_projection.income["AAA"] > base_income);
+    assert_eq!(
+        world.province_annual_production(1).unwrap(),
+        base_annual_prod * Money::new(1150, 3)
+    );
+    assert_eq!(
+        world.province_monthly_production(1).unwrap().round_dp(6),
+        (base_prod * Money::new(1150, 3)).round_dp(6)
+    );
+    assert!(
+        world
+            .country_modifier_breakdown("AAA", ModifierKey::GoodsProducedModifier)
+            .unwrap()
+            .entries
+            .iter()
+            .any(|entry| matches!(entry.source, ModifierSource::Policy { .. }))
+    );
+    cancel_policy_at(&mut world, "production_quota_act", opening());
+    assert_eq!(world.province_goods_output(1).unwrap(), base_goods);
+    assert_eq!(
+        world
+            .trade_projection()
+            .income
+            .get("AAA")
+            .copied()
+            .unwrap_or_default(),
+        base_income
+    );
+
+    // 解散法案：税率 +15% 与每月自治 -0.05；首都自治保持 0 作负对照，非首都下降 50 千分点。
+    let mut control = economic_policy_world(definitions.clone());
+    enable_policy_at(&mut world, "the_dissolution_act", opening());
+    let autonomy_breakdown = world
+        .country_modifier_breakdown("AAA", ModifierKey::GlobalAutonomy)
+        .unwrap();
+    assert!(autonomy_breakdown.entries.iter().any(|entry| {
+        entry.source
+            == ModifierSource::Policy {
+                policy_id: "the_dissolution_act".into(),
+            }
+            && entry.value == ModifierValue::Flat(Money::new(-5, 2))
+    }));
+    assert_eq!(
+        world
+            .province_modifier_breakdown(2, ModifierKey::MonthlyAutonomyChange)
+            .unwrap()
+            .flat_total,
+        Money::ZERO
+    );
+    assert_eq!(
+        world.province_annual_tax(1).unwrap(),
+        base_tax * Money::new(1150, 3)
+    );
+    assert_eq!(
+        world.country_monthly_budget("AAA").unwrap().tax.round_dp(6),
+        (base_budget.tax * Money::new(1150, 3)).round_dp(6)
+    );
+    let domains = world.change_log().domains;
+    assert!(domains.contains(DirtyDomains::TREASURY));
+    assert!(domains.contains(DirtyDomains::PROVINCE_ECO));
+    assert!(world.province_effective_autonomy_milli(2).unwrap() > 0);
+    let mut sink = advance_to_first_month_tick(&mut world, opening());
+    let mut control_sink = advance_to_first_month_tick(&mut control, opening());
+    assert!(policy_events(&mut sink).is_empty());
+    assert!(policy_events(&mut control_sink).is_empty());
+    assert_eq!(control.province(2).unwrap().local_autonomy_milli, 9_900);
+    assert_eq!(
+        world.province(2).unwrap().local_autonomy_milli,
+        control.province(2).unwrap().local_autonomy_milli - 50
+    );
+    assert_eq!(world.province(1).unwrap().local_autonomy_milli, 0);
+    assert_eq!(control.province(1).unwrap().local_autonomy_milli, 0);
+    let after_progress = world.reform_progress_breakdown("AAA").unwrap();
+    let control_progress = control.reform_progress_breakdown("AAA").unwrap();
+    assert!(after_progress.autonomy_average_milli < control_progress.autonomy_average_milli);
+    cancel_policy_at(&mut world, "the_dissolution_act", date(1444, 12, 1));
+    assert_eq!(world.province_annual_tax(1).unwrap(), base_tax);
+    let breakdown = world
+        .country_modifier_breakdown("AAA", ModifierKey::GlobalTaxModifier)
+        .unwrap();
+    assert!(
+        breakdown
+            .entries
+            .iter()
+            .all(|entry| !matches!(entry.source, ModifierSource::Policy { .. }))
+    );
+}
+
+fn battle_policy_world(definitions: Vec<PolicyDef>) -> World {
+    use augustus_core::{CountryMilitary, LandConnection};
+    let mut aaa = Country::new("AAA");
+    aaa.capital = Some(1);
+    aaa.primary_culture = Some("home".into());
+    aaa.religion = Some("catholic".into());
+    aaa.monarch_power = MonarchPowerPool {
+        adm: 500,
+        dip: 500,
+        mil: 500,
+        cap: 500,
+    };
+    let mut bbb = Country::new("BBB");
+    bbb.capital = Some(2);
+    bbb.primary_culture = Some("home".into());
+    bbb.religion = Some("catholic".into());
+    let land = |id: u32, owner: &str| {
+        let mut province = Province::new(ProvinceKind::Land);
+        province.owner = Some(owner.to_owned());
+        province.controller = province.owner.clone();
+        province.cores.insert(owner.to_owned());
+        province.development.tax = Some(2);
+        province.development.production = Some(1);
+        province.development.manpower = Some(2);
+        (id, province)
+    };
+    let mut military = common::military_rules();
+    military.infantry_cost = Money::ZERO;
+    military.artillery_cost = Money::ZERO;
+    military.cavalry_cost = Money::ZERO;
+    military.base_land_forcelimit = Money::from(10);
+    military.manpower.base_capacity = 100_000;
+    military.manpower.infantry_cost = 1;
+    military.manpower.cavalry_cost = 1;
+    let make_military = |rules: &augustus_core::CombatRules| {
+        let mut config = CountryMilitary::from_shared(rules);
+        config.artillery = Some(config.infantry.clone());
+        config
+    };
+    aaa.military = Some(make_military(&military.combat));
+    bbb.military = Some(make_military(&military.combat));
+    let mut params = default_params();
+    params.minimum_years = Some(0);
+    World::new(
+        [aaa, bbb, Country::new(REBEL_TAG)],
+        [land(1, "AAA"), land(2, "BBB")].into(),
+        [1, 2],
+        [],
+        military,
+        [LandConnection {
+            from: 1,
+            to: 2,
+            distance: 1,
+        }],
+    )
+    .unwrap()
+    .with_technology_rules(technology_rules())
+    .with_idea_rules(idea_rules(vec![]))
+    .with_script_catalog(ScriptCatalog {
+        policy_rules: rules_with(params, definitions),
+        ..ScriptCatalog::default()
+    })
+}
+
+fn run_policy_battle(
+    definitions: Vec<PolicyDef>,
+    policy_id: Option<&str>,
+    attacker_kind: UnitKind,
+) -> (u64, u32) {
+    let start = date(1450, 1, 2);
+    let mut world = battle_policy_world(definitions);
+    for _ in 0..4 {
+        world
+            .execute(
+                Command::StartRecruitment {
+                    country: "AAA".into(),
+                    province: 1,
+                    kind: attacker_kind,
+                },
+                start,
+            )
+            .unwrap();
+        world
+            .execute(
+                Command::StartRecruitment {
+                    country: "BBB".into(),
+                    province: 2,
+                    kind: UnitKind::Infantry,
+                },
+                start,
+            )
+            .unwrap();
+    }
+    if let Some(policy_id) = policy_id {
+        enable_policy_at(&mut world, policy_id, start);
+    }
+    assert_eq!(world.recruitment_queue(1).len(), 4, "AAA queue");
+    let mut simulation = Simulation::new(start);
+    simulation.advance_days(&mut world, 4, None);
+    assert_eq!(world.recruitment_queue(1).len(), 0, "AAA queue after day");
+    let action_date = simulation.clock().date();
+    assert_eq!(action_date, date(1450, 1, 6));
+    let aaa_army = world
+        .armies()
+        .iter()
+        .find(|(_, army)| army.country == "AAA" && army.province == 1)
+        .map(|(&id, _)| id)
+        .expect("AAA recruited army");
+    assert_eq!(
+        world.armies()[&aaa_army].regiments.len(),
+        4,
+        "recruits join queued regiments"
+    );
+    world
+        .execute(
+            Command::DeclareWar {
+                attacker: "AAA".into(),
+                defender: "BBB".into(),
+            },
+            action_date,
+        )
+        .unwrap();
+    world
+        .execute(
+            Command::MoveArmy {
+                country: "AAA".into(),
+                army_id: aaa_army,
+                destination: 2,
+            },
+            action_date,
+        )
+        .unwrap();
+    let mut started = false;
+    for _ in 0..10 {
+        simulation.advance_days(&mut world, 1, None);
+        if let Some(battle) = world.battle_in_province(2) {
+            started = true;
+            if battle.elapsed_days() >= 1 {
+                let aaa_side = (0..=1)
+                    .find(|&side| {
+                        battle.side_armies(side).iter().any(|id| {
+                            world
+                                .armies()
+                                .get(id)
+                                .is_some_and(|army| army.country == "AAA")
+                        })
+                    })
+                    .expect("AAA side");
+                let enemy_side = 1 - aaa_side;
+                return (
+                    battle.strength_lost(enemy_side),
+                    (world
+                        .armies()
+                        .values()
+                        .filter(|army| army.country == "AAA")
+                        .map(|army| army.regiments.len() as u32)
+                        .sum()),
+                );
+            }
+        }
+    }
+    panic!(
+        "battle did not resolve a round (started={started}, battle={:?})",
+        world
+            .battle_in_province(2)
+            .map(|battle| battle.elapsed_days())
+    );
+}
+
+#[test]
+fn combat_policy_modifiers_change_real_battle_casualties() {
+    let artillery = vec![prototype_policy_def(
+        "horse_artillery",
+        MonarchPowerKind::Mil,
+        &[(
+            "artillery_power",
+            ModifierKey::ArtilleryPower,
+            ModifierValue::Permille(100),
+        )],
+    )];
+    let (base_loss, base_regiments) =
+        run_policy_battle(artillery.clone(), None, UnitKind::Artillery);
+    let (artillery_loss, artillery_regiments) = run_policy_battle(
+        artillery.clone(),
+        Some("horse_artillery"),
+        UnitKind::Artillery,
+    );
+    assert!(base_loss > 0);
+    assert!(
+        artillery_loss > base_loss,
+        "{artillery_loss} <= {base_loss}"
+    );
+    assert_eq!(artillery_regiments, base_regiments);
+
+    let infantry = vec![prototype_policy_def(
+        "modern_firearm_techniques",
+        MonarchPowerKind::Mil,
+        &[(
+            "infantry_power",
+            ModifierKey::InfantryPower,
+            ModifierValue::Permille(150),
+        )],
+    )];
+    let (base_infantry_loss, _) = run_policy_battle(infantry.clone(), None, UnitKind::Infantry);
+    let (infantry_loss, _) = run_policy_battle(
+        infantry.clone(),
+        Some("modern_firearm_techniques"),
+        UnitKind::Infantry,
+    );
+    assert!(
+        infantry_loss > base_infantry_loss,
+        "{infantry_loss} <= {base_infantry_loss}"
+    );
+
+    let discipline = vec![prototype_policy_def(
+        "weapon_quality_standards",
+        MonarchPowerKind::Mil,
+        &[(
+            "discipline",
+            ModifierKey::Discipline,
+            ModifierValue::Permille(50),
+        )],
+    )];
+    let (base_discipline_loss, _) = run_policy_battle(discipline.clone(), None, UnitKind::Infantry);
+    let (discipline_loss, _) = run_policy_battle(
+        discipline,
+        Some("weapon_quality_standards"),
+        UnitKind::Infantry,
+    );
+    assert!(
+        discipline_loss > base_discipline_loss,
+        "{discipline_loss} <= {base_discipline_loss}"
+    );
+}
+
+#[test]
+fn policy_changed_event_is_own_only_ordered_and_carries_no_ledger() {
+    let rules = rules_with(
+        default_params(),
+        vec![
+            allowed_def("adm_a", MonarchPowerKind::Adm),
+            allowed_def("adm_b", MonarchPowerKind::Adm),
+        ],
+    );
+    let mut world = policy_world(rules, idea_rules(vec![]));
+    let mut sink = EventSink::for_commit();
+    world
+        .execute_with_events(
+            quote_command(&world, "AAA", "adm_a", true, opening()),
+            opening(),
+            Some(&mut sink),
+        )
+        .unwrap();
+    assert_eq!(
+        sink.query(0, Some("AAA"), Some(EventType::PolicyChanged))
+            .count(),
+        1
+    );
+    assert_eq!(
+        sink.query(0, Some("BBB"), Some(EventType::PolicyChanged))
+            .count(),
+        0
+    );
+    let events: Vec<_> = sink.drain().collect();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].kind.event_type(), EventType::PolicyChanged);
+    let json = serde_json::to_value(&events[0].kind).unwrap();
+    assert_eq!(json["type"], "policy_changed");
+    assert_eq!(json["country"], "AAA");
+    assert_eq!(json["policy_id"], "adm_a");
+    assert_eq!(json["active"], true);
+    assert_eq!(json["reason"], "manual");
+    for forbidden in ["balance", "balance_before", "charge_now", "cost", "fee"] {
+        assert!(json.get(forbidden).is_none(), "{forbidden} leaked: {json}");
+    }
+    assert_eq!(
+        serde_json::to_value(EventType::PolicyChanged).unwrap(),
+        "policy_changed"
+    );
+    assert_eq!(PolicyChangeReason::Manual.code(), 1);
+    assert_eq!(PolicyChangeReason::Insufficient.code(), 2);
+    assert_eq!(PolicyChangeReason::Ineligible.code(), 3);
+    assert_eq!(PolicyChangeReason::CapacityLost.code(), 4);
+    assert_eq!(PolicyChangeReason::Removed.code(), 5);
+    for (reason, name) in [
+        (PolicyChangeReason::Manual, "manual"),
+        (PolicyChangeReason::Insufficient, "insufficient"),
+        (PolicyChangeReason::Ineligible, "ineligible"),
+        (PolicyChangeReason::CapacityLost, "capacity_lost"),
+        (PolicyChangeReason::Removed, "removed"),
+    ] {
+        assert_eq!(reason.as_str(), name);
+        assert_eq!(serde_json::to_value(reason).unwrap(), name);
+    }
+
+    // 私有事件只投影给本国席位与聚焦该国的观察者。
+    let sight = vec![2u8; world.visibility_for(Some("AAA")).len()];
+    let frame = || SeatFrame {
+        date: opening(),
+        humans: &["AAA"],
+        events: &events,
+    };
+    for (target, expected) in [
+        (SeatSyncTarget::Country("AAA".into()), true),
+        (SeatSyncTarget::Country("BBB".into()), false),
+        (
+            SeatSyncTarget::Observer {
+                focus: Some("AAA".into()),
+            },
+            true,
+        ),
+        (
+            SeatSyncTarget::Observer {
+                focus: Some("BBB".into()),
+            },
+            false,
+        ),
+        (SeatSyncTarget::Observer { focus: None }, false),
+    ] {
+        let (_, mut cursor) = world.extract_seat_baseline(target.clone(), &sight, frame());
+        let delta = world.extract_seat_delta(&mut cursor, frame(), &Default::default(), None);
+        assert_eq!(!delta.events.is_empty(), expected, "{target:?}");
+        if expected {
+            assert_eq!(delta.events, events);
+        }
+    }
+
+    // 非法受众/未知政策/非法激活原因的同步事件整笔拒绝。
+    let event_patch = |target: SeatSyncTarget, kind: EventKind| AuthoritativeDelta {
+        target,
+        date: opening(),
+        month_ticked: false,
+        visibility: vec![],
+        provinces: Default::default(),
+        province_progress: Default::default(),
+        countries: Default::default(),
+        forgotten: Default::default(),
+        bankrupt_until: Default::default(),
+        own: None,
+        budget: None,
+        tables: Default::default(),
+        lists: Default::default(),
+        events: vec![augustus_core::SimulationEvent {
+            seq: 1,
+            date: opening(),
+            kind,
+        }],
+    };
+    let valid_kind = EventKind::PolicyChanged {
+        country: "AAA".into(),
+        policy_id: "adm_a".into(),
+        active: true,
+        reason: PolicyChangeReason::Manual,
+    };
+    let empty_frame = || SeatFrame {
+        date: opening(),
+        humans: &["AAA"],
+        events: &[],
+    };
+    let mut own_shadow = world.clone();
+    let (own_baseline, _) =
+        world.extract_seat_baseline(SeatSyncTarget::Country("AAA".into()), &sight, empty_frame());
+    own_shadow
+        .apply_authoritative_baseline(&world, &own_baseline)
+        .unwrap();
+    own_shadow
+        .apply_authoritative_patch(
+            &world,
+            &event_patch(SeatSyncTarget::Country("AAA".into()), valid_kind.clone()),
+        )
+        .unwrap();
+    for (target, kind) in [
+        (SeatSyncTarget::Country("BBB".into()), valid_kind.clone()),
+        (SeatSyncTarget::Observer { focus: None }, valid_kind.clone()),
+        (
+            SeatSyncTarget::Country("AAA".into()),
+            EventKind::PolicyChanged {
+                country: "AAA".into(),
+                policy_id: "ghost_act".into(),
+                active: true,
+                reason: PolicyChangeReason::Manual,
+            },
+        ),
+        (
+            SeatSyncTarget::Country("AAA".into()),
+            EventKind::PolicyChanged {
+                country: "AAA".into(),
+                policy_id: "adm_a".into(),
+                active: true,
+                reason: PolicyChangeReason::Insufficient,
+            },
+        ),
+        (
+            SeatSyncTarget::Country("AAA".into()),
+            EventKind::PolicyChanged {
+                country: "AAA".into(),
+                policy_id: "adm_a".into(),
+                active: true,
+                reason: PolicyChangeReason::Ineligible,
+            },
+        ),
+    ] {
+        let mut shadow = own_shadow.clone();
+        assert!(
+            shadow
+                .apply_authoritative_patch(&world, &event_patch(target, kind))
+                .is_err()
+        );
+    }
+}
+
+fn government_reform_policy_world() -> (World, PolicyState) {
+    use augustus_core::{
+        GovernmentDef, GovernmentHistory, GovernmentPublic, GovernmentRules, ReformDef,
+        ReformFlags, ReformPermits, ReformTier,
+    };
+    let reform = |id: &str| ReformDef {
+        id: id.into(),
+        icon: None,
+        flags: ReformFlags::default(),
+        permits: ReformPermits::default(),
+        lock_level_when_selected: None,
+        fixed_rank: None,
+        legacy_equivalent: None,
+        potential: TriggerExpr::Always(true),
+        trigger: TriggerExpr::Always(true),
+        conditionals: Vec::new(),
+        effect: Vec::new(),
+        removed_effect: Vec::new(),
+        post_removed_effect: Vec::new(),
+        modifiers: Vec::new(),
+        power_values: Vec::new(),
+        unsupported_modifiers: Vec::new(),
+        ai: Default::default(),
+        custom_attributes: Vec::new(),
+        government_abilities: Vec::new(),
+        states_general_mechanic: false,
+        factions: Vec::new(),
+        factions_frame: None,
+        disallowed_trade_goods: Vec::new(),
+        duration: None,
+        trade_city_reform: None,
+        replacement_on_independence_war: None,
+        different_religion_acceptance: None,
+        different_religion_group_acceptance: None,
+        start_territory_to_estates_milli: None,
+        min_autonomy: None,
+        unsupported_keys: Vec::new(),
+    };
+    let mut old = reform("old_reform");
+    old.modifiers.push((
+        ModifierKey::PossiblePolicy,
+        ModifierValue::Flat(Money::from(1)),
+    ));
+    let new = reform("new_reform");
+    let mut rules = GovernmentRules::default();
+    rules.reforms.insert("old_reform".into(), old);
+    rules.reforms.insert("new_reform".into(), new);
+    let mut government = GovernmentDef {
+        id: "monarchy".into(),
+        ..Default::default()
+    };
+    government.tiers.push(ReformTier {
+        name: "crown".into(),
+        reforms: vec!["old_reform".into(), "new_reform".into()],
+    });
+    government.reform_tiers.insert("old_reform".into(), 0);
+    government.reform_tiers.insert("new_reform".into(), 0);
+    rules.governments.insert("monarchy".into(), government);
+    let mut aaa = Country::new("AAA");
+    aaa.capital = Some(1);
+    aaa.adm_tech = Some(0);
+    aaa.primary_culture = Some("home".into());
+    aaa.religion = Some("catholic".into());
+    aaa.monarch_power = MonarchPowerPool {
+        adm: 500,
+        dip: 500,
+        mil: 500,
+        cap: 500,
+    };
+    aaa.government = Some(GovernmentPublic {
+        kind: "monarchy".into(),
+        base_rank: 1,
+        slots: vec![Some("old_reform".into())],
+        legacy: None,
+    });
+    aaa.reform_progress_milli = 1_000_000;
+    let mut province = Province::new(ProvinceKind::Land);
+    province.owner = Some("AAA".into());
+    province.controller = Some("AAA".into());
+    province.cores.insert("AAA".into());
+    province.development.tax = Some(4);
+    province.development.production = Some(4);
+    province.development.manpower = Some(4);
+    let mut params = default_params();
+    params.possible_per_kind = Some(2);
+    let content = World::new(
+        [aaa],
+        [(1, province)].into(),
+        [1],
+        [],
+        common::military_rules(),
+        [],
+    )
+    .unwrap()
+    .with_technology_rules(technology_rules())
+    .with_idea_rules(idea_rules(vec![]))
+    .with_script_catalog(ScriptCatalog {
+        policy_rules: rules_with(
+            params,
+            vec![
+                allowed_def("adm_a", MonarchPowerKind::Adm),
+                allowed_def("adm_b", MonarchPowerKind::Adm),
+                allowed_def("adm_c", MonarchPowerKind::Adm),
+            ],
+        ),
+        ..ScriptCatalog::default()
+    })
+    .with_government_rules(rules)
+    .with_government_history(BTreeMap::from([(
+        "AAA".into(),
+        GovernmentHistory {
+            ever: ["old_reform".to_owned()].into_iter().collect(),
+            unlocked: Default::default(),
+            opened: ["crown".to_owned()].into_iter().collect(),
+            remainder: 0,
+        },
+    )]));
+    assert_eq!(
+        content
+            .policy_capacity("AAA")
+            .unwrap()
+            .kind(MonarchPowerKind::Adm)
+            .limit,
+        3
+    );
+    let policies = state(
+        4,
+        &[
+            ("adm_a", date(1444, 11, 9)),
+            ("adm_b", date(1444, 11, 10)),
+            ("adm_c", date(1444, 11, 11)),
+        ],
+    );
+    let world = restored_world(&content, policies.clone());
+    (world, policies)
+}
+
+#[test]
+fn government_reform_transaction_reconciles_policy_capacity_after_commit() {
+    use augustus_core::GovernmentReformAction;
+    let (mut world, _) = government_reform_policy_world();
+    let quote = world.quote_government_reform("AAA", "new_reform", opening(), Some(&["AAA"][..]));
+    assert_eq!(quote.reason, None, "{quote:?}");
+    assert!(quote.available, "{quote:?}");
+    assert_eq!(quote.action, Some(GovernmentReformAction::Replace));
+    let mut sink = EventSink::for_commit();
+    world
+        .execute_with_events(
+            Command::EnactGovernmentReform {
+                country: "AAA".into(),
+                reform_id: "new_reform".into(),
+                expected_government: quote.expected_government.clone(),
+                expected_current: quote.expected_current.clone(),
+                expected_cost_milli: quote.expected_cost_milli,
+            },
+            opening(),
+            Some(&mut sink),
+        )
+        .unwrap();
+    let after = world.country("AAA").unwrap().policies().clone();
+    assert_eq!(after.revision(), 5);
+    assert_eq!(
+        after.active().keys().collect::<Vec<_>>(),
+        vec!["adm_a", "adm_b"]
+    );
+    assert_eq!(
+        policy_events(&mut sink),
+        vec![(
+            "AAA".to_owned(),
+            "adm_c".to_owned(),
+            false,
+            PolicyChangeReason::CapacityLost
+        )]
+    );
+    let domains = world.change_log().domains;
+    assert!(domains.contains(DirtyDomains::POLICIES));
+    assert!(domains.contains(DirtyDomains::GOVERNMENT));
+    assert!(domains.contains(DirtyDomains::MODIFIERS));
+    assert_eq!(
+        world
+            .policy_capacity("AAA")
+            .unwrap()
+            .kind(MonarchPowerKind::Adm)
+            .limit,
+        2
+    );
+}
+
+#[test]
+fn monthly_renewal_redecides_after_in_month_spending_instead_of_freezing_funds() {
+    use augustus_core::PoliticsRules;
+    let rules = rules_with(
+        default_params(),
+        vec![
+            allowed_def("adm_a", MonarchPowerKind::Adm),
+            allowed_def("adm_b", MonarchPowerKind::Adm),
+        ],
+    );
+    let content = policy_world(rules, idea_rules(vec![])).with_politics_rules(PoliticsRules {
+        base_stability_cost: 1,
+        ..Default::default()
+    });
+    let mut world = restored_with_power(&content, state(1, &[("adm_a", opening())]), 2, 10, 10);
+    let mut control = restored_with_power(&content, state(1, &[("adm_a", opening())]), 1, 10, 10);
+    let quote = world.quote_policy("AAA", "adm_b", true, opening(), None);
+    assert!(quote.available, "{quote:?}");
+    assert_eq!(quote.expected.as_ref().unwrap().charge_now, 1);
+    world
+        .execute(
+            Command::SetPolicy {
+                country: "AAA".into(),
+                policy_id: "adm_b".into(),
+                active: true,
+                expected: quote.expected.unwrap(),
+            },
+            opening(),
+        )
+        .unwrap();
+    assert_eq!(world.country("AAA").unwrap().monarch_power.adm, 1);
+    // 月内另一条命令可花掉刚收完当期费后的剩余余额。
+    for realm in [&mut world, &mut control] {
+        realm
+            .execute(
+                Command::BoostStability {
+                    country: "AAA".into(),
+                },
+                opening(),
+            )
+            .unwrap();
+        assert_eq!(realm.country("AAA").unwrap().monarch_power.adm, 0);
+        assert_eq!(realm.country("AAA").unwrap().stability, 1);
+    }
+    assert_eq!(
+        world
+            .country("AAA")
+            .unwrap()
+            .policies()
+            .active()
+            .keys()
+            .collect::<Vec<_>>(),
+        vec!["adm_a", "adm_b"]
+    );
+    let mut sink = EventSink::for_commit();
+    let mut simulation = Simulation::new(opening());
+    simulation.advance_days_with_events(&mut world, 20, None, Some(&mut sink));
+    let _control_sink = advance_to_first_month_tick(&mut control, opening());
+    assert_eq!(
+        policy_events(&mut sink),
+        vec![(
+            "AAA".to_owned(),
+            "adm_b".to_owned(),
+            false,
+            PolicyChangeReason::Insufficient
+        )]
+    );
+    let after = world.country("AAA").unwrap().policies().clone();
+    assert_eq!(after.revision(), 3);
+    assert_eq!(after.active().keys().collect::<Vec<_>>(), vec!["adm_a"]);
+    assert_eq!(
+        world.country("AAA").unwrap().monarch_power.adm,
+        control.country("AAA").unwrap().monarch_power.adm
+    );
+}
+
+#[test]
+fn broken_policy_rules_skip_benefits_and_leave_a_diagnostic_without_mutation() {
+    use augustus_core::PolicyBlock;
+    let rules = rules_with(
+        default_params(),
+        vec![definition_with_modifier(
+            "adm_a",
+            MonarchPowerKind::Adm,
+            "global_tax_modifier",
+            ModifierKey::GlobalTaxModifier,
+            ModifierValue::Permille(100),
+        )],
+    );
+    let baseline_world = policy_world(rules.clone(), idea_rules(vec![]));
+    let base_tax = baseline_world.province_annual_tax(1).unwrap();
+    let mut world = policy_world(rules, idea_rules(vec![]));
+    enable_policy_at(&mut world, "adm_a", opening());
+    let boosted_tax = world.province_annual_tax(1).unwrap();
+    assert!(boosted_tax > base_tax);
+    let mut broken_catalog = world.script_catalog().clone();
+    broken_catalog.policy_rules.params.monthly_cost = None;
+    let mut broken = world.with_script_catalog(broken_catalog);
+    assert_eq!(
+        broken
+            .country("AAA")
+            .unwrap()
+            .policies()
+            .active()
+            .keys()
+            .collect::<Vec<_>>(),
+        vec!["adm_a"]
+    );
+    assert_eq!(broken.province_annual_tax(1).unwrap(), base_tax);
+    let breakdown = broken
+        .country_modifier_breakdown("AAA", ModifierKey::GlobalTaxModifier)
+        .unwrap();
+    assert!(
+        breakdown
+            .entries
+            .iter()
+            .all(|entry| !matches!(entry.source, ModifierSource::Policy { .. }))
+    );
+    let quote = broken.quote_policy("AAA", "adm_a", false, opening(), None);
+    assert_eq!(quote.block, Some(PolicyBlock::MissingParameter));
+    let revision = broken.country("AAA").unwrap().policies().revision();
+    let balance = broken.country("AAA").unwrap().monarch_power.adm;
+    let mut sink = EventSink::for_commit();
+    let mut simulation = Simulation::new(opening());
+    simulation.advance_days_with_events(&mut broken, 20, None, Some(&mut sink));
+    assert!(policy_events(&mut sink).is_empty());
+    assert_eq!(
+        broken.country("AAA").unwrap().policies().revision(),
+        revision
+    );
+    assert_eq!(
+        broken
+            .country("AAA")
+            .unwrap()
+            .policies()
+            .active()
+            .keys()
+            .collect::<Vec<_>>(),
+        vec!["adm_a"]
+    );
+    assert!(
+        broken.government_diagnostics().iter().any(|diagnostic| {
+            diagnostic.tag == "AAA"
+                && diagnostic.date == date(1444, 12, 1)
+                && diagnostic.code == PolicyBlock::MissingParameter.error_code()
+        }),
+        "{:?}",
+        broken.government_diagnostics()
+    );
+    // 月度政治本身仍会加君主点数；政策破损不额外扣款。
+    assert!(broken.country("AAA").unwrap().monarch_power.adm >= balance);
 }

@@ -386,6 +386,20 @@ impl World {
         self.reindex_owned_land();
         self.reconcile_faith_eligibility(overlord, date, sink.as_deref_mut());
         self.reconcile_faith_eligibility(subject, date, sink.as_deref_mut());
+        let _ = self.reconcile_policies_with_events(
+            overlord,
+            date,
+            crate::PolicyChangeReason::Ineligible,
+            None,
+            sink.as_deref_mut(),
+        );
+        let _ = self.reconcile_policies_with_events(
+            subject,
+            date,
+            crate::PolicyChangeReason::Ineligible,
+            None,
+            sink.as_deref_mut(),
+        );
         let moved_armies: Vec<u32> = self
             .military
             .armies

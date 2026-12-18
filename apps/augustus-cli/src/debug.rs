@@ -390,6 +390,16 @@ pub(crate) fn observe_campaign(
                         if active { "on" } else { "off" },
                         reason.as_str()
                     ),
+                    EventKind::PolicyChanged {
+                        policy_id,
+                        active,
+                        reason,
+                        ..
+                    } => format!(
+                        "policy:{policy_id}:{}:{}",
+                        if active { "on" } else { "off" },
+                        reason.as_str()
+                    ),
                     _ => continue,
                 };
                 *activity.entry(action).or_default() += 1;
