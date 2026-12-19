@@ -14444,6 +14444,296 @@ fn parliament_negative_trigger_calls_negate_the_expanded_gate() {
 }
 
 #[test]
+fn parliament_conditions_distinguish_inactive_unknown_and_wrong_scope() {
+    use augustus_core::script::{ScopeTarget, TriBool};
+    let opening = opening(
+        &[
+            (
+                "common/governments/council.txt",
+                "monarchy = { basic_reform = crown }",
+            ),
+            (
+                "common/government_reforms/crown.txt",
+                "crown = { basic_reform = yes monarchy = yes has_parliament = yes }",
+            ),
+            (
+                "history/countries/FRA - Fen.txt",
+                "capital = 2 technology_group = belt government = monarchy",
+            ),
+            (
+                "common/parliament_issues/motions.txt",
+                "roads = { category = 2 allow = {} }",
+            ),
+            (
+                "decisions/council.txt",
+                r#"
+            country_decisions = {
+                idle = { allow = { has_active_debate = no current_size_of_parliament == 0 NOT = { current_debate = roads } } }
+                unknown = { allow = { NOT = { current_debate = missing } } }
+                empty = { allow = { has_seat_in_parliament = no } }
+                fraction = { allow = { current_size_of_parliament < 0.5 } }
+            }"#,
+            ),
+        ],
+        "1444.11.11",
+    );
+    let w = opening.state();
+    let date = opening.start_date();
+    assert!(w.ordinary_parliament_status("FRA", date, None).is_ok());
+    let eval = Evaluator::new(w, date, None);
+    let check = |scope: &ScopeContext, id: &str| {
+        eval.eval_tri(scope, &w.script_catalog().decisions[id].allow)
+    };
+    let country = ScopeContext::country("FRA");
+    let province = ScopeContext::new(ScopeTarget::Province(1));
+    assert_eq!(check(&country, "idle"), TriBool::True);
+    assert_eq!(check(&ScopeContext::country("ENG"), "idle"), TriBool::True);
+    assert_eq!(check(&province, "empty"), TriBool::True);
+    assert_eq!(check(&country, "empty"), TriBool::Unknown);
+    assert_eq!(check(&province, "idle"), TriBool::Unknown);
+    assert_eq!(check(&country, "unknown"), TriBool::Unknown);
+    assert_eq!(check(&country, "fraction"), TriBool::Unknown);
+}
+
+#[test]
+fn parliament_offers_use_declared_weights_and_concessions_recheck_the_seat() {
+    use augustus_core::{
+        DebateBlock, GovernmentHistory, Money, ParliamentPayment, ParliamentPhase, ParliamentState,
+        SeatVote, World,
+        script::ProvinceGeography,
+        sync::{SeatFrame, SeatSyncTarget},
+    };
+    let opening = opening(
+        &[
+            (
+                "common/governments/council.txt",
+                "monarchy = { basic_reform = crown }",
+            ),
+            (
+                "common/government_reforms/crown.txt",
+                "crown = { basic_reform = yes monarchy = yes has_parliament = yes }",
+            ),
+            (
+                "history/countries/FRA - Fen.txt",
+                "capital = 2 technology_group = belt government = monarchy",
+            ),
+            (
+                "common/static_modifiers/council.txt",
+                "base_values = { num_of_parliament_issues = 1 }",
+            ),
+            (
+                "common/parliament_issues/council.txt",
+                r#"
+          roads = { category = 1 allow = {} effect = { add_dip_power = 4 } modifier = { development_cost = -0.04 }
+                    chance = { factor = 1.5 modifier = { num_of_loans = 0 factor = 2 } } }
+          charter = { category = 1 allow = {} effect = { change_government_reform_progress = 6 } modifier = { reform_progress_growth = 0.1 } }
+          missing = { category = 1 allow = { has_estate = scribes } effect = { add_estate_loyalty = { estate = scribes loyalty = 2 } } }
+        "#,
+            ),
+            (
+                "common/scripted_triggers/council.txt",
+                r#"
+          national = { current_size_of_parliament = 40 }
+          halved_parliament_bribes = { has_country_flag = waiver }
+          accepts_progress = { NOT = { current_debate = charter } }
+          accepts = { accepts_$type$ = yes }
+        "#,
+            ),
+            (
+                "common/parliament_bribes/council.txt",
+                r#"
+          levy = {
+            trigger = { national = no accepts = { type = progress } government_reform_progress = 10 }
+            effect = { if = { limit = { halved_parliament_bribes = yes } change_government_reform_progress = -1 }
+                       else = { change_government_reform_progress = -2 } }
+          }
+          honor = {
+            trigger = { prestige = 3 FROM = { has_seat_in_parliament = yes } }
+            effect = { if = { limit = { halved_parliament_bribes = yes } add_prestige = -0.5 }
+                       else = { add_prestige = -1 } }
+          }
+        "#,
+            ),
+        ],
+        "1444.11.11",
+    );
+    let date = opening.start_date();
+    let w = opening.state();
+    let mut fra = w.country("FRA").unwrap().clone();
+    fra.prestige_milli = 3000;
+    let ids = 1..=41;
+    let mut catalog = w.script_catalog().clone();
+    catalog.parliament_rules.params.debate_years = Some(2);
+    catalog.parliament_rules.params.effect_years = Some(3);
+    let world = World::new(
+        [fra],
+        ids.clone()
+            .map(|n| (n, w.province(1).unwrap().clone()))
+            .collect(),
+        ids.clone(),
+        [],
+        w.military_rules().clone(),
+        [],
+    )
+    .unwrap()
+    .with_script_catalog(catalog)
+    .with_age_rules(w.age_rules().clone(), date)
+    .with_government_history([("FRA".into(), GovernmentHistory::default())].into())
+    .with_script_geography(
+        ids.map(|id| {
+            (
+                id,
+                ProvinceGeography {
+                    continent: Some("island".into()),
+                    ..Default::default()
+                },
+            )
+        })
+        .collect(),
+    );
+    let pool = world.parliament_issue_pool("FRA", date, None).unwrap();
+    assert_eq!(pool.limit, 1);
+    assert_eq!(pool.weights["roads"], Money::from(3));
+    assert_eq!(pool.weights["charter"], Money::ONE);
+    assert_eq!(pool.excluded["missing"], DebateBlock::BrokenReference);
+    let debate = |count: u32, issue: &str, balance: i64| {
+        let (mut snapshot, _) = world.extract_seat_baseline(
+            SeatSyncTarget::Country("FRA".into()),
+            &[2; 42],
+            SeatFrame {
+                date,
+                humans: &["FRA"],
+                events: &[],
+            },
+        );
+        let own = snapshot.initial.own.as_mut().unwrap();
+        own.reform_progress_milli = Some(balance);
+        let mut votes: std::collections::BTreeMap<_, _> =
+            (1..=count).map(|id| (id, SeatVote::Backing)).collect();
+        for (id, name) in [(1, "levy"), (2, "honor")] {
+            votes.insert(
+                id,
+                SeatVote::Opposed {
+                    bribe_id: Some(name.into()),
+                },
+            );
+        }
+        own.parliament = Some(ParliamentState {
+            revision: 2,
+            seats: (1..=count).collect(),
+            phase: ParliamentPhase::Debating {
+                issue_id: issue.into(),
+                started_on: date,
+                votes,
+            },
+        });
+        let mut active = world.clone();
+        active
+            .apply_authoritative_baseline(&world, &snapshot)
+            .unwrap();
+        active
+    };
+    let levy = |w: &World| w.quote_parliament_bribe("FRA", 1, "levy", date, None);
+    let active = debate(39, "roads", 10000);
+    let price = levy(&active).unwrap();
+    let earlier = augustus_core::GameDate::new(1444, 11, 10).unwrap();
+    assert_eq!(
+        active.quote_parliament_bribe("FRA", 1, "levy", earlier, None),
+        Err(DebateBlock::Parliament(
+            augustus_core::ParliamentBlock::InvalidDate
+        ))
+    );
+    assert_eq!(price.threshold_milli, 10000);
+    assert_eq!(
+        price.payment,
+        ParliamentPayment::ReformProgress { cost_milli: 2000 }
+    );
+    assert_eq!(price.balance_after_milli, 8000);
+    assert_eq!(active.country("FRA").unwrap().reform_progress_milli, 10000);
+    assert_eq!(
+        levy(&debate(39, "roads", 9999)),
+        Err(DebateBlock::InsufficientProgress)
+    );
+    for (count, issue) in [(40, "roads"), (41, "roads"), (39, "charter")] {
+        assert_eq!(
+            levy(&debate(count, issue, 10000)),
+            Err(DebateBlock::BribeUnavailable)
+        );
+    }
+    assert_eq!(
+        active.quote_parliament_bribe("FRA", 3, "levy", date, None),
+        Err(DebateBlock::AlreadyBacking)
+    );
+    let discounted =
+        active.with_initial_country_flags([("FRA".into(), ["waiver".into()].into())].into());
+    let fee = discounted
+        .quote_parliament_bribe("FRA", 2, "honor", date, None)
+        .unwrap();
+    assert!(fee.halved);
+    assert_eq!(fee.payment, ParliamentPayment::Prestige { cost_milli: 500 });
+    assert_eq!(fee.balance_after_milli, 2500);
+
+    // 从相同的在途票表对照单次与重复的国家成功钩子；候选结算不能写回原世界。
+    let with_hook = |action: &str| {
+        let (hooks, _) = declaration_catalog(
+            &[
+                (
+                    "common/parliament_issues/local.txt",
+                    "example = { category = 1 allow = {} }",
+                ),
+                ("common/on_actions/council.txt", action),
+                (
+                    "common/scripted_effects/counter.txt",
+                    "record_passage = { hidden_effect = { change_variable = { which = issues_passed value = 1 } } }",
+                ),
+            ],
+            &[],
+        );
+        let mut catalog = world.script_catalog().clone();
+        catalog.parliament_rules.hooks = hooks.parliament_rules.hooks;
+        debate(39, "charter", 10000).with_script_catalog(catalog)
+    };
+    let pending = with_hook("on_parliament_debate_succeeded = { record_passage = yes }");
+    let forecast = pending
+        .project_parliament_passage("FRA", date, None)
+        .unwrap();
+    assert_eq!(forecast.issues_passed_milli, 1000);
+    assert_eq!(
+        forecast.actual_reward,
+        EffectStmt::ChangeGovernmentReformProgress(6000)
+    );
+    assert_eq!(forecast.until, date.checked_add_months(36).unwrap());
+    assert_eq!(
+        pending
+            .project_parliament_passage("FRA", date, None)
+            .unwrap(),
+        forecast
+    );
+    assert_eq!(pending.country("FRA").unwrap().reform_progress_milli, 10000);
+    assert_eq!(
+        pending
+            .script_state()
+            .variable(&ScopeContext::country("FRA").current, "issues_passed"),
+        0
+    );
+    let duplicate =
+        with_hook("on_parliament_debate_succeeded = { record_passage = yes record_passage = yes }");
+    assert_eq!(
+        duplicate.project_parliament_passage("FRA", date, None),
+        Err(DebateBlock::Unsupported)
+    );
+    assert_eq!(
+        duplicate.country("FRA").unwrap().reform_progress_milli,
+        10000
+    );
+    let malformed = with_hook("on_parliament_debate_succeeded = yes");
+    assert_eq!(
+        malformed.project_parliament_passage("FRA", date, None),
+        Err(DebateBlock::Unsupported)
+    );
+}
+
+#[test]
 #[ignore = "requires local EU4 runtime"]
 fn real_eu4_parliament_opening_links_candidates_without_enabling_actions() {
     let root = std::env::var_os("EU4_GAME_DIR").expect("EU4_GAME_DIR");
@@ -14495,6 +14785,17 @@ fn real_eu4_parliament_opening_links_candidates_without_enabling_actions() {
     );
     assert!(catalog.enabled_dlcs.contains("Emperor"));
     assert!(r.capabilities["parliamentary_reform"]["has_parliament"]);
+    let pool = opening
+        .state()
+        .parliament_issue_pool("SCO", opening.start_date(), None)
+        .unwrap();
+    assert!(pool.weights.contains_key("reform_government_act"));
+    assert!(pool.weights.contains_key("development_of_infrastructure"));
+    assert!(!pool.weights.contains_key("cultural_unity_act"));
+    eprintln!(
+        "ordinary SCO weights {:?}, limit {}",
+        pool.weights, pool.limit
+    );
     assert!(
         !r.issues["cultural_unity_act"]
             .script
@@ -14513,14 +14814,10 @@ fn real_eu4_parliament_opening_links_candidates_without_enabling_actions() {
                 .collect::<Vec<_>>(),
             prices
         );
-        assert!(
-            r.bribes[id]
-                .script
-                .support
-                .gaps
-                .iter()
-                .any(|g| g.key == "current_size_of_parliament")
-        );
+        assert!(!r.bribes[id].script.support.gaps.iter().any(|g| matches!(
+            g.key.as_str(),
+            "current_size_of_parliament" | "current_debate"
+        )));
     }
     for id in &issues {
         eprintln!(

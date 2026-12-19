@@ -10,6 +10,9 @@ use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod debate;
+pub use debate::*;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ParliamentParams {
     pub backing_pct: Option<Money>,
@@ -72,6 +75,9 @@ pub struct ParliamentScript {
     pub chance: Option<ParliamentChance>,
     pub support: ParliamentSupport,
     pub operands: Vec<(String, String, Option<String>)>,
+    /// 让步实际调用的价格条件，供报价区分抵消后同价的不同情形。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub price_conditions: BTreeMap<String, TriggerExpr>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

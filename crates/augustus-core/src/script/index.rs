@@ -257,6 +257,8 @@ fn owner_local(e: &TriggerExpr) -> bool {
                 | HasActiveFervor(_)
                 | IsRevolutionary
                 | HasParliament
+                | HasActiveDebate
+                | CurrentDebate(_)
                 | HasGovernmentAttribute(_)
                 | HasDisabledEstate(_)
                 | TechnologyGroup(_)
@@ -272,6 +274,7 @@ fn owner_local(e: &TriggerExpr) -> bool {
             e,
             Compare(
                 Metric::NumOfRebelControlledProvinces
+                    | Metric::CurrentSizeOfParliament
                     | Metric::OverextensionPercentage
                     | Metric::WarExhaustion
                     | Metric::Stability
