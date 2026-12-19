@@ -24,6 +24,7 @@ var _gui: UiRuntime
 var _layout: Control
 var _map_view: ProvinceMapView
 var _moving: Array[Control] = []
+var _status_anchor: Control
 var _social_panel: Control
 var _social_background: Control
 
@@ -35,14 +36,16 @@ func _ready() -> void:
 	if not GameSession.startup_room.is_empty():
 		_open_country_select.call_deferred()
 		return
-	if not GameSession.room_error.is_empty():
-		_show_error(GameSession.room_error)
-		GameSession.room_error = ""
 	_show_menu_map()
 	_dress_from_eu4()
 	resized.connect(_fit_menu)
 	AppSettings.gui_scale_changed.connect(_fit_menu)
+	if _status_anchor != null:
+		_status_anchor.item_rect_changed.connect(_fit_status)
 	_fit_menu()
+	if not GameSession.room_error.is_empty():
+		_show_error(GameSession.room_error)
+		GameSession.room_error = ""
 	_set_entry(0.0)
 	var reveal := create_tween()
 	reveal.tween_interval(ENTRY_HOLD)
@@ -112,8 +115,24 @@ func _open_settings() -> void:
 
 func _show_error(message: String) -> void:
 	status_label.text = message
-	status_label.modulate = Color(1.0, 0.55, 0.48)
 	status_label.show()
+	_fit_status()
+
+
+func _fit_status() -> void:
+	if not status_label.visible:
+		return
+	var font_size := status_label.get_theme_font_size("font_size")
+	var top := size.y
+	if _status_anchor != null:
+		# 继续游戏等子项可伸出底栏，按动画和缩放后的可见范围留空。
+		top = minf(top, _status_anchor.global_position.y - global_position.y)
+		for child: Control in _status_anchor.find_children("*", "Control", true, false):
+			if child.is_visible_in_tree() and child.size.y > 0.0:
+				top = minf(top, child.global_position.y - global_position.y)
+	var bottom := floorf(top - font_size)
+	status_label.offset_top = bottom
+	status_label.offset_bottom = bottom
 
 
 func _dress_from_eu4() -> void:
@@ -145,6 +164,7 @@ func _dress_from_eu4() -> void:
 		elif panel.has_meta("ui_window_motion"):
 			_moving.append(panel)
 			panel.hide()
+	_status_anchor = _gui.find_named("mainmenu_panel_bottom")
 	_social_panel = _gui.find_named("PersistentSocialButtons")
 	if _social_panel != null:
 		_social_background = _gui.find_named("background", _social_panel)
@@ -165,6 +185,7 @@ func _build_local() -> void:
 	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var buttons := VBoxContainer.new()
 	center.add_child(buttons)
+	_status_anchor = buttons
 	for item in [[GameText.label("FE_SINGLE_PLAYER"), _start_game], [GameText.label("FE_MULTI_PLAYER"), _start_game.bind(true)], [GameText.label("FE_OPTIONS"), _open_settings], [GameText.label("FE_EXIT"), _quit_game]]:
 		var button := Button.new()
 		button.text = item[0]
@@ -225,6 +246,7 @@ func _fit_menu() -> void:
 				var limit := size.x * (1.0 - _social_panel.anchor_left) / right
 				if limit < factor:
 					_gui.fit_window(size, limit)
+	_fit_status()
 
 
 func _fill_social(directory: String) -> void:
