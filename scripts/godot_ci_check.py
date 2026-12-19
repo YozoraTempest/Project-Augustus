@@ -114,8 +114,15 @@ def ui_directory(root: Path, x: int, width: int) -> str:
         instantTextBoxType = { name = "heading" font = "ci_font" maxWidth = 80 maxHeight = 20 }
         windowType = { name = "slot_a" size = { x = 16 y = 16 } }
         windowType = { name = "slot_b" size = { x = 16 y = 16 } }
+        listboxType = { name = "compact" position = { x = 20 y = 100 } size = { x = 100 y = 60 } spacing = -8 }
+        listboxType = { name = "spaced" position = { x = 160 y = 100 } size = { x = 100 y = 60 } spacing = 4 }
     }
     windowType = { name = "ci_template_item" size = { x = 8 y = 8 } }
+    windowType = {
+        name = "choice_row"
+        size = { x = 80 y = 16 }
+        guiButtonType = { name = "choose" quadTextureSprite = "GFX_ci_action" }
+    }
 }
 """ % x, encoding="utf-8",
     )

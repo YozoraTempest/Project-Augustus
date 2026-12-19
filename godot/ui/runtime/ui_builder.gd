@@ -459,7 +459,8 @@ func _edit_box(data: Dictionary) -> LineEdit:
 
 
 func _list(data: Dictionary, mode: Dictionary, items: Dictionary) -> ScrollContainer:
-	var stock := _string(data.source_type).to_lower() in ["listboxtype", "smoothlistboxtype"]
+	var source_type := _string(data.source_type).to_lower()
+	var stock := source_type in ["listboxtype", "smoothlistboxtype"]
 	var extensions: Array = data.extensions
 	var horizontal := stock and _extension_text(extensions, "horizontal").to_lower() in ["1", "1.0", "true", "yes"]
 	var bar_type := _extension_text(extensions, "scrollbartype").to_lower()
@@ -492,6 +493,9 @@ func _list(data: Dictionary, mode: Dictionary, items: Dictionary) -> ScrollConta
 				_skin_stock_scrollbar(scroll.get_v_scroll_bar(), bar_type)
 	var host: BoxContainer = HBoxContainer.new() if horizontal else VBoxContainer.new()
 	var spacing := _number(mode.get("gap", items.get("spacing")))
+	# 原版普通纵向列表的负间距不压缩模板行高，避免后行盖住前行的内容与热区。
+	if source_type == "listboxtype" and not horizontal:
+		spacing = maxf(0.0, spacing)
 	var integral := floori(spacing) if stock else int(spacing)
 	host.add_theme_constant_override("separation", integral)
 	if stock:
