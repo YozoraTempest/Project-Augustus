@@ -262,6 +262,18 @@ fn comparison(op: Operator) -> Option<CompareOp> {
     })
 }
 
+impl Field {
+    // “no” 否定整次触发器调用。实参、运算符和展开预算仍由宏编译器校验。
+    pub(super) fn positive_call_for_negation(&self) -> Option<Self> {
+        if self.value.as_deref() != Some("no") {
+            return None;
+        }
+        let mut call = self.without_children();
+        call.value = Some("yes".into());
+        Some(call)
+    }
+}
+
 impl Compiler<'_> {
     pub fn condition(&mut self, f: &Field, key: &str) -> T {
         f.get(key)
@@ -335,10 +347,15 @@ impl Compiler<'_> {
     fn trigger(&mut self, f: &Field) -> Option<T> {
         let k = f.key.as_str();
         if let Some(def) = self.macros.triggers.get(k) {
-            return Some(
-                self.expand(f, def, |c, b| c.conditions(b, &[], false))
-                    .unwrap_or(T::Unsupported),
-            );
+            let positive = f.positive_call_for_negation();
+            let gate = self.expand(positive.as_ref().unwrap_or(f), def, |c, b| {
+                c.conditions(b, &[], false)
+            });
+            return Some(match gate {
+                None => T::Unsupported,
+                Some(t) if positive.is_some() => T::Not(Box::new(t)),
+                Some(t) => t,
+            });
         }
         if self.macros.institutions.contains(k)
             && f.value

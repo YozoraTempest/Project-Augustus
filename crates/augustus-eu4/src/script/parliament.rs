@@ -210,18 +210,26 @@ impl<'a> Trial<'a> {
                     .or_else(|| c.macros.effects.get(&f.key))
             };
             if let Some(def) = def {
-                let mut call = f.clone();
-                let negate = trigger && call.value.as_deref() == Some("no");
-                if negate {
-                    call.value = Some("yes".into())
-                }
+                let positive = if trigger {
+                    f.positive_call_for_negation()
+                } else {
+                    None
+                };
+                let call = positive.as_ref().unwrap_or(f);
                 self.calls.push(f.key.clone());
-                if let Some(mut body) = c.expand(&call, def, |c, body| {
+                if let Some(mut body) = c.expand(call, def, |c, body| {
                     self.expand(c, body, trigger, depth + 1)
                 }) && !body.non_object
                 {
                     if trigger {
-                        body.key = if negate { "NOT" } else { "AND" }.into();
+                        // NOT 会逐项排除子条件，须保留宏体原有的合取分组。
+                        body.key = "AND".into();
+                        if positive.is_some() {
+                            let mut negated = body.without_children();
+                            negated.key = "NOT".into();
+                            negated.fields.push(body);
+                            body = negated;
+                        }
                         result.fields.push(body)
                     } else {
                         result.fields.extend(body.fields)
@@ -417,21 +425,59 @@ fn prices(block: &Field) -> Option<Vec<(String, i64)>> {
     }
     (result.len() >= 2).then_some(result)
 }
-fn reward(block: &Field) -> bool {
-    let Some(f) = ordinary(&block.fields) else {
-        return false;
+fn ordinary_issue(
+    f: &Field,
+    allow: &script::TriggerExpr,
+    modifiers: &[ParliamentModifier],
+    chance: Option<&ParliamentChance>,
+) -> bool {
+    use script::{Metric, TriggerExpr as T};
+    let estate = match allow {
+        T::And(terms) if terms.is_empty() => None,
+        T::HasEstate(id) if !id.is_empty() => Some(id.as_str()),
+        _ => return false,
     };
+    fn supported_weight(t: &T, estate: Option<&str>) -> bool {
+        match t {
+            T::HasIdeaGroup(id) => !id.is_empty(),
+            T::Compare(Metric::NumOfLoans, ..) => true,
+            T::EstateLoyalty { estate: id, .. }
+            | T::Compare(Metric::EstateLoyaltyMetric(id), ..) => estate == Some(id.as_str()),
+            T::Not(inner) => supported_weight(inner, estate),
+            T::And(terms) | T::Or(terms) => terms.iter().all(|term| supported_weight(term, estate)),
+            _ => false,
+        }
+    }
+    if chance.is_some_and(|c| {
+        c.modifiers
+            .iter()
+            .any(|(_, t)| !supported_weight(t, estate))
+    }) {
+        return false;
+    }
+    let only_modifier =
+        |expected| matches!(modifiers, [m] if m.linked.is_some_and(|(key, _)| key == expected));
     match f.key.as_str() {
         "add_estate_loyalty" => {
-            f.fields.len() == 2
-                && f.text("estate").is_some()
+            modifiers.is_empty()
+                && estate.is_some()
+                && f.op == Operator::Equal
+                && f.fields.len() == 2
+                && f.get("estate")
+                    .is_some_and(|e| e.op == Operator::Equal && e.value.as_deref() == estate)
                 && f.get("loyalty")
                     .and_then(amount)
                     .and_then(milli)
                     .is_some_and(|n| n > 0)
         }
-        "add_dip_power" => amount(f).and_then(whole).is_some_and(|n| n > 0),
-        "change_government_reform_progress" => amount(f).and_then(milli).is_some_and(|n| n > 0),
+        "add_dip_power" => {
+            only_modifier(ModifierKey::DevelopmentCost)
+                && amount(f).and_then(whole).is_some_and(|n| n > 0)
+        }
+        "change_government_reform_progress" => {
+            only_modifier(ModifierKey::ReformProgressGrowth)
+                && amount(f).and_then(milli).is_some_and(|n| n > 0)
+        }
         _ => false,
     }
 }
@@ -543,7 +589,7 @@ impl<'a> Assembly<'a> {
         let mut mods = vec![];
         let mut scaled = vec![];
         let mut costs = vec![];
-        let mut candidate = false;
+        let mut reward = None;
         let mut seen = BTreeSet::new();
         let mut valid = !decl.non_object && decl.op == Operator::Equal && !id.is_empty();
         for f in &decl.fields {
@@ -591,10 +637,9 @@ impl<'a> Assembly<'a> {
                     if key == "effect" {
                         script.effect = stmts;
                         if issue {
-                            candidate = reward(&node)
+                            reward = ordinary(&node.fields).cloned()
                         } else {
                             costs = prices(&node).unwrap_or_default();
-                            candidate = !costs.is_empty()
                         }
                     } else {
                         taken = stmts
@@ -614,9 +659,15 @@ impl<'a> Assembly<'a> {
                     gap(&mut trial.support, SpecialVariant, domain, key)
                 }
                 "category" if issue => {}
-                "effect_duration" if issue && amount(f).and_then(whole).is_some() => {}
-                "backing_percentage" if issue && amount(f).and_then(percent).is_some() => {}
-                "scale_estate_influence" if issue && f.value.is_some() => {}
+                "effect_duration" if issue && amount(f).and_then(whole).is_some() => {
+                    gap(&mut trial.support, SpecialVariant, domain, key)
+                }
+                "backing_percentage" if issue && amount(f).and_then(percent).is_some() => {
+                    gap(&mut trial.support, SpecialVariant, domain, key)
+                }
+                "scale_estate_influence" if issue && f.value.is_some() => {
+                    gap(&mut trial.support, SpecialVariant, domain, key)
+                }
                 "name" | "estate" if !issue && f.value.is_some() => {}
                 _ => gap(&mut trial.support, InvalidParameter, domain, key),
             }
@@ -680,10 +731,24 @@ impl<'a> Assembly<'a> {
             }
         }
         self.report.audits.insert(owner.clone(), audits);
+        let candidate = if issue {
+            reward
+                .as_ref()
+                .zip(gate.as_ref())
+                .is_some_and(|(effect, allow)| {
+                    ordinary_issue(effect, allow, &mods, script.chance.as_ref())
+                })
+        } else {
+            !costs.is_empty()
+        };
         if !candidate {
             gap(
                 &mut trial.support,
-                UnsupportedEffect,
+                if reward.is_some() {
+                    UnverifiedModel
+                } else {
+                    UnsupportedEffect
+                },
                 domain,
                 "ordinary_path",
             )
@@ -691,13 +756,13 @@ impl<'a> Assembly<'a> {
         gap(&mut trial.support, MissingConsumer, domain, "parliament");
         trial.support.structural_candidate = valid
             && candidate
-            && !seen.contains("on_issue_taken")
-            && !seen.contains("influence_scaled_modifier")
-            && !trial
-                .support
-                .gaps
-                .iter()
-                .any(|g| g.code == SpecialVariant || g.code == InvalidParameter);
+            && decl
+                .get("on_issue_taken")
+                .is_none_or(|f| f.fields.is_empty())
+            && !trial.support.gaps.iter().any(|g| {
+                matches!(g.code, SpecialVariant | InvalidParameter)
+                    || (issue && g.code == UnsupportedTrigger && g.path == "chance")
+            });
         script.support = trial.support;
         let Some(trigger) = gate.filter(|_| valid) else {
             self.rules.disabled.insert(owner, script);

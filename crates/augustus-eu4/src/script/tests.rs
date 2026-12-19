@@ -14326,24 +14326,121 @@ fn parliament_optional_statements_preserve_prices_and_reject_extra_writes() {
 }
 
 #[test]
-fn parliament_negative_trigger_calls_negate_the_expanded_gate() {
-    use augustus_core::script::TriggerExpr;
+fn parliament_issue_candidates_require_ordinary_gates_and_matching_rewards() {
     let (catalog, _) = declaration_catalog(
+        &[(
+            "common/parliament_issues/local.txt",
+            r#"
+            works_council = {
+                category = 1 allow = { has_estate = masons }
+                effect = { add_estate_loyalty = { estate = masons loyalty = 4 } }
+                chance = { factor = 1 modifier = { factor = 3 NOT = { estate_loyalty = { estate = masons loyalty = 15 } } } }
+            }
+            mismatch = {
+                category = 1 allow = { has_estate = masons }
+                effect = { add_estate_loyalty = { estate = scribes loyalty = 4 } }
+            }
+            roads = {
+                category = 1 allow = {} on_issue_taken = {}
+                effect = { add_dip_power = 3 } modifier = { development_cost = -0.05 }
+            }
+            short = {
+                category = 1 allow = {} effect_duration = 2
+                effect = { add_dip_power = 3 } modifier = { development_cost = -0.05 }
+            }
+            unknown_gate = {
+                category = 1 allow = { NOT = { unknown_access = yes } }
+                effect = { add_dip_power = 3 } modifier = { development_cost = -0.05 }
+            }
+            unknown_weight = {
+                category = 1 allow = {} chance = { factor = 1 modifier = { factor = 2 unknown_rule = yes } }
+                effect = { add_dip_power = 3 } modifier = { development_cost = -0.05 }
+            }
+            unknown_clause = {
+                category = 1 allow = {} chance = { factor = 1 unknown_rule = yes }
+                effect = { add_dip_power = 3 } modifier = { development_cost = -0.05 }
+            }
+            extra = {
+                category = 1 allow = {} effect = { add_dip_power = 3 }
+                modifier = { development_cost = -0.05 discipline = 0.1 }
+            }
+            "#,
+        )],
+        &[],
+    );
+    let issues = &catalog.parliament_rules.issues;
+    for id in ["works_council", "roads"] {
+        assert!(issues[id].script.support.structural_candidate, "{id}");
+    }
+    for id in [
+        "mismatch",
+        "short",
+        "unknown_gate",
+        "unknown_weight",
+        "unknown_clause",
+        "extra",
+    ] {
+        assert!(!issues[id].script.support.structural_candidate, "{id}");
+    }
+}
+
+#[test]
+fn parliament_negative_trigger_calls_negate_the_expanded_gate() {
+    use augustus_core::script::TriBool;
+    let scenario = opening(
         &[
             (
                 "common/scripted_triggers/seats.txt",
-                "enough = { always = yes }",
+                "enough = { always = yes always = no }
+                 uncertain = { always = yes unknown_seat_rule = yes }
+                 requires_arg = { tag = $country$ }",
             ),
             (
                 "common/parliament_bribes/seats.txt",
-                "low = { trigger = { enough = no } effect = {} } high = { trigger = { enough = yes } effect = {} }",
+                "low = { trigger = { enough = no } effect = {} }
+                 high = { trigger = { enough = yes } effect = {} }
+                 missing = { trigger = { uncertain = no } effect = {} }
+                 invalid = { trigger = { requires_arg = no } effect = {} }",
+            ),
+            (
+                "decisions/seats.txt",
+                "country_decisions = {
+                    low = { allow = { enough = no } }
+                    high = { allow = { enough = yes } }
+                    missing = { allow = { uncertain = no } }
+                    invalid = { allow = { requires_arg = no } }
+                }",
             ),
         ],
-        &[],
+        "1444.11.11",
     );
+    let catalog = scenario.state().script_catalog();
     let items = &catalog.parliament_rules.bribes;
-    assert!(matches!(items["low"].trigger, TriggerExpr::Not(_)));
-    assert_ne!(items["low"].trigger, items["high"].trigger);
+    let eval = Evaluator::new(scenario.state(), scenario.start_date(), None);
+    let scope = ScopeContext::country("FRA");
+    for (id, expected) in [
+        ("low", TriBool::True),
+        ("high", TriBool::False),
+        ("missing", TriBool::Unknown),
+        ("invalid", TriBool::Unknown),
+    ] {
+        assert_eq!(
+            (
+                eval.eval_tri(&scope, &items[id].trigger),
+                eval.eval_tri(&scope, &catalog.decisions[id].allow),
+            ),
+            (expected, expected),
+            "{id}"
+        );
+    }
+    assert!(
+        items["missing"]
+            .script
+            .support
+            .gaps
+            .iter()
+            .any(|g| g.key == "unknown_seat_rule")
+    );
 }
 
 #[test]
