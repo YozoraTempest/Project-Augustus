@@ -91,6 +91,7 @@ pub use mechanics::{
     PowerBalanceView, PowerChange, PowerChangeOutcome, PowerEdge, PowerMonthlyBreakdown,
     PowerMonthlySource, RULER_MONTHLY_MICRO_PER_SKILL, validate_mechanic_state,
 };
+pub use parliament::SeatPlan;
 pub use peace_ai::{
     GovernmentAiCandidateTrace, GovernmentAiTrace, PeaceAiAction, PeaceAiDecision, PeaceAiTrace,
 };
@@ -898,6 +899,7 @@ impl World {
                 }
             }
         }
+        self.collect_seat_modifiers(id, province, key, &mut modifiers);
         self.collect_timed_province_modifiers(id, key, &mut modifiers);
         if key == ModifierKey::GlobalColonialGrowth
             && let Some(site) = self.colony_rules.sites.get(&id)

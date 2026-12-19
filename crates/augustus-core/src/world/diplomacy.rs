@@ -472,7 +472,7 @@ impl World {
         target: String,
         action: DiplomaticAction,
         date: GameDate,
-        sink: Option<&mut EventSink>,
+        mut sink: Option<&mut EventSink>,
     ) -> Result<(), DiplomacyError> {
         use DiplomaticAction as A;
         let ((slot, task), quote) =
@@ -562,6 +562,7 @@ impl World {
                 let kind = if action == A::DemandVassalization {
                     self.diplomacy
                         .add_subject(&actor, &target, SubjectKind::Vassal);
+                    self.reconcile_parliament(&target, date, None, sink.as_deref_mut());
                     Some(SubjectKind::Vassal)
                 } else {
                     self.diplomacy.subjects.remove(&target);

@@ -950,6 +950,14 @@ impl Runner<'_> {
             action(&mut runner)?;
             runner.reconcile_faith_gates();
             runner.reconcile_policy_gates();
+            runner
+                .world
+                .reconcile_parliament_transactions(
+                    runner.date,
+                    runner.humans,
+                    runner.sink.as_deref_mut(),
+                )
+                .map_err(ScriptError::Parliament)?;
         }
         *self.world = next;
         self.income = IncomeCache::default();
@@ -3468,6 +3476,21 @@ impl World {
                 active,
                 expected,
             } => r.set_fervor_focus(&country, &focus_id, active, &expected)?,
+            Command::AssignParliamentSeat {
+                country,
+                province,
+                expected,
+            } => r
+                .world
+                .assign_parliament_seat(
+                    &country,
+                    province,
+                    &expected,
+                    date,
+                    humans,
+                    r.sink.as_deref_mut(),
+                )
+                .map_err(ScriptError::Parliament)?,
             Command::SetPolicy {
                 country,
                 policy_id,
@@ -3478,6 +3501,9 @@ impl World {
         }
         r.reconcile_faith_gates();
         r.reconcile_policy_gates();
+        r.world
+            .reconcile_parliament_transactions(r.date, r.humans, r.sink.as_deref_mut())
+            .map_err(ScriptError::Parliament)?;
         *self = next;
         if let Some(sink) = sink {
             for event in staged.drain() {

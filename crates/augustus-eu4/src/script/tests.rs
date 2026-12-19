@@ -14393,7 +14393,8 @@ fn parliament_negative_trigger_calls_negate_the_expanded_gate() {
                 "common/scripted_triggers/seats.txt",
                 "enough = { always = yes always = no }
                  uncertain = { always = yes unknown_seat_rule = yes }
-                 requires_arg = { tag = $country$ }",
+                 requires_arg = { tag = $country$ }
+                 has_reached_seat_threshold = { current_size_of_parliament = 7 }",
             ),
             (
                 "common/parliament_bribes/seats.txt",
@@ -14415,6 +14416,10 @@ fn parliament_negative_trigger_calls_negate_the_expanded_gate() {
         "1444.11.11",
     );
     let catalog = scenario.state().script_catalog();
+    let params = &catalog.parliament_rules.params;
+    assert!(!params.national_bribes_required(6));
+    assert!(params.national_bribes_required(7));
+    assert!(params.national_bribes_required(8));
     let items = &catalog.parliament_rules.bribes;
     let eval = Evaluator::new(scenario.state(), scenario.start_date(), None);
     let scope = ScopeContext::country("FRA");

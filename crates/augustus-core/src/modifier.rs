@@ -309,6 +309,9 @@ pub enum ModifierSource {
     FervorFocus {
         focus_id: String,
     },
+    ParliamentSeat {
+        province: u32,
+    },
     /// 当前已启用的国家政策声明提供的修正。
     Policy {
         policy_id: String,

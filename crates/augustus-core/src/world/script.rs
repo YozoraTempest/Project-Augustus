@@ -164,9 +164,15 @@ impl World {
             !v.is_empty()
         });
         let mut expiring = std::collections::BTreeSet::new();
+        let mut affected = std::collections::BTreeSet::new();
         for t in &changes {
             if let ScopeTarget::Country(tag) = t {
                 expiring.insert(tag.clone());
+                affected.insert(tag.clone());
+            } else if let ScopeTarget::Province(id) = t
+                && let Some(tag) = self.province(*id).and_then(|p| p.owner.clone())
+            {
+                affected.insert(tag);
             }
             self.modifiers_changed(t)
         }
@@ -178,6 +184,9 @@ impl World {
                 None,
                 sink.as_deref_mut(),
             );
+        }
+        for tag in affected {
+            self.reconcile_parliament(&tag, date, None, sink.as_deref_mut());
         }
         let expired_cooldowns: Vec<(String, Vec<String>)> = self
             .country_entries()

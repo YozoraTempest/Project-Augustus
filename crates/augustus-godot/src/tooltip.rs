@@ -185,6 +185,9 @@ impl<'a> Text<'a> {
                 ModifierSource::GovernmentPower { power_id, .. } => (power_id, String::new()),
                 ModifierSource::FaithResource { section, .. } => (section, String::new()),
                 ModifierSource::FervorFocus { focus_id } => (focus_id, String::new()),
+                ModifierSource::ParliamentSeat { .. } => {
+                    ("seat_in_parliament".into(), String::new())
+                }
                 ModifierSource::Policy { policy_id } => (policy_id, String::new()),
             };
             let source = (self.loc)(&source)

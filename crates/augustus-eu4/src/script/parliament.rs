@@ -836,6 +836,7 @@ fn parameters(d: &Defines, s: &mut ParliamentSupport) -> ParliamentParams {
         None
     }
     ParliamentParams {
+        national_bribe_threshold: None,
         backing_pct: read(d, s, "PARLIAMENT_BACKING_PERCENTAGE", percent),
         debate_years: read(d, s, "PARLIAMENT_DEBATE_DURATION", whole),
         effect_years: read(d, s, "PARLIAMENT_EFFECT_DURATION", whole),
@@ -1032,6 +1033,31 @@ pub(crate) fn compile(
         );
     }
     r.params = parameters(d, &mut r.support);
+    // 数值触发器的普通等号与 >= 同义。复合宏不能当成一个简单的席数门。
+    if let Some(gate) = macros.triggers.get("has_reached_seat_threshold") {
+        r.params.national_bribe_threshold = match gate.fields.as_slice() {
+            [size]
+                if gate.items.is_empty()
+                    && !gate.non_object
+                    && size.key == "current_size_of_parliament"
+                    && matches!(size.op, Operator::Equal | Operator::GreaterThanEqual) =>
+            {
+                size.value
+                    .as_deref()
+                    .and_then(|s| s.parse().ok())
+                    .and_then(whole)
+            }
+            _ => None,
+        };
+        if r.params.national_bribe_threshold.is_none() {
+            gap(
+                &mut r.support,
+                InvalidParameter,
+                "scripted_triggers",
+                &gate.key,
+            );
+        }
+    }
     capabilities(&catalog.government_rules, r);
     source_report(stack, &mut a.report, ds);
     let mut statics = BTreeMap::new();

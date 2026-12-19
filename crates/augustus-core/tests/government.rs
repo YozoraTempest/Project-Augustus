@@ -2267,6 +2267,51 @@ fn government_runtime_triggers_resolve_flags_mechanics_and_unknown_under_not() {
 }
 
 #[test]
+fn seat_actions_preview_distinct_age_costs_and_respect_absolutism_bounds() {
+    use AbsolutismAction::{AutomaticSeatInParliament, ManualSeatInParliament};
+    let date = day(1500, 1, 1);
+    let mut country = Country::new("AAA");
+    country.absolutism_milli = 2_500;
+    let world = World::new(
+        [country, Country::new(REBEL_TAG)],
+        [(1, owned_province("AAA", (2, 1, 1), 0))].into(),
+        [1],
+        [],
+        common::military_rules(),
+        [],
+    )
+    .unwrap();
+    let preview = |w: &World, action| w.absolutism_after_action("AAA", action).unwrap();
+    assert_eq!(preview(&world, ManualSeatInParliament), 2_500);
+    let world = world.with_age_rules(
+        AgeRules {
+            definitions: vec![AgeDef {
+                id: "council".into(),
+                start_year: 1450,
+                can_start: T::Always(true),
+                religious_conflicts: false,
+                papacy_factor_permille: 1000,
+                absolutism_actions: [
+                    (ManualSeatInParliament, -1),
+                    (AutomaticSeatInParliament, -4),
+                    (AbsolutismAction::Stability, 3),
+                ]
+                .into(),
+                objectives: Vec::new(),
+                abilities: Vec::new(),
+            }],
+            base_max_absolutism: 4,
+            ..Default::default()
+        },
+        date,
+    );
+    assert_eq!(preview(&world, ManualSeatInParliament), 1_500);
+    assert_eq!(preview(&world, AutomaticSeatInParliament), 0);
+    assert_eq!(preview(&world, AbsolutismAction::Stability), 4_000);
+    assert_eq!(world.country("AAA").unwrap().absolutism_milli, 2_500);
+}
+
+#[test]
 fn reform_replacement_clamps_absolutism_once_against_final_cap() {
     let date = day(1450, 1, 2);
     let humans = Some(&["AAA"][..]);

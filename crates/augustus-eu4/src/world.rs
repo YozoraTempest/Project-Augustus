@@ -908,6 +908,17 @@ impl OpeningWorld {
             &faith_history_conflicts,
             &mut opening.script_diagnostics,
         );
+        for (id, reason) in opening
+            .state
+            .install_opening_parliament_history(&opening.parliament_history, opening_date)
+        {
+            opening
+                .script_diagnostics
+                .push(crate::ScriptDiagnostic::File {
+                    path: "history/provinces".into(),
+                    message: format!("seat_in_parliament {id}: {reason}"),
+                });
+        }
         Ok(opening)
     }
 

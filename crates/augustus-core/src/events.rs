@@ -326,6 +326,12 @@ pub enum EventKind {
         active: bool,
         reason: crate::PolicyChangeReason,
     },
+    ParliamentSeatChanged {
+        country: String,
+        province: u32,
+        seated: bool,
+        reason: crate::SeatChangeReason,
+    },
 }
 
 /// 热忱焦点启停的稳定原因码。
@@ -413,6 +419,7 @@ pub enum EventType {
     GovernmentInteractionUsed,
     FervorFocusChanged,
     PolicyChanged,
+    ParliamentSeatChanged,
 }
 
 impl EventKind {
@@ -478,6 +485,7 @@ impl EventKind {
             Self::GovernmentChanged { .. } => EventType::GovernmentChanged,
             Self::GovernmentInteractionUsed { .. } => EventType::GovernmentInteractionUsed,
             Self::FervorFocusChanged { .. } => EventType::FervorFocusChanged,
+            Self::ParliamentSeatChanged { .. } => EventType::ParliamentSeatChanged,
             Self::PolicyChanged { .. } => EventType::PolicyChanged,
         }
     }
@@ -588,6 +596,7 @@ impl EventKind {
             | Self::GovernmentChanged { country, .. }
             | Self::GovernmentInteractionUsed { country, .. }
             | Self::FervorFocusChanged { country, .. }
+            | Self::ParliamentSeatChanged { country, .. }
             | Self::PolicyChanged { country, .. } => country == tag,
         }
     }
