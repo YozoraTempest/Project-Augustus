@@ -227,11 +227,22 @@ impl World {
         date: GameDate,
         humans: Option<&[&str]>,
     ) -> Result<ParliamentIssueQuote> {
+        self.preview_parliament_issue(tag, issue_id, date, humans)
+            .map(|(_, _, quote)| quote)
+    }
+
+    pub(super) fn preview_parliament_issue(
+        &self,
+        tag: &str,
+        issue_id: &str,
+        date: GameDate,
+        humans: Option<&[&str]>,
+    ) -> Result<(World, SeatChoices, ParliamentIssueQuote)> {
         let quote = self.issue_terms(tag, issue_id, date, humans)?;
         // 让步的互斥宏依赖正在辩论的议题，只在副本上进入该阶段。
         let mut preview = self.clone();
-        let (_, quote) = preview.opening_choices(quote, humans)?;
-        Ok(quote)
+        let (choices, quote) = preview.opening_choices(quote, humans)?;
+        Ok((preview, choices, quote))
     }
 
     fn issue_terms(

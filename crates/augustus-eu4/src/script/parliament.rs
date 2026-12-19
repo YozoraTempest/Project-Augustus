@@ -325,7 +325,7 @@ fn chance(c: &mut Compiler<'_>, block: &Field, s: &mut ParliamentSupport) -> Par
             }
             None if f.get("factor").is_none() => Some("missing_factor"),
             None => Some("invalid_factor"),
-            Some(n) if n == Money::ZERO => Some("zero_factor"),
+            Some(n) if n == Money::ZERO && block.key != "ai_will_do" => Some("zero_factor"),
             Some(n) if n < Money::ZERO => Some("negative_factor"),
             _ => None,
         };
@@ -597,10 +597,29 @@ impl<'a> Assembly<'a> {
             let start = c.diagnostics.len();
             if key == "ai_will_do" {
                 let ai = self.report.ai.entry(owner.clone()).or_default();
-                self.report
-                    .ai_weights
-                    .insert(owner.clone(), chance(c, f, ai));
+                let mut weight = chance(c, f, ai);
+                if script.ai_will_do.is_some()
+                    || !f.items.is_empty()
+                    || f.named("modifier").any(|m| !m.items.is_empty())
+                {
+                    gap(ai, InvalidParameter, key, "invalid_weight");
+                }
                 diagnostics(ai, key, &c.diagnostics[start..]);
+                for (_, guard) in &weight.modifiers {
+                    for g in self
+                        .catalog
+                        .audit_trigger(guard, ScriptSection::Trigger, key)
+                    {
+                        if g.code.is_blocking() {
+                            gap(ai, UnsupportedTrigger, key, g.key.as_deref().unwrap_or(key));
+                        }
+                    }
+                }
+                self.report.ai_weights.insert(owner.clone(), weight.clone());
+                if !ai.gaps.is_empty() {
+                    weight.factor = None;
+                }
+                script.ai_will_do = Some(weight);
                 continue;
             }
             if !seen.insert(key) || f.op != Operator::Equal {

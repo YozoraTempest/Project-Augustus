@@ -10,6 +10,7 @@ use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod ai;
 mod debate;
 mod runtime;
 pub use debate::*;
@@ -76,6 +77,9 @@ pub struct ParliamentSupport {
 pub struct ParliamentScript {
     pub effect: Vec<EffectStmt>,
     pub chance: Option<ParliamentChance>,
+    /// AI 主动选择的意愿。缺省为中性，解析失败的声明保留为无有效因子。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_will_do: Option<ParliamentChance>,
     pub support: ParliamentSupport,
     pub operands: Vec<(String, String, Option<String>)>,
     /// 让步实际调用的价格条件，供报价区分抵消后同价的不同情形。

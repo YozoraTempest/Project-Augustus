@@ -374,11 +374,21 @@ impl World {
         let tags: Vec<_> = self.country_tags().cloned().collect();
         for tag in tags {
             self.reconcile_parliament(&tag, date, humans, sink.as_deref_mut());
-            if self.countries[&tag].parliament().seats.is_empty()
-                && let Ok(plan) = self.parliament_seat_candidates(&tag, date, humans)
-                && let Some(id) = plan.automatic
-                && let Err(error) =
-                    self.grant_seat(&tag, id, Reason::Automatic, date, sink.as_deref_mut())
+            if !self.countries[&tag].parliament().seats.is_empty() {
+                continue;
+            }
+            let Ok(plan) = self.parliament_seat_candidates(&tag, date, humans) else {
+                continue;
+            };
+            let Some(id) = plan.automatic else { continue };
+            if let Some(players) = humans
+                && !players.contains(&tag.as_str())
+                && self.assign_ai_parliament_seat(&tag, id, date, players, sink.as_deref_mut())
+            {
+                continue;
+            }
+            if let Err(error) =
+                self.grant_seat(&tag, id, Reason::Automatic, date, sink.as_deref_mut())
             {
                 self.push_government_diagnostic(
                     &tag,

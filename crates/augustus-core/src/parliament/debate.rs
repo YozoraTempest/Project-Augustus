@@ -205,7 +205,15 @@ pub(super) fn weight(
     scope: &ScopeContext,
     script: &ParliamentScript,
 ) -> Result<Money> {
-    let Some(chance) = &script.chance else {
+    evaluate_weight(eval, scope, script.chance.as_ref())
+}
+
+pub(super) fn evaluate_weight(
+    eval: Evaluator<'_>,
+    scope: &ScopeContext,
+    declaration: Option<&ParliamentChance>,
+) -> Result<Money> {
+    let Some(chance) = declaration else {
         return Ok(Money::ONE);
     };
     let mut n = chance.factor.ok_or(Unsupported)?;
