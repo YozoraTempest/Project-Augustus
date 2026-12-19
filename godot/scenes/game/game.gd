@@ -68,6 +68,7 @@ var _ledger := preload("res://scenes/game/binders/eu4_ledger.gd").new()
 var _ages := preload("res://scenes/game/binders/eu4_ages_view.gd").new()
 var _government_reforms := preload("res://scenes/game/binders/eu4_government_reforms_view.gd").new()
 var _hre := preload("res://scenes/game/binders/eu4_hre_view.gd").new()
+var _parliament := preload("res://scenes/game/binders/eu4_parliament_view.gd").new()
 var _papacy := preload("res://scenes/game/binders/eu4_papacy_view.gd").new()
 var _province_refresh_id := 0
 var _shipyard: Control
@@ -242,6 +243,11 @@ func _ready() -> void:
 	add_child(_papacy)
 	move_child(_papacy, menu_layer.get_index())
 	_papacy.setup(directory)
+	add_child(_parliament)
+	move_child(_parliament, menu_layer.get_index())
+	_parliament.entrance_changed.connect(_minimap.set_parliament)
+	_minimap.parliament_requested.connect(_toggle_parliament)
+	_parliament.setup(directory)
 	_macrobuilder.hre_requested.connect(_toggle_hre)
 	_macrobuilder.papacy_requested.connect(_toggle_papacy)
 	_minimap.hre_requested.connect(_toggle_hre)
@@ -307,6 +313,7 @@ func _layout_hud() -> void:
 	_government_reforms.layout(size, factor)
 	_hre.layout(size, factor)
 	_papacy.layout(size, factor)
+	_parliament.layout(size, factor)
 	if _court.available:
 		var court_top: float = _court.art_origin.y * factor
 		var court_scale := minf(factor, minf(maxf(1.0, size.y - court_top) / _court.size.y,
@@ -360,6 +367,7 @@ func _toggle_hre() -> void:
 		return
 	if not _hre.is_open():
 		_papacy.close()
+		_parliament.close()
 	_hre.toggle()
 
 
@@ -368,7 +376,14 @@ func _toggle_papacy() -> void:
 		return
 	if not _papacy.is_open():
 		_hre.close()
+		_parliament.close()
 	_papacy.toggle()
+
+
+func _toggle_parliament() -> void:
+	_hre.close()
+	_papacy.close()
+	_parliament.toggle()
 
 
 func _toggle_economy() -> void:
@@ -451,6 +466,9 @@ func _set_recruitment(province_id: int) -> void:
 
 
 func _input(event: InputEvent) -> void:
+	if _parliament.handle_key(event):
+		get_viewport().set_input_as_handled()
+		return
 	if _hre != null and _hre.handle_key(event):
 		get_viewport().set_input_as_handled()
 		return

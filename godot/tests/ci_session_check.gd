@@ -37,6 +37,10 @@ func _exercise(directory: String, path: String) -> String:
 		return "Starting FRA failed: " + error
 	if game.session.get_opening_bookmark() != "MINI_OPENING" or game.get_clock_state().date != "1444.11.11":
 		return "Runtime did not start at the default bookmark"
+	var parliament: Dictionary = game.session.get_parliament_overview()
+	if parliament.get("country") != "FRA" or parliament.get("read_only", true) \
+			or parliament.get("eligible", true) or parliament.has("seats"):
+		return "Expected only the ineligible player identity from the parliament query"
 	if game.session.get_topbar_summary().mil != 0:
 		return "Expected zero initial military power"
 	var result: Dictionary = await game.dispatch_command("enact_decision", {"decision_id": "ratify_charter"})
@@ -63,6 +67,9 @@ func _exercise(directory: String, path: String) -> String:
 	if not await _advance(1):
 		return "Restored runtime did not advance"
 	print("Saved %s, advanced to %s, restored and resumed to %s" % [saved, later, game.get_clock_state().date])
+	game.clear_game()
+	if not game.session.get_parliament_overview().is_empty():
+		return "Parliament query retained a country after leaving the game"
 	return ""
 
 

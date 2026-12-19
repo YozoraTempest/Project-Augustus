@@ -74,6 +74,7 @@ pub(super) fn invalidation_domain(req: &QueryRequest) -> DirtyDomains {
                 | DirtyDomains::CLOCK
         }
         QueryRequest::HreOverview => DirtyDomains::HRE | DirtyDomains::DIPLOMACY,
+        QueryRequest::Parliament => DirtyDomains::PARLIAMENT,
         QueryRequest::PapacyOverview => DirtyDomains::PAPACY | DirtyDomains::AGES,
         QueryRequest::FleetTradeMissionQuote { .. } => DirtyDomains::TRADE | DirtyDomains::MILITARY,
         QueryRequest::TradeOverview => DirtyDomains::TRADE,
@@ -88,9 +89,10 @@ impl QueryCache {
         self.epoch = self.epoch.wrapping_add(1);
     }
 
-    /// 政策响应携带私有集合修订号；旧修订不能覆盖已有更新修订。
+    /// 政策和议会响应携带私有集合修订号；旧修订不能覆盖已有更新修订。
     fn response_revision(response: &QueryResponse) -> Option<u64> {
         match response {
+            QueryResponse::Parliament(view) => Some(view.revision),
             QueryResponse::Policies(view) => Some(view.revision),
             _ => None,
         }
