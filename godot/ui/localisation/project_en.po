@@ -129,6 +129,9 @@ msgstr "Select the installation directory in the launcher first."
 msgid "FE_SINGLE_PLAYER"
 msgstr "Single Player"
 
+msgid "FE_MULTI_PLAYER"
+msgstr "Multiplayer"
+
 msgid "FE_EXIT"
 msgstr "Exit"
 
