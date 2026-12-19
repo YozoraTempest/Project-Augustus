@@ -271,35 +271,38 @@ impl World {
         let scope = ScopeContext::country(tag);
         let auto =
             eval.is_ai(tag) || eval.eval_bool(&scope, &TriggerExpr::HasEstateAgendaAutoCompletion);
-        let mut groups = Vec::new();
-        for id in self.estates.countries[tag].slots.keys() {
-            let Some(d) = self.estate_rules.definitions.iter().find(|d| d.id == *id) else {
-                continue;
-            };
-            let mut choices = Vec::new();
-            for a in d
-                .agendas
-                .iter()
-                .filter_map(|id| self.estate_rules.agendas.get(id))
-            {
-                if eval.eval_bool(&scope, &a.can_select) {
-                    let weight = eval.eval_weight_milli(&scope, &a.selection_weight);
-                    if weight > 0 {
-                        choices.push((
-                            weight,
-                            DietAgendaOffer {
-                                estate_id: id.clone(),
-                                agenda_id: a.id.clone(),
-                                target_province: None,
-                            },
-                        ));
+        let mut groups = eval.with_cached_income(|eval| {
+            let mut groups = Vec::new();
+            for id in self.estates.countries[tag].slots.keys() {
+                let Some(d) = self.estate_rules.definitions.iter().find(|d| d.id == *id) else {
+                    continue;
+                };
+                let mut choices = Vec::new();
+                for a in d
+                    .agendas
+                    .iter()
+                    .filter_map(|id| self.estate_rules.agendas.get(id))
+                {
+                    if eval.eval_bool(&scope, &a.can_select) {
+                        let weight = eval.eval_weight_milli(&scope, &a.selection_weight);
+                        if weight > 0 {
+                            choices.push((
+                                weight,
+                                DietAgendaOffer {
+                                    estate_id: id.clone(),
+                                    agenda_id: a.id.clone(),
+                                    target_province: None,
+                                },
+                            ));
+                        }
                     }
                 }
+                if !choices.is_empty() {
+                    groups.push(choices)
+                }
             }
-            if !choices.is_empty() {
-                groups.push(choices)
-            }
-        }
+            groups
+        });
         let mut selected = Vec::new();
         while !groups.is_empty() && selected.len() < 3 {
             let index = self.estates.rng.next_bounded(groups.len() as u64) as usize;

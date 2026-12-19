@@ -12,11 +12,21 @@ use std::{
 /// 君主、属国或动态国家写入都会推进修订号，下一次读取立即丢弃旧估值。
 #[derive(Default)]
 pub(super) struct IncomeCache {
+    per_country: bool,
     trade: RefCell<Option<(u64, BTreeMap<String, Money>)>>,
     income: RefCell<(u64, BTreeMap<String, Money>)>,
 }
 
 impl IncomeCache {
+    /// A short read usually queries one country. Skip collecting every country's
+    /// trade breakdown while still caching each distinct scope by tag.
+    pub(super) fn per_country() -> Self {
+        Self {
+            per_country: true,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn monthly(&self, world: &World, tag: &str) -> Option<Money> {
         let revision = world.change_log.revision;
         {
@@ -28,13 +38,14 @@ impl IncomeCache {
                 return Some(value);
             }
         }
-        {
+        let budget = if self.per_country {
+            world.country_monthly_budget(tag)?
+        } else {
             let mut trade = self.trade.borrow_mut();
             if trade.as_ref().is_none_or(|(stamp, _)| *stamp != revision) {
                 *trade = Some((revision, world.trade_projection().income));
             }
-        }
-        let budget = {
+            drop(trade);
             let trade = self.trade.borrow();
             let map = &trade.as_ref().expect("trade cache initialized").1;
             world.monthly_budget_with_trade(tag, || map.get(tag).copied().unwrap_or_default())?
