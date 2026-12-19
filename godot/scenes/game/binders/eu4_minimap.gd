@@ -6,6 +6,7 @@ signal ledger_requested
 signal bottom_log_toggled
 signal hre_requested
 signal papacy_requested
+signal parliament_requested
 
 const PANEL := "interface/minimappanel.gui"
 const FRAME := "interface/menubar.gui"
@@ -55,6 +56,9 @@ var _category_close: Button
 var _category := ""
 var _category_buttons := {}
 var _floating := false
+var _floating_actions: Array[Signal] = []
+var _parliament_title := ""
+var _parliament_seats := 0
 var _hre_data: Dictionary = {}
 var _papacy_data: Dictionary = {}
 
@@ -172,23 +176,24 @@ func _setup_floating_buttons() -> void:
 	if not _view.has_control("floating_buttons"):
 		return
 	_floating = true
-	for index in range(3, 9):
-		_view.set_visible("f_button_%d" % index, false)
-		_view.set_visible("floating_number_%d" % index, false)
-		_view.set_visible("menubar_floating_bg_%d" % index, false)
 	_view.set_visible("revolution_flag", false)
-	_apply_floating_art("f_button_1", "GFX_floating_vatican")
-	_apply_floating_art("f_button_2", "GFX_floating_hre")
-	_view.set_tooltip("f_button_1", GameText.label("AUG_HUD_PAPACY"))
-	_view.set_tooltip("f_button_2", GameText.label("AUG_HUD_HRE"))
-	_view.bind_button("f_button_1", func() -> void: papacy_requested.emit())
-	_view.bind_button("f_button_2", func() -> void: hre_requested.emit())
-	for slot: String in ["f_button_1", "f_button_2", "floating_number_1", "floating_number_2",
-			"menubar_floating_bg_1", "menubar_floating_bg_2", "hre_strip_glow"]:
-		if _view.has_control(slot):
-			_view.set_visible(slot, false)
+	for index in range(1, 9):
+		var button := "f_button_%d" % index
+		if _view.has_control(button):
+			_view.bind_button(button, _open_floating.bind(index - 1))
 	GameSession.ui_refresh.register(self, [self], _matches_hud, _refresh_hud)
 	_refresh_hud({})
+
+
+func _open_floating(index: int) -> void:
+	if index < _floating_actions.size():
+		_floating_actions[index].emit()
+
+
+func set_parliament(title: String, seats: int) -> void:
+	_parliament_title = title
+	_parliament_seats = seats
+	_sync_floating()
 
 
 ## floating_buttons 在原版 menubar.gui 中是 nested fullscreen 窗口，内部控件用 LOWER_RIGHT
@@ -237,20 +242,6 @@ func _find_named(node: Dictionary, node_name: String) -> Dictionary:
 	return {}
 
 
-func _apply_floating_art(slot: String, sprite: String) -> void:
-	var button := _view.get_control(slot) as BaseButton
-	if button == null:
-		return
-	var texture := _runtime.font_cache.texture_for(sprite)
-	if texture == null:
-		return
-	var style := StyleBoxTexture.new()
-	style.texture = texture
-	for state in ["normal", "hover", "pressed", "disabled", "focus"]:
-		button.add_theme_stylebox_override(state, style)
-	button.flat = false
-
-
 func _matches_hud(change: Dictionary) -> bool:
 	if change.get("reset", false):
 		return true
@@ -260,8 +251,12 @@ func _matches_hud(change: Dictionary) -> bool:
 	return (int(change.get("domains", 0)) & mask) != 0
 
 
-func _refresh_hud(_change: Dictionary) -> void:
+func _refresh_hud(change: Dictionary) -> void:
+	if change.get("reset", false):
+		_hre_data = {}
+		_papacy_data = {}
 	if not _floating or not GameSession.is_started():
+		_sync_floating()
 		return
 	var hre: Variant = GameSession.session.get_hre_overview()
 	if hre is Dictionary and not hre.is_empty() and not bool(hre.get("loading", false)):
@@ -279,16 +274,32 @@ func _sync_floating() -> void:
 		and not bool(_hre_data.get("dissolved", false))
 	var papacy_ready: bool = not _papacy_data.is_empty() and bool(_papacy_data.get("available", false)) \
 		and bool(_papacy_data.get("own_is_catholic", false))
-	for slot: String in ["f_button_2", "menubar_floating_bg_2", "floating_number_2", "hre_strip_glow"]:
-		if _view.has_control(slot):
-			_view.set_visible(slot, hre_ready)
-	if hre_ready and _view.has_control("floating_number_2"):
-		_view.set_text("floating_number_2", str(int(_hre_data.get("authority_milli", 0)) / 1000))
-	for slot: String in ["f_button_1", "menubar_floating_bg_1", "floating_number_1"]:
-		if _view.has_control(slot):
-			_view.set_visible(slot, papacy_ready)
-	if papacy_ready and _view.has_control("floating_number_1"):
-		_view.set_text("floating_number_1", str(int(_papacy_data.get("own_influence_milli", 0)) / 1000))
+	# 原版浮动条按可见机构连续排列，帧号属于机构，位置属于声明的槽。
+	_floating_actions.clear()
+	if papacy_ready:
+		_add_floating(papacy_requested, 1, GameText.label("AUG_HUD_PAPACY"), int(_papacy_data.get("own_influence_milli", 0)) / 1000)
+	if hre_ready:
+		_add_floating(hre_requested, 3, GameText.label("AUG_HUD_HRE"), int(_hre_data.get("authority_milli", 0)) / 1000)
+	if not _parliament_title.is_empty():
+		_add_floating(parliament_requested, 6, _parliament_title, _parliament_seats)
+	if _view.has_control("hre_strip_glow"):
+		_view.set_visible("hre_strip_glow", hre_ready and papacy_ready)
+	for index in range(1, 9):
+		for part in ["f_button_", "floating_number_", "menubar_floating_bg_"]:
+			var slot := str(part, index)
+			if _view.has_control(slot):
+				_view.set_visible(slot, index <= _floating_actions.size())
+
+
+func _add_floating(action: Signal, frame: int, title: String, number: int) -> void:
+	var index := _floating_actions.size() + 1
+	var button := "f_button_%d" % index
+	if not _view.has_control(button):
+		return
+	_floating_actions.append(action)
+	_view.set_sprite_frame(button, frame)
+	_view.set_tooltip(button, title)
+	_view.set_text("floating_number_%d" % index, str(number))
 
 
 func dock_size() -> Vector2:

@@ -53,6 +53,7 @@ mod land_combat;
 #[path = "missions.rs"]
 mod missions;
 mod network;
+mod parliament;
 mod query_cache;
 use augustus_core::query::{OwnedPeaceTerms, QueryError, QueryRequest, QueryResponse};
 mod read_models;
@@ -212,6 +213,8 @@ impl AugustusSession {
     const DIRTY_DYNAMIC_COUNTRIES: i64 = DirtyDomains::DYNAMIC_COUNTRIES.bits() as i64;
     #[constant]
     const DIRTY_HRE: i64 = DirtyDomains::HRE.bits() as i64;
+    #[constant]
+    const DIRTY_PARLIAMENT: i64 = DirtyDomains::PARLIAMENT.bits() as i64;
     #[constant]
     const DIRTY_PAPACY: i64 = DirtyDomains::PAPACY.bits() as i64;
     #[constant]
@@ -1913,6 +1916,12 @@ impl AugustusSession {
     #[func]
     fn get_hre_overview(&self) -> VarDictionary {
         hre_papacy::overview_hre(self)
+    }
+
+    /// 只读本国或当前观战焦点的议会，未获授权时返回空字典。
+    #[func]
+    fn get_parliament_overview(&self) -> VarDictionary {
+        parliament::overview(self)
     }
 
     /// 返回教廷控制者、教皇点数、枢机、互动与黄金诏书概况；联机时经 QueryCache 刷新。

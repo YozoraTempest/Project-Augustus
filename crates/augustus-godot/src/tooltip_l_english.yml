@@ -313,6 +313,8 @@ l_english:
  AUG_HRE_IA_INTERNAL_PEACE:0 "Internal peace"
  AUG_HRE_IA_MODIFIER:0 "Imperial Authority modifier"
  AUG_HRE_IA_VALUE:0 "Imperial Authority value"
+ default_parliament_name:0 "Parliament"
+ PARL_ISSUE_TITLE:0 "$NAME$ proposals"
  PAPACY_INFLUENCE_TITLE:0 "Papal Influence"
  AUG_PAPACY_MONTHLY_INFLUENCE:0 "Monthly gain"
  AUG_PAPACY_AGE_FACTOR:0 "Age multiplier: $FACTOR$%"
