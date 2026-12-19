@@ -487,6 +487,17 @@ pub enum Command {
         active: bool,
         expected: FervorExpectation,
     },
+    StartParliamentDebate {
+        country: String,
+        issue_id: String,
+        expected: crate::ParliamentIssueQuote,
+    },
+    ConcedeParliamentSeat {
+        country: String,
+        province: u32,
+        bribe_id: String,
+        expected: crate::ParliamentBribeQuote,
+    },
     AssignParliamentSeat {
         country: String,
         province: u32,
@@ -652,6 +663,8 @@ impl Command {
             Self::EnactGovernmentReform { country, .. }
             | Self::UseGovernmentInteraction { country, .. }
             | Self::SetFervorFocus { country, .. }
+            | Self::StartParliamentDebate { country, .. }
+            | Self::ConcedeParliamentSeat { country, .. }
             | Self::AssignParliamentSeat { country, .. }
             | Self::SetPolicy { country, .. } => country,
         }
@@ -869,6 +882,8 @@ impl World {
             | Command::EnactGovernmentReform { .. }
             | Command::UseGovernmentInteraction { .. }
             | Command::SetFervorFocus { .. }
+            | Command::StartParliamentDebate { .. }
+            | Command::ConcedeParliamentSeat { .. }
             | Command::AssignParliamentSeat { .. }
             | Command::SetPolicy { .. } => Ok(self.script_command(command, date, humans, sink)?),
             Command::SelectLandUnit {

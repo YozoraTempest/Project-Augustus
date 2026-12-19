@@ -92,7 +92,7 @@ impl World {
         Ok(())
     }
 
-    pub(super) fn validate_parliament_seat(
+    pub(crate) fn validate_parliament_seat(
         &self,
         tag: &str,
         id: u32,
@@ -134,7 +134,7 @@ impl World {
         date: GameDate,
     ) -> ParliamentStatus {
         use ParliamentPhase::*;
-        if u64::MAX - state.revision <= state.seats.len() as u64
+        if u64::MAX - state.revision <= state.seats.len() as u64 + u64::from(state.phase != Idle)
             || (state.revision == 0 && state.phase != Idle)
         {
             return Err(Block::InvalidRevision);
@@ -153,18 +153,13 @@ impl World {
         let rules = &self.script_catalog.parliament_rules;
         // Debate-only hooks do not invalidate an idle seat. Reset has no supported action.
         if matches!(state.phase, Offered { .. } | Debating { .. }) {
-            let evaluator = Evaluator::new(self, date, None);
-            let scope = ScopeContext::country(tag);
-            for (name, hooks) in &rules.hooks {
-                if matches!(
-                    name.as_str(),
-                    "on_parliament_debate_succeeded" | "on_parliament_debate_failed"
-                ) && hooks
-                    .iter()
-                    .any(|h| !inactive(&evaluator, &scope, &h.effect))
-                {
-                    return Err(Block::UnsupportedSpecial);
-                }
+            self.validate_debate_hooks(tag, date, None)
+                .map_err(|_| Block::UnsupportedSpecial)?;
+            if rules
+                .params
+                .national_bribes_required(state.seats.len() as u32)
+            {
+                return Err(Block::UnsupportedSpecial);
             }
         }
         let check_issue = |id: &str| {
@@ -211,12 +206,13 @@ impl World {
                     .or(rules.params.issue_count)
                     .ok_or(Block::InvalidIssue)?;
                 let extra = self.country_flat(tag, ModifierKey::NumOfParliamentIssues);
-                let limit = usize::try_from(
-                    extra
-                        .checked_add(crate::Money::from(base))
-                        .ok_or(Block::InvalidIssue)?,
-                )
-                .map_err(|_| Block::InvalidIssue)?;
+                let total = extra
+                    .checked_add(crate::Money::from(base))
+                    .ok_or(Block::InvalidIssue)?;
+                if total != total.trunc() {
+                    return Err(Block::InvalidIssue);
+                }
+                let limit = usize::try_from(total).map_err(|_| Block::InvalidIssue)?;
                 if issues.is_empty()
                     || issues.len() > limit
                     || issues.iter().collect::<BTreeSet<_>>().len() != issues.len()

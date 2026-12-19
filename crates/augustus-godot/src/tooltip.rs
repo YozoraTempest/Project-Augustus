@@ -185,6 +185,7 @@ impl<'a> Text<'a> {
                 ModifierSource::GovernmentPower { power_id, .. } => (power_id, String::new()),
                 ModifierSource::FaithResource { section, .. } => (section, String::new()),
                 ModifierSource::FervorFocus { focus_id } => (focus_id, String::new()),
+                ModifierSource::ParliamentIssue { issue_id } => (issue_id, String::new()),
                 ModifierSource::ParliamentSeat { .. } => {
                     ("seat_in_parliament".into(), String::new())
                 }

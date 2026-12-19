@@ -326,6 +326,12 @@ pub enum EventKind {
         active: bool,
         reason: crate::PolicyChangeReason,
     },
+    ParliamentDebateChanged {
+        country: String,
+        issue_id: String,
+        reason: crate::DebateChangeReason,
+        province: Option<u32>,
+    },
     ParliamentSeatChanged {
         country: String,
         province: u32,
@@ -420,6 +426,7 @@ pub enum EventType {
     FervorFocusChanged,
     PolicyChanged,
     ParliamentSeatChanged,
+    ParliamentDebateChanged,
 }
 
 impl EventKind {
@@ -485,6 +492,7 @@ impl EventKind {
             Self::GovernmentChanged { .. } => EventType::GovernmentChanged,
             Self::GovernmentInteractionUsed { .. } => EventType::GovernmentInteractionUsed,
             Self::FervorFocusChanged { .. } => EventType::FervorFocusChanged,
+            Self::ParliamentDebateChanged { .. } => EventType::ParliamentDebateChanged,
             Self::ParliamentSeatChanged { .. } => EventType::ParliamentSeatChanged,
             Self::PolicyChanged { .. } => EventType::PolicyChanged,
         }
@@ -596,6 +604,7 @@ impl EventKind {
             | Self::GovernmentChanged { country, .. }
             | Self::GovernmentInteractionUsed { country, .. }
             | Self::FervorFocusChanged { country, .. }
+            | Self::ParliamentDebateChanged { country, .. }
             | Self::ParliamentSeatChanged { country, .. }
             | Self::PolicyChanged { country, .. } => country == tag,
         }

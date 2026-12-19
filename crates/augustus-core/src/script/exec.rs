@@ -273,10 +273,22 @@ fn faith_preflight_effects(
 }
 
 fn effects_have_policy_lexeme(effects: &[EffectStmt]) -> bool {
-    effects.iter().any(EffectStmt::references_policy_lexeme)
+    effects
+        .iter()
+        .any(EffectStmt::references_domestic_lexeme::<true>)
 }
 
 fn policy_error_for_gap(gap: &ScriptSupportGap) -> ScriptError {
+    if gap.key.as_deref().is_some_and(unsupported_parliament_write) {
+        return ScriptError::Debate(crate::DebateBlock::Unsupported);
+    }
+    if gap
+        .detail
+        .as_deref()
+        .is_some_and(|d| d.starts_with("unknown_issue:"))
+    {
+        return ScriptError::Debate(crate::DebateBlock::BrokenReference);
+    }
     let block = match gap.code {
         ScriptSupportCode::UnknownTriggerReference => crate::PolicyBlock::Unknown,
         ScriptSupportCode::UnsupportedTrigger
@@ -326,7 +338,7 @@ fn audit_tree_error(
     }
 }
 
-/// 政策词法相关效果树的整笔预检：先静态审计全部切片，再在候选世界试跑，
+/// 政策和议会相关效果树的整笔预检：先静态审计全部切片，再在候选世界试跑，
 /// 确保未知条件不被当作假走入收益分支。
 fn policy_preflight_effects(
     world: &World,
@@ -427,7 +439,7 @@ impl Evaluator<'_> {
         let visible = self.world.country(t).is_some() && self.eval_bool(&c, &d.potential);
         let mut executable = government_tree_preflight(catalog, &d.effect).is_ok();
         let faith_relevant = d.references_faith_lexeme();
-        let policy_relevant = d.references_policy_lexeme();
+        let policy_relevant = d.references_domestic_lexeme::<true>();
         if executable && (faith_relevant || policy_relevant) {
             let audit_ok = catalog
                 .audit_decision(&d.id)
@@ -467,7 +479,7 @@ impl Evaluator<'_> {
         };
         let c = p.context();
         let faith_relevant = def.references_faith_lexeme();
-        let policy_relevant = def.references_policy_lexeme();
+        let policy_relevant = def.references_domestic_lexeme::<true>();
         if faith_relevant || policy_relevant {
             let Some(audit) = catalog.audit_event(&p.event_id) else {
                 return vec![];
@@ -545,7 +557,7 @@ impl Evaluator<'_> {
         let visible = self.eval_bool(&c, &def.visible);
         let mut enabled = visible && self.eval_bool(&c, &def.enabled);
         let faith_relevant = def.references_faith_lexeme();
-        let policy_relevant = def.references_policy_lexeme();
+        let policy_relevant = def.references_domestic_lexeme::<true>();
         if enabled && (faith_relevant || policy_relevant) {
             let catalog = &self.world.script_catalog;
             enabled = catalog
@@ -889,6 +901,29 @@ pub(crate) fn interaction_effects_preflight(
         walk(catalog, effect, 0, &mut visiting)?;
     }
     Ok(())
+}
+
+pub(crate) fn weighted(
+    rng: &mut augustus_engine::rng::RandomStream,
+    weights: &[u64],
+) -> Option<usize> {
+    let total = weights.iter().copied().map(u128::from).sum::<u128>();
+    if total == 0 {
+        return None;
+    }
+    let mut n = if total > u64::MAX.into() {
+        (u128::from(rng.next_u64()) << 64) | u128::from(rng.next_u64())
+    } else {
+        rng.next_u64().into()
+    } % total;
+    weights.iter().position(|&w| {
+        if n < u128::from(w) {
+            true
+        } else {
+            n -= u128::from(w);
+            false
+        }
+    })
 }
 
 struct Runner<'a> {
@@ -1753,23 +1788,7 @@ impl Runner<'_> {
     }
 
     fn weighted(&mut self, weights: &[u64]) -> Option<usize> {
-        let total = weights.iter().copied().map(u128::from).sum::<u128>();
-        if total == 0 {
-            return None;
-        }
-        let mut n = if total > u64::MAX.into() {
-            (u128::from(self.roll()) << 64) | u128::from(self.roll())
-        } else {
-            self.roll().into()
-        } % total;
-        weights.iter().position(|&w| {
-            if n < u128::from(w) {
-                true
-            } else {
-                n -= u128::from(w);
-                false
-            }
-        })
+        weighted(&mut self.world.script_state.rng, weights)
     }
 
     fn run_in_scope(
@@ -2219,7 +2238,10 @@ impl Runner<'_> {
                         self.run_in_scope(c, t, body, depth)?
                     } else if strict_faith && body.iter().any(EffectStmt::references_faith_lexeme) {
                         return Err(crate::FaithBlock::InvalidScope.into());
-                    } else if strict_policy && body.iter().any(EffectStmt::references_policy_lexeme)
+                    } else if strict_policy
+                        && body
+                            .iter()
+                            .any(EffectStmt::references_domestic_lexeme::<true>)
                     {
                         return Err(ScriptError::Policy(crate::PolicyBlock::Unknown));
                     }
@@ -2558,7 +2580,7 @@ impl Runner<'_> {
             return Err(ScriptError::Unavailable);
         }
         let faith_relevant = d.references_faith_lexeme();
-        let policy_relevant = d.references_policy_lexeme();
+        let policy_relevant = d.references_domestic_lexeme::<true>();
         if faith_relevant || policy_relevant {
             let audit = catalog
                 .audit_decision(&d.id)
@@ -2637,7 +2659,7 @@ impl Runner<'_> {
         let mut c = context(province, tag, from);
         c.event_targets = event_targets;
         let relevant = d.references_faith_lexeme();
-        let policy_relevant = d.references_policy_lexeme();
+        let policy_relevant = d.references_domestic_lexeme::<true>();
         let catalog = self.world.script_catalog.clone();
         let audit = if relevant || policy_relevant {
             catalog.audit_event(&d.id)
@@ -2815,7 +2837,7 @@ impl Runner<'_> {
     fn choose(&mut self, p: &PendingEvent, d: &EventDef, index: usize) -> Result {
         let mut c = p.context();
         let faith_relevant = d.references_faith_lexeme();
-        let policy_relevant = d.references_policy_lexeme();
+        let policy_relevant = d.references_domestic_lexeme::<true>();
         if policy_relevant {
             let catalog = self.world.script_catalog.clone();
             policy_preflight_effects(
@@ -2857,7 +2879,7 @@ impl Runner<'_> {
         let catalog = self.world.script_catalog.clone();
         let d = &catalog.events[&p.event_id];
         let relevant = d.references_faith_lexeme();
-        let policy_relevant = d.references_policy_lexeme();
+        let policy_relevant = d.references_domestic_lexeme::<true>();
         let legal = self.eval().legal_options(&p);
         let index = if let Some(i) = requested {
             if !legal.contains(&i) {
@@ -3146,19 +3168,12 @@ impl World {
         .day(monthly)
     }
 
-    pub(crate) fn country_effects(
-        &mut self,
-        tag: &str,
-        effects: &[EffectStmt],
+    fn country_runner<'a>(
+        &'a mut self,
         date: GameDate,
-        humans: Option<&[&str]>,
-        sink: Option<&mut EventSink>,
-        prepare: impl FnOnce(&mut World),
-    ) -> Result {
-        if effects.is_empty() {
-            prepare(self);
-            return Ok(());
-        }
+        humans: Option<&'a [&'a str]>,
+        sink: Option<&'a mut EventSink>,
+    ) -> Runner<'a> {
         Runner {
             world: self,
             date,
@@ -3175,7 +3190,50 @@ impl World {
             faith_strict: false,
             policy_strict: false,
         }
-        .attempt(|r| {
+    }
+
+    // 命令或月结已持有候选世界和暂存事件，成功收益在同一事务内执行一次。
+    pub(crate) fn run_debate_effects(
+        &mut self,
+        tag: &str,
+        effects: &[EffectStmt],
+        date: GameDate,
+        humans: Option<&[&str]>,
+        sink: Option<&mut EventSink>,
+    ) -> Result {
+        self.country_runner(date, humans, sink)
+            .run(&mut ScopeContext::country(tag), effects, 0)
+    }
+
+    pub(crate) fn commit_parliament_vote(
+        &mut self,
+        tag: &str,
+        passed: bool,
+        date: GameDate,
+        humans: Option<&[&str]>,
+        sink: Option<&mut EventSink>,
+    ) -> Result {
+        self.country_runner(date, humans, sink).attempt(|r| {
+            r.world
+                .finish_parliament_vote(tag, passed, date, humans, r.sink.as_deref_mut())
+                .map_err(ScriptError::Debate)
+        })
+    }
+
+    pub(crate) fn country_effects(
+        &mut self,
+        tag: &str,
+        effects: &[EffectStmt],
+        date: GameDate,
+        humans: Option<&[&str]>,
+        sink: Option<&mut EventSink>,
+        prepare: impl FnOnce(&mut World),
+    ) -> Result {
+        if effects.is_empty() {
+            prepare(self);
+            return Ok(());
+        }
+        self.country_runner(date, humans, sink).attempt(|r| {
             prepare(r.world);
             r.run(&mut ScopeContext::country(tag), effects, 0)
         })
@@ -3322,12 +3380,15 @@ impl World {
                         .as_ref()
                         .is_some_and(TriggerExpr::references_faith_lexeme)
                     || def.effect.iter().any(EffectStmt::references_faith_lexeme);
-                let policy_relevant = def.trigger.references_policy_lexeme()
+                let policy_relevant = def.trigger.references_domestic_lexeme::<true>()
                     || def
                         .provinces_to_highlight
                         .as_ref()
-                        .is_some_and(TriggerExpr::references_policy_lexeme)
-                    || def.effect.iter().any(EffectStmt::references_policy_lexeme);
+                        .is_some_and(TriggerExpr::references_domestic_lexeme::<true>)
+                    || def
+                        .effect
+                        .iter()
+                        .any(EffectStmt::references_domestic_lexeme::<true>);
                 if faith_relevant || policy_relevant {
                     let gaps = catalog.audit_trigger(
                         &def.trigger,
@@ -3439,7 +3500,7 @@ impl World {
                 if def.references_faith_lexeme() {
                     r.faith_strict = true;
                 }
-                if def.references_policy_lexeme() {
+                if def.references_domestic_lexeme::<true>() {
                     r.policy_strict = true;
                 }
                 r.run(&mut c, &def.effect, 0)?;
@@ -3476,6 +3537,40 @@ impl World {
                 active,
                 expected,
             } => r.set_fervor_focus(&country, &focus_id, active, &expected)?,
+            Command::StartParliamentDebate {
+                country,
+                issue_id,
+                expected,
+            } => r
+                .world
+                .start_parliament_debate(
+                    &country,
+                    &issue_id,
+                    &expected,
+                    date,
+                    humans,
+                    r.sink.as_deref_mut(),
+                )
+                .map_err(ScriptError::Debate)?,
+            Command::ConcedeParliamentSeat {
+                country,
+                province,
+                bribe_id,
+                expected,
+            } => {
+                if expected.province != province || expected.bribe_id != bribe_id {
+                    return Err(ScriptError::Debate(crate::DebateBlock::StaleQuote));
+                }
+                r.world
+                    .prepare_parliament_concession(
+                        &country,
+                        &expected,
+                        date,
+                        humans,
+                        r.sink.as_deref_mut(),
+                    )
+                    .map_err(ScriptError::Debate)?
+            }
             Command::AssignParliamentSeat {
                 country,
                 province,

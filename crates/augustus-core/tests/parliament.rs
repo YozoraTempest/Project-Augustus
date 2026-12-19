@@ -660,3 +660,407 @@ fn territory_transfer_and_core_loss_remove_only_the_affected_seats() {
     assert_eq!(removed, [(1, SeatChangeReason::EligibilityLost)]);
     assert_eq!(w.country("AAA").unwrap().absolutism_milli, 7000);
 }
+
+fn parliamentary_session(multi: bool, prestige: bool) -> (World, Simulation) {
+    use script::{CompareOp, Metric, VariableOp, VariableOperand};
+    let w = make_realm(true);
+    let mut catalog = w.script_catalog().clone();
+    let rules = &mut catalog.parliament_rules;
+    rules.params.national_bribe_threshold = Some(3);
+    rules.params.backing_pct = Some(Money::ZERO);
+    rules.params.decision_pct = Some(Money::from(100));
+    rules.params.failure_prestige_milli = Some(-20000);
+    rules.params.debate_years = Some(1);
+    rules.params.effect_years = Some(1);
+    let motion = rules.issues.get_mut("motion").unwrap();
+    motion.script.effect = vec![EffectStmt::ChangeGovernmentReformProgress(6000)];
+    motion.modifier.push(ParliamentModifier {
+        key: "reform_progress_growth".into(),
+        amount: Some(Money::new(1, 1)),
+        linked: Some((
+            ModifierKey::ReformProgressGrowth,
+            ModifierValue::Permille(100),
+        )),
+        generated: None,
+    });
+    let fee = rules.bribes.get_mut("fee").unwrap();
+    let (key, charge) = if prestige {
+        (Metric::Prestige, EffectStmt::AddPrestige(-500))
+    } else {
+        (
+            Metric::GovernmentReformProgress,
+            EffectStmt::ChangeGovernmentReformProgress(-2000),
+        )
+    };
+    fee.trigger = TriggerExpr::Compare(key, CompareOp::Ge, 10000);
+    fee.script.effect = vec![charge];
+    rules.hooks.insert(
+        "on_parliament_debate_succeeded".into(),
+        vec![ParliamentScript {
+            effect: vec![EffectStmt::Variable(
+                "issues_passed".into(),
+                VariableOp::Change,
+                VariableOperand::Literal(1000),
+            )],
+            ..Default::default()
+        }],
+    );
+    for (id, effect) in [
+        (
+            "supply",
+            vec![
+                EffectStmt::ChangeGovernmentReformProgress(10000),
+                EffectStmt::AddPrestige(11000),
+            ],
+        ),
+        (
+            "subject",
+            vec![EffectStmt::CreateVassal(script::ScopeRef::CountryTag(
+                "AAA".into(),
+            ))],
+        ),
+    ] {
+        catalog.decisions.insert(
+            id.into(),
+            script::DecisionDef {
+                id: id.into(),
+                title_key: id.into(),
+                desc_key: id.into(),
+                major: false,
+                potential: TriggerExpr::Always(true),
+                allow: TriggerExpr::Always(true),
+                effect,
+                ai_will_do: Default::default(),
+            },
+        );
+    }
+    let mut w = w.with_script_catalog(catalog);
+    if multi {
+        for id in [1, 6] {
+            w.execute(grant(&w, id), day()).unwrap();
+        }
+    }
+    let mut sim = Simulation::new(day());
+    sim.advance_days(&mut w, 20, None);
+    let date = sim.clock().date();
+    w.execute(
+        Command::EnactDecision {
+            country: "AAA".into(),
+            decision_id: "supply".into(),
+        },
+        date,
+    )
+    .unwrap();
+    (w, sim)
+}
+
+fn start(w: &World, date: GameDate) -> Command {
+    let expected = w
+        .quote_parliament_issue("AAA", "motion", date, None)
+        .unwrap();
+    assert!(expected.bribes.contains("fee"));
+    Command::StartParliamentDebate {
+        country: "AAA".into(),
+        issue_id: "motion".into(),
+        expected,
+    }
+}
+
+fn concede(w: &World, province: u32, date: GameDate) -> Command {
+    let expected = w
+        .quote_parliament_bribe("AAA", province, "fee", date, None)
+        .unwrap();
+    Command::ConcedeParliamentSeat {
+        country: "AAA".into(),
+        province,
+        bribe_id: "fee".into(),
+        expected,
+    }
+}
+
+fn passed(w: &World) -> i64 {
+    w.script_state().variable(
+        &script::ScopeContext::country("AAA").current,
+        "issues_passed",
+    )
+}
+
+fn reload(w: &World, sim: &Simulation, opening: &World) -> RestoredGame {
+    let save = SaveEnvelope {
+        schema_version: SAVE_SCHEMA_VERSION,
+        module_id: "game".into(),
+        content_root: "game".into(),
+        debug_tainted: false,
+        opening_date: day(),
+        game: SavedGame::capture(w, sim, "AAA"),
+    };
+    SaveCodec::decode_json(&SaveCodec::encode_json(&save).unwrap())
+        .unwrap()
+        .game
+        .restore(opening)
+        .unwrap()
+}
+
+#[test]
+fn single_seat_concession_commits_once_and_reconnects_privately() {
+    use DebateChangeReason as Reason;
+    let (mut w, sim) = parliamentary_session(false, false);
+    let date = sim.clock().date();
+    let opening = w.clone();
+    let states = [0, 2, 2, 2, 2, 2, 2, 2];
+    let frame = |events| SeatFrame {
+        date,
+        humans: &["AAA"],
+        events,
+    };
+    let (base, mut own) =
+        w.extract_seat_baseline(SeatSyncTarget::Country("AAA".into()), &states, frame(&[]));
+    let (_, mut other) =
+        w.extract_seat_baseline(SeatSyncTarget::Country("BBB".into()), &states, frame(&[]));
+    let mut shadow = opening.clone();
+    shadow
+        .apply_authoritative_baseline(&opening, &base)
+        .unwrap();
+    let mut sink = EventSink::default();
+    let open = start(&w, date);
+    w.execute_with_events(open.clone(), date, Some(&mut sink))
+        .unwrap();
+    assert_eq!(
+        w.execute_with_events(open, date, Some(&mut sink))
+            .unwrap_err()
+            .error_code(),
+        "parliament.stale_quote"
+    );
+    assert_eq!(passed(&w), 0);
+    let payment = concede(&w, 6, date);
+    let mut stale = payment.clone();
+    if let Command::ConcedeParliamentSeat { expected, .. } = &mut stale {
+        expected.halved = true;
+    }
+    assert_eq!(
+        w.execute_with_events(stale, date, Some(&mut sink))
+            .unwrap_err()
+            .error_code(),
+        "parliament.stale_quote"
+    );
+    let mut restored = reload(&w, &sim, &opening);
+    assert_eq!(concede(&restored.world, 6, date), payment);
+    let before = restored.world.country("AAA").unwrap().reform_progress_milli;
+    restored
+        .world
+        .execute_with_events(payment.clone(), date, Some(&mut sink))
+        .unwrap();
+    assert_eq!(
+        restored
+            .world
+            .execute_with_events(payment, date, Some(&mut sink))
+            .unwrap_err()
+            .error_code(),
+        "parliament.stale_quote"
+    );
+    let w = &restored.world;
+    assert_eq!(
+        w.country("AAA").unwrap().reform_progress_milli,
+        before + 4000
+    );
+    assert_eq!(passed(w), 1000);
+    assert!(
+        matches!(w.country("AAA").unwrap().parliament().phase,ParliamentPhase::Enacted{passed_on,..} if passed_on==date)
+    );
+    let events: Vec<_> = sink.drain().collect();
+    assert_eq!(
+        events
+            .iter()
+            .filter_map(|e| match e.kind {
+                EventKind::ParliamentDebateChanged {
+                    reason, province, ..
+                } => Some((reason, province)),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        [
+            (Reason::Started, None),
+            (Reason::Conceded, Some(6)),
+            (Reason::Passed, None)
+        ]
+    );
+    let delta = w.extract_seat_delta(&mut own, frame(&events), w.change_log(), None);
+    assert_eq!(delta.events, events);
+    let foreign = w.extract_seat_delta(&mut other, frame(&events), w.change_log(), None);
+    assert!(foreign.events.is_empty());
+    shadow.apply_authoritative_patch(&opening, &delta).unwrap();
+    let owner = |world: &World| world.country("AAA").unwrap().parliament().clone();
+    assert_eq!(owner(&shadow), owner(w));
+    let (rejoin, _) =
+        w.extract_seat_baseline(SeatSyncTarget::Country("AAA".into()), &states, frame(&[]));
+    shadow
+        .apply_authoritative_baseline(&opening, &rejoin)
+        .unwrap();
+    assert_eq!(owner(&shadow), owner(w));
+    let mut after = reload(w, &sim, &opening);
+    let rate = |w: &World| {
+        w.country_modifier_breakdown("AAA", ModifierKey::ReformProgressGrowth)
+            .unwrap()
+            .permille_total
+    };
+    assert_eq!(rate(&after.world), rate(&opening) + 100);
+    after.simulation.advance_days(&mut after.world, 364, None);
+    assert_eq!(rate(&after.world), rate(&opening) + 100);
+    after
+        .simulation
+        .advance_days_with_events(&mut after.world, 1, None, Some(&mut sink));
+    assert_eq!(rate(&after.world), rate(&opening));
+    assert_eq!(passed(&after.world), 1000);
+    assert!(sink.drain().any(|e| matches!(
+        e.kind,
+        EventKind::ParliamentDebateChanged {
+            reason: Reason::Expired,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn multiple_seats_wait_for_the_vote_and_interrupt_before_losing_seats() {
+    let (mut w, mut sim) = parliamentary_session(true, true);
+    let date = sim.clock().date();
+    w.execute(start(&w, date), date).unwrap();
+    let mut failed = w.clone();
+    let mut interrupted = w.clone();
+    let mut sink = EventSink::default();
+    let before = w.country("AAA").unwrap().prestige_milli;
+    for id in [1, 6] {
+        let pay = concede(&w, id, date);
+        w.execute(pay.clone(), date).unwrap();
+        assert!(w.execute(pay, date).is_err());
+        assert_eq!(
+            w.country("AAA").unwrap().prestige_milli,
+            before - 500 * (if id == 1 { 1 } else { 2 })
+        );
+        assert!(matches!(
+            w.country("AAA").unwrap().parliament().phase,
+            ParliamentPhase::Debating { .. }
+        ));
+    }
+    let mut lost = w.clone();
+    change_province(
+        &mut lost,
+        debug::DebugCommand::RemoveCore {
+            province: 6,
+            country: "AAA".into(),
+        },
+    );
+    assert!(
+        matches!(&lost.country("AAA").unwrap().parliament().phase,ParliamentPhase::Debating{votes,..} if votes.len()==1 && votes[&1]==SeatVote::Backing)
+    );
+    interrupted
+        .execute_with_events(
+            Command::EnactDecision {
+                country: "BBB".into(),
+                decision_id: "subject".into(),
+            },
+            date,
+            Some(&mut sink),
+        )
+        .unwrap();
+    let events: Vec<_> = sink.drain().map(|e| e.kind).collect();
+    let private: Vec<_> = events
+        .iter()
+        .filter(|e| {
+            matches!(
+                e,
+                EventKind::ParliamentDebateChanged { .. } | EventKind::ParliamentSeatChanged { .. }
+            )
+        })
+        .collect();
+    assert!(matches!(
+        private.as_slice(),
+        [
+            EventKind::ParliamentDebateChanged {
+                reason: DebateChangeReason::Interrupted,
+                ..
+            },
+            EventKind::ParliamentSeatChanged { province: 1, .. },
+            EventKind::ParliamentSeatChanged { province: 6, .. }
+        ]
+    ));
+    assert_eq!(interrupted.country("AAA").unwrap().prestige_milli, before);
+    let mut loser = sim.clone();
+    sim.advance_days(&mut w, 364, None);
+    assert_eq!(passed(&w), 0);
+    sim.advance_days(&mut w, 1, None);
+    assert_eq!(passed(&w), 1000);
+    loser.advance_days_with_events(&mut failed, 365, None, Some(&mut sink));
+    assert_eq!(passed(&failed), 0);
+    assert!(matches!(
+        failed.country("AAA").unwrap().parliament().phase,
+        ParliamentPhase::Idle
+    ));
+    assert!(failed.country("AAA").unwrap().prestige_milli < 0);
+    assert_eq!(
+        sink.drain()
+            .filter(|e| matches!(
+                e.kind,
+                EventKind::ParliamentDebateChanged {
+                    reason: DebateChangeReason::Failed,
+                    ..
+                }
+            ))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn rejected_passage_leaves_payment_votes_and_companion_writes_untouched() {
+    let (mut w, sim) = parliamentary_session(false, false);
+    let date = sim.clock().date();
+    w.execute(start(&w, date), date).unwrap();
+    let pay = concede(&w, 6, date);
+    let before = w.country("AAA").unwrap().reform_progress_milli;
+    let old = w.country("AAA").unwrap().parliament().clone();
+    let mut sink = EventSink::default();
+    let mut catalog = w.script_catalog().clone();
+    catalog
+        .parliament_rules
+        .issues
+        .get_mut("motion")
+        .unwrap()
+        .script
+        .effect = vec![EffectStmt::ChangeGovernmentReformProgress(i64::MAX)];
+    let mut broken = w.clone().with_script_catalog(catalog);
+    assert!(
+        broken
+            .execute_with_events(pay.clone(), date, Some(&mut sink))
+            .is_err()
+    );
+    assert_eq!(broken.country("AAA").unwrap().reform_progress_milli, before);
+    assert_eq!(broken.country("AAA").unwrap().parliament(), &old);
+    assert_eq!(passed(&broken), 0);
+    assert_eq!(sink.latest_seq(), 0);
+
+    let mut catalog = w.script_catalog().clone();
+    let mut decision = catalog.decisions["supply"].clone();
+    decision.id = "external".into();
+    decision.allow = TriggerExpr::HasActiveDebate;
+    decision.effect = vec![
+        EffectStmt::AddPrestige(1000),
+        EffectStmt::UnsupportedNamed("end_current_debate".into()),
+    ];
+    catalog.decisions.insert(decision.id.clone(), decision);
+    let mut w = w.with_script_catalog(catalog);
+    let prestige = w.country("AAA").unwrap().prestige_milli;
+    let invalid = Command::EnactDecision {
+        country: "AAA".into(),
+        decision_id: "external".into(),
+    };
+    assert!(
+        w.execute_with_events(invalid, date, Some(&mut sink))
+            .is_err()
+    );
+    assert_eq!(w.country("AAA").unwrap().prestige_milli, prestige);
+    assert_eq!(sink.latest_seq(), 0);
+    w.execute_with_events(pay, date, Some(&mut sink)).unwrap();
+    assert_eq!(passed(&w), 1000);
+    assert_eq!(sink.latest_seq(), 2);
+}
