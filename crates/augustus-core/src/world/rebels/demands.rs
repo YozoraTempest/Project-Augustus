@@ -103,15 +103,11 @@ impl World {
                 let effects = def.siege_won_effects.clone();
                 self.rebel_effects(date, ScopeTarget::Province(p), &effects);
             }
-            Particularist | Noble | Peasant => self.raise_rebel_autonomy(p, 10000),
+            Particularist | Noble | Peasant => {
+                self.adjust_local_autonomy_no_authority(p, 10000);
+            }
             Pretender => {}
         }
-    }
-    fn raise_rebel_autonomy(&mut self, p: u32, amount: u32) {
-        let province = self.provinces.get_mut(&p).unwrap();
-        province.local_autonomy_milli = (province.local_autonomy_milli + amount).min(100000);
-        self.change_log
-            .province(D::PROVINCE_ECO | D::MODIFIERS, p, province.owner.as_deref());
     }
     pub(crate) fn accept_rebel_demands(
         &mut self,
@@ -286,7 +282,10 @@ impl World {
                 } else {
                     let particular = behavior == Particularist;
                     for p in owned {
-                        self.raise_rebel_autonomy(p, if particular { 30000 } else { 20000 });
+                        self.adjust_local_autonomy_no_authority(
+                            p,
+                            if particular { 30000 } else { 20000 },
+                        );
                     }
                     let c = self.countries.get_mut(tag).unwrap();
                     c.add_prestige_milli(if particular { -20000 } else { -10000 });
