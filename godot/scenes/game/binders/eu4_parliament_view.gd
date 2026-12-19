@@ -3,16 +3,23 @@ extends Control
 
 signal entrance_changed(title: String, seats: int)
 
+const StockDialog := preload("res://scenes/save/stock_dialog.gd")
 const WINDOW := "parliament_window"
 const DIRTY := AugustusSession.DIRTY_PARLIAMENT | AugustusSession.DIRTY_GOVERNMENT \
 	| AugustusSession.DIRTY_DIPLOMACY | AugustusSession.DIRTY_SCRIPT \
-	| AugustusSession.DIRTY_MAP_CONTROL | AugustusSession.DIRTY_MODIFIERS
+	| AugustusSession.DIRTY_MAP_CONTROL | AugustusSession.DIRTY_MODIFIERS \
+	| AugustusSession.DIRTY_ESTATES | AugustusSession.DIRTY_TREASURY | AugustusSession.DIRTY_MONARCH_PWR \
+	| AugustusSession.DIRTY_AGES | AugustusSession.DIRTY_PROVINCE_ECO | AugustusSession.DIRTY_MILITARY \
+	| AugustusSession.DIRTY_DYNAMIC_COUNTRIES
 
 var _runtime := UiRuntime.new()
 var _view: UiView
 var _window: Control
 var _picker: Control
 var _data := {}
+var _refresh_id: int
+var _pending := false
+var _dialog: Window
 
 
 func setup(directory: String) -> void:
@@ -43,11 +50,7 @@ func setup(directory: String) -> void:
 	_view.bind_button("start_issue", _show_picker.bind(true))
 	_view.bind_button("back", _show_picker.bind(false))
 	_view.set_disabled("reset_button", true)
-	# 查询只有最短期限后的月度结束参数，不能据此标注当前胜率或结束率。
-	for key in ["chance_to_win_label", "chance_to_win", "chance_to_end_label", "chance_to_end"]:
-		_view.set_visible(key, false)
-	GameSession.ui_refresh.register(self, [self], _matches, _refresh)
-	_refresh({})
+	_refresh_id = GameSession.ui_refresh.register(self, [self], _matches, _refresh)
 
 
 # 独立模板只声明窗口尺寸。纵向容器需要最小高度和首行上方的横幅余量。
@@ -83,6 +86,7 @@ func toggle() -> void:
 
 
 func close() -> void:
+	_dismiss()
 	if _window != null and _window.visible:
 		GameSession.ui_tooltip_manager.end_hover_within(self)
 		_window.hide()
@@ -109,8 +113,10 @@ func _refresh(change: Dictionary) -> void:
 	if change.get("reset", false) or next.get("country") != _data.get("country") \
 			or next.get("read_only") != _data.get("read_only"):
 		close()
-	if next == _data:
+	if next == _data and not change.is_empty():
 		return
+	if next != _data:
+		_dismiss()
 	_data = next
 	var seats: Array = next.get("seats", [])
 	var issues: Array = next.get("issues", [])
@@ -122,17 +128,31 @@ func _refresh(change: Dictionary) -> void:
 	if next.get("read_only", false):
 		title += " · " + GameText.label("OBSERVER")
 	_view.set_text("title", title)
-	_view.set_tooltip("num_seats", str(next.get("seat_totals", "")))
+	var totals := str(next.get("seat_totals", ""))
+	if next.has("balances"):
+		totals += "\n" + str(next.balances)
+	GameSession.ui_tooltip_manager.set_text_tooltip(_view.get_control("num_seats"), totals)
 	_view.set_text("num_seats", GameText.label("PARL_NUM_SEATS").replace("$NUM$", str(seats.size())))
 	_view.set_text("current_issue", _issue_label("PARLIAMENT_CURRENT_ISSUE_TITLE", "debate"))
-	_view.set_text("current_issue_effect", tr("AUG_PARLIAMENT_SUPPORT").format({
+	var support := tr("AUG_PARLIAMENT_SUPPORT").format({
 		"count": next.backing_count, "total": seats.size(), "date": next.started_on
-	}) if next.has("debate") else "")
+	}) if next.has("debate") else ""
+	var detail := (support + "\n" + str(next.get("preview", ""))).strip_edges()
+	_view.set_text("current_issue_effect", detail)
+	GameSession.ui_tooltip_manager.set_text_tooltip(_view.get_control("current_issue_effect"), detail)
+	_chance("chance_to_win", "pass_pct", "pass_tip")
+	_chance("chance_to_end", "decision_pct", "decision_tip")
 	_view.set_text("enacted_modifiers_label", _issue_label("PARLIAMENT_ENACTED_ISSUE_TITLE", "enacted"))
 	_view.set_text("enacted_modifiers_effect", GameText.label("PI_GRANTS_ENACTED") \
 		.replace("$DATE|Y$", next.until).replace("$COUNTRY|Y$", next.country_name) \
 		.replace("$MOD$", next.modifiers) if next.has("enacted") else "")
 	_show_picker(_picker.visible and _window.visible and not issues.is_empty())
+
+
+func _chance(key: String, value: String, tip: String) -> void:
+	_view.set_text(key, str(_data.get(value, "")))
+	for slot in [key, key + "_label"]:
+		GameSession.ui_tooltip_manager.set_text_tooltip(_view.get_control(slot), str(_data.get(tip, "")))
 
 
 func _issue_label(key: String, field: String) -> String:
@@ -141,6 +161,10 @@ func _issue_label(key: String, field: String) -> String:
 
 func _show_picker(opened: bool) -> void:
 	_picker.visible = opened
+	for key in ["chance_to_win", "chance_to_win_label"]:
+		_view.set_visible(key, not opened and _data.has("pass_pct"))
+	for key in ["chance_to_end", "chance_to_end_label"]:
+		_view.set_visible(key, not opened and _data.has("decision_pct"))
 	for key in ["present_debate_slot", "current_issue", "current_issue_effect"]:
 		_view.set_visible(key, not opened and _data.has("debate"))
 	for key in ["previous_debate_slot", "enacted_modifiers_label", "enacted_modifiers_effect"]:
@@ -153,22 +177,78 @@ func _show_picker(opened: bool) -> void:
 	_view.set_disabled("start_issue", not browse)
 
 
-func _bind_seat(row: Control, seat: Dictionary, _fresh: bool) -> void:
+func _bind_seat(row: Control, seat: Dictionary, fresh: bool) -> void:
 	_view.set_control_text(_view.get_control_in(row, "province"), seat.province)
 	var button := _view.get_control_in(row, "bribe_button") as Button
-	button.disabled = true
+	if button == null:
+		return
+	if fresh:
+		_view.bind_button_in_any(row, ["bribe_button"], _choose.bind("seats", seat.id))
 	button.visible = seat.has("backing")
-	if button.visible:
-		_view.set_control_frame(button, 2 if seat.backing else 1)
-		button.text = GameText.label("YES" if seat.backing else "NO")
-		var tip := GameText.label("SEAT_PRO_ISSUE" if seat.backing else "SEAT_AGAINST_ISSUE")
-		if seat.has("concession"):
-			tip += "\n" + str(seat.concession)
-		GameSession.ui_tooltip_manager.set_text_tooltip(button, tip)
+	button.disabled = _pending or not seat.has("order")
+	if not button.visible:
+		return
+	_view.set_control_frame(button, 2 if seat.backing else 1)
+	button.text = str(seat.get("bribe", GameText.label("YES" if seat.backing else "NO")))
+	var tip := GameText.label("SEAT_PRO_ISSUE" if seat.backing else "SEAT_AGAINST_ISSUE")
+	if seat.has("concession"):
+		tip += "\n" + str(seat.concession)
+	elif _data.has("balances"):
+		tip += "\n" + str(_data.balances)
+	GameSession.ui_tooltip_manager.set_text_tooltip(button, tip)
 
 
-func _bind_issue(row: Control, issue: Dictionary, _fresh: bool) -> void:
-	var caption := _view.get_control_in(row, "name")
-	_view.set_control_text(caption, issue.name)
-	GameSession.ui_tooltip_manager.set_text_tooltip(caption, issue.name)
-	_view.set_disabled_in_any(row, ["select_button"], true)
+func _bind_issue(row: Control, issue: Dictionary, fresh: bool) -> void:
+	_view.set_control_text(_view.get_control_in(row, "name"), issue.name)
+	_view.set_control_text(_view.get_control_in(row, "effect"), issue.effect)
+	for slot in ["name", "effect", "select_button"]:
+		GameSession.ui_tooltip_manager.set_text_tooltip(_view.get_control_in(row, slot), issue.name + "\n" + issue.effect)
+	_view.set_disabled_in_any(row, ["select_button"], _pending or not issue.has("order"))
+	if fresh:
+		_view.bind_button_in_any(row, ["select_button"], _choose.bind("issues", issue.id))
+
+
+# 池化行只绑定稳定键。报价可能在同一行上随帧、余额和票型一起刷新。
+func _choose(rows: String, id: Variant) -> void:
+	if _pending or not _window.visible or _data.get("read_only", true) or is_instance_valid(_dialog):
+		return
+	for item: Dictionary in _data.get(rows, []):
+		if item.id != id or not item.has("order"):
+			continue
+		GameSession.ui_tooltip_manager.end_hover_within(self)
+		if rows == "issues" and _picker.visible:
+			_submit("start_parliament_debate", item.order)
+		elif rows == "seats" and not _picker.visible:
+			var apply := _submit.bind("concede_parliament_seat", item.order)
+			_dialog = StockDialog.open(self, item.province, item.concession, apply)
+			if _dialog == null:
+				var fallback := ConfirmationDialog.new()
+				fallback.title = item.province
+				fallback.dialog_text = item.concession
+				fallback.confirmed.connect(apply)
+				fallback.visibility_changed.connect(func() -> void:
+					if not fallback.visible:
+						fallback.queue_free())
+				add_child(fallback)
+				_dialog = fallback
+				fallback.popup_centered()
+		return
+
+
+func _dismiss() -> void:
+	if is_instance_valid(_dialog):
+		_dialog.hide()
+	_dialog = null
+
+
+func _submit(kind: String, order: Dictionary) -> void:
+	if _pending or not _window.visible or _data.get("read_only", true):
+		return
+	_pending = true
+	var result := await GameSession.dispatch_command(kind, order)
+	_pending = false
+	if not is_inside_tree():
+		return
+	GameSession.ui_refresh.request(_refresh_id)
+	if not result.ok and _window.visible and order.epoch == GameSession.session.get_ui_read_version().epoch:
+		_dialog = StockDialog.open(self, _data.title, result.message)

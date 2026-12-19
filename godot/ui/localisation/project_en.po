@@ -448,7 +448,7 @@ msgid "AUG_GOV_CANCEL"
 msgstr "Cancel"
 
 msgid "AUG_PARLIAMENT_SUPPORT"
-msgstr "Support: {count}/{total}\nDebate started on {date}"
+msgstr "Support: {count}/{total} · Started {date}"
 
 msgid "AUG_PARLIAMENT_BROWSE"
 msgstr "View issues"

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+mod actions;
+
 use super::*;
 use augustus_core::query::{
     ParliamentEligibility, ParliamentPhaseView, ParliamentSeatQuoteView, ParliamentView,
@@ -96,7 +98,7 @@ pub(super) fn overview(session: &AugustusSession) -> VarDictionary {
                         bribe_id: Some(key),
                     } = vote
                     {
-                        row["concession"] = json!(label(opening, key));
+                        actions::concession(session, opening, view, id, key, &mut row);
                     }
                 }
                 row
@@ -104,11 +106,11 @@ pub(super) fn overview(session: &AugustusSession) -> VarDictionary {
             .collect(),
     );
     match &view.phase {
-        ParliamentPhaseView::Offered { issues, .. } => {
+        ParliamentPhaseView::Offered { .. } => {
             data["issues"] = Value::Array(
-                issues
+                view.issue_quotes
                     .iter()
-                    .map(|id| json!({"id":id,"name":label(opening,id)}))
+                    .map(|row| actions::issue(session, opening, view, row))
                     .collect(),
             );
             data["picker_title"] = json!(
@@ -122,9 +124,10 @@ pub(super) fn overview(session: &AugustusSession) -> VarDictionary {
             backing_count,
             ..
         } => {
-            data["debate"] = json!(label(opening, issue_id));
+            data["debate"] = json!(issue_name(opening, issue_id));
             data["started_on"] = json!(started_on.to_string());
             data["backing_count"] = json!(backing_count);
+            actions::debate(opening, view, &mut data);
         }
         // 联机查询可先返回上次应答，不能跨过本地已知的排他截止日。
         ParliamentPhaseView::Enacted {
@@ -133,20 +136,38 @@ pub(super) fn overview(session: &AugustusSession) -> VarDictionary {
             until,
             modifiers,
         } if *passed_on <= date && date < *until => {
-            data["enacted"] = json!(label(opening, issue_id));
+            data["enacted"] = json!(issue_name(opening, issue_id));
             data["until"] = json!(until.to_string());
-            data["modifiers"] = json!(
-                modifiers
-                    .iter()
-                    .map(|m| modifier(opening, m))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            );
+            data["modifiers"] = json!(modifier_lines(opening, modifiers));
             data["country_name"] = json!(label(opening, tag));
         }
         ParliamentPhaseView::Enacted { .. } | ParliamentPhaseView::Idle => {}
     }
     json_dict(&data)
+}
+
+fn issue_name(opening: &OpeningWorld, id: &str) -> String {
+    let title = label(opening, id);
+    let mut result = title.to_owned();
+    for key in title
+        .split('$')
+        .skip(1)
+        .step_by(2)
+        .filter(|key| key.starts_with("ESTATE_"))
+    {
+        if let Some(name) = english(opening, &key.to_ascii_lowercase()) {
+            result = result.replace(&format!("${key}$"), name);
+        }
+    }
+    result
+}
+
+fn modifier_lines(opening: &OpeningWorld, items: &[ParliamentModifier]) -> String {
+    items
+        .iter()
+        .map(|m| modifier(opening, m))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn modifier(opening: &OpeningWorld, item: &ParliamentModifier) -> String {
@@ -295,16 +316,34 @@ fn seat_order(
     {
         return None;
     }
-    // 界面只回传原报价。避免把 u64、枚举和可空发展度经 Variant 拆装。
-    let mut order = VarDictionary::new();
-    order.set("province_id", i64::from(q.province));
-    order.set("epoch", &session.get_ui_read_version().get("epoch")?);
-    order.set("frame", session.get_world_revision());
-    order.set("expected", serde_json::to_string(expected).ok()?.as_str());
-    Some(order)
+    Some(json_dict(&stamped(
+        session,
+        expected,
+        json!({"province_id": q.province}),
+    )?))
 }
 
-pub(super) fn assignment(session: &AugustusSession, args: &VarDictionary) -> Option<Command> {
+// 使用字符串保存完整凭据，避免 u64、枚举或空值经 Variant 拆装时失真。
+fn stamped(
+    session: &AugustusSession,
+    expected: &impl serde::Serialize,
+    mut args: Value,
+) -> Option<Value> {
+    let version = session.get_ui_read_version();
+    args["epoch"] = json!(version.get("epoch")?.try_to::<i64>().ok()?);
+    args["frame"] = json!(session.get_world_revision());
+    args["expected"] = json!(serde_json::to_string(expected).ok()?);
+    Some(args)
+}
+
+pub(super) fn command(
+    session: &AugustusSession,
+    kind: &str,
+    args: &VarDictionary,
+) -> Option<Command> {
+    if kind != "assign_parliament_seat" {
+        return actions::command(session, kind, args);
+    }
     let province = u32::try_from(args.get("province_id")?.try_to::<i64>().ok()?).ok()?;
     with_seat(session, province, |view, q| {
         if &seat_order(session, view, q)? != args {

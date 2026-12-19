@@ -46,6 +46,12 @@ func _exercise(directory: String, path: String) -> String:
 	var denied: Dictionary = await game.dispatch_command("assign_parliament_seat", {"province_id": 2})
 	if denied.ok or denied.code != "parliament.stale_quote":
 		return "Seat assignment without an offer was not rejected by the bridge"
+	var start: Dictionary = await game.dispatch_command("start_parliament_debate", {"issue_id": "quay"})
+	if start.ok or start.code != "parliament.stale_quote":
+		return "Debate started without a current issue quote"
+	var concession: Dictionary = await game.dispatch_command("concede_parliament_seat", {"province_id": 2, "bribe_id": "favor"})
+	if concession.ok or concession.code != "parliament.stale_quote":
+		return "Concession accepted without a current seat offer"
 	if game.session.get_topbar_summary().mil != 0:
 		return "Expected zero initial military power"
 	var result: Dictionary = await game.dispatch_command("enact_decision", {"decision_id": "ratify_charter"})
