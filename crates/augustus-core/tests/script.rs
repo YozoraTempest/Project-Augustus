@@ -1853,6 +1853,88 @@ fn event_options_and_decision_masks_withhold_unavailable_government_writes() {
     );
 }
 
+fn rebel_rules(id: &str, behavior: RebelBehavior) -> RebelRules {
+    let mut rules = RebelRules::default();
+    rules.types.insert(
+        id.into(),
+        RebelTypeDef {
+            id: id.into(),
+            behavior,
+            religion: None,
+            morale_permille: 1_000,
+            infantry_pct: 50,
+            cavalry_pct: 50,
+            artillery_pct: 0,
+            general: true,
+            resilient: true,
+            can_negotiate: true,
+            defect_delay_months: 0,
+            spawn_weight: WeightSpec::default(),
+            siege_won_effects: Vec::new(),
+            demands_enforced_effects: Vec::new(),
+        },
+    );
+    rules
+}
+
+#[test]
+fn rebel_occupation_and_demands_preserve_capital_autonomy() {
+    let provinces = [(1, 0), (2, 5_000), (3, 85_000)]
+        .map(|(id, autonomy)| (id, autonomy_province("AAA", autonomy, true)));
+    let mut world = script_mechanics_world(vec![], provinces.into(), |catalog, _| {
+        let occupation = E::SpawnRebels {
+            kind: "peasants".into(),
+            size: Money::ONE,
+            friend: None,
+            leader: None,
+            religion: None,
+            culture: None,
+            win: true,
+            separatists_target: None,
+        };
+        let effects =
+            [1, 2, 3].map(|id| E::Scope(ScopeRef::ProvinceId(id), vec![occupation.clone()]));
+        catalog.decisions.insert(
+            "uprising".into(),
+            simple_decision("uprising", effects.into()),
+        );
+    })
+    .with_rebel_rules(rebel_rules("peasants", RebelBehavior::Peasant));
+    let date = opening();
+    let autonomy =
+        |world: &World| [1, 2, 3].map(|id| world.province(id).unwrap().local_autonomy_milli);
+    world
+        .execute(
+            Command::EnactDecision {
+                country: "AAA".into(),
+                decision_id: "uprising".into(),
+            },
+            date,
+        )
+        .unwrap();
+    assert_eq!(
+        world.province(1).unwrap().controller.as_deref(),
+        Some("REB")
+    );
+    let occupied = autonomy(&world);
+    let faction_id = *world.rebels().factions.keys().next().unwrap();
+    let stability = world.country("AAA").unwrap().stability;
+    world
+        .execute(
+            Command::AcceptRebelDemands {
+                country: "AAA".into(),
+                faction_id,
+            },
+            date,
+        )
+        .unwrap();
+    assert_eq!(
+        [occupied, autonomy(&world)],
+        [[0, 15_000, 95_000], [0, 35_000, MAX_AUTONOMY_MILLI]]
+    );
+    assert_eq!(world.country("AAA").unwrap().stability, stability - 1);
+}
+
 #[test]
 fn pretender_enforcement_resets_declared_powers_without_monarch_rng() {
     let mut reset = script_mechanic_power("p_reset", 100);
@@ -1900,26 +1982,7 @@ fn pretender_enforcement_resets_declared_powers_without_monarch_rng() {
             )
             .unwrap();
     }
-    let mut rules = RebelRules::default();
-    rules.types.insert(
-        "pretender_rebels".into(),
-        RebelTypeDef {
-            id: "pretender_rebels".into(),
-            behavior: RebelBehavior::Pretender,
-            religion: None,
-            morale_permille: 1_000,
-            infantry_pct: 50,
-            cavalry_pct: 50,
-            artillery_pct: 0,
-            general: true,
-            resilient: true,
-            can_negotiate: true,
-            defect_delay_months: 0,
-            spawn_weight: WeightSpec::default(),
-            siege_won_effects: Vec::new(),
-            demands_enforced_effects: Vec::new(),
-        },
-    );
+    let rules = rebel_rules("pretender_rebels", RebelBehavior::Pretender);
     world = world.with_rebel_rules(rules);
     world
         .execute(
