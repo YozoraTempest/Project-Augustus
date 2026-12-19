@@ -204,6 +204,7 @@ struct View<'a> {
     viewer: &'a SeatSyncTarget,
     visibility: &'a [u8],
     date: GameDate,
+    humans: Option<&'a [&'a str]>,
 }
 
 impl World {
@@ -215,11 +216,33 @@ impl World {
         date: GameDate,
         request: &QueryRequest,
     ) -> QueryResponse {
+        let player = viewer.own().filter(|_| !viewer.observer());
+        self.execute_query_with_humans(
+            viewer,
+            visibility,
+            policy,
+            date,
+            Some(player.as_slice()),
+            request,
+        )
+    }
+
+    /// 联机判定沿用服务端提交命令时的玩家列表，观察焦点不改变脚本中的玩家身份。
+    pub fn execute_query_with_humans(
+        &self,
+        viewer: &SeatSyncTarget,
+        visibility: &[u8],
+        policy: LedgerPolicy,
+        date: GameDate,
+        humans: Option<&[&str]>,
+        request: &QueryRequest,
+    ) -> QueryResponse {
         View {
             world: self,
             viewer,
             visibility,
             date,
+            humans,
         }
         .execute(policy, request)
         .unwrap_or_else(QueryResponse::Error)

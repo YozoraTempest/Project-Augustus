@@ -111,6 +111,37 @@ pub struct ParliamentIssueQuote {
     pub bribes: BTreeSet<String>,
 }
 
+impl TryFrom<&E> for ParliamentReward {
+    type Error = DebateBlock;
+
+    fn try_from(effect: &E) -> Result<Self> {
+        Ok(match effect {
+            E::AddDipPower(n) => ParliamentReward::DipPower { amount: *n },
+            E::ChangeGovernmentReformProgress(n) => ParliamentReward::ReformProgress { milli: *n },
+            E::AddEstateLoyalty {
+                estate,
+                value_milli,
+            } => ParliamentReward::EstateLoyalty {
+                estate: estate.clone(),
+                milli: *value_milli,
+            },
+            _ => return Err(Unsupported),
+        })
+    }
+}
+
+impl ParliamentParams {
+    pub(crate) fn earliest_decision(&self, started_on: GameDate) -> Result<GameDate> {
+        years_after(started_on, self.debate_years)
+    }
+}
+
+/// 表决抽签和查询共用正反票权，不将月度结束概率计入胜率。
+pub(crate) fn parliament_vote_weights(votes: &BTreeMap<u32, SeatVote>) -> (usize, usize) {
+    let backing = votes.values().filter(|v| **v == SeatVote::Backing).count();
+    (backing, votes.len() - backing)
+}
+
 fn years_after(date: GameDate, years: Option<u32>) -> Result<GameDate> {
     years
         .and_then(|y| y.checked_mul(12))
@@ -241,27 +272,16 @@ impl World {
         {
             return Err(Unsupported);
         }
-        let earliest = years_after(date, p.debate_years)?;
+        let earliest = p.earliest_decision(date)?;
         if years_after(earliest, p.effect_years)? <= earliest {
             return Err(Unsupported);
         }
         let issue = rules.issues.get(issue_id).ok_or(BrokenReference)?;
-        let reward = match issue_reward(
+        let reward = ParliamentReward::try_from(issue_reward(
             Evaluator::new(self, date, humans),
             &ScopeContext::country(tag),
             issue,
-        )? {
-            E::AddDipPower(n) => ParliamentReward::DipPower { amount: *n },
-            E::ChangeGovernmentReformProgress(n) => ParliamentReward::ReformProgress { milli: *n },
-            E::AddEstateLoyalty {
-                estate,
-                value_milli,
-            } => ParliamentReward::EstateLoyalty {
-                estate: estate.clone(),
-                milli: *value_milli,
-            },
-            _ => return Err(Unsupported),
-        };
+        )?)?;
         Ok(ParliamentIssueQuote {
             country: tag.into(),
             government: self.government(tag).ok_or(Unknown)?.kind.clone(),
@@ -441,7 +461,7 @@ impl World {
             Debating {
                 started_on, votes, ..
             } => {
-                if date < years_after(*started_on, p.debate_years)? {
+                if date < p.earliest_decision(*started_on)? {
                     return Ok(());
                 }
                 let (yes, no) = percent(p.decision_pct.ok_or(BrokenReference)?)?;
@@ -449,8 +469,8 @@ impl World {
                     return Err(Unsupported);
                 }
                 if ratio(&mut rng, yes, no) {
-                    let backing = votes.values().filter(|v| **v == SeatVote::Backing).count();
-                    let passed = ratio(&mut rng, backing as u64, (votes.len() - backing) as u64);
+                    let (yes, no) = parliament_vote_weights(votes);
+                    let passed = ratio(&mut rng, yes as u64, no as u64);
                     self.commit_parliament_vote(tag, passed, date, humans, sink)
                         .map_err(|err| match err {
                             crate::script::ScriptError::Debate(block) => block,
