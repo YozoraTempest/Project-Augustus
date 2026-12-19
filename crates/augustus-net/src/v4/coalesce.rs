@@ -1009,4 +1009,69 @@ mod tests {
         queue.begin_baseline(6, Some(2), &mut fra_back);
         assert!(fra_back.events.is_empty());
     }
+
+    #[test]
+    fn slow_client_loses_removed_seats_and_votes_before_the_next_baseline() {
+        use augustus_core::{ParliamentPhase, ParliamentState, SeatVote};
+        let date = GameDate::new(1444, 12, 1).unwrap();
+        let country = SeatSyncTarget::Country("SCO".into());
+        let debate = |revision, seats: &[u32]| ParliamentState {
+            revision,
+            seats: seats.iter().copied().collect(),
+            phase: ParliamentPhase::Debating {
+                issue_id: "motion".into(),
+                started_on: date,
+                votes: seats
+                    .iter()
+                    .map(|&id| {
+                        (
+                            id,
+                            SeatVote::Opposed {
+                                bribe_id: Some("fee".into()),
+                            },
+                        )
+                    })
+                    .collect(),
+            },
+        };
+        let patch = |row| {
+            let mut frame = delta(country.clone(), date);
+            frame.own = Some(CountryOwnPatch {
+                parliament: Some(row),
+                ..Default::default()
+            });
+            frame
+        };
+        let mut pending = CoalescedDelta {
+            server_tick: 1,
+            clock: ClockState::default(),
+            delta: patch(debate(1, &[1, 2])),
+        };
+        let retained = debate(3, &[2]);
+        pending.merge(patch(retained.clone()));
+        pending.merge(delta(country.clone(), date));
+        let parliament = |packet: &CoalescedDelta| {
+            packet
+                .delta
+                .own
+                .as_ref()
+                .unwrap()
+                .parliament
+                .clone()
+                .unwrap()
+        };
+        assert_eq!(parliament(&pending), retained);
+
+        let clear = ParliamentState {
+            revision: 4,
+            ..Default::default()
+        };
+        pending.merge(patch(clear.clone()));
+        let mut foreign = patch(debate(5, &[1]));
+        foreign.target = SeatSyncTarget::Observer {
+            focus: Some("SCO".into()),
+        };
+        pending.merge(foreign);
+        assert_eq!(parliament(&pending), clear);
+    }
 }
