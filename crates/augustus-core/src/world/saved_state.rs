@@ -101,7 +101,7 @@ impl World {
         {
             return Err(SaveError::InvalidScript);
         }
-        self.script_state = s;
+        self.script_state = s.into();
         Ok(())
     }
 
@@ -293,7 +293,7 @@ impl World {
         legacy: bool,
     ) -> Result<(), SaveError> {
         if legacy && state.countries.is_empty() {
-            self.estates = state;
+            self.estates = state.into();
             self.init_estates();
             return Ok(());
         }
@@ -355,7 +355,7 @@ impl World {
                 return Err(SaveError::InvalidScript);
             }
         }
-        self.estates = state;
+        self.estates = state.into();
         Ok(())
     }
 
@@ -1087,7 +1087,7 @@ impl World {
                 return Err(invalid());
             }
         }
-        self.government_history = history;
+        self.government_history = history.into();
         Ok(())
     }
 }
