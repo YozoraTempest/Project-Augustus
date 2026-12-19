@@ -1510,6 +1510,10 @@ pub struct ScriptCatalog {
     // 政策装配报告只含来源、覆盖、参数、引用与缺口，不进入内容序列化或指纹。
     #[serde(skip)]
     pub policy_report: crate::PolicyAssemblyReport,
+    #[serde(default)]
+    pub parliament_rules: crate::ParliamentRules,
+    #[serde(skip)]
+    pub parliament_report: crate::ParliamentAssemblyReport,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

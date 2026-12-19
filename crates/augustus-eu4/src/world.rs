@@ -621,6 +621,16 @@ impl OpeningWorld {
             catalog.policy_rules = policy_rules;
             catalog.policy_report = policy_report;
         }
+        if !scripts {
+            crate::script::parliament::compile(
+                stack,
+                &macros,
+                defines,
+                &mut script_diagnostics,
+                &mut catalog,
+            );
+        }
+        crate::script::parliament::link(&mut catalog, &idea_rules, stack, &mut script_diagnostics);
         catalog.policy_rules.slot_value_issues = policy_slot_issues;
         let government_names = government_names::load(
             &content,
