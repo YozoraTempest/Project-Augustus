@@ -641,6 +641,23 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    fn parliament(&self, tag: &str) -> Option<&crate::ParliamentState> {
+        let w = self.world;
+        let state = w.country(tag)?.parliament();
+        match w.ordinary_parliament_status(tag, self.date, self.humans) {
+            Ok(()) => Some(state),
+            Err(crate::ParliamentBlock::Ineligible)
+                if tag != crate::REBEL_TAG
+                    && w.owned_land_provinces(tag).next().is_some()
+                    && state.seats.is_empty()
+                    && state.phase == crate::ParliamentPhase::Idle =>
+            {
+                Some(state)
+            }
+            _ => None,
+        }
+    }
+
     fn predicate(&self, c: &ScopeContext, e: &TriggerExpr) -> Option<bool> {
         use TriggerExpr::*;
         let w = self.world;
@@ -694,6 +711,18 @@ impl<'a> Evaluator<'a> {
             HasDisabledEstate(x) => w.has_disabled_estate(tag?, x)?,
             IsRevolutionary => w.is_revolutionary(tag?)?,
             HasParliament => w.has_parliament(tag?)?,
+            HasActiveDebate => matches!(
+                self.parliament(tag?)?.phase,
+                crate::ParliamentPhase::Debating { .. }
+            ),
+            CurrentDebate(id) => {
+                w.script_catalog.parliament_rules.issues.get(id)?;
+                matches!(&self.parliament(tag?)?.phase, crate::ParliamentPhase::Debating { issue_id, .. } if issue_id == id)
+            }
+            HasSeatInParliament => self
+                .parliament(province()?.owner.as_deref()?)?
+                .seats
+                .contains(&id?),
             HasActivePolicy(id) => {
                 let tag = c.current.country()?;
                 let def = w.script_catalog.policy_rules.definition(id)?;
@@ -1248,6 +1277,7 @@ impl<'a> Evaluator<'a> {
                     .checked_div(income()? * Money::from(12))?,
             )?,
             NumOfLoans => a()?.finances.loans().len() as i64,
+            CurrentSizeOfParliament => self.parliament(t?)?.seats.len().try_into().ok()?,
             Manpower => a()?.manpower.as_ref()?.available.try_into().ok()?,
             ManpowerPercentage => {
                 let pool = w.country_manpower(t?)?;

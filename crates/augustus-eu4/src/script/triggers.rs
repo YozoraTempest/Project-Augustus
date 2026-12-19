@@ -30,6 +30,7 @@ fn metric(f: &Field) -> Option<(Metric, i64)> {
         "num_of_subjects" => (NumOfSubjects, 1),
         "war_score" => (WarScore, 1000),
         "num_of_loans" => (NumOfLoans, 1),
+        "current_size_of_parliament" => (CurrentSizeOfParliament, 1),
         "monthly_adm" => (MonthlyAdm, 1),
         "monthly_dip" => (MonthlyDip, 1),
         "monthly_mil" => (MonthlyMil, 1),
@@ -376,7 +377,10 @@ impl Compiler<'_> {
             return Some(T::Compare(Metric::FaithResource(kind), op, value));
         }
         if let Some((m, scale)) = metric(f) {
-            if matches!(m, Metric::GovernmentRank | Metric::ReformLevel) {
+            if matches!(
+                m,
+                Metric::GovernmentRank | Metric::ReformLevel | Metric::CurrentSizeOfParliament
+            ) {
                 let Some(op) = comparison(f.op) else {
                     self.invalid(f);
                     return Some(T::Unsupported);
@@ -643,6 +647,9 @@ impl Compiler<'_> {
             },
             "is_revolutionary" => boolean(T::IsRevolutionary)?,
             "has_parliament" => boolean(T::HasParliament)?,
+            "has_active_debate" if f.op == Operator::Equal => boolean(T::HasActiveDebate)?,
+            "current_debate" if f.op == Operator::Equal => T::CurrentDebate(scalar_id(f)?.into()),
+            "has_seat_in_parliament" if f.op == Operator::Equal => boolean(T::HasSeatInParliament)?,
             "is_island" => boolean(T::IsIsland)?,
             "is_state" => boolean(T::IsState)?,
             "highest_value_trade_node" => boolean(T::HighestValueTradeNode)?,

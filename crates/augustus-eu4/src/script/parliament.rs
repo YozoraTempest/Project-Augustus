@@ -628,6 +628,7 @@ impl<'a> Assembly<'a> {
                     expanded = Some(node);
                 }
                 "effect" | "on_issue_taken" if key == "effect" || issue => {
+                    let calls_before = trial.calls.len();
                     let node = trial.expand(c, f, false, 0);
                     if node.non_object {
                         valid = false;
@@ -640,6 +641,17 @@ impl<'a> Assembly<'a> {
                             reward = ordinary(&node.fields).cloned()
                         } else {
                             costs = prices(&node).unwrap_or_default();
+                            if !costs.is_empty() {
+                                for name in ["halved_parliament_bribes", "has_expensive_debate"] {
+                                    if trial.calls[calls_before..].iter().any(|call| call == name)
+                                        && let Some(def) = c.macros.triggers.get(name)
+                                    {
+                                        script
+                                            .price_conditions
+                                            .insert(name.into(), c.conditions(def, &[], false));
+                                    }
+                                }
+                            }
                         }
                     } else {
                         taken = stmts
@@ -1048,7 +1060,7 @@ pub(crate) fn compile(
                     .get("num_of_parliament_issues")
                     .and_then(amount)
                     .and_then(whole);
-                if r.params.issue_base.is_none() {
+                if f.get("num_of_parliament_issues").is_some() && r.params.issue_base.is_none() {
                     gap(
                         &mut r.support,
                         InvalidParameter,
@@ -1113,7 +1125,9 @@ pub(crate) fn compile(
                 &mut a.report,
             );
             diagnostics(&mut trial.support, &f.key, &c.diagnostics[start..]);
-            if !node.fields.is_empty() || node.non_object {
+            if node.non_object || node.op != Operator::Equal {
+                gap(&mut trial.support, InvalidParameter, "on_actions", &f.key)
+            } else if !node.fields.is_empty() {
                 gap(&mut trial.support, UnknownGate, "on_actions", &f.key)
             }
             let mut script = ParliamentScript {

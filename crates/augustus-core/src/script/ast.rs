@@ -172,6 +172,7 @@ pub enum Metric {
     NumOfSubjects,
     WarScore,
     NumOfLoans,
+    CurrentSizeOfParliament,
     Manpower,
     ManpowerPercentage,
     NumOfRebelArmies,
@@ -389,6 +390,9 @@ pub enum TriggerExpr {
     LocalAutonomyAboveMin(i64),
     IsRevolutionary,
     HasParliament,
+    HasActiveDebate,
+    CurrentDebate(String),
+    HasSeatInParliament,
     HighestValueTradeNode,
     StrongestInHighestNode,
     ProvinceHasCenterOfTradeOfLevel(u8),
@@ -2092,6 +2096,18 @@ impl<'a> ScriptAuditor<'a> {
                         Some(format!("unknown_focus:{id}")),
                     );
                 }
+            }
+            CurrentDebate(id)
+                if !self.catalog.parliament_rules.issues.is_empty()
+                    && !self.catalog.parliament_rules.issues.contains_key(id) =>
+            {
+                self.gap(
+                    ScriptSupportCode::UnknownTriggerReference,
+                    section,
+                    path,
+                    Some(id),
+                    Some(format!("unknown_issue:{id}")),
+                );
             }
             HasActivePolicy(id) => {
                 let rules = &self.catalog.policy_rules;
