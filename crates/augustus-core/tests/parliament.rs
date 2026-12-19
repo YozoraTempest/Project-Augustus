@@ -730,7 +730,10 @@ fn parliamentary_session(multi: bool, prestige: bool) -> (World, Simulation) {
                 potential: TriggerExpr::Always(true),
                 allow: TriggerExpr::Always(true),
                 effect,
-                ai_will_do: Default::default(),
+                ai_will_do: script::WeightSpec {
+                    base_milli: 0,
+                    ..Default::default()
+                },
             },
         );
     }
@@ -1063,4 +1066,157 @@ fn rejected_passage_leaves_payment_votes_and_companion_writes_untouched() {
     w.execute_with_events(pay, date, Some(&mut sink)).unwrap();
     assert_eq!(passed(&w), 1000);
     assert_eq!(sink.latest_seq(), 2);
+}
+
+#[test]
+fn parliament_ai_fills_only_vacancies_and_respects_human_seats() {
+    let opening = make_realm(true);
+    for (player, reason, remaining) in [
+        (None, SeatChangeReason::Automatic, 7000),
+        (Some("AAA"), SeatChangeReason::Automatic, 7000),
+        (Some("BBB"), SeatChangeReason::Manual, 9000),
+    ] {
+        let mut world = opening.clone();
+        let mut sink = EventSink::default();
+        Simulation::new(day()).advance_days_with_events(&mut world, 51, player, Some(&mut sink));
+        let owner = world.country("AAA").unwrap();
+        assert_eq!(owner.absolutism_milli, remaining);
+        assert_eq!(owner.parliament().seats, [6].into());
+        let grants: Vec<_> = sink
+            .drain()
+            .filter_map(|e| match e.kind {
+                EventKind::ParliamentSeatChanged {
+                    country,
+                    province,
+                    reason,
+                    ..
+                } => Some((country, province, reason)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(grants, [("AAA".into(), 6, reason)]);
+    }
+}
+
+#[test]
+fn parliament_ai_handoff_requotes_and_resumes_without_double_payment() {
+    let (mut w, mut sim) = parliamentary_session(false, false);
+    let opening = w.clone();
+    let state = |w: &World| w.country("AAA").unwrap().parliament().clone();
+    let balance = |w: &World| w.country("AAA").unwrap().reform_progress_milli;
+    sim.advance_days(&mut w, 31, None);
+    sim.advance_days(&mut w, 31, Some("AAA"));
+    assert_eq!(state(&w), state(&opening));
+    let mut restored = reload(&w, &sim, &opening);
+    let mut replay = w.clone();
+    let mut repeat = sim.clone();
+    let mut idle = w.clone();
+    sim.clone().advance_days(&mut idle, 28, None);
+    let mut sink = EventSink::default();
+    sim.advance_days_observe_with_events(&mut w, 28, Some(&mut sink));
+    repeat.advance_days_observe_with_events(&mut replay, 28, None);
+    restored
+        .simulation
+        .advance_days_observe_with_events(&mut restored.world, 28, None);
+    for result in [&w, &replay, &restored.world] {
+        assert_eq!(passed(result), 1000);
+        assert_eq!(balance(result), balance(&idle) + 4000);
+        assert_eq!(state(result), state(&w));
+    }
+    let events: Vec<_> = sink
+        .drain()
+        .filter(|e| matches!(e.kind, EventKind::ParliamentDebateChanged { .. }))
+        .collect();
+    assert_eq!(events.len(), 3);
+    let frame = || SeatFrame {
+        date: sim.clock().date(),
+        humans: &[],
+        events: &events,
+    };
+    let visible = |tag: &str| {
+        w.extract_seat_baseline(
+            SeatSyncTarget::Country(tag.into()),
+            &[0, 2, 2, 2, 2, 2, 2, 2],
+            frame(),
+        )
+        .0
+        .initial
+        .events
+    };
+    assert_eq!(visible("AAA"), events);
+    assert!(visible("BBB").is_empty());
+    sim.advance_days(&mut w, 31, Some("BBB"));
+    assert_eq!(passed(&w), 1000);
+    assert_eq!(state(&w), state(&replay));
+}
+
+#[test]
+fn parliament_ai_rechecks_remaining_votes_after_control_and_balance_changes() {
+    let (w, mut sim) = parliamentary_session(true, false);
+    let mut rules = *w.government_progress_rules();
+    rules.yearly_base_progress_milli = 0;
+    let mut w = w.with_government_progress_rules(rules);
+    let date = sim.clock().date();
+    w.execute(start(&w, date), date).unwrap();
+    // 同一反对票仍可合法支付，但价格会耗掉大部分余额。
+    let mut expensive = w.script_catalog().clone();
+    expensive
+        .parliament_rules
+        .bribes
+        .get_mut("fee")
+        .unwrap()
+        .script
+        .effect = vec![EffectStmt::ChangeGovernmentReformProgress(-9000)];
+    let mut costly = w.clone().with_script_catalog(expensive);
+    assert!(
+        costly
+            .quote_parliament_bribe("AAA", 1, "fee", date, Some(&["BBB"]))
+            .is_ok()
+    );
+    sim.clone().advance_days(&mut costly, 31, Some("BBB"));
+    assert_eq!(
+        costly.country("AAA").unwrap().parliament(),
+        w.country("AAA").unwrap().parliament()
+    );
+    let stale = concede(&w, 6, date);
+    let owner = |w: &World| w.country("AAA").unwrap().clone();
+    let before = owner(&w).reform_progress_milli;
+    sim.advance_days(&mut w, 31, Some("BBB"));
+    let paid = owner(&w);
+    let ParliamentPhase::Debating { votes, .. } = &paid.parliament().phase else {
+        panic!()
+    };
+    assert_eq!(votes[&1], SeatVote::Backing);
+    assert!(matches!(votes[&6], SeatVote::Opposed { .. }));
+    assert_eq!(paid.reform_progress_milli, before - 2000);
+    assert_eq!(
+        w.execute(stale, sim.clock().date())
+            .unwrap_err()
+            .error_code(),
+        "parliament.stale_quote"
+    );
+    assert_eq!(
+        w.quote_parliament_bribe("AAA", 6, "fee", sim.clock().date(), Some(&["BBB"])),
+        Err(DebateBlock::InsufficientProgress)
+    );
+    sim.advance_days(&mut w, 31, Some("BBB"));
+    assert_eq!(owner(&w).parliament(), paid.parliament());
+    assert_eq!(owner(&w).reform_progress_milli, paid.reform_progress_milli);
+    w.execute(
+        Command::EnactDecision {
+            country: "AAA".into(),
+            decision_id: "supply".into(),
+        },
+        sim.clock().date(),
+    )
+    .unwrap();
+    sim.advance_days(&mut w, 28, Some("AAA"));
+    assert_eq!(owner(&w).parliament(), paid.parliament());
+    let funded = owner(&w).reform_progress_milli;
+    sim.advance_days(&mut w, 31, Some("BBB"));
+    let final_row = owner(&w);
+    assert_eq!(final_row.reform_progress_milli, funded - 2000);
+    assert!(
+        matches!(&final_row.parliament().phase,ParliamentPhase::Debating{votes,..} if votes.values().all(|v|*v==SeatVote::Backing))
+    );
 }

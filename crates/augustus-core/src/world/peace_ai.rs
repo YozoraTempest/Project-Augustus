@@ -521,6 +521,7 @@ impl World {
                     decision.order(self, PeaceAiAction::BoostStability, sink.as_deref_mut());
                 }
                 self.choose_age_rewards(&mut decision, humans, sink.as_deref_mut());
+                self.manage_parliament(&tag, date, humans, sink.as_deref_mut());
             }
             for mission_id in rewards.remove(&tag).unwrap_or_default() {
                 decision.order_with_seats(

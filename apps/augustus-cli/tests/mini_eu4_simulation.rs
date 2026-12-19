@@ -1445,6 +1445,15 @@ fn parliament_query_follows_seat_and_focus_after_reform_spending() {
 }
 
 fn parliament_opening(national_threshold: u32) -> OpeningWorld {
+    parliament_preferences(national_threshold, "", "", "")
+}
+
+fn parliament_preferences(
+    national_threshold: u32,
+    quay: &str,
+    docks: &str,
+    favor: &str,
+) -> OpeningWorld {
     let overlay = tempdir().unwrap();
     let write = |relative: &str, text: &str| {
         let file = overlay.path().join(relative);
@@ -1493,29 +1502,32 @@ fn parliament_opening(national_threshold: u32) -> OpeningWorld {
     );
     write(
         "common/parliament_issues/motions.txt",
-        r#"
-        quay = { category = 2 allow = {} effect = { add_dip_power = 7 }
+        &r#"
+        quay = { $quay category = 2 allow = {} effect = { add_dip_power = 7 }
                  modifier = { development_cost = -0.08 } }
-        docks = { category = 2 allow = {} effect = { add_dip_power = 4 }
+        docks = { $docks category = 2 allow = {} effect = { add_dip_power = 4 }
                   modifier = { development_cost = -0.03 } }
-    "#,
+    "#
+        .replace("$quay", quay)
+        .replace("$docks", docks),
     );
     write(
         "common/parliament_bribes/concessions.txt",
-        r#"
-        favor = { trigger = { prestige = 10 } effect = {
+        &r#"
+        favor = { $favor trigger = { prestige = 10 } effect = {
             if = { limit = { halved_parliament_bribes = yes } add_prestige = -0.5 }
             else = { add_prestige = -1 }
         } }
-    "#,
+    "#
+        .replace("$favor", favor),
     );
     write(
         "decisions/assembly.txt",
         r#"
         country_decisions = {
-            fund = { potential = {} allow = {} effect = { add_prestige = 10 } }
-            waive = { potential = {} allow = {} effect = { set_country_flag = waiver } }
-            spend = { potential = {} allow = {} effect = { add_prestige = -1 } }
+            fund = { potential = {} allow = {} ai_will_do = { factor = 0 } effect = { add_prestige = 10 } }
+            waive = { potential = {} allow = {} ai_will_do = { factor = 0 } effect = { set_country_flag = waiver } }
+            spend = { potential = {} allow = {} ai_will_do = { factor = 0 } effect = { add_prestige = -1 } }
         }
     "#,
     );
@@ -1527,6 +1539,55 @@ fn parliament_opening(national_threshold: u32) -> OpeningWorld {
         replace_paths: vec![],
     });
     OpeningWorld::load_from_stack(&ContentStack::from_layers(layers)).unwrap()
+}
+
+#[test]
+fn parliament_ai_distinguishes_offer_chance_from_conditional_preferences() {
+    use augustus_core::ParliamentPhase;
+    let favored = "chance = { factor = 20 } ai_will_do = { factor = 1 }";
+    let boosted = "ai_will_do = { factor = 1 modifier = { factor = 3 ai = yes } }";
+    let veto = "ai_will_do = { factor = 1 modifier = { factor = 0 ai = yes } }";
+    let unknown =
+        "ai_will_do = { factor = 1 modifier = { factor = 2 missing_vote_condition = yes } }";
+    for (first, second, fee, winner) in [
+        (favored, boosted, "", Some("docks")),
+        (favored, veto, "", Some("quay")),
+        (unknown, veto, "", None),
+        (favored, boosted, unknown, None),
+        (favored, boosted, veto, None),
+    ] {
+        let opening = parliament_preferences(2, first, second, fee);
+        let mut w = opening.state().clone();
+        let mut sim = Simulation::new(opening.start_date());
+        sim.advance_days(&mut w, 20, None);
+        let date = sim.clock().date();
+        for _ in 0..2 {
+            w.execute(
+                Command::EnactDecision {
+                    country: "FRA".into(),
+                    decision_id: "fund".into(),
+                },
+                date,
+            )
+            .unwrap();
+        }
+        for id in ["quay", "docks"] {
+            assert!(
+                w.quote_parliament_issue("FRA", id, date, Some(&["FRA"]))
+                    .unwrap()
+                    .bribes
+                    .contains("favor")
+            );
+        }
+        sim.advance_days(&mut w, 31, Some("ENG"));
+        match &w.country("FRA").unwrap().parliament().phase {
+            ParliamentPhase::Enacted { issue_id, .. } => {
+                assert_eq!(Some(issue_id.as_str()), winner)
+            }
+            ParliamentPhase::Offered { .. } => assert_eq!(winner, None),
+            other => panic!("{other:?}"),
+        }
+    }
 }
 
 #[test]
