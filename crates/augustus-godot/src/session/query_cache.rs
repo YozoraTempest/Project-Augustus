@@ -568,7 +568,7 @@ mod tests {
             "/../../tests/fixtures/mini_eu4"
         ))
         .unwrap();
-        let response = |request, tag: &str, revision| {
+        let response = |request: &QueryRequest, tag: &str, revision| {
             let mut reply = opening.state().execute_query(
                 &SeatSyncTarget::Country(tag.into()),
                 &[],
@@ -639,7 +639,32 @@ mod tests {
         );
         assert_eq!(accepted.len(), 1);
         assert_eq!(cache.request(seat, 6, now).0.as_deref(), Some(&switched));
-        issue(&mut cache, &overview, 6);
+        // 同一天改动支付余额，议会修订可以不变。迟到的上一帧不能带回原价。
+        let original = issue(&mut cache, &overview, 6);
+        cache.receive(
+            Some(6),
+            false,
+            vec![(original, 6, response(&overview, "ENG", 0))],
+        );
+        assert!(cache.request(overview.clone(), 6, now).0.is_some());
+        let pending = issue(&mut cache, &overview, 7);
+        assert!(
+            cache
+                .receive(
+                    Some(8),
+                    false,
+                    vec![(pending, 7, response(&overview, "ENG", 0))]
+                )
+                .is_empty()
+        );
+        let fresh = issue(&mut cache, &overview, 8);
+        let mut updated = response(&overview, "ENG", 0);
+        let QueryResponse::Parliament(row) = &mut updated else {
+            unreachable!()
+        };
+        row.prestige_milli += 1000;
+        cache.receive(Some(8), false, vec![(fresh, 8, updated.clone())]);
+        assert_eq!(cache.request(overview, 8, now).0.as_deref(), Some(&updated));
     }
 
     #[test]
