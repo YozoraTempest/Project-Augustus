@@ -6,6 +6,8 @@ use crate::{
     script::{EffectStmt, Evaluator, ScopeContext, ScopeRef, ScopeTarget, TriBool},
 };
 use std::collections::BTreeSet;
+mod seats;
+pub use seats::SeatPlan;
 
 // A conditional write is harmless only when its guard is demonstrably false.
 fn inactive(evaluator: &Evaluator<'_>, scope: &ScopeContext, body: &[EffectStmt]) -> bool {
@@ -57,6 +59,26 @@ impl World {
             })
         {
             return Err(Block::UnsupportedSpecial);
+        }
+        if rules
+            .support
+            .gaps
+            .iter()
+            .any(|gap| gap.path == "seat_in_parliament" || gap.key == "has_reached_seat_threshold")
+            || rules.seat_modifiers.iter().any(|entry| {
+                !matches!(
+                    entry.linked,
+                    Some((
+                        ModifierKey::LocalManpowerModifier
+                            | ModifierKey::LocalSailorsModifier
+                            | ModifierKey::LocalTaxModifier
+                            | ModifierKey::LocalProductionEfficiency,
+                        _
+                    ))
+                )
+            })
+        {
+            return Err(Block::Unknown);
         }
         // A government mechanic is relevant when a loaded parliamentary hook reads it.
         for id in &rules.hook_mechanics {
@@ -112,7 +134,9 @@ impl World {
         date: GameDate,
     ) -> ParliamentStatus {
         use ParliamentPhase::*;
-        if state.revision == u64::MAX || (state.revision == 0 && state.phase != Idle) {
+        if u64::MAX - state.revision <= state.seats.len() as u64
+            || (state.revision == 0 && state.phase != Idle)
+        {
             return Err(Block::InvalidRevision);
         }
         if state.seats.is_empty() {

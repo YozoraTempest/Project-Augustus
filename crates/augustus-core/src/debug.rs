@@ -655,6 +655,7 @@ pub fn execute_debug(
             land(world, province)?;
             let tag = country(world, Some(&tag))?;
             world.set_province_core(province, &tag, false);
+            world.reconcile_parliament(&tag, date, None, None);
             DebugOutcome::Applied
         }
         ForceWar { attacker, defender } => {

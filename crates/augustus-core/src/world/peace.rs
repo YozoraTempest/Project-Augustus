@@ -1220,7 +1220,13 @@ impl World {
         );
     }
 
-    pub(super) fn unify_princes(&mut self, tag: &str, ids: BTreeSet<u32>, date: GameDate) {
+    pub(super) fn unify_princes(
+        &mut self,
+        tag: &str,
+        ids: BTreeSet<u32>,
+        date: GameDate,
+        sink: Option<&mut EventSink>,
+    ) {
         let mut countries = BTreeSet::from([tag.to_owned()]);
         for &id in &ids {
             if let Some(old) = self.provinces[&id].owner.clone() {
@@ -1231,7 +1237,7 @@ impl World {
             self.transfer_province(id, tag, date);
             self.cancel_uncontrolled_recruitment(id, tag, date);
         }
-        self.finish_territorial_transfer(countries.iter().map(String::as_str), ids, date, None);
+        self.finish_territorial_transfer(countries.iter().map(String::as_str), ids, date, sink);
     }
     fn transfer_province(&mut self, id: u32, recipient: &str, date: GameDate) {
         if let Some(colony) = self.colonies.active_colonies.get_mut(&id)
@@ -1293,6 +1299,7 @@ impl World {
         for tag in countries.clone() {
             changed_forts.extend(self.ensure_owned_capital(tag));
             self.reconcile_faith_eligibility(tag, date, sink.as_deref_mut());
+            self.reconcile_parliament(tag, date, None, sink.as_deref_mut());
             let _ = self.reconcile_policies_with_events(
                 tag,
                 date,

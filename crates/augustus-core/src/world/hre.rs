@@ -418,6 +418,7 @@ impl World {
             for (p, support) in &princes {
                 if *support {
                     self.diplomacy.add_subject(t, p, SubjectKind::Vassal);
+                    self.reconcile_parliament(p, date, humans, sink.as_deref_mut());
                 } else {
                     for id in self.owned_land_provinces(p).collect::<Vec<_>>() {
                         self.set_in_empire(id, false);
@@ -432,7 +433,7 @@ impl World {
                 .filter(|(p, _)| self.diplomacy.subject(p).is_some_and(|s| s.overlord == t))
                 .flat_map(|(p, _)| self.owned_land_provinces(p))
                 .collect();
-            self.unify_princes(t, ids, date);
+            self.unify_princes(t, ids, date, sink.as_deref_mut());
             self.dissolve_empire();
         }
         emit(sink, date, || EventKind::ImperialReformEnacted {

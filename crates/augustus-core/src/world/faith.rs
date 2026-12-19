@@ -1372,7 +1372,7 @@ impl World {
         tag: &str,
         target: &str,
         date: GameDate,
-        _origin: FaithChangeOrigin,
+        origin: FaithChangeOrigin,
         mut sink: Option<&mut EventSink>,
     ) -> Result<(), FaithBlock> {
         let Some(country) = self.country(tag) else {
@@ -1422,6 +1422,10 @@ impl World {
                     reason: FervorFocusChangeReason::Converted,
                 }
             });
+        }
+        // 脚本事务在所有同伴效果完成后统一复核。
+        if matches!(origin, FaithChangeOrigin::Manual | FaithChangeOrigin::Rebel) {
+            self.reconcile_parliament(tag, date, None, sink);
         }
         Ok(())
     }

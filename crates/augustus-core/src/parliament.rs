@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ParliamentParams {
+    pub national_bribe_threshold: Option<u32>,
     pub backing_pct: Option<Money>,
     pub debate_years: Option<u32>,
     pub effect_years: Option<u32>,
@@ -269,4 +270,108 @@ pub enum ParliamentBlock {
     InvalidVote,
     InvalidDate,
 }
+
+/// 交易失败与国家资格分开，过期的报价不会改变议会资格。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParliamentActionBlock {
+    Eligibility(ParliamentBlock),
+    AlreadySeated,
+    WrongPhase,
+    StaleQuote,
+    Overflow,
+}
+
+impl ParliamentBlock {
+    pub fn error_code(self) -> &'static str {
+        match self {
+            Self::Ineligible | Self::Subject => "parliament.inactive",
+            Self::Unknown => "parliament.unsupported",
+            Self::UnsupportedSpecial => "parliament.special",
+            Self::InvalidSeat => "parliament.invalid_seat",
+            Self::InvalidRevision => "parliament.invalid_revision",
+            Self::InvalidIssue => "parliament.issue_unavailable",
+            Self::InvalidVote => "parliament.invalid_vote",
+            Self::InvalidDate => "parliament.invalid_date",
+        }
+    }
+}
+
+impl From<ParliamentBlock> for ParliamentActionBlock {
+    fn from(block: ParliamentBlock) -> Self {
+        Self::Eligibility(block)
+    }
+}
+
+impl ParliamentActionBlock {
+    pub fn error_code(self) -> &'static str {
+        match self {
+            Self::Eligibility(block) => block.error_code(),
+            Self::AlreadySeated => "parliament.already_seated",
+            Self::WrongPhase => "parliament.wrong_phase",
+            Self::StaleQuote => "parliament.stale_quote",
+            Self::Overflow => "parliament.overflow",
+        }
+    }
+}
+
+impl ParliamentParams {
+    pub fn national_bribes_required(&self, seats: u32) -> bool {
+        self.national_bribe_threshold
+            .is_some_and(|limit| seats >= limit)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SeatGrantPhase {
+    Idle,
+    Offered,
+    Enacted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SeatExpectation {
+    pub date: GameDate,
+    pub revision: u64,
+    pub government: String,
+    pub phase: SeatGrantPhase,
+    pub province: u32,
+    pub owner: String,
+    pub development: Option<u64>,
+    pub absolutism_milli: u32,
+    pub absolutism_delta_milli: i64,
+    pub seat_count: u32,
+    pub required_seats: u32,
+    pub national_bribes_after: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "u8", into = "u8")]
+#[repr(u8)]
+pub enum SeatChangeReason {
+    Manual = 1,
+    Automatic = 2,
+    ProvinceLost = 3,
+    EligibilityLost = 4,
+}
+
+impl From<SeatChangeReason> for u8 {
+    fn from(reason: SeatChangeReason) -> Self {
+        reason as u8
+    }
+}
+impl TryFrom<u8> for SeatChangeReason {
+    type Error = &'static str;
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            1 => Ok(Self::Manual),
+            2 => Ok(Self::Automatic),
+            3 => Ok(Self::ProvinceLost),
+            4 => Ok(Self::EligibilityLost),
+            _ => Err("invalid parliament seat reason"),
+        }
+    }
+}
+
 pub type ParliamentStatus = Result<(), ParliamentBlock>;

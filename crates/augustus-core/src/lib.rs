@@ -193,5 +193,5 @@ pub use world::{MultiSeatFog, SeatViewKind, SeatVisibility, SightDelta, sync};
 pub use world::{
     POLICY_KINDS, PolicyBudget, PolicyBudgetItem, PolicyCapacity, PolicyChangeReason,
     PolicyExpectation, PolicyFreeBaseSource, PolicyKindBudget, PolicyKindCapacity,
-    PolicyModifierEvidence, PolicyPlannedStop, PolicyQuote, PolicySettlement,
+    PolicyModifierEvidence, PolicyPlannedStop, PolicyQuote, PolicySettlement, SeatPlan,
 };

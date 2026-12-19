@@ -15,6 +15,24 @@ use crate::{
     ShipDefinition, ShipKind, ShipOrder, ShipQuote, TimedTask, Voyage, naval::NavalState,
 };
 
+impl NavalRules {
+    /// 每港独立计算，自治与本地水手修正合并后只向下取整一次。
+    pub fn port_sailor_capacity(
+        &self,
+        development: crate::Development,
+        autonomy_milli: u32,
+        local_permille: i64,
+    ) -> u32 {
+        let full = crate::MAX_AUTONOMY_MILLI;
+        let base = u128::from(development.total().unwrap_or_default())
+            * u128::from(self.sailors_per_development)
+            * u128::from(full.saturating_sub(autonomy_milli));
+        let factor = (1000 + i128::from(local_permille)).max(0) as u128;
+        let capacity = base.saturating_mul(factor) / (u128::from(full) * 1000);
+        u32::try_from(capacity).unwrap_or(u32::MAX)
+    }
+}
+
 impl World {
     pub fn with_naval_rules(mut self, rules: NavalRules) -> Self {
         self.naval_rules = rules.into();
@@ -45,18 +63,17 @@ impl World {
             .filter(|&&id| self.port_sea(id).is_some())
             .map(|id| {
                 let p = &self.provinces[id];
-                let development = p.development.total().unwrap_or_default();
                 let autonomy = self
                     .province_effective_autonomy_milli(*id)
                     .unwrap_or_default();
-                let full = crate::MAX_AUTONOMY_MILLI;
-                development
-                    * u64::from(self.naval_rules.sailors_per_development)
-                    * u64::from(full - autonomy)
-                    / u64::from(full)
+                let rate = self
+                    .province_modifiers(*id, p, crate::ModifierKey::LocalSailorsModifier)
+                    .finish()
+                    .permille_total;
+                self.naval_rules
+                    .port_sailor_capacity(p.development, autonomy, rate)
             })
-            .sum::<u64>()
-            .min(u64::from(u32::MAX)) as u32;
+            .fold(0u32, u32::saturating_add);
         (
             self.naval
                 .sailors
@@ -66,6 +83,15 @@ impl World {
                 .min(capacity),
             capacity,
         )
+    }
+
+    // 缺省行表示满额。上限提高时保存变更前余额，降低时截断超额部分。
+    pub(super) fn preserve_sailors(&mut self, tag: &str, available: u32) {
+        if available < self.sailors(tag).1 {
+            self.naval.sailors.insert(tag.to_owned(), available);
+        } else {
+            self.naval.sailors.remove(tag);
+        }
     }
 
     fn controls_port(&self, tag: &str, id: u32) -> bool {
@@ -856,5 +882,36 @@ impl World {
         }
         self.naval = state.into();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Development, NavalRules};
+
+    #[test]
+    fn port_capacity_keeps_fractional_sailors_until_local_rates_apply() {
+        let rules = NavalRules {
+            sailors_per_development: 1,
+            ..Default::default()
+        };
+        let port = Development {
+            tax: Some(2),
+            production: Some(2),
+            manpower: Some(1),
+        };
+        // 五点发展、半自治，未修正时每港提供两人，加成后可跨过三人线。
+        assert_eq!(rules.port_sailor_capacity(port, 50_000, 0), 2);
+        assert_eq!(rules.port_sailor_capacity(port, 50_000, 200), 3);
+        assert_eq!(rules.port_sailor_capacity(port, 50_000, -1_500), 0);
+        let large = NavalRules {
+            sailors_per_development: u32::MAX,
+            ..rules
+        };
+        let developed = Development {
+            tax: Some(u32::MAX),
+            ..port
+        };
+        assert_eq!(large.port_sailor_capacity(developed, 0, 100), u32::MAX);
     }
 }

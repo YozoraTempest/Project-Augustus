@@ -239,21 +239,36 @@ impl World {
         Ok(())
     }
 
-    pub(super) fn absolutism_action(&mut self, tag: &str, action: AbsolutismAction) {
-        if let Some(&delta) = self
+    /// 预览当前时代一次行动后的专制余额（千分点）。未声明的行动保持原值。
+    pub fn absolutism_after_action(&self, tag: &str, action: AbsolutismAction) -> Option<u32> {
+        let current = self.country(tag)?.absolutism_milli;
+        let delta = self
             .current_age_def()
-            .and_then(|age| age.absolutism_actions.get(&action))
-        {
-            self.adjust_absolutism(tag, delta.saturating_mul(1000));
+            .and_then(|age| age.absolutism_actions.get(&action));
+        Some(delta.map_or(current, |delta| {
+            self.adjusted_absolutism(tag, delta.saturating_mul(1000))
+        }))
+    }
+
+    pub(super) fn absolutism_action(&mut self, tag: &str, action: AbsolutismAction) {
+        if let Some(next) = self.absolutism_after_action(tag, action) {
+            self.set_absolutism(tag, next);
         }
     }
 
     pub(super) fn adjust_absolutism(&mut self, tag: &str, delta: i32) {
-        let current = self.countries[tag].absolutism_milli;
-        let next = current
+        self.set_absolutism(tag, self.adjusted_absolutism(tag, delta));
+    }
+
+    fn adjusted_absolutism(&self, tag: &str, delta: i32) -> u32 {
+        self.countries[tag]
+            .absolutism_milli
             .saturating_add_signed(delta)
-            .min(self.max_absolutism(tag) * 1000);
-        if next != current {
+            .min(self.max_absolutism(tag) * 1000)
+    }
+
+    fn set_absolutism(&mut self, tag: &str, next: u32) {
+        if next != self.countries[tag].absolutism_milli {
             self.countries.get_mut(tag).unwrap().absolutism_milli = next;
             self.change_log.country(D::AGES | D::MODIFIERS, tag);
         }

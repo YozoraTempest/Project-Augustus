@@ -89,7 +89,8 @@ events!(
     57 => GovernmentChanged { country, previous, current },
     58 => GovernmentInteractionUsed { country, mechanic_id, interaction_id },
     59 => FervorFocusChanged { country, focus_id, active, reason },
-    60 => PolicyChanged { country, policy_id, active, reason }
+    60 => PolicyChanged { country, policy_id, active, reason },
+    61 => ParliamentSeatChanged { country, province, seated, reason }
 );
 
 #[cfg(test)]
@@ -199,6 +200,27 @@ mod tests {
         assert!(EventKind::decode(&mut reader).is_ok());
         assert!(!reader.bytes.is_empty());
         assert!(EventKind::decode(&mut Reader::new(&dict, &writer.bytes[..5])).is_err());
+    }
+
+    #[test]
+    fn parliament_seat_event_keeps_wire_tag_and_rejects_unknown_reason() {
+        let dict = event_dictionary();
+        let kind = EventKind::ParliamentSeatChanged {
+            country: "FRA".into(),
+            province: 4,
+            seated: false,
+            reason: augustus_core::SeatChangeReason::ProvinceLost,
+        };
+        let mut writer = Writer::new(&dict);
+        kind.encode(&mut writer).unwrap();
+        assert_eq!(writer.bytes[0], 61);
+        assert_eq!(
+            EventKind::decode(&mut Reader::new(&dict, &writer.bytes)).unwrap(),
+            kind
+        );
+        assert_eq!(*writer.bytes.last().unwrap(), 3);
+        *writer.bytes.last_mut().unwrap() = 0;
+        assert!(EventKind::decode(&mut Reader::new(&dict, &writer.bytes)).is_err());
     }
 
     #[test]

@@ -13,6 +13,14 @@ fn day() -> GameDate {
 }
 
 fn realm() -> World {
+    make_realm(false)
+}
+
+fn make_realm(ports: bool) -> World {
+    realm_for(ports, "AAA", "BBB")
+}
+
+fn realm_for(ports: bool, owner: &str, neighbor: &str) -> World {
     let mut catalog = ScriptCatalog::default();
     let rules = &mut catalog.parliament_rules;
     rules.params.issue_base = Some(1);
@@ -49,7 +57,7 @@ fn realm() -> World {
     let mut countries = vec![];
     let mut provinces = std::collections::BTreeMap::new();
     let mut history = std::collections::BTreeMap::new();
-    for (id, tag) in [(1, "AAA"), (2, "BBB"), (3, "CCC"), (4, "DDD")] {
+    for (id, tag) in [(1, owner), (2, neighbor), (3, "CCC"), (4, "DDD")] {
         let mut country = Country::new(tag);
         country.capital = Some(id);
         country.government = Some(GovernmentPublic {
@@ -58,7 +66,7 @@ fn realm() -> World {
             slots: vec![],
             legacy: None,
         });
-        let reform:ReformDef=serde_json::from_value(json!({"id":tag,"flags":{"has_parliament":tag!="BBB"},"states_general_mechanic":tag=="CCC"})).unwrap();
+        let reform:ReformDef=serde_json::from_value(json!({"id":tag,"flags":{"has_parliament":tag!=neighbor},"states_general_mechanic":tag=="CCC"})).unwrap();
         catalog.government_rules.reforms.insert(tag.into(), reform);
         catalog.government_rules.governments.insert(
             tag.into(),
@@ -82,7 +90,49 @@ fn realm() -> World {
     rules
         .special_sources
         .insert("DDD".into(), ["exclusive".into()].into());
-    let geo = (1..=4)
+    let mut military = common::military_rules();
+    let mut ages = common::age_rules();
+    let mut naval = NavalRules::default();
+    let mut economy = EconomyRules::default();
+    if ports {
+        ages.base_max_absolutism = 80;
+        ages.definitions[0].absolutism_actions = [
+            (AbsolutismAction::ManualSeatInParliament, -1),
+            (AbsolutismAction::AutomaticSeatInParliament, -3),
+        ]
+        .into();
+        countries[0].absolutism_milli = 10_000;
+        rules.params.national_bribe_threshold = Some(2);
+        military.manpower.per_development = 100;
+        naval.ports = [(1, 10), (5, 10)].into();
+        naval.sailors_per_development = 10;
+        naval.recovery_months = 10;
+        economy.default_trade_good_price = Money::ONE;
+        economy.goods_produced_per_dev = Money::ONE;
+        for id in 5..=7 {
+            let mut p = provinces[&1].clone();
+            p.development.tax = Some(6);
+            if id == 5 {
+                p.controller = Some(neighbor.into());
+            }
+            provinces.insert(id, p);
+        }
+        for key in [
+            ModifierKey::LocalTaxModifier,
+            ModifierKey::LocalManpowerModifier,
+            ModifierKey::LocalProductionEfficiency,
+            ModifierKey::LocalSailorsModifier,
+        ] {
+            rules.seat_modifiers.push(ParliamentModifier {
+                key: format!("{key:?}"),
+                amount: Some(Money::new(5, 1)),
+                linked: Some((key, ModifierValue::Permille(500))),
+                generated: None,
+            });
+        }
+    }
+    let last = if ports { 7 } else { 4 };
+    let geo = (1..=last)
         .map(|id| {
             (
                 id,
@@ -93,19 +143,14 @@ fn realm() -> World {
             )
         })
         .collect();
-    World::new(
-        countries,
-        provinces,
-        1..=4,
-        [],
-        common::military_rules(),
-        [],
-    )
-    .unwrap()
-    .with_age_rules(common::age_rules(), day())
-    .with_script_geography(geo)
-    .with_script_catalog(catalog)
-    .with_government_history(history)
+    World::new(countries, provinces, 1..=last, [], military, [])
+        .unwrap()
+        .with_age_rules(ages, day())
+        .with_naval_rules(naval)
+        .with_economy_rules(economy)
+        .with_script_geography(geo)
+        .with_script_catalog(catalog)
+        .with_government_history(history)
 }
 
 fn debate(seat: u32) -> ParliamentState {
@@ -306,4 +351,312 @@ fn shadow_validates_retained_seats_and_rejects_stale_or_partial_rows() {
     patch.own = Some(clear(6));
     shadow.apply_authoritative_patch(&world, &patch).unwrap();
     assert!(shadow.country("AAA").unwrap().parliament().seats.is_empty());
+}
+
+fn grant(world: &World, province: u32) -> Command {
+    let expected = world
+        .quote_parliament_seat("AAA", province, day(), None)
+        .unwrap();
+    Command::AssignParliamentSeat {
+        country: "AAA".into(),
+        province,
+        expected,
+    }
+}
+
+fn change_province(w: &mut World, cmd: debug::DebugCommand) {
+    let mut sim = Simulation::new(day());
+    let mut player = None;
+    let mut tainted = false;
+    let mut ctx =
+        debug::DebugContext::when_enabled(true, w, &mut sim, &mut player, &mut tainted).unwrap();
+    debug::execute_debug(&mut ctx, cmd).unwrap();
+}
+
+#[test]
+fn historical_seats_increase_owner_pools_without_paying_or_rewarding_occupiers() {
+    let mut w = make_realm(true);
+    let income = |w: &World, id| {
+        (
+            w.province_annual_tax(id).unwrap(),
+            w.province_annual_production(id).unwrap(),
+        )
+    };
+    let home = income(&w, 1);
+    let foreign = income(&w, 5);
+    let skipped = w.install_opening_parliament_history(
+        &[(1, true), (3, true), (5, true), (6, false)].into(),
+        day(),
+    );
+    assert_eq!(skipped, [(3, "unsupported_special")]);
+    let c = w.country("AAA").unwrap();
+    assert_eq!(c.parliament().seats, [1, 5].into());
+    assert_eq!(c.absolutism_milli, 10_000);
+    assert_eq!(c.parliament().revision, 0);
+    assert!(income(&w, 1).0 > home.0 && income(&w, 1).1 > home.1);
+    assert_eq!(income(&w, 5), foreign);
+    assert_eq!(w.province_manpower(5), Some(150));
+    let pool = w.country_manpower("AAA").unwrap();
+    assert_eq!(pool.available, 1500);
+    assert_eq!(pool.capacity, pool.available);
+    assert_eq!(w.sailors("AAA"), (165, 165));
+}
+
+#[test]
+fn manual_seat_locks_cost_preserves_sailors_and_projects_only_to_owner() {
+    let opening = make_realm(true);
+    let mut w = opening.clone();
+    let frame = || SeatFrame {
+        date: day(),
+        humans: &["AAA"],
+        events: &[],
+    };
+    let states = [0, 2, 2, 2, 2, 2, 2, 2];
+    let (base, mut own) =
+        w.extract_seat_baseline(SeatSyncTarget::Country("AAA".into()), &states, frame());
+    let (_, mut other) =
+        w.extract_seat_baseline(SeatSyncTarget::Country("BBB".into()), &states, frame());
+    let mut shadow = opening.clone();
+    shadow
+        .apply_authoritative_baseline(&opening, &base)
+        .unwrap();
+    let mut sink = EventSink::default();
+    assert_eq!(
+        w.quote_parliament_seat("AAA", 5, day(), None),
+        Err(ParliamentActionBlock::Eligibility(
+            ParliamentBlock::InvalidSeat
+        ))
+    );
+    let command = grant(&w, 1);
+    w.execute_with_events(command.clone(), day(), Some(&mut sink))
+        .unwrap();
+    assert_eq!(
+        w.execute_with_events(command, day(), Some(&mut sink))
+            .unwrap_err()
+            .error_code(),
+        "parliament.stale_quote"
+    );
+    assert_eq!(w.country("AAA").unwrap().absolutism_milli, 9000);
+    assert_eq!(w.sailors("AAA"), (110, 125));
+    let events: Vec<_> = sink.drain().collect();
+    assert_eq!(events.len(), 1);
+    assert!(matches!(
+        events[0].kind,
+        EventKind::ParliamentSeatChanged {
+            province: 1,
+            seated: true,
+            reason: SeatChangeReason::Manual,
+            ..
+        }
+    ));
+    let frame = || SeatFrame {
+        date: day(),
+        humans: &["AAA"],
+        events: &events,
+    };
+    let delta = w.extract_seat_delta(&mut own, frame(), w.change_log(), None);
+    let foreign = w.extract_seat_delta(&mut other, frame(), w.change_log(), None);
+    assert!(foreign.events.is_empty());
+    assert_eq!(delta.events, events);
+    shadow.apply_authoritative_patch(&opening, &delta).unwrap();
+    assert_eq!(shadow.sailors("AAA"), w.sailors("AAA"));
+    assert_eq!(
+        shadow.country("AAA").unwrap().parliament(),
+        w.country("AAA").unwrap().parliament()
+    );
+    assert!(
+        w.quote_parliament_seat("AAA", 6, day(), None)
+            .unwrap()
+            .national_bribes_after
+    );
+    w.execute(grant(&w, 6), day()).unwrap();
+    assert_eq!(w.sailors("AAA"), (110, 125));
+    let save = SaveEnvelope {
+        schema_version: SAVE_SCHEMA_VERSION,
+        module_id: "game".into(),
+        content_root: "game".into(),
+        debug_tainted: false,
+        opening_date: day(),
+        game: SavedGame::capture(&w, &Simulation::new(day()), "AAA"),
+    };
+    let saved = SaveCodec::decode_json(&SaveCodec::encode_json(&save).unwrap()).unwrap();
+    let restored = saved.game.restore(&opening).unwrap().world;
+    assert_eq!(restored.sailors("AAA"), (110, 125));
+    assert_eq!(restored.country("AAA").unwrap().absolutism_milli, 8000);
+    assert_eq!(
+        restored.country("AAA").unwrap().parliament().seats,
+        [1, 6].into()
+    );
+}
+
+#[test]
+fn foreign_province_modifiers_preserve_public_rates_without_revealing_seats() {
+    use debug::protocol::SessionRead;
+    let keys = [
+        ModifierKey::LocalTaxModifier,
+        ModifierKey::LocalProductionEfficiency,
+        ModifierKey::LocalManpowerModifier,
+        ModifierKey::LocalSailorsModifier,
+    ];
+    let opening = realm_for(true, "SCO", "FRA");
+    let mut rules = opening.government_rules().clone();
+    rules.reforms.get_mut("SCO").unwrap().modifiers =
+        keys.map(|key| (key, ModifierValue::Permille(25))).into();
+    let mut world = opening.with_government_rules(rules);
+    let simulation = Simulation::new(day());
+    let reports = |world: &World, player| {
+        let read = SessionRead {
+            world,
+            simulation: &simulation,
+            player: Some(player),
+            events: None,
+            status: serde_json::Value::Null,
+            country_name: &str::to_owned,
+            province_name: &|id| id.to_string(),
+        };
+        keys.map(|key| {
+            let args = [("key".into(), json!(key)), ("province_id".into(), json!(1))]
+                .into_iter()
+                .collect();
+            read.query("modifiers", &args).unwrap()
+        })
+    };
+    let before = reports(&world, "FRA");
+    for report in &before {
+        assert_eq!(report["restricted"], true);
+        assert_eq!(report["permille_total"], 25);
+        assert!(report.to_string().contains("government_reform"));
+    }
+    let expected = world.quote_parliament_seat("SCO", 1, day(), None).unwrap();
+    world
+        .execute(
+            Command::AssignParliamentSeat {
+                country: "SCO".into(),
+                province: 1,
+                expected,
+            },
+            day(),
+        )
+        .unwrap();
+    for report in reports(&world, "SCO") {
+        assert_eq!(report["restricted"], false);
+        assert_eq!(report["permille_total"], 525);
+        assert!(report.to_string().contains("parliament_seat"));
+    }
+    // 连同所有明细和汇总比较，避免从剩余的合计或条数反推席位。
+    assert_eq!(reports(&world, "FRA"), before);
+}
+
+#[test]
+fn monthly_vacancy_uses_automatic_action_once_and_skips_inland_sailors() {
+    let mut w = make_realm(true);
+    let mut sim = Simulation::new(day());
+    let mut sink = EventSink::default();
+    sim.advance_days(&mut w, 19, None);
+    assert!(w.country("AAA").unwrap().parliament().seats.is_empty());
+    sim.advance_days_with_events(&mut w, 32, None, Some(&mut sink));
+    assert_eq!(w.country("AAA").unwrap().absolutism_milli, 7000);
+    assert_eq!(w.country("AAA").unwrap().parliament().seats, [6].into());
+    assert_eq!(w.sailors("AAA"), (110, 110));
+    assert!(sink.drain().any(|e| matches!(
+        e.kind,
+        EventKind::ParliamentSeatChanged {
+            province: 6,
+            reason: SeatChangeReason::Automatic,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn territory_transfer_and_core_loss_remove_only_the_affected_seats() {
+    let w = make_realm(true);
+    let mut catalog = w.script_catalog().clone();
+    for (id, effect) in [
+        (
+            "renew",
+            vec![
+                EffectStmt::RemoveCore(script::ScopeRef::ProvinceId(1)),
+                EffectStmt::AddCore(script::ScopeRef::ProvinceId(1)),
+            ],
+        ),
+        (
+            "subject",
+            vec![EffectStmt::CreateVassal(script::ScopeRef::CountryTag(
+                "AAA".into(),
+            ))],
+        ),
+    ] {
+        catalog.decisions.insert(
+            id.into(),
+            script::DecisionDef {
+                id: id.into(),
+                title_key: id.into(),
+                desc_key: id.into(),
+                major: false,
+                potential: TriggerExpr::Always(true),
+                allow: TriggerExpr::Always(true),
+                effect,
+                ai_will_do: Default::default(),
+            },
+        );
+    }
+    let mut w = w.with_script_catalog(catalog);
+    for id in [1, 6, 7] {
+        w.execute(grant(&w, id), day()).unwrap();
+    }
+    change_province(
+        &mut w,
+        debug::DebugCommand::OwnProvince {
+            province: 6,
+            country: Some("BBB".into()),
+            with_core: true,
+        },
+    );
+    assert_eq!(w.country("AAA").unwrap().parliament().seats, [1, 7].into());
+    assert!(w.country("BBB").unwrap().parliament().seats.is_empty());
+    change_province(
+        &mut w,
+        debug::DebugCommand::RemoveCore {
+            province: 7,
+            country: "AAA".into(),
+        },
+    );
+    let seat = w.country("AAA").unwrap().parliament().clone();
+    assert_eq!(seat.seats, [1].into());
+    let mut sink = EventSink::default();
+    for (tag, decision) in [("AAA", "renew"), ("BBB", "subject")] {
+        w.execute_with_events(
+            Command::EnactDecision {
+                country: tag.into(),
+                decision_id: decision.into(),
+            },
+            day(),
+            Some(&mut sink),
+        )
+        .unwrap();
+        if decision == "renew" {
+            assert_eq!(w.country("AAA").unwrap().parliament(), &seat);
+        }
+    }
+    assert_eq!(
+        w.ordinary_parliament_status("AAA", day(), None),
+        Err(ParliamentBlock::Subject)
+    );
+    let row = w.country("AAA").unwrap().parliament();
+    assert!(row.seats.is_empty() && row.revision > seat.revision);
+    let removed: Vec<_> = sink
+        .drain()
+        .filter_map(|e| match e.kind {
+            EventKind::ParliamentSeatChanged {
+                province,
+                seated: false,
+                reason,
+                ..
+            } => Some((province, reason)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(removed, [(1, SeatChangeReason::EligibilityLost)]);
+    assert_eq!(w.country("AAA").unwrap().absolutism_milli, 7000);
 }
