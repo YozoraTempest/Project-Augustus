@@ -434,9 +434,13 @@ impl PendingEvent {
 
 impl Evaluator<'_> {
     pub fn decision_status(&self, t: &str, d: &DecisionDef) -> (bool, bool) {
-        let catalog = &self.world.script_catalog;
         let c = ScopeContext::country(t);
         let visible = self.world.country(t).is_some() && self.eval_bool(&c, &d.potential);
+        // 复合效果预检可能复制整个世界试跑，仅对满足触发条件的决议执行。
+        if !visible || !self.eval_bool(&c, &d.allow) {
+            return (visible, false);
+        }
+        let catalog = &self.world.script_catalog;
         let mut executable = government_tree_preflight(catalog, &d.effect).is_ok();
         let faith_relevant = d.references_faith_lexeme();
         let policy_relevant = d.references_domestic_lexeme::<true>();
@@ -466,10 +470,7 @@ impl Evaluator<'_> {
                     )
                     .is_ok());
         }
-        (
-            visible,
-            visible && self.eval_bool(&c, &d.allow) && executable,
-        )
+        (visible, executable)
     }
 
     pub fn legal_options(&self, p: &PendingEvent) -> Vec<usize> {
