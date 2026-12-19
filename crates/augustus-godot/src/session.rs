@@ -1337,8 +1337,11 @@ impl AugustusSession {
                 BridgeCommandError::NotStarted,
             );
         };
-        let command = if kind == "assign_parliament_seat" {
-            let Some(command) = parliament::assignment(self, &args) else {
+        let command = if matches!(
+            kind.as_str(),
+            "assign_parliament_seat" | "start_parliament_debate" | "concede_parliament_seat"
+        ) {
+            let Some(command) = parliament::command(self, &kind, &args) else {
                 let code = "parliament.stale_quote";
                 return command_response(false, code, &project(code, &[]), VarDictionary::new());
             };
