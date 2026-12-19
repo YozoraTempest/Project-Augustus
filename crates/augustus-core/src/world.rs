@@ -36,6 +36,7 @@ mod movement;
 mod naval;
 mod occupation;
 mod organization;
+mod parliament;
 mod peace;
 mod peace_ai;
 mod policies;

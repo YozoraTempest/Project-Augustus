@@ -106,6 +106,7 @@ pub struct Country {
     pub(crate) faith_resources: FaithResourceState,
     /// 国家政策的私有启用集合与修订号；只属于本国。
     pub(crate) policies: PolicyState,
+    pub(crate) parliament: crate::ParliamentState,
 }
 
 fn present_government<'de, D>(deserializer: D) -> Result<Option<GovernmentPublic>, D::Error>
@@ -167,6 +168,7 @@ impl Country {
             government_mechanics: GovernmentMechanicState::default(),
             faith_resources: FaithResourceState::default(),
             policies: PolicyState::default(),
+            parliament: Default::default(),
         }
     }
 
@@ -198,6 +200,9 @@ impl Country {
     /// 只读查看本国政策私有状态。
     pub fn policies(&self) -> &PolicyState {
         &self.policies
+    }
+    pub fn parliament(&self) -> &crate::ParliamentState {
+        &self.parliament
     }
 }
 

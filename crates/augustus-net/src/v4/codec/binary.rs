@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 pub(super) struct Writer<'a> {
     pub bytes: Vec<u8>,
-    dict: &'a WireDictionary,
+    pub(super) dict: &'a WireDictionary,
     symbols: HashMap<String, u16>,
     pub shared: Option<&'a mut PublicTickDelta>,
     pub dynamic_names: usize,
@@ -96,7 +96,7 @@ impl<'a> Writer<'a> {
 
 pub(super) struct Reader<'a> {
     pub bytes: &'a [u8],
-    dict: &'a WireDictionary,
+    pub(super) dict: &'a WireDictionary,
     symbols: Vec<&'a str>,
     remaining: usize,
 }
@@ -145,7 +145,18 @@ impl<'a> Reader<'a> {
         Ok(n)
     }
     pub fn name(&mut self) -> Result<String> {
+        self.read_name(true)
+    }
+
+    pub fn dictionary_name(&mut self) -> Result<String> {
+        self.read_name(false)
+    }
+
+    fn read_name(&mut self, dynamic: bool) -> Result<String> {
         let id = self.short()? as usize;
+        if !dynamic && id >= self.dict.names.len() {
+            return Err(invalid());
+        }
         let s = if id == u16::MAX as usize {
             let len = self.count()?;
             let s = std::str::from_utf8(self.take(len)?).map_err(|_| invalid())?;

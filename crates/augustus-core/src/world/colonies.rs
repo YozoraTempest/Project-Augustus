@@ -97,7 +97,7 @@ impl World {
         let excess = count.saturating_sub(self.colonist_capacity(tag));
         Money::from(2 * (u64::from(count) + (1..=excess).map(|n| u64::from(n).pow(2)).sum::<u64>()))
     }
-    fn owned_core(&self, tag: &str, id: u32) -> bool {
+    pub(super) fn owned_core(&self, tag: &str, id: u32) -> bool {
         self.is_city(id)
             && self.provinces[&id].owner.as_deref() == Some(tag)
             && self.provinces[&id].cores.contains(tag)

@@ -124,6 +124,8 @@ pub enum ModifierKey {
     FreeAdmPolicy,
     FreeDipPolicy,
     FreeMilPolicy,
+    LocalSailorsModifier,
+    NumOfParliamentIssues,
 }
 impl ModifierKey {
     pub(crate) fn is_political_rate(self) -> bool {

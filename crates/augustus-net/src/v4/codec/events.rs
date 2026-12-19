@@ -109,7 +109,11 @@ mod tests {
             .enumerate()
             .map(|(id, name)| (name.clone(), id as u16))
             .collect();
-        WireDictionary { names, index }
+        WireDictionary {
+            names,
+            index,
+            parliament: Default::default(),
+        }
     }
 
     #[test]
@@ -156,7 +160,11 @@ mod tests {
             .enumerate()
             .map(|(id, name)| (name.clone(), id as u16))
             .collect();
-        let dict = WireDictionary { names, index };
+        let dict = WireDictionary {
+            names,
+            index,
+            parliament: Default::default(),
+        };
         let kind = EventKind::FervorFocusChanged {
             country: "FRA".into(),
             focus_id: "fervor_trade".into(),
@@ -206,7 +214,11 @@ mod tests {
             .enumerate()
             .map(|(id, name)| (name.clone(), id as u16))
             .collect();
-        let dict = WireDictionary { names, index };
+        let dict = WireDictionary {
+            names,
+            index,
+            parliament: Default::default(),
+        };
         let kind = EventKind::PolicyChanged {
             country: "FRA".into(),
             policy_id: "the_dissolution_act".into(),
@@ -280,7 +292,11 @@ mod tests {
             .enumerate()
             .map(|(id, name)| (name.clone(), id as u16))
             .collect();
-        let dict = WireDictionary { names, index };
+        let dict = WireDictionary {
+            names,
+            index,
+            parliament: Default::default(),
+        };
         for reason in [
             FervorFocusChangeReason::Manual,
             FervorFocusChangeReason::Insufficient,

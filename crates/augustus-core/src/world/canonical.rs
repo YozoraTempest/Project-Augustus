@@ -815,6 +815,7 @@ fn parliament_rules_semantics(rules: &crate::ParliamentRules) -> impl Serialize 
         &rules.seat_modifiers,
         &rules.idle_modifiers,
         &rules.hooks,
+        &rules.hook_mechanics,
         &rules.capabilities,
         &rules.special_sources,
         &rules.support,
