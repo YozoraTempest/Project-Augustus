@@ -9,6 +9,7 @@ use augustus_core::{
     AbsolutismAction, ModifierKey, ModifierValue,
     script::{EffectStmt, Evaluator, ScopeContext},
 };
+use std::collections::BTreeSet;
 use std::fs;
 
 fn opening(files: &[(&str, &str)], date: &str) -> OpeningWorld {
@@ -10597,4 +10598,3670 @@ fn real_eu4_confucian_event_branches_and_trigger_prerequisites() {
         Evaluator::new(&world_minus, at_threshold, None).eval_bool(&scope, &event.trigger),
         "timer flag opens a second firing at the declared threshold"
     );
+}
+
+const POLICY_DEFINES_PATCH_PATH: &str = "common/defines/00_policy_test.lua";
+const POLICY_DEFINES_PATCH: &str = r#"
+NDefines.NCountry.MAX_ACTIVE_POLICIES = 5
+NDefines.NCountry.MINIMUM_POLICY_TIME = 10
+NDefines.NCountry.POLICY_COST = 1
+NDefines.NCountry.BASE_POSSIBLE_POLICIES = 3
+NDefines.NCountry.BASE_FREE_POLICIES = 1
+NDefines.NCountry.FREE_POLICIES_PER_CATEGORY = 1
+"#;
+const POLICY_IDEAS_PATH: &str = "common/ideas/00_policy_test_ideas.txt";
+const POLICY_IDEAS: &str = r#"
+trade_ideas = {
+    category = DIP
+    trade_idea = { trade_efficiency = 0.05 }
+}
+economic_ideas = {
+    category = ADM
+    economic_idea = { global_tax_modifier = 0.05 }
+}
+quality_ideas = {
+    category = MIL
+    quality_idea = { discipline = 0.05 }
+}
+triggered_ideas = {
+    category = ADM
+    trigger = { always = yes }
+    triggered_idea = { global_tax_modifier = 0.01 }
+}
+"#;
+const POLICY_MAIN_DECLARATIONS: &str = r#"
+first_batch_act = {
+    monarch_power = ADM
+    potential = {
+        has_idea_group = trade_ideas
+        has_idea_group = economic_ideas
+    }
+    allow = {
+        full_idea_group = trade_ideas
+        full_idea_group = economic_ideas
+    }
+    global_tax_modifier = 0.15
+    global_autonomy = -0.05
+    effect = {}
+    removed_effect = {}
+    ai_will_do = {
+        factor = 1
+        modifier = {
+            factor = 0.5
+            NOT = { tax_income_percentage = 0.25 }
+        }
+    }
+}
+missing_hooks_act = {
+    monarch_power = MIL
+    potential = { always = yes }
+    allow = { always = yes }
+    discipline = 0.05
+    ai_will_do = { factor = 1 }
+}
+empty_hooks_act = {
+    monarch_power = DIP
+    potential = { always = yes }
+    allow = { always = yes }
+    trade_efficiency = 0.1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+file_power_act = {
+    monarch_power = DIP
+    potential = { always = yes }
+    allow = { always = yes }
+    production_efficiency = 0.1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+alias_act = {
+    monarch_power = ADM
+    potential = { always = yes }
+    allow = { always = yes }
+    global_trade_goods_size_modifier = 0.15
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+missing_consumer_act = {
+    monarch_power = ADM
+    potential = { always = yes }
+    allow = { always = yes }
+    stability_cost_modifier = -0.1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+unmapped_modifier_act = {
+    monarch_power = ADM
+    potential = { always = yes }
+    allow = { always = yes }
+    advisor_cost = -0.1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+invalid_modifier_act = {
+    monarch_power = ADM
+    potential = { always = yes }
+    allow = { always = yes }
+    global_tax_modifier = not_a_number
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+unknown_gate_act = {
+    monarch_power = ADM
+    potential = { mystery_gate = yes }
+    allow = { always = yes }
+    global_tax_modifier = 0.1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+empty_gate_act = {
+    monarch_power = ADM
+    potential = {}
+    allow = { always = yes }
+    global_tax_modifier = 0.1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+negative_unknown_act = {
+    monarch_power = ADM
+    potential = { NOT = { has_active_policy = mandatory_service } }
+    allow = { always = yes }
+    global_tax_modifier = 0.1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+bad_gate_act = {
+    monarch_power = ADM
+    potential = { stability = not_a_number }
+    allow = { always = yes }
+    global_tax_modifier = 0.1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+effect_act = {
+    monarch_power = ADM
+    potential = { always = yes }
+    allow = { always = yes }
+    global_tax_modifier = 0.1
+    effect = { add_country_modifier = { name = missing_policy_modifier duration = 30 } }
+    removed_effect = { add_stability = 1 }
+    ai_will_do = { factor = 1 }
+}
+missing_power_act = {
+    potential = { always = yes }
+    allow = { always = yes }
+    global_tax_modifier = 0.1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+bad_power_act = {
+    monarch_power = ECO
+    potential = { always = yes }
+    allow = { always = yes }
+    global_tax_modifier = 0.1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+missing_allow_act = {
+    monarch_power = ADM
+    potential = { always = yes }
+    global_tax_modifier = 0.1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+duplicate_potential_act = {
+    monarch_power = ADM
+    potential = { always = yes }
+    potential = { always = no }
+    allow = { always = yes }
+    global_tax_modifier = 0.1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+"#;
+
+fn policy_idea_rules(names: &[&str]) -> augustus_core::IdeaRules {
+    use augustus_core::{Idea, IdeaGroup, IdeaRules, MonarchPowerKind};
+    let mut rules = IdeaRules::default();
+    for name in names {
+        rules.groups.insert(
+            (*name).to_owned(),
+            IdeaGroup {
+                branch: MonarchPowerKind::Adm,
+                ideas: vec![Idea {
+                    id: format!("{name}_idea"),
+                    icon: "unknown".into(),
+                    effects: Vec::new(),
+                }],
+                bonus: Idea::default(),
+            },
+        );
+    }
+    rules
+}
+
+fn policy_linked_catalog(
+    files: &[(&str, &str)],
+    names: &[&str],
+) -> (augustus_core::script::ScriptCatalog, Vec<ScriptDiagnostic>) {
+    let (mut catalog, diagnostics) = declaration_catalog(files, &[]);
+    let idea_rules = policy_idea_rules(names);
+    let mut rules = std::mem::take(&mut catalog.policy_rules);
+    let mut report = std::mem::take(&mut catalog.policy_report);
+    super::policies::link(&mut rules, &mut report, Some(&catalog), Some(&idea_rules));
+    catalog.policy_rules = rules;
+    catalog.policy_report = report;
+    (catalog, diagnostics)
+}
+
+fn policy_stack(files: &[(&str, &str)]) -> (ContentStack, tempfile::TempDir) {
+    let overlay = tempfile::tempdir().unwrap();
+    for (relative, text) in files {
+        let file = overlay.path().join(relative);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    }
+    let base = ContentStack::single_base(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/mini_eu4"
+    ));
+    let mut layers = base.layers().to_vec();
+    layers.push(ContentLayer {
+        id: "mod:policy".into(),
+        kind: LayerKind::Mod,
+        source: MountSource::Directory(overlay.path().into()),
+        replace_paths: vec![],
+    });
+    (ContentStack::from_layers(layers), overlay)
+}
+
+#[test]
+fn policy_declarations_use_declared_power_two_gates_and_three_values() {
+    use augustus_core::{
+        ModifierKey, ModifierValue, MonarchPowerKind, PolicyClass, PolicyConsumer,
+        PolicyModifierState, PolicyParamScope, PolicyParamState, PolicySupportGapCode,
+        PolicySupportStatus,
+        script::{TriBool, TriggerExpr},
+    };
+    let files = [
+        (POLICY_DEFINES_PATCH_PATH, POLICY_DEFINES_PATCH),
+        (POLICY_IDEAS_PATH, POLICY_IDEAS),
+        ("common/policies/00_adm.txt", POLICY_MAIN_DECLARATIONS),
+    ];
+    let (independent, _) = declaration_catalog(&files, &[]);
+    let independent_rules = &independent.policy_rules;
+    let independent_report = &independent.policy_report;
+    assert_eq!(independent_report.params.len(), 6);
+    for (field, key, scope, value) in [
+        (
+            augustus_core::PolicyParamField::PossiblePerKind,
+            "BASE_POSSIBLE_POLICIES",
+            PolicyParamScope::PerKind,
+            Some(3),
+        ),
+        (
+            augustus_core::PolicyParamField::FreePerKind,
+            "BASE_FREE_POLICIES",
+            PolicyParamScope::PerKind,
+            Some(1),
+        ),
+        (
+            augustus_core::PolicyParamField::AlternativeFree,
+            "FREE_POLICIES_PER_CATEGORY",
+            PolicyParamScope::PerKind,
+            Some(1),
+        ),
+        (
+            augustus_core::PolicyParamField::TotalLimit,
+            "MAX_ACTIVE_POLICIES",
+            PolicyParamScope::Global,
+            Some(5),
+        ),
+        (
+            augustus_core::PolicyParamField::MonthlyCost,
+            "POLICY_COST",
+            PolicyParamScope::Global,
+            Some(1),
+        ),
+        (
+            augustus_core::PolicyParamField::MinimumYears,
+            "MINIMUM_POLICY_TIME",
+            PolicyParamScope::Global,
+            Some(10),
+        ),
+    ] {
+        let record = independent_report
+            .params
+            .iter()
+            .find(|record| record.field == field)
+            .unwrap();
+        assert_eq!(record.key, key);
+        assert_eq!(record.section, "NCountry");
+        assert_eq!(record.scope, scope);
+        assert_eq!(record.state, PolicyParamState::Present);
+        assert_eq!(record.value, value);
+        assert_eq!(record.path, "common/defines.lua");
+        assert_eq!(independent_rules.params.value(field), value);
+    }
+    assert_eq!(independent_report.counts.declarations, 17);
+    assert_eq!(independent_report.counts.unique_ids, 17);
+    assert_eq!(independent_report.counts.definitions, 13);
+    assert_eq!(independent_report.counts.disabled, 4);
+    assert_eq!(independent_report.counts.overrides, 0);
+    assert_eq!(independent_report.counts.empty_effect_hooks, 11);
+    assert_eq!(independent_report.counts.empty_removed_effect_hooks, 11);
+    assert_eq!(independent_report.counts.missing_effect_hooks, 1);
+    assert_eq!(independent_report.counts.missing_removed_effect_hooks, 1);
+    assert_eq!(independent_report.counts.missing_effect_hooks, 1);
+    assert_eq!(
+        independent_report.model_deferred,
+        [
+            "free_policy_priority",
+            "first_month_prepay",
+            "policy_arrears",
+            "tax_order",
+        ]
+    );
+    assert!(!independent_report.idea_groups_linked);
+    assert_eq!(
+        independent_report.unresolved,
+        ["first_batch_act".to_owned()]
+    );
+    assert_eq!(
+        independent_report.unresolved_groups,
+        ["economic_ideas".to_owned(), "trade_ideas".to_owned()]
+            .into_iter()
+            .collect()
+    );
+    assert_eq!(independent_report.counts.has_idea_group_references, 2);
+    assert_eq!(independent_report.counts.full_idea_group_references, 2);
+    assert_eq!(independent_report.counts.unresolved_gate_references, 4);
+    let independent_first = independent_rules.definition("first_batch_act").unwrap();
+    assert_eq!(independent_first.power, MonarchPowerKind::Adm);
+    assert_eq!(independent_first.class, PolicyClass::Unresolved);
+    assert_eq!(
+        independent_first.support.status,
+        PolicySupportStatus::Deferred
+    );
+    assert!(independent_first.support.has_gap(
+        PolicySupportGapCode::UnresolvedReference,
+        Some("trade_ideas")
+    ));
+    assert_eq!(
+        independent_rules
+            .definition("file_power_act")
+            .unwrap()
+            .power,
+        MonarchPowerKind::Dip
+    );
+    assert_eq!(
+        independent_report
+            .effective_sources
+            .get("file_power_act")
+            .unwrap()
+            .path,
+        "common/policies/00_adm.txt"
+    );
+
+    let missing_hooks = independent_rules.definition("missing_hooks_act").unwrap();
+    assert!(!missing_hooks.effect_declared);
+    assert!(!missing_hooks.removed_effect_declared);
+    assert!(missing_hooks.effect.is_empty());
+    let empty_hooks = independent_rules.definition("empty_hooks_act").unwrap();
+    assert!(empty_hooks.effect_declared);
+    assert!(empty_hooks.removed_effect_declared);
+    assert!(empty_hooks.effect.is_empty());
+
+    let (linked, _) = policy_linked_catalog(&files, &["trade_ideas", "economic_ideas"]);
+    let linked_rules = &linked.policy_rules;
+    let linked_report = &linked.policy_report;
+    assert!(linked_report.idea_groups_linked);
+    assert!(linked_report.unresolved.is_empty());
+    let first = linked_rules.definition("first_batch_act").unwrap();
+    assert_eq!(first.class, PolicyClass::FirstBatch);
+    assert_eq!(first.support.status, PolicySupportStatus::Supported);
+    assert!(first.support.gaps.is_empty());
+    assert_eq!(first.potential, independent_first.potential);
+    assert_eq!(first.allow, independent_first.allow);
+    let known = ["trade_ideas".to_owned(), "economic_ideas".to_owned()];
+    let one = |name: &str| [name.to_owned()];
+    let both = known.clone();
+    let neither: [String; 0] = [];
+    assert_eq!(
+        first.evaluate_potential(&augustus_core::PolicyGateFacts::with_groups(
+            known.clone(),
+            neither.clone(),
+            neither.clone(),
+        )),
+        TriBool::False
+    );
+    assert_eq!(
+        first.evaluate_potential(&augustus_core::PolicyGateFacts::with_groups(
+            known.clone(),
+            one("trade_ideas"),
+            neither.clone(),
+        )),
+        TriBool::False
+    );
+    assert_eq!(
+        first.evaluate_potential(&augustus_core::PolicyGateFacts::with_groups(
+            known.clone(),
+            both.clone(),
+            neither.clone(),
+        )),
+        TriBool::True
+    );
+    assert_eq!(
+        first.evaluate_allow(&augustus_core::PolicyGateFacts::with_groups(
+            known.clone(),
+            both.clone(),
+            one("trade_ideas"),
+        )),
+        TriBool::False
+    );
+    let complete =
+        augustus_core::PolicyGateFacts::with_groups(known.clone(), both.clone(), both.clone());
+    assert_eq!(first.evaluate_potential(&complete), TriBool::True);
+    assert_eq!(first.evaluate_allow(&complete), TriBool::True);
+    let unknown = augustus_core::PolicyGateFacts::with_groups(
+        neither.clone(),
+        neither.clone(),
+        neither.clone(),
+    );
+    assert_eq!(first.evaluate_potential(&unknown), TriBool::Unknown);
+    assert_eq!(first.evaluate_allow(&unknown), TriBool::Unknown);
+
+    let alias = linked_rules.definition("alias_act").unwrap();
+    assert_eq!(alias.class, PolicyClass::FirstBatch);
+    assert_eq!(alias.modifiers.len(), 1);
+    assert_eq!(alias.modifiers[0].key, "global_trade_goods_size_modifier");
+    assert_eq!(
+        alias.modifiers[0].target,
+        Some(ModifierKey::GoodsProducedModifier)
+    );
+    assert_eq!(alias.modifiers[0].value, Some(ModifierValue::Permille(150)));
+    assert_eq!(
+        alias.modifiers[0].consumer(),
+        Some(PolicyConsumer::GoodsProduced)
+    );
+    assert_eq!(alias.modifiers[0].state, PolicyModifierState::Consumed);
+
+    let unmapped = linked_rules.definition("unmapped_modifier_act").unwrap();
+    assert_eq!(unmapped.class, PolicyClass::UnmappedModifier);
+    assert_eq!(unmapped.support.status, PolicySupportStatus::Blocked);
+    assert_eq!(unmapped.modifiers[0].key, "advisor_cost");
+    assert_eq!(unmapped.modifiers[0].target, None);
+    assert_eq!(
+        unmapped.modifiers[0].state,
+        PolicyModifierState::UnmappedKey
+    );
+    assert!(unmapped.support.has_gap(
+        PolicySupportGapCode::UnsupportedModifier,
+        Some("advisor_cost")
+    ));
+
+    let missing_consumer = linked_rules.definition("missing_consumer_act").unwrap();
+    assert_eq!(missing_consumer.class, PolicyClass::BeyondFirstBatch);
+    assert_eq!(
+        missing_consumer.support.status,
+        PolicySupportStatus::Blocked
+    );
+    assert_eq!(
+        missing_consumer.modifiers[0].target,
+        Some(ModifierKey::StabilityCostModifier)
+    );
+    assert_eq!(
+        missing_consumer.modifiers[0].state,
+        PolicyModifierState::MissingConsumer
+    );
+    assert_eq!(missing_consumer.modifiers[0].consumer(), None);
+    assert!(missing_consumer.support.has_gap(
+        PolicySupportGapCode::MissingConsumer,
+        Some("stability_cost_modifier")
+    ));
+
+    let invalid_modifier = linked_rules.definition("invalid_modifier_act").unwrap();
+    assert_eq!(invalid_modifier.class, PolicyClass::BeyondFirstBatch);
+    assert_eq!(
+        invalid_modifier.modifiers[0].target,
+        Some(ModifierKey::GlobalTaxModifier)
+    );
+    assert_eq!(invalid_modifier.modifiers[0].value, None);
+    assert_eq!(
+        invalid_modifier.modifiers[0].state,
+        PolicyModifierState::InvalidValue
+    );
+    assert!(invalid_modifier.support.has_gap(
+        PolicySupportGapCode::InvalidParameter,
+        Some("global_tax_modifier")
+    ));
+
+    let complete = augustus_core::PolicyGateFacts::with_groups(
+        ["trade_ideas".to_owned(), "economic_ideas".to_owned()],
+        ["trade_ideas".to_owned(), "economic_ideas".to_owned()],
+        ["trade_ideas".to_owned(), "economic_ideas".to_owned()],
+    );
+    let unknown_gate = linked_rules.definition("unknown_gate_act").unwrap();
+    assert_eq!(unknown_gate.class, PolicyClass::BeyondFirstBatch);
+    assert_eq!(unknown_gate.support.status, PolicySupportStatus::Blocked);
+    assert_eq!(unknown_gate.potential, TriggerExpr::Unsupported);
+    assert_eq!(unknown_gate.evaluate_potential(&complete), TriBool::Unknown);
+    assert!(
+        unknown_gate
+            .support
+            .has_gap(PolicySupportGapCode::UnknownGate, Some("mystery_gate"))
+    );
+
+    let empty_gate = linked_rules.definition("empty_gate_act").unwrap();
+    assert_eq!(empty_gate.class, PolicyClass::BeyondFirstBatch);
+    assert_eq!(empty_gate.support.status, PolicySupportStatus::Blocked);
+    assert_eq!(empty_gate.potential, TriggerExpr::Unsupported);
+    assert_eq!(empty_gate.evaluate_potential(&complete), TriBool::Unknown);
+    assert!(
+        empty_gate
+            .support
+            .has_gap(PolicySupportGapCode::InvalidParameter, Some("potential"))
+    );
+
+    let negative_unknown = linked_rules.definition("negative_unknown_act").unwrap();
+    assert_eq!(negative_unknown.class, PolicyClass::BeyondFirstBatch);
+    assert_eq!(
+        negative_unknown.support.status,
+        PolicySupportStatus::Blocked
+    );
+    assert_eq!(
+        negative_unknown.potential,
+        TriggerExpr::Not(Box::new(TriggerExpr::HasActivePolicy(
+            "mandatory_service".into()
+        )))
+    );
+    assert_eq!(
+        negative_unknown.evaluate_potential(&complete),
+        TriBool::Unknown
+    );
+    assert!(
+        negative_unknown
+            .support
+            .has_gap(PolicySupportGapCode::UnverifiedModel, Some("potential"))
+    );
+
+    let bad_gate = linked_rules.definition("bad_gate_act").unwrap();
+    assert_eq!(bad_gate.class, PolicyClass::BeyondFirstBatch);
+    assert_eq!(bad_gate.support.status, PolicySupportStatus::Blocked);
+    assert_eq!(bad_gate.evaluate_potential(&complete), TriBool::Unknown);
+    assert!(
+        bad_gate
+            .support
+            .has_gap(PolicySupportGapCode::InvalidParameter, Some("stability"))
+    );
+
+    let effect = linked_rules.definition("effect_act").unwrap();
+    assert_eq!(effect.class, PolicyClass::BeyondFirstBatch);
+    assert_eq!(effect.support.status, PolicySupportStatus::Blocked);
+    assert!(!effect.effect.is_empty());
+    assert!(!effect.removed_effect.is_empty());
+    assert!(
+        effect
+            .support
+            .has_gap(PolicySupportGapCode::UnsupportedEffect, Some("effect"))
+    );
+    assert!(effect.support.has_gap(
+        PolicySupportGapCode::UnsupportedEffect,
+        Some("removed_effect")
+    ));
+    assert!(effect.support.has_gap(
+        PolicySupportGapCode::MissingReference,
+        Some("missing_policy_modifier")
+    ));
+    assert!(linked_report.references.iter().any(|reference| {
+        reference.kind == augustus_core::PolicyReferenceKind::EffectModifier
+            && reference.target == "missing_policy_modifier"
+            && !reference.resolved
+            && !reference.supported
+    }));
+
+    for (id, expected_missing, expected_power) in [
+        ("missing_power_act", "monarch_power", None),
+        ("missing_allow_act", "allow", Some(MonarchPowerKind::Adm)),
+    ] {
+        assert!(linked_rules.definition(id).is_none());
+        let disabled = linked_rules.disabled_definition(id).unwrap();
+        assert_eq!(disabled.power, expected_power);
+        assert!(disabled.missing_fields.contains(expected_missing));
+        assert!(disabled.support.has_gap(
+            PolicySupportGapCode::MissingParameter,
+            Some(expected_missing)
+        ));
+    }
+    let bad_power = linked_rules.disabled_definition("bad_power_act").unwrap();
+    assert_eq!(bad_power.power, None);
+    assert!(bad_power.support.has_gap(
+        PolicySupportGapCode::InvalidParameter,
+        Some("monarch_power")
+    ));
+    let duplicate_potential = linked_rules
+        .disabled_definition("duplicate_potential_act")
+        .unwrap();
+    assert_eq!(duplicate_potential.power, Some(MonarchPowerKind::Adm));
+    assert!(
+        duplicate_potential
+            .support
+            .has_gap(PolicySupportGapCode::SpecialVariant, Some("potential"))
+    );
+    assert_eq!(linked_report.disabled.len(), 4);
+    assert_eq!(
+        linked_report.counts.references,
+        linked_report.references.len()
+    );
+    assert!(linked_report.references.iter().any(|reference| {
+        reference.kind == augustus_core::PolicyReferenceKind::IdeaGate
+            && reference.target == "trade_ideas"
+            && reference.key.as_deref() == Some("potential")
+            && reference.resolved
+            && reference.supported
+    }));
+}
+
+#[test]
+fn policy_overrides_take_last_whole_item_and_never_fall_back_from_broken_winners() {
+    use augustus_core::{
+        ModifierKey, ModifierValue, MonarchPowerKind, PolicyClass, PolicyModifierState,
+        PolicySupportGapCode, PolicySupportStatus,
+    };
+    let layer0: &[(&str, &str)] = &[
+        (POLICY_DEFINES_PATCH_PATH, POLICY_DEFINES_PATCH),
+        (
+            "common/policies/00_adm.txt",
+            r#"
+dup_act = {
+    monarch_power = ADM
+    potential = { always = yes }
+    allow = { always = yes }
+    global_tax_modifier = 0.1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+same_file_act = {
+    monarch_power = ADM
+    potential = { always = yes }
+    allow = { always = yes }
+    global_tax_modifier = 0.1
+    trade_efficiency = 0.1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+same_file_act = {
+    monarch_power = ADM
+    potential = { always = yes }
+    allow = { always = yes }
+    global_tax_modifier = 0.2
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+broken_winner_act = {
+    monarch_power = ADM
+    potential = { always = yes }
+    allow = { always = yes }
+    trade_efficiency = 0.1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+the_witchcraft_act = {
+    monarch_power = ADM
+    potential = { always = yes }
+    allow = { always = yes }
+    global_tax_modifier = 0.1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+"#,
+        ),
+        (
+            "common/policies/00_dip.txt",
+            r#"
+path_shadowed_act = {
+    monarch_power = DIP
+    potential = { always = yes }
+    allow = { always = yes }
+    trade_efficiency = 0.1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+file_only_base_act = {
+    monarch_power = DIP
+    potential = { always = yes }
+    allow = { always = yes }
+    production_efficiency = 0.1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+"#,
+        ),
+    ];
+    let layer1: &[(&str, &str)] = &[
+        (
+            "common/policies/00_dip.txt",
+            r#"
+path_shadowed_act = {
+    monarch_power = MIL
+    potential = { always = yes }
+    allow = { always = yes }
+    discipline = 0.05
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+only_override_layer_act = {
+    monarch_power = DIP
+    potential = { always = yes }
+    allow = { always = yes }
+    production_efficiency = 0.1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+"#,
+        ),
+        (
+            "common/policies/zz_override.txt",
+            r#"
+dup_act = {
+    monarch_power = DIP
+    potential = { always = yes }
+    allow = { always = yes }
+    trade_efficiency = 0.15
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+broken_winner_act = {
+    potential = { always = yes }
+    allow = { always = yes }
+    trade_efficiency = 0.1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+"#,
+        ),
+        (
+            "common/parliament_issues/01_test_issues.txt",
+            r#"
+the_witchcraft_act = {
+    monarch_power = ADM
+    potential = { always = no }
+    allow = { always = no }
+    global_tax_modifier = 0.9
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+"#,
+        ),
+    ];
+    let (catalog, _) = layered_declaration_catalog(&[layer0, layer1]);
+    let rules = &catalog.policy_rules;
+    let report = &catalog.policy_report;
+
+    assert_eq!(report.counts.declarations, 9);
+    assert_eq!(report.counts.unique_ids, 6);
+    assert_eq!(report.counts.definitions, 5);
+    assert_eq!(report.counts.disabled, 1);
+    assert_eq!(report.counts.overrides, 3);
+    assert_eq!(report.sources.len(), 9);
+
+    let dup = rules.definition("dup_act").unwrap();
+    assert_eq!(dup.power, MonarchPowerKind::Dip);
+    assert_eq!(dup.modifiers.len(), 1);
+    assert_eq!(dup.modifiers[0].key, "trade_efficiency");
+    assert_eq!(dup.modifiers[0].value, Some(ModifierValue::Permille(150)));
+    assert_eq!(dup.modifiers[0].state, PolicyModifierState::Consumed);
+    let dup_override = report
+        .overrides
+        .iter()
+        .find(|record| record.id == "dup_act")
+        .unwrap();
+    assert_eq!(dup_override.winner.path, "common/policies/zz_override.txt");
+    assert_eq!(dup_override.winner.layer, "mod:layer1");
+    assert_eq!(dup_override.winner.ordinal, 0);
+    assert_eq!(dup_override.shadowed.path, "common/policies/00_adm.txt");
+    assert_eq!(dup_override.shadowed.layer, "mod:layer0");
+    assert_eq!(dup_override.shadowed.ordinal, 0);
+    assert_eq!(
+        dup_override.conflict_fields,
+        ["global_tax_modifier", "monarch_power", "trade_efficiency"]
+    );
+
+    let same = rules.definition("same_file_act").unwrap();
+    assert_eq!(same.modifiers.len(), 1);
+    assert_eq!(same.modifiers[0].key, "global_tax_modifier");
+    assert_eq!(same.modifiers[0].value, Some(ModifierValue::Permille(200)));
+    let same_override = report
+        .overrides
+        .iter()
+        .find(|record| record.id == "same_file_act")
+        .unwrap();
+    assert_eq!(same_override.winner.path, "common/policies/00_adm.txt");
+    assert_eq!(same_override.winner.layer, "mod:layer0");
+    assert_eq!(same_override.winner.ordinal, 2);
+    assert_eq!(same_override.shadowed.ordinal, 1);
+    assert_eq!(
+        same_override.conflict_fields,
+        ["global_tax_modifier", "trade_efficiency"]
+    );
+
+    assert!(rules.definition("broken_winner_act").is_none());
+    let broken = rules.disabled_definition("broken_winner_act").unwrap();
+    assert_eq!(broken.power, None);
+    assert!(broken.missing_fields.contains("monarch_power"));
+    assert_eq!(broken.support.status, PolicySupportStatus::Blocked);
+    assert!(broken.support.has_gap(
+        PolicySupportGapCode::MissingParameter,
+        Some("monarch_power")
+    ));
+    let broken_override = report
+        .overrides
+        .iter()
+        .find(|record| record.id == "broken_winner_act")
+        .unwrap();
+    assert_eq!(
+        broken_override.winner.path,
+        "common/policies/zz_override.txt"
+    );
+    assert_eq!(broken_override.winner.layer, "mod:layer1");
+    assert_eq!(broken_override.shadowed.layer, "mod:layer0");
+    assert_eq!(broken_override.conflict_fields, ["monarch_power"]);
+    assert_eq!(report.disabled.len(), 1);
+    assert_eq!(report.disabled[0].id, "broken_winner_act");
+    assert_eq!(report.disabled[0].missing_fields, ["monarch_power"]);
+    assert!(
+        !report
+            .effective_sources
+            .get("broken_winner_act")
+            .unwrap()
+            .path
+            .contains("00_adm")
+    );
+
+    let shadowed_path = rules.definition("path_shadowed_act").unwrap();
+    assert_eq!(shadowed_path.power, MonarchPowerKind::Mil);
+    assert_eq!(shadowed_path.modifiers[0].key, "discipline");
+    assert_eq!(
+        shadowed_path.modifiers[0].value,
+        Some(ModifierValue::Permille(50))
+    );
+    assert!(
+        !report
+            .overrides
+            .iter()
+            .any(|record| record.id == "path_shadowed_act")
+    );
+    let shadowed_source = report.effective_sources.get("path_shadowed_act").unwrap();
+    assert_eq!(shadowed_source.path, "common/policies/00_dip.txt");
+    assert_eq!(shadowed_source.layer, "mod:layer1");
+    assert_eq!(
+        report
+            .sources
+            .iter()
+            .filter(|source| source.id == "path_shadowed_act")
+            .count(),
+        1
+    );
+    assert!(rules.definition("file_only_base_act").is_none());
+    assert!(
+        !report
+            .sources
+            .iter()
+            .any(|source| source.id == "file_only_base_act")
+    );
+    assert_eq!(
+        rules.definition("only_override_layer_act").unwrap().class,
+        PolicyClass::FirstBatch
+    );
+
+    let witchcraft = rules.definition("the_witchcraft_act").unwrap();
+    assert_eq!(witchcraft.power, MonarchPowerKind::Adm);
+    assert_eq!(witchcraft.modifiers.len(), 1);
+    assert_eq!(witchcraft.modifiers[0].key, "global_tax_modifier");
+    assert_eq!(
+        witchcraft.modifiers[0].target,
+        Some(ModifierKey::GlobalTaxModifier)
+    );
+    assert_eq!(
+        witchcraft.modifiers[0].value,
+        Some(ModifierValue::Permille(100))
+    );
+    assert_eq!(witchcraft.class, PolicyClass::FirstBatch);
+    assert!(
+        !report
+            .overrides
+            .iter()
+            .any(|record| record.id == "the_witchcraft_act")
+    );
+    assert!(
+        report
+            .cross_domain_duplicate_ids
+            .contains("the_witchcraft_act")
+    );
+}
+
+#[test]
+fn policy_replace_path_hides_lower_policy_layers() {
+    let overlay_a = tempfile::tempdir().unwrap();
+    let defines = overlay_a.path().join(POLICY_DEFINES_PATCH_PATH);
+    fs::create_dir_all(defines.parent().unwrap()).unwrap();
+    fs::write(&defines, POLICY_DEFINES_PATCH).unwrap();
+    let alpha = overlay_a.path().join("common/policies/00_adm.txt");
+    fs::create_dir_all(alpha.parent().unwrap()).unwrap();
+    fs::write(
+        &alpha,
+        r#"
+alpha_act = {
+    monarch_power = ADM
+    potential = { always = yes }
+    allow = { always = yes }
+    global_tax_modifier = 0.1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+"#,
+    )
+    .unwrap();
+    let overlay_b = tempfile::tempdir().unwrap();
+    let beta = overlay_b.path().join("common/policies/00_mil.txt");
+    fs::create_dir_all(beta.parent().unwrap()).unwrap();
+    fs::write(
+        &beta,
+        r#"
+beta_act = {
+    monarch_power = MIL
+    potential = { always = yes }
+    allow = { always = yes }
+    discipline = 0.05
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+"#,
+    )
+    .unwrap();
+    let mut layers = ContentStack::single_base(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/mini_eu4"
+    ))
+    .layers()
+    .to_vec();
+    layers.push(ContentLayer {
+        id: "mod:layer0".into(),
+        kind: LayerKind::Mod,
+        source: MountSource::Directory(overlay_a.path().into()),
+        replace_paths: vec![],
+    });
+    layers.push(ContentLayer {
+        id: "mod:layer1".into(),
+        kind: LayerKind::Mod,
+        source: MountSource::Directory(overlay_b.path().into()),
+        replace_paths: vec!["common/policies".into()],
+    });
+    let (catalog, _) = crate::compile_script_catalog(&ContentStack::from_layers(layers));
+    let rules = &catalog.policy_rules;
+    assert!(rules.definition("alpha_act").is_none());
+    let beta_act = rules.definition("beta_act").unwrap();
+    assert_eq!(beta_act.power, augustus_core::MonarchPowerKind::Mil);
+    assert_eq!(catalog.policy_report.counts.declarations, 1);
+    assert!(catalog.policy_report.overrides.is_empty());
+    assert_eq!(
+        catalog
+            .policy_report
+            .sources
+            .iter()
+            .map(|source| source.path.as_str())
+            .collect::<Vec<_>>(),
+        ["common/policies/00_mil.txt"]
+    );
+}
+
+#[test]
+fn policy_static_parameters_distinguish_missing_invalid_and_alternative_free() {
+    use augustus_core::{
+        PolicyClass, PolicyParamField, PolicyParamState, PolicySupportGapCode, PolicySupportStatus,
+    };
+    let policy = r#"
+always_act = {
+    monarch_power = ADM
+    potential = { always = yes }
+    allow = { always = yes }
+    global_tax_modifier = 0.1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+"#;
+    let invalid_cost = POLICY_DEFINES_PATCH.replace("POLICY_COST = 1", "POLICY_COST = 1.5");
+    let invalid_files = [
+        (POLICY_DEFINES_PATCH_PATH, invalid_cost.as_str()),
+        ("common/policies/00_adm.txt", policy),
+    ];
+    let (invalid_catalog, invalid_diagnostics) = declaration_catalog(&invalid_files, &[]);
+    let cost = invalid_catalog
+        .policy_report
+        .params
+        .iter()
+        .find(|record| record.field == PolicyParamField::MonthlyCost)
+        .unwrap();
+    assert_eq!(cost.state, PolicyParamState::Invalid);
+    assert_eq!(cost.value, None);
+    assert_eq!(cost.key, "POLICY_COST");
+    assert_eq!(cost.scope, augustus_core::PolicyParamScope::Global);
+    assert_eq!(invalid_catalog.policy_rules.params.monthly_cost, None);
+    assert_ne!(invalid_catalog.policy_rules.params.monthly_cost, Some(0));
+    let invalid_def = invalid_catalog
+        .policy_rules
+        .definition("always_act")
+        .unwrap();
+    assert_eq!(invalid_def.support.status, PolicySupportStatus::Blocked);
+    assert!(
+        invalid_def
+            .support
+            .has_gap(PolicySupportGapCode::InvalidParameter, Some("POLICY_COST"))
+    );
+    assert!(invalid_diagnostics.iter().any(|diagnostic| matches!(
+        diagnostic,
+        ScriptDiagnostic::InvalidValue { key, .. } if key == "NCountry.POLICY_COST"
+    )));
+
+    let missing_time =
+        POLICY_DEFINES_PATCH.replace("NDefines.NCountry.MINIMUM_POLICY_TIME = 10\n", "");
+    let missing_files = [
+        (POLICY_DEFINES_PATCH_PATH, missing_time.as_str()),
+        ("common/policies/00_adm.txt", policy),
+    ];
+    let (missing_catalog, _) = declaration_catalog(&missing_files, &[]);
+    let minimum = missing_catalog
+        .policy_report
+        .params
+        .iter()
+        .find(|record| record.field == PolicyParamField::MinimumYears)
+        .unwrap();
+    assert_eq!(minimum.state, PolicyParamState::Missing);
+    assert_eq!(minimum.value, None);
+    assert_eq!(minimum.key, "MINIMUM_POLICY_TIME");
+    assert_eq!(missing_catalog.policy_rules.params.minimum_years, None);
+    let missing_def = missing_catalog
+        .policy_rules
+        .definition("always_act")
+        .unwrap();
+    assert_eq!(missing_def.class, PolicyClass::FirstBatch);
+    assert_eq!(missing_def.support.status, PolicySupportStatus::Blocked);
+    assert!(missing_def.support.has_gap(
+        PolicySupportGapCode::MissingParameter,
+        Some("MINIMUM_POLICY_TIME")
+    ));
+
+    let alternative_free =
+        POLICY_DEFINES_PATCH.replace("NDefines.NCountry.BASE_FREE_POLICIES = 1\n", "");
+    let alternative_files = [
+        (POLICY_DEFINES_PATCH_PATH, alternative_free.as_str()),
+        ("common/policies/00_adm.txt", policy),
+    ];
+    let (alternative_catalog, _) = declaration_catalog(&alternative_files, &[]);
+    let free = alternative_catalog
+        .policy_report
+        .params
+        .iter()
+        .find(|record| record.field == PolicyParamField::FreePerKind)
+        .unwrap();
+    assert_eq!(free.state, PolicyParamState::Missing);
+    let alternative = alternative_catalog
+        .policy_report
+        .params
+        .iter()
+        .find(|record| record.field == PolicyParamField::AlternativeFree)
+        .unwrap();
+    assert_eq!(alternative.state, PolicyParamState::Present);
+    assert_eq!(alternative.value, Some(1));
+    assert_eq!(alternative_catalog.policy_rules.params.free_per_kind, None);
+    assert_eq!(
+        alternative_catalog.policy_rules.params.alternative_free,
+        Some(1)
+    );
+    let alternative_def = alternative_catalog
+        .policy_rules
+        .definition("always_act")
+        .unwrap();
+    assert_eq!(
+        alternative_def.support.status,
+        PolicySupportStatus::Supported
+    );
+    assert!(alternative_def.support.gaps.is_empty());
+    assert!(
+        alternative_catalog
+            .policy_report
+            .model_deferred
+            .contains(&"free_policy_priority".to_owned())
+    );
+    let total_limit = alternative_catalog
+        .policy_report
+        .params
+        .iter()
+        .find(|record| record.field == PolicyParamField::TotalLimit)
+        .unwrap();
+    assert_eq!(total_limit.scope, augustus_core::PolicyParamScope::Global);
+    let possible = alternative_catalog
+        .policy_report
+        .params
+        .iter()
+        .find(|record| record.field == PolicyParamField::PossiblePerKind)
+        .unwrap();
+    assert_eq!(possible.scope, augustus_core::PolicyParamScope::PerKind);
+}
+
+#[test]
+fn policy_slot_sources_and_event_references_stay_report_only() {
+    use augustus_core::{
+        ModifierKey, PolicyClass, PolicyModifierState, PolicyReferenceKind, PolicySlotSourceKind,
+        PolicySupportGapCode, PolicySupportStatus,
+    };
+    let files = [
+        (POLICY_DEFINES_PATCH_PATH, POLICY_DEFINES_PATCH),
+        (
+            "common/ideas/00_slot_ideas.txt",
+            r#"
+slot_ideas = {
+    category = ADM
+    slot_idea = { global_tax_modifier = 0.01 }
+    free_policy = 1
+    possible_adm_policy = 1
+}
+"#,
+        ),
+        (
+            "common/event_modifiers/00_slot_modifiers.txt",
+            "slot_modifier = { free_dip_policy = 1 }",
+        ),
+        (
+            "common/custom_ideas/00_slot_custom.txt",
+            "custom_slot = { possible_policy = 1 }",
+        ),
+        (
+            "events/00_policy_events.txt",
+            r#"
+test_event.1 = {
+    trigger = {
+        NOT = { has_active_policy = wired_act }
+    }
+    option = {
+        name = test_event.1.a
+        if = {
+            limit = { has_active_policy = wired_act }
+            add_stability = 1
+        }
+    }
+}
+"#,
+        ),
+        (
+            "common/scripted_triggers/00_policy_triggers.txt",
+            r#"
+wired_trigger = {
+    OR = {
+        has_active_policy = wired_act
+        has_country_flag = wired_flag
+    }
+}
+"#,
+        ),
+        (
+            "common/policies/00_adm.txt",
+            r#"
+wired_act = {
+    monarch_power = ADM
+    potential = { always = yes }
+    allow = { always = yes }
+    global_tax_modifier = 0.1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+slot_key_act = {
+    monarch_power = ADM
+    potential = { always = yes }
+    allow = { always = yes }
+    free_policy = 1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+"#,
+        ),
+    ];
+    let (catalog, _) = declaration_catalog(&files, &[]);
+    let rules = &catalog.policy_rules;
+    let report = &catalog.policy_report;
+    let summary = |directory: &str| {
+        report
+            .slot_source_directories
+            .iter()
+            .find(|summary| summary.directory == directory)
+            .unwrap()
+    };
+    assert_eq!(summary("common/ideas").total, 2);
+    assert_eq!(summary("common/ideas").files, 1);
+    assert!(summary("common/ideas").tracked);
+    assert_eq!(summary("common/government_reforms").total, 0);
+    assert_eq!(summary("common/event_modifiers").total, 1);
+    assert!(summary("common/event_modifiers").tracked);
+    assert_eq!(summary("common/custom_ideas").total, 1);
+    assert!(!summary("common/custom_ideas").tracked);
+    for directory in [
+        "common/church_aspects",
+        "common/great_projects",
+        "common/ages",
+        "common/technologies",
+        "common/static_modifiers",
+    ] {
+        assert_eq!(summary(directory).total, 0, "{directory}");
+    }
+    assert_eq!(summary("common/policies").total, 1);
+    assert!(!summary("common/policies").tracked);
+    assert_eq!(report.counts.slot_source_references, 5);
+    assert_eq!(report.counts.slot_source_tracked, 3);
+    assert_eq!(report.counts.slot_source_untracked, 2);
+    let slot = |directory: &str, key: &str| {
+        report
+            .slot_sources
+            .iter()
+            .find(|record| record.directory == directory && record.key == key)
+            .unwrap()
+    };
+    assert_eq!(
+        slot("common/ideas", "free_policy").kind,
+        PolicySlotSourceKind::Free
+    );
+    assert_eq!(slot("common/ideas", "free_policy").power, None);
+    assert_eq!(slot("common/ideas", "free_policy").count, 1);
+    assert_eq!(
+        slot("common/ideas", "possible_adm_policy").kind,
+        PolicySlotSourceKind::Possible
+    );
+    assert_eq!(
+        slot("common/ideas", "possible_adm_policy").power,
+        Some(augustus_core::MonarchPowerKind::Adm)
+    );
+    assert_eq!(
+        slot("common/event_modifiers", "free_dip_policy").power,
+        Some(augustus_core::MonarchPowerKind::Dip)
+    );
+    assert!(slot("common/custom_ideas", "possible_policy").count == 1);
+    assert!(!slot("common/custom_ideas", "possible_policy").tracked);
+    assert!(report.slot_source_gaps.iter().any(|gap| {
+        gap.code == PolicySupportGapCode::MissingConsumer
+            && gap.id == "common/custom_ideas"
+            && gap.key.as_deref() == Some("possible_policy")
+    }));
+    assert!(report.slot_source_gaps.iter().any(|gap| {
+        gap.code == PolicySupportGapCode::MissingConsumer
+            && gap.id == "common/policies"
+            && gap.key.as_deref() == Some("free_policy")
+    }));
+    for (key, expected) in [
+        (
+            "possible_policy",
+            augustus_core::ModifierKey::PossiblePolicy,
+        ),
+        (
+            "possible_adm_policy",
+            augustus_core::ModifierKey::PossibleAdmPolicy,
+        ),
+        (
+            "possible_dip_policy",
+            augustus_core::ModifierKey::PossibleDipPolicy,
+        ),
+        (
+            "possible_mil_policy",
+            augustus_core::ModifierKey::PossibleMilPolicy,
+        ),
+        ("free_policy", augustus_core::ModifierKey::FreePolicy),
+        ("free_adm_policy", augustus_core::ModifierKey::FreeAdmPolicy),
+        ("free_dip_policy", augustus_core::ModifierKey::FreeDipPolicy),
+        ("free_mil_policy", augustus_core::ModifierKey::FreeMilPolicy),
+    ] {
+        assert_eq!(
+            super::event_modifiers::parse_modifier_key(key),
+            Some(expected),
+            "{key} joins the runtime modifier keys"
+        );
+        assert!(super::event_modifiers::parse_modifier_value(key, "1").is_some());
+    }
+
+    let event_references: Vec<_> = report
+        .references
+        .iter()
+        .filter(|reference| reference.kind == PolicyReferenceKind::EventActivePolicy)
+        .collect();
+    assert_eq!(event_references.len(), 3);
+    assert!(event_references.iter().all(|reference| {
+        reference.target == "wired_act"
+            && reference.resolved
+            && reference.supported
+            && reference.key.as_deref() == Some("has_active_policy")
+    }));
+    assert_eq!(
+        event_references
+            .iter()
+            .filter(|reference| reference.source == "test_event.1")
+            .count(),
+        2
+    );
+    assert!(
+        event_references
+            .iter()
+            .any(|reference| reference.source == "wired_trigger")
+    );
+    assert_eq!(report.counts.event_references, 3);
+    let wired = rules.definition("wired_act").unwrap();
+    assert_eq!(wired.support.status, PolicySupportStatus::Supported);
+    assert_eq!(wired.class, PolicyClass::FirstBatch);
+    assert!(wired.support.gaps.is_empty());
+    let slot_key = rules.definition("slot_key_act").unwrap();
+    assert_eq!(slot_key.class, PolicyClass::BeyondFirstBatch);
+    assert_eq!(slot_key.modifiers[0].key, "free_policy");
+    assert_eq!(slot_key.modifiers[0].target, Some(ModifierKey::FreePolicy));
+    assert_eq!(
+        slot_key.modifiers[0].value,
+        Some(ModifierValue::Flat(augustus_core::Money::ONE))
+    );
+    assert_eq!(
+        slot_key.modifiers[0].state,
+        PolicyModifierState::MissingConsumer
+    );
+    assert!(
+        slot_key
+            .support
+            .has_gap(PolicySupportGapCode::MissingConsumer, Some("free_policy"))
+    );
+    assert!(
+        report
+            .model_deferred
+            .contains(&"first_month_prepay".to_owned())
+    );
+}
+
+#[test]
+fn policy_world_opening_links_real_idea_rules_and_script_free_keeps_minimal_report() {
+    use augustus_core::{MonarchPowerKind, PolicyClass, PolicySupportGapCode, PolicySupportStatus};
+    let policy_files = [
+        (POLICY_DEFINES_PATCH_PATH, POLICY_DEFINES_PATCH),
+        (POLICY_IDEAS_PATH, POLICY_IDEAS),
+        (
+            "common/policies/00_adm.txt",
+            r#"
+first_batch_act = {
+    monarch_power = ADM
+    potential = { has_idea_group = trade_ideas has_idea_group = economic_ideas }
+    allow = { full_idea_group = trade_ideas full_idea_group = economic_ideas }
+    global_tax_modifier = 0.15
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+missing_group_act = {
+    monarch_power = DIP
+    potential = { has_idea_group = trade_ideas has_idea_group = triggered_ideas }
+    allow = { full_idea_group = trade_ideas full_idea_group = triggered_ideas }
+    trade_efficiency = 0.1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+always_act = {
+    monarch_power = MIL
+    potential = { always = yes }
+    allow = { always = yes }
+    discipline = 0.05
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+"#,
+        ),
+    ];
+    let (independent, _) = declaration_catalog(&policy_files, &[]);
+    let opening = opening(&policy_files, "1444.11.11");
+    let world_catalog = opening.state().script_catalog();
+    assert!(world_catalog.policy_report.idea_groups_linked);
+    assert!(world_catalog.policy_report.unresolved.is_empty());
+    assert_eq!(world_catalog.policy_report.class_counts.adm.p, 1);
+    assert_eq!(world_catalog.policy_report.class_counts.dip.g, 1);
+    assert_eq!(world_catalog.policy_report.class_counts.mil.p, 1);
+    let first = world_catalog
+        .policy_rules
+        .definition("first_batch_act")
+        .unwrap();
+    assert_eq!(first.class, PolicyClass::FirstBatch);
+    assert_eq!(first.support.status, PolicySupportStatus::Supported);
+    assert!(first.support.gaps.is_empty());
+    let missing = world_catalog
+        .policy_rules
+        .definition("missing_group_act")
+        .unwrap();
+    assert_eq!(missing.class, PolicyClass::MissingIdeaGroup);
+    assert_eq!(missing.support.status, PolicySupportStatus::Blocked);
+    assert!(missing.support.has_gap(
+        PolicySupportGapCode::MissingReference,
+        Some("triggered_ideas")
+    ));
+    assert!(
+        world_catalog
+            .policy_report
+            .references
+            .iter()
+            .any(|reference| {
+                reference.kind == augustus_core::PolicyReferenceKind::IdeaGate
+                    && reference.target == "triggered_ideas"
+                    && !reference.resolved
+                    && !reference.supported
+            })
+    );
+    let always = world_catalog.policy_rules.definition("always_act").unwrap();
+    assert_eq!(always.power, MonarchPowerKind::Mil);
+    assert_eq!(always.class, PolicyClass::FirstBatch);
+
+    let independent_first = independent
+        .policy_rules
+        .definition("first_batch_act")
+        .unwrap();
+    assert!(!independent.policy_report.idea_groups_linked);
+    assert_eq!(independent_first.class, PolicyClass::Unresolved);
+    assert_eq!(
+        independent_first.support.status,
+        PolicySupportStatus::Deferred
+    );
+    assert_eq!(
+        independent_first.potential, first.potential,
+        "both entries share the same compiled declaration semantics"
+    );
+    assert_eq!(independent_first.allow, first.allow);
+    assert_eq!(independent_first.modifiers, first.modifiers);
+    assert_eq!(independent_first.effect, first.effect);
+    assert_eq!(independent_first.removed_effect, first.removed_effect);
+    assert_eq!(independent_first.power, first.power);
+    assert_eq!(
+        independent.policy_report.unresolved,
+        vec!["first_batch_act".to_owned(), "missing_group_act".to_owned()]
+    );
+
+    let (stack, _overlay) = policy_stack(&policy_files);
+    let (minimal, _) = crate::world::OpeningWorld::load_requested_with_scripts(
+        &stack,
+        Some("1444.11.11"),
+        None,
+        None,
+        false,
+    )
+    .unwrap();
+    let minimal_catalog = minimal.state().script_catalog();
+    assert!(minimal_catalog.policy_report.catalog_incomplete);
+    assert!(!minimal_catalog.policy_report.idea_groups_linked);
+    let minimal_first = minimal_catalog
+        .policy_rules
+        .definition("first_batch_act")
+        .unwrap();
+    assert_eq!(minimal_first.class, PolicyClass::Unresolved);
+    assert_eq!(minimal_first.support.status, PolicySupportStatus::Deferred);
+    assert!(minimal_first.support.has_gap(
+        PolicySupportGapCode::UnresolvedReference,
+        Some("trade_ideas")
+    ));
+    assert_eq!(
+        minimal_catalog.policy_rules.params.total_limit,
+        Some(5),
+        "static parameters still compile in minimal assembly"
+    );
+}
+
+const POLICY_CANONICAL_DECLARATIONS: &str = r#"
+proto_act = {
+    monarch_power = ADM
+    potential = {
+        has_idea_group = trade_ideas
+        has_idea_group = economic_ideas
+    }
+    allow = {
+        full_idea_group = trade_ideas
+        full_idea_group = economic_ideas
+    }
+    global_tax_modifier = 0.1
+    global_autonomy = -0.05
+    effect = {}
+    removed_effect = {}
+    ai_will_do = {
+        factor = 1
+        modifier = {
+            factor = 0.5
+            NOT = { tax_income_percentage = 0.25 }
+        }
+    }
+}
+gap_act = {
+    monarch_power = DIP
+    potential = { always = yes }
+    allow = { always = yes }
+    stability_cost_modifier = -0.1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+"#;
+
+const POLICY_CANONICAL_RENAMED: &str = r#"
+# comments, file names and layer positions do not enter policy semantics
+proto_act = {
+    monarch_power = ADM
+    potential = {
+        has_idea_group = trade_ideas
+        has_idea_group = economic_ideas
+    }
+    allow = {
+        full_idea_group = trade_ideas
+        full_idea_group = economic_ideas
+    }
+    global_autonomy = -0.05
+    global_tax_modifier = 0.1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = {
+        factor = 9
+        modifier = {
+            factor = 0.25
+            NOT = { tax_income_percentage = 0.25 }
+        }
+        mystery_ai_field = yes
+    }
+}
+gap_act = {
+    monarch_power = DIP
+    potential = { always = yes }
+    allow = { always = yes }
+    stability_cost_modifier = -0.1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+"#;
+
+#[test]
+fn policy_semantics_fingerprint_ignores_paths_diagnostics_ai_and_slot_sources_and_tracks_rules() {
+    use augustus_core::{
+        ModifierValue, PolicyClass, PolicyDisabledDef, PolicySupport, PolicySupportGap,
+        PolicySupportGapCode, PolicySupportStatus,
+        lockstep::content_fingerprint,
+        script::{EffectStmt, TriggerExpr},
+    };
+    let files = [
+        (POLICY_DEFINES_PATCH_PATH, POLICY_DEFINES_PATCH),
+        ("common/policies/00_test.txt", POLICY_CANONICAL_DECLARATIONS),
+    ];
+    let (base_catalog, _) = declaration_catalog(&files, &[]);
+    let base_world = opening(&[], "1444.11.11")
+        .into_world()
+        .with_script_catalog(base_catalog.clone());
+    let baseline = content_fingerprint(&base_world).unwrap();
+    let changed_content = |catalog: augustus_core::script::ScriptCatalog| {
+        let world = base_world.clone().with_script_catalog(catalog);
+        baseline.diff_domains(&content_fingerprint(&world).unwrap())
+    };
+
+    let mut report_only = base_catalog.clone();
+    report_only.policy_report.counts.declarations = 999;
+    report_only.policy_report.gaps.push(PolicySupportGap::new(
+        PolicySupportGapCode::SpecialVariant,
+        "proto_act",
+        "changed/report/path.txt",
+        Some("report_only"),
+    ));
+    report_only.policy_report.references.clear();
+    report_only
+        .policy_report
+        .model_deferred
+        .push("changed_model".into());
+    for gap in &mut report_only
+        .policy_rules
+        .definitions
+        .get_mut("proto_act")
+        .unwrap()
+        .support
+        .gaps
+    {
+        gap.path = "changed/source/path.txt".into();
+        gap.detail = Some("changed diagnostic text".into());
+    }
+    assert_eq!(changed_content(report_only), Vec::<String>::new());
+
+    let renamed_defines = POLICY_DEFINES_PATCH.to_owned();
+    let renamed_files = [
+        (
+            "common/defines/99_renamed_policy.lua",
+            renamed_defines.as_str(),
+        ),
+        (
+            "common/ideas/00_slot_probe.txt",
+            "slot_probe_ideas = { category = ADM free_policy = 1 }",
+        ),
+        ("common/policies/zz_renamed.txt", POLICY_CANONICAL_RENAMED),
+    ];
+    let (renamed, _) = declaration_catalog(&renamed_files, &[]);
+    assert_eq!(changed_content(renamed), Vec::<String>::new());
+
+    let changed_defines =
+        POLICY_DEFINES_PATCH.replace("MAX_ACTIVE_POLICIES = 5", "MAX_ACTIVE_POLICIES = 6");
+    let changed_param_files = [
+        (POLICY_DEFINES_PATCH_PATH, changed_defines.as_str()),
+        ("common/policies/00_test.txt", POLICY_CANONICAL_DECLARATIONS),
+    ];
+    let (params_changed, _) = declaration_catalog(&changed_param_files, &[]);
+    assert_eq!(changed_content(params_changed), ["policy_rules"]);
+
+    let mut params = base_catalog.clone();
+    params.policy_rules.params.total_limit = Some(6);
+    assert_eq!(changed_content(params), ["policy_rules"]);
+
+    let mut potential = base_catalog.clone();
+    potential
+        .policy_rules
+        .definitions
+        .get_mut("proto_act")
+        .unwrap()
+        .potential = TriggerExpr::Always(false);
+    assert_eq!(changed_content(potential), ["policy_rules"]);
+
+    let mut allow = base_catalog.clone();
+    allow
+        .policy_rules
+        .definitions
+        .get_mut("proto_act")
+        .unwrap()
+        .allow = TriggerExpr::Always(true);
+    assert_eq!(changed_content(allow), ["policy_rules"]);
+
+    let mut modifier = base_catalog.clone();
+    let def = modifier
+        .policy_rules
+        .definitions
+        .get_mut("proto_act")
+        .unwrap();
+    def.modifiers
+        .iter_mut()
+        .find(|modifier| modifier.key == "global_tax_modifier")
+        .unwrap()
+        .value = Some(ModifierValue::Permille(200));
+    assert_eq!(changed_content(modifier), ["policy_rules"]);
+
+    let mut effect = base_catalog.clone();
+    effect
+        .policy_rules
+        .definitions
+        .get_mut("proto_act")
+        .unwrap()
+        .effect
+        .push(EffectStmt::AddStability(1));
+    assert_eq!(changed_content(effect), ["policy_rules"]);
+
+    let mut support_status = base_catalog.clone();
+    support_status
+        .policy_rules
+        .definitions
+        .get_mut("proto_act")
+        .unwrap()
+        .support
+        .status = PolicySupportStatus::Blocked;
+    assert_eq!(changed_content(support_status), ["policy_rules"]);
+
+    let mut support_gap = base_catalog.clone();
+    support_gap
+        .policy_rules
+        .definitions
+        .get_mut("proto_act")
+        .unwrap()
+        .support
+        .gaps
+        .push(PolicySupportGap::new(
+            PolicySupportGapCode::SpecialVariant,
+            "proto_act",
+            "common/policies/00_test.txt",
+            Some("changed_gap"),
+        ));
+    assert_eq!(changed_content(support_gap), ["policy_rules"]);
+
+    let mut class = base_catalog.clone();
+    class
+        .policy_rules
+        .definitions
+        .get_mut("proto_act")
+        .unwrap()
+        .class = PolicyClass::FirstBatch;
+    assert_eq!(changed_content(class), ["policy_rules"]);
+
+    let mut disabled = base_catalog.clone();
+    disabled.policy_rules.disabled.insert(
+        "proto_act".into(),
+        PolicyDisabledDef {
+            id: "proto_act".into(),
+            power: None,
+            missing_fields: ["monarch_power".to_owned()].into_iter().collect(),
+            support: PolicySupport::new(),
+        },
+    );
+    assert_eq!(changed_content(disabled), ["policy_rules"]);
+
+    let mut resolved = base_catalog.clone();
+    let mut rules = std::mem::take(&mut resolved.policy_rules);
+    let mut report = std::mem::take(&mut resolved.policy_report);
+    let idea_rules = policy_idea_rules(&["trade_ideas", "economic_ideas"]);
+    super::policies::link(&mut rules, &mut report, Some(&resolved), Some(&idea_rules));
+    resolved.policy_rules = rules;
+    resolved.policy_report = report;
+    assert_eq!(changed_content(resolved), ["policy_rules"]);
+}
+
+#[test]
+fn policy_ai_weights_report_structure_and_unknown_words_without_blocking_support() {
+    use augustus_core::{
+        PolicyClass, PolicySupportGapCode, PolicySupportStatus, script::TriggerExpr,
+    };
+    let files = [
+        (POLICY_DEFINES_PATCH_PATH, POLICY_DEFINES_PATCH),
+        (
+            "common/policies/00_adm.txt",
+            r#"
+ai_only_act = {
+    monarch_power = ADM
+    potential = { always = yes }
+    allow = { always = yes }
+    global_tax_modifier = 0.1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = {
+        factor = 1
+        mystery_ai = yes
+        modifier = {
+            factor = 0.5
+            NOT = { tax_income_percentage = 0.25 }
+        }
+        modifier = {
+            tax_income_percentage = 0.5
+        }
+    }
+}
+ai_scalar_act = {
+    monarch_power = ADM
+    potential = { always = yes }
+    allow = { always = yes }
+    global_tax_modifier = 0.1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = yes
+}
+ai_missing_act = {
+    monarch_power = ADM
+    potential = { always = yes }
+    allow = { always = yes }
+    global_tax_modifier = 0.1
+    effect = {}
+    removed_effect = {}
+}
+"#,
+        ),
+    ];
+    let (catalog, diagnostics) = declaration_catalog(&files, &[]);
+    let rules = &catalog.policy_rules;
+    let report = &catalog.policy_report;
+    let ai_only = rules.definition("ai_only_act").unwrap();
+    assert_eq!(ai_only.class, PolicyClass::FirstBatch);
+    assert_eq!(ai_only.support.status, PolicySupportStatus::Supported);
+    assert!(ai_only.support.gaps.is_empty());
+    assert!(ai_only.potential == TriggerExpr::Always(true));
+    let ai_scalar = rules.definition("ai_scalar_act").unwrap();
+    assert_eq!(ai_scalar.support.status, PolicySupportStatus::Supported);
+    assert!(ai_scalar.support.gaps.is_empty());
+    let ai_missing = rules.disabled_definition("ai_missing_act").unwrap();
+    assert!(ai_missing.missing_fields.contains("ai_will_do"));
+    assert!(
+        ai_missing
+            .support
+            .has_gap(PolicySupportGapCode::MissingParameter, Some("ai_will_do"))
+    );
+    assert_eq!(report.counts.ai_blocks, 2);
+    assert_eq!(report.counts.ai_modifiers, 2);
+    assert_eq!(report.counts.ai_gaps, report.ai_gaps.len());
+    assert!(report.ai_gaps.iter().any(|gap| {
+        gap.code == PolicySupportGapCode::UnsupportedTrigger
+            && gap.key.as_deref() == Some("tax_income_percentage")
+    }));
+    assert!(report.ai_gaps.iter().any(|gap| {
+        gap.code == PolicySupportGapCode::SpecialVariant && gap.key.as_deref() == Some("mystery_ai")
+    }));
+    assert!(report.ai_gaps.iter().any(|gap| {
+        gap.code == PolicySupportGapCode::InvalidParameter
+            && gap.key.as_deref() == Some("ai_will_do")
+    }));
+    assert!(
+        report
+            .ai_gaps
+            .iter()
+            .any(|gap| gap.code == PolicySupportGapCode::InvalidParameter)
+    );
+    assert!(!diagnostics.iter().any(|diagnostic| {
+        let path = match diagnostic {
+            ScriptDiagnostic::UnknownStatement { path, .. }
+            | ScriptDiagnostic::InvalidValue { path, .. }
+            | ScriptDiagnostic::File { path, .. }
+            | ScriptDiagnostic::UnsupportedParameterizedMacro { path, .. }
+            | ScriptDiagnostic::MacroCycleOrDepthExceeded { path, .. }
+            | ScriptDiagnostic::DepthExceeded { path, .. } => path,
+        };
+        path.to_string_lossy().replace('\\', "/") == "common/policies/00_adm.txt"
+    }));
+}
+
+#[test]
+fn policy_scope_dlc_and_unverified_gate_categories_stay_distinct() {
+    use augustus_core::{
+        PolicyClass, PolicySupportGapCode, PolicySupportStatus, script::TriggerExpr,
+    };
+    let policy = r#"
+scope_gate_act = {
+    monarch_power = ADM
+    potential = { any_owned_province = { is_city = yes } }
+    allow = { always = yes }
+    global_tax_modifier = 0.1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+unverified_gate_act = {
+    monarch_power = ADM
+    potential = { government = monarchy }
+    allow = { always = yes }
+    global_tax_modifier = 0.1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+dlc_gate_act = {
+    monarch_power = ADM
+    potential = { has_dlc = Emperor }
+    allow = { always = yes }
+    global_tax_modifier = 0.1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+"#;
+    let files = [
+        (POLICY_DEFINES_PATCH_PATH, POLICY_DEFINES_PATCH),
+        ("common/policies/00_adm.txt", policy),
+    ];
+    let (without_dlc, _) = declaration_catalog(&files, &[]);
+    let report = &without_dlc.policy_report;
+    let rules = &without_dlc.policy_rules;
+    let scope = rules.definition("scope_gate_act").unwrap();
+    assert_eq!(scope.class, PolicyClass::BeyondFirstBatch);
+    assert_eq!(scope.support.status, PolicySupportStatus::Blocked);
+    assert!(
+        scope
+            .support
+            .has_gap(PolicySupportGapCode::UnsupportedScope, Some("potential"))
+    );
+    assert_eq!(
+        scope.evaluate_potential(&augustus_core::PolicyGateFacts::default()),
+        augustus_core::script::TriBool::Unknown
+    );
+    let unverified = rules.definition("unverified_gate_act").unwrap();
+    assert_eq!(unverified.class, PolicyClass::BeyondFirstBatch);
+    assert_eq!(unverified.support.status, PolicySupportStatus::Blocked);
+    assert!(
+        unverified
+            .support
+            .has_gap(PolicySupportGapCode::UnverifiedModel, Some("potential"))
+    );
+    assert_eq!(
+        unverified.evaluate_potential(&augustus_core::PolicyGateFacts::default()),
+        augustus_core::script::TriBool::Unknown
+    );
+    let dlc_blocked = rules.definition("dlc_gate_act").unwrap();
+    assert_eq!(dlc_blocked.class, PolicyClass::BeyondFirstBatch);
+    assert_eq!(dlc_blocked.support.status, PolicySupportStatus::Blocked);
+    assert!(
+        dlc_blocked
+            .support
+            .has_gap(PolicySupportGapCode::UnverifiedModel, Some("potential"))
+    );
+    assert_eq!(
+        dlc_blocked.evaluate_potential(&augustus_core::PolicyGateFacts::default()),
+        augustus_core::script::TriBool::Unknown
+    );
+    assert_eq!(
+        dlc_blocked.evaluate_potential(&augustus_core::PolicyGateFacts {
+            enabled_dlcs: ["Emperor".to_owned()].into_iter().collect(),
+            ..Default::default()
+        }),
+        augustus_core::script::TriBool::True
+    );
+    assert_eq!(report.counts.declarations, 3);
+
+    let (with_dlc, _) = declaration_catalog(&files, &["Emperor"]);
+    let dlc_allowed = with_dlc.policy_rules.definition("dlc_gate_act").unwrap();
+    assert_eq!(dlc_allowed.class, PolicyClass::FirstBatch);
+    assert_eq!(dlc_allowed.support.status, PolicySupportStatus::Supported);
+    assert!(dlc_allowed.support.gaps.is_empty());
+    assert_eq!(dlc_allowed.potential, TriggerExpr::HasDlc("Emperor".into()));
+    assert_eq!(
+        dlc_allowed.evaluate_potential(&augustus_core::PolicyGateFacts {
+            enabled_dlcs: ["Emperor".to_owned()].into_iter().collect(),
+            ..Default::default()
+        }),
+        augustus_core::script::TriBool::True
+    );
+}
+
+fn policy_idea_rules_from_stack(stack: &ContentStack) -> augustus_core::IdeaRules {
+    use crate::encoding::Eu4Tape;
+    use augustus_core::{Idea, IdeaGroup, IdeaRules, MonarchPowerKind};
+    use jomini::text::Operator;
+    let mut rules = IdeaRules::default();
+    for file in crate::content::ordered_files(stack, "common/ideas", "txt", false) {
+        let Ok(file) = file else {
+            continue;
+        };
+        let Ok(tape) = super::parse(&file) else {
+            continue;
+        };
+        let Ok(fields) = super::compiler::Field::read(tape.eu4_reader(), 0) else {
+            continue;
+        };
+        for field in fields {
+            if field.op != Operator::Equal || field.value.is_some() || field.non_object {
+                continue;
+            }
+            let category = field
+                .fields
+                .iter()
+                .find(|child| child.key == "category")
+                .and_then(|child| child.value.as_deref())
+                .map(str::trim);
+            let Some(branch) = (match category {
+                Some("ADM") => Some(MonarchPowerKind::Adm),
+                Some("DIP") => Some(MonarchPowerKind::Dip),
+                Some("MIL") => Some(MonarchPowerKind::Mil),
+                _ => None,
+            }) else {
+                continue;
+            };
+            let free = field
+                .fields
+                .iter()
+                .any(|child| child.key == "free" && child.value.as_deref() == Some("yes"));
+            if free || field.fields.iter().any(|child| child.key == "trigger") {
+                continue;
+            }
+            let has_idea = field.fields.iter().any(|child| {
+                !matches!(
+                    child.key.as_str(),
+                    "start" | "bonus" | "trigger" | "ai_will_do" | "free" | "category"
+                ) && child.value.is_none()
+                    && !child.non_object
+            });
+            if !has_idea {
+                continue;
+            }
+            rules.groups.insert(
+                field.key.clone(),
+                IdeaGroup {
+                    branch,
+                    ideas: vec![Idea::default()],
+                    bonus: Idea::default(),
+                },
+            );
+        }
+    }
+    rules
+}
+
+#[test]
+#[ignore = "requires local EU4 1.37.5 runtime"]
+fn real_eu4_policy_declarations_and_idea_classification() {
+    use augustus_core::{
+        ModifierKey, ModifierValue, MonarchPowerKind, PolicyClass, PolicyModifierState,
+        PolicyParamField, PolicyParamState, PolicyReferenceKind, PolicySupportGapCode,
+        PolicySupportStatus, script::TriggerExpr,
+    };
+    let root = std::env::var_os("EU4_GAME_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"D:\Home\EU4\eu4-runtime"));
+    assert!(
+        root.join("common/policies").is_dir(),
+        "missing EU4 runtime at {}",
+        root.display()
+    );
+    let stack = ContentStack::single_base(&root);
+    let (mut catalog, diagnostics) = crate::compile_script_catalog(&stack);
+    let rules = &catalog.policy_rules;
+    let report = &catalog.policy_report;
+    let mut out = String::new();
+    use std::fmt::Write as _;
+
+    assert_eq!(report.params.len(), 6);
+    for (field, value) in [
+        (PolicyParamField::PossiblePerKind, 3),
+        (PolicyParamField::FreePerKind, 1),
+        (PolicyParamField::AlternativeFree, 1),
+        (PolicyParamField::TotalLimit, 5),
+        (PolicyParamField::MonthlyCost, 1),
+        (PolicyParamField::MinimumYears, 10),
+    ] {
+        let record = report
+            .params
+            .iter()
+            .find(|record| record.field == field)
+            .unwrap();
+        assert_eq!(record.state, PolicyParamState::Present);
+        assert_eq!(record.value, Some(value));
+        assert_eq!(rules.params.value(field), Some(value));
+    }
+    assert_eq!(report.counts.declarations, 203);
+    assert_eq!(report.counts.unique_ids, 203);
+    assert_eq!(report.counts.definitions, 203);
+    assert_eq!(report.counts.disabled, 0);
+    assert_eq!(report.counts.overrides, 0);
+    assert!(!diagnostics.iter().any(|diagnostic| {
+        let path = match diagnostic {
+            ScriptDiagnostic::UnknownStatement { path, .. }
+            | ScriptDiagnostic::InvalidValue { path, .. }
+            | ScriptDiagnostic::File { path, .. }
+            | ScriptDiagnostic::UnsupportedParameterizedMacro { path, .. }
+            | ScriptDiagnostic::MacroCycleOrDepthExceeded { path, .. }
+            | ScriptDiagnostic::DepthExceeded { path, .. } => path,
+        };
+        path.to_string_lossy()
+            .replace('\\', "/")
+            .starts_with("common/policies/")
+    }));
+    assert_eq!(report.counts.empty_effect_hooks, 200);
+    assert_eq!(report.counts.empty_removed_effect_hooks, 200);
+    assert_eq!(report.counts.missing_effect_hooks, 3);
+    assert_eq!(report.counts.missing_removed_effect_hooks, 3);
+    let missing_hooks: BTreeSet<_> = rules
+        .definitions
+        .iter()
+        .filter(|(_, def)| !def.effect_declared || !def.removed_effect_declared)
+        .map(|(id, _)| id.as_str())
+        .collect();
+    assert_eq!(
+        missing_hooks,
+        [
+            "indigenous_development_act",
+            "mercenary_registration_act",
+            "native_emissaries_act",
+        ]
+        .into_iter()
+        .collect()
+    );
+    for id in &missing_hooks {
+        let def = rules.definition(id).unwrap();
+        assert!(!def.effect_declared && !def.removed_effect_declared);
+    }
+    assert_eq!(report.counts.modifier_entries, 387);
+    assert_eq!(report.counts.mapped_modifiers, 210);
+    assert_eq!(report.counts.unmapped_modifiers, 177);
+    assert_eq!(report.counts.distinct_unmapped_modifier_keys, 116);
+    assert_eq!(report.counts.has_idea_group_references, 406);
+    assert_eq!(report.counts.full_idea_group_references, 406);
+    assert_eq!(report.counts.unresolved_gate_references, 812);
+    assert_eq!(report.counts.missing_gate_references, 0);
+    assert_eq!(report.counts.event_references, 5);
+    assert_eq!(report.references.len(), 817);
+    let unmapped_occurrences = rules
+        .definitions
+        .values()
+        .flat_map(|def| def.modifiers.iter())
+        .filter(|modifier| modifier.state == PolicyModifierState::UnmappedKey)
+        .count();
+    let unmapped_keys: BTreeSet<&str> = rules
+        .definitions
+        .values()
+        .flat_map(|def| def.modifiers.iter())
+        .filter(|modifier| modifier.state == PolicyModifierState::UnmappedKey)
+        .map(|modifier| modifier.key.as_str())
+        .collect();
+    assert_eq!(unmapped_occurrences, 177);
+    assert_eq!(unmapped_keys.len(), 116);
+    let first_batch_modifiers: BTreeSet<ModifierKey> = rules
+        .definitions
+        .values()
+        .flat_map(|def| def.modifiers.iter())
+        .filter(|modifier| modifier.state == PolicyModifierState::Consumed)
+        .filter_map(|modifier| modifier.target)
+        .collect();
+    assert_eq!(
+        first_batch_modifiers,
+        [
+            ModifierKey::GlobalTaxModifier,
+            ModifierKey::GlobalAutonomy,
+            ModifierKey::ProductionEfficiency,
+            ModifierKey::TradeEfficiency,
+            ModifierKey::GoodsProducedModifier,
+            ModifierKey::ArtilleryPower,
+            ModifierKey::InfantryPower,
+            ModifierKey::Discipline,
+        ]
+        .into_iter()
+        .collect()
+    );
+    for (directory, tracked, files, total) in [
+        ("common/ideas", true, 3, 18),
+        ("common/government_reforms", true, 5, 17),
+        ("common/event_modifiers", true, 2, 13),
+        ("common/custom_ideas", false, 4, 8),
+        ("common/church_aspects", false, 1, 1),
+        ("common/great_projects", false, 1, 1),
+        ("common/ages", false, 0, 0),
+        ("common/technologies", false, 0, 0),
+        ("common/static_modifiers", false, 0, 0),
+        ("common/policies", false, 0, 0),
+    ] {
+        let summary = report
+            .slot_source_directories
+            .iter()
+            .find(|summary| summary.directory == directory)
+            .unwrap();
+        assert_eq!(summary.tracked, tracked, "{directory}");
+        assert_eq!(summary.files, files, "{directory}");
+        assert_eq!(summary.total, total, "{directory}");
+    }
+    assert_eq!(report.counts.slot_source_references, 58);
+    assert_eq!(report.counts.slot_source_tracked, 48);
+    assert_eq!(report.counts.slot_source_untracked, 10);
+    assert_eq!(report.slot_source_gaps.len(), 10);
+    let slot_count = |directory: &str, key: &str| -> usize {
+        report
+            .slot_sources
+            .iter()
+            .filter(|record| record.directory == directory && record.key == key)
+            .map(|record| record.count)
+            .sum()
+    };
+    for (directory, key, count) in [
+        ("common/ideas", "possible_policy", 5),
+        ("common/ideas", "possible_adm_policy", 0),
+        ("common/ideas", "possible_dip_policy", 2),
+        ("common/ideas", "possible_mil_policy", 2),
+        ("common/ideas", "free_policy", 2),
+        ("common/ideas", "free_adm_policy", 3),
+        ("common/ideas", "free_dip_policy", 1),
+        ("common/ideas", "free_mil_policy", 3),
+        ("common/government_reforms", "possible_policy", 2),
+        ("common/government_reforms", "possible_adm_policy", 1),
+        ("common/government_reforms", "possible_dip_policy", 2),
+        ("common/government_reforms", "possible_mil_policy", 1),
+        ("common/government_reforms", "free_policy", 7),
+        ("common/government_reforms", "free_adm_policy", 2),
+        ("common/government_reforms", "free_dip_policy", 2),
+        ("common/government_reforms", "free_mil_policy", 0),
+        ("common/event_modifiers", "possible_policy", 1),
+        ("common/event_modifiers", "free_policy", 2),
+        ("common/event_modifiers", "free_adm_policy", 4),
+        ("common/event_modifiers", "free_dip_policy", 4),
+        ("common/event_modifiers", "free_mil_policy", 2),
+        ("common/custom_ideas", "possible_policy", 1),
+        ("common/church_aspects", "free_adm_policy", 1),
+        ("common/great_projects", "free_mil_policy", 1),
+    ] {
+        assert_eq!(slot_count(directory, key), count, "{directory}/{key}");
+    }
+    assert!(
+        report
+            .cross_domain_duplicate_ids
+            .contains("the_witchcraft_act")
+    );
+    let witchcraft = rules.definition("the_witchcraft_act").unwrap();
+    assert_eq!(witchcraft.power, MonarchPowerKind::Adm);
+    let witchcraft_keys: BTreeSet<&str> = witchcraft
+        .modifiers
+        .iter()
+        .map(|modifier| modifier.key.as_str())
+        .collect();
+    assert_eq!(
+        witchcraft_keys,
+        ["global_unrest", "global_missionary_strength"]
+            .into_iter()
+            .collect()
+    );
+
+    const PROTOTYPES: [&str; 7] = [
+        "the_dissolution_act",
+        "the_statute_of_monopolies",
+        "cloth_quality_edict",
+        "production_quota_act",
+        "horse_artillery",
+        "modern_firearm_techniques",
+        "weapon_quality_standards",
+    ];
+    assert!(!report.idea_groups_linked);
+    assert_eq!(report.unresolved.len(), 203);
+    assert_eq!(report.class_counts.adm.unresolved, 67);
+    assert_eq!(report.class_counts.dip.unresolved, 71);
+    assert_eq!(report.class_counts.mil.unresolved, 65);
+    for id in PROTOTYPES {
+        let def = rules.definition(id).unwrap();
+        assert_eq!(def.class, PolicyClass::Unresolved);
+        assert_eq!(def.support.status, PolicySupportStatus::Deferred);
+        assert!(
+            def.support
+                .has_code(PolicySupportGapCode::UnresolvedReference)
+        );
+    }
+    let coop_initial = rules.definition("diplomatic_cooperation_act").unwrap();
+    assert_eq!(coop_initial.power, MonarchPowerKind::Dip);
+    assert_eq!(
+        report.effective_sources["diplomatic_cooperation_act"].path,
+        "common/policies/00_adm.txt"
+    );
+    let mandatory_initial = rules.definition("mandatory_service").unwrap();
+    assert_eq!(mandatory_initial.power, MonarchPowerKind::Dip);
+    assert_eq!(
+        report.effective_sources["mandatory_service"].path,
+        "common/policies/00_dip.txt"
+    );
+    let event_refs: Vec<_> = report
+        .references
+        .iter()
+        .filter(|reference| reference.kind == PolicyReferenceKind::EventActivePolicy)
+        .collect();
+    assert_eq!(event_refs.len(), 5);
+    assert!(event_refs.iter().all(|reference| {
+        reference.target == "mandatory_service"
+            && reference.resolved
+            && !reference.supported
+            && reference.key.as_deref() == Some("has_active_policy")
+    }));
+    assert_eq!(
+        event_refs
+            .iter()
+            .filter(|reference| reference.path == "events/PirateEvents.txt")
+            .count(),
+        3
+    );
+    assert_eq!(
+        event_refs
+            .iter()
+            .filter(|reference| reference.path == "events/MercenaryEvents.txt")
+            .count(),
+        1
+    );
+    let initial_event_reference_count = event_refs.len();
+    assert_eq!(
+        event_refs
+            .iter()
+            .filter(|reference| {
+                reference.path == "common/scripted_triggers/00_scripted_triggers.txt"
+            })
+            .count(),
+        1
+    );
+    assert_eq!(
+        augustus_core::evaluate_policy_gate(
+            &TriggerExpr::Not(Box::new(TriggerExpr::Unsupported)),
+            &augustus_core::PolicyGateFacts::default(),
+        ),
+        augustus_core::script::TriBool::Unknown
+    );
+
+    let idea_rules = policy_idea_rules_from_stack(&stack);
+    assert_eq!(idea_rules.groups.len(), 18);
+    for group in [
+        "economic_ideas",
+        "trade_ideas",
+        "quality_ideas",
+        "quantity_ideas",
+        "diplomatic_ideas",
+        "offensive_ideas",
+        "innovativeness_ideas",
+    ] {
+        assert!(idea_rules.groups.contains_key(group), "{group}");
+    }
+    for skipped in [
+        "aristocracy_ideas",
+        "plutocracy_ideas",
+        "horde_gov_ideas",
+        "theocracy_gov_ideas",
+        "indigenous_ideas",
+        "maritime_ideas",
+        "naval_ideas",
+    ] {
+        assert!(!idea_rules.groups.contains_key(skipped), "{skipped}");
+    }
+    let before_definitions = catalog.policy_rules.definitions.clone();
+    let mut linked_rules = std::mem::take(&mut catalog.policy_rules);
+    let mut linked_report = std::mem::take(&mut catalog.policy_report);
+    super::policies::link(
+        &mut linked_rules,
+        &mut linked_report,
+        Some(&catalog),
+        Some(&idea_rules),
+    );
+    catalog.policy_rules = linked_rules;
+    catalog.policy_report = linked_report;
+    let rules = &catalog.policy_rules;
+    let report = &catalog.policy_report;
+    assert!(report.idea_groups_linked);
+    assert!(report.unresolved.is_empty());
+    assert!(report.unresolved_groups.is_empty());
+    assert_eq!(report.counts.unresolved_gate_references, 0);
+    for (id, before) in &before_definitions {
+        let after = rules.definition(id).unwrap();
+        assert_eq!(before.power, after.power, "{id}");
+        assert_eq!(before.potential, after.potential, "{id}");
+        assert_eq!(before.allow, after.allow, "{id}");
+        assert_eq!(before.modifiers, after.modifiers, "{id}");
+        assert_eq!(before.effect, after.effect, "{id}");
+        assert_eq!(before.removed_effect, after.removed_effect, "{id}");
+        assert_eq!(before.effect_declared, after.effect_declared, "{id}");
+        assert_eq!(
+            before.removed_effect_declared, after.removed_effect_declared,
+            "{id}"
+        );
+    }
+    assert_eq!(report.class_counts.adm.g, 33);
+    assert_eq!(report.class_counts.adm.u, 20);
+    assert_eq!(report.class_counts.adm.c, 12);
+    assert_eq!(report.class_counts.adm.p, 2);
+    assert_eq!(report.class_counts.adm.total(), 67);
+    assert_eq!(report.class_counts.dip.g, 35);
+    assert_eq!(report.class_counts.dip.u, 17);
+    assert_eq!(report.class_counts.dip.c, 17);
+    assert_eq!(report.class_counts.dip.p, 2);
+    assert_eq!(report.class_counts.dip.total(), 71);
+    assert_eq!(report.class_counts.mil.g, 28);
+    assert_eq!(report.class_counts.mil.u, 28);
+    assert_eq!(report.class_counts.mil.c, 6);
+    assert_eq!(report.class_counts.mil.p, 3);
+    assert_eq!(report.class_counts.mil.total(), 65);
+    let first_batch: BTreeSet<&str> = rules
+        .definitions
+        .values()
+        .filter(|def| def.class == PolicyClass::FirstBatch)
+        .map(|def| def.id.as_str())
+        .collect();
+    assert_eq!(first_batch, PROTOTYPES.into_iter().collect());
+    for id in PROTOTYPES {
+        let def = rules.definition(id).unwrap();
+        assert_eq!(def.class, PolicyClass::FirstBatch, "{id}");
+        assert_eq!(def.support.status, PolicySupportStatus::Supported, "{id}");
+        assert!(def.support.gaps.is_empty(), "{id}: {:?}", def.support.gaps);
+        assert!(def.modifiers.iter().all(|modifier| {
+            modifier.state == PolicyModifierState::Consumed
+                && modifier.consumer().is_some()
+                && modifier.value.is_some()
+        }));
+    }
+    let coop = rules.definition("diplomatic_cooperation_act").unwrap();
+    assert_eq!(coop.power, MonarchPowerKind::Dip);
+    assert_eq!(coop.class, PolicyClass::UnmappedModifier);
+    assert_eq!(coop.support.status, PolicySupportStatus::Blocked);
+    assert!(coop.support.has_gap(
+        PolicySupportGapCode::UnsupportedModifier,
+        Some("advisor_cost")
+    ));
+    assert!(coop.support.has_gap(
+        PolicySupportGapCode::MissingConsumer,
+        Some("diplomatic_reputation")
+    ));
+    let mandatory = rules.definition("mandatory_service").unwrap();
+    assert_eq!(mandatory.power, MonarchPowerKind::Dip);
+    assert_eq!(mandatory.class, PolicyClass::MissingIdeaGroup);
+    assert_eq!(mandatory.support.status, PolicySupportStatus::Blocked);
+    assert!(mandatory.support.has_gap(
+        PolicySupportGapCode::MissingReference,
+        Some("plutocracy_ideas")
+    ));
+    assert!(!mandatory.support.has_gap(
+        PolicySupportGapCode::UnsupportedTrigger,
+        Some("has_active_policy")
+    ));
+    assert!(report.references.iter().any(|reference| {
+        reference.kind == PolicyReferenceKind::EventActivePolicy
+            && reference.target == "mandatory_service"
+            && !reference.supported
+    }));
+    let consumed_occurrences = rules
+        .definitions
+        .values()
+        .flat_map(|def| def.modifiers.iter())
+        .filter(|modifier| modifier.state == PolicyModifierState::Consumed)
+        .count();
+    assert_eq!(consumed_occurrences, 33);
+    assert_eq!(report.counts.missing_consumer_modifiers, 177);
+    let dissolved = rules.definition("the_dissolution_act").unwrap();
+    assert_eq!(
+        dissolved
+            .modifiers
+            .iter()
+            .find(|modifier| modifier.key == "global_tax_modifier")
+            .and_then(|modifier| modifier.value),
+        Some(ModifierValue::Permille(150))
+    );
+
+    let overlay = tempfile::tempdir().unwrap();
+    let overlay_policy = overlay.path().join("common/policies/zz_overlay_probe.txt");
+    fs::create_dir_all(overlay_policy.parent().unwrap()).unwrap();
+    fs::write(
+        &overlay_policy,
+        r#"
+the_dissolution_act = {
+    monarch_power = ADM
+    potential = {
+        has_idea_group = diplomatic_ideas
+        has_idea_group = economic_ideas
+    }
+    allow = {
+        full_idea_group = diplomatic_ideas
+        full_idea_group = economic_ideas
+    }
+    global_tax_modifier = 0.2
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+overlay_probe_act = {
+    monarch_power = ADM
+    potential = { always = yes }
+    allow = { always = yes }
+    trade_efficiency = 0.1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+"#,
+    )
+    .unwrap();
+    let mut overlay_layers = stack.layers().to_vec();
+    overlay_layers.push(ContentLayer {
+        id: "mod:policy-overlay".into(),
+        kind: LayerKind::Mod,
+        source: MountSource::Directory(overlay.path().into()),
+        replace_paths: vec![],
+    });
+    let overlay_stack = ContentStack::from_layers(overlay_layers);
+    let (overlay_catalog, _overlay_diagnostics) = crate::compile_script_catalog(&overlay_stack);
+    let overlay_idea_rules = policy_idea_rules_from_stack(&overlay_stack);
+    assert_eq!(overlay_idea_rules.groups.len(), 18);
+    let mut overlay_rules = overlay_catalog.policy_rules.clone();
+    let mut overlay_report = overlay_catalog.policy_report.clone();
+    super::policies::link(
+        &mut overlay_rules,
+        &mut overlay_report,
+        Some(&overlay_catalog),
+        Some(&overlay_idea_rules),
+    );
+    assert_eq!(overlay_report.counts.declarations, 205);
+    assert_eq!(overlay_report.counts.unique_ids, 204);
+    assert_eq!(overlay_report.counts.definitions, 204);
+    assert_eq!(overlay_report.counts.overrides, 1);
+    let override_record = &overlay_report.overrides[0];
+    assert_eq!(override_record.id, "the_dissolution_act");
+    assert_eq!(
+        override_record.winner.path,
+        "common/policies/zz_overlay_probe.txt"
+    );
+    assert_eq!(override_record.winner.layer, "mod:policy-overlay");
+    assert_eq!(override_record.winner.ordinal, 0);
+    assert_eq!(override_record.shadowed.path, "common/policies/00_adm.txt");
+    assert_eq!(override_record.shadowed.layer, "base");
+    assert!(
+        override_record
+            .conflict_fields
+            .contains(&"global_tax_modifier".to_owned())
+    );
+    assert!(
+        override_record
+            .conflict_fields
+            .contains(&"global_autonomy".to_owned())
+    );
+    let overlay_dissolved = overlay_rules.definition("the_dissolution_act").unwrap();
+    assert_eq!(overlay_dissolved.class, PolicyClass::FirstBatch);
+    assert_eq!(overlay_dissolved.modifiers.len(), 1);
+    assert_eq!(overlay_dissolved.modifiers[0].key, "global_tax_modifier");
+    assert_eq!(
+        overlay_dissolved.modifiers[0].value,
+        Some(ModifierValue::Permille(200))
+    );
+    let overlay_new = overlay_rules.definition("overlay_probe_act").unwrap();
+    assert_eq!(overlay_new.class, PolicyClass::FirstBatch);
+    assert_eq!(overlay_new.support.status, PolicySupportStatus::Supported);
+    assert_eq!(overlay_report.class_counts.adm.total(), 68);
+    assert_eq!(overlay_report.class_counts.adm.p, 3);
+    assert_eq!(overlay_report.class_counts.dip.total(), 71);
+    assert_eq!(overlay_report.class_counts.mil.total(), 65);
+
+    let _ = writeln!(
+        out,
+        "counts declarations={} unique={} definitions={} disabled={} overrides={} \
+         empty_effect={} empty_removed={} missing_effect={} missing_removed={} \
+         modifiers entries={} mapped={} unmapped={} distinct_unmapped={} missing_consumer={} \
+         gates has={} full={} events={} slots={} tracked={} untracked={} diagnostics={}",
+        report.counts.declarations,
+        report.counts.unique_ids,
+        report.counts.definitions,
+        report.counts.disabled,
+        report.counts.overrides,
+        report.counts.empty_effect_hooks,
+        report.counts.empty_removed_effect_hooks,
+        report.counts.missing_effect_hooks,
+        report.counts.missing_removed_effect_hooks,
+        report.counts.modifier_entries,
+        report.counts.mapped_modifiers,
+        report.counts.unmapped_modifiers,
+        report.counts.distinct_unmapped_modifier_keys,
+        report.counts.missing_consumer_modifiers,
+        report.counts.has_idea_group_references,
+        report.counts.full_idea_group_references,
+        report.counts.event_references,
+        report.counts.slot_source_references,
+        report.counts.slot_source_tracked,
+        report.counts.slot_source_untracked,
+        diagnostics.len(),
+    );
+    for (power, tally) in [
+        ("ADM", &report.class_counts.adm),
+        ("DIP", &report.class_counts.dip),
+        ("MIL", &report.class_counts.mil),
+    ] {
+        let _ = writeln!(
+            out,
+            "class {power}: G={} U={} C={} P={} total={}",
+            tally.g,
+            tally.u,
+            tally.c,
+            tally.p,
+            tally.total()
+        );
+    }
+    for id in PROTOTYPES {
+        let def = rules.definition(id).unwrap();
+        let _ = writeln!(
+            out,
+            "prototype {id}: power={:?} class={:?} status={:?} modifiers={:?}",
+            def.power,
+            def.class,
+            def.support.status,
+            def.modifiers
+                .iter()
+                .map(|modifier| (&modifier.key, modifier.target, modifier.value))
+                .collect::<Vec<_>>()
+        );
+    }
+    for id in ["diplomatic_cooperation_act", "mandatory_service"] {
+        let def = rules.definition(id).unwrap();
+        let _ = writeln!(
+            out,
+            "reverse {id}: power={:?} source={} class={:?} status={:?} gaps={:?}",
+            def.power,
+            report.effective_sources[id].path,
+            def.class,
+            def.support.status,
+            def.support
+                .gaps
+                .iter()
+                .map(|gap| (gap.code.as_str(), gap.key.as_deref()))
+                .collect::<Vec<_>>()
+        );
+    }
+    let _ = writeln!(
+        out,
+        "event_references={} slot_sources={:?} cross_domain={:?} overlay_overrides={} overlay_class_adm={:?}",
+        initial_event_reference_count,
+        report
+            .slot_source_directories
+            .iter()
+            .map(|summary| (
+                summary.directory.as_str(),
+                summary.tracked,
+                summary.files,
+                summary.total
+            ))
+            .collect::<Vec<_>>(),
+        report.cross_domain_duplicate_ids,
+        overlay_report.counts.overrides,
+        overlay_report.class_counts.adm,
+    );
+    let probe_path = std::env::temp_dir().join("augustus_policy_probe.txt");
+    std::fs::write(&probe_path, &out).unwrap();
+    println!("policy probe written to {}", probe_path.display());
+}
+
+const POLICY_SCRIPT_POLICY_DECLARATIONS: &str = r#"
+usable_policy_act = {
+    monarch_power = ADM
+    potential = { always = yes }
+    allow = { always = yes }
+    global_tax_modifier = 0.1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+mandatory_service = {
+    monarch_power = DIP
+    potential = {
+        has_idea_group = trade_ideas
+        has_idea_group = plutocracy_ideas
+    }
+    allow = {
+        full_idea_group = trade_ideas
+        full_idea_group = plutocracy_ideas
+    }
+    trade_efficiency = 0.1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+hooked_policy_act = {
+    monarch_power = ADM
+    potential = { always = yes }
+    allow = { always = yes }
+    global_tax_modifier = 0.1
+    effect = { future_policy_switch = mandatory_service }
+    removed_effect = {
+        hidden_effect = { external_policy_switch = mandatory_service }
+    }
+    ai_will_do = { factor = 1 }
+}
+strong_switch_act = {
+    monarch_power = ADM
+    potential = { always = yes }
+    allow = { always = yes }
+    global_tax_modifier = 0.1
+    strong_policy_switch = yes
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+"#;
+
+const POLICY_SCRIPT_SCRIPTED_TRIGGERS: &str = r#"
+policy_active_trigger = {
+    has_active_policy = $policy$
+}
+policy_negative_trigger = {
+    NOT = { has_active_policy = $policy$ }
+}
+"#;
+
+const POLICY_SCRIPT_SCRIPTED_EFFECTS: &str = r#"
+policy_gift_effect = {
+    hidden_effect = {
+        if = {
+            limit = { has_active_policy = $policy$ }
+            set_country_flag = policy_script_gift
+        }
+    }
+}
+external_policy_switch_effect = {
+    external_policy_switch = $target$
+}
+"#;
+
+const POLICY_SCRIPT_EVENTS: &str = r#"
+country_event = {
+    id = policy_script.clean
+    is_triggered_only = yes
+    trigger = { has_active_policy = usable_policy_act }
+    immediate = { set_country_flag = policy_script_clean }
+    option = {
+        name = policy_script.clean.a
+        trigger = { has_active_policy = usable_policy_act }
+        effect = { set_country_flag = policy_script_picked }
+    }
+}
+country_event = {
+    id = policy_script.macro_clean
+    is_triggered_only = yes
+    trigger = { policy_active_trigger = { policy = usable_policy_act } }
+    option = { name = policy_script.macro_clean.a effect = { set_country_flag = policy_script_macro_clean } }
+}
+country_event = {
+    id = policy_script.macro_negative_missing
+    is_triggered_only = yes
+    trigger = { policy_negative_trigger = { policy = mandatory_service } }
+    option = { name = policy_script.macro_negative_missing.a effect = { set_country_flag = policy_script_neg_missing } }
+}
+country_event = {
+    id = policy_script.macro_negative_usable
+    is_triggered_only = yes
+    trigger = { policy_negative_trigger = { policy = usable_policy_act } }
+    option = { name = policy_script.macro_negative_usable.a effect = { set_country_flag = policy_script_neg_usable } }
+}
+country_event = {
+    id = policy_script.invalid_shapes
+    is_triggered_only = yes
+    trigger = {
+        has_active_policy = { policy = usable_policy_act }
+        has_active_policy = ROOT
+        has_active_policy = yes
+        has_active_policy = 123
+        has_active_policy = $POLICY$
+    }
+    option = { name = policy_script.invalid_shapes.a }
+}
+country_event = {
+    id = policy_script.effect_position_policy
+    is_triggered_only = yes
+    trigger = { always = yes }
+    option = {
+        name = policy_script.effect_position_policy.a
+        effect = { has_active_policy = mandatory_service }
+    }
+}
+country_event = {
+    id = policy_script.options
+    is_triggered_only = yes
+    trigger = { always = yes }
+    option = {
+        name = policy_script.options.a
+        trigger = { has_active_policy = usable_policy_act }
+        effect = { set_country_flag = policy_script_option_a }
+    }
+    option = {
+        name = policy_script.options.b
+        trigger = { always = yes }
+        effect = {
+            if = {
+                limit = { has_active_policy = missing_policy_ref }
+                set_country_flag = policy_script_bad
+            }
+            external_policy_switch = mandatory_service
+        }
+    }
+}
+country_event = {
+    id = policy_script.macro_effect
+    is_triggered_only = yes
+    trigger = { always = yes }
+    immediate = { policy_gift_effect = { policy = missing_policy_ref } }
+    option = {
+        name = policy_script.macro_effect.a
+        effect = { external_policy_switch_effect = { target = mandatory_service } }
+    }
+}
+country_event = {
+    id = policy_script.after_unknown
+    is_triggered_only = yes
+    trigger = { always = yes }
+    option = { name = policy_script.after_unknown.a effect = { set_country_flag = policy_script_after_ok } }
+    after = {
+        if = {
+            limit = { has_active_policy = missing_policy_ref }
+            set_country_flag = policy_script_after_bad
+        }
+    }
+}
+country_event = {
+    id = policy_script.hidden_companion
+    is_triggered_only = yes
+    trigger = { always = yes }
+    immediate = {
+        hidden_effect = {
+            if = {
+                limit = { has_active_policy = missing_policy_ref }
+                set_country_flag = policy_script_hidden_gift
+            }
+            external_policy_switch = mandatory_service
+        }
+    }
+    option = { name = policy_script.hidden_companion.a }
+}
+country_event = {
+    id = policy_script.delayed_source
+    is_triggered_only = yes
+    trigger = { always = yes }
+    immediate = { country_event = { id = policy_script.delayed_target days = 1 } }
+    option = { name = policy_script.delayed_source.a }
+}
+country_event = {
+    id = policy_script.delayed_target
+    is_triggered_only = yes
+    trigger = { has_active_policy = mandatory_service }
+    option = { name = policy_script.delayed_target.a }
+}
+country_event = {
+    id = policy_script.companion_mixed
+    is_triggered_only = yes
+    trigger = { always = yes }
+    immediate = {
+        set_country_flag = policy_script_lead
+        if = {
+            limit = { has_active_policy = missing_policy_ref }
+            set_country_flag = policy_script_benefit
+            external_policy_switch = mandatory_service
+        }
+        set_country_flag = policy_script_tail
+    }
+    option = { name = policy_script.companion_mixed.a }
+}
+country_event = {
+    id = policy_script.malformed_effect
+    is_triggered_only = yes
+    trigger = { always = yes }
+    option = {
+        name = policy_script.malformed_effect.a
+        effect = { add_treasury = not_a_number }
+    }
+}
+"#;
+
+const POLICY_SCRIPT_DECISIONS: &str = r#"
+country_decisions = {
+    policy_script_dec_clean = {
+        potential = { has_active_policy = usable_policy_act }
+        allow = { has_active_policy = usable_policy_act }
+        effect = { add_stability = 1 }
+        ai_will_do = { factor = 1 }
+    }
+    policy_script_dec_unknown = {
+        potential = { always = yes }
+        allow = { has_active_policy = hooked_policy_act }
+        effect = {
+            if = {
+                limit = { has_active_policy = missing_policy_ref }
+                add_stability = 1
+            }
+            external_policy_switch = mandatory_service
+        }
+        ai_will_do = { factor = 1 }
+    }
+}
+"#;
+
+fn policy_script_policy_files() -> Vec<(&'static str, &'static str)> {
+    vec![
+        (POLICY_DEFINES_PATCH_PATH, POLICY_DEFINES_PATCH),
+        (POLICY_IDEAS_PATH, POLICY_IDEAS),
+        (
+            "common/policies/00_policy_script_events.txt",
+            POLICY_SCRIPT_POLICY_DECLARATIONS,
+        ),
+        (
+            "common/scripted_triggers/00_policy_script_triggers.txt",
+            POLICY_SCRIPT_SCRIPTED_TRIGGERS,
+        ),
+        (
+            "common/scripted_effects/00_policy_script_effects.txt",
+            POLICY_SCRIPT_SCRIPTED_EFFECTS,
+        ),
+        ("events/00_policy_script_events.txt", POLICY_SCRIPT_EVENTS),
+        (
+            "decisions/00_policy_script_decisions.txt",
+            POLICY_SCRIPT_DECISIONS,
+        ),
+    ]
+}
+
+fn policy_script_restore_policies(
+    content: &augustus_core::World,
+    date: augustus_core::GameDate,
+    active: &[(&str, &str)],
+) -> augustus_core::World {
+    use augustus_core::{
+        ActivePolicy, PolicyState, SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope, SavedGame,
+        Simulation,
+    };
+    let simulation = Simulation::new(date);
+    let envelope = SaveEnvelope {
+        schema_version: SAVE_SCHEMA_VERSION,
+        module_id: "test".into(),
+        content_root: "test".into(),
+        debug_tainted: false,
+        opening_date: date,
+        game: SavedGame::capture(content, &simulation, "FRA"),
+    };
+    let mut value = serde_json::to_value(&envelope).unwrap();
+    for country in value["game"]["countries"].as_array_mut().unwrap() {
+        let tag = country["tag"].as_str().unwrap().to_owned();
+        let state = active
+            .iter()
+            .find(|(candidate, _)| *candidate == tag)
+            .map(|(_, id)| {
+                PolicyState::new(
+                    1,
+                    [((*id).to_owned(), ActivePolicy::new(date))]
+                        .into_iter()
+                        .collect(),
+                )
+            })
+            .unwrap_or_default();
+        country["policies"] = serde_json::to_value(&state).unwrap();
+    }
+    let envelope = SaveCodec::decode_json(&serde_json::to_vec(&value).unwrap()).unwrap();
+    envelope.game.restore(content).unwrap().world
+}
+
+#[test]
+fn policy_trigger_events_audit_scripts_and_macro_references() {
+    use augustus_core::{
+        MonarchPowerKind, PolicyClass, PolicyModifierState, PolicySupportGapCode,
+        PolicySupportStatus,
+        script::{EffectStmt as E, ScriptSection, ScriptSupportCode, TriBool, TriggerExpr},
+    };
+    let files = policy_script_policy_files();
+    let (catalog, diagnostics) = policy_linked_catalog(&files, &["trade_ideas", "economic_ideas"]);
+    let rules = &catalog.policy_rules;
+    let report = &catalog.policy_report;
+    let usable = rules.definition("usable_policy_act").unwrap();
+    assert_eq!(usable.power, MonarchPowerKind::Adm);
+    assert_eq!(usable.class, PolicyClass::FirstBatch);
+    assert_eq!(usable.support.status, PolicySupportStatus::Supported);
+    assert!(usable.support.gaps.is_empty());
+    assert!(usable.effect_declared && usable.removed_effect_declared);
+    assert!(usable.effect.is_empty() && usable.removed_effect.is_empty());
+    assert!(augustus_core::script::policy_definition_executable(usable));
+    let mandatory = rules.definition("mandatory_service").unwrap();
+    assert_eq!(mandatory.class, PolicyClass::MissingIdeaGroup);
+    assert_eq!(mandatory.support.status, PolicySupportStatus::Blocked);
+    assert!(mandatory.support.has_gap(
+        PolicySupportGapCode::MissingReference,
+        Some("plutocracy_ideas")
+    ));
+    assert!(!augustus_core::script::policy_definition_executable(
+        mandatory
+    ));
+    let hooked = rules.definition("hooked_policy_act").unwrap();
+    assert_eq!(hooked.class, PolicyClass::BeyondFirstBatch);
+    assert_eq!(hooked.support.status, PolicySupportStatus::Blocked);
+    assert!(hooked.effect_declared && hooked.removed_effect_declared);
+    assert_eq!(
+        hooked.effect,
+        [E::UnsupportedNamed("future_policy_switch".into())]
+    );
+    assert_eq!(
+        hooked.removed_effect,
+        [E::UnsupportedNamed("external_policy_switch".into())]
+    );
+    for key in [
+        "effect",
+        "removed_effect",
+        "future_policy_switch",
+        "external_policy_switch",
+    ] {
+        assert!(
+            hooked
+                .support
+                .has_gap(PolicySupportGapCode::UnsupportedEffect, Some(key)),
+            "missing named hook gap for {key}"
+        );
+    }
+    let strong = rules.definition("strong_switch_act").unwrap();
+    assert_eq!(strong.class, PolicyClass::UnmappedModifier);
+    assert_eq!(strong.support.status, PolicySupportStatus::Blocked);
+    let strong_switch = strong
+        .modifiers
+        .iter()
+        .find(|modifier| modifier.key == "strong_policy_switch")
+        .unwrap();
+    assert_eq!(strong_switch.state, PolicyModifierState::UnmappedKey);
+    assert!(strong.support.has_gap(
+        PolicySupportGapCode::UnsupportedModifier,
+        Some("strong_policy_switch")
+    ));
+    assert!(strong.support.gaps.iter().any(|gap| {
+        gap.code == PolicySupportGapCode::UnsupportedModifier
+            && gap.key.as_deref() == Some("strong_policy_switch")
+            && gap.detail.as_deref() == Some("unmapped_modifier_key")
+    }));
+    assert!(diagnostics.iter().any(|diagnostic| matches!(
+        diagnostic,
+        ScriptDiagnostic::UnknownStatement { key, .. } if key == "future_policy_switch"
+    )));
+    assert!(diagnostics.iter().any(|diagnostic| matches!(
+        diagnostic,
+        ScriptDiagnostic::UnknownStatement { key, .. } if key == "external_policy_switch"
+    )));
+    assert!(diagnostics.iter().any(|diagnostic| matches!(
+        diagnostic,
+        ScriptDiagnostic::UnknownStatement { key, .. }
+            if key == "external_policy_switch@external_policy_switch_effect"
+    )));
+    let invalid_policy_key = diagnostics
+        .iter()
+        .filter(|diagnostic| {
+            matches!(
+                diagnostic,
+                ScriptDiagnostic::InvalidValue { key, .. } if key == "has_active_policy"
+            )
+        })
+        .count();
+    assert!(invalid_policy_key >= 5, "{invalid_policy_key}");
+
+    let event_refs: Vec<_> = report
+        .references
+        .iter()
+        .filter(|reference| {
+            reference.kind == augustus_core::PolicyReferenceKind::EventActivePolicy
+                && reference.target == "mandatory_service"
+        })
+        .collect();
+    assert!(!event_refs.is_empty());
+    assert!(
+        event_refs
+            .iter()
+            .all(|reference| { reference.resolved && !reference.supported })
+    );
+    let usable_refs: Vec<_> = report
+        .references
+        .iter()
+        .filter(|reference| {
+            reference.kind == augustus_core::PolicyReferenceKind::EventActivePolicy
+                && reference.target == "usable_policy_act"
+        })
+        .collect();
+    assert!(!usable_refs.is_empty());
+    assert!(
+        usable_refs
+            .iter()
+            .all(|reference| { reference.resolved && reference.supported })
+    );
+    assert!(
+        usable
+            .support
+            .gaps
+            .iter()
+            .all(|gap| gap.code != PolicySupportGapCode::UnsupportedTrigger)
+    );
+
+    let clean = catalog.events["policy_script.clean"].clone();
+    assert_eq!(
+        clean.trigger,
+        TriggerExpr::HasActivePolicy("usable_policy_act".into())
+    );
+    assert!(clean.references_policy_lexeme());
+    let clean_audit = catalog.audit_event("policy_script.clean").unwrap();
+    assert!(clean_audit.is_supported(), "{clean_audit:?}");
+    assert!(clean_audit.dispatchable());
+    assert!(clean_audit.trigger_gaps.is_empty());
+    assert_eq!(clean_audit.option_mask(), vec![true]);
+    let macro_clean_audit = catalog.audit_event("policy_script.macro_clean").unwrap();
+    assert!(macro_clean_audit.is_supported(), "{macro_clean_audit:?}");
+    assert_eq!(
+        catalog.events["policy_script.macro_clean"].trigger,
+        TriggerExpr::HasActivePolicy("usable_policy_act".into())
+    );
+    let macro_negative_missing = catalog
+        .audit_event("policy_script.macro_negative_missing")
+        .unwrap();
+    assert!(!macro_negative_missing.is_supported());
+    assert!(!macro_negative_missing.dispatchable());
+    assert!(macro_negative_missing.trigger_gaps.iter().any(|gap| {
+        gap.code == ScriptSupportCode::UnsupportedTrigger
+            && gap.key.as_deref() == Some("mandatory_service")
+            && gap.detail.as_deref() == Some("policy_unsupported:mandatory_service")
+    }));
+    assert_eq!(
+        catalog.events["policy_script.macro_negative_missing"].trigger,
+        TriggerExpr::Not(Box::new(TriggerExpr::HasActivePolicy(
+            "mandatory_service".into()
+        )))
+    );
+    let macro_negative_usable = catalog
+        .audit_event("policy_script.macro_negative_usable")
+        .unwrap();
+    assert!(macro_negative_usable.is_supported());
+    assert!(macro_negative_usable.dispatchable());
+    assert!(macro_negative_usable.trigger_gaps.is_empty());
+
+    let invalid_shapes = catalog.audit_event("policy_script.invalid_shapes").unwrap();
+    assert!(!invalid_shapes.is_supported());
+    let TriggerExpr::And(terms) = &catalog.events["policy_script.invalid_shapes"].trigger else {
+        panic!("expected AND trigger for invalid shapes");
+    };
+    assert_eq!(terms.len(), 5);
+    assert!(
+        terms
+            .iter()
+            .all(|term| matches!(term, TriggerExpr::Unsupported))
+    );
+    assert!(
+        invalid_shapes
+            .trigger_gaps
+            .iter()
+            .filter(|gap| gap.code == ScriptSupportCode::UnsupportedTrigger)
+            .count()
+            >= 5
+    );
+
+    let effect_position = catalog
+        .audit_event("policy_script.effect_position_policy")
+        .unwrap();
+    assert_eq!(
+        catalog.events["policy_script.effect_position_policy"].options[0].effect,
+        [E::UnsupportedNamed("has_active_policy".into())]
+    );
+    assert!(!effect_position.is_supported());
+    assert!(effect_position.all_options_blocked());
+    assert_eq!(effect_position.option_mask(), vec![false]);
+    assert!(effect_position.options[0].effect.gaps.iter().any(|gap| {
+        gap.code == ScriptSupportCode::UnsupportedEffect
+            && gap.key.as_deref() == Some("has_active_policy")
+    }));
+    assert!(diagnostics.iter().any(|diagnostic| matches!(
+        diagnostic,
+        ScriptDiagnostic::UnknownStatement { key, context, .. }
+            if key == "has_active_policy"
+                && *context == crate::script::UnknownContext::Effect
+    )));
+    let malformed = catalog
+        .audit_event("policy_script.malformed_effect")
+        .unwrap();
+    let malformed_effect = &catalog.events["policy_script.malformed_effect"].options[0].effect;
+    assert_eq!(
+        malformed_effect,
+        &[E::UnsupportedNamed("add_treasury".into())]
+    );
+    assert!(!malformed.is_supported());
+    assert!(malformed.options[0].effect.gaps.iter().any(|gap| {
+        gap.code == ScriptSupportCode::UnsupportedEffect
+            && gap.key.as_deref() == Some("add_treasury")
+    }));
+    assert!(diagnostics.iter().any(|diagnostic| matches!(
+        diagnostic,
+        ScriptDiagnostic::InvalidValue { key, value, .. }
+            if key == "add_treasury" && value == "not_a_number"
+    )));
+
+    let options = catalog.audit_event("policy_script.options").unwrap();
+    assert_eq!(options.option_mask(), vec![true, false]);
+    assert_eq!(options.legal_option_indices(), vec![0]);
+    assert!(options.is_supported());
+    assert!(options.options[1].effect.gaps.iter().any(|gap| {
+        gap.code == ScriptSupportCode::UnknownTriggerReference
+            && gap.key.as_deref() == Some("missing_policy_ref")
+            && gap.path.contains("option[1].effect[0].if[0].limit")
+    }));
+    assert!(options.options[1].effect.gaps.iter().any(|gap| {
+        gap.code == ScriptSupportCode::UnsupportedEffect
+            && gap.key.as_deref() == Some("external_policy_switch")
+            && gap.path.contains("option[1].effect[1]")
+    }));
+
+    let macro_effect = catalog.audit_event("policy_script.macro_effect").unwrap();
+    assert!(!macro_effect.is_supported());
+    assert!(macro_effect.immediate.gaps.iter().any(|gap| {
+        gap.code == ScriptSupportCode::UnknownTriggerReference
+            && gap.key.as_deref() == Some("missing_policy_ref")
+            && gap.path.contains("immediate[0].if[0].limit")
+    }));
+    assert!(macro_effect.options[0].effect.gaps.iter().any(|gap| {
+        gap.code == ScriptSupportCode::UnsupportedEffect
+            && gap.key.as_deref() == Some("external_policy_switch")
+    }));
+
+    let after_unknown = catalog.audit_event("policy_script.after_unknown").unwrap();
+    assert!(!after_unknown.is_supported());
+    assert!(!after_unknown.after.is_supported());
+    assert_eq!(after_unknown.option_mask(), vec![false]);
+    assert!(after_unknown.after.gaps.iter().any(|gap| {
+        gap.code == ScriptSupportCode::UnknownTriggerReference
+            && gap.key.as_deref() == Some("missing_policy_ref")
+    }));
+
+    let hidden = catalog
+        .audit_event("policy_script.hidden_companion")
+        .unwrap();
+    assert!(!hidden.is_supported());
+    assert!(hidden.immediate.gaps.iter().any(|gap| {
+        gap.code == ScriptSupportCode::UnknownTriggerReference
+            && gap.key.as_deref() == Some("missing_policy_ref")
+    }));
+    assert!(hidden.immediate.gaps.iter().any(|gap| {
+        gap.code == ScriptSupportCode::UnsupportedEffect
+            && gap.key.as_deref() == Some("external_policy_switch")
+    }));
+
+    let delayed = catalog.audit_event("policy_script.delayed_source").unwrap();
+    assert!(!delayed.is_supported());
+    assert!(
+        delayed
+            .immediate
+            .scheduled_events
+            .contains("policy_script.delayed_target")
+    );
+    assert!(delayed.immediate.gaps.iter().any(|gap| {
+        gap.code == ScriptSupportCode::UnsupportedTrigger
+            && gap.key.as_deref() == Some("mandatory_service")
+            && gap.section == ScriptSection::NestedEvent
+            && gap.path.contains(
+                "events/policy_script.delayed_source.immediate[0].event[policy_script.delayed_target].trigger",
+            )
+    }));
+
+    let mixed = catalog
+        .audit_event("policy_script.companion_mixed")
+        .unwrap();
+    assert!(!mixed.is_supported());
+    assert!(mixed.immediate.gaps.iter().any(|gap| {
+        gap.code == ScriptSupportCode::UnknownTriggerReference
+            && gap.key.as_deref() == Some("missing_policy_ref")
+            && gap.path.contains("immediate[1].if[0].limit")
+    }));
+    assert!(mixed.immediate.gaps.iter().any(|gap| {
+        gap.code == ScriptSupportCode::UnsupportedEffect
+            && gap.key.as_deref() == Some("external_policy_switch")
+            && gap.path.contains("immediate[1].if[0].body[1]")
+    }));
+    assert_eq!(
+        catalog.events["policy_script.companion_mixed"].immediate[0],
+        E::SetCountryFlag("policy_script_lead".into())
+    );
+    assert_eq!(
+        catalog.events["policy_script.companion_mixed"].immediate[2],
+        E::SetCountryFlag("policy_script_tail".into())
+    );
+
+    let dec_clean = catalog.audit_decision("policy_script_dec_clean").unwrap();
+    assert!(dec_clean.is_supported());
+    assert!(catalog.decisions["policy_script_dec_clean"].references_policy_lexeme());
+    let dec_unknown = catalog.audit_decision("policy_script_dec_unknown").unwrap();
+    assert!(!dec_unknown.is_supported());
+    assert!(dec_unknown.allow_gaps.iter().any(|gap| {
+        gap.code == ScriptSupportCode::UnsupportedTrigger
+            && gap.key.as_deref() == Some("hooked_policy_act")
+            && gap.detail.as_deref() == Some("policy_unsupported:hooked_policy_act")
+    }));
+    assert!(dec_unknown.effect.gaps.iter().any(|gap| {
+        gap.code == ScriptSupportCode::UnknownTriggerReference
+            && gap.key.as_deref() == Some("missing_policy_ref")
+    }));
+    assert!(dec_unknown.effect.gaps.iter().any(|gap| {
+        gap.code == ScriptSupportCode::UnsupportedEffect
+            && gap.key.as_deref() == Some("external_policy_switch")
+    }));
+
+    let scenario = opening(&[], "1444.11.11");
+    let date = scenario.start_date();
+    let base = scenario
+        .state()
+        .clone()
+        .with_script_catalog(catalog.clone());
+    let eval = Evaluator::new(&base, date, None);
+    let fra = ScopeContext::country("FRA");
+    assert_eq!(
+        eval.eval_tri(
+            &fra,
+            &TriggerExpr::HasActivePolicy("usable_policy_act".into())
+        ),
+        TriBool::False
+    );
+    assert_eq!(
+        eval.eval_tri(
+            &fra,
+            &TriggerExpr::Not(Box::new(TriggerExpr::HasActivePolicy(
+                "usable_policy_act".into()
+            )))
+        ),
+        TriBool::True
+    );
+    assert_eq!(
+        eval.eval_tri(
+            &fra,
+            &TriggerExpr::HasActivePolicy("mandatory_service".into())
+        ),
+        TriBool::Unknown
+    );
+    assert_eq!(
+        eval.eval_tri(
+            &fra,
+            &TriggerExpr::Not(Box::new(TriggerExpr::HasActivePolicy(
+                "mandatory_service".into()
+            )))
+        ),
+        TriBool::Unknown
+    );
+    assert_eq!(
+        eval.eval_tri(
+            &fra,
+            &catalog.events["policy_script.macro_negative_missing"].trigger
+        ),
+        TriBool::Unknown
+    );
+    assert!(!eval.eval_bool(
+        &fra,
+        &catalog.events["policy_script.macro_negative_missing"].trigger
+    ));
+    assert_eq!(
+        eval.eval_tri(
+            &fra,
+            &catalog.events["policy_script.macro_negative_usable"].trigger
+        ),
+        TriBool::True
+    );
+    assert_eq!(
+        eval.decision_status("FRA", &catalog.decisions["policy_script_dec_clean"]),
+        (false, false)
+    );
+
+    let active = policy_script_restore_policies(&base, date, &[("FRA", "usable_policy_act")]);
+    let active_eval = Evaluator::new(&active, date, None);
+    assert_eq!(
+        active_eval.eval_tri(
+            &fra,
+            &TriggerExpr::HasActivePolicy("usable_policy_act".into())
+        ),
+        TriBool::True
+    );
+    assert_eq!(
+        active_eval.eval_tri(
+            &fra,
+            &TriggerExpr::Not(Box::new(TriggerExpr::HasActivePolicy(
+                "usable_policy_act".into()
+            )))
+        ),
+        TriBool::False
+    );
+    assert_eq!(
+        active_eval.eval_tri(
+            &fra,
+            &catalog.events["policy_script.macro_negative_usable"].trigger
+        ),
+        TriBool::False
+    );
+    assert_eq!(
+        active_eval.eval_tri(
+            &fra,
+            &TriggerExpr::HasActivePolicy("mandatory_service".into())
+        ),
+        TriBool::Unknown
+    );
+    assert_eq!(
+        active_eval.decision_status("FRA", &catalog.decisions["policy_script_dec_clean"]),
+        (true, true)
+    );
+    let clean_def = &catalog.events["policy_script.clean"];
+    let clean_context = ScopeContext::country("FRA");
+    assert_eq!(
+        active_eval.eval_tri(&clean_context, &clean_def.trigger),
+        TriBool::True
+    );
+    assert_eq!(
+        active_eval.decision_status("ENG", &catalog.decisions["policy_script_dec_clean"]),
+        (false, false)
+    );
+}
+
+#[test]
+#[ignore = "requires local EU4 1.37.5 runtime"]
+fn real_eu4_policy_events_audit_and_active_policy_references() {
+    use augustus_core::script::{Evaluator, ScopeContext, TriBool, TriggerExpr};
+    use augustus_core::{
+        PolicyClass, PolicySupportGapCode, PolicySupportStatus, script::ScriptSupportCode,
+    };
+    let root = std::env::var_os("EU4_GAME_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"D:\Home\EU4\eu4-runtime"));
+    assert!(
+        root.join("common/policies").is_dir(),
+        "missing EU4 runtime at {}",
+        root.display()
+    );
+    let stack = ContentStack::single_base(&root);
+    let (mut catalog, _diagnostics) = crate::compile_script_catalog(&stack);
+    let idea_rules = policy_idea_rules_from_stack(&stack);
+    let mut rules = std::mem::take(&mut catalog.policy_rules);
+    let mut report = std::mem::take(&mut catalog.policy_report);
+    super::policies::link(&mut rules, &mut report, Some(&catalog), Some(&idea_rules));
+    catalog.policy_rules = rules;
+    catalog.policy_report = report;
+    let rules = &catalog.policy_rules;
+    let report = &catalog.policy_report;
+    assert_eq!(report.counts.declarations, 203);
+    assert_eq!(report.counts.definitions, 203);
+    assert_eq!(report.counts.disabled, 0);
+    let non_empty_hooks: Vec<_> = rules
+        .definitions
+        .iter()
+        .filter(|(_, def)| !def.effect.is_empty() || !def.removed_effect.is_empty())
+        .map(|(id, _)| id.as_str())
+        .collect();
+    assert!(non_empty_hooks.is_empty(), "{non_empty_hooks:?}");
+    let missing_hooks: BTreeSet<_> = rules
+        .definitions
+        .iter()
+        .filter(|(_, def)| !def.effect_declared || !def.removed_effect_declared)
+        .map(|(id, _)| id.as_str())
+        .collect();
+    assert_eq!(missing_hooks.len(), 3);
+    assert!(missing_hooks.contains("indigenous_development_act"));
+    assert_eq!(rules.definitions.len(), 203);
+    let mandatory = rules.definition("mandatory_service").unwrap();
+    assert_eq!(mandatory.class, PolicyClass::MissingIdeaGroup);
+    assert_eq!(mandatory.support.status, PolicySupportStatus::Blocked);
+    assert!(mandatory.support.has_gap(
+        PolicySupportGapCode::MissingReference,
+        Some("plutocracy_ideas")
+    ));
+    assert!(!augustus_core::script::policy_definition_executable(
+        mandatory
+    ));
+    let scenario = opening(&[], "1444.11.11");
+    let eval_world = scenario
+        .state()
+        .clone()
+        .with_script_catalog(catalog.clone());
+    let eval = Evaluator::new(&eval_world, scenario.start_date(), None);
+    let fra = ScopeContext::country("FRA");
+    let mandatory_trigger = TriggerExpr::HasActivePolicy("mandatory_service".into());
+    assert_eq!(eval.eval_tri(&fra, &mandatory_trigger), TriBool::Unknown);
+    assert_eq!(
+        eval.eval_tri(&fra, &TriggerExpr::Not(Box::new(mandatory_trigger.clone()))),
+        TriBool::Unknown
+    );
+    assert!(!eval.eval_bool(&fra, &mandatory_trigger));
+    let prototype_trigger = TriggerExpr::HasActivePolicy("the_dissolution_act".into());
+    assert_eq!(eval.eval_tri(&fra, &prototype_trigger), TriBool::False);
+    assert_eq!(
+        eval.eval_tri(&fra, &TriggerExpr::Not(Box::new(prototype_trigger))),
+        TriBool::True
+    );
+    let event_refs: Vec<_> = report
+        .references
+        .iter()
+        .filter(|reference| reference.kind == augustus_core::PolicyReferenceKind::EventActivePolicy)
+        .collect();
+    assert_eq!(event_refs.len(), 5);
+    assert!(
+        event_refs
+            .iter()
+            .all(|reference| { reference.target == "mandatory_service" && reference.resolved })
+    );
+    assert_eq!(
+        event_refs
+            .iter()
+            .filter(|reference| reference.path == "events/PirateEvents.txt")
+            .count(),
+        3
+    );
+    assert_eq!(
+        event_refs
+            .iter()
+            .filter(|reference| reference.path == "events/MercenaryEvents.txt")
+            .count(),
+        1
+    );
+    let referencing_events: BTreeSet<_> = catalog
+        .events
+        .values()
+        .filter(|event| event.references_policy_lexeme())
+        .map(|event| event.id.as_str())
+        .collect();
+    assert!(
+        referencing_events.contains("pirates.1"),
+        "{referencing_events:?}"
+    );
+    assert!(
+        referencing_events.contains("mercs.6"),
+        "{referencing_events:?}"
+    );
+    let mercs = catalog.audit_event("mercs.6").unwrap();
+    assert!(!mercs.is_supported());
+    assert!(!mercs.dispatchable());
+    assert!(mercs.trigger_gaps.iter().any(|gap| {
+        gap.code == ScriptSupportCode::UnsupportedTrigger
+            && gap.key.as_deref() == Some("mandatory_service")
+            && gap.detail.as_deref() == Some("policy_unsupported:mandatory_service")
+    }));
+    let pirates = catalog.audit_event("pirates.1").unwrap();
+    assert!(!pirates.is_supported());
+    let pirate_policy_gaps = pirates
+        .options
+        .iter()
+        .enumerate()
+        .filter(|(_, option)| {
+            option.effect.gaps.iter().any(|gap| {
+                gap.code == ScriptSupportCode::UnsupportedTrigger
+                    && gap.key.as_deref() == Some("mandatory_service")
+            })
+        })
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
+    assert_eq!(pirate_policy_gaps.len(), 3, "{pirate_policy_gaps:?}");
+    let supported_prototypes: Vec<_> = rules
+        .definitions
+        .values()
+        .filter(|def| def.class == PolicyClass::FirstBatch)
+        .map(|def| def.id.as_str())
+        .collect();
+    assert_eq!(supported_prototypes.len(), 7);
+    let dissolved = rules.definition("the_dissolution_act").unwrap();
+    assert_eq!(dissolved.class, PolicyClass::FirstBatch);
+    assert_eq!(dissolved.support.status, PolicySupportStatus::Supported);
+    assert!(augustus_core::script::policy_definition_executable(
+        dissolved
+    ));
+    let mut out = String::new();
+    use std::fmt::Write as _;
+    let _ = writeln!(
+        out,
+        "declarations={} definitions={} non_empty_hooks={} missing_hooks={} event_refs={} referencing_events={:?} pirates_blocked_options={:?} mercs_dispatchable={} prototypes={:?}",
+        report.counts.declarations,
+        report.counts.definitions,
+        non_empty_hooks.len(),
+        missing_hooks.len(),
+        event_refs.len(),
+        referencing_events,
+        pirate_policy_gaps,
+        mercs.dispatchable(),
+        supported_prototypes
+    );
+    let probe_path = std::env::temp_dir().join("augustus_policy_script_real_eu4_probe.txt");
+    std::fs::write(&probe_path, &out).unwrap();
+    println!(
+        "policy script real EU4 probe written to {}",
+        probe_path.display()
+    );
+}
+
+#[test]
+fn policy_declaration_hooks_keep_named_trigger_and_malformed_gaps() {
+    use augustus_core::{
+        PolicyClass, PolicySupportGapCode, PolicySupportStatus,
+        script::{EffectStmt as E, TriggerExpr},
+    };
+    let files = vec![
+        (POLICY_DEFINES_PATCH_PATH, POLICY_DEFINES_PATCH),
+        (POLICY_IDEAS_PATH, POLICY_IDEAS),
+        (
+            "common/policies/00_policy_phase2.txt",
+            r#"
+usable_policy_act = {
+    monarch_power = ADM
+    potential = { always = yes }
+    allow = { always = yes }
+    global_tax_modifier = 0.1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+trigger_hook_policy = {
+    monarch_power = ADM
+    potential = { always = yes }
+    allow = { always = yes }
+    global_tax_modifier = 0.1
+    effect = {
+        if = {
+            limit = { has_active_policy = usable_policy_act }
+            set_country_flag = hook_effect_flag
+        }
+    }
+    removed_effect = {
+        if = {
+            limit = { NOT = { has_active_policy = usable_policy_act } }
+            set_country_flag = hook_removed_flag
+        }
+    }
+    ai_will_do = { factor = 1 }
+}
+malformed_hook_policy = {
+    monarch_power = DIP
+    potential = { always = yes }
+    allow = { always = yes }
+    global_tax_modifier = 0.1
+    effect = yes
+    removed_effect = {
+        nonexistent_hook_effect = yes
+    }
+    ai_will_do = { factor = 1 }
+}
+"#,
+        ),
+    ];
+    let (catalog, diagnostics) = policy_linked_catalog(&files, &["trade_ideas"]);
+    let rules = &catalog.policy_rules;
+    let usable = rules.definition("usable_policy_act").unwrap();
+    assert_eq!(usable.class, PolicyClass::FirstBatch);
+    assert_eq!(usable.support.status, PolicySupportStatus::Supported);
+    assert!(usable.support.gaps.is_empty());
+    assert!(augustus_core::script::policy_definition_executable(usable));
+
+    let hook = rules.definition("trigger_hook_policy").unwrap();
+    assert_eq!(hook.class, PolicyClass::BeyondFirstBatch);
+    assert_eq!(hook.support.status, PolicySupportStatus::Blocked);
+    assert!(
+        hook.support
+            .has_gap(PolicySupportGapCode::UnsupportedEffect, Some("effect"))
+    );
+    assert!(hook.support.has_gap(
+        PolicySupportGapCode::UnsupportedEffect,
+        Some("removed_effect")
+    ));
+    assert!(hook.support.gaps.iter().any(|gap| {
+        gap.code == PolicySupportGapCode::UnsupportedEffect
+            && gap.key.as_deref() == Some("usable_policy_act")
+            && gap.detail.as_deref() == Some("effect_policy_trigger:effect")
+    }));
+    assert!(hook.support.gaps.iter().any(|gap| {
+        gap.code == PolicySupportGapCode::UnsupportedEffect
+            && gap.key.as_deref() == Some("usable_policy_act")
+            && gap.detail.as_deref() == Some("effect_policy_trigger:removed_effect")
+    }));
+    assert!(matches!(
+        hook.effect.first(),
+        Some(E::If { branches, .. }) if matches!(
+            branches.first(),
+            Some((TriggerExpr::HasActivePolicy(id), _)) if id == "usable_policy_act"
+        )
+    ));
+
+    let malformed = rules.definition("malformed_hook_policy").unwrap();
+    assert_eq!(malformed.class, PolicyClass::BeyondFirstBatch);
+    assert_eq!(malformed.support.status, PolicySupportStatus::Blocked);
+    assert!(malformed.effect_declared && malformed.removed_effect_declared);
+    assert_eq!(malformed.effect, [E::UnsupportedNamed("effect".into())]);
+    assert_eq!(
+        malformed.removed_effect,
+        [E::UnsupportedNamed("nonexistent_hook_effect".into())]
+    );
+    assert!(malformed.support.gaps.iter().any(|gap| {
+        gap.code == PolicySupportGapCode::InvalidParameter
+            && gap.key.as_deref() == Some("effect")
+            && gap.detail.as_deref() == Some("effect_not_object")
+    }));
+    assert!(malformed.support.has_gap(
+        PolicySupportGapCode::UnsupportedEffect,
+        Some("nonexistent_hook_effect")
+    ));
+    assert!(diagnostics.iter().any(|diagnostic| matches!(
+        diagnostic,
+        ScriptDiagnostic::UnknownStatement { key, .. }
+            if key == "nonexistent_hook_effect"
+    )));
 }

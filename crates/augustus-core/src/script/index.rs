@@ -90,6 +90,8 @@ fn possible(expr: &TriggerExpr, want: bool, depth: u8, dlcs: &BTreeSet<String>) 
         | IsState
         | IsIsland
         | IsSea => true,
+        // 政策启用状态随命令、月结与资格清理变化，不能视为静态常量。
+        HasActivePolicy(_) => true,
         _ => true,
     }
 }
@@ -262,6 +264,7 @@ fn owner_local(e: &TriggerExpr) -> bool {
                 | IsBankrupt
                 | HasIdea(_)
                 | HasIdeaGroup(_)
+                | HasActivePolicy(_)
                 | FullIdeaGroup(_)
                 | MissionCompleted(_)
         )
@@ -314,6 +317,7 @@ fn cheap_local(e: &TriggerExpr) -> bool {
                 | HasGovernmentAttribute(_)
                 | HasDisabledEstate(_)
                 | TechnologyGroup(_)
+                | HasActivePolicy(_)
                 | Religion(_)
                 | ReligionGroup(_)
                 | PrimaryCulture(_)

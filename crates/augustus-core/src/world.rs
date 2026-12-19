@@ -38,6 +38,7 @@ mod occupation;
 mod organization;
 mod peace;
 mod peace_ai;
+mod policies;
 mod politics;
 mod recruitment_cancellation;
 mod reinforcement;
@@ -91,6 +92,11 @@ pub use mechanics::{
 };
 pub use peace_ai::{
     GovernmentAiCandidateTrace, GovernmentAiTrace, PeaceAiAction, PeaceAiDecision, PeaceAiTrace,
+};
+pub use policies::{
+    POLICY_KINDS, PolicyBudget, PolicyBudgetItem, PolicyCapacity, PolicyChangeReason,
+    PolicyExpectation, PolicyFreeBaseSource, PolicyKindBudget, PolicyKindCapacity,
+    PolicyModifierEvidence, PolicyPlannedStop, PolicyQuote, PolicySettlement,
 };
 pub use supply::SupplyForecast;
 pub use technology::{
@@ -956,6 +962,7 @@ impl World {
         self.collect_country_rule_modifiers(tag, key, modifiers);
         self.collect_faith_modifiers(tag, key, modifiers);
         self.collect_faith_resource_modifiers(tag, key, modifiers);
+        self.collect_policy_modifiers(tag, key, modifiers);
         if key == ModifierKey::GarrisonSizeModifier {
             for (owner, entry) in siege::monument_garrison_modifiers(
                 |id| self.province(id),

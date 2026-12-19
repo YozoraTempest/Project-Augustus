@@ -245,8 +245,9 @@ impl ClientSyncQueue {
 mod tests {
     use super::*;
     use augustus_core::{
-        EventKind, FaithBalance, FaithResourceKind, FaithResourceState, FervorFocusChangeReason,
-        GameDate, GovernmentMechanicState, PowerBalance, SimulationEvent,
+        ActivePolicy, EventKind, FaithBalance, FaithResourceKind, FaithResourceState,
+        FervorFocusChangeReason, GameDate, GovernmentMechanicState, PolicyChangeReason,
+        PolicyState, PowerBalance, SimulationEvent,
         sync::{CountryOwnPatch, CountryPublicPatch},
     };
 
@@ -343,6 +344,28 @@ mod tests {
         }
     }
 
+    fn policy_state(revision: u64, entries: &[&str]) -> PolicyState {
+        PolicyState::new(
+            revision,
+            entries
+                .iter()
+                .map(|id| {
+                    (
+                        (*id).to_owned(),
+                        ActivePolicy::new(GameDate::new(1444, 11, 11).unwrap()),
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    fn own_policy(state: PolicyState) -> CountryOwnPatch {
+        CountryOwnPatch {
+            policies: Some(state),
+            ..Default::default()
+        }
+    }
+
     fn focus_event(date: GameDate, focus: &str, active: bool) -> SimulationEvent {
         SimulationEvent {
             date,
@@ -352,6 +375,19 @@ mod tests {
                 focus_id: focus.into(),
                 active,
                 reason: FervorFocusChangeReason::Manual,
+            },
+        }
+    }
+
+    fn policy_event(date: GameDate, policy: &str, active: bool) -> SimulationEvent {
+        SimulationEvent {
+            date,
+            seq: 0,
+            kind: EventKind::PolicyChanged {
+                country: "FRA".into(),
+                policy_id: policy.into(),
+                active,
+                reason: PolicyChangeReason::Manual,
             },
         }
     }
@@ -817,5 +853,160 @@ mod tests {
         let mut stale_resume = delta(target, date);
         queue.begin_baseline(5, Some(2), &mut stale_resume);
         assert!(stale_resume.events.is_empty());
+    }
+
+    #[test]
+    fn coalesced_own_policies_replace_whole_row_without_union_or_event_mutation() {
+        let date = GameDate::new(1444, 11, 11).unwrap();
+        let target = SeatSyncTarget::Country("FRA".into());
+        let merge = |first: PolicyState, second: Option<PolicyState>| {
+            let mut first_delta = delta(target.clone(), date);
+            first_delta.own = Some(own_policy(first));
+            let mut merged = CoalescedDelta {
+                server_tick: 1,
+                clock: ClockState::default(),
+                delta: first_delta,
+            };
+            let mut second_delta = delta(target.clone(), date);
+            second_delta.own = second.map(own_policy);
+            merged.merge(second_delta);
+            merged.delta.own.unwrap().policies.unwrap()
+        };
+
+        // 第二次写入是完整替换：移除 adm_b，不把旧活动项并集回来。
+        let replaced = merge(
+            policy_state(1, &["adm_a", "adm_b"]),
+            Some(policy_state(2, &["adm_a"])),
+        );
+        assert_eq!(replaced, policy_state(2, &["adm_a"]));
+
+        // 清空也保留新的空壳修订号，不被旧内容或旧修订掩盖。
+        let cleared = merge(policy_state(3, &["adm_a"]), Some(policy_state(4, &[])));
+        assert_eq!(cleared, policy_state(4, &[]));
+        assert_eq!(cleared.revision(), 4);
+
+        // 同日多政策增删整行覆盖，不累加、不并集。
+        let swapped = merge(
+            policy_state(5, &["adm_a", "dip_a"]),
+            Some(policy_state(6, &["adm_a", "mil_a", "dip_a"])),
+        );
+        assert_eq!(
+            swapped.active().keys().cloned().collect::<Vec<_>>(),
+            ["adm_a", "dip_a", "mil_a"]
+        );
+        assert_eq!(swapped, policy_state(6, &["adm_a", "mil_a", "dip_a"]));
+
+        // 外层 None 保持上一份私有行不变。
+        let kept = merge(policy_state(7, &["adm_b"]), None);
+        assert_eq!(kept, policy_state(7, &["adm_b"]));
+
+        // 跨目标不合批，事件保持独立顺序且不新增政策事件。
+        let mut first = delta(target.clone(), date);
+        first.own = Some(own_policy(policy_state(8, &["adm_a"])));
+        let mut enable = event(date);
+        enable.seq = 1;
+        first.events = vec![enable.clone()];
+        let mut merged = CoalescedDelta {
+            server_tick: 1,
+            clock: ClockState::default(),
+            delta: first,
+        };
+        let mut second = delta(target.clone(), date);
+        second.own = Some(own_policy(policy_state(9, &[])));
+        let mut later = event(date);
+        later.seq = 2;
+        second.events = vec![later.clone()];
+        merged.merge(second);
+        assert_eq!(merged.delta.events, vec![enable.clone(), later.clone()]);
+        assert_eq!(
+            merged.delta.own.as_ref().unwrap().policies,
+            Some(policy_state(9, &[]))
+        );
+        let mut foreign = delta(SeatSyncTarget::Country("ENG".into()), date);
+        foreign.own = Some(own_policy(policy_state(10, &["adm_a"])));
+        let before = merged.delta.clone();
+        merged.merge(foreign);
+        assert_eq!(merged.delta, before);
+
+        // 切席新基线清掉未发送的旧政策增量与事件环。
+        let mut queue = ClientSyncQueue::default();
+        let mut fra = delta(target.clone(), date);
+        queue.begin_baseline(1, None, &mut fra);
+        let mut remembered = [enable];
+        queue.remember(&mut remembered);
+        queue.pending = Some(CoalescedDelta {
+            server_tick: 1,
+            clock: ClockState::default(),
+            delta: {
+                let mut pending = delta(target, date);
+                pending.own = Some(own_policy(policy_state(11, &["adm_a"])));
+                pending
+            },
+        });
+        let mut eng = delta(SeatSyncTarget::Country("ENG".into()), date);
+        queue.begin_baseline(2, Some(1), &mut eng);
+        assert!(eng.events.is_empty());
+        assert!(queue.pending.is_none());
+        assert!(queue.recent.is_empty());
+        let mut eng_resume = delta(SeatSyncTarget::Country("ENG".into()), date);
+        queue.begin_baseline(3, Some(1), &mut eng_resume);
+        assert!(eng_resume.events.is_empty());
+    }
+
+    #[test]
+    fn policy_events_keep_order_and_resume_ring_does_not_cross_views() {
+        let date = GameDate::new(1444, 11, 11).unwrap();
+        let target = SeatSyncTarget::Country("FRA".into());
+        let mut enable = policy_event(date, "adm_a", true);
+        enable.seq = 1;
+        let mut stop = policy_event(date, "adm_a", false);
+        stop.seq = 2;
+        let mut first = delta(target.clone(), date);
+        first.events = vec![enable.clone()];
+        let mut second = delta(target.clone(), date);
+        second.events = vec![stop.clone()];
+        let mut merged = CoalescedDelta {
+            server_tick: 1,
+            clock: ClockState::default(),
+            delta: first,
+        };
+        merged.merge(second);
+        assert_eq!(merged.delta.events, vec![enable.clone(), stop.clone()]);
+
+        // 跨目标不合批，外席政策事件不得混入保留目标。
+        let mut foreign = delta(SeatSyncTarget::Country("ENG".into()), date);
+        foreign.events = vec![policy_event(date, "dip_a", true)];
+        let before = merged.delta.clone();
+        merged.merge(foreign);
+        assert_eq!(merged.delta, before);
+
+        // Resume 重放按独立序号保序；切席换目标清空事件环，不跨视图重放。
+        let mut queue = ClientSyncQueue::default();
+        let mut fra = delta(target.clone(), date);
+        queue.begin_baseline(1, None, &mut fra);
+        assert!(fra.events.is_empty());
+        let mut remembered = [policy_event(date, "adm_a", true)];
+        queue.remember(&mut remembered);
+        assert_eq!(remembered[0].seq, 1);
+        let replay = queue.begin(2, Some(0));
+        assert_eq!(replay, remembered);
+        assert_eq!(replay[0].kind, enable.kind);
+        assert!(queue.begin(3, Some(1)).is_empty());
+
+        let mut second_ring = [policy_event(date, "adm_a", false)];
+        queue.remember(&mut second_ring);
+        assert_eq!(second_ring[0].seq, 2);
+        let mut observer = delta(SeatSyncTarget::Observer { focus: None }, date);
+        queue.begin_baseline(4, Some(1), &mut observer);
+        assert!(observer.events.is_empty());
+        let mut observer_ring = [policy_event(date, "adm_a", true)];
+        queue.remember(&mut observer_ring);
+        assert_eq!(observer_ring[0].seq, 3);
+        let mut observer_resume = delta(SeatSyncTarget::Observer { focus: None }, date);
+        queue.begin_baseline(5, Some(1), &mut observer_resume);
+        assert_eq!(observer_resume.events, observer_ring);
+        let mut fra_back = delta(target, date);
+        queue.begin_baseline(6, Some(2), &mut fra_back);
+        assert!(fra_back.events.is_empty());
     }
 }

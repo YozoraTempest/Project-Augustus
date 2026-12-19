@@ -7,13 +7,16 @@ use augustus_core::{
     Command, DirtyDomains, EventKind, EventSink, FaithBlock, FaithResourceKind,
     FaithResourceStatus, FaithResourcesView, FervorExpectation, FervorFocusChangeReason, GameDate,
     GovernmentProgressRules, GovernmentReformAction, GovernmentReformBlock, LedgerPolicy,
-    ModifierKey, ModifierSource, Money, PoliticsRules, ProvinceKind, QueryRequest, QueryResponse,
-    SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope, SavedGame, Simulation, UnitKind, World,
+    ModifierKey, ModifierSource, MonarchPowerKind, Money, PoliciesView, PolicyBlock,
+    PolicyChangeReason, PolicyFreeBaseSource, PolicyStatus, PolicySupportGapCode, PoliticsRules,
+    ProvinceKind, QueryRequest, QueryResponse, SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope,
+    SavedGame, Simulation, UnitKind, World,
     debug::{
-        DebugContext,
+        DebugCommand, DebugContext, DebugOutcome, execute_debug,
         protocol::{SessionEvents, SessionRead},
     },
     query::QueryError,
+    query::build_policies,
     sync::{SeatFrame, SeatSyncTarget},
 };
 use augustus_eu4::{
@@ -3477,10 +3480,18 @@ struct McpClient {
 
 impl McpClient {
     fn spawn() -> Self {
+        Self::spawn_with(&["mcp"])
+    }
+
+    fn spawn_debug() -> Self {
+        Self::spawn_with(&["mcp", "--enable-debug"])
+    }
+
+    fn spawn_with(args: &[&str]) -> Self {
         use std::process::{Command as ProcessCommand, Stdio};
         let exe = env!("CARGO_BIN_EXE_augustus");
         let mut child = ProcessCommand::new(exe)
-            .arg("mcp")
+            .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -3560,6 +3571,156 @@ impl Drop for McpClient {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+fn write_colonial_nation_mod(root: &Path) {
+    let write = |relative: &str, text: &str| {
+        let file = root.join(relative);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    };
+    write(
+        "common/defines/00_colonial_fixture.lua",
+        "NDefines.NCountry.MAX_CROWN_COLONIES = 1\n",
+    );
+    write(
+        "common/colonial_regions/00_colonial_fixture.txt",
+        "valley = {\n    color = { 10 20 30 }\n    provinces = { 1 3 }\n}\n",
+    );
+}
+
+fn initialize_mcp_client(client: &mut McpClient, name: &str) {
+    let initialized = client.request(
+        "initialize",
+        json!({
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": name, "version": "1.0"}
+        }),
+    );
+    assert!(initialized.get("protocolVersion").is_some());
+    client.notify("notifications/initialized", json!({}));
+}
+
+#[test]
+fn session_load_reuses_opening_content_after_dynamic_colonial_nation() {
+    let directory = tempdir().unwrap();
+    write_colonial_nation_mod(&directory.path().join("mod"));
+    let manifest = directory.path().join("overlays.json");
+    fs::write(
+        &manifest,
+        serde_json::to_vec(&json!([{
+            "id": "mod:colonial_reload_fixture",
+            "kind": "mod",
+            "root": "mod",
+            "replace_paths": []
+        }]))
+        .unwrap(),
+    )
+    .unwrap();
+    let base_save = directory.path().join("base.json");
+    let after_save = directory.path().join("after.json");
+    let resumed_save = directory.path().join("resumed.json");
+
+    let mut client = McpClient::spawn();
+    initialize_mcp_client(&mut client, "colonial-reload-test");
+    let start = client.call(
+        "session_start",
+        json!({
+            "mode": "headless",
+            "game_dir": ROOT,
+            "country": "FRA",
+            "overlays": manifest
+        }),
+    );
+    assert_eq!(start["ok"], true, "{start}");
+    let opening = client.call("observe_summary", json!({}));
+    assert_eq!(opening["ok"], true, "{opening}");
+    assert!(
+        opening["data"]["colonial_nations"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let saved_base = client.call("session_save", json!({"path": base_save}));
+    assert_eq!(saved_base["ok"], true, "{saved_base}");
+
+    // Let the monthly colony scan found the first dynamic colonial nation.
+    let advanced = client.call("advance", json!({"days": 60, "stop_on": []}));
+    assert_eq!(advanced["ok"], true, "{advanced}");
+    let after = client.call("observe_summary", json!({}));
+    assert_eq!(after["ok"], true, "{after}");
+    let colonies = after["data"]["colonial_nations"].as_array().unwrap();
+    assert_eq!(colonies.len(), 1, "{after}");
+    assert_eq!(colonies[0]["tag"], "C00");
+    assert_eq!(colonies[0]["parent_tag"], "FRA");
+    assert_eq!(colonies[0]["region"], "valley");
+    let saved_after = client.call("session_save", json!({"path": after_save}));
+    assert_eq!(saved_after["ok"], true, "{saved_after}");
+
+    // The live world now contains the dynamic country; loading either save in
+    // the same session must still use the immutable opening content.
+    let loaded_base = client.call("session_load", json!({"path": base_save}));
+    assert_eq!(loaded_base["ok"], true, "{loaded_base}");
+    let restored_base = client.call("observe_summary", json!({}));
+    assert_eq!(restored_base["ok"], true, "{restored_base}");
+    assert_eq!(
+        restored_base["data"]["session"]["clock"]["date"],
+        "1444.11.11"
+    );
+    assert!(
+        restored_base["data"]["colonial_nations"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        restored_base["data"]["annexations"],
+        opening["data"]["annexations"]
+    );
+    let replayed = client.call("advance", json!({"days": 60, "stop_on": []}));
+    assert_eq!(replayed["ok"], true, "{replayed}");
+    let saved_resumed = client.call("session_save", json!({"path": resumed_save}));
+    assert_eq!(saved_resumed["ok"], true, "{saved_resumed}");
+    assert_eq!(
+        fs::read(&resumed_save).unwrap(),
+        fs::read(&after_save).unwrap(),
+        "resuming the base save must reproduce the same post-formation state"
+    );
+
+    let loaded_after = client.call("session_load", json!({"path": after_save}));
+    assert_eq!(loaded_after["ok"], true, "{loaded_after}");
+    let restored_after = client.call("observe_summary", json!({}));
+    assert_eq!(restored_after["ok"], true, "{restored_after}");
+    assert_eq!(
+        restored_after["data"]["session"]["clock"],
+        after["data"]["session"]["clock"]
+    );
+    assert_eq!(
+        restored_after["data"]["colonial_nations"],
+        after["data"]["colonial_nations"]
+    );
+    let loaded_again = client.call("session_load", json!({"path": base_save}));
+    assert_eq!(loaded_again["ok"], true, "{loaded_again}");
+    let loaded_after_again = client.call("session_load", json!({"path": after_save}));
+    assert_eq!(loaded_after_again["ok"], true, "{loaded_after_again}");
+
+    // A session whose own content lacks the colonial region must still reject
+    // the save as incompatible instead of accepting it.
+    let mut plain = McpClient::spawn();
+    initialize_mcp_client(&mut plain, "plain-content-test");
+    let plain_start = plain.call(
+        "session_start",
+        json!({
+            "mode": "headless",
+            "game_dir": ROOT,
+            "country": "FRA"
+        }),
+    );
+    assert_eq!(plain_start["ok"], true, "{plain_start}");
+    let rejected = plain.call("session_load", json!({"path": after_save}));
+    assert_eq!(rejected["ok"], false, "{rejected}");
+    assert_eq!(rejected["code"], "save.incompatible_content");
 }
 
 #[test]
@@ -5932,5 +6093,3264 @@ fn real_mcp_process_runs_faith_resources_end_to_end_chain() {
     assert_eq!(
         reloaded_country["data"]["faith_resources"]["value_micro"],
         4_000_000
+    );
+}
+
+const POLICY_FIXTURE_DEFINES: &str = r#"
+NDefines.NCountry.MAX_ACTIVE_POLICIES = 5
+NDefines.NCountry.MINIMUM_POLICY_TIME = 1
+NDefines.NCountry.POLICY_COST = 1
+NDefines.NCountry.BASE_POSSIBLE_POLICIES = 3
+NDefines.NCountry.BASE_FREE_POLICIES = 1
+NDefines.NCountry.FREE_POLICIES_PER_CATEGORY = 1
+NDefines.NCountry.PS_BUY_IDEA = 400
+"#;
+
+const POLICY_ALTERNATIVE_FREE_DEFINES: &str = r#"
+NDefines.NCountry.MAX_ACTIVE_POLICIES = 5
+NDefines.NCountry.MINIMUM_POLICY_TIME = 1
+NDefines.NCountry.POLICY_COST = 1
+NDefines.NCountry.BASE_POSSIBLE_POLICIES = 3
+NDefines.NCountry.FREE_POLICIES_PER_CATEGORY = 1
+NDefines.NCountry.PS_BUY_IDEA = 400
+"#;
+
+const POLICY_BAD_DEFINES: &str = r#"
+NDefines.NCountry.MAX_ACTIVE_POLICIES = 5
+NDefines.NCountry.MINIMUM_POLICY_TIME = 1
+NDefines.NCountry.POLICY_COST = 1.5
+NDefines.NCountry.BASE_POSSIBLE_POLICIES = 3
+NDefines.NCountry.BASE_FREE_POLICIES = 1
+NDefines.NCountry.PS_BUY_IDEA = 400
+"#;
+
+const POLICY_OVERFLOW_DEFINES: &str = r#"
+NDefines.NCountry.MAX_ACTIVE_POLICIES = 5
+NDefines.NCountry.MINIMUM_POLICY_TIME = 400000000
+NDefines.NCountry.POLICY_COST = 1
+NDefines.NCountry.BASE_POSSIBLE_POLICIES = 3
+NDefines.NCountry.BASE_FREE_POLICIES = 1
+NDefines.NCountry.PS_BUY_IDEA = 400
+"#;
+
+const POLICY_FIXTURE_IDEAS: &str = r#"
+trade_ideas = {
+    category = DIP
+    trade_idea = { trade_efficiency = 0.05 }
+}
+economic_ideas = {
+    category = ADM
+    economic_idea = { global_tax_modifier = 0.05 }
+}
+quality_ideas = {
+    category = MIL
+    quality_idea = { discipline = 0.05 }
+}
+"#;
+
+const POLICY_FIXTURE_TECH: &str = "technology = { year = 1444 allowed_idea_groups = 4 }\n";
+const POLICY_FIXTURE_TECH_MIL: &str = r#"technology = {
+    year = 1444
+    allowed_idea_groups = 4
+    land_morale = 3
+    enable = belt_foot
+    enable = belt_horse
+}
+"#;
+
+const POLICY_FIXTURE_DECLARATIONS: &str = r#"
+first_tax_act = {
+    monarch_power = ADM
+    potential = {
+        has_idea_group = trade_ideas
+        has_idea_group = economic_ideas
+    }
+    allow = {
+        full_idea_group = trade_ideas
+        full_idea_group = economic_ideas
+    }
+    global_tax_modifier = 0.15
+    global_autonomy = -0.05
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+first_monopoly_act = {
+    monarch_power = ADM
+    potential = {
+        has_idea_group = trade_ideas
+        has_idea_group = economic_ideas
+    }
+    allow = {
+        full_idea_group = trade_ideas
+        full_idea_group = economic_ideas
+    }
+    production_efficiency = 0.1
+    trade_efficiency = 0.1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+adm_extra_a = {
+    monarch_power = ADM
+    potential = {
+        has_idea_group = trade_ideas
+        has_idea_group = economic_ideas
+    }
+    allow = {
+        full_idea_group = trade_ideas
+        full_idea_group = economic_ideas
+    }
+    discipline = 0.05
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+adm_extra_b = {
+    monarch_power = ADM
+    potential = {
+        has_idea_group = trade_ideas
+        has_idea_group = economic_ideas
+    }
+    allow = {
+        full_idea_group = trade_ideas
+        full_idea_group = economic_ideas
+    }
+    infantry_power = 0.1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+first_dip_act = {
+    monarch_power = DIP
+    potential = {
+        has_idea_group = trade_ideas
+        has_idea_group = economic_ideas
+    }
+    allow = {
+        full_idea_group = trade_ideas
+        full_idea_group = economic_ideas
+    }
+    trade_efficiency = 0.1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+second_dip_act = {
+    monarch_power = DIP
+    potential = {
+        has_idea_group = trade_ideas
+        has_idea_group = economic_ideas
+    }
+    allow = {
+        full_idea_group = trade_ideas
+        full_idea_group = economic_ideas
+    }
+    global_trade_goods_size_modifier = 0.1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+first_mil_act = {
+    monarch_power = MIL
+    potential = {
+        has_idea_group = trade_ideas
+        has_idea_group = economic_ideas
+    }
+    allow = {
+        full_idea_group = trade_ideas
+        full_idea_group = economic_ideas
+    }
+    artillery_power = 0.1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+quality_gate_act = {
+    monarch_power = DIP
+    potential = {
+        has_idea_group = quality_ideas
+        has_idea_group = economic_ideas
+    }
+    allow = {
+        full_idea_group = quality_ideas
+        full_idea_group = economic_ideas
+    }
+    trade_efficiency = 0.1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+broken_effect_policy = {
+    monarch_power = MIL
+    potential = { always = yes }
+    allow = { always = yes }
+    discipline = 0.05
+    effect = { add_stability = 1 }
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+unmapped_policy_act = {
+    monarch_power = ADM
+    potential = { always = yes }
+    allow = { always = yes }
+    advisor_cost = -0.1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+disabled_missing_power = {
+    potential = { always = yes }
+    allow = { always = yes }
+    global_tax_modifier = 0.1
+    effect = {}
+    removed_effect = {}
+    ai_will_do = { factor = 1 }
+}
+"#;
+
+fn write_policy_mod(root: &Path) {
+    let write = |relative: &str, text: &str| {
+        let file = root.join(relative);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    };
+    write("common/defines/policy_fixture.lua", POLICY_FIXTURE_DEFINES);
+    write("common/ideas/policy_fixture.txt", POLICY_FIXTURE_IDEAS);
+    write("common/technologies/adm.txt", POLICY_FIXTURE_TECH);
+    write("common/technologies/dip.txt", POLICY_FIXTURE_TECH);
+    write("common/technologies/mil.txt", POLICY_FIXTURE_TECH_MIL);
+    write(
+        "common/policies/policy_fixture.txt",
+        POLICY_FIXTURE_DECLARATIONS,
+    );
+}
+
+fn policy_opening_with_defines(defines: &str) -> OpeningWorld {
+    let overlay = tempdir().unwrap();
+    write_policy_mod(overlay.path());
+    fs::write(
+        overlay.path().join("common/defines/policy_fixture.lua"),
+        defines,
+    )
+    .unwrap();
+    let mut layers = ContentStack::single_base(ROOT).layers().to_vec();
+    layers.push(ContentLayer {
+        id: "mod:policy_query_fixture".into(),
+        kind: LayerKind::Mod,
+        source: MountSource::Directory(overlay.path().to_owned()),
+        replace_paths: vec![],
+    });
+    OpeningWorld::load_from_stack(&ContentStack::from_layers(layers)).unwrap()
+}
+
+fn policy_opening() -> OpeningWorld {
+    policy_opening_with_defines(POLICY_FIXTURE_DEFINES)
+}
+
+fn policy_world() -> (World, Simulation, GameDate) {
+    let opening = policy_opening();
+    let start = opening.start_date();
+    (opening.into_world(), Simulation::new(start), start)
+}
+
+fn grant_country_power(
+    world: &mut World,
+    simulation: &mut Simulation,
+    player: &str,
+    kind: MonarchPowerKind,
+    amount: i32,
+) {
+    let mut player_slot = Some(player.to_owned());
+    let mut tainted = false;
+    let outcome = {
+        let mut ctx =
+            DebugContext::when_enabled(true, world, simulation, &mut player_slot, &mut tainted)
+                .unwrap();
+        execute_debug(
+            &mut ctx,
+            DebugCommand::AddPower {
+                country: Some(player.to_owned()),
+                kind,
+                amount,
+            },
+        )
+        .unwrap()
+    };
+    assert!(matches!(outcome, DebugOutcome::Applied));
+}
+
+fn set_country_power(
+    world: &mut World,
+    simulation: &mut Simulation,
+    player: &str,
+    kind: MonarchPowerKind,
+    target: u32,
+) {
+    let pool = &world.country(player).unwrap().monarch_power;
+    let current = match kind {
+        MonarchPowerKind::Adm => pool.adm,
+        MonarchPowerKind::Dip => pool.dip,
+        MonarchPowerKind::Mil => pool.mil,
+    };
+    let delta = i64::from(target) - i64::from(current);
+    if delta != 0 {
+        grant_country_power(
+            world,
+            simulation,
+            player,
+            kind,
+            i32::try_from(delta).unwrap(),
+        );
+    }
+}
+
+fn protocol_command(
+    world: &mut World,
+    simulation: &Simulation,
+    player: Option<&str>,
+    kind: &str,
+    args: &Map<String, Value>,
+) -> (String, String) {
+    let error = SessionEvents::default()
+        .execute(world, simulation, player, kind, args)
+        .err()
+        .unwrap_or_else(|| panic!("expected {kind} to be rejected"));
+    (error.code.to_owned(), error.message)
+}
+
+fn select_idea_group(world: &mut World, simulation: &Simulation, tag: &str, group: &str) {
+    let args = Map::from_iter([("group".to_owned(), json!(group))]);
+    SessionEvents::default()
+        .execute(world, simulation, Some(tag), "select_idea_group", &args)
+        .unwrap();
+}
+
+fn buy_idea(world: &mut World, simulation: &Simulation, tag: &str, group: &str, idea: &str) {
+    let cost = world.idea_cost(tag);
+    let args = Map::from_iter([
+        ("group".to_owned(), json!(group)),
+        ("idea".to_owned(), json!(idea)),
+        ("quoted_cost".to_owned(), json!(cost)),
+    ]);
+    SessionEvents::default()
+        .execute(world, simulation, Some(tag), "buy_idea", &args)
+        .unwrap();
+}
+
+fn complete_policy_groups(world: &mut World, simulation: &mut Simulation, tag: &str) {
+    grant_country_power(world, simulation, tag, MonarchPowerKind::Adm, 999);
+    grant_country_power(world, simulation, tag, MonarchPowerKind::Dip, 999);
+    grant_country_power(world, simulation, tag, MonarchPowerKind::Mil, 999);
+    select_idea_group(world, simulation, tag, "trade_ideas");
+    select_idea_group(world, simulation, tag, "economic_ideas");
+    buy_idea(world, simulation, tag, "trade_ideas", "trade_idea");
+    buy_idea(world, simulation, tag, "economic_ideas", "economic_idea");
+}
+
+fn policy_view(session: &SessionRead<'_>) -> PoliciesView {
+    serde_json::from_value(session.query("policies", &Map::new()).unwrap()).unwrap()
+}
+
+fn policy_entry<'a>(view: &'a PoliciesView, id: &str) -> &'a augustus_core::PolicyEntryView {
+    view.policies
+        .iter()
+        .find(|policy| policy.id == id)
+        .unwrap_or_else(|| panic!("missing policy {id}"))
+}
+
+fn legal_policy_action(menu: &Value, policy_id: &str, active: bool) -> Value {
+    menu["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|action| {
+            action["args"]["policy_id"] == policy_id && action["args"]["active"] == active
+        })
+        .unwrap_or_else(|| panic!("missing legal policy action {policy_id} active={active}"))
+        .clone()
+}
+
+#[test]
+fn policies_query_projects_capacity_quotes_and_isolates_seats() {
+    let (mut world, mut simulation, start) = policy_world();
+    complete_policy_groups(&mut world, &mut simulation, "FRA");
+    let enable_quote = world.quote_policy("FRA", "first_monopoly_act", true, start, Some(&["FRA"]));
+    assert!(enable_quote.available, "{:?}", enable_quote.block);
+    let enable_args = Map::from_iter([
+        ("policy_id".to_owned(), json!("first_monopoly_act")),
+        ("active".to_owned(), json!(true)),
+        (
+            "expected".to_owned(),
+            json!(enable_quote.expected.clone().unwrap()),
+        ),
+    ]);
+    SessionEvents::default()
+        .execute(
+            &mut world,
+            &simulation,
+            Some("FRA"),
+            "set_policy",
+            &enable_args,
+        )
+        .unwrap();
+    world.take_change_log();
+
+    let before_save = serde_json::to_value(SavedGame::capture(&world, &simulation, "FRA")).unwrap();
+    let before_date = simulation.clock().date();
+    let before_policy_revision = world.country("FRA").unwrap().policies().revision();
+    let before_change_revision = world.change_log().revision;
+    let session = session_read(&world, &simulation, Some("FRA"));
+    let view = policy_view(&session);
+    let after_save = serde_json::to_value(SavedGame::capture(&world, &simulation, "FRA")).unwrap();
+    assert_eq!(
+        before_save, after_save,
+        "policy query must not mutate world"
+    );
+    assert_eq!(world.change_log().revision, before_change_revision);
+    assert!(world.change_log().domains.is_empty());
+    assert_eq!(simulation.clock().date(), before_date);
+    assert_eq!(
+        world.country("FRA").unwrap().policies().revision(),
+        before_policy_revision
+    );
+
+    assert_eq!(view.country, "FRA");
+    assert_eq!(view.as_of, start);
+    assert_eq!(view.revision, 1);
+    assert_eq!(view.status, PolicyStatus::Active);
+    assert_eq!(view.block, None);
+    assert!(!view.read_only);
+    assert!(view.can_submit);
+
+    let capacity = view.capacity.as_ref().expect("policy capacity");
+    assert_eq!(Some(capacity.clone()), world.policy_capacity("FRA").ok());
+    assert_eq!(capacity.base_possible, 3);
+    assert_eq!(capacity.base_free, 1);
+    assert_eq!(capacity.free_base_source, PolicyFreeBaseSource::BaseFree);
+    assert_eq!(capacity.alternative_free, Some(1));
+    assert_eq!(capacity.total_limit, 5);
+    assert_eq!(capacity.monthly_cost, 1);
+    assert_eq!(capacity.minimum_years, 1);
+    assert_eq!(capacity.total_used, 1);
+    let adm = capacity.kind(MonarchPowerKind::Adm);
+    assert_eq!((adm.limit, adm.free, adm.used), (3, 1, 1));
+    assert_eq!((adm.free_used, adm.paid_used, adm.monthly_due), (1, 0, 0));
+    let dip = capacity.kind(MonarchPowerKind::Dip);
+    assert_eq!((dip.used, dip.free_used, dip.paid_used), (0, 0, 0));
+    let mil = capacity.kind(MonarchPowerKind::Mil);
+    assert_eq!((mil.used, mil.free_used, mil.paid_used), (0, 0, 0));
+
+    let monthly = view.monthly.as_ref().expect("monthly policy plan");
+    assert_eq!(
+        Some(monthly.clone()),
+        world.policy_monthly_breakdown("FRA", start).ok()
+    );
+    assert_eq!(monthly.raw_monthly_total, 0);
+    assert_eq!(monthly.charge_total, 0);
+    assert!(monthly.planned_stops.is_empty());
+    let adm_plan = monthly.kind(MonarchPowerKind::Adm);
+    assert_eq!(adm_plan.items.len(), 1);
+    assert_eq!(adm_plan.items[0].policy_id, "first_monopoly_act");
+    assert!(adm_plan.items[0].free);
+    assert!(adm_plan.items[0].kept);
+    assert_eq!(adm_plan.items[0].charged, 0);
+    assert_eq!(adm_plan.charge, 0);
+
+    let ids: Vec<_> = view
+        .policies
+        .iter()
+        .map(|policy| policy.id.as_str())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "adm_extra_a",
+            "adm_extra_b",
+            "first_dip_act",
+            "first_mil_act",
+            "first_monopoly_act",
+            "first_tax_act",
+            "second_dip_act",
+        ]
+    );
+    assert!(!view.policies.iter().any(|policy| {
+        matches!(
+            policy.id.as_str(),
+            "quality_gate_act"
+                | "broken_effect_policy"
+                | "unmapped_policy_act"
+                | "disabled_missing_power"
+        )
+    }));
+    let own_entry = policy_entry(&view, "first_monopoly_act");
+    assert!(own_entry.active);
+    assert!(own_entry.executable);
+    assert!(own_entry.supported);
+    assert_eq!(own_entry.power, Some(MonarchPowerKind::Adm));
+    assert_eq!(own_entry.started_on, Some(start));
+    assert_eq!(own_entry.earliest_revoke_on, start.checked_add_months(12));
+    assert!(own_entry.gaps.is_empty());
+    assert!(!own_entry.modifiers.is_empty());
+    assert_eq!(own_entry.enable.block, Some(PolicyBlock::AlreadyActive));
+    assert_eq!(
+        own_entry.enable.error_code.as_deref(),
+        Some("policy.already_active")
+    );
+    assert!(!own_entry.enable.available);
+    assert!(!own_entry.enable.can_submit);
+    assert_eq!(own_entry.disable.block, Some(PolicyBlock::Locked));
+    assert_eq!(
+        own_entry.disable.error_code.as_deref(),
+        Some("policy.locked")
+    );
+    assert!(!own_entry.disable.available);
+    assert_eq!(
+        own_entry.enable.quote,
+        world.quote_policy("FRA", "first_monopoly_act", true, start, Some(&["FRA"]))
+    );
+    assert_eq!(
+        own_entry.disable.quote,
+        world.quote_policy("FRA", "first_monopoly_act", false, start, Some(&["FRA"]))
+    );
+
+    let candidate = policy_entry(&view, "first_tax_act");
+    assert!(!candidate.active);
+    assert!(candidate.executable);
+    assert_eq!(candidate.started_on, None);
+    assert_eq!(candidate.earliest_revoke_on, None);
+    assert!(candidate.enable.available);
+    assert!(candidate.enable.can_submit);
+    assert_eq!(candidate.enable.block, None);
+    assert_eq!(
+        candidate.enable.quote,
+        world.quote_policy("FRA", "first_tax_act", true, start, Some(&["FRA"]))
+    );
+    assert_eq!(candidate.enable.expected, candidate.enable.quote.expected);
+    assert_eq!(candidate.disable.block, Some(PolicyBlock::NotActive));
+    assert_eq!(
+        candidate.disable.error_code.as_deref(),
+        Some("policy.not_active")
+    );
+    assert!(!candidate.disable.available);
+
+    let rules = &world.script_catalog().policy_rules;
+    assert_eq!(view.catalog.definitions, rules.definitions.len());
+    assert_eq!(view.catalog.disabled, rules.disabled.len());
+    assert_eq!(
+        view.catalog.executable,
+        rules
+            .definitions
+            .values()
+            .filter(|definition| definition.is_executable())
+            .count()
+    );
+    assert_eq!(
+        view.catalog.supported,
+        rules
+            .definitions
+            .values()
+            .filter(|definition| definition.is_supported())
+            .count()
+    );
+    assert!(
+        view.catalog
+            .gaps
+            .iter()
+            .any(|gap| gap.code == PolicySupportGapCode::UnsupportedEffect)
+    );
+    assert!(view.catalog.gaps.iter().any(|gap| {
+        matches!(
+            gap.code,
+            PolicySupportGapCode::UnsupportedModifier | PolicySupportGapCode::MissingConsumer
+        )
+    }));
+    let raw_view = serde_json::to_string(&view).unwrap();
+    assert!(!raw_view.contains("broken_effect_policy"));
+    assert!(!raw_view.contains("unmapped_policy_act"));
+    assert!(!raw_view.contains("disabled_missing_power"));
+    assert!(!raw_view.contains("quality_gate_act"));
+    assert!(!raw_view.contains(ROOT));
+
+    // 逐 ID 调试过滤：不可见、不可执行与缺失必需字段的声明仅在显式过滤时出现。
+    let filtered = |policy_id: &str| {
+        build_policies(&world, "FRA", start, Some(&["FRA"]), false, Some(policy_id))
+    };
+    let invisible = filtered("quality_gate_act");
+    assert_eq!(invisible.policies.len(), 1);
+    let invisible_row = &invisible.policies[0];
+    assert_eq!(invisible_row.id, "quality_gate_act");
+    assert!(!invisible_row.active);
+    assert!(invisible_row.executable);
+    assert_eq!(invisible_row.enable.block, Some(PolicyBlock::NotVisible));
+    assert_eq!(
+        invisible_row.enable.error_code.as_deref(),
+        Some("policy.not_visible")
+    );
+    assert!(!invisible_row.enable.available);
+
+    let broken = filtered("broken_effect_policy");
+    assert_eq!(broken.policies.len(), 1);
+    let broken_row = &broken.policies[0];
+    assert!(!broken_row.executable);
+    assert!(broken_row.gaps.iter().any(|gap| {
+        gap.code == PolicySupportGapCode::UnsupportedEffect && gap.id == "broken_effect_policy"
+    }));
+    assert_eq!(broken_row.enable.block, Some(PolicyBlock::Unsupported));
+    assert!(broken_row.enable.expected.is_none());
+    assert_eq!(broken_row.enable.quote.expected, None);
+
+    let disabled = filtered("disabled_missing_power");
+    assert_eq!(disabled.policies.len(), 1);
+    let disabled_row = &disabled.policies[0];
+    assert_eq!(disabled_row.power, None);
+    assert!(!disabled_row.executable);
+    assert_eq!(disabled_row.missing_fields, ["monarch_power"]);
+    assert!(!disabled_row.gaps.is_empty());
+    assert_eq!(disabled_row.enable.block, Some(PolicyBlock::Unsupported));
+
+    let ghost = filtered("ghost_policy");
+    assert_eq!(ghost.policies.len(), 1);
+    let ghost_row = &ghost.policies[0];
+    assert_eq!(ghost_row.power, None);
+    assert!(!ghost_row.executable);
+    assert_eq!(ghost_row.enable.block, Some(PolicyBlock::Unknown));
+    assert_eq!(
+        ghost_row.enable.error_code.as_deref(),
+        Some("policy.unknown")
+    );
+    assert_eq!(ghost_row.disable.block, Some(PolicyBlock::Unknown));
+    assert!(ghost_row.enable.expected.is_none());
+    assert!(ghost_row.enable.quote.expected.is_none());
+    assert!(!ghost_row.enable.available);
+
+    // 核心 Query 与调试查询同源；受限账本不削弱本国；观察焦点只读且去掉 expected。
+    let request = QueryRequest::Policies;
+    let payload = serde_json::to_vec(&request).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<QueryRequest>(&payload).unwrap(),
+        request
+    );
+    let response = world.execute_query(
+        &SeatSyncTarget::Country("FRA".into()),
+        &[],
+        LedgerPolicy::Standard,
+        start,
+        &request,
+    );
+    let QueryResponse::Policies(core_view) = response else {
+        panic!("expected policies view");
+    };
+    assert_eq!(*core_view, view);
+    let QueryResponse::Policies(limited_view) = world.execute_query(
+        &SeatSyncTarget::Country("FRA".into()),
+        &[],
+        LedgerPolicy::Limited,
+        start,
+        &request,
+    ) else {
+        panic!("expected limited policies view");
+    };
+    assert_eq!(*limited_view, view);
+
+    let QueryResponse::Policies(observer_view) = world.execute_query(
+        &SeatSyncTarget::Observer {
+            focus: Some("FRA".into()),
+        },
+        &[],
+        LedgerPolicy::Standard,
+        start,
+        &request,
+    ) else {
+        panic!("expected observer policies view");
+    };
+    assert!(observer_view.read_only);
+    assert!(!observer_view.can_submit);
+    assert_eq!(observer_view.country, "FRA");
+    assert_eq!(observer_view.revision, view.revision);
+    assert_eq!(observer_view.status, view.status);
+    assert_eq!(observer_view.capacity, view.capacity);
+    assert_eq!(observer_view.monthly, view.monthly);
+    assert_eq!(observer_view.catalog, view.catalog);
+    assert_eq!(observer_view.policies.len(), view.policies.len());
+    for (own, observed) in view.policies.iter().zip(&observer_view.policies) {
+        assert_eq!(own.id, observed.id);
+        assert_eq!(own.active, observed.active);
+        assert_eq!(own.started_on, observed.started_on);
+        assert_eq!(own.earliest_revoke_on, observed.earliest_revoke_on);
+        assert_eq!(own.gaps, observed.gaps);
+        for (own_action, observed_action) in [
+            (&own.enable, &observed.enable),
+            (&own.disable, &observed.disable),
+        ] {
+            assert_eq!(own_action.available, observed_action.available);
+            assert_eq!(own_action.block, observed_action.block);
+            assert_eq!(own_action.error_code, observed_action.error_code);
+            assert!(!observed_action.can_submit);
+            assert!(observed_action.expected.is_none());
+            assert!(observed_action.quote.expected.is_none());
+            let mut expected_quote = own_action.quote.clone();
+            expected_quote.expected = None;
+            assert_eq!(observed_action.quote, expected_quote);
+        }
+    }
+    assert!(
+        !serde_json::to_string(&*observer_view)
+            .unwrap()
+            .contains("\"expected\":{")
+    );
+    assert_eq!(
+        world.execute_query(
+            &SeatSyncTarget::Observer { focus: None },
+            &[],
+            LedgerPolicy::Standard,
+            start,
+            &request,
+        ),
+        QueryResponse::Error(QueryError::NoCountry)
+    );
+    assert_eq!(
+        world.execute_query(
+            &SeatSyncTarget::Observer {
+                focus: Some("ZZZ".into())
+            },
+            &[],
+            LedgerPolicy::Standard,
+            start,
+            &request,
+        ),
+        QueryResponse::Error(QueryError::NoCountry)
+    );
+    assert_eq!(
+        world.execute_query(
+            &SeatSyncTarget::Country("ZZZ".into()),
+            &[],
+            LedgerPolicy::Standard,
+            start,
+            &request,
+        ),
+        QueryResponse::Error(QueryError::NoCountry)
+    );
+    let QueryResponse::Policies(eng_view) = world.execute_query(
+        &SeatSyncTarget::Country("ENG".into()),
+        &[],
+        LedgerPolicy::Standard,
+        start,
+        &request,
+    ) else {
+        panic!("expected ENG policies view");
+    };
+    assert_eq!(eng_view.country, "ENG");
+    assert_eq!(eng_view.revision, 0);
+    assert!(eng_view.policies.is_empty());
+    assert!(
+        !serde_json::to_string(&*eng_view)
+            .unwrap()
+            .contains("first_monopoly_act")
+    );
+
+    // 本机调试查询只接受空 args 并拒绝观察者/他国目标参数。
+    for bad_args in [
+        Map::from_iter([("tag".to_owned(), json!("ENG"))]),
+        Map::from_iter([("country".to_owned(), json!("ENG"))]),
+        Map::from_iter([("policy_id".to_owned(), json!("first_tax_act"))]),
+        Map::from_iter([("policy_id".to_owned(), json!(5))]),
+    ] {
+        assert_eq!(
+            session.query("policies", &bad_args).unwrap_err().code,
+            "query.invalid_argument"
+        );
+    }
+    assert_eq!(
+        session_read(&world, &simulation, None)
+            .query("policies", &Map::new())
+            .unwrap_err()
+            .code,
+        "session.no_player"
+    );
+    let eng_session = session_read(&world, &simulation, Some("ENG"));
+    let eng_session_view = policy_view(&eng_session);
+    assert_eq!(eng_session_view.country, "ENG");
+    assert!(eng_session_view.policies.is_empty());
+
+    // country 报告仅向本人附轻量摘要，不含候选、报价或私有明细。
+    let own_country = session.query("country", &Map::new()).unwrap();
+    let summary = &own_country["policies"];
+    assert_eq!(summary["country"], "FRA");
+    assert_eq!(summary["status"], "active");
+    assert!(summary["block"].is_null());
+    assert_eq!(summary["revision"], 1);
+    assert_eq!(summary["active_count"], 1);
+    assert_eq!(summary["total_used"], 1);
+    assert_eq!(summary["total_limit"], 5);
+    assert_eq!(summary["monthly_due"], 0);
+    assert_eq!(summary["next_month_charge"], 0);
+    assert_eq!(summary["planned_stop_count"], 0);
+    let summary_text = summary.to_string();
+    assert!(!summary_text.contains("first_monopoly_act"));
+    assert!(!summary_text.contains("expected"));
+    assert!(!summary_text.contains("modifiers"));
+    let mut foreign_args = Map::new();
+    foreign_args.insert("tag".into(), json!("ENG"));
+    let foreign_country = session.query("country", &foreign_args).unwrap();
+    assert!(foreign_country.get("policies").is_none());
+    let observer_foreign = session_read(&world, &simulation, None)
+        .query("country", &foreign_args)
+        .unwrap();
+    assert!(observer_foreign.get("policies").is_none());
+    let observer_own_tag = session_read(&world, &simulation, None)
+        .query(
+            "country",
+            &Map::from_iter([("tag".to_owned(), json!("FRA"))]),
+        )
+        .unwrap();
+    assert!(observer_own_tag.get("policies").is_none());
+    let eng_country = eng_session.query("country", &Map::new()).unwrap();
+    assert_eq!(eng_country["policies"]["country"], "ENG");
+    assert_eq!(eng_country["policies"]["active_count"], 0);
+    assert_eq!(eng_country["policies"]["revision"], 0);
+    assert!(eng_country["policies"].get("total_used").is_some());
+    assert!(eng_country["policies"].get("first_monopoly_act").is_none());
+}
+
+#[test]
+fn policies_query_reports_missing_or_bad_configuration_without_fabricating_zeros() {
+    let base = opening();
+    let base_start = base.start_date();
+    let base_world = base.into_world();
+    let base_simulation = Simulation::new(base_start);
+    let base_session = session_read(&base_world, &base_simulation, Some("FRA"));
+    let missing = policy_view(&base_session);
+    assert_eq!(missing.country, "FRA");
+    assert_eq!(missing.status, PolicyStatus::Blocked);
+    assert_eq!(missing.block, Some(PolicyBlock::MissingParameter));
+    assert!(missing.capacity.is_none());
+    assert!(missing.monthly.is_none());
+    assert!(missing.policies.is_empty());
+    assert_eq!(missing.catalog.definitions, 0);
+    assert!(!missing.catalog.parameter_gaps.is_empty());
+    let missing_json = serde_json::to_value(&missing).unwrap();
+    assert!(missing_json["capacity"].is_null());
+    assert!(missing_json["monthly"].is_null());
+    let missing_summary = &base_session.query("country", &Map::new()).unwrap()["policies"];
+    assert_eq!(missing_summary["status"], "blocked");
+    assert_eq!(missing_summary["block"], "missing_parameter");
+    assert!(missing_summary["total_used"].is_null());
+    assert!(missing_summary["total_limit"].is_null());
+    assert!(missing_summary["monthly_due"].is_null());
+    assert!(missing_summary["next_month_charge"].is_null());
+    assert!(missing_summary["planned_stop_count"].is_null());
+    assert_eq!(missing_summary["active_count"], 0);
+    assert_eq!(missing_summary["revision"], 0);
+    let missing_summary_text = missing_summary.to_string();
+    assert!(!missing_summary_text.contains("total_limit\":0"));
+    assert!(!missing_summary_text.contains("monthly_due\":0"));
+
+    let bad_opening = policy_opening_with_defines(POLICY_BAD_DEFINES);
+    let bad_start = bad_opening.start_date();
+    let bad_world = bad_opening.into_world();
+    let bad_simulation = Simulation::new(bad_start);
+    let bad_session = session_read(&bad_world, &bad_simulation, Some("FRA"));
+    let bad = policy_view(&bad_session);
+    assert_eq!(bad.status, PolicyStatus::Blocked);
+    assert_eq!(bad.block, Some(PolicyBlock::InvalidParameter));
+    assert!(bad.capacity.is_none());
+    assert!(bad.monthly.is_none());
+    assert!(!bad.catalog.parameter_gaps.is_empty());
+    assert!(
+        bad.catalog
+            .parameter_gaps
+            .iter()
+            .any(|gap| gap.code == PolicySupportGapCode::InvalidParameter)
+    );
+    assert!(
+        bad.policies.is_empty(),
+        "blocked parameters must not offer candidates"
+    );
+    let bad_filtered = build_policies(
+        &bad_world,
+        "FRA",
+        bad_start,
+        Some(&["FRA"]),
+        false,
+        Some("first_tax_act"),
+    );
+    assert_eq!(bad_filtered.policies.len(), 1);
+    let blocked_row = &bad_filtered.policies[0];
+    assert!(!blocked_row.executable);
+    assert!(!blocked_row.supported);
+    assert!(
+        blocked_row
+            .gaps
+            .iter()
+            .any(|gap| gap.code == PolicySupportGapCode::InvalidParameter)
+    );
+    assert_eq!(blocked_row.enable.block, Some(PolicyBlock::Unsupported));
+    assert!(!blocked_row.enable.available);
+    assert!(!blocked_row.enable.can_submit);
+    assert!(blocked_row.enable.expected.is_none());
+    assert!(blocked_row.enable.quote.expected.is_none());
+    let bad_summary = &bad_session.query("country", &Map::new()).unwrap()["policies"];
+    assert_eq!(bad_summary["status"], "blocked");
+    assert_eq!(bad_summary["block"], "invalid_parameter");
+    assert!(bad_summary["total_used"].is_null());
+    assert!(bad_summary["monthly_due"].is_null());
+    let menu = bad_session.legal("policies", &Map::new()).unwrap();
+    assert!(menu["actions"].as_array().unwrap().is_empty());
+    let filtered_menu = bad_session
+        .legal(
+            "policies",
+            &Map::from_iter([("policy_id".to_owned(), json!("first_tax_act"))]),
+        )
+        .unwrap();
+    let filtered_actions = filtered_menu["actions"].as_array().unwrap();
+    assert_eq!(filtered_actions.len(), 2);
+    for action in filtered_actions {
+        assert_eq!(action["kind"], "set_policy");
+        assert_eq!(action["available"], false);
+        assert_eq!(action["error_code"], "policy.unsupported");
+        assert!(action["args"].get("expected").is_none());
+        assert!(action["quote"]["expected"].is_null());
+    }
+
+    // 免费格来源二选一：缺 BASE_FREE_POLICIES 时采用 FREE_POLICIES_PER_CATEGORY 并注明来源。
+    let alt_opening = policy_opening_with_defines(POLICY_ALTERNATIVE_FREE_DEFINES);
+    let alt_start = alt_opening.start_date();
+    let alt_world = alt_opening.into_world();
+    let alt_simulation = Simulation::new(alt_start);
+    let alt_session = session_read(&alt_world, &alt_simulation, Some("FRA"));
+    let alt = policy_view(&alt_session);
+    assert_eq!(alt.status, PolicyStatus::Active);
+    let alt_capacity = alt.capacity.as_ref().unwrap();
+    assert_eq!(
+        alt_capacity.free_base_source,
+        PolicyFreeBaseSource::AlternativeFree
+    );
+    assert_eq!(alt_capacity.base_free, 1);
+    assert_eq!(alt_capacity.alternative_free, Some(1));
+    assert_eq!(alt_capacity.kind(MonarchPowerKind::Adm).free, 1);
+
+    // 日期算术溢出保留为逐动作阻断且不生成可提交预期快照。
+    let overflow_opening = policy_opening_with_defines(POLICY_OVERFLOW_DEFINES);
+    let overflow_start = overflow_opening.start_date();
+    let overflow_world = overflow_opening.into_world();
+    let overflow_simulation = Simulation::new(overflow_start);
+    let overflow_view = build_policies(
+        &overflow_world,
+        "FRA",
+        overflow_start,
+        Some(&["FRA"]),
+        false,
+        Some("first_tax_act"),
+    );
+    assert_eq!(
+        overflow_view.capacity.as_ref().unwrap().minimum_years,
+        400_000_000
+    );
+    assert_eq!(overflow_view.policies.len(), 1);
+    let overflow_row = &overflow_view.policies[0];
+    assert_eq!(overflow_row.enable.block, Some(PolicyBlock::Overflow));
+    assert_eq!(
+        overflow_row.enable.error_code.as_deref(),
+        Some("policy.overflow")
+    );
+    assert!(!overflow_row.enable.available);
+    assert!(overflow_row.enable.expected.is_none());
+    assert!(overflow_row.enable.quote.expected.is_none());
+    assert_eq!(overflow_row.disable.block, Some(PolicyBlock::Overflow));
+    let overflow_session = session_read(&overflow_world, &overflow_simulation, Some("FRA"));
+    let default_overflow = policy_view(&overflow_session);
+    assert_eq!(default_overflow.status, PolicyStatus::Active);
+    assert!(default_overflow.capacity.is_some());
+    assert!(default_overflow.policies.is_empty());
+    let overflow_menu = overflow_session
+        .legal(
+            "policies",
+            &Map::from_iter([("policy_id".to_owned(), json!("first_tax_act"))]),
+        )
+        .unwrap();
+    let overflow_actions = overflow_menu["actions"].as_array().unwrap();
+    assert_eq!(overflow_actions.len(), 2);
+    for action in overflow_actions {
+        assert_eq!(action["available"], false);
+        assert_eq!(action["error_code"], "policy.overflow");
+        assert_eq!(action["quote"]["block"], "overflow");
+        assert!(action["args"].get("expected").is_none());
+        assert!(action["quote"]["expected"].is_null());
+    }
+}
+
+#[test]
+fn policy_legal_actions_share_quotes_and_execute_through_protocol() {
+    let (mut world, mut simulation, start) = policy_world();
+    grant_country_power(
+        &mut world,
+        &mut simulation,
+        "FRA",
+        MonarchPowerKind::Adm,
+        999,
+    );
+    grant_country_power(
+        &mut world,
+        &mut simulation,
+        "FRA",
+        MonarchPowerKind::Dip,
+        999,
+    );
+    grant_country_power(
+        &mut world,
+        &mut simulation,
+        "FRA",
+        MonarchPowerKind::Mil,
+        999,
+    );
+    select_idea_group(&mut world, &simulation, "FRA", "trade_ideas");
+    select_idea_group(&mut world, &simulation, "FRA", "economic_ideas");
+
+    // 两组已选但未购满：可见候选全部因理念不完整禁用，不伪造可用报价。
+    let incomplete_view = policy_view(&session_read(&world, &simulation, Some("FRA")));
+    let incomplete = policy_entry(&incomplete_view, "first_tax_act");
+    assert!(!incomplete.active);
+    assert_eq!(incomplete.enable.block, Some(PolicyBlock::IdeasIncomplete));
+    assert!(!incomplete.enable.available);
+    let incomplete_menu = session_read(&world, &simulation, Some("FRA"))
+        .legal("policies", &Map::new())
+        .unwrap();
+    assert_eq!(incomplete_menu["scope"], "policies");
+    let incomplete_actions = incomplete_menu["actions"].as_array().unwrap();
+    assert_eq!(incomplete_actions.len(), 14);
+    let blocked = legal_policy_action(&incomplete_menu, "first_tax_act", true);
+    assert_eq!(blocked["kind"], "set_policy");
+    assert_eq!(blocked["available"], false);
+    assert_eq!(blocked["error_code"], "policy.ideas_incomplete");
+    assert_eq!(blocked["quote"]["block"], "ideas_incomplete");
+    assert!(blocked["args"]["expected"].is_object());
+    assert_eq!(
+        protocol_command(
+            &mut world,
+            &simulation,
+            Some("FRA"),
+            "set_policy",
+            blocked["args"].as_object().unwrap(),
+        )
+        .0,
+        "policy.ideas_incomplete"
+    );
+    assert_eq!(world.country("FRA").unwrap().policies().revision(), 0);
+
+    // 观察者、他国与非法参数不返回可执行报价或预期快照。
+    for bad_args in [
+        Map::from_iter([("tag".to_owned(), json!("ENG"))]),
+        Map::from_iter([("country".to_owned(), json!("ENG"))]),
+        Map::from_iter([("active".to_owned(), json!(true))]),
+        Map::from_iter([("policy_id".to_owned(), json!(5))]),
+        Map::from_iter([("policy_id".to_owned(), Value::Null)]),
+        Map::from_iter([("policy_id".to_owned(), json!(true))]),
+        Map::from_iter([("policy_id".to_owned(), json!(["first_tax_act"]))]),
+        Map::from_iter([("policy_id".to_owned(), json!(""))]),
+        Map::from_iter([("policy_id".to_owned(), json!(" first_tax_act"))]),
+        Map::from_iter([("policy_ids".to_owned(), json!(["first_tax_act"]))]),
+    ] {
+        assert_eq!(
+            session_read(&world, &simulation, Some("FRA"))
+                .legal("policies", &bad_args)
+                .unwrap_err()
+                .code,
+            "legal.invalid_argument"
+        );
+    }
+    let unknown_menu = session_read(&world, &simulation, Some("FRA"))
+        .legal(
+            "policies",
+            &Map::from_iter([("policy_id".to_owned(), json!("ghost_policy"))]),
+        )
+        .unwrap();
+    let unknown_actions = unknown_menu["actions"].as_array().unwrap();
+    assert_eq!(unknown_actions.len(), 2);
+    for action in unknown_actions {
+        assert_eq!(action["kind"], "set_policy");
+        assert_eq!(action["args"]["policy_id"], "ghost_policy");
+        assert_eq!(action["available"], false);
+        assert_eq!(action["error_code"], "policy.unknown");
+        assert_eq!(action["quote"]["block"], "unknown");
+        assert!(action["args"].get("expected").is_none());
+    }
+    let invisible_menu = session_read(&world, &simulation, Some("FRA"))
+        .legal(
+            "policies",
+            &Map::from_iter([("policy_id".to_owned(), json!("quality_gate_act"))]),
+        )
+        .unwrap();
+    let invisible = legal_policy_action(&invisible_menu, "quality_gate_act", true);
+    assert_eq!(invisible["available"], false);
+    assert_eq!(invisible["error_code"], "policy.not_visible");
+    assert_eq!(invisible["quote"]["block"], "not_visible");
+    assert_eq!(
+        session_read(&world, &simulation, None)
+            .legal("policies", &Map::new())
+            .unwrap_err()
+            .code,
+        "session.no_player"
+    );
+    let eng_menu = session_read(&world, &simulation, Some("ENG"))
+        .legal("policies", &Map::new())
+        .unwrap();
+    assert!(eng_menu["actions"].as_array().unwrap().is_empty());
+    assert!(!eng_menu.to_string().contains("first_tax_act"));
+
+    // 购满两组理念后候选解锁；legal 与 quote_policy 同源。
+    buy_idea(&mut world, &simulation, "FRA", "trade_ideas", "trade_idea");
+    buy_idea(
+        &mut world,
+        &simulation,
+        "FRA",
+        "economic_ideas",
+        "economic_idea",
+    );
+    world.take_change_log();
+    let adm_before = world.country("FRA").unwrap().monarch_power.adm;
+    assert_eq!(adm_before, 599);
+    let tax_before = world.province_monthly_tax(1).unwrap();
+    let budget_tax_before = world.country_monthly_budget("FRA").unwrap().tax;
+    let production_before = world.province_monthly_production(1).unwrap();
+    let session = session_read(&world, &simulation, Some("FRA"));
+    let menu = session.legal("policies", &Map::new()).unwrap();
+    let actions = menu["actions"].as_array().unwrap();
+    assert_eq!(actions.len(), 14);
+    for action in actions {
+        assert_eq!(action["kind"], "set_policy");
+        let policy_id = action["args"]["policy_id"].as_str().unwrap();
+        let active = action["args"]["active"].as_bool().unwrap();
+        let quote = world.quote_policy("FRA", policy_id, active, start, Some(&["FRA"]));
+        assert_eq!(action["quote"], json!(quote));
+        assert_eq!(action["available"], quote.available);
+        assert_eq!(action["can_submit"], quote.available);
+        if let Some(expected) = &quote.expected {
+            assert_eq!(action["args"]["expected"], json!(expected));
+        } else {
+            assert!(action["args"].get("expected").is_none());
+        }
+        match quote.block {
+            Some(block) => assert_eq!(action["error_code"], block.error_code()),
+            None => assert!(action["error_code"].is_null()),
+        }
+    }
+
+    // 启用首个 ADM 政策：免费格不扣余额、真实税收收益生效、修订与事件一致。
+    let first_tax = legal_policy_action(&menu, "first_tax_act", true);
+    assert_eq!(first_tax["available"], true);
+    assert!(first_tax["error_code"].is_null());
+    let first_tax_expected: augustus_core::PolicyExpectation =
+        serde_json::from_value(first_tax["args"]["expected"].clone()).unwrap();
+    assert_eq!(first_tax_expected.charge_now, 0);
+    assert_eq!(first_tax_expected.monthly_after, 0);
+    assert_eq!(first_tax_expected.balance_before, 599);
+    assert_eq!(first_tax_expected.limit, 3);
+    assert_eq!(first_tax_expected.free, 1);
+    assert_eq!(first_tax_expected.used, 0);
+    assert_eq!(first_tax_expected.total_limit, 5);
+    assert_eq!(first_tax_expected.total_used, 0);
+    assert_eq!(first_tax_expected.power, MonarchPowerKind::Adm);
+    assert_eq!(first_tax_expected.previous_started_on, None);
+    assert_eq!(
+        first_tax_expected.earliest_revoke_on,
+        start.checked_add_months(12)
+    );
+    let first_tax_args = first_tax["args"].as_object().unwrap().clone();
+    let reply = SessionEvents::default()
+        .execute(
+            &mut world,
+            &simulation,
+            Some("FRA"),
+            "set_policy",
+            &first_tax_args,
+        )
+        .unwrap();
+    assert_eq!(reply.events.len(), 1);
+    assert_eq!(
+        reply.events[0].kind,
+        EventKind::PolicyChanged {
+            country: "FRA".into(),
+            policy_id: "first_tax_act".into(),
+            active: true,
+            reason: PolicyChangeReason::Manual,
+        }
+    );
+    assert_eq!(world.country("FRA").unwrap().policies().revision(), 1);
+    assert_eq!(world.country("FRA").unwrap().monarch_power.adm, 599);
+    let domains = world.change_log().domains;
+    for required in [
+        DirtyDomains::POLICIES,
+        DirtyDomains::SCRIPT,
+        DirtyDomains::MODIFIERS,
+        DirtyDomains::MONARCH_PWR,
+        DirtyDomains::TREASURY,
+        DirtyDomains::PROVINCE_ECO,
+    ] {
+        assert!(domains.contains(required), "missing domain {required:?}");
+    }
+    let tax_after = world.province_monthly_tax(1).unwrap();
+    assert!(tax_after > tax_before, "{tax_before} -> {tax_after}");
+    let budget_tax_after = world.country_monthly_budget("FRA").unwrap().tax;
+    assert!(
+        budget_tax_after > budget_tax_before,
+        "{budget_tax_before} -> {budget_tax_after}"
+    );
+    let tax_breakdown = world
+        .country_modifier_breakdown("FRA", ModifierKey::GlobalTaxModifier)
+        .unwrap();
+    assert!(tax_breakdown.entries.iter().any(|entry| {
+        entry.source
+            == ModifierSource::Policy {
+                policy_id: "first_tax_act".into(),
+            }
+    }));
+
+    // 已开启再启用给 already_active；原包重放给 stale_quote；锁期内取消给 locked。
+    let after_first = session_read(&world, &simulation, Some("FRA"))
+        .legal("policies", &Map::new())
+        .unwrap();
+    let already = legal_policy_action(&after_first, "first_tax_act", true);
+    assert_eq!(already["available"], false);
+    assert_eq!(already["error_code"], "policy.already_active");
+    assert!(already["args"]["expected"].is_object());
+    let locked = legal_policy_action(&after_first, "first_tax_act", false);
+    assert_eq!(locked["available"], false);
+    assert_eq!(locked["error_code"], "policy.locked");
+    let locked_expected: augustus_core::PolicyExpectation =
+        serde_json::from_value(locked["args"]["expected"].clone()).unwrap();
+    assert_eq!(locked_expected.previous_started_on, Some(start));
+    assert_eq!(
+        locked_expected.earliest_revoke_on,
+        start.checked_add_months(12)
+    );
+    world.take_change_log();
+    let protocol_revision = world.change_log().revision;
+    assert_eq!(
+        protocol_command(
+            &mut world,
+            &simulation,
+            Some("FRA"),
+            "set_policy",
+            already["args"].as_object().unwrap(),
+        )
+        .0,
+        "policy.already_active"
+    );
+    assert_eq!(
+        protocol_command(
+            &mut world,
+            &simulation,
+            Some("FRA"),
+            "set_policy",
+            &first_tax_args,
+        )
+        .0,
+        "policy.stale_quote"
+    );
+    assert_eq!(
+        protocol_command(
+            &mut world,
+            &simulation,
+            Some("FRA"),
+            "set_policy",
+            locked["args"].as_object().unwrap(),
+        )
+        .0,
+        "policy.locked"
+    );
+    assert_eq!(world.country("FRA").unwrap().policies().revision(), 1);
+    assert_eq!(world.country("FRA").unwrap().monarch_power.adm, 599);
+    assert_eq!(world.change_log().revision, protocol_revision);
+
+    // 启用第二项 ADM 政策：占用付费格，当期为差额 1，真实生产效率收益生效。
+    let second = legal_policy_action(&after_first, "first_monopoly_act", true);
+    assert_eq!(second["available"], true);
+    let second_expected: augustus_core::PolicyExpectation =
+        serde_json::from_value(second["args"]["expected"].clone()).unwrap();
+    assert_eq!(second_expected.charge_now, 1);
+    assert_eq!(second_expected.monthly_after, 1);
+    assert_eq!(second_expected.balance_before, 599);
+    assert_eq!(second_expected.used, 1);
+    let reply = SessionEvents::default()
+        .execute(
+            &mut world,
+            &simulation,
+            Some("FRA"),
+            "set_policy",
+            second["args"].as_object().unwrap(),
+        )
+        .unwrap();
+    assert_eq!(reply.events.len(), 1);
+    assert_eq!(
+        reply.events[0].kind,
+        EventKind::PolicyChanged {
+            country: "FRA".into(),
+            policy_id: "first_monopoly_act".into(),
+            active: true,
+            reason: PolicyChangeReason::Manual,
+        }
+    );
+    assert_eq!(world.country("FRA").unwrap().policies().revision(), 2);
+    assert_eq!(world.country("FRA").unwrap().monarch_power.adm, 598);
+    let domains = world.change_log().domains;
+    assert!(domains.contains(DirtyDomains::TRADE));
+    let production_after = world.province_monthly_production(1).unwrap();
+    assert!(
+        production_after > production_before,
+        "{production_before} -> {production_after}"
+    );
+    let production_breakdown = world
+        .country_modifier_breakdown("FRA", ModifierKey::ProductionEfficiency)
+        .unwrap();
+    assert!(production_breakdown.entries.iter().any(|entry| {
+        entry.source
+            == ModifierSource::Policy {
+                policy_id: "first_monopoly_act".into(),
+            }
+    }));
+
+    // 第三项 ADM 占满分系容量；第四项 ADM 无槽，跨系到总限后 MIL 被总限阻断。
+    let menu_two = session_read(&world, &simulation, Some("FRA"))
+        .legal("policies", &Map::new())
+        .unwrap();
+    let third = legal_policy_action(&menu_two, "adm_extra_a", true);
+    assert_eq!(third["available"], true);
+    let third_expected: augustus_core::PolicyExpectation =
+        serde_json::from_value(third["args"]["expected"].clone()).unwrap();
+    assert_eq!(third_expected.charge_now, 1);
+    assert_eq!(third_expected.monthly_after, 2);
+    assert_eq!(third_expected.used, 2);
+    SessionEvents::default()
+        .execute(
+            &mut world,
+            &simulation,
+            Some("FRA"),
+            "set_policy",
+            third["args"].as_object().unwrap(),
+        )
+        .unwrap();
+    assert_eq!(world.country("FRA").unwrap().monarch_power.adm, 597);
+    assert_eq!(world.country("FRA").unwrap().policies().revision(), 3);
+
+    let menu_three = session_read(&world, &simulation, Some("FRA"))
+        .legal("policies", &Map::new())
+        .unwrap();
+    let no_slot = legal_policy_action(&menu_three, "adm_extra_b", true);
+    assert_eq!(no_slot["available"], false);
+    assert_eq!(no_slot["error_code"], "policy.no_slot");
+    assert_eq!(no_slot["quote"]["block"], "no_slot");
+    assert!(no_slot["args"]["expected"].is_object());
+    world.take_change_log();
+    let no_slot_revision = world.change_log().revision;
+    assert_eq!(
+        protocol_command(
+            &mut world,
+            &simulation,
+            Some("FRA"),
+            "set_policy",
+            no_slot["args"].as_object().unwrap(),
+        )
+        .0,
+        "policy.no_slot"
+    );
+    assert_eq!(world.country("FRA").unwrap().policies().revision(), 3);
+    assert_eq!(world.change_log().revision, no_slot_revision);
+
+    let dip_menu = menu_three.clone();
+    let dip_first = legal_policy_action(&dip_menu, "first_dip_act", true);
+    assert_eq!(dip_first["available"], true);
+    let dip_first_expected: augustus_core::PolicyExpectation =
+        serde_json::from_value(dip_first["args"]["expected"].clone()).unwrap();
+    assert_eq!(dip_first_expected.charge_now, 0);
+    assert_eq!(dip_first_expected.monthly_after, 0);
+    SessionEvents::default()
+        .execute(
+            &mut world,
+            &simulation,
+            Some("FRA"),
+            "set_policy",
+            dip_first["args"].as_object().unwrap(),
+        )
+        .unwrap();
+    let dipped_menu = session_read(&world, &simulation, Some("FRA"))
+        .legal("policies", &Map::new())
+        .unwrap();
+    let dip_second = legal_policy_action(&dipped_menu, "second_dip_act", true);
+    assert_eq!(dip_second["available"], true);
+    let dip_second_expected: augustus_core::PolicyExpectation =
+        serde_json::from_value(dip_second["args"]["expected"].clone()).unwrap();
+    assert_eq!(dip_second_expected.charge_now, 1);
+    assert_eq!(dip_second_expected.monthly_after, 1);
+    assert_eq!(dip_second_expected.total_used, 4);
+    SessionEvents::default()
+        .execute(
+            &mut world,
+            &simulation,
+            Some("FRA"),
+            "set_policy",
+            dip_second["args"].as_object().unwrap(),
+        )
+        .unwrap();
+    assert_eq!(world.country("FRA").unwrap().monarch_power.dip, 598);
+    assert_eq!(world.country("FRA").unwrap().policies().revision(), 5);
+
+    let full_menu = session_read(&world, &simulation, Some("FRA"))
+        .legal("policies", &Map::new())
+        .unwrap();
+    let total_limit = legal_policy_action(&full_menu, "first_mil_act", true);
+    assert_eq!(total_limit["available"], false);
+    assert_eq!(total_limit["error_code"], "policy.total_limit");
+    assert_eq!(total_limit["quote"]["block"], "total_limit");
+    assert!(total_limit["args"]["expected"].is_object());
+    world.take_change_log();
+    let total_limit_revision = world.change_log().revision;
+    assert_eq!(
+        protocol_command(
+            &mut world,
+            &simulation,
+            Some("FRA"),
+            "set_policy",
+            total_limit["args"].as_object().unwrap(),
+        )
+        .0,
+        "policy.total_limit"
+    );
+    assert_eq!(world.country("FRA").unwrap().policies().revision(), 5);
+    assert_eq!(world.change_log().revision, total_limit_revision);
+
+    let full_view = policy_view(&session_read(&world, &simulation, Some("FRA")));
+    assert_eq!(full_view.revision, 5);
+    assert_eq!(full_view.status, PolicyStatus::Active);
+    let capacity = full_view.capacity.as_ref().unwrap();
+    assert_eq!(capacity.total_used, 5);
+    assert_eq!(capacity.total_limit, 5);
+    assert_eq!(capacity.kind(MonarchPowerKind::Adm).used, 3);
+    assert_eq!(capacity.kind(MonarchPowerKind::Dip).used, 2);
+    let monthly = full_view.monthly.as_ref().unwrap();
+    assert_eq!(monthly.raw_monthly_total, 3);
+    assert_eq!(monthly.charge_total, 3);
+    assert!(monthly.planned_stops.is_empty());
+    let adm_plan = monthly.kind(MonarchPowerKind::Adm);
+    assert_eq!(adm_plan.charge, 2);
+    assert_eq!(adm_plan.balance_before, 597);
+    assert_eq!(adm_plan.balance_after, 595);
+    assert_eq!(adm_plan.items.len(), 3);
+    assert_eq!(adm_plan.items.iter().filter(|item| item.free).count(), 1);
+    assert_eq!(
+        adm_plan
+            .items
+            .iter()
+            .filter(|item| item.kept && !item.free)
+            .count(),
+        2
+    );
+    let dip_plan = monthly.kind(MonarchPowerKind::Dip);
+    assert_eq!(dip_plan.charge, 1);
+    assert_eq!(dip_plan.balance_before, 598);
+    assert_eq!(dip_plan.balance_after, 597);
+    let mil_plan = monthly.kind(MonarchPowerKind::Mil);
+    assert_eq!(mil_plan.charge, 0);
+    assert_eq!(mil_plan.balance_before, 999);
+    assert_eq!(mil_plan.balance_after, 999);
+    assert_eq!(
+        full_view
+            .policies
+            .iter()
+            .find(|policy| policy.id == "adm_extra_b")
+            .unwrap()
+            .enable
+            .block,
+        Some(PolicyBlock::NoSlot)
+    );
+    assert_eq!(
+        full_view
+            .policies
+            .iter()
+            .find(|policy| policy.id == "first_mil_act")
+            .unwrap()
+            .enable
+            .block,
+        Some(PolicyBlock::TotalLimit)
+    );
+    let active_ids: Vec<_> = world
+        .country("FRA")
+        .unwrap()
+        .policies()
+        .active()
+        .keys()
+        .cloned()
+        .collect();
+    assert_eq!(
+        active_ids,
+        [
+            "adm_extra_a",
+            "first_dip_act",
+            "first_monopoly_act",
+            "first_tax_act",
+            "second_dip_act",
+        ]
+    );
+
+    // 余额不足：空账本仅能开启免费项，第二项付费项在报价和提交都返回 insufficient。
+    let (mut poor_world, mut poor_simulation, poor_start) = policy_world();
+    grant_country_power(
+        &mut poor_world,
+        &mut poor_simulation,
+        "FRA",
+        MonarchPowerKind::Adm,
+        999,
+    );
+    grant_country_power(
+        &mut poor_world,
+        &mut poor_simulation,
+        "FRA",
+        MonarchPowerKind::Dip,
+        999,
+    );
+    select_idea_group(&mut poor_world, &poor_simulation, "FRA", "trade_ideas");
+    select_idea_group(&mut poor_world, &poor_simulation, "FRA", "economic_ideas");
+    buy_idea(
+        &mut poor_world,
+        &poor_simulation,
+        "FRA",
+        "trade_ideas",
+        "trade_idea",
+    );
+    buy_idea(
+        &mut poor_world,
+        &poor_simulation,
+        "FRA",
+        "economic_ideas",
+        "economic_idea",
+    );
+    set_country_power(
+        &mut poor_world,
+        &mut poor_simulation,
+        "FRA",
+        MonarchPowerKind::Adm,
+        0,
+    );
+    let poor_menu = session_read(&poor_world, &poor_simulation, Some("FRA"))
+        .legal("policies", &Map::new())
+        .unwrap();
+    let free = legal_policy_action(&poor_menu, "first_tax_act", true);
+    assert_eq!(free["available"], true);
+    assert_eq!(free["args"]["expected"]["balance_before"], 0);
+    assert_eq!(free["args"]["expected"]["charge_now"], 0);
+    SessionEvents::default()
+        .execute(
+            &mut poor_world,
+            &poor_simulation,
+            Some("FRA"),
+            "set_policy",
+            free["args"].as_object().unwrap(),
+        )
+        .unwrap();
+    let poor_after_free = session_read(&poor_world, &poor_simulation, Some("FRA"))
+        .legal("policies", &Map::new())
+        .unwrap();
+    let paid = legal_policy_action(&poor_after_free, "first_monopoly_act", true);
+    assert_eq!(paid["available"], false);
+    assert_eq!(paid["error_code"], "policy.insufficient");
+    assert_eq!(paid["quote"]["block"], "insufficient");
+    let paid_expected: augustus_core::PolicyExpectation =
+        serde_json::from_value(paid["args"]["expected"].clone()).unwrap();
+    assert_eq!(paid_expected.balance_before, 0);
+    assert_eq!(paid_expected.charge_now, 1);
+    let before_state = poor_world.country("FRA").unwrap().policies().clone();
+    let before_revision = poor_world.change_log().revision;
+    assert_eq!(
+        protocol_command(
+            &mut poor_world,
+            &poor_simulation,
+            Some("FRA"),
+            "set_policy",
+            paid["args"].as_object().unwrap(),
+        )
+        .0,
+        "policy.insufficient"
+    );
+    assert_eq!(poor_world.country("FRA").unwrap().policies(), &before_state);
+    assert_eq!(poor_world.change_log().revision, before_revision);
+    assert_eq!(poor_world.country("FRA").unwrap().monarch_power.adm, 0);
+    let not_active = legal_policy_action(&poor_after_free, "first_monopoly_act", false);
+    assert_eq!(not_active["available"], false);
+    assert_eq!(not_active["error_code"], "policy.not_active");
+    assert_eq!(
+        protocol_command(
+            &mut poor_world,
+            &poor_simulation,
+            Some("FRA"),
+            "set_policy",
+            not_active["args"].as_object().unwrap(),
+        )
+        .0,
+        "policy.not_active"
+    );
+    assert_eq!(poor_world.country("FRA").unwrap().policies().revision(), 1);
+    assert_eq!(
+        poor_world
+            .country("FRA")
+            .unwrap()
+            .policies()
+            .started_on("first_tax_act"),
+        Some(poor_start)
+    );
+}
+
+#[test]
+fn policy_monthly_renewal_cancellation_and_shortfall_follow_declared_dates() {
+    let (mut world, mut simulation, start) = policy_world();
+    complete_policy_groups(&mut world, &mut simulation, "FRA");
+    set_country_power(&mut world, &mut simulation, "FRA", MonarchPowerKind::Adm, 2);
+    for (policy_id, expected_balance, expected_charge) in
+        [("first_tax_act", 2, 0), ("first_monopoly_act", 2, 1)]
+    {
+        let menu = session_read(&world, &simulation, Some("FRA"))
+            .legal("policies", &Map::new())
+            .unwrap();
+        let action = legal_policy_action(&menu, policy_id, true);
+        assert_eq!(action["available"], true);
+        let expected: augustus_core::PolicyExpectation =
+            serde_json::from_value(action["args"]["expected"].clone()).unwrap();
+        assert_eq!(expected.balance_before, expected_balance);
+        assert_eq!(expected.charge_now, expected_charge);
+        SessionEvents::default()
+            .execute(
+                &mut world,
+                &simulation,
+                Some("FRA"),
+                "set_policy",
+                action["args"].as_object().unwrap(),
+            )
+            .unwrap();
+    }
+    assert_eq!(world.country("FRA").unwrap().monarch_power.adm, 1);
+    assert_eq!(world.country("FRA").unwrap().policies().revision(), 2);
+    let earliest = start.checked_add_months(12).unwrap();
+    assert_eq!(earliest.to_string(), "1445.11.11");
+    let before_month = policy_view(&session_read(&world, &simulation, Some("FRA")));
+    assert_eq!(before_month.revision, 2);
+    assert_eq!(before_month.monthly.as_ref().unwrap().charge_total, 1);
+    let adm_plan = before_month
+        .monthly
+        .as_ref()
+        .unwrap()
+        .kind(MonarchPowerKind::Adm);
+    assert_eq!(adm_plan.balance_before, 1);
+    assert_eq!(adm_plan.charge, 1);
+    assert_eq!(adm_plan.balance_after, 0);
+    assert!(adm_plan.stops.is_empty());
+    assert_eq!(adm_plan.items.iter().filter(|item| item.kept).count(), 2);
+    for policy in &before_month.policies {
+        if policy.active {
+            assert_eq!(policy.started_on, Some(start));
+            assert_eq!(policy.earliest_revoke_on, Some(earliest));
+            assert_eq!(policy.disable.block, Some(PolicyBlock::Locked));
+        }
+    }
+
+    // 跨月续费：余额恰好足额，保留两项且修订号不变，不发事件。
+    let next_month = next_month_start(start);
+    let mut sink = EventSink::for_commit();
+    let first_advance = days_until(start, next_month);
+    let advanced = simulation.advance_days_with_events(
+        &mut world,
+        first_advance,
+        Some("FRA"),
+        Some(&mut sink),
+    );
+    assert_eq!(advanced.days, first_advance);
+    assert_eq!(simulation.clock().date(), next_month);
+    assert!(
+        !sink
+            .drain()
+            .any(|event| matches!(event.kind, EventKind::PolicyChanged { .. }))
+    );
+    assert_eq!(world.country("FRA").unwrap().policies().revision(), 2);
+    let active_after_month: Vec<_> = world
+        .country("FRA")
+        .unwrap()
+        .policies()
+        .active()
+        .keys()
+        .cloned()
+        .collect();
+    assert_eq!(active_after_month, ["first_monopoly_act", "first_tax_act"]);
+    let after_month = policy_view(&session_read(&world, &simulation, Some("FRA")));
+    assert_eq!(after_month.revision, 2);
+    let after_month_plan = after_month
+        .monthly
+        .as_ref()
+        .unwrap()
+        .kind(MonarchPowerKind::Adm);
+    assert_eq!(after_month_plan.charge, 1);
+    assert_eq!(
+        after_month_plan.balance_before,
+        world.country("FRA").unwrap().monarch_power.adm
+    );
+    assert_eq!(
+        after_month_plan.balance_after,
+        after_month_plan.balance_before - 1
+    );
+    assert!(after_month_plan.stops.is_empty());
+
+    // 最早可撤日前一日仍锁期；到期日当天可撤。
+    let day_before_earliest = GameDate::new(1445, 11, 10).unwrap();
+    let current = simulation.clock().date();
+    assert!(current < day_before_earliest);
+    let to_day_before = days_until(current, day_before_earliest);
+    simulation.advance_days_with_events(&mut world, to_day_before, Some("FRA"), Some(&mut sink));
+    assert_eq!(simulation.clock().date(), day_before_earliest);
+    sink.drain().for_each(drop);
+    assert_eq!(world.country("FRA").unwrap().policies().revision(), 2);
+    let before_boundary_menu = session_read(&world, &simulation, Some("FRA"))
+        .legal("policies", &Map::new())
+        .unwrap();
+    let still_locked = legal_policy_action(&before_boundary_menu, "first_monopoly_act", false);
+    assert_eq!(still_locked["available"], false);
+    assert_eq!(still_locked["error_code"], "policy.locked");
+    assert_eq!(
+        protocol_command(
+            &mut world,
+            &simulation,
+            Some("FRA"),
+            "set_policy",
+            still_locked["args"].as_object().unwrap(),
+        )
+        .0,
+        "policy.locked"
+    );
+    assert_eq!(world.country("FRA").unwrap().policies().revision(), 2);
+
+    simulation.advance_days_with_events(&mut world, 1, Some("FRA"), Some(&mut sink));
+    assert_eq!(simulation.clock().date(), earliest);
+    sink.drain().for_each(drop);
+    let on_boundary_menu = session_read(&world, &simulation, Some("FRA"))
+        .legal("policies", &Map::new())
+        .unwrap();
+    let cancel = legal_policy_action(&on_boundary_menu, "first_monopoly_act", false);
+    assert_eq!(cancel["available"], true);
+    assert!(cancel["error_code"].is_null());
+    let cancel_expected: augustus_core::PolicyExpectation =
+        serde_json::from_value(cancel["args"]["expected"].clone()).unwrap();
+    assert_eq!(cancel_expected.previous_started_on, Some(start));
+    assert_eq!(cancel_expected.earliest_revoke_on, Some(earliest));
+    let adm_before_cancel = world.country("FRA").unwrap().monarch_power.adm;
+    let cancel_args = cancel["args"].as_object().unwrap().clone();
+    let reply = SessionEvents::default()
+        .execute(
+            &mut world,
+            &simulation,
+            Some("FRA"),
+            "set_policy",
+            &cancel_args,
+        )
+        .unwrap();
+    assert_eq!(reply.events.len(), 1);
+    assert_eq!(
+        reply.events[0].kind,
+        EventKind::PolicyChanged {
+            country: "FRA".into(),
+            policy_id: "first_monopoly_act".into(),
+            active: false,
+            reason: PolicyChangeReason::Manual,
+        }
+    );
+    assert_eq!(world.country("FRA").unwrap().policies().revision(), 3);
+    assert_eq!(
+        world.country("FRA").unwrap().monarch_power.adm,
+        adm_before_cancel,
+        "cancelling a policy must not refund past payments"
+    );
+    assert_eq!(
+        world
+            .country("FRA")
+            .unwrap()
+            .policies()
+            .active()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>(),
+        ["first_tax_act"]
+    );
+    assert_eq!(
+        protocol_command(
+            &mut world,
+            &simulation,
+            Some("FRA"),
+            "set_policy",
+            &cancel_args,
+        )
+        .0,
+        "policy.stale_quote"
+    );
+
+    // 重开重新计时：新的最早可撤日为当前日加声明年数，免费格仍归旧项。
+    let after_cancel = policy_view(&session_read(&world, &simulation, Some("FRA")));
+    assert_eq!(after_cancel.revision, 3);
+    let after_cancel_capacity = after_cancel.capacity.as_ref().unwrap();
+    let adm_capacity = after_cancel_capacity.kind(MonarchPowerKind::Adm);
+    assert_eq!(
+        (
+            adm_capacity.used,
+            adm_capacity.free_used,
+            adm_capacity.paid_used
+        ),
+        (1, 1, 0)
+    );
+    assert_eq!(adm_capacity.monthly_due, 0);
+    assert_eq!(after_cancel.monthly.as_ref().unwrap().charge_total, 0);
+    // 余额不足预览并跨月自动停用：只保留免费项，发 insufficient 稳定事件。
+    set_country_power(&mut world, &mut simulation, "FRA", MonarchPowerKind::Adm, 1);
+    let reopen_menu = session_read(&world, &simulation, Some("FRA"))
+        .legal("policies", &Map::new())
+        .unwrap();
+    let reopen = legal_policy_action(&reopen_menu, "first_monopoly_act", true);
+    assert_eq!(reopen["available"], true);
+    let reopen_expected: augustus_core::PolicyExpectation =
+        serde_json::from_value(reopen["args"]["expected"].clone()).unwrap();
+    assert_eq!(reopen_expected.previous_started_on, None);
+    assert_eq!(
+        reopen_expected.earliest_revoke_on,
+        earliest.checked_add_months(12)
+    );
+    assert_eq!(reopen_expected.balance_before, 1);
+    assert_eq!(reopen_expected.charge_now, 1);
+    assert_eq!(reopen_expected.monthly_after, 1);
+    SessionEvents::default()
+        .execute(
+            &mut world,
+            &simulation,
+            Some("FRA"),
+            "set_policy",
+            reopen["args"].as_object().unwrap(),
+        )
+        .unwrap();
+    assert_eq!(world.country("FRA").unwrap().policies().revision(), 4);
+    assert_eq!(world.country("FRA").unwrap().monarch_power.adm, 0);
+    let shortfall = policy_view(&session_read(&world, &simulation, Some("FRA")));
+    assert_eq!(shortfall.revision, 4);
+    let shortfall_plan = shortfall.monthly.as_ref().unwrap();
+    assert_eq!(shortfall_plan.charge_total, 0);
+    assert_eq!(shortfall_plan.raw_monthly_total, 1);
+    assert_eq!(
+        shortfall_plan
+            .planned_stops
+            .iter()
+            .map(|stop| (stop.policy_id.as_str(), stop.reason))
+            .collect::<Vec<_>>(),
+        [("first_monopoly_act", PolicyChangeReason::Insufficient)]
+    );
+    let shortfall_adm = shortfall_plan.kind(MonarchPowerKind::Adm);
+    assert_eq!(shortfall_adm.charge, 0);
+    assert_eq!(shortfall_adm.balance_before, 0);
+    assert_eq!(shortfall_adm.balance_after, 0);
+    assert!(
+        shortfall_adm
+            .items
+            .iter()
+            .any(|item| item.policy_id == "first_monopoly_act" && !item.kept)
+    );
+    assert!(
+        shortfall_adm
+            .items
+            .iter()
+            .any(|item| item.policy_id == "first_tax_act" && item.kept && item.free)
+    );
+    let next_shortfall_month = next_month_start(earliest);
+    let shortfall_days = days_until(earliest, next_shortfall_month);
+    let mut shortfall_sink = EventSink::for_commit();
+    let advanced = simulation.advance_days_with_events(
+        &mut world,
+        shortfall_days,
+        Some("FRA"),
+        Some(&mut shortfall_sink),
+    );
+    assert_eq!(advanced.days, shortfall_days);
+    assert_eq!(simulation.clock().date(), next_shortfall_month);
+    let stopped: Vec<_> = shortfall_sink
+        .drain()
+        .filter(|event| matches!(event.kind, EventKind::PolicyChanged { .. }))
+        .collect();
+    assert_eq!(stopped.len(), 1);
+    assert_eq!(
+        stopped[0].kind,
+        EventKind::PolicyChanged {
+            country: "FRA".into(),
+            policy_id: "first_monopoly_act".into(),
+            active: false,
+            reason: PolicyChangeReason::Insufficient,
+        }
+    );
+    assert_eq!(world.country("FRA").unwrap().policies().revision(), 5);
+    assert_eq!(
+        world
+            .country("FRA")
+            .unwrap()
+            .policies()
+            .active()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>(),
+        ["first_tax_act"]
+    );
+    let settled = policy_view(&session_read(&world, &simulation, Some("FRA")));
+    assert_eq!(settled.revision, 5);
+    assert_eq!(settled.status, PolicyStatus::Active);
+    assert_eq!(settled.capacity.as_ref().unwrap().total_used, 1);
+    assert_eq!(settled.monthly.as_ref().unwrap().charge_total, 0);
+    assert!(settled.monthly.as_ref().unwrap().planned_stops.is_empty());
+    let stopped_entry = policy_entry(&settled, "first_monopoly_act");
+    assert!(!stopped_entry.active);
+    assert_eq!(stopped_entry.started_on, None);
+    assert_eq!(stopped_entry.earliest_revoke_on, None);
+    assert!(stopped_entry.enable.available);
+}
+
+#[test]
+fn set_policy_decode_rejects_malformed_and_foreign_inputs() {
+    use augustus_core::debug::protocol::command_args::decode;
+
+    let (mut world, mut simulation, _start) = policy_world();
+    complete_policy_groups(&mut world, &mut simulation, "FRA");
+    let valid_args = {
+        let menu = session_read(&world, &simulation, Some("FRA"))
+            .legal("policies", &Map::new())
+            .unwrap();
+        legal_policy_action(&menu, "first_monopoly_act", true)["args"]
+            .as_object()
+            .unwrap()
+            .clone()
+    };
+    let decoded = decode("set_policy", &valid_args, "FRA").unwrap();
+    let Command::SetPolicy {
+        country,
+        policy_id,
+        active,
+        expected,
+    } = decoded
+    else {
+        panic!("expected SetPolicy");
+    };
+    assert_eq!(country, "FRA");
+    assert_eq!(policy_id, "first_monopoly_act");
+    assert!(active);
+    assert_eq!(
+        expected,
+        serde_json::from_value::<augustus_core::PolicyExpectation>(valid_args["expected"].clone())
+            .unwrap()
+    );
+    assert_eq!(
+        decode("set_policy", &valid_args, "FRA")
+            .unwrap()
+            .actor_country(),
+        "FRA"
+    );
+    let mut same_country = valid_args.clone();
+    same_country.insert("country".into(), json!("FRA"));
+    assert_eq!(
+        decode("set_policy", &same_country, "FRA")
+            .unwrap()
+            .actor_country(),
+        "FRA"
+    );
+    assert_eq!(
+        decode("set_policy", &valid_args, "ENG")
+            .unwrap()
+            .actor_country(),
+        "ENG"
+    );
+
+    let mut missing_expected = valid_args.clone();
+    missing_expected.remove("expected");
+    let mut missing_policy_id = valid_args.clone();
+    missing_policy_id.remove("policy_id");
+    let mut missing_active = valid_args.clone();
+    missing_active.remove("active");
+    let mut bad_policy_id_type = valid_args.clone();
+    bad_policy_id_type.insert("policy_id".into(), json!(7));
+    let mut empty_policy_id = valid_args.clone();
+    empty_policy_id.insert("policy_id".into(), json!(" "));
+    let mut padded_policy_id = valid_args.clone();
+    padded_policy_id.insert("policy_id".into(), json!(" first_monopoly_act"));
+    let mut bad_active_number = valid_args.clone();
+    bad_active_number.insert("active".into(), json!(1));
+    let mut bad_active_string = valid_args.clone();
+    bad_active_string.insert("active".into(), json!("true"));
+    let mut expected_null = valid_args.clone();
+    expected_null.insert("expected".into(), Value::Null);
+    let mut expected_string = valid_args.clone();
+    expected_string.insert("expected".into(), json!("valid"));
+    let mut expected_array = valid_args.clone();
+    expected_array.insert("expected".into(), json!([]));
+    let mut expected_empty_object = valid_args.clone();
+    expected_empty_object.insert("expected".into(), json!({}));
+    let mut extra_target = valid_args.clone();
+    extra_target.insert("target".into(), json!("ENG"));
+    let mut extra_level = valid_args.clone();
+    extra_level.insert("level".into(), json!(2));
+    let mut extra_tag = valid_args.clone();
+    extra_tag.insert("tag".into(), json!("ENG"));
+    let mut extra_available = valid_args.clone();
+    extra_available.insert("available".into(), json!(true));
+    let mut bad_country_type = valid_args.clone();
+    bad_country_type.insert("country".into(), json!(5));
+    let mut expected_extra = valid_args.clone();
+    expected_extra["expected"]
+        .as_object_mut()
+        .unwrap()
+        .insert("cost".into(), json!(0));
+    let mut expected_available = valid_args.clone();
+    expected_available["expected"]
+        .as_object_mut()
+        .unwrap()
+        .insert("available".into(), json!(true));
+    for (label, args, code) in [
+        (
+            "missing expected",
+            missing_expected,
+            "command.invalid_argument",
+        ),
+        (
+            "missing policy_id",
+            missing_policy_id,
+            "command.invalid_argument",
+        ),
+        ("missing active", missing_active, "command.invalid_argument"),
+        (
+            "policy_id type",
+            bad_policy_id_type,
+            "command.invalid_argument",
+        ),
+        (
+            "empty policy_id",
+            empty_policy_id,
+            "command.invalid_argument",
+        ),
+        (
+            "padded policy_id",
+            padded_policy_id,
+            "command.invalid_argument",
+        ),
+        (
+            "active number",
+            bad_active_number,
+            "command.invalid_argument",
+        ),
+        (
+            "active string",
+            bad_active_string,
+            "command.invalid_argument",
+        ),
+        ("expected null", expected_null, "command.invalid_argument"),
+        (
+            "expected string",
+            expected_string,
+            "command.invalid_argument",
+        ),
+        ("expected array", expected_array, "command.invalid_argument"),
+        (
+            "expected empty object",
+            expected_empty_object,
+            "command.invalid_argument",
+        ),
+        ("extra target", extra_target, "command.invalid_argument"),
+        ("extra level", extra_level, "command.invalid_argument"),
+        ("extra tag", extra_tag, "command.invalid_argument"),
+        (
+            "extra available",
+            extra_available,
+            "command.invalid_argument",
+        ),
+        (
+            "bad country type",
+            bad_country_type,
+            "command.invalid_argument",
+        ),
+        (
+            "expected extra cost",
+            expected_extra,
+            "command.invalid_argument",
+        ),
+        (
+            "expected extra available",
+            expected_available,
+            "command.invalid_argument",
+        ),
+    ] {
+        assert_eq!(
+            protocol_error_code(&mut world, &simulation, Some("FRA"), "set_policy", &args),
+            code,
+            "{label}"
+        );
+    }
+    let mut foreign_country = valid_args.clone();
+    foreign_country.insert("country".into(), json!("ENG"));
+    assert_eq!(
+        protocol_error_code(
+            &mut world,
+            &simulation,
+            Some("FRA"),
+            "set_policy",
+            &foreign_country,
+        ),
+        "policy.invalid_scope"
+    );
+
+    for field in [
+        "policy_id",
+        "active",
+        "date",
+        "revision",
+        "power",
+        "previous_started_on",
+        "limit",
+        "free",
+        "used",
+        "total_limit",
+        "total_used",
+        "balance_before",
+        "charge_now",
+        "monthly_after",
+        "earliest_revoke_on",
+    ] {
+        let mut missing_field = valid_args.clone();
+        missing_field["expected"]
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+        assert_eq!(
+            protocol_error_code(
+                &mut world,
+                &simulation,
+                Some("FRA"),
+                "set_policy",
+                &missing_field,
+            ),
+            "command.invalid_argument",
+            "missing expected.{field}"
+        );
+    }
+    for field in [
+        "revision",
+        "limit",
+        "free",
+        "used",
+        "total_limit",
+        "total_used",
+        "balance_before",
+        "charge_now",
+        "monthly_after",
+    ] {
+        let mut string_number = valid_args.clone();
+        string_number["expected"][field] = json!("1");
+        assert_eq!(
+            protocol_error_code(
+                &mut world,
+                &simulation,
+                Some("FRA"),
+                "set_policy",
+                &string_number,
+            ),
+            "command.invalid_argument",
+            "string number expected.{field}"
+        );
+        let mut negative_number = valid_args.clone();
+        negative_number["expected"][field] = json!(-1);
+        assert_eq!(
+            protocol_error_code(
+                &mut world,
+                &simulation,
+                Some("FRA"),
+                "set_policy",
+                &negative_number,
+            ),
+            "command.invalid_argument",
+            "negative expected.{field}"
+        );
+    }
+    for (field, value, label) in [
+        ("policy_id", json!(5), "expected.policy_id number"),
+        ("policy_id", json!(""), "expected.policy_id empty"),
+        ("active", json!(1), "expected.active number"),
+        ("date", json!(14441111), "expected.date number"),
+        ("date", json!("1444.13.11"), "expected.date invalid"),
+        ("date", Value::Null, "expected.date null"),
+        ("power", json!(5), "expected.power number"),
+        ("power", json!("ECO"), "expected.power invalid"),
+        ("power", Value::Null, "expected.power null"),
+        (
+            "previous_started_on",
+            json!(5),
+            "expected.previous_started_on number",
+        ),
+        (
+            "previous_started_on",
+            json!("1444.13.11"),
+            "expected.previous_started_on invalid",
+        ),
+        (
+            "earliest_revoke_on",
+            json!(5),
+            "expected.earliest_revoke_on number",
+        ),
+        (
+            "earliest_revoke_on",
+            json!("not-a-date"),
+            "expected.earliest_revoke_on invalid",
+        ),
+        ("limit", json!(4.5), "expected.limit float"),
+        ("limit", json!(4_294_967_296u64), "expected.limit overflow"),
+        ("charge_now", json!(1.0), "expected.charge_now float"),
+        (
+            "balance_before",
+            json!(true),
+            "expected.balance_before bool",
+        ),
+        ("revision", json!({"n": 0}), "expected.revision object"),
+        ("free", json!(null), "expected.free null"),
+    ] {
+        let mut bad_field = valid_args.clone();
+        bad_field["expected"][field] = value;
+        assert_eq!(
+            protocol_error_code(
+                &mut world,
+                &simulation,
+                Some("FRA"),
+                "set_policy",
+                &bad_field,
+            ),
+            "command.invalid_argument",
+            "{label}"
+        );
+    }
+    assert_eq!(world.country("FRA").unwrap().policies().revision(), 0);
+    assert_eq!(world.country("FRA").unwrap().monarch_power.adm, 599);
+
+    // 结构合法但外层与 expected 的 ID/方向不一致：规则层给 stale_quote 且不改状态。
+    let mut mismatched_id = valid_args.clone();
+    mismatched_id["policy_id"] = json!("first_tax_act");
+    let mut mismatched_active = valid_args.clone();
+    mismatched_active["active"] = json!(false);
+    let mut unknown_policy = valid_args.clone();
+    unknown_policy["policy_id"] = json!("ghost_policy");
+    unknown_policy["expected"]["policy_id"] = json!("ghost_policy");
+    for (label, args, expected_code) in [
+        ("outer mismatch id", &mismatched_id, "policy.stale_quote"),
+        (
+            "outer mismatch active",
+            &mismatched_active,
+            "policy.stale_quote",
+        ),
+        ("unknown policy", &unknown_policy, "policy.unknown"),
+    ] {
+        assert!(
+            decode("set_policy", args, "FRA").is_ok(),
+            "{label} should decode structurally"
+        );
+        assert_eq!(
+            protocol_error_code(&mut world, &simulation, Some("FRA"), "set_policy", args,),
+            expected_code,
+            "{label}"
+        );
+    }
+    assert_eq!(world.country("FRA").unwrap().policies().revision(), 0);
+    assert_eq!(world.country("FRA").unwrap().monarch_power.adm, 599);
+    assert!(world.country("FRA").unwrap().policies().active().is_empty());
+}
+
+#[test]
+fn policy_private_sources_are_reprojected_and_seat_projection_stays_own_only() {
+    let (mut world, mut simulation, _start) = policy_world();
+    complete_policy_groups(&mut world, &mut simulation, "FRA");
+    let modifier_args = Map::from_iter([("key".to_owned(), json!("global_tax_modifier"))]);
+    let foreign_args = Map::from_iter([
+        ("key".to_owned(), json!("global_tax_modifier")),
+        ("tag".to_owned(), json!("FRA")),
+    ]);
+    let own_province_args = Map::from_iter([
+        ("key".to_owned(), json!("global_tax_modifier")),
+        ("province_id".to_owned(), json!(1)),
+    ]);
+    let own_province_before = session_read(&world, &simulation, Some("FRA"))
+        .query("modifiers", &own_province_args)
+        .unwrap();
+    assert_eq!(own_province_before["restricted"], false);
+    let own_before = session_read(&world, &simulation, Some("FRA"))
+        .query("modifiers", &modifier_args)
+        .unwrap();
+    assert_eq!(own_before["restricted"], false);
+    assert!(own_before.to_string().contains("economic_idea"));
+    assert!(!own_before.to_string().contains("policy"));
+    let foreign_before = session_read(&world, &simulation, Some("ENG"))
+        .query("modifiers", &foreign_args)
+        .unwrap();
+    assert_eq!(foreign_before["restricted"], true);
+    assert!(foreign_before.to_string().contains("economic_idea"));
+    assert!(!foreign_before.to_string().contains("policy"));
+    let observer_before = session_read(&world, &simulation, None)
+        .query("modifiers", &foreign_args)
+        .unwrap();
+    assert_eq!(observer_before, foreign_before);
+    let province_foreign_before = session_read(&world, &simulation, Some("ENG"))
+        .query("modifiers", &own_province_args)
+        .unwrap();
+    assert_eq!(province_foreign_before["restricted"], true);
+    assert!(!province_foreign_before.to_string().contains("policy"));
+    let province_observer_before = session_read(&world, &simulation, None)
+        .query("modifiers", &own_province_args)
+        .unwrap();
+    assert_eq!(province_observer_before, province_foreign_before);
+
+    // 本国启用政策后：本国明细带私有政策来源，他国与观察者输出逐字不变。
+    let enable_args = {
+        let menu = session_read(&world, &simulation, Some("FRA"))
+            .legal("policies", &Map::new())
+            .unwrap();
+        legal_policy_action(&menu, "first_tax_act", true)["args"]
+            .as_object()
+            .unwrap()
+            .clone()
+    };
+    SessionEvents::default()
+        .execute(
+            &mut world,
+            &simulation,
+            Some("FRA"),
+            "set_policy",
+            &enable_args,
+        )
+        .unwrap();
+    let own_after = session_read(&world, &simulation, Some("FRA"))
+        .query("modifiers", &modifier_args)
+        .unwrap();
+    assert_eq!(own_after["restricted"], false);
+    assert!(own_after.to_string().contains("first_tax_act"));
+    assert!(own_after.to_string().contains("policy"));
+    assert_ne!(own_after, own_before);
+    let foreign_after = session_read(&world, &simulation, Some("ENG"))
+        .query("modifiers", &foreign_args)
+        .unwrap();
+    assert_eq!(foreign_after, foreign_before);
+    assert_eq!(foreign_after["restricted"], true);
+    assert!(!foreign_after.to_string().contains("first_tax_act"));
+    let observer_after = session_read(&world, &simulation, None)
+        .query("modifiers", &foreign_args)
+        .unwrap();
+    assert_eq!(observer_after, foreign_before);
+    let own_province_after = session_read(&world, &simulation, Some("FRA"))
+        .query("modifiers", &own_province_args)
+        .unwrap();
+    assert_eq!(own_province_after["restricted"], false);
+    assert!(own_province_after.to_string().contains("first_tax_act"));
+    assert!(own_province_after.to_string().contains("policy"));
+    assert_ne!(own_province_after, own_province_before);
+    let province_foreign_after = session_read(&world, &simulation, Some("ENG"))
+        .query("modifiers", &own_province_args)
+        .unwrap();
+    assert_eq!(province_foreign_after, province_foreign_before);
+    let province_observer_after = session_read(&world, &simulation, None)
+        .query("modifiers", &own_province_args)
+        .unwrap();
+    assert_eq!(province_observer_after, province_foreign_before);
+    let province_own_eng = session_read(&world, &simulation, Some("ENG"))
+        .query(
+            "modifiers",
+            &Map::from_iter([
+                ("key".to_owned(), json!("global_tax_modifier")),
+                ("province_id".to_owned(), json!(4)),
+            ]),
+        )
+        .unwrap();
+    assert_eq!(province_own_eng["restricted"], false);
+    assert!(!province_own_eng.to_string().contains("first_tax_act"));
+    let province_foreign_on_eng = session_read(&world, &simulation, Some("FRA"))
+        .query(
+            "modifiers",
+            &Map::from_iter([
+                ("key".to_owned(), json!("global_tax_modifier")),
+                ("province_id".to_owned(), json!(4)),
+            ]),
+        )
+        .unwrap();
+    assert_eq!(province_foreign_on_eng["restricted"], true);
+    assert!(
+        !province_foreign_on_eng
+            .to_string()
+            .contains("first_tax_act")
+    );
+
+    // 席位同步投影：政策私行只进入本国 own 行；他国基线/增量与观察者基线不含私有内容。
+    let opening = policy_opening();
+    let source_start = opening.start_date();
+    let mut source = opening.into_world();
+    let mut source_simulation = Simulation::new(source_start);
+    complete_policy_groups(&mut source, &mut source_simulation, "FRA");
+    let source_enable = {
+        let menu = session_read(&source, &source_simulation, Some("FRA"))
+            .legal("policies", &Map::new())
+            .unwrap();
+        legal_policy_action(&menu, "first_tax_act", true)["args"]
+            .as_object()
+            .unwrap()
+            .clone()
+    };
+    SessionEvents::default()
+        .execute(
+            &mut source,
+            &source_simulation,
+            Some("FRA"),
+            "set_policy",
+            &source_enable,
+        )
+        .unwrap();
+    let humans = ["FRA", "ENG"];
+    let no_events: [augustus_core::SimulationEvent; 0] = [];
+    let fra_sight = source.visibility_for(Some("FRA"));
+    let eng_sight = source.visibility_for(Some("ENG"));
+    let observer_sight = source.visibility_for(None);
+    let (fra_base, mut fra_snapshot) = source.extract_seat_baseline(
+        SeatSyncTarget::Country("FRA".into()),
+        &fra_sight,
+        SeatFrame {
+            date: source_start,
+            humans: &humans,
+            events: &no_events,
+        },
+    );
+    let (eng_base, mut eng_snapshot) = source.extract_seat_baseline(
+        SeatSyncTarget::Country("ENG".into()),
+        &eng_sight,
+        SeatFrame {
+            date: source_start,
+            humans: &humans,
+            events: &no_events,
+        },
+    );
+    let (observer_base, _observer_snapshot) = source.extract_seat_baseline(
+        SeatSyncTarget::Observer { focus: None },
+        &observer_sight,
+        SeatFrame {
+            date: source_start,
+            humans: &humans,
+            events: &no_events,
+        },
+    );
+    let fra_own_base = fra_base
+        .initial
+        .own
+        .as_ref()
+        .unwrap()
+        .policies
+        .as_ref()
+        .expect("own policies baseline");
+    assert_eq!(fra_own_base.revision(), 1);
+    assert!(fra_own_base.active().contains_key("first_tax_act"));
+    let eng_own_base = eng_base
+        .initial
+        .own
+        .as_ref()
+        .unwrap()
+        .policies
+        .as_ref()
+        .expect("own policies baseline is complete even when empty");
+    assert_eq!(eng_own_base.revision(), 0);
+    assert!(eng_own_base.active().is_empty());
+    assert!(observer_base.initial.own.is_none());
+    for baseline in [&fra_base, &eng_base] {
+        let countries = serde_json::to_value(&baseline.initial.countries).unwrap();
+        for (tag, fields) in countries.as_object().unwrap() {
+            assert!(fields.get("policies").is_none(), "{tag}");
+            assert!(fields.get("active").is_none(), "{tag}");
+        }
+    }
+    let eng_base_text = serde_json::to_string(&eng_base).unwrap();
+    assert!(!eng_base_text.contains("first_tax_act"));
+    assert!(!eng_base_text.contains("first_monopoly_act"));
+    assert!(
+        !serde_json::to_string(&observer_base)
+            .unwrap()
+            .contains("first_tax_act")
+    );
+
+    // 源世界再启用第二项：ENG 席位增量不携带 FRA 私行，FRA 席位增量携带新修订。
+    let source_second = {
+        let menu = session_read(&source, &source_simulation, Some("FRA"))
+            .legal("policies", &Map::new())
+            .unwrap();
+        legal_policy_action(&menu, "first_monopoly_act", true)["args"]
+            .as_object()
+            .unwrap()
+            .clone()
+    };
+    SessionEvents::default()
+        .execute(
+            &mut source,
+            &source_simulation,
+            Some("FRA"),
+            "set_policy",
+            &source_second,
+        )
+        .unwrap();
+    let source_log = source.change_log().clone();
+    let eng_delta = source.extract_seat_delta(
+        &mut eng_snapshot,
+        SeatFrame {
+            date: source_start,
+            humans: &humans,
+            events: &no_events,
+        },
+        &source_log,
+        None,
+    );
+    assert!(eng_delta.own.is_none());
+    let eng_delta_text = serde_json::to_string(&eng_delta).unwrap();
+    assert!(!eng_delta_text.contains("first_tax_act"));
+    assert!(!eng_delta_text.contains("first_monopoly_act"));
+    assert!(!eng_delta_text.contains("policies"));
+    let fra_delta = source.extract_seat_delta(
+        &mut fra_snapshot,
+        SeatFrame {
+            date: source_start,
+            humans: &humans,
+            events: &no_events,
+        },
+        &source_log,
+        None,
+    );
+    let fra_own_delta = fra_delta
+        .own
+        .as_ref()
+        .unwrap()
+        .policies
+        .as_ref()
+        .expect("own policies delta");
+    assert_eq!(fra_own_delta.revision(), 2);
+    assert!(fra_own_delta.active().contains_key("first_tax_act"));
+    assert!(fra_own_delta.active().contains_key("first_monopoly_act"));
+
+    // 镜像验证：他国席位与观察基线清除 FRA 政策；切到 FRA 席位后恢复并跟随增量。
+    let mirror_opening = policy_opening();
+    let mut mirror = mirror_opening.state().clone();
+    mirror
+        .apply_authoritative_baseline(mirror_opening.state(), &eng_base)
+        .unwrap();
+    assert!(mirror.country("FRA").unwrap().policies().is_empty());
+    mirror
+        .apply_authoritative_patch(mirror_opening.state(), &eng_delta)
+        .unwrap();
+    assert!(mirror.country("FRA").unwrap().policies().is_empty());
+    mirror
+        .apply_authoritative_baseline(mirror_opening.state(), &fra_base)
+        .unwrap();
+    assert_eq!(
+        mirror
+            .country("FRA")
+            .unwrap()
+            .policies()
+            .active()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>(),
+        ["first_tax_act"]
+    );
+    assert!(mirror.country("ENG").unwrap().policies().is_empty());
+    mirror
+        .apply_authoritative_patch(mirror_opening.state(), &fra_delta)
+        .unwrap();
+    assert_eq!(
+        mirror
+            .country("FRA")
+            .unwrap()
+            .policies()
+            .active()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>(),
+        ["first_monopoly_act", "first_tax_act"]
+    );
+    assert!(mirror.country("ENG").unwrap().policies().is_empty());
+    let mirror_view = policy_view(&session_read(
+        &mirror,
+        &Simulation::new(source_start),
+        Some("FRA"),
+    ));
+    assert_eq!(mirror_view.revision, 2);
+    assert_eq!(mirror_view.capacity.as_ref().unwrap().total_used, 2);
+    let source_view = policy_view(&session_read(&source, &source_simulation, Some("FRA")));
+    assert_eq!(mirror_view.revision, source_view.revision);
+    assert_eq!(
+        mirror_view
+            .policies
+            .iter()
+            .map(|policy| (policy.id.as_str(), policy.active))
+            .collect::<Vec<_>>(),
+        source_view
+            .policies
+            .iter()
+            .map(|policy| (policy.id.as_str(), policy.active))
+            .collect::<Vec<_>>()
+    );
+    mirror
+        .apply_authoritative_baseline(mirror_opening.state(), &eng_base)
+        .unwrap();
+    assert!(mirror.country("FRA").unwrap().policies().is_empty());
+}
+
+#[test]
+fn real_mcp_process_runs_policy_query_and_monthly_settlement_chain() {
+    let directory = tempdir().unwrap();
+    write_policy_mod(&directory.path().join("mod"));
+    let manifest = directory.path().join("overlays.json");
+    fs::write(
+        &manifest,
+        serde_json::to_vec(&json!([{
+            "id": "mod:policy_query_mcp_fixture",
+            "kind": "mod",
+            "root": "mod",
+            "replace_paths": []
+        }]))
+        .unwrap(),
+    )
+    .unwrap();
+    let save_path = directory.path().join("policy_chain.json");
+    let mut client = McpClient::spawn_debug();
+    let initialized = client.request(
+        "initialize",
+        json!({
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "policy-query-test", "version": "1.0"}
+        }),
+    );
+    assert!(initialized.get("protocolVersion").is_some());
+    client.notify("notifications/initialized", json!({}));
+
+    let tools = client.request("tools/list", json!({}));
+    let tools = tools["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 13);
+    let description = |name: &str| -> String {
+        tools.iter().find(|tool| tool["name"] == name).unwrap()["description"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert!(description("query_state").contains("policies"));
+    assert!(description("query_state").contains("restricted"));
+    assert!(description("legal_actions").contains("policies"));
+    assert!(description("execute_command").contains("set_policy"));
+    let tool_names: Vec<_> = tools
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert!(!tool_names.iter().any(|name| {
+        name.contains("cash")
+            || name.contains("power")
+            || name.contains("balance")
+            || name.contains("policy")
+    }));
+
+    let start = client.call(
+        "session_start",
+        json!({
+            "mode": "headless",
+            "game_dir": ROOT,
+            "country": "FRA",
+            "overlays": manifest
+        }),
+    );
+    assert_eq!(start["ok"], true, "{start}");
+    assert_eq!(start["data"]["mode"], "headless");
+    assert_eq!(start["data"]["country"], "FRA");
+    assert_eq!(start["data"]["debug_enabled"], true);
+    let start = GameDate::new(1444, 11, 11).unwrap();
+
+    let initial = client.call("query_state", json!({"kind": "policies", "args": {}}));
+    assert_eq!(initial["ok"], true, "{initial}");
+    let initial_view = &initial["data"];
+    assert_eq!(initial_view["country"], "FRA");
+    assert_eq!(initial_view["status"], "active");
+    assert!(initial_view["block"].is_null());
+    assert_eq!(initial_view["read_only"], false);
+    assert_eq!(initial_view["can_submit"], true);
+    assert_eq!(initial_view["revision"], 0);
+    assert_eq!(initial_view["capacity"]["base_possible"], 3);
+    assert_eq!(initial_view["capacity"]["base_free"], 1);
+    assert_eq!(initial_view["capacity"]["free_base_source"], "base_free");
+    assert_eq!(initial_view["capacity"]["alternative_free"], 1);
+    assert_eq!(initial_view["capacity"]["total_limit"], 5);
+    assert_eq!(initial_view["capacity"]["monthly_cost"], 1);
+    assert_eq!(initial_view["capacity"]["minimum_years"], 1);
+    assert_eq!(initial_view["capacity"]["total_used"], 0);
+    assert_eq!(initial_view["monthly"]["charge_total"], 0);
+    assert!(initial_view["policies"].as_array().unwrap().is_empty());
+    assert!(
+        initial_view["catalog"]["parameter_gaps"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        !initial_view["catalog"]["gaps"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let initial_country = client.call("query_state", json!({"kind": "country", "args": {}}));
+    assert_eq!(initial_country["ok"], true, "{initial_country}");
+    let initial_summary = &initial_country["data"]["policies"];
+    assert_eq!(initial_summary["country"], "FRA");
+    assert_eq!(initial_summary["status"], "active");
+    assert_eq!(initial_summary["revision"], 0);
+    assert_eq!(initial_summary["active_count"], 0);
+    assert_eq!(initial_summary["total_used"], 0);
+    assert_eq!(initial_summary["total_limit"], 5);
+    assert_eq!(initial_summary["monthly_due"], 0);
+    assert_eq!(initial_summary["next_month_charge"], 0);
+    assert_eq!(initial_summary["planned_stop_count"], 0);
+    let summary_text = initial_summary.to_string();
+    assert!(!summary_text.contains("first_tax_act"));
+    assert!(!summary_text.contains("expected"));
+    let foreign_country = client.call(
+        "query_state",
+        json!({"kind": "country", "args": {"tag": "ENG"}}),
+    );
+    assert_eq!(foreign_country["ok"], true, "{foreign_country}");
+    assert!(foreign_country["data"].get("policies").is_none());
+    assert_eq!(
+        client.call(
+            "query_state",
+            json!({"kind": "policies", "args": {"tag": "ENG"}})
+        )["code"],
+        "query.invalid_argument"
+    );
+    assert_eq!(
+        client.call(
+            "query_state",
+            json!({"kind": "policies", "args": {"policy_id": "first_tax_act"}})
+        )["code"],
+        "query.invalid_argument"
+    );
+
+    // 真实调试资金与理念选择/购买链：先只选组，验证 ideas_incomplete 阻断。
+    for kind in ["adm", "dip", "mil"] {
+        let powered = client.call(
+            "debug_exec",
+            json!({"kind": "add_power", "args": {"kind": kind, "amount": 999}}),
+        );
+        assert_eq!(powered["ok"], true, "{powered}");
+    }
+    for group in ["trade_ideas", "economic_ideas"] {
+        let selected = client.call(
+            "execute_command",
+            json!({"kind": "select_idea_group", "args": {"group": group}}),
+        );
+        assert_eq!(selected["ok"], true, "{selected}");
+    }
+    let selected_view = client.call("query_state", json!({"kind": "policies", "args": {}}));
+    assert_eq!(selected_view["ok"], true, "{selected_view}");
+    assert_eq!(selected_view["data"]["revision"], 0);
+    assert_eq!(
+        selected_view["data"]["policies"].as_array().unwrap().len(),
+        7
+    );
+    assert!(!selected_view.to_string().contains("broken_effect_policy"));
+    assert!(!selected_view.to_string().contains("unmapped_policy_act"));
+    assert!(!selected_view.to_string().contains("disabled_missing_power"));
+    assert!(!selected_view.to_string().contains("quality_gate_act"));
+    assert!(!selected_view.to_string().contains(ROOT));
+    for expected in ["first_tax_act", "first_monopoly_act"] {
+        let entry = selected_view["data"]["policies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|policy| policy["id"] == expected)
+            .unwrap();
+        assert_eq!(entry["enable"]["block"], "ideas_incomplete");
+        assert_eq!(entry["enable"]["available"], false);
+        assert!(entry["enable"]["expected"].is_object());
+    }
+    let selected_legal = client.call("legal_actions", json!({"scope": "policies", "args": {}}));
+    assert_eq!(selected_legal["ok"], true, "{selected_legal}");
+    let selected_actions = selected_legal["data"]["actions"].as_array().unwrap();
+    assert_eq!(selected_actions.len(), 14);
+    let incomplete = legal_policy_action(&selected_legal["data"], "first_tax_act", true);
+    assert_eq!(incomplete["available"], false);
+    assert_eq!(incomplete["error_code"], "policy.ideas_incomplete");
+    let rejected = client.call(
+        "execute_command",
+        json!({"kind": incomplete["kind"], "args": incomplete["args"]}),
+    );
+    assert_eq!(rejected["ok"], false, "{rejected}");
+    assert_eq!(rejected["code"], "policy.ideas_incomplete");
+
+    for (group, idea) in [
+        ("trade_ideas", "trade_idea"),
+        ("economic_ideas", "economic_idea"),
+    ] {
+        let bought = client.call(
+            "execute_command",
+            json!({
+                "kind": "buy_idea",
+                "args": {"group": group, "idea": idea, "quoted_cost": 400}
+            }),
+        );
+        assert_eq!(bought["ok"], true, "{bought}");
+    }
+    let funded_country = client.call("query_state", json!({"kind": "country", "args": {}}));
+    assert_eq!(funded_country["data"]["monarch_power"]["adm"], 599);
+    assert_eq!(funded_country["data"]["monarch_power"]["dip"], 599);
+    assert_eq!(funded_country["data"]["monarch_power"]["mil"], 999);
+
+    let ready = client.call("query_state", json!({"kind": "policies", "args": {}}));
+    assert_eq!(ready["ok"], true, "{ready}");
+    assert_eq!(ready["data"]["status"], "active");
+    assert_eq!(ready["data"]["revision"], 0);
+    assert_eq!(ready["data"]["policies"].as_array().unwrap().len(), 7);
+    let ready_legal = client.call("legal_actions", json!({"scope": "policies", "args": {}}));
+    assert_eq!(ready_legal["ok"], true, "{ready_legal}");
+    assert_eq!(ready_legal["data"]["scope"], "policies");
+    let ready_actions = ready_legal["data"]["actions"].as_array().unwrap();
+    assert_eq!(ready_actions.len(), 14);
+    for action in ready_actions {
+        assert_eq!(action["kind"], "set_policy");
+        let active = action["args"]["active"].as_bool().unwrap();
+        assert_eq!(action["available"], active);
+        if active {
+            assert_eq!(action["error_code"], Value::Null);
+            assert!(action["args"]["expected"].is_object());
+            assert_eq!(
+                action["args"]["expected"]["policy_id"],
+                action["args"]["policy_id"]
+            );
+            assert_eq!(action["args"]["expected"]["active"], true);
+            assert_eq!(action["quote"]["expected"], action["args"]["expected"]);
+        } else {
+            assert_eq!(action["error_code"], "policy.not_active");
+            assert_eq!(action["quote"]["block"], "not_active");
+        }
+    }
+    let filtered_invisible = client.call(
+        "legal_actions",
+        json!({"scope": "policies", "args": {"policy_id": "quality_gate_act"}}),
+    );
+    assert_eq!(filtered_invisible["ok"], true, "{filtered_invisible}");
+    let invisible = legal_policy_action(&filtered_invisible["data"], "quality_gate_act", true);
+    assert_eq!(invisible["available"], false);
+    assert_eq!(invisible["error_code"], "policy.not_visible");
+    assert_eq!(invisible["quote"]["block"], "not_visible");
+    let filtered_unknown = client.call(
+        "legal_actions",
+        json!({"scope": "policies", "args": {"policy_id": "ghost_policy"}}),
+    );
+    assert_eq!(filtered_unknown["ok"], true, "{filtered_unknown}");
+    let unknown_actions = filtered_unknown["data"]["actions"].as_array().unwrap();
+    assert_eq!(unknown_actions.len(), 2);
+    for action in unknown_actions {
+        assert_eq!(action["error_code"], "policy.unknown");
+        assert!(action["args"].get("expected").is_none());
+        assert!(action["quote"]["expected"].is_null());
+    }
+    assert_eq!(
+        client.call(
+            "legal_actions",
+            json!({"scope": "policies", "args": {"tag": "ENG"}})
+        )["code"],
+        "legal.invalid_argument"
+    );
+
+    let enable_tax = legal_policy_action(&ready_legal["data"], "first_tax_act", true);
+    let enable_tax_expected: augustus_core::PolicyExpectation =
+        serde_json::from_value(enable_tax["args"]["expected"].clone()).unwrap();
+    assert_eq!(enable_tax_expected.balance_before, 599);
+    assert_eq!(enable_tax_expected.charge_now, 0);
+    assert_eq!(enable_tax_expected.monthly_after, 0);
+    let enable_tax_args = enable_tax["args"].clone();
+    let enabled_tax = client.call(
+        "execute_command",
+        json!({"kind": enable_tax["kind"], "args": enable_tax_args}),
+    );
+    assert_eq!(enabled_tax["ok"], true, "{enabled_tax}");
+    let delta = enabled_tax["events_delta"].as_array().unwrap();
+    assert_eq!(delta.len(), 1, "{enabled_tax}");
+    assert_eq!(delta[0]["kind"]["type"], "policy_changed");
+    assert_eq!(delta[0]["kind"]["country"], "FRA");
+    assert_eq!(delta[0]["kind"]["policy_id"], "first_tax_act");
+    assert_eq!(delta[0]["kind"]["active"], true);
+    assert_eq!(delta[0]["kind"]["reason"], "manual");
+
+    let polled = client.call(
+        "poll_events",
+        json!({
+            "since_seq": 0,
+            "since_ai_seq": 0,
+            "country": "FRA",
+            "types": ["policy_changed"]
+        }),
+    );
+    assert_eq!(polled["ok"], true, "{polled}");
+    let polled_events = polled["events_delta"].as_array().unwrap();
+    assert_eq!(polled_events.len(), 1, "{polled}");
+    assert_eq!(polled_events[0]["kind"]["type"], "policy_changed");
+    assert_eq!(polled_events[0]["kind"]["country"], "FRA");
+    assert_eq!(polled_events[0]["kind"]["policy_id"], "first_tax_act");
+    assert_eq!(polled_events[0]["kind"]["active"], true);
+    assert_eq!(polled_events[0]["kind"]["reason"], "manual");
+    let wrong_type = client.call(
+        "poll_events",
+        json!({
+            "since_seq": 0,
+            "since_ai_seq": 0,
+            "country": "FRA",
+            "types": ["war_declared"]
+        }),
+    );
+    assert!(wrong_type["events_delta"].as_array().unwrap().is_empty());
+    let foreign_poll = client.call(
+        "poll_events",
+        json!({
+            "since_seq": 0,
+            "since_ai_seq": 0,
+            "country": "ENG",
+            "types": ["policy_changed"]
+        }),
+    );
+    assert!(foreign_poll["events_delta"].as_array().unwrap().is_empty());
+
+    let after_tax = client.call("query_state", json!({"kind": "policies", "args": {}}));
+    assert_eq!(after_tax["ok"], true, "{after_tax}");
+    let after_tax_view = &after_tax["data"];
+    assert_eq!(after_tax_view["revision"], 1);
+    assert_eq!(after_tax_view["capacity"]["total_used"], 1);
+    let adm_capacity = &after_tax_view["capacity"]["kinds"][0];
+    assert_eq!(adm_capacity["kind"], "adm");
+    assert_eq!(adm_capacity["used"], 1);
+    assert_eq!(adm_capacity["free_used"], 1);
+    assert_eq!(adm_capacity["paid_used"], 0);
+    assert_eq!(adm_capacity["monthly_due"], 0);
+    assert_eq!(after_tax_view["monthly"]["charge_total"], 0);
+    let active_tax = after_tax_view["policies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|policy| policy["id"] == "first_tax_act")
+        .unwrap();
+    assert_eq!(active_tax["active"], true);
+    assert_eq!(active_tax["started_on"], "1444.11.11");
+    assert_eq!(active_tax["earliest_revoke_on"], "1445.11.11");
+    assert_eq!(active_tax["enable"]["block"], "already_active");
+    assert_eq!(active_tax["disable"]["block"], "locked");
+    let country_after_tax = client.call("query_state", json!({"kind": "country", "args": {}}));
+    assert_eq!(country_after_tax["data"]["monarch_power"]["adm"], 599);
+    let replay_tax = client.call(
+        "execute_command",
+        json!({"kind": "set_policy", "args": enable_tax_args}),
+    );
+    assert_eq!(replay_tax["ok"], false, "{replay_tax}");
+    assert_eq!(replay_tax["code"], "policy.stale_quote");
+    let after_tax_legal = client.call("legal_actions", json!({"scope": "policies", "args": {}}));
+    let already = legal_policy_action(&after_tax_legal["data"], "first_tax_act", true);
+    assert_eq!(already["available"], false);
+    assert_eq!(already["error_code"], "policy.already_active");
+    let already_result = client.call(
+        "execute_command",
+        json!({"kind": already["kind"], "args": already["args"]}),
+    );
+    assert_eq!(already_result["code"], "policy.already_active");
+    let locked = legal_policy_action(&after_tax_legal["data"], "first_tax_act", false);
+    assert_eq!(locked["available"], false);
+    assert_eq!(locked["error_code"], "policy.locked");
+    let locked_result = client.call(
+        "execute_command",
+        json!({"kind": locked["kind"], "args": locked["args"]}),
+    );
+    assert_eq!(locked_result["code"], "policy.locked");
+
+    // 第二项 ADM 政策占用付费格：扣 1 点当期满，下期计划各字段一致。
+    let enable_monopoly = legal_policy_action(&after_tax_legal["data"], "first_monopoly_act", true);
+    assert_eq!(enable_monopoly["available"], true);
+    let monopoly_expected: augustus_core::PolicyExpectation =
+        serde_json::from_value(enable_monopoly["args"]["expected"].clone()).unwrap();
+    assert_eq!(monopoly_expected.balance_before, 599);
+    assert_eq!(monopoly_expected.charge_now, 1);
+    assert_eq!(monopoly_expected.monthly_after, 1);
+    assert_eq!(monopoly_expected.previous_started_on, None);
+    assert_eq!(
+        monopoly_expected.earliest_revoke_on,
+        start.checked_add_months(12)
+    );
+    let enable_monopoly_args = enable_monopoly["args"].clone();
+    let enabled_monopoly = client.call(
+        "execute_command",
+        json!({"kind": enable_monopoly["kind"], "args": enable_monopoly_args}),
+    );
+    assert_eq!(enabled_monopoly["ok"], true, "{enabled_monopoly}");
+    let monopoly_delta = enabled_monopoly["events_delta"].as_array().unwrap();
+    assert_eq!(monopoly_delta.len(), 1, "{enabled_monopoly}");
+    assert_eq!(monopoly_delta[0]["kind"]["type"], "policy_changed");
+    assert_eq!(monopoly_delta[0]["kind"]["policy_id"], "first_monopoly_act");
+    assert_eq!(monopoly_delta[0]["kind"]["active"], true);
+    assert_eq!(monopoly_delta[0]["kind"]["reason"], "manual");
+    let country_after_monopoly = client.call("query_state", json!({"kind": "country", "args": {}}));
+    assert_eq!(country_after_monopoly["data"]["monarch_power"]["adm"], 598);
+    let after_monopoly = client.call("query_state", json!({"kind": "policies", "args": {}}));
+    let after_monopoly_view = &after_monopoly["data"];
+    assert_eq!(after_monopoly_view["revision"], 2);
+    assert_eq!(after_monopoly_view["capacity"]["total_used"], 2);
+    let adm_capacity = &after_monopoly_view["capacity"]["kinds"][0];
+    assert_eq!(adm_capacity["used"], 2);
+    assert_eq!(adm_capacity["free_used"], 1);
+    assert_eq!(adm_capacity["paid_used"], 1);
+    assert_eq!(adm_capacity["monthly_due"], 1);
+    let monthly_plan = &after_monopoly_view["monthly"];
+    assert_eq!(monthly_plan["charge_total"], 1);
+    assert_eq!(monthly_plan["raw_monthly_total"], 1);
+    assert!(monthly_plan["planned_stops"].as_array().unwrap().is_empty());
+    let adm_plan = &monthly_plan["kinds"][0];
+    assert_eq!(adm_plan["kind"], "adm");
+    assert_eq!(adm_plan["balance_before"], 598);
+    assert_eq!(adm_plan["charge"], 1);
+    assert_eq!(adm_plan["balance_after"], 597);
+    assert_eq!(adm_plan["items"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        adm_plan["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["free"] == true)
+            .count(),
+        1
+    );
+    for policy_id in ["first_tax_act", "first_monopoly_act"] {
+        let entry = after_monopoly_view["policies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|policy| policy["id"] == policy_id)
+            .unwrap();
+        assert_eq!(entry["active"], true);
+        assert_eq!(entry["started_on"], "1444.11.11");
+        assert_eq!(entry["earliest_revoke_on"], "1445.11.11");
+        assert_eq!(entry["disable"]["block"], "locked");
+    }
+    let replay_monopoly = client.call(
+        "execute_command",
+        json!({"kind": "set_policy", "args": enable_monopoly_args}),
+    );
+    assert_eq!(replay_monopoly["ok"], false, "{replay_monopoly}");
+    assert_eq!(replay_monopoly["code"], "policy.stale_quote");
+
+    // 跨月续费：保留两项、修订不变、无政策事件，下期计划按新余额扣 1。
+    let next_month = next_month_start(start);
+    let to_next_month = days_until(start, next_month);
+    let advanced = client.call("advance", json!({"days": to_next_month}));
+    assert_eq!(advanced["ok"], true, "{advanced}");
+    assert_eq!(advanced["data"]["days"], to_next_month);
+    assert_eq!(advanced["data"]["clock"]["date"], "1444.12.1");
+    assert!(
+        !advanced["events_delta"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event["kind"]["type"] == "policy_changed")
+    );
+    let after_month = client.call("query_state", json!({"kind": "policies", "args": {}}));
+    assert_eq!(after_month["ok"], true, "{after_month}");
+    let after_month_view = &after_month["data"];
+    assert_eq!(after_month_view["revision"], 2);
+    assert_eq!(after_month_view["capacity"]["total_used"], 2);
+    assert_eq!(after_month_view["monthly"]["charge_total"], 1);
+    let month_adm_plan = &after_month_view["monthly"]["kinds"][0];
+    assert_eq!(month_adm_plan["charge"], 1);
+    let month_balance = month_adm_plan["balance_before"].as_u64().unwrap();
+    assert!(month_balance > 597, "{month_balance}");
+    assert_eq!(month_adm_plan["balance_after"], month_balance - 1);
+    assert!(month_adm_plan["stops"].as_array().unwrap().is_empty());
+    let country_after_month = client.call("query_state", json!({"kind": "country", "args": {}}));
+    assert_eq!(
+        country_after_month["data"]["monarch_power"]["adm"],
+        month_balance
+    );
+    for action in after_month_view["policies"].as_array().unwrap() {
+        if action["active"] == true {
+            assert_eq!(action["disable"]["block"], "locked");
+        }
+    }
+
+    // 到期日当天可撤：取消费用不退款、修订与事件一致、重放给 stale_quote。
+    let earliest = start.checked_add_months(12).unwrap();
+    assert_eq!(earliest.to_string(), "1445.11.11");
+    let to_earliest = days_until(next_month, earliest);
+    let advanced_boundary = client.call("advance", json!({"days": to_earliest}));
+    assert_eq!(advanced_boundary["ok"], true, "{advanced_boundary}");
+    assert_eq!(advanced_boundary["data"]["clock"]["date"], "1445.11.11");
+    assert!(
+        !advanced_boundary["events_delta"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event["kind"]["type"] == "policy_changed")
+    );
+    let boundary_legal = client.call("legal_actions", json!({"scope": "policies", "args": {}}));
+    let cancel = legal_policy_action(&boundary_legal["data"], "first_monopoly_act", false);
+    assert_eq!(cancel["available"], true);
+    assert_eq!(cancel["error_code"], Value::Null);
+    let cancel_expected: augustus_core::PolicyExpectation =
+        serde_json::from_value(cancel["args"]["expected"].clone()).unwrap();
+    assert_eq!(cancel_expected.previous_started_on, Some(start));
+    assert_eq!(cancel_expected.earliest_revoke_on, Some(earliest));
+    let before_cancel = client.call("query_state", json!({"kind": "country", "args": {}}));
+    let adm_before_cancel = before_cancel["data"]["monarch_power"]["adm"]
+        .as_u64()
+        .unwrap();
+    let cancel_args = cancel["args"].clone();
+    let cancelled = client.call(
+        "execute_command",
+        json!({"kind": cancel["kind"], "args": cancel_args}),
+    );
+    assert_eq!(cancelled["ok"], true, "{cancelled}");
+    let cancel_delta = cancelled["events_delta"].as_array().unwrap();
+    assert_eq!(cancel_delta.len(), 1, "{cancelled}");
+    assert_eq!(cancel_delta[0]["kind"]["type"], "policy_changed");
+    assert_eq!(cancel_delta[0]["kind"]["policy_id"], "first_monopoly_act");
+    assert_eq!(cancel_delta[0]["kind"]["active"], false);
+    assert_eq!(cancel_delta[0]["kind"]["reason"], "manual");
+    let after_cancel_country = client.call("query_state", json!({"kind": "country", "args": {}}));
+    assert_eq!(
+        after_cancel_country["data"]["monarch_power"]["adm"], adm_before_cancel,
+        "cancelling a policy must not refund past fees"
+    );
+    let after_cancel = client.call("query_state", json!({"kind": "policies", "args": {}}));
+    assert_eq!(after_cancel["data"]["revision"], 3);
+    assert_eq!(after_cancel["data"]["capacity"]["total_used"], 1);
+    let adm_capacity = &after_cancel["data"]["capacity"]["kinds"][0];
+    assert_eq!(adm_capacity["used"], 1);
+    assert_eq!(adm_capacity["free_used"], 1);
+    assert_eq!(adm_capacity["paid_used"], 0);
+    assert_eq!(adm_capacity["monthly_due"], 0);
+    assert_eq!(after_cancel["data"]["monthly"]["charge_total"], 0);
+    let replay_cancel = client.call(
+        "execute_command",
+        json!({"kind": "set_policy", "args": cancel_args}),
+    );
+    assert_eq!(replay_cancel["ok"], false, "{replay_cancel}");
+    assert_eq!(replay_cancel["code"], "policy.stale_quote");
+
+    // 重开后在下一月因余额不足自动停用：保留免费项并发 insufficient 事件。
+    let reopen_legal = client.call("legal_actions", json!({"scope": "policies", "args": {}}));
+    let reopen = legal_policy_action(&reopen_legal["data"], "first_monopoly_act", true);
+    assert_eq!(reopen["available"], true);
+    let reopen_expected: augustus_core::PolicyExpectation =
+        serde_json::from_value(reopen["args"]["expected"].clone()).unwrap();
+    assert_eq!(
+        reopen_expected.earliest_revoke_on,
+        earliest.checked_add_months(12)
+    );
+    let reopened = client.call(
+        "execute_command",
+        json!({"kind": reopen["kind"], "args": reopen["args"]}),
+    );
+    assert_eq!(reopened["ok"], true, "{reopened}");
+    let reopen_country = client.call("query_state", json!({"kind": "country", "args": {}}));
+    let adm_after_reopen = reopen_country["data"]["monarch_power"]["adm"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(adm_after_reopen, reopen_expected.balance_before as u64 - 1);
+    let drained = client.call(
+        "debug_exec",
+        json!({
+            "kind": "add_power",
+            "args": {"kind": "adm", "amount": -(adm_after_reopen as i64)}
+        }),
+    );
+    assert_eq!(drained["ok"], true, "{drained}");
+    let zero_country = client.call("query_state", json!({"kind": "country", "args": {}}));
+    assert_eq!(zero_country["data"]["monarch_power"]["adm"], 0);
+    let shortfall = client.call("query_state", json!({"kind": "policies", "args": {}}));
+    assert_eq!(shortfall["data"]["revision"], 4);
+    let shortfall_plan = &shortfall["data"]["monthly"];
+    assert_eq!(shortfall_plan["charge_total"], 0);
+    assert_eq!(shortfall_plan["raw_monthly_total"], 1);
+    let shortfall_stops = shortfall_plan["planned_stops"].as_array().unwrap();
+    assert_eq!(shortfall_stops.len(), 1);
+    assert_eq!(shortfall_stops[0]["policy_id"], "first_monopoly_act");
+    assert_eq!(shortfall_stops[0]["reason"], "insufficient");
+    let next_shortfall = next_month_start(earliest);
+    let shortfall_days = days_until(earliest, next_shortfall);
+    let stopped_advance = client.call("advance", json!({"days": shortfall_days}));
+    assert_eq!(stopped_advance["ok"], true, "{stopped_advance}");
+    assert_eq!(stopped_advance["data"]["clock"]["date"], "1445.12.1");
+    let stopped_events: Vec<_> = stopped_advance["events_delta"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["kind"]["type"] == "policy_changed")
+        .collect();
+    assert_eq!(stopped_events.len(), 1, "{stopped_advance}");
+    assert_eq!(stopped_events[0]["kind"]["country"], "FRA");
+    assert_eq!(stopped_events[0]["kind"]["policy_id"], "first_monopoly_act");
+    assert_eq!(stopped_events[0]["kind"]["active"], false);
+    assert_eq!(stopped_events[0]["kind"]["reason"], "insufficient");
+    let polled_stop = client.call(
+        "poll_events",
+        json!({
+            "since_seq": 0,
+            "since_ai_seq": 0,
+            "country": "FRA",
+            "types": ["policy_changed"]
+        }),
+    );
+    let stop_events: Vec<_> = polled_stop["events_delta"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| {
+            event["kind"]["policy_id"] == "first_monopoly_act"
+                && event["kind"]["reason"] == "insufficient"
+        })
+        .collect();
+    assert_eq!(stop_events.len(), 1, "{polled_stop}");
+    assert_eq!(stop_events[0]["kind"]["active"], false);
+    let stopped = client.call("query_state", json!({"kind": "policies", "args": {}}));
+    assert_eq!(stopped["ok"], true, "{stopped}");
+    let stopped_view = &stopped["data"];
+    assert_eq!(stopped_view["revision"], 5);
+    assert_eq!(stopped_view["capacity"]["total_used"], 1);
+    assert_eq!(stopped_view["monthly"]["charge_total"], 0);
+    assert!(
+        stopped_view["monthly"]["planned_stops"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let stopped_entry = stopped_view["policies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|policy| policy["id"] == "first_monopoly_act")
+        .unwrap();
+    assert_eq!(stopped_entry["active"], false);
+    assert!(stopped_entry["started_on"].is_null());
+    assert!(stopped_entry["earliest_revoke_on"].is_null());
+
+    // 存读档后查询与摘要保持一致。
+    let stopped_country = client.call("query_state", json!({"kind": "country", "args": {}}));
+    let saved = client.call("session_save", json!({"path": save_path}));
+    assert_eq!(saved["ok"], true, "{saved}");
+    let loaded = client.call("session_load", json!({"path": save_path}));
+    assert_eq!(loaded["ok"], true, "{loaded}");
+    let reloaded = client.call("query_state", json!({"kind": "policies", "args": {}}));
+    assert_eq!(reloaded["ok"], true, "{reloaded}");
+    assert_eq!(reloaded["data"], stopped["data"]);
+    let reloaded_country = client.call("query_state", json!({"kind": "country", "args": {}}));
+    assert_eq!(
+        reloaded_country["data"]["policies"],
+        stopped_country["data"]["policies"]
+    );
+    assert_eq!(
+        reloaded_country["data"]["monarch_power"],
+        stopped_country["data"]["monarch_power"]
     );
 }

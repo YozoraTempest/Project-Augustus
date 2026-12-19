@@ -57,6 +57,22 @@ pub(super) fn invalidation_domain(req: &QueryRequest) -> DirtyDomains {
                 | DirtyDomains::TREASURY
                 | DirtyDomains::MILITARY
         }
+        QueryRequest::Policies => {
+            DirtyDomains::POLICIES
+                | DirtyDomains::SCRIPT
+                | DirtyDomains::MODIFIERS
+                | DirtyDomains::GOVERNMENT
+                | DirtyDomains::MONARCH_PWR
+                | DirtyDomains::TRADE
+                | DirtyDomains::DIPLOMACY
+                | DirtyDomains::AGES
+                | DirtyDomains::GOVERNMENT_MECHANICS
+                | DirtyDomains::FAITH
+                | DirtyDomains::TREASURY
+                | DirtyDomains::MILITARY
+                | DirtyDomains::PROVINCE_ECO
+                | DirtyDomains::CLOCK
+        }
         QueryRequest::HreOverview => DirtyDomains::HRE | DirtyDomains::DIPLOMACY,
         QueryRequest::PapacyOverview => DirtyDomains::PAPACY | DirtyDomains::AGES,
         QueryRequest::FleetTradeMissionQuote { .. } => DirtyDomains::TRADE | DirtyDomains::MILITARY,
@@ -70,6 +86,14 @@ impl QueryCache {
         self.entries.clear();
         self.flight.clear();
         self.epoch = self.epoch.wrapping_add(1);
+    }
+
+    /// 政策响应携带私有集合修订号；旧修订不能覆盖已有更新修订。
+    fn response_revision(response: &QueryResponse) -> Option<u64> {
+        match response {
+            QueryResponse::Policies(view) => Some(view.revision),
+            _ => None,
+        }
     }
 
     /// 记录席位/基线控制；reset 或 tick 倒退（切席/新时间线）清空旧缓存与飞行请求。
@@ -150,6 +174,14 @@ impl QueryCache {
             {
                 continue;
             }
+            if let Some(revision) = Self::response_revision(&response)
+                && self.entries.iter().any(|entry| {
+                    entry.0 == req
+                        && Self::response_revision(&entry.2).is_some_and(|cached| revision < cached)
+                })
+            {
+                continue;
+            }
             let domain = invalidation_domain(&req);
             self.entries.retain(|entry| entry.0 != req);
             if self.entries.len() >= 64 {
@@ -219,7 +251,8 @@ impl AugustusSession {
 mod tests {
     use super::*;
     use augustus_core::{
-        FaithBlock, FaithResourceStatus, FaithResourcesView, GovernmentMechanicsView,
+        FaithBlock, FaithResourceStatus, FaithResourcesView, GovernmentMechanicsView, PoliciesView,
+        PolicyCatalogSummary, PolicyStatus,
     };
 
     fn empty_mechanics_response() -> QueryResponse {
@@ -247,6 +280,22 @@ mod tests {
             monthly: None,
             focuses: Vec::new(),
             gaps: Vec::new(),
+        }))
+    }
+
+    fn empty_policies_response(revision: u64) -> QueryResponse {
+        QueryResponse::Policies(Box::new(PoliciesView {
+            country: "FRA".into(),
+            as_of: GameDate::new(1444, 11, 11).unwrap(),
+            revision,
+            status: PolicyStatus::Active,
+            block: None,
+            read_only: false,
+            can_submit: true,
+            capacity: None,
+            monthly: None,
+            policies: Vec::new(),
+            catalog: PolicyCatalogSummary::default(),
         }))
     }
 
@@ -446,6 +495,156 @@ mod tests {
         );
         let (hit, issued) = cache.request(req, 3, now);
         assert!(hit.is_none(), "reset clears prior entries");
+        assert!(issued.is_some());
+    }
+
+    #[test]
+    fn policy_query_cache_covers_policy_dependencies_and_accepts_current_tick() {
+        let mut cache = QueryCache::default();
+        let now = Instant::now();
+        let req = QueryRequest::Policies;
+        let expected = DirtyDomains::POLICIES
+            | DirtyDomains::SCRIPT
+            | DirtyDomains::MODIFIERS
+            | DirtyDomains::GOVERNMENT
+            | DirtyDomains::MONARCH_PWR
+            | DirtyDomains::TRADE
+            | DirtyDomains::DIPLOMACY
+            | DirtyDomains::AGES
+            | DirtyDomains::GOVERNMENT_MECHANICS
+            | DirtyDomains::FAITH
+            | DirtyDomains::TREASURY
+            | DirtyDomains::MILITARY
+            | DirtyDomains::PROVINCE_ECO
+            | DirtyDomains::CLOCK;
+        let domain = invalidation_domain(&req);
+        assert_eq!(domain, expected);
+        assert!(domain.contains(DirtyDomains::POLICIES));
+        assert_ne!(domain, DirtyDomains::DIPLOMACY);
+        let (hit, issued) = cache.request(req.clone(), 5, now);
+        assert!(hit.is_none());
+        let (id, sent) = issued.expect("initial policy request");
+        assert_eq!(sent, req);
+        let response = empty_policies_response(3);
+        let accepted = cache.receive(Some(5), false, vec![(id, 5, response.clone())]);
+        assert_eq!(accepted.len(), 1);
+        assert_eq!(accepted[0].domain, expected);
+        assert_eq!(cache.entries.len(), 1);
+        let (hit, issued) = cache.request(req, 5, now);
+        assert!(
+            issued.is_none(),
+            "fresh same-tick policy entry must not refetch"
+        );
+        assert_eq!(hit.as_deref(), Some(&response));
+    }
+
+    #[test]
+    fn policy_query_cache_discards_stale_revision_tick_seat_and_reset_replies() {
+        let mut cache = QueryCache::default();
+        let now = Instant::now();
+        let req = QueryRequest::Policies;
+        let (_, issued) = cache.request(req.clone(), 5, now);
+        let (first_id, _) = issued.expect("policy request at tick 5");
+        assert_eq!(
+            cache
+                .receive(
+                    Some(5),
+                    false,
+                    vec![(first_id, 5, empty_policies_response(5))]
+                )
+                .len(),
+            1
+        );
+
+        // 旧修订即使随更高 tick 到达也不能覆盖已缓存的新修订。
+        let (stale_hit, issued) = cache.request(req.clone(), 6, now);
+        assert!(
+            stale_hit.is_some(),
+            "stale-while-revalidate keeps visible hit"
+        );
+        let (stale_revision_id, _) = issued.expect("revalidate at tick 6");
+        assert!(
+            cache
+                .receive(
+                    Some(6),
+                    false,
+                    vec![(stale_revision_id, 6, empty_policies_response(4))]
+                )
+                .is_empty()
+        );
+        assert_eq!(cache.entries.len(), 1);
+        assert_eq!(cache.entries[0].1, 5);
+        let (_, issued) = cache.request(req.clone(), 6, now);
+        let (current_id, _) = issued.expect("retry at tick 6");
+        assert_eq!(
+            cache
+                .receive(
+                    Some(6),
+                    false,
+                    vec![(current_id, 6, empty_policies_response(6))]
+                )
+                .len(),
+            1
+        );
+        let (hit, issued) = cache.request(req.clone(), 6, now);
+        assert!(issued.is_none());
+        assert_eq!(hit.as_deref(), Some(&empty_policies_response(6)));
+
+        // 早于请求 tick 的过期响应丢弃。
+        let (_, issued) = cache.request(req.clone(), 7, now);
+        let (stale_tick_id, _) = issued.expect("policy request at tick 7");
+        assert!(
+            cache
+                .receive(
+                    Some(7),
+                    false,
+                    vec![(stale_tick_id, 6, empty_policies_response(7))]
+                )
+                .is_empty()
+        );
+
+        // reset 或切换焦点递增 epoch，旧飞行请求的迟到响应丢弃。
+        let (_, issued) = cache.request(req.clone(), 7, now);
+        let (epoch_id, _) = issued.expect("policy request before reset");
+        assert!(cache.receive(Some(7), true, Vec::new()).is_empty());
+        assert!(
+            cache
+                .receive(
+                    Some(7),
+                    false,
+                    vec![(epoch_id, 7, empty_policies_response(8))]
+                )
+                .is_empty()
+        );
+        let (hit, issued) = cache.request(req.clone(), 7, now);
+        assert!(hit.is_none(), "reset clears prior policy entries");
+        let (fresh_id, _) = issued.expect("fresh policy request after reset");
+        assert_eq!(
+            cache
+                .receive(
+                    Some(7),
+                    false,
+                    vec![(fresh_id, 7, empty_policies_response(0))]
+                )
+                .len(),
+            1
+        );
+
+        // 席位 tick 倒退（切换他国席位/新时间线）清空缓存，旧席位迟到响应丢弃。
+        let (_, issued) = cache.request(req.clone(), 8, now);
+        let (foreign_id, _) = issued.expect("policy request before seat switch");
+        assert!(cache.receive(Some(2), false, Vec::new()).is_empty());
+        assert!(
+            cache
+                .receive(
+                    Some(2),
+                    false,
+                    vec![(foreign_id, 8, empty_policies_response(9))]
+                )
+                .is_empty()
+        );
+        let (hit, issued) = cache.request(req, 2, now);
+        assert!(hit.is_none(), "foreign seat clears prior policy entries");
         assert!(issued.is_some());
     }
 }

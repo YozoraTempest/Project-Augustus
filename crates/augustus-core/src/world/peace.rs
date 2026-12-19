@@ -1293,6 +1293,13 @@ impl World {
         for tag in countries.clone() {
             changed_forts.extend(self.ensure_owned_capital(tag));
             self.reconcile_faith_eligibility(tag, date, sink.as_deref_mut());
+            let _ = self.reconcile_policies_with_events(
+                tag,
+                date,
+                crate::PolicyChangeReason::Ineligible,
+                None,
+                sink.as_deref_mut(),
+            );
         }
         for id in changed_forts {
             self.sync_province_fort(id);

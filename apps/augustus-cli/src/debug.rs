@@ -16,7 +16,7 @@ use augustus_core::{
     EventType, SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope, SavedGame, Simulation, SubjectKind,
     World,
 };
-use augustus_eu4::world::OpeningWorld;
+use augustus_eu4::{content::ContentStack, world::OpeningWorld};
 use serde_json::{Map, Value, json};
 
 pub(crate) fn report_scripts(opening: &OpeningWorld) {
@@ -63,6 +63,9 @@ pub(crate) struct RunningGame {
     opening_date: augustus_core::GameDate,
     player: Option<String>,
     content_root: PathBuf,
+    content_stack: ContentStack,
+    start_date: Option<String>,
+    bookmark: Option<String>,
     pub debug_dir: Option<PathBuf>,
     debug_enabled: bool,
     debug_tainted: bool,
@@ -81,8 +84,11 @@ impl RunningGame {
         debug_dir: Option<PathBuf>,
         debug_enabled: bool,
     ) -> Result<Self> {
-        let (opening, _) = OpeningWorld::load_requested(&stack, start_date, bookmark, None)
-            .map_err(|e| Failure::new("session.open_failed", e))?;
+        let start_date = start_date.map(str::to_owned);
+        let bookmark = bookmark.map(str::to_owned);
+        let (opening, _) =
+            OpeningWorld::load_requested(&stack, start_date.as_deref(), bookmark.as_deref(), None)
+                .map_err(|e| Failure::new("session.open_failed", e))?;
         report_scripts(&opening);
         if !opening
             .country_summary(&country)
@@ -105,39 +111,22 @@ impl RunningGame {
             .keys()
             .map(|&id| (id, opening.province_name(id)))
             .collect();
-        let mut session = Self::new(
-            opening.state().clone(),
-            Simulation::new(opening.start_date()),
-            country,
-            content_root,
-            debug_enabled,
-        );
-        session.debug_dir = debug_dir;
-        session.country_names = countries;
-        session.province_names = provinces;
-        Ok(session)
-    }
-
-    fn new(
-        world: World,
-        simulation: Simulation,
-        country: String,
-        content_root: PathBuf,
-        debug_enabled: bool,
-    ) -> Self {
-        Self {
-            world,
-            opening_date: simulation.clock().date(),
-            simulation,
+        Ok(Self {
+            world: opening.state().clone(),
+            opening_date: opening.start_date(),
+            simulation: Simulation::new(opening.start_date()),
             player: Some(country),
             content_root,
-            debug_dir: None,
+            content_stack: stack,
+            start_date,
+            bookmark,
+            debug_dir,
             debug_enabled,
             debug_tainted: false,
             history: SessionEvents::default(),
-            country_names: BTreeMap::new(),
-            province_names: BTreeMap::new(),
-        }
+            country_names: countries,
+            province_names: provinces,
+        })
     }
 
     pub fn status(&self) -> Value {
@@ -169,9 +158,18 @@ impl RunningGame {
 
     pub fn load(&mut self, path: &Path) -> Result {
         let envelope = SaveCodec::read_file(path).map_err(|e| Failure::new(e.error_code(), e))?;
+        // 读档必须以本会话不可变的开局内容为基准，而不是已经推进过的实时世界：
+        // 动态殖民领等演化会改变实时国家的集合，使旧档被误判为内容不兼容。
+        let (content, _) = OpeningWorld::load_requested(
+            &self.content_stack,
+            self.start_date.as_deref(),
+            self.bookmark.as_deref(),
+            None,
+        )
+        .map_err(|e| Failure::new("session.open_failed", e))?;
         let restored = envelope
             .game
-            .restore_with_observer(&self.world)
+            .restore_with_observer(content.state())
             .map_err(|e| Failure::new(e.error_code(), e))?;
         self.world = restored.world;
         self.simulation = restored.simulation;
@@ -387,6 +385,16 @@ pub(crate) fn observe_campaign(
                         ..
                     } => format!(
                         "fervor_focus:{focus_id}:{}:{}",
+                        if active { "on" } else { "off" },
+                        reason.as_str()
+                    ),
+                    EventKind::PolicyChanged {
+                        policy_id,
+                        active,
+                        reason,
+                        ..
+                    } => format!(
+                        "policy:{policy_id}:{}:{}",
                         if active { "on" } else { "off" },
                         reason.as_str()
                     ),

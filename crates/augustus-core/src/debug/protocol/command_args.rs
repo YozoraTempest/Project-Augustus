@@ -460,6 +460,7 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
         }
         "use_government_interaction" => decode_government_interaction(values, &country)?,
         "set_fervor_focus" => decode_fervor_focus(values, &country)?,
+        "set_policy" => decode_set_policy(values, &country)?,
         _ => {
             return Err(Failure::new(
                 "command.unknown_kind",
@@ -630,6 +631,157 @@ fn decode_government_interaction(
             token,
             ready_on,
             cooldown_years,
+        },
+    })
+}
+
+fn invalid_policy_argument(field: &str) -> Failure {
+    Failure::new(
+        "command.invalid_argument",
+        format!("Invalid argument: {field}"),
+    )
+}
+
+fn policy_identifier(value: Option<&Value>, field: &str) -> Result<String, Failure> {
+    value
+        .and_then(Value::as_str)
+        .filter(|text| !text.trim().is_empty() && text.trim() == *text)
+        .map(str::to_owned)
+        .ok_or_else(|| invalid_policy_argument(field))
+}
+
+fn policy_u32(value: Option<&Value>, field: &str) -> Result<u32, Failure> {
+    value
+        .and_then(Value::as_u64)
+        .and_then(|value| u32::try_from(value).ok())
+        .ok_or_else(|| invalid_policy_argument(field))
+}
+
+fn policy_u64(value: Option<&Value>, field: &str) -> Result<u64, Failure> {
+    value
+        .and_then(Value::as_u64)
+        .ok_or_else(|| invalid_policy_argument(field))
+}
+
+fn policy_date(value: Option<&Value>, field: &str) -> Result<GameDate, Failure> {
+    match value {
+        Some(value @ Value::String(_)) => serde_json::from_value::<GameDate>(value.clone())
+            .map_err(|_| invalid_policy_argument(field)),
+        _ => Err(invalid_policy_argument(field)),
+    }
+}
+
+fn optional_policy_date(value: Option<&Value>, field: &str) -> Result<Option<GameDate>, Failure> {
+    match value {
+        Some(Value::Null) => Ok(None),
+        Some(value @ Value::String(_)) => serde_json::from_value::<GameDate>(value.clone())
+            .map(Some)
+            .map_err(|_| invalid_policy_argument(field)),
+        _ => Err(invalid_policy_argument(field)),
+    }
+}
+
+/// 严格解析 `set_policy`：动作国只取当前玩家，完整 `expected` 必须与
+/// `PolicyExpectation` 同形，拒绝未知字段、错类型、伪造国家与畸形日期。
+fn decode_set_policy(values: &Map<String, Value>, country: &str) -> Result<Command, Failure> {
+    for key in values.keys() {
+        match key.as_str() {
+            "policy_id" | "active" | "expected" => {}
+            "country" => {
+                let Some(explicit) = values.get("country").and_then(Value::as_str) else {
+                    return Err(invalid_policy_argument("country"));
+                };
+                if explicit != country {
+                    return Err(Failure::new(
+                        crate::PolicyBlock::InvalidScope.error_code(),
+                        "Only the active player country can set its own policies",
+                    ));
+                }
+            }
+            other => return Err(invalid_policy_argument(other)),
+        }
+    }
+    let policy_id = policy_identifier(values.get("policy_id"), "policy_id")?;
+    let active = values
+        .get("active")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| invalid_policy_argument("active"))?;
+    let expected_map = values
+        .get("expected")
+        .and_then(Value::as_object)
+        .ok_or_else(|| invalid_policy_argument("expected"))?;
+    const EXPECTED_KEYS: [&str; 15] = [
+        "policy_id",
+        "active",
+        "date",
+        "revision",
+        "power",
+        "previous_started_on",
+        "limit",
+        "free",
+        "used",
+        "total_limit",
+        "total_used",
+        "balance_before",
+        "charge_now",
+        "monthly_after",
+        "earliest_revoke_on",
+    ];
+    if expected_map.len() != EXPECTED_KEYS.len()
+        || EXPECTED_KEYS
+            .iter()
+            .any(|key| !expected_map.contains_key(*key))
+    {
+        return Err(invalid_policy_argument("expected"));
+    }
+    let expected_policy_id = policy_identifier(expected_map.get("policy_id"), "expected")?;
+    let expected_active = expected_map
+        .get("active")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| invalid_policy_argument("expected"))?;
+    let date = policy_date(expected_map.get("date"), "expected")?;
+    let revision = policy_u64(expected_map.get("revision"), "expected")?;
+    let power = match expected_map.get("power") {
+        Some(Value::String(text)) => match text.as_str() {
+            "adm" => crate::MonarchPowerKind::Adm,
+            "dip" => crate::MonarchPowerKind::Dip,
+            "mil" => crate::MonarchPowerKind::Mil,
+            _ => return Err(invalid_policy_argument("expected")),
+        },
+        _ => return Err(invalid_policy_argument("expected")),
+    };
+    let previous_started_on =
+        optional_policy_date(expected_map.get("previous_started_on"), "expected")?;
+    let limit = policy_u32(expected_map.get("limit"), "expected")?;
+    let free = policy_u32(expected_map.get("free"), "expected")?;
+    let used = policy_u32(expected_map.get("used"), "expected")?;
+    let total_limit = policy_u32(expected_map.get("total_limit"), "expected")?;
+    let total_used = policy_u32(expected_map.get("total_used"), "expected")?;
+    let balance_before = policy_u32(expected_map.get("balance_before"), "expected")?;
+    let charge_now = policy_u64(expected_map.get("charge_now"), "expected")?;
+    let monthly_after = policy_u64(expected_map.get("monthly_after"), "expected")?;
+    let earliest_revoke_on =
+        optional_policy_date(expected_map.get("earliest_revoke_on"), "expected")?;
+    Ok(Command::SetPolicy {
+        country: country.to_owned(),
+        policy_id,
+        active,
+        expected: crate::PolicyExpectation {
+            policy_id: expected_policy_id,
+            active: expected_active,
+            date,
+            revision,
+            power,
+            previous_started_on,
+            limit,
+            free,
+            used,
+            total_limit,
+            total_used,
+            balance_before,
+            charge_now,
+            monthly_after,
+            earliest_revoke_on,
         },
     })
 }

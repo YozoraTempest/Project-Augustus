@@ -487,6 +487,13 @@ pub enum Command {
         active: bool,
         expected: FervorExpectation,
     },
+    /// 启用或取消本国一项国家政策；`expected` 必须与提交时重新计算的报价快照一致。
+    SetPolicy {
+        country: String,
+        policy_id: String,
+        active: bool,
+        expected: crate::PolicyExpectation,
+    },
 }
 
 /// 交互报价锁定的支付快照；无付费动作必须显式声明 `None`。
@@ -639,7 +646,8 @@ impl Command {
             | Self::MakePeace { proposer, .. } => proposer,
             Self::EnactGovernmentReform { country, .. }
             | Self::UseGovernmentInteraction { country, .. }
-            | Self::SetFervorFocus { country, .. } => country,
+            | Self::SetFervorFocus { country, .. }
+            | Self::SetPolicy { country, .. } => country,
         }
     }
 }
@@ -732,6 +740,8 @@ pub enum CommandError {
     Government(#[from] crate::GovernmentError),
     #[error(transparent)]
     Faith(#[from] crate::FaithBlock),
+    #[error(transparent)]
+    Policy(#[from] crate::PolicyBlock),
 }
 
 impl From<crate::peace::TreatyError> for CommandError {
@@ -784,6 +794,7 @@ impl CommandError {
             Self::Economy(error) => error.error_code(),
             Self::Government(error) => error.error_code(),
             Self::Faith(error) => error.error_code(),
+            Self::Policy(error) => error.error_code(),
         }
     }
 }
@@ -836,6 +847,13 @@ impl World {
             }
             Command::AbandonColony { country, province } => {
                 self.abandon_colony(&country, province, date)?;
+                let _ = self.reconcile_policies_with_events(
+                    &country,
+                    date,
+                    crate::PolicyChangeReason::Ineligible,
+                    humans,
+                    sink,
+                );
                 Ok(CommandOutcome::Applied)
             }
             Command::CompleteMission { .. }
@@ -844,9 +862,8 @@ impl World {
             | Command::TriggerCustomGui { .. }
             | Command::EnactGovernmentReform { .. }
             | Command::UseGovernmentInteraction { .. }
-            | Command::SetFervorFocus { .. } => {
-                Ok(self.script_command(command, date, humans, sink)?)
-            }
+            | Command::SetFervorFocus { .. }
+            | Command::SetPolicy { .. } => Ok(self.script_command(command, date, humans, sink)?),
             Command::SelectLandUnit {
                 country,
                 kind,
@@ -858,6 +875,13 @@ impl World {
             Command::SelectIdeaGroup { country, group } => {
                 self.select_idea_group(&country, group.clone())?;
                 self.change_log.country(D::MODIFIERS, &country);
+                let _ = self.reconcile_policies_with_events(
+                    &country,
+                    date,
+                    crate::PolicyChangeReason::Ineligible,
+                    humans,
+                    sink,
+                );
                 Ok(CommandOutcome::IdeaGroupSelected { group })
             }
             Command::BuyIdea {
@@ -869,6 +893,13 @@ impl World {
                 let quote = self.buy_idea(&country, &group, &idea, quoted_cost)?;
                 self.change_log
                     .country(D::MODIFIERS | D::MONARCH_PWR | D::MILITARY, &country);
+                let _ = self.reconcile_policies_with_events(
+                    &country,
+                    date,
+                    crate::PolicyChangeReason::Ineligible,
+                    humans,
+                    sink,
+                );
                 Ok(CommandOutcome::IdeaBought {
                     group,
                     idea,

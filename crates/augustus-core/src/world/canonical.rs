@@ -3,6 +3,8 @@
 use crate::{
     FaithFeatures, FaithGroupDef, FaithPassiveSegment, FaithResourceRules, FaithStaticIncome,
     FaithSupport, FaithSupportGapCode, FervorFocusDef, Idea, IdeaEffect, ModifierKey,
+    PolicyConsumer, PolicyModifier, PolicyModifierState, PolicyRules, PolicySupport,
+    PolicySupportGapCode, PolicySupportStatus,
     government::{
         ConditionalGate, DeclaredFlag, GovernmentDef, GovernmentMechanicDef, GovernmentRankDef,
         GovernmentRules, MechanicInteraction, MechanicPower, PowerModifier, PowerModifierKind,
@@ -649,6 +651,155 @@ fn faith_rules_semantics(rules: &FaithResourceRules) -> FaithRulesSemantics<'_> 
     }
 }
 
+/// 路径、来源层、序号与诊断明细不进入政策规则语义投影；保留缺口码与键名。
+#[derive(Serialize)]
+struct PolicySupportSemantics {
+    status: PolicySupportStatus,
+    gaps: Vec<(PolicySupportGapCode, Option<String>)>,
+}
+
+fn policy_support_semantics(support: &PolicySupport) -> PolicySupportSemantics {
+    let mut gaps: Vec<(PolicySupportGapCode, Option<String>)> = support
+        .gaps
+        .iter()
+        .map(|gap| (gap.code, gap.key.clone()))
+        .collect();
+    gaps.sort();
+    gaps.dedup();
+    PolicySupportSemantics {
+        status: support.status,
+        gaps,
+    }
+}
+
+#[derive(Serialize)]
+struct PolicyModifierSemantics<'a> {
+    key: &'a str,
+    target: Option<ModifierKey>,
+    value: Option<crate::ModifierValue>,
+    consumer: Option<PolicyConsumer>,
+    state: PolicyModifierState,
+}
+
+fn policy_modifier_semantics(modifier: &PolicyModifier) -> PolicyModifierSemantics<'_> {
+    PolicyModifierSemantics {
+        key: &modifier.key,
+        target: modifier.target,
+        value: modifier.value,
+        consumer: modifier.consumer(),
+        state: modifier.state,
+    }
+}
+
+#[derive(Serialize)]
+struct PolicyDefSemantics<'a> {
+    id: &'a str,
+    power: crate::MonarchPowerKind,
+    potential: &'a TriggerExpr,
+    allow: &'a TriggerExpr,
+    modifiers: Vec<PolicyModifierSemantics<'a>>,
+    effect: &'a [EffectStmt],
+    removed_effect: &'a [EffectStmt],
+    effect_declared: bool,
+    removed_effect_declared: bool,
+    class: crate::PolicyClass,
+    support: PolicySupportSemantics,
+}
+
+fn policy_def_semantics(def: &crate::PolicyDef) -> PolicyDefSemantics<'_> {
+    let mut modifiers: Vec<&PolicyModifier> = def.modifiers.iter().collect();
+    modifiers.sort_by(|left, right| {
+        (
+            left.key.as_str(),
+            left.target,
+            left.value,
+            left.consumer(),
+            left.state,
+        )
+            .cmp(&(
+                right.key.as_str(),
+                right.target,
+                right.value,
+                right.consumer(),
+                right.state,
+            ))
+    });
+    PolicyDefSemantics {
+        id: &def.id,
+        power: def.power,
+        potential: &def.potential,
+        allow: &def.allow,
+        modifiers: modifiers
+            .into_iter()
+            .map(policy_modifier_semantics)
+            .collect(),
+        effect: &def.effect,
+        removed_effect: &def.removed_effect,
+        effect_declared: def.effect_declared,
+        removed_effect_declared: def.removed_effect_declared,
+        class: def.class,
+        support: policy_support_semantics(&def.support),
+    }
+}
+
+#[derive(Serialize)]
+struct PolicyDisabledSemantics<'a> {
+    id: &'a str,
+    power: Option<crate::MonarchPowerKind>,
+    missing_fields: &'a std::collections::BTreeSet<String>,
+    support: PolicySupportSemantics,
+}
+
+fn policy_disabled_semantics(def: &crate::PolicyDisabledDef) -> PolicyDisabledSemantics<'_> {
+    PolicyDisabledSemantics {
+        id: &def.id,
+        power: def.power,
+        missing_fields: &def.missing_fields,
+        support: policy_support_semantics(&def.support),
+    }
+}
+
+#[derive(Serialize)]
+struct PolicySlotIssueSemantics<'a> {
+    source: &'a crate::policy::PolicySlotSourceRef,
+    key: ModifierKey,
+}
+
+#[derive(Serialize)]
+struct PolicyRulesSemantics<'a> {
+    params: &'a crate::PolicyParams,
+    definitions: BTreeMap<&'a str, PolicyDefSemantics<'a>>,
+    disabled: BTreeMap<&'a str, PolicyDisabledSemantics<'a>>,
+    slot_issues: Vec<PolicySlotIssueSemantics<'a>>,
+}
+
+fn policy_rules_semantics(rules: &PolicyRules) -> PolicyRulesSemantics<'_> {
+    let mut slot_issues: Vec<(&crate::policy::PolicySlotSourceRef, ModifierKey)> = rules
+        .slot_value_issues
+        .iter()
+        .map(|issue| (&issue.source, issue.key))
+        .collect();
+    slot_issues.sort();
+    slot_issues.dedup();
+    PolicyRulesSemantics {
+        params: &rules.params,
+        definitions: rules
+            .definitions
+            .iter()
+            .map(|(id, def)| (id.as_str(), policy_def_semantics(def)))
+            .collect(),
+        disabled: rules
+            .disabled
+            .iter()
+            .map(|(id, def)| (id.as_str(), policy_disabled_semantics(def)))
+            .collect(),
+        slot_issues: slot_issues
+            .into_iter()
+            .map(|(source, key)| PolicySlotIssueSemantics { source, key })
+            .collect(),
+    }
+}
+
 impl World {
     pub(crate) fn fingerprint_state(
         &self,
@@ -728,6 +879,10 @@ impl World {
             government_rules_semantics(self.government_rules(), catalog),
         )?;
         target.field("faith_rules", faith_rules_semantics(&catalog.faith_rules))?;
+        target.field(
+            "policy_rules",
+            policy_rules_semantics(&catalog.policy_rules),
+        )?;
         target.field("naval_rules", &self.naval_rules)?;
         target.field("military_rules", &self.military_rules)?;
         target.field("politics_rules", &self.politics_rules)?;

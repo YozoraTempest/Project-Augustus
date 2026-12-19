@@ -19,8 +19,9 @@ use crate::combat::{
     winner_morale_floor, wipe_refund_men, wipes_after_defeat,
 };
 use crate::{
-    ArmyMovement, Battle, BattleOutcome, BattleReport, GameDate, Money, MovementError,
-    REGIMENT_STRENGTH, ReportedSide, SaveError, UNSET_MORALE, UnitCombat, UnitKind, UnitPips,
+    ArmyMovement, Battle, BattleOutcome, BattleReport, CountryMilitary, GameDate, Money,
+    MovementError, REGIMENT_STRENGTH, ReportedSide, SaveError, UNSET_MORALE, UnitCombat, UnitKind,
+    UnitPips,
 };
 
 use crate::events::{EventKind, EventSink, emit};
@@ -342,10 +343,11 @@ impl World {
                 }
             }
             let max = self.army_morale_milli(army.id());
+            let ceiling = self.saved_morale_ceiling_milli().max(max);
             if army
                 .regiments
                 .iter()
-                .any(|regiment| regiment.morale != UNSET_MORALE && regiment.morale > max)
+                .any(|regiment| regiment.morale != UNSET_MORALE && regiment.morale > ceiling)
             {
                 return Err(SaveError::InvalidMilitary);
             }
@@ -376,6 +378,29 @@ impl World {
             return Err(SaveError::InvalidMilitary);
         }
         Ok(())
+    }
+
+    /// 存档团士气的绝对上界（千分点）。
+    ///
+    /// 实时上限会随威望、稳定度、政策等修正下降，未立即钳制的旧士气因此可以高于
+    /// 当前上限；不能把当前上限直接当作存档合法性的上界。基础士气来自当前内容规则
+    /// 与科技表，正面百分比修正留出足够余量，同时仍远低于 `UNSET_MORALE`，可拒绝
+    /// 伪造的超大值。
+    fn saved_morale_ceiling_milli(&self) -> u32 {
+        const MODIFIER_HEADROOM: u32 = 10;
+        let base = self.military_rules.combat.morale_milli().unwrap_or(0);
+        let technology = self
+            .technology_rules
+            .military
+            .values()
+            .flat_map(|levels| levels.iter().filter_map(Option::as_ref))
+            .filter_map(CountryMilitary::morale_milli)
+            .max()
+            .unwrap_or(0);
+        base.max(technology)
+            .max(1)
+            .saturating_mul(MODIFIER_HEADROOM)
+            .min(UNSET_MORALE - 1)
     }
 
     pub(crate) fn fill_unset_morale(&mut self) {

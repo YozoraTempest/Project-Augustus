@@ -93,6 +93,63 @@ fn scalar_id(f: &Field) -> Option<&str> {
     f.value.as_deref().filter(|id| !id.is_empty())
 }
 
+/// 严格政策 ID：非空标识符字面量；拒绝块、占位符、动态作用域引用与布尔词。
+fn policy_id(f: &Field) -> Option<&str> {
+    if !f.fields.is_empty() {
+        return None;
+    }
+    let raw = f.value.as_deref()?;
+    if raw.is_empty() || raw.trim() != raw {
+        return None;
+    }
+    if raw
+        .chars()
+        .any(|c| c.is_whitespace() || matches!(c, '$' | '{' | '}' | '"' | ':' | '/' | '.'))
+    {
+        return None;
+    }
+    let mut chars = raw.chars();
+    let first = chars.next()?;
+    if !(first.is_ascii_alphabetic() || first == '_')
+        || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return None;
+    }
+    if matches!(
+        raw,
+        "yes"
+            | "no"
+            | "true"
+            | "false"
+            | "ROOT"
+            | "root"
+            | "FROM"
+            | "from"
+            | "PREV"
+            | "prev"
+            | "EMPEROR"
+            | "emperor"
+            | "owner"
+            | "controller"
+            | "capital_scope"
+            | "overlord"
+            | "colonial_parent"
+            | "sea_zone"
+            | "home_trade_node"
+    ) {
+        return None;
+    }
+    let bytes = raw.as_bytes();
+    if bytes.len() == 3
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+    {
+        return None;
+    }
+    Some(raw)
+}
+
 fn strict_whole(f: &Field) -> Option<i64> {
     if !f.fields.is_empty() {
         return None;
@@ -706,6 +763,13 @@ impl Compiler<'_> {
             "has_province_modifier" => T::HasProvinceModifier(v?.into()),
             "has_dlc" => T::HasDlc(v?.into()),
             "has_idea_group" => T::HasIdeaGroup(v?.into()),
+            "has_active_policy" => match policy_id(f) {
+                Some(id) => T::HasActivePolicy(id.into()),
+                None => {
+                    self.invalid(f);
+                    T::Unsupported
+                }
+            },
             "has_idea" => T::HasIdea(v?.into()),
             "religion" => T::Religion(v?.into()),
             "religion_group" => T::ReligionGroup(v?.into()),

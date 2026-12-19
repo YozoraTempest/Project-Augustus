@@ -140,7 +140,11 @@ impl World {
         )
     }
 
-    pub(crate) fn expire_script_modifiers(&mut self, date: GameDate) {
+    pub(crate) fn expire_script_modifiers(
+        &mut self,
+        date: GameDate,
+        mut sink: Option<&mut EventSink>,
+    ) {
         let mut changes = Vec::new();
         let expired = |v: &mut Vec<TimedModifier>| {
             let old = v.len();
@@ -159,8 +163,21 @@ impl World {
             }
             !v.is_empty()
         });
-        for t in changes {
-            self.modifiers_changed(&t)
+        let mut expiring = std::collections::BTreeSet::new();
+        for t in &changes {
+            if let ScopeTarget::Country(tag) = t {
+                expiring.insert(tag.clone());
+            }
+            self.modifiers_changed(t)
+        }
+        for tag in expiring {
+            let _ = self.reconcile_policies_with_events(
+                &tag,
+                date,
+                crate::PolicyChangeReason::CapacityLost,
+                None,
+                sink.as_deref_mut(),
+            );
         }
         let expired_cooldowns: Vec<(String, Vec<String>)> = self
             .country_entries()
@@ -326,7 +343,16 @@ impl World {
                     expires_on,
                     hidden: *hidden,
                 });
-                self.modifiers_changed(&c.current)
+                self.modifiers_changed(&c.current);
+                if let Some(tag) = c.current.country() {
+                    let _ = self.reconcile_policies_with_events(
+                        tag,
+                        date,
+                        crate::PolicyChangeReason::Ineligible,
+                        None,
+                        sink.as_deref_mut(),
+                    );
+                }
             }
             RemoveModifier(id) => {
                 let removed = match &c.current {
@@ -336,7 +362,16 @@ impl World {
                     }
                 };
                 if removed {
-                    self.modifiers_changed(&c.current)
+                    self.modifiers_changed(&c.current);
+                    if let Some(tag) = c.current.country() {
+                        let _ = self.reconcile_policies_with_events(
+                            tag,
+                            date,
+                            crate::PolicyChangeReason::Ineligible,
+                            None,
+                            sink.as_deref_mut(),
+                        );
+                    }
                 }
             }
             AddCore(r) | RemoveCore(r) | AddClaim(r) | AddPermanentClaim(r) => {
