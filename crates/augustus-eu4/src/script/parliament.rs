@@ -1067,6 +1067,13 @@ pub(crate) fn compile(
                 .entry(f.key.clone())
                 .or_default()
                 .extend(trial.calls);
+            for (path, _, value) in &script.operands {
+                if path.ends_with("/has_government_mechanic")
+                    && let Some(id) = value
+                {
+                    a.rules.hook_mechanics.insert(id.clone());
+                }
+            }
             a.rules.hooks.entry(f.key).or_default().push(script);
         }
     });

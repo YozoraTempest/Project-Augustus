@@ -1100,7 +1100,6 @@ fn v13_save_migrates_to_v14_with_canonical_empty_faith_shells() {
     let simulation = Simulation::new(opening());
     let current = save_json(&world, &simulation);
     assert_eq!(current["schema_version"], json!(SAVE_SCHEMA_VERSION));
-    assert_eq!(SAVE_SCHEMA_VERSION, POLICY_SCHEMA_VERSION);
     assert_eq!(FAITH_SCHEMA_VERSION, POLICY_SCHEMA_VERSION - 1);
     assert!(
         current["game"]["countries"][0]
@@ -1114,6 +1113,7 @@ fn v13_save_migrates_to_v14_with_canonical_empty_faith_shells() {
         let country = country.as_object_mut().unwrap();
         country.remove("faith_resources");
         country.remove("policies");
+        country.remove("parliament");
     }
     let envelope = decode_save(&v13).unwrap();
     assert_eq!(envelope.schema_version, SAVE_SCHEMA_VERSION);

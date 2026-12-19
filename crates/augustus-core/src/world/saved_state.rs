@@ -564,6 +564,7 @@ impl World {
             mechanics,
             faith,
             policies,
+            parliament,
             script,
             diplomacy,
             institutions,
@@ -831,6 +832,15 @@ impl World {
         restored.validate_era_state(date)?;
         restored.restore_institutions(institutions, date)?;
         restored.restore_policies(policies, date)?;
+        for (tag, country) in restored.country_entries() {
+            let state = country.parliament();
+            if parliament.legacy && state != &crate::ParliamentState::default() {
+                return Err(SaveError::InvalidParliament);
+            }
+            restored
+                .validate_parliament_state_at(tag, state, date)
+                .map_err(|_| SaveError::InvalidParliament)?;
+        }
         for (id, men) in garrisons {
             let cap = restored.province_garrison_cap(id);
             restored.provinces.get_mut(&id).unwrap().garrison = Some(men.min(cap));

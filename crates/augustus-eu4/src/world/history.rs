@@ -1232,6 +1232,8 @@ pub(super) fn apply_provinces(
     let mut colonies = BTreeMap::new();
     let mut trade_centers = BTreeMap::new();
     let mut chronicles = BTreeMap::new();
+    let mut parliament = BTreeMap::new();
+    let mut diagnostics = Vec::new();
     let mut apply =
         |id: u32, file: &ContentFile, parsed: Option<&jomini::TextTape<'_>>| -> Result<(), Error> {
             let province = provinces.get_mut(&id).ok_or_else(|| {
@@ -1255,7 +1257,7 @@ pub(super) fn apply_provinces(
                 }
             };
             let mut province_claims = BTreeSet::new();
-            let (observations, colony, center) = replay_province_history(
+            let (observations, colony, center, seat) = replay_province_history(
                 file,
                 tape,
                 at,
@@ -1264,6 +1266,15 @@ pub(super) fn apply_provinces(
                 buildings,
                 &mut province_claims,
             )?;
+            if let Some(value) = seat.value {
+                parliament.insert(id, value);
+            }
+            for message in seat.issues {
+                diagnostics.push(crate::ScriptDiagnostic::File {
+                    path: file.path.clone(),
+                    message,
+                });
+            }
             if center > 0 {
                 trade_centers.insert(id, center);
             }
@@ -1296,6 +1307,8 @@ pub(super) fn apply_provinces(
         }
     }
     Ok(ProvinceHistory {
+        parliament,
+        diagnostics,
         trade_centers,
         claims,
         loaded,
@@ -1307,12 +1320,20 @@ pub(super) fn apply_provinces(
 
 #[derive(Debug)]
 pub(super) struct ProvinceHistory {
+    pub parliament: BTreeMap<u32, bool>,
+    pub diagnostics: Vec<crate::ScriptDiagnostic>,
     pub trade_centers: BTreeMap<u32, u8>,
     pub claims: BTreeMap<u32, BTreeSet<String>>,
     pub loaded: BTreeSet<u32>,
     pub discoveries: BTreeMap<String, Vec<u32>>,
     pub colonies: BTreeMap<u32, ColonyHistory>,
     pub chronicles: BTreeMap<u32, Vec<province_chronicle::Record>>,
+}
+
+#[derive(Default)]
+struct SeatHistory {
+    value: Option<bool>,
+    issues: Vec<String>,
 }
 
 fn replay_province_history(
@@ -1323,16 +1344,38 @@ fn replay_province_history(
     province: &mut Province,
     buildings: &BTreeMap<String, BuildingDefinition>,
     claims: &mut BTreeSet<String>,
-) -> Result<(BTreeSet<String>, ColonyHistory, u8), Error> {
+) -> Result<(BTreeSet<String>, ColonyHistory, u8, SeatHistory), Error> {
+    let mut seat = SeatHistory::default();
     let mut center = 0;
     let mut discoveries = BTreeSet::new();
     let mut colony = ColonyHistory::default();
-    for block in script::history_blocks(file, tape, at)? {
+    let root = std::iter::once((None, tape.eu4_reader()));
+    let dated = script::dated_blocks(file, tape)?
+        .into_iter()
+        .take_while(|(date, _)| *date <= at)
+        .map(|(date, block)| (Some(date), block));
+    let mut last = None;
+    for (date, block) in root.chain(dated) {
         let mut controller_supplied = false;
         let mut owner_set = false;
         for (key, operator, value) in block.fields() {
             let name = key.read_str();
             match name.as_ref() {
+                "seat_in_parliament" => {
+                    script::equal(file, operator, &name)?;
+                    let Some(next) = value.read_scalar().ok().and_then(|v| v.to_bool().ok()) else {
+                        seat.issues
+                            .push(format!("invalid seat_in_parliament at {date:?}"));
+                        continue;
+                    };
+                    if last == Some(date) && seat.value != Some(next) {
+                        seat.issues.push(format!(
+                            "conflicting seat_in_parliament at {date:?}, last declaration wins"
+                        ));
+                    }
+                    last = Some(date);
+                    seat.value = Some(next);
+                }
                 "hre" => {
                     script::equal(file, operator, &name)?;
                     province.hre = optional_text(&value, file)?.as_deref() == Some("yes");
@@ -1518,7 +1561,7 @@ fn replay_province_history(
             province.controller.clone_from(&province.owner);
         }
     }
-    Ok((discoveries, colony, center))
+    Ok((discoveries, colony, center, seat))
 }
 
 fn parse_percent_milli(file: &ContentFile, key: &str, text: &str) -> Result<u32, Error> {
@@ -2071,6 +2114,46 @@ if = { limit = { has_dlc = "Missing" } add_country_modifier = { name = history_s
     }
 
     #[test]
+    fn opening_seat_declarations_follow_date_and_same_day_order_without_granting() {
+        let (stack, _overlay) = opening_fixture(&[(
+            "history/provinces/2 - Lark.txt",
+            r#"
+owner = FRA
+controller = FRA
+add_core = FRA
+base_tax = 8
+base_production = 6
+base_manpower = 5
+trade_goods = reed
+seat_in_parliament = no
+1444.11.11 = { seat_in_parliament = no }
+1400.1.1 = { seat_in_parliament = invalid }
+1444.11.11 = { seat_in_parliament = yes }
+1444.11.12 = { seat_in_parliament = no }
+"#,
+        )]);
+        let opening = crate::world::OpeningWorld::load_from_stack(&stack).unwrap();
+        assert_eq!(opening.parliament_history().get(&2), Some(&true));
+        assert!(
+            opening
+                .state()
+                .country("FRA")
+                .unwrap()
+                .parliament()
+                .seats
+                .is_empty()
+        );
+        for key in [
+            "invalid seat_in_parliament",
+            "conflicting seat_in_parliament",
+        ] {
+            assert!(opening.script_diagnostics().iter().any(
+                |d| matches!(d,crate::ScriptDiagnostic::File{message,..} if message.contains(key))
+            ));
+        }
+    }
+
+    #[test]
     fn opening_faith_history_replays_ordered_religion_ruler_and_adjustments() {
         use augustus_core::FaithResourceKind;
         let (stack, _overlay) = opening_fixture(&[
@@ -2300,6 +2383,8 @@ if = { limit = { has_country_flag = mystery } add_piety = 0.25 }
         v13["schema_version"] = serde_json::json!(13);
         for country in v13["game"]["countries"].as_array_mut().unwrap() {
             country.as_object_mut().unwrap().remove("faith_resources");
+            country.as_object_mut().unwrap().remove("policies");
+            country.as_object_mut().unwrap().remove("parliament");
         }
 
         let migrated = SaveCodec::decode_json(&serde_json::to_vec(&v13).unwrap()).unwrap();

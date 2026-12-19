@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! 议会声明只描述加载内容。结构候选不能据此直接执行。
+//! 议会声明与国家私有状态。结构候选不能据此直接执行。
 
 use crate::{
-    ModifierKey, ModifierValue, Money,
+    GameDate, ModifierKey, ModifierValue, Money,
     script::{EffectStmt, ScriptSupportGap, TriggerExpr},
 };
+use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -107,6 +108,7 @@ pub struct ParliamentRules {
     pub seat_modifiers: Vec<ParliamentModifier>,
     pub idle_modifiers: Vec<ParliamentModifier>,
     pub hooks: BTreeMap<String, Vec<ParliamentScript>>,
+    pub hook_mechanics: BTreeSet<String>,
     pub capabilities: BTreeMap<String, BTreeMap<String, bool>>,
     pub special_sources: BTreeMap<String, BTreeSet<String>>,
     pub support: ParliamentSupport,
@@ -141,3 +143,130 @@ pub struct ParliamentAssemblyReport {
     pub history: Vec<(String, Option<String>, String)>,
     pub linked: bool,
 }
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ParliamentState {
+    pub revision: u64,
+    pub seats: BTreeSet<u32>,
+    pub phase: ParliamentPhase,
+}
+
+impl<'de> Deserialize<'de> for ParliamentState {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        // Struct derives also accept positional arrays. A saved row must be a named object.
+        struct Row;
+        impl<'de> Visitor<'de> for Row {
+            type Value = ParliamentState;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("parliament state object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Fields {
+                    revision: u64,
+                    #[serde(deserialize_with = "unique_seats")]
+                    seats: BTreeSet<u32>,
+                    phase: ParliamentPhase,
+                }
+                let Fields {
+                    revision,
+                    seats,
+                    phase,
+                } = Fields::deserialize(de::value::MapAccessDeserializer::new(map))?;
+                Ok(ParliamentState {
+                    revision,
+                    seats,
+                    phase,
+                })
+            }
+        }
+        d.deserialize_map(Row)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum ParliamentPhase {
+    #[default]
+    Idle,
+    Offered {
+        drawn_on: GameDate,
+        issues: Vec<String>,
+    },
+    Debating {
+        issue_id: String,
+        started_on: GameDate,
+        #[serde(deserialize_with = "unique_votes")]
+        votes: BTreeMap<u32, SeatVote>,
+    },
+    Enacted {
+        issue_id: String,
+        passed_on: GameDate,
+        until: GameDate,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum SeatVote {
+    Backing,
+    Opposed {
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        bribe_id: Option<String>,
+    },
+}
+
+fn unique_seats<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeSet<u32>, D::Error> {
+    struct Seats;
+    impl<'de> Visitor<'de> for Seats {
+        type Value = BTreeSet<u32>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("unique parliament seats")
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut seats = BTreeSet::new();
+            while let Some(id) = seq.next_element()? {
+                if !seats.insert(id) {
+                    return Err(de::Error::custom("duplicate seat"));
+                }
+            }
+            Ok(seats)
+        }
+    }
+    d.deserialize_seq(Seats)
+}
+
+fn unique_votes<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<u32, SeatVote>, D::Error> {
+    struct Votes;
+    impl<'de> Visitor<'de> for Votes {
+        type Value = BTreeMap<u32, SeatVote>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("one vote per seat")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut votes = BTreeMap::new();
+            while let Some((id, vote)) = map.next_entry()? {
+                if votes.insert(id, vote).is_some() {
+                    return Err(de::Error::custom("duplicate vote"));
+                }
+            }
+            Ok(votes)
+        }
+    }
+    d.deserialize_map(Votes)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParliamentBlock {
+    Ineligible,
+    Unknown,
+    UnsupportedSpecial,
+    Subject,
+    InvalidSeat,
+    InvalidRevision,
+    InvalidIssue,
+    InvalidVote,
+    InvalidDate,
+}
+pub type ParliamentStatus = Result<(), ParliamentBlock>;

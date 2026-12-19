@@ -40,6 +40,7 @@ impl DirtyDomains {
     pub const FAITH: Self = Self(DirtyBits::from_bits(1 << 24));
     /// 国家政策私有启用集合或修订号发生变化。
     pub const POLICIES: Self = Self(DirtyBits::from_bits(1 << 25));
+    pub const PARLIAMENT: Self = Self(DirtyBits::from_bits(1 << 26));
     pub const ALL: Self = Self(DirtyBits::from_bits(
         Self::CLOCK.bits()
             | Self::TREASURY.bits()
@@ -66,6 +67,7 @@ impl DirtyDomains {
             | Self::GOVERNMENT_MECHANICS.bits()
             | Self::FAITH.bits()
             | Self::POLICIES.bits()
+            | Self::PARLIAMENT.bits()
             | Self::DISASTERS.bits(),
     ));
 

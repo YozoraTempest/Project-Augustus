@@ -267,6 +267,7 @@ pub struct OpeningWorld {
     mission_diagnostics: crate::script::missions::MissionDiagnostics,
     script_diagnostics: Vec<crate::ScriptDiagnostic>,
     province_projects: BTreeMap<u32, Vec<(String, u32)>>,
+    parliament_history: BTreeMap<u32, bool>,
     colony_histories: BTreeMap<u32, ColonyHistory>,
     province_chronicles: BTreeMap<u32, Vec<province_chronicle::Record>>,
     capital_history: history::CapitalHistory,
@@ -650,6 +651,7 @@ impl OpeningWorld {
             &mut provinces,
             &buildings,
         )?;
+        script_diagnostics.extend(histories.diagnostics);
         // 已绘制的陆地必须有历史文件；缺失内容不能被误当成未殖民省份。
         for id in map.mapped_province_ids() {
             if provinces
@@ -867,6 +869,7 @@ impl OpeningWorld {
             mission_diagnostics,
             script_diagnostics,
             province_projects: monument_garrisons.sites,
+            parliament_history: histories.parliament,
             colony_histories: histories.colonies,
             province_chronicles: histories.chronicles,
             capital_history: country_history.capitals,
@@ -1129,6 +1132,11 @@ impl OpeningWorld {
             .get(&id)
             .map(Vec::as_slice)
             .unwrap_or_default()
+    }
+
+    /// 开局日有效的议席历史声明，尚未按省份归属和政府资格筛选。
+    pub fn parliament_history(&self) -> &BTreeMap<u32, bool> {
+        &self.parliament_history
     }
 
     /// 指定编号的殖民史；未写过相关字段时返回 None。

@@ -7234,6 +7234,7 @@ fn policy_migration_probe(late_world: &World, date: GameDate) -> Result<Value> {
         .ok_or("missing legacy countries")?
     {
         if let Some(object) = country.as_object_mut()
+            && object.remove("parliament").is_some()
             && object.remove("policies").is_some()
         {
             stripped += 1;
