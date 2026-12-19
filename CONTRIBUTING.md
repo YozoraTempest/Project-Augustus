@@ -7,17 +7,17 @@
 | 目录 | 职责边界 |
 | --- | --- |
 | `crates/augustus-engine` | 零 EU4/Godot 依赖的通用引擎原语：纯 Rust VFS、引擎无关 UI IR、基础时钟历法、通用脏位与并发计算原语。 |
-| `crates/augustus-core` | 大战略模拟核心：单一真相源 `World`、确定性日结、统一命令与错误、政府改革与政府机制声明/运行态（私有资源台账、月结、交互事务、动态修正与支持性缺口）、信仰资源声明/运行态（四资源余额与焦点、月结、脚本与改教生命周期、严格校验）、脚本核、多席视野与存档编解码。 |
-| `crates/augustus-net` | 纯 `std::net`（零 `tokio`/`async-std`）服务端权威 TCP 传输层与同步 `rustls` 公网中继：二进制增量同步、慢客合批、断线热重连、按需查询 RPC 及直连/`relay://`/`relays://` 房间码配对与 TLS。 |
-| `crates/augustus-eu4` | EU4 游戏内容与适配层：Mod/Playset 拓扑加载、地图/历史/规则/书签/DLC、政府改革与政府机制声明装配（含支持性检查与生成修正键收口）、信仰资源声明装配（宗教组/宗教开关、热忱焦点、静态收入与被动段、数值参数、候补目录审计）、历史初始修正与开局信仰事实回放、脚本编译、`defines.lua`、UI/FX 源解析与音视频/舰船资产适配（0 行 `.gdshader`）。 |
-| `crates/augustus-godot` | 薄 GDExtension 桥接层：提供会话、地图与资产三大桥接实例，负责有界读模型（含政府改革总览/摘要）、`QueryCache`（含政府机制与信仰查询失效域及过期/异席/重置回复丢弃）、Mod/DLC 桥接、动态 `.gdshader` 发射与资源缓存。 |
-| `apps/augustus-cli` | 无头 CLI 与调试工具（workspace 默认构建成员）：地图/UI 检查、脚本审计、多年无头推演与 MCP 调试服务（不依赖进程内 Godot 与 `augustus-net`；13 工具描述含政府机制与信仰资源查询/合法动作/执行校验）。 |
-| `apps/augustus-server` | 独立零 `tokio` / 零 `rmcp` 无头专用服务端：`serve` 房间托管（直连或 `--relay` 中继、定期干净 v14 自动存档）、`relay` 独立明文/TLS 中继与 `probe` 联机验收探针（V2 含政府机制与信仰隐私，V3 含机制与信仰带宽子项）。 |
+| `crates/augustus-core` | 大战略模拟核心：单一真相源 `World`、确定性日结、统一命令与错误、政府改革与政府机制声明/运行态（私有资源台账、月结、交互事务、动态修正与支持性缺口）、信仰资源声明/运行态（四资源余额与焦点、月结、脚本与改教生命周期、严格校验）、国家政策声明类型与私有运行态（容量/免费池/月费、`SetPolicy`、月首续费与早停、真实收益、严格校验）、脚本核、多席视野与存档编解码。 |
+| `crates/augustus-net` | 纯 `std::net`（零 `tokio`/`async-std`）服务端权威 TCP 传输层与同步 `rustls` 公网中继：二进制增量同步、慢客合批、断线热重连、按需查询 RPC 及直连/`relay://`/`relays://` 房间码配对与 TLS；含政策私有整行 `Record`、事件 60 与全政策 ID 字典。 |
+| `crates/augustus-eu4` | EU4 游戏内容与适配层：Mod/Playset 拓扑加载、地图/历史/规则/书签/DLC、政府改革与政府机制声明装配（含支持性检查与生成修正键收口）、信仰资源声明装配（宗教组/宗教开关、热忱焦点、静态收入与被动段、数值参数、候补目录审计）、国家政策声明装配（`common/policies` 声明/覆盖/双门/支持性/槽位来源/事件引用与 `defines.lua` 六项参数）、历史初始修正与开局信仰事实回放、脚本编译、`defines.lua`、UI/FX 源解析与音视频/舰船资产适配（0 行 `.gdshader`）。 |
+| `crates/augustus-godot` | 薄 GDExtension 桥接层：提供会话、地图与资产三大桥接实例，负责有界读模型（含政府改革总览/摘要）、`QueryCache`（含政府机制、信仰资源与政策查询失效域及过期/旧修订/异席/重置回复丢弃）、Mod/DLC 桥接、动态 `.gdshader` 发射与资源缓存。 |
+| `apps/augustus-cli` | 无头 CLI 与调试工具（workspace 默认构建成员）：地图/UI 检查、脚本审计、多年无头推演与 MCP 调试服务（不依赖进程内 Godot 与 `augustus-net`；13 工具描述含政府机制、信仰资源与政策查询/合法动作/执行校验；同进程读档按会话内容栈重建不可变开局内容基准）。 |
+| `apps/augustus-server` | 独立零 `tokio` / 零 `rmcp` 无头专用服务端：`serve` 房间托管（直连或 `--relay` 中继、定期干净 v15 自动存档）、`relay` 独立明文/TLS 中继与 `probe` 联机验收探针（V2 含政府机制、信仰资源与政策隐私，V3 含机制、信仰与政策带宽子项）。 |
 | `examples/sample-module` | 最小非 EU4 示例模块（仅依赖 `augustus-engine`），用于验证引擎独立性、VFS 与存档往返。 |
 | `tests/fixtures/` | 100% 原创共享测试夹具（位于 `godot/` 导入树之外，不含 EU4 版权资产）：纯模拟微世界 `mini_eu4/` 与离线原创正弦音频 `audio/`。 |
 | `godot/` | Godot 表现层：单轨声明式 UI 运行时、按逻辑 `name` 绑定的薄 Binder、启动器 Mod 管理器、2D/3D 地图与局内调试壳。 |
 
-核心模块速查（政府机制与信仰资源相关）：
+核心模块速查（政府机制、信仰资源与国家政策相关）：
 
 | 模块 | 职责 |
 | --- | --- |
@@ -27,9 +27,13 @@
 | `crates/augustus-core/src/religion/resources.rs` | 信仰资源声明类型（四资源开关、宗教组/特征、热忱焦点、数值参数、静态收入/被动段、支持性缺口、候补目录审计报告）与支持面聚合；不保存国家运行态。 |
 | `crates/augustus-core/src/world/faith.rs` | 私有 `FaithResourceState`（修订号、可选余额、活跃焦点集合）与严格校验、月结与条件收入/年率前缀舍入、被动修正、焦点报价与提交、继任/改教/失地清理、开局历史回放。 |
 | `crates/augustus-eu4/src/script/faith_resources.rs` | `common/religions`、`common/fervor`、`common/static_modifiers` 信仰段与 `defines.lua` 参数解析、脚本引用链接、支持性诊断与 8 类候补目录结构审计。 |
-| `crates/augustus-core/src/query/{government,faith}.rs`、`crates/augustus-core/src/query.rs` 与 `crates/augustus-godot/src/session/query_cache.rs` | `GovernmentMechanics`/`FaithResources` 只读查询与轻量摘要（仅当前玩家本国，观察焦点只读），以及 `QueryCache` 私有失效域与过期/异席/切席/重置回复丢弃。 |
-| `crates/augustus-core/src/debug/protocol/{command_args,legal,state_reports}.rs` 与 `apps/augustus-cli/src/mcp.rs` | 调试/MCP 的 `query_state`、`legal_actions`、`use_government_interaction` 与 `set_fervor_focus` 参数校验与描述；`modifiers` 对非本人视角重投影私有来源。 |
-| `crates/augustus-core/src/world/sync.rs`、`crates/augustus-net/src/v4/{codec,coalesce,wire}.rs` | `CountryOwnPatch` bit 4/5 私有整行（政府机制、信仰资源）、机制与信仰紧凑 `Record`、事件 58/59、字典宗教/焦点名与合批/隐私/握手版本校验。 |
+| `crates/augustus-core/src/policy.rs` | 政策声明类型（六项静态参数、支持性缺口与三个支持状态、类别）、纯三值双门求值、`PolicyState`/`ActivePolicy`/`PolicyExpectation`/`PolicyQuote`/`PolicyCapacity`/`PolicyBudget` 与稳定 `PolicyBlock` 错误码；不保存世界运行态。 |
+| `crates/augustus-core/src/world/policies.rs` | 私有 `Country.policies` 的容量/免费池/总限与严格校验、`SetPolicy` 启停扣费与事件、`105 TimedModifiers` 月首续费/余额不足早停、失格/容量缩减/失地清理、八键真实修正收集与脏域标记。 |
+| `crates/augustus-eu4/src/script/policies.rs` | `common/policies` 声明解析与同 ID 整份覆盖、`defines.lua` 六项参数读取、修正键映射/消费域判定、双理念门与事件引用审计、槽位来源目录审计、AI 权重缺口记录与理念组规则链接。 |
+| `crates/augustus-core/src/query/{government,faith,policies}.rs`、`crates/augustus-core/src/query.rs` 与 `crates/augustus-godot/src/session/query_cache.rs` | `GovernmentMechanics`/`FaithResources`/`Policies` 只读查询与轻量摘要（仅当前玩家本国，观察焦点只读），以及 `QueryCache` 私有失效域与过期/旧修订/异席/切席/重置回复丢弃。 |
+| `crates/augustus-core/src/debug/protocol/{command_args,legal,state_reports}.rs` 与 `apps/augustus-cli/src/mcp.rs` | 调试/MCP 的 `query_state`、`legal_actions`、`use_government_interaction`、`set_fervor_focus` 与 `set_policy` 参数校验与描述；`modifiers` 对非本人视角重投影私有来源（含 `Policy`）。 |
+| `crates/augustus-core/src/world/sync.rs`、`crates/augustus-net/src/v4/{codec,coalesce,wire}.rs` | `CountryOwnPatch` bit 4/5/6 私有整行（政府机制、信仰资源、国家政策）、紧凑 `Record`、事件 58/59/60、字典宗教/焦点/政策名与合批/隐私/握手版本校验。 |
+| `crates/augustus-core/src/world/combat.rs` 与 `apps/augustus-cli/src/debug.rs` | 存档旧士气上界（内容基础士气 ×10 余量、封顶 `UNSET_MORALE-1`，保留 `legacy_morale` 语义）与 CLI 同进程读档的不可变开局内容基准（每次重建真实内容约 1.7–1.8 秒）。 |
 
 核心规范文档：
 
@@ -90,9 +94,9 @@ python scripts/godot_ci_check.py --godot "<GODOT_4_7_2_EXECUTABLE>"
 ```
 
 说明：
-- **`cargo test --workspace --locked`（312 项公开契约测试通过，另有 9 项需本机 EU4 运行时的用例默认忽略，共 321 项）**：`augustus-engine` 10 项（VFS 5、时间 3、存档 2，含封套原子写与受支持版本迁移机制）+ `augustus-eu4` 63 项通过（书签解析 3、音乐目录 2、改革窗 GUI 适配 2、脚本与规则解析 50（含信仰声明/装配/支持性/触发器与效果/事件审计）、固定收入修正键解析 2、开局历史与存档迁移 4；另有 9 项本机 EU4 实机用例默认忽略）+ `augustus-core` 161 项（集成测试 157：时代与灾难 5、殖民领独立战争与外交吞并 6、阶级贸易文化 4、政府改革 47、信仰资源 37、神罗教廷与宗教改革 7、存档迁移/版本拒收/非法状态拒收 28、脚本 23，覆盖 `v3`/`v5`/`v6`/`v7`/`v8`/`v9`/`v10→v11`/`v11→v12`/`v12→v13`/`v13→v14` 语义迁移并验证 `v1..v14` 迁移链；另有库内 4 项：信仰资源种类/支持性聚合 2、宗教变更查询缓存失效 1、机制台账序列化严格性 1）+ `augustus-godot` 5 项（`QueryCache` 私有失效域与过期/旧 tick/旧 epoch 回复丢弃 4，含信仰查询失效域 2；错误文案渲染 1）+ `mini_eu4` CLI 25 项（加载与单字段覆盖、跨月续跑对拍、双开局确定性、`legal_actions` 招兵对拍、政府月度进度/总览/报价/AI/机制、信仰查询/焦点报价/合法动作/`set_fervor_focus` 解码/私有来源重投影/坏静态配置阻断与政府/信仰两条真实 MCP 进程闭环）+ `augustus-net` 23 项（中继传输 1：明文与 TLS 多客端命令及断线恢复；慢客合批、换席 Resume 与政府机制/信仰整行覆盖 9；codec/事件/版本握手 13，含信仰 `Record` 有符号/修订/焦点集合边界、own bit 5、事件 59、字典全信仰名、机制 `Record` 与旧协议组合拒绝）+ `mini_eu4` 进程内房间权限/双席位视野与隐私 25 项（含 `LimitedLedger`、动态殖民领、吞并进度遮挡、政府公开/私有字段与履历隐私、政府机制与信仰查询/基线/增量隐私、事件 58/59 作用域、观察焦点只读、受限 modifiers 私有来源重投影与旧协议版本握手拒绝）。
+- **`cargo test --workspace --locked`（400 项公开契约测试通过，另有 11 项需本机 EU4 运行时的用例默认忽略，共 411 项）**：`augustus-engine` 10 项（VFS 5、时间 3、存档 2，含封套原子写与受支持版本迁移机制）+ `augustus-eu4` 76 项通过（书签解析 3、音乐目录 2、改革窗 GUI 适配 2、脚本与规则解析 64（含政策声明/双门/覆盖/支持面/槽位来源/事件引用/语义指纹，以及信仰声明/装配/支持性/触发器与效果/事件审计）、固定收入修正键解析 3（含政策 8 个槽位/免费键）、开局历史与存档迁移 4；另有 11 项本机 EU4 实机用例默认忽略）+ `augustus-core` 215 项（库内 10：政策声明与修正消费 5、信仰资源种类/支持性 2、脚本缓存失效 2（含政策修订失效）、机制台账严格性 1；集成测试 205：时代与灾难 5、殖民领独立战争与外交吞并 7、阶级贸易文化 4、政府改革 47、信仰资源 37、国家政策 31、神罗教廷与宗教改革 7、存档迁移/版本拒收/非法状态拒收 35、脚本 32，覆盖 `v1..v15` 迁移链、14→15 政策迁移与严格校验）+ `augustus-godot` 7 项（`QueryCache` 私有失效域与过期/旧修订/旧 tick/旧 epoch 回复丢弃 6，含政策查询失效域；错误文案渲染 1）+ `mini_eu4` CLI 33 项（加载与单字段覆盖、跨月续跑对拍、双开局确定性、`legal_actions` 招兵对拍、政府月度进度/总览/报价/AI/机制、信仰与政策查询/报价/合法动作/执行解码/私有来源重投影/坏静态配置阻断、同进程动态殖民领后 reload 与政府/机制/信仰/政策四条真实 MCP 进程闭环）+ `augustus-net` 30 项（中继传输 1：明文与 TLS 多客端命令及断线恢复；慢客合批、换席 Resume 与政府机制/信仰/政策整行覆盖 11；codec/事件/版本握手 18，含机制/信仰/政策 `Record` 边界、own bit 4/5/6、事件 58/59/60、字典全信仰/政策名与旧协议组合拒绝）+ `mini_eu4` 进程内房间权限/双席位视野与隐私 29 项（含 `LimitedLedger`、动态殖民领、吞并进度遮挡、政府公开/私有字段与履历隐私、政府机制/信仰/政策查询与基线/增量隐私、事件 58/59/60 作用域、观察焦点只读、受限 modifiers 私有来源重投影与旧协议版本握手拒绝）。
 
-  当前版本常量为存档 v14、锁步协议 14、规则 13、TCP 协议 4 与 RNG 1。`v1..v13` 旧档经 `13→14` 迁移为每国补入规范空信仰状态（`revision = 0`、`balance = null`、`active_foci = []`）并标记 `legacy_faith`；旧档 JSON 若在迁移前已带 `faith_resources` 字段（含 `null`）则解码阶段直接拒绝，旧档须完成读档恢复与重新捕获后方可再编码。旧档不重放开局历史，读档后信仰余额保持空壳/默认值，旧档原来的政府重建与机制空台账语义保持不变；v14 新档严格校验宗教与资源资格、余额类型与上下界、冗余默认行、焦点集合、资源启用状态与活跃焦点当前条件门，非法状态返回 `save.invalid_faith` 并整体拒绝载入（`save.invalid_government`/`save.invalid_mechanics` 继续分别负责政府与机制状态）。
+  当前版本常量为存档 v15（`SAVE_SCHEMA_VERSION = 15`、`POLICY_SCHEMA_VERSION = 15`）、锁步协议 15、规则 14、TCP 协议 4 与 RNG 1。`v1..v14` 旧档经 `14→15` 迁移为每国补入规范空政策状态（`revision = 0`、`active = {}`）并标记 `legacy_policies`；旧档 JSON 若在迁移前已带 `policies` 字段（含 `null`）则解码阶段直接拒绝，旧档须完成读档恢复与重新捕获后方可再编码。旧档不重放开局历史，读档后政策行保持空壳；既有的 11→12 政府重建、12→13 机制空台账与 13→14 规范空信仰状态语义保持不变。v15 新档严格校验活跃政策属于已知且可执行声明、国家可游玩、双理念门当前确定通过、启用日不晚于存档日、每系槽位与总上限不超限、修订号与启用日合法，非法状态返回 `save.invalid_policies` 并整体拒绝载入（`save.invalid_government`/`save.invalid_mechanics`/`save.invalid_faith` 继续分别负责政府、机制与信仰状态）。读档校验同时接受实时可保留的旧士气（以当前上限与内容基础士气 ×10 余量、封顶 `UNSET_MORALE-1` 的较大者为界，保留 `legacy_morale` 的旧档钳制语义，仍拒绝坏类型、负值与超界值）。
 - **`scripts/godot_ci_check.py`**（严判退出码、180s 超时、错误/泄漏日志及唯一完成标记，预先写入 `extension_list.cfg` 规避冷启动退出崩溃 `godotengine/godot#111645`）顺序执行 5 项校验：
   1. `import`（headless 导入刷新）
   2. `load check`（加载全部受版控生产 `.gd` 与 5 个核心 `.tscn`）
@@ -112,7 +116,7 @@ python scripts/godot_ci_check.py --godot "<GODOT_4_7_2_EXECUTABLE>"
   # 快速护栏（约 30–40s，高风险 PR 合入前推荐）：冷启动进 FRA HUD 恢复暂停后直退（防止单机退出崩溃与泄漏回归）+ 原版/Mod 书签与音频抽检
   python scripts/verify_real_eu4.py --mode quick --game-dir "<EU4_DIR>" --godot "<GODOT_4_7_2_EXECUTABLE>"
 
-  # 完整护栏（约 10–15 分钟，发版前必跑）：额外执行 release augustus-server probe --case all（4 项 JSON 全绿、V2 隐私审计含动态国家/吞并、政府/机制与信仰隐私且 leaks == 0、V3 机制与信仰带宽子项、V5 恢复判定；低负载下整套 probe 约 10–11 分钟，V3 耗时随机器负载波动，V1 慢客 60 秒截止在本机低负载约 52 秒完成、余量约 8 秒）与 headless-sim 365 天存读档对拍
+  # 完整护栏（约 15–20 分钟，发版前必跑）：额外执行 release augustus-server probe --case all（4 项 JSON 全绿、V2 隐私审计含动态国家/吞并、政府机制/信仰资源/国家政策隐私且 leaks == 0、V3 机制/信仰/政策带宽子项、V5 恢复判定；整套 probe 实测约 14 分钟，V3 耗时随机器负载波动，V1 慢客 60 秒截止与 3% 差异阈值未放宽，共享机高负载下可能逼近截止；护栏脚本的 probe 子进程 900 秒超时在实测中余量有限，应避免与长时推演并发运行）与 headless-sim 365 天存读档对拍
   python scripts/verify_real_eu4.py --mode full --game-dir "<EU4_DIR>" --godot "<GODOT_4_7_2_EXECUTABLE>"
   ```
   脚本只读传入游戏目录，隔离临时用户目录与 Godot 副本，支持 `--mods "目录一,目录二"` 与 `--skip-build`；缺少有效游戏目录时打印 `SKIPPED / NOT RUN` 并以退出码 `2` 退出。
