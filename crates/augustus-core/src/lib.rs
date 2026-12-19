@@ -47,6 +47,7 @@ pub use naval::{
     ShipOrder, ShipQuote, TransportLoad, Voyage,
 };
 mod organization;
+mod parliament;
 mod peace;
 mod policy;
 mod politics;
@@ -127,6 +128,7 @@ pub use modifier::{
 };
 pub use movement::{ArmyMovement, LandConnection, MovementError, MovementLeg};
 pub use organization::{ArmyDisbandQuote, ArmyOrganizationError};
+pub use parliament::*;
 pub use peace::{
     PeaceError, PeaceNegotiationSheet, PeaceQuote, PeaceSheet, PeaceTerms, ProvinceCost,
     ProvinceCostBreakdown, TreatyError, WarScoreView, format_warscore_milli, province_cost,

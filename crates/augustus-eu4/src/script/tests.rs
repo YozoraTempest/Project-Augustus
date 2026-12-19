@@ -14265,3 +14265,187 @@ malformed_hook_policy = {
             if key == "nonexistent_hook_effect"
     )));
 }
+
+#[test]
+fn parliament_winners_replace_whole_entries_and_isolate_domains() {
+    let files = [
+        (
+            "common/parliament_issues/a.txt",
+            "same = { category = 2 allow = {} backing_percentage = 0 } broken = { category = 1 allow = {} } broken = { allow = {} }",
+        ),
+        (
+            "common/parliament_bribes/a.txt",
+            "same = { name = old trigger = {} effect = {} } same = { trigger = {} effect = {} }",
+        ),
+    ];
+    let (catalog, _) = declaration_catalog(&files, &[]);
+    let r = &catalog.parliament_rules;
+    assert_eq!(r.bribes["same"].name, None);
+    assert_eq!(
+        r.issues["same"].backing_percentage,
+        Some(augustus_core::Money::ZERO)
+    );
+    assert!(r.disabled.contains_key("issue/broken") && !r.issues.contains_key("broken"));
+    assert_eq!(catalog.parliament_report.bribes.shadowed.len(), 1);
+    let world = opening(&files, "1444.11.11");
+    assert_eq!(&world.state().script_catalog().parliament_rules, r);
+}
+
+#[test]
+fn parliament_optional_statements_preserve_prices_and_reject_extra_writes() {
+    let (catalog, _) = declaration_catalog(
+        &[
+            (
+                "common/scripted_effects/fees.txt",
+                r#"fee = { if = { limit = { has_government_attribute = english_parliament } add_prestige = 1 } else = { [[cost]$cost$] } }"#,
+            ),
+            (
+                "common/parliament_bribes/fees.txt",
+                r#"
+ valid = { trigger = {} effect = { if = { limit = { always = yes } fee = { cost = "add_prestige = -2" } } else = { fee = { cost = "add_prestige = -0.5" } } } }
+ extra = { trigger = {} effect = { if = { limit = { always = yes } fee = { cost = "add_prestige = -2 add_prestige = 4" } } else = { fee = { cost = "add_prestige = -1" } } } }
+ "#,
+            ),
+        ],
+        &[],
+    );
+    let b = &catalog.parliament_rules.bribes;
+    assert_eq!(
+        b["valid"].costs_milli,
+        [("add_prestige".into(), 2000), ("add_prestige".into(), 500)]
+    );
+    assert!(b["extra"].costs_milli.is_empty());
+    assert!(
+        b["extra"]
+            .script
+            .support
+            .gaps
+            .iter()
+            .any(|g| g.path == "fragment")
+    );
+}
+
+#[test]
+fn parliament_negative_trigger_calls_negate_the_expanded_gate() {
+    use augustus_core::script::TriggerExpr;
+    let (catalog, _) = declaration_catalog(
+        &[
+            (
+                "common/scripted_triggers/seats.txt",
+                "enough = { always = yes }",
+            ),
+            (
+                "common/parliament_bribes/seats.txt",
+                "low = { trigger = { enough = no } effect = {} } high = { trigger = { enough = yes } effect = {} }",
+            ),
+        ],
+        &[],
+    );
+    let items = &catalog.parliament_rules.bribes;
+    assert!(matches!(items["low"].trigger, TriggerExpr::Not(_)));
+    assert_ne!(items["low"].trigger, items["high"].trigger);
+}
+
+#[test]
+#[ignore = "requires local EU4 runtime"]
+fn real_eu4_parliament_opening_links_candidates_without_enabling_actions() {
+    let root = std::env::var_os("EU4_GAME_DIR").expect("EU4_GAME_DIR");
+    use crate::{
+        assets::dlc::{DlcSelection, selected_archives},
+        content::ZipLayer,
+    };
+    let base = ContentStack::single_base(root);
+    let mut layers = base.layers().to_vec();
+    for archive in selected_archives(&base, &DlcSelection::default(), |_| {}).unwrap() {
+        layers.push(ContentLayer {
+            id: archive.layer_id,
+            kind: LayerKind::Dlc,
+            source: MountSource::Zip(std::sync::Arc::new(
+                ZipLayer::open(&archive.archive_path).unwrap(),
+            )),
+            replace_paths: vec![],
+        });
+    }
+    let opening = OpeningWorld::load_from_stack(&ContentStack::from_layers(layers)).unwrap();
+    let catalog = opening.state().script_catalog();
+    let r = &catalog.parliament_rules;
+    let report = &catalog.parliament_report;
+    let issues: Vec<_> = r
+        .issues
+        .values()
+        .filter(|i| i.script.support.structural_candidate)
+        .map(|i| &i.id)
+        .collect();
+    let bribes: Vec<_> = r
+        .bribes
+        .values()
+        .filter(|i| i.script.support.structural_candidate)
+        .map(|i| (&i.id, &i.costs_milli))
+        .collect();
+    eprintln!(
+        "counts {:?} {:?} params {:?} seat {:?} gaps {:?} history {} hooks {} special {} capabilities {} issues {:?} bribes {:?}",
+        (report.issues.inputs, r.issues.len()),
+        (report.bribes.inputs, r.bribes.len()),
+        r.params,
+        r.seat_modifiers,
+        r.support,
+        report.history.len(),
+        r.hooks.len(),
+        r.special_sources.len(),
+        r.capabilities.len(),
+        issues,
+        bribes
+    );
+    assert!(catalog.enabled_dlcs.contains("Emperor"));
+    assert!(r.capabilities["parliamentary_reform"]["has_parliament"]);
+    assert!(
+        !r.issues["cultural_unity_act"]
+            .script
+            .support
+            .structural_candidate
+    );
+    for (id, prices) in [
+        ("lose_prestige", [2000, 1000, 500]),
+        ("pay_reform_progress", [4000, 2000, 1000]),
+    ] {
+        assert_eq!(
+            r.bribes[id]
+                .costs_milli
+                .iter()
+                .map(|(_, n)| *n)
+                .collect::<Vec<_>>(),
+            prices
+        );
+        assert!(
+            r.bribes[id]
+                .script
+                .support
+                .gaps
+                .iter()
+                .any(|g| g.key == "current_size_of_parliament")
+        );
+    }
+    for id in &issues {
+        eprintln!(
+            "{id} {:?}",
+            r.issues[*id]
+                .script
+                .support
+                .gaps
+                .iter()
+                .map(|g| &g.key)
+                .collect::<BTreeSet<_>>()
+        );
+    }
+    assert!(report.linked);
+    assert_eq!((report.issues.inputs, r.issues.len()), (108, 108));
+    assert_eq!((report.bribes.inputs, r.bribes.len()), (116, 111));
+    assert_eq!((issues.len(), bribes.len()), (13, 2));
+    assert_eq!((report.history.len(), r.hooks.len()), (14, 5));
+    assert_eq!(
+        (r.params.issue_count, r.params.issue_base),
+        (Some(5), Some(10))
+    );
+    assert_eq!(r.seat_modifiers.len(), 4);
+    assert!(r.support.gaps.iter().any(|g| g.key == "yearly_corruption"));
+}

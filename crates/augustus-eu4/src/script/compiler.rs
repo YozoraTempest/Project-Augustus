@@ -51,9 +51,11 @@ pub(super) enum FieldKind {
     Normal,
     IfParam(String),
     IfNotParam(String),
+    Statement,
 }
 
 // Preserve duplicate fields, source order and operators across macro calls.
+#[derive(Clone)]
 pub(crate) struct Field {
     pub key: String,
     pub op: Operator,
@@ -61,10 +63,22 @@ pub(crate) struct Field {
     pub fields: Vec<Field>,
     pub items: Vec<String>,
     pub non_object: bool,
-    kind: FieldKind,
+    pub(super) kind: FieldKind,
 }
 
 impl Field {
+    pub(super) fn without_children(&self) -> Self {
+        Self {
+            key: self.key.clone(),
+            op: self.op,
+            value: self.value.clone(),
+            fields: Vec::new(),
+            items: self.items.clone(),
+            non_object: self.non_object,
+            kind: self.kind.clone(),
+        }
+    }
+
     pub fn read(
         object: ObjectReader<'_, '_, Utf8OrWindows1252>,
         depth: u8,
@@ -268,7 +282,9 @@ fn instantiate_field(
         for child in children {
             *budget = budget.checked_sub(1).ok_or(ExpansionError::Budget)?;
             match &child.kind {
-                FieldKind::Normal => out.push(instantiate_field(child, params, budget)?),
+                FieldKind::Normal | FieldKind::Statement => {
+                    out.push(instantiate_field(child, params, budget)?)
+                }
                 FieldKind::IfParam(name) if !params.contains_key(name.as_str()) => continue,
                 FieldKind::IfNotParam(name) if params.contains_key(name.as_str()) => continue,
                 FieldKind::IfParam(_) | FieldKind::IfNotParam(_) => {
@@ -286,7 +302,7 @@ fn instantiate_field(
     let mut fields = Vec::new();
     append(&f.fields, params, budget, &mut fields)?;
     Ok(Field {
-        kind: FieldKind::Normal,
+        kind: f.kind.clone(),
         key: substitute(&f.key, params)?,
         op: f.op,
         value: f
