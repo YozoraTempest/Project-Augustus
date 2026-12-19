@@ -81,6 +81,9 @@ pub enum QueryRequest {
         fleet_id: u32,
     },
     Parliament,
+    ParliamentSeatQuote {
+        province: u32,
+    },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,6 +131,7 @@ pub enum QueryResponse {
     FleetTradeMissionQuote(Vec<ProtectTradeNodeQuote>),
     Error(QueryError),
     Parliament(Box<ParliamentView>),
+    ParliamentSeatQuote(Box<ParliamentSeatQuoteView>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -284,6 +288,9 @@ impl View<'_> {
                 QueryResponse::Policies(Box::new(self.policies(self.actor()?)))
             }
             QueryRequest::Parliament => QueryResponse::Parliament(Box::new(self.parliament()?)),
+            QueryRequest::ParliamentSeatQuote { province } => {
+                QueryResponse::ParliamentSeatQuote(Box::new(self.parliament_seat_quote(*province)?))
+            }
             QueryRequest::FleetTradeMissionQuote { fleet_id } => {
                 QueryResponse::FleetTradeMissionQuote(self.fleet_trade_mission_quote(*fleet_id)?)
             }

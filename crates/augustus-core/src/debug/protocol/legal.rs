@@ -449,6 +449,45 @@ impl SessionRead<'_> {
                     actions.push(entry);
                 }
             }
+        } else if scope == "parliament" {
+            if !world.is_playable_country(country) {
+                return Err(Failure::new(
+                    "parliament.invalid_scope",
+                    "No playable country",
+                ));
+            }
+            if let Some(key) = values.keys().find(|k| k.as_str() != "province") {
+                return Err(args.invalid(key));
+            }
+            let provinces = if args.has("province") {
+                let province = args.required::<u32>("province")?;
+                if province == 0 {
+                    return Err(args.invalid("province"));
+                }
+                vec![province]
+            } else {
+                self.parliament_view()?
+                    .seat_plan
+                    .map(|plan| plan.assignable)
+                    .unwrap_or_default()
+            };
+            for province in provinces {
+                let mut params = json!({"province": province});
+                let quote = world
+                    .quote_parliament_seat(country, province, date, Some(&[country]))
+                    .map(|expected| {
+                        params["expected"] = json!(expected);
+                        json!({
+                            "absolutism_milli": expected.absolutism_milli,
+                            "absolutism_delta_milli": expected.absolutism_delta_milli,
+                            "national_bribes_after": expected.national_bribes_after,
+                        })
+                    })
+                    .map_err(|block| Failure::new(block.error_code(), block.error_code()));
+                let mut entry = action("assign_parliament_seat", params, quote);
+                entry["can_submit"] = entry["available"].clone();
+                actions.push(entry);
+            }
         } else if scope == "policies" {
             use crate::PolicyBlock;
             if !world.is_playable_country(country) {

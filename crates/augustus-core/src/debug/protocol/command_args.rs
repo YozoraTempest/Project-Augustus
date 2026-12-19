@@ -460,6 +460,44 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
         }
         "use_government_interaction" => decode_government_interaction(values, &country)?,
         "set_fervor_focus" => decode_fervor_focus(values, &country)?,
+        "assign_parliament_seat" => {
+            if let Some(key) = values
+                .keys()
+                .find(|k| !matches!(k.as_str(), "province" | "expected"))
+            {
+                return Err(invalid(key));
+            }
+            let province = id("province")?;
+            if province == 0 {
+                return Err(invalid("province"));
+            }
+            // Option 字段也必须在报价中显式给出，避免缺项被解成合法的未知发展度。
+            if !values
+                .get("expected")
+                .and_then(Value::as_object)
+                .is_some_and(|v| v.contains_key("development"))
+            {
+                return Err(invalid("expected"));
+            }
+            let expected: crate::SeatExpectation = args.required("expected")?;
+            if expected.owner != country {
+                return Err(Failure::new(
+                    "parliament.invalid_scope",
+                    "Foreign seat quote",
+                ));
+            }
+            if expected.province != province {
+                return Err(Failure::new(
+                    crate::ParliamentActionBlock::StaleQuote.error_code(),
+                    "Seat quote mismatch",
+                ));
+            }
+            Command::AssignParliamentSeat {
+                country,
+                province,
+                expected,
+            }
+        }
         "set_policy" => decode_set_policy(values, &country)?,
         _ => {
             return Err(Failure::new(

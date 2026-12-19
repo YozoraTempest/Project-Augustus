@@ -3,7 +3,10 @@
 //! 本国议会只读投影。声明中的结构候选和支付分支不能充当已抽议题或单席报价。
 
 use super::{QueryError, View};
-use crate::{GameDate, Money, ParliamentBlock, ParliamentModifier, ParliamentPhase, SeatVote};
+use crate::{
+    GameDate, Money, ParliamentBlock, ParliamentModifier, ParliamentPhase, SeatExpectation,
+    SeatVote,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -57,6 +60,31 @@ pub struct ParliamentDebateRulesView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParliamentSeatPlanView {
+    pub required_seats: u32,
+    pub missing_seats: u32,
+    pub eligible: Vec<u32>,
+    pub assignable: Vec<u32>,
+}
+
+/// 单省按需读取，避免在总览里为每个省份重复传输整份提交凭据。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParliamentSeatQuoteView {
+    pub country: String,
+    pub as_of: GameDate,
+    pub revision: u64,
+    pub province: u32,
+    pub read_only: bool,
+    pub can_submit: bool,
+    pub error_code: Option<String>,
+    pub absolutism_milli: Option<u32>,
+    pub absolutism_delta_milli: Option<i64>,
+    pub national_bribes_after: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected: Option<SeatExpectation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ParliamentView {
     pub country: String,
     pub as_of: GameDate,
@@ -68,6 +96,11 @@ pub struct ParliamentView {
     pub has_parliament: Option<bool>,
     pub eligibility: ParliamentEligibility,
     pub seats: Vec<u32>,
+    pub seat_count: u32,
+    pub national_bribes_required: bool,
+    /// 无法授席时保留阻断原因，不能把缺少规则误报为零缺额。
+    pub seat_plan: Option<ParliamentSeatPlanView>,
+    pub seat_plan_error: Option<String>,
     pub phase: ParliamentPhaseView,
     pub reform_progress_milli: i64,
     pub prestige_milli: i32,
@@ -75,12 +108,43 @@ pub struct ParliamentView {
 }
 
 impl View<'_> {
+    pub(super) fn parliament_seat_quote(
+        &self,
+        province: u32,
+    ) -> Result<ParliamentSeatQuoteView, QueryError> {
+        let tag = self.actor()?;
+        let country = self.world.country(tag).ok_or(QueryError::NoCountry)?;
+        let read_only = self.viewer.observer();
+        let quote = self
+            .world
+            .quote_parliament_seat(tag, province, self.date, Some(&[tag]));
+        let preview = quote.as_ref().ok();
+        Ok(ParliamentSeatQuoteView {
+            country: tag.into(),
+            as_of: self.date,
+            revision: country.parliament().revision,
+            province,
+            read_only,
+            can_submit: !read_only && quote.is_ok(),
+            error_code: quote.as_ref().err().map(|e| e.error_code().into()),
+            absolutism_milli: preview.map(|q| q.absolutism_milli),
+            absolutism_delta_milli: preview.map(|q| q.absolutism_delta_milli),
+            national_bribes_after: preview.map(|q| q.national_bribes_after),
+            expected: quote.ok().filter(|_| !read_only),
+        })
+    }
+
     pub(super) fn parliament(&self) -> Result<ParliamentView, QueryError> {
         let tag = self.actor()?;
         let country = self.world.country(tag).ok_or(QueryError::NoCountry)?;
         let state = country.parliament();
         let rules = &self.world.script_catalog().parliament_rules;
         let params = &rules.params;
+        let seat_count =
+            u32::try_from(state.seats.len()).map_err(|_| QueryError::UnavailableTarget)?;
+        let plan = self
+            .world
+            .parliament_seat_candidates(tag, self.date, Some(&[tag]));
         let read_only = self.viewer.observer();
         let eligibility = match self
             .world
@@ -142,6 +206,15 @@ impl View<'_> {
             revision: state.revision,
             eligibility,
             seats: state.seats.iter().copied().collect(),
+            seat_count,
+            national_bribes_required: params.national_bribes_required(seat_count),
+            seat_plan_error: plan.as_ref().err().map(|e| e.error_code().into()),
+            seat_plan: plan.ok().map(|plan| ParliamentSeatPlanView {
+                required_seats: plan.required_seats(),
+                missing_seats: plan.missing_seats,
+                eligible: plan.eligible.into_iter().collect(),
+                assignable: plan.assignable.into_iter().collect(),
+            }),
             phase,
             read_only,
             can_submit: !read_only,
