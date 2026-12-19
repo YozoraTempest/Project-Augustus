@@ -676,6 +676,17 @@ pub enum EffectStmt {
     AddLocalAutonomyNoAuthorityEffect(i32),
 }
 
+pub(crate) fn unsupported_parliament_write(key: &str) -> bool {
+    matches!(
+        key,
+        "set_seat_in_parliament"
+            | "start_debate"
+            | "end_current_debate"
+            | "back_current_issue"
+            | "current_bribe"
+    )
+}
+
 impl EffectStmt {
     /// 递归列出效果树中的未支持状态写入键，供改革钩子安全阻断与诊断使用。
     pub fn unsupported_writes(&self, out: &mut Vec<String>) {
@@ -740,25 +751,34 @@ impl EffectStmt {
 
     /// 效果树（含嵌套条件、循环限制与随机权重条件）是否读取政策启用状态。
     pub fn references_policy_lexeme(&self) -> bool {
+        self.references_domestic_lexeme::<false>()
+    }
+
+    pub(crate) fn references_domestic_lexeme<const INCLUDE_PARLIAMENT: bool>(&self) -> bool {
         use EffectStmt::*;
-        let any_body = |body: &[Self]| body.iter().any(Self::references_policy_lexeme);
+        let any_body = |body: &[Self]| {
+            body.iter()
+                .any(Self::references_domestic_lexeme::<INCLUDE_PARLIAMENT>)
+        };
         match self {
+            UnsupportedNamed(key) if INCLUDE_PARLIAMENT && unsupported_parliament_write(key) => {
+                true
+            }
             Scope(_, body) | Random { body, .. } => any_body(body),
             If {
                 branches,
                 otherwise,
             } => {
-                branches
-                    .iter()
-                    .any(|(limit, body)| limit.references_policy_lexeme() || any_body(body))
-                    || any_body(otherwise)
+                branches.iter().any(|(limit, body)| {
+                    limit.references_domestic_lexeme::<INCLUDE_PARLIAMENT>() || any_body(body)
+                }) || any_body(otherwise)
             }
             RandomList(items) => items.iter().any(|(weights, body)| {
-                weights
-                    .modifiers
-                    .iter()
-                    .any(|factor| factor.trigger.references_policy_lexeme())
-                    || any_body(body)
+                weights.modifiers.iter().any(|factor| {
+                    factor
+                        .trigger
+                        .references_domestic_lexeme::<INCLUDE_PARLIAMENT>()
+                }) || any_body(body)
             }),
             GeoEffect { limit, body, .. }
             | EveryProvince { limit, body }
@@ -769,7 +789,9 @@ impl EffectStmt {
             | EveryNeighborCountry { limit, body }
             | EveryNeighborProvince { limit, body }
             | EverySubjectCountry { limit, body }
-            | EveryElector { limit, body } => limit.references_policy_lexeme() || any_body(body),
+            | EveryElector { limit, body } => {
+                limit.references_domestic_lexeme::<INCLUDE_PARLIAMENT>() || any_body(body)
+            }
             _ => false,
         }
     }
@@ -1201,13 +1223,24 @@ impl TriggerExpr {
 
     /// 触发树（含嵌套作用域与条件）是否读取政策启用状态。
     pub fn references_policy_lexeme(&self) -> bool {
+        self.references_domestic_lexeme::<false>()
+    }
+
+    pub(crate) fn references_domestic_lexeme<const INCLUDE_PARLIAMENT: bool>(&self) -> bool {
         use TriggerExpr::*;
         match self {
             HasActivePolicy(_) => true,
-            And(terms) | Or(terms) => terms.iter().any(Self::references_policy_lexeme),
-            Not(inner) => inner.references_policy_lexeme(),
+            HasActiveDebate
+            | CurrentDebate(_)
+            | HasSeatInParliament
+            | Compare(Metric::CurrentSizeOfParliament, ..) => INCLUDE_PARLIAMENT,
+            And(terms) | Or(terms) => terms
+                .iter()
+                .any(Self::references_domestic_lexeme::<INCLUDE_PARLIAMENT>),
+            Not(inner) => inner.references_domestic_lexeme::<INCLUDE_PARLIAMENT>(),
             TriggerIf { limit, body } => {
-                limit.references_policy_lexeme() || body.references_policy_lexeme()
+                limit.references_domestic_lexeme::<INCLUDE_PARLIAMENT>()
+                    || body.references_domestic_lexeme::<INCLUDE_PARLIAMENT>()
             }
             Scope(_, inner)
             | GeoScope { body: inner, .. }
@@ -1225,8 +1258,12 @@ impl TriggerExpr {
             | AllNeighborCountry(inner)
             | AnyNeighborProvince(inner)
             | AnySubjectCountry(inner)
-            | AnyFriendlyCoastBorderProvince(inner) => inner.references_policy_lexeme(),
-            CalcTrueIf { terms, .. } => terms.iter().any(Self::references_policy_lexeme),
+            | AnyFriendlyCoastBorderProvince(inner) => {
+                inner.references_domestic_lexeme::<INCLUDE_PARLIAMENT>()
+            }
+            CalcTrueIf { terms, .. } => terms
+                .iter()
+                .any(Self::references_domestic_lexeme::<INCLUDE_PARLIAMENT>),
             _ => false,
         }
     }
@@ -1429,23 +1466,35 @@ impl EventDef {
 
     /// 事件定义是否读取政策启用状态（触发、权重、选项或效果内嵌条件）。
     pub fn references_policy_lexeme(&self) -> bool {
-        self.trigger.references_policy_lexeme()
+        self.references_domestic_lexeme::<false>()
+    }
+
+    pub(crate) fn references_domestic_lexeme<const INCLUDE_PARLIAMENT: bool>(&self) -> bool {
+        self.trigger
+            .references_domestic_lexeme::<INCLUDE_PARLIAMENT>()
             || self.mtth.as_ref().is_some_and(|mtth| {
-                mtth.modifiers
-                    .iter()
-                    .any(|factor| factor.trigger.references_policy_lexeme())
+                mtth.modifiers.iter().any(|factor| {
+                    factor
+                        .trigger
+                        .references_domestic_lexeme::<INCLUDE_PARLIAMENT>()
+                })
             })
             || self
                 .immediate
                 .iter()
-                .any(EffectStmt::references_policy_lexeme)
-            || self.after.iter().any(EffectStmt::references_policy_lexeme)
+                .any(EffectStmt::references_domestic_lexeme::<INCLUDE_PARLIAMENT>)
+            || self
+                .after
+                .iter()
+                .any(EffectStmt::references_domestic_lexeme::<INCLUDE_PARLIAMENT>)
             || self.options.iter().any(|option| {
-                option.trigger.references_policy_lexeme()
+                option
+                    .trigger
+                    .references_domestic_lexeme::<INCLUDE_PARLIAMENT>()
                     || option
                         .effect
                         .iter()
-                        .any(EffectStmt::references_policy_lexeme)
+                        .any(EffectStmt::references_domestic_lexeme::<INCLUDE_PARLIAMENT>)
             })
     }
 }
@@ -1460,9 +1509,19 @@ impl DecisionDef {
 
     /// 决议定义是否读取政策启用状态。
     pub fn references_policy_lexeme(&self) -> bool {
-        self.potential.references_policy_lexeme()
-            || self.allow.references_policy_lexeme()
-            || self.effect.iter().any(EffectStmt::references_policy_lexeme)
+        self.references_domestic_lexeme::<false>()
+    }
+
+    pub(crate) fn references_domestic_lexeme<const INCLUDE_PARLIAMENT: bool>(&self) -> bool {
+        self.potential
+            .references_domestic_lexeme::<INCLUDE_PARLIAMENT>()
+            || self
+                .allow
+                .references_domestic_lexeme::<INCLUDE_PARLIAMENT>()
+            || self
+                .effect
+                .iter()
+                .any(EffectStmt::references_domestic_lexeme::<INCLUDE_PARLIAMENT>)
     }
 }
 
@@ -1476,9 +1535,19 @@ impl CustomGuiDef {
 
     /// 自定义 GUI 动作是否读取政策启用状态。
     pub fn references_policy_lexeme(&self) -> bool {
-        self.visible.references_policy_lexeme()
-            || self.enabled.references_policy_lexeme()
-            || self.effect.iter().any(EffectStmt::references_policy_lexeme)
+        self.references_domestic_lexeme::<false>()
+    }
+
+    pub(crate) fn references_domestic_lexeme<const INCLUDE_PARLIAMENT: bool>(&self) -> bool {
+        self.visible
+            .references_domestic_lexeme::<INCLUDE_PARLIAMENT>()
+            || self
+                .enabled
+                .references_domestic_lexeme::<INCLUDE_PARLIAMENT>()
+            || self
+                .effect
+                .iter()
+                .any(EffectStmt::references_domestic_lexeme::<INCLUDE_PARLIAMENT>)
     }
 }
 

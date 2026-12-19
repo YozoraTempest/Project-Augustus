@@ -309,6 +309,9 @@ pub enum ModifierSource {
     FervorFocus {
         focus_id: String,
     },
+    ParliamentIssue {
+        issue_id: String,
+    },
     ParliamentSeat {
         province: u32,
     },

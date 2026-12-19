@@ -90,7 +90,8 @@ events!(
     58 => GovernmentInteractionUsed { country, mechanic_id, interaction_id },
     59 => FervorFocusChanged { country, focus_id, active, reason },
     60 => PolicyChanged { country, policy_id, active, reason },
-    61 => ParliamentSeatChanged { country, province, seated, reason }
+    61 => ParliamentSeatChanged { country, province, seated, reason },
+    62 => ParliamentDebateChanged { country, issue_id, reason, province }
 );
 
 #[cfg(test)]
@@ -221,6 +222,31 @@ mod tests {
         assert_eq!(*writer.bytes.last().unwrap(), 3);
         *writer.bytes.last_mut().unwrap() = 0;
         assert!(EventKind::decode(&mut Reader::new(&dict, &writer.bytes)).is_err());
+    }
+
+    #[test]
+    fn debate_events_keep_wire_tag_and_reject_unknown_reasons() {
+        let dict = event_dictionary();
+        let kind = EventKind::ParliamentDebateChanged {
+            country: "FRA".into(),
+            issue_id: "roads".into(),
+            reason: augustus_core::DebateChangeReason::Conceded,
+            province: Some(4),
+        };
+        let mut writer = Writer::new(&dict);
+        kind.encode(&mut writer).unwrap();
+        assert_eq!(writer.bytes[0], 62);
+        assert_eq!(
+            EventKind::decode(&mut Reader::new(&dict, &writer.bytes)).unwrap(),
+            kind
+        );
+        let mut bad = Writer::new(&dict);
+        bad.bytes.push(62);
+        bad.field(&"FRA").unwrap();
+        bad.field(&"roads").unwrap();
+        bad.field(&7u8).unwrap();
+        bad.field(&Some(4u32)).unwrap();
+        assert!(EventKind::decode(&mut Reader::new(&dict, &bad.bytes)).is_err());
     }
 
     #[test]

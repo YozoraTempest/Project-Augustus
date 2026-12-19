@@ -66,7 +66,9 @@ impl crate::ParliamentState {
     // 即使全部省份分次失格，每次清理也要能独立增加修订号。
     fn next_seat_revision(&self) -> Result<u64, ActionBlock> {
         let revision = self.revision.checked_add(1).ok_or(ActionBlock::Overflow)?;
-        if u64::MAX - revision <= self.seats.len() as u64 + 1 {
+        if u64::MAX - revision
+            <= self.seats.len() as u64 + 1 + u64::from(self.phase != ParliamentPhase::Idle)
+        {
             return Err(ActionBlock::Overflow);
         }
         Ok(revision)
@@ -251,7 +253,9 @@ impl World {
         row.revision = revision;
         self.absolutism_action(tag, action);
         self.preserve_sailors(tag, sailors);
-        self.seat_changed(tag, province, reason, date, sink);
+        let mut sink = sink;
+        self.seat_changed(tag, province, reason, date, sink.as_deref_mut());
+        self.reconcile_debate(tag, date, None, sink);
         Ok(())
     }
 
@@ -304,7 +308,11 @@ impl World {
             .filter(|&id| status.is_err() || self.validate_parliament_seat(tag, id, date).is_err())
             .collect();
         if lost.is_empty() {
+            self.reconcile_debate(tag, date, humans, sink);
             return;
+        }
+        if lost.len() == row.seats.len() {
+            self.emit_debate_interruption(tag, date, sink.as_deref_mut());
         }
         if status == Err(Block::Unknown) {
             self.push_government_diagnostic(
@@ -326,6 +334,7 @@ impl World {
         }
         row.revision += 1;
         self.preserve_sailors(tag, sailors);
+        self.reconcile_debate(tag, date, humans, sink.as_deref_mut());
         for id in lost {
             let reason = if self.provinces[&id].owner.as_deref() != Some(tag) {
                 Reason::ProvinceLost

@@ -666,6 +666,7 @@ fn modifier_breakdown_value(
                     | crate::ModifierSource::FervorFocus { .. }
                     | crate::ModifierSource::GovernmentPower { .. }
                     | crate::ModifierSource::Policy { .. }
+                    | crate::ModifierSource::ParliamentIssue { .. }
                     | crate::ModifierSource::ParliamentSeat { .. }
             ) {
                 accumulator.push(entry);

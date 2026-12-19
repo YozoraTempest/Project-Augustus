@@ -966,6 +966,7 @@ impl World {
         self.collect_faith_modifiers(tag, key, modifiers);
         self.collect_faith_resource_modifiers(tag, key, modifiers);
         self.collect_policy_modifiers(tag, key, modifiers);
+        self.collect_parliament_modifiers(tag, key, modifiers);
         if key == ModifierKey::GarrisonSizeModifier {
             for (owner, entry) in siege::monument_garrison_modifiers(
                 |id| self.province(id),

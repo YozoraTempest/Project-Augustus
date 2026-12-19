@@ -17,6 +17,9 @@ pub enum DebateBlock {
     Unsupported,
     Unknown,
     Overflow,
+    StaleQuote,
+    NoSeats,
+    NationalBribesRequired,
     WrongPhase,
     AlreadyBacking,
     BribeUnavailable,
@@ -41,8 +44,10 @@ pub enum ParliamentPayment {
     Prestige { cost_milli: i64 },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ParliamentBribeQuote {
+    pub country: String,
     pub issue_id: String,
     pub started_on: GameDate,
     pub province: u32,
@@ -69,11 +74,11 @@ pub struct ParliamentPassage {
     pub issues_passed_milli: i64,
 }
 
-fn next_revision(state: &ParliamentState) -> Result<u64> {
+pub(super) fn next_revision(state: &ParliamentState) -> Result<u64> {
     state
         .revision
         .checked_add(1)
-        .filter(|v| *v < u64::MAX)
+        .filter(|v| u64::MAX - *v > state.seats.len() as u64 + 1)
         .ok_or(Overflow)
 }
 
@@ -97,14 +102,7 @@ fn active_debate<'a>(
     if votes.is_empty() || !votes.keys().eq(state.seats.iter()) {
         return Err(Parliament(ParliamentBlock::InvalidVote));
     }
-    for &id in &state.seats {
-        if !world
-            .province(id)
-            .is_some_and(|p| p.owner.as_deref() == Some(tag) && p.cores.contains(tag))
-        {
-            return Err(Parliament(ParliamentBlock::InvalidSeat));
-        }
-    }
+    world.debate_seats(tag, state, date)?;
     Ok((issue_id, *started_on, votes))
 }
 
@@ -202,7 +200,11 @@ fn success_counter<'a>(eval: Evaluator<'a>, scope: &ScopeContext) -> Result<Opti
     Ok(counter)
 }
 
-fn weight(eval: Evaluator<'_>, scope: &ScopeContext, script: &ParliamentScript) -> Result<Money> {
+pub(super) fn weight(
+    eval: Evaluator<'_>,
+    scope: &ScopeContext,
+    script: &ParliamentScript,
+) -> Result<Money> {
     let Some(chance) = &script.chance else {
         return Ok(Money::ONE);
     };
@@ -223,7 +225,7 @@ fn weight(eval: Evaluator<'_>, scope: &ScopeContext, script: &ParliamentScript) 
     Ok(n)
 }
 
-fn issue_reward<'a>(
+pub(super) fn issue_reward<'a>(
     eval: Evaluator<'_>,
     scope: &ScopeContext,
     issue: &'a IssueDef,
@@ -322,6 +324,37 @@ impl World {
         date: GameDate,
         humans: Option<&[&str]>,
     ) -> Result<ParliamentIssuePool> {
+        self.issue_pool_for(
+            tag,
+            date,
+            humans,
+            self.script_catalog().parliament_rules.issues.iter(),
+        )
+    }
+
+    pub(super) fn offered_parliament_pool(
+        &self,
+        tag: &str,
+        date: GameDate,
+        humans: Option<&[&str]>,
+        ids: &[String],
+    ) -> Result<ParliamentIssuePool> {
+        let rules = &self.script_catalog().parliament_rules;
+        self.issue_pool_for(
+            tag,
+            date,
+            humans,
+            ids.iter().filter_map(|id| rules.issues.get_key_value(id)),
+        )
+    }
+
+    fn issue_pool_for<'a>(
+        &self,
+        tag: &str,
+        date: GameDate,
+        humans: Option<&[&str]>,
+        issues: impl Iterator<Item = (&'a String, &'a IssueDef)>,
+    ) -> Result<ParliamentIssuePool> {
         self.ordinary_parliament_status(tag, date, humans)
             .map_err(Parliament)?;
         let eval = Evaluator::new(self, date, humans);
@@ -347,7 +380,7 @@ impl World {
         }
         let mut weights = BTreeMap::new();
         let mut excluded = BTreeMap::new();
-        for (id, issue) in &rules.issues {
+        for (id, issue) in issues {
             match issue_reward(eval, &scope, issue)
                 .and_then(|_| weight(eval, &scope, &issue.script))
             {
@@ -369,6 +402,19 @@ impl World {
         })
     }
 
+    pub(crate) fn validate_debate_hooks(
+        &self,
+        tag: &str,
+        date: GameDate,
+        humans: Option<&[&str]>,
+    ) -> Result<()> {
+        success_counter(
+            Evaluator::new(self, date, humans),
+            &ScopeContext::country(tag),
+        )
+        .map(|_| ())
+    }
+
     pub fn quote_parliament_bribe(
         &self,
         tag: &str,
@@ -377,24 +423,11 @@ impl World {
         date: GameDate,
         humans: Option<&[&str]>,
     ) -> Result<ParliamentBribeQuote> {
-        self.prepare_parliament_concession(tag, province, bribe_id, date, humans)
-            .map(|(_, quote)| quote)
-    }
-
-    /// 扣款和改票在同一候选世界中进行。报价只取结果，调用方不能指定价格。
-    pub(crate) fn prepare_parliament_concession(
-        &self,
-        tag: &str,
-        province: u32,
-        bribe_id: &str,
-        date: GameDate,
-        humans: Option<&[&str]>,
-    ) -> Result<(World, ParliamentBribeQuote)> {
         self.ordinary_parliament_status(tag, date, humans)
             .map_err(Parliament)?;
         let country = self.country(tag).ok_or(Ineligible)?;
         let state = country.parliament();
-        let (issue_id, started_on, votes) = active_debate(self, tag, state, date)?;
+        let (issue_id, _, votes) = active_debate(self, tag, state, date)?;
         if !state.seats.contains(&province) {
             return Err(Parliament(ParliamentBlock::InvalidSeat));
         }
@@ -406,10 +439,36 @@ impl World {
 
         let rules = &self.script_catalog().parliament_rules;
         let eval = Evaluator::new(self, date, humans);
-        let mut scope = ScopeContext::country(tag);
+        let scope = ScopeContext::country(tag);
         success_counter(eval, &scope)?;
         let issue = rules.issues.get(issue_id).ok_or(BrokenReference)?;
         issue_reward(eval, &scope, issue)?;
+        next_revision(state)?;
+        self.bribe_terms(tag, province, bribe_id, date, humans)
+    }
+
+    // 开题抽取前也要用在途议题、席位和真实余额判定该让步。
+    pub(super) fn bribe_terms(
+        &self,
+        tag: &str,
+        province: u32,
+        bribe_id: &str,
+        date: GameDate,
+        humans: Option<&[&str]>,
+    ) -> Result<ParliamentBribeQuote> {
+        let country = self.country(tag).ok_or(Ineligible)?;
+        let state = country.parliament();
+        let ParliamentPhase::Debating {
+            issue_id,
+            started_on,
+            votes,
+        } = &state.phase
+        else {
+            return Err(WrongPhase);
+        };
+        let rules = &self.script_catalog().parliament_rules;
+        let eval = Evaluator::new(self, date, humans);
+        let mut scope = ScopeContext::country(tag);
         scope.from = ScopeTarget::Province(province);
         let bribe = rules.bribes.get(bribe_id).ok_or(BrokenReference)?;
         if !bribe.script.support.structural_candidate {
@@ -435,37 +494,13 @@ impl World {
         if !condition(eval, &scope, &bribe.trigger)? {
             return Err(BribeUnavailable);
         }
-        let mut next = self.clone();
-        match payment {
-            ParliamentPayment::ReformProgress { .. } => next
-                .deduct_reform_progress(tag, cost)
-                .map_err(|_| insufficient)?,
-            ParliamentPayment::Prestige { .. } => {
-                let delta = i32::try_from(-cost).map_err(|_| Overflow)?;
-                next.script_change(&scope, &E::AddPrestige(delta), date, None)
-                    .map_err(|_| Unsupported)?;
-            }
-        }
-        let after = next.country_mut(tag).ok_or(Ineligible)?;
-        let balance_after_milli = payment.balance(after);
-        if balance_before_milli.checked_sub(cost) != Some(balance_after_milli) {
-            return Err(insufficient);
-        }
-        let ParliamentPhase::Debating { votes: updated, .. } = &mut after.parliament.phase else {
-            return Err(WrongPhase);
-        };
-        updated.insert(province, SeatVote::Backing);
-        after.parliament.revision = next_revision(state)?;
-        next.change_log.country(
-            crate::DirtyDomains::PARLIAMENT | crate::DirtyDomains::SCRIPT,
-            tag,
-        );
-        let quote = ParliamentBribeQuote {
+        Ok(ParliamentBribeQuote {
+            country: tag.into(),
             date,
             revision: state.revision,
             government: self.government(tag).ok_or(Unknown)?.kind.clone(),
-            issue_id: issue_id.into(),
-            started_on,
+            issue_id: issue_id.clone(),
+            started_on: *started_on,
             province,
             bribe_id: bribe_id.into(),
             backing_count: votes.values().filter(|v| **v == SeatVote::Backing).count(),
@@ -474,9 +509,71 @@ impl World {
             payment,
             threshold_milli,
             balance_before_milli,
-            balance_after_milli,
+            balance_after_milli: balance_before_milli.checked_sub(cost).ok_or(Overflow)?,
+        })
+    }
+
+    /// 命令持有候选世界，重算完整报价后才扣款，改票或结算失败由命令一起回滚。
+    pub(crate) fn prepare_parliament_concession(
+        &mut self,
+        tag: &str,
+        expected: &ParliamentBribeQuote,
+        date: GameDate,
+        humans: Option<&[&str]>,
+        mut sink: Option<&mut crate::EventSink>,
+    ) -> Result<()> {
+        let province = expected.province;
+        let state = self.country(tag).ok_or(Ineligible)?.parliament();
+        if expected.date != date || expected.country != tag || expected.revision != state.revision {
+            return Err(StaleQuote);
+        }
+        let quote = self.quote_parliament_bribe(tag, province, &expected.bribe_id, date, humans)?;
+        if &quote != expected {
+            return Err(StaleQuote);
+        }
+        let revision = next_revision(state)?;
+        let payment = quote.payment;
+        let (_, cost, insufficient) = payment.terms();
+        let mut scope = ScopeContext::country(tag);
+        scope.from = ScopeTarget::Province(province);
+        match payment {
+            ParliamentPayment::ReformProgress { .. } => self
+                .deduct_reform_progress(tag, cost)
+                .map_err(|_| insufficient)?,
+            ParliamentPayment::Prestige { .. } => {
+                let delta = i32::try_from(-cost).map_err(|_| Overflow)?;
+                self.script_change(&scope, &E::AddPrestige(delta), date, None)
+                    .map_err(|_| Unsupported)?;
+            }
+        }
+        let after = self.country_mut(tag).ok_or(Ineligible)?;
+        let balance_after_milli = payment.balance(after);
+        if quote.balance_after_milli != balance_after_milli {
+            return Err(insufficient);
+        }
+        let ParliamentPhase::Debating { votes: updated, .. } = &mut after.parliament.phase else {
+            return Err(WrongPhase);
         };
-        Ok((next, quote))
+        updated.insert(province, SeatVote::Backing);
+        after.parliament.revision = revision;
+        let single = updated.len() == 1;
+        self.change_log.country(
+            crate::DirtyDomains::PARLIAMENT | crate::DirtyDomains::SCRIPT,
+            tag,
+        );
+        super::runtime::emit_change(
+            sink.as_deref_mut(),
+            date,
+            tag,
+            &quote.issue_id,
+            DebateChangeReason::Conceded,
+            Some(province),
+        );
+        // 仅已确认的单席让步当日通过；普通多席仍走月度表决。
+        if single {
+            self.finish_parliament_vote(tag, true, date, humans, sink)?;
+        }
+        Ok(())
     }
 
     pub fn project_parliament_passage(
@@ -485,20 +582,21 @@ impl World {
         date: GameDate,
         humans: Option<&[&str]>,
     ) -> Result<ParliamentPassage> {
-        self.prepare_parliament_passage(tag, date, humans)
-            .map(|(_, result)| result)
+        self.clone()
+            .prepare_parliament_passage(tag, date, humans, None)
     }
 
     /// 表决获胜后才可提交候选世界。资格、即时收益、国家钩子及阶段切换必须一起成功。
-    pub(crate) fn prepare_parliament_passage(
-        &self,
+    pub(super) fn prepare_parliament_passage(
+        &mut self,
         tag: &str,
         date: GameDate,
         humans: Option<&[&str]>,
-    ) -> Result<(World, ParliamentPassage)> {
+        sink: Option<&mut crate::EventSink>,
+    ) -> Result<ParliamentPassage> {
         self.ordinary_parliament_status(tag, date, humans)
             .map_err(Parliament)?;
-        let before = self.country(tag).ok_or(Ineligible)?;
+        let before = self.country(tag).ok_or(Ineligible)?.clone();
         let state = before.parliament();
         let (issue_id, _, _) = active_debate(self, tag, state, date)?;
         let eval = Evaluator::new(self, date, humans);
@@ -512,17 +610,28 @@ impl World {
             .filter(|end| *end > date)
             .ok_or(Parliament(ParliamentBlock::InvalidDate))?;
         let issue = rules.issues.get(issue_id).ok_or(BrokenReference)?;
-        let reward = issue_reward(eval, &scope, issue)?;
+        let reward = issue_reward(eval, &scope, issue)?.clone();
         let mut effects = vec![reward.clone()];
         if let Some(counter) = success_counter(eval, &scope)? {
             effects.push(counter.clone());
         }
         let revision = next_revision(state)?;
-        let mut next = self.clone();
-        next.country_effects(tag, &effects, date, humans, None, |_| {})
+        let loyalty = |w: &World| {
+            let E::AddEstateLoyalty { estate, .. } = &reward else {
+                return None;
+            };
+            w.estates()
+                .countries
+                .get(tag)?
+                .slots
+                .get(estate)
+                .map(|s| s.loyalty_milli)
+        };
+        let old_loyalty = loyalty(self);
+        self.run_debate_effects(tag, &effects, date, humans, sink)
             .map_err(|_| Unsupported)?;
-        let after = next.country(tag).ok_or(Ineligible)?;
-        let actual_reward = match reward {
+        let after = self.country(tag).ok_or(Ineligible)?;
+        let actual_reward = match &reward {
             E::AddDipPower(_) => E::AddDipPower(
                 i32::try_from(
                     after
@@ -540,17 +649,9 @@ impl World {
                     .ok_or(Overflow)?,
             ),
             E::AddEstateLoyalty { estate, .. } => {
-                let loyalty = |w: &World| {
-                    w.estates()
-                        .countries
-                        .get(tag)?
-                        .slots
-                        .get(estate)
-                        .map(|s| s.loyalty_milli)
-                };
-                let delta = loyalty(&next)
+                let delta = loyalty(self)
                     .ok_or(Ineligible)?
-                    .checked_sub(loyalty(self).ok_or(Ineligible)?)
+                    .checked_sub(old_loyalty.ok_or(Ineligible)?)
                     .ok_or(Overflow)?;
                 E::AddEstateLoyalty {
                     estate: estate.clone(),
@@ -564,23 +665,23 @@ impl World {
             until,
             reward: reward.clone(),
             actual_reward,
-            issues_passed_milli: next
+            issues_passed_milli: self
                 .script_state()
                 .variable(&scope.current, "issues_passed"),
         };
-        let row = &mut next.country_mut(tag).ok_or(Ineligible)?.parliament;
+        let row = &mut self.country_mut(tag).ok_or(Ineligible)?.parliament;
         row.revision = revision;
         row.phase = ParliamentPhase::Enacted {
             issue_id: issue_id.into(),
             passed_on: date,
             until,
         };
-        next.change_log.country(
+        self.change_log.country(
             crate::DirtyDomains::PARLIAMENT
                 | crate::DirtyDomains::SCRIPT
                 | crate::DirtyDomains::MODIFIERS,
             tag,
         );
-        Ok((next, result))
+        Ok(result)
     }
 }
