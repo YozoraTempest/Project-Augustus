@@ -41,6 +41,11 @@ func _exercise(directory: String, path: String) -> String:
 	if parliament.get("country") != "FRA" or parliament.get("read_only", true) \
 			or parliament.get("eligible", true) or parliament.has("seats"):
 		return "Expected only the ineligible player identity from the parliament query"
+	if not game.session.get_parliament_seat_quote(2).is_empty():
+		return "Ineligible parliament returned a provincial seat offer"
+	var denied: Dictionary = await game.dispatch_command("assign_parliament_seat", {"province_id": 2})
+	if denied.ok or denied.code != "parliament.stale_quote":
+		return "Seat assignment without an offer was not rejected by the bridge"
 	if game.session.get_topbar_summary().mil != 0:
 		return "Expected zero initial military power"
 	var result: Dictionary = await game.dispatch_command("enact_decision", {"decision_id": "ratify_charter"})

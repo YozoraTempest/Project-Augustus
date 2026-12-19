@@ -122,6 +122,7 @@ func _refresh(change: Dictionary) -> void:
 	if next.get("read_only", false):
 		title += " · " + GameText.label("OBSERVER")
 	_view.set_text("title", title)
+	_view.set_tooltip("num_seats", str(next.get("seat_totals", "")))
 	_view.set_text("num_seats", GameText.label("PARL_NUM_SEATS").replace("$NUM$", str(seats.size())))
 	_view.set_text("current_issue", _issue_label("PARLIAMENT_CURRENT_ISSUE_TITLE", "debate"))
 	_view.set_text("current_issue_effect", tr("AUG_PARLIAMENT_SUPPORT").format({

@@ -2,48 +2,82 @@
 
 use super::*;
 use augustus_core::query::{
-    ParliamentEligibility, ParliamentPhaseView, QueryRequest, QueryResponse,
+    ParliamentEligibility, ParliamentPhaseView, ParliamentSeatQuoteView, ParliamentView,
+    QueryRequest, QueryResponse,
 };
 use augustus_core::sync::SeatSyncTarget;
 use augustus_core::{LedgerPolicy, ParliamentModifier, SeatVote};
 use tooltip::{english, eu4_text, label};
 
-pub(super) fn overview(session: &AugustusSession) -> VarDictionary {
-    let (Some(opening), Some(tag)) = (&session.world, session.player_country.as_deref()) else {
-        return VarDictionary::new();
-    };
-    let date = session.world_date(opening);
-    let req = QueryRequest::Parliament;
-    let response = if session.room.is_some() {
-        let Some(response) = session.query(req) else {
-            return VarDictionary::new();
-        };
-        response
-    } else {
-        let state = opening.state();
-        Arc::new(state.execute_query(
-            &SeatSyncTarget::Country(tag.to_owned()),
-            state.player_visibility(),
-            LedgerPolicy::Standard,
-            date,
-            &req,
-        ))
-    };
-    let QueryResponse::Parliament(view) = response.as_ref() else {
-        return VarDictionary::new();
-    };
-    if view.country != tag
-        || view.read_only != session.room.as_ref().is_some_and(|room| room.observer)
-    {
-        return VarDictionary::new();
+fn read(session: &AugustusSession, req: QueryRequest) -> Option<Arc<QueryResponse>> {
+    let opening = session.world.as_ref()?;
+    let tag = session.player_country.as_deref()?;
+    if session.room.is_some() {
+        return session.query(req);
     }
+    let state = opening.state();
+    Some(Arc::new(state.execute_query(
+        &SeatSyncTarget::Country(tag.to_owned()),
+        state.player_visibility(),
+        LedgerPolicy::Standard,
+        session.world_date(opening),
+        &req,
+    )))
+}
+
+fn current<'a>(
+    session: &AugustusSession,
+    response: &'a QueryResponse,
+) -> Option<&'a ParliamentView> {
+    let QueryResponse::Parliament(view) = response else {
+        return None;
+    };
+    (view.country == session.player_country.as_deref()?
+        && view.as_of == session.world_date(session.world.as_ref()?)
+        && view.read_only == session.room.as_ref().is_some_and(|room| room.observer))
+    .then_some(view)
+}
+
+fn name<'a>(opening: &'a OpeningWorld, tag: &str) -> &'a str {
+    english(opening, &format!("{tag}_parliament_name"))
+        .unwrap_or_else(|| label(opening, "default_parliament_name"))
+}
+
+fn seat_totals(opening: &OpeningWorld, view: &ParliamentView) -> String {
+    let Some(plan) = &view.seat_plan else {
+        return view
+            .seat_plan_error
+            .as_deref()
+            .map_or_else(String::new, |code| project(code, &[]));
+    };
+    eu4_text(
+        opening,
+        "AUG_PARLIAMENT_SEAT_TOTALS",
+        &[
+            ("COUNT", &view.seat_count.to_string()),
+            ("REQUIRED", &plan.required_seats.to_string()),
+            ("MISSING", &plan.missing_seats.to_string()),
+        ],
+    )
+    .unwrap_or_default()
+}
+
+pub(super) fn overview(session: &AugustusSession) -> VarDictionary {
+    let Some(response) = read(session, QueryRequest::Parliament) else {
+        return VarDictionary::new();
+    };
+    let (Some(opening), Some(view)) = (&session.world, current(session, &response)) else {
+        return VarDictionary::new();
+    };
+    let tag = view.country.as_str();
+    let date = view.as_of;
     let eligible = view.eligibility == ParliamentEligibility::Ordinary;
     let mut data = json!({"country":tag, "read_only":view.read_only, "eligible":eligible});
     if !eligible {
         return json_dict(&data);
     }
-    let name = english(opening, &format!("{tag}_parliament_name"))
-        .unwrap_or_else(|| label(opening, "default_parliament_name"));
+    data["seat_totals"] = json!(seat_totals(opening, view));
+    let name = name(opening, tag);
     let adj = english(opening, &format!("{tag}_ADJ")).unwrap_or(tag);
     data["title"] = json!(
         eu4_text(opening, "PARL_TITLE_TEXT", &[("ADJ", adj), ("NAME", name)])
@@ -125,4 +159,161 @@ fn modifier(opening: &OpeningWorld, item: &ParliamentModifier) -> String {
         Some(value) => format!("{name}: {}", value.normalize()),
         None => name.to_owned(),
     }
+}
+
+// 只为选中的本国省份取报价。总览里的 can_submit 仅表示玩家身份。
+fn with_seat<T>(
+    session: &AugustusSession,
+    province: u32,
+    present: impl FnOnce(&ParliamentView, &ParliamentSeatQuoteView) -> Option<T>,
+) -> Option<T> {
+    let tag = session.player_country.as_deref()?;
+    let state = session.world.as_ref()?.state();
+    if state.province(province)?.owner.as_deref() != Some(tag) {
+        return None;
+    }
+    let overview = read(session, QueryRequest::Parliament)?;
+    let view = current(session, &overview)?;
+    if view.eligibility != ParliamentEligibility::Ordinary {
+        return None;
+    }
+    let quote = read(session, QueryRequest::ParliamentSeatQuote { province })?;
+    let QueryResponse::ParliamentSeatQuote(q) = quote.as_ref() else {
+        return None;
+    };
+    if q.country != view.country
+        || q.province != province
+        || q.as_of != view.as_of
+        || q.revision != view.revision
+        || q.read_only != view.read_only
+    {
+        return None;
+    }
+    present(view, q)
+}
+
+pub(super) fn seat(session: &AugustusSession, province: u32) -> Option<VarDictionary> {
+    let opening = session.world.as_ref()?;
+    with_seat(session, province, |view, q| {
+        let mut result = seat_preview(opening, view, q)?;
+        if let Some(order) = seat_order(session, view, q) {
+            result.set("order", &order);
+        }
+        Some(result)
+    })
+}
+
+fn seat_preview(
+    opening: &OpeningWorld,
+    view: &ParliamentView,
+    q: &ParliamentSeatQuoteView,
+) -> Option<VarDictionary> {
+    let province = q.province;
+    let seated = view.seats.contains(&province);
+    let parliament = name(opening, &view.country);
+    let province_name = opening.province_name(province);
+    let title = eu4_text(
+        opening,
+        if seated {
+            "SEAT_IN_PARLIAMENT"
+        } else {
+            "ADD_SEAT_IN_PARLIAMENT_SHORT"
+        },
+        &[
+            ("NAME", if seated { &province_name } else { parliament }),
+            ("PARL", parliament),
+        ],
+    )?;
+    let mut lines = vec![seat_totals(opening, view)];
+    if !seated {
+        if let Some(code) = q.error_code.as_deref() {
+            if view.seat_plan_error.as_deref() != Some(code) {
+                lines.push(project(code, &[]));
+            }
+        } else if let (Some(balance), Some(delta), Some(after)) = (
+            q.absolutism_milli,
+            q.absolutism_delta_milli,
+            q.national_bribes_after,
+        ) {
+            lines.push(
+                eu4_text(
+                    opening,
+                    "ADD_SEAT_PARL_EFFECT",
+                    &[("NAME", &province_name), ("PARL", parliament)],
+                )?
+                .trim()
+                .to_owned(),
+            );
+            lines.push(eu4_text(
+                opening,
+                "AUG_PARLIAMENT_ABSOLUTISM",
+                &[
+                    ("VALUE", &tooltip::points_milli(i64::from(balance))),
+                    ("DELTA", &tooltip::points_milli(delta)),
+                ],
+            )?);
+            lines.push(
+                label(
+                    opening,
+                    if after {
+                        "AUG_PARLIAMENT_NATIONAL_BRIBES"
+                    } else {
+                        "AUG_PARLIAMENT_LOCAL_BRIBES"
+                    },
+                )
+                .to_owned(),
+            );
+        }
+    }
+    if q.read_only {
+        lines.push(label(opening, "OBSERVER").to_owned());
+    }
+    Some(json_dict(&json!({
+        "country": view.country,
+        "province": province,
+        "seated": seated,
+        "title": title,
+        "detail": lines.join("\n"),
+        "read_only": q.read_only
+    })))
+}
+
+fn seat_order(
+    session: &AugustusSession,
+    view: &ParliamentView,
+    q: &ParliamentSeatQuoteView,
+) -> Option<VarDictionary> {
+    let expected = q.expected.as_ref()?;
+    if q.read_only
+        || !q.can_submit
+        || view.seats.contains(&q.province)
+        || !view.seat_plan.as_ref()?.assignable.contains(&q.province)
+        || expected.owner != view.country
+        || expected.province != q.province
+        || expected.date != view.as_of
+        || expected.revision != view.revision
+    {
+        return None;
+    }
+    // 界面只回传原报价。避免把 u64、枚举和可空发展度经 Variant 拆装。
+    let mut order = VarDictionary::new();
+    order.set("province_id", i64::from(q.province));
+    order.set("epoch", &session.get_ui_read_version().get("epoch")?);
+    order.set("frame", session.get_world_revision());
+    order.set("expected", serde_json::to_string(expected).ok()?.as_str());
+    Some(order)
+}
+
+pub(super) fn assignment(session: &AugustusSession, args: &VarDictionary) -> Option<Command> {
+    let province = u32::try_from(args.get("province_id")?.try_to::<i64>().ok()?).ok()?;
+    with_seat(session, province, |view, q| {
+        if &seat_order(session, view, q)? != args {
+            return None;
+        }
+        Some(Command::AssignParliamentSeat {
+            country: q.country.clone(),
+            province,
+            expected: q.expected.clone()?,
+        })
+    })
 }
