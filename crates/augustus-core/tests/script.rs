@@ -485,6 +485,7 @@ fn journey_world() -> World {
 #[test]
 fn decision_reform_journey_tracks_current_history_and_government_switch() {
     let mut world = journey_world();
+    let original = world.clone();
     let mut sink = EventSink::for_commit();
     assert_eq!(
         world
@@ -544,6 +545,14 @@ fn decision_reform_journey_tracks_current_history_and_government_switch() {
     assert!(flags.contains("gamma_removed_selected"));
     assert!(!flags.contains("gamma_post_selected"));
     assert!(flags.contains("beta_post_after_new"));
+    assert_eq!(original.have_had_reform("AAA", "gamma_reform"), Some(false));
+    assert!(
+        !original
+            .script_state()
+            .country_flags
+            .get("AAA")
+            .is_some_and(|flags| flags.contains("alpha_adopted"))
+    );
     assert_eq!(world.government_invariant_violations(), Vec::new());
 
     let eval = Evaluator::new(&world, opening(), None);

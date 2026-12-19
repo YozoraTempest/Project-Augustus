@@ -1424,6 +1424,7 @@ fn colonial_nation_forms_on_fifth_city_and_absorbs_subsequent_colonies() {
             )
             .unwrap();
     }
+    let original = world.clone();
     assert_eq!(world.recruitment_queue(12).len(), 2);
     simulation.advance_days(&mut world, 1, None);
     assert_eq!(simulation.clock().date(), day(1500, 2, 15));
@@ -1475,6 +1476,7 @@ fn colonial_nation_forms_on_fifth_city_and_absorbs_subsequent_colonies() {
     assert!(colony.monarch.is_some());
     assert_eq!(colony.finances.treasury(), Money::from(50));
     assert!(world.institutions().embraced("C00", "feudalism"));
+    assert!(!original.institutions().embraced("C00", "feudalism"));
     let manpower = world.country_manpower("C00").unwrap();
     assert!(manpower.capacity > 0);
     assert_eq!(manpower.available, manpower.capacity);

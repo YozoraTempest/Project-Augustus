@@ -1412,7 +1412,7 @@ impl World {
     }
 
     pub fn with_government_history(mut self, history: BTreeMap<String, GovernmentHistory>) -> Self {
-        self.government_history = history;
+        self.government_history = history.into();
         self
     }
 

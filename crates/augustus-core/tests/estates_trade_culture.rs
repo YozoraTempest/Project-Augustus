@@ -104,10 +104,13 @@ fn estate_privilege_lifecycle_conserves_crown_land_and_blocks_disloyal_revoke() 
             .permille_total
     };
     assert_eq!(land(&w), 30_000);
+    let original = w.clone();
     assert_eq!(trade_bonus(&w), 70);
     w.execute(grant("town"), date()).unwrap();
     assert_eq!(land(&w), 20_000);
     assert_eq!(trade_bonus(&w), 90);
+    assert_eq!(land(&original), 30_000);
+    assert_eq!(trade_bonus(&original), 70);
     assert_eq!(w.monthly_monarch_power("AAA").unwrap()[0], initial + 1);
     assert_eq!(
         w.country_modifier_breakdown("AAA", K::MaxAbsolutism)
