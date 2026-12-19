@@ -429,6 +429,15 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// Share projections only while the same world is immutably borrowed.
+    pub(crate) fn with_cached_income<R>(self, read: impl FnOnce(Evaluator<'_>) -> R) -> R {
+        let income = IncomeCache::per_country();
+        read(Evaluator {
+            income: Some(&income),
+            ..self
+        })
+    }
+
     pub fn is_ai(&self, t: &str) -> bool {
         self.humans.is_some_and(|h| !h.contains(&t))
     }

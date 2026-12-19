@@ -916,6 +916,88 @@ fn public_estate_map(state: &augustus_core::CountryEstateState) -> BTreeMap<Stri
 }
 
 #[test]
+fn diet_offers_follow_current_trade_income_across_worlds_and_foreign_grants() {
+    use augustus_core::script::{CompareOp, Factor, Metric, ScopeRef, TriggerExpr as T};
+
+    let opening = estates_opening();
+    let date = opening.start_date();
+    let node = TradeNode {
+        members: [1, 2, 5].into(),
+        ..Default::default()
+    };
+    let graph = TradeGraph::new([("bay".into(), node)].into()).unwrap();
+    let base = opening.state().clone().with_trade_graph(graph);
+    let budget = base.country_monthly_budget("FRA").unwrap();
+    assert!(budget.trade > Money::ZERO);
+    assert_ne!(
+        budget.total_income(),
+        base.country_monthly_budget("ENG").unwrap().total_income()
+    );
+    assert_eq!(budget.trade, base.trade_projection().income["FRA"]);
+    let threshold = i64::try_from((budget.total_income() * Money::from(1000)).trunc()).unwrap();
+
+    let mut rules = configured_estate_rules(base.estate_rules().clone());
+    rules
+        .crown_land
+        .interactions
+        .push(augustus_core::CrownLandInteractionDef {
+            id: "summon_the_diet".into(),
+            cooldown_months: 12,
+            trigger: T::Always(true),
+            effect: vec![],
+            ai_will_do: Default::default(),
+        });
+    let ledger = rules.agendas.get_mut("run_ledger").unwrap();
+    ledger.can_select = T::Compare(Metric::YearsOfIncome, CompareOp::Ge, 0);
+    ledger.selection_weight.modifiers.push(Factor {
+        trigger: T::Scope(
+            ScopeRef::CountryTag("FRA".into()),
+            Box::new(T::Compare(Metric::MonthlyIncome, CompareOp::Ne, threshold)),
+        ),
+        factor_milli: 0,
+    });
+    let world = base.with_estates(rules, EstateState::default());
+    let summon = |world: &mut World, country: &str| {
+        world
+            .execute(
+                Command::TriggerCrownLandInteraction {
+                    country: country.into(),
+                    interaction_id: "summon_the_diet".into(),
+                },
+                date,
+            )
+            .unwrap();
+        world.estates().countries[country]
+            .pending_diet_offers
+            .iter()
+            .map(|offer| offer.agenda_id.clone())
+            .collect::<Vec<_>>()
+    };
+
+    let mut isolated = world.clone().with_trade_graph(TradeGraph::default());
+    assert_eq!(summon(&mut isolated, "FRA"), ["plant_rows"]);
+    assert_eq!(
+        summon(&mut world.clone(), "FRA"),
+        ["plant_rows", "run_ledger"]
+    );
+
+    let mut changed = world;
+    assert_eq!(summon(&mut changed, "ENG"), ["plant_rows", "run_ledger"]);
+    changed
+        .execute(
+            Command::GrantEstatePrivilege {
+                country: "ENG".into(),
+                estate_id: "estate_traders".into(),
+                privilege_id: "trade_charter".into(),
+            },
+            date,
+        )
+        .unwrap();
+    assert!(changed.country_monthly_budget("FRA").unwrap().trade < budget.trade);
+    assert_eq!(summon(&mut changed, "FRA"), ["plant_rows"]);
+}
+
+#[test]
 fn foreign_estate_loyalty_and_crown_land_are_redacted_over_the_wire() {
     let opening = estates_opening();
     let base = opening.state().clone();
