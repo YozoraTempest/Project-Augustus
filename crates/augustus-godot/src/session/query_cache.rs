@@ -25,11 +25,39 @@ pub(super) struct QueryCache {
     next: u64,
     epoch: u64,
     seat_tick: u64,
+    // 总览与各省共用同一私行修订号，单省缓存淘汰后也不能倒退。
+    parliament_version: Option<(u64, u64)>,
+}
+
+fn is_parliament(req: &QueryRequest) -> bool {
+    matches!(
+        req,
+        QueryRequest::Parliament | QueryRequest::ParliamentSeatQuote { .. }
+    )
 }
 
 /// 查询响应所覆盖的失效域；未知请求才回退到外交域，机制查询明确标记新私有域。
 pub(super) fn invalidation_domain(req: &QueryRequest) -> DirtyDomains {
     match req {
+        QueryRequest::Parliament | QueryRequest::ParliamentSeatQuote { .. } => {
+            DirtyDomains::PARLIAMENT
+                | DirtyDomains::CLOCK
+                | DirtyDomains::SCRIPT
+                | DirtyDomains::MODIFIERS
+                | DirtyDomains::GOVERNMENT
+                | DirtyDomains::GOVERNMENT_MECHANICS
+                | DirtyDomains::ESTATES
+                | DirtyDomains::DYNAMIC_COUNTRIES
+                | DirtyDomains::MAP_CONTROL
+                | DirtyDomains::PROVINCE_ECO
+                | DirtyDomains::DIPLOMACY
+                | DirtyDomains::TREASURY
+                | DirtyDomains::MONARCH_PWR
+                | DirtyDomains::AGES
+                | DirtyDomains::FAITH
+                | DirtyDomains::POLICIES
+                | DirtyDomains::MILITARY
+        }
         QueryRequest::LedgerPage { .. } => DirtyDomains::TREASURY,
         QueryRequest::AgesOverview => DirtyDomains::AGES,
         QueryRequest::DisastersOverview => DirtyDomains::DISASTERS,
@@ -74,7 +102,6 @@ pub(super) fn invalidation_domain(req: &QueryRequest) -> DirtyDomains {
                 | DirtyDomains::CLOCK
         }
         QueryRequest::HreOverview => DirtyDomains::HRE | DirtyDomains::DIPLOMACY,
-        QueryRequest::Parliament => DirtyDomains::PARLIAMENT,
         QueryRequest::PapacyOverview => DirtyDomains::PAPACY | DirtyDomains::AGES,
         QueryRequest::FleetTradeMissionQuote { .. } => DirtyDomains::TRADE | DirtyDomains::MILITARY,
         QueryRequest::TradeOverview => DirtyDomains::TRADE,
@@ -86,13 +113,42 @@ impl QueryCache {
     fn invalidate(&mut self) {
         self.entries.clear();
         self.flight.clear();
+        self.parliament_version = None;
         self.epoch = self.epoch.wrapping_add(1);
     }
 
-    /// 政策和议会响应携带私有集合修订号；旧修订不能覆盖已有更新修订。
+    /// 总览和逐省报价必须来自同一帧与修订，避免混用两次授席之间的数据。
+    fn accept_parliament(
+        &mut self,
+        req: &QueryRequest,
+        tick: u64,
+        response: &QueryResponse,
+    ) -> bool {
+        let revision = match (req, response) {
+            (_, QueryResponse::Error(_)) => return true,
+            (QueryRequest::Parliament, QueryResponse::Parliament(view)) => view.revision,
+            (
+                QueryRequest::ParliamentSeatQuote { province },
+                QueryResponse::ParliamentSeatQuote(view),
+            ) if *province == view.province => view.revision,
+            _ => return false,
+        };
+        if self
+            .parliament_version
+            .is_some_and(|(frame, last)| tick < frame || revision < last)
+        {
+            return false;
+        }
+        if self.parliament_version != Some((tick, revision)) {
+            self.entries.retain(|entry| !is_parliament(&entry.0));
+            self.parliament_version = Some((tick, revision));
+        }
+        true
+    }
+
+    /// 政策响应携带私有集合修订号；旧修订不能覆盖已有更新修订。
     fn response_revision(response: &QueryResponse) -> Option<u64> {
         match response {
-            QueryResponse::Parliament(view) => Some(view.revision),
             QueryResponse::Policies(view) => Some(view.revision),
             _ => None,
         }
@@ -120,10 +176,11 @@ impl QueryCache {
     ) -> (Option<Arc<QueryResponse>>, Option<(u64, QueryRequest)>) {
         self.flight
             .retain(|_, flight| now.saturating_duration_since(flight.sent_at).as_secs() < 8);
+        // 同日换控制者或去核心也会推进权威帧，旧报价及可授列表不能先行展示。
         let hit = self
             .entries
             .iter()
-            .find(|entry| entry.0 == req)
+            .find(|entry| entry.0 == req && (!is_parliament(&req) || entry.1 >= seat_tick))
             .map(|entry| (entry.1, entry.2.clone()));
         let mut issued = None;
         if hit.as_ref().is_none_or(|entry| entry.0 < seat_tick)
@@ -182,6 +239,9 @@ impl QueryCache {
                         && Self::response_revision(&entry.2).is_some_and(|cached| revision < cached)
                 })
             {
+                continue;
+            }
+            if is_parliament(&req) && !self.accept_parliament(&req, tick, &response) {
                 continue;
             }
             let domain = invalidation_domain(&req);
@@ -498,6 +558,88 @@ mod tests {
         let (hit, issued) = cache.request(req, 3, now);
         assert!(hit.is_none(), "reset clears prior entries");
         assert!(issued.is_some());
+    }
+
+    #[test]
+    fn parliament_quotes_expire_across_frames_revisions_and_reconnects() {
+        use augustus_core::{LedgerPolicy, sync::SeatSyncTarget};
+        let opening = augustus_eu4::world::OpeningWorld::load(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/mini_eu4"
+        ))
+        .unwrap();
+        let response = |request, tag: &str, revision| {
+            let mut reply = opening.state().execute_query(
+                &SeatSyncTarget::Country(tag.into()),
+                &[],
+                LedgerPolicy::Limited,
+                opening.start_date(),
+                request,
+            );
+            match &mut reply {
+                QueryResponse::Parliament(v) => v.revision = revision,
+                QueryResponse::ParliamentSeatQuote(v) => v.revision = revision,
+                _ => panic!("expected parliament response"),
+            }
+            reply
+        };
+        let mut cache = QueryCache::default();
+        let now = Instant::now();
+        let seat = QueryRequest::ParliamentSeatQuote { province: 1 };
+        let overview = QueryRequest::Parliament;
+        let issue = |cache: &mut QueryCache, req: &QueryRequest, tick| {
+            let (hit, issued) = cache.request(req.clone(), tick, now);
+            assert!(hit.is_none(), "never return an outdated seat or quote");
+            issued.unwrap().0
+        };
+        let id = issue(&mut cache, &seat, 4);
+        let quote = response(&seat, "FRA", 2);
+        let accepted = cache.receive(Some(4), false, vec![(id, 4, quote.clone())]);
+        assert!(accepted[0].domain.contains(
+            DirtyDomains::MAP_CONTROL
+                | DirtyDomains::PROVINCE_ECO
+                | DirtyDomains::PARLIAMENT
+                | DirtyDomains::AGES
+        ));
+        assert_eq!(
+            cache.request(seat.clone(), 4, now).0.as_deref(),
+            Some(&quote)
+        );
+        // 同日授席改变修订号，旧报价即使晚于总览抵达也不能重新变成有效凭据。
+        let stale = issue(&mut cache, &seat, 5);
+        let current = issue(&mut cache, &overview, 5);
+        let replies = cache.receive(
+            Some(5),
+            false,
+            vec![
+                (current, 5, response(&overview, "FRA", 3)),
+                (stale, 5, quote.clone()),
+            ],
+        );
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].request, overview);
+        let delayed = issue(&mut cache, &seat, 5);
+        assert!(
+            cache
+                .receive(
+                    Some(6),
+                    false,
+                    vec![(delayed, 5, response(&seat, "FRA", 3))]
+                )
+                .is_empty()
+        );
+        let old = issue(&mut cache, &seat, 6);
+        cache.receive(Some(6), true, vec![]);
+        let fresh = issue(&mut cache, &seat, 6);
+        let switched = response(&seat, "ENG", 0);
+        let accepted = cache.receive(
+            Some(6),
+            false,
+            vec![(fresh, 6, switched.clone()), (old, 6, quote)],
+        );
+        assert_eq!(accepted.len(), 1);
+        assert_eq!(cache.request(seat, 6, now).0.as_deref(), Some(&switched));
+        issue(&mut cache, &overview, 6);
     }
 
     #[test]
