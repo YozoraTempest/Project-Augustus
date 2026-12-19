@@ -100,8 +100,13 @@ def godot(command, env, marker=False):
 
 
 def probe(game, env):
-    result = subprocess.run([RELEASE / "augustus-server", "probe", "--case", "all",
-                             "--game-dir", game], env=env, stdout=subprocess.PIPE, timeout=900)
+    try:
+        result = subprocess.run([RELEASE / "augustus-server", "probe", "--case", "all",
+                                 "--game-dir", game], env=env, stdout=subprocess.PIPE, timeout=900)
+    except subprocess.TimeoutExpired as error:
+        if error.stdout:
+            print(error.stdout.decode("utf-8", errors="replace"), flush=True)
+        raise
     print(result.stdout.decode("utf-8"))
     result.check_returncode()
     cases = {}
@@ -125,6 +130,45 @@ def probe(game, env):
             raise ValueError(f"Expected passing {case} policies subitem")
     if cases["v2"]["policies"].get("leaks") != 0:
         raise ValueError("Expected zero v2 policies leaks")
+    for case in ("v2", "v3"):
+        mechanics = cases[case].get("mechanics")
+        if not isinstance(mechanics, dict) or mechanics.get("pass") is not True:
+            raise ValueError(f"Expected passing {case} mechanics subitem")
+        layers = mechanics.get("mounted", [])
+        if (len(layers) != 4 or len({layer["id"] for layer in layers}) != 4
+                or any(layer["bytes"] <= 0 for layer in layers)
+                or layers != cases["v2"]["mechanics"]["mounted"]):
+            raise ValueError(f"Missing or inconsistent {case} mechanics archives")
+        parliament = cases[case].get("parliament")
+        if (not isinstance(parliament, dict) or parliament.get("pass") is not True
+                or parliament.get("leaks") != 0 or parliament.get("leaked_events") != 0
+                or parliament.get("failures") != []
+                or parliament.get("checks", 0) <= 0 or parliament.get("cleared") is not True):
+            raise ValueError(f"Expected passing {case} parliament subitem with zero leaks")
+        for field in ("manual_seats", "removed_seats", "started", "conceded", "passed"):
+            if parliament.get(field, 0) <= 0:
+                raise ValueError(f"Missing {case} parliament activity: {field}")
+        packets = parliament.get("packets", [])
+        if (not any(p.get("row_raw_diff_bytes", 0) > 0 for p in packets)
+                or not any(p.get("event_delta_bytes", 0) > 0 for p in packets)):
+            raise ValueError(f"Empty {case} parliament row or event payload")
+    privacy = cases["v2"]["parliament"]["items"]
+    for key in ("issue", "bribe", "quote", "other_mod", "event61", "event62",
+                "switch", "merged_clear", "merged_order", "resync"):
+        if privacy.get(key, 0) <= 0:
+            raise ValueError(f"Missing parliament privacy check: {key}")
+    bandwidth = cases["v3"]["parliament"]
+    baselines = bandwidth["baselines"]
+    queries = bandwidth["queries"]
+    months = bandwidth["month_bytes"]
+    if not (bandwidth["days"] == 365 and bandwidth["ordinary_days"] + len(months) == 365
+            and 0 < bandwidth["ordinary_mean_bytes"] <= 2500 and months
+            and max(months) == bandwidth["month_max_bytes"] <= 15000
+            and len(baselines) == 2 and all(0 < size <= 250000 for size in baselines)
+            and 0 < bandwidth["eight_clients_mbps"] < 1.5
+            and 0 < bandwidth["wire_bytes"] * 8 * 8 * 15 / 365 / 1e6 < 1.5
+            and queries and all(0 < size <= 65536 for size in queries)):
+        raise ValueError("Incomplete or over-budget parliament bandwidth")
     # v5 pass includes the server's recovery deadline and receipt checks.
 
 

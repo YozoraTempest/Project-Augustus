@@ -18,7 +18,7 @@ use augustus_net::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-/// 真实原版资源只带基础层；政府机制对照在专用夹具里启用真实声明所需的 DLC 闭包。
+/// 政府机制场景只加载指定扩展，挂载顺序由安装目录中的声明决定。
 const PROBE_DLC_IDS: [&str; 4] = [
     "Domination",
     "Third Rome",
@@ -935,26 +935,47 @@ fn inject_territory_mechanics(game: &mut Value, date: GameDate) -> Result<()> {
     Ok(())
 }
 
-fn probe_dlc_world(o: &Opening, game_dir: &std::path::Path) -> Result<World> {
+fn probe_dlc_world(o: &Opening, game_dir: &std::path::Path) -> Result<(World, Vec<Value>)> {
     use augustus_eu4::{
-        content::{ContentLayer, ContentStack, LayerKind, MountSource},
+        assets::dlc::{load_builtin_dlcs, load_dlcs},
+        content::ContentStack,
         world::OpeningWorld,
     };
-    let scratch = tempfile::tempdir()?;
-    let mut layers = ContentStack::single_base(game_dir).layers().to_vec();
-    for id in PROBE_DLC_IDS {
-        layers.push(ContentLayer {
-            id: id.into(),
-            kind: LayerKind::Dlc,
-            source: MountSource::Directory(scratch.path().into()),
-            replace_paths: vec![],
-        });
+    let base = ContentStack::single_base(game_dir);
+    let mut required = BTreeMap::new();
+    for entry in load_builtin_dlcs(&base)?
+        .entries
+        .into_iter()
+        .chain(load_dlcs(&base)?.entries)
+    {
+        let name = entry.name.trim_start_matches("Expansion - ");
+        if !PROBE_DLC_IDS.contains(&name) {
+            continue;
+        }
+        let archive = entry
+            .archive
+            .ok_or_else(|| format!("missing archive for {name}"))?;
+        let id = archive.trim().replace('\\', "/").to_ascii_lowercase();
+        if required.insert(name.to_owned(), id).is_some() {
+            return Err(format!("duplicate mechanic DLC descriptor for {name}").into());
+        }
     }
-    let stack = ContentStack::from_layers(layers);
+    for name in PROBE_DLC_IDS {
+        if !required.contains_key(name) {
+            return Err(format!("missing mechanic DLC descriptor for {name}").into());
+        }
+    }
+    let (stack, mounted, _) = archive_stack(game_dir, Some(&required))?;
     let (opening, _) =
         OpeningWorld::load_requested(&stack, Some(&o.scenario.date.to_string()), None, None)
             .map_err(|error| format!("mechanic probe DLC asset load failed: {error}"))?;
-    Ok(opening.state().clone())
+    let world = opening.into_world();
+    for name in PROBE_DLC_IDS {
+        if !world.script_catalog().enabled_dlcs.contains(name) {
+            return Err(format!("mechanic DLC not enabled: {name}").into());
+        }
+    }
+    Ok((world, mounted))
 }
 
 fn territory(o: &Opening) -> Result<Territory> {
@@ -1292,11 +1313,14 @@ fn probe_envelope(game: Value, date: GameDate) -> Result<SaveEnvelope> {
     })
 }
 
-fn mechanic_probe_opening(o: &Opening, game_dir: &std::path::Path) -> Result<Opening> {
+fn mechanic_probe_opening(
+    o: &Opening,
+    game_dir: &std::path::Path,
+) -> Result<(Opening, Vec<Value>)> {
     use augustus_core::{GovernmentHistory, SavedGame, Simulation};
 
     let date = o.scenario.date;
-    let world = probe_dlc_world(o, game_dir)?;
+    let (world, mounted) = probe_dlc_world(o, game_dir)?;
     let rules = world.government_rules();
     let own_government = world
         .government("FRA")
@@ -1455,18 +1479,21 @@ fn mechanic_probe_opening(o: &Opening, game_dir: &std::path::Path) -> Result<Ope
     let mut scenario = o.scenario.clone();
     scenario.source = Source::CleanSave;
     scenario.content = content_fingerprint(&world)?;
-    Ok(Opening {
-        world,
-        scenario,
-        save: Some(envelope),
-    })
+    Ok((
+        Opening {
+            world,
+            scenario,
+            save: Some(envelope),
+        },
+        mounted,
+    ))
 }
 
 fn mechanics_probe(o: &Opening, game_dir: &std::path::Path) -> Result<Value> {
     use augustus_core::{LedgerPolicy, ModifierKey, ModifierSource, sync::SeatSyncTarget};
 
     let date = o.scenario.date;
-    let opening = mechanic_probe_opening(o, game_dir)?;
+    let (opening, mounted) = mechanic_probe_opening(o, game_dir)?;
     let preview = opening
         .save
         .as_ref()
@@ -1970,6 +1997,7 @@ fn mechanics_probe(o: &Opening, game_dir: &std::path::Path) -> Result<Value> {
         .government_history("FRA")
         .map_or(0, |history| history.ever.len());
     Ok(json!({
+        "mounted": mounted,
         "pass": true,
         "own": "FRA",
         "mechanic": "mamluk_mechanic",
@@ -2009,7 +2037,7 @@ pub(super) fn mechanics_bandwidth(o: &Opening, game_dir: &std::path::Path) -> Re
     use augustus_core::{SavedGame, sync::SeatSyncTarget};
 
     let date = o.scenario.date;
-    let opening = mechanic_probe_opening(o, game_dir)?;
+    let (opening, mounted) = mechanic_probe_opening(o, game_dir)?;
     let preview = opening
         .save
         .as_ref()
@@ -2164,6 +2192,7 @@ pub(super) fn mechanics_bandwidth(o: &Opening, game_dir: &std::path::Path) -> Re
         && heavy_startup_bytes <= 250_000
         && private_payload_bytes > 0;
     Ok(json!({
+        "mounted": mounted,
         "pass": pass,
         "days": 365,
         "ordinary_days": ordinary.len(),
@@ -2791,25 +2820,29 @@ pub fn privacy(o: &Opening, game_dir: &std::path::Path) -> Result<Value> {
     let mechanics = mechanics_probe(o, game_dir)?;
     let faith = faith_probe(o, game_dir)?;
     let policies = policy_probe(o, game_dir)?;
+    let parliament = parliament::measure(o, game_dir, true)?;
     let pass = government["pass"] == true
         && mechanics["pass"] == true
         && faith["pass"] == true
         && faith["leaks"] == 0
         && policies["pass"] == true
         && policies["leaks"] == 0
+        && parliament["pass"] == true
+        && parliament["leaks"] == 0
         && popup_rpc_bytes > 0
         && popup_rpc_bytes <= 65_536
         && mechanics_query_rpc_bytes > 0
         && mechanics_query_rpc_bytes <= 65_536;
     Ok(json!({
         "pass": pass, "frames":counts, "hidden_transfer":id, "ledger_pages":6,
-        "dynamic_hot_bytes":dynamic_hot,"hidden_ming_fleet":true, "english_waypoints_trimmed":true, "leaks":0,
+        "dynamic_hot_bytes":dynamic_hot,"hidden_ming_fleet":true, "english_waypoints_trimmed":true, "leaks":parliament["leaks"],
         "popup_rpc_bytes": popup_rpc_bytes,
         "mechanics_query_rpc_bytes": mechanics_query_rpc_bytes,
         "government": government,
         "mechanics": mechanics,
         "faith": faith,
-        "policies": policies
+        "policies": policies,
+        "parliament": parliament
     }))
 }
 
@@ -3003,6 +3036,13 @@ const FAITH_SUPPORTED_FOCI: [&str; 4] = [
 fn faith_full_stack(
     game_dir: &std::path::Path,
 ) -> Result<(augustus_eu4::content::ContentStack, Vec<Value>, usize)> {
+    archive_stack(game_dir, None)
+}
+
+fn archive_stack(
+    game_dir: &std::path::Path,
+    required: Option<&BTreeMap<String, String>>,
+) -> Result<(augustus_eu4::content::ContentStack, Vec<Value>, usize)> {
     use augustus_eu4::{
         assets::dlc::{DlcSelection, selected_archives},
         content::{ContentLayer, ContentStack, LayerKind, MountSource, ZipLayer},
@@ -3013,7 +3053,20 @@ fn faith_full_stack(
     let mut mounted = vec![];
     let mut warnings = 0usize;
     let archives = selected_archives(&base, &DlcSelection::default(), |_| warnings += 1)?;
+    if let Some(required) = required {
+        let mut seen = BTreeSet::new();
+        for (name, id) in required {
+            if !seen.insert(id) || !archives.iter().any(|a| a.layer_id == *id) {
+                return Err(
+                    format!("missing or duplicate mechanic DLC archive for {name}: {id}").into(),
+                );
+            }
+        }
+    }
     for archive in archives {
+        if required.is_some_and(|ids| !ids.values().any(|id| id == &archive.layer_id)) {
+            continue;
+        }
         let size = std::fs::metadata(&archive.archive_path)
             .map(|metadata| metadata.len())
             .unwrap_or(0);
@@ -3026,6 +3079,9 @@ fn faith_full_stack(
                 archive.archive_path.display()
             )
         })?;
+        if required.is_some() && zip.list_entries().next().is_none() {
+            return Err(format!("no files in mechanic DLC {}", archive.layer_id).into());
+        }
         layers.push(ContentLayer {
             id: archive.layer_id.clone(),
             kind: LayerKind::Dlc,
@@ -10170,4 +10226,781 @@ fn policy_probe(o: &Opening, game_dir: &std::path::Path) -> Result<Value> {
         "shadow_state_match": true,
         "timings_ms": timings,
     }))
+}
+
+pub(super) mod parliament {
+    use super::*;
+    use augustus_core::{
+        DebateChangeReason, ParliamentPhase, ParliamentState, SeatChangeReason,
+        query::LedgerPolicy,
+        script::{DecisionDef, EffectStmt, ScopeRef, TriggerExpr},
+        sync::{CountryOwnPatch, SyncEvent},
+    };
+    use augustus_net::v4::{
+        coalesce::CoalescedDelta,
+        wire::{ClockState, Frame},
+    };
+
+    const OWNER: &str = "SCO";
+    const PEER: &str = "FRA";
+    const CLEAR: &str = "probe_withdraw_seats";
+
+    fn state(world: &World) -> Result<&ParliamentState> {
+        Ok(world
+            .country(OWNER)
+            .ok_or("missing parliament owner")?
+            .parliament())
+    }
+
+    // 用真实普通议会、原版议题与让步。仅给足支付余额，并用移除已授席省份核心的
+    // 受控决议产生失席；实际清空仍走权威交易和正常投影。
+    fn opening(o: &Opening, game_dir: &std::path::Path) -> Result<(Opening, Vec<u32>, usize)> {
+        let (stack, mounted, _) = faith_full_stack(game_dir)?;
+        let (world, date, dlcs, _) = policy_load_world(&stack, "1444.11.11")?;
+        if !dlcs.iter().any(|d| d == "Emperor") || !world.is_playable_country(PEER) {
+            return Err("parliament requires real DLC and second seat".into());
+        }
+        let plan = world
+            .parliament_seat_candidates(OWNER, date, None)
+            .map_err(|e| format!("ordinary parliament: {e:?}"))?;
+        let seats: Vec<_> = plan.assignable.iter().copied().take(2).collect();
+        if seats.len() != 2 {
+            return Err("parliament requires two assignable seats".into());
+        }
+        let mut catalog = world.script_catalog().clone();
+        let mut effect = vec![];
+        for &id in &seats {
+            effect.push(EffectStmt::RemoveCore(ScopeRef::ProvinceId(id)));
+        }
+        catalog.decisions.insert(
+            CLEAR.into(),
+            DecisionDef {
+                id: CLEAR.into(),
+                title_key: String::new(),
+                desc_key: String::new(),
+                major: false,
+                potential: TriggerExpr::Tag(OWNER.into()),
+                allow: TriggerExpr::Always(true),
+                effect,
+                ai_will_do: Default::default(),
+            },
+        );
+        let world = world.with_script_catalog(catalog);
+        let mut game =
+            serde_json::to_value(SavedGame::capture_observing(&world, &Simulation::new(date)))?;
+        let country = game["countries"]
+            .as_array_mut()
+            .and_then(|cs| cs.iter_mut().find(|c| c["tag"] == OWNER))
+            .ok_or("missing parliament country")?;
+        country["reform_progress_milli"] = json!(50000);
+        country["prestige_milli"] = json!(30000);
+        let mut scenario = o.scenario.clone();
+        scenario.source = Source::CleanSave;
+        scenario.date = date;
+        scenario.countries = world
+            .country_tags()
+            .filter(|t| world.is_playable_country(t))
+            .cloned()
+            .collect();
+        scenario.content = content_fingerprint(&world)?;
+        Ok((
+            Opening {
+                world,
+                scenario,
+                save: Some(probe_envelope(game, date)?),
+            },
+            seats,
+            mounted.len(),
+        ))
+    }
+
+    #[derive(Default)]
+    struct Checks {
+        checks: usize,
+        leaks: usize,
+        leaked_events: usize,
+        failures: Vec<&'static str>,
+        items: BTreeMap<&'static str, usize>,
+    }
+    impl Checks {
+        fn check(&mut self, key: &'static str, ok: bool, private: bool) {
+            self.checks += 1;
+            *self.items.entry(key).or_default() += 1;
+            if !ok {
+                self.failures.push(key);
+                if private {
+                    self.leaks += 1;
+                }
+            }
+        }
+    }
+
+    #[derive(Default)]
+    struct Run {
+        checks: Checks,
+        queries: Vec<usize>,
+        expected: Vec<ParliamentState>,
+    }
+    impl Run {
+        fn query(&mut self, s: &mut Session, request: QueryRequest) -> Result<QueryResponse> {
+            let before = s.trace.wire_bytes();
+            let response = query_rpc(s, 500 + self.queries.len() as u64, &request)?;
+            self.queries.push(
+                (s.trace.wire_bytes() - before) as usize + serde_json::to_vec(&request)?.len(),
+            );
+            Ok(response)
+        }
+        fn submit(
+            &mut self,
+            s: &mut Session,
+            cmd: Command,
+            inspect: bool,
+            province: u32,
+        ) -> Result<()> {
+            let date = s.date();
+            let pre = inspect.then(|| s.room.world().clone());
+            s.fast.send_command(cmd.clone())?;
+            let poll = wait(&mut s.room, &mut s.fast, |_, p| !p.receipts.is_empty())?;
+            if let CommandResult::Rejected { code, detail } = &poll.receipts[0].result {
+                return Err(format!("parliament {code}: {detail}").into());
+            }
+            s.sync()?;
+            let after = state(s.room.world())?;
+            self.expected.push(after.clone());
+            if let Some(pre) = pre {
+                let mut post = pre.clone();
+                let _ = post.take_change_log();
+                let mut sink = augustus_core::EventSink::for_commit();
+                post.execute_with_events(cmd, date, Some(&mut sink))
+                    .map_err(|e| format!("parliament replay: {e:?}"))?;
+                if state(&post)? != after {
+                    return Err("parliament replay diverged".into());
+                }
+                let events: Vec<_> = sink.drain().collect();
+                transition(&mut self.checks, &pre, &post, date, &events, province)?;
+            }
+            Ok(())
+        }
+        fn debate(&mut self, s: &mut Session, inspect: bool, province: u32) -> Result<()> {
+            let QueryResponse::Parliament(q) = self.query(s, QueryRequest::Parliament)? else {
+                return Err("missing parliament overview".into());
+            };
+            let expected = q
+                .issue_quotes
+                .into_iter()
+                .filter_map(|v| v.expected)
+                .max_by_key(|q| q.issue_id == "development_of_infrastructure")
+                .ok_or("missing parliament issue quote")?;
+            self.submit(
+                s,
+                Command::StartParliamentDebate {
+                    country: OWNER.into(),
+                    issue_id: expected.issue_id.clone(),
+                    expected,
+                },
+                inspect,
+                province,
+            )?;
+            let count = state(s.room.world())?.seats.len();
+            for _ in 0..count {
+                let QueryResponse::Parliament(q) = self.query(s, QueryRequest::Parliament)? else {
+                    return Err("missing parliament debate".into());
+                };
+                let Some(expected) = q
+                    .debate
+                    .and_then(|d| d.bribes.into_values().find_map(|v| v.expected))
+                else {
+                    break;
+                };
+                let province = expected.province;
+                self.submit(
+                    s,
+                    Command::ConcedeParliamentSeat {
+                        country: OWNER.into(),
+                        province,
+                        bribe_id: expected.bribe_id.clone(),
+                        expected,
+                    },
+                    inspect,
+                    province,
+                )?;
+            }
+            Ok(())
+        }
+    }
+
+    pub(in crate::probe) fn measure(
+        o: &Opening,
+        game_dir: &std::path::Path,
+        inspect: bool,
+    ) -> Result<Value> {
+        let (opening, seats, dlcs) = opening(o, game_dir)?;
+        let mut s = Session::new_with_seats(&opening, OWNER, Some(PEER), true, inspect)?;
+        let mut run = Run::default();
+        let mut packets = s.trace.packets(&opening.world)?;
+        let days = if inspect { 24 } else { 365 };
+        let resync = if inspect { 21 } else { 182 };
+        let start = Instant::now();
+        let mut month_ms = vec![];
+        for day in 1..=days {
+            let tick = Instant::now();
+            s.day()?;
+            s.sync()?;
+            if s.date().day() == 1 {
+                month_ms.push(tick.elapsed().as_secs_f64() * 1000.);
+            }
+            if day == 1 || day == resync + 1 {
+                let province = if day == 1 { seats[0] } else { seats[1] };
+                let QueryResponse::ParliamentSeatQuote(q) =
+                    run.query(&mut s, QueryRequest::ParliamentSeatQuote { province })?
+                else {
+                    return Err("missing seat quote".into());
+                };
+                run.submit(
+                    &mut s,
+                    Command::AssignParliamentSeat {
+                        country: OWNER.into(),
+                        province,
+                        expected: q.expected.ok_or("missing seat credentials")?,
+                    },
+                    inspect,
+                    province,
+                )?;
+            }
+            if day == 20 {
+                run.debate(&mut s, inspect, seats[0])?;
+            }
+            if day == resync {
+                s.fast.send_control(Control::Resync)?;
+                wait(&mut s.room, &mut s.fast, |_, p| p.baselines >= 1)?;
+                s.sync()?;
+                run.checks.check(
+                    "resync",
+                    matches!(
+                        state(s.room.world())?.phase,
+                        ParliamentPhase::Enacted { .. }
+                    ),
+                    false,
+                );
+            }
+            if day == resync + 1 {
+                run.submit(
+                    &mut s,
+                    Command::EnactDecision {
+                        country: OWNER.into(),
+                        decision_id: CLEAR.into(),
+                    },
+                    inspect,
+                    seats[0],
+                )?;
+            }
+            if [1, 20, resync, resync + 1, days].contains(&day) {
+                let QueryResponse::Parliament(v) = run.query(&mut s, QueryRequest::Parliament)?
+                else {
+                    return Err("missing parliament view".into());
+                };
+                let authority = state(s.room.world())?;
+                let mirror = state(s.fast.shadow().ok_or("missing own shadow")?)?;
+                run.checks.check(
+                    "own",
+                    mirror == authority && v.country == OWNER && v.revision == authority.revision,
+                    false,
+                );
+                let other = s
+                    .other
+                    .as_ref()
+                    .and_then(|c| c.shadow())
+                    .ok_or("missing other shadow")?;
+                run.checks.check(
+                    "other",
+                    other
+                        .country(OWNER)
+                        .is_none_or(|c| c.parliament() == &ParliamentState::default()),
+                    true,
+                );
+            }
+        }
+        let elapsed = start.elapsed().as_secs_f64();
+        packets.extend(s.trace.packets(&opening.world)?);
+        let mut report = run.report(&opening, packets, s.trace.wire_bytes(), days)?;
+        report["actual_dlc_layer_count"] = json!(dlcs);
+        report["days_per_second"] = json!(days as f64 / elapsed);
+        report["month_ms"] = json!(month_ms);
+        Ok(report)
+    }
+
+    fn transition(
+        a: &mut Checks,
+        pre: &World,
+        post: &World,
+        date: GameDate,
+        events: &[SyncEvent],
+        province: u32,
+    ) -> Result<()> {
+        let dict = WireDictionary::new(post)?;
+        let sight = vec![2u8; post.visibility_for(Some(OWNER)).len()];
+        let humans = [OWNER, PEER];
+
+        let before = state(pre)?;
+        let after = state(post)?;
+        let empty = ParliamentState::default();
+        let mut shadow = pre.clone();
+        for target in [
+            SeatSyncTarget::Country(OWNER.into()),
+            SeatSyncTarget::Country(PEER.into()),
+            SeatSyncTarget::Observer {
+                focus: Some(OWNER.into()),
+            },
+            SeatSyncTarget::Observer {
+                focus: Some(PEER.into()),
+            },
+            SeatSyncTarget::Observer { focus: None },
+        ] {
+            let (actor, observer) = match &target {
+                SeatSyncTarget::Country(t) => (Some(t.as_str()), false),
+                SeatSyncTarget::Observer { focus } => (focus.as_deref(), true),
+            };
+            let mine = actor == Some(OWNER);
+            let submit = mine && !observer;
+            let (base, mut cursor) = pre.extract_seat_baseline(
+                target.clone(),
+                &sight,
+                SeatFrame {
+                    date,
+                    humans: &humans,
+                    events: &[],
+                },
+            );
+            let b = codec::decode_baseline(&dict, &codec::encode_baseline(&dict, &base)?)?;
+            let expected = actor
+                .and_then(|tag| pre.country(tag))
+                .map(|c| c.parliament());
+            a.check(
+                "baseline",
+                b.initial.own.as_ref().and_then(|o| o.parliament.as_ref()) == expected,
+                !mine,
+            );
+            shadow
+                .apply_authoritative_baseline(pre, &b)
+                .map_err(|_| "baseline rejected")?;
+            a.check(
+                "switch",
+                state(&shadow)? == if mine { before } else { &empty },
+                !mine,
+            );
+            let d = post.extract_seat_delta(
+                &mut cursor,
+                SeatFrame {
+                    date,
+                    humans: &humans,
+                    events,
+                },
+                post.change_log(),
+                None,
+            );
+            let raw = codec::encode_delta(&dict, &d)?;
+            let d = codec::decode_delta(&dict, &raw)?;
+            a.check(
+                "truncated",
+                codec::decode_delta(&dict, &raw[..raw.len() - 1]).is_err(),
+                false,
+            );
+            let mut trail = raw.clone();
+            trail.push(0);
+            a.check("tail", codec::decode_delta(&dict, &trail).is_err(), false);
+            let private = d.own.as_ref().and_then(|o| o.parliament.as_ref());
+            a.check(
+                "delta",
+                if mine {
+                    private == Some(after)
+                } else {
+                    private.is_none()
+                        || private
+                            == actor
+                                .and_then(|tag| post.country(tag))
+                                .map(|c| c.parliament())
+                },
+                !mine,
+            );
+            for id in [61, 62] {
+                let relevant = |e: &&SyncEvent| match &e.kind {
+                    EventKind::ParliamentDebateChanged { country, .. } => {
+                        id == 62 && country == OWNER
+                    }
+                    EventKind::ParliamentSeatChanged { country, .. } => {
+                        id == 61 && country == OWNER
+                    }
+                    _ => false,
+                };
+                let sent = d.events.iter().filter(relevant).collect::<Vec<_>>();
+                let wanted = events.iter().filter(relevant).collect::<Vec<_>>();
+                if !mine {
+                    a.leaked_events += sent.len();
+                }
+                if !sent.is_empty() || !wanted.is_empty() {
+                    a.check(
+                        if id == 61 { "event61" } else { "event62" },
+                        if mine {
+                            sent == wanted
+                        } else {
+                            sent.is_empty()
+                        },
+                        !mine,
+                    );
+                }
+            }
+            {
+                let applied = shadow.apply_authoritative_patch(post, &d).is_ok();
+                a.check("apply", applied, false);
+                a.check(
+                    "shadow",
+                    state(&shadow)? == if mine { after } else { &empty },
+                    !mine,
+                );
+            }
+            for policy in [LedgerPolicy::Standard, LedgerPolicy::Limited] {
+                let q = |req| pre.execute_query(&target, &sight, policy, date, &req);
+                let view = q(QueryRequest::Parliament);
+                let seat = q(QueryRequest::ParliamentSeatQuote { province });
+                match view {
+                    QueryResponse::Parliament(v) => {
+                        a.check(
+                            "actor",
+                            Some(v.country.as_str()) == actor
+                                && v.read_only == observer
+                                && v.can_submit != observer,
+                            !submit,
+                        );
+                        if mine {
+                            a.check(
+                                "seats",
+                                v.seats == before.seats.iter().copied().collect::<Vec<_>>(),
+                                false,
+                            );
+                        } else {
+                            a.check(
+                                "foreign",
+                                v.seats.is_empty()
+                                    && v.issue_quotes.is_empty()
+                                    && v.debate.is_none(),
+                                true,
+                            );
+                        }
+                        for x in v.issue_quotes {
+                            a.check(
+                                "issue",
+                                x.can_submit == (submit && x.preview.is_some())
+                                    && x.expected.is_some() == x.can_submit,
+                                !submit,
+                            );
+                        }
+                        if let Some(debate) = v.debate {
+                            for x in debate.bribes.values() {
+                                a.check(
+                                    "bribe",
+                                    x.can_submit == (submit && x.preview.is_some())
+                                        && x.expected.is_some() == x.can_submit,
+                                    !submit,
+                                );
+                            }
+                        }
+                    }
+                    QueryResponse::Error(_) => a.check("no_focus", actor.is_none(), false),
+                    _ => a.check("wrong query", false, true),
+                }
+                match seat {
+                    QueryResponse::ParliamentSeatQuote(v) => a.check(
+                        "quote",
+                        Some(v.country.as_str()) == actor
+                            && v.read_only == observer
+                            && v.can_submit == (submit && v.error_code.is_none())
+                            && v.expected.is_some() == v.can_submit,
+                        !submit,
+                    ),
+                    QueryResponse::Error(_) => a.check("no_focus_seat", actor.is_none(), false),
+                    _ => a.check("wrong quote", false, true),
+                }
+            }
+        }
+        if !before.seats.contains(&province) && after.seats.contains(&province) {
+            use augustus_core::{ModifierKey as K, debug::protocol::SessionRead};
+            let sim = Simulation::new(date);
+            for k in [
+                K::LocalTaxModifier,
+                K::LocalManpowerModifier,
+                K::LocalSailorsModifier,
+                K::LocalProductionEfficiency,
+            ] {
+                let get = |world: &World, player: &str| {
+                    SessionRead {
+                        world,
+                        simulation: &sim,
+                        player: Some(player),
+                        events: None,
+                        status: Value::Null,
+                        country_name: &str::to_owned,
+                        province_name: &|id| id.to_string(),
+                    }
+                    .query(
+                        "modifiers",
+                        &[
+                            ("key".into(), json!(k)),
+                            ("province_id".into(), json!(province)),
+                        ]
+                        .into_iter()
+                        .collect(),
+                    )
+                    .map_err(|_| "parliament modifier query failed")
+                };
+                a.check(
+                    "own_mod",
+                    get(post, OWNER)?.to_string().contains("parliament_seat"),
+                    false,
+                );
+                a.check(
+                    "other_mod",
+                    get(post, PEER)? == get(pre, PEER)?
+                        && !get(post, PEER)?.to_string().contains("parliament_seat"),
+                    true,
+                );
+            }
+        }
+        Ok(())
+    }
+    // 单独编码私行与事件，避免把携带它们的整帧大小算作新增负载。
+    fn breakdown(
+        dict: &WireDictionary,
+        d: &augustus_core::sync::AuthoritativeDelta,
+        events: Vec<SyncEvent>,
+        bytes: usize,
+    ) -> Result<Value> {
+        let mut isolated = faith_empty_delta(d.target.clone(), d.date);
+        let mut row_bytes = 0;
+        let mut raw = 0;
+        let row = d.own.as_ref().and_then(|p| p.parliament.as_ref());
+        if let Some(state) = row {
+            let blank =
+                codec::expand(&codec::encode_delta(dict, &isolated)?, codec::MAX_FRAME)?.len();
+            isolated.own = Some(CountryOwnPatch {
+                parliament: Some(state.clone()),
+                ..Default::default()
+            });
+            let wire = codec::encode_delta(dict, &isolated)?;
+            row_bytes = wire.len();
+            raw = codec::expand(&wire, codec::MAX_FRAME)?.len() - blank;
+            isolated.own = None;
+        }
+        isolated.events = events;
+        let event_bytes = if isolated.events.is_empty() {
+            0
+        } else {
+            codec::encode_delta(dict, &isolated)?.len()
+        };
+        let mut frame = vec![];
+        Frame::StateDelta {
+            server_tick: 0,
+            clock: ClockState::default(),
+            data: vec![],
+        }
+        .write(&mut frame)?;
+        Ok(json!({
+            "date": d.date,
+            "payload_bytes": bytes,
+            "frame_bytes": frame.len()+bytes,
+            "row": row,
+            "row_delta_bytes": row_bytes,
+            "row_raw_diff_bytes": raw,
+            "event_delta_bytes": event_bytes,
+            "events": isolated.events,
+        }))
+    }
+
+    impl Run {
+        fn report(
+            &mut self,
+            o: &Opening,
+            packets: Vec<capture::Packet>,
+            total: u64,
+            days: u32,
+        ) -> Result<Value> {
+            let mut daily = BTreeMap::new();
+            let mut bases = vec![];
+            let mut observed = vec![];
+            let mut data = vec![];
+            let mut grants = 0;
+            let mut lost = 0;
+            let mut started = 0;
+            let mut paid = 0;
+            let mut passed = 0;
+            let mut max = 0;
+            let dict = WireDictionary::new(&o.world)?;
+            let mut merged: Option<CoalescedDelta> = None;
+            let mut history = vec![];
+            let mut reset = false;
+            for packet in packets {
+                let d = packet.delta;
+                let r = d.own.as_ref().and_then(|p| p.parliament.as_ref());
+                if packet.base.is_some() {
+                    bases.push(packet.bytes);
+                    history.clear();
+                    let mut baseline = faith_empty_delta(d.target.clone(), d.date);
+                    baseline.own = d.own.clone();
+                    merged = Some(CoalescedDelta {
+                        clock: ClockState::default(),
+                        server_tick: 0,
+                        delta: baseline,
+                    });
+                    self.checks.check("full_row", r.is_some(), false);
+                    continue;
+                }
+                if d.date == o.scenario.date {
+                    continue;
+                }
+                max = max.max(packet.bytes);
+                *daily.entry(d.date).or_insert(0usize) += packet.bytes;
+                if let Some(state) = r {
+                    observed.push(state.clone());
+                }
+                let mut events = vec![];
+                for event in &d.events {
+                    let actor = match &event.kind {
+                        EventKind::ParliamentSeatChanged {
+                            country,
+                            seated,
+                            reason,
+                            ..
+                        } => {
+                            if *reason == SeatChangeReason::Manual && *seated {
+                                grants += 1;
+                            }
+                            if !seated {
+                                lost += 1;
+                            }
+                            country
+                        }
+                        EventKind::ParliamentDebateChanged {
+                            country, reason, ..
+                        } => {
+                            match reason {
+                                DebateChangeReason::Started => started += 1,
+                                DebateChangeReason::Conceded => paid += 1,
+                                DebateChangeReason::Passed => passed += 1,
+                                _ => {}
+                            }
+                            country
+                        }
+                        _ => continue,
+                    };
+                    self.checks.check("wire_event_actor", actor == OWNER, true);
+                    events.push(event.clone());
+                }
+                if r.is_none() && events.is_empty() {
+                    continue;
+                }
+                data.push(breakdown(&dict, &d, events, packet.bytes)?);
+                // 只在同一授权流里合批。重同步后从新的完整私行起算。
+                if !reset {
+                    history.extend(d.events.iter().cloned());
+                    if let Some(m) = &mut merged {
+                        m.merge(d.clone());
+                        if r.is_some_and(|s| {
+                            s.seats.is_empty() && s.revision > 0 && s.phase == ParliamentPhase::Idle
+                        }) {
+                            reset = true;
+                            let decoded =
+                                codec::decode_delta(&dict, &codec::encode_delta(&dict, &m.delta)?)?;
+                            self.checks.check(
+                                "merged_clear",
+                                decoded.own.as_ref().and_then(|p| p.parliament.as_ref()) == r,
+                                false,
+                            );
+                            self.checks
+                                .check("merged_order", decoded.events == history, false);
+                        }
+                    } else {
+                        merged = Some(CoalescedDelta {
+                            clock: ClockState::default(),
+                            server_tick: 1,
+                            delta: d.clone(),
+                        });
+                    }
+                }
+            }
+            let mut ordinary = vec![];
+            let mut monthly = vec![];
+            for (date, bytes) in daily {
+                if date.day() == 1 {
+                    monthly.push(bytes)
+                } else {
+                    ordinary.push(bytes)
+                }
+            }
+            if ordinary.is_empty() || monthly.is_empty() {
+                return Err("missing parliament daily traffic".into());
+            }
+            let mean = ordinary.iter().sum::<usize>() as f64 / ordinary.len() as f64;
+            let peak = monthly.iter().copied().max().unwrap_or_default();
+            let mbps = total as f64 * 8. * 8. * 15. / f64::from(days) / 1e6;
+            for row in &self.expected {
+                self.checks
+                    .check("expected_row", observed.contains(row), false);
+            }
+            let complete = grants > 0
+                && lost > 0
+                && started > 0
+                && paid > 0
+                && passed > 0
+                && reset
+                && observed
+                    .iter()
+                    .any(|r| matches!(r.phase, ParliamentPhase::Debating { .. }))
+                && observed
+                    .iter()
+                    .any(|r| matches!(r.phase, ParliamentPhase::Enacted { .. }));
+            let coverage = days == 365
+                || ["issue", "bribe", "quote", "other_mod", "event61", "event62"]
+                    .iter()
+                    .all(|k| self.checks.items.contains_key(k));
+            let pass = self.checks.leaked_events == 0
+                && complete
+                && coverage
+                && self.checks.failures.is_empty()
+                && self.checks.leaks == 0
+                && ordinary.len() + monthly.len() == days as usize
+                && bases.len() == 2
+                && bases.iter().all(|b| *b > 0 && *b <= 250000)
+                && mean <= 2500.
+                && peak <= 15000
+                && (days != 365 || mbps < 1.5)
+                && !self.queries.is_empty()
+                && self.queries.iter().all(|b| *b > 0 && *b <= 65536);
+            Ok(json!({
+                "pass": pass,
+                "checks": self.checks.checks,
+                "items": self.checks.items,
+                "leaks": self.checks.leaks,
+                "leaked_events": self.checks.leaked_events,
+                "failures": self.checks.failures,
+                "days": days,
+                "country": OWNER,
+                "peer": PEER,
+                "baselines": bases,
+                "ordinary_days": ordinary.len(),
+                "ordinary_mean_bytes": mean,
+                "month_bytes": monthly,
+                "month_max_bytes": peak,
+                "delta_max_bytes": max,
+                "wire_bytes": total,
+                "queries": self.queries,
+                "manual_seats": grants,
+                "removed_seats": lost,
+                "started": started,
+                "conceded": paid,
+                "passed": passed,
+                "cleared": reset,
+                "packets": data,
+                "eight_clients_mbps": (days == 365).then_some(mbps),
+            }))
+        }
+    }
 }

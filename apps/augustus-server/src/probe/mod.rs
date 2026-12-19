@@ -59,6 +59,7 @@ pub fn run(opts: Options) -> Result<()> {
         if opts.case != Case::All && opts.case != case {
             continue;
         }
+        let start = Instant::now();
         let result = match case {
             Case::V1 => flow(&opening),
             Case::V2 => audit::privacy(&opening, &game_dir),
@@ -68,6 +69,11 @@ pub fn run(opts: Options) -> Result<()> {
         };
         let report = result.unwrap_or_else(|e| json!({"pass":false,"error":e.to_string()}));
         failed |= report["pass"] != true;
+        eprintln!(
+            "{key} pass={} elapsed={:.3}s",
+            report["pass"],
+            start.elapsed().as_secs_f64()
+        );
         println!(
             "{}",
             json!({"case":key,"date":opening.scenario.date,"result":report})
@@ -290,38 +296,55 @@ fn timed(o: &Opening, slow: bool) -> Result<(f64, f64, usize)> {
     let worker = s.other.take().map(|mut c| {
         thread::spawn(move || {
             let mut packets = 0;
+            let mut baselines = 0;
             let started = Instant::now();
             let deadline = started + Duration::from_secs(60);
             while c.date != Some(end) {
                 thread::sleep(Duration::from_millis(250));
                 let p = poll(&mut c).map_err(|e| e.to_string())?;
-                if p.baselines != 0 || Instant::now() > deadline {
+                baselines += p.baselines;
+                packets += p.deltas;
+                if baselines != 0 || Instant::now() > deadline {
                     return Err(format!(
-                        "slow client resync or timeout ({}ms, baselines={})",
+                        "slow client resync or timeout ({}ms, baselines={}, packets={}, date={:?})",
                         started.elapsed().as_millis(),
-                        p.baselines
+                        baselines,
+                        packets,
+                        c.date
                     ));
                 }
-                packets += p.deltas;
             }
-            Ok((c, packets))
+            Ok((c, packets, baselines, started.elapsed()))
         })
     });
     let start = Instant::now();
     s.next = start;
+    let mut months = vec![];
     for _ in 0..180 {
+        let tick = Instant::now();
         s.day()?;
+        if s.date().day() == 1 {
+            months.push((s.date(), tick.elapsed().as_millis()));
+        }
     }
     let host = start.elapsed().as_secs_f64();
     s.sync()?;
     let fast = start.elapsed().as_secs_f64();
+    eprintln!(
+        "v1 slow={slow} host={host:.3}s fast={fast:.3}s month_ms={}",
+        json!(months)
+    );
     let mut packets = 0;
     if let Some(w) = worker {
         while !w.is_finished() {
             s.room.poll()?;
             thread::sleep(Duration::from_millis(1));
         }
-        let (client, count) = w.join().map_err(|_| "slow client panic")??;
+        let (client, count, baselines, elapsed) = w.join().map_err(|_| "slow client panic")??;
+        eprintln!(
+            "v1 slow packets={count} baselines={baselines} elapsed={:.3}s",
+            elapsed.as_secs_f64()
+        );
         packets = count;
         verify(&s.room, &client, &o.world, "ENG")?;
     }
@@ -425,6 +448,55 @@ fn resume(o: &Opening) -> Result<Value> {
 }
 
 fn bandwidth(o: &Opening, game_dir: &std::path::Path) -> Result<Value> {
+    // 五个年度房间独立计时，全部退出后才开始恢复测试。
+    type Measure = fn(&Opening, &std::path::Path) -> Result<Value>;
+    let cases: [(&str, Measure); 5] = [
+        ("base", |opening, _| base_bandwidth(opening)),
+        ("mechanics", audit::mechanics_bandwidth),
+        ("faith", audit::faith_bandwidth),
+        ("policies", audit::policies_bandwidth),
+        ("parliament", |opening, dir| {
+            audit::parliament::measure(opening, dir, false)
+        }),
+    ];
+    thread::scope(|scope| {
+        let mut jobs = Vec::new();
+        for (name, measure) in cases {
+            let job = thread::Builder::new()
+                .name(name.into())
+                .spawn_scoped(scope, move || {
+                    let started = Instant::now();
+                    let report = measure(o, game_dir)
+                        .unwrap_or_else(|e| json!({"pass":false, "error":e.to_string()}));
+                    eprintln!(
+                        "v3 {name} pass={} elapsed={:.3}s",
+                        report["pass"],
+                        started.elapsed().as_secs_f64()
+                    );
+                    report
+                });
+            jobs.push((name, job));
+        }
+        let mut result = json!({});
+        let mut passed = true;
+        for (name, job) in jobs {
+            let report = job
+                .map_err(|e| e.to_string())
+                .and_then(|handle| handle.join().map_err(|_| format!("{name} worker panicked")))
+                .unwrap_or_else(|error| json!({"pass":false,"error":error}));
+            passed &= report["pass"] == true;
+            if name == "base" {
+                result = report;
+            } else {
+                result[name] = report;
+            }
+        }
+        result["pass"] = json!(passed);
+        Ok(result)
+    })
+}
+
+fn base_bandwidth(o: &Opening) -> Result<Value> {
     let mut s = Session::new(o, None, true, false)?;
     // Keep the FRA stream connected while handing its simulation to the AI.
     let id = s.fast.peer.ok_or("missing FRA")?;
@@ -466,25 +538,16 @@ fn bandwidth(o: &Opening, game_dir: &std::path::Path) -> Result<Value> {
     let avg = ordinary.iter().sum::<usize>() as f64 / ordinary.len() as f64;
     let max = month.iter().copied().max().ok_or("no monthly packets")?;
     let mbps = total as f64 * 8.0 * 8.0 * 15.0 / 365.0 / 1e6;
-    let mechanics = audit::mechanics_bandwidth(o, game_dir)?;
-    let faith = audit::faith_bandwidth(o, game_dir)?;
-    let policies = audit::policies_bandwidth(o, game_dir)?;
     let pass = baselines == 2
         && ordinary.len() + month.len() == 365
         && avg <= 2500.0
         && max <= 15000
         && hot <= 250000
-        && mbps < 1.5
-        && mechanics["pass"] == true
-        && faith["pass"] == true
-        && policies["pass"] == true;
+        && mbps < 1.5;
     Ok(json!({
         "pass":pass, "days":365, "ordinary_days":ordinary.len(),
         "ordinary_mean_bytes":avg, "month_bytes":month, "month_max_bytes":max,
         "hot_bytes":hot, "wire_bytes":total, "eight_clients_mbps":mbps,
-        "mechanics": mechanics,
-        "faith": faith,
-        "policies": policies,
         "b_reference": {
             "ordinary_mean_bytes": 309.43,
             "month_max_bytes": 9316,
