@@ -1337,10 +1337,17 @@ impl AugustusSession {
                 BridgeCommandError::NotStarted,
             );
         };
-        let parsed = parse_player_command(&kind, &country, |name| args.get(name).map(dispatch_arg));
-        let command = match parsed {
-            Ok(command) => command,
-            Err(error) => return player_bridge_failure(&kind, self.world.as_ref(), error),
+        let command = if kind == "assign_parliament_seat" {
+            let Some(command) = parliament::assignment(self, &args) else {
+                let code = "parliament.stale_quote";
+                return command_response(false, code, &project(code, &[]), VarDictionary::new());
+            };
+            command
+        } else {
+            match parse_player_command(&kind, &country, |name| args.get(name).map(dispatch_arg)) {
+                Ok(command) => command,
+                Err(error) => return player_bridge_failure(&kind, self.world.as_ref(), error),
+            }
         };
         if self.room.is_some() {
             return self.network_orders(vec![command], false);
@@ -1922,6 +1929,15 @@ impl AugustusSession {
     #[func]
     fn get_parliament_overview(&self) -> VarDictionary {
         parliament::overview(self)
+    }
+
+    /// 本国或当前观察焦点的单省授席预览。只有可提交报价附带命令参数。
+    #[func]
+    fn get_parliament_seat_quote(&self, province: i64) -> VarDictionary {
+        u32::try_from(province)
+            .ok()
+            .and_then(|id| parliament::seat(self, id))
+            .unwrap_or_default()
     }
 
     /// 返回教廷控制者、教皇点数、枢机、互动与黄金诏书概况；联机时经 QueryCache 刷新。
