@@ -6154,17 +6154,17 @@ fn policy_declaration_audit(
             3,
         ),
         ("modifier_entries", counts.modifier_entries, 387),
-        ("mapped_modifiers", counts.mapped_modifiers, 210),
-        ("unmapped_modifiers", counts.unmapped_modifiers, 177),
+        ("mapped_modifiers", counts.mapped_modifiers, 211),
+        ("unmapped_modifiers", counts.unmapped_modifiers, 176),
         (
             "distinct_unmapped_modifier_keys",
             counts.distinct_unmapped_modifier_keys,
-            116,
+            115,
         ),
         (
             "missing_consumer_modifiers",
             counts.missing_consumer_modifiers,
-            177,
+            178,
         ),
         ("invalid_modifiers", counts.invalid_modifiers, 0),
         (
@@ -6419,6 +6419,24 @@ fn policy_declaration_audit(
             }),
         );
     }
+    let press = rules
+        .definition("the_licensing_of_the_press_act")
+        .ok_or("missing real the_licensing_of_the_press_act policy")?;
+    let merit = press
+        .modifiers
+        .iter()
+        .find(|m| m.key == "meritocracy")
+        .ok_or("missing real press act meritocracy modifier")?;
+    if press.class != PolicyClass::MissingIdeaGroup
+        || press.support.status != PolicySupportStatus::Blocked
+        || press.is_executable()
+        || merit.target != Some(ModifierKey::YearlyMeritocracy)
+        || merit.value != Some(ModifierValue::Flat(Money::new(5, 1)))
+        || merit.state != PolicyModifierState::MissingConsumer
+        || merit.consumer().is_some()
+    {
+        return Err(format!("real press act support mismatch: {press:?}").into());
+    }
     let mandatory = rules
         .definition("mandatory_service")
         .ok_or("missing real mandatory_service policy")?;
@@ -6541,6 +6559,13 @@ fn policy_declaration_audit(
         "prototype_count": POLICY_PROTOTYPES.len(),
         "first_batch_total": classes.adm.p + classes.dip.p + classes.mil.p,
         "missing_hook_ids": missing_hooks,
+        "the_licensing_of_the_press_act": {
+            "class": press.class,
+            "status": press.support.status,
+            "executable": press.is_executable(),
+            "modifier": merit,
+            "consumer": merit.consumer(),
+        },
         "mandatory_service": {
             "power": mandatory.power,
             "class": mandatory.class,

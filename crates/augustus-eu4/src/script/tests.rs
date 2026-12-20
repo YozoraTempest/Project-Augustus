@@ -12694,9 +12694,9 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         assert!(!def.effect_declared && !def.removed_effect_declared);
     }
     assert_eq!(report.counts.modifier_entries, 387);
-    assert_eq!(report.counts.mapped_modifiers, 210);
-    assert_eq!(report.counts.unmapped_modifiers, 177);
-    assert_eq!(report.counts.distinct_unmapped_modifier_keys, 116);
+    assert_eq!(report.counts.mapped_modifiers, 211);
+    assert_eq!(report.counts.unmapped_modifiers, 176);
+    assert_eq!(report.counts.distinct_unmapped_modifier_keys, 115);
     assert_eq!(report.counts.has_idea_group_references, 406);
     assert_eq!(report.counts.full_idea_group_references, 406);
     assert_eq!(report.counts.unresolved_gate_references, 812);
@@ -12716,8 +12716,8 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         .filter(|modifier| modifier.state == PolicyModifierState::UnmappedKey)
         .map(|modifier| modifier.key.as_str())
         .collect();
-    assert_eq!(unmapped_occurrences, 177);
-    assert_eq!(unmapped_keys.len(), 116);
+    assert_eq!(unmapped_occurrences, 176);
+    assert_eq!(unmapped_keys.len(), 115);
     let first_batch_modifiers: BTreeSet<ModifierKey> = rules
         .definitions
         .values()
@@ -13023,7 +13023,41 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         .filter(|modifier| modifier.state == PolicyModifierState::Consumed)
         .count();
     assert_eq!(consumed_occurrences, 33);
-    assert_eq!(report.counts.missing_consumer_modifiers, 177);
+    assert_eq!(report.counts.missing_consumer_modifiers, 178);
+    let press = rules.definition("the_licensing_of_the_press_act").unwrap();
+    assert_eq!(press.class, PolicyClass::MissingIdeaGroup);
+    assert_eq!(press.support.status, PolicySupportStatus::Blocked);
+    assert!(!press.is_executable());
+    assert!(press.support.has_gap(
+        PolicySupportGapCode::MissingReference,
+        Some("aristocracy_ideas")
+    ));
+    let merit = press
+        .modifiers
+        .iter()
+        .find(|m| m.key == "meritocracy")
+        .unwrap();
+    assert_eq!(merit.target, Some(ModifierKey::YearlyMeritocracy));
+    assert_eq!(
+        merit.value,
+        Some(ModifierValue::Flat(augustus_core::Money::new(5, 1)))
+    );
+    assert_eq!(merit.state, PolicyModifierState::MissingConsumer);
+    assert_eq!(merit.consumer(), None);
+    assert!(
+        press
+            .support
+            .has_gap(PolicySupportGapCode::MissingConsumer, Some("meritocracy"))
+    );
+    assert!(!press.support.has_gap(
+        PolicySupportGapCode::UnsupportedModifier,
+        Some("meritocracy")
+    ));
+    assert!(
+        press
+            .support
+            .has_gap(PolicySupportGapCode::UnsupportedModifier, Some("devotion"))
+    );
     let dissolved = rules.definition("the_dissolution_act").unwrap();
     assert_eq!(
         dissolved
