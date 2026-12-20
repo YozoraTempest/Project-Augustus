@@ -28,10 +28,7 @@ impl World {
             match clause {
                 Clause::Potential(TriggerExpr::And(terms))
                 | Clause::Trigger(TriggerExpr::And(terms))
-                    if terms.is_empty() =>
-                {
-                    ()
-                }
+                    if terms.is_empty() => {}
                 Clause::Effect(body) | Clause::RemovedEffect(body) if body.is_empty() => (),
                 Clause::Modifier {
                     scope: CelestialScope::Country,
@@ -53,7 +50,7 @@ impl World {
 
     pub fn active_celestial_decree(&self) -> Option<&ActiveCelestialDecree> {
         match &self.celestial.seat {
-            CelestialSeat::Held { decree, .. } => decree.as_ref(),
+            CelestialSeat::Held { decree, .. } => decree.as_deref(),
             _ => None,
         }
     }
@@ -132,11 +129,11 @@ impl World {
         let CelestialSeat::Held { decree, .. } = &mut self.celestial.seat else {
             unreachable!("quoted emperor")
         };
-        *decree = Some(ActiveCelestialDecree {
+        *decree = Some(Box::new(ActiveCelestialDecree {
             decree_id: quote.decree_id,
             issued_on: date,
             expires_on: quote.expires_on,
-        });
+        }));
         self.change_log.country(
             D::CELESTIAL | D::MODIFIERS | D::ESTATES | D::INSTITUTIONS | D::SCRIPT,
             tag,

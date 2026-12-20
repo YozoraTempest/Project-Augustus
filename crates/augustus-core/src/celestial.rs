@@ -140,7 +140,7 @@ pub enum CelestialSeat {
         holder: String,
         mandate: CelestialAccount,
         #[serde(default)]
-        decree: Option<ActiveCelestialDecree>,
+        decree: Option<Box<ActiveCelestialDecree>>,
     },
     Dismantled,
 }
