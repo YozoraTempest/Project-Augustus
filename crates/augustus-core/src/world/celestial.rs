@@ -84,6 +84,13 @@ impl World {
     }
 
     pub fn meritocracy(&self, tag: &str) -> Option<Money> {
+        // 影子世界只有本席或只读焦点收到的显式行可读，缺行不代表零余额。
+        if let Some(target) = &self.shadow_target {
+            if target.own() != Some(tag) {
+                return None;
+            }
+            return self.celestial.meritocracy.get(tag).map(|a| a.balance);
+        }
         self.uses_meritocracy(tag).then(|| {
             self.celestial
                 .meritocracy
