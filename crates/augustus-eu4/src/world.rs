@@ -3,6 +3,7 @@
 //! 将 EU4 的国家定义、地理分类和省份历史组合为固定日期的开局。
 
 mod buildings;
+mod celestial_history;
 mod colonial_goods;
 mod colonies;
 mod combat;
@@ -623,6 +624,13 @@ impl OpeningWorld {
             catalog.policy_report = policy_report;
         }
         if !scripts {
+            crate::script::celestial::compile(
+                stack,
+                &macros,
+                defines,
+                &mut script_diagnostics,
+                &mut catalog,
+            );
             crate::script::parliament::compile(
                 stack,
                 &macros,
@@ -673,6 +681,13 @@ impl OpeningWorld {
             .filter_map(|p| p.owner.clone())
             .filter(|tag| countries.states.contains_key(tag))
             .collect();
+        catalog.celestial_report.opening = celestial_history::opening(
+            &content,
+            opening_date,
+            catalog.celestial_rules.enabled,
+            |tag| countries.states.contains_key(tag),
+            &landed,
+        )?;
         let mut emperor_history = BTreeMap::new();
         let mut hre = hre_history::opening(
             &content,

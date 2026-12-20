@@ -46,6 +46,7 @@ pub use naval::{
     Fleet, FleetMission, NavalError, NavalRules, ShipCondition, ShipDefinition, ShipKind,
     ShipOrder, ShipQuote, TransportLoad, Voyage,
 };
+mod celestial;
 mod organization;
 mod parliament;
 mod peace;
@@ -103,6 +104,7 @@ pub use country::{
 
 pub use augustus_engine::rng::RandomStream;
 pub use augustus_engine::time::{GameClock, GameDate, GameSpeed};
+pub use celestial::*;
 pub use command::{
     Command, CommandError, CommandOutcome, FervorExpectation, InteractionExpectation,
     InteractionPaymentExpectation,
