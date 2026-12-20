@@ -8546,3 +8546,305 @@ fn mandate_declaration_and_treaty_require_control_even_when_paused_or_focused() 
     assert_eq!(quote.target, "FRA");
     assert!(!quote.quote.white_peace);
 }
+
+#[test]
+fn tcp_resume_restores_private_court_and_inbox_only_to_the_controlling_seat() {
+    use augustus_core::lockstep::Proposal;
+    use augustus_net::{
+        lobby::Status,
+        v4::{ShadowClient, client::Poll, wire::CommandResult},
+    };
+
+    fn connect(room: &mut AuthorityRoom, world: &World) -> ShadowClient {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        room.attach(V4Link::new(listener.accept().unwrap().0, true).unwrap());
+        ShadowClient::new(world.clone(), V4Link::new(stream, false).unwrap()).unwrap()
+    }
+
+    #[track_caller]
+    fn wait(
+        room: &mut AuthorityRoom,
+        client: &mut ShadowClient,
+        mut done: impl FnMut(&AuthorityRoom, &ShadowClient, &Poll) -> bool,
+    ) -> Poll {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            room.poll().unwrap();
+            let update = client.poll().unwrap();
+            assert!(!update.disconnected && update.rejected.is_empty());
+            if done(room, client, &update) {
+                return update;
+            }
+            assert!(Instant::now() < deadline, "missing TCP update");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn query(
+        room: &mut AuthorityRoom,
+        client: &mut ShadowClient,
+        id: u64,
+        request: QueryRequest,
+    ) -> QueryResponse {
+        client
+            .send_query(id, serde_json::to_vec(&request).unwrap())
+            .unwrap();
+        let update = wait(room, client, |_, _, p| !p.query_replies.is_empty());
+        let reply = update.query_replies.into_iter().next().unwrap();
+        assert_eq!(reply.request_id, id);
+        assert_eq!(reply.world_revision, room.tick());
+        serde_json::from_slice(&reply.payload).unwrap()
+    }
+
+    fn denied(room: &mut AuthorityRoom, client: &mut ShadowClient, id: u64) {
+        assert_eq!(client.monthly_power, None);
+        for (i, request) in [
+            (id, QueryRequest::Advisors),
+            (id + 1, QueryRequest::TributaryInbox),
+        ] {
+            assert_eq!(
+                query(room, client, i, request),
+                QueryResponse::Error(QueryError::NoCountry)
+            );
+        }
+    }
+
+    let opening = celestial_with(&[
+        (
+            "common/static_modifiers/zz_court.txt",
+            "base_values = { advisor_pool = 1 diplomats = 2 }",
+        ),
+        (
+            "common/defines/tribute.lua",
+            "NDefines.NDiplomacy.DIPLOMAT_COOLDOWN_TIME = 3",
+        ),
+        (
+            "common/subject_types/special.txt",
+            "tributary_state = { can_send_tribute = yes is_voluntary = yes is_potential_overlord = { always = yes } }",
+        ),
+        (
+            "common/diplomatic_actions/court.txt",
+            "ask_for_tributary_state_action = { condition = { potential = { always = yes } allow = { always = yes } } }",
+        ),
+    ]);
+    let date = opening.start_date();
+    let mut world = opening.state().clone().with_visibility_map(
+        [],
+        [("ENG".into(), vec![1, 2, 3]), ("FRA".into(), vec![4, 5, 6])].into(),
+    );
+    world.take_loan("ENG", date).unwrap();
+    let initial = world.monthly_monarch_power("ENG").unwrap();
+    let mut first = scenario(&opening, "MINI_OPENING");
+    first.content = content_fingerprint(&world).unwrap();
+    let lobby = Lobby::new(first, Capacity::default(), "Host".into(), "Mini".into()).unwrap();
+    let mut room = AuthorityRoom::new(lobby, &world, None, Default::default()).unwrap();
+    for action in [Action::SelectCountry("FRA".into()), Action::Ready(true)] {
+        room.local(Message::LobbyAction {
+            rev: room.lobby.state.rev,
+            action,
+        })
+        .unwrap();
+    }
+    let join = |r: &mut AuthorityRoom, role: Role, name: &str| {
+        let mut c = connect(r, &world);
+        c.hello(Hello {
+            versions: Default::default(),
+            nickname: name.into(),
+            role,
+            password: None,
+            admin_password: None,
+            content: r.lobby.state.scenario.content.clone(),
+        })
+        .unwrap();
+        wait(r, &mut c, |_, _, p| p.room_changed);
+        c.loaded(world.clone()).unwrap();
+        wait(r, &mut c, |_, _, p| p.room_changed);
+        if role == Role::Human {
+            c.action(Action::SelectCountry("ENG".into())).unwrap();
+            wait(r, &mut c, |_, _, p| p.room_changed);
+        }
+        c.action(Action::Ready(true)).unwrap();
+        wait(r, &mut c, |_, _, p| p.room_changed);
+        c
+    };
+    let mut player = join(&mut room, Role::Human, "Guest");
+    let mut watcher = join(&mut room, Role::Observer, "Watcher");
+    let peer = player.peer.unwrap();
+    let seat = room.lobby.state.members[&peer].seat.unwrap();
+    room.start().unwrap();
+    let (generation, sequence) = std::iter::from_fn(|| room.pop_local())
+        .find_map(|event| {
+            if let LocalUpdate::Message(m) = event
+                && let Message::Launch {
+                    generation,
+                    sequence,
+                } = *m
+            {
+                Some((generation, sequence))
+            } else {
+                None
+            }
+        })
+        .expect("missing host launch");
+    wait(&mut room, &mut player, |_, _, p| p.baselines > 0);
+    assert_eq!(player.monthly_power, Some(initial));
+    wait(&mut room, &mut watcher, |_, _, p| p.baselines > 0);
+    watcher
+        .send_control(Control::ObserveCountry(Some("ENG".into())))
+        .unwrap();
+    wait(&mut room, &mut watcher, |_, _, p| p.baselines > 0);
+    assert!(
+        matches!(&watcher.target, Some(SeatSyncTarget::Observer {focus: Some(tag)}) if tag == "ENG")
+    );
+
+    room.local(Message::Control(Control::Pause(true))).unwrap();
+    let QueryResponse::Advisors(rows) = query(&mut room, &mut player, 1, QueryRequest::Advisors)
+    else {
+        panic!("missing quote")
+    };
+    let own = rows.into_iter().next().unwrap();
+    assert!(own.can_hire && own.country == "ENG");
+    let hire_seq = player
+        .send_command(Command::HireAdvisor {
+            country: "ENG".into(),
+            expected: own,
+        })
+        .unwrap();
+    let QueryResponse::Advisors(rows) = query(&mut room, &mut player, 2, QueryRequest::Advisors)
+    else {
+        panic!("missing staff")
+    };
+    let active = rows.into_iter().next().unwrap();
+    assert!(active.employed && active.monthly > Money::ZERO);
+    let net = room.world().monthly_monarch_power("ENG").unwrap();
+    assert_ne!(net, initial);
+    room.local(Message::SubmitCommand(Proposal {
+        generation,
+        sequence: sequence + 1,
+        seat: room.lobby.state.members[&HOST].seat.unwrap(),
+        command: Command::AskForTributary {
+            actor: "FRA".into(),
+            target: "ENG".into(),
+        },
+    }))
+    .unwrap();
+    let [offer] = room.world().diplomacy().tributary_offers() else {
+        panic!("expected one pending request")
+    };
+    let offer = offer.clone();
+    assert_eq!(
+        (offer.actor.as_str(), offer.target.as_str()),
+        ("FRA", "ENG")
+    );
+    assert!(
+        matches!(room.query_local(&QueryRequest::TributaryInbox), Some(QueryResponse::TributaryInbox(rows)) if rows.is_empty())
+    );
+
+    wait(&mut room, &mut player, |r, c, _| c.server_tick == r.tick());
+    assert_eq!(player.monthly_power, Some(net));
+    // 新连接从原始开局恢复，不能借用已雇人的旧影子。
+    let token = player.token.take().unwrap();
+    let last_event = player.last_event_seq;
+    player.finish();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while room.lobby.state.members[&peer].status != Status::Lost {
+        room.poll().unwrap();
+        assert!(Instant::now() < deadline, "missing disconnect");
+        thread::sleep(Duration::from_millis(1));
+    }
+    let mut guest = connect(&mut room, &world);
+    guest.resume(token, last_event).unwrap();
+    let synced = |r: &AuthorityRoom, c: &ShadowClient, status| {
+        c.server_tick == r.tick()
+            && c.state
+                .as_ref()
+                .is_some_and(|s| s.lobby.members[&peer].status == status)
+    };
+    let mut bases = 0;
+    wait(&mut room, &mut guest, |r, c, p| {
+        bases += p.baselines;
+        bases > 0 && synced(r, c, Status::Connected)
+    });
+    assert_eq!(bases, 1);
+    assert_eq!(guest.peer, Some(peer));
+    let member = &guest.state.as_ref().unwrap().lobby.members[&peer];
+    assert_eq!(member.seat, Some(seat));
+    assert_eq!(member.country.as_deref(), Some("ENG"));
+    assert!(guest.clock.paused && guest.date == Some(date));
+    let target = SeatSyncTarget::Country("ENG".into());
+    assert!(guest.target.as_ref() == Some(&target));
+    let shadow = guest.shadow().unwrap();
+    assert!(shadow.diplomacy().tributary_offers().is_empty());
+    assert_eq!(
+        shadow.execute_query(
+            &target,
+            &[],
+            LedgerPolicy::Standard,
+            date,
+            &QueryRequest::Advisors
+        ),
+        QueryResponse::Error(QueryError::NoCountry)
+    );
+    let authorized = |r: &mut AuthorityRoom, c: &mut ShadowClient, id| {
+        assert_eq!(c.monthly_power, Some(net));
+        assert_eq!(
+            c.authoritative_budget.as_ref().unwrap().advisor_salaries,
+            active.monthly
+        );
+        assert_eq!(
+            query(r, c, id, QueryRequest::Advisors),
+            QueryResponse::Advisors(vec![active.clone()])
+        );
+        assert!(matches!(query(r, c, id + 1, QueryRequest::TributaryInbox),
+                QueryResponse::TributaryInbox(rows) if rows.len() == 1 && rows[0].offer == offer));
+    };
+    authorized(&mut room, &mut guest, 3);
+    wait(&mut room, &mut watcher, |r, c, _| c.server_tick == r.tick());
+    denied(&mut room, &mut watcher, 1);
+    let dismiss = Command::DismissAdvisor {
+        country: "ENG".into(),
+        expected: active.clone(),
+    };
+    room.local(Message::Control(Control::TakeOver(peer)))
+        .unwrap();
+    wait(&mut room, &mut guest, |r, c, _| synced(r, c, Status::Ai));
+    denied(&mut room, &mut guest, 5);
+    assert!(guest.send_command(dismiss.clone()).is_err());
+    room.local(Message::Control(Control::Return(peer))).unwrap();
+    wait(&mut room, &mut guest, |r, c, _| {
+        synced(r, c, Status::Connected)
+    });
+    authorized(&mut room, &mut guest, 7);
+
+    let seq = guest.send_command(dismiss).unwrap();
+    assert_eq!(seq, hire_seq + 1);
+    let mut deltas = 0;
+    let update = wait(&mut room, &mut guest, |_, _, p| {
+        deltas += p.deltas;
+        !p.receipts.is_empty()
+    });
+    let receipt = &update.receipts[0];
+    assert_eq!((receipt.seat, receipt.sequence), (seat, seq));
+    assert!(matches!(&receipt.result, CommandResult::Applied(_)));
+    wait(&mut room, &mut guest, |r, c, p| {
+        deltas += p.deltas;
+        c.server_tick == r.tick()
+    });
+    assert!(deltas > 0);
+    assert_eq!(room.world().monthly_monarch_power("ENG"), Some(initial));
+    assert_eq!(guest.monthly_power, Some(initial));
+    assert_eq!(
+        guest
+            .authoritative_budget
+            .as_ref()
+            .unwrap()
+            .advisor_salaries,
+        Money::ZERO
+    );
+    assert!(
+        matches!(query(&mut room, &mut guest, 9, QueryRequest::Advisors),
+            QueryResponse::Advisors(rows) if rows.len() == 1 && !rows[0].employed && rows[0].id != active.id)
+    );
+    assert_eq!(guest.date, Some(date));
+}
