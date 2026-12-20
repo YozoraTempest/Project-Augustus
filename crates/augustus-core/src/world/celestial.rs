@@ -223,6 +223,11 @@ impl World {
         if matches!(state.seat, CelestialSeat::Disabled)
             == self.script_catalog.celestial_rules.enabled
             || (!self.script_catalog.celestial_rules.enabled && !state.meritocracy.is_empty())
+            || (self.script_state.global_flags.contains(DISMANTLED)
+                && matches!(
+                    state.seat,
+                    CelestialSeat::Held { .. } | CelestialSeat::Vacant
+                ))
             || matches!(&state.seat, CelestialSeat::Held { holder, mandate, decree }
                 if !self.landed_celestial_country(holder)
                     || !valid(mandate)

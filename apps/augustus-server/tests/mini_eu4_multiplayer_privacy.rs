@@ -557,11 +557,15 @@ fn celestial_opening() -> OpeningWorld {
         (
             "common/defines/mandate.lua",
             "NDefines.NDiplomacy.CELESTIAL_EMPIRE_DEFAULT_INFLUENCE = 57
-             NDefines.NDiplomacy.CELESTIAL_EMPIRE_MANDATE_PER_HUNDRED_TRIBUTARY_DEV = 12",
+             NDefines.NDiplomacy.CELESTIAL_EMPIRE_MANDATE_PER_HUNDRED_TRIBUTARY_DEV = 12
+             NDefines.NCountry.PS_STRENGTHEN_GOVERNMENT = 999
+             NDefines.NCountry.STRENGTHEN_GOVERNMENT_MERITOCRACY = 8",
         ),
         (
             "common/decrees/order.txt",
-            "fund_new_centers_of_education_decree = { cost = 12 duration = 40 modifier = { technology_cost = -0.01 } }",
+            "fund_new_centers_of_education_decree = { cost = 12 duration = 40 modifier = { technology_cost = -0.01 } }
+             human_partner = { potential = { FRA = { ai = no } } }
+             ai_partner = { potential = { FRA = { ai = yes } } }",
         ),
     ] {
         let path = overlay.path().join(file);
@@ -628,6 +632,13 @@ fn paused_ai_takeover_withdraws_decree_quotes_until_control_returns() {
     let opening = celestial_opening();
     let (mut room, client, peer) = room_for(&opening);
     room.start().unwrap();
+    let Message::Launch {
+        generation,
+        sequence,
+    } = receive(&mut room, &client)
+    else {
+        panic!("missing launch");
+    };
     let before = room_query(&mut room, &client, 1, QueryRequest::Celestial);
     let QueryResponse::Celestial(view) = &before else {
         panic!("missing controlled view")
@@ -636,12 +647,32 @@ fn paused_ai_takeover_withdraws_decree_quotes_until_control_returns() {
         .world()
         .quote_celestial_decree("ENG", id, opening.start_date())
         .unwrap();
-    assert_eq!(view.private.as_ref().unwrap().decrees[id], Ok(expected));
+    let private = view.private.as_ref().unwrap();
+    assert!(
+        private.decrees.contains_key("human_partner")
+            && !private.decrees.contains_key("ai_partner"),
+        "{:?}",
+        private.decrees
+    );
+    assert!(private.shortfall.is_none());
+    assert_eq!(private.decrees[id], Ok(expected.clone()));
+    let proposal = augustus_core::lockstep::Proposal {
+        generation,
+        sequence: sequence + 1,
+        seat: room.lobby.state.members[&peer].seat.unwrap(),
+        command: Command::EnactCelestialDecree {
+            country: "ENG".into(),
+            expected,
+        },
+    };
     assert!(
         matches!(room.query_local(&QueryRequest::Celestial), Some(QueryResponse::Celestial(v)) if v.private.is_none())
     );
     let geography = room_query(&mut room, &client, 2, QueryRequest::AgesOverview);
     room.local(Message::Control(Control::TakeOver(peer)))
+        .unwrap();
+    client
+        .send(Message::SubmitCommand(proposal.clone()))
         .unwrap();
     assert_eq!(
         room_query(&mut room, &client, 3, QueryRequest::Celestial),
@@ -657,6 +688,34 @@ fn paused_ai_takeover_withdraws_decree_quotes_until_control_returns() {
         room_query(&mut room, &client, 5, QueryRequest::Celestial),
         before
     );
+    client.send(Message::SubmitCommand(proposal)).unwrap();
+    let paid = room_query(&mut room, &client, 6, QueryRequest::Celestial);
+    let QueryResponse::Celestial(active) = &paid else {
+        panic!("missing decree")
+    };
+    let private = active.private.as_ref().unwrap();
+    let shortage = private.shortfall.as_ref().unwrap();
+    assert_eq!(shortage.cost, 999);
+    assert_eq!(
+        shortage.military_power,
+        room.world().country("ENG").unwrap().monarch_power.mil
+    );
+    assert!(private.decrees[id].is_err());
+    assert!(
+        matches!(room.query_local(&QueryRequest::Celestial), Some(QueryResponse::Celestial(v)) if v.private.is_none())
+    );
+    room.local(Message::Control(Control::TakeOver(peer)))
+        .unwrap();
+    assert_eq!(
+        room_query(&mut room, &client, 7, QueryRequest::Celestial),
+        QueryResponse::Error(QueryError::NoCountry)
+    );
+    room.local(Message::Control(Control::Return(peer))).unwrap();
+    assert_eq!(
+        room_query(&mut room, &client, 8, QueryRequest::Celestial),
+        paid
+    );
+    assert_eq!(room.simulation().clock().date(), opening.start_date());
 }
 
 #[test]

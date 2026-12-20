@@ -530,6 +530,8 @@ fn previous_save_recovers_only_the_original_landed_emperor_without_replaying_tri
     };
     let mut original = serde_json::to_value(&envelope).unwrap();
     let decode = |v: &serde_json::Value| SaveCodec::decode_json(&serde_json::to_vec(v).unwrap());
+    let mut conflict = original.clone();
+    conflict["game"]["script"]["global_flags"] = serde_json::json!(["empire_of_china_dismantled"]);
     let celestial = original["game"]
         .as_object_mut()
         .unwrap()
@@ -551,6 +553,14 @@ fn previous_save_recovers_only_the_original_landed_emperor_without_replaying_tri
     assert_eq!(restored.world.meritocracy("FRA"), Some(Money::from(50)));
     assert_eq!(restored.world.diplomacy().tributary_overlord("ENG"), None);
     assert!(restored.world.active_celestial_decree().is_none());
+    let mut dismantled = old.clone();
+    dismantled["game"]["script"] = conflict["game"]["script"].clone();
+    let after = decode(&dismantled).unwrap().game.restore(host).unwrap();
+    assert!(matches!(
+        after.world.celestial().seat,
+        CelestialSeat::Dismantled
+    ));
+    assert!(decode(&conflict).unwrap().game.restore(host).is_err());
     let mut mismatched = old.clone();
     mismatched["game"]["clock"]["opening_date"] =
         serde_json::json!(augustus_core::GameDate::new(1444, 11, 10).unwrap());

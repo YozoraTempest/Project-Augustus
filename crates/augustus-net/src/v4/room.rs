@@ -148,7 +148,9 @@ impl AuthorityRoom {
         let date = self.simulation.clock().date();
         if matches!(
             req,
-            QueryRequest::Parliament | QueryRequest::ParliamentSeatQuote { .. }
+            QueryRequest::Celestial
+                | QueryRequest::Parliament
+                | QueryRequest::ParliamentSeatQuote { .. }
         ) {
             // 与命令执行保持一致。房间禁用 AI 时，脚本中的所有国家都视为非 AI。
             let humans = self.lobby.state.scenario.ai.then(|| self.humans());

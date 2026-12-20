@@ -392,7 +392,7 @@ impl CelestialSyncSeat {
                     balance: *mandate,
                     ..Default::default()
                 },
-                decree: decree.clone(),
+                decree: decree.clone().map(Box::new),
             },
         }
     }
@@ -858,7 +858,7 @@ impl View<'_> {
                     } => CelestialSyncSeat::Held {
                         holder: holder.clone(),
                         mandate: mandate.balance,
-                        decree: decree.clone(),
+                        decree: decree.as_deref().cloned(),
                     },
                 },
                 own_meritocracy: self.own.and_then(|tag| w.meritocracy(tag)),
@@ -2435,7 +2435,7 @@ impl World {
         if let Some(state) = &lists.celestial_state {
             let seat = state.seat.restore();
             let decree = match &seat {
-                CelestialSeat::Held { decree, .. } => decree.as_ref(),
+                CelestialSeat::Held { decree, .. } => decree.as_deref(),
                 _ => None,
             };
             if self.active_celestial_decree() != decree {
