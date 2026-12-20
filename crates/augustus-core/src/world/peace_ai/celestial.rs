@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+mod reforms;
+
 use super::{
     Command, Evaluator, EventSink, GameDate, Money, Reverse, ScopeContext, TriBool, World,
 };
@@ -55,7 +57,7 @@ impl World {
             if !matches!(quote, Ok(_) | Err(CelestialBlock::InsufficientMeritocracy)) {
                 continue;
             }
-            let Some(weight) = decree_weight(&eval, &scope, decree) else {
+            let Some(weight) = celestial_weight(&eval, &scope, decree, None) else {
                 continue;
             };
             if !self.decree_has_benefit(tag, date, decree) {
@@ -145,19 +147,25 @@ impl World {
     }
 }
 
-fn decree_weight(
+fn celestial_weight(
     eval: &Evaluator<'_>,
     scope: &ScopeContext,
-    decree: &CelestialDeclaration,
+    declaration: &CelestialDeclaration,
+    default_weight: Option<u64>,
 ) -> Option<u64> {
-    if !decree.ai_gaps.is_empty() {
+    if !declaration.ai_gaps.is_empty() {
         return None;
     }
-    let mut weights = decree.clauses.iter().filter_map(|clause| match clause {
-        Clause::Ai(weight) => Some(weight),
-        _ => None,
-    });
-    let weight = weights.next()?;
+    let mut weights = declaration
+        .clauses
+        .iter()
+        .filter_map(|clause| match clause {
+            Clause::Ai(weight) => Some(weight),
+            _ => None,
+        });
+    let Some(weight) = weights.next() else {
+        return default_weight;
+    };
     if weights.next().is_some()
         || weight
             .modifiers

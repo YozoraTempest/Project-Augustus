@@ -17,6 +17,16 @@ const PORT: &str = "open_port";
 const ORDER: &str = "fund_new_centers_of_education_decree";
 
 fn opening(mandate: &str, cost: &str, enabled: bool, ruler: bool) -> OpeningWorld {
+    opening_with(mandate, cost, enabled, ruler, &[])
+}
+
+fn opening_with(
+    mandate: &str,
+    cost: &str,
+    enabled: bool,
+    ruler: bool,
+    files: &[(&str, &str)],
+) -> OpeningWorld {
     let base = ContentStack::single_base(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../tests/fixtures/mini_eu4"
@@ -102,6 +112,9 @@ fn opening(mandate: &str, cost: &str, enabled: bool, ruler: bool) -> OpeningWorl
     )
     .unwrap();
     write("common/imperial_reforms/removed.txt", "");
+    for (path, body) in files {
+        write(path, body);
+    }
     let mut layers = base.layers().to_vec();
     layers.push(ContentLayer {
         id: "Mandate of Heaven".into(),
@@ -458,4 +471,205 @@ fn emperor_benefits_survive_reload_with_busy_diplomats_and_end_on_extinction() {
     assert_eq!(w.diplomacy().diplomat_pool("FRA"), assigned);
     // 原先的外交官已返程时，额外槽中的在途任务仍占用一个名额。
     assert!(!can_reassign(w));
+}
+
+#[test]
+fn reform_ai_resumes_after_human_control_and_preserves_the_running_decree_across_reload() {
+    let first = opening_with(
+        "100",
+        "5",
+        true,
+        true,
+        &[
+            (
+                "common/imperial_reforms/zz_choice.txt",
+                r#"
+            inactive = { empire = celestial_empire emperor = { diplomats = 2 } ai_will_do = { factor = 0 } }
+            uncertain = { empire = celestial_empire emperor = { diplomats = 2 } ai_will_do = { factor = 99 modifier = { factor = 2 unknown_choice = yes } } }
+            shipping = { empire = celestial_empire emperor = { trade_efficiency = 0.1 } ai_will_do = { factor = 1 modifier = { factor = 3 ai = yes } } }
+            exchange = { empire = celestial_empire emperor = { diplomats = 1 } ai_will_do = { factor = 3 } }
+        "#,
+            ),
+            (
+                "common/decrees/port.txt",
+                &format!(
+                    "{ORDER} = {{ duration = 100 cost = 3 modifier = {{ technology_cost = -0.1 }} }}"
+                ),
+            ),
+        ],
+    );
+    let mut w = first.state().clone();
+    let date = first.start_date();
+    let mut sim = Simulation::new(date);
+    debug(
+        &mut w,
+        &mut sim,
+        DebugCommand::SetStability {
+            country: None,
+            value: 2,
+        },
+    );
+    let expected = w.quote_celestial_decree("FRA", ORDER, date).unwrap();
+    w.execute(
+        Command::EnactCelestialDecree {
+            country: "FRA".into(),
+            expected,
+        },
+        date,
+    )
+    .unwrap();
+    let decree = w.active_celestial_decree().unwrap().clone();
+    sim.advance_days(&mut w, 20, Some("FRA"));
+    assert!(w.celestial().passed_reforms.is_empty());
+    let mut loaded = SavedGame::capture(&w, &sim, "FRA")
+        .restore(first.state())
+        .unwrap();
+    for (world, clock) in [
+        (&mut w, &mut sim),
+        (&mut loaded.world, &mut loaded.simulation),
+    ] {
+        clock.advance_days(world, 31, Some("ENG"));
+        assert_eq!(world.celestial().passed_reforms, ["shipping".into()].into());
+        assert_eq!(world.mandate(), Some(95.into()));
+        assert_eq!(world.country("FRA").unwrap().stability, 1);
+        assert_eq!(world.active_celestial_decree(), Some(&decree));
+        clock.advance_days(world, 31, Some("FRA"));
+        assert_eq!(world.mandate(), Some(95.into()));
+        assert_eq!(world.active_celestial_decree(), Some(&decree));
+        clock.advance_days(world, 28, Some("ENG"));
+        assert_eq!(
+            world.celestial().passed_reforms,
+            ["shipping".into(), "exchange".into()].into()
+        );
+        assert_eq!(world.mandate(), Some(90.into()));
+        assert!(world.active_celestial_decree().is_none());
+    }
+    assert_eq!(w.celestial(), loaded.world.celestial());
+}
+
+#[test]
+fn reform_ai_waits_for_recovery_and_leaves_unsafe_but_legal_choices_to_players() {
+    let files = [
+        (
+            "common/defines/recovery.lua",
+            "NDefines.NDiplomacy.CELESTIAL_EMPIRE_MANDATE_PER_STABILITY = 1.2",
+        ),
+        (
+            "common/disasters/court.txt",
+            r#"court_crisis = {
+            potential = { has_country_flag = crisis } can_start = { always = yes }
+            can_stop = { always = no } can_end = { always = no }
+            progress = { modifier = { factor = 50 } }
+        }"#,
+        ),
+    ];
+    let first = opening_with("100", "70", true, true, &files);
+    let low = opening_with("80", "70", true, true, &files);
+    let date = first.start_date();
+    let cases = [
+        (first.state(), 2, None, true),
+        (low.state(), 2, None, false),
+        (first.state(), 1, None, false),
+        (first.state(), -1, None, false),
+        (
+            first.state(),
+            2,
+            Some(DebugCommand::CountryFlag {
+                country: None,
+                flag: "crisis".into(),
+                set: true,
+            }),
+            false,
+        ),
+        (
+            first.state(),
+            2,
+            Some(DebugCommand::ForceWar {
+                attacker: "FRA".into(),
+                defender: "ENG".into(),
+            }),
+            false,
+        ),
+    ];
+    for (start, stability, extra, should_pass) in cases {
+        let mut w = start.clone();
+        let mut sim = Simulation::new(date);
+        sim.advance_days(&mut w, 19, None);
+        debug(
+            &mut w,
+            &mut sim,
+            DebugCommand::SetStability {
+                country: None,
+                value: stability,
+            },
+        );
+        let crisis = matches!(extra, Some(DebugCommand::CountryFlag { .. }));
+        if let Some(action) = extra {
+            debug(&mut w, &mut sim, action);
+        }
+        assert!(
+            w.quote_celestial_reform("FRA", PORT, sim.clock().date())
+                .is_ok()
+        );
+        let opening = w.next_mandate_month().unwrap().closing;
+        sim.advance_days(&mut w, 1, Some("ENG"));
+        if crisis {
+            assert!(w.disasters().progress["FRA"].contains_key("court_crisis"));
+        }
+        if should_pass {
+            assert_eq!(w.celestial().passed_reforms, [PORT.into()].into());
+            assert_eq!(w.mandate(), Some(30.into()));
+            assert_eq!(w.country("FRA").unwrap().stability, 1);
+        } else {
+            assert!(w.celestial().passed_reforms.is_empty());
+            assert_eq!(w.mandate(), Some(opening));
+            assert!(w.country("FRA").unwrap().stability >= stability);
+        }
+    }
+    let mut w = first.state().clone();
+    let mut sim = Simulation::new(date);
+    debug(
+        &mut w,
+        &mut sim,
+        DebugCommand::SetStability {
+            country: None,
+            value: 2,
+        },
+    );
+    debug(
+        &mut w,
+        &mut sim,
+        DebugCommand::CountryFlag {
+            country: None,
+            flag: "reward".into(),
+            set: true,
+        },
+    );
+    sim.advance_days(&mut w, 20, Some("ENG"));
+    assert!(w.celestial().passed_reforms.is_empty());
+    assert_eq!(w.mandate(), Some(100.into()));
+    assert_eq!(w.country("FRA").unwrap().stability, 2);
+    debug(
+        &mut w,
+        &mut sim,
+        DebugCommand::CountryFlag {
+            country: None,
+            flag: "reward".into(),
+            set: false,
+        },
+    );
+    for province in 1..=3 {
+        debug(
+            &mut w,
+            &mut sim,
+            DebugCommand::OwnProvince {
+                province,
+                country: Some("ENG".into()),
+                with_core: true,
+            },
+        );
+    }
+    sim.advance_days(&mut w, 31, Some("ENG"));
+    assert!(w.celestial_emperor().is_none());
+    assert!(w.celestial().passed_reforms.is_empty());
 }
