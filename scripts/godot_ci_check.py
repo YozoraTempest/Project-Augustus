@@ -237,10 +237,27 @@ def main():
             ["AUGUSTUS_CI_AUDIO_CHECK_OK"],
             warning="Menu music: maintheme",
         )
+        session_root = Path(directory) / "session_game"
+        shutil.copytree(ROOT / "tests/fixtures/mini_eu4", session_root)
+        modifiers = session_root / "common/static_modifiers/mini.txt"
+        source = modifiers.read_text(encoding="utf-8")
+        if source.count("base_values = {") != 1:
+            raise ValueError("Expected one base_values in the miniature court scenario")
+        modifiers.write_text(
+            source.replace("base_values = {", "base_values = { advisor_pool = 1 "),
+            encoding="utf-8",
+        )
+        for relative, data in [
+            ("common/advisortypes/court.txt", "archivist = { monarch_power = ADM }"),
+            ("common/defines/office.lua", "NDefines.NEconomy.ADVISOR_COST = 0"),
+        ]:
+            output = session_root / relative
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text(data, encoding="utf-8")
         run_step(
             "session check",
             [*command, "--script", "res://tests/ci_session_check.gd", "--",
-             (ROOT / "tests/fixtures/mini_eu4").as_posix(),
+             session_root.as_posix(),
              (Path(directory) / "session.augustus").as_posix()],
             env,
             ["AUGUSTUS_CI_SESSION_CHECK_OK"],
