@@ -199,3 +199,22 @@ fn celestial_weight(
     let score = eval.eval_weight_milli(scope, weight);
     (score > 0).then_some(score)
 }
+
+impl World {
+    pub(super) fn ai_mandate_cb(
+        &self,
+        attacker: &str,
+        defender: &str,
+        date: GameDate,
+        humans: &[&str],
+    ) -> Option<crate::CasusBelli> {
+        if self.celestial_emperor() != Some(defender) {
+            return None;
+        }
+        let rules = self.script_catalog.celestial_rules.mandate_war.as_ref()?;
+        if !rules.ai_prefers_mandate || rules.cost_milli > self.peace_cost_cap_milli() {
+            return None;
+        }
+        self.mandate_cb(attacker, defender, date, Some(humans))
+    }
+}

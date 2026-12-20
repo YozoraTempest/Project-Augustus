@@ -90,7 +90,39 @@ fn strip_faith_fields(save: &mut Value) {
     }
 }
 
+fn strip_land_and_court_fields(save: &mut Value) {
+    let game = save["game"].as_object_mut().unwrap();
+    game.remove("land_conditions");
+    game.remove("corruption");
+    game.remove("advisors");
+    if let Some(diplomacy) = game.get_mut("diplomacy").and_then(Value::as_object_mut) {
+        for field in [
+            "tributary_offers",
+            "last_tributary_offer",
+            "tributary_trust",
+        ] {
+            diplomacy.remove(field);
+        }
+    }
+    if let Some(countries) = game.get_mut("countries").and_then(Value::as_array_mut) {
+        for country in countries {
+            if let Some(bill) = country
+                .get_mut("finances")
+                .and_then(|f| f.get_mut("last_settlement"))
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                bill.remove("advisor_salaries");
+            }
+        }
+    }
+    if let Some(state) = game.get_mut("celestial").and_then(Value::as_object_mut) {
+        state.remove("passed_reforms");
+        state.remove("reign");
+    }
+}
+
 fn strip_celestial_fields(save: &mut Value) {
+    strip_land_and_court_fields(save);
     save["game"].as_object_mut().unwrap().remove("celestial");
     if let Some(diplomacy) = save["game"]["diplomacy"].as_object_mut() {
         diplomacy.remove("tributary_overlords");
@@ -2348,7 +2380,11 @@ mod government_persistence {
                     (previous_schema_without_government(progressed_save), None)
                 } else {
                     let mut old = progressed_save;
-                    strip_celestial_fields(&mut old);
+                    if version < augustus_core::CELESTIAL_SCHEMA_VERSION {
+                        strip_celestial_fields(&mut old);
+                    } else if version < augustus_core::LAND_CONDITIONS_SCHEMA_VERSION {
+                        strip_land_and_court_fields(&mut old);
+                    }
                     if version < augustus_core::PARLIAMENT_SCHEMA_VERSION {
                         for country in old["game"]["countries"].as_array_mut().unwrap() {
                             country.as_object_mut().unwrap().remove("parliament");
@@ -3421,9 +3457,20 @@ mod government_persistence {
         assert!(matches!(error, SaveError::InvalidFaith));
         assert_eq!(error.error_code(), "save.invalid_faith");
 
-        let mut legacy_with_faith = valid.clone();
-        legacy_with_faith["schema_version"] = json!(FAITH_SCHEMA_VERSION - 1);
-        assert!(decode_save(&legacy_with_faith).is_err());
+        let mut legacy = valid.clone();
+        legacy["schema_version"] = json!(FAITH_SCHEMA_VERSION - 1);
+        strip_policy_fields(&mut legacy);
+        strip_faith_fields(&mut legacy);
+        decode_save(&legacy).unwrap().game.restore(&world).unwrap();
+
+        // 唯一差异是该国提前带有信仰资源，不能由后续版本的字段触发拒绝。
+        let mut aaa = country_value(&legacy, "AAA");
+        aaa["faith_resources"] = country_value(&valid, "AAA")["faith_resources"].clone();
+        replace_country(&mut legacy, "AAA", aaa);
+        assert!(matches!(
+            decode_save(&legacy),
+            Err(SaveCodecError::Decode(_))
+        ));
     }
 }
 

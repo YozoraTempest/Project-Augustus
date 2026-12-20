@@ -52,6 +52,12 @@ pub enum QueryRequest {
     LedgerPage {
         page: LedgerPageKind,
     },
+    MandateDeclaration {
+        target: String,
+        reign: Option<u64>,
+        call_allies: Vec<String>,
+    },
+    TributaryInbox,
     DiplomacyTarget {
         target: String,
     },
@@ -83,6 +89,7 @@ pub enum QueryRequest {
         fleet_id: u32,
     },
     Parliament,
+    Advisors,
     Celestial,
     ParliamentSeatQuote {
         province: u32,
@@ -93,6 +100,8 @@ pub enum QueryRequest {
 pub struct OwnedPeaceTerms {
     #[serde(default)]
     pub independence: bool,
+    #[serde(default)]
+    pub take_mandate: bool,
     pub offer: bool,
     pub provinces: Vec<u32>,
     pub ducats_loans: u32,
@@ -105,6 +114,7 @@ impl OwnedPeaceTerms {
         PeaceTerms {
             offer: self.offer,
             independence: self.independence,
+            take_mandate: self.take_mandate,
             provinces: &self.provinces,
             ducats_loans: self.ducats_loans,
             annul_alliances: &self.annul_alliances,
@@ -116,6 +126,8 @@ impl OwnedPeaceTerms {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum QueryResponse {
     LedgerPage(LedgerPage),
+    MandateDeclaration(MandateDeclaration),
+    TributaryInbox(Vec<TributaryNotice>),
     DiplomacyTarget(DiplomacyTarget),
     MacroDiplomacy(Vec<ActionQuote>),
     PeaceSheet(Box<Negotiation>),
@@ -134,6 +146,7 @@ pub enum QueryResponse {
     FleetTradeMissionQuote(Vec<ProtectTradeNodeQuote>),
     Error(QueryError),
     Parliament(Box<ParliamentView>),
+    Advisors(Vec<crate::AdvisorQuote>),
     Celestial(Box<CelestialView>),
     ParliamentSeatQuote(Box<ParliamentSeatQuoteView>),
 }
@@ -143,6 +156,15 @@ pub enum QueryError {
     NoCountry,
     UnavailableTarget,
     Treaty(TreatyError),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MandateDeclaration {
+    pub attacker: String,
+    pub target: String,
+    pub reign: u64,
+    pub call_allies: Vec<String>,
+    pub cost: crate::DeclarationCost,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -180,7 +202,26 @@ pub struct ActionQuote {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TributaryNotice {
+    pub offer: crate::TributaryOffer,
+    pub decline_trust: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TributaryExit {
+    pub subject_leaves: bool,
+    pub stability: i8,
+    pub trust: i32,
+    pub opinion_milli: i32,
+    pub truce_until: Option<GameDate>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiplomacyTarget {
+    pub tributary_exit: Option<TributaryExit>,
+    /// Private to the countries involved, refreshed from the authority.
+    pub tributary_offer: Option<crate::TributaryOffer>,
+    pub tributary_trust_delta: Option<i32>,
     pub actions: Vec<ActionQuote>,
     pub has_coalition: bool,
     pub join_coalition_error: Option<String>,
@@ -189,7 +230,7 @@ pub struct DiplomacyTarget {
 }
 
 impl DiplomaticAction {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 13] = [
         Self::OfferAlliance,
         Self::BreakAlliance,
         Self::SendImproveRelations,
@@ -200,6 +241,9 @@ impl DiplomaticAction {
         Self::ReleaseSubject,
         Self::SendInsult,
         Self::SendScornfulInsult,
+        Self::OfferTributary,
+        Self::AskForTributary,
+        Self::BreakTributary,
     ];
 }
 
@@ -314,6 +358,16 @@ impl View<'_> {
             QueryRequest::Policies => {
                 QueryResponse::Policies(Box::new(self.policies(self.actor()?)))
             }
+            QueryRequest::Advisors => {
+                if !matches!(self.viewer, SeatSyncTarget::Country(_)) {
+                    return Err(QueryError::NoCountry);
+                }
+                QueryResponse::Advisors(
+                    world
+                        .advisor_quotes(self.actor()?, self.date)
+                        .ok_or(QueryError::NoCountry)?,
+                )
+            }
             QueryRequest::Celestial => QueryResponse::Celestial(Box::new(self.celestial()?)),
             QueryRequest::Parliament => QueryResponse::Parliament(Box::new(self.parliament()?)),
             QueryRequest::ParliamentSeatQuote { province } => {
@@ -323,6 +377,64 @@ impl View<'_> {
                 QueryResponse::FleetTradeMissionQuote(self.fleet_trade_mission_quote(*fleet_id)?)
             }
             QueryRequest::TradeOverview => QueryResponse::TradeOverview(self.trade_overview()),
+            QueryRequest::MandateDeclaration {
+                target,
+                reign,
+                call_allies,
+            } => {
+                let actor = self.actor()?;
+                if !self.controls_celestial_diplomacy(actor)
+                    || actor == target
+                    || !self.known(target)
+                    || !world.is_playable_country(target)
+                    || call_allies.iter().any(|ally| !self.known(ally))
+                {
+                    return Err(QueryError::UnavailableTarget);
+                }
+                let reign = reign.unwrap_or(world.celestial().reign);
+                let plan = world
+                    .quote_declaration_with_humans(
+                        actor,
+                        target,
+                        Some(crate::CasusBelli::TakeMandate { reign }),
+                        call_allies,
+                        self.date,
+                        self.humans,
+                    )
+                    .map_err(|_| QueryError::UnavailableTarget)?;
+                // 只回显已选邀约，不暴露参战方、拒绝者或两方兵力。
+                QueryResponse::MandateDeclaration(MandateDeclaration {
+                    attacker: actor.to_owned(),
+                    target: target.clone(),
+                    reign,
+                    call_allies: call_allies.clone(),
+                    cost: plan.cost,
+                })
+            }
+            QueryRequest::TributaryInbox => {
+                let actor = self.actor()?;
+                if !self.controls_celestial_diplomacy(actor) {
+                    return Err(QueryError::NoCountry);
+                }
+                QueryResponse::TributaryInbox(
+                    world
+                        .diplomacy()
+                        .tributary_offers()
+                        .iter()
+                        .filter(|o| {
+                            o.target == actor
+                                && self.known(&o.actor)
+                                && world.live_tributary_offer(o, self.date, self.humans)
+                        })
+                        .filter_map(|o| {
+                            Some(TributaryNotice {
+                                decline_trust: world.tributary_decline_trust(o).ok()?,
+                                offer: o.clone(),
+                            })
+                        })
+                        .collect(),
+                )
+            }
             QueryRequest::DiplomacyTarget { target } => {
                 let actor = self.actor()?;
                 if target == actor || !self.known(target) || !world.is_playable_country(target) {
@@ -343,9 +455,28 @@ impl View<'_> {
                         ))
                     })
                     .collect();
+                let control = self.controls_celestial_diplomacy(actor);
                 QueryResponse::DiplomacyTarget(DiplomacyTarget {
+                    tributary_exit: if control {
+                        world.tributary_exit(actor, target, self.date)
+                    } else {
+                        None
+                    },
+                    tributary_offer: world
+                        .diplomacy()
+                        .tributary_offers()
+                        .iter()
+                        .find(|o| {
+                            control
+                                && o.between(actor, target)
+                                && world.live_tributary_offer(o, self.date, self.humans)
+                        })
+                        .cloned(),
+                    tributary_trust_delta: control
+                        .then(|| world.diplomacy().tributary_trust_delta(actor, target)),
                     actions: DiplomaticAction::ALL
                         .into_iter()
+                        .filter(|a| control || !a.is_tributary())
                         .map(|action| self.action(actor, target, action))
                         .collect(),
                     has_coalition: coalition.is_some_and(|m| !m.is_empty()),
@@ -359,6 +490,9 @@ impl View<'_> {
             }
             QueryRequest::MacroDiplomacy { action } => {
                 let actor = self.actor()?;
+                if action.is_tributary() && !self.controls_celestial_diplomacy(actor) {
+                    return Err(QueryError::UnavailableTarget);
+                }
                 QueryResponse::MacroDiplomacy(
                     world
                         .country_tags()
@@ -417,9 +551,20 @@ impl View<'_> {
                 terms,
             } => {
                 let actor = self.actor()?;
+                if terms.take_mandate && (*war_id == 0 || !self.controls_celestial_diplomacy(actor))
+                {
+                    return Err(QueryError::UnavailableTarget);
+                }
                 let war_id = self.resolve_war(*war_id, actor, target)?;
                 let mut quote = world
-                    .quote_peace_treaty_in_war(war_id, actor, target, terms.as_terms(), self.date)
+                    .quote_treaty_for_seats(
+                        war_id,
+                        actor,
+                        target,
+                        terms.as_terms(),
+                        self.date,
+                        self.humans,
+                    )
                     .map_err(QueryError::Treaty)?;
                 quote.reason.clear();
                 let send_error = world
@@ -447,6 +592,13 @@ impl View<'_> {
             .ok_or(QueryError::Treaty(PeaceError::NotAtWar.into()))
     }
 
+    fn controls_celestial_diplomacy(&self, actor: &str) -> bool {
+        self.world.script_catalog().celestial_rules.enabled
+            && matches!(self.viewer, SeatSyncTarget::Country(_))
+            && self.world.shadow_target.is_none()
+            && self.humans.is_none_or(|h| h.contains(&actor))
+    }
+
     fn action(&self, actor: &str, target: &str, action: DiplomaticAction) -> ActionQuote {
         let DiplomaticQuote {
             allowed,
@@ -454,9 +606,34 @@ impl View<'_> {
             score,
             reasons,
             error_code,
-        } = self
-            .world
-            .quote_diplomatic_action(actor, target, action, self.date);
+        } = self.world.quote_diplomatic_action_with_seats(
+            actor,
+            target,
+            action,
+            self.date,
+            self.humans,
+        );
+        // The AI score contains total development, including unexplored provinces.
+        if action == DiplomaticAction::OfferTributary
+            && !self
+                .world
+                .owned_land_provinces(target)
+                .all(|id| self.explored(id))
+        {
+            return ActionQuote {
+                target: target.into(),
+                action,
+                positive: 0,
+                negative: 0,
+                quote: DiplomaticQuote {
+                    allowed,
+                    accepted,
+                    score: 0,
+                    reasons: vec![],
+                    error_code: error_code.map(str::to_owned),
+                },
+            };
+        }
         let positive: i32 = reasons.iter().map(|r| r.score.max(0)).sum();
         let negative: i32 = reasons.iter().map(|r| r.score.min(0)).sum();
         let rest = score - positive - negative;

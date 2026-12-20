@@ -351,11 +351,13 @@ pub enum PolicyConsumer {
     ArtilleryPower,
     InfantryPower,
     Discipline,
+    AdvisorPool,
+    AdvisorCost,
     YearlyCorruption,
 }
 
 impl PolicyConsumer {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 11] = [
         Self::GlobalTax,
         Self::MonthlyAutonomy,
         Self::ProductionEfficiency,
@@ -364,6 +366,8 @@ impl PolicyConsumer {
         Self::ArtilleryPower,
         Self::InfantryPower,
         Self::Discipline,
+        Self::AdvisorPool,
+        Self::AdvisorCost,
         Self::YearlyCorruption,
     ];
 
@@ -376,6 +380,8 @@ impl PolicyConsumer {
             Self::GoodsProduced => "world.economy.goods",
             Self::ArtilleryPower => "world.combat.artillery",
             Self::InfantryPower => "world.combat.infantry",
+            Self::AdvisorPool => "world.advisors.pool",
+            Self::AdvisorCost => "world.advisors.cost",
             Self::YearlyCorruption => "world.corruption.yearly",
             Self::Discipline => "world.combat.discipline",
         }
@@ -390,6 +396,8 @@ impl PolicyConsumer {
             ModifierKey::GoodsProducedModifier => Self::GoodsProduced,
             ModifierKey::ArtilleryPower => Self::ArtilleryPower,
             ModifierKey::InfantryPower => Self::InfantryPower,
+            ModifierKey::AdvisorPool => Self::AdvisorPool,
+            ModifierKey::AdvisorCost => Self::AdvisorCost,
             ModifierKey::YearlyCorruption => Self::YearlyCorruption,
             ModifierKey::Discipline => Self::Discipline,
             _ => return None,
@@ -1328,6 +1336,8 @@ mod tests {
             ),
             (ModifierKey::ArtilleryPower, PolicyConsumer::ArtilleryPower),
             (ModifierKey::InfantryPower, PolicyConsumer::InfantryPower),
+            (ModifierKey::AdvisorCost, PolicyConsumer::AdvisorCost),
+            (ModifierKey::AdvisorPool, PolicyConsumer::AdvisorPool),
             (ModifierKey::Discipline, PolicyConsumer::Discipline),
             (
                 ModifierKey::YearlyCorruption,

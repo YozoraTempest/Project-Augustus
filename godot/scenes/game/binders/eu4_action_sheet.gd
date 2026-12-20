@@ -2,6 +2,7 @@
 extends Control
 
 signal closed
+signal reply_failed(message: String)
 
 const GUI := "interface/countrydiplomacyview.gui"
 const CLAIM_GUI := "interface/eu3dialog.gui"
@@ -11,6 +12,7 @@ const COALITION_FRAME := "FormCoalitionDialog"
 const DOCK_REFERENCE := "CallAllyDialog"
 const CLAIM_DOCK_REFERENCE := "FabricateClaimOnStateDialog"
 const Layout := preload("res://scenes/game/binders/eu4_diplomatic_layout.gd")
+const TRIBUTARY := ["offer_tributary", "ask_for_tributary", "break_tributary", "respond_tributary"]
 const DESCRIPTION := {
 	"offer_alliance": "ALLIANCENEWDESC", "break_alliance": "BREAKALLIANCENEWDESC",
 	"send_improve_relations": "IMPROVERELATIONDESC_NEW", "recall_diplomat": "CANCEL_IMPROVERELATIONDESC_NEW",
@@ -28,6 +30,9 @@ var _action := ""
 var _target := ""
 var _player := ""
 var _frame := ""
+var _offer: Dictionary = {}
+var _shown_args: Dictionary = {}
+var _version: Dictionary = {}
 var _claims: Array = []
 var _selected := 0
 var _pending := false
@@ -43,16 +48,20 @@ var host_header: Control
 
 
 func _ready() -> void:
+	GameSession.ui_refresh.register(self, [self], _matches_tributary, _on_commit)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hide()
 
 
 ## 打开一项外交确认；省份列表仅供显式选择，外交指令在确认后发送。
-func open_for(directory: String, action: String, target: String, title: String, claims: Array) -> void:
+func open_for(directory: String, action: String, target: String, title: String, claims: Array, offer: Dictionary = {}) -> void:
 	if _pending or not GameSession.is_started():
 		return
 	_directory = directory
 	_action = action
+	_offer = offer.duplicate()
+	_shown_args.clear()
+	_version = GameSession.session.get_ui_read_version()
 	_target = target
 	_player = GameSession.get_player_country()
 	_claims = claims.duplicate(true)
@@ -72,12 +81,18 @@ func open_for(directory: String, action: String, target: String, title: String, 
 		if not _mount():
 			dismiss()
 			return
-	view.set_text("Header" if action == "fabricate_claim" else "Title", _loc(title))
+	if action not in TRIBUTARY:
+		view.set_text("Header" if action == "fabricate_claim" else "Title", _loc(title))
 	_flags = UiFlagCache.new(GameSession.assets)
 	_shield("LeftShield", _player)
 	_shield("RightShield", _target)
 	view.bind_button("AgreeButton", _confirm)
-	view.bind_button("DeclineButton", dismiss)
+	if action == "respond_tributary":
+		view.set_button_text("AgreeButton", offer.accept)
+		view.set_button_text("DeclineButton", offer.decline)
+		view.bind_button("DeclineButton", _confirm.bind(false))
+	else:
+		view.bind_button("DeclineButton", dismiss)
 	if action == "fabricate_claim":
 		_draw_claims()
 	elif action == "send_insult":
@@ -90,6 +105,24 @@ func open_for(directory: String, action: String, target: String, title: String, 
 			"prestige": _loc("prestige"), "prestige_change": assets.colorize_text("-5", "negative")}))
 	show()
 	_refresh_quote()
+
+
+func _matches_tributary(_change: Dictionary) -> bool:
+	return _action in TRIBUTARY
+
+
+func _on_commit(_change: Dictionary) -> void:
+	if not visible or _action not in TRIBUTARY:
+		return
+	if not GameSession.is_started() or GameSession.get_player_country() != _player:
+		dismiss()
+		return
+	var version := GameSession.session.get_ui_read_version()
+	if version.epoch != _version.epoch:
+		dismiss()
+	elif not _pending and not _sent:
+		_version = version
+		_refresh_quote()
 
 
 func _mount() -> bool:
@@ -245,6 +278,18 @@ func _command() -> String:
 func _quote() -> Dictionary:
 	if _player != GameSession.get_player_country() or not GameSession.is_started():
 		return {}
+	if _action == "respond_tributary":
+		var inbox := GameSession.session.get_tributary_inbox()
+		if inbox.get("loading", false):
+			return {"loading": true}
+		for item: Dictionary in inbox.get("offers", []):
+			if item == _offer and item.actor == _target and item.target == _player:
+				return {"allowed": true, "title": item.title, "description": item.detail,
+					"args": {"target": item.actor, "offer_id": item.offer_id, "epoch": item.epoch}}
+		return {}
+	if _action in TRIBUTARY:
+		var actions := GameSession.session.get_tributary_actions(_target)
+		return {"loading": true} if actions.get("loading", false) else actions.get(_action, {})
 	if _action in ["fabricate_claim", "join_coalition", "leave_coalition"]:
 		var data := GameSession.backend.get_country_diplomacy(_target)
 		return {"allowed": bool(data.get("can_" + _action, false)), "accepted": true,
@@ -255,6 +300,20 @@ func _quote() -> Dictionary:
 
 func _refresh_quote() -> Dictionary:
 	var quote := _quote()
+	if _action in TRIBUTARY:
+		if quote.is_empty() or not GameSession.is_started() or GameSession.session.get_ui_read_version().epoch != _version.epoch:
+			dismiss()
+			return {}
+		if quote.get("loading", false):
+			_shown_args.clear()
+			view.set_disabled("AgreeButton", true)
+			if _action == "respond_tributary":
+				view.set_disabled("DeclineButton", true)
+			return {}
+		_shown_args = quote.args.duplicate()
+		view.set_text("Title", quote.title)
+		if _action == "respond_tributary":
+			view.set_disabled("DeclineButton", not _can_send(quote))
 	if _action == "fabricate_claim":
 		var now: Array = quote.get("claim_targets", [])
 		if now != _claims:
@@ -321,6 +380,9 @@ func _reason_text(quote: Dictionary) -> String:
 
 
 func _description(quote: Dictionary) -> String:
+	if _action in TRIBUTARY:
+		var text := str(quote.get("description", ""))
+		return text if not quote.has("reason") else text + "\n" + str(quote.reason)
 	var assets := GameSession.assets
 	var name := _loc(_target)
 	var key: String = DESCRIPTION[_command()]
@@ -345,18 +407,23 @@ func _description(quote: Dictionary) -> String:
 	return desc
 
 
-func _confirm() -> void:
+func _confirm(accept := true) -> void:
 	if _pending or _sent or not visible:
 		return
 	# 重新读取当前世界，确认选择仍在有效候选中，而不是使用打开时的报价。
+	var previous := _shown_args.duplicate()
 	var quote := _refresh_quote()
-	if not _can_send(quote):
+	if not _can_send(quote) or (_action in TRIBUTARY and previous != _shown_args):
 		return
 	_pending = true
 	_sent = true
 	view.set_disabled("AgreeButton", true)
 	view.set_disabled("DeclineButton", true)
 	var args := {"target": _target}
+	if _action in TRIBUTARY:
+		args = _shown_args.duplicate()
+		if _action == "respond_tributary":
+			args.accept = accept
 	if _action == "fabricate_claim":
 		args.province_id = _selected
 	var result := await GameSession.dispatch_command(_command(), args)
@@ -365,6 +432,9 @@ func _confirm() -> void:
 		return
 	if result.ok:
 		dismiss()
+	elif _action == "respond_tributary":
+		dismiss()
+		reply_failed.emit(str(result.message))
 	else:
 		view.set_disabled("DeclineButton", false)
 		view.set_text("info_text" if _action == "fabricate_claim" else "Description", str(result.message))
@@ -374,6 +444,8 @@ func _confirm() -> void:
 func dismiss() -> void:
 	if not visible:
 		return
+	_offer.clear()
+	_shown_args.clear()
 	hide()
 	closed.emit()
 

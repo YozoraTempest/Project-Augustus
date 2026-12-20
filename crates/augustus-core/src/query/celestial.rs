@@ -55,6 +55,7 @@ impl From<&CelestialMonth> for CelestialStatement {
                 && !matches!(
                     source,
                     ModifierSource::Celestial { .. }
+                        | ModifierSource::Advisor { .. }
                         | ModifierSource::CelestialDecree { .. }
                         | ModifierSource::TimedModifier { .. }
                 )

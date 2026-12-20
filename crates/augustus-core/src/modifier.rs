@@ -85,6 +85,8 @@ pub enum ModifierKey {
     PrestigeDecay,
     MonthlyMandate,
     YearlyMeritocracy,
+    AdvisorCost,
+    AdvisorPool,
     YearlyCorruption,
     YearlyLegitimacy,
     DiplomaticAnnexationCost,
@@ -142,6 +144,7 @@ impl ModifierKey {
         matches!(
             self,
             YearlyCorruption
+                | AdvisorCost
                 | AllPowerCost
                 | DiplomaticAnnexationCost
                 | CuriaPowersCost
@@ -190,6 +193,9 @@ pub enum ModifierScope {
 pub enum ModifierSource {
     CelestialReform {
         reform_id: String,
+    },
+    Advisor {
+        id: String,
     },
     CelestialDecree {
         decree_id: String,
@@ -298,6 +304,7 @@ pub enum ModifierSource {
     ArmyMaintenance {
         permille: u32,
     },
+    Inflation,
     Bankruptcy,
     Monument {
         province: u32,

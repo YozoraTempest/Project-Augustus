@@ -832,6 +832,13 @@ impl OpeningWorld {
         if let Some(cap) = diplomacy::peace_cost_cap(defines)? {
             state = state.with_peace_cost_cap(cap);
         }
+        state = advisors.install(
+            state,
+            defines,
+            opening_date,
+            bounds.start.year(),
+            catalog.enabled_dlcs.contains("Women in History"),
+        )?;
         state = state
             .with_script_catalog(catalog)
             .with_initial_country_modifiers(initial_country_modifiers)

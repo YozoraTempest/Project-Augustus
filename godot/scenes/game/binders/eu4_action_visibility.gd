@@ -13,7 +13,6 @@ const COVERT_TECH := {
 	"INFILTRATETITLE": 30,
 }
 const CHRISTIAN := ["catholic", "anglican", "hussite", "protestant", "reformed", "orthodox", "coptic"]
-const EASTERN := ["buddhism", "vajrayana", "mahayana", "confucianism", "shinto"]
 const ROYAL_MARRIAGE_REFORMS := ["signoria", "signoria_reform", "noble_republic", "dutch_republic_legacy", "dutch_republic",
 	"dynastic_rulership_reform", "dutch_theocracy_reform", "ajuuraan_theocracy_reform",
 	"commander_king_reform", "admiral_king_reform", "livonian_mercenary_monarchy", "livonian_admiral_monarchy"]
@@ -27,13 +26,8 @@ static func context(target: String, country: Dictionary, diplomacy: Dictionary, 
 
 
 static func snapshot(player: String, target: String, actor: Dictionary, country: Dictionary, diplomacy: Dictionary, relation: Dictionary) -> Dictionary:
-	var tributary := false
-	var own_tributary := false
-	# 目前朝贡关系由开局历史展示层持有，不属于核心实时附庸关系。
-	for tie: Dictionary in country.get("diplomacy", []):
-		if tie.get("icon") == "GFX_diplomacy_amtributary":
-			tributary = true
-			own_tributary = tie.get("tag") == player
+	var tributary := not Array(diplomacy.get("tributary_overlords", [])).is_empty()
+	var own_tributary := player in diplomacy.get("tributary_overlords", [])
 	var attacker := false
 	var war_leader := false
 	for war: Dictionary in country.get("wars", []):
@@ -48,7 +42,6 @@ static func snapshot(player: String, target: String, actor: Dictionary, country:
 		"foreign_subject": foreign_subject,
 		"own_tributary": own_tributary,
 		"celestial_emperor": "celestial_empire" in actor.get("government_reforms", []),
-		"tributary_overlord": not tributary and _potential_tributary_overlord(country),
 		"target_attacker": attacker,
 		"target_war_leader": war_leader,
 		"allied": diplomacy.get("is_allied", false) or relation.get("allied", false),
@@ -71,8 +64,6 @@ static func is_shown(key: String, state: Dictionary) -> bool:
 			return state.foreign_subject
 		"CONVERT_TRIBUTARY_TO_VASSAL_DIPLO_ACTION":
 			return state.own_tributary and state.celestial_emperor
-		"ASKFORTRIBUTARYTITLE":
-			return state.tributary_overlord
 		"ENFORCEPEACETITLE":
 			return state.target_attacker
 		"RMTITLE":
@@ -96,15 +87,5 @@ static func _allows_royal_marriage(country: Dictionary) -> bool:
 		return true
 	for reform: String in country.get("government_reforms", []):
 		if reform in ROYAL_MARRIAGE_REFORMS:
-			return true
-	return false
-
-
-# common/subject_types/00_subject_types.txt: tributary_state.is_potential_overlord.
-static func _potential_tributary_overlord(country: Dictionary) -> bool:
-	if country.get("technology_group") in ["nomad_group", "chinese", "polynesian_tech"] or country.get("religion_key") in EASTERN:
-		return true
-	for reform: String in country.get("government_reforms", []):
-		if reform in ["celestial_empire", "feudal_tribe", "feudal_tribe_legacy"]:
 			return true
 	return false

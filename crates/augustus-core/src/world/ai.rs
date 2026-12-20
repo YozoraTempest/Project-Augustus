@@ -80,7 +80,7 @@ pub struct WarDiplomacyChoice {
     pub reason: String,
 }
 
-/// 对该敌人的和谈选择。`action` 为 `cede`、`white_peace`、`skip` 或 `failed`。
+/// 对该敌人的和谈选择，包含普通和约、独立与夺位。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PeaceChoice {
     pub enemy: String,
@@ -181,13 +181,13 @@ impl World {
             }
             let diplomacy =
                 self.plan_wartime_diplomacy(tag, date, sink.as_deref_mut(), &mut budgets);
-            let peace = self.offer_peace(tag, date, sink.as_deref_mut(), &mut budgets);
+            let peace = self.offer_peace(tag, date, humans, sink.as_deref_mut(), &mut budgets);
             // Peace can end battles or bankrupt the payer. Recruitment and moves only issue orders.
             if !diplomacy.is_empty()
                 || peace.iter().any(|choice| {
                     matches!(
                         choice.action.as_str(),
-                        "cede" | "white_peace" | "independence"
+                        "cede" | "white_peace" | "independence" | "take_mandate"
                     )
                 })
             {
@@ -284,7 +284,7 @@ impl World {
                 return_cores: Vec::new(),
             };
             if self
-                .execute_ai_peace(command, date, sink.as_deref_mut(), budgets)
+                .execute_ai_peace(command, date, sink.as_deref_mut(), budgets, None)
                 .is_ok()
             {
                 choices.push(WarDiplomacyChoice {
@@ -298,11 +298,12 @@ impl World {
         choices
     }
 
-    /// 先按接受判定割让已控制的省份；分数明显不利时才提出白和平。
+    /// 有效的专属战争目标先于普通割让。目标失效后仍可正常议和。
     fn offer_peace(
         &mut self,
         country: &str,
         date: GameDate,
+        humans: &[&str],
         mut sink: Option<&mut EventSink>,
         budgets: &mut BTreeMap<String, RecruitBudget>,
     ) -> Vec<PeaceChoice> {
@@ -326,6 +327,66 @@ impl World {
                 continue;
             }
             if let Some(war) = self.war_between(country, &enemy)
+                && matches!(war.casus_belli(), crate::CasusBelli::TakeMandate { .. })
+                && let Some(rules) = self.mandate_terms(war, war.attacker(), war.defender())
+                && rules.cost_milli <= self.peace_cost_cap_milli()
+                && (rules.ai_prefers_mandate || humans.contains(&war.attacker()))
+            {
+                let war_id = war.id();
+                let score = self.war_score(country, war_id).unwrap().total_milli;
+                if war.defender() == country && score < 0 {
+                    // 防方不能按国家遍历顺序抢先用白和平抹掉胜方的夺位机会。
+                    continue;
+                }
+                if war.attacker() == country && score >= 0 {
+                    // 战分不足或没有外交官时不试跑脚本，也不把已占首都提前换成割地。
+                    if score < rules.cost_milli
+                        || self
+                            .check_peace_dispatch_in_war(war_id, country, &enemy, date)
+                            .is_err()
+                    {
+                        continue;
+                    }
+                    let terms = PeaceTerms {
+                        take_mandate: true,
+                        ..Default::default()
+                    };
+                    if self
+                        .quote_treaty_for_seats(war_id, country, &enemy, terms, date, Some(humans))
+                        .is_ok_and(|quote| quote.accepted)
+                    {
+                        let result = self.execute_ai_peace(
+                            Command::DemandMandate {
+                                war_id,
+                                proposer: country.into(),
+                                target: enemy.clone(),
+                            },
+                            date,
+                            sink.as_deref_mut(),
+                            budgets,
+                            Some(humans),
+                        );
+                        choices.push(PeaceChoice {
+                            enemy,
+                            action: if result.is_ok() {
+                                "take_mandate"
+                            } else {
+                                "failed"
+                            }
+                            .into(),
+                            provinces: vec![],
+                            ducats_loans: 0,
+                            reason: result
+                                .err()
+                                .map_or("mandate_claim", |e| e.error_code())
+                                .into(),
+                        });
+                        continue;
+                    }
+                    // 政府或脚本条件已变化，未发出夺位命令，可重新比较普通条款。
+                }
+            }
+            if let Some(war) = self.war_between(country, &enemy)
                 && war.casus_belli() == crate::CasusBelli::ColonialIndependence
             {
                 let score = self.war_score(country, war.id()).unwrap().total_milli;
@@ -346,6 +407,7 @@ impl World {
                             date,
                             sink.as_deref_mut(),
                             budgets,
+                            None,
                         );
                         choices.push(PeaceChoice {
                             enemy,
@@ -380,6 +442,7 @@ impl World {
                         date,
                         sink.as_deref_mut(),
                         budgets,
+                        None,
                     ) {
                         Ok(_) => PeaceChoice {
                             enemy,
@@ -424,11 +487,16 @@ impl World {
                         ducats_loans,
                     }
                 };
-                let (action, reason) =
-                    match self.execute_ai_peace(command, date, sink.as_deref_mut(), budgets) {
-                        Ok(_) => ("cede", "demands_accepted".to_owned()),
-                        Err(error) => ("failed", error.error_code().to_owned()),
-                    };
+                let (action, reason) = match self.execute_ai_peace(
+                    command,
+                    date,
+                    sink.as_deref_mut(),
+                    budgets,
+                    None,
+                ) {
+                    Ok(_) => ("cede", "demands_accepted".to_owned()),
+                    Err(error) => ("failed", error.error_code().to_owned()),
+                };
                 choices.push(PeaceChoice {
                     enemy,
                     action: action.to_owned(),
@@ -450,6 +518,7 @@ impl World {
                         date,
                         sink.as_deref_mut(),
                         budgets,
+                        None,
                     ) {
                         Ok(_) => PeaceChoice {
                             enemy,
@@ -487,9 +556,10 @@ impl World {
         date: GameDate,
         sink: Option<&mut EventSink>,
         budgets: &mut BTreeMap<String, RecruitBudget>,
+        humans: Option<&[&str]>,
     ) -> Result<CommandOutcome, CommandError> {
         let mut earlier = self.take_change_log();
-        let result = self.execute_with_events(command, date, sink);
+        let result = self.execute_with_seats(command, date, sink, humans);
         for tag in &self.change_log.countries {
             budgets.remove(tag);
             // 新首都的自治度归零；它若还被第三国占领，增收也归第三国。

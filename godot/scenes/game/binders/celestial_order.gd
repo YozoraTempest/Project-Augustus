@@ -23,7 +23,11 @@ func confirm(host: Control, kind: String, item: Dictionary, refresh: Callable) -
 	if _dialog == null:
 		var fallback := ConfirmationDialog.new()
 		fallback.title = item.title
-		fallback.dialog_text = body
+		for segment: Dictionary in GameSession.assets.compile_rich_text(body):
+			if segment.kind == "plain":
+				fallback.dialog_text += segment.text
+			elif segment.kind == "concept":
+				fallback.dialog_text += segment.label
 		fallback.confirmed.connect(apply)
 		fallback.visibility_changed.connect(func() -> void:
 			if not fallback.visible:

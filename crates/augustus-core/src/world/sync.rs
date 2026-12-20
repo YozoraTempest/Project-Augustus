@@ -360,6 +360,9 @@ tables! {
 pub struct CelestialSyncState {
     pub seat: CelestialSyncSeat,
     pub own_meritocracy: Option<Money>,
+    /// 仅在位皇帝的控制席需要改革修正。托管和旁观均用空集撤销。
+    #[serde(deserialize_with = "crate::celestial::deserialize_reforms")]
+    pub own_reforms: Set<String>,
 }
 
 /// 联机只传余额和在行诏令。月账由服务器单独授权查询，余数仅存于权威世界。
@@ -472,6 +475,12 @@ fields!(
 );
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MonthlyPowerChange {
+    Set([i64; 3]),
+    Clear,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthoritativeDelta {
     pub target: SeatSyncTarget,
     pub date: GameDate,
@@ -484,6 +493,8 @@ pub struct AuthoritativeDelta {
     pub bankrupt_until: Rows<String, GameDate>,
     pub own: Option<CountryOwnPatch>,
     pub budget: Option<MonthlyBudget>,
+    /// No update retains the previous value only within the same stream.
+    pub monthly_power: Option<MonthlyPowerChange>,
     pub tables: TablePatch,
     pub lists: ListPatch,
     pub events: Vec<SyncEvent>,
@@ -506,6 +517,7 @@ pub struct SeatSnapshot {
     tables: Tables,
     lists: Lists,
     budget: Option<MonthlyBudget>,
+    monthly_power: Option<[i64; 3]>,
 }
 
 struct View<'a> {
@@ -862,6 +874,14 @@ impl View<'_> {
                     },
                 },
                 own_meritocracy: self.own.and_then(|tag| w.meritocracy(tag)),
+                own_reforms: if !self.observer
+                    && w.celestial_emperor()
+                        .is_some_and(|tag| self.own(tag) && humans.contains(&tag))
+                {
+                    w.celestial.passed_reforms.clone()
+                } else {
+                    Set::new()
+                },
             },
             hre_state: self.hre_state(w),
             papacy_state: self.papacy_state(w),
@@ -1152,6 +1172,7 @@ impl World {
             tables: Tables::default(),
             lists: Lists::default(),
             budget: None,
+            monthly_power: None,
         };
         let initial = self.project_seat(&mut snapshot, frame, None, &[]);
         (
@@ -1313,6 +1334,15 @@ impl World {
             list_patch.hre_state = Some(lists.hre_state.clone());
             list_patch.papacy_state = Some(lists.papacy_state.clone());
         }
+        // A focused observer and a seat assigned to AI can still have an own-country view.
+        let monthly_power = match target {
+            SeatSyncTarget::Country(tag)
+                if frame.humans.contains(&tag.as_str()) && self.shadow_target.is_none() =>
+            {
+                self.monthly_monarch_power(tag)
+            }
+            _ => None,
+        };
         let patch = AuthoritativeDelta {
             target: target.clone(),
             date: frame.date,
@@ -1324,6 +1354,8 @@ impl World {
             forgotten,
             bankrupt_until,
             own: private,
+            monthly_power: (monthly_power != s.monthly_power)
+                .then(|| monthly_power.map_or(MonthlyPowerChange::Clear, MonthlyPowerChange::Set)),
             budget: if budget != s.budget {
                 budget.clone()
             } else {
@@ -1341,6 +1373,7 @@ impl World {
         s.tables = tables;
         patch.lists.write(&mut s.lists);
         s.budget = budget;
+        s.monthly_power = monthly_power;
         patch
     }
 }
@@ -1458,6 +1491,19 @@ fn policy_candidate_world(patch: &AuthoritativeDelta, w: &World, tag: &str) -> W
 }
 
 impl AuthoritativeDelta {
+    /// A new baseline always discards the previous seat's private read model.
+    pub fn updated_monthly_power(
+        &self,
+        previous: Option<[i64; 3]>,
+        baseline: bool,
+    ) -> Option<[i64; 3]> {
+        match (&self.target, &self.monthly_power) {
+            (SeatSyncTarget::Country(_), Some(MonthlyPowerChange::Set(values))) => Some(*values),
+            (SeatSyncTarget::Country(_), None) if !baseline => previous,
+            _ => None,
+        }
+    }
+
     fn validate(&self, w: &World, baseline_states: Option<&[u8]>) -> Result<(), InvalidPatch> {
         let baseline = baseline_states.is_some();
         let len = baseline_states.map_or_else(|| w.player_visibility().len(), <[u8]>::len);
@@ -1596,6 +1642,13 @@ impl AuthoritativeDelta {
             {
                 return Err(InvalidPatch);
             }
+            if !state.own_reforms.is_empty()
+                && (observer
+                    || !matches!(&state.seat, CelestialSyncSeat::Held { holder, .. } if own == Some(holder.as_str()))
+                    || !w.valid_celestial_reforms(&state.own_reforms))
+            {
+                return Err(InvalidPatch);
+            }
             if let CelestialSyncSeat::Held {
                 holder,
                 mandate,
@@ -1616,6 +1669,7 @@ impl AuthoritativeDelta {
                 .countries
                 .iter()
                 .any(|(tag, fields)| fields.government.is_some() && !known(tag))
+            || (observer && self.monthly_power.is_some())
             || (own.is_none() && self.own.is_some())
             || (own.is_none() && self.lists.own_government_history.is_some())
         {
@@ -2073,6 +2127,7 @@ impl World {
         fresh.missions = Default::default();
         fresh.estates = Default::default();
         fresh.celestial = Default::default();
+        fresh.advisors = Default::default();
         fresh.corruption = Default::default();
         fresh.hre = Default::default();
         fresh.papacy = Default::default();
@@ -2239,6 +2294,9 @@ impl World {
                 if own.policies.is_some() {
                     log.country(D::POLICIES | D::SCRIPT | D::MODIFIERS, tag);
                 }
+            }
+            if p.monthly_power.is_some() {
+                log.country(D::MONARCH_PWR, tag);
             }
             if p.budget.is_some() {
                 log.country(D::TREASURY | D::TRADE, tag);
@@ -2450,7 +2508,12 @@ impl World {
                     log.countries.insert(holder.clone());
                 }
             }
-            self.celestial.passed_reforms.clear();
+            if self.celestial.passed_reforms != state.own_reforms {
+                self.celestial.passed_reforms.clone_from(&state.own_reforms);
+                log.domains.insert(
+                    D::DIPLOMACY | D::TRADE | D::TREASURY | D::GOVERNMENT | D::MANPOWER | D::REBELS,
+                );
+            }
             self.celestial.seat = seat;
             self.celestial.meritocracy.clear();
             if let Some(tag) = tag {

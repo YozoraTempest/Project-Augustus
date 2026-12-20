@@ -301,6 +301,7 @@ pub(super) fn run_day(
         AiControl::Enabled(humans) => Some(humans),
     };
     world.modifier_date = Some(date);
+    world.expire_advisors(date);
     world.expire_celestial_decree(date);
     let monthly = date.day() == 1;
     let plan = &day_plans()[plan_index(monthly, humans.is_some())];

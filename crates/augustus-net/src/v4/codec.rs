@@ -1744,7 +1744,8 @@ budget!(
     excess_army_maintenance,
     army_reinforcement,
     vassal_income,
-    vassal_fee
+    vassal_fee,
+    advisor_salaries
 );
 
 /// Share common public changes across already-pruned seats. A record is
@@ -1787,6 +1788,8 @@ fn shared_record<K: Eq + std::hash::Hash + Clone, P: Record + Clone + Eq>(
 // Keep the original v4 field order on ordinary ticks. When a dynamic
 // registry is present the complete list block precedes referencing rows.
 const EARLY_LISTS: u8 = 1 << 3;
+const MONTHLY_POWER: u8 = 1 << 4;
+const CLEAR_POWER: u8 = 1 << 5;
 
 impl Record for AuthoritativeDelta {
     fn encode(&self, w: &mut Writer) -> Result<()> {
@@ -1808,6 +1811,11 @@ impl Record for AuthoritativeDelta {
             self.month_ticked as u8
                 | ((self.own.is_some() as u8) << 1)
                 | ((self.budget.is_some() as u8) << 2)
+                | match self.monthly_power {
+                    Some(MonthlyPowerChange::Set(_)) => MONTHLY_POWER,
+                    Some(MonthlyPowerChange::Clear) => CLEAR_POWER,
+                    None => 0,
+                }
                 | if self.lists.dynamic_countries.is_some() {
                     EARLY_LISTS
                 } else {
@@ -1844,6 +1852,11 @@ impl Record for AuthoritativeDelta {
         }
         if let Some(b) = &self.budget {
             b.encode(w)?;
+        }
+        if let Some(MonthlyPowerChange::Set(values)) = &self.monthly_power {
+            for &value in values {
+                write_signed(w, value);
+            }
         }
         self.tables.encode(w)?;
         if self.lists.dynamic_countries.is_none() {
@@ -1905,6 +1918,16 @@ impl Record for AuthoritativeDelta {
             budget: (flags & 4 != 0)
                 .then(|| MonthlyBudget::decode(r))
                 .transpose()?,
+            monthly_power: match flags & (MONTHLY_POWER | CLEAR_POWER) {
+                0 => None,
+                MONTHLY_POWER => Some(MonthlyPowerChange::Set([
+                    read_signed(r)?,
+                    read_signed(r)?,
+                    read_signed(r)?,
+                ])),
+                CLEAR_POWER => Some(MonthlyPowerChange::Clear),
+                _ => return Err(invalid()),
+            },
             tables: TablePatch::decode(r)?,
             lists: match early {
                 Some(lists) if lists.dynamic_countries.is_some() => lists,
@@ -1928,7 +1951,7 @@ impl Record for AuthoritativeDelta {
                 })
                 .collect::<Result<_>>()?,
         };
-        if !r.bytes.is_empty() || flags & !(7 | EARLY_LISTS) != 0 {
+        if !r.bytes.is_empty() || flags & !(7 | EARLY_LISTS | MONTHLY_POWER | CLEAR_POWER) != 0 {
             return Err(invalid());
         }
         Ok(delta)
@@ -2856,6 +2879,7 @@ mod tests {
                 ..Default::default()
             }),
             budget: None,
+            monthly_power: None,
             tables: Default::default(),
             lists: Default::default(),
             events: vec![],

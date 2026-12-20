@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+pub(super) mod mandate;
 use super::{Compiler, Field, Macros, ScriptDiagnostic, parse_modifier_value};
 use crate::{Defines, content::ContentStack};
 use augustus_core::{

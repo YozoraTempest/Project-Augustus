@@ -59,6 +59,11 @@ pub(super) struct QueryCache {
     parliament_version: Option<(u64, u64)>,
 }
 
+fn is_mandate(req: &QueryRequest) -> bool {
+    matches!(req, QueryRequest::MandateDeclaration { .. })
+        || matches!(req, QueryRequest::PeaceQuote { terms, .. } if terms.take_mandate)
+}
+
 fn is_parliament(req: &QueryRequest) -> bool {
     matches!(
         req,
@@ -69,7 +74,21 @@ fn is_parliament(req: &QueryRequest) -> bool {
 /// 查询响应所覆盖的失效域；未知请求才回退到外交域，机制查询明确标记新私有域。
 pub(super) fn invalidation_domain(req: &QueryRequest) -> DirtyDomains {
     match req {
+        QueryRequest::Advisors => {
+            DirtyDomains::CLOCK
+                | DirtyDomains::MODIFIERS
+                | DirtyDomains::TREASURY
+                | DirtyDomains::CELESTIAL
+                | DirtyDomains::SCRIPT
+        }
+        req if is_mandate(req) => {
+            DirtyDomains::CELESTIAL
+                | DirtyDomains::DIPLOMACY
+                | DirtyDomains::MAP_CONTROL
+                | DirtyDomains::CLOCK
+        }
         QueryRequest::Celestial => DirtyDomains::CELESTIAL,
+        QueryRequest::TributaryInbox => DirtyDomains::DIPLOMACY,
         QueryRequest::Parliament | QueryRequest::ParliamentSeatQuote { .. } => {
             DirtyDomains::PARLIAMENT
                 | DirtyDomains::CLOCK
@@ -205,16 +224,28 @@ impl QueryCache {
         seat_tick: u64,
         now: Instant,
     ) -> (Option<Arc<QueryResponse>>, Option<(u64, QueryRequest)>) {
-        self.flight
-            .retain(|_, flight| now.saturating_duration_since(flight.sent_at).as_secs() < 8);
-        // 同日换控制者或去核心也会推进权威帧，旧报价及可授列表不能先行展示。
+        let mandate = is_mandate(&req);
+        self.flight.retain(|_, flight| {
+            now.saturating_duration_since(flight.sent_at).as_secs() < 8
+                && !(mandate && flight.request == req && flight.sent_tick < seat_tick)
+        });
+        // 同日也可能换帝或换席。先于本机席位到达的答复保留到对应帧，不能盖上旧帧发送。
         let hit = self
             .entries
             .iter()
-            .find(|entry| {
-                entry.0 == req
-                    && (entry.1 >= seat_tick
-                        || !(is_parliament(&req) || matches!(req, QueryRequest::Celestial)))
+            .find(|entry| entry.0 == req)
+            .filter(|entry| {
+                entry.1 >= seat_tick
+                    || !(mandate
+                        || is_parliament(&req)
+                        || matches!(
+                            req,
+                            QueryRequest::Celestial
+                                | QueryRequest::Advisors
+                                | QueryRequest::TributaryInbox
+                                | QueryRequest::DiplomacyTarget { .. }
+                                | QueryRequest::MacroDiplomacy { .. }
+                        ))
             })
             .map(|entry| (entry.1, entry.2.clone()));
         let mut issued = None;
@@ -234,7 +265,8 @@ impl QueryCache {
             );
             issued = Some((id, req));
         }
-        (hit.map(|entry| entry.1), issued)
+        let current = hit.filter(|(tick, _)| !mandate || *tick == seat_tick);
+        (current.map(|entry| entry.1), issued)
     }
 
     /// 处理一批权威查询响应：只接受当前席位 epoch 且不早于请求 tick 的答案，
@@ -517,6 +549,61 @@ mod tests {
         let (hit, issued) = cache.request(req, 5, now);
         assert!(issued.is_none(), "fresh same-tick entry must not refetch");
         assert_eq!(hit.as_deref(), Some(&response));
+    }
+
+    #[test]
+    fn court_and_tributary_queries_expire_on_tick_and_discard_old_seat_replies() {
+        let now = Instant::now();
+        for (request, response) in [
+            (QueryRequest::Advisors, QueryResponse::Advisors(vec![])),
+            (
+                QueryRequest::TributaryInbox,
+                QueryResponse::TributaryInbox(vec![]),
+            ),
+            (
+                QueryRequest::MacroDiplomacy {
+                    action: augustus_core::DiplomaticAction::OfferTributary,
+                },
+                QueryResponse::MacroDiplomacy(vec![]),
+            ),
+            (
+                QueryRequest::DiplomacyTarget {
+                    target: "ENG".into(),
+                },
+                QueryResponse::Error(augustus_core::query::QueryError::UnavailableTarget),
+            ),
+        ] {
+            let mut cache = QueryCache::default();
+            let (_, issued) = cache.request(request.clone(), 1, now);
+            let (first, _) = issued.unwrap();
+            assert_eq!(
+                cache
+                    .receive(Some(1), false, vec![(first, 1, response.clone())])
+                    .len(),
+                1
+            );
+            assert!(cache.request(request.clone(), 1, now).0.is_some());
+            let (hit, issued) = cache.request(request.clone(), 2, now);
+            assert!(hit.is_none());
+            let (old, _) = issued.unwrap();
+            cache.receive(Some(2), true, vec![]);
+            let (hit, issued) = cache.request(request.clone(), 2, now);
+            assert!(hit.is_none());
+            let (current, _) = issued.unwrap();
+            assert!(
+                cache
+                    .receive(Some(2), false, vec![(old, 2, response.clone())])
+                    .is_empty()
+            );
+            assert!(cache.request(request.clone(), 2, now).0.is_none());
+            assert_eq!(
+                cache
+                    .receive(Some(2), false, vec![(current, 2, response)])
+                    .len(),
+                1
+            );
+            assert!(cache.request(request, 2, now).0.is_some());
+        }
     }
 
     #[test]

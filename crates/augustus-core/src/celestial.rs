@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CelestialRules {
+    #[serde(default)]
+    pub mandate_war: Option<MandateWarRules>,
     pub enabled: bool,
     pub parameters: CelestialParameters,
     pub decrees: Vec<CelestialDeclaration>,
@@ -21,6 +23,23 @@ pub struct CelestialRules {
     pub triggered_modifiers: Vec<CelestialDeclaration>,
     /// 已建成奇观的生效档位，保留省作用域的使用条件。
     pub projects: Vec<(u32, CelestialDeclaration)>,
+}
+
+/// 只保留完整可结算的夺位条款。开战条件与成交时执行的效果分开。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MandateWarRules {
+    /// 是否达到声明的最低意愿并优先于一般索地。缺少 AI 参数只会关闭主动争位。
+    pub ai_prefers_mandate: bool,
+    pub war_goal: String,
+    pub war_name: Option<String>,
+    pub prerequisites: TriggerExpr,
+    pub cost_milli: i64,
+    pub prestige_milli: i32,
+    pub mandate: Money,
+    pub meritocracy: Money,
+    pub lost_rank: Option<u8>,
+    pub lost: Vec<EffectStmt>,
+    pub gained: Vec<EffectStmt>,
 }
 
 /// 保留原始点数和正负号。缺失或非法的参数不可作为零参与结算。
@@ -133,6 +152,18 @@ pub enum CelestialModifier {
     Unmapped(String, Option<String>),
 }
 
+pub(crate) fn deserialize_reforms<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<std::collections::BTreeSet<String>, D::Error> {
+    let mut ids = std::collections::BTreeSet::new();
+    for id in Vec::<String>::deserialize(d)? {
+        if !ids.insert(id) {
+            return Err(serde::de::Error::custom("duplicate celestial reform"));
+        }
+    }
+    Ok(ids)
+}
+
 /// 帝位随国家身份保留。开局史料不参与这个运行态的恢复。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CelestialSeat {
@@ -150,8 +181,10 @@ pub enum CelestialSeat {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CelestialState {
+    /// 即使旧任复位，前一任期的战争也不能再次索取帝位。
+    pub reign: u64,
     pub seat: CelestialSeat,
-    #[serde(default)]
+    #[serde(deserialize_with = "deserialize_reforms")]
     pub passed_reforms: std::collections::BTreeSet<String>,
     /// 失去政府资格时封存。重新合资格只能取回原余额。
     #[serde(deserialize_with = "crate::unique_map::deserialize")]
@@ -249,10 +282,12 @@ pub struct ActiveCelestialDecree {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CelestialReformQuote {
+    pub reign: u64,
     pub country: String,
     pub reform_id: String,
     pub date: GameDate,
     pub monarch: crate::CourtPerson,
+    #[serde(deserialize_with = "deserialize_reforms")]
     pub passed_reforms: std::collections::BTreeSet<String>,
     pub mandate: Money,
     pub min_mandate: Money,
@@ -265,6 +300,7 @@ pub struct CelestialReformQuote {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CelestialDecreeQuote {
+    pub reign: u64,
     pub country: String,
     pub decree_id: String,
     pub date: GameDate,
@@ -275,6 +311,7 @@ pub struct CelestialDecreeQuote {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StrengthenGovernmentQuote {
+    pub reign: u64,
     pub country: String,
     pub date: GameDate,
     pub meritocracy: Money,

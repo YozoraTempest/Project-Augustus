@@ -114,7 +114,7 @@ pub use diplomacy::{
     AcceptanceFactor, AcceptanceReason, AnnexationCancelReason, AnnexationProgress, BASE_DIPLOMATS,
     BASE_RELATION_SLOTS, DIPLOMAT_RETURN_DAYS, DiplomacyError, DiplomacyRules, DiplomacyState,
     DiplomatPool, DiplomatTask, DiplomaticAction, DiplomaticQuote, OpinionModifier,
-    OpinionModifierKind, SubjectKind, SubjectRelation,
+    OpinionModifierKind, SubjectKind, SubjectRelation, TributaryOffer,
 };
 pub use dirty::{DirtyDomains, WorldChangeLog};
 pub use economy::{CountryFinances, MonthlyBudget, MonthlySettlement};
@@ -149,9 +149,9 @@ pub use province::{
 pub use rust_decimal::Decimal as Money;
 pub use save::{
     CELESTIAL_SCHEMA_VERSION, FAITH_SCHEMA_VERSION, GOVERNMENT_SCHEMA_VERSION,
-    MECHANICS_SCHEMA_VERSION, MIN_SUPPORTED_SAVE_SCHEMA_VERSION, PARLIAMENT_SCHEMA_VERSION,
-    POLICY_SCHEMA_VERSION, RestoredGame, SAVE_SCHEMA_VERSION, SaveCodec, SaveCodecError,
-    SaveEnvelope, SaveError, SavedGame,
+    LAND_CONDITIONS_SCHEMA_VERSION, MECHANICS_SCHEMA_VERSION, MIN_SUPPORTED_SAVE_SCHEMA_VERSION,
+    PARLIAMENT_SCHEMA_VERSION, POLICY_SCHEMA_VERSION, RestoredGame, SAVE_SCHEMA_VERSION, SaveCodec,
+    SaveCodecError, SaveEnvelope, SaveError, SavedGame,
 };
 pub use simulation::{DayAdvance, Simulation};
 pub use timed_task::{RefundPolicy, TaskProgress, TaskRefund, TimedTask};
@@ -160,6 +160,7 @@ pub use war::{
     BattleScore, CasusBelli, DeclarationCost, OpeningWarSpec, Truce, War, WarActionError,
     WarConclusion, WarError, WarLosses, WarParticipant, WarRole, WarSide, WarStatus,
 };
+pub use world::advisors::{AdvisorQuote, AdvisorRules, AdvisorType, HistoricalAdvisor};
 pub use world::{
     ArmyChoice, GovernmentAiCandidateTrace, GovernmentAiTrace, PeaceAiAction, PeaceAiDecision,
     PeaceAiTrace, PeaceChoice, RecruitChoice, SupplyForecast, TECHNOLOGY_BRANCHES, TechnologyError,

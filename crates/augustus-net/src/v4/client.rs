@@ -61,6 +61,7 @@ pub struct ShadowClient {
     pub server_tick: u64,
     pub date: Option<GameDate>,
     pub clock: ClockState,
+    pub monthly_power: Option<[i64; 3]>,
     pub authoritative_budget: Option<MonthlyBudget>,
     pub pending_option_masks: BTreeMap<u64, u32>,
     pub target: Option<SeatSyncTarget>,
@@ -83,6 +84,7 @@ impl ShadowClient {
             server_tick: 0,
             date: None,
             clock: ClockState::default(),
+            monthly_power: None,
             authoritative_budget: None,
             pending_option_masks: BTreeMap::new(),
             target: None,
@@ -98,6 +100,7 @@ impl ShadowClient {
         self.link.send(Message::Hello(h))
     }
     pub fn resume(&mut self, token: Token, last_event_seq: u64) -> Result<()> {
+        self.monthly_power = None;
         self.last_event_seq = last_event_seq;
         self.link.send(Message::Resume {
             versions: Versions::default(),
@@ -180,6 +183,7 @@ impl ShadowClient {
         self.server_tick = tick;
         self.clock = clock;
         self.date = Some(d.date);
+        self.monthly_power = d.updated_monthly_power(self.monthly_power, base);
         self.target = Some(d.target);
         if base || d.budget.is_some() {
             self.authoritative_budget = d.budget;
@@ -230,6 +234,20 @@ impl ShadowClient {
                         self.sequence = sequence;
                     }
                     Message::LobbyState(s) => {
+                        if self
+                            .peer
+                            .and_then(|id| s.lobby.members.get(&id))
+                            .is_none_or(|m| {
+                                m.role != crate::lobby::Role::Human
+                                    || !matches!(
+                                        m.status,
+                                        crate::lobby::Status::Connected
+                                            | crate::lobby::Status::Syncing
+                                    )
+                            })
+                        {
+                            self.monthly_power = None;
+                        }
                         self.state = Some(*s);
                         out.room_changed = true;
                     }
@@ -307,6 +325,9 @@ impl ShadowClient {
                     out.deltas += 1;
                 }
             }
+        }
+        if out.disconnected {
+            self.monthly_power = None;
         }
         if let Some(w) = &mut self.shadow {
             out.dirty = w.take_change_log();

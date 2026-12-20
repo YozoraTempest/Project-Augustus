@@ -7118,7 +7118,7 @@ unmapped_policy_act = {
     monarch_power = ADM
     potential = { always = yes }
     allow = { always = yes }
-    advisor_cost = -0.1
+    same_culture_advisor_cost = -0.1
     effect = {}
     removed_effect = {}
     ai_will_do = { factor = 1 }

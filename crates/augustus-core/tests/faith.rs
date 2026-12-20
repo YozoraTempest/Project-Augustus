@@ -1109,9 +1109,28 @@ fn v13_save_migrates_to_v14_with_canonical_empty_faith_shells() {
 
     let mut v13 = current.clone();
     v13["schema_version"] = json!(FAITH_SCHEMA_VERSION - 1);
+    v13["game"]
+        .as_object_mut()
+        .unwrap()
+        .remove("land_conditions");
+    let game = v13["game"].as_object_mut().unwrap();
+    game.remove("corruption");
+    game.remove("advisors");
+    game.get_mut("diplomacy")
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .remove("last_tributary_offer");
     v13["game"].as_object_mut().unwrap().remove("celestial");
     for country in v13["game"]["countries"].as_array_mut().unwrap() {
         let country = country.as_object_mut().unwrap();
+        if let Some(bill) = country
+            .get_mut("finances")
+            .and_then(|f| f.get_mut("last_settlement"))
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            bill.remove("advisor_salaries");
+        }
         country.remove("faith_resources");
         country.remove("policies");
         country.remove("parliament");
@@ -1995,6 +2014,7 @@ fn sync_delta(target: SeatSyncTarget) -> AuthoritativeDelta {
         bankrupt_until: Default::default(),
         own: None,
         budget: None,
+        monthly_power: None,
         tables: Default::default(),
         lists: Default::default(),
         events: vec![],

@@ -131,9 +131,19 @@ impl<'a> Text<'a> {
                 ModifierSource::CuriaController => ("curia_controller".into(), String::new()),
                 ModifierSource::BoughtIndulgence => ("bought_indulgence".into(), String::new()),
                 ModifierSource::Excommunicated => ("excommunication".into(), String::new()),
+                ModifierSource::CelestialReform { reform_id } => {
+                    let title = format!("{reform_id}_title");
+                    let key = if (self.loc)(&title).is_some() {
+                        title
+                    } else if (self.loc)(&reform_id).is_some() {
+                        reform_id
+                    } else {
+                        "CELESTIAL_DECISIONS".into()
+                    };
+                    (key, String::new())
+                }
                 ModifierSource::HreStatus { role: id }
                 | ModifierSource::GoldenBull { bull_id: id }
-                | ModifierSource::CelestialReform { reform_id: id }
                 | ModifierSource::HreReform { reform_id: id }
                 | ModifierSource::AgeAbility { id }
                 | ModifierSource::Disaster { id }
@@ -143,6 +153,7 @@ impl<'a> Text<'a> {
                 | ModifierSource::InstitutionPenalty { id }
                 | ModifierSource::Climate { id }
                 | ModifierSource::InstitutionBonus { id }
+                | ModifierSource::Advisor { id }
                 | ModifierSource::Celestial { id }
                 | ModifierSource::TimedModifier { id }
                 | ModifierSource::Building { id }
@@ -173,6 +184,7 @@ impl<'a> Text<'a> {
                     "EXPENSEAM".into(),
                     format!(" {}%", Money::new(i64::from(permille), 1)),
                 ),
+                ModifierSource::Inflation => ("inflation".into(), String::new()),
                 ModifierSource::Bankruptcy => ("bankruptcy".into(), String::new()),
                 ModifierSource::Monument { province } => {
                     ("GREAT_PROJECT_OUTLINER".into(), format!(" {province}"))
@@ -297,7 +309,8 @@ pub(crate) fn modifier_key(key: ModifierKey) -> Option<&'static str> {
         ImproveRelationModifier => "MODIFIER_IMPROVE_RELATION_MODIFIER",
         GlobalTaxIncome => "MODIFIER_GLOBAL_TAX_INCOME",
         GlobalManpower => "MODIFIER_GLOBAL_MANPOWER",
-        Diplomats => "MODIFIER_DIPLOMATS",
+        Diplomats => "YEARLY_DIPLOMATS",
+        TradeEfficiency => "TRADE_EFFICIENCY",
         InflationReduction => "MODIFIER_INFLATION_REDUCTION",
         LocalDevelopmentCost => "MODIFIER_LOCAL_DEVELOPMENT_COST",
         LocalBuildCost => "MODIFIER_LOCAL_BUILD_COST",
@@ -475,6 +488,7 @@ pub(crate) fn get_tooltip(
     observer: Option<&str>,
     date: GameDate,
     budget: Option<&MonthlyBudget>,
+    monthly_power: impl FnOnce(&str) -> Option<[i64; 3]>,
     acceptance: Option<augustus_core::DiplomaticQuote<String>>,
 ) -> Option<Tooltip> {
     let loc = |key: &str| opening.loaded_text(key);
@@ -492,7 +506,7 @@ pub(crate) fn get_tooltip(
             acceptance,
         )
     } else if id.starts_with("country.") {
-        country_tooltip(text, id, world, country?)
+        country_tooltip(text, id, world, country?, monthly_power)
     } else if id.starts_with("province.") {
         province_tooltip(text, id, opening, province?, date)
     } else {
@@ -562,6 +576,8 @@ fn diplomacy_tooltip(
                     OpinionModifierKind::DishonoredCall => "dishonoured_alliance",
                     OpinionModifierKind::Insulted => "insulted",
                     OpinionModifierKind::ScornfullyInsulted => "scornfully_insulted",
+                    OpinionModifierKind::TributaryBrokeFree => "tributary_state_broke_free",
+                    OpinionModifierKind::TributaryAbandoned => "tributary_state_abandoned",
                     OpinionModifierKind::AggressiveExpansion => "aggressive_expansion",
                 };
                 text.score(key, Money::new(i64::from(modifier.value_milli), 3));
@@ -817,6 +833,7 @@ fn finance_tooltip(
                 ("INCOMEPROD", budget.production),
                 ("INCOMEVASSAL", budget.vassal_income),
                 ("COLONIESMAINTENANCE", -budget.colony_maintenance),
+                ("EXPENSECOURT", -budget.advisor_salaries),
                 ("EXPENSEAM", -budget.army_maintenance),
                 ("MODIFIER_REINFORCE_COST", -budget.army_reinforcement),
                 ("EXPENSEFORTM", -budget.fort_maintenance),
@@ -930,7 +947,13 @@ fn finance_tooltip(
     Some(text.done(scope))
 }
 
-fn country_tooltip(mut text: Text, id: &str, world: &World, tag: &str) -> Option<Tooltip> {
+fn country_tooltip(
+    mut text: Text,
+    id: &str,
+    world: &World,
+    tag: &str,
+    monthly_power: impl FnOnce(&str) -> Option<[i64; 3]>,
+) -> Option<Tooltip> {
     let country = world.country(tag)?;
     match id {
         "country.manpower" => {
@@ -1019,27 +1042,26 @@ fn country_tooltip(mut text: Text, id: &str, world: &World, tag: &str) -> Option
         }
         "country.power.adm" | "country.power.dip" | "country.power.mil" => {
             let power = &country.monarch_power;
-            let ruler = country.monarch.as_ref();
-            let (name, points, skill, icon) = match id {
-                "country.power.adm" => ("ADM_POWER", power.adm, ruler.map(|r| r.adm), "£adm£"),
-                "country.power.dip" => ("DIP_POWER", power.dip, ruler.map(|r| r.dip), "£dip£"),
-                _ => ("MIL_POWER", power.mil, ruler.map(|r| r.mil), "£mil£"),
+            let (name, points, index, icon) = match id {
+                "country.power.adm" => ("ADM_POWER", power.adm, 0, "£adm£"),
+                "country.power.dip" => ("DIP_POWER", power.dip, 1, "£dip£"),
+                _ => ("MIL_POWER", power.mil, 2, "£mil£"),
             };
-            let rules = world.politics_rules();
-            let base = rules.base_monthly_power;
-            let skill = skill.unwrap_or(rules.fallback_ruler_skill);
             text.value(name, &format!("§Y{points}§! / {} {icon}", power.cap));
-            let reason = format!(
-                "{}: §G+{base}§!\n{icon}: §G+{skill}§!",
-                (text.loc)("base_values").unwrap_or_default()
-            );
-            text.add(
-                "AND_MONTHLY_THE_FOLLOWING",
-                &[
-                    ("$VAL|Y1$", &format!("§G+{}§!", base.saturating_add(skill))),
-                    ("$DESC$", &reason),
-                ],
-            );
+            if let Some(monthly) = monthly_power(tag) {
+                let amount = format!("{:+}", monthly[index]);
+                if let Some(line) = text.raw("MONTHLY_CHANGE", &[("$VAL|=+0$", &amount)]) {
+                    text.lines.push(line);
+                } else {
+                    text.value("AUG_MONTHLY_CHANGE", &amount);
+                }
+            }
+            let rules = world.politics_rules();
+            text.value("base_values", &format!("+{}", rules.base_monthly_power));
+            if let Some(ruler) = &country.monarch {
+                let skill = [ruler.adm, ruler.dip, ruler.mil][index];
+                text.lines.push(format!("{}: +{skill} {icon}", ruler.name));
+            }
         }
         _ => return None,
     }

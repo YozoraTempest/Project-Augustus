@@ -673,3 +673,305 @@ fn reform_ai_waits_for_recovery_and_leaves_unsafe_but_legal_choices_to_players()
     assert!(w.celestial_emperor().is_none());
     assert!(w.celestial().passed_reforms.is_empty());
 }
+
+#[test]
+fn emperor_reforms_follow_control_without_exposing_private_accounts() {
+    use augustus_core::sync::SeatFrame;
+    let first = opening("95", "10", true, true);
+    let date = first.start_date();
+    let mut w = first.state().clone();
+    w.execute(
+        Command::EnactCelestialDecree {
+            country: "FRA".into(),
+            expected: w.quote_celestial_decree("FRA", ORDER, date).unwrap(),
+        },
+        date,
+    )
+    .unwrap();
+    w.execute(
+        Command::EnactCelestialReform {
+            country: "FRA".into(),
+            expected: w.quote_celestial_reform("FRA", PORT, date).unwrap(),
+        },
+        date,
+    )
+    .unwrap();
+    assert!(w.active_celestial_decree().is_some());
+    assert!(w.corruption("FRA").is_some());
+    assert!(w.province_devastation(1).is_some());
+    let mut client = first.state().clone();
+    let frame = |controlled| SeatFrame {
+        date,
+        humans: if controlled { &["FRA"] } else { &[] },
+        events: &[],
+    };
+    let (initial, mut cursor) = w.extract_seat_baseline(
+        SeatSyncTarget::Country("FRA".into()),
+        &[0, 2, 2, 2, 2, 2, 2],
+        frame(true),
+    );
+    client
+        .apply_authoritative_baseline(first.state(), &initial)
+        .unwrap();
+    assert!(client.celestial().passed_reforms.contains(PORT));
+    assert!(w.quote_celestial_reform("FRA", "dock", date).is_ok());
+    assert!(client.quote_celestial_reform("FRA", "dock", date).is_err());
+    for controlled in [false, true] {
+        let patch = w.extract_seat_delta(&mut cursor, frame(controlled), &Default::default(), None);
+        client
+            .apply_authoritative_patch(first.state(), &patch)
+            .unwrap();
+        assert_eq!(client.celestial().passed_reforms.contains(PORT), controlled);
+        assert_eq!(
+            client.active_celestial_decree(),
+            w.active_celestial_decree()
+        );
+    }
+    let (watch, _) = w.extract_seat_baseline(
+        SeatSyncTarget::Observer {
+            focus: Some("FRA".into()),
+        },
+        &[0, 2, 2, 2, 2, 2, 2],
+        frame(true),
+    );
+    client
+        .apply_authoritative_baseline(first.state(), &watch)
+        .unwrap();
+    assert!(client.celestial().passed_reforms.is_empty());
+    assert!(client.corruption("FRA").is_none());
+    assert!(client.province_devastation(1).is_none());
+}
+
+fn succession_opening() -> OpeningWorld {
+    opening_with(
+        "90",
+        "6",
+        true,
+        true,
+        &[
+            (
+                "common/static_modifiers/zz_port.txt",
+                "base_values = { diplomats = 2 } positive_mandate = { global_unrest = -2 } negative_mandate = { global_unrest = 5 meritocracy = -2 }",
+            ),
+            (
+                "common/defines/contest.lua",
+                r#"
+            NDefines.NDiplomacy.PEACE_COST_TAKE_MANDATE = 12
+            NDefines.NDiplomacy.PO_TAKE_MANDATE_PRESTIGE = 4
+            NDefines.NDiplomacy.PO_TAKE_MANDATE_AE = 0
+        "#,
+            ),
+            (
+                "common/country_tags/mini.txt",
+                r#"
+            FRA = "countries/Fen.txt"
+            ENG = "countries/Ember.txt"
+            DEN = "countries/Shoal.txt"
+            SWE = "countries/Hill.txt"
+        "#,
+            ),
+            ("common/countries/Shoal.txt", "color = { 88 111 44 }"),
+            ("common/countries/Hill.txt", "color = { 120 42 178 }"),
+            (
+                "history/countries/DEN - Shoal.txt",
+                "capital = 4 technology_group = belt government = monarchy",
+            ),
+            (
+                "history/countries/SWE - Hill.txt",
+                "capital = 6 technology_group = belt government = monarchy",
+            ),
+            (
+                "history/countries/ENG - Ember.txt",
+                "capital = 5 technology_group = belt government = monarchy",
+            ),
+            (
+                "history/provinces/1 - Dawn.txt",
+                "owner = FRA controller = SWE add_core = FRA base_tax = 7 base_production = 8 base_manpower = 5 trade_goods = reed",
+            ),
+            (
+                "history/provinces/2 - Lark.txt",
+                "owner = FRA controller = ENG add_core = FRA base_tax = 6 base_production = 9 base_manpower = 5 trade_goods = reed",
+            ),
+            (
+                "history/provinces/4 - Rose.txt",
+                "owner = DEN controller = DEN add_core = DEN base_tax = 4 base_production = 9 base_manpower = 5 trade_goods = reed",
+            ),
+            (
+                "history/provinces/5 - Ash.txt",
+                "owner = ENG controller = DEN add_core = ENG base_tax = 3 base_production = 9 base_manpower = 5 trade_goods = reed",
+            ),
+            (
+                "history/provinces/6 - Moss.txt",
+                "owner = SWE controller = SWE add_core = SWE base_tax = 8 base_production = 2 base_manpower = 5 trade_goods = reed",
+            ),
+            (
+                "common/cb_types/crown.txt",
+                r#"cb_take_mandate = {
+            valid_for_subject = no war_goal = crown_battle
+            prerequisites_self = { is_subject = no }
+            prerequisites = { FROM = { is_emperor_of_china = yes } NOT = { truce_with = FROM } }
+        }"#,
+            ),
+            (
+                "common/wargoal_types/crown.txt",
+                r#"crown_battle = {
+            type = take_capital attacker = {
+                peace_options = { po_take_mandate }
+                prestige_factor = 1 badboy_factor = 1 peace_cost_factor = 1
+            }
+        }"#,
+            ),
+            // 恢复与初始任期相同的余额和稳定度，隔离任期这一项差异。
+            (
+                "common/on_actions/crown.txt",
+                r#"
+            on_mandate_of_heaven_lost = { add_stability = 0 }
+            on_mandate_of_heaven_gained = { add_stability = 1 set_mandate = 90 set_meritocracy = 100 }
+        "#,
+            ),
+        ],
+    )
+}
+
+#[test]
+fn restored_emperor_rejects_previous_reform_decree_and_rival_war_on_the_same_day() {
+    use augustus_core::{CasusBelli, OpeningWarSpec, PeaceTerms};
+    let base = succession_opening();
+    let date = base.start_date();
+    // 仅用场景装配接口提供有战分的战争，实际换任都必须由双方主战国的和约命令成交。
+    let conflict = |reign, attackers: &[&str], defender: &str| OpeningWarSpec {
+        started_on: date,
+        casus_belli: CasusBelli::TakeMandate { reign },
+        attackers: attackers.iter().map(|t| (t.to_string(), date)).collect(),
+        defenders: vec![(defender.into(), date)],
+    };
+    let initial_reign = base.state().celestial().reign;
+    let mut w = base.state().clone().with_opening_wars(
+        vec![
+            conflict(initial_reign, &["SWE"], "FRA"),
+            conflict(initial_reign, &["ENG"], "FRA"),
+        ],
+        vec![],
+    );
+    let claim = |war_id, proposer: &str, target: &str| Command::DemandMandate {
+        war_id,
+        proposer: proposer.into(),
+        target: target.into(),
+    };
+    let claim_terms = PeaceTerms {
+        take_mandate: true,
+        ..Default::default()
+    };
+    let earlier = w.war_between("SWE", "FRA").unwrap().id();
+    let first = w.war_between("ENG", "FRA").unwrap().id();
+    assert!(
+        w.quote_peace_order_in_war(earlier, "SWE", "FRA", claim_terms, date)
+            .unwrap()
+            .accepted
+    );
+    let old_reform = w.quote_celestial_reform("FRA", PORT, date).unwrap();
+    let old_decree = w.quote_celestial_decree("FRA", ORDER, date).unwrap();
+    let reform = |expected| Command::EnactCelestialReform {
+        country: "FRA".into(),
+        expected,
+    };
+    let decree = |expected| Command::EnactCelestialDecree {
+        country: "FRA".into(),
+        expected,
+    };
+    let rate = |w: &World, tag: &str, key| {
+        w.country_modifier_breakdown(tag, key)
+            .unwrap()
+            .permille_total
+    };
+    let benefits = |w: &World, tag: &str| {
+        (
+            w.diplomat_capacity(tag),
+            rate(w, tag, ModifierKey::TradeEfficiency),
+            rate(w, tag, ModifierKey::TechnologyCost),
+        )
+    };
+    let a = benefits(&w, "FRA");
+    let b = benefits(&w, "ENG");
+    w.execute(decree(old_decree.clone()), date).unwrap();
+    w.execute(reform(old_reform.clone()), date).unwrap();
+    assert_eq!(benefits(&w, "FRA"), (a.0 + 1, a.1 + 50, a.2 - 100));
+    assert!(w.active_celestial_decree().is_some());
+    assert!(w.celestial().passed_reforms.contains(PORT));
+    w.execute(
+        Command::SendImproveRelations {
+            actor: "FRA".into(),
+            target: "DEN".into(),
+        },
+        date,
+    )
+    .unwrap();
+    let assigned = w.diplomacy().diplomat_pool("FRA");
+    assert!(w.execute(claim(first, "FRA", "ENG"), date).is_err());
+    assert!(w.execute(claim(first, "SWE", "FRA"), date).is_err());
+    w.execute(claim(first, "ENG", "FRA"), date).unwrap();
+    assert_eq!(w.celestial_emperor(), Some("ENG"));
+    assert_eq!(benefits(&w, "ENG"), b);
+    assert_eq!(benefits(&w, "FRA"), a);
+    assert_eq!(w.diplomacy().diplomat_pool("FRA"), assigned);
+    assert!(w.celestial().passed_reforms.is_empty());
+    assert!(w.active_celestial_decree().is_none());
+    assert!(w.execute(claim(earlier, "SWE", "FRA"), date).is_err());
+    assert!(w.truce_between("ENG", "FRA").unwrap().active_on(date));
+    assert!(
+        !w.available_casus_belli("FRA", "ENG")
+            .iter()
+            .any(|c| matches!(c, CasusBelli::TakeMandate { .. }))
+    );
+    // 合成返位战争，单独考察同日任期。常规宣战因停战被禁止。
+    let current_reign = w.celestial().reign;
+    w = w.with_opening_wars(
+        vec![conflict(current_reign, &["FRA", "DEN"], "ENG")],
+        vec![],
+    );
+    let second = w.war_between("FRA", "ENG").unwrap().id();
+    assert!(w.execute(claim(second, "DEN", "ENG"), date).is_err());
+    w.execute(claim(second, "FRA", "ENG"), date).unwrap();
+    assert_eq!(w.celestial_emperor(), Some("FRA"));
+    let fresh_reform = w.quote_celestial_reform("FRA", PORT, date).unwrap();
+    let fresh_decree = w.quote_celestial_decree("FRA", ORDER, date).unwrap();
+    assert_ne!(old_reform.reign, fresh_reform.reign);
+    assert_ne!(old_decree.reign, fresh_decree.reign);
+    let mut comparable = old_reform.clone();
+    comparable.reign = fresh_reform.reign;
+    assert_eq!(comparable, fresh_reform);
+    let mut comparable = old_decree.clone();
+    comparable.reign = fresh_decree.reign;
+    assert_eq!(comparable, fresh_decree);
+    let before = w.celestial().clone();
+    let stability = w.country("FRA").unwrap().stability;
+    for order in [reform(old_reform), decree(old_decree)] {
+        assert!(matches!(
+            w.execute(order, date),
+            Err(CommandError::Celestial(Block::StaleQuote))
+        ));
+        assert_eq!(w.celestial(), &before);
+        assert_eq!(w.country("FRA").unwrap().stability, stability);
+    }
+    assert!(w.war_score("SWE", earlier).unwrap().total_milli >= 12_000);
+    assert!(
+        w.quote_peace_order_in_war(earlier, "SWE", "FRA", claim_terms, date)
+            .is_err()
+    );
+    assert!(w.execute(claim(earlier, "SWE", "FRA"), date).is_err());
+    assert_eq!(w.celestial(), &before);
+    w.execute(
+        Command::MakePeace {
+            proposer: "SWE".into(),
+            target: "FRA".into(),
+            provinces: vec![],
+        },
+        date,
+    )
+    .unwrap();
+    assert!(w.war(earlier).is_none());
+    assert_eq!(w.celestial_emperor(), Some("FRA"));
+    w.execute(decree(fresh_decree), date).unwrap();
+    w.execute(reform(fresh_reform), date).unwrap();
+    assert_eq!(benefits(&w, "FRA"), (a.0 + 1, a.1 + 50, a.2 - 100));
+}

@@ -8,7 +8,7 @@ const ORIGINAL := "interface/countryeconomyview.gui"
 const ART := preload("res://scenes/game/binders/eu4_economy_art.gd")
 const STOCK_DIALOG := preload("res://scenes/save/stock_dialog.gd")
 const INCOME := {"monthly_tax": "INCOMETAX", "monthly_production": "INCOMEPROD", "monthly_trade": "INCOMETRADE", "vassal_income": "INCOMEVASSAL"}
-const EXPENSES := {"base_army_maintenance": "BASE_MAINTENANCE", "excess_army_maintenance": "ARMY_MAINTENANCE_OVERFORCE",
+const EXPENSES := {"advisor_salaries": "EXPENSECOURT", "base_army_maintenance": "BASE_MAINTENANCE", "excess_army_maintenance": "ARMY_MAINTENANCE_OVERFORCE",
 	"army_reinforcement": "MODIFIER_REINFORCE_COST", "naval_maintenance": "EXPENSEFM", "fort_maintenance": "EXPENSEFORTM", "colony_maintenance": "COLONIESMAINTENANCE", "loan_interest": "EXPENSEINTEREST", "vassal_fee": "EXPENSEDIPLOMATIC"}
 const LOAN_PANEL := "countryeconomyview_repayloan"
 

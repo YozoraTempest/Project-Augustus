@@ -57,6 +57,9 @@ impl CoalescedDelta {
         if n.budget.is_some() {
             d.budget = n.budget;
         }
+        if n.monthly_power.is_some() {
+            d.monthly_power = n.monthly_power;
+        }
         d.tables.merge(n.tables);
         d.lists.merge(n.lists);
         d.events.extend(n.events);
@@ -271,6 +274,7 @@ mod tests {
             bankrupt_until: Default::default(),
             own: None,
             budget: None,
+            monthly_power: None,
             tables: Default::default(),
             lists: Default::default(),
             events: vec![],

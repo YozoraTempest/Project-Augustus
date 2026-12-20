@@ -123,6 +123,7 @@ pub(super) struct Client {
 pub(in crate::session) struct SeatRead {
     pub tick: u64,
     pub budget: Option<Arc<MonthlyBudget>>,
+    pub monthly_power: Option<(String, GameDate, [i64; 3])>,
     pub masks: BTreeMap<u64, u32>,
 }
 pub(super) fn denied() -> CommandFailure {
@@ -880,6 +881,9 @@ impl Worker<'_> {
         let seat = SeatRead {
             tick: client.server_tick,
             budget: client.authoritative_budget.clone().map(Arc::new),
+            monthly_power: client
+                .monthly_power
+                .and_then(|net| Some((player.clone()?, client.date?, net))),
             masks: client.pending_option_masks.clone(),
         };
 
@@ -1106,6 +1110,12 @@ impl Server {
         d: AuthoritativeDelta,
         base: bool,
     ) -> Vec<augustus_core::SimulationEvent> {
+        let previous = self.seat.monthly_power.take().map(|(_, _, values)| values);
+        if let SeatSyncTarget::Country(tag) = &d.target
+            && let Some(values) = d.updated_monthly_power(previous, base)
+        {
+            self.seat.monthly_power = Some((tag.clone(), d.date, values));
+        }
         if base || d.budget.is_some() {
             self.seat.budget = d.budget.map(Arc::new);
         }

@@ -227,6 +227,7 @@ impl ProvinceCost {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PeaceTerms<'a> {
     pub independence: bool,
+    pub take_mandate: bool,
     pub offer: bool,
     pub provinces: &'a [u32],
     pub ducats_loans: u32,
@@ -237,6 +238,8 @@ pub struct PeaceTerms<'a> {
 /// 条款是否合法、能否接受，以及接受后的停战到期日。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PeaceQuote {
+    /// 成交时受领国获得的威望，按千分点计，尚未按国家上限裁剪。
+    pub prestige_milli: i32,
     pub offer: bool,
     pub white_peace: bool,
     pub ducats_loans: u32,
@@ -315,6 +318,8 @@ impl TreatyError {
 pub enum PeaceError {
     #[error("only the colonial war leader may demand independence")]
     InvalidIndependence,
+    #[error("the attacking leader cannot claim the current mandate under these terms")]
+    InvalidMandate,
     #[error("peace can transfer at most five loan shares, got {ducats_loans}")]
     InvalidDucatsLoans { ducats_loans: u32 },
     #[error("unknown country")]
@@ -338,6 +343,7 @@ pub enum PeaceError {
 impl PeaceError {
     pub fn error_code(&self) -> &'static str {
         match self {
+            Self::InvalidMandate => "peace.invalid_mandate",
             Self::InvalidIndependence => "peace.invalid_independence",
             Self::UnknownCountry => "peace.unknown_country",
             Self::NotAtWar => "peace.not_at_war",

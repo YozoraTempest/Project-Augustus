@@ -179,13 +179,15 @@ impl World {
         Some(self.war(war_id)?.leader(side))
     }
 
-    pub(super) fn tick_independence_goals(&mut self) {
+    pub(super) fn tick_capital_goals(&mut self) {
         let cap = i64::from(self.diplomacy_rules.goal_cap_milli);
         for war in self.war_state.active.values_mut() {
-            if war.casus_belli() != CasusBelli::ColonialIndependence {
-                continue;
-            }
-            let Some(controller) = self.countries[war.attacker()]
+            let owner = match war.casus_belli() {
+                CasusBelli::ColonialIndependence => war.attacker(),
+                CasusBelli::TakeMandate { .. } => war.defender(),
+                _ => continue,
+            };
+            let Some(controller) = self.countries[owner]
                 .capital
                 .and_then(|id| self.provinces.get(&id))
                 .and_then(|p| p.controller.as_deref())
@@ -211,6 +213,16 @@ impl World {
     }
 
     pub fn available_casus_belli(&self, attacker: &str, defender: &str) -> Vec<CasusBelli> {
+        self.casus_belli_at(attacker, defender, self.government_eval_date(), None)
+    }
+
+    fn casus_belli_at(
+        &self,
+        attacker: &str,
+        defender: &str,
+        date: GameDate,
+        humans: Option<&[&str]>,
+    ) -> Vec<CasusBelli> {
         if attacker == defender
             || self.country(attacker).is_none()
             || self.country(defender).is_none()
@@ -275,6 +287,10 @@ impl World {
             }
         }
         result.push(CasusBelli::NoCb);
+        // 夺位必须显式指定，不能改变未指定理由时的默认选择。
+        if self.celestial_emperor() == Some(defender) {
+            result.extend(self.mandate_cb(attacker, defender, date, humans));
+        }
         result
     }
 
@@ -374,7 +390,7 @@ impl World {
         self.check_declaration(attacker, defender, Some(started_on))
             .map_err(WarActionError::legacy)?;
         let plan = self
-            .plan_declaration(attacker, defender, None, &[], started_on, false)
+            .plan_declaration(attacker, defender, None, &[], (started_on, None), false)
             .map_err(WarActionError::legacy)?;
         Ok(self.start_war([attacker, defender], plan, started_on, None))
     }
@@ -385,7 +401,7 @@ impl World {
         cb: Option<CasusBelli>,
         call_allies: Vec<String>,
         expected: Option<DeclarationCost>,
-        date: GameDate,
+        (date, humans): (GameDate, Option<&[&str]>),
         mut sink: Option<&mut EventSink>,
     ) -> Result<(), CommandError> {
         let (slot, arrives_on) =
@@ -395,7 +411,7 @@ impl World {
             defender,
             cb,
             &call_allies,
-            date,
+            (date, humans),
             expected.is_some(),
         )?;
         let cost = plan.cost;
@@ -471,8 +487,20 @@ impl World {
         call_allies: &[String],
         date: GameDate,
     ) -> Result<DeclarationPreview, CommandError> {
+        self.quote_declaration_with_humans(attacker, defender, cb, call_allies, date, None)
+    }
+
+    pub(crate) fn quote_declaration_with_humans(
+        &self,
+        attacker: &str,
+        defender: &str,
+        cb: Option<CasusBelli>,
+        call_allies: &[String],
+        date: GameDate,
+        humans: Option<&[&str]>,
+    ) -> Result<DeclarationPreview, CommandError> {
         self.declaration_diplomat(attacker, defender, date, true)?;
-        Ok(self.plan_declaration(attacker, defender, cb, call_allies, date, true)?)
+        Ok(self.plan_declaration(attacker, defender, cb, call_allies, (date, humans), true)?)
     }
 
     pub(super) fn imperial_defender(
@@ -501,10 +529,10 @@ impl World {
         defender: &str,
         cb: Option<CasusBelli>,
         call_allies: &[String],
-        date: GameDate,
+        (date, humans): (GameDate, Option<&[&str]>),
         allow_truce_break: bool,
     ) -> Result<DeclarationPreview, WarActionError> {
-        let mut available = self.available_casus_belli(attacker, defender);
+        let mut available = self.casus_belli_at(attacker, defender, date, humans);
         if !self
             .diplomacy
             .insult_cb_until(attacker, defender)
@@ -585,6 +613,11 @@ impl World {
                 self.add_participants(&mut war, WarSide::Attacker, group, date)?;
                 accepted_calls.insert(ally);
             }
+        }
+        // 夺位报价绑定本次选中的盟友，不能默默丢弃失效邀约后开战。
+        if matches!(cb, CasusBelli::TakeMandate { .. }) && accepted_calls.len() != call_allies.len()
+        {
+            return Err(WarActionError::CallRefused);
         }
         let attacker_allies = self
             .diplomacy
@@ -988,6 +1021,24 @@ impl World {
             if war.casus_belli() == CasusBelli::ColonialIndependence {
                 if self.diplomacy_rules.independence_cost_milli.is_none()
                     || !self.colonial_pair(war.attacker(), war.defender())
+                    || war.capital_score_milli.unsigned_abs()
+                        > u64::from(self.diplomacy_rules.goal_cap_milli)
+                {
+                    return Err(SaveError::InvalidWar);
+                }
+            } else if let CasusBelli::TakeMandate { reign } = war.casus_belli() {
+                let rules = &self.script_catalog.celestial_rules;
+                if !rules.enabled
+                    || rules.mandate_war.is_none()
+                    || reign > self.celestial.reign
+                    || matches!(
+                        self.celestial.seat,
+                        crate::CelestialSeat::Disabled | crate::CelestialSeat::Vacant
+                    )
+                    || (reign == self.celestial.reign
+                        && self
+                            .celestial_emperor()
+                            .is_some_and(|tag| tag != war.defender()))
                     || war.capital_score_milli.unsigned_abs()
                         > u64::from(self.diplomacy_rules.goal_cap_milli)
                 {

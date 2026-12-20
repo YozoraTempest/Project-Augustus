@@ -142,6 +142,12 @@ impl World {
 
     fn gross_monarch_power(&self, tag: &str) -> Option<[u32; 3]> {
         let mut points = monthly_power_income(self.country(tag)?, &self.politics_rules);
+        for (n, skill) in points
+            .iter_mut()
+            .zip(self.advisor_skills(tag, self.government_eval_date()))
+        {
+            *n = n.saturating_add(skill);
+        }
         for (n, k) in points.iter_mut().zip([
             ModifierKey::CountryAdminPower,
             ModifierKey::CountryDiplomaticPower,

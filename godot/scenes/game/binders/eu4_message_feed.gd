@@ -4,6 +4,7 @@ extends Control
 signal opened_changed(opened: bool)
 signal bottom_log_opened_changed(opened: bool)
 signal delivery_settings_requested
+signal tributary_requested(offer: Dictionary)
 
 const WindowMotion := preload("res://ui/runtime/ui_window_motion.gd")
 const GameCalendar := preload("res://scenes/map/map_season.gd")
@@ -46,6 +47,9 @@ var _directory := ""
 var _epoch := -1
 var _cursor := 0
 var _day := -1
+# Private actionable rows are never copied to the log, replay or popup queue.
+var _inbox: Array[Dictionary] = []
+var _seen_offers: Array[Dictionary] = []
 var _messages: Array[Dictionary] = []
 var _messages_by_seq: Dictionary[int, Dictionary] = {}
 var _visible_messages: Array[Dictionary] = []
@@ -112,6 +116,7 @@ func setup(directory: String, _map: ProvinceMapView, popup_blocked := Callable()
 	_update_dock()
 	_background.mouse_filter = MOUSE_FILTER_STOP
 	_prepare_template()
+	GameSession.ui_refresh.register(self, [self], _matches_inbox, _on_inbox_commit)
 	for index in FILTERS.size():
 		var filter := _view.get_control(FILTERS[index]) as Button
 		filter.tooltip_text = GameSession.assets.localise_eu4(FILTER_TOOLTIPS[index])
@@ -257,10 +262,46 @@ func _prepare_template() -> void:
 
 
 func _poll() -> void:
+	_poll_tributaries()
 	var delta: Dictionary = GameSession.session.poll_country_messages(_epoch, _cursor)
 	_update_messages(delta, str(GameSession.get_clock_state().get("date", "")))
 	if not _popup_blocked.is_valid() or not _popup_blocked.call():
 		_delivery.present_next()
+
+
+func _matches_inbox(change: Dictionary) -> bool:
+	return (int(change.get("domains", 0)) & AugustusSession.DIRTY_DIPLOMACY) != 0
+
+
+func _on_inbox_commit(_change: Dictionary) -> void:
+	_poll_tributaries()
+
+
+func _poll_tributaries() -> void:
+	if not has_log():
+		return
+	var inbox := GameSession.session.get_tributary_inbox() if GameSession.is_started() else {}
+	var offers: Array[Dictionary] = []
+	offers.assign(inbox.get("offers", []))
+	var fresh := offers.any(func(item: Dictionary) -> bool: return item not in _seen_offers)
+	if not inbox.get("loading", false):
+		_seen_offers = offers
+	if _inbox == offers:
+		return
+	_inbox = offers
+	if fresh:
+		GameSession.ui_feedback.play_cue("alert_new")
+		if not is_open():
+			_toggle()
+		_list.scroll_vertical = 0
+	if is_open() or offers.is_empty():
+		_refresh_rows()
+
+
+func _open_tributary(offer: Dictionary) -> void:
+	_poll_tributaries()
+	if offer in _inbox and (not _popup_blocked.is_valid() or not _popup_blocked.call()):
+		tributary_requested.emit(offer)
 
 
 func _update_messages(delta: Dictionary, today: String) -> void:
@@ -358,6 +399,10 @@ func _refresh_rows() -> void:
 	_visible_messages = _messages.filter(func(message: Dictionary) -> bool:
 		return _enabled[_bucket(message)] and not message.get("read", false)
 	)
+	for index in range(_inbox.size() - 1, -1, -1):
+		var item := _inbox[index]
+		_visible_messages.push_front({"id": item.offer_id, "seq": -1 - index, "actor": item.actor, "target": item.target,
+			"date": item.date, "offer": item})
 	_bind_message_window()
 
 
@@ -478,8 +523,13 @@ func _bind_message(row: Control, message: Dictionary) -> void:
 			set_process(true)
 			if not row.tree_exiting.is_connected(_untrack_row_flash.bind(row)):
 				row.tree_exiting.connect(_untrack_row_flash.bind(row))
-	var content := _message_content(message)
-	_view.bind_button_in_any(row, ["background"], _open_announcement.bind(message, content))
+	var content: Dictionary
+	if message.has("offer"):
+		content = {"title": message.offer.title, "detail": message.offer.detail, "sprite": "GFX_msg_diplo"}
+		_view.bind_button_in_any(row, ["background"], _open_tributary.bind(message.offer))
+	else:
+		content = _message_content(message)
+		_view.bind_button_in_any(row, ["background"], _open_announcement.bind(message, content))
 	_view.set_text_in_any(row, ["title"], content.title)
 	var icon := _view.get_control_in(row, "icon") as TextureRect
 	if not _message_icons.has(content.sprite):

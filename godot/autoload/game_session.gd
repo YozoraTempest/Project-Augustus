@@ -442,11 +442,13 @@ func reorganize_army(source_id: int, right_indices: PackedInt32Array, target_id:
 
 
 func declare_war(quote: Dictionary, allies: PackedStringArray) -> String:
-	var args := {"defender": quote.defender, "cb": quote.selected.kind,
+	var mandate: bool = quote.selected.kind == "take_mandate"
+	var args: Dictionary = quote.get("order", {}) if mandate else {
+		"defender": quote.defender, "cb": quote.selected.kind,
 		"goal_province": quote.selected.province, "call_allies": allies,
 		"stability_delta": quote.stability_delta, "war_exhaustion_milli": quote.war_exhaustion_milli,
 		"ae_milli": quote.ae_milli, "breaks_truce": quote.breaks_truce}
-	var result := await dispatch_command("declare_war_quoted", args)
+	var result := await dispatch_command("declare_mandate_war" if mandate else "declare_war_quoted", args)
 	if result.ok:
 		ui_feedback.play_cue("declarewar")
 	return result.message

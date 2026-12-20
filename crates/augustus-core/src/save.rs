@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 
+use crate::world::advisors::AdvisorAccounts;
 use crate::world::corruption::SavedCorruption;
 pub use augustus_engine::save::SaveCodecError;
 use augustus_engine::save::{self, decode_envelope_with_migration, encode_json_pretty, read_bytes};
@@ -18,7 +19,7 @@ use crate::{
 };
 
 /// Save schema version used by every core save envelope.
-pub const SAVE_SCHEMA_VERSION: u32 = 17;
+pub const SAVE_SCHEMA_VERSION: u32 = 18;
 pub const MIN_SUPPORTED_SAVE_SCHEMA_VERSION: u32 = 1;
 
 /// First schema version whose saves carry authoritative government state.
@@ -33,6 +34,8 @@ pub const POLICY_SCHEMA_VERSION: u32 = 15;
 pub const PARLIAMENT_SCHEMA_VERSION: u32 = 16;
 /// 首次保存天朝任期、贤能账户和直属朝贡关系的版本。
 pub const CELESTIAL_SCHEMA_VERSION: u32 = 17;
+/// 省州状态、上次天命结算范围、腐败和已通过的中华改革首次落盘。
+pub const LAND_CONDITIONS_SCHEMA_VERSION: u32 = 18;
 
 pub type SaveEnvelope = augustus_engine::save::SaveEnvelope<SavedGame>;
 
@@ -42,6 +45,7 @@ pub(crate) struct ScriptRestore {
     pub opening_date: GameDate,
     pub state: crate::script::ScriptState,
     pub missions: crate::MissionState,
+    pub advisors: Option<AdvisorAccounts>,
     pub corruption: Option<SavedCorruption>,
     pub celestial: Option<crate::CelestialState>,
     pub land_conditions: Option<crate::world::prosperity::LandConditions>,
@@ -106,6 +110,8 @@ pub struct SavedGame {
     #[serde(default)]
     land_conditions: Option<crate::world::prosperity::LandConditions>,
     #[serde(default)]
+    advisors: Option<AdvisorAccounts>,
+    #[serde(default)]
     corruption: Option<SavedCorruption>,
     hre: Option<crate::HreState>,
     papacy: Option<crate::PapacyState>,
@@ -148,6 +154,8 @@ pub struct SavedGame {
     legacy_parliament: bool,
     #[serde(skip)]
     legacy_celestial: bool,
+    #[serde(skip)]
+    legacy_land: bool,
     government_history: BTreeMap<String, GovernmentHistory>,
 
     #[serde(default, skip_serializing_if = "crate::InstitutionState::is_empty")]
@@ -161,7 +169,6 @@ pub struct SavedGame {
     naval: crate::naval::NavalState,
     #[serde(default)]
     wars: WarState,
-    #[serde(default)]
     diplomacy: DiplomacyState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     diplomacy_rules: Option<crate::DiplomacyRules>,
@@ -224,6 +231,10 @@ impl SavedGame {
         self.legacy_celestial
     }
 
+    pub fn needs_land_migration(&self) -> bool {
+        self.legacy_land
+    }
+
     pub fn capture(world: &World, simulation: &Simulation, player_country: &str) -> Self {
         let clock = simulation.clock();
         let (countries, provinces) = world.capture_entities();
@@ -259,9 +270,11 @@ impl SavedGame {
             legacy_policies: false,
             legacy_parliament: false,
             legacy_celestial: false,
+            legacy_land: false,
             government_history: world.government_histories().clone(),
             celestial: Some(world.celestial.clone()),
             land_conditions: Some((*world.land_conditions).clone()),
+            advisors: world.capture_advisors(),
             corruption: world.capture_corruption(),
             hre: Some(world.hre.clone()),
             papacy: Some(world.papacy.clone()),
@@ -310,7 +323,11 @@ impl SavedGame {
         {
             return Err(SaveError::InvalidScript);
         }
-        if self.legacy_celestial != self.celestial.is_none() {
+        if self.legacy_celestial != self.celestial.is_none()
+            || self.legacy_land != self.land_conditions.is_none()
+            || self.legacy_land != self.corruption.is_none()
+            || self.legacy_land != self.advisors.is_none()
+        {
             return Err(SaveError::InvalidScript);
         }
         let mut world = content.restore_state(
@@ -339,6 +356,7 @@ impl SavedGame {
                     state: self.script,
                     celestial: self.celestial,
                     land_conditions: self.land_conditions,
+                    advisors: self.advisors,
                     corruption: self.corruption,
                     hre: self.hre,
                     papacy: self.papacy,
@@ -407,8 +425,10 @@ impl SaveCodec {
             || envelope.game.legacy_faith
             || envelope.game.legacy_policies
             || envelope.game.legacy_parliament
+            || envelope.game.advisors.is_none()
             || envelope.game.corruption.is_none()
             || envelope.game.celestial.is_none()
+            || envelope.game.land_conditions.is_none()
         {
             return Err(SaveCodecError::Encode(
                 <serde_json::Error as serde::ser::Error>::custom(
@@ -428,6 +448,31 @@ impl SaveCodec {
         if (MIN_SUPPORTED_SAVE_SCHEMA_VERSION..SAVE_SCHEMA_VERSION).contains(&header.schema_version)
         {
             let value: Value = serde_json::from_slice(bytes).map_err(SaveCodecError::Decode)?;
+            if header.schema_version < LAND_CONDITIONS_SCHEMA_VERSION
+                && (value["game"].get("land_conditions").is_some()
+                    || value["game"].get("corruption").is_some()
+                    || value["game"].get("advisors").is_some()
+                    || [
+                        "tributary_offers",
+                        "last_tributary_offer",
+                        "tributary_trust",
+                    ]
+                    .iter()
+                    .any(|key| value["game"]["diplomacy"].get(*key).is_some())
+                    || value["game"]["countries"].as_array().is_some_and(|rows| {
+                        rows.iter().any(|row| {
+                            row["finances"]["last_settlement"]
+                                .get("advisor_salaries")
+                                .is_some()
+                        })
+                    })
+                    || value["game"]["celestial"].get("reign").is_some()
+                    || value["game"]["celestial"].get("passed_reforms").is_some())
+            {
+                return Err(SaveCodecError::Decode(serde::de::Error::custom(
+                    "legacy save contains conflicting land, court or tributary state",
+                )));
+            }
             if header.schema_version < GOVERNMENT_SCHEMA_VERSION {
                 validate_legacy_government_fields(&value)?;
             }
@@ -440,8 +485,8 @@ impl SaveCodec {
             if header.schema_version < POLICY_SCHEMA_VERSION {
                 validate_legacy_policies_fields(&value)?;
             } else {
-                // Value loses duplicate keys. Validate existing policy rows on the original stream.
-                validate_saved_policies(bytes)?;
+                // Value loses duplicate keys. Validate existing keyed rows on the original stream.
+                validate_saved_rows(bytes)?;
             }
             if header.schema_version < CELESTIAL_SCHEMA_VERSION
                 && (value["game"].get("celestial").is_some()
@@ -496,13 +541,56 @@ impl SaveCodec {
                             value["schema_version"] = json!(CELESTIAL_SCHEMA_VERSION);
                             value
                         }
+                        17 => migrate_v17_to_v18(value),
                         _ => unreachable!(),
                     };
                 }
                 value
             },
         )?;
-        if source_version == SAVE_SCHEMA_VERSION && envelope.game.corruption.is_none() {
+        envelope.game.legacy_land = source_version < LAND_CONDITIONS_SCHEMA_VERSION;
+        if envelope.game.legacy_land
+            && envelope
+                .game
+                .wars
+                .active
+                .values()
+                .any(|war| matches!(war.casus_belli(), crate::CasusBelli::TakeMandate { .. }))
+        {
+            return Err(SaveCodecError::Decode(serde::de::Error::custom(
+                "legacy save contains a mandate war",
+            )));
+        }
+        if envelope.game.legacy_land
+            && envelope
+                .game
+                .diplomacy
+                .opinions
+                .values()
+                .flatten()
+                .any(|m| {
+                    matches!(
+                        m.kind,
+                        crate::OpinionModifierKind::TributaryBrokeFree
+                            | crate::OpinionModifierKind::TributaryAbandoned
+                    )
+                })
+        {
+            return Err(SaveCodecError::Decode(serde::de::Error::custom(
+                "legacy save contains conflicting tributary opinion",
+            )));
+        }
+        if !envelope.game.legacy_land && envelope.game.land_conditions.is_none() {
+            return Err(SaveCodecError::Decode(serde::de::Error::custom(
+                "missing land conditions",
+            )));
+        }
+        if !envelope.game.legacy_land && envelope.game.advisors.is_none() {
+            return Err(SaveCodecError::Decode(serde::de::Error::custom(
+                "missing advisor state",
+            )));
+        }
+        if !envelope.game.legacy_land && envelope.game.corruption.is_none() {
             return Err(SaveCodecError::Decode(serde::de::Error::custom(
                 "missing corruption state",
             )));
@@ -613,7 +701,7 @@ fn validate_legacy_faith_fields(value: &Value) -> Result<(), SaveCodecError> {
     Ok(())
 }
 
-fn validate_saved_policies(bytes: &[u8]) -> Result<(), SaveCodecError> {
+fn validate_saved_rows(bytes: &[u8]) -> Result<(), SaveCodecError> {
     #[derive(Deserialize)]
     struct Envelope {
         #[serde(rename = "game")]
@@ -623,6 +711,27 @@ fn validate_saved_policies(bytes: &[u8]) -> Result<(), SaveCodecError> {
     struct Game {
         #[serde(rename = "countries")]
         _countries: Vec<Row>,
+        #[serde(rename = "celestial")]
+        _celestial: Option<Empire>,
+        #[serde(rename = "diplomacy")]
+        _diplomacy: Option<Ties>,
+    }
+    #[derive(Deserialize)]
+    struct Empire {
+        #[serde(
+            rename = "meritocracy",
+            deserialize_with = "crate::unique_map::deserialize"
+        )]
+        _accounts: BTreeMap<String, crate::CelestialAccount>,
+    }
+    #[derive(Deserialize)]
+    struct Ties {
+        #[serde(
+            default,
+            rename = "tributary_overlords",
+            deserialize_with = "crate::unique_map::deserialize"
+        )]
+        _overlords: BTreeMap<String, String>,
     }
     #[derive(Deserialize)]
     struct Row {
@@ -849,6 +958,47 @@ fn migrate_v14_to_v15(mut envelope: Value) -> Value {
                     "active": {}
                 })
             });
+        }
+    }
+    envelope
+}
+
+fn migrate_v17_to_v18(mut envelope: Value) -> Value {
+    envelope["schema_version"] = json!(LAND_CONDITIONS_SCHEMA_VERSION);
+    if let Some(game) = envelope.get_mut("game").and_then(Value::as_object_mut) {
+        if let Some(state) = game.get_mut("celestial").and_then(Value::as_object_mut) {
+            state.insert("passed_reforms".into(), json!([]));
+            state.insert("reign".into(), json!(0));
+        }
+        // 早期战争未记录理由。现档缺失时不能把夺位战悄悄改为无理由战争。
+        if let Some(active) = game
+            .get_mut("wars")
+            .and_then(|wars| wars.get_mut("active"))
+            .and_then(Value::as_object_mut)
+        {
+            for war in active.values_mut().filter_map(Value::as_object_mut) {
+                war.entry("casus_belli")
+                    .or_insert_with(|| json!(crate::CasusBelli::NoCb));
+            }
+        }
+        if let Some(diplomacy) = game
+            .entry("diplomacy")
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+        {
+            diplomacy.insert("last_tributary_offer".into(), json!(0));
+        }
+        // 已结清的月份没有顾问支出，不按读档日的人员或费率重算。
+        if let Some(countries) = game.get_mut("countries").and_then(Value::as_array_mut) {
+            for country in countries {
+                if let Some(bill) = country
+                    .get_mut("finances")
+                    .and_then(|f| f.get_mut("last_settlement"))
+                    .and_then(Value::as_object_mut)
+                {
+                    bill.insert("advisor_salaries".into(), json!(0));
+                }
+            }
         }
     }
     envelope

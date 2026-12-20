@@ -91,6 +91,8 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "prestige" => YearlyPrestige,
         "legitimacy" => YearlyLegitimacy,
         "meritocracy" => YearlyMeritocracy,
+        "advisor_cost" => AdvisorCost,
+        "advisor_pool" => AdvisorPool,
         "yearly_corruption" => YearlyCorruption,
         "imperial_mandate" => MonthlyMandate,
         "prestige_decay" => PrestigeDecay,
@@ -201,6 +203,7 @@ pub(crate) fn parse_modifier_value(key: &str, raw: &str) -> Option<(ModifierKey,
         | WarExhaustion
         | YearlyPrestige
         | YearlyLegitimacy
+        | AdvisorPool
         | YearlyCorruption
         | YearlyMeritocracy
         | MonthlyMandate

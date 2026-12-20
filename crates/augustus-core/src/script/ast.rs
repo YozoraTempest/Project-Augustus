@@ -1568,6 +1568,28 @@ impl CustomGuiDef {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TributaryConditions {
+    pub potential: TriggerExpr,
+    pub allow: TriggerExpr,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TributaryRules {
+    pub voluntary: bool,
+    pub overlord: Option<TriggerExpr>,
+    pub offer: Option<TributaryConditions>,
+    pub ask: Option<TributaryConditions>,
+    pub broke_free: Option<crate::OpinionModifier>,
+    pub abandoned: Option<crate::OpinionModifier>,
+    pub decline_trust: Option<i32>,
+    pub break_stability: Option<i8>,
+    pub truce_years: Option<u32>,
+    pub cooldown_months: Option<u32>,
+    pub acceptance_per_dev: Option<crate::Money>,
+    pub empire_factor: Option<i32>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LandRules {
     pub control_yearly: Option<crate::Money>,
@@ -1580,6 +1602,8 @@ pub struct LandRules {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScriptCatalog {
+    #[serde(default)]
+    pub tributary_rules: TributaryRules,
     #[serde(default)]
     pub four_year_events: Vec<(u64, String)>,
     pub enabled_dlcs: BTreeSet<String>,

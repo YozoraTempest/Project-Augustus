@@ -36,9 +36,13 @@ const ANNEX_ROW := "ANNEXVASSAL"
 const CANCEL_ANNEX_ROW := "CANCELANNEX"
 const ANNEX_TITLE := "ANNEXTITLE"
 const CANCEL_ANNEX_TITLE := "CANCEL_ANNEXTITLE"
+const TRIBUTARY_ACTIONS := {
+	"TRIBUTARYTITLE": "offer_tributary", "ASKFORTRIBUTARYTITLE": "ask_for_tributary",
+	"CANCELTRIBUTARYTITLE": "break_tributary",
+}
 const GROUP_ROWS := {
 	"alliance": ["ALLIANCETITLE", "OFFERSUPPORTINDEPENDENCETITLE", "FORMJOINCOALITIONTITLE", "OFFERCONDOTTIERITITLE"],
-	"influence": ["ENFORCEPEACETITLE", "CONVERT_TRIBUTARY_TO_VASSAL_DIPLO_ACTION", "CURRYFAVORSTITLE", "ASKFORTRIBUTARYTITLE", "THREATENWARTITLE", ANNEX_ROW, CANCEL_ANNEX_ROW],
+	"influence": ["ENFORCEPEACETITLE", "CONVERT_TRIBUTARY_TO_VASSAL_DIPLO_ACTION", "CURRYFAVORSTITLE", "TRIBUTARYTITLE", "ASKFORTRIBUTARYTITLE", "CANCELTRIBUTARYTITLE", "THREATENWARTITLE", ANNEX_ROW, CANCEL_ANNEX_ROW],
 	"relation": ["IMPROVERELATIONTITLE", "INSULTTITLE"],
 	"dynasty": ["RMTITLE", "CLAIMTITLE"],
 	"covert": ["BUILDSPYNETWORKTITLE", "COUNTERESPIONAGETITLE", "FABRICATECLAIMTITLE", "JUSTIFY_TRADE_CONFLICTTITLE", "STEALMAPTITLE", "SUPPORTREBELSTITLE", "SABOTAGETITLE", "SOWDISCONTENTTITLE", "AGITATEFORLIBERTYTITLE", "INFILTRATETITLE", "CORRUPTOFFICIALSTITLE", "SLANDERMERCHANTSTITLE", "SABOTAGERECRUITMENTTITLE"],
@@ -47,8 +51,8 @@ const GROUP_ROWS := {
 	"favors": ["TRADE_FAVORS_FOR_TRUST_DIPLO_ACTION", "TRADE_FAVORS_FOR_GOLD_DIPLO_ACTION", "TRADE_FAVORS_FOR_MEN_DIPLO_ACTION", "TRADE_FAVORS_FOR_SAILORS_DIPLO_ACTION", "TRADE_FAVORS_FOR_HEIR_DIPLO_ACTION", "PREPARE_FOR_WAR", "BREAKALLIANCE_FAVORTITLE", "RETURN_CORETITLE", "REDUCE_OPINIONTITLE"],
 	"great_powers": ["TAKEONDEBTTITLE", "INFLUENCENATIONTITLE", "INTERVENEINWARTITLE", "BREAKALLIANCETITLE"],
 }
-const DIPLOMAT_ROWS := ["CURRYFAVORSTITLE", "IMPROVERELATIONTITLE", "CANCEL_IMPROVERELATIONTITLE", "BUILDSPYNETWORKTITLE", "COUNTERESPIONAGETITLE", "FABRICATECLAIMTITLE"]
-const DISABLED_ACCEPTANCE_ROWS := ["OFFERSUPPORTINDEPENDENCETITLE", "ASKFORTRIBUTARYTITLE", "RMTITLE", "TRANSFER_TRADE_POWERTITLE", "STEER_TRADETITLE", "OFFERLOANTITLE", "SELLPROVTITLE", "SELLSHIPSTITLE", "CHARTER_COMPANYTITLE", "OFFER_KNOWLEDGESHARETITLE", "ASK_KNOWLEDGESHARETITLE", "OFFERMILACCTITLE", "NAVALACCTITLE", "OFFER_NAVALACCTITLE", "SHAREMAPTITLE"]
+const DIPLOMAT_ROWS := ["TRIBUTARYTITLE", "ASKFORTRIBUTARYTITLE", "CANCELTRIBUTARYTITLE", "CURRYFAVORSTITLE", "IMPROVERELATIONTITLE", "CANCEL_IMPROVERELATIONTITLE", "BUILDSPYNETWORKTITLE", "COUNTERESPIONAGETITLE", "FABRICATECLAIMTITLE"]
+const DISABLED_ACCEPTANCE_ROWS := ["OFFERSUPPORTINDEPENDENCETITLE", "RMTITLE", "TRANSFER_TRADE_POWERTITLE", "STEER_TRADETITLE", "OFFERLOANTITLE", "SELLPROVTITLE", "SELLSHIPSTITLE", "CHARTER_COMPANYTITLE", "OFFER_KNOWLEDGESHARETITLE", "ASK_KNOWLEDGESHARETITLE", "OFFERMILACCTITLE", "NAVALACCTITLE", "OFFER_NAVALACCTITLE", "SHAREMAPTITLE"]
 const ACTION_DESCRIPTIONS := {
 	"WARTITLE": "WARDESC", "PEACETITLE": "PEACE_ACTIVITY", "ALLIANCETITLE": "ALLIANCENEWDESC", "CANCELALIANCETITLE": "BREAKALLIANCENEWDESC",
 	"OFFERSUPPORTINDEPENDENCETITLE": "OFFERSUPPORTINDEPENDENCENEWDESC",
@@ -56,6 +60,7 @@ const ACTION_DESCRIPTIONS := {
 	"LEAVE_COALITIONTITLE": "LEAVE_COALITION_REQ_DESC", "OFFERCONDOTTIERITITLE": "OFFERCONDOTTIERI_DESC",
 	"ENFORCEPEACETITLE": "ENFORCEPEACEDESC", "CONVERT_TRIBUTARY_TO_VASSAL_DIPLO_ACTION": "WE_CONVERT_TRIBUTARY_TO_VASSAL_SETUP",
 	"CURRYFAVORSTITLE": "CURRYFAVORSDESC",
+	"TRIBUTARYTITLE": "TRIBUTARYDESC", "CANCELTRIBUTARYTITLE": "CANCELTRIBUTARYDESC",
 	"ASKFORTRIBUTARYTITLE": "ASKFORTRIBUTARYDESC", "THREATENWARTITLE": "THREATENWARDESC",
 	"IMPROVERELATIONTITLE": "IMPROVERELATIONDESC", "CANCEL_IMPROVERELATIONTITLE": "CANCEL_IMPROVERELATIONDESC",
 	"INSULTTITLE": "INSULTDESC", "RMTITLE": "RMDESCR", "CLAIMTITLE": "CLAIMDESC",
@@ -91,6 +96,8 @@ const RELATIONS := {
 	"truces": ["GFX_diplomacy_truce", "TRUCEWITH"],
 	"overlords": ["GFX_diplomacy_amvassal", "WEAKSUBJECTSLIST"],
 	"subjects": ["GFX_diplomacy_leadvassal", "LEADSUBJECTSLIST"],
+	"tributary_overlords": ["GFX_diplomacy_amtributary", "WEAKSUBJECTSLIST"],
+	"tributaries": ["GFX_diplomacy_leadtributary", "LEADSUBJECTSLIST"],
 	"access_received": ["GFX_diplomacy_hasaccess", "CD_HASACCESS"],
 	"access_granted": ["GFX_diplomacy_giveaccess", "CD_GIVESACCESS"],
 }
@@ -259,6 +266,7 @@ func setup(directory: String, host_origin := Vector2.ZERO) -> void:
 	panel.move_child(_action_sheet, _page_body.get_index() + 1)
 	panel.move_child(view.get_control("close_button"), -1)
 	_action_sheet.connect("closed", _on_action_sheet_closed)
+	_action_sheet.connect("reply_failed", show_action_error)
 	_layout_page()
 	_action_sheet.resized.connect(_update_page_size)
 	get_viewport().size_changed.connect(_layout_page)
@@ -578,8 +586,8 @@ func _present_relations() -> void:
 		for country: String in tags:
 			names.append(_name(country))
 		_tooltip(icon, _format(RELATIONS[key][1], {
-			"LIST": ", ".join(names), "SUBJECTTYPE": _text("LEDGER_SUBJECT").to_lower(),
-			"SUBJECTTYPES": _text("HEADER_SUBJECTS"),
+			"LIST": ", ".join(names), "SUBJECTTYPE": _text("tributary_state_title" if key == "tributary_overlords" else "LEDGER_SUBJECT").to_lower(),
+			"SUBJECTTYPES": _text("tributary_state_title_plural" if key == "tributaries" else "HEADER_SUBJECTS"),
 		}))
 		_fill_shields(view.get_control_in(row, "box"), tags, ENEMY_SHIELD)
 
@@ -664,6 +672,10 @@ func _render_right() -> void:
 		if _expanded.has("access"):
 			actions.MILACCTITLE = _choice("has_military_access", ["request_military_access", "MILACCTITLE"], ["cancel_military_access", "CANCELMILACCTITLE"])
 		if _expanded.has("influence"):
+			for title: String in TRIBUTARY_ACTIONS:
+				var command: String = TRIBUTARY_ACTIONS[title]
+				if _quotes.has(command):
+					actions[title] = _action_state(command, title)
 			if _annex().get("active", false):
 				actions[CANCEL_ANNEX_ROW] = _annex_state("cancel_annexation", CANCEL_ANNEX_TITLE)
 			elif _annex().get("vassal", false):
@@ -763,6 +775,8 @@ func _annex() -> Dictionary:
 
 
 func _row_shown(key: String, visibility: Dictionary) -> bool:
+	if TRIBUTARY_ACTIONS.has(key):
+		return _quotes.has(TRIBUTARY_ACTIONS[key])
 	if key == ANNEX_ROW:
 		return _annex().get("vassal", false) and not _annex().get("active", false)
 	if key == CANCEL_ANNEX_ROW:
@@ -971,7 +985,7 @@ func _action_row(template: String, title: String, sprite: String, press: Callabl
 	var row := view.mount_clipped_list_template(template, "diploaction_list", null, null, _right)
 	var button := view.get_control_in(row, "button_diploaction") as Button
 	var icon := view.get_control_in(row, "category_icon" if template == CATEGORY else "action_icon") as TextureRect
-	var caption := _text(title)
+	var caption := str(quote.get("title", _text(title)))
 	button.text = _plain(caption)
 	button.tooltip_text = ""
 	button.focus_mode = Control.FOCUS_NONE
@@ -992,7 +1006,8 @@ func _action_row(template: String, title: String, sprite: String, press: Callabl
 		ai_accept.visible = acceptance != 0
 		if ai_accept.visible:
 			ai_accept.texture = GameSession.ui_font_cache.inline_icon("GFX_diplomacy_arrowupdown", acceptance)
-		var description := _action_description(title)
+		var description := str(quote.get("description", _action_description(title)))
+		hint = str(quote.get("reason", hint))
 		if not enabled:
 			description += "\n\n" + GameSession.assets.colorize_text(hint if not hint.is_empty() else _text("DISABLED"), "negative")
 		elif quote.get("needs_acceptance", false):
@@ -1013,9 +1028,16 @@ func _war_or_peace(peace: bool) -> void:
 		war_requested.emit(tag)
 
 
-func _open_action(action: String, title: String, claims: Array) -> void:
+func answer_tributary(offer: Dictionary) -> void:
+	if tag != offer.actor or offer.target != GameSession.get_player_country():
+		return
+	close_action_sheet()
+	_open_action("respond_tributary", "", [], offer)
+
+
+func _open_action(action: String, title: String, claims: Array, offer: Dictionary = {}) -> void:
 	_notice.hide()
-	_action_sheet.call("open_for", _directory, action, tag, title, claims)
+	_action_sheet.call("open_for", _directory, action, tag, title, claims, offer)
 	if _action_sheet.visible:
 		_set_body_visible(false)
 		GameSession.ui_refresh.set_active(_refresh_id, false)

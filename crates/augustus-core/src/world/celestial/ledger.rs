@@ -85,6 +85,21 @@ impl World {
             .get(tag)
             .map_or(Money::ZERO, |a| a.remainder);
         let mut sources = Vec::new();
+        let levels: u64 = self
+            .advisor_skills(tag, date)
+            .into_iter()
+            .map(u64::from)
+            .sum();
+        if levels > 0 {
+            sources.push(Contribution {
+                source: Source::Modifier(ModifierSource::Advisor {
+                    id: "meritocracy".into(),
+                }),
+                units: Money::from(levels),
+                rate: Money::new(25, 2),
+                yearly: true,
+            });
+        }
         self.celestial_income(tag, date, ModifierKey::YearlyMeritocracy, &mut sources);
         Some(CelestialMonth::calculate(date, balance, carried, sources))
     }

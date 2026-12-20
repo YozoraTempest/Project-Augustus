@@ -134,13 +134,41 @@ fn scenario(enabled: bool, date: &str, mandate: i32, occupied: bool, extra: &str
         write("common/static_modifiers/zzz_accounts.txt", extra);
         write(
             "common/event_modifiers/accounts.txt",
-            "shock = { yearly_corruption = 1300 } drift = { yearly_corruption = 0.01 }",
+            "shock = { yearly_corruption = 1300 } drift = { yearly_corruption = 0.01 } patron = { advisor_pool = 1 advisor_cost = -0.25 }",
         );
         write(
             "common/triggered_modifiers/accounts.txt",
             "clean = { trigger = { NOT = { corruption = 1 } } imperial_mandate = 0.25 }",
         );
     }
+    write(
+        "common/defines/advisors.lua",
+        r#"
+        NDefines.NEconomy.INFLATION_FROM_LOAN = 1
+        NDefines.NEconomy.ADVISOR_COST = 0.1
+        NDefines.NCountry.ADVISOR_COST_INCREASE_PER_YEAR = 0.01
+        NDefines.NCountry.SCRIPTED_ADVISOR_DISCOUNT = 0.5
+        NDefines.NCountry.MAXIMUM_ADVISOR_SKILL = 3
+    "#,
+    );
+    write(
+        "common/advisortypes/office.txt",
+        r#"
+        clerk = { monarch_power = ADM global_unrest = -1 }
+        envoy = { monarch_power = DIP }
+        captain = { monarch_power = MIL }
+        blocked = { monarch_power = ADM chance = { factor = 0 } }
+    "#,
+    );
+    write(
+        "history/advisors/office.txt",
+        r#"
+        advisor = { name = Past type = clerk location = 2 date = 1440.1.1 death_date = 1444.11.11 skill = 3 }
+        advisor = { name = Future type = clerk location = 2 date = 1444.11.12 death_date = 1446.1.1 skill = 1 }
+        advisor = { name = Abroad type = clerk location = 5 date = 1441.1.1 death_date = 1445.1.1 skill = 1 }
+        advisor = { name = Alder type = clerk location = 2 date = 1444.11.11 death_date = 1444.12.02 skill = 2 discount = yes }
+    "#,
+    );
     let mut layers = base.layers().to_vec();
     layers.push(ContentLayer {
         id: "Mandate of Heaven".into(),
@@ -665,4 +693,221 @@ fn corruption_without_mandate_respects_expiry_caps_and_save_carry() {
     sim = restored.simulation;
     sim.advance_days(&mut w, 62, None);
     assert_eq!(w.corruption("FRA"), Some(Money::new(25, 4)));
+}
+
+#[test]
+fn advisors_charge_once_and_only_employees_affect_monthly_accounts() {
+    use augustus_core::{
+        Command, LedgerPolicy, QueryRequest, QueryResponse,
+        sync::{SeatFrame, SeatSyncTarget},
+    };
+    for enabled in [true, false] {
+        let first = scenario(
+            enabled,
+            "1444.11.11",
+            40,
+            false,
+            "base_values = { advisor_pool = 2 advisor_cost = -0.26 meritocracy = -2 } inflation = { advisor_cost = 0.01 }",
+        );
+        let date = first.start_date();
+        let mut w = first.state().clone();
+        let mut sim = Simulation::new(date);
+        let query = |world: &World, target: SeatSyncTarget, day| {
+            world.execute_query(
+                &target,
+                &[],
+                LedgerPolicy::Standard,
+                day,
+                &QueryRequest::Advisors,
+            )
+        };
+        let offers = |world: &World, tag: &str, day| {
+            let QueryResponse::Advisors(rows) =
+                query(world, SeatSyncTarget::Country(tag.into()), day)
+            else {
+                panic!("missing advisor offers")
+            };
+            rows
+        };
+        let hire = |expected| Command::HireAdvisor {
+            country: "FRA".into(),
+            expected,
+        };
+        let dismiss = |expected| Command::DismissAdvisor {
+            country: "FRA".into(),
+            expected,
+        };
+        assert!(matches!(
+            query(
+                &w,
+                SeatSyncTarget::Observer {
+                    focus: Some("FRA".into())
+                },
+                date
+            ),
+            QueryResponse::Error(_)
+        ));
+        let pool = offers(&w, "FRA", date);
+        assert_eq!(pool.len(), 6);
+        assert!(pool.iter().all(|q| !q.employed && q.kind != "blocked"));
+        assert_eq!(
+            pool.iter()
+                .filter_map(|q| q.name.as_deref())
+                .collect::<Vec<_>>(),
+            ["Alder"]
+        );
+        let named = |world: &World| {
+            offers(world, "FRA", date)
+                .into_iter()
+                .find(|q| q.name.is_some())
+                .unwrap()
+        };
+        let poor = named(&w);
+        assert_eq!(poor.monthly, Money::new(148, 3));
+        assert!(!poor.can_hire);
+        assert!(w.execute(hire(poor), date).is_err());
+        w.take_loan("FRA", date).unwrap();
+        w.take_loan("ENG", date).unwrap();
+        let foreign = offers(&w, "ENG", date)
+            .into_iter()
+            .find(|q| q.name.as_deref() == Some("Abroad"))
+            .unwrap();
+        assert!(foreign.can_hire);
+        assert!(w.execute(hire(foreign), date).is_err());
+        let q = named(&w);
+        assert!(q.can_hire);
+        assert_eq!(
+            (q.monthly, q.hiring),
+            (Money::new(15, 2), Money::new(24, 1))
+        );
+        let cash = |world: &World| world.country("FRA").unwrap().finances.treasury();
+        let salary = |world: &World| {
+            world
+                .country_monthly_budget("FRA")
+                .unwrap()
+                .advisor_salaries
+        };
+        let unrest = |world: &World| {
+            world
+                .country_modifier_breakdown("FRA", ModifierKey::GlobalUnrest)
+                .unwrap()
+                .flat_total
+        };
+        let mut subsidized = w
+            .clone()
+            .with_initial_country_modifiers([("FRA".into(), vec![("patron".into(), None)])].into());
+        assert_eq!(offers(&subsidized, "FRA", date).len(), 9);
+        assert!(subsidized.execute(hire(q.clone()), date).is_err());
+        let fresh = named(&subsidized);
+        assert_eq!(fresh.monthly, Money::new(1, 1));
+        subsidized.execute(hire(fresh), date).unwrap();
+        assert_eq!(salary(&subsidized), Money::new(1, 1));
+        let initial = cash(&w);
+        let before = unrest(&w);
+        let power = w.monthly_monarch_power("FRA").unwrap();
+        let mut control = w.clone();
+        assert_eq!(salary(&w), Money::ZERO);
+        let other = offers(&w, "FRA", date)
+            .into_iter()
+            .find(|p| p.power == q.power && p.id != q.id)
+            .unwrap();
+        w.execute(hire(q.clone()), date).unwrap();
+        assert!(w.execute(hire(other), date).is_err());
+        assert!(w.execute(hire(q.clone()), date).is_err());
+        assert_eq!(cash(&w), initial - q.hiring);
+        assert_eq!(salary(&w), q.monthly);
+        assert_eq!(unrest(&w), before - Money::ONE);
+        assert_eq!(
+            w.monthly_monarch_power("FRA").unwrap(),
+            [power[0] + 2, power[1], power[2]]
+        );
+        let forecast = w.next_meritocracy_month("FRA");
+        assert_eq!(forecast.is_some(), enabled);
+        if let Some(m) = &forecast {
+            assert_eq!(m.change, Money::new(-125, 3));
+        }
+        let current = offers(&w, "FRA", date);
+        assert_eq!(current.iter().filter(|p| !p.employed).count(), 5);
+        let active = current.iter().find(|p| p.employed).unwrap().clone();
+        let mut fired = w.clone();
+        fired.execute(dismiss(active.clone()), date).unwrap();
+        assert!(fired.execute(dismiss(active.clone()), date).is_err());
+        assert!(fired.execute(hire(q.clone()), date).is_err());
+        assert_eq!(cash(&fired), cash(&w));
+        assert_eq!(salary(&fired), Money::ZERO);
+        assert_eq!(unrest(&fired), before);
+        assert_eq!(offers(&fired, "FRA", date).len(), 6);
+        let mut shadow = w.clone();
+        let (baseline, _) = w.extract_seat_baseline(
+            SeatSyncTarget::Country("FRA".into()),
+            &w.visibility_for(Some("FRA")),
+            SeatFrame {
+                date,
+                humans: &["FRA"],
+                events: &[],
+            },
+        );
+        shadow
+            .apply_authoritative_baseline(first.state(), &baseline)
+            .unwrap();
+        assert!(matches!(
+            query(&shadow, SeatSyncTarget::Country("FRA".into()), date),
+            QueryResponse::Error(_)
+        ));
+        let bytes = SaveCodec::encode_json(&SaveEnvelope {
+            schema_version: SAVE_SCHEMA_VERSION,
+            module_id: "eu4".into(),
+            content_root: "mini".into(),
+            debug_tainted: false,
+            opening_date: date,
+            game: SavedGame::capture(&w, &sim, "FRA"),
+        })
+        .unwrap();
+        let mut restored = SaveCodec::decode_json(&bytes)
+            .unwrap()
+            .game
+            .restore(first.state())
+            .unwrap()
+            .world;
+        assert_eq!(offers(&restored, "FRA", date), current);
+        assert!(restored.execute(hire(q.clone()), date).is_err());
+        Simulation::new(date).advance_days(&mut control, 20, None);
+        Simulation::new(date).advance_days(&mut restored, 20, None);
+        sim.advance_days(&mut w, 20, None);
+        let country = w.country("FRA").unwrap();
+        assert_eq!(
+            country.finances.last_settlement().unwrap().advisor_salaries,
+            q.monthly
+        );
+        assert_eq!(
+            country.monarch_power.adm,
+            control.country("FRA").unwrap().monarch_power.adm + 2
+        );
+        assert_eq!(w.meritocracy("FRA"), forecast.map(|m| m.closing));
+        assert_eq!(cash(&control) - cash(&w), q.hiring + q.monthly);
+        assert_eq!(cash(&restored), cash(&w));
+        assert_eq!(restored.meritocracy("FRA"), w.meritocracy("FRA"));
+        assert!(w.execute(dismiss(active), sim.clock().date()).is_err());
+        sim.advance_days(&mut w, 1, None);
+        assert_eq!(salary(&w), Money::ZERO);
+        let next = offers(&w, "FRA", sim.clock().date());
+        assert_eq!(next.len(), 6);
+        assert!(next.iter().all(|p| !p.employed && p.name.is_none()));
+        let replacement = next
+            .into_iter()
+            .find(|p| p.power == q.power && p.skill == 1)
+            .unwrap();
+        w.execute(hire(replacement), sim.clock().date()).unwrap();
+        sim.advance_days(&mut w, 30, None);
+        assert_eq!(salary(&w), Money::new(7575, 5));
+        assert_eq!(
+            w.country("FRA")
+                .unwrap()
+                .finances
+                .last_settlement()
+                .unwrap()
+                .advisor_salaries,
+            Money::new(7575, 5)
+        );
+    }
 }

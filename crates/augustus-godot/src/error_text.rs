@@ -24,6 +24,7 @@ pub(crate) enum CommandSubject {
     Country(String),
     Army(u32),
     GeneralAssignment(u32),
+    CelestialReform,
     FleetMove,
     FleetMerge,
     FleetSplit,
@@ -32,6 +33,7 @@ pub(crate) enum CommandSubject {
 impl CommandSubject {
     pub(crate) fn from_command(world: &OpeningWorld, command: &Command) -> Self {
         match command {
+            Command::EnactCelestialReform { .. } => Self::CelestialReform,
             Command::StartConstruction {
                 province, building, ..
             }
@@ -61,6 +63,7 @@ impl CommandSubject {
             | Command::DeclareWarQuoted { defender, .. } => Self::Country(defender.clone()),
             Command::CallToArms { ally, .. } => Self::Country(ally.clone()),
             Command::MakePeaceWithDucats { target, .. }
+            | Command::DemandMandate { target, .. }
             | Command::MakePeaceTreaty { target, .. }
             | Command::NegotiatePeace { target, .. }
             | Command::DemandVassalization { target, .. }
@@ -69,6 +72,9 @@ impl CommandSubject {
             | Command::SendScornfulInsult { target, .. }
             | Command::JoinCoalition { target, .. }
             | Command::LeaveCoalition { target, .. }
+            | Command::OfferTributary { target, .. }
+            | Command::AskForTributary { target, .. }
+            | Command::BreakTributary { target, .. }
             | Command::OfferAlliance { target, .. }
             | Command::BreakAlliance { target, .. }
             | Command::RequestMilitaryAccess { target, .. }
@@ -119,6 +125,13 @@ pub(crate) fn player_command(
 ) -> String {
     let loc = |key: &str, fields: &[(&str, &str)]| render(world, key, fields);
     let text = match (error, subject) {
+        (
+            CommandError::Celestial(augustus_core::CelestialBlock::NotEmperor),
+            CommandSubject::CelestialReform,
+        ) => Some(
+            loc("CELESTIAL_DECISION_NOT_EMPEROR", &[])
+                .unwrap_or_else(|| project(error.error_code(), &[])),
+        ),
         (CommandError::Construction(error), CommandSubject::Construction(id, building)) => Some(
             crate::construction::error_reason(world, player, *id, building, error),
         ),
@@ -571,13 +584,41 @@ fn command(world: &OpeningWorld, error: &CommandError) -> String {
     match error {
         CommandError::Celestial(block) => {
             use augustus_core::CelestialBlock;
-            let key = match block {
-                CelestialBlock::NotEmperor => "ENACT_DECREE_NOT_EMPEROR",
-                CelestialBlock::ActiveDecree => "ENACT_DECREE_ONLY_ONE",
-                CelestialBlock::FullMeritocracy => "STR_GOV_ALREADY_MAX_MERITOCRACY",
-                _ => return project(code, &[]),
-            };
-            render(world, key, &[]).unwrap_or_else(|| project(code, &[]))
+            let params = &world.state().script_catalog().celestial_rules.parameters;
+            match block {
+                CelestialBlock::NotEmperor => render(world, "ENACT_DECREE_NOT_EMPEROR", &[]),
+                CelestialBlock::AlreadyPassed => {
+                    render(world, "CELESTIAL_DECISION_ALREADY_ENACTED", &[])
+                }
+                CelestialBlock::BelowReformMinimum => params.reform_min_mandate.and_then(|min| {
+                    render(
+                        world,
+                        "CELESTIAL_DECISION_MINIMUM_TO_ENACT",
+                        &[("$MINVALUE|Y$", &min.normalize().to_string())],
+                    )
+                }),
+                CelestialBlock::InsufficientStability => {
+                    params.reform_stability_cost.and_then(|cost| {
+                        render(
+                            world,
+                            "CELESTIAL_DECISION_NOT_ENOUGH_STABILITY",
+                            &[
+                                ("$STABILITYCOST|Y$", &cost.normalize().to_string()),
+                                (
+                                    "$MINIMUMSTABILITY|Y$",
+                                    &augustus_core::MIN_STABILITY.to_string(),
+                                ),
+                            ],
+                        )
+                    })
+                }
+                CelestialBlock::ActiveDecree => render(world, "ENACT_DECREE_ONLY_ONE", &[]),
+                CelestialBlock::FullMeritocracy => {
+                    render(world, "STR_GOV_ALREADY_MAX_MERITOCRACY", &[])
+                }
+                _ => None,
+            }
+            .unwrap_or_else(|| project(code, &[]))
         }
         CommandError::Colony(_) => project(code, &[]),
         CommandError::RebelAction => render(world, "AUGUSTUS_ERROR_REBELS_UNAVAILABLE", &[])

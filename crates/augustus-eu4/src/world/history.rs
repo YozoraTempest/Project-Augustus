@@ -80,7 +80,7 @@ pub(super) struct CountryGroups {
 /// 顾问类型和顾问池。不是已经雇上的人。
 #[derive(Debug, Clone)]
 pub(super) struct AdvisorBook {
-    types: BTreeMap<String, AdvisorPower>,
+    types: BTreeMap<String, augustus_core::AdvisorType>,
     pool: Vec<PooledAdvisor>,
 }
 
@@ -90,19 +90,65 @@ impl AdvisorBook {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum AdvisorPower {
-    Adm,
-    Dip,
-    Mil,
+#[derive(Debug, Clone)]
+struct PooledAdvisor {
+    name: String,
+    skill: u32,
+    kind: String,
+    location: Option<u32>,
+    from: Option<GameDate>,
+    until: Option<GameDate>,
+    discounted: bool,
+    female: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct PooledAdvisor {
-    pub name: String,
-    pub skill: u32,
-    pub kind: String,
-    pub power: AdvisorPower,
+impl AdvisorBook {
+    pub(super) fn install(
+        &self,
+        world: World,
+        defines: &crate::Defines,
+        opening: GameDate,
+        start_year: i16,
+        women: bool,
+    ) -> Result<World, Error> {
+        if self.types.is_empty() {
+            return Ok(world);
+        }
+        let rules = augustus_core::AdvisorRules {
+            types: self.types.clone(),
+            opening,
+            start_year,
+            base: defines
+                .money("NEconomy", "ADVISOR_COST")?
+                .unwrap_or(Money::ONE),
+            yearly: defines
+                .money("NCountry", "ADVISOR_COST_INCREASE_PER_YEAR")?
+                .unwrap_or(Money::ZERO),
+            discount: defines
+                .money("NCountry", "SCRIPTED_ADVISOR_DISCOUNT")?
+                .unwrap_or(Money::ONE),
+            max_skill: defines
+                .u32("NCountry", "MAXIMUM_ADVISOR_SKILL")?
+                .unwrap_or(3),
+        };
+        let records = self
+            .pool
+            .iter()
+            .filter(|h| !h.female || women)
+            .filter_map(|h| {
+                Some(augustus_core::HistoricalAdvisor {
+                    kind: h.kind.clone(),
+                    name: h.name.clone(),
+                    skill: h.skill,
+                    location: h.location?,
+                    from: h.from?,
+                    until: h.until?,
+                    discounted: h.discounted,
+                })
+            })
+            .collect();
+        Ok(world.with_advisors(rules, records))
+    }
 }
 
 pub(super) fn apply_countries(
@@ -1594,16 +1640,32 @@ pub(super) fn load_advisors(content: &ContentRoot) -> Result<AdvisorBook, Error>
             let object = value
                 .read_object()
                 .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
+            let (mut from, mut until, mut location) = (None, None, None);
+            let (mut discounted, mut female) = (false, false);
             let mut name = None;
             let mut skill = None;
             let mut kind = None;
             for (key, operator, value) in object.fields() {
                 let field = key.read_str();
                 match field.as_ref() {
-                    "name" | "skill" | "type" => script::equal(&file, operator, &field)?,
+                    "date" | "death_date" | "location" | "discount" | "female" | "name"
+                    | "skill" | "type" => script::equal(&file, operator, &field)?,
                     _ => continue,
                 }
                 match field.as_ref() {
+                    "location" => location = Some(whole(&file, &value, "location")?),
+                    "date" | "death_date" => {
+                        let day = Date::parse(text_value(&file, &value, &field)?)
+                            .ok()
+                            .and_then(|d| GameDate::new(d.year(), d.month(), d.day()));
+                        if field == "date" {
+                            from = day;
+                        } else {
+                            until = day;
+                        }
+                    }
+                    "discount" => discounted = text_value(&file, &value, "discount")? == "yes",
+                    "female" => female = text_value(&file, &value, "female")? == "yes",
                     "name" => name = Some(text_value(&file, &value, "name")?),
                     "skill" => skill = Some(whole(&file, &value, "skill")?),
                     "type" => kind = Some(text_value(&file, &value, "type")?),
@@ -1616,7 +1678,7 @@ pub(super) fn load_advisors(content: &ContentRoot) -> Result<AdvisorBook, Error>
                 .ok_or_else(|| Error::invalid(&file.path, format!("{name} is missing skill")))?;
             let kind = kind
                 .ok_or_else(|| Error::invalid(&file.path, format!("{name} is missing a type")))?;
-            let power = types.get(&kind).copied().ok_or_else(|| {
+            types.get(&kind).ok_or_else(|| {
                 Error::invalid(
                     &file.path,
                     format!("{name} has unknown advisor type {kind}"),
@@ -1626,14 +1688,20 @@ pub(super) fn load_advisors(content: &ContentRoot) -> Result<AdvisorBook, Error>
                 name,
                 skill,
                 kind,
-                power,
+                location,
+                from,
+                until,
+                discounted,
+                female,
             });
         }
     }
     Ok(AdvisorBook { types, pool })
 }
 
-fn advisor_types(content: &ContentRoot) -> Result<BTreeMap<String, AdvisorPower>, Error> {
+fn advisor_types(
+    content: &ContentRoot,
+) -> Result<BTreeMap<String, augustus_core::AdvisorType>, Error> {
     let mut types = BTreeMap::new();
     for path in content.text_files("common/advisortypes")? {
         let file = content.read(path)?;
@@ -1658,9 +1726,9 @@ fn advisor_types(content: &ContentRoot) -> Result<BTreeMap<String, AdvisorPower>
                 }
                 let text = text_value(&file, &value, "monarch_power")?;
                 power = Some(match text.as_str() {
-                    "ADM" => AdvisorPower::Adm,
-                    "DIP" => AdvisorPower::Dip,
-                    "MIL" => AdvisorPower::Mil,
+                    "ADM" => augustus_core::MonarchPowerKind::Adm,
+                    "DIP" => augustus_core::MonarchPowerKind::Dip,
+                    "MIL" => augustus_core::MonarchPowerKind::Mil,
                     _ => {
                         return Err(Error::invalid(
                             &file.path,
@@ -1672,7 +1740,34 @@ fn advisor_types(content: &ContentRoot) -> Result<BTreeMap<String, AdvisorPower>
             let power = power.ok_or_else(|| {
                 Error::invalid(&file.path, format!("{name} is missing monarch_power"))
             })?;
-            if types.insert(name.clone(), power).is_some() {
+            // 条件权重尚未求值时仅生成无条件可选的类型。
+            let generate = object
+                .fields()
+                .all(|(key, _, value)| match key.read_str().as_ref() {
+                    "chance" => value.read_object().is_ok_and(|chance| {
+                        chance.fields().all(|(k, _, v)| {
+                            k.read_str() == "factor"
+                                && v.read_str()
+                                    .ok()
+                                    .and_then(|x| x.parse::<Money>().ok())
+                                    .is_some_and(|x| x > Money::ZERO)
+                        })
+                    }),
+                    "allow" | "potential" | "trigger" => false,
+                    _ => true,
+                });
+            let modifiers = super::economy::modifier_values(&file, &object)?;
+            if types
+                .insert(
+                    name.clone(),
+                    augustus_core::AdvisorType {
+                        power,
+                        generate,
+                        modifiers,
+                    },
+                )
+                .is_some()
+            {
                 return Err(Error::invalid(
                     &file.path,
                     format!("duplicate advisor type {name}"),
@@ -2390,14 +2485,31 @@ if = { limit = { has_country_flag = mystery } add_piety = 0.25 }
         v13["schema_version"] = serde_json::json!(13);
         // 此版本早于天朝与直属朝贡存档，不能携带新字段。
         let game = v13["game"].as_object_mut().unwrap();
+        game.remove("land_conditions");
+        game.remove("corruption");
+        game.remove("advisors");
         game.remove("celestial");
         if let Some(diplomacy) = game
             .get_mut("diplomacy")
             .and_then(serde_json::Value::as_object_mut)
         {
-            diplomacy.remove("tributary_overlords");
+            for key in [
+                "tributary_overlords",
+                "tributary_offers",
+                "last_tributary_offer",
+                "tributary_trust",
+            ] {
+                diplomacy.remove(key);
+            }
         }
         for country in v13["game"]["countries"].as_array_mut().unwrap() {
+            if let Some(bill) = country
+                .get_mut("finances")
+                .and_then(|f| f.get_mut("last_settlement"))
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                bill.remove("advisor_salaries");
+            }
             country.as_object_mut().unwrap().remove("faith_resources");
             country.as_object_mut().unwrap().remove("policies");
             country.as_object_mut().unwrap().remove("parliament");

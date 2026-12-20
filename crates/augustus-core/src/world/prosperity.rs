@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use super::World;
-use crate::{Money, ProvinceKind, SaveError};
+use crate::{
+    CelestialSeat, CelestialSource, Money, ProvinceKind, SaveError, unique_map::UniqueMap,
+};
 use augustus_engine::rng::RandomStream;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -9,15 +11,32 @@ use std::collections::BTreeMap;
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct LandConditions {
     // 以十二分之一点储存，年变化无需逐月舍入。
+    #[serde(deserialize_with = "crate::unique_map::deserialize")]
     devastation: BTreeMap<u32, Money>,
     // 存在即为直属州。相同地区内各国进度独立，零进度也要保留。
+    #[serde(deserialize_with = "deserialize_states")]
     states: BTreeMap<String, BTreeMap<String, Money>>,
+    #[serde(deserialize_with = "RandomStream::deserialize_complete")]
     rng: RandomStream,
     // 私有旧账覆盖范围，仅供查询鉴权，不写入来源明细或影子世界。
     last_mandate_land: Vec<u32>,
 }
 
+fn deserialize_states<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<BTreeMap<String, BTreeMap<String, Money>>, D::Error> {
+    let UniqueMap(rows) = UniqueMap::<UniqueMap<Money>>::deserialize(d)?;
+    Ok(rows
+        .into_iter()
+        .map(|(tag, UniqueMap(states))| (tag, states))
+        .collect())
+}
+
 impl World {
+    pub(super) fn clear_mandate_land(&mut self) {
+        self.land_conditions.last_mandate_land.clear();
+    }
+
     pub(crate) fn last_mandate_land(&self) -> &[u32] {
         &self.land_conditions.last_mandate_land
     }
@@ -110,17 +129,40 @@ impl World {
         opening: &World,
         saved: Option<LandConditions>,
     ) -> Result<(), SaveError> {
+        let last = match &self.celestial.seat {
+            CelestialSeat::Held { mandate, .. } => mandate.last_month.as_ref(),
+            _ => None,
+        };
+        let has_land_sources = last.is_some_and(|m| {
+            m.sources.iter().any(|row| {
+                matches!(
+                    row.source,
+                    CelestialSource::ProsperousStates | CelestialSource::DevastatedDevelopment
+                )
+            })
+        });
         let Some(saved) = saved else {
+            if has_land_sources {
+                return Err(SaveError::InvalidScript);
+            }
             self.land_conditions = opening.land_conditions.clone();
             self.reconcile_states();
             return Ok(());
         };
-        if saved.devastation.iter().any(|(&id, &value)| {
-            !self.is_active_land(id) || value <= Money::ZERO || value > Money::from(1200)
-        }) || saved
-            .last_mandate_land
-            .iter()
-            .any(|&id| !self.is_active_land(id))
+        // 旧账可能来自易主前的领土。不能用现任领土覆盖，也不能让空表绕过探索检查。
+        if (has_land_sources && saved.last_mandate_land.is_empty())
+            || (last.is_none() && !saved.last_mandate_land.is_empty())
+            || saved
+                .last_mandate_land
+                .windows(2)
+                .any(|ids| ids[0] >= ids[1])
+            || saved.devastation.iter().any(|(&id, &value)| {
+                !self.is_active_land(id) || value <= Money::ZERO || value > Money::from(1200)
+            })
+            || saved
+                .last_mandate_land
+                .iter()
+                .any(|&id| !self.is_active_land(id))
             || saved.states.iter().any(|(tag, states)| {
                 states.is_empty()
                     || states.iter().any(|(area, value)| {
@@ -135,8 +177,21 @@ impl World {
         {
             return Err(SaveError::InvalidScript);
         }
+        if self.owned_land.iter().any(|(tag, ids)| {
+            self.countries[tag]
+                .capital
+                .filter(|id| ids.contains(id))
+                .and_then(|id| self.script_geography.get(&id)?.area.as_ref())
+                .is_some_and(|area| {
+                    !saved
+                        .states
+                        .get(tag)
+                        .is_some_and(|states| states.contains_key(area))
+                })
+        }) {
+            return Err(SaveError::InvalidScript);
+        }
         self.land_conditions = saved.into();
-        self.ensure_capital_states();
         Ok(())
     }
 

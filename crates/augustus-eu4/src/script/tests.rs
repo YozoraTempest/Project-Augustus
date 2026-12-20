@@ -10701,7 +10701,7 @@ unmapped_modifier_act = {
     monarch_power = ADM
     potential = { always = yes }
     allow = { always = yes }
-    advisor_cost = -0.1
+    same_culture_advisor_cost = -0.1
     effect = {}
     removed_effect = {}
     ai_will_do = { factor = 1 }
@@ -11066,7 +11066,7 @@ fn policy_declarations_use_declared_power_two_gates_and_three_values() {
     let unmapped = linked_rules.definition("unmapped_modifier_act").unwrap();
     assert_eq!(unmapped.class, PolicyClass::UnmappedModifier);
     assert_eq!(unmapped.support.status, PolicySupportStatus::Blocked);
-    assert_eq!(unmapped.modifiers[0].key, "advisor_cost");
+    assert_eq!(unmapped.modifiers[0].key, "same_culture_advisor_cost");
     assert_eq!(unmapped.modifiers[0].target, None);
     assert_eq!(
         unmapped.modifiers[0].state,
@@ -11074,7 +11074,7 @@ fn policy_declarations_use_declared_power_two_gates_and_three_values() {
     );
     assert!(unmapped.support.has_gap(
         PolicySupportGapCode::UnsupportedModifier,
-        Some("advisor_cost")
+        Some("same_culture_advisor_cost")
     ));
 
     let missing_consumer = linked_rules.definition("missing_consumer_act").unwrap();
@@ -12613,6 +12613,17 @@ fn policy_idea_rules_from_stack(stack: &ContentStack) -> augustus_core::IdeaRule
     rules
 }
 
+const EXPECTED_REAL_EU4_POLICIES: [&str; 8] = [
+    "the_royal_commission_act",
+    "the_dissolution_act",
+    "the_statute_of_monopolies",
+    "cloth_quality_edict",
+    "production_quota_act",
+    "horse_artillery",
+    "modern_firearm_techniques",
+    "weapon_quality_standards",
+];
+
 #[test]
 #[ignore = "requires local EU4 1.37.5 runtime"]
 fn real_eu4_policy_declarations_and_idea_classification() {
@@ -12697,9 +12708,9 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         assert!(!def.effect_declared && !def.removed_effect_declared);
     }
     assert_eq!(report.counts.modifier_entries, 387);
-    assert_eq!(report.counts.mapped_modifiers, 214);
-    assert_eq!(report.counts.unmapped_modifiers, 173);
-    assert_eq!(report.counts.distinct_unmapped_modifier_keys, 114);
+    assert_eq!(report.counts.mapped_modifiers, 219);
+    assert_eq!(report.counts.unmapped_modifiers, 168);
+    assert_eq!(report.counts.distinct_unmapped_modifier_keys, 112);
     assert_eq!(report.counts.has_idea_group_references, 406);
     assert_eq!(report.counts.full_idea_group_references, 406);
     assert_eq!(report.counts.unresolved_gate_references, 812);
@@ -12719,8 +12730,8 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         .filter(|modifier| modifier.state == PolicyModifierState::UnmappedKey)
         .map(|modifier| modifier.key.as_str())
         .collect();
-    assert_eq!(unmapped_occurrences, 173);
-    assert_eq!(unmapped_keys.len(), 114);
+    assert_eq!(unmapped_occurrences, 168);
+    assert_eq!(unmapped_keys.len(), 112);
     let first_batch_modifiers: BTreeSet<ModifierKey> = rules
         .definitions
         .values()
@@ -12738,6 +12749,8 @@ fn real_eu4_policy_declarations_and_idea_classification() {
             ModifierKey::GoodsProducedModifier,
             ModifierKey::ArtilleryPower,
             ModifierKey::InfantryPower,
+            ModifierKey::AdvisorCost,
+            ModifierKey::AdvisorPool,
             ModifierKey::YearlyCorruption,
             ModifierKey::Discipline,
         ]
@@ -12824,21 +12837,12 @@ fn real_eu4_policy_declarations_and_idea_classification() {
             .collect()
     );
 
-    const PROTOTYPES: [&str; 7] = [
-        "the_dissolution_act",
-        "the_statute_of_monopolies",
-        "cloth_quality_edict",
-        "production_quota_act",
-        "horse_artillery",
-        "modern_firearm_techniques",
-        "weapon_quality_standards",
-    ];
     assert!(!report.idea_groups_linked);
     assert_eq!(report.unresolved.len(), 203);
     assert_eq!(report.class_counts.adm.unresolved, 67);
     assert_eq!(report.class_counts.dip.unresolved, 71);
     assert_eq!(report.class_counts.mil.unresolved, 65);
-    for id in PROTOTYPES {
+    for id in EXPECTED_REAL_EU4_POLICIES {
         let def = rules.definition(id).unwrap();
         assert_eq!(def.class, PolicyClass::Unresolved);
         assert_eq!(def.support.status, PolicySupportStatus::Deferred);
@@ -12959,13 +12963,13 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         );
     }
     assert_eq!(report.class_counts.adm.g, 33);
-    assert_eq!(report.class_counts.adm.u, 20);
-    assert_eq!(report.class_counts.adm.c, 12);
-    assert_eq!(report.class_counts.adm.p, 2);
+    assert_eq!(report.class_counts.adm.u, 17);
+    assert_eq!(report.class_counts.adm.c, 14);
+    assert_eq!(report.class_counts.adm.p, 3);
     assert_eq!(report.class_counts.adm.total(), 67);
     assert_eq!(report.class_counts.dip.g, 35);
-    assert_eq!(report.class_counts.dip.u, 16);
-    assert_eq!(report.class_counts.dip.c, 18);
+    assert_eq!(report.class_counts.dip.u, 15);
+    assert_eq!(report.class_counts.dip.c, 19);
     assert_eq!(report.class_counts.dip.p, 2);
     assert_eq!(report.class_counts.dip.total(), 71);
     assert_eq!(report.class_counts.mil.g, 28);
@@ -12979,8 +12983,11 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         .filter(|def| def.class == PolicyClass::FirstBatch)
         .map(|def| def.id.as_str())
         .collect();
-    assert_eq!(first_batch, PROTOTYPES.into_iter().collect());
-    for id in PROTOTYPES {
+    assert_eq!(
+        first_batch,
+        EXPECTED_REAL_EU4_POLICIES.into_iter().collect()
+    );
+    for id in EXPECTED_REAL_EU4_POLICIES {
         let def = rules.definition(id).unwrap();
         assert_eq!(def.class, PolicyClass::FirstBatch, "{id}");
         assert_eq!(def.support.status, PolicySupportStatus::Supported, "{id}");
@@ -12993,12 +13000,30 @@ fn real_eu4_policy_declarations_and_idea_classification() {
     }
     let coop = rules.definition("diplomatic_cooperation_act").unwrap();
     assert_eq!(coop.power, MonarchPowerKind::Dip);
-    assert_eq!(coop.class, PolicyClass::UnmappedModifier);
+    assert_eq!(coop.class, PolicyClass::BeyondFirstBatch);
     assert_eq!(coop.support.status, PolicySupportStatus::Blocked);
-    assert!(coop.support.has_gap(
+    assert!(
+        coop.modifiers
+            .iter()
+            .any(|m| m.target == Some(ModifierKey::AdvisorCost)
+                && m.is_consumed()
+                && m.value == Some(ModifierValue::Permille(-150)))
+    );
+    let financial = rules.definition("financial_miracle_act").unwrap();
+    assert_eq!(financial.class, PolicyClass::UnmappedModifier);
+    assert!(financial.support.has_gap(
         PolicySupportGapCode::UnsupportedModifier,
-        Some("advisor_cost")
+        Some("same_culture_advisor_cost")
     ));
+    let spy = rules.definition("the_spy_discovery_act").unwrap();
+    assert_eq!(spy.class, PolicyClass::BeyondFirstBatch);
+    assert!(
+        spy.modifiers
+            .iter()
+            .any(|m| m.target == Some(ModifierKey::AdvisorPool)
+                && m.is_consumed()
+                && m.value == Some(ModifierValue::Flat(augustus_core::Money::from(2))))
+    );
     assert!(coop.support.has_gap(
         PolicySupportGapCode::MissingConsumer,
         Some("diplomatic_reputation")
@@ -13027,11 +13052,7 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         .filter(|modifier| modifier.state == PolicyModifierState::Consumed)
         .count();
     for (id, rate, class) in [
-        (
-            "the_royal_commission_act",
-            -15,
-            PolicyClass::UnmappedModifier,
-        ),
+        ("the_royal_commission_act", -15, PolicyClass::FirstBatch),
         (
             "centralization_power_act",
             -10,
@@ -13045,7 +13066,7 @@ fn real_eu4_policy_declarations_and_idea_classification() {
     ] {
         let def = rules.definition(id).unwrap();
         assert_eq!(def.class, class, "{id}");
-        assert!(!def.is_executable());
+        assert_eq!(def.is_executable(), class == PolicyClass::FirstBatch);
         assert!(
             def.modifiers
                 .iter()
@@ -13054,7 +13075,7 @@ fn real_eu4_policy_declarations_and_idea_classification() {
                     && m.value == Some(ModifierValue::Flat(augustus_core::Money::new(rate, 2))))
         );
     }
-    assert_eq!(consumed_occurrences, 36);
+    assert_eq!(consumed_occurrences, 41);
     assert_eq!(report.counts.missing_consumer_modifiers, 178);
     let press = rules.definition("the_licensing_of_the_press_act").unwrap();
     assert_eq!(press.class, PolicyClass::MissingIdeaGroup);
@@ -13188,7 +13209,10 @@ overlay_probe_act = {
     assert_eq!(overlay_new.class, PolicyClass::FirstBatch);
     assert_eq!(overlay_new.support.status, PolicySupportStatus::Supported);
     assert_eq!(overlay_report.class_counts.adm.total(), 68);
-    assert_eq!(overlay_report.class_counts.adm.p, 3);
+    assert_eq!(
+        overlay_report.class_counts.adm.p,
+        report.class_counts.adm.p + 1
+    );
     assert_eq!(overlay_report.class_counts.dip.total(), 71);
     assert_eq!(overlay_report.class_counts.mil.total(), 65);
 
@@ -13235,7 +13259,7 @@ overlay_probe_act = {
             tally.total()
         );
     }
-    for id in PROTOTYPES {
+    for id in EXPECTED_REAL_EU4_POLICIES {
         let def = rules.definition(id).unwrap();
         let _ = writeln!(
             out,
@@ -14179,13 +14203,16 @@ fn real_eu4_policy_events_audit_and_active_policy_references() {
         .map(|(index, _)| index)
         .collect::<Vec<_>>();
     assert_eq!(pirate_policy_gaps.len(), 3, "{pirate_policy_gaps:?}");
-    let supported_prototypes: Vec<_> = rules
+    let supported_prototypes: BTreeSet<_> = rules
         .definitions
         .values()
         .filter(|def| def.class == PolicyClass::FirstBatch)
         .map(|def| def.id.as_str())
         .collect();
-    assert_eq!(supported_prototypes.len(), 7);
+    assert_eq!(
+        supported_prototypes,
+        BTreeSet::from(EXPECTED_REAL_EU4_POLICIES)
+    );
     let dissolved = rules.definition("the_dissolution_act").unwrap();
     assert_eq!(dissolved.class, PolicyClass::FirstBatch);
     assert_eq!(dissolved.support.status, PolicySupportStatus::Supported);

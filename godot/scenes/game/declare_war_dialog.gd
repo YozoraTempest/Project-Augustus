@@ -47,6 +47,8 @@ var _backend: AugustusSession
 var _tag := ""
 var _goal := ""
 var _province := 0
+var _reign := ""
+var _seat_epoch := -1
 var _calls := PackedStringArray()
 var _data := {}
 var _pending := false
@@ -71,7 +73,16 @@ func setup(directory: String, _host_origin := Vector2.ZERO, host_header: Texture
 		_setup_fallback_confirmation()
 	get_viewport().size_changed.connect(_layout_sheet)
 	GameSession.world_committed.connect(func(change: Dictionary) -> void:
-		if visible and not _pending and (change.reset or change.domains != 0 or change.date_changed):
+		if not visible or _tag.is_empty():
+			return
+		if _seat_epoch != int(_backend.get_ui_read_version().epoch):
+			dismiss()
+			close_requested.emit()
+			return
+		if (_pending and _goal == "take_mandate" and _confirmation.visible
+				and _data.order.frame != _backend.get_world_revision()):
+			_cancel_confirmation()
+		elif not _pending and (change.reset or change.domains != 0 or change.date_changed or _goal == "take_mandate"):
 			_refresh())
 
 
@@ -168,8 +179,6 @@ func _mount_sheet() -> void:
 	_view.bind_button("AgreeButton", _confirm)
 	_view.bind_button("DeclineButton", close_requested.emit)
 	_view.bind_button("no_wargoal_banner", _choose.bind("no_cb", 0))
-	var no_goal := _view.get_control("no_wargoal_banner")
-	no_goal.get_parent().move_child(no_goal, _view.get_control("war_goals").get_index())
 	for shield: String in ["LeftShield", "RightShield"]:
 		var icon := _view.get_control(shield) as TextureRect
 		icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
@@ -252,6 +261,8 @@ func open_for_country(backend: AugustusSession, tag: String) -> String:
 	_tag = tag
 	_goal = ""
 	_province = 0
+	_reign = ""
+	_seat_epoch = int(backend.get_ui_read_version().epoch)
 	_calls.clear()
 	_data.clear()
 	_pending = false
@@ -273,7 +284,7 @@ func dismiss() -> void:
 
 
 func _refresh() -> void:
-	var next: Dictionary = _backend.get_declaration_preview(_tag, _goal, _province, _calls)
+	var next: Dictionary = _backend.get_declaration_preview(_tag, _goal, _province, _calls, _reign)
 	if next == _data:
 		return
 	_data = next
@@ -284,11 +295,19 @@ func _present() -> void:
 	_view.set_disabled("AgreeButton", _pending or not _data.ok)
 	_view.set_text("Title", _loc("WARTITLE"))
 	if not _data.ok:
+		if _goal == "take_mandate":
+			_view.set_text("aggressive_expansion_desc", "—")
+			_tooltip("aggressive_expansion_icon", "")
+			for side: String in ["enemies", "allies"]:
+				for kind: String in ["infantry", "cavalry", "artillery", "total_amount"]:
+					_view.set_text("%s_%s_value" % [side, kind], "—")
+					_tooltip("%s_%s_icon" % [side, kind], "")
 		_view.set_text("Description", _data.message)
 		_tooltip("AgreeButton", _data.message)
 		return
 	_goal = _data.selected.kind
-	_province = _data.selected.province
+	_province = int(_data.selected.get("province", 0))
+	_reign = str(_data.selected.get("reign", ""))
 	_tooltip("AgreeButton", "")
 	_render()
 
@@ -299,9 +318,11 @@ func _render() -> void:
 	var ae := _expansion_text(_data)
 	_view.set_text("aggressive_expansion_desc", ae)
 	_tooltip("aggressive_expansion_icon", ae)
-	var label: String = GOAL_KEYS[_goal]
-	var description := "%s: %s\n%s" % [_loc("CASUS_BELLI"), GameSession.assets.colorize_text(_loc(label), "highlight"), _loc(label + "_desc")]
-	if not _data.stability_reasons.is_empty():
+	var label: String = GOAL_KEYS.get(_goal, _goal)
+	var name_text: String = _data.selected.title if _goal == "take_mandate" else _loc(label)
+	var detail: String = _data.selected.description if _goal == "take_mandate" else _loc(label + "_desc")
+	var description := "%s: %s\n%s" % [_loc("CASUS_BELLI"), GameSession.assets.colorize_text(name_text, "highlight"), detail]
+	if not _data.stability_reasons.is_empty() or _data.stability_delta != 0:
 		description += "\n\n%s\n%s" % [GameSession.assets.colorize_text(_loc("STABILITY_EFFECTS"), "highlight"), _stability_text(_data)]
 	description += "\n\n" + _exhaustion_text(_data)
 	for row: Dictionary in _data.enemies:
@@ -315,17 +336,19 @@ func _render() -> void:
 			continue
 		var row := _runtime.instance_template(GOAL, box)
 		row.custom_minimum_size.y = row.size.y
-		var text := _loc(GOAL_KEYS[item.kind])
+		var text: String = item.title if item.kind == "take_mandate" else _loc(GOAL_KEYS.get(item.kind, item.kind))
+		var province := int(item.get("province", 0))
+		var reign := str(item.get("reign", ""))
 		if item.has("province_name"):
 			text += " · " + str(item.province_name)
 		var title := _view.get_control_in(row, "name") as RichTextLabel
 		UiRichText.set_source(title, text, GameSession.ui_font_cache)
 		var button := _view.get_control_in(row, "banner") as Button
 		button.toggle_mode = true
-		button.set_pressed_no_signal(item.kind == _goal and item.province == _province)
+		button.set_pressed_no_signal(item.kind == _goal and province == _province and reign == _reign)
 		_button_frame(button, 2 if button.button_pressed else 1)
 		GameSession.ui_tooltip_manager.set_text_tooltip(button, text, "")
-		button.pressed.connect(_choose.bind(item.kind, item.province))
+		button.pressed.connect(_choose.bind(item.kind, province, reign))
 	for side: String in ["enemies", "allies"]:
 		_render_allies(side)
 		var forces: Dictionary = _data[side + "_forces"]
@@ -363,7 +386,9 @@ func _render_allies(side: String) -> void:
 		_button_frame(button, 3 if cobelligerent else (2 if checked else 1))
 		if forced or (friendly and not toggles):
 			button.material = GameSession.ui_feedback.disabled_material()
-		var tip := _loc("DIPLOMACYACTION_ACCEPT" if item.accepted else "DIPLOMACYACTION_NOACCEPT")
+		var tip := _loc("CALL_CHECKBOX_DESC")
+		if item.has("accepted"):
+			tip = _loc("DIPLOMACYACTION_ACCEPT" if item.accepted else "DIPLOMACYACTION_NOACCEPT")
 		if forced:
 			var key := "FULL_ALLY_CHECKBOX_WILL_AUTOJOIN" if item.subject else "FULL_ALLY_CHECKBOX_WILL_CALL"
 			var role := _loc("LEDGER_SUBJECT" if item.subject else "attitude_allied").to_lower()
@@ -379,15 +404,17 @@ func _render_allies(side: String) -> void:
 		if coalition != null:
 			coalition.hide()
 		GameSession.ui_tooltip_manager.set_text_tooltip(row, tip, "")
-		state.visible = not item.subject
-		state.texture = GameSession.ui_font_cache.inline_icon(str(state.get_meta("eu4_sprite")), 2 if item.accepted else 1)
+		state.visible = not item.subject and item.has("accepted")
+		if state.visible:
+			state.texture = GameSession.ui_font_cache.inline_icon(str(state.get_meta("eu4_sprite")), 2 if item.accepted else 1)
 
 
-func _choose(kind: String, province: int) -> void:
+func _choose(kind: String, province: int, reign := "") -> void:
 	if _pending:
 		return
 	_goal = kind
 	_province = province
+	_reign = reign
 	_refresh()
 
 
@@ -410,9 +437,17 @@ func _confirm() -> void:
 		return
 	_pending = true
 	_view.set_disabled("AgreeButton", true)
-	if _data.stability_delta != 0 \
+	if _goal == "take_mandate" or _data.stability_delta != 0 \
 			or _data.war_exhaustion_milli != 0 or _data.ae_milli != 0 or _data.breaks_truce:
-		_show_confirmation(_loc("CONFIRM_DECLARE_WAR_DESC_PREPEND")
+		var heading := _loc("CONFIRM_DECLARE_WAR_DESC_PREPEND")
+		if _goal == "take_mandate":
+			heading += "\n%s · %s\n" % [_data.selected.title, _data.defender_name]
+			for ally: Dictionary in _data.allies:
+				if ally.tag in _calls:
+					heading += str(ally.name) + " "
+			if not _calls.is_empty():
+				heading += "\n"
+		_show_confirmation(heading
 			+ _stability_text(_data) + "\n\n" + _exhaustion_text(_data) + "\n" + _expansion_text(_data))
 		return
 	_submit()
@@ -468,6 +503,10 @@ func _accept_confirmation() -> void:
 
 
 func _submit() -> void:
+	if _seat_epoch != int(_backend.get_ui_read_version().epoch):
+		dismiss()
+		close_requested.emit()
+		return
 	var epoch := _epoch
 	var error := await GameSession.declare_war(_data, _calls)
 	if epoch != _epoch:

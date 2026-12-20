@@ -9,6 +9,10 @@ use crate::{
     script::{Evaluator, Metric, ScopeContext, TriBool, TriggerExpr},
 };
 
+pub(super) fn reform_domains() -> D {
+    D::DIPLOMACY | D::TRADE | D::TREASURY | D::GOVERNMENT | D::MANPOWER | D::REBELS
+}
+
 fn supported_condition(expr: &TriggerExpr) -> bool {
     use TriggerExpr::*;
     match expr {
@@ -75,12 +79,19 @@ impl World {
     pub(super) fn valid_saved_reforms(&self, state: &CelestialState) -> bool {
         state.passed_reforms.is_empty()
             || (matches!(state.seat, CelestialSeat::Held { .. })
-                && state.passed_reforms.iter().all(|id| {
-                    self.reform(id).is_some_and(|d| {
-                        d.supported_as_reform()
-                            && !state.passed_reforms.iter().any(|other| d.conflicts(other))
-                    })
-                }))
+                && self.valid_celestial_reforms(&state.passed_reforms))
+    }
+
+    pub(in crate::world) fn valid_celestial_reforms(
+        &self,
+        ids: &std::collections::BTreeSet<String>,
+    ) -> bool {
+        self.script_catalog.celestial_rules.enabled
+            && ids.iter().all(|id| {
+                self.reform(id).is_some_and(|d| {
+                    d.supported_as_reform() && !ids.iter().any(|other| d.conflicts(other))
+                })
+            })
     }
 
     pub fn quote_celestial_reform(
@@ -155,6 +166,7 @@ impl World {
             .filter(|n| *n >= MIN_STABILITY)
             .ok_or(Block::InsufficientStability)?;
         Ok(CelestialReformQuote {
+            reign: self.celestial.reign,
             country: tag.into(),
             reform_id: reform_id.into(),
             date,
@@ -176,6 +188,7 @@ impl World {
         expected: CelestialReformQuote,
         date: GameDate,
     ) -> Result<(), Block> {
+        // 同日复位可以恢复相同君主、资源和改革集合，仍须按当前任期重报。
         let q = self.quote_celestial_reform(tag, &expected.reform_id, date)?;
         if q != expected {
             return Err(Block::StaleQuote);
@@ -191,10 +204,7 @@ impl World {
         country.stability = q.stability_after;
         self.celestial.passed_reforms.insert(q.reform_id);
         self.invalidate_celestial(tag);
-        self.change_log.country(
-            D::DIPLOMACY | D::TRADE | D::TREASURY | D::GOVERNMENT | D::MANPOWER | D::REBELS,
-            tag,
-        );
+        self.change_log.country(reform_domains(), tag);
         Ok(())
     }
 

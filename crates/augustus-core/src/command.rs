@@ -327,6 +327,23 @@ pub enum Command {
         country: String,
         army_id: u32,
     },
+    OfferTributary {
+        actor: String,
+        target: String,
+    },
+    AskForTributary {
+        actor: String,
+        target: String,
+    },
+    BreakTributary {
+        actor: String,
+        target: String,
+    },
+    RespondTributary {
+        actor: String,
+        offer_id: u64,
+        accept: bool,
+    },
     OfferAlliance {
         actor: String,
         target: String,
@@ -434,6 +451,11 @@ pub enum Command {
         country: String,
         target: String,
     },
+    DemandMandate {
+        war_id: u32,
+        proposer: String,
+        target: String,
+    },
     DemandIndependence {
         proposer: String,
         target: String,
@@ -513,6 +535,14 @@ pub enum Command {
     EnactCelestialReform {
         country: String,
         expected: crate::CelestialReformQuote,
+    },
+    HireAdvisor {
+        country: String,
+        expected: crate::AdvisorQuote,
+    },
+    DismissAdvisor {
+        country: String,
+        expected: crate::AdvisorQuote,
     },
     EnactCelestialDecree {
         country: String,
@@ -651,7 +681,11 @@ impl Command {
             | Self::DeclareBankruptcy { country }
             | Self::JoinCoalition { country, .. }
             | Self::LeaveCoalition { country, .. } => country,
-            Self::OfferAlliance { actor, .. }
+            Self::OfferTributary { actor, .. }
+            | Self::AskForTributary { actor, .. }
+            | Self::BreakTributary { actor, .. }
+            | Self::RespondTributary { actor, .. }
+            | Self::OfferAlliance { actor, .. }
             | Self::BreakAlliance { actor, .. }
             | Self::RequestMilitaryAccess { actor, .. }
             | Self::CancelMilitaryAccess { actor, .. }
@@ -667,7 +701,8 @@ impl Command {
             | Self::DeclareWarWithOptions { attacker, .. }
             | Self::DeclareWarQuoted { attacker, .. } => attacker,
             Self::CallToArms { caller, .. } => caller,
-            Self::DemandIndependence { proposer, .. }
+            Self::DemandMandate { proposer, .. }
+            | Self::DemandIndependence { proposer, .. }
             | Self::NegotiatePeace { proposer, .. }
             | Self::MakePeaceTreaty { proposer, .. }
             | Self::MakePeaceWithDucats { proposer, .. }
@@ -679,6 +714,8 @@ impl Command {
             | Self::ConcedeParliamentSeat { country, .. }
             | Self::AssignParliamentSeat { country, .. }
             | Self::EnactCelestialReform { country, .. }
+            | Self::HireAdvisor { country, .. }
+            | Self::DismissAdvisor { country, .. }
             | Self::EnactCelestialDecree { country, .. }
             | Self::StrengthenGovernment { country, .. }
             | Self::SetPolicy { country, .. } => country,
@@ -876,6 +913,14 @@ impl World {
         match command {
             Command::EnactCelestialReform { country, expected } => {
                 self.enact_celestial_reform(&country, expected, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::HireAdvisor { country, expected } => {
+                self.change_advisor(&country, date, expected, true)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::DismissAdvisor { country, expected } => {
+                self.change_advisor(&country, date, expected, false)?;
                 Ok(CommandOutcome::Applied)
             }
             Command::EnactCelestialDecree { country, expected } => {
@@ -1346,6 +1391,47 @@ impl World {
                     .army(D::MILITARY | D::TREASURY, army_id, &country);
                 Ok(CommandOutcome::Applied)
             }
+            Command::OfferTributary { actor, target } => {
+                self.apply_diplomatic_action_with_seats(
+                    actor,
+                    target,
+                    DiplomaticAction::OfferTributary,
+                    date,
+                    sink,
+                    humans,
+                )?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::AskForTributary { actor, target } => {
+                self.apply_diplomatic_action_with_seats(
+                    actor,
+                    target,
+                    DiplomaticAction::AskForTributary,
+                    date,
+                    sink,
+                    humans,
+                )?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::BreakTributary { actor, target } => {
+                self.apply_diplomatic_action_with_seats(
+                    actor,
+                    target,
+                    DiplomaticAction::BreakTributary,
+                    date,
+                    sink,
+                    humans,
+                )?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::RespondTributary {
+                actor,
+                offer_id,
+                accept,
+            } => {
+                self.respond_tributary(&actor, offer_id, accept, date, humans)?;
+                Ok(CommandOutcome::Applied)
+            }
             Command::OfferAlliance { actor, target } => {
                 self.apply_diplomatic_action(
                     actor,
@@ -1467,7 +1553,14 @@ impl World {
                 Ok(CommandOutcome::Applied)
             }
             Command::DeclareWar { attacker, defender } => {
-                self.declare_war_order([&attacker, &defender], None, Vec::new(), None, date, sink)?;
+                self.declare_war_order(
+                    [&attacker, &defender],
+                    None,
+                    Vec::new(),
+                    None,
+                    (date, humans),
+                    sink,
+                )?;
                 Ok(CommandOutcome::Applied)
             }
             Command::DeclareWarWithOptions {
@@ -1476,7 +1569,14 @@ impl World {
                 cb,
                 call_allies,
             } => {
-                self.declare_war_order([&attacker, &defender], cb, call_allies, None, date, sink)?;
+                self.declare_war_order(
+                    [&attacker, &defender],
+                    cb,
+                    call_allies,
+                    None,
+                    (date, humans),
+                    sink,
+                )?;
                 Ok(CommandOutcome::Applied)
             }
             Command::DeclareWarQuoted {
@@ -1491,7 +1591,7 @@ impl World {
                     Some(cb),
                     call_allies,
                     Some(expected),
-                    date,
+                    (date, humans),
                     sink,
                 )?;
                 Ok(CommandOutcome::Applied)
@@ -1563,6 +1663,24 @@ impl World {
                 self.leave_coalition(country, target, date, sink)?;
                 Ok(CommandOutcome::Applied)
             }
+            Command::DemandMandate {
+                war_id,
+                proposer,
+                target,
+            } => self
+                .make_peace_observed(
+                    Some(war_id),
+                    &proposer,
+                    &target,
+                    crate::PeaceTerms {
+                        take_mandate: true,
+                        ..Default::default()
+                    },
+                    (date, humans),
+                    sink,
+                )
+                .map(|_| CommandOutcome::Applied)
+                .map_err(CommandError::from),
             Command::DemandIndependence { proposer, target } => self
                 .make_peace_observed(
                     None,
@@ -1572,7 +1690,7 @@ impl World {
                         independence: true,
                         ..Default::default()
                     },
-                    date,
+                    (date, humans),
                     sink,
                 )
                 .map(|_| CommandOutcome::Applied)
@@ -1593,13 +1711,14 @@ impl World {
                     &target,
                     crate::PeaceTerms {
                         independence: false,
+                        take_mandate: false,
                         offer,
                         provinces: &provinces,
                         ducats_loans,
                         annul_alliances: &annul_alliances,
                         return_cores: &return_cores,
                     },
-                    date,
+                    (date, humans),
                     sink,
                 )
                 .map(|_| CommandOutcome::Applied)
@@ -1618,13 +1737,14 @@ impl World {
                     &target,
                     crate::PeaceTerms {
                         independence: false,
+                        take_mandate: false,
                         offer: false,
                         provinces: &provinces,
                         ducats_loans,
                         annul_alliances: &annul_alliances,
                         return_cores: &return_cores,
                     },
-                    date,
+                    (date, humans),
                     sink,
                 )
                 .map(|_| CommandOutcome::Applied)
@@ -1644,7 +1764,7 @@ impl World {
                         ducats_loans,
                         ..Default::default()
                     },
-                    date,
+                    (date, humans),
                     sink,
                 )
                 .map(|_| CommandOutcome::Applied)
@@ -1662,7 +1782,7 @@ impl World {
                         provinces: &provinces,
                         ..Default::default()
                     },
-                    date,
+                    (date, humans),
                     sink,
                 )
                 .map(|_| CommandOutcome::Applied)

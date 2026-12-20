@@ -2,6 +2,7 @@
 
 //! 管理国家和省份实体，并解析它们之间的归属关系。
 
+pub(crate) mod advisors;
 mod ages;
 mod ai;
 mod canonical;
@@ -200,6 +201,7 @@ pub struct World {
     estate_keys: Shared<std::sync::OnceLock<BTreeSet<ModifierKey>>>,
     faith_modifier_keys: Shared<std::sync::OnceLock<(usize, BTreeSet<ModifierKey>)>>,
     pub(crate) modifier_date: Option<crate::GameDate>,
+    advisors: advisors::Advisors,
     corruption: Shared<BTreeMap<String, corruption::CorruptionAccount>>,
     pub(crate) celestial: crate::CelestialState,
     pub(crate) land_conditions: Shared<prosperity::LandConditions>,
@@ -495,6 +497,7 @@ impl World {
             estate_keys: Default::default(),
             faith_modifier_keys: Default::default(),
             modifier_date: None,
+            advisors: Default::default(),
             corruption: Default::default(),
             celestial: Default::default(),
             land_conditions: Shared::default(),
@@ -971,6 +974,7 @@ impl World {
         self.collect_institution_modifiers(tag, key, modifiers);
         self.collect_idea_modifiers(tag, key, modifiers);
         self.collect_politics_country_modifiers(tag, key, modifiers);
+        self.collect_advisor_modifiers(tag, key, modifiers);
         self.collect_celestial_modifiers(tag, key, modifiers);
         self.collect_economy_country_modifiers(tag, key, modifiers);
         self.collect_country_rule_modifiers(tag, key, modifiers);

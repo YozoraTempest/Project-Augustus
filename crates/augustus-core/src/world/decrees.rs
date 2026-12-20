@@ -48,7 +48,7 @@ impl CelestialDeclaration {
     }
 }
 
-fn decree_domains() -> D {
+pub(super) fn decree_domains() -> D {
     D::CELESTIAL
         | D::MODIFIERS
         | D::ESTATES
@@ -156,6 +156,7 @@ impl World {
             return Err(Block::InsufficientMeritocracy);
         }
         Ok(CelestialDecreeQuote {
+            reign: self.celestial.reign,
             country: tag.into(),
             decree_id: decree_id.into(),
             date,
@@ -273,6 +274,7 @@ impl World {
             return Err(Block::InsufficientMilitaryPower);
         }
         Ok(StrengthenGovernmentQuote {
+            reign: self.celestial.reign,
             country: tag.into(),
             date,
             meritocracy,

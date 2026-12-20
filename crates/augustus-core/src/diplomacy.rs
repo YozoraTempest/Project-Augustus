@@ -28,6 +28,8 @@ pub enum OpinionModifierKind {
     AggressiveExpansion,
     Insulted,
     ScornfullyInsulted,
+    TributaryBrokeFree,
+    TributaryAbandoned,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,6 +41,11 @@ pub struct OpinionModifier {
 }
 
 impl OpinionModifier {
+    pub(crate) fn stacked_value(&self, previous: i32) -> i32 {
+        (i64::from(self.value_milli) + i64::from(previous)).max(-i64::from(self.max_abs_milli))
+            as i32
+    }
+
     pub(crate) fn decay(&mut self) {
         let remaining = self
             .value_milli
@@ -232,32 +239,59 @@ impl Default for DiplomacyRules {
 type Pair = (String, String);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
 pub struct DiplomacyState {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) annexations: BTreeMap<String, AnnexationProgress>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) annexed_subject_penalties: BTreeMap<String, GameDate>,
 
+    #[serde(default)]
     pub(crate) alliances: BTreeSet<Pair>,
-    #[serde(with = "pair_entries", skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(
+        default,
+        with = "pair_entries",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
     pub(crate) alliance_cooldowns: BTreeMap<Pair, GameDate>,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) coalitions: BTreeMap<String, BTreeSet<String>>,
+    #[serde(default)]
     pub(crate) military_access: BTreeSet<Pair>,
     /// Direct tributary -> overlord. Excluded from ordinary subject mechanics.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     #[serde(default, deserialize_with = "crate::unique_map::deserialize")]
     pub(crate) tributary_overlords: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) tributary_offers: Vec<TributaryOffer>,
+    pub(crate) last_tributary_offer: u64,
+    #[serde(
+        default,
+        serialize_with = "pair_entries::serialize",
+        deserialize_with = "pair_entries::deserialize_unique",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub(crate) tributary_trust: BTreeMap<Pair, i32>,
+    #[serde(default)]
     pub(crate) subjects: BTreeMap<String, SubjectRelation>,
-    #[serde(with = "pair_entries")]
+    #[serde(default, with = "pair_entries")]
     pub(crate) opinions: BTreeMap<Pair, Vec<OpinionModifier>>,
-    #[serde(with = "pair_entries", skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(
+        default,
+        with = "pair_entries",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
     pub(crate) insult_cbs: BTreeMap<Pair, GameDate>,
-    #[serde(with = "pair_entries", skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(
+        default,
+        with = "pair_entries",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
     pub(crate) insult_opinion_expirations: BTreeMap<Pair, GameDate>,
+    #[serde(default)]
     pub(crate) diplomats: BTreeMap<String, DiplomatPool>,
+    #[serde(default)]
     pub(crate) historical_friends: BTreeSet<Pair>,
+    #[serde(default)]
     pub(crate) historical_rivals: BTreeSet<Pair>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) permanent_claims: BTreeMap<String, BTreeSet<u32>>,
@@ -393,6 +427,18 @@ impl DiplomacyState {
             == overlord
     }
 
+    pub fn tributary_offers(&self) -> &[TributaryOffer] {
+        &self.tributary_offers
+    }
+
+    /// Only the directional change from voluntary tributary diplomacy.
+    pub fn tributary_trust_delta(&self, observer: &str, target: &str) -> i32 {
+        self.tributary_trust
+            .get(&(observer.into(), target.into()))
+            .copied()
+            .unwrap_or_default()
+    }
+
     pub fn tributary_overlord(&self, tributary: &str) -> Option<&str> {
         self.tributary_overlords.get(tributary).map(String::as_str)
     }
@@ -413,6 +459,8 @@ impl DiplomacyState {
         }
         self.tributary_overlords.remove(subject);
         self.tributary_overlords.retain(|_, owner| owner != subject);
+        self.tributary_offers
+            .retain(|o| o.actor != subject && o.target != subject);
         self.subjects.insert(
             subject.to_owned(),
             SubjectRelation {
@@ -544,6 +592,18 @@ pub(crate) mod pair_entries {
         serializer.collect_seq(entries)
     }
 
+    pub(crate) fn deserialize_unique<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+        deserializer: D,
+    ) -> Result<BTreeMap<Pair, T>, D::Error> {
+        let mut values = BTreeMap::new();
+        for (key, value) in Vec::<(Pair, T)>::deserialize(deserializer)? {
+            if values.insert(key, value).is_some() {
+                return Err(serde::de::Error::custom("duplicate diplomatic pair"));
+            }
+        }
+        Ok(values)
+    }
+
     pub(crate) fn deserialize<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
         deserializer: D,
     ) -> Result<BTreeMap<Pair, T>, D::Error> {
@@ -567,14 +627,44 @@ pub enum DiplomaticAction {
     SendScornfulInsult,
     StartAnnexation,
     CancelAnnexation,
+    OfferTributary,
+    AskForTributary,
+    BreakTributary,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TributaryOffer {
+    pub id: u64,
+    pub actor: String,
+    pub target: String,
+    pub action: DiplomaticAction,
+    pub sent_on: GameDate,
+    pub expires_on: GameDate,
+}
+
+impl TributaryOffer {
+    pub(crate) fn between(&self, a: &str, b: &str) -> bool {
+        (self.actor == a && self.target == b) || (self.actor == b && self.target == a)
+    }
 }
 
 impl DiplomaticAction {
+    pub(crate) fn is_tributary(self) -> bool {
+        matches!(
+            self,
+            Self::OfferTributary | Self::AskForTributary | Self::BreakTributary
+        )
+    }
+
     /// Returns whether the recipient can refuse a legal diplomatic offer.
     pub fn needs_acceptance(self) -> bool {
         matches!(
             self,
-            Self::OfferAlliance | Self::RequestMilitaryAccess | Self::DemandVassalization
+            Self::OfferAlliance
+                | Self::RequestMilitaryAccess
+                | Self::DemandVassalization
+                | Self::OfferTributary
+                | Self::AskForTributary
         )
     }
 }
@@ -609,6 +699,10 @@ pub struct DiplomaticQuote<Code = &'static str> {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DiplomacyError {
+    #[error("tributary relationship unavailable")]
+    TributaryUnavailable,
+    #[error("no matching live tributary offer")]
+    InvalidTributaryOffer,
     #[error("subject not annexable")]
     SubjectNotAnnexable,
     #[error("subject too young")]
@@ -679,6 +773,8 @@ pub enum DiplomacyError {
 impl DiplomacyError {
     pub fn error_code(&self) -> &'static str {
         match self {
+            Self::TributaryUnavailable => "diplomacy.tributary_unavailable",
+            Self::InvalidTributaryOffer => "diplomacy.invalid_tributary_offer",
             Self::SubjectNotAnnexable => "diplomacy.subject_not_annexable",
             Self::SubjectTooYoung => "diplomacy.subject_too_young",
             Self::OpinionTooLow => "diplomacy.opinion_too_low",

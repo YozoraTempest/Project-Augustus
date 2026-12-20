@@ -189,23 +189,28 @@ func _bind_decree(row: Control, item: Dictionary, fresh: bool) -> void:
 		if icon != null:
 			icon.visible = item.get("active", false)
 	if fresh:
-		_view.bind_button_in_any(row, ["select_button"], _choose.bind(item.id))
+		_view.bind_button_in_any(row, ["select_button"], _choose.bind("decrees", "enact_celestial_decree", item.id))
 
 
-func _bind_reform(row: Control, item: Dictionary, _fresh: bool) -> void:
+func _bind_reform(row: Control, item: Dictionary, fresh: bool) -> void:
 	_view.set_control_text(_view.get_control_in(row, "title"), item.title)
-	_view.set_disabled_in_any(row, ["select_button"], true)
-	for slot in ["mutualy_exclusive_reforms", "enacted_decision"]:
-		var icon := _view.get_control_in(row, slot)
-		if icon != null:
-			icon.hide()
-	var button := _view.get_control_in(row, "select_button")
-	if button != null:
-		GameSession.ui_tooltip_manager.set_text_tooltip(button, item.title + "\n" + item.tip)
+	var conflict := _view.get_control_in(row, "mutualy_exclusive_reforms")
+	if conflict != null:
+		conflict.visible = item.get("conflict", false)
+	var enacted := _view.get_control_in(row, "enacted_decision")
+	if enacted != null:
+		enacted.visible = item.get("enacted", false)
+	var button := _view.get_control_in(row, "select_button") as BaseButton
+	if button == null:
+		return
+	button.disabled = not item.has("order")
+	GameSession.ui_tooltip_manager.set_text_tooltip(button, item.title + "\n" + item.tip)
+	if fresh:
+		_view.bind_button_in_any(row, ["select_button"], _choose.bind("reforms", "enact_celestial_reform", item.id))
 
 
-func _choose(id: String) -> void:
-	for item: Dictionary in _data.get("decrees", []):
+func _choose(collection: String, kind: String, id: String) -> void:
+	for item: Dictionary in _data.get(collection, []):
 		if item.id == id:
-			_order.confirm(_window, "enact_celestial_decree", item, _refresh.bind({}))
+			_order.confirm(_window, kind, item, _refresh.bind({}))
 			return
