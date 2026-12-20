@@ -2433,9 +2433,16 @@ impl World {
             self.change_log.domains.insert(D::AGES);
         }
         if let Some(state) = &lists.celestial_state {
+            let seat = state.seat.restore();
+            let decree = match &seat {
+                CelestialSeat::Held { decree, .. } => decree.as_ref(),
+                _ => None,
+            };
+            if self.active_celestial_decree() != decree {
+                self.change_log.domains.insert(D::ESTATES | D::INSTITUTIONS);
+            }
             let log = &mut self.change_log;
             log.domains.insert(D::CELESTIAL | D::MODIFIERS | D::SCRIPT);
-            let seat = state.seat.restore();
             for term in [&self.celestial.seat, &seat] {
                 if let CelestialSeat::Held { holder, .. } = term {
                     log.countries.insert(holder.clone());

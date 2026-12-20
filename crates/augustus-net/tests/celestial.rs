@@ -476,6 +476,7 @@ fn decree_payment_and_expiry_replace_private_balances_and_public_terms() {
                 .values()
                 .all(|a| a.last_month.is_none() && a.remainder.is_zero())
         );
+        client.take_change_log();
         let delta = next.extract_seat_delta(
             &mut cursor,
             SeatFrame {
@@ -490,6 +491,13 @@ fn decree_payment_and_expiry_replace_private_balances_and_public_terms() {
             .apply_authoritative_patch(opening, &received)
             .unwrap();
         assert!(client.active_celestial_decree().is_none());
+        for domain in [
+            DirtyDomains::CELESTIAL,
+            DirtyDomains::ESTATES,
+            DirtyDomains::INSTITUTIONS,
+        ] {
+            assert!(client.change_log().domains.contains(domain), "{domain:?}");
+        }
         if tag == "FRA" {
             let date = restored.simulation.clock().date();
             assert_eq!(client.meritocracy(tag), next.meritocracy(tag));

@@ -86,7 +86,17 @@ fn room_for(opening: &OpeningWorld) -> (AuthorityRoom, V4Link, PeerId) {
 fn resumable_room(
     opening: &OpeningWorld,
 ) -> (AuthorityRoom, V4Link, PeerId, augustus_net::v4::wire::Token) {
-    let first = scenario(opening, "MINI_OPENING");
+    resumable_world(opening, opening.state(), opening.start_date())
+}
+
+fn resumable_world(
+    opening: &OpeningWorld,
+    world: &World,
+    date: GameDate,
+) -> (AuthorityRoom, V4Link, PeerId, augustus_net::v4::wire::Token) {
+    let mut first = scenario(opening, "MINI_OPENING");
+    first.content = content_fingerprint(world).unwrap();
+    first.date = date;
     let lobby = Lobby::new(
         first.clone(),
         Capacity::default(),
@@ -94,7 +104,7 @@ fn resumable_room(
         "Mini".into(),
     )
     .unwrap();
-    let mut room = AuthorityRoom::new(lobby, opening.state(), None, Default::default()).unwrap();
+    let mut room = AuthorityRoom::new(lobby, world, None, Default::default()).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let client = V4Link::new(
         TcpStream::connect(listener.local_addr().unwrap()).unwrap(),
@@ -522,11 +532,11 @@ fn room_query(
     }
 }
 
-#[test]
-fn paused_ai_takeover_withdraws_decree_quotes_until_control_returns() {
+const EDUCATION: &str = "fund_new_centers_of_education_decree";
+
+fn celestial_opening() -> OpeningWorld {
     use augustus_eu4::content::{ContentLayer, LayerKind, MountSource};
     let overlay = tempfile::tempdir().unwrap();
-    let id = "fund_new_centers_of_education_decree";
     for (file, text) in [
         (
             "history/countries/ENG - Ember.txt",
@@ -546,7 +556,8 @@ fn paused_ai_takeover_withdraws_decree_quotes_until_control_returns() {
         ),
         (
             "common/defines/mandate.lua",
-            "NDefines.NDiplomacy.CELESTIAL_EMPIRE_DEFAULT_INFLUENCE = 57",
+            "NDefines.NDiplomacy.CELESTIAL_EMPIRE_DEFAULT_INFLUENCE = 57
+             NDefines.NDiplomacy.CELESTIAL_EMPIRE_MANDATE_PER_HUNDRED_TRIBUTARY_DEV = 12",
         ),
         (
             "common/decrees/order.txt",
@@ -564,7 +575,57 @@ fn paused_ai_takeover_withdraws_decree_quotes_until_control_returns() {
         source: MountSource::Directory(overlay.path().into()),
         replace_paths: vec![],
     });
-    let opening = OpeningWorld::load_from_stack(&ContentStack::from_layers(layers)).unwrap();
+    OpeningWorld::load_from_stack(&ContentStack::from_layers(layers)).unwrap()
+}
+
+#[test]
+fn remote_emperor_receives_quotes_without_hidden_tributary_income() {
+    let opening = celestial_opening();
+    let mut dip = augustus_core::DiplomacyState::default();
+    assert!(dip.add_opening_tributary("ENG", "FRA"));
+    let mut world = opening.state().clone().with_diplomacy(dip);
+    let mut sim = Simulation::new(opening.start_date());
+    sim.advance_days(&mut world, 20, None);
+    let date = sim.clock().date();
+    let read = |world: World, ids| {
+        let state = world.with_visibility_map([], [("ENG".into(), ids)].into());
+        let (mut room, client, _, _) = resumable_world(&opening, &state, date);
+        room.start().unwrap();
+        let QueryResponse::Celestial(view) =
+            room_query(&mut room, &client, 1, QueryRequest::Celestial)
+        else {
+            panic!("missing controlled view")
+        };
+        assert_eq!(
+            view.private.as_ref().unwrap().meritocracy,
+            state.meritocracy("ENG")
+        );
+        assert_eq!(
+            view.private.as_ref().unwrap().decrees[EDUCATION],
+            Ok(state
+                .quote_celestial_decree("ENG", EDUCATION, date)
+                .unwrap())
+        );
+        view
+    };
+    let visible = read(world.clone(), vec![1, 2, 3]);
+    let partial = read(world.clone(), vec![1]);
+    assert_eq!(visible.seat, partial.seat);
+    let income = visible.private.unwrap().mandate_income.unwrap();
+    assert!(income.last.is_some() && income.next.is_some());
+    let ended = read(world.with_diplomacy(Default::default()), vec![1]);
+    let revised = ended.private.unwrap().mandate_income.unwrap();
+    assert!(
+        partial.private.unwrap().mandate_income.is_none()
+            && revised.last.is_none()
+            && revised.next.is_some()
+    );
+}
+
+#[test]
+fn paused_ai_takeover_withdraws_decree_quotes_until_control_returns() {
+    let id = EDUCATION;
+    let opening = celestial_opening();
     let (mut room, client, peer) = room_for(&opening);
     room.start().unwrap();
     let before = room_query(&mut room, &client, 1, QueryRequest::Celestial);
