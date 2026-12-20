@@ -569,6 +569,16 @@ fn command(world: &OpeningWorld, error: &CommandError) -> String {
 
     let code = error.error_code();
     match error {
+        CommandError::Celestial(block) => {
+            use augustus_core::CelestialBlock;
+            let key = match block {
+                CelestialBlock::NotEmperor => "ENACT_DECREE_NOT_EMPEROR",
+                CelestialBlock::ActiveDecree => "ENACT_DECREE_ONLY_ONE",
+                CelestialBlock::FullMeritocracy => "STR_GOV_ALREADY_MAX_MERITOCRACY",
+                _ => return project(code, &[]),
+            };
+            render(world, key, &[]).unwrap_or_else(|| project(code, &[]))
+        }
         CommandError::Colony(_) => project(code, &[]),
         CommandError::RebelAction => render(world, "AUGUSTUS_ERROR_REBELS_UNAVAILABLE", &[])
             .unwrap_or_else(|| project(code, &[])),
