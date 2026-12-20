@@ -37,7 +37,9 @@ fn opening() -> OpeningWorld {
         (
             "common/defines/mandate.lua",
             r#"NDefines.NDiplomacy.CELESTIAL_EMPIRE_DEFAULT_INFLUENCE = 72
-               NDefines.NDiplomacy.CELESTIAL_EMPIRE_MANDATE_PER_HUNDRED_TRIBUTARY_DEV = 0.011"#,
+               NDefines.NDiplomacy.CELESTIAL_EMPIRE_MANDATE_PER_HUNDRED_TRIBUTARY_DEV = 0.011
+               NDefines.NCountry.PS_STRENGTHEN_GOVERNMENT = 7
+               NDefines.NCountry.STRENGTHEN_GOVERNMENT_MERITOCRACY = 8"#,
         ),
         (
             "history/countries/FRA - Fen.txt",
@@ -53,7 +55,7 @@ fn opening() -> OpeningWorld {
         ),
         (
             "common/decrees/orders.txt",
-            "fund_new_centers_of_education_decree = { cost = 100 duration = 21 modifier = { technology_cost = -0.02 } }",
+            "fund_new_centers_of_education_decree = { cost = 100 duration = 21 modifier = { technology_cost = -0.02 imperial_mandate = 0.1 } }",
         ),
     ] {
         let path = overlay.path().join(file);
@@ -282,6 +284,23 @@ fn decree_payment_and_expiry_replace_private_balances_and_public_terms() {
     let opening = game.state();
     let mut world = opening.clone();
     let mut sim = Simulation::new(game.start_date());
+    {
+        use augustus_core::debug::{DebugCommand, DebugContext, execute_debug};
+        let mut player = Some("FRA".into());
+        let mut tainted = false;
+        let mut context =
+            DebugContext::when_enabled(true, &mut world, &mut sim, &mut player, &mut tainted)
+                .unwrap();
+        execute_debug(
+            &mut context,
+            DebugCommand::AddPower {
+                country: Some("FRA".into()),
+                kind: augustus_core::MonarchPowerKind::Mil,
+                amount: 40,
+            },
+        )
+        .unwrap();
+    }
     let mut host = Host::new(
         &mut world,
         1,
@@ -385,6 +404,40 @@ fn decree_payment_and_expiry_replace_private_balances_and_public_terms() {
         .restore(opening)
         .unwrap();
     assert_eq!(restored.world.celestial(), world.celestial());
+    assert_eq!(
+        restored.world.next_mandate_month(),
+        world.next_mandate_month()
+    );
+    let has_decree_income = |month: &augustus_core::CelestialMonth| {
+        month.sources.iter().any(|s| {
+            matches!(
+                s.source,
+                augustus_core::CelestialSource::Modifier(
+                    augustus_core::ModifierSource::CelestialDecree { .. }
+                )
+            )
+        })
+    };
+    assert!(has_decree_income(mandate.last_month.as_ref().unwrap()));
+    assert!(!has_decree_income(
+        &restored.world.next_mandate_month().unwrap()
+    ));
+    let payment = world.quote_strengthen_government("FRA", date).unwrap();
+    assert_eq!(
+        restored.world.quote_strengthen_government("FRA", date),
+        Ok(payment.clone())
+    );
+    let pay = Command::StrengthenGovernment {
+        country: "FRA".into(),
+        expected: payment,
+    };
+    let mut forged = pay.clone();
+    if let Command::StrengthenGovernment { expected, .. } = &mut forged {
+        expected.cost = 0;
+    }
+    assert!(restored.world.execute(forged, date).is_err());
+    restored.world.execute(pay.clone(), date).unwrap();
+    assert!(restored.world.execute(pay, date).is_err());
     restored
         .simulation
         .advance_days(&mut restored.world, 1, None);
@@ -413,13 +466,16 @@ fn decree_payment_and_expiry_replace_private_balances_and_public_terms() {
         let CelestialSeat::Held { mandate: seen, .. } = &client.celestial().seat else {
             panic!()
         };
-        if tag == "FRA" {
-            assert_eq!(seen, mandate)
-        } else {
-            assert_eq!(seen.balance, mandate.balance);
-            assert!(seen.last_month.is_none());
-            assert!(seen.remainder.is_zero());
-        }
+        assert_eq!(seen.balance, mandate.balance);
+        assert!(seen.last_month.is_none());
+        assert!(seen.remainder.is_zero());
+        assert!(
+            client
+                .celestial()
+                .meritocracy
+                .values()
+                .all(|a| a.last_month.is_none() && a.remainder.is_zero())
+        );
         let delta = next.extract_seat_delta(
             &mut cursor,
             SeatFrame {
@@ -434,6 +490,16 @@ fn decree_payment_and_expiry_replace_private_balances_and_public_terms() {
             .apply_authoritative_patch(opening, &received)
             .unwrap();
         assert!(client.active_celestial_decree().is_none());
+        if tag == "FRA" {
+            let date = restored.simulation.clock().date();
+            assert_eq!(client.meritocracy(tag), next.meritocracy(tag));
+            assert_eq!(
+                client.quote_strengthen_government(tag, date),
+                Ok(next.quote_strengthen_government(tag, date).unwrap())
+            );
+        } else {
+            assert!(client.meritocracy("FRA").is_none());
+        }
     }
 }
 
@@ -498,4 +564,106 @@ fn previous_save_recovers_only_the_original_landed_emperor_without_replaying_tri
     }
     old["game"]["diplomacy"]["tributary_overlords"] = ties;
     assert!(decode(&old).is_err());
+}
+
+#[test]
+fn celestial_save_rejects_duplicate_overlords_and_meritocracy_accounts() {
+    use augustus_core::{SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope, SavedGame, Simulation};
+    let game = opening();
+    let world = game.state();
+    let original = serde_json::to_string(&SaveEnvelope {
+        schema_version: SAVE_SCHEMA_VERSION,
+        module_id: "eu4".into(),
+        content_root: "mini".into(),
+        debug_tainted: false,
+        opening_date: game.start_date(),
+        game: SavedGame::capture(world, &Simulation::new(game.start_date()), "FRA"),
+    })
+    .unwrap();
+    assert!(SaveCodec::decode_json(original.as_bytes()).is_ok());
+    for (field, entry) in [
+        ("tributary_overlords", r#""ENG":"FRA""#.to_owned()),
+        (
+            "meritocracy",
+            format!(
+                r#""FRA":{}"#,
+                serde_json::to_string(&world.celestial().meritocracy["FRA"]).unwrap()
+            ),
+        ),
+    ] {
+        let key = format!(r#""{field}":{{"#);
+        let forged = original.replacen(&key, &format!("{key}{entry},"), 1);
+        assert_ne!(forged, original);
+        assert!(
+            SaveCodec::decode_json(forged.as_bytes()).is_err(),
+            "{field}"
+        );
+    }
+}
+
+#[test]
+fn losing_the_last_province_revokes_meritocracy_and_tribute_on_connected_clients() {
+    use augustus_core::{
+        Simulation,
+        debug::{DebugCommand, DebugContext, execute_debug},
+    };
+    let game = opening();
+    let opening = game.state();
+    let mut world = opening.clone();
+    let mut sim = Simulation::new(game.start_date());
+    let mut player = Some("FRA".to_owned());
+    let mut tainted = false;
+    let dict = WireDictionary::new(opening).unwrap();
+    let mut client = opening.clone();
+    let (base, mut cursor) = world.extract_seat_baseline(
+        SeatSyncTarget::Observer {
+            focus: player.clone(),
+        },
+        &[0, 2, 2, 2, 2, 2, 2],
+        frame(&game),
+    );
+    client
+        .apply_authoritative_baseline(
+            opening,
+            &decode_baseline(&dict, &encode_baseline(&dict, &base).unwrap()).unwrap(),
+        )
+        .unwrap();
+    let id = "fund_new_centers_of_education_decree";
+    assert!(
+        world
+            .quote_celestial_decree("FRA", id, game.start_date())
+            .is_ok()
+    );
+    assert!(
+        client
+            .quote_celestial_decree("FRA", id, game.start_date())
+            .is_err()
+    );
+    assert!(client.meritocracy("FRA").is_some());
+    assert_eq!(client.diplomacy().tributary_overlord("ENG"), Some("FRA"));
+    for province in 1..=3 {
+        let mut ctx =
+            DebugContext::when_enabled(true, &mut world, &mut sim, &mut player, &mut tainted)
+                .unwrap();
+        execute_debug(
+            &mut ctx,
+            DebugCommand::OwnProvince {
+                province,
+                country: Some("ENG".into()),
+                with_core: true,
+            },
+        )
+        .unwrap();
+    }
+    let delta = world.extract_seat_delta(&mut cursor, frame(&game), world.change_log(), None);
+    client
+        .apply_authoritative_patch(
+            opening,
+            &decode_delta(&dict, &encode_delta(&dict, &delta).unwrap()).unwrap(),
+        )
+        .unwrap();
+    assert_eq!(client.celestial_emperor(), None);
+    assert_eq!(client.diplomacy().tributary_overlord("ENG"), None);
+    assert_eq!(client.meritocracy("FRA"), None);
+    assert!(client.celestial().meritocracy.is_empty());
 }

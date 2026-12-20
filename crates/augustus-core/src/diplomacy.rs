@@ -243,6 +243,7 @@ pub struct DiplomacyState {
     pub(crate) military_access: BTreeSet<Pair>,
     /// Direct tributary -> overlord. Excluded from ordinary subject mechanics.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default, deserialize_with = "crate::unique_map::deserialize")]
     pub(crate) tributary_overlords: BTreeMap<String, String>,
     pub(crate) subjects: BTreeMap<String, SubjectRelation>,
     #[serde(with = "pair_entries")]

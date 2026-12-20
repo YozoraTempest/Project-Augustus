@@ -358,8 +358,44 @@ tables! {
 /// 只发送本席或只读焦点的有效贤能，整行替换使失格时也能清空。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CelestialSyncState {
-    pub seat: CelestialSeat,
-    pub own_meritocracy: Option<CelestialAccount>,
+    pub seat: CelestialSyncSeat,
+    pub own_meritocracy: Option<Money>,
+}
+
+/// 联机只传余额和在行诏令。月账由服务器单独授权查询，余数仅存于权威世界。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CelestialSyncSeat {
+    #[default]
+    Hidden,
+    Vacant,
+    Dismantled,
+    Held {
+        holder: String,
+        mandate: Money,
+        decree: Option<ActiveCelestialDecree>,
+    },
+}
+
+impl CelestialSyncSeat {
+    fn restore(&self) -> CelestialSeat {
+        match self {
+            Self::Hidden => CelestialSeat::Disabled,
+            Self::Vacant => CelestialSeat::Vacant,
+            Self::Dismantled => CelestialSeat::Dismantled,
+            Self::Held {
+                holder,
+                mandate,
+                decree,
+            } => CelestialSeat::Held {
+                holder: holder.clone(),
+                mandate: CelestialAccount {
+                    balance: *mandate,
+                    ..Default::default()
+                },
+                decree: decree.clone(),
+            },
+        }
+    }
 }
 
 #[derive(Default, Clone)]
@@ -809,31 +845,23 @@ impl View<'_> {
             own_government_history: self.private(&w.government_history),
             celestial_state: CelestialSyncState {
                 seat: match &w.celestial.seat {
+                    CelestialSeat::Disabled => CelestialSyncSeat::Hidden,
+                    CelestialSeat::Vacant => CelestialSyncSeat::Vacant,
+                    CelestialSeat::Dismantled => CelestialSyncSeat::Dismantled,
                     CelestialSeat::Held { holder, .. } if !self.known(holder) => {
-                        CelestialSeat::Disabled
+                        CelestialSyncSeat::Hidden
                     }
-                    // 他国只见余额与公开诏令，不传可推算贷款和发展度的上月账。
                     CelestialSeat::Held {
                         holder,
                         mandate,
                         decree,
-                    } if !self.own(holder) => CelestialSeat::Held {
+                    } => CelestialSyncSeat::Held {
                         holder: holder.clone(),
-                        mandate: CelestialAccount {
-                            balance: mandate.balance,
-                            ..Default::default()
-                        },
+                        mandate: mandate.balance,
                         decree: decree.clone(),
                     },
-                    seat => seat.clone(),
                 },
-                own_meritocracy: self.own.filter(|tag| w.uses_meritocracy(tag)).map(|tag| {
-                    w.celestial
-                        .meritocracy
-                        .get(tag)
-                        .cloned()
-                        .unwrap_or_default()
-                }),
+                own_meritocracy: self.own.and_then(|tag| w.meritocracy(tag)),
             },
             hre_state: self.hre_state(w),
             papacy_state: self.papacy_state(w),
@@ -1564,21 +1592,18 @@ impl AuthoritativeDelta {
             let valid = |balance| (Money::ZERO..=Money::from(100)).contains(&balance);
             if state
                 .own_meritocracy
-                .as_ref()
-                .is_some_and(|a| own.is_none() || !valid(a.balance))
+                .is_some_and(|balance| own.is_none() || !valid(balance))
             {
                 return Err(InvalidPatch);
             }
-            if let CelestialSeat::Held {
+            if let CelestialSyncSeat::Held {
                 holder,
                 mandate,
                 decree,
             } = &state.seat
                 && (!registered(holder)
                     || !known(holder)
-                    || !valid(mandate.balance)
-                    || (own != Some(holder)
-                        && (mandate.last_month.is_some() || !mandate.remainder.is_zero()))
+                    || !valid(*mandate)
                     || decree
                         .as_ref()
                         .is_some_and(|d| !w.valid_saved_decree(d, self.date)))
@@ -2358,6 +2383,9 @@ impl World {
         {
             log.domains.insert(D::MODIFIERS);
         }
+        if !t.tributary_overlords.is_empty() {
+            log.domains.insert(D::CELESTIAL);
+        }
         t.write(self, tag);
         if !t.wars.is_empty() {
             self.war_state.reindex();
@@ -2407,19 +2435,24 @@ impl World {
         if let Some(state) = &lists.celestial_state {
             let log = &mut self.change_log;
             log.domains.insert(D::CELESTIAL | D::MODIFIERS | D::SCRIPT);
-            for seat in [&self.celestial.seat, &state.seat] {
-                if let CelestialSeat::Held { holder, .. } = seat {
+            let seat = state.seat.restore();
+            for term in [&self.celestial.seat, &seat] {
+                if let CelestialSeat::Held { holder, .. } = term {
                     log.countries.insert(holder.clone());
                 }
             }
-            self.celestial.seat.clone_from(&state.seat);
+            self.celestial.seat = seat;
             self.celestial.meritocracy.clear();
             if let Some(tag) = tag {
                 log.countries.insert(tag.to_owned());
-                if let Some(account) = &state.own_meritocracy {
-                    self.celestial
-                        .meritocracy
-                        .insert(tag.to_owned(), account.clone());
+                if let Some(balance) = state.own_meritocracy {
+                    self.celestial.meritocracy.insert(
+                        tag.to_owned(),
+                        CelestialAccount {
+                            balance,
+                            ..Default::default()
+                        },
+                    );
                 }
             }
         }

@@ -17,7 +17,7 @@ use augustus_core::{
     EventSink, GameDate, MultiSeatFog, SAVE_SCHEMA_VERSION, SaveEnvelope, SeatViewKind, Simulation,
     World,
     lockstep::{Control as CoreControl, Host, PeerId, content_fingerprint},
-    query::{LedgerPolicy, QueryRequest, QueryResponse},
+    query::{LedgerPolicy, QueryError, QueryRequest, QueryResponse},
     sync::*,
 };
 use std::{
@@ -125,7 +125,20 @@ impl AuthorityRoom {
     pub fn world(&self) -> &World {
         &self.world
     }
-    fn query(&self, t: &SeatSyncTarget, req: &QueryRequest) -> Option<QueryResponse> {
+    fn query(&self, id: PeerId, req: &QueryRequest) -> Option<QueryResponse> {
+        let t = &self.peers.get(&id)?.stream.as_ref()?.target;
+        // AI 托管保留原来的国家视野。能读该数据流不等于仍有权获得付款报价。
+        if matches!(req, QueryRequest::Celestial)
+            && let SeatSyncTarget::Country(tag) = t
+        {
+            let host = self.host.as_ref()?;
+            let seat = host
+                .seat_for_peer(id)
+                .and_then(|seat| host.seats().get(&seat));
+            if seat.is_none_or(|s| &s.country != tag) {
+                return Some(QueryResponse::Error(QueryError::NoCountry));
+            }
+        }
         let vis = &self.fog.seats().get(&view(t))?.states;
         let policy = if self.lobby.limited_ledger {
             LedgerPolicy::Limited
@@ -154,7 +167,7 @@ impl AuthorityRoom {
         Some(self.world.execute_query(t, vis, policy, date, req))
     }
     pub fn query_local(&self, req: &QueryRequest) -> Option<QueryResponse> {
-        self.query(&self.peers.get(&HOST)?.stream.as_ref()?.target, req)
+        self.query(HOST, req)
     }
     pub fn simulation(&self) -> &Simulation {
         &self.simulation
@@ -660,7 +673,7 @@ impl AuthorityRoom {
                     )
                 } else {
                     let req = serde_json::from_slice(&q.payload)?;
-                    serde_json::to_vec(&self.query(t, &req).ok_or("missing_view")?)?
+                    serde_json::to_vec(&self.query(id, &req).ok_or("missing_view")?)?
                 };
                 let data = codec::compress(&bytes, codec::MAX_FRAME)?;
                 self.peers[&id]

@@ -86,6 +86,7 @@ pub use religion::{
 mod save;
 mod simulation;
 mod timed_task;
+mod unique_map;
 mod war;
 mod world;
 

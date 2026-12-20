@@ -491,39 +491,123 @@ fn age_and_disaster_updates_preserve_seat_privacy_across_resync() {
     assert_eq!(world.disasters().progress["ENG"]["drought"], 7000);
 }
 
+fn room_query(
+    room: &mut AuthorityRoom,
+    client: &V4Link,
+    request_id: u64,
+    request: QueryRequest,
+) -> QueryResponse {
+    use augustus_net::v4::wire::QueryRequestPayload;
+    client
+        .send(Message::QueryRequest(QueryRequestPayload {
+            request_id,
+            payload: serde_json::to_vec(&request).unwrap(),
+        }))
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        room.poll().unwrap();
+        if let Some(Frame::QueryBlob {
+            request_id: id,
+            data,
+            ..
+        }) = client.poll().unwrap()
+        {
+            assert_eq!(id, request_id);
+            return serde_json::from_slice(&codec::expand(&data, codec::MAX_FRAME).unwrap())
+                .unwrap();
+        }
+        assert!(Instant::now() < deadline, "missing overview reply");
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn paused_ai_takeover_withdraws_decree_quotes_until_control_returns() {
+    use augustus_eu4::content::{ContentLayer, LayerKind, MountSource};
+    let overlay = tempfile::tempdir().unwrap();
+    let id = "fund_new_centers_of_education_decree";
+    for (file, text) in [
+        (
+            "history/countries/ENG - Ember.txt",
+            "capital = 4 technology_group = belt government = monarchy add_government_reform = court",
+        ),
+        (
+            "history/diplomacy/celestial_empire.txt",
+            "1444.1.1 = { celestial_emperor = ENG }",
+        ),
+        (
+            "common/governments/order.txt",
+            "monarchy = { basic_reform = throne reform_levels = { tier = { reforms = { court } } } }",
+        ),
+        (
+            "common/government_reforms/tiers.txt",
+            "throne = { basic_reform = yes monarchy = yes } court = { has_meritocracy = yes }",
+        ),
+        (
+            "common/defines/mandate.lua",
+            "NDefines.NDiplomacy.CELESTIAL_EMPIRE_DEFAULT_INFLUENCE = 57",
+        ),
+        (
+            "common/decrees/order.txt",
+            "fund_new_centers_of_education_decree = { cost = 12 duration = 40 modifier = { technology_cost = -0.01 } }",
+        ),
+    ] {
+        let path = overlay.path().join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let mut layers = ContentStack::single_base(ROOT).layers().to_vec();
+    layers.push(ContentLayer {
+        id: "Mandate of Heaven".into(),
+        kind: LayerKind::Dlc,
+        source: MountSource::Directory(overlay.path().into()),
+        replace_paths: vec![],
+    });
+    let opening = OpeningWorld::load_from_stack(&ContentStack::from_layers(layers)).unwrap();
+    let (mut room, client, peer) = room_for(&opening);
+    room.start().unwrap();
+    let before = room_query(&mut room, &client, 1, QueryRequest::Celestial);
+    let QueryResponse::Celestial(view) = &before else {
+        panic!("missing controlled view")
+    };
+    let expected = room
+        .world()
+        .quote_celestial_decree("ENG", id, opening.start_date())
+        .unwrap();
+    assert_eq!(view.private.as_ref().unwrap().decrees[id], Ok(expected));
+    assert!(
+        matches!(room.query_local(&QueryRequest::Celestial), Some(QueryResponse::Celestial(v)) if v.private.is_none())
+    );
+    let geography = room_query(&mut room, &client, 2, QueryRequest::AgesOverview);
+    room.local(Message::Control(Control::TakeOver(peer)))
+        .unwrap();
+    assert_eq!(
+        room_query(&mut room, &client, 3, QueryRequest::Celestial),
+        QueryResponse::Error(QueryError::NoCountry)
+    );
+    assert_eq!(
+        room_query(&mut room, &client, 4, QueryRequest::AgesOverview),
+        geography
+    );
+    room.local(Message::Control(Control::Return(peer))).unwrap();
+    assert_eq!(room.simulation().clock().date(), opening.start_date());
+    assert_eq!(
+        room_query(&mut room, &client, 5, QueryRequest::Celestial),
+        before
+    );
+}
+
 #[test]
 fn room_overviews_quote_only_the_requesting_country() {
-    use augustus_net::v4::wire::QueryRequestPayload;
     let mut opening = seasons();
     let date = opening.start_date();
     enact_seasons(opening.state_mut(), date);
     let (mut room, client, _) = room_for(&opening);
     room.start().unwrap();
-    let mut rpc = |request_id, request: QueryRequest| -> QueryResponse {
-        client
-            .send(Message::QueryRequest(QueryRequestPayload {
-                request_id,
-                payload: serde_json::to_vec(&request).unwrap(),
-            }))
-            .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            room.poll().unwrap();
-            if let Some(Frame::QueryBlob {
-                request_id: id,
-                data,
-                ..
-            }) = client.poll().unwrap()
-            {
-                assert_eq!(id, request_id);
-                return serde_json::from_slice(&codec::expand(&data, codec::MAX_FRAME).unwrap())
-                    .unwrap();
-            }
-            assert!(Instant::now() < deadline, "missing overview reply");
-            thread::sleep(Duration::from_millis(1));
-        }
-    };
-    let QueryResponse::AgesOverview(age) = rpc(1, QueryRequest::AgesOverview) else {
+    let QueryResponse::AgesOverview(age) =
+        room_query(&mut room, &client, 1, QueryRequest::AgesOverview)
+    else {
         panic!("missing age")
     };
     assert_eq!(age.current_age, "spring");
@@ -547,7 +631,9 @@ fn room_overviews_quote_only_the_requesting_country() {
             && !a.can_unlock
             && a.error.as_deref() == Some("age.not_allowed"))
     );
-    let QueryResponse::DisastersOverview(d) = rpc(2, QueryRequest::DisastersOverview) else {
+    let QueryResponse::DisastersOverview(d) =
+        room_query(&mut room, &client, 2, QueryRequest::DisastersOverview)
+    else {
         panic!("missing disasters")
     };
     assert_eq!(d.candidates.len(), 1);
@@ -2612,24 +2698,19 @@ fn hre_and_papacy_sync_deltas_roundtrip_and_coalesce_within_two_list_bits() {
         codec::MAX_FRAME,
     )
     .unwrap();
-    let mut offset = 0usize;
-    assert_eq!(raw[offset], 0);
-    offset += 1;
-    assert_ne!(u16::from_le_bytes([raw[offset], raw[offset + 1]]), u16::MAX);
-    offset += 2;
-    offset += 4;
-    assert_eq!(raw[offset], 0);
-    offset += 1;
-    offset += 2 + 2 + 2 + 2;
-    assert_eq!(&raw[offset..offset + 2], &[6, 0]);
-    offset += 2;
-    assert_eq!(&raw[offset..offset + 2], &[7, 0]);
-    offset += 2;
-    for _ in 0..35 {
-        assert_eq!(raw[offset], 0);
-        offset += 1;
-    }
-    let mask = u32::from_le_bytes(raw[offset..offset + 4].try_into().unwrap());
+    // 空增量以四字节列表掩码和零事件数结尾。表的数量不影响列表与事件的协议契约。
+    let empty = AuthoritativeDelta {
+        lists: ListPatch::default(),
+        ..minimal.clone()
+    };
+    let empty_wire = codec::expand(
+        &codec::encode_delta(&dict, &empty).unwrap(),
+        codec::MAX_FRAME,
+    )
+    .unwrap();
+    let mask_offset = empty_wire.len() - 5;
+    assert_eq!(&empty_wire[mask_offset..], &[0; 5]);
+    let mask = u32::from_le_bytes(raw[mask_offset..mask_offset + 4].try_into().unwrap());
     assert_eq!(mask, (1 << 25) | (1 << 26));
     assert_eq!(mask & !((1 << 25) | (1 << 26)), 0);
     let roundtrip =
@@ -2647,23 +2728,7 @@ fn hre_and_papacy_sync_deltas_roundtrip_and_coalesce_within_two_list_bits() {
             codec::MAX_FRAME,
         )
         .unwrap();
-        let mut offset = 0usize;
-        assert_eq!(raw[offset], 0);
-        offset += 1;
-        assert_ne!(u16::from_le_bytes([raw[offset], raw[offset + 1]]), u16::MAX);
-        offset += 2;
-        offset += 4;
-        assert_eq!(raw[offset], 0);
-        offset += 1;
-        offset += 2 + 2 + 2 + 2;
-        assert_eq!(&raw[offset..offset + 2], &[6, 0]);
-        offset += 2;
-        assert_eq!(&raw[offset..offset + 2], &[7, 0]);
-        offset += 2;
-        for _ in 0..35 {
-            assert_eq!(raw[offset], 0);
-            offset += 1;
-        }
+        let mut offset = mask_offset;
         assert_eq!(&raw[offset..offset + 4], &[0, 0, 0, 0]);
         offset += 4;
         assert_eq!(raw[offset], 1);
