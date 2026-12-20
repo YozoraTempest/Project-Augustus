@@ -552,6 +552,145 @@ mod tests {
     }
 
     #[test]
+    fn mandate_quotes_require_matching_seat_frame_and_drop_late_replies() {
+        use augustus_core::{
+            DeclarationCost,
+            query::{MandateDeclaration, OwnedPeaceTerms, QueryError},
+        };
+
+        let now = Instant::now();
+        let target = String::from("FRA");
+        let reign = u64::MAX - 2;
+        let allies = vec![String::from("ENG")];
+        let selected = QueryRequest::MandateDeclaration {
+            target: target.clone(),
+            reign: Some(reign),
+            call_allies: allies.clone(),
+        };
+        let discovery = QueryRequest::MandateDeclaration {
+            target: target.clone(),
+            reign: None,
+            call_allies: allies.clone(),
+        };
+        let treaty = QueryRequest::PeaceQuote {
+            war_id: 7,
+            target: target.clone(),
+            terms: OwnedPeaceTerms {
+                take_mandate: true,
+                ..Default::default()
+            },
+        };
+        let declaration = QueryResponse::MandateDeclaration(MandateDeclaration {
+            attacker: "CAS".into(),
+            target,
+            reign,
+            call_allies: allies,
+            cost: DeclarationCost {
+                stability_delta: 0,
+                war_exhaustion_milli: 0,
+                aggressive_expansion_milli: 0,
+                breaks_truce: false,
+            },
+        });
+        let denied = QueryResponse::Error(QueryError::UnavailableTarget);
+        for (request, response) in [
+            (discovery.clone(), declaration.clone()),
+            (selected.clone(), declaration),
+            (treaty, denied.clone()),
+        ] {
+            let mut cache = QueryCache::default();
+            let issue = |cache: &mut QueryCache, tick| {
+                let (hit, outgoing) = cache.request(request.clone(), tick, now);
+                assert!(hit.is_none(), "stale hit at {tick}: {request:?}");
+                outgoing
+                    .unwrap_or_else(|| panic!("missing request at {tick}: {request:?}"))
+                    .0
+            };
+            let hit = |cache: &mut QueryCache, tick| {
+                let (value, outgoing) = cache.request(request.clone(), tick, now);
+                assert_eq!(
+                    value.as_deref(),
+                    Some(&response),
+                    "wrong reply at {tick}: {request:?}"
+                );
+                assert!(
+                    outgoing.is_none(),
+                    "duplicate request at {tick}: {request:?}"
+                );
+            };
+            let accept = |cache: &mut QueryCache, seat, id, tick| {
+                let accepted = cache.receive(Some(seat), false, vec![(id, tick, response.clone())]);
+                assert_eq!(
+                    accepted.len(),
+                    1,
+                    "no reply for seat {seat}, tick {tick}: {request:?}"
+                );
+                assert!(
+                    accepted[0]
+                        .domain
+                        .contains(DirtyDomains::DIPLOMACY | DirtyDomains::CELESTIAL)
+                );
+            };
+
+            let behind = issue(&mut cache, 3);
+            assert!(
+                cache
+                    .receive(Some(4), false, vec![(behind, 3, denied.clone())])
+                    .is_empty(),
+                "reply older than seat accepted: {request:?}"
+            );
+            let first = issue(&mut cache, 4);
+            accept(&mut cache, 4, first, 4);
+            hit(&mut cache, 4);
+            let late = issue(&mut cache, 5);
+            let current = issue(&mut cache, 6);
+            assert!(
+                cache
+                    .receive(Some(6), false, vec![(late, 6, denied.clone())])
+                    .is_empty(),
+                "superseded request accepted: {request:?}"
+            );
+            accept(&mut cache, 6, current, 7);
+            let (early, outgoing) = cache.request(request.clone(), 6, now);
+            assert!(
+                early.is_none() && outgoing.is_none(),
+                "future reply leaked or reissued: {request:?}"
+            );
+            cache.receive(Some(7), false, vec![]);
+            hit(&mut cache, 7);
+
+            // 同帧换席时，一个请求已命中，另一个仍在途。两者都不能跨席复用。
+            let other = if request == selected {
+                &discovery
+            } else {
+                &selected
+            };
+            let (old_hit, old_request) = cache.request(other.clone(), 7, now);
+            assert!(
+                old_hit.is_none(),
+                "different choices shared a quote: {request:?}"
+            );
+            let old_id = old_request.unwrap().0;
+            cache.receive(Some(7), true, vec![]);
+            let restored = issue(&mut cache, 7);
+            assert!(
+                cache
+                    .receive(Some(7), false, vec![(old_id, 7, denied.clone())])
+                    .is_empty(),
+                "old seat reply accepted: {request:?}"
+            );
+            accept(&mut cache, 7, restored, 7);
+            hit(&mut cache, 7);
+
+            // 重连回到较早帧，原来的未来报价不能压住新请求。
+            cache.receive(Some(3), false, vec![]);
+            let reconnected = issue(&mut cache, 3);
+            accept(&mut cache, 3, reconnected, 3);
+            hit(&mut cache, 3);
+        }
+    }
+
+    #[test]
     fn court_and_tributary_queries_expire_on_tick_and_discard_old_seat_replies() {
         let now = Instant::now();
         for (request, response) in [
