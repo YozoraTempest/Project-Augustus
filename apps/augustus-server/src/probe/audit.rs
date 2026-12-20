@@ -6154,12 +6154,12 @@ fn policy_declaration_audit(
             3,
         ),
         ("modifier_entries", counts.modifier_entries, 387),
-        ("mapped_modifiers", counts.mapped_modifiers, 211),
-        ("unmapped_modifiers", counts.unmapped_modifiers, 176),
+        ("mapped_modifiers", counts.mapped_modifiers, 214),
+        ("unmapped_modifiers", counts.unmapped_modifiers, 173),
         (
             "distinct_unmapped_modifier_keys",
             counts.distinct_unmapped_modifier_keys,
-            115,
+            114,
         ),
         (
             "missing_consumer_modifiers",
@@ -6229,14 +6229,14 @@ fn policy_declaration_audit(
             classes.dip.c,
             classes.dip.p,
             classes.dip.unresolved,
-        ) != (35, 17, 17, 2, 0)
+        ) != (35, 16, 18, 2, 0)
         || (
             classes.mil.g,
             classes.mil.u,
             classes.mil.c,
             classes.mil.p,
             classes.mil.unresolved,
-        ) != (28, 28, 6, 3, 0)
+        ) != (28, 27, 7, 3, 0)
     {
         return Err(format!("real policy class counts mismatch: {classes:?}").into());
     }

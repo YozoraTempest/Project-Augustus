@@ -2062,8 +2062,15 @@ if = { limit = { has_dlc = "Missing" } add_country_modifier = { name = history_s
         let (definitions, _) = super::super::countries::load(&content).unwrap();
         let (catalog, _) = crate::compile_script_catalog(&stack);
         let modifier = &catalog.modifiers["no_perfectionism_focus"];
-        assert!(modifier.values.is_empty());
-        assert_eq!(modifier.unsupported_keys, ["yearly_corruption".to_owned()]);
+        assert_eq!(
+            modifier
+                .values
+                .get(&augustus_core::ModifierKey::YearlyCorruption),
+            Some(&augustus_core::ModifierValue::Flat(
+                augustus_core::Money::new(5, 1)
+            ))
+        );
+        assert!(modifier.unsupported_keys.is_empty());
         let with_dlcs = BTreeSet::from([
             "Domination".to_owned(),
             "Winds of Change".to_owned(),

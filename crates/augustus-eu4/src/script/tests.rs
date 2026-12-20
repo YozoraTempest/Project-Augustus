@@ -5307,7 +5307,7 @@ fn static_modifier_links_flag_ambiguity_and_missing_payloads() {
         &[
             (
                 "common/static_modifiers/01_link.txt",
-                "shared_name = { max_absolutism = 1 }\noverride_name = { max_absolutism = 1 }\nempty_modifier = { yearly_corruption = 0.5 }\nbroken_modifier = { max_absolutism = nope }\n",
+                "shared_name = { max_absolutism = 1 }\noverride_name = { max_absolutism = 1 }\nempty_modifier = { unrecognized_delta = 0.5 }\nbroken_modifier = { max_absolutism = nope }\n",
             ),
             (
                 "common/static_modifiers/02_link.txt",
@@ -5376,7 +5376,7 @@ link_mechanic = {
     assert!(catalog.modifiers["empty_modifier"].values.is_empty());
     assert_eq!(
         catalog.modifiers["empty_modifier"].unsupported_keys,
-        ["yearly_corruption".to_string()]
+        ["unrecognized_delta".to_string()]
     );
     assert_eq!(
         catalog.modifiers["broken_modifier"].invalid_keys,
@@ -5617,14 +5617,17 @@ fn real_eu4_government_prototype_scripts_and_modifier_links() {
         assert!(report.gaps.iter().any(|gap| {
             gap.code == SupportGapCode::NumericCoverageGap && !gap.category.is_blocking()
         }));
-        assert!(report.gaps.iter().any(|gap| {
+        assert!(!report.gaps.iter().any(|gap| {
             gap.code == SupportGapCode::NumericCoverageGap
                 && gap.detail.as_deref() == Some("no_perfectionism_focus:yearly_corruption")
         }));
     }
     let no_focus = &catalog.modifiers["no_perfectionism_focus"];
-    assert!(no_focus.values.is_empty());
-    assert_eq!(no_focus.unsupported_keys, ["yearly_corruption".to_owned()]);
+    assert_eq!(
+        no_focus.values.get(&K::YearlyCorruption),
+        Some(&ModifierValue::Flat(augustus_core::Money::new(5, 1)))
+    );
+    assert!(no_focus.unsupported_keys.is_empty());
     for (id, value) in [
         ("equipped_streltsy_modifier", 100),
         ("equipped_streltsy_modifier_weaker", 50),
@@ -5967,7 +5970,7 @@ fn mechanic_interactions_block_invalid_or_empty_modifier_payloads() {
         &[
             (
                 "common/static_modifiers/01_bad_payloads.txt",
-                "broken_modifier = { max_absolutism = nope }\nempty_modifier = { yearly_corruption = 0.5 }\ngood_modifier = { max_absolutism = 1 }\n",
+                "broken_modifier = { max_absolutism = nope }\nempty_modifier = { unrecognized_delta = 0.5 }\ngood_modifier = { max_absolutism = 1 }\n",
             ),
             (
                 "common/government_mechanics/01_bad_modifiers.txt",
@@ -12694,9 +12697,9 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         assert!(!def.effect_declared && !def.removed_effect_declared);
     }
     assert_eq!(report.counts.modifier_entries, 387);
-    assert_eq!(report.counts.mapped_modifiers, 211);
-    assert_eq!(report.counts.unmapped_modifiers, 176);
-    assert_eq!(report.counts.distinct_unmapped_modifier_keys, 115);
+    assert_eq!(report.counts.mapped_modifiers, 214);
+    assert_eq!(report.counts.unmapped_modifiers, 173);
+    assert_eq!(report.counts.distinct_unmapped_modifier_keys, 114);
     assert_eq!(report.counts.has_idea_group_references, 406);
     assert_eq!(report.counts.full_idea_group_references, 406);
     assert_eq!(report.counts.unresolved_gate_references, 812);
@@ -12716,8 +12719,8 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         .filter(|modifier| modifier.state == PolicyModifierState::UnmappedKey)
         .map(|modifier| modifier.key.as_str())
         .collect();
-    assert_eq!(unmapped_occurrences, 176);
-    assert_eq!(unmapped_keys.len(), 115);
+    assert_eq!(unmapped_occurrences, 173);
+    assert_eq!(unmapped_keys.len(), 114);
     let first_batch_modifiers: BTreeSet<ModifierKey> = rules
         .definitions
         .values()
@@ -12735,6 +12738,7 @@ fn real_eu4_policy_declarations_and_idea_classification() {
             ModifierKey::GoodsProducedModifier,
             ModifierKey::ArtilleryPower,
             ModifierKey::InfantryPower,
+            ModifierKey::YearlyCorruption,
             ModifierKey::Discipline,
         ]
         .into_iter()
@@ -12960,13 +12964,13 @@ fn real_eu4_policy_declarations_and_idea_classification() {
     assert_eq!(report.class_counts.adm.p, 2);
     assert_eq!(report.class_counts.adm.total(), 67);
     assert_eq!(report.class_counts.dip.g, 35);
-    assert_eq!(report.class_counts.dip.u, 17);
-    assert_eq!(report.class_counts.dip.c, 17);
+    assert_eq!(report.class_counts.dip.u, 16);
+    assert_eq!(report.class_counts.dip.c, 18);
     assert_eq!(report.class_counts.dip.p, 2);
     assert_eq!(report.class_counts.dip.total(), 71);
     assert_eq!(report.class_counts.mil.g, 28);
-    assert_eq!(report.class_counts.mil.u, 28);
-    assert_eq!(report.class_counts.mil.c, 6);
+    assert_eq!(report.class_counts.mil.u, 27);
+    assert_eq!(report.class_counts.mil.c, 7);
     assert_eq!(report.class_counts.mil.p, 3);
     assert_eq!(report.class_counts.mil.total(), 65);
     let first_batch: BTreeSet<&str> = rules
@@ -13022,7 +13026,35 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         .flat_map(|def| def.modifiers.iter())
         .filter(|modifier| modifier.state == PolicyModifierState::Consumed)
         .count();
-    assert_eq!(consumed_occurrences, 33);
+    for (id, rate, class) in [
+        (
+            "the_royal_commission_act",
+            -15,
+            PolicyClass::UnmappedModifier,
+        ),
+        (
+            "centralization_power_act",
+            -10,
+            PolicyClass::BeyondFirstBatch,
+        ),
+        (
+            "privy_council_establishment_act",
+            -10,
+            PolicyClass::BeyondFirstBatch,
+        ),
+    ] {
+        let def = rules.definition(id).unwrap();
+        assert_eq!(def.class, class, "{id}");
+        assert!(!def.is_executable());
+        assert!(
+            def.modifiers
+                .iter()
+                .any(|m| m.target == Some(ModifierKey::YearlyCorruption)
+                    && m.is_consumed()
+                    && m.value == Some(ModifierValue::Flat(augustus_core::Money::new(rate, 2))))
+        );
+    }
+    assert_eq!(consumed_occurrences, 36);
     assert_eq!(report.counts.missing_consumer_modifiers, 178);
     let press = rules.definition("the_licensing_of_the_press_act").unwrap();
     assert_eq!(press.class, PolicyClass::MissingIdeaGroup);
@@ -15033,7 +15065,7 @@ fn celestial_rules_keep_units_conditions_and_block_partial_effects() {
         ),
         (
             "common/static_modifiers/rule.txt",
-            "base_values = { meritocracy = -3 }",
+            "base_values = { meritocracy = -3 } low_meritocracy = { yearly_corruption = 0.31 }",
         ),
         (
             "common/triggered_modifiers/rule.txt",
@@ -15041,6 +15073,12 @@ fn celestial_rules_keep_units_conditions_and_block_partial_effects() {
         ),
     ]]);
     let rules = catalog.celestial_rules;
+    assert!(
+        rules
+            .static_modifiers
+            .iter()
+            .any(|d| d.id == "low_meritocracy" && d.gaps.is_empty())
+    );
     let grant = &rules.decrees[0];
     assert!(grant.gaps.is_empty() && grant.ai_gaps.is_empty());
     assert_eq!(

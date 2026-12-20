@@ -91,6 +91,7 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "prestige" => YearlyPrestige,
         "legitimacy" => YearlyLegitimacy,
         "meritocracy" => YearlyMeritocracy,
+        "yearly_corruption" => YearlyCorruption,
         "imperial_mandate" => MonthlyMandate,
         "prestige_decay" => PrestigeDecay,
         "diplomatic_annexation_cost" => DiplomaticAnnexationCost,
@@ -158,8 +159,8 @@ pub(crate) fn fixed_faith_income_key_name(key: ModifierKey) -> Option<&'static s
     }
 }
 
-fn faith_income_micro(amount: Money) -> Option<Money> {
-    let scaled = amount.checked_mul(Money::from(augustus_core::FAITH_MICRO_PER_UNIT))?;
+fn income_micro(amount: Money) -> Option<Money> {
+    let scaled = amount.checked_mul(Money::from(1_000_000))?;
     if scaled != scaled.trunc() {
         return None;
     }
@@ -200,6 +201,7 @@ pub(crate) fn parse_modifier_value(key: &str, raw: &str) -> Option<(ModifierKey,
         | WarExhaustion
         | YearlyPrestige
         | YearlyLegitimacy
+        | YearlyCorruption
         | YearlyMeritocracy
         | MonthlyMandate
         | DiplomaticReputation
@@ -221,8 +223,8 @@ pub(crate) fn parse_modifier_value(key: &str, raw: &str) -> Option<(ModifierKey,
         | MonthlyKarma
         | YearlyHarmony
         | MonthlyFervorIncrease => {
-            let amount = if is_fixed_faith_income_key(kind) {
-                faith_income_micro(amount)?
+            let amount = if is_fixed_faith_income_key(kind) || kind == YearlyCorruption {
+                income_micro(amount)?
             } else {
                 amount
             };

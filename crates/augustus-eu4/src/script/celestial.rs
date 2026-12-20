@@ -167,12 +167,20 @@ fn resource(key: &str) -> bool {
 fn scaled_source(key: &str) -> bool {
     matches!(
         key,
-        "positive_mandate" | "negative_mandate" | "meritocracy" | "low_meritocracy"
+        "positive_mandate" | "negative_mandate" | "meritocracy" | "low_meritocracy" | "corruption"
     )
 }
 
+// 稳定度和基础值走国家经济修正，避免在这里重复收取年腐败。
+fn scaled_corruption_rate(source: &str, key: &str) -> bool {
+    key == "yearly_corruption" && matches!(source, "over_extension" | "inverse_religious_unity")
+}
+
 fn is_resource_source(f: &Field, kind: Kind) -> bool {
-    (kind == Kind::Static && scaled_source(&f.key)) || f.fields.iter().any(|x| resource(&x.key))
+    (kind == Kind::Static && scaled_source(&f.key))
+        || f.fields.iter().any(|x| {
+            resource(&x.key) || (kind == Kind::Static && scaled_corruption_rate(&f.key, &x.key))
+        })
 }
 
 fn modifier(d: &mut Decl, f: &Field, scope: Scope, kind: Kind) {
@@ -229,7 +237,7 @@ fn declaration(c: &mut Compiler<'_>, root: &Field, kind: Kind) -> Decl {
     for f in &root.fields {
         let key = f.key.as_str();
         if kind == Kind::Static {
-            if resource(key) || scaled_source(&root.key) {
+            if resource(key) || scaled_source(&root.key) || scaled_corruption_rate(&root.key, key) {
                 modifier(&mut d, f, Scope::Country, kind);
             }
             continue;
