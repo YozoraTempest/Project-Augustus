@@ -1,14 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use super::{QueryError, View};
+use crate::script::{Evaluator, ScopeContext, TriBool};
 use crate::{
     ActiveCelestialDecree, CelestialBlock, CelestialContribution, CelestialDecreeQuote,
     CelestialMonth, CelestialSeat, CelestialSource, GameDate, ModifierSource, Money,
     StrengthenGovernmentQuote, sync::SeatSyncTarget,
-};
-use crate::{
-    CelestialClause,
-    script::{Evaluator, ScopeContext, TriBool},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -177,12 +174,7 @@ impl View<'_> {
                     world
                         .active_celestial_decree()
                         .is_some_and(|a| a.decree_id == d.id)
-                        || d.clauses.iter().all(|clause| match clause {
-                            CelestialClause::Potential(expr) => {
-                                evaluator.eval_tri(&ctx, expr) != TriBool::False
-                            }
-                            _ => true,
-                        })
+                        || d.decree_potential(&evaluator, &ctx) != TriBool::False
                 })
                 .map(|d| {
                     (

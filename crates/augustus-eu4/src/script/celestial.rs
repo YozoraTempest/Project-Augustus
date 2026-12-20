@@ -4,8 +4,8 @@ use super::{Compiler, Field, Macros, ScriptDiagnostic, parse_modifier_value};
 use crate::{Defines, content::ContentStack};
 use augustus_core::{
     CelestialClause as Clause, CelestialDeclaration as Decl, CelestialFile, CelestialGap as Gap,
-    CelestialModifier as Modifier, CelestialParameters, CelestialScope as Scope, ModifierKey,
-    Money, script::ScriptCatalog,
+    CelestialModifier as Modifier, CelestialParameters, CelestialScope as Scope, Money,
+    script::ScriptCatalog,
 };
 use jomini::text::Operator;
 
@@ -159,20 +159,10 @@ fn modifier(d: &mut Decl, f: &Field, scope: Scope, kind: Kind) {
     if f.op != Operator::Equal || f.value.is_none() {
         d.gaps.push(Gap::InvalidField(f.key.clone()));
     }
-    // 通用修正已有映射不代表该来源能完整应用和撤销。
-    let supported = match value {
-        Modifier::MonthlyMandate(_) => true,
-        Modifier::YearlyMeritocracy(_) => kind != Kind::Decree,
-        Modifier::Mapped(key, _) => {
-            kind != Kind::Decree
-                || matches!(
-                    key,
-                    ModifierKey::TechnologyCost
-                        | ModifierKey::GlobalInstitutionSpread
-                        | ModifierKey::AllEstateLoyaltyEquilibrium
-                )
-        }
-        Modifier::Unmapped(..) => false,
+    let supported = if kind == Kind::Decree {
+        value.supported_in_decree()
+    } else {
+        !matches!(value, Modifier::Unmapped(..))
     };
     if !supported {
         d.gaps.push(Gap::UnsupportedModifier(f.key.clone()));

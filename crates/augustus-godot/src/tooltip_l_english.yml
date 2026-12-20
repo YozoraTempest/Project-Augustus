@@ -1,7 +1,7 @@
 l_english:
  prestige:0 "Prestige"
  legitimacy:0 "Legitimacy"
- MODIFIER_GLOBAL_UNREST:0 "National Unrest"
+ GLOBAL_UNREST:0 "National Unrest"
  MODIFIER_LAND_MORALE:0 "Morale of Armies"
  AUG_ANNUAL_DECAY:0 "Yearly decay"
  AUG_MONTHLY_DECAY:0 "Monthly decay"

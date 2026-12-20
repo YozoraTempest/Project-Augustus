@@ -116,6 +116,28 @@ impl World {
                                 .is_some_and(|expires| month.date < expires)
                     })
                 }
+                Effect::Mapped(Key::DevelopmentCost, ModifierValue::Permille(n)) if *n < 0 => {
+                    self.owned_land_provinces(tag).any(|id| {
+                        self.quote_develop_province(tag, id, crate::DevelopmentKind::Tax)
+                            .is_ok()
+                    })
+                }
+                Effect::Mapped(Key::CoreCreationCost, ModifierValue::Permille(n)) if *n < 0 => self
+                    .owned_land_provinces(tag)
+                    .any(|id| self.quote_coring(tag, id, date).is_ok()),
+                Effect::Mapped(Key::GlobalUnrest, ModifierValue::Flat(n)) if *n < Money::ZERO => {
+                    self.owned_land_provinces(tag).any(|id| {
+                        self.province_unrest(id, date)
+                            .is_some_and(|u| u > Money::ZERO)
+                    })
+                }
+                Effect::Mapped(Key::ReducedLibertyDesire, ModifierValue::Flat(n))
+                    if *n > Money::ZERO =>
+                {
+                    self.diplomacy.subjects.iter().any(|(subject, tie)| {
+                        tie.overlord == tag && self.liberty_desire(subject).is_some_and(|d| d > 0)
+                    })
+                }
                 Effect::Mapped(Key::TechnologyCost, ModifierValue::Permille(n)) if *n < 0 => {
                     crate::TECHNOLOGY_BRANCHES
                         .into_iter()
