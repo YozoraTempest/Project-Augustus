@@ -10264,8 +10264,8 @@ fn policy_probe(o: &Opening, game_dir: &std::path::Path) -> Result<Value> {
 pub(super) mod parliament {
     use super::*;
     use augustus_core::{
-        DebateChangeReason, ParliamentPhase, ParliamentState, SeatChangeReason,
-        query::LedgerPolicy,
+        DebateChangeReason, ParliamentPayment, ParliamentPhase, ParliamentState, SeatChangeReason,
+        query::{LedgerPolicy, ParliamentPhaseView},
         script::{DecisionDef, EffectStmt, ScopeRef, TriggerExpr},
         sync::{CountryOwnPatch, SyncEvent},
     };
@@ -10285,7 +10285,7 @@ pub(super) mod parliament {
             .parliament())
     }
 
-    // 用真实普通议会、原版议题与让步。仅给足支付余额，并用移除已授席省份核心的
+    // 用真实普通议会、原版议题与让步。给足支付余额，并用移除已授席省份核心的
     // 受控决议产生失席；实际清空仍走权威交易和正常投影。
     fn opening(o: &Opening, game_dir: &std::path::Path) -> Result<(Opening, Vec<u32>, usize)> {
         let (stack, mounted, _) = faith_full_stack(game_dir)?;
@@ -10321,6 +10321,9 @@ pub(super) mod parliament {
         let world = world.with_script_catalog(catalog);
         let mut game =
             serde_json::to_value(SavedGame::capture_observing(&world, &Simulation::new(date)))?;
+        // 固定开局脚本种子，让单席开题抽到可让步的反对票。若直接支持，
+        // 就只能等常规表决，重同步时仍在辩论，无法验证通过后的再次授席。
+        game["script"]["rng"] = json!(RandomStream::seeded(2));
         let country = game["countries"]
             .as_array_mut()
             .and_then(|cs| cs.iter_mut().find(|c| c["tag"] == OWNER))
@@ -10414,7 +10417,13 @@ pub(super) mod parliament {
             }
             Ok(())
         }
-        fn debate(&mut self, s: &mut Session, inspect: bool, province: u32) -> Result<()> {
+        fn debate(
+            &mut self,
+            s: &mut Session,
+            inspect: bool,
+            province: u32,
+            next: u32,
+        ) -> Result<()> {
             let QueryResponse::Parliament(q) = self.query(s, QueryRequest::Parliament)? else {
                 return Err("missing parliament overview".into());
             };
@@ -10434,6 +10443,23 @@ pub(super) mod parliament {
                 inspect,
                 province,
             )?;
+            // 对同一待授席省份，辩论中必须拒绝，通过并重同步后必须允许。
+            let QueryResponse::ParliamentSeatQuote(blocked) =
+                self.query(s, QueryRequest::ParliamentSeatQuote { province: next })?
+            else {
+                return Err("missing seat quote during debate".into());
+            };
+            self.checks.check(
+                "seat_blocked_during_debate",
+                blocked.country == OWNER
+                    && blocked.province == next
+                    && blocked.as_of == s.date()
+                    && !blocked.read_only
+                    && !blocked.can_submit
+                    && blocked.expected.is_none()
+                    && blocked.error_code.as_deref() == Some("parliament.wrong_phase"),
+                false,
+            );
             let count = state(s.room.world())?.seats.len();
             for _ in 0..count {
                 let QueryResponse::Parliament(q) = self.query(s, QueryRequest::Parliament)? else {
@@ -10443,8 +10469,16 @@ pub(super) mod parliament {
                     .debate
                     .and_then(|d| d.bribes.into_values().find_map(|v| v.expected))
                 else {
-                    break;
+                    return Err(format!(
+                        "parliament {} {OWNER} needs a payable concession, phase={:?}",
+                        s.date(),
+                        q.phase
+                    )
+                    .into());
                 };
+                let payment = expected.payment;
+                let before = expected.balance_before_milli;
+                let after = expected.balance_after_milli;
                 let province = expected.province;
                 self.submit(
                     s,
@@ -10457,6 +10491,29 @@ pub(super) mod parliament {
                     inspect,
                     province,
                 )?;
+                let QueryResponse::Parliament(settled) = self.query(s, QueryRequest::Parliament)?
+                else {
+                    return Err("missing parliament settlement".into());
+                };
+                let balances = match payment {
+                    ParliamentPayment::Prestige { .. } => (
+                        i64::from(q.prestige_milli),
+                        i64::from(settled.prestige_milli),
+                    ),
+                    ParliamentPayment::ReformProgress { .. } => {
+                        (q.reform_progress_milli, settled.reform_progress_milli)
+                    }
+                };
+                self.checks.check(
+                    "concession_paid",
+                    before > after && balances == (before, after),
+                    false,
+                );
+                self.checks.check(
+                    "single_seat_passed",
+                    matches!(settled.phase, ParliamentPhaseView::Enacted { passed_on, .. } if passed_on == s.date()),
+                    false,
+                );
             }
             Ok(())
         }
@@ -10489,19 +10546,26 @@ pub(super) mod parliament {
                 else {
                     return Err("missing seat quote".into());
                 };
+                let expected = q.expected.filter(|_| {
+                    q.country == OWNER && q.province == province && q.as_of == s.date()
+                        && !q.read_only && q.can_submit && q.error_code.is_none()
+                }).ok_or_else(|| format!(
+                    "parliament {} province={province} country={} read_only={} can_submit={} error_code={:?}",
+                    s.date(), q.country, q.read_only, q.can_submit, q.error_code
+                ))?;
                 run.submit(
                     &mut s,
                     Command::AssignParliamentSeat {
                         country: OWNER.into(),
                         province,
-                        expected: q.expected.ok_or("missing seat credentials")?,
+                        expected,
                     },
                     inspect,
                     province,
                 )?;
             }
             if day == 20 {
-                run.debate(&mut s, inspect, seats[0])?;
+                run.debate(&mut s, inspect, seats[0], seats[1])?;
             }
             if day == resync {
                 s.fast.send_control(Control::Resync)?;
@@ -10978,8 +11042,8 @@ pub(super) mod parliament {
                 self.checks
                     .check("expected_row", observed.contains(row), false);
             }
-            let complete = grants > 0
-                && lost > 0
+            let complete = grants == 2
+                && lost >= 2
                 && started > 0
                 && paid > 0
                 && passed > 0
