@@ -167,17 +167,24 @@ pub(super) fn peace_cost_cap(defines: &crate::Defines) -> Result<Option<i64>, Er
         .transpose()
 }
 
+#[derive(Default)]
+pub(super) struct SubjectTypes {
+    pub sprites: BTreeMap<String, String>,
+    pub tributary_state: bool,
+}
+
 /// Read subject-type declarations in order, including inherited development ratios.
 pub(super) fn load_subject_types(
     content: &ContentRoot,
     economy: &mut augustus_core::EconomyRules,
-) -> Result<BTreeMap<String, String>, Error> {
-    let mut sprites = BTreeMap::new();
+) -> Result<SubjectTypes, Error> {
+    let mut types = SubjectTypes::default();
+    let mut tribute = BTreeMap::<String, bool>::new();
     let mut ratios = BTreeMap::<String, Money>::new();
     let files = match content.text_files("common/subject_types") {
         Ok(files) => files,
         Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(sprites);
+            return Ok(types);
         }
         Err(error) => return Err(error),
     };
@@ -192,14 +199,19 @@ pub(super) fn load_subject_types(
                 let name = kind.read_str();
                 match key.read_str().as_ref() {
                     "sprite" => {
-                        sprites.insert(name.into_owned(), text(&file, &value)?);
+                        types
+                            .sprites
+                            .insert(name.into_owned(), text(&file, &value)?);
                     }
                     "copy_from" => {
-                        let ratio = ratios
-                            .get(&text(&file, &value)?)
-                            .copied()
-                            .unwrap_or_default();
+                        let parent = text(&file, &value)?;
+                        let sends_tribute = tribute.get(&parent).copied().unwrap_or_default();
+                        tribute.insert(name.to_string(), sends_tribute);
+                        let ratio = ratios.get(&parent).copied().unwrap_or_default();
                         ratios.insert(name.into_owned(), ratio);
+                    }
+                    "can_send_tribute" => {
+                        tribute.insert(name.into_owned(), text(&file, &value)? == "yes");
                     }
                     "liberty_desire_development_ratio" => {
                         let ratio = super::economy::parse_money(
@@ -224,17 +236,21 @@ pub(super) fn load_subject_types(
             economy.liberty_desire_per_development.insert(kind, ratio);
         }
     }
-    Ok(sprites)
+    // Other types can inherit tribute payments without being tributary_state.
+    types.tributary_state = tribute.get("tributary_state") == Some(&true);
+    Ok(types)
 }
 
 pub(super) fn apply(
     content: &ContentRoot,
     at: Date,
     landed: &BTreeSet<String>,
+    tributaries_enabled: bool,
     truces: &mut Vec<(String, String, GameDate)>,
     presentations: &mut BTreeMap<String, CountryPresentation>,
     names: &BTreeMap<String, String>,
-) -> Result<DiplomacyState, Error> {
+) -> Result<(DiplomacyState, Vec<crate::ScriptDiagnostic>), Error> {
+    let mut diagnostics = Vec::new();
     let mut diplomacy = DiplomacyState::default();
     for (tag, presentation) in presentations.iter_mut() {
         presentation
@@ -253,10 +269,11 @@ pub(super) fn apply(
     let files = match content.text_files("history/diplomacy") {
         Ok(files) => files,
         Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(diplomacy);
+            return Ok((diplomacy, diagnostics));
         }
         Err(error) => return Err(error),
     };
+    let mut tributaries = BTreeMap::new();
     let mut from_files: BTreeMap<String, Vec<DiplomaticTie>> = BTreeMap::new();
     for path in files {
         let file = content.read(path)?;
@@ -299,6 +316,16 @@ pub(super) fn apply(
             if first == second || !landed.contains(&first) || !landed.contains(&second) {
                 continue;
             }
+            let tributary = tributaries_enabled
+                && kind == "dependency"
+                && subject_type.as_deref() == Some("tributary_state");
+            if tributary
+                && tributaries
+                    .insert((first.clone(), second.clone()), file.path.clone())
+                    .is_some()
+            {
+                continue;
+            }
             let subject_kind = match kind.as_str() {
                 "vassal" => Some(SubjectKind::Vassal),
                 "march" => Some(SubjectKind::March),
@@ -328,7 +355,8 @@ pub(super) fn apply(
             }
             let (first_label, second_label) = labels(&kind, subject_type.as_deref());
             let (first_icon, second_icon) = icons(&kind, subject_type.as_deref());
-            let presentation_only_subject = kind == "dependency" && subject_kind.is_none();
+            let presentation_only_subject =
+                kind == "dependency" && subject_kind.is_none() && !tributary;
             let allied_or_subject = matches!(
                 kind.as_str(),
                 "alliance" | "vassal" | "march" | "union" | "dependency"
@@ -358,13 +386,31 @@ pub(super) fn apply(
             }
         }
     }
+    // Resolve after ordinary subjects so file order cannot change precedence.
+    for ((overlord, tag), path) in tributaries {
+        if diplomacy.subject(&tag).is_some() || diplomacy.subject(&overlord).is_some() {
+            diagnostics.push(crate::ScriptDiagnostic::File {
+                path,
+                message: format!(
+                    "ordinary subject history overrides tributary relationship: {overlord} -> {tag}"
+                ),
+            });
+            continue;
+        }
+        if !diplomacy.add_opening_tributary(&overlord, &tag) {
+            return Err(Error::invalid(
+                path,
+                format!("conflicting tributary relationship: {overlord} -> {tag}"),
+            ));
+        }
+    }
     for (tag, mut ties) in from_files {
         if let Some(presentation) = presentations.get_mut(&tag) {
             ties.append(&mut presentation.diplomacy);
             presentation.diplomacy = ties;
         }
     }
-    Ok(diplomacy)
+    Ok((diplomacy, diagnostics))
 }
 
 fn relation_tip(

@@ -202,6 +202,19 @@ impl World {
                 current = next;
             }
         }
+        for (tag, overlord) in &diplomacy.tributary_overlords {
+            if tag == overlord
+                || !countries(tag)
+                || !countries(overlord)
+                || !self.owned_land.contains_key(tag)
+                || !self.owned_land.contains_key(overlord)
+                || diplomacy.subject(tag).is_some()
+                || diplomacy.subject(overlord).is_some()
+                || diplomacy.tributary_overlord(overlord).is_some()
+            {
+                return Err(SaveError::InvalidWar);
+            }
+        }
         for ((observer, target), modifiers) in &diplomacy.opinions {
             if observer == target || !countries(observer) || !countries(target) {
                 return Err(SaveError::InvalidWar);

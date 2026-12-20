@@ -284,6 +284,7 @@ impl World {
                 }
             }
         }
+        self.prune_landless_tributaries();
     }
 
     pub fn diplomatic_relation_penalty_breakdown(&self, tag: &str) -> Option<ModifierBreakdown> {

@@ -702,15 +702,19 @@ impl OpeningWorld {
                 province.hre = false;
             }
         }
+        let mut economy_rules = economy::load(&content, defines)?;
+        let subject_types = diplomacy::load_subject_types(&content, &mut economy_rules)?;
         let mut truces = Vec::new();
-        let mut diplomacy = diplomacy::apply(
+        let (mut diplomacy, diplomacy_diagnostics) = diplomacy::apply(
             &content,
             at,
             &landed,
+            subject_types.tributary_state && dlcs.contains("Mandate of Heaven"),
             &mut truces,
             &mut country_presentations,
             &geography.names,
         )?;
+        script_diagnostics.extend(diplomacy_diagnostics);
         for (id, tags) in histories.claims {
             for tag in tags {
                 if countries.states.contains_key(&tag)
@@ -760,8 +764,6 @@ impl OpeningWorld {
             &provinces,
             &mut countries.states,
         )?;
-        let mut economy_rules = economy::load(&content, defines)?;
-        let subject_type_sprites = diplomacy::load_subject_types(&content, &mut economy_rules)?;
         economy::load_country_modifiers(&mut economy_rules, &countries.states, &religions.income)?;
         let technology_groups = tech_tables.group_order().to_vec();
         let mut technology_rules = tech_tables.into_rules(defines, bounds)?;
@@ -896,7 +898,7 @@ impl OpeningWorld {
             country_presentations,
             government_names,
             religion_icons: religions.icons,
-            subject_type_sprites,
+            subject_type_sprites: subject_types.sprites,
             advisors,
             national_ideas,
             technology_groups,
