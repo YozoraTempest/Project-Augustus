@@ -838,6 +838,9 @@ impl World {
         target.field("estates", &self.estates)?;
         target.field("government_history", &self.government_history)?;
         target.field("celestial", &self.celestial)?;
+        target.field("land_conditions", &self.land_conditions)?;
+        target.field("advisors", &*self.advisors.accounts)?;
+        target.field("corruption", &*self.corruption)?;
         target.field("hre", &self.hre)?;
         target.field("papacy", &self.papacy)?;
         target.field("monarch_rng", &self.monarch_rng)?;
@@ -860,6 +863,7 @@ impl World {
             "construction_rules",
             (&self.construction_rules, &self.buildings),
         )?;
+        target.field("advisor_catalog", self.advisors.catalog.as_deref())?;
         target.field("rebel_rules", &self.rebel_rules)?;
         target.field("colony_rules", &*self.colony_rules)?;
         target.field("mission_catalog", &*self.mission_catalog)?;
@@ -869,6 +873,7 @@ impl World {
         target.field("culture_rules", &self.culture_rules)?;
         target.field("estate_rules", &self.estate_rules)?;
         target.field("diplomacy_rules", &*self.diplomacy_rules)?;
+        target.field("tributary_rules", &self.script_catalog.tributary_rules)?;
         target.field("hre_rules", &self.hre_rules)?;
         target.field("papacy_rules", &self.papacy_rules)?;
         let institutions = self.institution_rules();
@@ -886,6 +891,7 @@ impl World {
             ),
         )?;
         let catalog = self.script_catalog.as_ref();
+        target.field("land_rules", &catalog.land_rules)?;
         target.field(
             "script_catalog",
             (

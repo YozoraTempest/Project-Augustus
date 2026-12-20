@@ -51,6 +51,7 @@ pub(crate) fn country_economy_with_budget(
         ("army_reinforcement", budget.army_reinforcement),
         ("naval_maintenance", budget.naval_maintenance),
         ("fort_maintenance", budget.fort_maintenance),
+        ("advisor_salaries", budget.advisor_salaries),
         ("loan_interest", budget.loan_interest),
         ("total_expense", budget.total_expense()),
     ] {

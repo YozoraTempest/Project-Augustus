@@ -153,6 +153,34 @@ impl World {
         key: ModifierKey,
         modifiers: &mut ModifierAccumulator,
     ) {
+        if key == ModifierKey::AdvisorCost
+            && let Some(country) = self.country(tag)
+        {
+            let finances = &country.finances;
+            let inflation = (finances.inflation
+                * Money::from(self.economy_rules.advisor_cost_per_inflation))
+            .round();
+            if let Ok(rate) = i64::try_from(inflation)
+                && rate != 0
+            {
+                modifiers.push(ModifierEntry {
+                    scope: ModifierScope::Country,
+                    source: ModifierSource::Inflation,
+                    value: ModifierValue::Permille(rate),
+                });
+            }
+            if finances
+                .bankrupt_until()
+                .is_some_and(|until| self.government_eval_date() < until)
+                && self.economy_rules.bankruptcy_advisor_cost != 0
+            {
+                modifiers.push(ModifierEntry {
+                    scope: ModifierScope::Country,
+                    source: ModifierSource::Bankruptcy,
+                    value: ModifierValue::Permille(self.economy_rules.bankruptcy_advisor_cost),
+                });
+            }
+        }
         self.collect_technology_modifiers(tag, key, modifiers);
         self.collect_colony_modifiers(tag, key, modifiers);
         if let Some(&value) = self.economy_rules.base_modifiers.get(&key) {
@@ -377,6 +405,7 @@ impl World {
 
     fn initial_annual_budget(&self, tag: &str) -> AnnualBudget {
         AnnualBudget {
+            advisor_salaries: self.advisor_salary(tag) * Money::from(12),
             tax: self.country_flat(tag, ModifierKey::GlobalTaxIncome),
             ..Default::default()
         }

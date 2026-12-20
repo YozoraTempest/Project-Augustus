@@ -59,6 +59,11 @@ pub(super) struct QueryCache {
     parliament_version: Option<(u64, u64)>,
 }
 
+fn is_mandate(req: &QueryRequest) -> bool {
+    matches!(req, QueryRequest::MandateDeclaration { .. })
+        || matches!(req, QueryRequest::PeaceQuote { terms, .. } if terms.take_mandate)
+}
+
 fn is_parliament(req: &QueryRequest) -> bool {
     matches!(
         req,
@@ -69,7 +74,21 @@ fn is_parliament(req: &QueryRequest) -> bool {
 /// 查询响应所覆盖的失效域；未知请求才回退到外交域，机制查询明确标记新私有域。
 pub(super) fn invalidation_domain(req: &QueryRequest) -> DirtyDomains {
     match req {
+        QueryRequest::Advisors => {
+            DirtyDomains::CLOCK
+                | DirtyDomains::MODIFIERS
+                | DirtyDomains::TREASURY
+                | DirtyDomains::CELESTIAL
+                | DirtyDomains::SCRIPT
+        }
+        req if is_mandate(req) => {
+            DirtyDomains::CELESTIAL
+                | DirtyDomains::DIPLOMACY
+                | DirtyDomains::MAP_CONTROL
+                | DirtyDomains::CLOCK
+        }
         QueryRequest::Celestial => DirtyDomains::CELESTIAL,
+        QueryRequest::TributaryInbox => DirtyDomains::DIPLOMACY,
         QueryRequest::Parliament | QueryRequest::ParliamentSeatQuote { .. } => {
             DirtyDomains::PARLIAMENT
                 | DirtyDomains::CLOCK
@@ -205,16 +224,28 @@ impl QueryCache {
         seat_tick: u64,
         now: Instant,
     ) -> (Option<Arc<QueryResponse>>, Option<(u64, QueryRequest)>) {
-        self.flight
-            .retain(|_, flight| now.saturating_duration_since(flight.sent_at).as_secs() < 8);
-        // 同日换控制者或去核心也会推进权威帧，旧报价及可授列表不能先行展示。
+        let mandate = is_mandate(&req);
+        self.flight.retain(|_, flight| {
+            now.saturating_duration_since(flight.sent_at).as_secs() < 8
+                && !(mandate && flight.request == req && flight.sent_tick < seat_tick)
+        });
+        // 同日也可能换帝或换席。先于本机席位到达的答复保留到对应帧，不能盖上旧帧发送。
         let hit = self
             .entries
             .iter()
-            .find(|entry| {
-                entry.0 == req
-                    && (entry.1 >= seat_tick
-                        || !(is_parliament(&req) || matches!(req, QueryRequest::Celestial)))
+            .find(|entry| entry.0 == req)
+            .filter(|entry| {
+                entry.1 >= seat_tick
+                    || !(mandate
+                        || is_parliament(&req)
+                        || matches!(
+                            req,
+                            QueryRequest::Celestial
+                                | QueryRequest::Advisors
+                                | QueryRequest::TributaryInbox
+                                | QueryRequest::DiplomacyTarget { .. }
+                                | QueryRequest::MacroDiplomacy { .. }
+                        ))
             })
             .map(|entry| (entry.1, entry.2.clone()));
         let mut issued = None;
@@ -234,7 +265,8 @@ impl QueryCache {
             );
             issued = Some((id, req));
         }
-        (hit.map(|entry| entry.1), issued)
+        let current = hit.filter(|(tick, _)| !mandate || *tick == seat_tick);
+        (current.map(|entry| entry.1), issued)
     }
 
     /// 处理一批权威查询响应：只接受当前席位 epoch 且不早于请求 tick 的答案，
@@ -517,6 +549,200 @@ mod tests {
         let (hit, issued) = cache.request(req, 5, now);
         assert!(issued.is_none(), "fresh same-tick entry must not refetch");
         assert_eq!(hit.as_deref(), Some(&response));
+    }
+
+    #[test]
+    fn mandate_quotes_require_matching_seat_frame_and_drop_late_replies() {
+        use augustus_core::{
+            DeclarationCost,
+            query::{MandateDeclaration, OwnedPeaceTerms, QueryError},
+        };
+
+        let now = Instant::now();
+        let target = String::from("FRA");
+        let reign = u64::MAX - 2;
+        let allies = vec![String::from("ENG")];
+        let selected = QueryRequest::MandateDeclaration {
+            target: target.clone(),
+            reign: Some(reign),
+            call_allies: allies.clone(),
+        };
+        let discovery = QueryRequest::MandateDeclaration {
+            target: target.clone(),
+            reign: None,
+            call_allies: allies.clone(),
+        };
+        let treaty = QueryRequest::PeaceQuote {
+            war_id: 7,
+            target: target.clone(),
+            terms: OwnedPeaceTerms {
+                take_mandate: true,
+                ..Default::default()
+            },
+        };
+        let declaration = QueryResponse::MandateDeclaration(MandateDeclaration {
+            attacker: "CAS".into(),
+            target,
+            reign,
+            call_allies: allies,
+            cost: DeclarationCost {
+                stability_delta: 0,
+                war_exhaustion_milli: 0,
+                aggressive_expansion_milli: 0,
+                breaks_truce: false,
+            },
+        });
+        let denied = QueryResponse::Error(QueryError::UnavailableTarget);
+        for (request, response) in [
+            (discovery.clone(), declaration.clone()),
+            (selected.clone(), declaration),
+            (treaty, denied.clone()),
+        ] {
+            let mut cache = QueryCache::default();
+            let issue = |cache: &mut QueryCache, tick| {
+                let (hit, outgoing) = cache.request(request.clone(), tick, now);
+                assert!(hit.is_none(), "stale hit at {tick}: {request:?}");
+                outgoing
+                    .unwrap_or_else(|| panic!("missing request at {tick}: {request:?}"))
+                    .0
+            };
+            let hit = |cache: &mut QueryCache, tick| {
+                let (value, outgoing) = cache.request(request.clone(), tick, now);
+                assert_eq!(
+                    value.as_deref(),
+                    Some(&response),
+                    "wrong reply at {tick}: {request:?}"
+                );
+                assert!(
+                    outgoing.is_none(),
+                    "duplicate request at {tick}: {request:?}"
+                );
+            };
+            let accept = |cache: &mut QueryCache, seat, id, tick| {
+                let accepted = cache.receive(Some(seat), false, vec![(id, tick, response.clone())]);
+                assert_eq!(
+                    accepted.len(),
+                    1,
+                    "no reply for seat {seat}, tick {tick}: {request:?}"
+                );
+                assert!(
+                    accepted[0]
+                        .domain
+                        .contains(DirtyDomains::DIPLOMACY | DirtyDomains::CELESTIAL)
+                );
+            };
+
+            let behind = issue(&mut cache, 3);
+            assert!(
+                cache
+                    .receive(Some(4), false, vec![(behind, 3, denied.clone())])
+                    .is_empty(),
+                "reply older than seat accepted: {request:?}"
+            );
+            let first = issue(&mut cache, 4);
+            accept(&mut cache, 4, first, 4);
+            hit(&mut cache, 4);
+            let late = issue(&mut cache, 5);
+            let current = issue(&mut cache, 6);
+            assert!(
+                cache
+                    .receive(Some(6), false, vec![(late, 6, denied.clone())])
+                    .is_empty(),
+                "superseded request accepted: {request:?}"
+            );
+            accept(&mut cache, 6, current, 7);
+            let (early, outgoing) = cache.request(request.clone(), 6, now);
+            assert!(
+                early.is_none() && outgoing.is_none(),
+                "future reply leaked or reissued: {request:?}"
+            );
+            cache.receive(Some(7), false, vec![]);
+            hit(&mut cache, 7);
+
+            // 同帧换席时，一个请求已命中，另一个仍在途。两者都不能跨席复用。
+            let other = if request == selected {
+                &discovery
+            } else {
+                &selected
+            };
+            let (old_hit, old_request) = cache.request(other.clone(), 7, now);
+            assert!(
+                old_hit.is_none(),
+                "different choices shared a quote: {request:?}"
+            );
+            let old_id = old_request.unwrap().0;
+            cache.receive(Some(7), true, vec![]);
+            let restored = issue(&mut cache, 7);
+            assert!(
+                cache
+                    .receive(Some(7), false, vec![(old_id, 7, denied.clone())])
+                    .is_empty(),
+                "old seat reply accepted: {request:?}"
+            );
+            accept(&mut cache, 7, restored, 7);
+            hit(&mut cache, 7);
+
+            // 重连回到较早帧，原来的未来报价不能压住新请求。
+            cache.receive(Some(3), false, vec![]);
+            let reconnected = issue(&mut cache, 3);
+            accept(&mut cache, 3, reconnected, 3);
+            hit(&mut cache, 3);
+        }
+    }
+
+    #[test]
+    fn court_and_tributary_queries_expire_on_tick_and_discard_old_seat_replies() {
+        let now = Instant::now();
+        for (request, response) in [
+            (QueryRequest::Advisors, QueryResponse::Advisors(vec![])),
+            (
+                QueryRequest::TributaryInbox,
+                QueryResponse::TributaryInbox(vec![]),
+            ),
+            (
+                QueryRequest::MacroDiplomacy {
+                    action: augustus_core::DiplomaticAction::OfferTributary,
+                },
+                QueryResponse::MacroDiplomacy(vec![]),
+            ),
+            (
+                QueryRequest::DiplomacyTarget {
+                    target: "ENG".into(),
+                },
+                QueryResponse::Error(augustus_core::query::QueryError::UnavailableTarget),
+            ),
+        ] {
+            let mut cache = QueryCache::default();
+            let (_, issued) = cache.request(request.clone(), 1, now);
+            let (first, _) = issued.unwrap();
+            assert_eq!(
+                cache
+                    .receive(Some(1), false, vec![(first, 1, response.clone())])
+                    .len(),
+                1
+            );
+            assert!(cache.request(request.clone(), 1, now).0.is_some());
+            let (hit, issued) = cache.request(request.clone(), 2, now);
+            assert!(hit.is_none());
+            let (old, _) = issued.unwrap();
+            cache.receive(Some(2), true, vec![]);
+            let (hit, issued) = cache.request(request.clone(), 2, now);
+            assert!(hit.is_none());
+            let (current, _) = issued.unwrap();
+            assert!(
+                cache
+                    .receive(Some(2), false, vec![(old, 2, response.clone())])
+                    .is_empty()
+            );
+            assert!(cache.request(request.clone(), 2, now).0.is_none());
+            assert_eq!(
+                cache
+                    .receive(Some(2), false, vec![(current, 2, response)])
+                    .len(),
+                1
+            );
+            assert!(cache.request(request, 2, now).0.is_some());
+        }
     }
 
     #[test]

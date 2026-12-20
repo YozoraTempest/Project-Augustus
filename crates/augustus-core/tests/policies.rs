@@ -1546,6 +1546,7 @@ fn policy_sync_candidate_world_revalidates_public_idea_changes_before_commit() {
         bankrupt_until: Default::default(),
         own: None,
         budget: None,
+        monthly_power: None,
         tables: Default::default(),
         lists: Default::default(),
         events: vec![],
@@ -3977,6 +3978,7 @@ fn policy_changed_event_is_own_only_ordered_and_carries_no_ledger() {
         bankrupt_until: Default::default(),
         own: None,
         budget: None,
+        monthly_power: None,
         tables: Default::default(),
         lists: Default::default(),
         events: vec![augustus_core::SimulationEvent {

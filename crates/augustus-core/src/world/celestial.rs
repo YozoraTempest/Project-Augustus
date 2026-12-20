@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 mod ledger;
+mod mandate;
+mod reforms;
 use super::World;
 use crate::{
     CelestialAccount, CelestialSeat, CelestialState, GameDate, Money, REBEL_TAG, SaveError,
 };
+pub(super) use ledger::next_month;
 
 const DISMANTLED: &str = "empire_of_china_dismantled";
 
@@ -14,6 +17,15 @@ impl World {
         self.change_log
             .country(D::CELESTIAL | D::MODIFIERS | D::SCRIPT, tag);
     }
+    // 换帝和解体时同步撤下诏令与改革的全部收益。外交官名额随修正重算，在途任务保留。
+    fn invalidate_celestial_reign(&mut self, tag: &str) {
+        self.invalidate_celestial(tag);
+        self.change_log.country(
+            super::decrees::decree_domains() | reforms::reform_domains(),
+            tag,
+        );
+    }
+
     /// 只在新场景装配时执行。先确定席位，随后政府条件才能查询当前持有国。
     pub fn with_celestial_opening(mut self, date: GameDate) -> Self {
         let rules = &self.script_catalog.celestial_rules;
@@ -151,8 +163,10 @@ impl World {
         {
             let tag = holder.clone();
             self.celestial.seat = CelestialSeat::Dismantled;
+            self.clear_mandate_land();
+            self.celestial.passed_reforms.clear();
             self.script_state.global_flags.insert(DISMANTLED.into());
-            self.invalidate_celestial(&tag);
+            self.invalidate_celestial_reign(&tag);
         }
     }
 
@@ -220,8 +234,11 @@ impl World {
                         && m.carried.abs() < Money::new(12, 6)
                 })
         };
-        if matches!(state.seat, CelestialSeat::Disabled)
-            == self.script_catalog.celestial_rules.enabled
+        if (state.reign != 0
+            && matches!(state.seat, CelestialSeat::Disabled | CelestialSeat::Vacant))
+            || matches!(state.seat, CelestialSeat::Disabled)
+                == self.script_catalog.celestial_rules.enabled
+            || !self.valid_saved_reforms(&state)
             || (!self.script_catalog.celestial_rules.enabled && !state.meritocracy.is_empty())
             || (self.script_state.global_flags.contains(DISMANTLED)
                 && matches!(
@@ -232,10 +249,20 @@ impl World {
                 if !self.landed_celestial_country(holder)
                     || !valid(mandate)
                     || decree.as_ref().is_some_and(|d| !self.valid_saved_decree(d, date)))
-            || state
-                .meritocracy
-                .iter()
-                .any(|(tag, a)| tag == REBEL_TAG || self.country(tag).is_none() || !valid(a))
+            || state.meritocracy.iter().any(|(tag, a)| {
+                tag == REBEL_TAG
+                    || self.country(tag).is_none()
+                    || !valid(a)
+                    || a.last_month.as_ref().is_some_and(|m| {
+                        m.sources.iter().any(|row| {
+                            matches!(
+                                row.source,
+                                crate::CelestialSource::ProsperousStates
+                                    | crate::CelestialSource::DevastatedDevelopment
+                            )
+                        })
+                    })
+            })
         {
             return Err(SaveError::InvalidScript);
         }

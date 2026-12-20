@@ -224,11 +224,16 @@ impl AugustusSession {
             result.set("room_world", true);
         }
         let mut seat_changed = false;
+        let mut discard_power = false;
         if let Some(value) = room {
             if let Some(handle) = &mut self.room {
                 handle.operator = value["operator"] == value["peer"];
                 let member = &value["members"][value["peer"].to_string()];
                 let observer = member["role"] == "Observer";
+                // The baseline can arrive before its ACK changes Syncing to Connected.
+                // Keep it hidden until control is confirmed, even in a paused room.
+                discard_power = member["role"] != "Human"
+                    || !matches!(member["status"].as_str(), Some("Connected" | "Syncing"));
                 let controlled = member["country"]
                     .as_str()
                     .filter(|_| member["role"] == "Human" && member["status"] == "Connected")
@@ -256,15 +261,25 @@ impl AugustusSession {
                 }
             }
         }
-        let invalidate = seat_changed
-            || events
-                .iter()
-                .any(|e| e["phase"] == "Reconnecting" || e["terminal"] == true);
+        let disconnected = events
+            .iter()
+            .any(|e| e["phase"] == "Reconnecting" || e["terminal"] == true);
+        // A queued frame may accompany the disconnect notice or the loss of control.
+        let awaiting_baseline = events
+            .iter()
+            .rev()
+            .find(|e| {
+                e["terminal"] == true || e["phase"] == "Reconnecting" || e["phase"] == "Playing"
+            })
+            .is_some_and(|e| e["phase"] != "Playing");
+        let invalidate = seat_changed || disconnected;
         if invalidate {
             self.runtime_changes
                 .get_or_insert_with(Default::default)
                 .domains
-                .insert(DirtyDomains::CELESTIAL);
+                .insert(
+                    DirtyDomains::CELESTIAL | DirtyDomains::DIPLOMACY | DirtyDomains::MONARCH_PWR,
+                );
             self.ui_read_version.reset();
         }
         if !events.is_empty() {
@@ -290,6 +305,11 @@ impl AugustusSession {
                     .as_ref()
                     .is_some_and(|u| u.reset || u.player_changed),
         );
+        if let Some(handle) = &mut self.room
+            && (awaiting_baseline || discard_power || handle.observer)
+        {
+            handle.seat.monthly_power = None;
+        }
         self.apply_runtime(runtime::Published {
             update: batch.update,
             receipts: batch.receipts,

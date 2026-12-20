@@ -181,8 +181,11 @@ pub enum Metric {
     ArmySize,
     NavySize,
     Stability,
+    /// 百万分点。
+    Corruption,
     Prestige,
     Legitimacy,
+    CelestialReformCount,
     ImperialMandate,
     Meritocracy,
     WarExhaustion,
@@ -228,6 +231,7 @@ pub enum FervorSelector {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TriggerExpr {
+    CelestialReformPassed(String),
     IsEmperorOfChina,
     UsesMeritocracy,
     HasOwnerCulture,
@@ -1236,11 +1240,13 @@ impl TriggerExpr {
         use TriggerExpr::*;
         match self {
             HasActivePolicy(_) => true,
-            IsEmperorOfChina
+            CelestialReformPassed(_)
+            | Compare(Metric::CelestialReformCount, ..)
+            | IsEmperorOfChina
             | UsesMeritocracy
             | HasOwnerCulture
             | HasOwnerAcceptedCulture
-            | Compare(Metric::ImperialMandate | Metric::Meritocracy, ..)
+            | Compare(Metric::ImperialMandate | Metric::Meritocracy | Metric::Corruption, ..)
             | HasActiveDebate
             | CurrentDebate(_)
             | HasSeatInParliament
@@ -1562,8 +1568,42 @@ impl CustomGuiDef {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TributaryConditions {
+    pub potential: TriggerExpr,
+    pub allow: TriggerExpr,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TributaryRules {
+    pub voluntary: bool,
+    pub overlord: Option<TriggerExpr>,
+    pub offer: Option<TributaryConditions>,
+    pub ask: Option<TributaryConditions>,
+    pub broke_free: Option<crate::OpinionModifier>,
+    pub abandoned: Option<crate::OpinionModifier>,
+    pub decline_trust: Option<i32>,
+    pub break_stability: Option<i8>,
+    pub truce_years: Option<u32>,
+    pub cooldown_months: Option<u32>,
+    pub acceptance_per_dev: Option<crate::Money>,
+    pub empire_factor: Option<i32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LandRules {
+    pub control_yearly: Option<crate::Money>,
+    pub passive_yearly: Option<crate::Money>,
+    pub occupied_monthly: Option<crate::Money>,
+    pub siege_monthly: Option<crate::Money>,
+    pub increase_size: Option<crate::Money>,
+    pub decline_monthly: Option<crate::Money>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScriptCatalog {
+    #[serde(default)]
+    pub tributary_rules: TributaryRules,
     #[serde(default)]
     pub four_year_events: Vec<(u64, String)>,
     pub enabled_dlcs: BTreeSet<String>,
@@ -1600,6 +1640,8 @@ pub struct ScriptCatalog {
     pub parliament_report: crate::ParliamentAssemblyReport,
     #[serde(default)]
     pub celestial_rules: crate::CelestialRules,
+    #[serde(default)]
+    pub land_rules: LandRules,
     #[serde(skip)]
     pub celestial_report: crate::CelestialAssemblyReport,
 }

@@ -1,14 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use super::{QueryError, View};
+use crate::script::{Evaluator, ScopeContext, TriBool};
 use crate::{
     ActiveCelestialDecree, CelestialBlock, CelestialContribution, CelestialDecreeQuote,
     CelestialMonth, CelestialSeat, CelestialSource, GameDate, ModifierSource, Money,
     StrengthenGovernmentQuote, sync::SeatSyncTarget,
-};
-use crate::{
-    CelestialClause,
-    script::{Evaluator, ScopeContext, TriBool},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -58,6 +55,7 @@ impl From<&CelestialMonth> for CelestialStatement {
                 && !matches!(
                     source,
                     ModifierSource::Celestial { .. }
+                        | ModifierSource::Advisor { .. }
                         | ModifierSource::CelestialDecree { .. }
                         | ModifierSource::TimedModifier { .. }
                 )
@@ -94,6 +92,7 @@ pub struct CelestialPrivate {
     pub meritocracy: Option<Money>,
     pub meritocracy_income: Option<CelestialIncome>,
     pub mandate_income: Option<CelestialIncome>,
+    pub reforms: BTreeMap<String, Result<crate::CelestialReformQuote, CelestialBlock>>,
     pub decrees: BTreeMap<String, Result<CelestialDecreeQuote, CelestialBlock>>,
     pub strengthen: Result<StrengthenGovernmentQuote, CelestialBlock>,
 }
@@ -124,21 +123,28 @@ impl View<'_> {
                 if control
                     && tag == holder
                     && world
+                        .owned_land_provinces(holder)
+                        .all(|id| self.explored(id))
+                    && world
                         .direct_tributaries(holder)
                         .all(|t| world.owned_land_provinces(t).all(|id| self.explored(id)))
                 {
                     let next = world.next_mandate_month();
-                    // 旧账没有逐国领土记录。只有其中的朝贡基数也已从当前可见领土获知，
+                    // 旧账须能探索当时的本国领土，且朝贡基数也已从当前可见领土获知，
                     // 才能给出历史分解和可反推该基数的实收合计。
                     let last = mandate.last_month.as_ref().filter(|month| {
-                        month.sources.iter().all(|item| {
-                            item.source != CelestialSource::TributaryDevelopment
-                                || next.as_ref().is_some_and(|projection| {
-                                    projection.sources.iter().any(|known| {
-                                        known.source == item.source && known.units == item.units
+                        world
+                            .last_mandate_land()
+                            .iter()
+                            .all(|&id| self.explored(id))
+                            && month.sources.iter().all(|item| {
+                                item.source != CelestialSource::TributaryDevelopment
+                                    || next.as_ref().is_some_and(|projection| {
+                                        projection.sources.iter().any(|known| {
+                                            known.source == item.source && known.units == item.units
+                                        })
                                     })
-                                })
-                        })
+                            })
                     });
                     mandate_income = Some(CelestialIncome::new(last, next));
                 }
@@ -177,12 +183,7 @@ impl View<'_> {
                     world
                         .active_celestial_decree()
                         .is_some_and(|a| a.decree_id == d.id)
-                        || d.clauses.iter().all(|clause| match clause {
-                            CelestialClause::Potential(expr) => {
-                                evaluator.eval_tri(&ctx, expr) != TriBool::False
-                            }
-                            _ => true,
-                        })
+                        || d.decree_potential(&evaluator, &ctx) != TriBool::False
                 })
                 .map(|d| {
                     (
@@ -211,6 +212,19 @@ impl View<'_> {
                 meritocracy,
                 meritocracy_income,
                 mandate_income,
+                reforms: world
+                    .script_catalog()
+                    .celestial_rules
+                    .reforms
+                    .iter()
+                    .filter(|_| world.celestial_emperor() == Some(tag))
+                    .map(|d| {
+                        (
+                            d.id.clone(),
+                            world.quote_celestial_reform(tag, &d.id, self.date),
+                        )
+                    })
+                    .collect(),
                 decrees,
                 strengthen,
             }

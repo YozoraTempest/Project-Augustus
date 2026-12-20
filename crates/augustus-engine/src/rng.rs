@@ -25,6 +25,17 @@ impl Default for RandomStream {
 }
 
 impl RandomStream {
+    /// 新增的独立随机流必须完整恢复，不能沿用旧存档的缺项默认值。
+    pub fn deserialize_complete<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct SavedStream {
+            state: u64,
+            count: u64,
+        }
+        let SavedStream { state, count } = SavedStream::deserialize(d)?;
+        Ok(Self { state, count })
+    }
+
     pub fn seeded(state: u64) -> Self {
         Self { state, count: 0 }
     }

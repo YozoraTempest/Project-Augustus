@@ -31,13 +31,13 @@ var _virtual_gap := 0.0
 
 ## Keep generated rows directly under the authored layout container, without
 ## replacing its original children or introducing a second layout pass.
-static func replace_contents(host: BoxContainer) -> BoxContainer:
+static func replace_contents(host: BoxContainer, defer_release := false) -> BoxContainer:
 	if not host.has_meta("ui_authored_list_children"):
 		var authored := {}
 		for child: Node in host.get_children():
 			authored[child.get_instance_id()] = true
 		host.set_meta("ui_authored_list_children", authored)
-	retire_rows(generated_rows(host))
+	retire_rows(generated_rows(host), defer_release)
 	return host
 
 static func generated_rows(host: BoxContainer) -> Array[Node]:
@@ -51,14 +51,18 @@ static func generated_rows(host: BoxContainer) -> Array[Node]:
 
 ## For keyed surfaces with custom placement wrappers and non-recyclable
 ## callbacks, release the removed rows together. The caller retains live keys.
-static func retire_rows(rows: Array[Node]) -> void:
+## Defer destruction when a row signal triggers its own replacement.
+static func retire_rows(rows: Array[Node], defer_release := false) -> void:
 	if rows.is_empty():
 		return
 	var retired := Node.new()
 	for row: Node in rows:
 		row.get_parent().remove_child(row)
 		retired.add_child(row)
-	retired.free()
+	if defer_release:
+		retired.queue_free()
+	else:
+		retired.free()
 
 func _init(host: Container, list_mode: Mode = Mode.POOLED, row_template: Control = null,
 		cache: UiFontCache = null, diagnostics: UiDiagnostics = null, slot_name := "", runtime: UiRuntime = null,

@@ -14,8 +14,8 @@ use crate::{
     lobby::{Action, HOST, HostKind, Lobby, Role, Scenario, Source, Status},
 };
 use augustus_core::{
-    EventSink, GameDate, MultiSeatFog, SAVE_SCHEMA_VERSION, SaveEnvelope, SeatViewKind, Simulation,
-    World,
+    CasusBelli, Command, EventSink, GameDate, MultiSeatFog, SAVE_SCHEMA_VERSION, SaveEnvelope,
+    SeatViewKind, Simulation, World,
     lockstep::{Control as CoreControl, Host, PeerId, content_fingerprint},
     query::{LedgerPolicy, QueryError, QueryRequest, QueryResponse},
     sync::*,
@@ -127,17 +127,29 @@ impl AuthorityRoom {
     }
     fn query(&self, id: PeerId, req: &QueryRequest) -> Option<QueryResponse> {
         let t = &self.peers.get(&id)?.stream.as_ref()?.target;
-        // AI 托管保留原来的国家视野。能读该数据流不等于仍有权获得付款报价。
-        if matches!(req, QueryRequest::Celestial)
-            && let SeatSyncTarget::Country(tag) = t
-        {
+        let diplomacy = matches!(
+            req,
+            QueryRequest::TributaryInbox
+                | QueryRequest::DiplomacyTarget { .. }
+                | QueryRequest::MacroDiplomacy { .. }
+        );
+        let mandate = matches!(req, QueryRequest::MandateDeclaration { .. })
+            || matches!(req, QueryRequest::PeaceQuote { terms, .. } if terms.take_mandate);
+        let private = mandate
+            || matches!(req, QueryRequest::TributaryInbox)
+            || (matches!(t, SeatSyncTarget::Country(_))
+                && matches!(req, QueryRequest::Celestial | QueryRequest::Advisors));
+        // 保留视野不表示仍控制该国。旁观聚焦也不能借用该国其他玩家的资格。
+        let controls = if diplomacy || private {
             let host = self.host.as_ref()?;
-            let seat = host
-                .seat_for_peer(id)
-                .and_then(|seat| host.seats().get(&seat));
-            if seat.is_none_or(|s| &s.country != tag) {
-                return Some(QueryResponse::Error(QueryError::NoCountry));
-            }
+            host.seat_for_peer(id)
+                .and_then(|seat| host.seats().get(&seat))
+                .is_some_and(|s| matches!(t, SeatSyncTarget::Country(tag) if *tag==s.country))
+        } else {
+            false
+        };
+        if private && !controls {
+            return Some(QueryResponse::Error(QueryError::NoCountry));
         }
         let vis = &self.fog.seats().get(&view(t))?.states;
         let policy = if self.lobby.limited_ledger {
@@ -146,12 +158,16 @@ impl AuthorityRoom {
             LedgerPolicy::Standard
         };
         let date = self.simulation.clock().date();
-        if matches!(
-            req,
-            QueryRequest::Celestial
-                | QueryRequest::Parliament
-                | QueryRequest::ParliamentSeatQuote { .. }
-        ) {
+        if diplomacy
+            || mandate
+            || matches!(
+                req,
+                QueryRequest::Celestial
+                    | QueryRequest::Advisors
+                    | QueryRequest::Parliament
+                    | QueryRequest::ParliamentSeatQuote { .. }
+            )
+        {
             // 与命令执行保持一致。房间禁用 AI 时，脚本中的所有国家都视为非 AI。
             let humans = self.lobby.state.scenario.ai.then(|| self.humans());
             let tags = humans
@@ -162,7 +178,11 @@ impl AuthorityRoom {
                 vis,
                 policy,
                 date,
-                tags.as_deref(),
+                if diplomacy && !controls {
+                    Some(&[])
+                } else {
+                    tags.as_deref()
+                },
                 req,
             ));
         }
@@ -660,6 +680,32 @@ impl AuthorityRoom {
             }
             Message::Control(c) => self.control(id, c)?,
             Message::SubmitCommand(p) if human => {
+                // 客户端可以不经预览直接提交。迷雾限制沿用发令席的视野，
+                // 身份与费用、邀约、任期仍由锁步主机和执行路径复核。
+                if let Command::DeclareWarQuoted {
+                    defender,
+                    cb: CasusBelli::TakeMandate { .. },
+                    call_allies,
+                    ..
+                }
+                | Command::DeclareWarWithOptions {
+                    defender,
+                    cb: Some(CasusBelli::TakeMandate { .. }),
+                    call_allies,
+                    ..
+                } = &p.command
+                {
+                    let t = &self.peers[&id].stream.as_ref().ok_or("not_started")?.target;
+                    let vis = &self.fog.seats().get(&view(t)).ok_or("missing_view")?.states;
+                    if std::iter::once(defender).chain(call_allies).any(|tag| {
+                        !self
+                            .world
+                            .owned_land_provinces(tag)
+                            .any(|province| vis.get(province as usize).is_some_and(|&v| v > 0))
+                    }) {
+                        return Err("forbidden".into());
+                    }
+                }
                 self.host.as_mut().ok_or("not_started")?.submit(id, p)?;
                 self.commit(vec![], false)?;
             }

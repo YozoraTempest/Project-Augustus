@@ -43,6 +43,13 @@ func _exercise(directory: String, path: String) -> String:
 		return "Expected only the ineligible player identity from the parliament query"
 	if not game.session.get_parliament_seat_quote(2).is_empty():
 		return "Ineligible parliament returned a provincial seat offer"
+	var reform: Dictionary = await game.dispatch_command("enact_celestial_reform", {"id": "charter"})
+	if reform.ok or reform.code != "celestial.stale_quote":
+		return "Reform without a current imperial offer should be rejected, got " + str(reform)
+	for kind: String in ["declare_mandate_war", "demand_mandate"]:
+		var unquoted: Dictionary = await game.dispatch_command(kind, {"target": "ENG"})
+		if unquoted.ok or unquoted.code != "mandate.stale_quote":
+			return "%s without an order should fail as stale, got %s" % [kind, str(unquoted)]
 	var denied: Dictionary = await game.dispatch_command("assign_parliament_seat", {"province_id": 2})
 	if denied.ok or denied.code != "parliament.stale_quote":
 		return "Seat assignment without an offer was not rejected by the bridge"
@@ -57,6 +64,39 @@ func _exercise(directory: String, path: String) -> String:
 	var result: Dictionary = await game.dispatch_command("enact_decision", {"decision_id": "ratify_charter"})
 	if not result.ok or game.session.get_topbar_summary().mil != 100:
 		return "Charter did not grant 100 military power: " + str(result)
+	var court: Dictionary = game.session.get_court_view()
+	var offers: Array = court.get("advisors", {}).get("rows", [])
+	if not court.has("advisors"):
+		return "The controlled court has no private roster"
+	if offers.size() != 1 or not offers[0].has("order") or offers[0].employed or offers[0].power != "adm":
+		return "Expected one affordable ADM candidate, got %d rows" % offers.size()
+	var public_court: Dictionary = game.session.get_country_court("FRA")
+	if public_court.get("country") != "FRA":
+		return "The public court query did not return the requested country"
+	if public_court.has("advisors"):
+		return "The public court projection exposed the private roster"
+	var original: Dictionary = offers[0].order
+	var wrong_action: Dictionary = await game.dispatch_command("dismiss_advisor", original)
+	if wrong_action.ok or wrong_action.code != "advisor.stale_quote":
+		return "Candidate dismissal should fail as stale, got " + str(wrong_action)
+	var hired: Dictionary = await game.dispatch_command("hire_advisor", original)
+	if not hired.ok:
+		return "Valid hire failed: " + str(hired)
+	court = game.session.get_court_view()
+	offers = court.get("advisors", {}).get("rows", [])
+	if (offers.size() != 1 or not offers[0].employed or not offers[0].has("order")
+			or offers[0].order.id != original.id or offers[0].power != original.power):
+		return "The same day court did not replace the hire offer with a dismissal"
+	var fired: Dictionary = await game.dispatch_command("dismiss_advisor", offers[0].order)
+	if not fired.ok:
+		return "A valid dismissal was rejected: " + str(fired)
+	var stale: Dictionary = await game.dispatch_command("hire_advisor", original)
+	if stale.ok or stale.code != "advisor.stale_quote":
+		return "Retired hire should fail as stale, got " + str(stale)
+	offers = game.session.get_court_view().get("advisors", {}).get("rows", [])
+	if (offers.size() != 1 or offers[0].employed or not offers[0].has("order")
+			or offers[0].order.id == original.id or offers[0].power != original.power):
+		return "The vacant office has no replacement offer"
 	if not await _advance(4):
 		return "Clock did not advance before save"
 	var saved: String = game.get_clock_state().date

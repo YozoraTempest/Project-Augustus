@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+mod reforms;
+
 use super::{
     Command, Evaluator, EventSink, GameDate, Money, Reverse, ScopeContext, TriBool, World,
 };
@@ -55,7 +57,7 @@ impl World {
             if !matches!(quote, Ok(_) | Err(CelestialBlock::InsufficientMeritocracy)) {
                 continue;
             }
-            let Some(weight) = decree_weight(&eval, &scope, decree) else {
+            let Some(weight) = celestial_weight(&eval, &scope, decree, None) else {
                 continue;
             };
             if !self.decree_has_benefit(tag, date, decree) {
@@ -116,6 +118,28 @@ impl World {
                                 .is_some_and(|expires| month.date < expires)
                     })
                 }
+                Effect::Mapped(Key::DevelopmentCost, ModifierValue::Permille(n)) if *n < 0 => {
+                    self.owned_land_provinces(tag).any(|id| {
+                        self.quote_develop_province(tag, id, crate::DevelopmentKind::Tax)
+                            .is_ok()
+                    })
+                }
+                Effect::Mapped(Key::CoreCreationCost, ModifierValue::Permille(n)) if *n < 0 => self
+                    .owned_land_provinces(tag)
+                    .any(|id| self.quote_coring(tag, id, date).is_ok()),
+                Effect::Mapped(Key::GlobalUnrest, ModifierValue::Flat(n)) if *n < Money::ZERO => {
+                    self.owned_land_provinces(tag).any(|id| {
+                        self.province_unrest(id, date)
+                            .is_some_and(|u| u > Money::ZERO)
+                    })
+                }
+                Effect::Mapped(Key::ReducedLibertyDesire, ModifierValue::Flat(n))
+                    if *n > Money::ZERO =>
+                {
+                    self.diplomacy.subjects.iter().any(|(subject, tie)| {
+                        tie.overlord == tag && self.liberty_desire(subject).is_some_and(|d| d > 0)
+                    })
+                }
                 Effect::Mapped(Key::TechnologyCost, ModifierValue::Permille(n)) if *n < 0 => {
                     crate::TECHNOLOGY_BRANCHES
                         .into_iter()
@@ -145,19 +169,25 @@ impl World {
     }
 }
 
-fn decree_weight(
+fn celestial_weight(
     eval: &Evaluator<'_>,
     scope: &ScopeContext,
-    decree: &CelestialDeclaration,
+    declaration: &CelestialDeclaration,
+    default_weight: Option<u64>,
 ) -> Option<u64> {
-    if !decree.ai_gaps.is_empty() {
+    if !declaration.ai_gaps.is_empty() {
         return None;
     }
-    let mut weights = decree.clauses.iter().filter_map(|clause| match clause {
-        Clause::Ai(weight) => Some(weight),
-        _ => None,
-    });
-    let weight = weights.next()?;
+    let mut weights = declaration
+        .clauses
+        .iter()
+        .filter_map(|clause| match clause {
+            Clause::Ai(weight) => Some(weight),
+            _ => None,
+        });
+    let Some(weight) = weights.next() else {
+        return default_weight;
+    };
     if weights.next().is_some()
         || weight
             .modifiers
@@ -168,4 +198,23 @@ fn decree_weight(
     }
     let score = eval.eval_weight_milli(scope, weight);
     (score > 0).then_some(score)
+}
+
+impl World {
+    pub(super) fn ai_mandate_cb(
+        &self,
+        attacker: &str,
+        defender: &str,
+        date: GameDate,
+        humans: &[&str],
+    ) -> Option<crate::CasusBelli> {
+        if self.celestial_emperor() != Some(defender) {
+            return None;
+        }
+        let rules = self.script_catalog.celestial_rules.mandate_war.as_ref()?;
+        if !rules.ai_prefers_mandate || rules.cost_milli > self.peace_cost_cap_milli() {
+            return None;
+        }
+        self.mandate_cb(attacker, defender, date, Some(humans))
+    }
 }

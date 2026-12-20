@@ -339,7 +339,7 @@ impl PolicyParams {
     }
 }
 
-/// 首批已接入消费的八个修正键语义域。
+/// 已接入消费的政策修正语义域。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PolicyConsumer {
@@ -351,10 +351,13 @@ pub enum PolicyConsumer {
     ArtilleryPower,
     InfantryPower,
     Discipline,
+    AdvisorPool,
+    AdvisorCost,
+    YearlyCorruption,
 }
 
 impl PolicyConsumer {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 11] = [
         Self::GlobalTax,
         Self::MonthlyAutonomy,
         Self::ProductionEfficiency,
@@ -363,6 +366,9 @@ impl PolicyConsumer {
         Self::ArtilleryPower,
         Self::InfantryPower,
         Self::Discipline,
+        Self::AdvisorPool,
+        Self::AdvisorCost,
+        Self::YearlyCorruption,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -374,6 +380,9 @@ impl PolicyConsumer {
             Self::GoodsProduced => "world.economy.goods",
             Self::ArtilleryPower => "world.combat.artillery",
             Self::InfantryPower => "world.combat.infantry",
+            Self::AdvisorPool => "world.advisors.pool",
+            Self::AdvisorCost => "world.advisors.cost",
+            Self::YearlyCorruption => "world.corruption.yearly",
             Self::Discipline => "world.combat.discipline",
         }
     }
@@ -387,6 +396,9 @@ impl PolicyConsumer {
             ModifierKey::GoodsProducedModifier => Self::GoodsProduced,
             ModifierKey::ArtilleryPower => Self::ArtilleryPower,
             ModifierKey::InfantryPower => Self::InfantryPower,
+            ModifierKey::AdvisorPool => Self::AdvisorPool,
+            ModifierKey::AdvisorCost => Self::AdvisorCost,
+            ModifierKey::YearlyCorruption => Self::YearlyCorruption,
             ModifierKey::Discipline => Self::Discipline,
             _ => return None,
         })
@@ -880,19 +892,9 @@ pub const POLICY_SLOT_MODIFIER_KEYS: [ModifierKey; 8] = [
     ModifierKey::FreeMilPolicy,
 ];
 
-/// 首批八个有实际消费者与变化域的政策修正键；其余声明键不构成可执行修正。
+/// 有实际消费者与变化域的政策修正键；其余声明键不构成可执行修正。
 pub fn policy_modifier_is_supported(key: ModifierKey) -> bool {
-    matches!(
-        key,
-        ModifierKey::GlobalTaxModifier
-            | ModifierKey::GlobalAutonomy
-            | ModifierKey::ProductionEfficiency
-            | ModifierKey::TradeEfficiency
-            | ModifierKey::GoodsProducedModifier
-            | ModifierKey::ArtilleryPower
-            | ModifierKey::InfantryPower
-            | ModifierKey::Discipline
-    )
+    PolicyConsumer::for_modifier(key).is_some()
 }
 
 pub fn policy_slot_key_info(
@@ -1316,7 +1318,7 @@ mod tests {
     }
 
     #[test]
-    fn policy_consumers_cover_only_the_eight_first_batch_modifier_keys() {
+    fn policy_consumers_match_supported_modifier_keys() {
         let consumers = [
             (ModifierKey::GlobalTaxModifier, PolicyConsumer::GlobalTax),
             (ModifierKey::GlobalAutonomy, PolicyConsumer::MonthlyAutonomy),
@@ -1334,7 +1336,13 @@ mod tests {
             ),
             (ModifierKey::ArtilleryPower, PolicyConsumer::ArtilleryPower),
             (ModifierKey::InfantryPower, PolicyConsumer::InfantryPower),
+            (ModifierKey::AdvisorCost, PolicyConsumer::AdvisorCost),
+            (ModifierKey::AdvisorPool, PolicyConsumer::AdvisorPool),
             (ModifierKey::Discipline, PolicyConsumer::Discipline),
+            (
+                ModifierKey::YearlyCorruption,
+                PolicyConsumer::YearlyCorruption,
+            ),
         ];
         let mut unique = BTreeSet::new();
         for (key, consumer) in consumers {

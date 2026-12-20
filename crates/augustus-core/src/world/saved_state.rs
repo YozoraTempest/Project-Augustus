@@ -202,6 +202,11 @@ impl World {
                 current = next;
             }
         }
+        if !self.script_catalog.celestial_rules.enabled
+            && (!diplomacy.tributary_overlords.is_empty() || diplomacy.last_tributary_offer != 0)
+        {
+            return Err(SaveError::InvalidWar);
+        }
         for (tag, overlord) in &diplomacy.tributary_overlords {
             if tag == overlord
                 || !countries(tag)
@@ -211,6 +216,54 @@ impl World {
                 || diplomacy.subject(tag).is_some()
                 || diplomacy.subject(overlord).is_some()
                 || diplomacy.tributary_overlord(overlord).is_some()
+            {
+                return Err(SaveError::InvalidWar);
+            }
+        }
+        let rules = &self.script_catalog.tributary_rules;
+        let mut pairs = BTreeSet::new();
+        let mut previous = 0;
+        for offer in diplomacy.tributary_offers() {
+            let (a, b) = (&offer.actor, &offer.target);
+            let subject = match offer.action {
+                crate::DiplomaticAction::OfferTributary
+                    if rules.offer.is_some() && rules.decline_trust.is_some() =>
+                {
+                    b
+                }
+                crate::DiplomaticAction::AskForTributary if rules.ask.is_some() => a,
+                _ => return Err(SaveError::InvalidWar),
+            };
+            if !rules.voluntary
+                || rules.overlord.is_none()
+                || a == b
+                || offer.id <= previous
+                || offer.id > diplomacy.last_tributary_offer
+                || offer.sent_on > date
+                || date >= offer.expires_on
+                || rules
+                    .cooldown_months
+                    .and_then(|months| offer.sent_on.checked_add_months(months))
+                    != Some(offer.expires_on)
+                || !pairs.insert(crate::diplomacy::alliance_key(a, b))
+                || [a, b].into_iter().any(|t| {
+                    !countries(t)
+                        || !self.is_playable_country(t)
+                        || diplomacy.subject(t).is_some()
+                        || diplomacy.tributary_overlord(t).is_some()
+                })
+                || diplomacy.tributary_overlords.values().any(|t| t == subject)
+            {
+                return Err(SaveError::InvalidWar);
+            }
+            previous = offer.id;
+        }
+        for ((owner, subject), delta) in &diplomacy.tributary_trust {
+            if !self.script_catalog.celestial_rules.enabled
+                || owner == subject
+                || !countries(owner)
+                || !countries(subject)
+                || *delta >= 0
             {
                 return Err(SaveError::InvalidWar);
             }
@@ -835,11 +888,14 @@ impl World {
             restored.enabled_religions = script.enabled_religions;
         }
         restored.modifier_date = Some(date);
+        restored.restore_advisors(self, script.advisors, date)?;
+        restored.restore_corruption(script.corruption)?;
         restored.restore_hre(self, script.hre, date)?;
         restored = restored.restore_papacy(self, script.papacy, date)?;
         // 新档先恢复任期，让政府校验可见当前皇帝。旧档须等政府重建后再确认候选。
         let legacy_celestial = script.celestial.is_none();
         restored.restore_celestial(script.celestial, date)?;
+        restored.restore_land_conditions(self, script.land_conditions)?;
         // Government state must exist before estates, absolutism and derived checks read it.
         restored.restore_government_state(self, government, date)?;
         if legacy_celestial {

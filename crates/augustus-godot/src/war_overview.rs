@@ -28,7 +28,7 @@ pub(crate) fn overview(world: &OpeningWorld, player: &str, id: u32) -> VarDictio
     };
     let target = war.leader(side.opposite());
     let mut data = summary(world, war, side, score.total_milli);
-    let (cb_kind, cb_key, goal_key, _, goal_province) = war_labels(war.casus_belli());
+    let (cb_kind, cb_key, goal_key, _, goal_province) = war_labels(world, war);
     data.set("cb_kind", cb_kind);
     data.set("cb_name", world.loaded_text(cb_key).unwrap_or(""));
     data.set("goal_name", world.loaded_text(goal_key).unwrap_or(""));
@@ -166,7 +166,7 @@ fn summary(world: &OpeningWorld, war: &War, side: WarSide, score_milli: i64) -> 
 }
 
 fn war_title(world: &OpeningWorld, war: &War) -> String {
-    let (_, _, _, name_key, province) = war_labels(war.casus_belli());
+    let (_, _, _, name_key, province) = war_labels(world, war);
     let adjective = |tag| {
         world
             .loaded_text(&format!("{tag}_ADJ"))
@@ -190,16 +190,11 @@ fn war_title(world: &OpeningWorld, war: &War) -> String {
         )
 }
 
-fn war_labels(
-    cb: CasusBelli,
-) -> (
-    &'static str,
-    &'static str,
-    &'static str,
-    &'static str,
-    Option<u32>,
-) {
-    match cb {
+fn war_labels<'a>(
+    world: &'a OpeningWorld,
+    war: &War,
+) -> (&'static str, &'static str, &'a str, &'a str, Option<u32>) {
+    match war.casus_belli() {
         CasusBelli::ImperialBan { province } => (
             "imperial_ban",
             "cb_imperial_ban",
@@ -221,6 +216,21 @@ fn war_labels(
             "CRUSADE_WAR_NAME",
             None,
         ),
+        CasusBelli::TakeMandate { .. } => {
+            let state = world.state();
+            let rules = state.script_catalog().celestial_rules.mandate_war.as_ref();
+            (
+                "take_mandate",
+                "cb_take_mandate",
+                rules.map_or("", |r| r.war_goal.as_str()),
+                rules
+                    .and_then(|r| r.war_name.as_deref())
+                    .unwrap_or("NORMAL_WAR_NAME"),
+                state
+                    .country(war.defender())
+                    .and_then(|country| country.capital),
+            )
+        }
         CasusBelli::ColonialIndependence => (
             "colonial_independence",
             "cb_colonial_independence_war",

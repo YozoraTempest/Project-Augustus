@@ -24,6 +24,7 @@ pub(crate) mod parliament;
 pub(crate) mod policies;
 #[cfg(test)]
 mod tests;
+mod tributaries;
 mod triggers;
 use crate::{
     Error,
@@ -78,6 +79,9 @@ pub(crate) fn compile_with_macros(
     });
     declarations(stack, "common/on_actions", macros, diagnostics, |c, f| {
         events::on_action(c, f, &mut catalog);
+        if f.key == "on_mandate_reform_passed" {
+            celestial::reform_hook(c, f, &mut catalog);
+        }
     });
     declarations(stack, "common/custom_gui", macros, diagnostics, |c, f| {
         custom_gui::compile(c, f, &mut catalog);
@@ -94,6 +98,14 @@ pub(crate) fn compile_with_macros(
     let (mut faith_rules, mut faith_report) =
         faith_resources::compile(stack, macros, defines, diagnostics);
     let mut referenced_static = referenced_static_modifiers(&government_rules);
+    // 两个换帝钩子可分别引用事件修正和静态修正，必须在静态声明筛选前收集。
+    if dlcs.contains("Mandate of Heaven")
+        && let Some(war) = celestial::mandate::compile(stack, macros, defines, diagnostics)
+    {
+        collect_effect_modifier_names(&war.lost, &mut referenced_static);
+        collect_effect_modifier_names(&war.gained, &mut referenced_static);
+        catalog.celestial_rules.mandate_war = Some(war);
+    }
     referenced_static.extend(faith_resources::static_modifier_references(&faith_rules));
     let mut static_compiled: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     declarations(
@@ -153,6 +165,7 @@ pub(crate) fn compile_with_macros(
     catalog.policy_rules = policy_rules;
     catalog.policy_report = policy_report;
     celestial::compile(stack, macros, defines, diagnostics, &mut catalog);
+    catalog.tributary_rules = tributaries::compile(stack, macros, defines, diagnostics);
     parliament::compile(stack, macros, defines, diagnostics, &mut catalog);
     catalog
 }

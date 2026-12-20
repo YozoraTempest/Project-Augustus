@@ -24,7 +24,8 @@ const PAGE_TABS := {"trade": "tab_trade", "court": "tab_court", "diplomacy": "ta
 	"government": "tab_gov", "stability": "tab_stability", "religion": "tab_religion",
 	"missions": "tab_missions", "subjects": "tab_subjects", "decisions": "tab_decisions",
 	"estates": "tab_estates"}
-const POWERS := ["adm", "dip", "mil"]
+const Advisors := preload("res://scenes/game/binders/court_advisors.gd")
+const POWERS := Advisors.POWERS
 const TAB_TITLES := {
 	"tab_court": "CATEGORY_COURT", "tab_gov": "HEADER_GOVERNMENT",
 	"tab_diplomacy": "HEADER_DIPLOMACY", "tab_economy": "HEADER_ECONOMY",
@@ -34,10 +35,10 @@ const TAB_TITLES := {
 	"tab_religion": "HEADER_RELIGION", "tab_military": "HEADER_MILITARY",
 	"tab_subjects": "HEADER_SUBJECTS", "tab_estates": "HEADER_ESTATES",
 }
-const PRUNED_COURT := ["court_select", "monarch_heir_claim",
+const PRUNED_COURT := ["monarch_heir_claim",
 	"monarch_heir_crown_icon", "monarch_queen_crown_icon", "support_heir_button"]
-const ADVISOR_SLOTS := ["advisor_name", "advisor_button", "advisor_indicator_religion",
-	"advisor_indicator_culture", "advisor_skill_icon", "ability_skill", "power",
+const ADVISOR_SLOTS := ["advisor_name", "advisor_button", "advisor_sack", "advisor_cost",
+	"advisor_ability_skill", "advisor_skill_icon", "ability_skill", "power",
 	"power_progress", "progress_bar_frame"]
 
 var available := false
@@ -48,8 +49,9 @@ var _view: UiView
 var _motion_source: Control
 var _pages: Dictionary[String, Control] = {}
 var _tab_keys: Dictionary[int, String] = {}
+var _advisors := Advisors.new()
+var _focused := true
 var _meters: Dictionary[String, TextureProgressBar] = {}
-var _refresh_queued := false
 var _war_sheet: Control
 
 
@@ -93,12 +95,17 @@ func setup(directory: String, diplomacy_page: Control = null, war_sheet: Control
 			_prepare_text(item)
 			if item.name == "advisor_skill_icon":
 				item.style.sprite = _child(court, "icon_" + kind.to_upper()).style.sprite
-			elif item.name == "advisor_name":
-				item.style.text = "NO_ADVISOR"
 			item.name += "_" + kind
 		list_spec.children.append(row)
 	document.roots = [court, country]
-	document.templates = {}
+	var templates := {}
+	if document.templates.has(Advisors.ENTRY):
+		var entry: Dictionary = document.templates[Advisors.ENTRY].duplicate(true)
+		entry.children = entry.children.filter(func(item: Dictionary) -> bool:
+			return item.name not in ["advisor_indicator_religion", "advisor_indicator_religion_icon",
+				"advisor_indicator_culture", "effect_icon", "dismiss_button"])
+		templates[Advisors.ENTRY] = entry
+	document.templates = templates
 	document.coordinate_space = "baseline_1080"
 	_ui = UiRuntime.new()
 	_ui.hide()
@@ -199,10 +206,27 @@ func setup(directory: String, diplomacy_page: Control = null, war_sheet: Control
 	_view.set_tooltip("disinherit_button", _text("DISINHERITTITLE"))
 	for kind: String in POWERS:
 		_install_meter(kind)
-		_view.set_tooltip("advisor_button_" + kind, _text("SELECT_ADVISOR"))
+	_advisors.setup(_ui, _motion_source, _refresh)
 	available = true
-	GameSession.world_committed.connect(func(change: Dictionary) -> void:
-		if change.reset or change.date_changed or GameSession.get_player_country() in change.countries: _queue_refresh())
+	GameSession.ui_refresh.register(self, [_motion_source], _matches_commit, _refresh)
+
+
+func _matches_commit(change: Dictionary) -> bool:
+	return change.get("date_changed", false) or (int(change.get("domains", 0)) & ~AugustusSession.DIRTY_CLOCK) != 0
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+		_focused = false
+		if available:
+			_advisors.clear()
+	elif what == NOTIFICATION_APPLICATION_FOCUS_IN:
+		_focused = true
+		_refresh()
+
+
+func close_advisor_picker() -> bool:
+	return _advisors.close_picker()
 
 
 func install_fallback_decisions(actions: Control) -> void:
@@ -312,6 +336,7 @@ func set_shown(shown: bool) -> void:
 		_refresh()
 		GameSession.ui_feedback.play_cue(PAGE_TABS[active_page])
 	else:
+		_advisors.clear()
 		close_war_sheet()
 		if active_page == "missions":
 			_pages.missions.clear_highlight()
@@ -327,18 +352,14 @@ func is_shown() -> bool:
 	return available and UiRuntime.is_window_shown(_ui)
 
 
-func _queue_refresh() -> void:
-	if active_page == "court" and not _refresh_queued and is_shown() and is_visible_in_tree():
-		_refresh_queued = true
-		_refresh.call_deferred()
-
-
-func _refresh() -> void:
-	_refresh_queued = false
-	if active_page != "court" or not is_shown() or not is_visible_in_tree():
+func _refresh(change: Dictionary = {}) -> void:
+	if change.get("reset", false):
+		_advisors.clear()
+	if not _focused or active_page != "court" or not is_shown() or not is_visible_in_tree():
 		return
 	var court: Dictionary = GameSession.session.call("get_court_view") if GameSession.is_started() else {}
 	_present(court)
+	_advisors.present(court.get("advisors", {}))
 
 
 func _present(court: Dictionary) -> void:

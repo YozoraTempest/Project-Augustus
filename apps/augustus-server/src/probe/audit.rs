@@ -2368,6 +2368,7 @@ fn government_probe(o: &Opening) -> Result<Value> {
         bankrupt_until: Default::default(),
         own: None,
         budget: None,
+        monthly_power: None,
         tables: Default::default(),
         lists: ListPatch {
             own_government_history: Some(Some(long_history.clone())),
@@ -5481,6 +5482,7 @@ fn faith_empty_delta(
         bankrupt_until: Default::default(),
         own: None,
         budget: None,
+        monthly_power: None,
         tables: Default::default(),
         lists: Default::default(),
         events: vec![],
@@ -5900,7 +5902,8 @@ pub(super) fn faith_bandwidth(o: &Opening, game_dir: &std::path::Path) -> Result
 // M6-D D1: 国家政策探针（真实内容栈、迁移、隐私与带宽）
 // ---------------------------------------------------------------------------
 
-const POLICY_PROTOTYPES: [&str; 7] = [
+const POLICY_PROTOTYPES: [&str; 8] = [
+    "the_royal_commission_act",
     "the_dissolution_act",
     "the_statute_of_monopolies",
     "cloth_quality_edict",
@@ -6154,12 +6157,12 @@ fn policy_declaration_audit(
             3,
         ),
         ("modifier_entries", counts.modifier_entries, 387),
-        ("mapped_modifiers", counts.mapped_modifiers, 211),
-        ("unmapped_modifiers", counts.unmapped_modifiers, 176),
+        ("mapped_modifiers", counts.mapped_modifiers, 219),
+        ("unmapped_modifiers", counts.unmapped_modifiers, 168),
         (
             "distinct_unmapped_modifier_keys",
             counts.distinct_unmapped_modifier_keys,
-            115,
+            112,
         ),
         (
             "missing_consumer_modifiers",
@@ -6222,21 +6225,21 @@ fn policy_declaration_audit(
         classes.adm.c,
         classes.adm.p,
         classes.adm.unresolved,
-    ) != (33, 20, 12, 2, 0)
+    ) != (33, 17, 14, 3, 0)
         || (
             classes.dip.g,
             classes.dip.u,
             classes.dip.c,
             classes.dip.p,
             classes.dip.unresolved,
-        ) != (35, 17, 17, 2, 0)
+        ) != (35, 15, 19, 2, 0)
         || (
             classes.mil.g,
             classes.mil.u,
             classes.mil.c,
             classes.mil.p,
             classes.mil.unresolved,
-        ) != (28, 28, 6, 3, 0)
+        ) != (28, 27, 7, 3, 0)
     {
         return Err(format!("real policy class counts mismatch: {classes:?}").into());
     }
@@ -6294,6 +6297,21 @@ fn policy_declaration_audit(
             MonarchPowerKind,
             Vec<(&str, ModifierKey, ModifierValue)>,
         ) = match id {
+            "the_royal_commission_act" => (
+                MonarchPowerKind::Adm,
+                vec![
+                    (
+                        "advisor_cost",
+                        ModifierKey::AdvisorCost,
+                        ModifierValue::Permille(-200),
+                    ),
+                    (
+                        "yearly_corruption",
+                        ModifierKey::YearlyCorruption,
+                        ModifierValue::Flat(Money::new(-15, 2)),
+                    ),
+                ],
+            ),
             "the_dissolution_act" => (
                 MonarchPowerKind::Adm,
                 vec![
@@ -6453,11 +6471,36 @@ fn policy_declaration_audit(
     {
         return Err(format!("real mandatory_service support mismatch: {mandatory:?}").into());
     }
+    let financial = rules
+        .definition("financial_miracle_act")
+        .ok_or("missing financial_miracle_act")?;
+    if financial.class != PolicyClass::UnmappedModifier
+        || !financial.modifiers.iter().any(|m| {
+            m.key == "same_culture_advisor_cost" && m.state == PolicyModifierState::UnmappedKey
+        })
+    {
+        return Err("expected unmapped same-culture advisor cost".into());
+    }
+    let spy = rules
+        .definition("the_spy_discovery_act")
+        .ok_or("missing the_spy_discovery_act")?;
+    if spy.class != PolicyClass::BeyondFirstBatch
+        || !spy
+            .modifiers
+            .iter()
+            .any(|m| m.target == Some(ModifierKey::AdvisorPool) && m.is_consumed())
+    {
+        return Err("unexpected advisor pool support".into());
+    }
     let coop = rules
         .definition("diplomatic_cooperation_act")
         .ok_or("missing real diplomatic_cooperation_act policy")?;
     if coop.power != MonarchPowerKind::Dip
-        || coop.class != PolicyClass::UnmappedModifier
+        || coop.class != PolicyClass::BeyondFirstBatch
+        || !coop
+            .modifiers
+            .iter()
+            .any(|m| m.target == Some(ModifierKey::AdvisorCost) && m.is_consumed())
         || coop.support.status != PolicySupportStatus::Blocked
         || coop.is_executable()
         || report
@@ -7313,15 +7356,32 @@ fn policy_migration_probe(late_world: &World, date: GameDate) -> Result<Value> {
     let game = legacy_value["game"]
         .as_object_mut()
         .ok_or("missing legacy game")?;
+    game.remove("land_conditions");
+    game.remove("corruption");
+    game.remove("advisors");
     game.remove("celestial");
     if let Some(diplomacy) = game.get_mut("diplomacy").and_then(Value::as_object_mut) {
-        diplomacy.remove("tributary_overlords");
+        for key in [
+            "tributary_overlords",
+            "tributary_offers",
+            "last_tributary_offer",
+            "tributary_trust",
+        ] {
+            diplomacy.remove(key);
+        }
     }
     let mut stripped = 0usize;
     for country in legacy_value["game"]["countries"]
         .as_array_mut()
         .ok_or("missing legacy countries")?
     {
+        if let Some(bill) = country
+            .get_mut("finances")
+            .and_then(|f| f.get_mut("last_settlement"))
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            bill.remove("advisor_salaries");
+        }
         if let Some(object) = country.as_object_mut()
             && object.remove("parliament").is_some()
             && object.remove("policies").is_some()
@@ -8383,6 +8443,90 @@ fn policy_consumer_probe(late_world: &World, date: GameDate) -> Result<Value> {
         Ok(events)
     };
 
+    {
+        use augustus_core::{Command, LedgerPolicy, sync::SeatSyncTarget};
+        let id = "the_royal_commission_act";
+        let mut world = policy_seeded_world(
+            late_world,
+            date,
+            &[PolicySeedSpec {
+                tag: "FRA",
+                groups: &["spy_ideas", "administrative_ideas"],
+                power: Some(100),
+                policies: None,
+            }],
+        )?;
+        world.take_loan("FRA", date).map_err(|e| e.to_string())?;
+        let quotes = |w: &World| -> Result<Vec<augustus_core::AdvisorQuote>> {
+            match w.execute_query(
+                &SeatSyncTarget::Country("FRA".into()),
+                &[],
+                LedgerPolicy::Standard,
+                date,
+                &QueryRequest::Advisors,
+            ) {
+                QueryResponse::Advisors(rows) => Ok(rows),
+                _ => Err("advisor query failed".into()),
+            }
+        };
+        let before = quotes(&world)?;
+        let cost = |w: &World| {
+            w.country_modifier_breakdown("FRA", ModifierKey::AdvisorCost)
+                .unwrap()
+                .permille_total
+        };
+        let initial = cost(&world);
+        enable_one(&mut world, "FRA", id)?;
+        let after = cost(&world);
+        let q = quotes(&world)?
+            .into_iter()
+            .find(|q| q.name.is_none() && q.can_hire && q.skill == 1)
+            .ok_or("no affordable generated advisor")?;
+        let old = before
+            .iter()
+            .find(|b| b.power == q.power && b.id == q.id)
+            .ok_or("missing prior quote")?;
+        if after != initial - 200
+            || q.monthly >= old.monthly
+            || q.hiring >= old.hiring
+            || policy_policy_source_value(&world, "FRA", ModifierKey::YearlyCorruption, id)
+                != Some(ModifierValue::Flat(Money::new(-15, 2)))
+        {
+            return Err("commission modifier mismatch".into());
+        }
+        let hire = |expected| Command::HireAdvisor {
+            country: "FRA".into(),
+            expected,
+        };
+        let cash = world.country("FRA").unwrap().finances.treasury();
+        if world.execute(hire(old.clone()), date).is_ok() {
+            return Err("accepted stale advisor price".into());
+        }
+        world
+            .execute(hire(q.clone()), date)
+            .map_err(|e| e.to_string())?;
+        if world.execute(hire(q.clone()), date).is_ok()
+            || world.country("FRA").unwrap().finances.treasury() != cash - q.hiring
+            || world
+                .country_monthly_budget("FRA")
+                .unwrap()
+                .advisor_salaries
+                != q.monthly
+        {
+            return Err("commission hiring charge mismatch".into());
+        }
+        Simulation::new(date).advance_days(&mut world, 9, None);
+        let bill = world
+            .country("FRA")
+            .unwrap()
+            .finances
+            .last_settlement()
+            .ok_or("no advisor settlement")?;
+        if bill.advisor_salaries != q.monthly {
+            return Err("commission salary mismatch".into());
+        }
+        rows.insert(id.into(),json!({"pass":true,"country":"FRA","before":old.monthly,"monthly":q.monthly,"paid":bill.advisor_salaries,"hiring":q.hiring}));
+    }
     // 1) 税收/自治：the_dissolution_act
     {
         let mut world = base.clone();

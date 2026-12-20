@@ -44,6 +44,7 @@ use crate::map_renderer::political_map::{
 use crate::{mod_stack, tooltip};
 use read_models::COUNTRY_DIPLOMATIC_ACTIONS;
 
+mod advisors;
 mod ages;
 mod celestial;
 mod disasters;
@@ -51,11 +52,13 @@ mod estates;
 mod government;
 mod hre_papacy;
 mod land_combat;
+mod mandate;
 #[path = "missions.rs"]
 mod missions;
 mod network;
 mod parliament;
 mod query_cache;
+mod tributaries;
 use augustus_core::query::{OwnedPeaceTerms, QueryError, QueryRequest, QueryResponse};
 mod read_models;
 mod runtime;
@@ -1137,6 +1140,7 @@ impl AugustusSession {
                 observer.as_deref().or(self.player_country.as_deref()),
                 date,
                 budget.as_deref(),
+                |tag| self.monthly_power(world, tag),
                 quote,
             )
         }))
@@ -1346,9 +1350,33 @@ impl AugustusSession {
                 BridgeCommandError::NotStarted,
             );
         };
-        let command = if matches!(
+        let command = if kind == "respond_tributary"
+            || tributaries::ACTIONS.iter().any(|(name, _)| *name == kind)
+        {
+            let Some(command) = tributaries::command(self, &kind, &args) else {
+                let code = if kind == "respond_tributary" {
+                    "diplomacy.invalid_tributary_offer"
+                } else {
+                    "diplomacy.tributary_unavailable"
+                };
+                return command_response(false, code, &project(code, &[]), VarDictionary::new());
+            };
+            command
+        } else if matches!(kind.as_str(), "hire_advisor" | "dismiss_advisor") {
+            let Some(command) = advisors::command(self, &kind, &args) else {
+                let code = "advisor.stale_quote";
+                return command_response(false, code, &project(code, &[]), VarDictionary::new());
+            };
+            command
+        } else if matches!(kind.as_str(), "declare_mandate_war" | "demand_mandate") {
+            let Some(command) = mandate::command(self, &kind, &args) else {
+                let code = "mandate.stale_quote";
+                return command_response(false, code, &project(code, &[]), VarDictionary::new());
+            };
+            command
+        } else if matches!(
             kind.as_str(),
-            "enact_celestial_decree" | "strengthen_government"
+            "enact_celestial_decree" | "enact_celestial_reform" | "strengthen_government"
         ) {
             let Some(command) = celestial::command(self, &kind, &args) else {
                 let code = augustus_core::CelestialBlock::StaleQuote.error_code();
@@ -2296,7 +2324,11 @@ impl AugustusSession {
         self.player_country
             .as_ref()
             .map_or_else(VarDictionary::new, |tag| {
-                self.get_country_court(tag.as_str().into())
+                let mut court = self.get_country_court(tag.as_str().into());
+                if let Some(offers) = advisors::overview(self) {
+                    court.set("advisors", &offers);
+                }
+                court
             })
     }
 
@@ -2334,16 +2366,18 @@ impl AugustusSession {
             view.set(key, &row);
         }
         let pool = &country.monarch_power;
-        let monthly = state.monthly_monarch_power(&tag).expect("known country");
+        let monthly = self.monthly_power(world, &tag);
         let mut powers = VarDictionary::new();
         powers.set("cap", i64::from(pool.cap));
-        for ((key, current), monthly) in [("adm", pool.adm), ("dip", pool.dip), ("mil", pool.mil)]
+        for (index, (key, current)) in [("adm", pool.adm), ("dip", pool.dip), ("mil", pool.mil)]
             .into_iter()
-            .zip(monthly)
+            .enumerate()
         {
             let mut row = VarDictionary::new();
             row.set("current", i64::from(current));
-            row.set("monthly", monthly);
+            if let Some(values) = monthly {
+                row.set("monthly", values[index]);
+            }
             powers.set(key, &row);
         }
         view.set("powers", &powers);
@@ -2372,7 +2406,17 @@ impl AugustusSession {
         let relations = state.diplomacy();
         let own_relation = relations.subject(&tag);
         let mut subject_details = VarDictionary::new();
-        let mut lists: [Vec<GString>; 9] = Default::default();
+        let known = |other: &str| {
+            self.player_country.as_deref() == Some(other)
+                || self.room.as_ref().is_some_and(|room| room.observer)
+                || state.owned_land_provinces(other).any(|id| {
+                    state
+                        .player_visibility()
+                        .get(id as usize)
+                        .is_some_and(|&v| v > 0)
+                })
+        };
+        let mut lists: [Vec<GString>; 11] = Default::default();
         for other in state.country_tags().filter(|other| **other != tag) {
             let subject = relations.subject(other).filter(|tie| tie.overlord == tag);
             let overlord = own_relation.filter(|tie| tie.overlord == *other);
@@ -2388,6 +2432,8 @@ impl AugustusSession {
                 relations.has_military_access(other, &tag),
                 relations.has_military_access(&tag, other),
                 relations.historical_rival(&tag, other),
+                relations.tributary_overlord(other) == Some(tag.as_str()) && known(other),
+                relations.tributary_overlord(&tag) == Some(other.as_str()) && known(other),
             ];
             for (list, present) in lists.iter_mut().zip(ties) {
                 if present {
@@ -2493,6 +2539,8 @@ impl AugustusSession {
             "access_granted",
             "access_received",
             "rivals",
+            "tributaries",
+            "tributary_overlords",
         ]
         .into_iter()
         .zip(lists)
@@ -2785,6 +2833,7 @@ impl AugustusSession {
                                 "request_military_access"
                             }],
                             "influence" => {
+                                quotes.extend_dictionary(&tributaries::actions(self, &other), true);
                                 let annex =
                                     read_models::subject_annexation(opening, player, &other, date);
                                 if annex
@@ -2816,6 +2865,16 @@ impl AugustusSession {
             }
         }
         panel
+    }
+
+    #[func]
+    fn get_tributary_inbox(&self) -> VarDictionary {
+        tributaries::inbox(self)
+    }
+
+    #[func]
+    fn get_tributary_actions(&self, target: GString) -> VarDictionary {
+        tributaries::actions(self, &target.to_string())
     }
 
     #[func]
@@ -3943,6 +4002,7 @@ impl AugustusSession {
                     target,
                     terms: OwnedPeaceTerms {
                         independence: false,
+                        take_mandate: false,
                         offer,
                         provinces,
                         ducats_loans,
@@ -3958,6 +4018,7 @@ impl AugustusSession {
             &target,
             augustus_core::PeaceTerms {
                 independence: false,
+                take_mandate: false,
                 offer,
                 provinces: &provinces,
                 ducats_loans,
@@ -4018,6 +4079,7 @@ impl AugustusSession {
                     target: tag,
                     terms: OwnedPeaceTerms {
                         independence: false,
+                        take_mandate: false,
                         provinces,
                         ducats_loans,
                         ..Default::default()
@@ -4102,6 +4164,7 @@ impl AugustusSession {
                     target,
                     terms: OwnedPeaceTerms {
                         independence: false,
+                        take_mandate: false,
                         offer: false,
                         provinces,
                         ducats_loans,
@@ -4152,32 +4215,35 @@ impl AugustusSession {
     }
 
     #[func]
+    fn get_mandate_peace_quote(&self, target: GString, war_id: i64) -> VarDictionary {
+        u32::try_from(war_id)
+            .ok()
+            .and_then(|id| mandate::peace(self, &target.to_string(), id))
+            .unwrap_or_default()
+    }
+
+    #[func]
     fn get_declaration_preview(
         &self,
         defender: GString,
         cb: GString,
         province: i64,
         call_allies: PackedStringArray,
+        reign: GString,
     ) -> VarDictionary {
-        let (Some(world), Some(player)) = (&self.world, &self.player_country) else {
-            return crate::declaration::error(
-                &project("session.not_started", &[]),
-                "session.not_started",
-            );
-        };
-        let date = self.simulation.as_ref().map_or_else(
-            || world.start_date(),
-            |simulation| simulation.clock().date(),
-        );
         let cb = cb.to_string();
-        let goal = if cb.is_empty() {
+        let goal = if cb == "take_mandate" && province == 0 {
+            let Ok(reign) = reign.to_string().parse::<u64>() else {
+                return mandate::unavailable();
+            };
+            Some(augustus_core::CasusBelli::TakeMandate { reign })
+        } else if !reign.is_empty() {
+            return mandate::unavailable();
+        } else if cb.is_empty() {
             None
         } else {
             let Some(goal) = crate::declaration::parse_goal(&cb, province) else {
-                return crate::declaration::error(
-                    &project("war.unavailable_casus_belli", &[]),
-                    "war.unavailable_casus_belli",
-                );
+                return mandate::unavailable();
             };
             Some(goal)
         };
@@ -4186,7 +4252,7 @@ impl AugustusSession {
             .iter()
             .map(ToString::to_string)
             .collect();
-        crate::declaration::preview(world, player, &defender.to_string(), goal, &allies, date)
+        mandate::preview(self, &defender.to_string(), goal, &allies)
     }
 
     #[func]
@@ -5579,6 +5645,20 @@ impl AugustusSession {
             error_code: q.error_code.map(str::to_owned),
         })
     }
+    // 联机月增来自同一席位的权威帧，已扣政策。影子没有顾问，不能再算。
+    fn monthly_power(&self, world: &OpeningWorld, tag: &str) -> Option<[i64; 3]> {
+        let Some(room) = &self.room else {
+            return world.state().monthly_monarch_power(tag);
+        };
+        let (owner, date, values) = room.seat.monthly_power.as_ref()?;
+        (!room.observer
+            && room.controlled_country.as_deref() == Some(tag)
+            && self.player_country.as_deref() == Some(tag)
+            && owner == tag
+            && *date == self.world_date(world))
+        .then_some(*values)
+    }
+
     fn budget(
         &self,
         world: &OpeningWorld,
@@ -6125,6 +6205,7 @@ impl AugustusSession {
             return Err(project("save.opening_mismatch", &[]));
         }
         let legacy_celestial = save.game.needs_celestial_migration();
+        let legacy_land = save.game.needs_land_migration();
         let mut restored = save
             .game
             .restore_with_observer(world.state())
@@ -6146,13 +6227,13 @@ impl AugustusSession {
         let notice = if legacy_celestial {
             use augustus_core::CelestialSeat;
             match &restored.world.celestial().seat {
-                CelestialSeat::Disabled => None,
+                CelestialSeat::Disabled => Some("AUG_SAVE_LAND"),
                 CelestialSeat::Vacant => Some("AUG_SAVE_CELESTIAL_VACANT"),
                 CelestialSeat::Dismantled => Some("AUG_SAVE_CELESTIAL_DISMANTLED"),
                 CelestialSeat::Held { .. } => Some("AUG_SAVE_CELESTIAL_HELD"),
             }
         } else {
-            None
+            legacy_land.then_some("AUG_SAVE_LAND")
         };
         let opening_state = std::mem::replace(world.state_mut(), restored.world);
         // 使用恢复后的省份归属生成政治地图和选中国家纹理。
@@ -6921,6 +7002,9 @@ fn parse_player_command(
         _ => Err(InvalidArgument(name)),
     };
     let casus_belli = || {
+        if get("reign").is_some() || get("take_mandate").is_some() {
+            return Err(InvalidArgument("cb"));
+        }
         let Some(value) = get("cb") else {
             return Ok(None);
         };
@@ -7448,6 +7532,9 @@ fn parse_player_command(
             target: text("target")?,
         },
         "make_peace" | "make_peace_treaty" => {
+            if get("take_mandate").is_some() || get("reign").is_some() {
+                return Err(InvalidArgument("take_mandate"));
+            }
             let provinces = match get("provinces") {
                 None => Vec::new(),
                 Some(DispatchArg::IdList(values)) => {

@@ -46,6 +46,7 @@ fn metric(f: &Field) -> Option<(Metric, i64)> {
         "stability" => (Stability, 1),
         "prestige" => (Prestige, 1000),
         "legitimacy" => (Legitimacy, 1000),
+        "empire_of_china_num_reforms_passed" => (CelestialReformCount, 1),
         "imperial_mandate" => (ImperialMandate, 1000),
         "meritocracy" => (Meritocracy, 1000),
         "adm_power" => (AdmPower, 1),
@@ -174,8 +175,8 @@ fn faith_metric(k: &str) -> Option<FaithResourceKind> {
     })
 }
 
-/// 严格解析信仰资源阈值：标量、不变量化到百万分之一、不丢失精度、不溢出。
-fn strict_faith_micro(f: &Field) -> Option<i64> {
+/// 严格解析资源阈值：标量、不变量化到百万分之一、不丢失精度、不溢出。
+fn strict_scalar_micro(f: &Field) -> Option<i64> {
     if !f.fields.is_empty() {
         return None;
     }
@@ -367,21 +368,27 @@ impl Compiler<'_> {
         {
             return compare(f, Metric::InstitutionProgress(k.into()), 1000);
         }
-        if let Some(kind) = faith_metric(k) {
+        if let Some(metric) = faith_metric(k)
+            .map(Metric::FaithResource)
+            .or_else(|| (k == "corruption").then_some(Metric::Corruption))
+        {
             let Some(op) = comparison(f.op) else {
                 self.invalid(f);
                 return Some(T::Unsupported);
             };
-            let Some(value) = strict_faith_micro(f) else {
+            let Some(value) = strict_scalar_micro(f) else {
                 self.invalid(f);
                 return Some(T::Unsupported);
             };
-            return Some(T::Compare(Metric::FaithResource(kind), op, value));
+            return Some(T::Compare(metric, op, value));
         }
         if let Some((m, scale)) = metric(f) {
             if matches!(
                 m,
-                Metric::GovernmentRank | Metric::ReformLevel | Metric::CurrentSizeOfParliament
+                Metric::CelestialReformCount
+                    | Metric::GovernmentRank
+                    | Metric::ReformLevel
+                    | Metric::CurrentSizeOfParliament
             ) {
                 let Some(op) = comparison(f.op) else {
                     self.invalid(f);
@@ -496,6 +503,9 @@ impl Compiler<'_> {
                 id: f.text("disaster")?.into(),
                 value: f.get("value")?.number(1000)?,
             },
+            "empire_of_china_reform_passed" if f.op == Operator::Equal => {
+                T::CelestialReformPassed(scalar_id(f)?.into())
+            }
             "is_emperor_of_china" => boolean(T::IsEmperorOfChina)?,
             "uses_meritocracy" => boolean(T::UsesMeritocracy)?,
             "has_owner_culture" => boolean(T::HasOwnerCulture)?,

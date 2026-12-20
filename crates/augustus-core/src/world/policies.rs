@@ -322,9 +322,11 @@ fn is_supported_policy(def: &PolicyDef) -> bool {
     def.is_executable()
 }
 
-/// 八个已接入消费的修正键影响的实际变化域。
+/// 政策修正影响的实际变化域。
 fn policy_modifier_domains(key: ModifierKey) -> D {
     match key {
+        ModifierKey::AdvisorCost | ModifierKey::AdvisorPool => D::TREASURY | D::MODIFIERS,
+        ModifierKey::YearlyCorruption => D::CELESTIAL | D::SCRIPT,
         ModifierKey::GlobalTaxModifier | ModifierKey::GlobalAutonomy => {
             D::TREASURY | D::PROVINCE_ECO
         }

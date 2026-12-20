@@ -2,12 +2,14 @@
 
 //! 管理国家和省份实体，并解析它们之间的归属关系。
 
+pub(crate) mod advisors;
 mod ages;
 mod ai;
 mod canonical;
 mod celestial;
 mod combat;
 mod construction;
+pub(crate) mod corruption;
 mod decrees;
 mod diplomacy;
 mod disasters;
@@ -43,6 +45,7 @@ mod peace;
 mod peace_ai;
 mod policies;
 mod politics;
+pub(crate) mod prosperity;
 mod recruitment_cancellation;
 mod reinforcement;
 mod religion;
@@ -198,7 +201,10 @@ pub struct World {
     estate_keys: Shared<std::sync::OnceLock<BTreeSet<ModifierKey>>>,
     faith_modifier_keys: Shared<std::sync::OnceLock<(usize, BTreeSet<ModifierKey>)>>,
     pub(crate) modifier_date: Option<crate::GameDate>,
+    advisors: advisors::Advisors,
+    corruption: Shared<BTreeMap<String, corruption::CorruptionAccount>>,
     pub(crate) celestial: crate::CelestialState,
+    pub(crate) land_conditions: Shared<prosperity::LandConditions>,
     pub(crate) hre: crate::HreState,
     pub(crate) hre_rules: Shared<crate::HreRules>,
     pub(crate) papacy: crate::PapacyState,
@@ -491,7 +497,10 @@ impl World {
             estate_keys: Default::default(),
             faith_modifier_keys: Default::default(),
             modifier_date: None,
+            advisors: Default::default(),
+            corruption: Default::default(),
             celestial: Default::default(),
+            land_conditions: Shared::default(),
             hre: Default::default(),
             papacy: Default::default(),
             hre_rules: Default::default(),
@@ -965,12 +974,14 @@ impl World {
         self.collect_institution_modifiers(tag, key, modifiers);
         self.collect_idea_modifiers(tag, key, modifiers);
         self.collect_politics_country_modifiers(tag, key, modifiers);
+        self.collect_advisor_modifiers(tag, key, modifiers);
         self.collect_celestial_modifiers(tag, key, modifiers);
         self.collect_economy_country_modifiers(tag, key, modifiers);
         self.collect_country_rule_modifiers(tag, key, modifiers);
         self.collect_faith_modifiers(tag, key, modifiers);
         self.collect_faith_resource_modifiers(tag, key, modifiers);
         self.collect_policy_modifiers(tag, key, modifiers);
+        self.collect_reform_modifiers(tag, key, modifiers);
         self.collect_decree_modifiers(tag, key, modifiers);
         self.collect_parliament_modifiers(tag, key, modifiers);
         if key == ModifierKey::GarrisonSizeModifier {

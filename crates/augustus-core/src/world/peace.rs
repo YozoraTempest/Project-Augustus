@@ -249,7 +249,7 @@ impl World {
         date: GameDate,
     ) -> Result<PeaceQuote, TreatyError> {
         let scope = self.peace_scope(offerer, target)?;
-        self.quote_treaty(scope, (offerer, target), terms, date)
+        self.quote_treaty(scope, (offerer, target), terms, date, None)
     }
 
     /// Checks whether the two countries can open a negotiation in their war.
@@ -305,8 +305,20 @@ impl World {
         terms: PeaceTerms<'_>,
         date: GameDate,
     ) -> Result<PeaceQuote, TreatyError> {
+        self.quote_treaty_for_seats(war_id, offerer, target, terms, date, None)
+    }
+
+    pub(crate) fn quote_treaty_for_seats(
+        &self,
+        war_id: u32,
+        offerer: &str,
+        target: &str,
+        terms: PeaceTerms<'_>,
+        date: GameDate,
+        humans: Option<&[&str]>,
+    ) -> Result<PeaceQuote, TreatyError> {
         let scope = self.peace_scope_in_war(war_id, offerer, target)?;
-        self.quote_treaty(scope, (offerer, target), terms, date)
+        self.quote_treaty(scope, (offerer, target), terms, date, humans)
     }
 
     /// Quotes the supplied terms for an order on `date`. Unlike a hypothetical
@@ -342,7 +354,7 @@ impl World {
         terms: PeaceTerms<'_>,
         date: GameDate,
     ) -> Result<PeaceQuote, TreatyError> {
-        let quote = self.quote_treaty(scope, (offerer, target), terms, date)?;
+        let quote = self.quote_treaty(scope, (offerer, target), terms, date, None)?;
         if quote.accepted {
             self.peace_dispatch(offerer, target, date)?;
         }
@@ -350,6 +362,22 @@ impl World {
     }
 
     fn quote_treaty(
+        &self,
+        scope: PeaceScope,
+        (offerer, target): (&str, &str),
+        terms: PeaceTerms<'_>,
+        date: GameDate,
+        humans: Option<&[&str]>,
+    ) -> Result<PeaceQuote, TreatyError> {
+        let quote = self.price_treaty(scope, (offerer, target), terms, date)?;
+        if terms.take_mandate {
+            self.plan_mandate_transfer(target, offerer, date, humans)
+                .map_err(|_| PeaceError::InvalidMandate)?;
+        }
+        Ok(quote)
+    }
+
+    fn price_treaty(
         &self,
         scope: PeaceScope,
         (offerer, target): (&str, &str),
@@ -415,6 +443,7 @@ impl World {
         date: GameDate,
     ) -> Result<PeaceQuote, PeaceError> {
         let PeaceTerms {
+            take_mandate,
             independence,
             offer,
             provinces,
@@ -434,6 +463,24 @@ impl World {
         {
             return Err(PeaceError::InvalidIndependence);
         }
+        let mandate = if take_mandate {
+            if scope.separate.is_some()
+                || offer
+                || independence
+                || !provinces.is_empty()
+                || ducats_loans != 0
+                || !annul_alliances.is_empty()
+                || !return_cores.is_empty()
+            {
+                return Err(PeaceError::InvalidMandate);
+            }
+            Some(
+                self.mandate_terms(war, offerer, target)
+                    .ok_or(PeaceError::InvalidMandate)?,
+            )
+        } else {
+            None
+        };
         let demands = self.demand_costs(war, recipient, payer, provinces)?;
         if ducats_loans > crate::peace::MAX_DUCATS_LOANS {
             return Err(PeaceError::InvalidDucatsLoans { ducats_loans });
@@ -445,6 +492,7 @@ impl World {
         let cost_milli = demands.iter().map(|demand| demand.cost_milli).sum::<i64>()
             + i64::from(ducats_loans) * crate::peace::DUCATS_LOAN_COST_MILLI
             + extensions.cost_milli
+            + mandate.map_or(0, |rules| rules.cost_milli)
             + if independence {
                 i64::from(
                     self.diplomacy_rules
@@ -454,7 +502,8 @@ impl World {
             } else {
                 0
             };
-        let white_peace = !independence
+        let white_peace = !take_mandate
+            && !independence
             && provinces.is_empty()
             && ducats_loans == 0
             && annul_alliances.is_empty()
@@ -522,7 +571,13 @@ impl World {
                 (ae >= COALITION_JOIN_AE_MILLI && opinion < 0).then(|| observer.clone())
             })
             .collect();
+        // 特殊条款替代通常的每二十分一点威望，不能重复支付。
+        let prestige_milli = mandate.map_or_else(
+            || (cost_milli / 20).clamp(0, 5000) as i32,
+            |rules| rules.prestige_milli,
+        );
         Ok(PeaceQuote {
+            prestige_milli,
             offer,
             white_peace,
             ducats_loans,
@@ -696,7 +751,7 @@ impl World {
                 ducats_loans,
                 ..PeaceTerms::default()
             },
-            date,
+            (date, None),
             None,
         )
     }
@@ -707,14 +762,14 @@ impl World {
         offerer: &str,
         target: &str,
         terms: PeaceTerms<'_>,
-        date: GameDate,
+        (date, humans): (GameDate, Option<&[&str]>),
         mut sink: Option<&mut EventSink>,
     ) -> Result<GameDate, TreatyError> {
         let scope = match war_id {
             Some(id) => self.peace_scope_in_war(id, offerer, target)?,
             None => self.peace_scope(offerer, target)?,
         };
-        let quote = self.quote_treaty(scope, (offerer, target), terms, date)?;
+        let quote = self.price_treaty(scope, (offerer, target), terms, date)?;
         if !quote.accepted {
             if terms.offer {
                 return Err(PeaceError::InsufficientTribute {
@@ -731,6 +786,18 @@ impl World {
         }
         let (slot, arrives_on) = self.peace_dispatch(offerer, target, date)?;
         let (recipient, payer) = tribute_parties(offerer, target, terms.offer);
+        // 外交官和分数已复核。夺位与金钱等互斥，钩子是提交和平前最后一个可失败步骤。
+        if terms.take_mandate {
+            let (next, mut events) = self
+                .plan_mandate_transfer(payer, recipient, date, humans)
+                .map_err(|_| PeaceError::InvalidMandate)?;
+            *self = next;
+            if let Some(sink) = sink.as_deref_mut() {
+                for event in events.drain() {
+                    sink.push(date, event.kind);
+                }
+            }
+        }
         if terms.ducats_loans != 0 {
             self.transfer_peace_ducats(recipient, payer, quote.ducats, date, sink.as_deref_mut())
                 .map_err(|_| PeaceError::DateOutOfRange)?;
@@ -741,8 +808,9 @@ impl World {
             .or_default()
             .assign(slot, DiplomatTask::Returning { arrives_on });
         let war_id = scope.war_id;
-        let conclusion = (sink.is_some() && scope.separate.is_none())
-            .then(|| self.war_state.active[&war_id].conclude(recipient, quote.cost_milli));
+        let conclusion = (sink.is_some() && scope.separate.is_none()).then(|| {
+            Box::new(self.war_state.active[&war_id].conclude(recipient, quote.cost_milli))
+        });
         let transferred = terms
             .provinces
             .iter()
@@ -777,8 +845,7 @@ impl World {
             quote.truce_until,
             sink.as_deref_mut(),
         );
-        // One prestige per twenty points of tribute, capped at five.
-        self.reward_victory(recipient, (quote.cost_milli / 20).clamp(0, 5000) as i32);
+        self.reward_victory(recipient, quote.prestige_milli);
         if let Some(until) = quote.alliance_cooldown_until {
             for ally in terms.annul_alliances.iter().collect::<BTreeSet<_>>() {
                 let key = alliance_key(payer, ally);
@@ -1523,6 +1590,7 @@ impl World {
             .then_some(*id)
         });
         self.countries.get_mut(tag).unwrap().capital = replacement;
+        self.ensure_capital_states();
         replacement
     }
 

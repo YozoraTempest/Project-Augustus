@@ -122,6 +122,7 @@ func _ready() -> void:
 	_army.retreat_requested.connect(_retreat_army)
 	disband_dialog.army_disband_requested.connect(_disband_army)
 	peace_dialog.confirmed_peace.connect(_make_peace)
+	peace_dialog.confirmed_mandate.connect(_demand_mandate)
 	_war_overview.opened.connect(_on_war_overview_opened)
 	_war_overview.peace_requested.connect(_open_peace_dialog)
 	save_dialog.file_selected.connect(_save_or_load_game)
@@ -229,6 +230,8 @@ func _ready() -> void:
 	_messages.setup(directory, map_view, _blocks_message_popup)
 	_messages.bottom_log_opened_changed.connect(_war_overview.set_message_log_open)
 	_messages.delivery_settings_requested.connect(_open_message_settings)
+	if _court.available and _diplomacy.available:
+		_messages.tributary_requested.connect(_answer_tributary)
 	_minimap.setup(directory, map_view)
 	_macrobuilder.setup(directory, map_view, _court)
 	_topbar_binder.macrobuilder_requested.connect(_macrobuilder.toggle)
@@ -420,6 +423,11 @@ func _toggle_country_page(page: String) -> void:
 		_court.open_page(page)
 
 
+func _answer_tributary(offer: Dictionary) -> void:
+	_open_diplomacy(offer.actor)
+	_diplomacy.call("answer_tributary", offer)
+
+
 func _open_diplomacy(tag: String) -> void:
 	if not _court.available or not _diplomacy.available or tag.is_empty():
 		return
@@ -531,7 +539,7 @@ func _input(event: InputEvent) -> void:
 		_war_overview.close()
 	elif _outliner.is_visible_in_tree() and _outliner.close_options():
 		pass
-	elif _court.close_war_sheet():
+	elif _court.close_advisor_picker() or _court.close_war_sheet():
 		pass
 	elif _army.close_reorganization():
 		pass
@@ -1010,6 +1018,18 @@ func _open_peace_dialog(tag: String, war_id := 0) -> void:
 		return
 	_war_overview.close()
 	_close_country_and_selection()
+
+
+func _demand_mandate(war_id: int, order: Dictionary) -> void:
+	var epoch: int = backend.get_ui_read_version().epoch
+	var key := [epoch, war_id]
+	if _peace_pending.has(key) or order.get("war_id") != war_id or order.get("epoch") != epoch:
+		return
+	_peace_pending[key] = true
+	var result := await GameSession.dispatch_command("demand_mandate", order)
+	_peace_pending.erase(key)
+	if epoch == int(backend.get_ui_read_version().epoch) and not result.ok:
+		_show_notice("PEACETITLE", result.message)
 
 
 func _make_peace(tag: String, provinces: PackedInt64Array, ducats_loans: int, war_id: int,

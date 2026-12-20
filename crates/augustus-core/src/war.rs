@@ -90,6 +90,9 @@ pub enum CasusBelli {
     Excommunication,
     Crusade,
     ColonialIndependence,
+    TakeMandate {
+        reign: u64,
+    },
     #[default]
     NoCb,
     Conquest {
@@ -181,7 +184,6 @@ pub struct War {
     attackers: BTreeMap<String, WarParticipant>,
     #[serde(default)]
     defenders: BTreeMap<String, WarParticipant>,
-    #[serde(default)]
     casus_belli: CasusBelli,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     coalition_defense: bool,

@@ -832,11 +832,19 @@ impl OpeningWorld {
         if let Some(cap) = diplomacy::peace_cost_cap(defines)? {
             state = state.with_peace_cost_cap(cap);
         }
+        state = advisors.install(
+            state,
+            defines,
+            opening_date,
+            bounds.start.year(),
+            catalog.enabled_dlcs.contains("Women in History"),
+        )?;
         state = state
             .with_script_catalog(catalog)
             .with_initial_country_modifiers(initial_country_modifiers)
             .with_history_requires_seat(history_requires_seat)
             .with_initial_country_flags(country_history.flags)
+            .with_opening_states()
             .with_celestial_opening(opening_date);
         // 交战状态决定各国开局陆军比例。
         state.spawn_starting_armies();

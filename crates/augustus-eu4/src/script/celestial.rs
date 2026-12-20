@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+pub(super) mod mandate;
 use super::{Compiler, Field, Macros, ScriptDiagnostic, parse_modifier_value};
 use crate::{Defines, content::ContentStack};
 use augustus_core::{
     CelestialClause as Clause, CelestialDeclaration as Decl, CelestialFile, CelestialGap as Gap,
-    CelestialModifier as Modifier, CelestialParameters, CelestialScope as Scope, ModifierKey,
-    Money, script::ScriptCatalog,
+    CelestialModifier as Modifier, CelestialParameters, CelestialScope as Scope, Money,
+    script::ScriptCatalog,
 };
 use jomini::text::Operator;
 
@@ -77,6 +78,23 @@ pub(crate) fn compile(
     let report = &mut catalog.celestial_report;
     rules.enabled = catalog.enabled_dlcs.contains("Mandate of Heaven");
     rules.parameters = parameters(defines, diagnostics);
+    let land = &mut catalog.land_rules;
+    let mut number = |section: &str, key: &str| {
+        defines
+            .money(section, key)
+            .inspect_err(|e| {
+                diagnostics.push(ScriptDiagnostic::File {
+                    path: defines.source_path(section, key).into(),
+                    message: e.to_string(),
+                })
+            })
+            .ok()
+            .flatten()
+    };
+    land.control_yearly = number("NMilitary", "CONTROL_DEVASTATION_IMPACT");
+    land.passive_yearly = number("NMilitary", "PASSIVE_DEVASTATION_IMPACT");
+    land.increase_size = number("NCountry", "PROSPERITY_INCREASE_SIZE");
+    land.decline_monthly = number("NCountry", "PROSPERITY_MONTHLY_DECLINE");
     report.layers = stack.layers().iter().map(|l| l.id.clone()).collect();
     for (dir, kind, entries) in [
         ("common/decrees", Kind::Decree, &mut rules.decrees),
@@ -109,6 +127,18 @@ pub(crate) fn compile(
                 macro_budget: None,
             };
             for (i, root) in fields.iter().enumerate() {
+                if kind == Kind::Static {
+                    let value = || {
+                        root.text("local_monthly_devastation")?
+                            .parse::<Money>()
+                            .ok()
+                    };
+                    match root.key.as_str() {
+                        "occupied" => land.occupied_monthly = value(),
+                        "under_siege" => land.siege_monthly = value(),
+                        _ => {}
+                    }
+                }
                 // 同名后声明整份替换，失去天朝归属或资源项也不能留下旧效果。
                 let previous = entries.iter().position(|d| d.id == root.key);
                 if let Some(index) = previous {
@@ -138,12 +168,20 @@ fn resource(key: &str) -> bool {
 fn scaled_source(key: &str) -> bool {
     matches!(
         key,
-        "positive_mandate" | "negative_mandate" | "meritocracy" | "low_meritocracy"
+        "positive_mandate" | "negative_mandate" | "meritocracy" | "low_meritocracy" | "corruption"
     )
 }
 
+// 稳定度和基础值走国家经济修正，避免在这里重复收取年腐败。
+fn scaled_corruption_rate(source: &str, key: &str) -> bool {
+    key == "yearly_corruption" && matches!(source, "over_extension" | "inverse_religious_unity")
+}
+
 fn is_resource_source(f: &Field, kind: Kind) -> bool {
-    (kind == Kind::Static && scaled_source(&f.key)) || f.fields.iter().any(|x| resource(&x.key))
+    (kind == Kind::Static && scaled_source(&f.key))
+        || f.fields.iter().any(|x| {
+            resource(&x.key) || (kind == Kind::Static && scaled_corruption_rate(&f.key, &x.key))
+        })
 }
 
 fn modifier(d: &mut Decl, f: &Field, scope: Scope, kind: Kind) {
@@ -159,20 +197,10 @@ fn modifier(d: &mut Decl, f: &Field, scope: Scope, kind: Kind) {
     if f.op != Operator::Equal || f.value.is_none() {
         d.gaps.push(Gap::InvalidField(f.key.clone()));
     }
-    // 通用修正已有映射不代表该来源能完整应用和撤销。
-    let supported = match value {
-        Modifier::MonthlyMandate(_) => true,
-        Modifier::YearlyMeritocracy(_) => kind != Kind::Decree,
-        Modifier::Mapped(key, _) => {
-            kind != Kind::Decree
-                || matches!(
-                    key,
-                    ModifierKey::TechnologyCost
-                        | ModifierKey::GlobalInstitutionSpread
-                        | ModifierKey::AllEstateLoyaltyEquilibrium
-                )
-        }
-        Modifier::Unmapped(..) => false,
+    let supported = if kind == Kind::Decree {
+        value.supported_in_decree()
+    } else {
+        !matches!(value, Modifier::Unmapped(..))
     };
     if !supported {
         d.gaps.push(Gap::UnsupportedModifier(f.key.clone()));
@@ -207,13 +235,10 @@ fn declaration(c: &mut Compiler<'_>, root: &Field, kind: Kind) -> Decl {
     if root.op != Operator::Equal || root.non_object {
         d.gaps.push(Gap::InvalidField(root.key.clone()));
     }
-    if kind == Kind::Reform {
-        d.gaps.push(Gap::ReformNotImplemented);
-    }
     for f in &root.fields {
         let key = f.key.as_str();
         if kind == Kind::Static {
-            if resource(key) || scaled_source(&root.key) {
+            if resource(key) || scaled_source(&root.key) || scaled_corruption_rate(&root.key, key) {
                 modifier(&mut d, f, Scope::Country, kind);
             }
             continue;
@@ -245,8 +270,8 @@ fn declaration(c: &mut Compiler<'_>, root: &Field, kind: Kind) -> Decl {
         match (kind, key) {
             (Kind::Reform, "empire") if f.value.as_deref() == Some("celestial_empire") => (),
             (Kind::Reform, "disabled_by") => match &f.value {
-                Some(id) => d.clauses.push(Clause::DisabledBy(id.clone())),
-                None => d.gaps.push(Gap::InvalidField(key.into())),
+                Some(id) if !id.is_empty() => d.clauses.push(Clause::DisabledBy(id.clone())),
+                _ => d.gaps.push(Gap::InvalidField(key.into())),
             },
             (Kind::Decree, "cost") => {
                 d.cost = f
@@ -317,7 +342,42 @@ fn declaration(c: &mut Compiler<'_>, root: &Field, kind: Kind) -> Decl {
             }
         }
     }
+    if kind == Kind::Reform && (root.named("empire").count() != 1 || !d.supported_as_reform()) {
+        d.gaps.push(Gap::ReformNotImplemented);
+    }
     d
+}
+
+/// 通过后才运行的分支不能用支付前的余额或改革集合预判。
+/// 仅在旗标等不随本次通过改变的条件明确为假时，允许跳过不支持的效果。
+pub(super) fn reform_hook(c: &mut Compiler<'_>, root: &Field, catalog: &mut ScriptCatalog) {
+    use augustus_core::script::TriggerExpr as T;
+    let limits = &mut catalog.celestial_rules.reform_hook_limits;
+    if root.non_object || root.op != Operator::Equal {
+        limits.push(T::Unsupported);
+        return;
+    }
+    for branch in &root.fields {
+        if branch.key != "if"
+            || branch.op != Operator::Equal
+            || branch.non_object
+            || branch.named("limit").count() != 1
+        {
+            limits.push(T::Unsupported);
+            continue;
+        }
+        let limit = branch.get("limit").unwrap();
+        if branch.fields.len() == 1 {
+            continue;
+        }
+        let expr = c.conditions(limit, &[], false);
+        limits.push(match expr {
+            T::HasCountryFlag(_) | T::Always(_) | T::HasDlc(_) if limit.op == Operator::Equal => {
+                expr
+            }
+            _ => T::Unsupported,
+        });
+    }
 }
 
 /// 复用开局工程装配已经解析的日期、地点与档位。条件仍按结算时的省份求值。

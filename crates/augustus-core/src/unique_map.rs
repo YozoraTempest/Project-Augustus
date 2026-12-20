@@ -7,25 +7,37 @@ use serde::{
 };
 use std::{collections::BTreeMap, fmt};
 
-pub(crate) struct UniqueMap<T>(pub(crate) BTreeMap<String, T>);
+pub(crate) struct UniqueMap<T, K = String>(pub(crate) BTreeMap<K, T>);
 
-impl<'de, T: Deserialize<'de>> Deserialize<'de> for UniqueMap<T> {
+impl<'de, T: Deserialize<'de>, K: Deserialize<'de> + Ord + fmt::Display> Deserialize<'de>
+    for UniqueMap<T, K>
+{
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct UniqueMapVisitor<T>(std::marker::PhantomData<T>);
+        struct UniqueMapVisitor<T, K>(std::marker::PhantomData<(T, K)>);
 
-        impl<'de, T: Deserialize<'de>> Visitor<'de> for UniqueMapVisitor<T> {
-            type Value = UniqueMap<T>;
+        impl<'de, T: Deserialize<'de>, K: Deserialize<'de> + Ord + fmt::Display> Visitor<'de>
+            for UniqueMapVisitor<T, K>
+        {
+            type Value = UniqueMap<T, K>;
 
             fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a map with unique string keys")
+                formatter.write_str("a map with unique keys")
             }
 
             fn visit_map<A: MapAccess<'de>>(self, mut access: A) -> Result<Self::Value, A::Error> {
                 let mut map = BTreeMap::new();
-                while let Some(key) = access.next_key::<String>()? {
+                while let Some(key) = access.next_key::<K>()? {
                     let value = access.next_value::<T>()?;
-                    if map.insert(key.clone(), value).is_some() {
-                        return Err(de::Error::custom(format!("duplicate map key `{key}`")));
+                    match map.entry(key) {
+                        std::collections::btree_map::Entry::Vacant(entry) => {
+                            entry.insert(value);
+                        }
+                        std::collections::btree_map::Entry::Occupied(entry) => {
+                            return Err(de::Error::custom(format!(
+                                "duplicate map key `{}`",
+                                entry.key()
+                            )));
+                        }
                     }
                 }
                 Ok(UniqueMap(map))
@@ -36,8 +48,13 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for UniqueMap<T> {
     }
 }
 
-pub(crate) fn deserialize<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+pub(crate) fn deserialize<
+    'de,
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+    K: Deserialize<'de> + Ord + fmt::Display,
+>(
     d: D,
-) -> Result<BTreeMap<String, T>, D::Error> {
+) -> Result<BTreeMap<K, T>, D::Error> {
     UniqueMap::deserialize(d).map(|m| m.0)
 }

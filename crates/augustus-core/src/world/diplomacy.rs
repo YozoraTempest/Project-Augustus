@@ -13,6 +13,15 @@ use crate::events::{EventKind, EventSink, emit};
 use crate::{DirtyDomains as D, GameDate, Money, World};
 
 mod annexation;
+mod tributaries;
+use tributaries::TributaryPlan;
+
+struct DiplomaticOrder {
+    slot: usize,
+    task: DiplomatTask,
+    quote: DiplomaticQuote,
+    tribute: Option<TributaryPlan>,
+}
 
 #[derive(Debug, Clone)]
 pub(super) struct DiplomatTravel {
@@ -29,6 +38,7 @@ impl World {
     }
 
     pub(super) fn prune_landless_tributaries(&mut self) {
+        self.prune_tributary_offers(None);
         let land = &self.owned_land;
         // Avoid cloning shared diplomacy when the ownership index changes
         // without eliminating a participant.
@@ -46,7 +56,7 @@ impl World {
                 return true;
             }
             self.change_log.country(D::DIPLOMACY, tag);
-            self.change_log.country(D::DIPLOMACY, owner);
+            self.change_log.country(D::DIPLOMACY | D::CELESTIAL, owner);
             false
         });
     }
@@ -311,6 +321,27 @@ impl World {
         Ok(())
     }
 
+    fn tributary_contact(
+        &self,
+        actor: &str,
+        target: &str,
+        action: DiplomaticAction,
+    ) -> Result<(), DiplomacyError> {
+        if matches!(
+            action,
+            DiplomaticAction::OfferTributary | DiplomaticAction::AskForTributary
+        ) {
+            let sight = self.visibility_for(Some(actor));
+            if !self
+                .owned_land_provinces(target)
+                .any(|id| sight.get(id as usize).is_some_and(|v| *v > 0))
+            {
+                return Err(DiplomacyError::TributaryUnavailable);
+            }
+        }
+        Ok(())
+    }
+
     pub fn quote_diplomatic_action(
         &self,
         actor: &str,
@@ -318,8 +349,33 @@ impl World {
         action: DiplomaticAction,
         date: GameDate,
     ) -> DiplomaticQuote {
-        match self.evaluate_diplomatic_action(actor, target, action, date) {
-            Ok((_, quote)) => self.apply_yesman_to_quote(quote),
+        if let Err(error) = self.tributary_contact(actor, target, action) {
+            return DiplomaticQuote {
+                allowed: false,
+                accepted: false,
+                score: 0,
+                reasons: vec![],
+                error_code: Some(error.error_code()),
+            };
+        }
+        self.quote_diplomatic_action_with_seats(actor, target, action, date, None)
+    }
+
+    pub(crate) fn quote_diplomatic_action_with_seats(
+        &self,
+        actor: &str,
+        target: &str,
+        action: DiplomaticAction,
+        date: GameDate,
+        humans: Option<&[&str]>,
+    ) -> DiplomaticQuote {
+        match self.evaluate_diplomatic_action(actor, target, action, date, humans) {
+            Ok(DiplomaticOrder {
+                quote,
+                tribute: Some(TributaryPlan::Pending(_)),
+                ..
+            }) => quote,
+            Ok(DiplomaticOrder { quote, .. }) => self.apply_yesman_to_quote(quote),
             Err(error) => DiplomaticQuote {
                 allowed: false,
                 accepted: false,
@@ -336,7 +392,8 @@ impl World {
         target: &str,
         action: DiplomaticAction,
         date: GameDate,
-    ) -> Result<((usize, DiplomatTask), DiplomaticQuote), DiplomacyError> {
+        humans: Option<&[&str]>,
+    ) -> Result<DiplomaticOrder, DiplomacyError> {
         use DiplomacyError as E;
         use DiplomaticAction as A;
         if actor == crate::REBEL_TAG || target == crate::REBEL_TAG {
@@ -347,6 +404,12 @@ impl World {
         if actor == target {
             return Err(E::SameCountry);
         }
+        let tribute = match action {
+            A::OfferTributary | A::AskForTributary | A::BreakTributary => {
+                Some(self.plan_tributary(actor, target, action, date, humans)?)
+            }
+            _ => None,
+        };
         let allied = self.diplomacy.allied(actor, target);
         let access = self.diplomacy.has_military_access(actor, target);
         let actor_subject = self.diplomacy.subject(actor).is_some();
@@ -392,6 +455,12 @@ impl World {
             A::RequestMilitaryAccess if access => return Err(E::AlreadyHasAccess),
             A::CancelMilitaryAccess if !access => return Err(E::NoAccess),
             A::SendImproveRelations if improving.is_some() => return Err(E::AlreadyImproving),
+            A::DemandVassalization
+                if self.diplomacy.tributary_overlord(target).is_some()
+                    || self.direct_tributaries(target).next().is_some() =>
+            {
+                return Err(E::SubjectRestricted);
+            }
             A::DemandVassalization if actor_subject => return Err(E::SubjectRestricted),
             A::DemandVassalization if target_subject.is_some() => return Err(E::AlreadySubject),
             A::ReleaseSubject | A::SendImproveRelations
@@ -431,6 +500,20 @@ impl World {
                     .ok_or(E::ReturnDateOutOfRange)?,
             },
         };
+        if matches!(tribute, Some(TributaryPlan::Pending(_))) {
+            return Ok(DiplomaticOrder {
+                slot,
+                task,
+                quote: DiplomaticQuote {
+                    allowed: true,
+                    accepted: false,
+                    score: 0,
+                    reasons: vec![],
+                    error_code: None,
+                },
+                tribute,
+            });
+        }
         use AcceptanceFactor as F;
         let mut reasons = Vec::new();
         let mut add = |factor, score| reasons.push(AcceptanceReason { factor, score });
@@ -479,6 +562,13 @@ impl World {
                 );
                 add(F::AtWar, if at_war { -1_000 } else { 0 });
             }
+            A::OfferTributary | A::AskForTributary => {
+                let Some(TributaryPlan::Immediate { base }) = &tribute else {
+                    unreachable!()
+                };
+                add(F::Base, *base);
+                add(F::Opinion, opinion / 2_000);
+            }
             A::DemandVassalization => {
                 add(F::Base, -60);
                 add(F::Opinion, opinion / 2_000);
@@ -507,16 +597,18 @@ impl World {
         }
         let score = reasons.iter().map(|reason| reason.score).sum();
         let accepted = score > 0;
-        Ok((
-            (slot, task),
-            DiplomaticQuote {
+        Ok(DiplomaticOrder {
+            slot,
+            task,
+            quote: DiplomaticQuote {
                 allowed: true,
                 accepted,
                 score,
                 reasons,
                 error_code: (!accepted).then_some(E::Refused.error_code()),
             },
-        ))
+            tribute,
+        })
     }
 
     pub(crate) fn apply_diplomatic_action(
@@ -525,13 +617,31 @@ impl World {
         target: String,
         action: DiplomaticAction,
         date: GameDate,
+        sink: Option<&mut EventSink>,
+    ) -> Result<(), DiplomacyError> {
+        self.apply_diplomatic_action_with_seats(actor, target, action, date, sink, None)
+    }
+
+    pub(crate) fn apply_diplomatic_action_with_seats(
+        &mut self,
+        actor: String,
+        target: String,
+        action: DiplomaticAction,
+        date: GameDate,
         mut sink: Option<&mut EventSink>,
+        humans: Option<&[&str]>,
     ) -> Result<(), DiplomacyError> {
         use DiplomaticAction as A;
-        let ((slot, task), quote) =
-            self.evaluate_diplomatic_action(&actor, &target, action, date)?;
-        let quote = self.apply_yesman_to_quote(quote);
-        if !quote.accepted {
+        self.tributary_contact(&actor, &target, action)?;
+        let DiplomaticOrder {
+            slot,
+            task,
+            quote,
+            tribute,
+        } = self.evaluate_diplomatic_action(&actor, &target, action, date, humans)?;
+        if !matches!(tribute, Some(TributaryPlan::Pending(_)))
+            && !self.apply_yesman_to_quote(quote).accepted
+        {
             return Err(DiplomacyError::Refused);
         }
         self.diplomacy
@@ -541,6 +651,17 @@ impl World {
             .assign(slot, task);
         self.change_log.country(D::DIPLOMACY, &actor);
         let domains = match action {
+            A::BreakTributary | A::OfferTributary | A::AskForTributary => {
+                self.commit_tributary(
+                    &actor,
+                    &target,
+                    action,
+                    date,
+                    tribute.expect("validated tributary action"),
+                    sink,
+                );
+                D::DIPLOMACY
+            }
             A::StartAnnexation => {
                 let total_dip_milli = self.annexation_total_dip_milli(&actor, &target);
                 self.diplomacy.annexations.insert(
@@ -755,6 +876,7 @@ impl World {
         date: GameDate,
         mut sink: Option<&mut EventSink>,
     ) {
+        self.prune_tributary_offers(Some(date));
         self.diplomacy.insult_cbs.retain(|(actor, target), until| {
             if *until <= date {
                 self.change_log.country(D::DIPLOMACY, actor);
@@ -854,7 +976,7 @@ impl World {
         date: GameDate,
         mut sink: Option<&mut EventSink>,
     ) {
-        self.tick_independence_goals();
+        self.tick_capital_goals();
         if date.month() == 1 {
             self.diplomacy
                 .opinions

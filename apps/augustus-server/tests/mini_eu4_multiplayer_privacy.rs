@@ -535,6 +535,10 @@ fn room_query(
 const EDUCATION: &str = "fund_new_centers_of_education_decree";
 
 fn celestial_opening() -> OpeningWorld {
+    celestial_with(&[])
+}
+
+fn celestial_with(extra: &[(&str, &str)]) -> OpeningWorld {
     use augustus_eu4::content::{ContentLayer, LayerKind, MountSource};
     let overlay = tempfile::tempdir().unwrap();
     for (file, text) in [
@@ -554,6 +558,9 @@ fn celestial_opening() -> OpeningWorld {
             "common/government_reforms/tiers.txt",
             "throne = { basic_reform = yes monarchy = yes } court = { has_meritocracy = yes }",
         ),
+        ("common/advisortypes/court.txt", "clerk = { monarch_power = ADM }"),
+        ("common/static_modifiers/zz_court.txt", "base_values = { advisor_pool = 1 }"),
+        ("common/defines/advisors.lua","NDefines.NEconomy.ADVISOR_COST = 0.1"),
         (
             "common/defines/mandate.lua",
             "NDefines.NDiplomacy.CELESTIAL_EMPIRE_DEFAULT_INFLUENCE = 57
@@ -567,7 +574,7 @@ fn celestial_opening() -> OpeningWorld {
              human_partner = { potential = { FRA = { ai = no } } }
              ai_partner = { potential = { FRA = { ai = yes } } }",
         ),
-    ] {
+    ].into_iter().chain(extra.iter().copied()) {
         let path = overlay.path().join(file);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
@@ -627,10 +634,104 @@ fn remote_emperor_receives_quotes_without_hidden_tributary_income() {
 }
 
 #[test]
+fn advisor_hiring_requires_the_controlling_country_seat_even_while_paused() {
+    use augustus_core::lockstep::Proposal;
+    let opening = celestial_opening();
+    let date = opening.start_date();
+    let mut w = opening.state().clone();
+    for country in ["ENG", "FRA"] {
+        w.take_loan(country, date).unwrap();
+    }
+    let (mut room, client, peer, _) = resumable_world(&opening, &w, date);
+    room.start().unwrap();
+    let Message::Launch {
+        generation,
+        sequence,
+    } = receive(&mut room, &client)
+    else {
+        panic!("missing launch")
+    };
+    let seat = room.lobby.state.members[&peer].seat.unwrap();
+    let read = |r: &mut AuthorityRoom, id| {
+        let QueryResponse::Advisors(rows) = room_query(r, &client, id, QueryRequest::Advisors)
+        else {
+            panic!("missing advisor view")
+        };
+        assert_eq!(rows.len(), 1);
+        rows.into_iter().next().unwrap()
+    };
+    let own = read(&mut room, 1);
+    assert_eq!(own.country, "ENG");
+    assert!(own.can_hire && own.hiring > Money::ZERO);
+    let Some(QueryResponse::Advisors(host)) = room.query_local(&QueryRequest::Advisors) else {
+        panic!("missing host view")
+    };
+    let foreign = host.into_iter().next().unwrap();
+    assert!(foreign.can_hire && foreign.country == "FRA");
+    let submit = |expected: augustus_core::AdvisorQuote| {
+        client
+            .send(Message::SubmitCommand(Proposal {
+                generation,
+                sequence: sequence + 1,
+                seat,
+                command: Command::HireAdvisor {
+                    country: expected.country.clone(),
+                    expected,
+                },
+            }))
+            .unwrap();
+    };
+    let cash = |r: &AuthorityRoom, tag: &str| r.world().country(tag).unwrap().finances.treasury();
+    submit(foreign);
+    assert_eq!(read(&mut room, 2), own);
+    assert_eq!(
+        cash(&room, "FRA"),
+        w.country("FRA").unwrap().finances.treasury()
+    );
+    let initial = cash(&room, "ENG");
+    room.local(Message::Control(Control::TakeOver(peer)))
+        .unwrap();
+    submit(own.clone());
+    assert_eq!(
+        room_query(&mut room, &client, 3, QueryRequest::Advisors),
+        QueryResponse::Error(QueryError::NoCountry)
+    );
+    assert_eq!(cash(&room, "ENG"), initial);
+    room.local(Message::Control(Control::Return(peer))).unwrap();
+    assert_eq!(read(&mut room, 4), own);
+    submit(own.clone());
+    let active = read(&mut room, 5);
+    assert!(active.employed);
+    assert_eq!(cash(&room, "ENG"), initial - own.hiring);
+    submit(own.clone());
+    assert_eq!(read(&mut room, 6), active);
+    assert_eq!(cash(&room, "ENG"), initial - own.hiring);
+    client
+        .send(Message::SubmitCommand(Proposal {
+            generation,
+            sequence: sequence + 2,
+            seat,
+            command: Command::DismissAdvisor {
+                country: "ENG".into(),
+                expected: active,
+            },
+        }))
+        .unwrap();
+    let replacement = read(&mut room, 7);
+    assert!(!replacement.employed);
+    assert_ne!(replacement.id, own.id);
+    assert_eq!(cash(&room, "ENG"), initial - own.hiring);
+}
+
+#[test]
 fn paused_ai_takeover_withdraws_decree_quotes_until_control_returns() {
     let id = EDUCATION;
     let opening = celestial_opening();
-    let (mut room, client, peer) = room_for(&opening);
+    let world = opening
+        .state()
+        .clone()
+        .with_visibility_map([], [("ENG".into(), vec![1, 2, 3])].into());
+    let (mut room, client, peer, _) = resumable_world(&opening, &world, opening.start_date());
     room.start().unwrap();
     let Message::Launch {
         generation,
@@ -639,6 +740,46 @@ fn paused_ai_takeover_withdraws_decree_quotes_until_control_returns() {
     else {
         panic!("missing launch");
     };
+    assert!(matches!(
+        room_query(&mut room, &client, 101, QueryRequest::Advisors),
+        QueryResponse::Advisors(_)
+    ));
+    let check_tributary = |room: &mut AuthorityRoom, request, controlled| {
+        let inbox = room_query(room, &client, request, QueryRequest::TributaryInbox);
+        let actions = room_query(
+            room,
+            &client,
+            request + 1,
+            QueryRequest::MacroDiplomacy {
+                action: augustus_core::DiplomaticAction::OfferTributary,
+            },
+        );
+        if controlled {
+            assert!(matches!(inbox, QueryResponse::TributaryInbox(_)));
+            assert!(matches!(actions, QueryResponse::MacroDiplomacy(_)));
+        } else {
+            assert_eq!(inbox, QueryResponse::Error(QueryError::NoCountry));
+            assert_eq!(actions, QueryResponse::Error(QueryError::UnavailableTarget));
+        }
+        let QueryResponse::DiplomacyTarget(view) = room_query(
+            room,
+            &client,
+            request + 2,
+            QueryRequest::DiplomacyTarget {
+                target: "FRA".into(),
+            },
+        ) else {
+            panic!("known target")
+        };
+        assert_eq!(view.tributary_trust_delta, controlled.then_some(0));
+        assert_eq!(
+            view.actions
+                .iter()
+                .any(|q| q.action == augustus_core::DiplomaticAction::OfferTributary),
+            controlled
+        );
+    };
+    check_tributary(&mut room, 110, true);
     let before = room_query(&mut room, &client, 1, QueryRequest::Celestial);
     let QueryResponse::Celestial(view) = &before else {
         panic!("missing controlled view")
@@ -674,6 +815,11 @@ fn paused_ai_takeover_withdraws_decree_quotes_until_control_returns() {
     client
         .send(Message::SubmitCommand(proposal.clone()))
         .unwrap();
+    check_tributary(&mut room, 120, false);
+    assert_eq!(
+        room_query(&mut room, &client, 102, QueryRequest::Advisors),
+        QueryResponse::Error(QueryError::NoCountry)
+    );
     assert_eq!(
         room_query(&mut room, &client, 3, QueryRequest::Celestial),
         QueryResponse::Error(QueryError::NoCountry)
@@ -684,6 +830,11 @@ fn paused_ai_takeover_withdraws_decree_quotes_until_control_returns() {
     );
     room.local(Message::Control(Control::Return(peer))).unwrap();
     assert_eq!(room.simulation().clock().date(), opening.start_date());
+    check_tributary(&mut room, 130, true);
+    assert!(matches!(
+        room_query(&mut room, &client, 103, QueryRequest::Advisors),
+        QueryResponse::Advisors(_)
+    ));
     assert_eq!(
         room_query(&mut room, &client, 5, QueryRequest::Celestial),
         before
@@ -2805,6 +2956,7 @@ fn hre_and_papacy_sync_deltas_roundtrip_and_coalesce_within_two_list_bits() {
         bankrupt_until: BTreeMap::new(),
         own: None,
         budget: None,
+        monthly_power: None,
         tables: Default::default(),
         lists: ListPatch {
             hre_state: Some(hre_state.clone()),
@@ -3552,6 +3704,7 @@ fn government_public_and_private_fields_follow_seat_visibility() {
             ..Default::default()
         }),
         budget: None,
+        monthly_power: None,
         tables: Default::default(),
         lists: augustus_core::sync::ListPatch {
             own_government_history: Some(None),
@@ -4516,11 +4669,14 @@ fn legacy_protocol_versions_are_rejected_by_room_handshake() {
             .unwrap();
         receive(&mut room, &client)
     };
+    let mut old_payload = json!(Versions::default());
+    old_payload["protocol"] = (old_payload["protocol"].as_u64().unwrap() - 1).into();
     let mut previous = json!(Versions::default());
     for field in ["protocol", "rules", "schema"] {
         previous[field] = (previous[field].as_u64().unwrap() - 1).into();
     }
     for old in [
+        old_payload.to_string().as_str(),
         previous.to_string().as_str(),
         r#"{"transport":4,"protocol":12,"rules":11,"rng":1,"schema":12}"#,
         r#"{"transport":4,"protocol":13,"rules":12,"rng":1,"schema":12}"#,
@@ -4565,10 +4721,12 @@ fn legacy_protocol_versions_are_rejected_by_room_handshake() {
             .unwrap();
         receive(&mut room, &client)
     };
-    let Message::Reject(reject) = resume(serde_json::from_value(previous).unwrap()) else {
-        panic!("old client resumed")
-    };
-    assert_eq!(reject.code, "version_mismatch");
+    for old in [old_payload, previous] {
+        let Message::Reject(reject) = resume(serde_json::from_value(old).unwrap()) else {
+            panic!("old client resumed")
+        };
+        assert_eq!(reject.code, "version_mismatch");
+    }
     assert!(matches!(resume(Versions::default()), Message::Resumed {peer:id,..} if id == peer));
 }
 
@@ -7920,4 +8078,773 @@ fn policy_dynamic_colonial_nation_never_copies_overlord_private_state_same_frame
         codec::decode_delta(&dict, &codec::encode_delta(&dict, &observer_none).unwrap()).unwrap();
     assert!(observer_none.events.is_empty());
     assert!(observer_none.own.is_none());
+}
+
+fn mandate_opening(occupied: bool) -> OpeningWorld {
+    let mut extra = vec![
+        ("history/countries/FRA - Fen.txt", "capital = 2 technology_group = belt government = monarchy add_government_reform = court"),
+        ("history/diplomacy/celestial_empire.txt", "1444.1.1 = { celestial_emperor = FRA }"),
+        ("common/static_modifiers/envoys.txt", "base_values = { diplomats = 3 }"),
+        ("common/defines/contest.lua", "NDefines.NDiplomacy.PEACE_COST_TAKE_MANDATE = 1
+            NDefines.NDiplomacy.PO_TAKE_MANDATE_PRESTIGE = 3
+            NDefines.NDiplomacy.PO_TAKE_MANDATE_AE = 0"),
+        ("common/cb_types/contest.txt", "cb_take_mandate = { valid_for_subject = no war_goal = throne
+            prerequisites_self = { always = yes } prerequisites = { always = yes } }"),
+        ("common/wargoal_types/contest.txt", "throne = { type = take_capital attacker = {
+            peace_options = { po_take_mandate } peace_cost_factor = 1 prestige_factor = 1 badboy_factor = 1 } }"),
+        ("common/on_actions/contest.txt", "on_mandate_of_heaven_lost = { add_stability = -1 }
+            on_mandate_of_heaven_gained = { set_mandate = 64 set_meritocracy = 73 }"),
+    ];
+    if occupied {
+        extra.push(("history/provinces/2 - Lark.txt", "owner = FRA controller = ENG add_core = FRA base_tax = 8 base_production = 6 base_manpower = 5 trade_goods = reed"));
+    }
+    celestial_with(&extra)
+}
+
+fn contest(opening: &OpeningWorld) -> World {
+    let date = opening.start_date();
+    opening.state().clone().with_opening_wars(
+        vec![augustus_core::OpeningWarSpec {
+            started_on: date,
+            casus_belli: augustus_core::CasusBelli::TakeMandate { reign: 0 },
+            attackers: vec![("ENG".into(), date)],
+            defenders: vec![("FRA".into(), date)],
+        }],
+        vec![],
+    )
+}
+
+fn contest_save(opening: &OpeningWorld, world: &World, sim: &Simulation) -> Value {
+    let envelope = augustus_core::SaveEnvelope {
+        schema_version: augustus_core::SAVE_SCHEMA_VERSION,
+        module_id: "eu4".into(),
+        content_root: "mini".into(),
+        debug_tainted: false,
+        opening_date: opening.start_date(),
+        game: SavedGame::capture(world, sim, "ENG"),
+    };
+    serde_json::from_slice(&augustus_core::SaveCodec::encode_json(&envelope).unwrap()).unwrap()
+}
+
+#[test]
+fn mandate_war_save_rejects_future_and_legacy_claims_but_allows_expired_white_peace() {
+    use augustus_core::{CELESTIAL_SCHEMA_VERSION, CasusBelli, SaveCodec};
+    let opening = mandate_opening(true);
+    let date = opening.start_date();
+    let world = contest(&opening);
+    let war_id = world.war_between("ENG", "FRA").unwrap().id();
+    let id = war_id.to_string();
+    let current = contest_save(&opening, &world, &Simulation::new(date));
+    let decode = |v: &Value| SaveCodec::decode_json(&serde_json::to_vec(v).unwrap());
+    let mut restored = decode(&current)
+        .unwrap()
+        .game
+        .restore(opening.state())
+        .unwrap();
+    assert_eq!(
+        restored.world.war(war_id).unwrap().casus_belli(),
+        CasusBelli::TakeMandate { reign: 0 }
+    );
+    // 保持同一占领和战分，先证明此战在当前任期确实能成交。
+    let claim = Command::DemandMandate {
+        war_id,
+        proposer: "ENG".into(),
+        target: "FRA".into(),
+    };
+    restored.world.execute(claim.clone(), date).unwrap();
+    assert_eq!(restored.world.celestial_emperor(), Some("ENG"));
+
+    let mut missing = current.clone();
+    missing["game"]["wars"]["active"][&id]
+        .as_object_mut()
+        .unwrap()
+        .remove("casus_belli")
+        .unwrap();
+    assert!(decode(&missing).is_err());
+    let mut missing_reign = current.clone();
+    missing_reign["game"]["wars"]["active"][&id]["casus_belli"]["take_mandate"] = json!({});
+    assert!(decode(&missing_reign).is_err());
+    let mut wrong_holder = current.clone();
+    wrong_holder["game"]["celestial"]["seat"]["Held"]["holder"] = json!("ENG");
+    assert!(
+        decode(&wrong_holder)
+            .unwrap()
+            .game
+            .restore(opening.state())
+            .is_err()
+    );
+    let mut future = current.clone();
+    future["game"]["wars"]["active"][&id]["casus_belli"] =
+        json!(CasusBelli::TakeMandate { reign: 1 });
+    assert!(
+        decode(&future)
+            .unwrap()
+            .game
+            .restore(opening.state())
+            .is_err()
+    );
+
+    let mut old = current.clone();
+    old["schema_version"] = json!(CELESTIAL_SCHEMA_VERSION);
+    for key in ["land_conditions", "corruption", "advisors"] {
+        old["game"].as_object_mut().unwrap().remove(key).unwrap();
+    }
+    for key in ["reign", "passed_reforms"] {
+        old["game"]["celestial"]
+            .as_object_mut()
+            .unwrap()
+            .remove(key)
+            .unwrap();
+    }
+    old["game"]["diplomacy"]
+        .as_object_mut()
+        .unwrap()
+        .remove("last_tributary_offer")
+        .unwrap();
+    let mut ordinary = old.clone();
+    ordinary["game"]["wars"]["active"][&id]["casus_belli"] = json!(CasusBelli::NoCb);
+    let original = decode(&ordinary)
+        .unwrap()
+        .game
+        .restore(opening.state())
+        .unwrap();
+    assert_eq!(original.world.celestial().reign, 0);
+    assert_eq!(
+        original.world.war(war_id).unwrap().casus_belli(),
+        CasusBelli::NoCb
+    );
+    assert!(decode(&old).is_err());
+
+    // 原帝复位后，上一任期的战争仍允许普通和谈。
+    let mut expired = current;
+    expired["game"]["celestial"]["reign"] = json!(2);
+    let mut loaded = decode(&expired)
+        .unwrap()
+        .game
+        .restore(opening.state())
+        .unwrap()
+        .world;
+    assert_eq!(
+        loaded.execute(claim, date),
+        Err(augustus_core::CommandError::Peace(
+            augustus_core::PeaceError::InvalidMandate
+        ))
+    );
+    loaded
+        .execute(
+            Command::NegotiatePeace {
+                war_id,
+                proposer: "ENG".into(),
+                target: "FRA".into(),
+                offer: false,
+                provinces: vec![],
+                ducats_loans: 0,
+                annul_alliances: vec![],
+                return_cores: vec![],
+            },
+            date,
+        )
+        .unwrap();
+    assert!(!loaded.at_war("ENG", "FRA"));
+    assert_eq!(loaded.celestial_emperor(), Some("FRA"));
+}
+
+#[test]
+fn mandate_transfer_after_settlement_reloads_without_previous_land_and_rebuilds_next_month() {
+    use augustus_core::{CelestialSeat, SaveCodec};
+    let game = mandate_opening(true);
+    let mut world = contest(&game);
+    let mut sim = Simulation::new(game.start_date());
+    let restore = |world: &World, sim: &Simulation| {
+        let saved = contest_save(&game, world, sim);
+        SaveCodec::decode_json(&serde_json::to_vec(&saved).unwrap())
+            .unwrap()
+            .game
+            .restore(game.state())
+            .unwrap()
+    };
+    let last = |world: &World| {
+        let CelestialSeat::Held { mandate, .. } = &world.celestial().seat else {
+            panic!("no holder")
+        };
+        mandate.last_month.clone()
+    };
+    let sees_last = |world: &World, date, tag: &str, hidden: &str| {
+        let mut vis = vec![2; 7];
+        for province in world.owned_land_provinces(hidden) {
+            vis[province as usize] = 0;
+        }
+        let QueryResponse::Celestial(view) = world.execute_query(
+            &SeatSyncTarget::Country(tag.into()),
+            &vis,
+            LedgerPolicy::Standard,
+            date,
+            &QueryRequest::Celestial,
+        ) else {
+            panic!("missing court")
+        };
+        view.private
+            .as_ref()
+            .unwrap()
+            .mandate_income
+            .as_ref()
+            .unwrap()
+            .last
+            .is_some()
+    };
+    sim.advance_days(&mut world, 20, None);
+    let date = sim.clock().date();
+    assert_eq!(last(&world).unwrap().date, date);
+    assert!(sees_last(&world, date, "FRA", "ENG"));
+    let before = restore(&world, &sim);
+    assert_eq!(before.world.celestial(), world.celestial());
+    let war_id = world.war_between("ENG", "FRA").unwrap().id();
+    world
+        .execute(
+            Command::DemandMandate {
+                war_id,
+                proposer: "ENG".into(),
+                target: "FRA".into(),
+            },
+            date,
+        )
+        .unwrap();
+    assert_eq!(world.celestial_emperor(), Some("ENG"));
+    assert_eq!(world.celestial().reign, 1);
+    assert!(last(&world).is_none());
+    let mut after = restore(&world, &sim);
+    assert_eq!(after.world.celestial(), world.celestial());
+    assert!(!sees_last(&after.world, date, "ENG", "FRA"));
+    let balance = world.mandate().unwrap();
+    sim.advance_days(&mut world, 31, None);
+    after.simulation.advance_days(&mut after.world, 31, None);
+    let next = sim.clock().date();
+    let statement = last(&after.world).unwrap();
+    assert_eq!(statement.date, next);
+    assert_eq!(statement.opening, balance);
+    assert_eq!(world.celestial(), after.world.celestial());
+    let reloaded = restore(&after.world, &after.simulation);
+    assert!(sees_last(&reloaded.world, next, "ENG", "FRA"));
+}
+
+fn attach_mandate_observer(room: &mut AuthorityRoom, player: &V4Link) -> V4Link {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let watcher = V4Link::new(
+        TcpStream::connect(listener.local_addr().unwrap()).unwrap(),
+        false,
+    )
+    .unwrap();
+    room.attach(V4Link::new(listener.accept().unwrap().0, true).unwrap());
+    let scenario = room.lobby.state.scenario.clone();
+    watcher
+        .send(Message::Hello(Hello {
+            versions: Default::default(),
+            nickname: "Watcher".into(),
+            role: Role::Observer,
+            password: None,
+            admin_password: None,
+            content: scenario.content.clone(),
+        }))
+        .unwrap();
+    assert!(matches!(receive(room, &watcher), Message::Welcome { .. }));
+    for action in [
+        None,
+        Some(Action::Loaded {
+            scenario_rev: scenario.scenario_rev,
+            content: scenario.content,
+        }),
+        Some(Action::Ready(true)),
+    ] {
+        if let Some(action) = action {
+            watcher
+                .send(Message::LobbyAction {
+                    rev: room.lobby.state.rev,
+                    action,
+                })
+                .unwrap();
+        }
+        assert!(matches!(receive(room, &watcher), Message::LobbyState(_)));
+        assert!(matches!(receive(room, player), Message::LobbyState(_)));
+    }
+    watcher
+}
+
+#[test]
+fn mandate_declaration_and_treaty_require_control_even_when_paused_or_focused() {
+    use augustus_core::{CasusBelli, lockstep::Proposal, query::OwnedPeaceTerms};
+    let opening = mandate_opening(false);
+    let date = opening.start_date();
+    let world = opening
+        .state()
+        .clone()
+        .with_visibility_map([], [("ENG".into(), vec![1, 2, 3])].into());
+    let declare = |reign, call_allies| QueryRequest::MandateDeclaration {
+        target: "FRA".into(),
+        reign,
+        call_allies,
+    };
+    let seat = SeatSyncTarget::Country("ENG".into());
+    let read = |vis: &[u8]| {
+        world.execute_query(
+            &seat,
+            vis,
+            LedgerPolicy::Standard,
+            date,
+            &declare(None, vec![]),
+        )
+    };
+    assert!(matches!(
+        read(&[]),
+        QueryResponse::Error(QueryError::UnavailableTarget)
+    ));
+    assert!(matches!(
+        read(&[0, 0, 1]),
+        QueryResponse::MandateDeclaration(_)
+    ));
+    let vis = [0, 2, 2, 2, 2, 2, 2];
+    let (base, _) = world.extract_seat_baseline(
+        seat.clone(),
+        &vis,
+        SeatFrame {
+            date,
+            humans: &["ENG", "FRA"],
+            events: &[],
+        },
+    );
+    let mut shadow = world.clone();
+    shadow.apply_authoritative_baseline(&world, &base).unwrap();
+    assert!(matches!(
+        shadow.execute_query(
+            &seat,
+            &vis,
+            LedgerPolicy::Standard,
+            date,
+            &declare(None, vec![])
+        ),
+        QueryResponse::Error(_)
+    ));
+    let (mut room, player, peer, _) = resumable_world(&opening, &world, date);
+    let watcher = attach_mandate_observer(&mut room, &player);
+    room.start().unwrap();
+    let Message::Launch {
+        generation,
+        sequence,
+    } = receive(&mut room, &player)
+    else {
+        panic!("missing launch")
+    };
+    let mut request = 0;
+    let mut ask = |room: &mut AuthorityRoom, link: &V4Link, req| {
+        request += 1;
+        room_query(room, link, request, req)
+    };
+    let mut guarded = |room: &mut AuthorityRoom, req: QueryRequest| {
+        let positive = ask(room, &player, req.clone());
+        for focus in [Some("ENG".to_owned()), Some("FRA".to_owned()), None] {
+            watcher
+                .send(Message::Control(Control::ObserveCountry(focus)))
+                .unwrap();
+            assert_eq!(
+                ask(room, &watcher, req.clone()),
+                QueryResponse::Error(QueryError::NoCountry)
+            );
+        }
+        room.local(Message::Control(Control::TakeOver(peer)))
+            .unwrap();
+        assert_eq!(
+            ask(room, &player, req.clone()),
+            QueryResponse::Error(QueryError::NoCountry)
+        );
+        room.local(Message::Control(Control::Return(peer))).unwrap();
+        assert_eq!(ask(room, &player, req), positive);
+        assert_eq!(room.simulation().clock().date(), date);
+        positive
+    };
+    let QueryResponse::MandateDeclaration(q) = guarded(&mut room, declare(None, vec![])) else {
+        panic!("missing declaration")
+    };
+    assert_eq!(q.attacker, "ENG");
+    assert_eq!(q.target, "FRA");
+    assert_eq!(q.reign, world.celestial().reign);
+    assert!(q.call_allies.is_empty());
+    assert_eq!(
+        room_query(&mut room, &player, 99, declare(Some(q.reign), vec![])),
+        QueryResponse::MandateDeclaration(q.clone())
+    );
+    let cb = CasusBelli::TakeMandate { reign: q.reign };
+    assert_eq!(
+        world
+            .quote_declaration(&q.attacker, &q.target, Some(cb), &q.call_allies, date)
+            .unwrap()
+            .cost,
+        q.cost
+    );
+    for bad in [
+        declare(Some(q.reign + 1), vec![]),
+        declare(Some(q.reign), vec!["FRA".into()]),
+    ] {
+        assert!(matches!(
+            room_query(&mut room, &player, 100, bad),
+            QueryResponse::Error(_)
+        ));
+    }
+    let order = |cb, call_allies, expected| Command::DeclareWarQuoted {
+        attacker: q.attacker.clone(),
+        defender: q.target.clone(),
+        cb,
+        call_allies,
+        expected,
+    };
+    let mut stale_cost = q.cost;
+    stale_cost.breaks_truce = !stale_cost.breaks_truce;
+    let mut check = world.clone();
+    for bad in [
+        order(cb, vec![], stale_cost),
+        order(
+            CasusBelli::TakeMandate { reign: q.reign + 1 },
+            vec![],
+            q.cost,
+        ),
+        order(cb, vec!["FRA".into()], q.cost),
+    ] {
+        assert!(check.execute(bad, date).is_err());
+        assert!(!check.at_war("ENG", "FRA"));
+    }
+    player
+        .send(Message::SubmitCommand(Proposal {
+            generation,
+            sequence: sequence + 1,
+            seat: room.lobby.state.members[&peer].seat.unwrap(),
+            command: order(cb, q.call_allies.clone(), q.cost),
+        }))
+        .unwrap();
+    assert!(matches!(
+        room_query(&mut room, &player, 101, declare(Some(q.reign), vec![])),
+        QueryResponse::Error(_)
+    ));
+    let war = room.world().war_between("ENG", "FRA").unwrap();
+    assert_eq!(war.casus_belli(), cb);
+    let id = war.id();
+    let peace = |war_id| QueryRequest::PeaceQuote {
+        war_id,
+        target: "FRA".into(),
+        terms: OwnedPeaceTerms {
+            take_mandate: true,
+            ..Default::default()
+        },
+    };
+    for wrong in [0, id + 1] {
+        assert!(matches!(
+            room_query(&mut room, &player, 102, peace(wrong)),
+            QueryResponse::Error(_)
+        ));
+    }
+    let QueryResponse::PeaceQuote(quote) = guarded(&mut room, peace(id)) else {
+        panic!("missing peace terms")
+    };
+    assert_eq!(quote.war_id, id);
+    assert_eq!(quote.target, "FRA");
+    assert!(!quote.quote.white_peace);
+}
+
+#[test]
+fn tcp_resume_restores_private_court_and_inbox_only_to_the_controlling_seat() {
+    use augustus_core::lockstep::Proposal;
+    use augustus_net::{
+        lobby::Status,
+        v4::{ShadowClient, client::Poll, wire::CommandResult},
+    };
+
+    fn connect(room: &mut AuthorityRoom, world: &World) -> ShadowClient {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        room.attach(V4Link::new(listener.accept().unwrap().0, true).unwrap());
+        ShadowClient::new(world.clone(), V4Link::new(stream, false).unwrap()).unwrap()
+    }
+
+    #[track_caller]
+    fn wait(
+        room: &mut AuthorityRoom,
+        client: &mut ShadowClient,
+        mut done: impl FnMut(&AuthorityRoom, &ShadowClient, &Poll) -> bool,
+    ) -> Poll {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            room.poll().unwrap();
+            let update = client.poll().unwrap();
+            assert!(!update.disconnected && update.rejected.is_empty());
+            if done(room, client, &update) {
+                return update;
+            }
+            assert!(Instant::now() < deadline, "missing TCP update");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn query(
+        room: &mut AuthorityRoom,
+        client: &mut ShadowClient,
+        id: u64,
+        request: QueryRequest,
+    ) -> QueryResponse {
+        client
+            .send_query(id, serde_json::to_vec(&request).unwrap())
+            .unwrap();
+        let update = wait(room, client, |_, _, p| !p.query_replies.is_empty());
+        let reply = update.query_replies.into_iter().next().unwrap();
+        assert_eq!(reply.request_id, id);
+        assert_eq!(reply.world_revision, room.tick());
+        serde_json::from_slice(&reply.payload).unwrap()
+    }
+
+    fn denied(room: &mut AuthorityRoom, client: &mut ShadowClient, id: u64) {
+        assert_eq!(client.monthly_power, None);
+        for (i, request) in [
+            (id, QueryRequest::Advisors),
+            (id + 1, QueryRequest::TributaryInbox),
+        ] {
+            assert_eq!(
+                query(room, client, i, request),
+                QueryResponse::Error(QueryError::NoCountry)
+            );
+        }
+    }
+
+    let opening = celestial_with(&[
+        (
+            "common/static_modifiers/zz_court.txt",
+            "base_values = { advisor_pool = 1 diplomats = 2 }",
+        ),
+        (
+            "common/defines/tribute.lua",
+            "NDefines.NDiplomacy.DIPLOMAT_COOLDOWN_TIME = 3",
+        ),
+        (
+            "common/subject_types/special.txt",
+            "tributary_state = { can_send_tribute = yes is_voluntary = yes is_potential_overlord = { always = yes } }",
+        ),
+        (
+            "common/diplomatic_actions/court.txt",
+            "ask_for_tributary_state_action = { condition = { potential = { always = yes } allow = { always = yes } } }",
+        ),
+    ]);
+    let date = opening.start_date();
+    let mut world = opening.state().clone().with_visibility_map(
+        [],
+        [("ENG".into(), vec![1, 2, 3]), ("FRA".into(), vec![4, 5, 6])].into(),
+    );
+    world.take_loan("ENG", date).unwrap();
+    let initial = world.monthly_monarch_power("ENG").unwrap();
+    let mut first = scenario(&opening, "MINI_OPENING");
+    first.content = content_fingerprint(&world).unwrap();
+    let lobby = Lobby::new(first, Capacity::default(), "Host".into(), "Mini".into()).unwrap();
+    let mut room = AuthorityRoom::new(lobby, &world, None, Default::default()).unwrap();
+    for action in [Action::SelectCountry("FRA".into()), Action::Ready(true)] {
+        room.local(Message::LobbyAction {
+            rev: room.lobby.state.rev,
+            action,
+        })
+        .unwrap();
+    }
+    let join = |r: &mut AuthorityRoom, role: Role, name: &str| {
+        let mut c = connect(r, &world);
+        c.hello(Hello {
+            versions: Default::default(),
+            nickname: name.into(),
+            role,
+            password: None,
+            admin_password: None,
+            content: r.lobby.state.scenario.content.clone(),
+        })
+        .unwrap();
+        wait(r, &mut c, |_, _, p| p.room_changed);
+        c.loaded(world.clone()).unwrap();
+        wait(r, &mut c, |_, _, p| p.room_changed);
+        if role == Role::Human {
+            c.action(Action::SelectCountry("ENG".into())).unwrap();
+            wait(r, &mut c, |_, _, p| p.room_changed);
+        }
+        c.action(Action::Ready(true)).unwrap();
+        wait(r, &mut c, |_, _, p| p.room_changed);
+        c
+    };
+    let mut player = join(&mut room, Role::Human, "Guest");
+    let mut watcher = join(&mut room, Role::Observer, "Watcher");
+    let peer = player.peer.unwrap();
+    let seat = room.lobby.state.members[&peer].seat.unwrap();
+    room.start().unwrap();
+    let (generation, sequence) = std::iter::from_fn(|| room.pop_local())
+        .find_map(|event| {
+            if let LocalUpdate::Message(m) = event
+                && let Message::Launch {
+                    generation,
+                    sequence,
+                } = *m
+            {
+                Some((generation, sequence))
+            } else {
+                None
+            }
+        })
+        .expect("missing host launch");
+    wait(&mut room, &mut player, |_, _, p| p.baselines > 0);
+    assert_eq!(player.monthly_power, Some(initial));
+    wait(&mut room, &mut watcher, |_, _, p| p.baselines > 0);
+    watcher
+        .send_control(Control::ObserveCountry(Some("ENG".into())))
+        .unwrap();
+    wait(&mut room, &mut watcher, |_, _, p| p.baselines > 0);
+    assert!(
+        matches!(&watcher.target, Some(SeatSyncTarget::Observer {focus: Some(tag)}) if tag == "ENG")
+    );
+
+    room.local(Message::Control(Control::Pause(true))).unwrap();
+    let QueryResponse::Advisors(rows) = query(&mut room, &mut player, 1, QueryRequest::Advisors)
+    else {
+        panic!("missing quote")
+    };
+    let own = rows.into_iter().next().unwrap();
+    assert!(own.can_hire && own.country == "ENG");
+    let hire_seq = player
+        .send_command(Command::HireAdvisor {
+            country: "ENG".into(),
+            expected: own,
+        })
+        .unwrap();
+    let QueryResponse::Advisors(rows) = query(&mut room, &mut player, 2, QueryRequest::Advisors)
+    else {
+        panic!("missing staff")
+    };
+    let active = rows.into_iter().next().unwrap();
+    assert!(active.employed && active.monthly > Money::ZERO);
+    let net = room.world().monthly_monarch_power("ENG").unwrap();
+    assert_ne!(net, initial);
+    room.local(Message::SubmitCommand(Proposal {
+        generation,
+        sequence: sequence + 1,
+        seat: room.lobby.state.members[&HOST].seat.unwrap(),
+        command: Command::AskForTributary {
+            actor: "FRA".into(),
+            target: "ENG".into(),
+        },
+    }))
+    .unwrap();
+    let [offer] = room.world().diplomacy().tributary_offers() else {
+        panic!("expected one pending request")
+    };
+    let offer = offer.clone();
+    assert_eq!(
+        (offer.actor.as_str(), offer.target.as_str()),
+        ("FRA", "ENG")
+    );
+    assert!(
+        matches!(room.query_local(&QueryRequest::TributaryInbox), Some(QueryResponse::TributaryInbox(rows)) if rows.is_empty())
+    );
+
+    wait(&mut room, &mut player, |r, c, _| c.server_tick == r.tick());
+    assert_eq!(player.monthly_power, Some(net));
+    // 新连接从原始开局恢复，不能借用已雇人的旧影子。
+    let token = player.token.take().unwrap();
+    let last_event = player.last_event_seq;
+    player.finish();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while room.lobby.state.members[&peer].status != Status::Lost {
+        room.poll().unwrap();
+        assert!(Instant::now() < deadline, "missing disconnect");
+        thread::sleep(Duration::from_millis(1));
+    }
+    let mut guest = connect(&mut room, &world);
+    guest.resume(token, last_event).unwrap();
+    let synced = |r: &AuthorityRoom, c: &ShadowClient, status| {
+        c.server_tick == r.tick()
+            && c.state
+                .as_ref()
+                .is_some_and(|s| s.lobby.members[&peer].status == status)
+    };
+    let mut bases = 0;
+    wait(&mut room, &mut guest, |r, c, p| {
+        bases += p.baselines;
+        bases > 0 && synced(r, c, Status::Connected)
+    });
+    assert_eq!(bases, 1);
+    assert_eq!(guest.peer, Some(peer));
+    let member = &guest.state.as_ref().unwrap().lobby.members[&peer];
+    assert_eq!(member.seat, Some(seat));
+    assert_eq!(member.country.as_deref(), Some("ENG"));
+    assert!(guest.clock.paused && guest.date == Some(date));
+    let target = SeatSyncTarget::Country("ENG".into());
+    assert!(guest.target.as_ref() == Some(&target));
+    let shadow = guest.shadow().unwrap();
+    assert!(shadow.diplomacy().tributary_offers().is_empty());
+    assert_eq!(
+        shadow.execute_query(
+            &target,
+            &[],
+            LedgerPolicy::Standard,
+            date,
+            &QueryRequest::Advisors
+        ),
+        QueryResponse::Error(QueryError::NoCountry)
+    );
+    let authorized = |r: &mut AuthorityRoom, c: &mut ShadowClient, id| {
+        assert_eq!(c.monthly_power, Some(net));
+        assert_eq!(
+            c.authoritative_budget.as_ref().unwrap().advisor_salaries,
+            active.monthly
+        );
+        assert_eq!(
+            query(r, c, id, QueryRequest::Advisors),
+            QueryResponse::Advisors(vec![active.clone()])
+        );
+        assert!(matches!(query(r, c, id + 1, QueryRequest::TributaryInbox),
+                QueryResponse::TributaryInbox(rows) if rows.len() == 1 && rows[0].offer == offer));
+    };
+    authorized(&mut room, &mut guest, 3);
+    wait(&mut room, &mut watcher, |r, c, _| c.server_tick == r.tick());
+    denied(&mut room, &mut watcher, 1);
+    let dismiss = Command::DismissAdvisor {
+        country: "ENG".into(),
+        expected: active.clone(),
+    };
+    room.local(Message::Control(Control::TakeOver(peer)))
+        .unwrap();
+    wait(&mut room, &mut guest, |r, c, _| synced(r, c, Status::Ai));
+    denied(&mut room, &mut guest, 5);
+    assert!(guest.send_command(dismiss.clone()).is_err());
+    room.local(Message::Control(Control::Return(peer))).unwrap();
+    wait(&mut room, &mut guest, |r, c, _| {
+        synced(r, c, Status::Connected)
+    });
+    authorized(&mut room, &mut guest, 7);
+
+    let seq = guest.send_command(dismiss).unwrap();
+    assert_eq!(seq, hire_seq + 1);
+    let mut deltas = 0;
+    let update = wait(&mut room, &mut guest, |_, _, p| {
+        deltas += p.deltas;
+        !p.receipts.is_empty()
+    });
+    let receipt = &update.receipts[0];
+    assert_eq!((receipt.seat, receipt.sequence), (seat, seq));
+    assert!(matches!(&receipt.result, CommandResult::Applied(_)));
+    wait(&mut room, &mut guest, |r, c, p| {
+        deltas += p.deltas;
+        c.server_tick == r.tick()
+    });
+    assert!(deltas > 0);
+    assert_eq!(room.world().monthly_monarch_power("ENG"), Some(initial));
+    assert_eq!(guest.monthly_power, Some(initial));
+    assert_eq!(
+        guest
+            .authoritative_budget
+            .as_ref()
+            .unwrap()
+            .advisor_salaries,
+        Money::ZERO
+    );
+    assert!(
+        matches!(query(&mut room, &mut guest, 9, QueryRequest::Advisors),
+            QueryResponse::Advisors(rows) if rows.len() == 1 && !rows[0].employed && rows[0].id != active.id)
+    );
+    assert_eq!(guest.date, Some(date));
 }

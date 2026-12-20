@@ -8,7 +8,7 @@ const INCOME := [
 	["INCOME_WAR_REPARATION"], ["CONDOTTIERI"], ["KNOWLEDGE_SHARING_ECOVIEW"],
 ]
 const EXPENSES := [
-	["EXPENSECOURT"], ["EXPENSE_STATE_MAINTENANCE"], ["EXPENSEINTEREST", "loan_interest"],
+	["EXPENSECOURT", "advisor_salaries"], ["EXPENSE_STATE_MAINTENANCE"], ["EXPENSEINTEREST", "loan_interest"],
 	["EXPENSEDIPLOMATIC", "vassal_fee"], ["EXPENSEFORTM", "fort_maintenance"], ["COLONIESMAINTENANCE", "colony_maintenance", true],
 	["MISSIONARIESMAINTENANCE", "", true], ["EXPENSE_CORRUPTION", "", true],
 	["EXPENSEAM", "army_maintenance", true], ["EXPENSEFM", "naval_maintenance", true],

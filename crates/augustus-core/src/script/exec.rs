@@ -964,37 +964,8 @@ impl Runner<'_> {
     }
     // Automatic actions use the same all-or-nothing semantics as player commands.
     fn attempt(&mut self, action: impl FnOnce(&mut Runner<'_>) -> Result) -> Result {
-        let mut next = self.world.clone();
-        let mut staged = EventSink::for_commit();
-        {
-            let mut runner = Runner {
-                world: &mut next,
-                date: self.date,
-                humans: self.humans,
-                sink: Some(&mut staged),
-                remaining: MAX_EFFECT_STEPS,
-                income: IncomeCache::default(),
-                cache: None,
-                government_removal_stack: Vec::new(),
-                government_action_executed: false,
-                unsupported_government_action: false,
-                mechanic_endpoint_stack: Vec::new(),
-                preflight_mode: false,
-                faith_strict: false,
-                policy_strict: false,
-            };
-            action(&mut runner)?;
-            runner.reconcile_faith_gates();
-            runner.reconcile_policy_gates();
-            runner
-                .world
-                .reconcile_parliament_transactions(
-                    runner.date,
-                    runner.humans,
-                    runner.sink.as_deref_mut(),
-                )
-                .map_err(ScriptError::Parliament)?;
-        }
+        let (next, mut staged) =
+            World::stage_country_action(self.world, self.date, self.humans, action)?;
         *self.world = next;
         self.income = IncomeCache::default();
         if let Some(cache) = &mut self.cache {
@@ -3218,6 +3189,59 @@ impl World {
             r.world
                 .finish_parliament_vote(tag, passed, date, humans, r.sink.as_deref_mut())
                 .map_err(ScriptError::Debate)
+        })
+    }
+
+    // 报价与执行共享相同的候选世界、事件缓冲及跨系统收尾。只有执行方可以提交。
+    fn stage_country_action(
+        &self,
+        date: GameDate,
+        humans: Option<&[&str]>,
+        action: impl FnOnce(&mut Runner<'_>) -> Result,
+    ) -> Result<(World, EventSink)> {
+        let mut next = self.clone();
+        let mut staged = EventSink::for_commit();
+        {
+            let mut runner = next.country_runner(date, humans, Some(&mut staged));
+            action(&mut runner)?;
+            runner.reconcile_faith_gates();
+            runner.reconcile_policy_gates();
+            runner
+                .world
+                .reconcile_parliament_transactions(date, humans, runner.sink.as_deref_mut())
+                .map_err(ScriptError::Parliament)?;
+        }
+        Ok((next, staged))
+    }
+
+    /// 两个钩子共用一次脚本事务，任何一方失败时丢弃全部事件和状态。
+    pub(crate) fn plan_mandate_transfer(
+        &self,
+        old: &str,
+        new: &str,
+        date: GameDate,
+        humans: Option<&[&str]>,
+    ) -> Result<(World, EventSink)> {
+        let catalog = &self.script_catalog;
+        let rules = catalog
+            .celestial_rules
+            .mandate_war
+            .as_ref()
+            .ok_or(ScriptError::Unavailable)?;
+        self.stage_country_action(date, humans, |runner| {
+            let mut lost = ScopeContext::country(old);
+            lost.from = ScopeTarget::Country(new.into());
+            runner.run(&mut lost, &rules.lost, 0)?;
+            runner.world.install_mandate(old, new, rules)?;
+            runner.clear_script_caches();
+            let mut gained = ScopeContext::country(new);
+            gained.from = ScopeTarget::Country(old.into());
+            runner.run(&mut gained, &rules.gained, 0)?;
+            if runner.world.celestial_emperor() != Some(new) || !runner.world.uses_meritocracy(new)
+            {
+                return Err(ScriptError::Unavailable);
+            }
+            Ok(())
         })
     }
 

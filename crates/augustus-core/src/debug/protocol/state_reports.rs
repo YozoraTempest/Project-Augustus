@@ -437,6 +437,7 @@ fn budget_value(budget: MonthlyBudget) -> Value {
            "tax": money(budget.tax),
            "production": money(budget.production),
            "colony_maintenance":money(budget.colony_maintenance),
+    "advisor_salaries":money(budget.advisor_salaries),
     "fort_maintenance": money(budget.fort_maintenance),
            "loan_interest": money(budget.loan_interest),
            "army_maintenance": money(budget.army_maintenance),

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use augustus_core::{CasusBelli, GameDate, UnitKind, WarRole, WarSide};
+use augustus_core::{CasusBelli, DeclarationCost, GameDate, UnitKind, WarRole, WarSide};
 use augustus_eu4::world::OpeningWorld;
 use godot::prelude::*;
 
@@ -35,6 +35,7 @@ pub(crate) fn preview(
     goal: Option<CasusBelli>,
     allies: &[String],
     date: GameDate,
+    mandate: Option<u64>,
 ) -> VarDictionary {
     let state = world.state();
     let plan = match state.quote_declaration(player, target, goal, allies, date) {
@@ -51,45 +52,14 @@ pub(crate) fn preview(
             );
         }
     };
-    let mut data = VarDictionary::new();
-    let mut goals: Array<VarDictionary> = Array::new();
-    for candidate in state.available_casus_belli(player, target) {
-        let (kind, province) = match candidate {
-            CasusBelli::ImperialBan { province } => ("imperial_ban", province),
-            CasusBelli::Excommunication => ("excommunication", 0),
-            CasusBelli::Crusade => ("crusade", 0),
-            CasusBelli::ColonialIndependence => ("colonial_independence", 0),
-            CasusBelli::NoCb => ("no_cb", 0),
-            CasusBelli::Conquest { province } => ("conquest", province),
-            CasusBelli::Reconquest { province } => ("reconquest", province),
-            CasusBelli::Coalition => ("coalition", 0),
-            CasusBelli::Insult => ("insult", 0),
-        };
-        let mut row = VarDictionary::new();
-        row.set("kind", kind);
-        row.set("province", i64::from(province));
-        if province != 0 {
-            row.set("province_name", world.province_name(province).as_str());
-        }
-        if candidate == plan.war.casus_belli() {
-            data.set("selected", &row);
-        }
-        goals.push(&row);
-    }
-
-    data.set("ok", true);
-    data.set("attacker", player);
-    data.set("defender", target);
-    data.set("attacker_name", world.display_name(player).as_str());
-    data.set("defender_name", world.display_name(target).as_str());
-    data.set("goals", &goals);
-    data.set("stability_delta", i64::from(plan.cost.stability_delta));
-    data.set(
-        "war_exhaustion_milli",
-        i64::from(plan.cost.war_exhaustion_milli),
+    let mut data = header(
+        world,
+        player,
+        target,
+        plan.war.casus_belli(),
+        mandate,
+        plan.cost,
     );
-    data.set("ae_milli", i64::from(plan.cost.aggressive_expansion_milli));
-    data.set("breaks_truce", plan.cost.breaks_truce);
     let mut reasons: Array<VarDictionary> = Array::new();
     for (points, key) in plan.stability_costs() {
         let mut reason = VarDictionary::new();
@@ -156,6 +126,111 @@ pub(crate) fn preview(
         data.set(format!("{key}_forces").as_str(), &forces);
     }
     data
+}
+
+fn header(
+    world: &OpeningWorld,
+    player: &str,
+    target: &str,
+    selected: CasusBelli,
+    mandate: Option<u64>,
+    cost: DeclarationCost,
+) -> VarDictionary {
+    let state = world.state();
+    let mut data = VarDictionary::new();
+    let mut goals: Array<VarDictionary> = Array::new();
+    for candidate in state.available_casus_belli(player, target) {
+        let (kind, province) = match candidate {
+            CasusBelli::ImperialBan { province } => ("imperial_ban", province),
+            CasusBelli::Excommunication => ("excommunication", 0),
+            CasusBelli::Crusade => ("crusade", 0),
+            CasusBelli::TakeMandate { .. } => continue,
+            CasusBelli::ColonialIndependence => ("colonial_independence", 0),
+            CasusBelli::NoCb => ("no_cb", 0),
+            CasusBelli::Conquest { province } => ("conquest", province),
+            CasusBelli::Reconquest { province } => ("reconquest", province),
+            CasusBelli::Coalition => ("coalition", 0),
+            CasusBelli::Insult => ("insult", 0),
+        };
+        let mut row = VarDictionary::new();
+        row.set("kind", kind);
+        row.set("province", i64::from(province));
+        if province != 0 {
+            row.set("province_name", world.province_name(province).as_str());
+        }
+        if candidate == selected {
+            data.set("selected", &row);
+        }
+        goals.push(&row);
+    }
+
+    if let Some(reign) = mandate {
+        let row = mandate_goal(world, reign);
+        if selected == (CasusBelli::TakeMandate { reign }) {
+            data.set("selected", &row);
+        }
+        goals.push(&row);
+    }
+    data.set("ok", true);
+    data.set("attacker", player);
+    data.set("defender", target);
+    data.set("attacker_name", world.display_name(player).as_str());
+    data.set("defender_name", world.display_name(target).as_str());
+    data.set("goals", &goals);
+    data.set("stability_delta", i64::from(cost.stability_delta));
+    data.set("war_exhaustion_milli", i64::from(cost.war_exhaustion_milli));
+    data.set("ae_milli", i64::from(cost.aggressive_expansion_milli));
+    data.set("breaks_truce", cost.breaks_truce);
+    data
+}
+
+/// 联机只展示权威费用和本国邀请选择，不从其他战争推断参战方、同意与否或兵力。
+pub(crate) fn remote_mandate(
+    world: &OpeningWorld,
+    player: &str,
+    target: &str,
+    allies: &[String],
+    reign: u64,
+    cost: DeclarationCost,
+) -> VarDictionary {
+    let mut data = header(
+        world,
+        player,
+        target,
+        CasusBelli::TakeMandate { reign },
+        Some(reign),
+        cost,
+    );
+    let mut rows = Array::<VarDictionary>::new();
+    let state = world.state();
+    for tag in state.countries().keys() {
+        let included = allies.contains(tag);
+        if included || (tag != target && state.diplomacy().allied(player, tag)) {
+            rows.push(
+                &vdict! {"name"=>world.display_name(tag).as_str(),"tag"=>tag.as_str(),
+                "included"=>included,"toggle"=>true,"subject"=>false,"co_belligerent"=>false},
+            );
+        }
+    }
+    data.set("allies", &rows);
+    data.set("enemies", &Array::<VarDictionary>::new());
+    data.set("stability_reasons", &Array::<VarDictionary>::new());
+    data.set("allies_forces", &VarDictionary::new());
+    data.set("enemies_forces", &VarDictionary::new());
+    data
+}
+
+fn mandate_goal(world: &OpeningWorld, reign: u64) -> VarDictionary {
+    use crate::tooltip::{self, label};
+    let mut description = label(world, "cb_take_mandate_desc").to_owned();
+    if let Some(rule) = &world.state().script_catalog().celestial_rules.mandate_war
+        && let Some(goal_text) = tooltip::english(world, &format!("{}_desc", rule.war_goal))
+    {
+        description.push('\n');
+        description.push_str(goal_text);
+    }
+    vdict! {"kind"=>"take_mandate", "reign"=>reign.to_string().as_str(),
+    "title"=>label(world,"cb_take_mandate"), "description"=>description.as_str()}
 }
 
 fn ally(

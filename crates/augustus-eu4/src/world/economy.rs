@@ -118,6 +118,7 @@ pub(super) fn load(content: &ContentRoot, defines: &crate::Defines) -> Result<Ec
             let block = key.read_str();
             let field = match block.as_ref() {
                 "provincial_production_size" => "trade_goods_size",
+                "inflation" => "advisor_cost",
                 "bankruptcy" => "land_morale",
                 "base_values" | "peace" | "stability" | "positive_stability"
                 | "negative_stability" | "prestige" | "legitimacy" => "",
@@ -127,6 +128,17 @@ pub(super) fn load(content: &ContentRoot, defines: &crate::Defines) -> Result<Ec
             let object = value
                 .read_object()
                 .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
+            if matches!(block.as_ref(), "inflation" | "bankruptcy") {
+                let cost = match modifier_values(&file, &object)?.get(&ModifierKey::AdvisorCost) {
+                    Some(ModifierValue::Permille(n)) => *n,
+                    _ => 0,
+                };
+                if block == "inflation" {
+                    rules.advisor_cost_per_inflation = cost;
+                    continue;
+                }
+                rules.bankruptcy_advisor_cost = cost;
+            }
             if field.is_empty() {
                 let mut rates = modifier_values(&file, &object)?;
                 // 四类信仰固定收入键由信仰规则的条件收入解析统一结算，不进入普通静态修正表，

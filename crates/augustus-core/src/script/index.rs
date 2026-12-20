@@ -135,8 +135,13 @@ impl ScriptIndex {
     pub(crate) fn new(catalog: &ScriptCatalog) -> Self {
         let mut index = Self::default();
         let dlcs = &catalog.enabled_dlcs;
-        if catalog.celestial_rules.enabled {
-            for (i, item) in catalog.celestial_rules.static_modifiers.iter().enumerate() {
+        for (i, item) in catalog.celestial_rules.static_modifiers.iter().enumerate() {
+            if catalog.celestial_rules.enabled
+                || matches!(
+                    item.id.as_str(),
+                    "corruption" | "over_extension" | "inverse_religious_unity"
+                )
+            {
                 for clause in &item.clauses {
                     if let crate::CelestialClause::Modifier {
                         value: crate::CelestialModifier::Mapped(k, v),

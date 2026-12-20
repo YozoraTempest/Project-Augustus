@@ -136,6 +136,11 @@ pub enum PeaceAiAction {
         defender: String,
         allies: Vec<String>,
     },
+    DeclareMandateWar {
+        defender: String,
+        allies: Vec<String>,
+        reign: u64,
+    },
     OfferAlliance {
         target: String,
     },
@@ -329,6 +334,16 @@ impl PeaceAiDecision {
                 country,
                 province: *province,
                 kind: *unit_kind,
+            },
+            PeaceAiAction::DeclareMandateWar {
+                defender,
+                allies,
+                reign,
+            } => Command::DeclareWarWithOptions {
+                attacker: country,
+                defender: defender.clone(),
+                cb: Some(CasusBelli::TakeMandate { reign: *reign }),
+                call_allies: allies.clone(),
             },
             PeaceAiAction::DeclareWar { defender } => Command::DeclareWar {
                 attacker: country,
@@ -525,6 +540,12 @@ impl World {
                 self.choose_age_rewards(&mut decision, humans, sink.as_deref_mut());
                 self.manage_parliament(&tag, date, humans, sink.as_deref_mut());
                 self.manage_celestial(&tag, date, humans, at_war, sink.as_deref_mut());
+                if !at_war
+                    && !threatened
+                    && let Some(order) = self.celestial_reform_order(&tag, date, humans)
+                {
+                    let _ = self.execute_with_seats(order, date, sink.as_deref_mut(), Some(humans));
+                }
             }
             for mission_id in rewards.remove(&tag).unwrap_or_default() {
                 decision.order_with_seats(
@@ -600,20 +621,12 @@ impl World {
                 let budget = budget.monthly();
                 self.invest_in_production(&mut decision, &budget);
                 let declared_war = if let Some(armies) = &strategic_armies
-                    && let Some((defender, allies)) = self
+                    && let Some(action) = self
                         .choose_war_target_with_allies(&tag, humans, date, opening, target, armies)
                 {
-                    let action = if allies.is_empty() {
-                        PeaceAiAction::DeclareWar { defender }
-                    } else {
-                        PeaceAiAction::DeclareWarWithAllies { defender, allies }
-                    };
-                    decision.order(self, action, sink.as_deref_mut());
-                    matches!(
-                        decision.actions.last(),
-                        Some(PeaceAiAction::DeclareWar { .. })
-                            | Some(PeaceAiAction::DeclareWarWithAllies { .. })
-                    )
+                    let before = decision.actions.len();
+                    decision.order_with_seats(self, action, sink.as_deref_mut(), Some(humans));
+                    decision.actions.len() > before
                 } else {
                     false
                 };
@@ -1019,16 +1032,25 @@ impl World {
         defender: &str,
         date: GameDate,
         cb: CasusBelli,
-    ) -> Vec<String> {
+        humans: &[&str],
+    ) -> Option<Vec<String>> {
         let allies: Vec<_> = self
             .diplomacy
             .allies_of(attacker)
             .map(str::to_owned)
             .collect();
-        self.quote_declaration(attacker, defender, Some(cb), &allies, date)
-            .map_or_else(
-                |_| Vec::new(),
-                |preview| {
+        self.quote_declaration_with_humans(
+            attacker,
+            defender,
+            Some(cb),
+            &allies,
+            date,
+            Some(humans),
+        )
+        .map_or_else(
+            |_| (!matches!(cb, CasusBelli::TakeMandate { .. })).then(Vec::new),
+            |preview| {
+                Some(
                     allies
                         .into_iter()
                         .filter(|ally| {
@@ -1038,9 +1060,10 @@ impl World {
                                 .get(ally)
                                 .is_some_and(|participant| participant.role == crate::WarRole::Ally)
                         })
-                        .collect()
-                },
-            )
+                        .collect(),
+                )
+            },
+        )
     }
 
     fn plan_diplomacy(
@@ -1710,7 +1733,7 @@ impl World {
         opening: GameDate,
         target: u64,
         armies: &BTreeMap<String, (u64, u64)>,
-    ) -> Option<(String, Vec<String>)> {
+    ) -> Option<PeaceAiAction> {
         let country = &self.countries[tag];
         if let Some(tie) = self.diplomacy.subject(tag) {
             let parent = &tie.overlord;
@@ -1723,7 +1746,9 @@ impl World {
             }
             let power = self.group_power(tag, armies);
             return (power > 0 && power >= self.group_power(parent, armies).saturating_sub(power))
-                .then(|| (parent.clone(), vec![]));
+                .then(|| PeaceAiAction::DeclareWar {
+                    defender: parent.clone(),
+                });
         }
         let (regiments, _) = armies.get(tag).copied().unwrap_or_default();
         if regiments < target
@@ -1748,8 +1773,10 @@ impl World {
                 {
                     return None;
                 }
-                let cb = self.preferred_casus_belli(tag, enemy)?;
-                let willing_allies = self.prospective_call_allies(tag, enemy, date, cb);
+                let cb = self
+                    .ai_mandate_cb(tag, enemy, date, humans)
+                    .or_else(|| self.preferred_casus_belli(tag, enemy))?;
+                let willing_allies = self.prospective_call_allies(tag, enemy, date, cb, humans)?;
                 let mut offensive_roots = vec![tag.to_owned()];
                 offensive_roots.extend(willing_allies.iter().cloned());
                 let offensive_power: u128 = offensive_roots
@@ -1777,19 +1804,42 @@ impl World {
                     .iter()
                     .map(|root| u128::from(self.group_power(root, armies)))
                     .sum();
-                (offensive_power * 5 >= defensive_power * 8).then_some((
-                    defensive_power,
-                    enemy.to_owned(),
-                    willing_allies,
-                ))
+                if offensive_power * 5 < defensive_power * 8 {
+                    return None;
+                }
+                let defender = enemy.to_owned();
+                let action = if let CasusBelli::TakeMandate { reign } = cb {
+                    // 仅对实力达标的在位目标试算，避免为普通邻国复制世界。
+                    if offensive_power == 0
+                        || self
+                            .plan_mandate_transfer(enemy, tag, date, Some(humans))
+                            .is_err()
+                    {
+                        return None;
+                    }
+                    PeaceAiAction::DeclareMandateWar {
+                        defender,
+                        allies: willing_allies,
+                        reign,
+                    }
+                } else if willing_allies.is_empty() {
+                    PeaceAiAction::DeclareWar { defender }
+                } else {
+                    PeaceAiAction::DeclareWarWithAllies {
+                        defender,
+                        allies: willing_allies,
+                    }
+                };
+                Some((defensive_power, enemy, action))
             })
-            .min_by(|left, right| left.0.cmp(&right.0).then(left.1.cmp(&right.1)))
-            .map(|(_, enemy, allies)| (enemy, allies))
+            .min_by_key(|(power, enemy, _)| (*power, *enemy))
+            .map(|(_, _, action)| action)
     }
 }
 
 fn expenses(budget: &MonthlyBudget) -> Money {
     budget.army_maintenance
+        + budget.advisor_salaries
         + budget.fort_maintenance
         + budget.loan_interest
         + budget.colony_maintenance
