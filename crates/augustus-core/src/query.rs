@@ -4,6 +4,7 @@
 //! date from the same revision. None of these is chosen by the requesting peer.
 
 mod ages;
+mod celestial;
 mod disasters;
 mod estates;
 mod faith;
@@ -14,6 +15,7 @@ mod papacy;
 mod parliament;
 mod policies;
 pub use ages::*;
+pub use celestial::*;
 pub use disasters::*;
 pub use estates::*;
 pub use faith::*;
@@ -81,6 +83,7 @@ pub enum QueryRequest {
         fleet_id: u32,
     },
     Parliament,
+    Celestial,
     ParliamentSeatQuote {
         province: u32,
     },
@@ -131,6 +134,7 @@ pub enum QueryResponse {
     FleetTradeMissionQuote(Vec<ProtectTradeNodeQuote>),
     Error(QueryError),
     Parliament(Box<ParliamentView>),
+    Celestial(Box<CelestialView>),
     ParliamentSeatQuote(Box<ParliamentSeatQuoteView>),
 }
 
@@ -310,6 +314,7 @@ impl View<'_> {
             QueryRequest::Policies => {
                 QueryResponse::Policies(Box::new(self.policies(self.actor()?)))
             }
+            QueryRequest::Celestial => QueryResponse::Celestial(Box::new(self.celestial()?)),
             QueryRequest::Parliament => QueryResponse::Parliament(Box::new(self.parliament()?)),
             QueryRequest::ParliamentSeatQuote { province } => {
                 QueryResponse::ParliamentSeatQuote(Box::new(self.parliament_seat_quote(*province)?))

@@ -1,0 +1,326 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use super::{
+    query_cache::{read, stamped},
+    *,
+};
+use augustus_core::{
+    CelestialBlock, CelestialClause, CelestialModifier, CelestialSource, ModifierSource,
+    query::{CelestialIncome, CelestialSeatView, CelestialView, QueryRequest, QueryResponse},
+};
+use tooltip::{english, eu4_text, label};
+
+fn current<'a>(
+    session: &AugustusSession,
+    response: &'a QueryResponse,
+) -> Option<&'a CelestialView> {
+    let QueryResponse::Celestial(view) = response else {
+        return None;
+    };
+    let country = session.player_country.as_deref()?;
+    if let Some(room) = &session.room
+        && !room.observer
+        && room.controlled_country.as_deref() != Some(country)
+    {
+        return None;
+    }
+    (view.focus == country
+        && view.as_of == session.world_date(session.world.as_ref()?)
+        && view.read_only == session.room.as_ref().is_some_and(|r| r.observer)
+        && !(view.read_only && view.private.is_some()))
+    .then_some(view)
+}
+
+pub(super) fn command(
+    session: &AugustusSession,
+    kind: &str,
+    args: &VarDictionary,
+) -> Option<Command> {
+    let response = read(session, QueryRequest::Celestial)?;
+    let view = current(session, &response)?;
+    let private = view.private.as_ref()?;
+    let country = view.focus.clone();
+    match kind {
+        "enact_celestial_decree" => {
+            let id = args.get("id")?.try_to::<GString>().ok()?.to_string();
+            let expected = private.decrees.get(&id)?.as_ref().ok()?;
+            (expected.country == country
+                && expected.date == view.as_of
+                && expected.decree_id == id
+                && &json_dict(&stamped(session, expected, json!({"id":id}))?) == args)
+                .then(|| Command::EnactCelestialDecree {
+                    country,
+                    expected: expected.clone(),
+                })
+        }
+        "strengthen_government" => {
+            let expected = private.strengthen.as_ref().ok()?;
+            (expected.country == country
+                && expected.date == view.as_of
+                && &json_dict(&stamped(session, expected, json!({}))?) == args)
+                .then(|| Command::StrengthenGovernment {
+                    country,
+                    expected: expected.clone(),
+                })
+        }
+        _ => None,
+    }
+}
+
+fn reason(w: &OpeningWorld, tag: &str, block: CelestialBlock) -> String {
+    player_command(
+        w,
+        tag,
+        &CommandSubject::None,
+        &augustus_core::CommandError::Celestial(block),
+    )
+}
+
+fn monthly(w: &OpeningWorld, amount: &str) -> String {
+    eu4_text(w, "X_PER_MONTH", &[("X", amount)])
+        .unwrap_or_else(|| format!("{amount} {}", label(w, "AUG_CELESTIAL_MONTH")))
+}
+
+fn income(w: &OpeningWorld, account: &CelestialIncome, gaps: &str) -> String {
+    let describe = |entry: &augustus_core::query::CelestialStatement| {
+        let mut text = format!("{:+.3}", entry.credited);
+        for item in &entry.sources {
+            let name = match &item.source {
+                CelestialSource::PositiveStability => label(w, "positive_stability"),
+                CelestialSource::LoanGroups => label(w, "AUG_CELESTIAL_LOANS"),
+                CelestialSource::TributaryDevelopment => label(w, "AUG_CELESTIAL_TRIBUTARY"),
+                CelestialSource::Modifier(ModifierSource::CelestialDecree { decree_id }) => {
+                    label(w, decree_id)
+                }
+                CelestialSource::Modifier(ModifierSource::Celestial { id })
+                    if id == "base_values" =>
+                {
+                    label(w, "AUG_CELESTIAL_BASE")
+                }
+                CelestialSource::Modifier(
+                    ModifierSource::Celestial { id } | ModifierSource::TimedModifier { id },
+                ) => english(w, id).unwrap_or_else(|| label(w, "AUG_CELESTIAL_MODIFIER")),
+                _ => label(w, "AUG_CELESTIAL_MODIFIER"),
+            };
+            let amount = format!("{:+}", item.amount().normalize());
+            let rate = if item.yearly {
+                format!("{amount} {}", label(w, "AUG_CELESTIAL_YEAR"))
+            } else {
+                monthly(w, &amount)
+            };
+            text.push_str(&format!("\n  {name} {rate}"));
+        }
+        text
+    };
+    let last = account
+        .last
+        .as_ref()
+        .map(describe)
+        .unwrap_or_else(|| "—".into());
+    let next = account
+        .next
+        .as_ref()
+        .map(describe)
+        .unwrap_or_else(|| "—".into());
+    let text = eu4_text(
+        w,
+        "AUG_CELESTIAL_INCOME",
+        &[("LAST", &last), ("NEXT", &next)],
+    )
+    .unwrap_or_default();
+    format!("{text}\n{}", label(w, gaps))
+}
+
+fn title(w: &OpeningWorld, id: &str) -> String {
+    english(w, &format!("{id}_title"))
+        .or_else(|| english(w, id))
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| label(w, "AUG_CELESTIAL_UNKNOWN"))
+        .to_owned()
+}
+
+pub(super) fn overview(session: &AugustusSession, details: bool) -> Option<VarDictionary> {
+    let w = session.world.as_ref()?;
+    let response = read(session, QueryRequest::Celestial)?;
+    let view = current(session, &response)?;
+    let mut result =
+        json!({"focus":view.focus,"read_only":view.read_only,"date":view.as_of.to_string()});
+    if let Some(private) = &view.private
+        && let Some(balance) = private.meritocracy
+    {
+        result["meritocracy"] = json!(balance.normalize().to_string());
+        if let Some(month) = &private.meritocracy_income {
+            result["merit_tip"] = json!(format!(
+                "{}: {}\n{}",
+                label(w, "meritocracy"),
+                balance.normalize(),
+                income(w, month, "AUG_CELESTIAL_MERIT_GAPS")
+            ));
+        }
+        let mut action = json!({"title":label(w,"STRENGTHEN_GOVERNMENT")});
+        match &private.strengthen {
+            Ok(q) => {
+                let effect = format!(
+                    "{} {} {}",
+                    label(w, "GAIN"),
+                    q.gain.normalize(),
+                    label(w, "meritocracy")
+                );
+                let fields = [("COST", q.cost.to_string()), ("EFFECT", effect)];
+                let values = fields.each_ref().map(|(k, v)| (*k, v.as_str()));
+                action["tip"] =
+                    json!(eu4_text(w, "STR_GOV_DO_IT", &values).or_else(|| eu4_text(
+                        w,
+                        "AUG_CELESTIAL_STRENGTHEN",
+                        &values
+                    ))?);
+                action["order"] = stamped(session, q, json!({}))?;
+            }
+            Err(block) => {
+                let hint = private.shortfall.as_ref().and_then(|s| {
+                    eu4_text(
+                        w,
+                        "STR_GOV_NO_POINTS",
+                        &[
+                            ("COST", &s.cost.to_string()),
+                            ("VAL", &s.military_power.to_string()),
+                        ],
+                    )
+                });
+                action["tip"] = json!(hint.unwrap_or_else(|| reason(w, &view.focus, *block)));
+            }
+        }
+        result["strengthen"] = action;
+    }
+    if let CelestialSeatView::Held {
+        holder,
+        mandate,
+        decree,
+        tributaries,
+    } = &view.seat
+    {
+        result["holder"] = json!(holder);
+        result["title"] = json!(label(w, "CELESTIAL_CELESTIAL"));
+        result["mandate"] = json!(format!("{mandate:.2}"));
+        if details {
+            result["emperor"] = json!(
+                eu4_text(
+                    w,
+                    "CELESTIAL_EMPEROR",
+                    &[("EMPERORNAME", &w.display_name(holder))]
+                )
+                .unwrap_or_else(|| w.display_name(holder))
+            );
+            result["tributes"] = json!(
+                eu4_text(
+                    w,
+                    "CELESTIAL_TRIBUTARIES",
+                    &[("NUM", &tributaries.len().to_string())]
+                )
+                .unwrap_or_default()
+            );
+            result["shields"] = Value::Array(
+                tributaries
+                    .iter()
+                    .map(|tag| json!({"id":tag,"name":w.display_name(tag)}))
+                    .collect(),
+            );
+            if let Some(month) = view
+                .private
+                .as_ref()
+                .and_then(|p| p.mandate_income.as_ref())
+            {
+                result["mandate_tip"] = json!(income(w, month, "AUG_CELESTIAL_MANDATE_GAPS"));
+                if let Some(next) = &month.next {
+                    result["growth"] = json!(format!("{:+.3}", next.credited));
+                }
+            }
+            let rules = &w.state().script_catalog().celestial_rules;
+            let disabled = label(w, "AUG_CELESTIAL_DISABLED");
+            result["reforms"] = Value::Array(
+                rules
+                    .reforms
+                    .iter()
+                    .map(|d| json!({"id":d.id,"title":title(w,&d.id),"tip":disabled}))
+                    .collect(),
+            );
+            let mut rows = Vec::new();
+            for d in &rules.decrees {
+                if view.focus == *holder
+                    && view
+                        .private
+                        .as_ref()
+                        .is_some_and(|p| !p.decrees.contains_key(&d.id))
+                {
+                    continue;
+                }
+                let mut row = json!({"id":d.id,"title":title(w,&d.id),"tip":disabled});
+                let expiry = |date: GameDate| {
+                    let formatted = date.to_string();
+                    let args = [("DATE", formatted.as_str())];
+                    eu4_text(w, "EXPIRES_ON", &args)
+                        .or_else(|| eu4_text(w, "AUG_CELESTIAL_EXPIRY", &args))
+                        .unwrap_or_default()
+                };
+                if let Some(active) = decree.as_ref().filter(|a| a.decree_id == d.id) {
+                    row["active"] = json!(true);
+                    row["tip"] = json!(expiry(active.expires_on));
+                } else if let Some(quote) = view.private.as_ref().and_then(|p| p.decrees.get(&d.id))
+                {
+                    match quote {
+                        Ok(q) => {
+                            row["order"] = stamped(session, q, json!({"id":d.id}))?;
+                            row["tip"] = json!(eu4_text(
+                                w,
+                                "AUG_CELESTIAL_COST",
+                                &[
+                                    ("RESOURCE", label(w, "meritocracy")),
+                                    ("BALANCE", &q.meritocracy.normalize().to_string()),
+                                    ("COST", &q.cost.normalize().to_string()),
+                                    ("UNTIL", &expiry(q.expires_on))
+                                ]
+                            )?);
+                        }
+                        Err(block) => row["tip"] = json!(reason(w, &view.focus, *block)),
+                    }
+                }
+                if row.get("order").is_some() || row.get("active").is_some() {
+                    let mut text = row["tip"].as_str()?.to_owned();
+                    for c in &d.clauses {
+                        if let CelestialClause::Modifier { value, .. } = c {
+                            let line = match value {
+                                CelestialModifier::Mapped(k, v) => {
+                                    tooltip::modifier_line(w, *k, *v)
+                                }
+                                CelestialModifier::MonthlyMandate(n) => format!(
+                                    "{} {}",
+                                    label(w, "CELESTIAL_MANDATE"),
+                                    monthly(w, &format!("{:+}", n.normalize()))
+                                ),
+                                _ => continue,
+                            };
+                            text.push_str(&format!("\n{line}"));
+                        }
+                    }
+                    if row.get("order").is_some()
+                        && let Some(prompt) = eu4_text(
+                            w,
+                            "ARE_YOU_SURE_PASS_DECREE",
+                            &[("TITLE", row["title"].as_str()?)],
+                        )
+                    {
+                        row["confirm"] = json!(format!(
+                            "{}
+{text}",
+                            prompt.trim()
+                        ));
+                    }
+                    row["tip"] = json!(text);
+                }
+                rows.push(row);
+            }
+            result["decrees"] = Value::Array(rows);
+        }
+    }
+    Some(json_dict(&result))
+}

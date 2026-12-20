@@ -837,6 +837,7 @@ impl World {
         target.field("disasters", &self.disasters)?;
         target.field("estates", &self.estates)?;
         target.field("government_history", &self.government_history)?;
+        target.field("celestial", &self.celestial)?;
         target.field("hre", &self.hre)?;
         target.field("papacy", &self.papacy)?;
         target.field("monarch_rng", &self.monarch_rng)?;

@@ -134,11 +134,19 @@ func _set_tip(slot: String, id: String) -> void:
 
 
 func _matches_commit(change: Dictionary) -> bool:
-	const DOMAINS := HudChanges.ECONOMY | HudChanges.COUNTRY | HudChanges.POLITICS | HudChanges.ARMIES | AugustusSession.DIRTY_COLONIES | HudChanges.AGES | HudChanges.DISASTERS | AugustusSession.DIRTY_GOVERNMENT
+	const DOMAINS := AugustusSession.DIRTY_CELESTIAL | HudChanges.ECONOMY | HudChanges.COUNTRY | HudChanges.POLITICS | HudChanges.ARMIES | AugustusSession.DIRTY_COLONIES | HudChanges.AGES | HudChanges.DISASTERS | AugustusSession.DIRTY_GOVERNMENT
 	return change.get("date_changed", false) or HudChanges.has_domain(change, DOMAINS)
 
 
 func _refresh(change: Dictionary) -> void:
+	if _stock and view.has_control("text_meritocracy"):
+		var celestial: Dictionary = GameSession.session.get_celestial_overview(false)
+		var merit := celestial.has("meritocracy")
+		for prefix in ["icon_", "text_"]:
+			runtime.set_named_visible(prefix + "leg", not merit)
+			runtime.set_named_visible(prefix + "meritocracy", merit)
+			GameSession.ui_tooltip_manager.set_text_tooltip(view.get_control(prefix + "meritocracy"), celestial.get("merit_tip", ""))
+		view.set_text("text_meritocracy", celestial.get("meritocracy", ""))
 	var data: Dictionary = GameSession.session.get_topbar_summary()
 	var fields := {"prestige": "prestige", "legitimacy": "legitimacy", "monthly_balance": "monthly_balance", "monthly_tax": "monthly_tax",
 		"army_maintenance": "army_maintenance", "admin_power": "adm", "diplomatic_power": "dip",
@@ -285,7 +293,7 @@ func _setup_original_art(toggle_court: Callable) -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	for name in ["pause_window", "powerprojection_topbar", "liberty_desire_topbar"]:
 		runtime.set_named_visible(name, false)
-	# 政体指标共用一个槽位。当前显示正统度。
+	# 政体指标共用一个槽位。取得本国资源后再切换。
 	for suffix in ["dev", "meritocracy", "rep", "unity"]:
 		runtime.set_named_visible("icon_" + suffix, false)
 		runtime.set_named_visible("text_" + suffix, false)

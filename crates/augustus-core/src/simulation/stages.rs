@@ -301,6 +301,7 @@ pub(super) fn run_day(
         AiControl::Enabled(humans) => Some(humans),
     };
     world.modifier_date = Some(date);
+    world.expire_celestial_decree(date);
     let monthly = date.day() == 1;
     let plan = &day_plans()[plan_index(monthly, humans.is_some())];
     let mut war = Vec::new();
@@ -381,6 +382,7 @@ pub(super) fn run_day(
                 world.settle_monthly_monarch_mortality(date, sink.as_deref_mut());
             }
             Government => {
+                world.settle_monthly_celestial(date);
                 world.settle_monthly_government(date);
                 world.settle_monthly_mechanics(date, humans, sink.as_deref_mut());
                 world.settle_monthly_faith(date, humans, sink.as_deref_mut());

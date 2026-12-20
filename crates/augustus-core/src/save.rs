@@ -17,7 +17,7 @@ use crate::{
 };
 
 /// Save schema version used by every core save envelope.
-pub const SAVE_SCHEMA_VERSION: u32 = 16;
+pub const SAVE_SCHEMA_VERSION: u32 = 17;
 pub const MIN_SUPPORTED_SAVE_SCHEMA_VERSION: u32 = 1;
 
 /// First schema version whose saves carry authoritative government state.
@@ -30,14 +30,18 @@ pub const FAITH_SCHEMA_VERSION: u32 = 14;
 pub const POLICY_SCHEMA_VERSION: u32 = 15;
 /// First schema version whose saves carry private parliament state.
 pub const PARLIAMENT_SCHEMA_VERSION: u32 = 16;
+/// 首次保存天朝任期、贤能账户和直属朝贡关系的版本。
+pub const CELESTIAL_SCHEMA_VERSION: u32 = 17;
 
 pub type SaveEnvelope = augustus_engine::save::SaveEnvelope<SavedGame>;
 
 pub struct SaveCodec;
 
 pub(crate) struct ScriptRestore {
+    pub opening_date: GameDate,
     pub state: crate::script::ScriptState,
     pub missions: crate::MissionState,
+    pub celestial: Option<crate::CelestialState>,
     pub hre: Option<crate::HreState>,
     pub papacy: Option<crate::PapacyState>,
     pub legacy_ages: bool,
@@ -94,6 +98,8 @@ pub(crate) struct WorldRestore {
 pub struct SavedGame {
     #[serde(skip)]
     legacy_hre_papacy: bool,
+    #[serde(default)]
+    celestial: Option<crate::CelestialState>,
     hre: Option<crate::HreState>,
     papacy: Option<crate::PapacyState>,
     monarch_rng: Option<augustus_engine::rng::RandomStream>,
@@ -133,6 +139,8 @@ pub struct SavedGame {
     legacy_policies: bool,
     #[serde(skip)]
     legacy_parliament: bool,
+    #[serde(skip)]
+    legacy_celestial: bool,
     government_history: BTreeMap<String, GovernmentHistory>,
 
     #[serde(default, skip_serializing_if = "crate::InstitutionState::is_empty")]
@@ -204,6 +212,11 @@ pub enum SaveError {
 }
 
 impl SavedGame {
+    /// 旧档没有天朝账本。仅在恢复并重新保存之前提示一次初始化规则。
+    pub fn needs_celestial_migration(&self) -> bool {
+        self.legacy_celestial
+    }
+
     pub fn capture(world: &World, simulation: &Simulation, player_country: &str) -> Self {
         let clock = simulation.clock();
         let (countries, provinces) = world.capture_entities();
@@ -238,7 +251,9 @@ impl SavedGame {
             legacy_faith: false,
             legacy_policies: false,
             legacy_parliament: false,
+            legacy_celestial: false,
             government_history: world.government_histories().clone(),
+            celestial: Some(world.celestial.clone()),
             hre: Some(world.hre.clone()),
             papacy: Some(world.papacy.clone()),
             monarch_rng: Some(world.monarch_rng.clone()),
@@ -286,6 +301,9 @@ impl SavedGame {
         {
             return Err(SaveError::InvalidScript);
         }
+        if self.legacy_celestial != self.celestial.is_none() {
+            return Err(SaveError::InvalidScript);
+        }
         let mut world = content.restore_state(
             self.countries,
             self.provinces,
@@ -308,7 +326,9 @@ impl SavedGame {
                     legacy: self.legacy_policies,
                 },
                 script: ScriptRestore {
+                    opening_date: self.clock.opening_date,
                     state: self.script,
+                    celestial: self.celestial,
                     hre: self.hre,
                     papacy: self.papacy,
                     missions: self.missions,
@@ -376,6 +396,7 @@ impl SaveCodec {
             || envelope.game.legacy_faith
             || envelope.game.legacy_policies
             || envelope.game.legacy_parliament
+            || envelope.game.celestial.is_none()
         {
             return Err(SaveCodecError::Encode(
                 <serde_json::Error as serde::ser::Error>::custom(
@@ -410,13 +431,24 @@ impl SaveCodec {
                 // Value loses duplicate keys. Validate existing policy rows on the original stream.
                 validate_saved_policies(bytes)?;
             }
-            if value["game"]["countries"]
-                .as_array()
-                .is_some_and(|countries| {
-                    countries
-                        .iter()
-                        .any(|country| country.get("parliament").is_some())
-                })
+            if header.schema_version < CELESTIAL_SCHEMA_VERSION
+                && (value["game"].get("celestial").is_some()
+                    || value["game"]["diplomacy"]
+                        .get("tributary_overlords")
+                        .is_some())
+            {
+                return Err(SaveCodecError::Decode(serde::de::Error::custom(
+                    "legacy save contains conflicting celestial or tributary state",
+                )));
+            }
+            if header.schema_version < PARLIAMENT_SCHEMA_VERSION
+                && value["game"]["countries"]
+                    .as_array()
+                    .is_some_and(|countries| {
+                        countries
+                            .iter()
+                            .any(|country| country.get("parliament").is_some())
+                    })
             {
                 return Err(SaveCodecError::Decode(serde::de::Error::custom(
                     "legacy save contains conflicting parliament state",
@@ -447,12 +479,23 @@ impl SaveCodec {
                         13 => migrate_v13_to_v14(value),
                         14 => migrate_v14_to_v15(value),
                         15 => migrate_v15_to_v16(value),
+                        16 => {
+                            // 保留缺字段语义，等世界恢复领土、政府和旗标后再决定帝位。
+                            value["schema_version"] = json!(CELESTIAL_SCHEMA_VERSION);
+                            value
+                        }
                         _ => unreachable!(),
                     };
                 }
                 value
             },
         )?;
+        envelope.game.legacy_celestial = source_version < CELESTIAL_SCHEMA_VERSION;
+        if !envelope.game.legacy_celestial && envelope.game.celestial.is_none() {
+            return Err(SaveCodecError::Decode(serde::de::Error::custom(
+                "missing celestial state",
+            )));
+        }
         envelope.game.legacy_hre_papacy = source_version < 10;
         envelope.game.legacy_estates = source_version < 9;
         envelope.game.legacy_ages = source_version < 8;

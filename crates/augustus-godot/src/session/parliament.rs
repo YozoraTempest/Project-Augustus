@@ -2,30 +2,14 @@
 
 mod actions;
 
+use super::query_cache::{read, stamped};
 use super::*;
 use augustus_core::query::{
     ParliamentEligibility, ParliamentPhaseView, ParliamentSeatQuoteView, ParliamentView,
     QueryRequest, QueryResponse,
 };
-use augustus_core::sync::SeatSyncTarget;
-use augustus_core::{LedgerPolicy, ParliamentModifier, SeatVote};
+use augustus_core::{ParliamentModifier, SeatVote};
 use tooltip::{english, eu4_text, label};
-
-fn read(session: &AugustusSession, req: QueryRequest) -> Option<Arc<QueryResponse>> {
-    let opening = session.world.as_ref()?;
-    let tag = session.player_country.as_deref()?;
-    if session.room.is_some() {
-        return session.query(req);
-    }
-    let state = opening.state();
-    Some(Arc::new(state.execute_query(
-        &SeatSyncTarget::Country(tag.to_owned()),
-        state.player_visibility(),
-        LedgerPolicy::Standard,
-        session.world_date(opening),
-        &req,
-    )))
-}
 
 fn current<'a>(
     session: &AugustusSession,
@@ -324,18 +308,6 @@ fn seat_order(
 }
 
 // 使用字符串保存完整凭据，避免 u64、枚举或空值经 Variant 拆装时失真。
-fn stamped(
-    session: &AugustusSession,
-    expected: &impl serde::Serialize,
-    mut args: Value,
-) -> Option<Value> {
-    let version = session.get_ui_read_version();
-    args["epoch"] = json!(version.get("epoch")?.try_to::<i64>().ok()?);
-    args["frame"] = json!(session.get_world_revision());
-    args["expected"] = json!(serde_json::to_string(expected).ok()?);
-    Some(args)
-}
-
 pub(super) fn command(
     session: &AugustusSession,
     kind: &str,

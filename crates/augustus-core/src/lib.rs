@@ -46,6 +46,7 @@ pub use naval::{
     Fleet, FleetMission, NavalError, NavalRules, ShipCondition, ShipDefinition, ShipKind,
     ShipOrder, ShipQuote, TransportLoad, Voyage,
 };
+mod celestial;
 mod organization;
 mod parliament;
 mod peace;
@@ -85,6 +86,7 @@ pub use religion::{
 mod save;
 mod simulation;
 mod timed_task;
+mod unique_map;
 mod war;
 mod world;
 
@@ -103,6 +105,7 @@ pub use country::{
 
 pub use augustus_engine::rng::RandomStream;
 pub use augustus_engine::time::{GameClock, GameDate, GameSpeed};
+pub use celestial::*;
 pub use command::{
     Command, CommandError, CommandOutcome, FervorExpectation, InteractionExpectation,
     InteractionPaymentExpectation,
@@ -145,10 +148,10 @@ pub use province::{
 };
 pub use rust_decimal::Decimal as Money;
 pub use save::{
-    FAITH_SCHEMA_VERSION, GOVERNMENT_SCHEMA_VERSION, MECHANICS_SCHEMA_VERSION,
-    MIN_SUPPORTED_SAVE_SCHEMA_VERSION, PARLIAMENT_SCHEMA_VERSION, POLICY_SCHEMA_VERSION,
-    RestoredGame, SAVE_SCHEMA_VERSION, SaveCodec, SaveCodecError, SaveEnvelope, SaveError,
-    SavedGame,
+    CELESTIAL_SCHEMA_VERSION, FAITH_SCHEMA_VERSION, GOVERNMENT_SCHEMA_VERSION,
+    MECHANICS_SCHEMA_VERSION, MIN_SUPPORTED_SAVE_SCHEMA_VERSION, PARLIAMENT_SCHEMA_VERSION,
+    POLICY_SCHEMA_VERSION, RestoredGame, SAVE_SCHEMA_VERSION, SaveCodec, SaveCodecError,
+    SaveEnvelope, SaveError, SavedGame,
 };
 pub use simulation::{DayAdvance, Simulation};
 pub use timed_task::{RefundPolicy, TaskProgress, TaskRefund, TimedTask};

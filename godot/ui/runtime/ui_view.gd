@@ -421,8 +421,44 @@ func _list_controller(name: String, template_name: String, mode: UiListControlle
 	host.set_meta("ui_list_schema", schema)
 	return current
 
+## 只为动态行创建网格，列表边距、裁剪和模板自身偏移仍由原声明负责。
+func set_list_grid_step(slot: String, step: Vector2) -> void:
+	var scroll := get_control(slot) as ScrollContainer
+	if scroll == null or not step.is_finite() or step.x <= 0 or step.y <= 0:
+		return
+	var host := _list_host(scroll)
+	if not host is VBoxContainer or host.get_child_count() != 0:
+		return
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
+	var grid := GridContainer.new()
+	grid.name = "RowGrid"
+	grid.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	host.add_child(grid)
+	var arrange := func() -> void:
+		if grid.get_child_count() == 0:
+			return
+		var first := grid.get_child(0) as Control
+		var cell := first.get_combined_minimum_size()
+		var available := scroll.size.x - scroll.get_theme_stylebox("panel").get_minimum_size().x
+		var columns := maxi(1, 1 + floori((available - cell.x) / step.x))
+		if grid.columns != columns:
+			grid.columns = columns
+		for axis in [Vector2.AXIS_X, Vector2.AXIS_Y]:
+			var key := "h_separation" if axis == Vector2.AXIS_X else "v_separation"
+			var gap := roundi(step[axis] - cell[axis])
+			if grid.get_theme_constant(key) != gap:
+				grid.add_theme_constant_override(key, gap)
+	grid.pre_sort_children.connect(arrange)
+	scroll.resized.connect(arrange)
+
+
 func _list_host(control: Control) -> Container:
-	return control.get_node_or_null("Items") as Container if control is ScrollContainer else control as Container
+	if not control is ScrollContainer:
+		return control as Container
+	var items := control.get_node_or_null("Items") as Container
+	if items != null and items.has_node("RowGrid"):
+		return items.get_node("RowGrid") as GridContainer
+	return items
 
 func _list_template(host: Container, template_name: String) -> Control:
 	if _templates.has(template_name):

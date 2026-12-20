@@ -127,12 +127,31 @@ impl Buckets {
 pub(crate) struct ScriptIndex {
     pub(super) pulses: Vec<PulsePlan>,
     decisions: Buckets,
+    pub(crate) celestial_modifiers:
+        BTreeMap<crate::ModifierKey, Vec<(usize, crate::ModifierValue)>>,
 }
 
 impl ScriptIndex {
     pub(crate) fn new(catalog: &ScriptCatalog) -> Self {
         let mut index = Self::default();
         let dlcs = &catalog.enabled_dlcs;
+        if catalog.celestial_rules.enabled {
+            for (i, item) in catalog.celestial_rules.static_modifiers.iter().enumerate() {
+                for clause in &item.clauses {
+                    if let crate::CelestialClause::Modifier {
+                        value: crate::CelestialModifier::Mapped(k, v),
+                        ..
+                    } = clause
+                    {
+                        index
+                            .celestial_modifiers
+                            .entry(*k)
+                            .or_default()
+                            .push((i, *v));
+                    }
+                }
+            }
+        }
         for (id, d) in &catalog.events {
             if d.is_triggered_only || d.mtth.is_none() || !possible(&d.trigger, true, 0, dlcs) {
                 continue;

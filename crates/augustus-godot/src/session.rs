@@ -45,6 +45,7 @@ use crate::{mod_stack, tooltip};
 use read_models::COUNTRY_DIPLOMATIC_ACTIONS;
 
 mod ages;
+mod celestial;
 mod disasters;
 mod estates;
 mod government;
@@ -123,6 +124,7 @@ pub(crate) struct AugustusSession {
     runtime_territory_changed: bool,
     manual_opening_date: bool,
     opening_bookmark: String,
+    save_migration_notice: Option<&'static str>,
     debug_enabled: bool,
     debug_tainted: bool,
     debug_history: Option<Arc<SessionEvents>>,
@@ -213,6 +215,8 @@ impl AugustusSession {
     const DIRTY_DYNAMIC_COUNTRIES: i64 = DirtyDomains::DYNAMIC_COUNTRIES.bits() as i64;
     #[constant]
     const DIRTY_HRE: i64 = DirtyDomains::HRE.bits() as i64;
+    #[constant]
+    const DIRTY_CELESTIAL: i64 = DirtyDomains::CELESTIAL.bits() as i64;
     #[constant]
     const DIRTY_PARLIAMENT: i64 = DirtyDomains::PARLIAMENT.bits() as i64;
     #[constant]
@@ -949,6 +953,11 @@ impl AugustusSession {
     }
 
     #[func]
+    fn take_save_migration_notice_key(&mut self) -> GString {
+        self.save_migration_notice.take().unwrap_or_default().into()
+    }
+
+    #[func]
     fn load_saved_game(&mut self, path: GString) -> GString {
         if self.room.is_some() {
             return project_message("net.denied");
@@ -1338,6 +1347,15 @@ impl AugustusSession {
             );
         };
         let command = if matches!(
+            kind.as_str(),
+            "enact_celestial_decree" | "strengthen_government"
+        ) {
+            let Some(command) = celestial::command(self, &kind, &args) else {
+                let code = augustus_core::CelestialBlock::StaleQuote.error_code();
+                return command_response(false, code, &project(code, &[]), VarDictionary::new());
+            };
+            command
+        } else if matches!(
             kind.as_str(),
             "assign_parliament_seat" | "start_parliament_debate" | "concede_parliament_seat"
         ) {
@@ -1926,6 +1944,11 @@ impl AugustusSession {
     #[func]
     fn get_hre_overview(&self) -> VarDictionary {
         hre_papacy::overview_hre(self)
+    }
+
+    #[func]
+    fn get_celestial_overview(&self, details: bool) -> VarDictionary {
+        celestial::overview(self, details).unwrap_or_default()
     }
 
     /// 只读本国或当前观战焦点的议会，未获授权时返回空字典。
@@ -6101,6 +6124,7 @@ impl AugustusSession {
         if save.opening_date != world.start_date() {
             return Err(project("save.opening_mismatch", &[]));
         }
+        let legacy_celestial = save.game.needs_celestial_migration();
         let mut restored = save
             .game
             .restore_with_observer(world.state())
@@ -6119,6 +6143,17 @@ impl AugustusSession {
         restored.world.track_player_visibility(
             (!restored.player_country.is_empty()).then_some(restored.player_country.as_str()),
         );
+        let notice = if legacy_celestial {
+            use augustus_core::CelestialSeat;
+            match &restored.world.celestial().seat {
+                CelestialSeat::Disabled => None,
+                CelestialSeat::Vacant => Some("AUG_SAVE_CELESTIAL_VACANT"),
+                CelestialSeat::Dismantled => Some("AUG_SAVE_CELESTIAL_DISMANTLED"),
+                CelestialSeat::Held { .. } => Some("AUG_SAVE_CELESTIAL_HELD"),
+            }
+        } else {
+            None
+        };
         let opening_state = std::mem::replace(world.state_mut(), restored.world);
         // 使用恢复后的省份归属生成政治地图和选中国家纹理。
         let error = self.install_world(PreparedOpening::new(world, view, layers));
@@ -6133,6 +6168,7 @@ impl AugustusSession {
         self.debug_tainted = save.debug_tainted;
         self.manual_opening_date = save.manual_opening_date;
         self.opening_bookmark = save.opening_bookmark;
+        self.save_migration_notice = notice;
         Ok(())
     }
 
@@ -6315,6 +6351,7 @@ impl AugustusSession {
         self.simulation = None;
         self.manual_opening_date = false;
         self.opening_bookmark.clear();
+        self.save_migration_notice = None;
         self.reset_debug_timeline();
         self.army_marker_fp.clear();
         GString::new()

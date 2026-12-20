@@ -3,6 +3,7 @@
 //! 复用 jomini 的脚本读取器，只解释当前功能需要的字段。
 use crate::encoding::{Eu4Tape, Utf8OrWindows1252};
 pub(crate) mod ages;
+pub(crate) mod celestial;
 mod compiler;
 mod custom_gui;
 mod decisions;
@@ -151,6 +152,7 @@ pub(crate) fn compile_with_macros(
     policies::link(&mut policy_rules, &mut policy_report, Some(&catalog), None);
     catalog.policy_rules = policy_rules;
     catalog.policy_report = policy_report;
+    celestial::compile(stack, macros, defines, diagnostics, &mut catalog);
     parliament::compile(stack, macros, defines, diagnostics, &mut catalog);
     catalog
 }
@@ -521,6 +523,17 @@ pub(crate) fn for_file(
     diagnostics: &mut Vec<ScriptDiagnostic>,
     mut visit: impl FnMut(std::path::PathBuf, Vec<Field>, &mut Vec<ScriptDiagnostic>),
 ) {
+    for_source_file(stack, dir, diagnostics, |file, fields, diagnostics| {
+        visit(file.virtual_path, fields, diagnostics);
+    });
+}
+
+fn for_source_file(
+    stack: &ContentStack,
+    dir: &str,
+    diagnostics: &mut Vec<ScriptDiagnostic>,
+    mut visit: impl FnMut(ContentFile, Vec<Field>, &mut Vec<ScriptDiagnostic>),
+) {
     for file in crate::content::ordered_files(stack, dir, "txt", false) {
         let file = match file {
             Ok(f) => f,
@@ -536,7 +549,7 @@ pub(crate) fn for_file(
             .map_err(|e| e.to_string())
             .and_then(|tape| Field::read(tape.eu4_reader(), 0))
         {
-            Ok(fields) => visit(file.virtual_path, fields, diagnostics),
+            Ok(fields) => visit(file, fields, diagnostics),
             Err(message) => diagnostics.push(ScriptDiagnostic::File {
                 path: file.virtual_path,
                 message,

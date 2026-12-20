@@ -90,7 +90,15 @@ fn strip_faith_fields(save: &mut Value) {
     }
 }
 
+fn strip_celestial_fields(save: &mut Value) {
+    save["game"].as_object_mut().unwrap().remove("celestial");
+    if let Some(diplomacy) = save["game"]["diplomacy"].as_object_mut() {
+        diplomacy.remove("tributary_overlords");
+    }
+}
+
 fn strip_policy_fields(save: &mut Value) {
+    strip_celestial_fields(save);
     if let Some(countries) = save["game"]["countries"].as_array_mut() {
         for country in countries.iter_mut().filter_map(Value::as_object_mut) {
             country.remove("policies");
@@ -1755,6 +1763,7 @@ mod government_persistence {
     }
 
     fn previous_schema_without_government(mut save: Value) -> Value {
+        strip_celestial_fields(&mut save);
         save["schema_version"] = json!(GOVERNMENT_SCHEMA_VERSION - 1);
         if let Some(game) = save["game"].as_object_mut() {
             game.remove("government_history");
@@ -2339,6 +2348,7 @@ mod government_persistence {
                     (previous_schema_without_government(progressed_save), None)
                 } else {
                     let mut old = progressed_save;
+                    strip_celestial_fields(&mut old);
                     if version < augustus_core::PARLIAMENT_SCHEMA_VERSION {
                         for country in old["game"]["countries"].as_array_mut().unwrap() {
                             country.as_object_mut().unwrap().remove("parliament");
@@ -3651,6 +3661,7 @@ mod policy_schema {
         let world = policy_world(3, vec![allowed_def("adm_a")]);
         let mut old = save_of(&world, &Simulation::new(opening()));
         old["schema_version"] = json!(POLICY_SCHEMA_VERSION);
+        strip_celestial_fields(&mut old);
         let row = &mut old["game"]["countries"][0];
         row.as_object_mut().unwrap().remove("parliament");
         let active = state(7, &[("adm_a", opening())]);

@@ -202,6 +202,19 @@ impl World {
                 current = next;
             }
         }
+        for (tag, overlord) in &diplomacy.tributary_overlords {
+            if tag == overlord
+                || !countries(tag)
+                || !countries(overlord)
+                || !self.owned_land.contains_key(tag)
+                || !self.owned_land.contains_key(overlord)
+                || diplomacy.subject(tag).is_some()
+                || diplomacy.subject(overlord).is_some()
+                || diplomacy.tributary_overlord(overlord).is_some()
+            {
+                return Err(SaveError::InvalidWar);
+            }
+        }
         for ((observer, target), modifiers) in &diplomacy.opinions {
             if observer == target || !countries(observer) || !countries(target) {
                 return Err(SaveError::InvalidWar);
@@ -824,8 +837,14 @@ impl World {
         restored.modifier_date = Some(date);
         restored.restore_hre(self, script.hre, date)?;
         restored = restored.restore_papacy(self, script.papacy, date)?;
+        // 新档先恢复任期，让政府校验可见当前皇帝。旧档须等政府重建后再确认候选。
+        let legacy_celestial = script.celestial.is_none();
+        restored.restore_celestial(script.celestial, date)?;
         // Government state must exist before estates, absolutism and derived checks read it.
         restored.restore_government_state(self, government, date)?;
+        if legacy_celestial {
+            restored.migrate_celestial(script.opening_date, date);
+        }
         restored.restore_government_mechanics(mechanics, date)?;
         restored.restore_faith_resources(faith, date)?;
         restored.restore_estates(script.estates, script.legacy_estates)?;

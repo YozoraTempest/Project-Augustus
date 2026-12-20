@@ -8298,12 +8298,11 @@ fn faith_static_parameters_income_sources_and_passive_segments_parse_fixed_point
             .support
             .has_code(FaithSupportGapCode::DeferredThreshold)
     );
-    assert!(
-        high_harmony
-            .support
-            .has_code(FaithSupportGapCode::UnsupportedModifier)
-    );
-    assert_eq!(high_harmony.unsupported_keys, ["meritocracy"]);
+    assert!(high_harmony.modifiers.contains(&(
+        ModifierKey::YearlyMeritocracy,
+        ModifierValue::Flat(1.into())
+    )));
+    assert!(high_harmony.unsupported_keys.is_empty());
     assert_eq!(
         rules.passive["low_harmony"].support.status,
         FaithSupportStatus::Deferred
@@ -12695,9 +12694,9 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         assert!(!def.effect_declared && !def.removed_effect_declared);
     }
     assert_eq!(report.counts.modifier_entries, 387);
-    assert_eq!(report.counts.mapped_modifiers, 210);
-    assert_eq!(report.counts.unmapped_modifiers, 177);
-    assert_eq!(report.counts.distinct_unmapped_modifier_keys, 116);
+    assert_eq!(report.counts.mapped_modifiers, 211);
+    assert_eq!(report.counts.unmapped_modifiers, 176);
+    assert_eq!(report.counts.distinct_unmapped_modifier_keys, 115);
     assert_eq!(report.counts.has_idea_group_references, 406);
     assert_eq!(report.counts.full_idea_group_references, 406);
     assert_eq!(report.counts.unresolved_gate_references, 812);
@@ -12717,8 +12716,8 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         .filter(|modifier| modifier.state == PolicyModifierState::UnmappedKey)
         .map(|modifier| modifier.key.as_str())
         .collect();
-    assert_eq!(unmapped_occurrences, 177);
-    assert_eq!(unmapped_keys.len(), 116);
+    assert_eq!(unmapped_occurrences, 176);
+    assert_eq!(unmapped_keys.len(), 115);
     let first_batch_modifiers: BTreeSet<ModifierKey> = rules
         .definitions
         .values()
@@ -13024,7 +13023,41 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         .filter(|modifier| modifier.state == PolicyModifierState::Consumed)
         .count();
     assert_eq!(consumed_occurrences, 33);
-    assert_eq!(report.counts.missing_consumer_modifiers, 177);
+    assert_eq!(report.counts.missing_consumer_modifiers, 178);
+    let press = rules.definition("the_licensing_of_the_press_act").unwrap();
+    assert_eq!(press.class, PolicyClass::MissingIdeaGroup);
+    assert_eq!(press.support.status, PolicySupportStatus::Blocked);
+    assert!(!press.is_executable());
+    assert!(press.support.has_gap(
+        PolicySupportGapCode::MissingReference,
+        Some("aristocracy_ideas")
+    ));
+    let merit = press
+        .modifiers
+        .iter()
+        .find(|m| m.key == "meritocracy")
+        .unwrap();
+    assert_eq!(merit.target, Some(ModifierKey::YearlyMeritocracy));
+    assert_eq!(
+        merit.value,
+        Some(ModifierValue::Flat(augustus_core::Money::new(5, 1)))
+    );
+    assert_eq!(merit.state, PolicyModifierState::MissingConsumer);
+    assert_eq!(merit.consumer(), None);
+    assert!(
+        press
+            .support
+            .has_gap(PolicySupportGapCode::MissingConsumer, Some("meritocracy"))
+    );
+    assert!(!press.support.has_gap(
+        PolicySupportGapCode::UnsupportedModifier,
+        Some("meritocracy")
+    ));
+    assert!(
+        press
+            .support
+            .has_gap(PolicySupportGapCode::UnsupportedModifier, Some("devotion"))
+    );
     let dissolved = rules.definition("the_dissolution_act").unwrap();
     assert_eq!(
         dissolved
@@ -14847,4 +14880,209 @@ fn real_eu4_parliament_opening_links_candidates_without_enabling_actions() {
     );
     assert_eq!(r.seat_modifiers.len(), 4);
     assert!(r.support.gaps.iter().any(|g| g.key == "yearly_corruption"));
+}
+
+#[test]
+fn celestial_history_uses_opening_date_and_landed_candidate_only_once() {
+    use augustus_core::{CelestialHistoryIssue as Issue, SavedGame, Simulation};
+    let (base, _overlay) = overlay_stack(&[
+        (
+            "common/country_tags/empty.txt",
+            r#"EMP = "countries/Fen.txt""#,
+        ),
+        (
+            "history/diplomacy/celestial_empire.txt",
+            r#"
+        1444.11.14 = { celestial_emperor = XXX }
+        1444.11.12 = { celestial_emperor = ENG }
+        1444.11.10 = { celestial_emperor = FRA }
+        1444.11.13 = { celestial_emperor = ENG celestial_emperor = FRA }
+        1444.11.15 = { celestial_emperor = REB }
+        1444.11.16 = { celestial_emperor = EMP }
+    "#,
+        ),
+    ]);
+    let dlc = tempfile::tempdir().unwrap();
+    let mut layers = base.layers().to_vec();
+    layers.push(ContentLayer {
+        id: "Mandate of Heaven".into(),
+        kind: LayerKind::Dlc,
+        source: MountSource::Directory(dlc.path().into()),
+        replace_paths: vec![],
+    });
+    let stack = ContentStack::from_layers(layers);
+    let load = |stack: &ContentStack, date| {
+        OpeningWorld::load_requested(stack, Some(date), None, None)
+            .unwrap()
+            .0
+    };
+    let report =
+        |world: &augustus_core::World| world.script_catalog().celestial_report.opening.clone();
+    let disabled = report(load(&base, "1444.11.11").state());
+    assert_eq!(disabled.candidate.as_deref(), Some("FRA"));
+    assert!(!disabled.eligible && disabled.issues.contains(&Issue::Disabled));
+    let first = load(&stack, "1444.11.11");
+    let initial = report(first.state());
+    assert!(initial.eligible);
+    assert_eq!(initial.candidate.as_deref(), Some("FRA"));
+    let second = report(load(&stack, "1444.11.12").state());
+    assert!(second.eligible);
+    assert_eq!(second.candidate.as_deref(), Some("ENG"));
+    assert_eq!(second.date, second.as_of);
+    let third = report(load(&stack, "1444.11.13").state());
+    assert_eq!(third.candidate.as_deref(), Some("FRA"));
+    assert!(third.issues.contains(&Issue::Conflict(third.date.unwrap())));
+    for (day, issue) in [
+        ("1444.11.14", Issue::UnknownCountry),
+        ("1444.11.15", Issue::Rebel),
+        ("1444.11.16", Issue::Landless),
+    ] {
+        let invalid = report(load(&stack, day).state());
+        assert!(!invalid.eligible && invalid.issues.contains(&issue));
+    }
+    let mut simulation = Simulation::new(first.start_date());
+    let mut world = first.state().clone();
+    simulation.advance_days(&mut world, 1, Some("FRA"));
+    assert_eq!(report(&world), initial);
+    let restored = SavedGame::capture(&world, &simulation, "FRA")
+        .restore(first.state())
+        .unwrap();
+    assert_eq!(report(&restored.world), initial);
+}
+
+#[test]
+fn celestial_layers_replace_empty_files_and_keep_empire_domains_separate() {
+    let (catalog, _) = layered_declaration_catalog(&[
+        &[
+            ("common/decrees/empty.txt", "discard = { cost = 3 }"),
+            ("common/decrees/z.txt", "first = {} keep = {}"),
+            (
+                "common/imperial_reforms/all.txt",
+                "west = { empire = hre } east = { empire = celestial_empire disabled_by = a disabled_by = b }",
+            ),
+        ],
+        &[
+            ("common/decrees/empty.txt", ""),
+            (
+                "common/decrees/a.txt",
+                "first = { cost = 0 duration = 9 modifier = { technology_cost = -0.2 } }",
+            ),
+        ],
+    ]);
+    let rules = catalog.celestial_rules;
+    assert_eq!(rules.reforms.len(), 1);
+    assert_eq!(rules.reforms[0].id, "east");
+    assert!(!rules.reforms[0].gaps.is_empty());
+    use augustus_core::CelestialClause::DisabledBy;
+    assert_eq!(
+        rules.reforms[0].clauses,
+        [DisabledBy("a".into()), DisabledBy("b".into())]
+    );
+    assert_eq!(
+        rules
+            .decrees
+            .iter()
+            .map(|d| d.id.as_str())
+            .collect::<Vec<_>>(),
+        ["keep", "first"]
+    );
+    assert_eq!(rules.decrees[1].cost, Some(0.into()));
+    assert!(
+        catalog
+            .celestial_report
+            .files
+            .iter()
+            .any(|f| f.empty && f.path == "common/decrees/empty.txt" && f.layer == "mod:layer1")
+    );
+}
+
+#[test]
+fn celestial_rules_keep_units_conditions_and_block_partial_effects() {
+    use augustus_core::{
+        CelestialClause as C, CelestialGap as Gap, CelestialModifier as M, ModifierKey,
+        ModifierValue, script::TriggerExpr,
+    };
+    let (catalog, _) = layered_declaration_catalog(&[&[
+        (
+            "common/defines/charge.lua",
+            r#"
+            NDefines.NDiplomacy.CELESTIAL_EMPIRE_MANDATE_PER_5_LOANS = -0.72
+            NDefines.NDiplomacy.CELESTIAL_EMPIRE_MANDATE_PER_HUNDRED_NONTRIBUTARY_DEV = 0
+            NDefines.NCountry.PS_STRENGTHEN_GOVERNMENT = 37
+            NDefines.NCountry.STRENGTHEN_GOVERNMENT_MERITOCRACY = 8
+        "#,
+        ),
+        (
+            "common/scripted_triggers/rule.txt",
+            "allowed = { always = yes }",
+        ),
+        (
+            "common/decrees/actions.txt",
+            r#"
+            grant = {
+                cost = 7 duration = 31
+                potential = { allowed = yes } trigger = { always = no }
+                trigger = { always = yes }
+                modifier = { technology_cost = -0.03 imperial_mandate = 0.02 }
+                effect = {} removed_effect = {}
+                ai_will_do = { factor = 4 modifier = { factor = 2 always = no } }
+            }
+            expire = { cost = 7 duration = 31 modifier = { technology_cost = -0.03 } removed_effect = { add_prestige = 3 } }
+            mixed = { cost = 7 duration = 31 modifier = { technology_cost = -0.03 mystery = 1 } }
+        "#,
+        ),
+        (
+            "common/static_modifiers/rule.txt",
+            "base_values = { meritocracy = -3 }",
+        ),
+        (
+            "common/triggered_modifiers/rule.txt",
+            "penalty = { trigger = { owns = 7 } imperial_mandate = -0.08 }",
+        ),
+    ]]);
+    let rules = catalog.celestial_rules;
+    let grant = &rules.decrees[0];
+    assert!(grant.gaps.is_empty() && grant.ai_gaps.is_empty());
+    assert_eq!(
+        (grant.cost, grant.duration_days),
+        (Some(7.into()), Some(31))
+    );
+    assert!(matches!(
+        grant.clauses.as_slice(),
+        [
+            C::Potential(TriggerExpr::Always(true)),
+            C::Trigger(TriggerExpr::Always(false)),
+            C::Trigger(TriggerExpr::Always(true)),
+            C::Modifier {
+                value: M::Mapped(ModifierKey::TechnologyCost, ModifierValue::Permille(-30)), ..
+            },
+            C::Modifier { value: M::MonthlyMandate(m), .. },
+            C::Effect(_), C::RemovedEffect(_), C::Ai(ai)
+        ] if *m == "0.02".parse().unwrap()
+            && ai.base_milli == 4000 && ai.modifiers[0].factor_milli == 2000
+    ));
+    assert!(
+        rules.decrees[1]
+            .gaps
+            .contains(&Gap::UnsupportedHook("removed_effect".into()))
+    );
+    assert!(
+        rules.decrees[2]
+            .gaps
+            .contains(&Gap::UnsupportedModifier("mystery".into()))
+    );
+    let p = rules.parameters;
+    assert_eq!(p.yearly_per_five_loans, Some("-0.72".parse().unwrap()));
+    assert_eq!(p.yearly_per_hundred_nontributary_dev, Some(0.into()));
+    assert_eq!(p.strengthen_government_cost, Some(37));
+    assert_eq!(p.strengthen_government_meritocracy, Some(8.into()));
+    assert!(rules.static_modifiers.iter().any(|d| matches!(
+        d.clauses.as_slice(),
+        [C::Modifier { value: M::YearlyMeritocracy(n), .. }] if *n == (-3).into()
+    )));
+    assert!(rules.triggered_modifiers.iter().any(|d| matches!(
+        d.clauses.as_slice(),
+        [C::Trigger(TriggerExpr::Owns(_)), C::Modifier { value: M::MonthlyMandate(n), .. }]
+            if *n == "-0.08".parse().unwrap()
+    )));
 }

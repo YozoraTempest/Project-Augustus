@@ -132,7 +132,11 @@ impl World {
         Some((
             decay,
             monthly(ModifierKey::YearlyPrestige, decay),
-            monthly(ModifierKey::YearlyLegitimacy, 0),
+            if self.uses_meritocracy(tag) {
+                0
+            } else {
+                monthly(ModifierKey::YearlyLegitimacy, 0)
+            },
         ))
     }
 
@@ -284,6 +288,8 @@ impl World {
                 }
             }
         }
+        self.prune_landless_tributaries();
+        self.prune_celestial();
     }
 
     pub fn diplomatic_relation_penalty_breakdown(&self, tag: &str) -> Option<ModifierBreakdown> {
@@ -696,6 +702,7 @@ impl World {
         ] {
             if points != 0
                 && let Some(rate) = table.get(&key)
+                && !(source == ModifierSource::Legitimacy && self.uses_meritocracy(tag))
             {
                 let value = match rate {
                     ModifierValue::Flat(n) => {

@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use super::{
+    Command, Evaluator, EventSink, GameDate, Money, Reverse, ScopeContext, TriBool, World,
+};
+use crate::{
+    CelestialBlock, CelestialClause as Clause, CelestialDeclaration, CelestialModifier as Effect,
+    ModifierKey as Key, ModifierValue, MonarchPowerKind,
+};
+
+impl World {
+    /// 月初治理已排除人类和不可玩国家。战时仍可颁令，但军点留给战争。
+    pub(super) fn manage_celestial(
+        &mut self,
+        tag: &str,
+        date: GameDate,
+        humans: &[&str],
+        at_war: bool,
+        sink: Option<&mut EventSink>,
+    ) {
+        if self.celestial_emperor() != Some(tag)
+            || self.active_celestial_decree().is_some()
+            || self.shadow_target.is_some()
+        {
+            return;
+        }
+        if let Some(command) = self.celestial_order(tag, date, humans, at_war) {
+            let _ = self.execute_with_seats(command, date, sink, Some(humans));
+        }
+    }
+
+    fn celestial_order(
+        &self,
+        tag: &str,
+        date: GameDate,
+        humans: &[&str],
+        at_war: bool,
+    ) -> Option<Command> {
+        let balance = self.meritocracy(tag)?;
+        let rules = &self.script_catalog.celestial_rules;
+        let eval = Evaluator::new(self, date, Some(humans));
+        let scope = ScopeContext::country(tag);
+        let mut best = None;
+        let mut target: Option<Money> = None;
+        // 付款后保持在低贤能修正分界以上。
+        let reserve = Money::from(50);
+        for (index, decree) in rules.decrees.iter().enumerate() {
+            let Some(cost) = decree
+                .cost
+                .filter(|cost| *cost <= Money::from(100) - reserve)
+            else {
+                continue;
+            };
+            let quote = self.quote_celestial_decree(tag, &decree.id, date);
+            if !matches!(quote, Ok(_) | Err(CelestialBlock::InsufficientMeritocracy)) {
+                continue;
+            }
+            let Some(weight) = decree_weight(&eval, &scope, decree) else {
+                continue;
+            };
+            if !self.decree_has_benefit(tag, date, decree) {
+                continue;
+            }
+            let needed = cost + reserve;
+            if needed > balance {
+                target = Some(target.map_or(needed, |prior| prior.min(needed)));
+                continue;
+            }
+            let rank = (Reverse(weight), index);
+            if let Ok(expected) = quote
+                && best.as_ref().is_none_or(|(prior, _)| rank < *prior)
+            {
+                best = Some((rank, expected));
+            }
+        }
+        if let Some((_, expected)) = best {
+            return Some(Command::EnactCelestialDecree {
+                country: tag.into(),
+                expected,
+            });
+        }
+        let target = target?;
+        if at_war || self.next_meritocracy_month(tag)?.closing >= target {
+            return None;
+        }
+        let expected = self.quote_strengthen_government(tag, date).ok()?;
+        // 保留一次强化的机动军点，并优先保障和平 AI 在两年内会购买的军事科技。
+        let military_reserve = self
+            .quote_technology(tag, MonarchPowerKind::Mil, date)
+            .ok()
+            .filter(|q| q.ahead_years <= 2)
+            .map_or(expected.cost, |q| q.cost.max(expected.cost));
+        if expected.gain != rules.parameters.strengthen_government_meritocracy?
+            || expected.military_power - expected.cost < military_reserve
+        {
+            return None;
+        }
+        Some(Command::StrengthenGovernment {
+            country: tag.into(),
+            expected,
+        })
+    }
+
+    fn decree_has_benefit(&self, tag: &str, date: GameDate, decree: &CelestialDeclaration) -> bool {
+        decree.clauses.iter().any(|clause| {
+            let Clause::Modifier { value, .. } = clause else {
+                return false;
+            };
+            match value {
+                Effect::MonthlyMandate(rate) if *rate > Money::ZERO => {
+                    self.next_mandate_month().is_some_and(|month| {
+                        month.closing < Money::from(100)
+                            && decree
+                                .duration_days
+                                .and_then(|days| date.checked_add_days(days))
+                                .is_some_and(|expires| month.date < expires)
+                    })
+                }
+                Effect::Mapped(Key::TechnologyCost, ModifierValue::Permille(n)) if *n < 0 => {
+                    crate::TECHNOLOGY_BRANCHES
+                        .into_iter()
+                        .any(|branch| self.quote_technology(tag, branch, date).is_ok())
+                }
+                Effect::Mapped(Key::GlobalInstitutionSpread, ModifierValue::Permille(n))
+                    if *n > 0 =>
+                {
+                    self.institutions()
+                        .origins
+                        .keys()
+                        .any(|id| !self.institutions().embraced(tag, id))
+                }
+                Effect::Mapped(Key::AllEstateLoyaltyEquilibrium, ModifierValue::Permille(n))
+                    if *n > 0 =>
+                {
+                    self.estates().countries.get(tag).is_some_and(|estates| {
+                        estates.slots.keys().any(|id| {
+                            self.estate_loyalty_equilibrium_milli(tag, id, date)
+                                .is_some_and(|value| value < 100_000)
+                        })
+                    })
+                }
+                _ => false,
+            }
+        })
+    }
+}
+
+fn decree_weight(
+    eval: &Evaluator<'_>,
+    scope: &ScopeContext,
+    decree: &CelestialDeclaration,
+) -> Option<u64> {
+    if !decree.ai_gaps.is_empty() {
+        return None;
+    }
+    let mut weights = decree.clauses.iter().filter_map(|clause| match clause {
+        Clause::Ai(weight) => Some(weight),
+        _ => None,
+    });
+    let weight = weights.next()?;
+    if weights.next().is_some()
+        || weight
+            .modifiers
+            .iter()
+            .any(|m| eval.eval_tri(scope, &m.trigger) == TriBool::Unknown)
+    {
+        return None;
+    }
+    let score = eval.eval_weight_milli(scope, weight);
+    (score > 0).then_some(score)
+}

@@ -327,6 +327,7 @@ impl World {
             }
             SetGlobalFlag(f) | ClrGlobalFlag(f) => {
                 flag(&mut state.global_flags, f, matches!(e, SetGlobalFlag(_)));
+                self.prune_celestial();
                 self.change_log.mark(D::SCRIPT)
             }
             AddModifier {
@@ -616,6 +617,9 @@ impl World {
         } else {
             0
         };
+        if matches!(e, AddLegitimacy(_)) && self.uses_meritocracy(t) {
+            return;
+        }
         let a = self.countries.get_mut(t).unwrap();
         let pool = &mut a.monarch_power;
         let d = match e {

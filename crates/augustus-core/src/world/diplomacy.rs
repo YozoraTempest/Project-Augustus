@@ -24,7 +24,60 @@ pub(super) struct DiplomatTravel {
 impl World {
     pub fn with_diplomacy(mut self, diplomacy: DiplomacyState) -> Self {
         self.diplomacy = diplomacy.into();
+        self.prune_landless_tributaries();
         self
+    }
+
+    pub(super) fn prune_landless_tributaries(&mut self) {
+        let land = &self.owned_land;
+        // Avoid cloning shared diplomacy when the ownership index changes
+        // without eliminating a participant.
+        let landed = |tag: &str, owner: &str| land.contains_key(tag) && land.contains_key(owner);
+        if self
+            .diplomacy
+            .tributary_overlords
+            .iter()
+            .all(|(tag, owner)| landed(tag, owner))
+        {
+            return;
+        }
+        self.diplomacy.tributary_overlords.retain(|tag, owner| {
+            if landed(tag, owner) {
+                return true;
+            }
+            self.change_log.country(D::DIPLOMACY, tag);
+            self.change_log.country(D::DIPLOMACY, owner);
+            false
+        });
+    }
+
+    /// Direct tributaries in country-tag order, excluding ordinary subjects.
+    pub fn direct_tributaries<'a>(&'a self, overlord: &'a str) -> impl Iterator<Item = &'a str> {
+        self.diplomacy
+            .tributary_overlords
+            .iter()
+            .filter_map(move |(tag, owner)| (owner == overlord).then_some(tag.as_str()))
+    }
+
+    /// Current owned land, independent of occupation and autonomy.
+    pub fn tributary_development(&self, overlord: &str) -> u64 {
+        // 影子世界保留书签中的省份资料，未探索部分不能用于汇总。
+        let sight = self
+            .shadow_target
+            .as_ref()
+            .map(|_| self.player_visibility());
+        self.direct_tributaries(overlord)
+            .flat_map(|tag| self.owned_land_provinces(tag))
+            .filter(|&id| {
+                sight.is_none_or(|states| states.get(id as usize).is_some_and(|&v| v > 0))
+            })
+            .map(|id| {
+                self.provinces[&id]
+                    .development
+                    .total()
+                    .expect("active owned land has development")
+            })
+            .sum()
     }
 
     pub fn diplomat_capacity(&self, tag: &str) -> usize {

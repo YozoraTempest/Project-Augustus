@@ -250,6 +250,7 @@ impl World {
                 }
             }
             Pretender => {
+                let merit = self.uses_meritocracy(tag);
                 let (adm, dip, mil) = (
                     self.rebels.rng.next_bounded(7) as u32,
                     self.rebels.rng.next_bounded(7) as u32,
@@ -266,7 +267,9 @@ impl World {
                         birth_date: None,
                         female: false,
                     });
-                    country.legitimacy_milli = 100000;
+                    if !merit {
+                        country.legitimacy_milli = 100000;
+                    }
                 }
                 self.on_ruler_changed(tag, date);
                 self.on_ruler_changed_faith(tag, date, crate::world::FaithRulerChange::Usurpation);
@@ -287,9 +290,10 @@ impl World {
                             if particular { 30000 } else { 20000 },
                         );
                     }
+                    let loses_legitimacy = behavior == Noble && !self.uses_meritocracy(tag);
                     let c = self.countries.get_mut(tag).unwrap();
                     c.add_prestige_milli(if particular { -20000 } else { -10000 });
-                    if behavior == Noble {
+                    if loses_legitimacy {
                         c.add_legitimacy_milli(-20000);
                     }
                     if behavior == Peasant {

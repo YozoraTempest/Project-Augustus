@@ -3,6 +3,7 @@
 //! 将 EU4 的国家定义、地理分类和省份历史组合为固定日期的开局。
 
 mod buildings;
+mod celestial_history;
 mod colonial_goods;
 mod colonies;
 mod combat;
@@ -623,6 +624,13 @@ impl OpeningWorld {
             catalog.policy_report = policy_report;
         }
         if !scripts {
+            crate::script::celestial::compile(
+                stack,
+                &macros,
+                defines,
+                &mut script_diagnostics,
+                &mut catalog,
+            );
             crate::script::parliament::compile(
                 stack,
                 &macros,
@@ -631,6 +639,13 @@ impl OpeningWorld {
                 &mut catalog,
             );
         }
+        crate::script::celestial::link_projects(
+            stack,
+            &macros,
+            &mut script_diagnostics,
+            &mut catalog,
+            &monument_garrisons.sites,
+        );
         crate::script::parliament::link(&mut catalog, &idea_rules, stack, &mut script_diagnostics);
         catalog.policy_rules.slot_value_issues = policy_slot_issues;
         let government_names = government_names::load(
@@ -673,6 +688,13 @@ impl OpeningWorld {
             .filter_map(|p| p.owner.clone())
             .filter(|tag| countries.states.contains_key(tag))
             .collect();
+        catalog.celestial_report.opening = celestial_history::opening(
+            &content,
+            opening_date,
+            catalog.celestial_rules.enabled,
+            |tag| countries.states.contains_key(tag),
+            &landed,
+        )?;
         let mut emperor_history = BTreeMap::new();
         let mut hre = hre_history::opening(
             &content,
@@ -687,15 +709,19 @@ impl OpeningWorld {
                 province.hre = false;
             }
         }
+        let mut economy_rules = economy::load(&content, defines)?;
+        let subject_types = diplomacy::load_subject_types(&content, &mut economy_rules)?;
         let mut truces = Vec::new();
-        let mut diplomacy = diplomacy::apply(
+        let (mut diplomacy, diplomacy_diagnostics) = diplomacy::apply(
             &content,
             at,
             &landed,
+            subject_types.tributary_state && dlcs.contains("Mandate of Heaven"),
             &mut truces,
             &mut country_presentations,
             &geography.names,
         )?;
+        script_diagnostics.extend(diplomacy_diagnostics);
         for (id, tags) in histories.claims {
             for tag in tags {
                 if countries.states.contains_key(&tag)
@@ -745,8 +771,6 @@ impl OpeningWorld {
             &provinces,
             &mut countries.states,
         )?;
-        let mut economy_rules = economy::load(&content, defines)?;
-        let subject_type_sprites = diplomacy::load_subject_types(&content, &mut economy_rules)?;
         economy::load_country_modifiers(&mut economy_rules, &countries.states, &religions.income)?;
         let technology_groups = tech_tables.group_order().to_vec();
         let mut technology_rules = tech_tables.into_rules(defines, bounds)?;
@@ -808,6 +832,12 @@ impl OpeningWorld {
         if let Some(cap) = diplomacy::peace_cost_cap(defines)? {
             state = state.with_peace_cost_cap(cap);
         }
+        state = state
+            .with_script_catalog(catalog)
+            .with_initial_country_modifiers(initial_country_modifiers)
+            .with_history_requires_seat(history_requires_seat)
+            .with_initial_country_flags(country_history.flags)
+            .with_celestial_opening(opening_date);
         // 交战状态决定各国开局陆军比例。
         state.spawn_starting_armies();
 
@@ -854,10 +884,6 @@ impl OpeningWorld {
             )?)
             .with_hre(hre_rules, hre)
             .with_mission_catalog(missions)
-            .with_script_catalog(catalog)
-            .with_initial_country_modifiers(initial_country_modifiers)
-            .with_history_requires_seat(history_requires_seat)
-            .with_initial_country_flags(country_history.flags)
             .with_institution_rules(institutions, opening_date)
             .with_disasters(
                 crate::script::disasters::compile(stack, &macros, &mut script_diagnostics),
@@ -881,7 +907,7 @@ impl OpeningWorld {
             country_presentations,
             government_names,
             religion_icons: religions.icons,
-            subject_type_sprites,
+            subject_type_sprites: subject_types.sprites,
             advisors,
             national_ideas,
             technology_groups,

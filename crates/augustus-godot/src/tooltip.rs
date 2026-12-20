@@ -142,6 +142,7 @@ impl<'a> Text<'a> {
                 | ModifierSource::InstitutionPenalty { id }
                 | ModifierSource::Climate { id }
                 | ModifierSource::InstitutionBonus { id }
+                | ModifierSource::Celestial { id }
                 | ModifierSource::TimedModifier { id }
                 | ModifierSource::Building { id }
                 | ModifierSource::NationalTraditions { id }
@@ -185,6 +186,7 @@ impl<'a> Text<'a> {
                 ModifierSource::GovernmentPower { power_id, .. } => (power_id, String::new()),
                 ModifierSource::FaithResource { section, .. } => (section, String::new()),
                 ModifierSource::FervorFocus { focus_id } => (focus_id, String::new()),
+                ModifierSource::CelestialDecree { decree_id } => (decree_id, String::new()),
                 ModifierSource::ParliamentIssue { issue_id } => (issue_id, String::new()),
                 ModifierSource::ParliamentSeat { .. } => {
                     ("seat_in_parliament".into(), String::new())

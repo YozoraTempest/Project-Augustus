@@ -183,6 +183,8 @@ pub enum Metric {
     Stability,
     Prestige,
     Legitimacy,
+    ImperialMandate,
+    Meritocracy,
     WarExhaustion,
     AdmPower,
     DipPower,
@@ -226,6 +228,10 @@ pub enum FervorSelector {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TriggerExpr {
+    IsEmperorOfChina,
+    UsesMeritocracy,
+    HasOwnerCulture,
+    HasOwnerAcceptedCulture,
     IsEmperor,
     IsElector,
     IsPartOfHre,
@@ -1230,7 +1236,12 @@ impl TriggerExpr {
         use TriggerExpr::*;
         match self {
             HasActivePolicy(_) => true,
-            HasActiveDebate
+            IsEmperorOfChina
+            | UsesMeritocracy
+            | HasOwnerCulture
+            | HasOwnerAcceptedCulture
+            | Compare(Metric::ImperialMandate | Metric::Meritocracy, ..)
+            | HasActiveDebate
             | CurrentDebate(_)
             | HasSeatInParliament
             | Compare(Metric::CurrentSizeOfParliament, ..) => INCLUDE_PARLIAMENT,
@@ -1587,6 +1598,10 @@ pub struct ScriptCatalog {
     pub parliament_rules: crate::ParliamentRules,
     #[serde(skip)]
     pub parliament_report: crate::ParliamentAssemblyReport,
+    #[serde(default)]
+    pub celestial_rules: crate::CelestialRules,
+    #[serde(skip)]
+    pub celestial_report: crate::CelestialAssemblyReport,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

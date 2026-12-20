@@ -19,6 +19,8 @@ use crate::compute::{BatchSize, per_owner};
 
 use super::World;
 
+mod celestial;
+
 /// Domestic and fiscal orders applied for one country on a game date.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
 pub struct PeaceAiTrace {
@@ -522,6 +524,7 @@ impl World {
                 }
                 self.choose_age_rewards(&mut decision, humans, sink.as_deref_mut());
                 self.manage_parliament(&tag, date, humans, sink.as_deref_mut());
+                self.manage_celestial(&tag, date, humans, at_war, sink.as_deref_mut());
             }
             for mission_id in rewards.remove(&tag).unwrap_or_default() {
                 decision.order_with_seats(
