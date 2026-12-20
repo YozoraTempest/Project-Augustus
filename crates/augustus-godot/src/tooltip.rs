@@ -230,7 +230,8 @@ pub(crate) fn modifier_key(key: ModifierKey) -> Option<&'static str> {
         LandForcelimitModifier => "MODIFIER_LAND_FORCELIMIT_MODIFIER",
         SiegeAbility => "MODIFIER_SIEGE_ABILITY",
         Defensiveness => "MODIFIER_DEFENSIVENESS",
-        GlobalUnrest => "MODIFIER_GLOBAL_UNREST",
+        GlobalUnrest => "GLOBAL_UNREST",
+        CoreCreationCost => "MODIFIER_CORE_CREATION",
         LandMoraleModifier => "MODIFIER_LAND_MORALE",
         NavalMoraleModifier => "MODIFIER_NAVAL_MORALE",
         NavalForcelimitModifier => "MODIFIER_NAVAL_FORCELIMIT_MODIFIER",
@@ -417,7 +418,14 @@ pub(crate) fn modifier_line(
     amount: ModifierValue,
 ) -> String {
     let name = label(opening, modifier_key(key).unwrap_or_default());
-    format!("{name}: {}", modifier_value(amount, key.lower_is_better()))
+    // 声明给的是减少量，词条表示属国独立倾向本身。
+    let value = match (key, amount) {
+        (ModifierKey::ReducedLibertyDesire, ModifierValue::Flat(n)) => {
+            modifier_value(ModifierValue::Flat(-n), true)
+        }
+        _ => modifier_value_text(key, amount),
+    };
+    format!("{name}: {value}")
 }
 
 pub(crate) fn details(opening: &OpeningWorld, data: ModifierBreakdown, heading: &str) -> String {

@@ -6,15 +6,68 @@ use crate::{
     CelestialDeclaration, CelestialDecreeQuote, CelestialModifier, CelestialScope, CelestialSeat,
     DirtyDomains as D, GameDate, ModifierAccumulator, ModifierEntry, ModifierKey, ModifierScope,
     ModifierSource, ModifierValue, MonarchPowerKind, Money, StrengthenGovernmentQuote,
-    script::TriggerExpr,
+    script::{Evaluator, ScopeContext, TriBool, TriggerExpr},
 };
+
+impl CelestialModifier {
+    /// 诏令只能采用已有消费端且可随在行令撤销的国家修正。
+    pub fn supported_in_decree(&self) -> bool {
+        use ModifierKey::*;
+        matches!(
+            self,
+            Self::MonthlyMandate(_)
+                | Self::Mapped(
+                    TechnologyCost
+                        | GlobalInstitutionSpread
+                        | AllEstateLoyaltyEquilibrium
+                        | DevelopmentCost
+                        | CoreCreationCost,
+                    ModifierValue::Permille(_)
+                )
+                | Self::Mapped(ReducedLibertyDesire | GlobalUnrest, ModifierValue::Flat(_))
+        )
+    }
+}
+
+// 报价与读档没有控制席上下文，只接入可由国家自身状态完整判定的条件。
+fn decree_condition(expr: &TriggerExpr) -> bool {
+    match expr {
+        TriggerExpr::HasCountryFlag(_) | TriggerExpr::Always(_) => true,
+        TriggerExpr::And(terms) | TriggerExpr::Or(terms) => terms.iter().all(decree_condition),
+        TriggerExpr::Not(term) => decree_condition(term),
+        _ => false,
+    }
+}
+
+impl CelestialDeclaration {
+    pub(crate) fn decree_potential(&self, eval: &Evaluator<'_>, ctx: &ScopeContext) -> TriBool {
+        TriBool::all(self.clauses.iter().filter_map(|clause| match clause {
+            Clause::Potential(expr) => Some(eval.eval_tri(ctx, expr)),
+            _ => None,
+        }))
+    }
+}
+
+fn decree_domains() -> D {
+    D::CELESTIAL
+        | D::MODIFIERS
+        | D::ESTATES
+        | D::INSTITUTIONS
+        | D::SCRIPT
+        | D::PROVINCE_ECO
+        | D::REBELS
+        | D::DIPLOMACY
+}
 
 impl World {
     /// 仅开放已核准的声明。条件或钩子被覆盖时，不能把未执行的脚本当成成功。
     fn supported_decree(&self, id: &str) -> Option<&CelestialDeclaration> {
         if !matches!(
             id,
-            "fund_new_centers_of_education_decree" | "proclaim_dynastic_name_decree"
+            "fund_new_centers_of_education_decree"
+                | "proclaim_dynastic_name_decree"
+                | "expand_bureaucracy_decree"
+                | "six_ordinances_decree"
         ) {
             return None;
         }
@@ -26,21 +79,12 @@ impl World {
         }
         for clause in &def.clauses {
             match clause {
-                Clause::Potential(TriggerExpr::And(terms))
-                | Clause::Trigger(TriggerExpr::And(terms))
-                    if terms.is_empty() => {}
+                Clause::Potential(expr) | Clause::Trigger(expr) if decree_condition(expr) => (),
                 Clause::Effect(body) | Clause::RemovedEffect(body) if body.is_empty() => (),
                 Clause::Modifier {
                     scope: CelestialScope::Country,
-                    value:
-                        CelestialModifier::Mapped(
-                            ModifierKey::TechnologyCost
-                            | ModifierKey::GlobalInstitutionSpread
-                            | ModifierKey::AllEstateLoyaltyEquilibrium,
-                            _,
-                        )
-                        | CelestialModifier::MonthlyMandate(_),
-                } => has_effect = true,
+                    value,
+                } if value.supported_in_decree() => has_effect = true,
                 Clause::Ai(_) => (),
                 _ => return None,
             }
@@ -96,6 +140,13 @@ impl World {
         let def = self
             .supported_decree(decree_id)
             .ok_or(Block::UnsupportedDecree)?;
+        let eval = Evaluator::new(self, date, None);
+        let ctx = ScopeContext::country(tag);
+        if def.decree_potential(&eval, &ctx) != TriBool::True
+            || def.clauses.iter().any(|c| matches!(c, Clause::Trigger(expr) if eval.eval_tri(&ctx, expr) != TriBool::True))
+        {
+            return Err(Block::UnsupportedDecree);
+        }
         let cost = def.cost.ok_or(Block::UnsupportedDecree)?;
         let expires_on = def
             .duration_days
@@ -134,10 +185,7 @@ impl World {
             issued_on: date,
             expires_on: quote.expires_on,
         }));
-        self.change_log.country(
-            D::CELESTIAL | D::MODIFIERS | D::ESTATES | D::INSTITUTIONS | D::SCRIPT,
-            tag,
-        );
+        self.change_log.country(decree_domains(), tag);
         Ok(())
     }
 
@@ -146,10 +194,7 @@ impl World {
             && decree.as_ref().is_some_and(|d| date >= d.expires_on)
         {
             *decree = None;
-            self.change_log.country(
-                D::CELESTIAL | D::MODIFIERS | D::ESTATES | D::INSTITUTIONS | D::SCRIPT,
-                holder,
-            );
+            self.change_log.country(decree_domains(), holder);
         }
     }
 
