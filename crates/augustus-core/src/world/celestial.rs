@@ -32,6 +32,7 @@ impl World {
         {
             CelestialSeat::Held {
                 holder: tag.clone(),
+                decree: None,
                 mandate: CelestialAccount {
                     balance: balance.clamp(Money::ZERO, Money::from(100)),
                     ..Default::default()
@@ -158,6 +159,7 @@ impl World {
     pub(super) fn restore_celestial(
         &mut self,
         saved: Option<CelestialState>,
+        date: GameDate,
     ) -> Result<(), SaveError> {
         let Some(state) = saved else { return Ok(()) };
         let valid = |a: &CelestialAccount| {
@@ -176,7 +178,10 @@ impl World {
         if matches!(state.seat, CelestialSeat::Disabled)
             == self.script_catalog.celestial_rules.enabled
             || (!self.script_catalog.celestial_rules.enabled && !state.meritocracy.is_empty())
-            || matches!(&state.seat, CelestialSeat::Held {holder,mandate,..} if !self.landed_celestial_country(holder) || !valid(mandate))
+            || matches!(&state.seat, CelestialSeat::Held { holder, mandate, decree }
+                if !self.landed_celestial_country(holder)
+                    || !valid(mandate)
+                    || decree.as_ref().is_some_and(|d| !self.valid_saved_decree(d, date)))
             || state
                 .meritocracy
                 .iter()

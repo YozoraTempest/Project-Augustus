@@ -139,6 +139,8 @@ pub enum CelestialSeat {
     Held {
         holder: String,
         mandate: CelestialAccount,
+        #[serde(default)]
+        decree: Option<Box<ActiveCelestialDecree>>,
     },
     Dismantled,
 }
@@ -225,6 +227,65 @@ impl CelestialMonth {
             credited: closing - opening,
             closing,
             remainder,
+        }
+    }
+}
+
+/// 在行区间为 [issued_on, expires_on)，修正始终来自当前内容。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveCelestialDecree {
+    pub decree_id: String,
+    pub issued_on: GameDate,
+    pub expires_on: GameDate,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CelestialDecreeQuote {
+    pub country: String,
+    pub decree_id: String,
+    pub date: GameDate,
+    pub meritocracy: Money,
+    pub cost: Money,
+    pub expires_on: GameDate,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StrengthenGovernmentQuote {
+    pub country: String,
+    pub date: GameDate,
+    pub meritocracy: Money,
+    pub military_power: u32,
+    pub cost: u32,
+    pub gain: Money,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[error("{}", self.error_code())]
+pub enum CelestialBlock {
+    NotEmperor,
+    NoMeritocracy,
+    ActiveDecree,
+    UnsupportedDecree,
+    InsufficientMeritocracy,
+    MissingParameters,
+    FullMeritocracy,
+    InsufficientMilitaryPower,
+    StaleQuote,
+}
+
+impl CelestialBlock {
+    pub fn error_code(self) -> &'static str {
+        match self {
+            Self::NotEmperor => "celestial.not_emperor",
+            Self::NoMeritocracy => "celestial.no_meritocracy",
+            Self::ActiveDecree => "celestial.active_decree",
+            Self::UnsupportedDecree => "celestial.unsupported_decree",
+            Self::InsufficientMeritocracy => "celestial.insufficient_meritocracy",
+            Self::MissingParameters => "celestial.missing_parameters",
+            Self::FullMeritocracy => "celestial.full_meritocracy",
+            Self::InsufficientMilitaryPower => "celestial.insufficient_military_power",
+            Self::StaleQuote => "celestial.stale_quote",
         }
     }
 }

@@ -151,6 +151,14 @@ impl World {
 
     fn celestial_source_active(&self, tag: &str, source: &ModifierSource, date: GameDate) -> bool {
         match source {
+            ModifierSource::CelestialDecree { decree_id } => {
+                self.active_celestial_decree().is_some_and(|active| {
+                    self.celestial_emperor() == Some(tag)
+                        && active.decree_id == *decree_id
+                        && active.issued_on <= date
+                        && date < active.expires_on
+                })
+            }
             ModifierSource::TimedModifier { id } => self
                 .script_state
                 .country_modifiers
