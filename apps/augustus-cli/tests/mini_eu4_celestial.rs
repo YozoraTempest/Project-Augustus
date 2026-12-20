@@ -12,10 +12,10 @@ use augustus_eu4::{
 use std::fs;
 
 fn opening(enabled: bool, date: &str, mandate: i32) -> OpeningWorld {
-    scenario(enabled, date, mandate, false)
+    scenario(enabled, date, mandate, false, "")
 }
 
-fn scenario(enabled: bool, date: &str, mandate: i32, occupied: bool) -> OpeningWorld {
+fn scenario(enabled: bool, date: &str, mandate: i32, occupied: bool, extra: &str) -> OpeningWorld {
     let base = ContentStack::single_base(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../tests/fixtures/mini_eu4"
@@ -128,6 +128,17 @@ fn scenario(enabled: bool, date: &str, mandate: i32, occupied: bool) -> OpeningW
         write(
             "history/provinces/1 - Dawn.txt",
             "owner = FRA controller = ENG add_core = FRA base_tax = 8 base_production = 6 base_manpower = 6 trade_goods = reed",
+        );
+    }
+    if !extra.is_empty() {
+        write("common/static_modifiers/zzz_accounts.txt", extra);
+        write(
+            "common/event_modifiers/accounts.txt",
+            "shock = { yearly_corruption = 1300 } drift = { yearly_corruption = 0.01 }",
+        );
+        write(
+            "common/triggered_modifiers/accounts.txt",
+            "clean = { trigger = { NOT = { corruption = 1 } } imperial_mandate = 0.25 }",
         );
     }
     let mut layers = base.layers().to_vec();
@@ -333,7 +344,7 @@ fn mandate_uses_whole_loan_groups_current_land_and_positive_stability() {
 
 #[test]
 fn occupation_costs_mandate_only_in_the_owners_states() {
-    let first = scenario(true, "1444.11.11", 70, true);
+    let first = scenario(true, "1444.11.11", 70, true, "");
     let mut sim = Simulation::new(first.start_date());
     let mut w = first.state().clone();
     let initial = w.next_mandate_month().unwrap();
@@ -430,7 +441,7 @@ fn occupation_costs_mandate_only_in_the_owners_states() {
     assert_eq!(w.province_devastation(1), Some(Money::ZERO));
     assert_eq!(damage(&w), Money::ZERO);
 
-    let disabled = scenario(false, "1444.11.11", 70, true);
+    let disabled = scenario(false, "1444.11.11", 70, true, "");
     let mut w = disabled.state().clone();
     Simulation::new(disabled.start_date()).advance_days(&mut w, 20, None);
     assert_eq!(w.province_devastation(1), Some(Money::from(25)));
@@ -441,7 +452,7 @@ fn occupation_costs_mandate_only_in_the_owners_states() {
 
 #[test]
 fn prosperity_tracks_shared_areas_stability_and_the_loss_of_a_state() {
-    let first = scenario(true, "1444.11.11", 70, true);
+    let first = scenario(true, "1444.11.11", 70, true, "");
     let mut sim = Simulation::new(first.start_date());
     let mut w = first.state().clone();
     let stability = |value| DebugCommand::SetStability {
@@ -512,4 +523,146 @@ fn prosperity_tracks_shared_areas_stability_and_the_loss_of_a_state() {
     assert!(!w.is_state("FRA", "south"));
     assert_eq!(w.state_prosperity("FRA", "north"), None);
     assert!(w.next_mandate_month().is_none());
+}
+
+#[test]
+fn corruption_uses_opening_merit_and_only_changes_next_months_mandate() {
+    let first = scenario(
+        true,
+        "1444.11.11",
+        40,
+        false,
+        r#"
+        base_values = { meritocracy = -900 }
+        low_meritocracy = { yearly_corruption = 24 }
+        corruption = { imperial_mandate = -2 global_unrest = -10 all_power_cost = 0.5 }
+        positive_stability = { yearly_corruption = -24 }
+    "#,
+    );
+    let mut w = first.state().clone();
+    let mut sim = Simulation::new(first.start_date());
+    let forecast = |w: &World| w.next_corruption_month("FRA").unwrap();
+    assert_eq!(forecast(&w).change, Money::ZERO);
+    let clean = w.next_mandate_month().unwrap().change;
+    sim.advance_days(&mut w, 20, None);
+    assert_eq!(w.meritocracy("FRA"), Some(25.into()));
+    assert_eq!(w.corruption("FRA"), Some(Money::ZERO));
+    let projected = forecast(&w);
+    assert_eq!(projected, forecast(&w));
+    assert_eq!(projected.closing, Money::ONE);
+    let mandate = w.next_mandate_month().unwrap();
+    assert_eq!(mandate.change, clean);
+    sim.advance_days(&mut w, 31, None);
+    assert_eq!(w.mandate(), Some(mandate.closing));
+    assert_eq!(w.corruption("FRA"), Some(projected.closing));
+    // 恰好 1 时失去低腐败奖励，同时按期初余额折算月天命。
+    assert_eq!(
+        w.next_mandate_month().unwrap().change,
+        clean - Money::new(27, 2)
+    );
+    assert_eq!(
+        w.country_modifier_breakdown("FRA", ModifierKey::AllPowerCost)
+            .unwrap()
+            .permille_total,
+        5
+    );
+    debug(
+        &mut w,
+        &mut sim,
+        DebugCommand::SetStability {
+            country: None,
+            value: 2,
+        },
+    );
+    assert_eq!(forecast(&w).credited, -Money::ONE);
+    sim.advance_days(&mut w, 31, None);
+    assert_eq!(w.corruption("FRA"), Some(Money::ZERO));
+    assert_eq!(forecast(&w).credited, Money::ZERO);
+}
+
+#[test]
+fn corruption_without_mandate_respects_expiry_caps_and_save_carry() {
+    let first = scenario(
+        false,
+        "1444.11.11",
+        40,
+        false,
+        r#"
+        low_meritocracy = { yearly_corruption = 12 }
+        corruption = { all_power_cost = 0.4 }
+    "#,
+    );
+    let mut sim = Simulation::new(first.start_date());
+    let mut w = first.state().clone().with_initial_country_modifiers(
+        [
+            (
+                "FRA".into(),
+                vec![
+                    ("shock".into(), GameDate::new(1444, 12, 1)),
+                    ("drift".into(), None),
+                ],
+            ),
+            (
+                "ENG".into(),
+                vec![
+                    ("shock".into(), GameDate::new(1444, 12, 2)),
+                    ("drift".into(), None),
+                ],
+            ),
+        ]
+        .into(),
+    );
+    let forecast = w.next_corruption_month("FRA").unwrap();
+    assert_eq!(forecast.closing, Money::new(833, 6));
+    sim.advance_days(&mut w, 20, None);
+    assert_eq!(w.corruption("FRA"), Some(forecast.closing));
+    assert_eq!(w.corruption("ENG"), Some(100.into()));
+    assert_eq!(
+        w.country_modifier_breakdown("ENG", ModifierKey::AllPowerCost)
+            .unwrap()
+            .permille_total,
+        400
+    );
+    assert_eq!(w.next_corruption_month("ENG").unwrap().carried, Money::ZERO);
+    assert_eq!(w.mandate(), None);
+    use augustus_core::sync::{SeatFrame, SeatSyncTarget};
+    let mut shadow = w.clone();
+    let (baseline, _) = w.extract_seat_baseline(
+        SeatSyncTarget::Country("FRA".into()),
+        &w.visibility_for(Some("FRA")),
+        SeatFrame {
+            date: sim.clock().date(),
+            humans: &["FRA"],
+            events: &[],
+        },
+    );
+    shadow
+        .apply_authoritative_baseline(first.state(), &baseline)
+        .unwrap();
+    for tag in ["FRA", "ENG"] {
+        assert_eq!(shadow.corruption(tag), None);
+        assert_eq!(shadow.next_corruption_month(tag), None);
+    }
+    let bytes = SaveCodec::encode_json(&SaveEnvelope {
+        schema_version: SAVE_SCHEMA_VERSION,
+        module_id: "eu4".into(),
+        content_root: "mini".into(),
+        debug_tainted: false,
+        opening_date: first.start_date(),
+        game: SavedGame::capture(&w, &sim, "FRA"),
+    })
+    .unwrap();
+    let restored = SaveCodec::decode_json(&bytes)
+        .unwrap()
+        .game
+        .restore(first.state())
+        .unwrap();
+    assert_eq!(
+        restored.world.next_corruption_month("FRA"),
+        w.next_corruption_month("FRA")
+    );
+    w = restored.world;
+    sim = restored.simulation;
+    sim.advance_days(&mut w, 62, None);
+    assert_eq!(w.corruption("FRA"), Some(Money::new(25, 4)));
 }

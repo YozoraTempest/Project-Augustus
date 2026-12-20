@@ -6,6 +6,7 @@ use super::World;
 use crate::{
     CelestialAccount, CelestialSeat, CelestialState, GameDate, Money, REBEL_TAG, SaveError,
 };
+pub(super) use ledger::next_month;
 
 const DISMANTLED: &str = "empire_of_china_dismantled";
 

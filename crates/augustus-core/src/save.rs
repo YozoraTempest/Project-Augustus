@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 
+use crate::world::corruption::SavedCorruption;
 pub use augustus_engine::save::SaveCodecError;
 use augustus_engine::save::{self, decode_envelope_with_migration, encode_json_pretty, read_bytes};
 use serde::{Deserialize, Serialize};
@@ -41,6 +42,7 @@ pub(crate) struct ScriptRestore {
     pub opening_date: GameDate,
     pub state: crate::script::ScriptState,
     pub missions: crate::MissionState,
+    pub corruption: Option<SavedCorruption>,
     pub celestial: Option<crate::CelestialState>,
     pub land_conditions: Option<crate::world::prosperity::LandConditions>,
     pub hre: Option<crate::HreState>,
@@ -103,6 +105,8 @@ pub struct SavedGame {
     celestial: Option<crate::CelestialState>,
     #[serde(default)]
     land_conditions: Option<crate::world::prosperity::LandConditions>,
+    #[serde(default)]
+    corruption: Option<SavedCorruption>,
     hre: Option<crate::HreState>,
     papacy: Option<crate::PapacyState>,
     monarch_rng: Option<augustus_engine::rng::RandomStream>,
@@ -258,6 +262,7 @@ impl SavedGame {
             government_history: world.government_histories().clone(),
             celestial: Some(world.celestial.clone()),
             land_conditions: Some((*world.land_conditions).clone()),
+            corruption: world.capture_corruption(),
             hre: Some(world.hre.clone()),
             papacy: Some(world.papacy.clone()),
             monarch_rng: Some(world.monarch_rng.clone()),
@@ -334,6 +339,7 @@ impl SavedGame {
                     state: self.script,
                     celestial: self.celestial,
                     land_conditions: self.land_conditions,
+                    corruption: self.corruption,
                     hre: self.hre,
                     papacy: self.papacy,
                     missions: self.missions,
@@ -401,6 +407,7 @@ impl SaveCodec {
             || envelope.game.legacy_faith
             || envelope.game.legacy_policies
             || envelope.game.legacy_parliament
+            || envelope.game.corruption.is_none()
             || envelope.game.celestial.is_none()
         {
             return Err(SaveCodecError::Encode(
@@ -495,6 +502,11 @@ impl SaveCodec {
                 value
             },
         )?;
+        if source_version == SAVE_SCHEMA_VERSION && envelope.game.corruption.is_none() {
+            return Err(SaveCodecError::Decode(serde::de::Error::custom(
+                "missing corruption state",
+            )));
+        }
         envelope.game.legacy_celestial = source_version < CELESTIAL_SCHEMA_VERSION;
         if !envelope.game.legacy_celestial && envelope.game.celestial.is_none() {
             return Err(SaveCodecError::Decode(serde::de::Error::custom(

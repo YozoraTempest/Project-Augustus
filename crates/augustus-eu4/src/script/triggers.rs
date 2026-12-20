@@ -175,8 +175,8 @@ fn faith_metric(k: &str) -> Option<FaithResourceKind> {
     })
 }
 
-/// 严格解析信仰资源阈值：标量、不变量化到百万分之一、不丢失精度、不溢出。
-fn strict_faith_micro(f: &Field) -> Option<i64> {
+/// 严格解析资源阈值：标量、不变量化到百万分之一、不丢失精度、不溢出。
+fn strict_scalar_micro(f: &Field) -> Option<i64> {
     if !f.fields.is_empty() {
         return None;
     }
@@ -368,16 +368,19 @@ impl Compiler<'_> {
         {
             return compare(f, Metric::InstitutionProgress(k.into()), 1000);
         }
-        if let Some(kind) = faith_metric(k) {
+        if let Some(metric) = faith_metric(k)
+            .map(Metric::FaithResource)
+            .or_else(|| (k == "corruption").then_some(Metric::Corruption))
+        {
             let Some(op) = comparison(f.op) else {
                 self.invalid(f);
                 return Some(T::Unsupported);
             };
-            let Some(value) = strict_faith_micro(f) else {
+            let Some(value) = strict_scalar_micro(f) else {
                 self.invalid(f);
                 return Some(T::Unsupported);
             };
-            return Some(T::Compare(Metric::FaithResource(kind), op, value));
+            return Some(T::Compare(metric, op, value));
         }
         if let Some((m, scale)) = metric(f) {
             if matches!(

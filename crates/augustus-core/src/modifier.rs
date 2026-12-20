@@ -85,6 +85,7 @@ pub enum ModifierKey {
     PrestigeDecay,
     MonthlyMandate,
     YearlyMeritocracy,
+    YearlyCorruption,
     YearlyLegitimacy,
     DiplomaticAnnexationCost,
     DiplomaticReputation,
@@ -140,7 +141,8 @@ impl ModifierKey {
         use ModifierKey::*;
         matches!(
             self,
-            AllPowerCost
+            YearlyCorruption
+                | AllPowerCost
                 | DiplomaticAnnexationCost
                 | CuriaPowersCost
                 | LocalDevelopmentCost

@@ -839,6 +839,7 @@ impl World {
         target.field("government_history", &self.government_history)?;
         target.field("celestial", &self.celestial)?;
         target.field("land_conditions", &self.land_conditions)?;
+        target.field("corruption", &*self.corruption)?;
         target.field("hre", &self.hre)?;
         target.field("papacy", &self.papacy)?;
         target.field("monarch_rng", &self.monarch_rng)?;
