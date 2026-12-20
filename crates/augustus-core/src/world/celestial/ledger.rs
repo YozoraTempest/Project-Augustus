@@ -5,7 +5,7 @@ use crate::{
     CelestialClause as Clause, CelestialContribution as Contribution, CelestialModifier as Effect,
     CelestialMonth, CelestialSeat, CelestialSource as Source, GameDate, ModifierAccumulator,
     ModifierEntry, ModifierKey, ModifierScope, ModifierSource, ModifierValue, Money,
-    script::{Evaluator, ScopeContext},
+    script::{Evaluator, ScopeContext, ScopeTarget},
 };
 
 fn next_month(date: GameDate) -> Option<GameDate> {
@@ -115,14 +115,22 @@ impl World {
         }
         let eval = Evaluator::new(self, date, None);
         let ctx = ScopeContext::country(tag);
-        for item in &rules.triggered_modifiers {
+        let mut triggered = |item: &crate::CelestialDeclaration, ctx: &ScopeContext| {
             if item.gaps.is_empty()
                 && item.clauses.iter().all(|c| match c {
-                    Clause::Potential(expr) | Clause::Trigger(expr) => eval.eval_bool(&ctx, expr),
+                    Clause::Potential(expr) | Clause::Trigger(expr) => eval.eval_bool(ctx, expr),
                     _ => true,
                 })
             {
                 collect(&item.id, &item.clauses, Money::ONE);
+            }
+        };
+        for item in &rules.triggered_modifiers {
+            triggered(item, &ctx);
+        }
+        for (id, item) in &rules.projects {
+            if self.province(*id).and_then(|p| p.owner.as_deref()) == Some(tag) {
+                triggered(item, &ScopeContext::new(ScopeTarget::Province(*id)));
             }
         }
         if let Some(breakdown) = self.country_modifier_breakdown(tag, key) {
@@ -175,14 +183,14 @@ impl World {
                     .celestial_rules
                     .parameters
                     .mandate_threshold?;
-                if threshold <= Money::ZERO || threshold >= max {
+                if threshold < Money::ZERO || threshold > max {
                     return None;
                 }
                 let delta = self.mandate()? - threshold;
                 if id == "positive_mandate" {
-                    delta / (max - threshold)
+                    delta.checked_div(max - threshold)?
                 } else {
-                    -delta / threshold
+                    (-delta).checked_div(threshold)?
                 }
             }
             "meritocracy" | "low_meritocracy" => {
@@ -201,40 +209,30 @@ impl World {
         key: ModifierKey,
         out: &mut ModifierAccumulator,
     ) {
-        let rules = &self.script_catalog.celestial_rules;
-        if !rules.enabled {
+        let Some(entries) = self.script_index.celestial_modifiers.get(&key) else {
             return;
-        }
-        for item in &rules.static_modifiers {
-            for clause in &item.clauses {
-                if let Clause::Modifier {
-                    value: Effect::Mapped(k, value),
-                    ..
-                } = clause
-                    && *k == key
-                    && let Some(scale) =
-                        self.celestial_scale(tag, &item.id, self.government_eval_date())
-                {
-                    let value = match value {
-                        ModifierValue::Flat(n) => ModifierValue::Flat(*n * scale),
-                        ModifierValue::Permille(n) => ModifierValue::Permille(
-                            i64::try_from((Money::from(*n) * scale).round()).unwrap(),
-                        ),
-                    };
-                    out.push(ModifierEntry {
-                        scope: ModifierScope::Country,
-                        source: ModifierSource::Celestial {
-                            id: item.id.clone(),
-                        },
-                        value,
-                    });
-                }
-            }
+        };
+        for &(index, value) in entries {
+            let id = &self.script_catalog.celestial_rules.static_modifiers[index].id;
+            let Some(scale) = self.celestial_scale(tag, id, self.government_eval_date()) else {
+                continue;
+            };
+            let value = match value {
+                ModifierValue::Flat(n) => ModifierValue::Flat(n * scale),
+                ModifierValue::Permille(n) => ModifierValue::Permille(
+                    i64::try_from((Money::from(n) * scale).round()).unwrap(),
+                ),
+            };
+            out.push(ModifierEntry {
+                scope: ModifierScope::Country,
+                source: ModifierSource::Celestial { id: id.clone() },
+                value,
+            });
         }
     }
 
     pub(crate) fn settle_monthly_celestial(&mut self, date: GameDate) {
-        if !self.script_catalog.celestial_rules.enabled {
+        if !self.script_catalog.celestial_rules.enabled || self.shadow_target.is_some() {
             return;
         }
         // 两本账读取同一个期初。天命本月越过分界不追溯改变当月贤能。
@@ -245,11 +243,15 @@ impl World {
             .filter_map(|tag| self.meritocracy_month(tag, date).map(|m| (tag.clone(), m)))
             .collect();
         for (tag, month) in income {
-            self.change_meritocracy(&tag, month.credited);
+            let Some(credited) = self.change_meritocracy(&tag, month.credited) else {
+                continue;
+            };
             let a = self.celestial.meritocracy.entry(tag.clone()).or_default();
             a.remainder = month.remainder;
             a.last_month = Some(month);
-            self.invalidate_celestial(&tag);
+            if credited.is_zero() {
+                self.invalidate_celestial(&tag);
+            }
         }
         if let (
             Some(month),

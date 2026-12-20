@@ -16,6 +16,8 @@ pub struct CelestialRules {
     pub reforms: Vec<CelestialDeclaration>,
     pub static_modifiers: Vec<CelestialDeclaration>,
     pub triggered_modifiers: Vec<CelestialDeclaration>,
+    /// 已建成奇观的生效档位，保留省作用域的使用条件。
+    pub projects: Vec<(u32, CelestialDeclaration)>,
 }
 
 /// 保留原始点数和正负号。缺失或非法的参数不可作为零参与结算。

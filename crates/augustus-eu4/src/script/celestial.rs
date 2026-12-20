@@ -319,3 +319,63 @@ fn declaration(c: &mut Compiler<'_>, root: &Field, kind: Kind) -> Decl {
     }
     d
 }
+
+/// 复用开局工程装配已经解析的日期、地点与档位。条件仍按结算时的省份求值。
+pub(crate) fn link_projects(
+    stack: &ContentStack,
+    macros: &Macros,
+    diagnostics: &mut Vec<ScriptDiagnostic>,
+    catalog: &mut ScriptCatalog,
+    sites: &std::collections::BTreeMap<u32, Vec<(String, u32)>>,
+) {
+    if !catalog.celestial_rules.enabled || !catalog.enabled_dlcs.contains("Leviathan") {
+        return;
+    }
+    let active: std::collections::BTreeMap<_, _> = sites
+        .iter()
+        .flat_map(|(&province, items)| {
+            items
+                .iter()
+                .filter(|(_, tier)| *tier > 0)
+                .map(move |(id, tier)| (id, (province, tier)))
+        })
+        .collect();
+    super::declarations(
+        stack,
+        "common/great_projects",
+        macros,
+        diagnostics,
+        |c, project| {
+            let Some(&(province, tier)) = active.get(&project.key) else {
+                return;
+            };
+            let Some(block) = project
+                .get(&format!("tier_{tier}"))
+                .and_then(|t| t.get("country_modifiers"))
+            else {
+                return;
+            };
+            let mut source = project.without_children();
+            source
+                .fields
+                .extend(block.fields.iter().filter(|m| resource(&m.key)).cloned());
+            if source.fields.is_empty() {
+                return;
+            }
+            for condition in project.named("can_use_modifiers_trigger") {
+                let mut gate = condition.clone();
+                gate.key = "trigger".into();
+                source.fields.push(gate);
+            }
+            let mut decl = declaration(c, &source, Kind::Triggered);
+            if project
+                .named("can_use_modifiers_trigger")
+                .any(|gate| gate.non_object)
+            {
+                decl.gaps
+                    .push(Gap::InvalidField("can_use_modifiers_trigger".into()));
+            }
+            catalog.celestial_rules.projects.push((province, decl));
+        },
+    );
+}

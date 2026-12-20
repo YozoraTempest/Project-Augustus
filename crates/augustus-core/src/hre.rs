@@ -268,7 +268,14 @@ pub fn elector_vote_score(w: &World, elector: &str, candidate: &str) -> ScoreBre
             w.opinion_milli(elector, candidate).unwrap_or_default() / 1000,
         ),
         ("diplomatic_reputation", reputation_score(w, candidate, 10)),
-        ("legitimacy", (c.legitimacy_milli as i32 - 50000) / 2000),
+        (
+            "legitimacy",
+            if w.uses_meritocracy(candidate) {
+                0
+            } else {
+                (c.legitimacy_milli as i32 - 50000) / 2000
+            },
+        ),
         ("prestige", c.prestige_milli / 10000),
     ];
     let d = w.diplomacy();

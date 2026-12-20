@@ -1236,7 +1236,12 @@ impl TriggerExpr {
         use TriggerExpr::*;
         match self {
             HasActivePolicy(_) => true,
-            HasActiveDebate
+            IsEmperorOfChina
+            | UsesMeritocracy
+            | HasOwnerCulture
+            | HasOwnerAcceptedCulture
+            | Compare(Metric::ImperialMandate | Metric::Meritocracy, ..)
+            | HasActiveDebate
             | CurrentDebate(_)
             | HasSeatInParliament
             | Compare(Metric::CurrentSizeOfParliament, ..) => INCLUDE_PARLIAMENT,

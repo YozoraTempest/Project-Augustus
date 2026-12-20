@@ -20,6 +20,7 @@ impl World {
         if !rules.enabled || self.celestial.seat != CelestialSeat::Disabled {
             return self;
         }
+        self.modifier_date = Some(date);
         let opening = &self.script_catalog.celestial_report.opening;
         self.celestial.seat = if self.script_state.global_flags.contains(DISMANTLED) {
             CelestialSeat::Dismantled
@@ -108,22 +109,41 @@ impl World {
     }
 
     pub(crate) fn change_meritocracy(&mut self, tag: &str, delta: Money) -> Option<Money> {
+        if self.shadow_target.is_some() {
+            return None;
+        }
         let before = self.meritocracy(tag)?;
         let after = before
             .saturating_add(delta)
             .clamp(Money::ZERO, Money::from(100));
         if before != after {
-            self.celestial
+            let account = self
+                .celestial
                 .meritocracy
                 .entry(tag.to_owned())
-                .or_default()
-                .balance = after;
+                .or_default();
+            account.balance = after;
+            if (after.is_zero() && account.remainder < Money::ZERO)
+                || (after == Money::from(100) && account.remainder > Money::ZERO)
+            {
+                account.remainder = Money::ZERO;
+            }
             self.invalidate_celestial(tag);
         }
         Some(after - before)
     }
 
     pub(super) fn prune_celestial(&mut self) {
+        // 裁剪视野后的领土缺行不表示灭国。
+        if self.shadow_target.is_some() {
+            return;
+        }
+        if self.celestial.seat == CelestialSeat::Vacant
+            && self.script_state.global_flags.contains(DISMANTLED)
+        {
+            self.celestial.seat = CelestialSeat::Dismantled;
+            self.change_log.mark(crate::DirtyDomains::CELESTIAL);
+        }
         if let CelestialSeat::Held { holder, .. } = &self.celestial.seat
             && (!self.landed_celestial_country(holder)
                 || self.script_state.global_flags.contains(DISMANTLED))
@@ -140,9 +160,22 @@ impl World {
         saved: Option<CelestialState>,
     ) -> Result<(), SaveError> {
         let Some(state) = saved else { return Ok(()) };
-        let valid = |a: &CelestialAccount| (Money::ZERO..=Money::from(100)).contains(&a.balance);
+        let valid = |a: &CelestialAccount| {
+            let range = Money::ZERO..=Money::from(100);
+            range.contains(&a.balance)
+                && a.remainder.abs() < Money::new(12, 6)
+                && a.last_month.as_ref().is_none_or(|m| {
+                    m.date.day() == 1
+                        && range.contains(&m.opening)
+                        && range.contains(&m.closing)
+                        && m.credited == m.closing - m.opening
+                        && m.remainder.abs() < Money::new(12, 6)
+                        && m.carried.abs() < Money::new(12, 6)
+                })
+        };
         if matches!(state.seat, CelestialSeat::Disabled)
             == self.script_catalog.celestial_rules.enabled
+            || (!self.script_catalog.celestial_rules.enabled && !state.meritocracy.is_empty())
             || matches!(&state.seat, CelestialSeat::Held {holder,mandate,..} if !self.landed_celestial_country(holder) || !valid(mandate))
             || state
                 .meritocracy
