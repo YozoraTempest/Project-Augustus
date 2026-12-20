@@ -863,7 +863,7 @@ impl World {
             "construction_rules",
             (&self.construction_rules, &self.buildings),
         )?;
-        target.field("advisor_catalog", &self.advisors.catalog.as_deref())?;
+        target.field("advisor_catalog", self.advisors.catalog.as_deref())?;
         target.field("rebel_rules", &self.rebel_rules)?;
         target.field("colony_rules", &*self.colony_rules)?;
         target.field("mission_catalog", &*self.mission_catalog)?;

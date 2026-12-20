@@ -214,7 +214,7 @@ pub enum EventKind {
         ceded: Vec<u32>,
         ducats: Money,
         offered: bool,
-        conclusion: crate::WarConclusion,
+        conclusion: Box<crate::WarConclusion>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         returned_cores: Vec<(u32, String)>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]

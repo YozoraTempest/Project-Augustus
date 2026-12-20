@@ -94,10 +94,7 @@ fn hook(c: &mut Compiler<'_>, root: &Field) -> Option<Vec<EffectStmt>> {
                     x.key.as_str(),
                     "change_government_to_monarchy" | "remove_country_modifier"
                 )
-            }) =>
-            {
-                ()
-            }
+            }) => {}
             "if" if field.fields.iter().any(|x| {
                 matches!(
                     x.key.as_str(),

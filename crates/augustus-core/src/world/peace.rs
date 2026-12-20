@@ -808,8 +808,9 @@ impl World {
             .or_default()
             .assign(slot, DiplomatTask::Returning { arrives_on });
         let war_id = scope.war_id;
-        let conclusion = (sink.is_some() && scope.separate.is_none())
-            .then(|| self.war_state.active[&war_id].conclude(recipient, quote.cost_milli));
+        let conclusion = (sink.is_some() && scope.separate.is_none()).then(|| {
+            Box::new(self.war_state.active[&war_id].conclude(recipient, quote.cost_milli))
+        });
         let transferred = terms
             .provinces
             .iter()
