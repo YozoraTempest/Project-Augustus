@@ -6,6 +6,10 @@ use crate::{
     CelestialMonth, CelestialSeat, CelestialSource, GameDate, ModifierSource, Money,
     StrengthenGovernmentQuote, sync::SeatSyncTarget,
 };
+use crate::{
+    CelestialClause,
+    script::{Evaluator, ScopeContext, TriBool},
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -78,7 +82,15 @@ impl CelestialIncome {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StrengthenShortfall {
+    pub military_power: u32,
+    pub cost: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CelestialPrivate {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shortfall: Option<StrengthenShortfall>,
     pub meritocracy: Option<Money>,
     pub meritocracy_income: Option<CelestialIncome>,
     pub mandate_income: Option<CelestialIncome>,
@@ -152,12 +164,26 @@ impl View<'_> {
                     world.next_meritocracy_month(tag),
                 )
             });
+            let evaluator = Evaluator::new(world, self.date, self.humans);
+            let ctx = ScopeContext::country(tag);
             let decrees = world
                 .script_catalog()
                 .celestial_rules
                 .decrees
                 .iter()
                 .filter(|_| world.celestial_emperor() == Some(tag))
+                .filter(|d| {
+                    // 未知条件保留禁用行，执行资格仍完全取自世界报价。
+                    world
+                        .active_celestial_decree()
+                        .is_some_and(|a| a.decree_id == d.id)
+                        || d.clauses.iter().all(|clause| match clause {
+                            CelestialClause::Potential(expr) => {
+                                evaluator.eval_tri(&ctx, expr) != TriBool::False
+                            }
+                            _ => true,
+                        })
+                })
                 .map(|d| {
                     (
                         d.id.clone(),
@@ -165,12 +191,28 @@ impl View<'_> {
                     )
                 })
                 .collect();
+            let strengthen = world.quote_strengthen_government(tag, self.date);
+            let shortfall = if strengthen == Err(CelestialBlock::InsufficientMilitaryPower) {
+                world
+                    .script_catalog()
+                    .celestial_rules
+                    .parameters
+                    .strengthen_government_cost
+                    .zip(world.country(tag))
+                    .map(|(cost, c)| StrengthenShortfall {
+                        military_power: c.monarch_power.mil,
+                        cost,
+                    })
+            } else {
+                None
+            };
             CelestialPrivate {
+                shortfall,
                 meritocracy,
                 meritocracy_income,
                 mandate_income,
                 decrees,
-                strengthen: world.quote_strengthen_government(tag, self.date),
+                strengthen,
             }
         });
         Ok(CelestialView {

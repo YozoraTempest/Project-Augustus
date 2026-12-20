@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 mod common;
-use augustus_core::{query::QueryRequest, script::ScriptCatalog, sync::SeatSyncTarget, *};
+use augustus_core::{
+    query::QueryRequest,
+    script::{ScriptCatalog, TriggerExpr},
+    sync::SeatSyncTarget,
+    *,
+};
 use serde_json::json;
 
 #[test]
@@ -27,6 +32,18 @@ fn celestial_observation_omits_orders_and_fog_hides_unknown_relationships() {
         gaps: vec![],
         ai_gaps: vec![],
     });
+    rules.parameters.strengthen_government_cost = Some(30);
+    rules.parameters.strengthen_government_meritocracy = Some(Money::ONE);
+    let flag = TriggerExpr::HasCountryFlag("private_unlock".into());
+    for (id, gate) in [
+        ("advanced", flag.clone()),
+        ("ordinary", TriggerExpr::Not(Box::new(flag))),
+    ] {
+        let mut variant = rules.decrees[0].clone();
+        variant.id = id.into();
+        variant.clauses.push(CelestialClause::Potential(gate));
+        rules.decrees.push(variant);
+    }
     let reform: ReformDef =
         serde_json::from_value(json!({"id":"court","flags":{"has_meritocracy":true}})).unwrap();
     catalog
@@ -46,6 +63,7 @@ fn celestial_observation_omits_orders_and_fog_hides_unknown_relationships() {
     for (id, tag) in [(1, "AAA"), (2, "BBB"), (3, "CCC")] {
         let mut c = Country::new(tag);
         c.capital = Some(id);
+        c.monarch_power.mil = 7;
         if id == 1 {
             c.government = Some(GovernmentPublic {
                 kind: "court".into(),
@@ -97,6 +115,12 @@ fn celestial_observation_omits_orders_and_fog_hides_unknown_relationships() {
         own["Celestial"]["private"]["meritocracy"],
         json!(expected.meritocracy)
     );
+    let offers = &own["Celestial"]["private"]["decrees"];
+    assert!(
+        offers.get("ordinary").is_some() && offers.get("advanced").is_none(),
+        "{offers}"
+    );
+    assert!(!own.to_string().contains("private_unlock"));
     let observer = read(
         SeatSyncTarget::Observer {
             focus: Some("AAA".into()),
@@ -162,6 +186,10 @@ fn celestial_observation_omits_orders_and_fog_hides_unknown_relationships() {
     let visible = owner(&settled, &[1; 5]);
     assert!(visible["Celestial"]["seat"]["Held"]["decree"].is_null());
     assert!(visible["Celestial"]["private"]["decrees"][decree]["Ok"].is_object());
+    assert_eq!(
+        active["Celestial"]["private"]["shortfall"],
+        json!({"military_power":7,"cost":30})
+    );
     let last = &visible["Celestial"]["private"]["mandate_income"]["last"];
     assert!(
         last["credited"].is_string() && !last["sources"].as_array().unwrap().is_empty(),
