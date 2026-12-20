@@ -12,25 +12,29 @@ use augustus_eu4::{
 use std::fs;
 
 fn opening(enabled: bool, date: &str) -> OpeningWorld {
+    opening_with_ai_rate(enabled, date, -8)
+}
+
+fn opening_with_ai_rate(enabled: bool, date: &str, rate: i32) -> OpeningWorld {
     let base = ContentStack::single_base(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../tests/fixtures/mini_eu4"
     ));
     let overlay = tempfile::tempdir().unwrap();
-    for (file, data) in [
-        (
-            "common/defines/relations.lua",
-            r#"
+    let defines = format!(
+        r#"
         NDefines.NDiplomacy.CELESTIAL_EMPIRE_DEFAULT_INFLUENCE = 61
         NDefines.NDiplomacy.CELESTIAL_EMPIRE_MANDATE_PER_HUNDRED_TRIBUTARY_DEV = 1.2
         NDefines.NDiplomacy.DIPLOMAT_COOLDOWN_TIME = 2
         NDefines.NDiplomacy.TRUCE_YEARS = 3
         NDefines.NDiplomacy.DECLINED_TRIBUTARY_TRUST = -7
         NDefines.NCountry.BREAK_TRIBUTARY_STABILITY_PENALTY = -2
-        NDefines.NAI.DIPLOMATIC_ACTION_TRIBUTARY_ACCEPTANCE_PER_DEVELOPMENT = -8
+        NDefines.NAI.DIPLOMATIC_ACTION_TRIBUTARY_ACCEPTANCE_PER_DEVELOPMENT = {rate}
         NDefines.NAI.DIPLOMATIC_ACTION_TRIBUTARY_EMPIRE_FACTOR = 4
-        "#,
-        ),
+        "#
+    );
+    for (file, data) in [
+        ("common/defines/relations.lua", defines.as_str()),
         (
             "history/diplomacy/celestial_empire.txt",
             "1444.1.1 = { celestial_emperor = FRA }",
@@ -506,49 +510,74 @@ fn ai_refusal_leaves_diplomat_and_relationship_unchanged() {
         lockstep::{Host, Proposal},
         sync::SeatSyncTarget,
     };
-    let start = opening(true, "1444.11.11");
-    let mut w = start.state().clone();
-    let date = start.start_date();
-    let mut sim = Simulation::new(date);
-    w.execute(cancel("FRA", "ENG"), date).unwrap();
-    let mut host = Host::local(&mut w, 1, Some("FRA")).unwrap();
-    let QueryResponse::DiplomacyTarget(view) = w.execute_query(
-        &SeatSyncTarget::Country("FRA".into()),
-        &w.visibility_for(Some("FRA")),
-        LedgerPolicy::Standard,
-        date,
-        &QueryRequest::DiplomacyTarget {
-            target: "ENG".into(),
-        },
-    ) else {
-        panic!("missing diplomacy")
-    };
-    let quote = &view
-        .actions
-        .iter()
-        .find(|row| row.action == DiplomaticAction::OfferTributary)
-        .unwrap()
-        .quote;
-    assert!(quote.allowed && !quote.accepted && quote.error_code.is_some());
-    let previous = w.diplomacy().clone();
-    host.submit(
-        1,
-        Proposal {
-            generation: 1,
-            seat: 1,
-            sequence: 1,
-            command: invitation(),
-        },
-    )
-    .unwrap();
-    let (_, receipt) = host
-        .seal_local(&mut w, &mut sim, vec![], false, None)
+    for (rate, accepts) in [(-8, false), (8, true)] {
+        let start = opening_with_ai_rate(true, "1444.11.11", rate);
+        let mut w = start.state().clone();
+        let date = start.start_date();
+        let mut sim = Simulation::new(date);
+        w.execute(cancel("FRA", "ENG"), date).unwrap();
+        let mut host = Host::local(&mut w, 1, Some("FRA")).unwrap();
+        let QueryResponse::DiplomacyTarget(view) = w.execute_query(
+            &SeatSyncTarget::Country("FRA".into()),
+            &w.visibility_for(Some("FRA")),
+            LedgerPolicy::Standard,
+            date,
+            &QueryRequest::DiplomacyTarget {
+                target: "ENG".into(),
+            },
+        ) else {
+            panic!("missing diplomacy")
+        };
+        let quote = &view
+            .actions
+            .iter()
+            .find(|row| row.action == DiplomaticAction::OfferTributary)
+            .unwrap()
+            .quote;
+        assert!(quote.allowed);
+        assert_eq!(quote.accepted, accepts);
+        assert_eq!(quote.error_code.is_none(), accepts);
+        let mut manual = w.clone();
+        manual.execute(invitation(), date).unwrap();
+        assert_eq!(manual.diplomacy().tributary_overlord("ENG"), None);
+        let pending = manual.diplomacy().tributary_offers();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].target, "ENG");
+        let previous = w.diplomacy().clone();
+        host.submit(
+            1,
+            Proposal {
+                generation: 1,
+                seat: 1,
+                sequence: 1,
+                command: invitation(),
+            },
+        )
         .unwrap();
-    assert!(receipt.receipts[0].result.is_err());
-    assert_eq!(w.diplomacy(), &previous);
-    assert_eq!(w.tributary_development("FRA"), 0);
-    w.execute(invitation(), date).unwrap();
-    assert_eq!(w.diplomacy().tributary_offers()[0].target, "ENG");
+        let (_, receipt) = host
+            .seal_local(&mut w, &mut sim, vec![], false, None)
+            .unwrap();
+        assert!(w.diplomacy().tributary_offers().is_empty());
+        if accepts {
+            assert!(receipt.receipts[0].result.is_ok());
+            assert_eq!(w.diplomacy().tributary_overlord("ENG"), Some("FRA"));
+            assert_eq!(w.tributary_development("FRA"), 57);
+            assert_ne!(
+                w.diplomacy().diplomat_pool("FRA"),
+                previous.diplomat_pool("FRA")
+            );
+            assert_eq!(
+                w.diplomacy().diplomat_pool("ENG"),
+                previous.diplomat_pool("ENG")
+            );
+            assert!(w.diplomacy().subject("ENG").is_none());
+            assert_eq!(w.diplomacy().used_relation_slots("FRA"), 0);
+            continue;
+        }
+        assert!(receipt.receipts[0].result.is_err());
+        assert_eq!(w.diplomacy(), &previous);
+        assert_eq!(w.tributary_development("FRA"), 0);
+    }
 }
 
 #[test]
@@ -642,10 +671,7 @@ fn tributary_exit_quote_matches_initiator_costs_and_truce_end() {
     use augustus_core::{LedgerPolicy, QueryRequest, QueryResponse, sync::SeatSyncTarget};
     let start = opening(true, "1444.11.11");
     let date = start.start_date();
-    for (actor, target, stability, trust, opinion) in
-        [("FRA", "ENG", 0, 0, -17000), ("ENG", "FRA", -2, -7, -36000)]
-    {
-        let mut w = start.state().clone();
+    let quote = |w: &augustus_core::World, actor: &str, target: &str| {
         let QueryResponse::DiplomacyTarget(view) = w.execute_query_with_humans(
             &SeatSyncTarget::Country(actor.into()),
             &w.visibility_for(Some(actor)),
@@ -658,16 +684,61 @@ fn tributary_exit_quote_matches_initiator_costs_and_truce_end() {
         ) else {
             panic!("missing quote")
         };
-        let exit = view.tributary_exit.unwrap();
-        assert_eq!(exit.subject_leaves, actor == "ENG");
-        assert_eq!(
-            (exit.stability, exit.trust, exit.opinion_milli),
-            (stability, trust, opinion)
-        );
-        w.execute(cancel(actor, target), date).unwrap();
-        assert_eq!(
-            exit.truce_until,
-            w.truce_between(actor, target).map(|t| t.until())
-        );
+        view.tributary_exit.unwrap()
+    };
+    let normal = date.checked_add_months(36).unwrap();
+    let shorter = date.checked_add_months(8).unwrap();
+    let longer = date.checked_add_months(60).unwrap();
+    for (actor, target, stability, trust, opinion) in
+        [("FRA", "ENG", 0, 0, -17000), ("ENG", "FRA", -2, -7, -36000)]
+    {
+        for (prior, expected) in [
+            (None, normal),
+            (Some(shorter), normal),
+            (Some(longer), longer),
+        ] {
+            let truces = prior
+                .into_iter()
+                .map(|until| (target.into(), actor.into(), until))
+                .collect();
+            let mut w = start.state().clone().with_opening_wars(vec![], truces);
+            assert_eq!(w.truce_between(actor, target).map(|t| t.until()), prior);
+            let exit = quote(&w, actor, target);
+            assert_eq!(exit.subject_leaves, actor == "ENG");
+            assert_eq!(
+                (exit.stability, exit.trust, exit.opinion_milli),
+                (stability, trust, opinion)
+            );
+            assert_eq!(exit.truce_until, Some(expected));
+            w.execute(cancel(actor, target), date).unwrap();
+            assert_eq!(w.truce_between(actor, target).unwrap().until(), expected);
+            assert_eq!(
+                w.truces_of(actor)
+                    .filter(|t| t.binds(actor, target))
+                    .count(),
+                1
+            );
+        }
     }
+    let mut w = start.state().clone();
+    let abandoned = |w: &augustus_core::World| {
+        w.diplomacy()
+            .opinion_modifiers("ENG", "FRA")
+            .iter()
+            .filter(|m| m.kind == augustus_core::OpinionModifierKind::TributaryAbandoned)
+            .map(|m| m.value_milli)
+            .collect::<Vec<_>>()
+    };
+    assert!(abandoned(&w).is_empty());
+    assert_eq!(quote(&w, "FRA", "ENG").opinion_milli, -17000);
+    w.execute(cancel("FRA", "ENG"), date).unwrap();
+    assert_eq!(abandoned(&w), [-17000]);
+    w.execute(application(), date).unwrap();
+    let id = w.diplomacy().tributary_offers()[0].id;
+    w.execute(reply("FRA", id, true), date).unwrap();
+    assert_eq!(w.diplomacy().tributary_overlord("ENG"), Some("FRA"));
+    assert_eq!(quote(&w, "FRA", "ENG").opinion_milli, 0);
+    w.execute(cancel("FRA", "ENG"), date).unwrap();
+    assert_eq!(w.diplomacy().tributary_overlord("ENG"), None);
+    assert_eq!(abandoned(&w), [-17000]);
 }
