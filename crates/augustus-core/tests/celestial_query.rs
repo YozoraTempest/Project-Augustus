@@ -13,6 +13,7 @@ fn celestial_observation_omits_orders_and_fog_hides_unknown_relationships() {
     opening.as_of = Some(date);
     let rules = &mut catalog.celestial_rules;
     rules.enabled = true;
+    rules.parameters.yearly_per_hundred_tributary_dev = Some(Money::from(12));
     rules.parameters.default_mandate = Some(Money::from(77));
     let decree = "proclaim_dynastic_name_decree";
     rules.decrees.push(CelestialDeclaration {
@@ -62,9 +63,10 @@ fn celestial_observation_omits_orders_and_fog_hides_unknown_relationships() {
         p.development.manpower = Some(1);
         land.insert(id, p);
     }
+    land.insert(4, land[&2].clone());
     let mut dip = DiplomacyState::default();
     assert!(dip.add_opening_tributary("AAA", "BBB"));
-    let world = World::new(countries, land, 1..=3, [], common::military_rules(), [])
+    let world = World::new(countries, land, 1..=4, [], common::military_rules(), [])
         .unwrap()
         .with_age_rules(common::age_rules(), date)
         .with_script_catalog(catalog)
@@ -81,7 +83,11 @@ fn celestial_observation_omits_orders_and_fog_hides_unknown_relationships() {
         );
         serde_json::to_value(reply).unwrap()
     };
-    let own = read(SeatSyncTarget::Country("AAA".into()), &[1; 4]);
+    let own = read(SeatSyncTarget::Country("AAA".into()), &[1; 5]);
+    let incomplete = read(SeatSyncTarget::Country("AAA".into()), &[1; 4]);
+    assert_eq!(own["Celestial"]["seat"], incomplete["Celestial"]["seat"]);
+    assert!(own["Celestial"]["private"]["mandate_income"].is_object());
+    let hidden_territory = &incomplete["Celestial"]["private"]["mandate_income"];
     let expected = world.quote_celestial_decree("AAA", decree, date).unwrap();
     assert_eq!(
         own["Celestial"]["private"]["decrees"][decree]["Ok"],
@@ -116,5 +122,64 @@ fn celestial_observation_omits_orders_and_fog_hides_unknown_relationships() {
     assert_eq!(
         third(&[1; 4])["Celestial"]["seat"]["Held"]["tributaries"],
         json!(["BBB"])
+    );
+
+    // 月初结算后关系终止。即使当前没有朝贡国，旧账也可能含有隐藏领土。
+    let mut settled = world;
+    let mut sim = Simulation::new(date);
+    settled
+        .execute(
+            Command::EnactCelestialDecree {
+                country: "AAA".into(),
+                expected: expected.clone(),
+            },
+            date,
+        )
+        .unwrap();
+    let active = serde_json::to_value(settled.execute_query(
+        &SeatSyncTarget::Country("AAA".into()),
+        &[1; 5],
+        LedgerPolicy::Standard,
+        date,
+        &QueryRequest::Celestial,
+    ))
+    .unwrap();
+    assert_eq!(
+        active["Celestial"]["seat"]["Held"]["decree"]["expires_on"],
+        json!(expected.expires_on)
+    );
+    sim.advance_days(&mut settled, 20, None);
+    let owner = |state: &World, fog: &[u8]| {
+        serde_json::to_value(state.execute_query(
+            &SeatSyncTarget::Country("AAA".into()),
+            fog,
+            LedgerPolicy::Standard,
+            sim.clock().date(),
+            &QueryRequest::Celestial,
+        ))
+        .unwrap()
+    };
+    let visible = owner(&settled, &[1; 5]);
+    assert!(visible["Celestial"]["seat"]["Held"]["decree"].is_null());
+    assert!(visible["Celestial"]["private"]["decrees"][decree]["Ok"].is_object());
+    let last = &visible["Celestial"]["private"]["mandate_income"]["last"];
+    assert!(
+        last["credited"].is_string() && !last["sources"].as_array().unwrap().is_empty(),
+        "{visible}"
+    );
+    let ended = settled.with_diplomacy(DiplomacyState::default());
+    let revised = owner(&ended, &[0, 1, 0, 0, 0]);
+    let income = &revised["Celestial"]["private"]["mandate_income"];
+    assert!(
+        hidden_territory.is_null() && income["last"].is_null() && income["next"].is_object(),
+        "partial={hidden_territory} ended={revised}"
+    );
+    assert_eq!(
+        visible["Celestial"]["seat"]["Held"]["mandate"],
+        revised["Celestial"]["seat"]["Held"]["mandate"]
+    );
+    assert_eq!(
+        visible["Celestial"]["private"]["decrees"],
+        revised["Celestial"]["private"]["decrees"]
     );
 }
