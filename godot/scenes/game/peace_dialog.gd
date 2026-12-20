@@ -813,7 +813,7 @@ func _assign_icon(slot: String, sprite: String) -> void:
 func _clear_list(key: String) -> ScrollContainer:
 	var list := _view.get_control(key) as ScrollContainer
 	var host := list.get_node("Items")
-	UiListController.retire_rows(host.get_children())
+	UiListController.retire_rows(host.get_children(), true)
 	return list
 
 

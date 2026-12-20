@@ -696,7 +696,7 @@ func _render_right() -> void:
 		return
 	_last_rows = state
 	var actions_host := view.get_control("diploaction_list").get_node("Items") as BoxContainer
-	_right = UiListController.replace_contents(actions_host)
+	_right = UiListController.replace_contents(actions_host, true)
 	if _subtab != 0:
 		for line: String in details:
 			var label := _label(line, 17)
