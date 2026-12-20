@@ -241,6 +241,9 @@ pub struct DiplomacyState {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) coalitions: BTreeMap<String, BTreeSet<String>>,
     pub(crate) military_access: BTreeSet<Pair>,
+    /// Direct tributary -> overlord. Excluded from ordinary subject mechanics.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) tributary_overlords: BTreeMap<String, String>,
     pub(crate) subjects: BTreeMap<String, SubjectRelation>,
     #[serde(with = "pair_entries")]
     pub(crate) opinions: BTreeMap<Pair, Vec<OpinionModifier>>,
@@ -365,6 +368,30 @@ impl DiplomacyState {
         false
     }
 
+    /// Import a direct historical tie. Conflicting overlords and nested
+    /// tributaries are unsupported, while identical declarations coalesce.
+    pub fn add_opening_tributary(&mut self, overlord: &str, tributary: &str) -> bool {
+        if overlord == tributary
+            || self.subject(tributary).is_some()
+            || self.subject(overlord).is_some()
+            || self.tributary_overlord(overlord).is_some()
+            || self
+                .tributary_overlords
+                .values()
+                .any(|tag| tag == tributary)
+        {
+            return false;
+        }
+        self.tributary_overlords
+            .entry(tributary.into())
+            .or_insert_with(|| overlord.into())
+            == overlord
+    }
+
+    pub fn tributary_overlord(&self, tributary: &str) -> Option<&str> {
+        self.tributary_overlords.get(tributary).map(String::as_str)
+    }
+
     pub fn add_subject(&mut self, overlord: &str, subject: &str, kind: SubjectKind) {
         self.add_subject_since(overlord, subject, kind, None);
     }
@@ -379,6 +406,8 @@ impl DiplomacyState {
         if overlord == subject || self.subject_group_contains(overlord, subject) {
             return;
         }
+        self.tributary_overlords.remove(subject);
+        self.tributary_overlords.retain(|_, owner| owner != subject);
         self.subjects.insert(
             subject.to_owned(),
             SubjectRelation {
