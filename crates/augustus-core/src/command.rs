@@ -510,6 +510,14 @@ pub enum Command {
         active: bool,
         expected: crate::PolicyExpectation,
     },
+    EnactCelestialDecree {
+        country: String,
+        expected: crate::CelestialDecreeQuote,
+    },
+    StrengthenGovernment {
+        country: String,
+        expected: crate::StrengthenGovernmentQuote,
+    },
 }
 
 /// 交互报价锁定的支付快照；无付费动作必须显式声明 `None`。
@@ -666,6 +674,8 @@ impl Command {
             | Self::StartParliamentDebate { country, .. }
             | Self::ConcedeParliamentSeat { country, .. }
             | Self::AssignParliamentSeat { country, .. }
+            | Self::EnactCelestialDecree { country, .. }
+            | Self::StrengthenGovernment { country, .. }
             | Self::SetPolicy { country, .. } => country,
         }
     }
@@ -761,6 +771,8 @@ pub enum CommandError {
     Faith(#[from] crate::FaithBlock),
     #[error(transparent)]
     Policy(#[from] crate::PolicyBlock),
+    #[error(transparent)]
+    Celestial(#[from] crate::CelestialBlock),
 }
 
 impl From<crate::peace::TreatyError> for CommandError {
@@ -814,6 +826,7 @@ impl CommandError {
             Self::Government(error) => error.error_code(),
             Self::Faith(error) => error.error_code(),
             Self::Policy(error) => error.error_code(),
+            Self::Celestial(error) => error.error_code(),
         }
     }
 }
@@ -856,6 +869,14 @@ impl World {
     ) -> Result<CommandOutcome, CommandError> {
         use crate::DirtyDomains as D;
         match command {
+            Command::EnactCelestialDecree { country, expected } => {
+                self.enact_celestial_decree(&country, expected, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::StrengthenGovernment { country, expected } => {
+                self.strengthen_government(&country, expected, date)?;
+                Ok(CommandOutcome::Applied)
+            }
             Command::SendColonist { country, province } => {
                 self.send_colonist(country, province, date)?;
                 Ok(CommandOutcome::Applied)

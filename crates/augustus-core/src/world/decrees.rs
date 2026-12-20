@@ -1,0 +1,253 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use super::World;
+use crate::{
+    ActiveCelestialDecree, CelestialBlock as Block, CelestialClause as Clause,
+    CelestialDeclaration, CelestialDecreeQuote, CelestialModifier, CelestialScope, CelestialSeat,
+    DirtyDomains as D, GameDate, ModifierAccumulator, ModifierEntry, ModifierKey, ModifierScope,
+    ModifierSource, ModifierValue, MonarchPowerKind, Money, StrengthenGovernmentQuote,
+    script::TriggerExpr,
+};
+
+impl World {
+    /// 仅开放已核准的声明。条件或钩子被覆盖时，不能把未执行的脚本当成成功。
+    fn supported_decree(&self, id: &str) -> Option<&CelestialDeclaration> {
+        if !matches!(
+            id,
+            "fund_new_centers_of_education_decree" | "proclaim_dynastic_name_decree"
+        ) {
+            return None;
+        }
+        let rules = &self.script_catalog.celestial_rules;
+        let def = rules.decrees.iter().find(|d| d.id == id)?;
+        let mut has_effect = false;
+        if !rules.enabled || !def.gaps.is_empty() {
+            return None;
+        }
+        for clause in &def.clauses {
+            match clause {
+                Clause::Potential(TriggerExpr::And(terms))
+                | Clause::Trigger(TriggerExpr::And(terms))
+                    if terms.is_empty() =>
+                {
+                    ()
+                }
+                Clause::Effect(body) | Clause::RemovedEffect(body) if body.is_empty() => (),
+                Clause::Modifier {
+                    scope: CelestialScope::Country,
+                    value:
+                        CelestialModifier::Mapped(
+                            ModifierKey::TechnologyCost
+                            | ModifierKey::GlobalInstitutionSpread
+                            | ModifierKey::AllEstateLoyaltyEquilibrium,
+                            _,
+                        )
+                        | CelestialModifier::MonthlyMandate(_),
+                } => has_effect = true,
+                Clause::Ai(_) => (),
+                _ => return None,
+            }
+        }
+        has_effect.then_some(def)
+    }
+
+    pub fn active_celestial_decree(&self) -> Option<&ActiveCelestialDecree> {
+        match &self.celestial.seat {
+            CelestialSeat::Held { decree, .. } => decree.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub(super) fn valid_saved_decree(
+        &self,
+        decree: &ActiveCelestialDecree,
+        date: GameDate,
+    ) -> bool {
+        decree.issued_on <= date
+            && date < decree.expires_on
+            && self
+                .supported_decree(&decree.decree_id)
+                .and_then(|def| decree.issued_on.checked_add_days(def.duration_days?))
+                == Some(decree.expires_on)
+    }
+
+    pub fn quote_celestial_decree(
+        &self,
+        tag: &str,
+        decree_id: &str,
+        date: GameDate,
+    ) -> Result<CelestialDecreeQuote, Block> {
+        if self.celestial_emperor() != Some(tag) {
+            return Err(Block::NotEmperor);
+        }
+        if self.active_celestial_decree().is_some() {
+            return Err(Block::ActiveDecree);
+        }
+        let meritocracy = self.meritocracy(tag).ok_or(Block::NoMeritocracy)?;
+        let def = self
+            .supported_decree(decree_id)
+            .ok_or(Block::UnsupportedDecree)?;
+        let cost = def.cost.ok_or(Block::UnsupportedDecree)?;
+        let expires_on = def
+            .duration_days
+            .and_then(|days| date.checked_add_days(days))
+            .ok_or(Block::UnsupportedDecree)?;
+        if meritocracy < cost {
+            return Err(Block::InsufficientMeritocracy);
+        }
+        Ok(CelestialDecreeQuote {
+            country: tag.into(),
+            decree_id: decree_id.into(),
+            date,
+            meritocracy,
+            cost,
+            expires_on,
+        })
+    }
+
+    pub(crate) fn enact_celestial_decree(
+        &mut self,
+        tag: &str,
+        expected: CelestialDecreeQuote,
+        date: GameDate,
+    ) -> Result<(), Block> {
+        let quote = self.quote_celestial_decree(tag, &expected.decree_id, date)?;
+        if expected != quote {
+            return Err(Block::StaleQuote);
+        }
+        self.change_meritocracy(tag, -quote.cost)
+            .ok_or(Block::NoMeritocracy)?;
+        let CelestialSeat::Held { decree, .. } = &mut self.celestial.seat else {
+            unreachable!("quoted emperor")
+        };
+        *decree = Some(ActiveCelestialDecree {
+            decree_id: quote.decree_id,
+            issued_on: date,
+            expires_on: quote.expires_on,
+        });
+        self.change_log
+            .country(D::MODIFIERS | D::ESTATES | D::INSTITUTIONS | D::SCRIPT, tag);
+        Ok(())
+    }
+
+    pub(crate) fn expire_celestial_decree(&mut self, date: GameDate) {
+        if let CelestialSeat::Held { holder, decree, .. } = &mut self.celestial.seat
+            && decree.as_ref().is_some_and(|d| date >= d.expires_on)
+        {
+            *decree = None;
+            self.change_log.country(
+                D::MODIFIERS | D::ESTATES | D::INSTITUTIONS | D::SCRIPT,
+                holder,
+            );
+        }
+    }
+
+    pub(super) fn collect_decree_modifiers(
+        &self,
+        tag: &str,
+        key: ModifierKey,
+        out: &mut ModifierAccumulator,
+    ) {
+        let CelestialSeat::Held {
+            holder,
+            decree: Some(active),
+            ..
+        } = &self.celestial.seat
+        else {
+            return;
+        };
+        if holder != tag {
+            return;
+        }
+        // 颁令与读档时已校验支持性，日结在所有月度结算前撤销到期令。
+        let Some(def) = self
+            .script_catalog
+            .celestial_rules
+            .decrees
+            .iter()
+            .find(|d| d.id == active.decree_id)
+        else {
+            return;
+        };
+        for clause in &def.clauses {
+            let Clause::Modifier { value, .. } = clause else {
+                continue;
+            };
+            let value = match value {
+                CelestialModifier::Mapped(target, value) if *target == key => *value,
+                CelestialModifier::MonthlyMandate(amount) if key == ModifierKey::MonthlyMandate => {
+                    ModifierValue::Flat(*amount)
+                }
+                _ => continue,
+            };
+            out.push(ModifierEntry {
+                scope: ModifierScope::Country,
+                source: ModifierSource::CelestialDecree {
+                    decree_id: active.decree_id.clone(),
+                },
+                value,
+            });
+        }
+    }
+
+    pub fn quote_strengthen_government(
+        &self,
+        tag: &str,
+        date: GameDate,
+    ) -> Result<StrengthenGovernmentQuote, Block> {
+        let meritocracy = self.meritocracy(tag).ok_or(Block::NoMeritocracy)?;
+        let params = &self.script_catalog.celestial_rules.parameters;
+        let cost = params
+            .strengthen_government_cost
+            .ok_or(Block::MissingParameters)?;
+        let gain = params
+            .strengthen_government_meritocracy
+            .filter(|v| *v > Money::ZERO)
+            .ok_or(Block::MissingParameters)?
+            .min(Money::from(100) - meritocracy);
+        if gain <= Money::ZERO {
+            return Err(Block::FullMeritocracy);
+        }
+        let military_power = self
+            .country(tag)
+            .ok_or(Block::NoMeritocracy)?
+            .monarch_power
+            .mil;
+        if military_power < cost {
+            return Err(Block::InsufficientMilitaryPower);
+        }
+        Ok(StrengthenGovernmentQuote {
+            country: tag.into(),
+            date,
+            meritocracy,
+            military_power,
+            cost,
+            gain,
+        })
+    }
+
+    pub(crate) fn strengthen_government(
+        &mut self,
+        tag: &str,
+        expected: StrengthenGovernmentQuote,
+        date: GameDate,
+    ) -> Result<(), Block> {
+        let quote = self.quote_strengthen_government(tag, date)?;
+        if quote != expected {
+            return Err(Block::StaleQuote);
+        }
+        let mut power = self
+            .country(tag)
+            .expect("quoted country")
+            .monarch_power
+            .clone();
+        power
+            .spend(MonarchPowerKind::Mil, quote.cost)
+            .map_err(|_| Block::InsufficientMilitaryPower)?;
+        self.change_meritocracy(tag, quote.gain)
+            .ok_or(Block::NoMeritocracy)?;
+        self.country_mut(tag).expect("quoted country").monarch_power = power;
+        self.change_log.country(D::MONARCH_PWR, tag);
+        Ok(())
+    }
+}
