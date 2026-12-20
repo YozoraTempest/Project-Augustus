@@ -149,6 +149,7 @@ pub enum CelestialSeat {
 pub struct CelestialState {
     pub seat: CelestialSeat,
     /// 失去政府资格时封存。重新合资格只能取回原余额。
+    #[serde(deserialize_with = "crate::unique_map::deserialize")]
     pub meritocracy: std::collections::BTreeMap<String, CelestialAccount>,
 }
 

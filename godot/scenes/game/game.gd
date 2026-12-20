@@ -127,6 +127,9 @@ func _ready() -> void:
 	save_dialog.file_selected.connect(_save_or_load_game)
 	save_dialog.open_changed.connect(_sync_menu_map_filter)
 	save_error_dialog.visibility_changed.connect(_sync_menu_map_filter)
+	var migration_key := backend.take_save_migration_notice_key()
+	if not migration_key.is_empty():
+		_show_notice.call_deferred("MENU_BAR_LOAD_GAME", GameText.label(migration_key))
 	if _opening_map_adopted:
 		map_view.enter_game_from_lobby()
 	else:

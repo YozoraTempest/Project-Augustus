@@ -79,7 +79,24 @@ fn ready_room() -> (AuthorityRoom, V4Link, PeerId) {
 }
 
 fn room_for(opening: &OpeningWorld) -> (AuthorityRoom, V4Link, PeerId) {
-    let first = scenario(opening, "MINI_OPENING");
+    let (room, client, peer, _) = resumable_room(opening);
+    (room, client, peer)
+}
+
+fn resumable_room(
+    opening: &OpeningWorld,
+) -> (AuthorityRoom, V4Link, PeerId, augustus_net::v4::wire::Token) {
+    resumable_world(opening, opening.state(), opening.start_date())
+}
+
+fn resumable_world(
+    opening: &OpeningWorld,
+    world: &World,
+    date: GameDate,
+) -> (AuthorityRoom, V4Link, PeerId, augustus_net::v4::wire::Token) {
+    let mut first = scenario(opening, "MINI_OPENING");
+    first.content = content_fingerprint(world).unwrap();
+    first.date = date;
     let lobby = Lobby::new(
         first.clone(),
         Capacity::default(),
@@ -87,7 +104,7 @@ fn room_for(opening: &OpeningWorld) -> (AuthorityRoom, V4Link, PeerId) {
         "Mini".into(),
     )
     .unwrap();
-    let mut room = AuthorityRoom::new(lobby, opening.state(), None, Default::default()).unwrap();
+    let mut room = AuthorityRoom::new(lobby, world, None, Default::default()).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let client = V4Link::new(
         TcpStream::connect(listener.local_addr().unwrap()).unwrap(),
@@ -105,7 +122,7 @@ fn room_for(opening: &OpeningWorld) -> (AuthorityRoom, V4Link, PeerId) {
             content: first.content.clone(),
         }))
         .unwrap();
-    let Message::Welcome { peer, .. } = receive(&mut room, &client) else {
+    let Message::Welcome { peer, token } = receive(&mut room, &client) else {
         panic!("expected welcome")
     };
     broadcast(&mut room, &client);
@@ -139,7 +156,7 @@ fn room_for(opening: &OpeningWorld) -> (AuthorityRoom, V4Link, PeerId) {
         assert!(m.role == Role::Human && m.loaded && m.ready && m.seat.is_some());
         assert_eq!(m.country.as_deref(), Some(tag));
     }
-    (room, client, peer)
+    (room, client, peer, token)
 }
 
 #[test]
@@ -484,39 +501,233 @@ fn age_and_disaster_updates_preserve_seat_privacy_across_resync() {
     assert_eq!(world.disasters().progress["ENG"]["drought"], 7000);
 }
 
+fn room_query(
+    room: &mut AuthorityRoom,
+    client: &V4Link,
+    request_id: u64,
+    request: QueryRequest,
+) -> QueryResponse {
+    use augustus_net::v4::wire::QueryRequestPayload;
+    client
+        .send(Message::QueryRequest(QueryRequestPayload {
+            request_id,
+            payload: serde_json::to_vec(&request).unwrap(),
+        }))
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        room.poll().unwrap();
+        if let Some(Frame::QueryBlob {
+            request_id: id,
+            data,
+            ..
+        }) = client.poll().unwrap()
+        {
+            assert_eq!(id, request_id);
+            return serde_json::from_slice(&codec::expand(&data, codec::MAX_FRAME).unwrap())
+                .unwrap();
+        }
+        assert!(Instant::now() < deadline, "missing overview reply");
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+const EDUCATION: &str = "fund_new_centers_of_education_decree";
+
+fn celestial_opening() -> OpeningWorld {
+    use augustus_eu4::content::{ContentLayer, LayerKind, MountSource};
+    let overlay = tempfile::tempdir().unwrap();
+    for (file, text) in [
+        (
+            "history/countries/ENG - Ember.txt",
+            "capital = 4 technology_group = belt government = monarchy add_government_reform = court",
+        ),
+        (
+            "history/diplomacy/celestial_empire.txt",
+            "1444.1.1 = { celestial_emperor = ENG }",
+        ),
+        (
+            "common/governments/order.txt",
+            "monarchy = { basic_reform = throne reform_levels = { tier = { reforms = { court } } } }",
+        ),
+        (
+            "common/government_reforms/tiers.txt",
+            "throne = { basic_reform = yes monarchy = yes } court = { has_meritocracy = yes }",
+        ),
+        (
+            "common/defines/mandate.lua",
+            "NDefines.NDiplomacy.CELESTIAL_EMPIRE_DEFAULT_INFLUENCE = 57
+             NDefines.NDiplomacy.CELESTIAL_EMPIRE_MANDATE_PER_HUNDRED_TRIBUTARY_DEV = 12
+             NDefines.NCountry.PS_STRENGTHEN_GOVERNMENT = 999
+             NDefines.NCountry.STRENGTHEN_GOVERNMENT_MERITOCRACY = 8",
+        ),
+        (
+            "common/decrees/order.txt",
+            "fund_new_centers_of_education_decree = { cost = 12 duration = 40 modifier = { technology_cost = -0.01 } }
+             human_partner = { potential = { FRA = { ai = no } } }
+             ai_partner = { potential = { FRA = { ai = yes } } }",
+        ),
+    ] {
+        let path = overlay.path().join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let mut layers = ContentStack::single_base(ROOT).layers().to_vec();
+    layers.push(ContentLayer {
+        id: "Mandate of Heaven".into(),
+        kind: LayerKind::Dlc,
+        source: MountSource::Directory(overlay.path().into()),
+        replace_paths: vec![],
+    });
+    OpeningWorld::load_from_stack(&ContentStack::from_layers(layers)).unwrap()
+}
+
+#[test]
+fn remote_emperor_receives_quotes_without_hidden_tributary_income() {
+    let opening = celestial_opening();
+    let mut dip = augustus_core::DiplomacyState::default();
+    assert!(dip.add_opening_tributary("ENG", "FRA"));
+    let mut world = opening.state().clone().with_diplomacy(dip);
+    let mut sim = Simulation::new(opening.start_date());
+    sim.advance_days(&mut world, 20, None);
+    let date = sim.clock().date();
+    let read = |world: World, ids| {
+        let state = world.with_visibility_map([], [("ENG".into(), ids)].into());
+        let (mut room, client, _, _) = resumable_world(&opening, &state, date);
+        room.start().unwrap();
+        let QueryResponse::Celestial(view) =
+            room_query(&mut room, &client, 1, QueryRequest::Celestial)
+        else {
+            panic!("missing controlled view")
+        };
+        assert_eq!(
+            view.private.as_ref().unwrap().meritocracy,
+            state.meritocracy("ENG")
+        );
+        assert_eq!(
+            view.private.as_ref().unwrap().decrees[EDUCATION],
+            Ok(state
+                .quote_celestial_decree("ENG", EDUCATION, date)
+                .unwrap())
+        );
+        view
+    };
+    let visible = read(world.clone(), vec![1, 2, 3]);
+    let partial = read(world.clone(), vec![1]);
+    assert_eq!(visible.seat, partial.seat);
+    let income = visible.private.unwrap().mandate_income.unwrap();
+    assert!(income.last.is_some() && income.next.is_some());
+    let ended = read(world.with_diplomacy(Default::default()), vec![1]);
+    let revised = ended.private.unwrap().mandate_income.unwrap();
+    assert!(
+        partial.private.unwrap().mandate_income.is_none()
+            && revised.last.is_none()
+            && revised.next.is_some()
+    );
+}
+
+#[test]
+fn paused_ai_takeover_withdraws_decree_quotes_until_control_returns() {
+    let id = EDUCATION;
+    let opening = celestial_opening();
+    let (mut room, client, peer) = room_for(&opening);
+    room.start().unwrap();
+    let Message::Launch {
+        generation,
+        sequence,
+    } = receive(&mut room, &client)
+    else {
+        panic!("missing launch");
+    };
+    let before = room_query(&mut room, &client, 1, QueryRequest::Celestial);
+    let QueryResponse::Celestial(view) = &before else {
+        panic!("missing controlled view")
+    };
+    let expected = room
+        .world()
+        .quote_celestial_decree("ENG", id, opening.start_date())
+        .unwrap();
+    let private = view.private.as_ref().unwrap();
+    assert!(
+        private.decrees.contains_key("human_partner")
+            && !private.decrees.contains_key("ai_partner"),
+        "{:?}",
+        private.decrees
+    );
+    assert!(private.shortfall.is_none());
+    assert_eq!(private.decrees[id], Ok(expected.clone()));
+    let proposal = augustus_core::lockstep::Proposal {
+        generation,
+        sequence: sequence + 1,
+        seat: room.lobby.state.members[&peer].seat.unwrap(),
+        command: Command::EnactCelestialDecree {
+            country: "ENG".into(),
+            expected,
+        },
+    };
+    assert!(
+        matches!(room.query_local(&QueryRequest::Celestial), Some(QueryResponse::Celestial(v)) if v.private.is_none())
+    );
+    let geography = room_query(&mut room, &client, 2, QueryRequest::AgesOverview);
+    room.local(Message::Control(Control::TakeOver(peer)))
+        .unwrap();
+    client
+        .send(Message::SubmitCommand(proposal.clone()))
+        .unwrap();
+    assert_eq!(
+        room_query(&mut room, &client, 3, QueryRequest::Celestial),
+        QueryResponse::Error(QueryError::NoCountry)
+    );
+    assert_eq!(
+        room_query(&mut room, &client, 4, QueryRequest::AgesOverview),
+        geography
+    );
+    room.local(Message::Control(Control::Return(peer))).unwrap();
+    assert_eq!(room.simulation().clock().date(), opening.start_date());
+    assert_eq!(
+        room_query(&mut room, &client, 5, QueryRequest::Celestial),
+        before
+    );
+    client.send(Message::SubmitCommand(proposal)).unwrap();
+    let paid = room_query(&mut room, &client, 6, QueryRequest::Celestial);
+    let QueryResponse::Celestial(active) = &paid else {
+        panic!("missing decree")
+    };
+    let private = active.private.as_ref().unwrap();
+    let shortage = private.shortfall.as_ref().unwrap();
+    assert_eq!(shortage.cost, 999);
+    assert_eq!(
+        shortage.military_power,
+        room.world().country("ENG").unwrap().monarch_power.mil
+    );
+    assert!(private.decrees[id].is_err());
+    assert!(
+        matches!(room.query_local(&QueryRequest::Celestial), Some(QueryResponse::Celestial(v)) if v.private.is_none())
+    );
+    room.local(Message::Control(Control::TakeOver(peer)))
+        .unwrap();
+    assert_eq!(
+        room_query(&mut room, &client, 7, QueryRequest::Celestial),
+        QueryResponse::Error(QueryError::NoCountry)
+    );
+    room.local(Message::Control(Control::Return(peer))).unwrap();
+    assert_eq!(
+        room_query(&mut room, &client, 8, QueryRequest::Celestial),
+        paid
+    );
+    assert_eq!(room.simulation().clock().date(), opening.start_date());
+}
+
 #[test]
 fn room_overviews_quote_only_the_requesting_country() {
-    use augustus_net::v4::wire::QueryRequestPayload;
     let mut opening = seasons();
     let date = opening.start_date();
     enact_seasons(opening.state_mut(), date);
     let (mut room, client, _) = room_for(&opening);
     room.start().unwrap();
-    let mut rpc = |request_id, request: QueryRequest| -> QueryResponse {
-        client
-            .send(Message::QueryRequest(QueryRequestPayload {
-                request_id,
-                payload: serde_json::to_vec(&request).unwrap(),
-            }))
-            .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            room.poll().unwrap();
-            if let Some(Frame::QueryBlob {
-                request_id: id,
-                data,
-                ..
-            }) = client.poll().unwrap()
-            {
-                assert_eq!(id, request_id);
-                return serde_json::from_slice(&codec::expand(&data, codec::MAX_FRAME).unwrap())
-                    .unwrap();
-            }
-            assert!(Instant::now() < deadline, "missing overview reply");
-            thread::sleep(Duration::from_millis(1));
-        }
-    };
-    let QueryResponse::AgesOverview(age) = rpc(1, QueryRequest::AgesOverview) else {
+    let QueryResponse::AgesOverview(age) =
+        room_query(&mut room, &client, 1, QueryRequest::AgesOverview)
+    else {
         panic!("missing age")
     };
     assert_eq!(age.current_age, "spring");
@@ -540,7 +751,9 @@ fn room_overviews_quote_only_the_requesting_country() {
             && !a.can_unlock
             && a.error.as_deref() == Some("age.not_allowed"))
     );
-    let QueryResponse::DisastersOverview(d) = rpc(2, QueryRequest::DisastersOverview) else {
+    let QueryResponse::DisastersOverview(d) =
+        room_query(&mut room, &client, 2, QueryRequest::DisastersOverview)
+    else {
         panic!("missing disasters")
     };
     assert_eq!(d.candidates.len(), 1);
@@ -2605,24 +2818,19 @@ fn hre_and_papacy_sync_deltas_roundtrip_and_coalesce_within_two_list_bits() {
         codec::MAX_FRAME,
     )
     .unwrap();
-    let mut offset = 0usize;
-    assert_eq!(raw[offset], 0);
-    offset += 1;
-    assert_ne!(u16::from_le_bytes([raw[offset], raw[offset + 1]]), u16::MAX);
-    offset += 2;
-    offset += 4;
-    assert_eq!(raw[offset], 0);
-    offset += 1;
-    offset += 2 + 2 + 2 + 2;
-    assert_eq!(&raw[offset..offset + 2], &[6, 0]);
-    offset += 2;
-    assert_eq!(&raw[offset..offset + 2], &[7, 0]);
-    offset += 2;
-    for _ in 0..35 {
-        assert_eq!(raw[offset], 0);
-        offset += 1;
-    }
-    let mask = u32::from_le_bytes(raw[offset..offset + 4].try_into().unwrap());
+    // 空增量以四字节列表掩码和零事件数结尾。表的数量不影响列表与事件的协议契约。
+    let empty = AuthoritativeDelta {
+        lists: ListPatch::default(),
+        ..minimal.clone()
+    };
+    let empty_wire = codec::expand(
+        &codec::encode_delta(&dict, &empty).unwrap(),
+        codec::MAX_FRAME,
+    )
+    .unwrap();
+    let mask_offset = empty_wire.len() - 5;
+    assert_eq!(&empty_wire[mask_offset..], &[0; 5]);
+    let mask = u32::from_le_bytes(raw[mask_offset..mask_offset + 4].try_into().unwrap());
     assert_eq!(mask, (1 << 25) | (1 << 26));
     assert_eq!(mask & !((1 << 25) | (1 << 26)), 0);
     let roundtrip =
@@ -2640,23 +2848,7 @@ fn hre_and_papacy_sync_deltas_roundtrip_and_coalesce_within_two_list_bits() {
             codec::MAX_FRAME,
         )
         .unwrap();
-        let mut offset = 0usize;
-        assert_eq!(raw[offset], 0);
-        offset += 1;
-        assert_ne!(u16::from_le_bytes([raw[offset], raw[offset + 1]]), u16::MAX);
-        offset += 2;
-        offset += 4;
-        assert_eq!(raw[offset], 0);
-        offset += 1;
-        offset += 2 + 2 + 2 + 2;
-        assert_eq!(&raw[offset..offset + 2], &[6, 0]);
-        offset += 2;
-        assert_eq!(&raw[offset..offset + 2], &[7, 0]);
-        offset += 2;
-        for _ in 0..35 {
-            assert_eq!(raw[offset], 0);
-            offset += 1;
-        }
+        let mut offset = mask_offset;
         assert_eq!(&raw[offset..offset + 4], &[0, 0, 0, 0]);
         offset += 4;
         assert_eq!(raw[offset], 1);
@@ -4324,7 +4516,12 @@ fn legacy_protocol_versions_are_rejected_by_room_handshake() {
             .unwrap();
         receive(&mut room, &client)
     };
+    let mut previous = json!(Versions::default());
+    for field in ["protocol", "rules", "schema"] {
+        previous[field] = (previous[field].as_u64().unwrap() - 1).into();
+    }
     for old in [
+        previous.to_string().as_str(),
         r#"{"transport":4,"protocol":12,"rules":11,"rng":1,"schema":12}"#,
         r#"{"transport":4,"protocol":13,"rules":12,"rng":1,"schema":12}"#,
         r#"{"transport":3,"protocol":13,"rules":12,"rng":1,"schema":13}"#,
@@ -4340,6 +4537,39 @@ fn legacy_protocol_versions_are_rejected_by_room_handshake() {
         handshake(Versions::default()),
         Message::Welcome { .. }
     ));
+
+    let (mut room, client, peer, token) = resumable_room(&opening);
+    room.start().unwrap();
+    client.finish();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while room.lobby.state.members[&peer].status != augustus_net::lobby::Status::Lost {
+        room.poll().unwrap();
+        assert!(Instant::now() < deadline, "missing disconnect");
+        thread::sleep(Duration::from_millis(1));
+    }
+    let mut resume = |versions| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = V4Link::new(
+            TcpStream::connect(listener.local_addr().unwrap()).unwrap(),
+            false,
+        )
+        .unwrap();
+        room.attach(V4Link::new(listener.accept().unwrap().0, true).unwrap());
+        client
+            .send(Message::Resume {
+                versions,
+                token,
+                last_event_seq: 0,
+                content: first.content.clone(),
+            })
+            .unwrap();
+        receive(&mut room, &client)
+    };
+    let Message::Reject(reject) = resume(serde_json::from_value(previous).unwrap()) else {
+        panic!("old client resumed")
+    };
+    assert_eq!(reject.code, "version_mismatch");
+    assert!(matches!(resume(Versions::default()), Message::Resumed {peer:id,..} if id == peer));
 }
 
 #[test]

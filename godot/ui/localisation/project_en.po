@@ -102,6 +102,15 @@ msgstr "Scan results"
 msgid "CANCEL"
 msgstr "Cancel"
 
+msgid "AUG_SAVE_CELESTIAL_HELD"
+msgstr "This older save uses the original starting Emperor and starting Mandate. Eligible countries begin with 50 Meritocracy. No decrees or tributary ties were restored."
+
+msgid "AUG_SAVE_CELESTIAL_VACANT"
+msgstr "This older save has no confirmed Emperor. The throne is vacant. Eligible countries begin with 50 Meritocracy. No decrees or tributary ties were restored."
+
+msgid "AUG_SAVE_CELESTIAL_DISMANTLED"
+msgstr "The Empire remains dismantled. Eligible countries in this older save begin with 50 Meritocracy. No decrees or tributary ties were restored."
+
 msgid "AUG_SAVE_CLOSE"
 msgstr "Save and close"
 

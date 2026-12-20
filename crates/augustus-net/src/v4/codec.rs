@@ -1511,7 +1511,8 @@ macro_rules! fields {
 
             fn decode(r: &mut Reader) -> Result<Self> {
                 let mask = u32::from_le_bytes(r.array()?);
-                if mask & !(0u32 $(| 1 << $bit)*) != 0 {
+                let allowed = 0u32 $(| 1 << $bit)*;
+                if mask & allowed != mask {
                     return Err(invalid());
                 }
                 Ok(Self {
@@ -1619,7 +1620,8 @@ fields!(ListPatch,
     27 => dynamic_countries,
     28 => own_annexations,
     29 => country_flag_dates,
-    30 => own_government_history
+    30 => own_government_history,
+    31 => celestial_state
 );
 
 macro_rules! tables {
@@ -1665,6 +1667,7 @@ tables!(
     orders,
     wars,
     subjects,
+    tributary_overlords,
     coalitions,
     claims,
     permanent_claims,

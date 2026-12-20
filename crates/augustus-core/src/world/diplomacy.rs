@@ -61,8 +61,16 @@ impl World {
 
     /// Current owned land, independent of occupation and autonomy.
     pub fn tributary_development(&self, overlord: &str) -> u64 {
+        // 影子世界保留书签中的省份资料，未探索部分不能用于汇总。
+        let sight = self
+            .shadow_target
+            .as_ref()
+            .map(|_| self.player_visibility());
         self.direct_tributaries(overlord)
             .flat_map(|tag| self.owned_land_provinces(tag))
+            .filter(|&id| {
+                sight.is_none_or(|states| states.get(id as usize).is_some_and(|&v| v > 0))
+            })
             .map(|id| {
                 self.provinces[&id]
                     .development
