@@ -8,6 +8,7 @@ pub(super) struct RoomHandle {
     pub host: bool,
     pub operator: bool,
     pub observer: bool,
+    pub controlled_country: Option<String>,
     pub seat: runtime::network::SeatRead,
     pub cache: RefCell<query_cache::QueryCache>,
     pub original: Option<OpeningWorld>,
@@ -180,6 +181,7 @@ impl AugustusSession {
                     host,
                     operator: host,
                     observer: spectator,
+                    controlled_country: None,
                     seat: Default::default(),
                     cache: Default::default(),
                     lobby: Some(runtime),
@@ -221,10 +223,20 @@ impl AugustusSession {
             self.show_room_world(world);
             result.set("room_world", true);
         }
+        let mut seat_changed = false;
         if let Some(value) = room {
             if let Some(handle) = &mut self.room {
                 handle.operator = value["operator"] == value["peer"];
-                handle.observer = value["members"][value["peer"].to_string()]["role"] == "Observer";
+                let member = &value["members"][value["peer"].to_string()];
+                let observer = member["role"] == "Observer";
+                let controlled = member["country"]
+                    .as_str()
+                    .filter(|_| member["role"] == "Human" && member["status"] == "Connected")
+                    .map(str::to_owned);
+                seat_changed =
+                    handle.observer != observer || handle.controlled_country != controlled;
+                handle.observer = observer;
+                handle.controlled_country = controlled;
             }
             result.set("room", &json_dict(&value))
         }
@@ -244,10 +256,15 @@ impl AugustusSession {
                 }
             }
         }
-        let invalidate = events
-            .iter()
-            .any(|e| e["phase"] == "Reconnecting" || e["terminal"] == true);
+        let invalidate = seat_changed
+            || events
+                .iter()
+                .any(|e| e["phase"] == "Reconnecting" || e["terminal"] == true);
         if invalidate {
+            self.runtime_changes
+                .get_or_insert_with(Default::default)
+                .domains
+                .insert(DirtyDomains::CELESTIAL);
             self.ui_read_version.reset();
         }
         if !events.is_empty() {

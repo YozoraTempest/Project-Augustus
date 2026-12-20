@@ -42,6 +42,8 @@ var _background_spec: Dictionary
 var _markers: Dictionary
 var _meters: Array[TextureProgressBar] = []
 var _culture: Node
+var _strengthen := {}
+var _order := preload("res://scenes/game/binders/celestial_order.gd").new()
 
 
 func _init(page: String) -> void:
@@ -64,6 +66,9 @@ func setup(directory: String, origin: Vector2, source: Dictionary = {}) -> void:
 	view.bind_button("close_button", close_requested.emit)
 	view.set_tooltip("close_button", _loc("CLOSE"))
 	if _page == "government":
+		if view.has_control("strengthen_government"):
+			view.bind_button("strengthen_government", _confirm_strengthen)
+			visibility_changed.connect(_order.dismiss)
 		_culture = Culture.new()
 		add_child(_culture)
 		if _original and view.has_control("cultures_window") \
@@ -118,7 +123,7 @@ func _mount_original(directory: String, source: Dictionary, root_name: String, o
 				keep.append(child.name)
 	else:
 		if _page == "government":
-			keep.append_array(ABSOLUTISM + ["cultures_window"])
+			keep.append_array(ABSOLUTISM + ["cultures_window", "strengthen_government"])
 		window.children = window.children.filter(func(child: Dictionary) -> bool: return child.name in keep or UiBuilder.contains_scripted(child))
 	_markers = UiBuilder.direct_markers(source.roots)
 	var mounted := source.duplicate()
@@ -208,12 +213,25 @@ func _refresh(change: Dictionary) -> void:
 	_politics = GameSession.session.get_country_politics_info(GameSession.get_player_country())
 	if _page == "government":
 		_present_absolutism(_politics)
+		if view.has_control("strengthen_government"):
+			var data: Dictionary = GameSession.session.get_celestial_overview(false)
+			var next: Dictionary = data.get("strengthen", {})
+			if next != _strengthen or change.get("reset", false):
+				_order.dismiss()
+			_strengthen = next
+			view.set_visible("strengthen_government", not next.is_empty())
+			view.set_disabled("strengthen_government", not next.has("order"))
+			GameSession.ui_tooltip_manager.set_text_tooltip(view.get_control("strengthen_government"), next.get("tip", ""))
 	else:
 		_present_politics(_politics)
 	if _page == "stability":
 		_present_disaster_summary()
 	if _page != "stability":
 		_refresh_country()
+
+
+func _confirm_strengthen() -> void:
+	_order.confirm(self, "strengthen_government", _strengthen, _refresh.bind({}))
 
 
 func _refresh_country() -> void:

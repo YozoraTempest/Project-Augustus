@@ -45,6 +45,7 @@ use crate::{mod_stack, tooltip};
 use read_models::COUNTRY_DIPLOMATIC_ACTIONS;
 
 mod ages;
+mod celestial;
 mod disasters;
 mod estates;
 mod government;
@@ -213,6 +214,8 @@ impl AugustusSession {
     const DIRTY_DYNAMIC_COUNTRIES: i64 = DirtyDomains::DYNAMIC_COUNTRIES.bits() as i64;
     #[constant]
     const DIRTY_HRE: i64 = DirtyDomains::HRE.bits() as i64;
+    #[constant]
+    const DIRTY_CELESTIAL: i64 = DirtyDomains::CELESTIAL.bits() as i64;
     #[constant]
     const DIRTY_PARLIAMENT: i64 = DirtyDomains::PARLIAMENT.bits() as i64;
     #[constant]
@@ -1339,6 +1342,15 @@ impl AugustusSession {
         };
         let command = if matches!(
             kind.as_str(),
+            "enact_celestial_decree" | "strengthen_government"
+        ) {
+            let Some(command) = celestial::command(self, &kind, &args) else {
+                let code = augustus_core::CelestialBlock::StaleQuote.error_code();
+                return command_response(false, code, &project(code, &[]), VarDictionary::new());
+            };
+            command
+        } else if matches!(
+            kind.as_str(),
             "assign_parliament_seat" | "start_parliament_debate" | "concede_parliament_seat"
         ) {
             let Some(command) = parliament::command(self, &kind, &args) else {
@@ -1926,6 +1938,11 @@ impl AugustusSession {
     #[func]
     fn get_hre_overview(&self) -> VarDictionary {
         hre_papacy::overview_hre(self)
+    }
+
+    #[func]
+    fn get_celestial_overview(&self, details: bool) -> VarDictionary {
+        celestial::overview(self, details).unwrap_or_default()
     }
 
     /// 只读本国或当前观战焦点的议会，未获授权时返回空字典。
