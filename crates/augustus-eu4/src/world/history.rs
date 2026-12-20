@@ -2381,6 +2381,15 @@ if = { limit = { has_country_flag = mystery } add_piety = 0.25 }
         .unwrap();
         let mut v13: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         v13["schema_version"] = serde_json::json!(13);
+        // 此版本早于天朝与直属朝贡存档，不能携带新字段。
+        let game = v13["game"].as_object_mut().unwrap();
+        game.remove("celestial");
+        if let Some(diplomacy) = game
+            .get_mut("diplomacy")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            diplomacy.remove("tributary_overlords");
+        }
         for country in v13["game"]["countries"].as_array_mut().unwrap() {
             country.as_object_mut().unwrap().remove("faith_resources");
             country.as_object_mut().unwrap().remove("policies");
@@ -2414,7 +2423,7 @@ if = { limit = { has_country_flag = mystery } add_piety = 0.25 }
                 .value_micro,
             0
         );
-        // A/B 公开状态与政府履历保持，相比当前 v14 恢复仅 countries 域不同。
+        // A/B 公开状态与政府履历保持，相比当前版本恢复仅 countries 域不同。
         let current_restored = SaveCodec::decode_json(&bytes)
             .unwrap()
             .game
@@ -2454,7 +2463,7 @@ if = { limit = { has_country_flag = mystery } add_piety = 0.25 }
             augustus_core::lockstep::content_fingerprint(&current_restored.world).unwrap()
         );
 
-        // 重存为 v14 后再次恢复一致；跨月续跑与旧档迁移世界只差私有信仰行。
+        // 重存为当前格式后再次恢复一致；跨月续跑与旧档迁移世界只差私有信仰行。
         let resaved_bytes = SaveCodec::encode_json(&SaveEnvelope {
             schema_version: SAVE_SCHEMA_VERSION,
             module_id: "eu4".into(),

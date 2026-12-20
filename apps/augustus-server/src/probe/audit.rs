@@ -7284,6 +7284,14 @@ fn policy_migration_probe(late_world: &World, date: GameDate) -> Result<Value> {
     let envelope = capture(late_world, date)?;
     let mut legacy_value = serde_json::to_value(&envelope)?;
     legacy_value["schema_version"] = json!(14);
+    // 此版本早于天朝与直属朝贡存档，不能携带新字段。
+    let game = legacy_value["game"]
+        .as_object_mut()
+        .ok_or("missing legacy game")?;
+    game.remove("celestial");
+    if let Some(diplomacy) = game.get_mut("diplomacy").and_then(Value::as_object_mut) {
+        diplomacy.remove("tributary_overlords");
+    }
     let mut stripped = 0usize;
     for country in legacy_value["game"]["countries"]
         .as_array_mut()
