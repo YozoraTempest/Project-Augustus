@@ -46,6 +46,7 @@ fn metric(f: &Field) -> Option<(Metric, i64)> {
         "stability" => (Stability, 1),
         "prestige" => (Prestige, 1000),
         "legitimacy" => (Legitimacy, 1000),
+        "empire_of_china_num_reforms_passed" => (CelestialReformCount, 1),
         "imperial_mandate" => (ImperialMandate, 1000),
         "meritocracy" => (Meritocracy, 1000),
         "adm_power" => (AdmPower, 1),
@@ -381,7 +382,10 @@ impl Compiler<'_> {
         if let Some((m, scale)) = metric(f) {
             if matches!(
                 m,
-                Metric::GovernmentRank | Metric::ReformLevel | Metric::CurrentSizeOfParliament
+                Metric::CelestialReformCount
+                    | Metric::GovernmentRank
+                    | Metric::ReformLevel
+                    | Metric::CurrentSizeOfParliament
             ) {
                 let Some(op) = comparison(f.op) else {
                     self.invalid(f);
@@ -496,6 +500,9 @@ impl Compiler<'_> {
                 id: f.text("disaster")?.into(),
                 value: f.get("value")?.number(1000)?,
             },
+            "empire_of_china_reform_passed" if f.op == Operator::Equal => {
+                T::CelestialReformPassed(scalar_id(f)?.into())
+            }
             "is_emperor_of_china" => boolean(T::IsEmperorOfChina)?,
             "uses_meritocracy" => boolean(T::UsesMeritocracy)?,
             "has_owner_culture" => boolean(T::HasOwnerCulture)?,

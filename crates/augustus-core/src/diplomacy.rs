@@ -88,15 +88,19 @@ impl DiplomatPool {
     }
 
     pub(crate) fn available_slot(&self, date: GameDate, limit: usize) -> Option<usize> {
-        self.tasks
-            .iter()
-            .take(limit)
-            .position(|task| match task {
-                DiplomatTask::Idle => true,
-                DiplomatTask::Returning { arrives_on } => *arrives_on <= date,
-                _ => false,
-            })
-            .or_else(|| (self.tasks.len() < limit).then_some(self.tasks.len()))
+        // 容量减少不撤回已派任务。上限之外的在途任务仍占用名额。
+        let mut free = None;
+        let mut busy = 0;
+        for (index, task) in self.tasks.iter().enumerate() {
+            if matches!(task, DiplomatTask::Idle)
+                || matches!(task, DiplomatTask::Returning { arrives_on } if *arrives_on <= date)
+            {
+                free.get_or_insert(index);
+            } else {
+                busy += 1;
+            }
+        }
+        (busy < limit).then_some(free.unwrap_or(self.tasks.len()))
     }
 
     pub(crate) fn assign(&mut self, index: usize, task: DiplomatTask) {

@@ -183,6 +183,7 @@ pub enum Metric {
     Stability,
     Prestige,
     Legitimacy,
+    CelestialReformCount,
     ImperialMandate,
     Meritocracy,
     WarExhaustion,
@@ -228,6 +229,7 @@ pub enum FervorSelector {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TriggerExpr {
+    CelestialReformPassed(String),
     IsEmperorOfChina,
     UsesMeritocracy,
     HasOwnerCulture,
@@ -1236,7 +1238,9 @@ impl TriggerExpr {
         use TriggerExpr::*;
         match self {
             HasActivePolicy(_) => true,
-            IsEmperorOfChina
+            CelestialReformPassed(_)
+            | Compare(Metric::CelestialReformCount, ..)
+            | IsEmperorOfChina
             | UsesMeritocracy
             | HasOwnerCulture
             | HasOwnerAcceptedCulture

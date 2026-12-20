@@ -525,6 +525,12 @@ impl World {
                 self.choose_age_rewards(&mut decision, humans, sink.as_deref_mut());
                 self.manage_parliament(&tag, date, humans, sink.as_deref_mut());
                 self.manage_celestial(&tag, date, humans, at_war, sink.as_deref_mut());
+                if !at_war
+                    && !threatened
+                    && let Some(order) = self.celestial_reform_order(&tag, date, humans)
+                {
+                    let _ = self.execute_with_seats(order, date, sink.as_deref_mut(), Some(humans));
+                }
             }
             for mission_id in rewards.remove(&tag).unwrap_or_default() {
                 decision.order_with_seats(

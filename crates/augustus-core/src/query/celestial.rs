@@ -91,6 +91,7 @@ pub struct CelestialPrivate {
     pub meritocracy: Option<Money>,
     pub meritocracy_income: Option<CelestialIncome>,
     pub mandate_income: Option<CelestialIncome>,
+    pub reforms: BTreeMap<String, Result<crate::CelestialReformQuote, CelestialBlock>>,
     pub decrees: BTreeMap<String, Result<CelestialDecreeQuote, CelestialBlock>>,
     pub strengthen: Result<StrengthenGovernmentQuote, CelestialBlock>,
 }
@@ -210,6 +211,19 @@ impl View<'_> {
                 meritocracy,
                 meritocracy_income,
                 mandate_income,
+                reforms: world
+                    .script_catalog()
+                    .celestial_rules
+                    .reforms
+                    .iter()
+                    .filter(|_| world.celestial_emperor() == Some(tag))
+                    .map(|d| {
+                        (
+                            d.id.clone(),
+                            world.quote_celestial_reform(tag, &d.id, self.date),
+                        )
+                    })
+                    .collect(),
                 decrees,
                 strengthen,
             }
