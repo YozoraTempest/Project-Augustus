@@ -3541,7 +3541,7 @@ impl World {
             history.ever.insert(previous.clone());
         }
         history.opened.insert(plan.tier_key.clone());
-        change_log.country(D::GOVERNMENT | D::MODIFIERS | D::SCRIPT, tag);
+        change_log.country(D::GOVERNMENT | D::MODIFIERS | D::SCRIPT | D::CELESTIAL, tag);
         Ok(Some(CommittedReformChange {
             tier_key: plan.tier_key,
             previous: live_previous,
@@ -3590,7 +3590,7 @@ impl World {
             .get(tier_index)
             .map(|tier| tier.name.clone())
             .ok_or(GovernmentReformBlock::NotApplicable)?;
-        change_log.country(D::GOVERNMENT | D::MODIFIERS | D::SCRIPT, tag);
+        change_log.country(D::GOVERNMENT | D::MODIFIERS | D::SCRIPT | D::CELESTIAL, tag);
         Ok(Some((tier_key, reform_id.to_owned())))
     }
 
@@ -3663,7 +3663,7 @@ impl World {
             }
         }
         country.government = Some(next);
-        change_log.country(D::GOVERNMENT | D::MODIFIERS | D::SCRIPT, tag);
+        change_log.country(D::GOVERNMENT | D::MODIFIERS | D::SCRIPT | D::CELESTIAL, tag);
         Ok(())
     }
 

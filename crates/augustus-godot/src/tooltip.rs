@@ -142,6 +142,7 @@ impl<'a> Text<'a> {
                 | ModifierSource::InstitutionPenalty { id }
                 | ModifierSource::Climate { id }
                 | ModifierSource::InstitutionBonus { id }
+                | ModifierSource::Celestial { id }
                 | ModifierSource::TimedModifier { id }
                 | ModifierSource::Building { id }
                 | ModifierSource::NationalTraditions { id }

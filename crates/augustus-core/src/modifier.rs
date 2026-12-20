@@ -83,6 +83,8 @@ pub enum ModifierKey {
     WarExhaustion,
     YearlyPrestige,
     PrestigeDecay,
+    MonthlyMandate,
+    YearlyMeritocracy,
     YearlyLegitimacy,
     DiplomaticAnnexationCost,
     DiplomaticReputation,
@@ -184,6 +186,9 @@ pub enum ModifierScope {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModifierSource {
+    Celestial {
+        id: String,
+    },
     AnnexedSubjects,
     LargeColonialNation {
         colony_tag: String,

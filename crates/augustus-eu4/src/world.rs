@@ -639,6 +639,13 @@ impl OpeningWorld {
                 &mut catalog,
             );
         }
+        crate::script::celestial::link_projects(
+            stack,
+            &macros,
+            &mut script_diagnostics,
+            &mut catalog,
+            &monument_garrisons.sites,
+        );
         crate::script::parliament::link(&mut catalog, &idea_rules, stack, &mut script_diagnostics);
         catalog.policy_rules.slot_value_issues = policy_slot_issues;
         let government_names = government_names::load(
@@ -825,6 +832,12 @@ impl OpeningWorld {
         if let Some(cap) = diplomacy::peace_cost_cap(defines)? {
             state = state.with_peace_cost_cap(cap);
         }
+        state = state
+            .with_script_catalog(catalog)
+            .with_initial_country_modifiers(initial_country_modifiers)
+            .with_history_requires_seat(history_requires_seat)
+            .with_initial_country_flags(country_history.flags)
+            .with_celestial_opening(opening_date);
         // 交战状态决定各国开局陆军比例。
         state.spawn_starting_armies();
 
@@ -871,10 +884,6 @@ impl OpeningWorld {
             )?)
             .with_hre(hre_rules, hre)
             .with_mission_catalog(missions)
-            .with_script_catalog(catalog)
-            .with_initial_country_modifiers(initial_country_modifiers)
-            .with_history_requires_seat(history_requires_seat)
-            .with_initial_country_flags(country_history.flags)
             .with_institution_rules(institutions, opening_date)
             .with_disasters(
                 crate::script::disasters::compile(stack, &macros, &mut script_diagnostics),

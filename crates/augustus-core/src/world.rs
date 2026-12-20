@@ -5,6 +5,7 @@
 mod ages;
 mod ai;
 mod canonical;
+mod celestial;
 mod combat;
 mod construction;
 mod diplomacy;
@@ -196,6 +197,7 @@ pub struct World {
     estate_keys: Shared<std::sync::OnceLock<BTreeSet<ModifierKey>>>,
     faith_modifier_keys: Shared<std::sync::OnceLock<(usize, BTreeSet<ModifierKey>)>>,
     pub(crate) modifier_date: Option<crate::GameDate>,
+    pub(crate) celestial: crate::CelestialState,
     pub(crate) hre: crate::HreState,
     pub(crate) hre_rules: Shared<crate::HreRules>,
     pub(crate) papacy: crate::PapacyState,
@@ -488,6 +490,7 @@ impl World {
             estate_keys: Default::default(),
             faith_modifier_keys: Default::default(),
             modifier_date: None,
+            celestial: Default::default(),
             hre: Default::default(),
             papacy: Default::default(),
             hre_rules: Default::default(),
@@ -961,6 +964,7 @@ impl World {
         self.collect_institution_modifiers(tag, key, modifiers);
         self.collect_idea_modifiers(tag, key, modifiers);
         self.collect_politics_country_modifiers(tag, key, modifiers);
+        self.collect_celestial_modifiers(tag, key, modifiers);
         self.collect_economy_country_modifiers(tag, key, modifiers);
         self.collect_country_rule_modifiers(tag, key, modifiers);
         self.collect_faith_modifiers(tag, key, modifiers);
