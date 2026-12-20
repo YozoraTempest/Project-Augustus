@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use super::World;
+use crate::{
+    CelestialAccount, CelestialSeat, CelestialState, GameDate, Money, REBEL_TAG, SaveError,
+};
+
+const DISMANTLED: &str = "empire_of_china_dismantled";
+
+impl World {
+    /// 只在新场景装配时执行。先确定席位，随后政府条件才能查询当前持有国。
+    pub fn with_celestial_opening(mut self, date: GameDate) -> Self {
+        let rules = &self.script_catalog.celestial_rules;
+        if !rules.enabled || self.celestial.seat != CelestialSeat::Disabled {
+            return self;
+        }
+        let opening = &self.script_catalog.celestial_report.opening;
+        self.celestial.seat = if self.script_state.global_flags.contains(DISMANTLED) {
+            CelestialSeat::Dismantled
+        } else if opening.eligible
+            && opening.as_of == Some(date)
+            && let Some(tag) = &opening.candidate
+            && self.landed_celestial_country(tag)
+            && let Some(balance) = rules.parameters.default_mandate
+        {
+            CelestialSeat::Held {
+                holder: tag.clone(),
+                mandate: CelestialAccount {
+                    balance: balance.clamp(Money::ZERO, Money::from(100)),
+                },
+            }
+        } else {
+            CelestialSeat::Vacant
+        };
+        // 历史没有提供开局贤能。项目约定仅新局合资格国家从满值开始。
+        self.celestial.meritocracy = self
+            .owned_land
+            .keys()
+            .filter(|tag| self.uses_meritocracy_at(tag, date))
+            .map(|tag| {
+                (
+                    tag.clone(),
+                    CelestialAccount {
+                        balance: Money::from(100),
+                    },
+                )
+            })
+            .collect();
+        self
+    }
+
+    fn landed_celestial_country(&self, tag: &str) -> bool {
+        tag != REBEL_TAG
+            && self.country(tag).is_some()
+            && self.owned_land_provinces(tag).next().is_some()
+    }
+
+    pub fn celestial(&self) -> &CelestialState {
+        &self.celestial
+    }
+
+    pub fn celestial_emperor(&self) -> Option<&str> {
+        match &self.celestial.seat {
+            CelestialSeat::Held { holder, .. } => Some(holder),
+            _ => None,
+        }
+    }
+
+    pub fn mandate(&self) -> Option<Money> {
+        match &self.celestial.seat {
+            CelestialSeat::Held { mandate, .. } => Some(mandate.balance),
+            _ => None,
+        }
+    }
+
+    fn uses_meritocracy_at(&self, tag: &str, date: GameDate) -> bool {
+        self.script_catalog.celestial_rules.enabled
+            && self.landed_celestial_country(tag)
+            && self.government_flag_at(tag, "has_meritocracy", date) == Some(true)
+    }
+
+    pub fn uses_meritocracy(&self, tag: &str) -> bool {
+        self.uses_meritocracy_at(tag, self.government_eval_date())
+    }
+
+    pub fn meritocracy(&self, tag: &str) -> Option<Money> {
+        self.uses_meritocracy(tag).then(|| {
+            self.celestial
+                .meritocracy
+                .get(tag)
+                .map_or(Money::ZERO, |a| a.balance)
+        })
+    }
+
+    pub(crate) fn change_meritocracy(&mut self, tag: &str, delta: Money) -> Option<Money> {
+        let before = self.meritocracy(tag)?;
+        let after = before
+            .saturating_add(delta)
+            .clamp(Money::ZERO, Money::from(100));
+        if before != after {
+            self.celestial
+                .meritocracy
+                .entry(tag.to_owned())
+                .or_default()
+                .balance = after;
+            self.invalidate_government_mechanic_scope(tag);
+        }
+        Some(after - before)
+    }
+
+    pub(super) fn prune_celestial(&mut self) {
+        if let CelestialSeat::Held { holder, .. } = &self.celestial.seat
+            && (!self.landed_celestial_country(holder)
+                || self.script_state.global_flags.contains(DISMANTLED))
+        {
+            let tag = holder.clone();
+            self.celestial.seat = CelestialSeat::Dismantled;
+            self.script_state.global_flags.insert(DISMANTLED.into());
+            self.invalidate_government_mechanic_scope(&tag);
+        }
+    }
+
+    pub(super) fn restore_celestial(
+        &mut self,
+        saved: Option<CelestialState>,
+    ) -> Result<(), SaveError> {
+        let Some(state) = saved else { return Ok(()) };
+        let valid = |a: &CelestialAccount| (Money::ZERO..=Money::from(100)).contains(&a.balance);
+        if matches!(state.seat, CelestialSeat::Disabled)
+            == self.script_catalog.celestial_rules.enabled
+            || matches!(&state.seat, CelestialSeat::Held {holder,mandate} if !self.landed_celestial_country(holder) || !valid(mandate))
+            || state
+                .meritocracy
+                .iter()
+                .any(|(tag, a)| tag == REBEL_TAG || self.country(tag).is_none() || !valid(a))
+        {
+            return Err(SaveError::InvalidScript);
+        }
+        self.celestial = state;
+        Ok(())
+    }
+}

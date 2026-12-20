@@ -494,6 +494,7 @@ impl Compiler<'_> {
                 id: f.text("disaster")?.into(),
                 value: f.get("value")?.number(1000)?,
             },
+            "is_emperor_of_china" => boolean(T::IsEmperorOfChina)?,
             "is_emperor" => boolean(T::IsEmperor)?,
             "is_elector" => boolean(T::IsElector)?,
             "is_part_of_hre" => boolean(T::IsPartOfHre)?,

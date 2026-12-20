@@ -775,6 +775,7 @@ impl World {
         restored.rebel_rules = self.rebel_rules.clone();
         restored.government_progress_rules = self.government_progress_rules;
         restored.script_catalog = self.script_catalog.clone();
+        restored.restore_celestial(script.celestial)?;
         restored.script_index = self.script_index.clone();
         restored.diplomacy_rules = diplomacy
             .rules

@@ -127,3 +127,28 @@ pub enum CelestialModifier {
     Mapped(crate::ModifierKey, crate::ModifierValue),
     Unmapped(String, Option<String>),
 }
+
+/// 帝位随国家身份保留。开局史料不参与这个运行态的恢复。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CelestialSeat {
+    #[default]
+    Disabled,
+    Vacant,
+    Held {
+        holder: String,
+        mandate: CelestialAccount,
+    },
+    Dismantled,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CelestialState {
+    pub seat: CelestialSeat,
+    /// 失去政府资格时封存。重新合资格只能取回原余额。
+    pub meritocracy: std::collections::BTreeMap<String, CelestialAccount>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CelestialAccount {
+    pub balance: Money,
+}

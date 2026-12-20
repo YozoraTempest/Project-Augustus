@@ -858,6 +858,7 @@ impl<'a> Evaluator<'a> {
                     .unwrap_or_default()
                     >= *value
             }
+            IsEmperorOfChina => w.celestial_emperor() == Some(tag?),
             IsEmperor => w.hre.emperor.as_deref() == Some(tag?),
             IsElector => w.hre.electors.contains(tag?),
             IsPartOfHre => {

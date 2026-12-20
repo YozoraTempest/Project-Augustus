@@ -875,6 +875,7 @@ impl OpeningWorld {
             .with_initial_country_modifiers(initial_country_modifiers)
             .with_history_requires_seat(history_requires_seat)
             .with_initial_country_flags(country_history.flags)
+            .with_celestial_opening(opening_date)
             .with_institution_rules(institutions, opening_date)
             .with_disasters(
                 crate::script::disasters::compile(stack, &macros, &mut script_diagnostics),
