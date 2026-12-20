@@ -79,6 +79,13 @@ fn ready_room() -> (AuthorityRoom, V4Link, PeerId) {
 }
 
 fn room_for(opening: &OpeningWorld) -> (AuthorityRoom, V4Link, PeerId) {
+    let (room, client, peer, _) = resumable_room(opening);
+    (room, client, peer)
+}
+
+fn resumable_room(
+    opening: &OpeningWorld,
+) -> (AuthorityRoom, V4Link, PeerId, augustus_net::v4::wire::Token) {
     let first = scenario(opening, "MINI_OPENING");
     let lobby = Lobby::new(
         first.clone(),
@@ -105,7 +112,7 @@ fn room_for(opening: &OpeningWorld) -> (AuthorityRoom, V4Link, PeerId) {
             content: first.content.clone(),
         }))
         .unwrap();
-    let Message::Welcome { peer, .. } = receive(&mut room, &client) else {
+    let Message::Welcome { peer, token } = receive(&mut room, &client) else {
         panic!("expected welcome")
     };
     broadcast(&mut room, &client);
@@ -139,7 +146,7 @@ fn room_for(opening: &OpeningWorld) -> (AuthorityRoom, V4Link, PeerId) {
         assert!(m.role == Role::Human && m.loaded && m.ready && m.seat.is_some());
         assert_eq!(m.country.as_deref(), Some(tag));
     }
-    (room, client, peer)
+    (room, client, peer, token)
 }
 
 #[test]
@@ -4324,7 +4331,12 @@ fn legacy_protocol_versions_are_rejected_by_room_handshake() {
             .unwrap();
         receive(&mut room, &client)
     };
+    let mut previous = json!(Versions::default());
+    for field in ["protocol", "rules", "schema"] {
+        previous[field] = (previous[field].as_u64().unwrap() - 1).into();
+    }
     for old in [
+        previous.to_string().as_str(),
         r#"{"transport":4,"protocol":12,"rules":11,"rng":1,"schema":12}"#,
         r#"{"transport":4,"protocol":13,"rules":12,"rng":1,"schema":12}"#,
         r#"{"transport":3,"protocol":13,"rules":12,"rng":1,"schema":13}"#,
@@ -4340,6 +4352,39 @@ fn legacy_protocol_versions_are_rejected_by_room_handshake() {
         handshake(Versions::default()),
         Message::Welcome { .. }
     ));
+
+    let (mut room, client, peer, token) = resumable_room(&opening);
+    room.start().unwrap();
+    client.finish();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while room.lobby.state.members[&peer].status != augustus_net::lobby::Status::Lost {
+        room.poll().unwrap();
+        assert!(Instant::now() < deadline, "missing disconnect");
+        thread::sleep(Duration::from_millis(1));
+    }
+    let mut resume = |versions| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = V4Link::new(
+            TcpStream::connect(listener.local_addr().unwrap()).unwrap(),
+            false,
+        )
+        .unwrap();
+        room.attach(V4Link::new(listener.accept().unwrap().0, true).unwrap());
+        client
+            .send(Message::Resume {
+                versions,
+                token,
+                last_event_seq: 0,
+                content: first.content.clone(),
+            })
+            .unwrap();
+        receive(&mut room, &client)
+    };
+    let Message::Reject(reject) = resume(serde_json::from_value(previous).unwrap()) else {
+        panic!("old client resumed")
+    };
+    assert_eq!(reject.code, "version_mismatch");
+    assert!(matches!(resume(Versions::default()), Message::Resumed {peer:id,..} if id == peer));
 }
 
 #[test]
