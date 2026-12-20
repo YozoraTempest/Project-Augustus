@@ -858,6 +858,16 @@ impl<'a> Evaluator<'a> {
                     .unwrap_or_default()
                     >= *value
             }
+            CelestialReformPassed(id) => {
+                let rules = &w.script_catalog().celestial_rules;
+                if w.shadow_target.is_some()
+                    || !rules.enabled
+                    || !rules.reforms.iter().any(|d| d.id == *id)
+                {
+                    return None;
+                }
+                w.celestial().passed_reforms.contains(id)
+            }
             IsEmperorOfChina => w.celestial_emperor() == Some(tag?),
             UsesMeritocracy => w.uses_meritocracy(tag?),
             HasOwnerCulture => w.culture_status(id?)? == crate::CultureStatus::Primary,
@@ -1347,6 +1357,12 @@ impl<'a> Evaluator<'a> {
             Prestige => a()?.prestige_milli.into(),
             Legitimacy => (!w.uses_meritocracy(t?)).then_some(a()?.legitimacy_milli.into())?,
             Meritocracy => milli(w.meritocracy(t?)?)?,
+            CelestialReformCount => {
+                if w.shadow_target.is_some() || !w.script_catalog().celestial_rules.enabled {
+                    return None;
+                }
+                w.celestial().passed_reforms.len() as i64
+            }
             ImperialMandate => milli(w.mandate()?)?,
             WarExhaustion => a()?.war_exhaustion_milli.into(),
             AdmPower => a()?.monarch_power.adm.into(),

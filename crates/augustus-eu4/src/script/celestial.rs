@@ -207,9 +207,6 @@ fn declaration(c: &mut Compiler<'_>, root: &Field, kind: Kind) -> Decl {
     if root.op != Operator::Equal || root.non_object {
         d.gaps.push(Gap::InvalidField(root.key.clone()));
     }
-    if kind == Kind::Reform {
-        d.gaps.push(Gap::ReformNotImplemented);
-    }
     for f in &root.fields {
         let key = f.key.as_str();
         if kind == Kind::Static {
@@ -245,8 +242,8 @@ fn declaration(c: &mut Compiler<'_>, root: &Field, kind: Kind) -> Decl {
         match (kind, key) {
             (Kind::Reform, "empire") if f.value.as_deref() == Some("celestial_empire") => (),
             (Kind::Reform, "disabled_by") => match &f.value {
-                Some(id) => d.clauses.push(Clause::DisabledBy(id.clone())),
-                None => d.gaps.push(Gap::InvalidField(key.into())),
+                Some(id) if !id.is_empty() => d.clauses.push(Clause::DisabledBy(id.clone())),
+                _ => d.gaps.push(Gap::InvalidField(key.into())),
             },
             (Kind::Decree, "cost") => {
                 d.cost = f
@@ -317,7 +314,42 @@ fn declaration(c: &mut Compiler<'_>, root: &Field, kind: Kind) -> Decl {
             }
         }
     }
+    if kind == Kind::Reform && (root.named("empire").count() != 1 || !d.supported_as_reform()) {
+        d.gaps.push(Gap::ReformNotImplemented);
+    }
     d
+}
+
+/// 通过后才运行的分支不能用支付前的余额或改革集合预判。
+/// 仅在旗标等不随本次通过改变的条件明确为假时，允许跳过不支持的效果。
+pub(super) fn reform_hook(c: &mut Compiler<'_>, root: &Field, catalog: &mut ScriptCatalog) {
+    use augustus_core::script::TriggerExpr as T;
+    let limits = &mut catalog.celestial_rules.reform_hook_limits;
+    if root.non_object || root.op != Operator::Equal {
+        limits.push(T::Unsupported);
+        return;
+    }
+    for branch in &root.fields {
+        if branch.key != "if"
+            || branch.op != Operator::Equal
+            || branch.non_object
+            || branch.named("limit").count() != 1
+        {
+            limits.push(T::Unsupported);
+            continue;
+        }
+        let limit = branch.get("limit").unwrap();
+        if branch.fields.len() == 1 {
+            continue;
+        }
+        let expr = c.conditions(limit, &[], false);
+        limits.push(match expr {
+            T::HasCountryFlag(_) | T::Always(_) | T::HasDlc(_) if limit.op == Operator::Equal => {
+                expr
+            }
+            _ => T::Unsupported,
+        });
+    }
 }
 
 /// 复用开局工程装配已经解析的日期、地点与档位。条件仍按结算时的省份求值。

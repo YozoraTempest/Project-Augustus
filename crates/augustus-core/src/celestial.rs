@@ -14,6 +14,9 @@ pub struct CelestialRules {
     pub parameters: CelestialParameters,
     pub decrees: Vec<CelestialDeclaration>,
     pub reforms: Vec<CelestialDeclaration>,
+    /// 通过后会触发尚不支持的效果的条件。仅允许不受本次支付和登记影响的条件。
+    #[serde(default)]
+    pub reform_hook_limits: Vec<TriggerExpr>,
     pub static_modifiers: Vec<CelestialDeclaration>,
     pub triggered_modifiers: Vec<CelestialDeclaration>,
     /// 已建成奇观的生效档位，保留省作用域的使用条件。
@@ -148,6 +151,8 @@ pub enum CelestialSeat {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CelestialState {
     pub seat: CelestialSeat,
+    #[serde(default)]
+    pub passed_reforms: std::collections::BTreeSet<String>,
     /// 失去政府资格时封存。重新合资格只能取回原余额。
     #[serde(deserialize_with = "crate::unique_map::deserialize")]
     pub meritocracy: std::collections::BTreeMap<String, CelestialAccount>,
@@ -241,6 +246,22 @@ pub struct ActiveCelestialDecree {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CelestialReformQuote {
+    pub country: String,
+    pub reform_id: String,
+    pub date: GameDate,
+    pub monarch: crate::CourtPerson,
+    pub passed_reforms: std::collections::BTreeSet<String>,
+    pub mandate: Money,
+    pub min_mandate: Money,
+    pub cost: Money,
+    pub mandate_after: Money,
+    pub stability: i8,
+    pub stability_cost: i8,
+    pub stability_after: i8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CelestialDecreeQuote {
     pub country: String,
     pub decree_id: String,
@@ -272,6 +293,15 @@ pub enum CelestialBlock {
     MissingParameters,
     FullMeritocracy,
     InsufficientMilitaryPower,
+    NoMonarch,
+    UnsupportedReform,
+    AlreadyPassed,
+    ReformConditions,
+    ReformConflict,
+    UnsupportedReformHook,
+    BelowReformMinimum,
+    InsufficientMandate,
+    InsufficientStability,
     StaleQuote,
 }
 
@@ -286,6 +316,15 @@ impl CelestialBlock {
             Self::MissingParameters => "celestial.missing_parameters",
             Self::FullMeritocracy => "celestial.full_meritocracy",
             Self::InsufficientMilitaryPower => "celestial.insufficient_military_power",
+            Self::NoMonarch => "celestial.no_monarch",
+            Self::UnsupportedReform => "celestial.unsupported_reform",
+            Self::AlreadyPassed => "celestial.already_passed",
+            Self::ReformConditions => "celestial.reform_conditions",
+            Self::ReformConflict => "celestial.reform_conflict",
+            Self::UnsupportedReformHook => "celestial.unsupported_reform_hook",
+            Self::BelowReformMinimum => "celestial.below_reform_minimum",
+            Self::InsufficientMandate => "celestial.insufficient_mandate",
+            Self::InsufficientStability => "celestial.insufficient_stability",
             Self::StaleQuote => "celestial.stale_quote",
         }
     }

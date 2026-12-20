@@ -133,6 +133,7 @@ impl<'a> Text<'a> {
                 ModifierSource::Excommunicated => ("excommunication".into(), String::new()),
                 ModifierSource::HreStatus { role: id }
                 | ModifierSource::GoldenBull { bull_id: id }
+                | ModifierSource::CelestialReform { reform_id: id }
                 | ModifierSource::HreReform { reform_id: id }
                 | ModifierSource::AgeAbility { id }
                 | ModifierSource::Disaster { id }

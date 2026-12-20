@@ -510,6 +510,10 @@ pub enum Command {
         active: bool,
         expected: crate::PolicyExpectation,
     },
+    EnactCelestialReform {
+        country: String,
+        expected: crate::CelestialReformQuote,
+    },
     EnactCelestialDecree {
         country: String,
         expected: crate::CelestialDecreeQuote,
@@ -674,6 +678,7 @@ impl Command {
             | Self::StartParliamentDebate { country, .. }
             | Self::ConcedeParliamentSeat { country, .. }
             | Self::AssignParliamentSeat { country, .. }
+            | Self::EnactCelestialReform { country, .. }
             | Self::EnactCelestialDecree { country, .. }
             | Self::StrengthenGovernment { country, .. }
             | Self::SetPolicy { country, .. } => country,
@@ -869,6 +874,10 @@ impl World {
     ) -> Result<CommandOutcome, CommandError> {
         use crate::DirtyDomains as D;
         match command {
+            Command::EnactCelestialReform { country, expected } => {
+                self.enact_celestial_reform(&country, expected, date)?;
+                Ok(CommandOutcome::Applied)
+            }
             Command::EnactCelestialDecree { country, expected } => {
                 self.enact_celestial_decree(&country, expected, date)?;
                 Ok(CommandOutcome::Applied)

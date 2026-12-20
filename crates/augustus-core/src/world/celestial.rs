@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 mod ledger;
+mod reforms;
 use super::World;
 use crate::{
     CelestialAccount, CelestialSeat, CelestialState, GameDate, Money, REBEL_TAG, SaveError,
@@ -151,6 +152,7 @@ impl World {
         {
             let tag = holder.clone();
             self.celestial.seat = CelestialSeat::Dismantled;
+            self.celestial.passed_reforms.clear();
             self.script_state.global_flags.insert(DISMANTLED.into());
             self.invalidate_celestial(&tag);
         }
@@ -222,6 +224,7 @@ impl World {
         };
         if matches!(state.seat, CelestialSeat::Disabled)
             == self.script_catalog.celestial_rules.enabled
+            || !self.valid_saved_reforms(&state)
             || (!self.script_catalog.celestial_rules.enabled && !state.meritocracy.is_empty())
             || (self.script_state.global_flags.contains(DISMANTLED)
                 && matches!(

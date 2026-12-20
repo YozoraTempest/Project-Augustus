@@ -2448,6 +2448,7 @@ impl World {
                     log.countries.insert(holder.clone());
                 }
             }
+            self.celestial.passed_reforms.clear();
             self.celestial.seat = seat;
             self.celestial.meritocracy.clear();
             if let Some(tag) = tag {

@@ -78,6 +78,9 @@ pub(crate) fn compile_with_macros(
     });
     declarations(stack, "common/on_actions", macros, diagnostics, |c, f| {
         events::on_action(c, f, &mut catalog);
+        if f.key == "on_mandate_reform_passed" {
+            celestial::reform_hook(c, f, &mut catalog);
+        }
     });
     declarations(stack, "common/custom_gui", macros, diagnostics, |c, f| {
         custom_gui::compile(c, f, &mut catalog);
