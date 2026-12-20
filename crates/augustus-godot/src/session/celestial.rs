@@ -76,6 +76,11 @@ fn reason(w: &OpeningWorld, tag: &str, block: CelestialBlock) -> String {
     )
 }
 
+fn monthly(w: &OpeningWorld, amount: &str) -> String {
+    eu4_text(w, "X_PER_MONTH", &[("X", amount)])
+        .unwrap_or_else(|| format!("{amount} {}", label(w, "AUG_CELESTIAL_MONTH")))
+}
+
 fn income(w: &OpeningWorld, account: &CelestialIncome, gaps: &str) -> String {
     let describe = |entry: &augustus_core::query::CelestialStatement| {
         let mut text = format!("{:+.3}", entry.credited);
@@ -97,18 +102,13 @@ fn income(w: &OpeningWorld, account: &CelestialIncome, gaps: &str) -> String {
                 ) => english(w, id).unwrap_or_else(|| label(w, "AUG_CELESTIAL_MODIFIER")),
                 _ => label(w, "AUG_CELESTIAL_MODIFIER"),
             };
-            let period = label(
-                w,
-                if item.yearly {
-                    "AUG_CELESTIAL_YEAR"
-                } else {
-                    "AUG_CELESTIAL_MONTH"
-                },
-            );
-            text.push_str(&format!(
-                "\n  {name} {:+} {period}",
-                item.amount().normalize()
-            ));
+            let amount = format!("{:+}", item.amount().normalize());
+            let rate = if item.yearly {
+                format!("{amount} {}", label(w, "AUG_CELESTIAL_YEAR"))
+            } else {
+                monthly(w, &amount)
+            };
+            text.push_str(&format!("\n  {name} {rate}"));
         }
         text
     };
@@ -293,10 +293,9 @@ pub(super) fn overview(session: &AugustusSession, details: bool) -> Option<VarDi
                                     tooltip::modifier_line(w, *k, *v)
                                 }
                                 CelestialModifier::MonthlyMandate(n) => format!(
-                                    "{} {:+} {}",
+                                    "{} {}",
                                     label(w, "CELESTIAL_MANDATE"),
-                                    n.normalize(),
-                                    label(w, "AUG_CELESTIAL_MONTH")
+                                    monthly(w, &format!("{:+}", n.normalize()))
                                 ),
                                 _ => continue,
                             };
