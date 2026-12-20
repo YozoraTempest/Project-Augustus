@@ -27,6 +27,13 @@ impl CoalescedDelta {
         d.month_ticked |= n.month_ticked;
         if !n.visibility.is_empty() {
             let mut states: BTreeMap<_, _> = d.visibility.drain(..).collect();
+            // 慢客户端尚未收到的省份资料不能越过撤销探索的更新。
+            for &(id, sight) in &n.visibility {
+                if sight == 0 {
+                    d.provinces.remove(&id);
+                    d.province_progress.remove(&id);
+                }
+            }
             states.extend(n.visibility);
             d.visibility.extend(states);
         }

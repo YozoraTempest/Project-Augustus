@@ -156,6 +156,51 @@ impl World {
         }
     }
 
+    /// 旧档没有任期记录。只采信原开局候选，不回放读档日的历史或授位效果。
+    pub(super) fn migrate_celestial(&mut self, opening_date: GameDate, date: GameDate) {
+        let catalog = &self.script_catalog;
+        if !catalog.celestial_rules.enabled {
+            return;
+        }
+        let opening = &catalog.celestial_report.opening;
+        self.celestial.seat = if self.script_state.global_flags.contains(DISMANTLED) {
+            CelestialSeat::Dismantled
+        } else if opening.eligible
+            && opening.as_of == Some(opening_date)
+            && let Some(tag) = &opening.candidate
+            && self.landed_celestial_country(tag)
+            && self.country(tag).is_some_and(|c| c.government.is_some())
+            && let Some(balance) = catalog.celestial_rules.parameters.default_mandate
+            && (Money::ZERO..=Money::from(100)).contains(&balance)
+        {
+            CelestialSeat::Held {
+                holder: tag.clone(),
+                mandate: CelestialAccount {
+                    balance,
+                    ..Default::default()
+                },
+                decree: None,
+            }
+        } else {
+            CelestialSeat::Vacant
+        };
+        // 先确立帝位，再计算依赖持有人身份的政府属性。旧档按中性值补齐。
+        self.celestial.meritocracy = self
+            .owned_land
+            .keys()
+            .filter(|tag| self.uses_meritocracy_at(tag, date))
+            .map(|tag| {
+                (
+                    tag.clone(),
+                    CelestialAccount {
+                        balance: Money::from(50),
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect();
+    }
+
     pub(super) fn restore_celestial(
         &mut self,
         saved: Option<CelestialState>,

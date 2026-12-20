@@ -1109,6 +1109,7 @@ fn v13_save_migrates_to_v14_with_canonical_empty_faith_shells() {
 
     let mut v13 = current.clone();
     v13["schema_version"] = json!(FAITH_SCHEMA_VERSION - 1);
+    v13["game"].as_object_mut().unwrap().remove("celestial");
     for country in v13["game"]["countries"].as_array_mut().unwrap() {
         let country = country.as_object_mut().unwrap();
         country.remove("faith_resources");

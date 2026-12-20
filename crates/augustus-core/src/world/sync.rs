@@ -325,6 +325,7 @@ tables! {
     orders: u32, Vec<ShipOrder> => naval.orders, MILITARY;
     wars: u32, War => war_state.active, DIPLOMACY;
     subjects: String, SubjectRelation => diplomacy.subjects, DIPLOMACY;
+    tributary_overlords: String, String => diplomacy.tributary_overlords, DIPLOMACY;
     coalitions: String, Set<String> => diplomacy.coalitions, DIPLOMACY;
     claims: String, Set<u32> => diplomacy.claims, DIPLOMACY;
     permanent_claims: String, Set<u32> => diplomacy.permanent_claims, DIPLOMACY;
@@ -352,6 +353,13 @@ tables! {
     global_event_targets: String, ScopeTarget => script_state.global_event_targets, SCRIPT;
     #[serde(default)]
     estate_privileges: String, Map<String, Vec<String>> => estates.estate_privileges, ESTATES;
+}
+
+/// 只发送本席或只读焦点的有效贤能，整行替换使失格时也能清空。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CelestialSyncState {
+    pub seat: CelestialSeat,
+    pub own_meritocracy: Option<CelestialAccount>,
 }
 
 #[derive(Default, Clone)]
@@ -382,6 +390,7 @@ struct Lists {
     own_had_golden_age: bool,
     own_disaster_progress: Map<String, u32>,
     own_estates: Option<CountryEstateState>,
+    celestial_state: CelestialSyncState,
     hre_state: HreSyncState,
     papacy_state: PapacySyncState,
     dynamic_countries: Map<String, DynamicCountryMeta>,
@@ -418,6 +427,7 @@ fields!(
     own_had_golden_age: bool,
     own_disaster_progress: Map<String, u32>,
     own_estates: Option<CountryEstateState>,
+    celestial_state: CelestialSyncState,
     hre_state: HreSyncState,
     papacy_state: PapacySyncState,
     dynamic_countries: Map<String, DynamicCountryMeta>,
@@ -587,6 +597,10 @@ impl View<'_> {
                 .keys()
                 .chain(war.defenders().keys())
                 .any(|tag| self.known(tag))
+        });
+        // 与普通附庸不同，朝贡不共享视野。任一端未接触时不能借关系发现对方。
+        t.tributary_overlords = select(&d.tributary_overlords, |tag, owner| {
+            self.known(tag) && self.known(owner)
         });
         t.subjects = select(&d.subjects, |tag, s| self.pair(tag, &s.overlord));
         for (tag, members) in &d.coalitions {
@@ -793,6 +807,34 @@ impl View<'_> {
             country_variables: self.private(&s.country_variables),
             enacted_decisions: self.private(&s.enacted_decisions),
             own_government_history: self.private(&w.government_history),
+            celestial_state: CelestialSyncState {
+                seat: match &w.celestial.seat {
+                    CelestialSeat::Held { holder, .. } if !self.known(holder) => {
+                        CelestialSeat::Disabled
+                    }
+                    // 他国只见余额与公开诏令，不传可推算贷款和发展度的上月账。
+                    CelestialSeat::Held {
+                        holder,
+                        mandate,
+                        decree,
+                    } if !self.own(holder) => CelestialSeat::Held {
+                        holder: holder.clone(),
+                        mandate: CelestialAccount {
+                            balance: mandate.balance,
+                            ..Default::default()
+                        },
+                        decree: decree.clone(),
+                    },
+                    seat => seat.clone(),
+                },
+                own_meritocracy: self.own.filter(|tag| w.uses_meritocracy(tag)).map(|tag| {
+                    w.celestial
+                        .meritocracy
+                        .get(tag)
+                        .cloned()
+                        .unwrap_or_default()
+                }),
+            },
             hre_state: self.hre_state(w),
             papacy_state: self.papacy_state(w),
         }
@@ -1124,6 +1166,7 @@ impl World {
         let project = |id: u32| {
             let v = s.states.get(id as usize).copied().unwrap_or(0);
             if v == 0 {
+                s.progress.remove(&id);
                 if let Some(owner) = s.provinces.remove(&id).and_then(|p| p.owner)
                     && let Some(count) = s.ownership.get_mut(&owner)
                 {
@@ -1506,6 +1549,43 @@ impl AuthoritativeDelta {
             }
         }
         let known = |tag: &str| observer || known.contains(tag);
+        for (tag, owner) in &self.tables.tributary_overlords {
+            if let Some(owner) = owner
+                && (tag == owner
+                    || !registered(tag)
+                    || !registered(owner)
+                    || !known(tag)
+                    || !known(owner))
+            {
+                return Err(InvalidPatch);
+            }
+        }
+        if let Some(state) = &self.lists.celestial_state {
+            let valid = |balance| (Money::ZERO..=Money::from(100)).contains(&balance);
+            if state
+                .own_meritocracy
+                .as_ref()
+                .is_some_and(|a| own.is_none() || !valid(a.balance))
+            {
+                return Err(InvalidPatch);
+            }
+            if let CelestialSeat::Held {
+                holder,
+                mandate,
+                decree,
+            } = &state.seat
+                && (!registered(holder)
+                    || !known(holder)
+                    || !valid(mandate.balance)
+                    || (own != Some(holder)
+                        && (mandate.last_month.is_some() || !mandate.remainder.is_zero()))
+                    || decree
+                        .as_ref()
+                        .is_some_and(|d| !w.valid_saved_decree(d, self.date)))
+            {
+                return Err(InvalidPatch);
+            }
+        }
         if self.forgotten.iter().any(|tag| known(tag))
             || self
                 .countries
@@ -1967,6 +2047,7 @@ impl World {
         fresh.institutions = Default::default();
         fresh.missions = Default::default();
         fresh.estates = Default::default();
+        fresh.celestial = Default::default();
         fresh.hre = Default::default();
         fresh.papacy = Default::default();
         fresh.monarch_rng = Default::default();
@@ -2227,6 +2308,12 @@ impl World {
         {
             log.countries.extend([a.clone(), b.clone()]);
         }
+        for (name, owner) in &t.tributary_overlords {
+            log.countries.insert(name.clone());
+            log.countries
+                .extend(self.diplomacy.tributary_overlords.get(name).cloned());
+            log.countries.extend(owner.clone());
+        }
         for (name, tie) in &t.subjects {
             log.countries.insert(name.clone());
             for relation in self.diplomacy.subjects.get(name).into_iter().chain(tie) {
@@ -2316,6 +2403,25 @@ impl World {
         replace!(enabled_religions, self.enabled_religions, SCRIPT);
         if lists.enabled_religions.is_some() {
             self.change_log.domains.insert(D::AGES);
+        }
+        if let Some(state) = &lists.celestial_state {
+            let log = &mut self.change_log;
+            log.domains.insert(D::CELESTIAL | D::MODIFIERS | D::SCRIPT);
+            for seat in [&self.celestial.seat, &state.seat] {
+                if let CelestialSeat::Held { holder, .. } = seat {
+                    log.countries.insert(holder.clone());
+                }
+            }
+            self.celestial.seat.clone_from(&state.seat);
+            self.celestial.meritocracy.clear();
+            if let Some(tag) = tag {
+                log.countries.insert(tag.to_owned());
+                if let Some(account) = &state.own_meritocracy {
+                    self.celestial
+                        .meritocracy
+                        .insert(tag.to_owned(), account.clone());
+                }
+            }
         }
         if let Some(state) = &lists.hre_state {
             let hre = &mut self.hre;

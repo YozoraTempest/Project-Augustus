@@ -775,7 +775,6 @@ impl World {
         restored.rebel_rules = self.rebel_rules.clone();
         restored.government_progress_rules = self.government_progress_rules;
         restored.script_catalog = self.script_catalog.clone();
-        restored.restore_celestial(script.celestial, date)?;
         restored.script_index = self.script_index.clone();
         restored.diplomacy_rules = diplomacy
             .rules
@@ -838,8 +837,14 @@ impl World {
         restored.modifier_date = Some(date);
         restored.restore_hre(self, script.hre, date)?;
         restored = restored.restore_papacy(self, script.papacy, date)?;
+        // 新档先恢复任期，让政府校验可见当前皇帝。旧档须等政府重建后再确认候选。
+        let legacy_celestial = script.celestial.is_none();
+        restored.restore_celestial(script.celestial, date)?;
         // Government state must exist before estates, absolutism and derived checks read it.
         restored.restore_government_state(self, government, date)?;
+        if legacy_celestial {
+            restored.migrate_celestial(script.opening_date, date);
+        }
         restored.restore_government_mechanics(mechanics, date)?;
         restored.restore_faith_resources(faith, date)?;
         restored.restore_estates(script.estates, script.legacy_estates)?;
