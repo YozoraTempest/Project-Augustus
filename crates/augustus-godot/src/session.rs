@@ -124,6 +124,7 @@ pub(crate) struct AugustusSession {
     runtime_territory_changed: bool,
     manual_opening_date: bool,
     opening_bookmark: String,
+    save_migration_notice: Option<&'static str>,
     debug_enabled: bool,
     debug_tainted: bool,
     debug_history: Option<Arc<SessionEvents>>,
@@ -949,6 +950,11 @@ impl AugustusSession {
             Ok(()) => GString::new(),
             Err(error) => error.as_str().into(),
         }
+    }
+
+    #[func]
+    fn take_save_migration_notice_key(&mut self) -> GString {
+        self.save_migration_notice.take().unwrap_or_default().into()
     }
 
     #[func]
@@ -6118,6 +6124,7 @@ impl AugustusSession {
         if save.opening_date != world.start_date() {
             return Err(project("save.opening_mismatch", &[]));
         }
+        let legacy_celestial = save.game.needs_celestial_migration();
         let mut restored = save
             .game
             .restore_with_observer(world.state())
@@ -6136,6 +6143,17 @@ impl AugustusSession {
         restored.world.track_player_visibility(
             (!restored.player_country.is_empty()).then_some(restored.player_country.as_str()),
         );
+        let notice = if legacy_celestial {
+            use augustus_core::CelestialSeat;
+            match &restored.world.celestial().seat {
+                CelestialSeat::Disabled => None,
+                CelestialSeat::Vacant => Some("AUG_SAVE_CELESTIAL_VACANT"),
+                CelestialSeat::Dismantled => Some("AUG_SAVE_CELESTIAL_DISMANTLED"),
+                CelestialSeat::Held { .. } => Some("AUG_SAVE_CELESTIAL_HELD"),
+            }
+        } else {
+            None
+        };
         let opening_state = std::mem::replace(world.state_mut(), restored.world);
         // 使用恢复后的省份归属生成政治地图和选中国家纹理。
         let error = self.install_world(PreparedOpening::new(world, view, layers));
@@ -6150,6 +6168,7 @@ impl AugustusSession {
         self.debug_tainted = save.debug_tainted;
         self.manual_opening_date = save.manual_opening_date;
         self.opening_bookmark = save.opening_bookmark;
+        self.save_migration_notice = notice;
         Ok(())
     }
 
@@ -6332,6 +6351,7 @@ impl AugustusSession {
         self.simulation = None;
         self.manual_opening_date = false;
         self.opening_bookmark.clear();
+        self.save_migration_notice = None;
         self.reset_debug_timeline();
         self.army_marker_fp.clear();
         GString::new()
