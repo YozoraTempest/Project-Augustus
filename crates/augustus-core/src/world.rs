@@ -36,6 +36,7 @@ mod movement;
 mod naval;
 mod occupation;
 mod organization;
+mod parliament;
 mod peace;
 mod peace_ai;
 mod policies;
@@ -90,6 +91,7 @@ pub use mechanics::{
     PowerBalanceView, PowerChange, PowerChangeOutcome, PowerEdge, PowerMonthlyBreakdown,
     PowerMonthlySource, RULER_MONTHLY_MICRO_PER_SKILL, validate_mechanic_state,
 };
+pub use parliament::SeatPlan;
 pub use peace_ai::{
     GovernmentAiCandidateTrace, GovernmentAiTrace, PeaceAiAction, PeaceAiDecision, PeaceAiTrace,
 };
@@ -167,7 +169,7 @@ pub struct World {
     rebel_rules: Shared<crate::RebelRules>,
     pub(crate) script_catalog: std::sync::Arc<crate::script::ScriptCatalog>,
     pub(crate) script_index: std::sync::Arc<crate::script::ScriptIndex>,
-    pub(crate) script_state: crate::script::ScriptState,
+    pub(crate) script_state: Shared<crate::script::ScriptState>,
     countries: SnapshotTable<String, Country>,
     provinces: SnapshotTable<u32, Province>,
     // 内容可以保留废弃省份定义，只有实际存在于地图上的省份参与模拟。
@@ -182,7 +184,7 @@ pub struct World {
     culture_groups: Shared<BTreeMap<String, String>>,
     culture_conversions: Shared<BTreeSet<u32>>,
     conversions: Shared<BTreeSet<u32>>,
-    economy_rules: EconomyRules,
+    economy_rules: Shared<EconomyRules>,
     trade_graph: Shared<crate::TradeGraph>,
     pub(crate) mission_catalog: std::sync::Arc<crate::MissionCatalog>,
     pub(crate) colonies: crate::ColonyState,
@@ -199,12 +201,12 @@ pub struct World {
     pub(crate) papacy: crate::PapacyState,
     pub(crate) papacy_rules: Shared<crate::PapacyRules>,
     pub(crate) monarch_rng: augustus_engine::rng::RandomStream,
-    pub(crate) estates: crate::EstateState,
+    pub(crate) estates: Shared<crate::EstateState>,
     pub(crate) estate_rules: Shared<crate::EstateRules>,
     pub(crate) culture_rules: Shared<crate::CultureRules>,
     pub(crate) government_attributes: Shared<BTreeMap<String, BTreeSet<String>>>,
     pub(crate) country_disabled_estates: Shared<BTreeMap<String, BTreeSet<String>>>,
-    pub(crate) government_history: BTreeMap<String, crate::GovernmentHistory>,
+    pub(crate) government_history: Shared<BTreeMap<String, crate::GovernmentHistory>>,
     government_progress_rules: crate::GovernmentProgressRules,
     pub(crate) government_diagnostics: Vec<crate::GovernmentDiagnostic>,
     pub(crate) ages: crate::AgeState,
@@ -213,7 +215,7 @@ pub struct World {
     pub(crate) age_rules: Shared<crate::AgeRules>,
     pub(crate) disaster_rules: Shared<crate::DisasterRules>,
 
-    pub(crate) institutions: crate::InstitutionState,
+    pub(crate) institutions: Shared<crate::InstitutionState>,
     institution_rules: Shared<crate::InstitutionRules>,
     idea_rules: Shared<IdeaRules>,
     technology_rules: Shared<crate::TechnologyRules>,
@@ -474,7 +476,7 @@ impl World {
             conversions: conversions.into(),
             culture_groups: Shared::default(),
             culture_conversions: culture_conversions.into(),
-            economy_rules: EconomyRules::default(),
+            economy_rules: Default::default(),
             trade_graph: Default::default(),
             colonies: Default::default(),
             diplomacy_rules: Default::default(),
@@ -496,7 +498,7 @@ impl World {
             culture_rules: Default::default(),
             government_attributes: Default::default(),
             country_disabled_estates: Default::default(),
-            government_history: BTreeMap::new(),
+            government_history: Default::default(),
             government_progress_rules: crate::GovernmentProgressRules::default(),
             government_diagnostics: Vec::new(),
             ages: Default::default(),
@@ -624,7 +626,7 @@ impl World {
     pub fn with_estates(mut self, rules: crate::EstateRules, state: crate::EstateState) -> Self {
         self.estate_keys = Default::default();
         self.estate_rules = rules.into();
-        self.estates = state;
+        self.estates = state.into();
         self.init_estates();
         self
     }
@@ -748,7 +750,7 @@ impl World {
     }
 
     pub fn with_economy_rules(mut self, rules: EconomyRules) -> Self {
-        self.economy_rules = rules;
+        self.economy_rules = rules.into();
         self
     }
 
@@ -897,6 +899,7 @@ impl World {
                 }
             }
         }
+        self.collect_seat_modifiers(id, province, key, &mut modifiers);
         self.collect_timed_province_modifiers(id, key, &mut modifiers);
         if key == ModifierKey::GlobalColonialGrowth
             && let Some(site) = self.colony_rules.sites.get(&id)
@@ -963,6 +966,7 @@ impl World {
         self.collect_faith_modifiers(tag, key, modifiers);
         self.collect_faith_resource_modifiers(tag, key, modifiers);
         self.collect_policy_modifiers(tag, key, modifiers);
+        self.collect_parliament_modifiers(tag, key, modifiers);
         if key == ModifierKey::GarrisonSizeModifier {
             for (owner, entry) in siege::monument_garrison_modifiers(
                 |id| self.province(id),

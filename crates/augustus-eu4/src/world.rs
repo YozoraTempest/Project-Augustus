@@ -267,6 +267,7 @@ pub struct OpeningWorld {
     mission_diagnostics: crate::script::missions::MissionDiagnostics,
     script_diagnostics: Vec<crate::ScriptDiagnostic>,
     province_projects: BTreeMap<u32, Vec<(String, u32)>>,
+    parliament_history: BTreeMap<u32, bool>,
     colony_histories: BTreeMap<u32, ColonyHistory>,
     province_chronicles: BTreeMap<u32, Vec<province_chronicle::Record>>,
     capital_history: history::CapitalHistory,
@@ -621,6 +622,16 @@ impl OpeningWorld {
             catalog.policy_rules = policy_rules;
             catalog.policy_report = policy_report;
         }
+        if !scripts {
+            crate::script::parliament::compile(
+                stack,
+                &macros,
+                defines,
+                &mut script_diagnostics,
+                &mut catalog,
+            );
+        }
+        crate::script::parliament::link(&mut catalog, &idea_rules, stack, &mut script_diagnostics);
         catalog.policy_rules.slot_value_issues = policy_slot_issues;
         let government_names = government_names::load(
             &content,
@@ -640,6 +651,7 @@ impl OpeningWorld {
             &mut provinces,
             &buildings,
         )?;
+        script_diagnostics.extend(histories.diagnostics);
         // 已绘制的陆地必须有历史文件；缺失内容不能被误当成未殖民省份。
         for id in map.mapped_province_ids() {
             if provinces
@@ -857,6 +869,7 @@ impl OpeningWorld {
             mission_diagnostics,
             script_diagnostics,
             province_projects: monument_garrisons.sites,
+            parliament_history: histories.parliament,
             colony_histories: histories.colonies,
             province_chronicles: histories.chronicles,
             capital_history: country_history.capitals,
@@ -895,6 +908,17 @@ impl OpeningWorld {
             &faith_history_conflicts,
             &mut opening.script_diagnostics,
         );
+        for (id, reason) in opening
+            .state
+            .install_opening_parliament_history(&opening.parliament_history, opening_date)
+        {
+            opening
+                .script_diagnostics
+                .push(crate::ScriptDiagnostic::File {
+                    path: "history/provinces".into(),
+                    message: format!("seat_in_parliament {id}: {reason}"),
+                });
+        }
         Ok(opening)
     }
 
@@ -1119,6 +1143,11 @@ impl OpeningWorld {
             .get(&id)
             .map(Vec::as_slice)
             .unwrap_or_default()
+    }
+
+    /// 开局日有效的议席历史声明，尚未按省份归属和政府资格筛选。
+    pub fn parliament_history(&self) -> &BTreeMap<u32, bool> {
+        &self.parliament_history
     }
 
     /// 指定编号的殖民史；未写过相关字段时返回 None。

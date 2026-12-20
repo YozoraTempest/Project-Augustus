@@ -244,7 +244,12 @@ impl AugustusSession {
                 }
             }
         }
-        let invalidate = events.iter().any(|e| e["phase"] == "Reconnecting");
+        let invalidate = events
+            .iter()
+            .any(|e| e["phase"] == "Reconnecting" || e["terminal"] == true);
+        if invalidate {
+            self.ui_read_version.reset();
+        }
         if !events.is_empty() {
             result.set("network_events", &json_variant(&Value::Array(events)))
         }
@@ -262,7 +267,11 @@ impl AugustusSession {
         self.receive_queries(
             batch.seat,
             batch.query_replies,
-            invalidate || batch.update.as_ref().is_some_and(|u| u.reset),
+            invalidate
+                || batch
+                    .update
+                    .as_ref()
+                    .is_some_and(|u| u.reset || u.player_changed),
         );
         self.apply_runtime(runtime::Published {
             update: batch.update,

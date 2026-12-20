@@ -521,6 +521,7 @@ impl World {
                     decision.order(self, PeaceAiAction::BoostStability, sink.as_deref_mut());
                 }
                 self.choose_age_rewards(&mut decision, humans, sink.as_deref_mut());
+                self.manage_parliament(&tag, date, humans, sink.as_deref_mut());
             }
             for mission_id in rewards.remove(&tag).unwrap_or_default() {
                 decision.order_with_seats(
@@ -1891,34 +1892,15 @@ impl World {
                 .collect();
             candidates.sort_unstable();
             for (_, p) in candidates {
-                // Land, conditional benefits and on-grant effects can change the final influence.
-                let mut proposed = self.clone();
-                let mut events = EventSink::for_commit();
-                if proposed
-                    .execute_with_seats(
-                        Command::GrantEstatePrivilege {
-                            country: tag.into(),
-                            estate_id: id.clone(),
-                            privilege_id: p.clone(),
-                        },
-                        date,
-                        Some(&mut events),
-                        Some(humans),
-                    )
-                    .is_ok()
-                    && proposed.estates.countries[tag].crown_land_milli >= 15_000
-                    && proposed
-                        .estate_influence_milli(tag, id, date)
-                        .is_some_and(|n| n < 90_000)
-                {
-                    *self = proposed;
-                    if let Some(out) = sink.as_deref_mut() {
-                        for event in events.drain() {
-                            out.push(event.date, event.kind);
-                        }
+                let Some(mut events) = self.try_estate_grant(tag, id, p, date, humans) else {
+                    continue;
+                };
+                if let Some(out) = sink.as_deref_mut() {
+                    for event in events.drain() {
+                        out.push(event.date, event.kind);
                     }
-                    break;
                 }
+                break;
             }
         }
         let state = &self.estates.countries[tag];
@@ -1933,6 +1915,60 @@ impl World {
             let _ =
                 self.execute_with_seats(interaction("summon_the_diet"), date, sink, Some(humans));
         }
+    }
+
+    fn try_estate_grant(
+        &mut self,
+        tag: &str,
+        id: &str,
+        privilege: &str,
+        date: GameDate,
+        humans: &[&str],
+    ) -> Option<EventSink> {
+        let mut events = EventSink::for_commit();
+        let mut grant = |world: &mut World| {
+            world
+                .execute_with_seats(
+                    Command::GrantEstatePrivilege {
+                        country: tag.into(),
+                        estate_id: id.to_owned(),
+                        privilege_id: privilege.to_owned(),
+                    },
+                    date,
+                    Some(&mut events),
+                    Some(humans),
+                )
+                .is_ok()
+                && world.estates.countries[tag].crown_land_milli >= 15_000
+                && world
+                    .estate_influence_milli(tag, id, date)
+                    .is_some_and(|n| n < 90_000)
+        };
+        if self
+            .estate_rules
+            .privileges
+            .get(privilege)
+            .is_some_and(|d| d.on_granted.is_empty())
+        {
+            // Without grant effects, the command only writes this country's estates,
+            // the change log and the visibility refreshed by execute_with_seats.
+            let state = self.estates.countries[tag].clone();
+            let changes = self.change_log.clone();
+            let visibility = self.visibility.clone();
+            if !grant(self) {
+                self.estates.countries.insert(tag.into(), state);
+                self.change_log = changes;
+                self.visibility = visibility;
+                return None;
+            }
+        } else {
+            let mut proposed = self.clone();
+            if !grant(&mut proposed) {
+                return None;
+            }
+            *self = proposed;
+        }
+        Some(events)
     }
 
     fn manage_cultures_and_trade(

@@ -69,7 +69,114 @@ fn faith_focus_action(
     entry
 }
 
+fn debate_action(
+    kind: &str,
+    mut args: Value,
+    preview: impl serde::Serialize,
+    expected: Option<impl serde::Serialize>,
+    error: Option<String>,
+) -> Value {
+    let available = expected.is_some();
+    if let Some(expected) = expected {
+        args["expected"] = json!(expected);
+    }
+    json!({"kind":kind,"args":args,"available":available,"can_submit":available,
+        "error_code":error,"message":error,"quote":preview})
+}
+
 impl SessionRead<'_> {
+    fn parliament_actions(
+        &self,
+        values: &Map<String, Value>,
+        country: &str,
+        date: GameDate,
+    ) -> Result<Vec<Value>> {
+        let args = Args::new(values, "legal.invalid_argument");
+        if let Some(key) = values
+            .keys()
+            .find(|k| !matches!(k.as_str(), "province" | "issue_id" | "bribe_id"))
+        {
+            return Err(args.invalid(key));
+        }
+        let filter = |k| args.has(k).then(|| args.identifier(k)).transpose();
+        let issue = filter("issue_id")?;
+        let bribe = filter("bribe_id")?;
+        let province = args
+            .has("province")
+            .then(|| args.required::<u32>("province"))
+            .transpose()?;
+        if province == Some(0) {
+            return Err(args.invalid("province"));
+        }
+        if issue.is_some() && (bribe.is_some() || province.is_some()) {
+            return Err(args.invalid("issue_id"));
+        }
+        let world = self.world;
+        let view = self.parliament_view()?;
+        let mut actions = Vec::new();
+        if let Some(debate) = view.debate {
+            if issue.is_none() {
+                for (id, row) in debate.bribes {
+                    if province.is_some_and(|p| p != id)
+                        || bribe.as_ref().is_some_and(|b| b != &row.bribe_id)
+                    {
+                        continue;
+                    }
+                    actions.push(debate_action(
+                        "concede_parliament_seat",
+                        json!({"province":id, "bribe_id":row.bribe_id}),
+                        row.preview,
+                        row.expected,
+                        row.error_code,
+                    ));
+                }
+            }
+        } else if bribe.is_none() {
+            if province.is_none() {
+                for row in view.issue_quotes {
+                    if issue.as_ref().is_some_and(|i| i != &row.issue_id) {
+                        continue;
+                    }
+                    actions.push(debate_action(
+                        "start_parliament_debate",
+                        json!({"issue_id":row.issue_id}),
+                        row.preview,
+                        row.expected,
+                        row.error_code,
+                    ));
+                }
+            }
+            if issue.is_some() {
+                return Ok(actions);
+            }
+            let provinces = match province {
+                Some(id) => vec![id],
+                None => view
+                    .seat_plan
+                    .map(|plan| plan.assignable)
+                    .unwrap_or_default(),
+            };
+            for province in provinces {
+                let mut params = json!({"province": province});
+                let quote = world
+                    .quote_parliament_seat(country, province, date, Some(&[country]))
+                    .map(|expected| {
+                        params["expected"] = json!(expected);
+                        json!({
+                            "absolutism_milli": expected.absolutism_milli,
+                            "absolutism_delta_milli": expected.absolutism_delta_milli,
+                            "national_bribes_after": expected.national_bribes_after,
+                        })
+                    })
+                    .map_err(|block| Failure::new(block.error_code(), block.error_code()));
+                let mut entry = action("assign_parliament_seat", params, quote);
+                entry["can_submit"] = entry["available"].clone();
+                actions.push(entry);
+            }
+        }
+        Ok(actions)
+    }
+
     pub fn legal(&self, scope: &str, values: &Map<String, Value>) -> Result {
         let country = self.player()?;
         let world = self.world;
@@ -449,6 +556,8 @@ impl SessionRead<'_> {
                     actions.push(entry);
                 }
             }
+        } else if scope == "parliament" {
+            actions = self.parliament_actions(values, country, date)?;
         } else if scope == "policies" {
             use crate::PolicyBlock;
             if !world.is_playable_country(country) {

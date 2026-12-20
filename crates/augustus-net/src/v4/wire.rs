@@ -332,33 +332,46 @@ mod tests {
     fn default_versions_keep_tcp_and_reject_old_combinations() {
         let versions = Versions::default();
         assert_eq!(TCP_PROTOCOL_VERSION_V4, 4);
-        assert_eq!(versions.transport, 4);
-        assert_eq!(versions.protocol, 15);
-        assert_eq!(versions.rules, 14);
-        assert_eq!(versions.rng, 1);
-        assert_eq!(versions.schema, 15);
+        assert_eq!(versions.transport, TCP_PROTOCOL_VERSION_V4);
         assert_eq!(versions.protocol, PROTOCOL_VERSION);
         assert_eq!(versions.rules, RULES_VERSION);
         assert_eq!(versions.rng, RANDOM_VERSION);
         assert_eq!(versions.schema, SAVE_SCHEMA_VERSION);
-
+        let previous = Versions {
+            transport: 4,
+            protocol: 15,
+            rules: 14,
+            rng: 1,
+            schema: 15,
+        };
         for old in [
-            // 上一真实组合与更早协议。
-            r#"{"transport":4,"protocol":14,"rules":13,"rng":1,"schema":14}"#,
-            r#"{"transport":4,"protocol":13,"rules":12,"rng":1,"schema":13}"#,
-            // 单维旧值都必须被拒绝，不允许只放宽某一维混跑。
-            r#"{"transport":4,"protocol":14,"rules":14,"rng":1,"schema":15}"#,
-            r#"{"transport":4,"protocol":15,"rules":13,"rng":1,"schema":15}"#,
-            r#"{"transport":4,"protocol":15,"rules":14,"rng":0,"schema":15}"#,
-            r#"{"transport":4,"protocol":15,"rules":14,"rng":1,"schema":14}"#,
-            r#"{"transport":4,"protocol":16,"rules":14,"rng":1,"schema":15}"#,
+            Versions {
+                protocol: previous.protocol,
+                ..versions
+            },
+            Versions {
+                rules: previous.rules,
+                ..versions
+            },
+            Versions {
+                schema: previous.schema,
+                ..versions
+            },
+            Versions {
+                transport: versions.transport - 1,
+                ..versions
+            },
+            Versions {
+                rng: versions.rng - 1,
+                ..versions
+            },
+            previous,
         ] {
-            let old: Versions = serde_json::from_str(old).unwrap();
-            assert!(old != versions);
+            assert!(
+                versions
+                    != serde_json::from_value::<Versions>(serde_json::to_value(old).unwrap())
+                        .unwrap()
+            );
         }
-        let old_transport: Versions =
-            serde_json::from_str(r#"{"transport":3,"protocol":15,"rules":14,"rng":1,"schema":15}"#)
-                .unwrap();
-        assert!(old_transport != versions);
     }
 }

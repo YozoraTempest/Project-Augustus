@@ -124,6 +124,8 @@ pub enum ModifierKey {
     FreeAdmPolicy,
     FreeDipPolicy,
     FreeMilPolicy,
+    LocalSailorsModifier,
+    NumOfParliamentIssues,
 }
 impl ModifierKey {
     pub(crate) fn is_political_rate(self) -> bool {
@@ -306,6 +308,12 @@ pub enum ModifierSource {
     /// 已启用热忱焦点提供的持续修正。
     FervorFocus {
         focus_id: String,
+    },
+    ParliamentIssue {
+        issue_id: String,
+    },
+    ParliamentSeat {
+        province: u32,
     },
     /// 当前已启用的国家政策声明提供的修正。
     Policy {

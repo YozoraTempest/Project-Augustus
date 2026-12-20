@@ -11,6 +11,7 @@ mod government;
 mod hre;
 mod naval;
 mod papacy;
+mod parliament;
 mod policies;
 pub use ages::*;
 pub use disasters::*;
@@ -23,6 +24,7 @@ pub use hre::*;
 mod ledger;
 pub use naval::*;
 pub use papacy::*;
+pub use parliament::*;
 pub(crate) use policies::build_policies_summary;
 pub use policies::*;
 mod trade;
@@ -78,6 +80,10 @@ pub enum QueryRequest {
     FleetTradeMissionQuote {
         fleet_id: u32,
     },
+    Parliament,
+    ParliamentSeatQuote {
+        province: u32,
+    },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,6 +130,8 @@ pub enum QueryResponse {
     Policies(Box<PoliciesView>),
     FleetTradeMissionQuote(Vec<ProtectTradeNodeQuote>),
     Error(QueryError),
+    Parliament(Box<ParliamentView>),
+    ParliamentSeatQuote(Box<ParliamentSeatQuoteView>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -196,6 +204,7 @@ struct View<'a> {
     viewer: &'a SeatSyncTarget,
     visibility: &'a [u8],
     date: GameDate,
+    humans: Option<&'a [&'a str]>,
 }
 
 impl World {
@@ -207,11 +216,33 @@ impl World {
         date: GameDate,
         request: &QueryRequest,
     ) -> QueryResponse {
+        let player = viewer.own().filter(|_| !viewer.observer());
+        self.execute_query_with_humans(
+            viewer,
+            visibility,
+            policy,
+            date,
+            Some(player.as_slice()),
+            request,
+        )
+    }
+
+    /// 联机判定沿用服务端提交命令时的玩家列表，观察焦点不改变脚本中的玩家身份。
+    pub fn execute_query_with_humans(
+        &self,
+        viewer: &SeatSyncTarget,
+        visibility: &[u8],
+        policy: LedgerPolicy,
+        date: GameDate,
+        humans: Option<&[&str]>,
+        request: &QueryRequest,
+    ) -> QueryResponse {
         View {
             world: self,
             viewer,
             visibility,
             date,
+            humans,
         }
         .execute(policy, request)
         .unwrap_or_else(QueryResponse::Error)
@@ -278,6 +309,10 @@ impl View<'_> {
             }
             QueryRequest::Policies => {
                 QueryResponse::Policies(Box::new(self.policies(self.actor()?)))
+            }
+            QueryRequest::Parliament => QueryResponse::Parliament(Box::new(self.parliament()?)),
+            QueryRequest::ParliamentSeatQuote { province } => {
+                QueryResponse::ParliamentSeatQuote(Box::new(self.parliament_seat_quote(*province)?))
             }
             QueryRequest::FleetTradeMissionQuote { fleet_id } => {
                 QueryResponse::FleetTradeMissionQuote(self.fleet_trade_mission_quote(*fleet_id)?)

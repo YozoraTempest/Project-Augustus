@@ -10,7 +10,8 @@ signal recruitment_requested(id: int)
 signal area_highlight_changed(members: PackedInt64Array)
 
 const HudChanges := preload("res://scenes/game/hud_changes.gd")
-const DOMAINS := HudChanges.ECONOMY | HudChanges.COUNTRY | HudChanges.POLITICS | HudChanges.ARMIES | AugustusSession.DIRTY_COLONIES
+const DOMAINS := HudChanges.ECONOMY | HudChanges.COUNTRY | HudChanges.POLITICS | HudChanges.ARMIES | AugustusSession.DIRTY_COLONIES \
+	| AugustusSession.DIRTY_PARLIAMENT | AugustusSession.DIRTY_GOVERNMENT | AugustusSession.DIRTY_ESTATES
 const ProvinceWindow := preload("res://scenes/game/binders/eu4_province_window.gd")
 const Chronicle := preload("res://scenes/game/binders/province_chronicle.gd")
 const ColonialWindow := preload("res://scenes/game/binders/eu4_colonial_window.gd")

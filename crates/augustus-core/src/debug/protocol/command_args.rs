@@ -41,6 +41,33 @@ impl<'a> Args<'a> {
             .transpose()
     }
 
+    pub fn identifier(&self, field: &str) -> Result<String, Failure> {
+        let value = self.required::<String>(field)?;
+        if value.is_empty() || value.trim() != value {
+            return Err(self.invalid(field));
+        }
+        Ok(value)
+    }
+
+    // 报价由服务端原样回填。禁止结构体按位置解码或集合静默合并重复项。
+    fn debate_expected<T: DeserializeOwned + serde::Serialize>(
+        &self,
+        allowed: &[&str],
+    ) -> Result<T, Failure> {
+        if let Some(key) = self
+            .values
+            .keys()
+            .find(|key| !allowed.contains(&key.as_str()))
+        {
+            return Err(self.invalid(key));
+        }
+        let expected: T = self.required("expected")?;
+        if serde_json::to_value(&expected).ok().as_ref() != self.values.get("expected") {
+            return Err(self.invalid("expected"));
+        }
+        Ok(expected)
+    }
+
     pub fn boolean(&self, field: &str) -> Result<bool, Failure> {
         self.required(field)
     }
@@ -460,6 +487,93 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
         }
         "use_government_interaction" => decode_government_interaction(values, &country)?,
         "set_fervor_focus" => decode_fervor_focus(values, &country)?,
+        "start_parliament_debate" => {
+            let issue_id = args.identifier("issue_id")?;
+            let expected: crate::ParliamentIssueQuote =
+                args.debate_expected(&["issue_id", "expected"])?;
+            if expected.country != country {
+                return Err(Failure::new(
+                    "parliament.invalid_scope",
+                    "Foreign issue quote",
+                ));
+            }
+            if expected.issue_id != issue_id {
+                return Err(Failure::new(
+                    crate::DebateBlock::StaleQuote.error_code(),
+                    "Issue quote mismatch",
+                ));
+            }
+            Command::StartParliamentDebate {
+                country,
+                issue_id,
+                expected,
+            }
+        }
+        "concede_parliament_seat" => {
+            let bribe_id = args.identifier("bribe_id")?;
+            let province = id("province")?;
+            if province == 0 {
+                return Err(invalid("province"));
+            }
+            let expected: crate::ParliamentBribeQuote =
+                args.debate_expected(&["province", "bribe_id", "expected"])?;
+            if expected.country != country {
+                return Err(Failure::new(
+                    "parliament.invalid_scope",
+                    "Foreign concession quote",
+                ));
+            }
+            if expected.bribe_id != bribe_id || expected.province != province {
+                return Err(Failure::new(
+                    crate::DebateBlock::StaleQuote.error_code(),
+                    "Concession quote mismatch",
+                ));
+            }
+            Command::ConcedeParliamentSeat {
+                country,
+                province,
+                bribe_id,
+                expected,
+            }
+        }
+        "assign_parliament_seat" => {
+            if let Some(key) = values
+                .keys()
+                .find(|k| !matches!(k.as_str(), "province" | "expected"))
+            {
+                return Err(invalid(key));
+            }
+            let province = id("province")?;
+            if province == 0 {
+                return Err(invalid("province"));
+            }
+            // Option 字段也必须在报价中显式给出，避免缺项被解成合法的未知发展度。
+            if !values
+                .get("expected")
+                .and_then(Value::as_object)
+                .is_some_and(|v| v.contains_key("development"))
+            {
+                return Err(invalid("expected"));
+            }
+            let expected: crate::SeatExpectation = args.required("expected")?;
+            if expected.owner != country {
+                return Err(Failure::new(
+                    "parliament.invalid_scope",
+                    "Foreign seat quote",
+                ));
+            }
+            if expected.province != province {
+                return Err(Failure::new(
+                    crate::ParliamentActionBlock::StaleQuote.error_code(),
+                    "Seat quote mismatch",
+                ));
+            }
+            Command::AssignParliamentSeat {
+                country,
+                province,
+                expected,
+            }
+        }
         "set_policy" => decode_set_policy(values, &country)?,
         _ => {
             return Err(Failure::new(

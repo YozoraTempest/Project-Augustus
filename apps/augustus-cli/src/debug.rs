@@ -388,6 +388,18 @@ pub(crate) fn observe_campaign(
                         if active { "on" } else { "off" },
                         reason.as_str()
                     ),
+                    EventKind::ParliamentDebateChanged {
+                        issue_id,
+                        reason,
+                        province,
+                        ..
+                    } => format!("parliament_debate:{issue_id}:{reason:?}:{province:?}"),
+                    EventKind::ParliamentSeatChanged {
+                        province,
+                        seated,
+                        reason,
+                        ..
+                    } => format!("parliament_seat:{province}:{seated}:{reason:?}"),
                     EventKind::PolicyChanged {
                         policy_id,
                         active,

@@ -5,6 +5,7 @@ const SOURCE := "interface/provinceview.gui"
 const COMPACT_BACKGROUNDS := ["provinceview_bg", "provinceview_foreign_bg"]
 const LARGE_BACKGROUNDS := ["provinceview_bg_large", "provinceview_foreign_bg_large"]
 const Institutions := preload("res://scenes/game/binders/eu4_province_institutions.gd")
+const ParliamentSeat := preload("res://scenes/game/binders/eu4_parliament_seat.gd")
 const Buildings := preload("res://scenes/game/binders/eu4_province_build_menu.gd")
 const STOCK_GLOW := preload("res://ui/runtime/ui_stock_glow.gd")
 const Chronicle := preload("res://scenes/game/binders/province_chronicle.gd")
@@ -19,7 +20,7 @@ signal area_highlight_changed(members: PackedInt64Array)
 # 只组装省份页使用的原版分支。
 const CONTENT := {
 	"provinceview": "provinceview_bg provinceview_foreign_bg provinceview_bg_large provinceview_foreign_bg_large trade_icon military_icon province_terrain top_section_window province_window state_window buildings_window history_window institution_icon institutions_window",
-	"top_section_window": "province_tab_button states_tab_button province_banner_foreign province_banner provincename capitalname area_name region_name move_capital move_trade_port have_capital history close_button",
+	"top_section_window": "province_tab_button states_tab_button province_banner_foreign province_banner provincename capitalname area_name region_name move_capital move_trade_port add_parliament have_parliament have_capital history close_button",
 	"province_window": "tax_base_increase_button tax_base_exploit_button tax_base_value prod_base_increase_button prod_base_exploit_button prod_base_value mp_base_increase_button mp_base_exploit_button mp_base_value development_icon development_value tax tax_value production production_value total total_value religion_title religion bad_religion_icon religion_button religion_icon claims_title add_core_button abandon_core_button claim_province_button cores_box progress_bar_window unrest_title unrest_value local_autonomy_title local_autonomy_value inc_autonomy_button dec_autonomy_button culture_title change_culture_button culture build_landunit_button build_merc_button build_navy_button occupied_by transfer_occupation_button occupied_by_shield sailor sailor_value manpower manpower_value supply supply_value warscore_icon warscore_value no_building_fort maintenance_icon fort_maintenance_checkbox defensiveness_icon garrison_value building_fort fort_number tradepower tradepower_value tradevalue tradevalue_value goodsproduced goodsproduced_value resource_icon resource_price_value resource_price_gold queue_window foreign_province_window buildings_button tradegoods_province_window hre_button",
 	"progress_bar_window": "mutually_progress_frame mutually_progress mutually_progress_icon mutually_cancel",
 	"state_window": "states_view_bg state_name income_label income_value governing_capacity_label governing_capacity_value prosperity_progress_frame prosperity edict_overlay edict_icon current_edict view_edicts_button is_state concentrate_development centralize_state abandon_state core_all stateviews_listbox sort_state_core sort_state_devastation sort_state_province_name sort_state_shield sort_state_development sort_state_religion sort_state_province_culture sort_state_unrest sort_state_fort provinces_listbox",
@@ -67,6 +68,7 @@ var _marker_offsets: Dictionary[Control, Vector2] = {}
 var _sort_column := "development"
 var _descending := true
 var _action := Callable()
+var _seat: ParliamentSeat
 const AREA_COLUMNS := {
 	"sort_state_core": "player_core",
 	"sort_state_province_name": "name", "sort_state_shield": "owner", "sort_state_development": "development",
@@ -245,6 +247,7 @@ func connect_controls(close: Callable, action: Callable) -> void:
 		view.set_disabled(key, false)
 	if view.has_control("institutions_window"):
 		institutions = Institutions.new(view, _toggle_institutions, action)
+	_seat = ParliamentSeat.new(ui, action)
 	_buildings = Buildings.new(ui, directory)
 	_buildings.open_requested.connect(_open_building_picker)
 	_buildings.close_requested.connect(close_building_picker)
@@ -313,6 +316,7 @@ func _close_institutions() -> void:
 		_toggle_institutions()
 
 func begin_slide_out() -> void:
+	_seat.clear()
 	_close_institutions()
 	chronicle.close()
 	_buildings.dismiss_confirmation()
@@ -370,6 +374,7 @@ func province_id() -> int:
 
 func present(p: Dictionary, military_level: Variant, reset: bool) -> void:
 	if not reset and _current == p and _military_level == military_level:
+		_seat.present(p, _state_open)
 		return
 	var changed: bool = _current.get("id") != p.id
 	_current = p
@@ -684,6 +689,7 @@ func close_state() -> void:
 	if _state_open: _show_state(false)
 
 func _apply_tabs() -> void:
+	_seat.present(_current, _state_open)
 	if _state_open: _close_institutions()
 	if institutions != null: view.set_visible("institution_icon", not _state_open and _current.get("kind") == "land")
 	var foreign: bool = _current.get("owner") != GameSession.get_player_country()
@@ -805,6 +811,7 @@ func clear_selection() -> void:
 	close_building_picker()
 	view.set_visible("bad_religion_icon", false)
 	_present_occupation("")
+	_seat.clear()
 	_current = {}
 	_area_data.clear()
 	_war_hover = null

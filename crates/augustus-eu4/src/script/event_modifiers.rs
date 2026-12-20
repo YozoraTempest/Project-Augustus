@@ -129,6 +129,8 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "free_adm_policy" => FreeAdmPolicy,
         "free_dip_policy" => FreeDipPolicy,
         "free_mil_policy" => FreeMilPolicy,
+        "local_sailors_modifier" => LocalSailorsModifier,
+        "num_of_parliament_issues" => NumOfParliamentIssues,
         _ => return None,
     })
 }
@@ -167,7 +169,7 @@ pub(crate) fn parse_modifier_value(key: &str, raw: &str) -> Option<(ModifierKey,
     use ModifierKey::*;
     let kind = parse_modifier_key(key)?;
     let amount = raw.parse::<Money>().ok()?;
-    if is_policy_slot_key(kind) {
+    if is_policy_slot_key(kind) || kind == ModifierKey::NumOfParliamentIssues {
         if amount != amount.trunc() {
             return None;
         }

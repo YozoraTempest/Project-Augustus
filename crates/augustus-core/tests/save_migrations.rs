@@ -36,6 +36,9 @@ fn realm(mut country: Country) -> World {
 // Only reuse the unchanged entity fields. Build the historical envelope and clock directly.
 fn historical(world: &World, version: u32) -> Value {
     let mut country = json!(world.country("AAA").unwrap());
+    if version < augustus_core::PARLIAMENT_SCHEMA_VERSION {
+        country.as_object_mut().unwrap().remove("parliament");
+    }
     if version < GOVERNMENT_SCHEMA_VERSION {
         let fields = country.as_object_mut().unwrap();
         fields.remove("government");
@@ -91,6 +94,7 @@ fn strip_policy_fields(save: &mut Value) {
     if let Some(countries) = save["game"]["countries"].as_array_mut() {
         for country in countries.iter_mut().filter_map(Value::as_object_mut) {
             country.remove("policies");
+            country.remove("parliament");
         }
     }
 }
@@ -1761,6 +1765,7 @@ mod government_persistence {
                     country.remove("government_mechanics");
                     country.remove("faith_resources");
                     country.remove("policies");
+                    country.remove("parliament");
                 }
             }
         }
@@ -2334,6 +2339,11 @@ mod government_persistence {
                     (previous_schema_without_government(progressed_save), None)
                 } else {
                     let mut old = progressed_save;
+                    if version < augustus_core::PARLIAMENT_SCHEMA_VERSION {
+                        for country in old["game"]["countries"].as_array_mut().unwrap() {
+                            country.as_object_mut().unwrap().remove("parliament");
+                        }
+                    }
                     if version < MECHANICS_SCHEMA_VERSION {
                         strip_mechanics_fields(&mut old);
                     }
@@ -3546,6 +3556,10 @@ mod policy_schema {
         let mut resaved_country = resaved["game"]["countries"][0].clone();
         v14_country.as_object_mut().unwrap().remove("policies");
         resaved_country.as_object_mut().unwrap().remove("policies");
+        resaved_country
+            .as_object_mut()
+            .unwrap()
+            .remove("parliament");
         assert_eq!(v14_country, resaved_country);
         assert_eq!(
             restored
@@ -3630,6 +3644,51 @@ mod policy_schema {
                 "version {version}"
             );
         }
+    }
+
+    #[test]
+    fn policy_save_keeps_active_rows_and_rejects_conflicting_parliament_data() {
+        let world = policy_world(3, vec![allowed_def("adm_a")]);
+        let mut old = save_of(&world, &Simulation::new(opening()));
+        old["schema_version"] = json!(POLICY_SCHEMA_VERSION);
+        let row = &mut old["game"]["countries"][0];
+        row.as_object_mut().unwrap().remove("parliament");
+        let active = state(7, &[("adm_a", opening())]);
+        row["policies"] = json!(active);
+        let decoded = decode_save(&old).unwrap();
+        assert!(matches!(
+            SaveCodec::encode_json(&decoded),
+            Err(SaveCodecError::Encode(_))
+        ));
+        let restored = decoded.game.restore(&world).unwrap();
+        let country = restored.world.country("AAA").unwrap();
+        assert_eq!(country.policies(), &active);
+        assert_eq!(country.parliament(), &Default::default());
+        let again = decode_save(&save_of(&restored.world, &restored.simulation)).unwrap();
+        assert_eq!(
+            again
+                .game
+                .restore(&world)
+                .unwrap()
+                .world
+                .country("AAA")
+                .unwrap()
+                .policies(),
+            &active
+        );
+        for bad in [
+            Value::Null,
+            json!({}),
+            json!(augustus_core::ParliamentState::default()),
+        ] {
+            let mut conflict = old.clone();
+            conflict["game"]["countries"][0]["parliament"] = bad;
+            assert!(decode_save(&conflict).is_err());
+        }
+        let text = serde_json::to_string(&old).unwrap();
+        let entry = format!(r#""adm_a":{}"#, json!(active.active()["adm_a"]));
+        let duplicate = text.replacen(&entry, &format!("{entry},{entry}"), 1);
+        assert!(SaveCodec::decode_json(duplicate.as_bytes()).is_err());
     }
 
     #[test]

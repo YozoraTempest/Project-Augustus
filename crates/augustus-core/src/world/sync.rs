@@ -139,6 +139,7 @@ fields!(
     government_mechanics: GovernmentMechanicState,
     faith_resources: FaithResourceState,
     policies: PolicyState,
+    parliament: crate::ParliamentState,
 );
 
 /// Keyed upserts and tombstones. The baseline contains only upserts.
@@ -1019,6 +1020,8 @@ impl View<'_> {
             | GovernmentChanged { country, .. }
             | GovernmentInteractionUsed { country, .. }
             | FervorFocusChanged { country, .. }
+            | ParliamentDebateChanged { country, .. }
+            | ParliamentSeatChanged { country, .. }
             | PolicyChanged { country, .. } => self.own(country),
         }
     }
@@ -1051,6 +1054,7 @@ fn prune_country(c: &mut Country) {
     c.government_mechanics = GovernmentMechanicState::default();
     c.faith_resources = FaithResourceState::default();
     c.policies = PolicyState::default();
+    c.parliament = Default::default();
 }
 
 /// Inputs from the same committed simulation tick. Supply the entire human
@@ -1298,6 +1302,8 @@ fn own_scoped_event_country(kind: &EventKind) -> Option<&str> {
         | GovernmentChanged { country, .. }
         | GovernmentInteractionUsed { country, .. }
         | FervorFocusChanged { country, .. }
+        | ParliamentDebateChanged { country, .. }
+        | ParliamentSeatChanged { country, .. }
         | PolicyChanged { country, .. } => Some(country),
         _ => None,
     }
@@ -1565,6 +1571,7 @@ impl AuthoritativeDelta {
                             && o.government_mechanics.is_some()
                             && o.faith_resources.is_some()
                             && o.policies.is_some()
+                            && o.parliament.is_some()
                     })
                     || self.lists.own_government_history.is_none())
             {
@@ -1680,7 +1687,32 @@ impl AuthoritativeDelta {
                 w.country(tag).map(Country::policies)
             };
             let own_policies = self.own.as_ref().and_then(|own| own.policies.as_ref());
-            let candidate = policy_candidate_world(self, w, tag);
+            let mut candidate = policy_candidate_world(self, w, tag);
+            let state = candidate.country(tag).ok_or(InvalidPatch)?.parliament();
+            if !baseline
+                && let Some(old) = w.country(tag).map(Country::parliament)
+                && (state.revision < old.revision
+                    || (state.revision == old.revision && state != old))
+            {
+                return Err(InvalidPatch);
+            }
+            if state != &crate::ParliamentState::default() {
+                if baseline {
+                    candidate.diplomacy.subjects.clear();
+                    candidate.colonies.active_colonies.clear();
+                    candidate.script_state.province_modifiers.clear();
+                }
+                self.tables.write(&mut candidate, Some(tag));
+                candidate.commit_lists(Some(tag), &self.lists);
+                candidate.reindex_owned_land();
+                candidate
+                    .validate_parliament_state_at(
+                        tag,
+                        candidate.country(tag).ok_or(InvalidPatch)?.parliament(),
+                        self.date,
+                    )
+                    .map_err(|_| InvalidPatch)?;
+            }
             match own_policies {
                 Some(state) => {
                     if let Some(previous) = previous_policies
@@ -1717,6 +1749,37 @@ impl AuthoritativeDelta {
             } = &event.kind
                 && (!w.script_catalog.faith_rules.foci.contains_key(focus_id)
                     || (*active && *reason != FervorFocusChangeReason::Manual))
+            {
+                return Err(InvalidPatch);
+            }
+            if let EventKind::ParliamentDebateChanged {
+                issue_id,
+                reason,
+                province,
+                ..
+            } = &event.kind
+                && (!w
+                    .script_catalog
+                    .parliament_rules
+                    .issues
+                    .contains_key(issue_id)
+                    || province.is_some() != (*reason == crate::DebateChangeReason::Conceded)
+                    || province.is_some_and(|id| !w.is_active_land(id)))
+            {
+                return Err(InvalidPatch);
+            }
+            if let EventKind::ParliamentSeatChanged {
+                province,
+                seated,
+                reason,
+                ..
+            } = &event.kind
+                && (!w.is_active_land(*province)
+                    || *seated
+                        != matches!(
+                            reason,
+                            crate::SeatChangeReason::Manual | crate::SeatChangeReason::Automatic
+                        ))
             {
                 return Err(InvalidPatch);
             }
@@ -1914,6 +1977,7 @@ impl World {
             c.government_mechanics = GovernmentMechanicState::default();
             c.faith_resources = FaithResourceState::default();
             c.policies = PolicyState::default();
+            c.parliament = Default::default();
             c.absolutism_milli = 0;
         }
         fresh.government_history.clear();
@@ -1985,6 +2049,7 @@ impl World {
             country.government_mechanics = GovernmentMechanicState::default();
             country.faith_resources = FaithResourceState::default();
             country.policies = PolicyState::default();
+            country.parliament = Default::default();
             country.absolutism_milli = 0;
             self.government_history.remove(name);
             self.ages.countries.remove(name);
@@ -2006,6 +2071,7 @@ impl World {
                     | D::GOVERNMENT_MECHANICS
                     | D::FAITH
                     | D::POLICIES
+                    | D::PARLIAMENT
                     | D::SCRIPT,
                 name,
             );
@@ -2058,6 +2124,9 @@ impl World {
                 }
                 if own.faith_resources.is_some() {
                     log.country(D::FAITH | D::SCRIPT | D::MODIFIERS, tag);
+                }
+                if own.parliament.is_some() {
+                    log.country(D::PARLIAMENT | D::SCRIPT | D::MODIFIERS, tag);
                 }
                 if own.policies.is_some() {
                     log.country(D::POLICIES | D::SCRIPT | D::MODIFIERS, tag);

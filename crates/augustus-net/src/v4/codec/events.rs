@@ -89,7 +89,9 @@ events!(
     57 => GovernmentChanged { country, previous, current },
     58 => GovernmentInteractionUsed { country, mechanic_id, interaction_id },
     59 => FervorFocusChanged { country, focus_id, active, reason },
-    60 => PolicyChanged { country, policy_id, active, reason }
+    60 => PolicyChanged { country, policy_id, active, reason },
+    61 => ParliamentSeatChanged { country, province, seated, reason },
+    62 => ParliamentDebateChanged { country, issue_id, reason, province }
 );
 
 #[cfg(test)]
@@ -109,7 +111,11 @@ mod tests {
             .enumerate()
             .map(|(id, name)| (name.clone(), id as u16))
             .collect();
-        WireDictionary { names, index }
+        WireDictionary {
+            names,
+            index,
+            parliament: Default::default(),
+        }
     }
 
     #[test]
@@ -156,7 +162,11 @@ mod tests {
             .enumerate()
             .map(|(id, name)| (name.clone(), id as u16))
             .collect();
-        let dict = WireDictionary { names, index };
+        let dict = WireDictionary {
+            names,
+            index,
+            parliament: Default::default(),
+        };
         let kind = EventKind::FervorFocusChanged {
             country: "FRA".into(),
             focus_id: "fervor_trade".into(),
@@ -194,6 +204,52 @@ mod tests {
     }
 
     #[test]
+    fn parliament_seat_event_keeps_wire_tag_and_rejects_unknown_reason() {
+        let dict = event_dictionary();
+        let kind = EventKind::ParliamentSeatChanged {
+            country: "FRA".into(),
+            province: 4,
+            seated: false,
+            reason: augustus_core::SeatChangeReason::ProvinceLost,
+        };
+        let mut writer = Writer::new(&dict);
+        kind.encode(&mut writer).unwrap();
+        assert_eq!(writer.bytes[0], 61);
+        assert_eq!(
+            EventKind::decode(&mut Reader::new(&dict, &writer.bytes)).unwrap(),
+            kind
+        );
+        assert_eq!(*writer.bytes.last().unwrap(), 3);
+        *writer.bytes.last_mut().unwrap() = 0;
+        assert!(EventKind::decode(&mut Reader::new(&dict, &writer.bytes)).is_err());
+    }
+
+    #[test]
+    fn debate_events_keep_wire_tag_and_reject_unknown_reasons() {
+        let dict = event_dictionary();
+        let kind = EventKind::ParliamentDebateChanged {
+            country: "FRA".into(),
+            issue_id: "roads".into(),
+            reason: augustus_core::DebateChangeReason::Conceded,
+            province: Some(4),
+        };
+        let mut writer = Writer::new(&dict);
+        kind.encode(&mut writer).unwrap();
+        assert_eq!(writer.bytes[0], 62);
+        assert_eq!(
+            EventKind::decode(&mut Reader::new(&dict, &writer.bytes)).unwrap(),
+            kind
+        );
+        let mut bad = Writer::new(&dict);
+        bad.bytes.push(62);
+        bad.field(&"FRA").unwrap();
+        bad.field(&"roads").unwrap();
+        bad.field(&7u8).unwrap();
+        bad.field(&Some(4u32)).unwrap();
+        assert!(EventKind::decode(&mut Reader::new(&dict, &bad.bytes)).is_err());
+    }
+
+    #[test]
     fn policy_changed_keeps_stable_wire_tag_60_and_rejects_unknown_reason() {
         use augustus_core::PolicyChangeReason;
         let names = vec![
@@ -206,7 +262,11 @@ mod tests {
             .enumerate()
             .map(|(id, name)| (name.clone(), id as u16))
             .collect();
-        let dict = WireDictionary { names, index };
+        let dict = WireDictionary {
+            names,
+            index,
+            parliament: Default::default(),
+        };
         let kind = EventKind::PolicyChanged {
             country: "FRA".into(),
             policy_id: "the_dissolution_act".into(),
@@ -280,7 +340,11 @@ mod tests {
             .enumerate()
             .map(|(id, name)| (name.clone(), id as u16))
             .collect();
-        let dict = WireDictionary { names, index };
+        let dict = WireDictionary {
+            names,
+            index,
+            parliament: Default::default(),
+        };
         for reason in [
             FervorFocusChangeReason::Manual,
             FervorFocusChangeReason::Insufficient,

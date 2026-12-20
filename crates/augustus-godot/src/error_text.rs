@@ -835,6 +835,15 @@ pub(crate) fn recruitment(error: &RecruitmentError) -> String {
     }
 }
 
+pub(crate) fn room_error(code: &str) -> String {
+    if code == "net.save" {
+        let expected = augustus_core::SAVE_SCHEMA_VERSION.to_string();
+        project(code, &[("$EXPECTED$", &expected)])
+    } else {
+        project(code, &[])
+    }
+}
+
 pub(crate) fn save(error: &SaveCodecError) -> String {
     let code = match error {
         SaveCodecError::UnsupportedSchemaVersion { found, expected } => {
@@ -925,6 +934,17 @@ impl BridgeCommandError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn room_save_rejection_reports_current_format() {
+        let message = room_error("net.save");
+        let versions: Vec<_> = message
+            .split(|c: char| !c.is_ascii_digit())
+            .filter(|part| !part.is_empty())
+            .collect();
+        assert_eq!(versions, [augustus_core::SAVE_SCHEMA_VERSION.to_string()]);
+        assert_eq!(room_error("net.connection"), project("net.connection", &[]));
+    }
 
     #[test]
     fn colonial_war_errors_render_player_messages_for_commands_and_treaties() {

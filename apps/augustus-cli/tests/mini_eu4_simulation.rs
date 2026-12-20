@@ -15,8 +15,7 @@ use augustus_core::{
         DebugCommand, DebugContext, DebugOutcome, execute_debug,
         protocol::{SessionEvents, SessionRead},
     },
-    query::QueryError,
-    query::build_policies,
+    query::{ParliamentEligibility, ParliamentPhaseView, QueryError, build_policies},
     sync::{SeatFrame, SeatSyncTarget},
 };
 use augustus_eu4::{
@@ -1373,6 +1372,831 @@ fn government_legal_actions_match_quotes_and_execute_exactly() {
         .legal("government", &Map::new())
         .unwrap_err();
     assert_eq!(observer_error.code, "session.no_player");
+}
+
+#[test]
+fn parliament_query_follows_seat_and_focus_after_reform_spending() {
+    let (mut world, mut simulation) =
+        t7_ai_world(&["alpha_reform"], &["alpha_reform"], &["alpha_reform"], "");
+    // 只让一国花费改革点获得议会能力，切换焦点时能辨认出错投的余额。
+    let start = simulation.clock().date();
+    let date = next_month_start(start);
+    simulation.advance_days(&mut world, days_until(start, date), None);
+    let quote = world.quote_government_reform("FRA", "gamma_reform", date, None);
+    world
+        .execute(
+            Command::EnactGovernmentReform {
+                country: quote.country,
+                reform_id: quote.reform_id,
+                expected_government: quote.expected_government,
+                expected_current: quote.expected_current,
+                expected_cost_milli: quote.expected_cost_milli,
+            },
+            date,
+        )
+        .unwrap();
+    let revision = world.change_log().revision;
+    let query = |viewer, policy, request| world.execute_query(&viewer, &[], policy, date, &request);
+    let player = |tag: &str| SeatSyncTarget::Country(tag.into());
+    let observer = |focus: Option<&str>| SeatSyncTarget::Observer {
+        focus: focus.map(str::to_owned),
+    };
+    let parliament = |viewer, policy| {
+        let QueryResponse::Parliament(view) = query(viewer, policy, QueryRequest::Parliament)
+        else {
+            panic!("expected parliament view");
+        };
+        view
+    };
+    let fra = parliament(player("FRA"), LedgerPolicy::Standard);
+    assert_eq!(fra.country, "FRA");
+    assert_eq!(fra.as_of, date);
+    assert_eq!(fra.has_parliament, Some(true));
+    assert_eq!(fra.eligibility, ParliamentEligibility::Ordinary);
+    assert!(fra.can_submit && !fra.read_only);
+    assert_eq!(fra, parliament(player("FRA"), LedgerPolicy::Limited));
+    let QueryResponse::GovernmentSummary(government) = query(
+        player("FRA"),
+        LedgerPolicy::Limited,
+        QueryRequest::GovernmentSummary,
+    ) else {
+        panic!("expected government summary");
+    };
+    assert_eq!(fra.reform_progress_milli, government.reform_progress_milli);
+    let focused = parliament(observer(Some("FRA")), LedgerPolicy::Limited);
+    assert!(focused.read_only && !focused.can_submit);
+    assert_eq!(focused.reform_progress_milli, fra.reform_progress_milli);
+    let switched = parliament(observer(Some("ENG")), LedgerPolicy::Standard);
+    assert_eq!(switched.country, "ENG");
+    assert_eq!(switched.eligibility, ParliamentEligibility::Ineligible);
+    assert!(switched.read_only && !switched.can_submit);
+    assert_ne!(switched.reform_progress_milli, fra.reform_progress_milli);
+    assert_eq!(
+        switched.reform_progress_milli,
+        world.country("ENG").unwrap().reform_progress_milli
+    );
+    for viewer in [observer(None), observer(Some("XXX")), player("XXX")] {
+        assert_eq!(
+            query(viewer, LedgerPolicy::Standard, QueryRequest::Parliament),
+            QueryResponse::Error(QueryError::NoCountry)
+        );
+    }
+    assert_eq!(world.change_log().revision, revision);
+}
+
+fn parliament_opening(national_threshold: u32) -> OpeningWorld {
+    parliament_preferences(national_threshold, "", "", "")
+}
+
+fn parliament_preferences(
+    national_threshold: u32,
+    quay: &str,
+    docks: &str,
+    favor: &str,
+) -> OpeningWorld {
+    let overlay = tempdir().unwrap();
+    let write = |relative: &str, text: &str| {
+        let file = overlay.path().join(relative);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    };
+    let map = fs::read_to_string(Path::new(ROOT).join("map/default.map")).unwrap();
+    write(
+        "map/default.map",
+        &format!("{map}\ncontinent = \"continent.txt\"\n"),
+    );
+    write("map/continent.txt", "island = { 1 2 3 4 5 6 }");
+    write(
+        "common/static_modifiers/assembly.txt",
+        "seat_in_parliament = { local_tax_modifier = 0.07 }",
+    );
+    write(
+        "common/scripted_triggers/assembly.txt",
+        &format!(
+            "has_reached_seat_threshold = {{ current_size_of_parliament = {national_threshold} }}
+         halved_parliament_bribes = {{ has_country_flag = waiver ai = no }}"
+        ),
+    );
+    write("common/defines/government.lua", GOVERNMENT_DEFINES);
+    write(
+        "common/defines/assembly.lua",
+        r#"
+        NDefines.NCountry.NUM_PARLIAMENT_ISSUES = 2
+        NDefines.NCountry.PARLIAMENT_DEBATE_DURATION = 1
+        NDefines.NCountry.PARLIAMENT_BACKING_PERCENTAGE = 0
+        NDefines.NCountry.PARLIAMENT_CHANCE_OF_DECISION = 100
+        NDefines.NCountry.PARLIAMENT_PRESTIGE_HIT = -5
+        NDefines.NCountry.PARLIAMENT_EFFECT_DURATION = 1
+    "#,
+    );
+    write("common/governments/mini.txt", GOVERNMENT_DECLARATIONS);
+    write("common/government_reforms/mini.txt", T7_REFORMS);
+    write("common/government_ranks/mini.txt", GOVERNMENT_RANKS);
+    write(
+        "history/countries/FRA - Fen.txt",
+        "government = monarchy\ntechnology_group = belt\ncapital = 2\nadd_government_reform = alpha_reform\nadd_government_reform = gamma_reform\n",
+    );
+    write(
+        "history/countries/ENG - Ember.txt",
+        "government = monarchy\ntechnology_group = belt\ncapital = 5\n",
+    );
+    write(
+        "common/parliament_issues/motions.txt",
+        &r#"
+        quay = { $quay category = 2 allow = {} effect = { add_dip_power = 7 }
+                 modifier = { development_cost = -0.08 } }
+        docks = { $docks category = 2 allow = {} effect = { add_dip_power = 4 }
+                  modifier = { development_cost = -0.03 } }
+    "#
+        .replace("$quay", quay)
+        .replace("$docks", docks),
+    );
+    write(
+        "common/parliament_bribes/concessions.txt",
+        &r#"
+        favor = { $favor trigger = { prestige = 10 } effect = {
+            if = { limit = { halved_parliament_bribes = yes } add_prestige = -0.5 }
+            else = { add_prestige = -1 }
+        } }
+    "#
+        .replace("$favor", favor),
+    );
+    write(
+        "decisions/assembly.txt",
+        r#"
+        country_decisions = {
+            fund = { potential = {} allow = {} ai_will_do = { factor = 0 } effect = { add_prestige = 10 } }
+            waive = { potential = {} allow = {} ai_will_do = { factor = 0 } effect = { set_country_flag = waiver } }
+            spend = { potential = {} allow = {} ai_will_do = { factor = 0 } effect = { add_prestige = -1 } }
+        }
+    "#,
+    );
+    let mut layers = ContentStack::single_base(ROOT).layers().to_vec();
+    layers.push(ContentLayer {
+        id: "mod:assembly".into(),
+        kind: LayerKind::Mod,
+        source: MountSource::Directory(overlay.path().to_owned()),
+        replace_paths: vec![],
+    });
+    OpeningWorld::load_from_stack(&ContentStack::from_layers(layers)).unwrap()
+}
+
+#[test]
+fn parliament_ai_distinguishes_offer_chance_from_conditional_preferences() {
+    use augustus_core::ParliamentPhase;
+    let favored = "chance = { factor = 20 } ai_will_do = { factor = 1 }";
+    let boosted = "ai_will_do = { factor = 1 modifier = { factor = 3 ai = yes } }";
+    let veto = "ai_will_do = { factor = 1 modifier = { factor = 0 ai = yes } }";
+    let unknown =
+        "ai_will_do = { factor = 1 modifier = { factor = 2 missing_vote_condition = yes } }";
+    for (first, second, fee, winner) in [
+        (favored, boosted, "", Some("docks")),
+        (favored, veto, "", Some("quay")),
+        (unknown, veto, "", None),
+        (favored, boosted, unknown, None),
+        (favored, boosted, veto, None),
+    ] {
+        let opening = parliament_preferences(2, first, second, fee);
+        let mut w = opening.state().clone();
+        let mut sim = Simulation::new(opening.start_date());
+        sim.advance_days(&mut w, 20, None);
+        let date = sim.clock().date();
+        for _ in 0..2 {
+            w.execute(
+                Command::EnactDecision {
+                    country: "FRA".into(),
+                    decision_id: "fund".into(),
+                },
+                date,
+            )
+            .unwrap();
+        }
+        for id in ["quay", "docks"] {
+            assert!(
+                w.quote_parliament_issue("FRA", id, date, Some(&["FRA"]))
+                    .unwrap()
+                    .bribes
+                    .contains("favor")
+            );
+        }
+        sim.advance_days(&mut w, 31, Some("ENG"));
+        match &w.country("FRA").unwrap().parliament().phase {
+            ParliamentPhase::Enacted { issue_id, .. } => {
+                assert_eq!(Some(issue_id.as_str()), winner)
+            }
+            ParliamentPhase::Offered { .. } => assert_eq!(winner, None),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[test]
+fn parliament_seat_quotes_lock_the_offer_and_follow_territorial_changes() {
+    let opening = parliament_opening(2);
+    let date = opening.start_date();
+    let mut world = opening.state().clone();
+    let mut sim = Simulation::new(date);
+    let mut events = SessionEvents::default();
+    let player = SeatSyncTarget::Country("FRA".into());
+    let quote = |world: &World, viewer: &SeatSyncTarget, province| {
+        let reply = world.execute_query(
+            viewer,
+            &[],
+            LedgerPolicy::Limited,
+            date,
+            &QueryRequest::ParliamentSeatQuote { province },
+        );
+        let QueryResponse::ParliamentSeatQuote(view) = reply else {
+            panic!("expected a seat quote")
+        };
+        view
+    };
+    let overview = |world: &World| {
+        let QueryResponse::Parliament(view) = world.execute_query(
+            &player,
+            &[],
+            LedgerPolicy::Limited,
+            date,
+            &QueryRequest::Parliament,
+        ) else {
+            panic!("expected parliament")
+        };
+        view
+    };
+    let initial = overview(&world);
+    let plan = initial.seat_plan.as_ref().unwrap();
+    assert_eq!(
+        (initial.seat_count, plan.required_seats, plan.missing_seats),
+        (0, 1, 1)
+    );
+    assert_eq!(plan.assignable, [1, 2, 3]);
+    let first = quote(&world, &player, 1);
+    assert!(first.can_submit);
+    assert_eq!(
+        first.expected.as_ref(),
+        Some(
+            &world
+                .quote_parliament_seat("FRA", 1, date, Some(&["FRA"]))
+                .unwrap()
+        )
+    );
+    assert_eq!(first.national_bribes_after, Some(false));
+    let observer = quote(
+        &world,
+        &SeatSyncTarget::Observer {
+            focus: Some("FRA".into()),
+        },
+        1,
+    );
+    assert!(observer.read_only && !observer.can_submit && observer.expected.is_none());
+    assert_eq!(
+        observer.absolutism_delta_milli,
+        first.absolutism_delta_milli
+    );
+    assert_eq!(observer.national_bribes_after, first.national_bribes_after);
+    assert_eq!(
+        world.execute_query(
+            &SeatSyncTarget::Observer { focus: None },
+            &[],
+            LedgerPolicy::Standard,
+            date,
+            &QueryRequest::ParliamentSeatQuote { province: 1 }
+        ),
+        QueryResponse::Error(QueryError::NoCountry)
+    );
+    let foreign = quote(&world, &player, 5);
+    assert_eq!(
+        foreign.error_code.as_deref(),
+        Some("parliament.invalid_seat")
+    );
+    assert!(foreign.expected.is_none() && foreign.absolutism_delta_milli.is_none());
+    let read = session_read(&world, &sim, Some("FRA"));
+    assert_eq!(
+        read.query("parliament", &Map::new()).unwrap(),
+        json!(initial)
+    );
+    let country_args = json!({"tag": "FRA"});
+    let country_args = country_args.as_object().unwrap();
+    assert!(
+        read.query("country", country_args)
+            .unwrap()
+            .get("parliament")
+            .is_some()
+    );
+    assert!(
+        session_read(&world, &sim, Some("ENG"))
+            .query("country", country_args)
+            .unwrap()
+            .get("parliament")
+            .is_none()
+    );
+    assert!(read.legal("parliament", country_args).is_err());
+    let menu = read.legal("parliament", &Map::new()).unwrap();
+    let actions = menu["actions"].as_array().unwrap();
+    assert_eq!(actions.len(), 3);
+    let args = actions[0]["args"].as_object().unwrap();
+    assert_eq!(args["expected"], json!(first.expected));
+    let kind = actions[0]["kind"].as_str().unwrap();
+    for bad in [
+        json!({"province": -1, "expected": first.expected}),
+        json!({"province": "1", "expected": first.expected}),
+        json!({"province": 1, "expected": first.expected, "cost": 0}),
+    ] {
+        assert_eq!(
+            events
+                .execute(
+                    &mut world,
+                    &sim,
+                    Some("FRA"),
+                    kind,
+                    bad.as_object().unwrap()
+                )
+                .err()
+                .unwrap()
+                .code,
+            "command.invalid_argument"
+        );
+    }
+    let mut malformed = args.clone();
+    malformed
+        .get_mut("expected")
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .remove("development");
+    assert_eq!(
+        events
+            .execute(&mut world, &sim, Some("FRA"), kind, &malformed)
+            .err()
+            .unwrap()
+            .code,
+        "command.invalid_argument"
+    );
+    assert_eq!(
+        events
+            .execute(&mut world, &sim, Some("ENG"), kind, args)
+            .err()
+            .unwrap()
+            .code,
+        "parliament.invalid_scope"
+    );
+    let sight = world.visibility_for(Some("FRA"));
+    let frame = || SeatFrame {
+        date,
+        humans: &["FRA"],
+        events: &[],
+    };
+    let (base, mut cursor) = world.extract_seat_baseline(player.clone(), &sight, frame());
+    let mut mirror = world.clone();
+    mirror
+        .apply_authoritative_baseline(opening.state(), &base)
+        .unwrap();
+    events
+        .execute(&mut world, &sim, Some("FRA"), kind, args)
+        .unwrap();
+    let delta = world.extract_seat_delta(&mut cursor, frame(), world.change_log(), None);
+    mirror
+        .apply_authoritative_patch(opening.state(), &delta)
+        .unwrap();
+    let seated = overview(&world);
+    assert_eq!(seated, overview(&mirror));
+    assert!(seated.revision > initial.revision);
+    assert_eq!(seated.seats, [1]);
+    let plan = seated.seat_plan.unwrap();
+    assert_eq!(plan.missing_seats, 0);
+    assert_eq!(plan.eligible, [1, 2, 3]);
+    assert_eq!(plan.assignable, [2, 3]);
+    assert_eq!(
+        quote(&world, &player, 1).error_code.as_deref(),
+        Some("parliament.already_seated")
+    );
+    for old in &actions[..2] {
+        assert_eq!(
+            events
+                .execute(
+                    &mut world,
+                    &sim,
+                    Some("FRA"),
+                    kind,
+                    old["args"].as_object().unwrap()
+                )
+                .err()
+                .unwrap()
+                .code,
+            "parliament.stale_quote"
+        );
+    }
+    let next = quote(&world, &player, 3);
+    assert_eq!(next.national_bribes_after, Some(true));
+    world
+        .execute(
+            Command::AssignParliamentSeat {
+                country: "FRA".into(),
+                province: 3,
+                expected: next.expected.unwrap(),
+            },
+            date,
+        )
+        .unwrap();
+    assert!(overview(&world).national_bribes_required);
+    let save = SaveEnvelope {
+        schema_version: SAVE_SCHEMA_VERSION,
+        module_id: "eu4".into(),
+        content_root: "mini".into(),
+        debug_tainted: false,
+        opening_date: date,
+        game: SavedGame::capture(&world, &sim, "FRA"),
+    };
+    let restored = SaveCodec::decode_json(&SaveCodec::encode_json(&save).unwrap())
+        .unwrap()
+        .game
+        .restore(opening.state())
+        .unwrap()
+        .world;
+    assert_eq!(overview(&restored), overview(&world));
+    let mut tag = Some("FRA".into());
+    let mut tainted = false;
+    for (command, seats) in [
+        (
+            DebugCommand::OwnProvince {
+                province: 3,
+                country: Some("ENG".into()),
+                with_core: true,
+            },
+            vec![1],
+        ),
+        (
+            DebugCommand::RemoveCore {
+                province: 1,
+                country: "FRA".into(),
+            },
+            vec![],
+        ),
+    ] {
+        let mut ctx =
+            DebugContext::when_enabled(true, &mut world, &mut sim, &mut tag, &mut tainted).unwrap();
+        execute_debug(&mut ctx, command).unwrap();
+        let after = overview(&world);
+        assert_eq!(after.seats, seats);
+        assert!(!after.national_bribes_required);
+    }
+    let final_plan = overview(&world).seat_plan.unwrap();
+    assert_eq!(final_plan.eligible, [2]);
+    assert_eq!(final_plan.missing_seats, 1);
+}
+
+#[test]
+fn parliament_debate_quotes_follow_balances_and_commit_once() {
+    use augustus_core::{DebateChangeReason, ParliamentPayment, ParliamentReward};
+    let opening = parliament_opening(2);
+    let mut world = opening.state().clone();
+    let mut sim = Simulation::new(opening.start_date());
+    sim.advance_days(&mut world, 20, None);
+    let date = sim.clock().date();
+    let player = SeatSyncTarget::Country("FRA".into());
+    let focus = SeatSyncTarget::Observer {
+        focus: Some("FRA".into()),
+    };
+    let view = |w: &World, target: &SeatSyncTarget, day| {
+        let QueryResponse::Parliament(view) = w.execute_query_with_humans(
+            target,
+            &[],
+            LedgerPolicy::Limited,
+            day,
+            Some(&["FRA"]),
+            &QueryRequest::Parliament,
+        ) else {
+            panic!("expected parliament overview")
+        };
+        view
+    };
+    let decision = |w: &mut World, name: &str| {
+        w.execute(
+            Command::EnactDecision {
+                country: "FRA".into(),
+                decision_id: name.into(),
+            },
+            date,
+        )
+        .unwrap();
+    };
+    decision(&mut world, "fund");
+    let offered = view(&world, &player, date);
+    let ParliamentPhaseView::Offered { issues, .. } = &offered.phase else {
+        panic!("{offered:?}")
+    };
+    assert_eq!(issues.len(), 2);
+    assert!(offered.issue_quotes.iter().map(|q| &q.issue_id).eq(issues));
+    let readonly = view(&world, &focus, date);
+    for (own, observed) in offered.issue_quotes.iter().zip(&readonly.issue_quotes) {
+        assert!(own.can_submit && own.expected.is_some(), "{own:?}");
+        assert!(!observed.can_submit && observed.expected.is_none());
+        assert_eq!(own.preview, observed.preview);
+    }
+    let menu = |w: &World, filter: Value| {
+        session_read(w, &sim, Some("FRA"))
+            .legal("parliament", filter.as_object().unwrap())
+            .unwrap()["actions"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    let start = menu(&world, json!({"issue_id":"quay"})).pop().unwrap();
+    let mut history = SessionEvents::default();
+    let mut execute = |w: &mut World, clock: &Simulation, tag, row: &Value| {
+        history.execute(
+            w,
+            clock,
+            Some(tag),
+            row["kind"].as_str().unwrap(),
+            row["args"].as_object().unwrap(),
+        )
+    };
+    assert_eq!(start["kind"], "start_parliament_debate");
+    assert_eq!(
+        execute(&mut world, &sim, "ENG", &start).err().unwrap().code,
+        "parliament.invalid_scope"
+    );
+    let mut mismatch = start.clone();
+    mismatch["args"]["issue_id"] = json!("docks");
+    assert_eq!(
+        execute(&mut world, &sim, "FRA", &mismatch)
+            .err()
+            .unwrap()
+            .code,
+        "parliament.stale_quote"
+    );
+    execute(&mut world, &sim, "FRA", &start).unwrap();
+    assert_eq!(
+        execute(&mut world, &sim, "FRA", &start).err().unwrap().code,
+        "parliament.stale_quote"
+    );
+    let live = view(&world, &player, date);
+    let province = live.seats[0];
+    let debate = live.debate.as_ref().unwrap();
+    assert_eq!(debate.earliest, date.checked_add_months(12));
+    assert_eq!(debate.pass_pct, Some(Money::ZERO));
+    assert_eq!(live.debate_rules.decision_pct, Some(Money::from(100)));
+    let passage = debate.if_passed_today.as_ref().unwrap();
+    assert_eq!(
+        passage.actual_reward,
+        ParliamentReward::DipPower { amount: 7 }
+    );
+    let full = menu(&world, json!({"province":province,"bribe_id":"favor"}))
+        .pop()
+        .unwrap();
+    assert_eq!(full["kind"], "concede_parliament_seat");
+    assert!(menu(&world, json!({"bribe_id":"absent"})).is_empty());
+    let mut invalid = full.clone();
+    invalid["args"]["expected"]["extra"] = json!(1);
+    assert_eq!(
+        execute(&mut world, &sim, "FRA", &invalid)
+            .err()
+            .unwrap()
+            .code,
+        "command.invalid_argument"
+    );
+    let mut tomorrow = sim.clone();
+    let mut later = world.clone();
+    tomorrow.advance_days(&mut later, 1, None);
+    assert_eq!(
+        execute(&mut later, &tomorrow, "FRA", &full)
+            .err()
+            .unwrap()
+            .code,
+        "parliament.stale_quote"
+    );
+    let mut short = world.clone();
+    decision(&mut short, "spend");
+    let blocked = menu(&short, json!({"province":province})).pop().unwrap();
+    assert_eq!(blocked["error_code"], "parliament.insufficient_prestige");
+    assert!(blocked["args"].get("expected").is_none() && blocked["quote"].is_null());
+    decision(&mut world, "waive");
+    let discounted = view(&world, &player, date);
+    assert_eq!(discounted.revision, live.revision);
+    let row = &discounted.debate.as_ref().unwrap().bribes[&province];
+    let preview = row.preview.as_ref().unwrap();
+    assert!(preview.halved && !preview.expensive);
+    assert_eq!(
+        preview.payment,
+        ParliamentPayment::Prestige { cost_milli: 500 }
+    );
+    assert_eq!(
+        (
+            preview.threshold_milli,
+            preview.balance_before_milli,
+            preview.balance_after_milli
+        ),
+        (10000, 10000, 9500)
+    );
+    let observer = view(&world, &focus, date);
+    let observed = &observer.debate.as_ref().unwrap().bribes[&province];
+    assert_eq!(observed.preview, row.preview);
+    assert!(!observed.can_submit && observed.expected.is_none());
+    let QueryResponse::Parliament(switched) = world.execute_query_with_humans(
+        &focus,
+        &[],
+        LedgerPolicy::Limited,
+        date,
+        Some(&["ENG"]),
+        &QueryRequest::Parliament,
+    ) else {
+        panic!("expected focused country")
+    };
+    let quoted = &switched.debate.as_ref().unwrap().bribes[&province];
+    assert!(!quoted.preview.as_ref().unwrap().halved && quoted.expected.is_none());
+
+    assert_eq!(
+        execute(&mut world, &sim, "FRA", &full).err().unwrap().code,
+        "parliament.stale_quote"
+    );
+    let pay = menu(&world, json!({})).pop().unwrap();
+    assert_eq!(pay["args"]["expected"], json!(row.expected));
+    let mut lost = world.clone();
+    let mut tag = Some("FRA".into());
+    let mut tainted = false;
+    let mut clock = sim.clone();
+    let mut context =
+        DebugContext::when_enabled(true, &mut lost, &mut clock, &mut tag, &mut tainted).unwrap();
+    execute_debug(
+        &mut context,
+        DebugCommand::RemoveCore {
+            province,
+            country: "FRA".into(),
+        },
+    )
+    .unwrap();
+    assert!(view(&lost, &player, date).debate.is_none());
+    assert!(execute(&mut lost, &clock, "FRA", &pay).is_err());
+    let mut failed = world.clone();
+    let mut future = sim.clone();
+    let mut sink = EventSink::default();
+    future.advance_days_with_events(&mut failed, 365, None, Some(&mut sink));
+    assert!(sink.drain().any(|e| matches!(
+        e.kind,
+        EventKind::ParliamentDebateChanged {
+            reason: DebateChangeReason::Failed,
+            ..
+        }
+    )));
+    assert!(
+        view(&failed, &player, future.clock().date())
+            .debate
+            .is_none()
+    );
+    let before = world.country("FRA").unwrap().monarch_power.dip;
+    execute(&mut world, &sim, "FRA", &pay).unwrap();
+    assert_eq!(
+        execute(&mut world, &sim, "FRA", &pay).err().unwrap().code,
+        "parliament.stale_quote"
+    );
+    assert_eq!(world.country("FRA").unwrap().monarch_power.dip, before + 7);
+    let passed = view(&world, &player, date);
+    assert_eq!(passed.prestige_milli, 9500);
+    assert!(
+        matches!(passed.phase, ParliamentPhaseView::Enacted { until, .. } if until==passage.until)
+    );
+    assert!(passed.debate.is_none());
+    assert_eq!(
+        view(&world, &player, passage.until).phase,
+        ParliamentPhaseView::Idle
+    );
+}
+
+#[test]
+fn parliament_query_preserves_private_draw_votes_and_exclusive_expiry() {
+    use augustus_core::{ParliamentPhase, ParliamentState, SeatVote};
+    let opening = parliament_opening(4);
+    let world = opening.state();
+    let date = opening.start_date();
+    let sight = world.visibility_for(Some("FRA"));
+    let player = SeatSyncTarget::Country("FRA".into());
+    let (mut base, _) = world.extract_seat_baseline(
+        player.clone(),
+        &sight,
+        SeatFrame {
+            date,
+            humans: &["FRA"],
+            events: &[],
+        },
+    );
+    let mut restore = |revision, phase| {
+        base.initial.own.as_mut().unwrap().parliament = Some(ParliamentState {
+            revision,
+            seats: [1, 2, 3].into(),
+            phase,
+        });
+        let mut mirror = world.clone();
+        mirror.apply_authoritative_baseline(world, &base).unwrap();
+        mirror
+    };
+    let read = |mirror: &World, viewer: &SeatSyncTarget, at| {
+        let response = mirror.execute_query(
+            viewer,
+            &sight,
+            LedgerPolicy::Limited,
+            at,
+            &QueryRequest::Parliament,
+        );
+        let QueryResponse::Parliament(view) = response else {
+            panic!("expected parliament view")
+        };
+        view
+    };
+    let issues = vec!["quay".to_owned(), "docks".to_owned()];
+    let offered = restore(
+        1,
+        ParliamentPhase::Offered {
+            drawn_on: date,
+            issues: issues.clone(),
+        },
+    );
+    let view = read(&offered, &player, date);
+    assert_eq!(view.seats, [1, 2, 3]);
+    assert_eq!(
+        view.phase,
+        ParliamentPhaseView::Offered {
+            drawn_on: date,
+            issues
+        }
+    );
+    let votes: std::collections::BTreeMap<_, _> = [
+        (
+            1,
+            SeatVote::Opposed {
+                bribe_id: Some("favor".into()),
+            },
+        ),
+        (2, SeatVote::Backing),
+        (3, SeatVote::Opposed { bribe_id: None }),
+    ]
+    .into();
+    let debate = restore(
+        2,
+        ParliamentPhase::Debating {
+            issue_id: "quay".into(),
+            started_on: date,
+            votes: votes.clone(),
+        },
+    );
+    let focus = |tag: &str| SeatSyncTarget::Observer {
+        focus: Some(tag.into()),
+    };
+    let observer = read(&debate, &focus("FRA"), date);
+    assert_eq!(observer.revision, 2);
+    let bribes = &observer.debate.as_ref().unwrap().bribes;
+    assert_eq!(bribes.keys().copied().collect::<Vec<_>>(), [1]);
+    assert_eq!(
+        bribes[&1].error_code.as_deref(),
+        Some("parliament.insufficient_prestige")
+    );
+    assert!(observer.read_only && !observer.can_submit);
+    assert_eq!(
+        observer.phase,
+        ParliamentPhaseView::Debating {
+            issue_id: "quay".into(),
+            started_on: date,
+            backing_count: 1,
+            votes,
+        }
+    );
+    assert_eq!(observer.phase, read(&debate, &player, date).phase);
+    assert!(
+        !serde_json::to_string(&observer)
+            .unwrap()
+            .contains("\"expected\"")
+    );
+    let other = read(&debate, &focus("ENG"), date);
+    assert!(other.seats.is_empty());
+    assert_eq!(other.phase, ParliamentPhaseView::Idle);
+    assert_eq!(other.revision, 0);
+
+    let until = GameDate::new(date.year() + 1, date.month(), date.day()).unwrap();
+    let enacted = restore(
+        3,
+        ParliamentPhase::Enacted {
+            issue_id: "quay".into(),
+            passed_on: date,
+            until,
+        },
+    );
+    let ParliamentPhaseView::Enacted {
+        issue_id,
+        passed_on,
+        until: end,
+        modifiers,
+    } = read(&enacted, &player, date).phase
+    else {
+        panic!("expected active motion")
+    };
+    assert_eq!(issue_id, "quay");
+    assert_eq!((passed_on, end), (date, until));
+    assert_eq!(modifiers.len(), 1);
+    assert_eq!(modifiers[0].amount, Some(Money::new(-8, 2)));
+    assert_eq!(
+        read(&enacted, &player, until).phase,
+        ParliamentPhaseView::Idle
+    );
 }
 
 #[test]

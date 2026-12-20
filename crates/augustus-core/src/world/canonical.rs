@@ -800,6 +800,28 @@ fn policy_rules_semantics(rules: &PolicyRules) -> PolicyRulesSemantics<'_> {
     }
 }
 
+// 让步的 name 仅用于本地化。来源、AI 权重和试编诊断均留在装配报告中。
+fn parliament_rules_semantics(rules: &crate::ParliamentRules) -> impl Serialize + '_ {
+    let bribes: BTreeMap<_, _> = rules
+        .bribes
+        .iter()
+        .map(|(id, b)| (id, (&b.estate, &b.trigger, &b.costs_milli, &b.script)))
+        .collect();
+    (
+        &rules.params,
+        &rules.issues,
+        bribes,
+        &rules.disabled,
+        &rules.seat_modifiers,
+        &rules.idle_modifiers,
+        &rules.hooks,
+        &rules.hook_mechanics,
+        &rules.capabilities,
+        &rules.special_sources,
+        &rules.support,
+    )
+}
+
 impl World {
     pub(crate) fn fingerprint_state(
         &self,
@@ -882,6 +904,10 @@ impl World {
         target.field(
             "policy_rules",
             policy_rules_semantics(&catalog.policy_rules),
+        )?;
+        target.field(
+            "parliament_rules",
+            parliament_rules_semantics(&catalog.parliament_rules),
         )?;
         target.field("naval_rules", &self.naval_rules)?;
         target.field("military_rules", &self.military_rules)?;

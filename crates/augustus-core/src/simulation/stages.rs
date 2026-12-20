@@ -307,6 +307,18 @@ pub(super) fn run_day(
     let mut peace = Vec::new();
     let mut budgets = None;
     let mut tribute_terms = None;
+    // 月内已中断的议题和刚清空的候选留到下月再抽。自然到期可以同月重新抽题。
+    let mut in_progress = BTreeSet::new();
+    if monthly {
+        for (tag, country) in world.country_entries() {
+            if matches!(
+                country.parliament().phase,
+                crate::ParliamentPhase::Debating { .. } | crate::ParliamentPhase::Offered { .. }
+            ) {
+                in_progress.insert(tag.clone());
+            }
+        }
+    }
 
     use System::*;
     for step in plan {
@@ -347,6 +359,7 @@ pub(super) fn run_day(
             Colonies => world.settle_colonies(date, sink.as_deref_mut()),
             TimedModifiers => {
                 world.expire_script_modifiers(date, sink.as_deref_mut());
+                world.expire_parliament_issues(date, humans, sink.as_deref_mut());
                 if monthly {
                     world.settle_monthly_policies(date, humans, sink.as_deref_mut());
                 }
@@ -371,6 +384,13 @@ pub(super) fn run_day(
                 world.settle_monthly_government(date);
                 world.settle_monthly_mechanics(date, humans, sink.as_deref_mut());
                 world.settle_monthly_faith(date, humans, sink.as_deref_mut());
+                world.settle_monthly_parliament_seats(date, humans, sink.as_deref_mut());
+                world.settle_monthly_parliament_debates(
+                    date,
+                    humans,
+                    &in_progress,
+                    sink.as_deref_mut(),
+                );
             }
             Hre => world.settle_hre(date, sink.as_deref_mut()),
             Papacy => world.settle_papacy(date, sink.as_deref_mut()),

@@ -129,6 +129,9 @@ msgstr "Select the installation directory in the launcher first."
 msgid "FE_SINGLE_PLAYER"
 msgstr "Single Player"
 
+msgid "FE_MULTI_PLAYER"
+msgstr "Multiplayer"
+
 msgid "FE_EXIT"
 msgstr "Exit"
 
@@ -446,3 +449,39 @@ msgstr "Enact"
 
 msgid "AUG_GOV_CANCEL"
 msgstr "Cancel"
+
+msgid "AUG_PARLIAMENT_SUPPORT"
+msgstr "Support: {count}/{total} · Started {date}"
+
+msgid "AUG_PARLIAMENT_BROWSE"
+msgstr "View issues"
+
+msgid "PARL_NUM_SEATS"
+msgstr "Seats ($NUM$)"
+
+msgid "PARLIAMENT_CURRENT_ISSUE_TITLE"
+msgstr "In debate · $NAME|Y$"
+
+msgid "PARLIAMENT_ENACTED_ISSUE_TITLE"
+msgstr "In effect · $NAME|Y$"
+
+msgid "PI_GRANTS_ENACTED"
+msgstr "$COUNTRY|Y$ until $DATE|Y$\n$MOD$"
+
+msgid "OBSERVER"
+msgstr "Observer"
+
+msgid "SEAT_PRO_ISSUE"
+msgstr "Supports the proposal"
+
+msgid "SEAT_AGAINST_ISSUE"
+msgstr "Opposes the proposal"
+
+msgid "YES"
+msgstr "Yes"
+
+msgid "NO"
+msgstr "No"
+
+msgid "START_DEBATE"
+msgstr "Start debate"

@@ -18,7 +18,7 @@ impl World {
     pub fn with_institution_rules(mut self, rules: InstitutionRules, date: GameDate) -> Self {
         self.modifier_date = Some(date);
         self.institution_rules = rules.into();
-        self.institutions = InstitutionState::default();
+        self.institutions = InstitutionState::default().into();
         self.replay_institutions(date);
         self
     }
@@ -30,7 +30,7 @@ impl World {
     ) -> Result<(), SaveError> {
         // Historical conditions may query dated country modifiers during replay.
         self.modifier_date = Some(date);
-        self.institutions = saved.state;
+        self.institutions = saved.state.into();
         if saved.replay_history {
             // Keep any scripted progress and the saved random stream.
             self.replay_institutions(date);

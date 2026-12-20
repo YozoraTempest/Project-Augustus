@@ -299,6 +299,23 @@ pub struct SessionRead<'a> {
 }
 
 impl SessionRead<'_> {
+    fn parliament_view(&self) -> Result<Box<crate::query::ParliamentView>> {
+        let player = self.player()?;
+        match self.world.execute_query(
+            &crate::sync::SeatSyncTarget::Country(player.into()),
+            &[],
+            crate::LedgerPolicy::Limited,
+            self.simulation.clock().date(),
+            &crate::QueryRequest::Parliament,
+        ) {
+            crate::QueryResponse::Parliament(view) => Ok(view),
+            _ => Err(Failure::new(
+                "parliament.invalid_scope",
+                "No playable country",
+            )),
+        }
+    }
+
     fn player(&self) -> Result<&str> {
         current_player(self.player)
     }
@@ -324,6 +341,17 @@ impl SessionRead<'_> {
             report::policies_report(self.world, tag, self.player == Some(tag), date)
         {
             data["policies"] = summary;
+        }
+        if self.player == Some(tag)
+            && let Some(country) = self.world.country(tag)
+        {
+            let state = country.parliament();
+            data["parliament"] = json!({
+                "revision": state.revision,
+                "seat_count": state.seats.len(),
+                "block": self.world.ordinary_parliament_status(tag, date, Some(&[tag]))
+                    .err().map(crate::ParliamentBlock::error_code),
+            });
         }
         for branch in crate::TECHNOLOGY_BRANCHES {
             if let Ok(quote) =
@@ -508,6 +536,13 @@ impl SessionRead<'_> {
                     crate::query::build_faith_resources(world, player, date, Some(&humans), false);
                 serde_json::to_value(view).map_err(|error| Failure::new("query.serialize", error))
             }
+            "parliament" => {
+                if let Some(key) = values.keys().next() {
+                    return Err(args.invalid(key));
+                }
+                serde_json::to_value(self.parliament_view()?)
+                    .map_err(|error| Failure::new("query.serialize", error))
+            }
             "policies" => {
                 if let Some(key) = values.keys().next() {
                     return Err(Failure::new(
@@ -666,6 +701,8 @@ fn modifier_breakdown_value(
                     | crate::ModifierSource::FervorFocus { .. }
                     | crate::ModifierSource::GovernmentPower { .. }
                     | crate::ModifierSource::Policy { .. }
+                    | crate::ModifierSource::ParliamentIssue { .. }
+                    | crate::ModifierSource::ParliamentSeat { .. }
             ) {
                 accumulator.push(entry);
             }

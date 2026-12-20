@@ -194,6 +194,8 @@ pub enum ScriptError {
     Mechanic(crate::world::MechanicBlock),
     Faith(crate::FaithBlock),
     Policy(crate::PolicyBlock),
+    Debate(crate::DebateBlock),
+    Parliament(crate::ParliamentActionBlock),
 }
 
 impl ScriptError {
@@ -211,6 +213,8 @@ impl ScriptError {
             Self::Mechanic(block) => block.error_code(),
             Self::Faith(block) => block.error_code(),
             Self::Policy(block) => block.error_code(),
+            Self::Debate(block) => block.error_code(),
+            Self::Parliament(block) => block.error_code(),
         }
     }
 }

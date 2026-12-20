@@ -1412,7 +1412,7 @@ impl World {
     }
 
     pub fn with_government_history(mut self, history: BTreeMap<String, GovernmentHistory>) -> Self {
-        self.government_history = history;
+        self.government_history = history.into();
         self
     }
 
@@ -1776,6 +1776,16 @@ impl World {
     }
 
     pub fn government_flag_at(&self, tag: &str, key: &str, date: GameDate) -> Option<bool> {
+        self.government_flag_with_humans(tag, key, date, None)
+    }
+
+    pub(super) fn government_flag_with_humans(
+        &self,
+        tag: &str,
+        key: &str,
+        date: GameDate,
+        humans: Option<&[&str]>,
+    ) -> Option<bool> {
         self.country(tag)?;
         ReformFlags::default().declared(key)?;
         if !self.has_government_content() {
@@ -1785,7 +1795,7 @@ impl World {
             return Some(false);
         };
         self.government_rules().government(&government.kind)?;
-        match self.resolve_government_flag_state(government, key, tag, date) {
+        match self.resolve_government_flag_state(government, key, tag, date, humans) {
             ResolvedFlag::Known(value) => Some(value),
             ResolvedFlag::Unknown => None,
         }
@@ -1833,7 +1843,10 @@ impl World {
         })
     }
 
-    fn government_reform_layers<'a>(&'a self, government: &GovernmentPublic) -> Vec<&'a ReformDef> {
+    pub(super) fn government_reform_layers<'a>(
+        &'a self,
+        government: &GovernmentPublic,
+    ) -> Vec<&'a ReformDef> {
         let rules: &'a GovernmentRules = self.government_rules();
         let mut layers = Vec::new();
         if let Some(id) = rules.default_reform.as_deref() {
@@ -1872,6 +1885,7 @@ impl World {
         key: &str,
         tag: &str,
         date: GameDate,
+        humans: Option<&[&str]>,
     ) -> ResolvedFlag {
         let mut state = ResolvedFlag::Known(false);
         for reform in self.government_reform_layers(government) {
@@ -1882,7 +1896,15 @@ impl World {
                 let Some(value) = conditional.flags.declared(key).flatten() else {
                     continue;
                 };
-                match conditional_applies(self, tag, &reform.id, index, conditional, date) {
+                match conditional_applies_with_humans(
+                    self,
+                    tag,
+                    &reform.id,
+                    index,
+                    conditional,
+                    date,
+                    humans,
+                ) {
                     TriBool::True => state = ResolvedFlag::Known(value),
                     TriBool::False => {}
                     TriBool::Unknown => state = ResolvedFlag::Unknown,
@@ -1937,7 +1959,7 @@ impl World {
             }
         }
         if name == "is_nomad" {
-            let flag = self.resolve_government_flag_state(government, "nomad", tag, date);
+            let flag = self.resolve_government_flag_state(government, "nomad", tag, date, None);
             state = match (state, flag) {
                 (ResolvedFlag::Known(true), _) | (_, ResolvedFlag::Known(true)) => {
                     ResolvedFlag::Known(true)

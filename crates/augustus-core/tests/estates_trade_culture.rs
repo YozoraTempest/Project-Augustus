@@ -104,10 +104,13 @@ fn estate_privilege_lifecycle_conserves_crown_land_and_blocks_disloyal_revoke() 
             .permille_total
     };
     assert_eq!(land(&w), 30_000);
+    let original = w.clone();
     assert_eq!(trade_bonus(&w), 70);
     w.execute(grant("town"), date()).unwrap();
     assert_eq!(land(&w), 20_000);
     assert_eq!(trade_bonus(&w), 90);
+    assert_eq!(land(&original), 30_000);
+    assert_eq!(trade_bonus(&original), 70);
     assert_eq!(w.monthly_monarch_power("AAA").unwrap()[0], initial + 1);
     assert_eq!(
         w.country_modifier_breakdown("AAA", K::MaxAbsolutism)
@@ -266,4 +269,105 @@ fn culture_promotion_respects_slot_cap_and_removes_tax_penalty() {
     .unwrap();
     assert_eq!(tax(&w), before);
     assert!(w.province_unrest(1, date()).unwrap() > unrest);
+}
+
+#[test]
+fn monthly_estate_ai_commits_only_safe_grants_in_order() {
+    let mut rules = guilds().estate_rules().clone();
+    rules.crown_land.interactions.clear();
+    rules.crown_land.min_distributed_crownland_milli = 40_000;
+    let abbey = rules.privileges.get_mut("abbey_charter").unwrap();
+    abbey.ai_will_do.base_milli = 10_000;
+    let mut unaffordable = abbey.clone();
+    unaffordable.id = "oversized".into();
+    unaffordable.ai_will_do.base_milli = 50_000;
+    unaffordable.land_share_milli = 26_000;
+
+    let mut invalid = abbey.clone();
+    invalid.id = "invalid_duration".into();
+    invalid.ai_will_do.base_milli = 40_000;
+    invalid
+        .on_granted
+        .push(EffectStmt::AddEstateInfluenceModifier {
+            estate: "abbey".into(),
+            desc_key: "invalid".into(),
+            value_milli: 1_000,
+            duration_days: u32::MAX,
+        });
+    let mut costly = abbey.clone();
+    costly.id = "extra_land".into();
+    costly.ai_will_do.base_milli = 30_000;
+    costly.on_granted.push(EffectStmt::ChangeEstateLandShare {
+        estate: "abbey".into(),
+        share_milli: 16_000,
+    });
+    let mut dominant = abbey.clone();
+    dominant.id = "dominant".into();
+    dominant.ai_will_do.base_milli = 20_000;
+    dominant
+        .benefits
+        .estate_influence_milli
+        .insert("abbey".into(), 30_000);
+    let def = rules
+        .definitions
+        .iter_mut()
+        .find(|d| d.id == "abbey")
+        .unwrap();
+    for p in [unaffordable, invalid, costly, dominant] {
+        def.privileges.push(p.id.clone());
+        rules.privileges.insert(p.id.clone(), p);
+    }
+    let town = rules.privileges.get_mut("town_charter").unwrap();
+    town.ai_will_do.base_milli = 10_000;
+    town.can_select = T::HasEstatePrivilege("abbey_charter".into());
+    town.on_granted.push(EffectStmt::ChangeEstateLandShare {
+        estate: "town".into(),
+        share_milli: 5_000,
+    });
+
+    let mut w = realm().with_estates(rules, Default::default());
+    let day = GameDate::new(1450, 2, 1).unwrap();
+    let offer = |id: &str| Command::GrantEstatePrivilege {
+        country: "AAA".into(),
+        estate_id: "abbey".into(),
+        privilege_id: id.into(),
+    };
+    assert!(matches!(
+        w.clone().execute(offer("invalid_duration"), day),
+        Err(CommandError::Script(script::ScriptError::InvalidDate))
+    ));
+    let mut over_limit = w.clone();
+    over_limit.execute(offer("dominant"), day).unwrap();
+    assert_eq!(
+        over_limit.estate_influence_milli("AAA", "abbey", day),
+        Some(90_000)
+    );
+    let mut short = w.clone();
+    short.execute(offer("extra_land"), day).unwrap();
+    assert_eq!(land(&short), 14_000);
+
+    let mut events = EventSink::for_commit();
+    let mut sim = Simulation::new(day.previous_day().unwrap());
+    sim.advance_days_with_events(&mut w, 1, Some("BBB"), Some(&mut events));
+    let granted: Vec<_> = events
+        .drain()
+        .filter_map(|e| match e.kind {
+            EventKind::EstatePrivilegeGranted {
+                country,
+                privilege_id,
+                ..
+            } => Some((country, privilege_id)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        granted,
+        [
+            ("AAA".into(), "abbey_charter".into()),
+            ("AAA".into(), "town_charter".into()),
+        ]
+    );
+    assert_eq!(land(&w), 15_000);
+    assert_eq!(w.estate_influence_milli("AAA", "abbey", day), Some(60_000));
+    assert_eq!(w.estates().countries["BBB"].crown_land_milli, 40_000);
 }

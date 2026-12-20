@@ -51,6 +51,7 @@ func _run() -> void:
 		if i == 0:
 			_check_fonts(ui.view)
 			_click(viewport, original.get_center(), 1)
+			await _check_list_row_hits(ui, viewport)
 			_check_template_placement(ui, viewport)
 		elif i == 1:
 			_click(viewport, original.get_center(), 0)
@@ -66,6 +67,22 @@ func _run() -> void:
 	if not failed:
 		print("AUGUSTUS_CI_UI_MECHANICS_CHECK_OK")
 	quit(1 if failed else 0)
+
+
+func _check_list_row_hits(ui: Control, viewport: SubViewport) -> void:
+	for slot in ["compact", "spaced"]:
+		var first: Control = ui.view.mount_template("choice_row", slot)
+		var second: Control = ui.view.mount_template("choice_row", slot)
+		await process_frame
+		var button: Button = ui.view.get_control_in(first, "choose")
+		button.pressed.connect(func(): clicks += 1)
+		var area := button.get_global_rect()
+		var gap := second.get_global_rect().position.y - area.end.y
+		_check(is_equal_approx(gap, 0.0 if slot == "compact" else 4.0 * SCALE),
+				"Unexpected row gap in %s: %s" % [slot, gap])
+		_click(viewport, area.get_center() + Vector2.DOWN * area.size.y * 0.25, 1)
+		var next_button: Button = ui.view.get_control_in(second, "choose")
+		_click(viewport, next_button.get_global_rect().get_center(), 0)
 
 
 func _check_template_placement(ui: Control, viewport: SubViewport) -> void:

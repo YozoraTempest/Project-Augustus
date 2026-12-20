@@ -385,7 +385,9 @@ impl World {
         }
         self.reindex_owned_land();
         self.reconcile_faith_eligibility(overlord, date, sink.as_deref_mut());
+        self.reconcile_parliament(overlord, date, None, sink.as_deref_mut());
         self.reconcile_faith_eligibility(subject, date, sink.as_deref_mut());
+        self.reconcile_parliament(subject, date, None, sink.as_deref_mut());
         let _ = self.reconcile_policies_with_events(
             overlord,
             date,

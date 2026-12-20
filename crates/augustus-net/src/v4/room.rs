@@ -132,10 +132,26 @@ impl AuthorityRoom {
         } else {
             LedgerPolicy::Standard
         };
-        Some(
-            self.world
-                .execute_query(t, vis, policy, self.simulation.clock().date(), req),
-        )
+        let date = self.simulation.clock().date();
+        if matches!(
+            req,
+            QueryRequest::Parliament | QueryRequest::ParliamentSeatQuote { .. }
+        ) {
+            // 与命令执行保持一致。房间禁用 AI 时，脚本中的所有国家都视为非 AI。
+            let humans = self.lobby.state.scenario.ai.then(|| self.humans());
+            let tags = humans
+                .as_ref()
+                .map(|seats| seats.iter().map(String::as_str).collect::<Vec<_>>());
+            return Some(self.world.execute_query_with_humans(
+                t,
+                vis,
+                policy,
+                date,
+                tags.as_deref(),
+                req,
+            ));
+        }
+        Some(self.world.execute_query(t, vis, policy, date, req))
     }
     pub fn query_local(&self, req: &QueryRequest) -> Option<QueryResponse> {
         self.query(&self.peers.get(&HOST)?.stream.as_ref()?.target, req)

@@ -68,8 +68,9 @@ pub(in crate::session) struct Notices {
 }
 impl Notices {
     pub(super) fn error(&mut self, code: &'static str) {
-        self.events
-            .push(json!({"code":code,"message":project(code,&[]),"terminal":true}))
+        self.events.push(
+            json!({"code":code,"message":crate::error_text::room_error(code),"terminal":true}),
+        )
     }
     fn phase(&mut self, phase: &str) {
         self.events.push(json!({"phase":phase}))

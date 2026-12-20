@@ -19,6 +19,7 @@ mod institutions;
 pub mod lua_defines;
 pub(crate) mod missions;
 pub(crate) mod papacy;
+pub(crate) mod parliament;
 pub(crate) mod policies;
 #[cfg(test)]
 mod tests;
@@ -150,6 +151,7 @@ pub(crate) fn compile_with_macros(
     policies::link(&mut policy_rules, &mut policy_report, Some(&catalog), None);
     catalog.policy_rules = policy_rules;
     catalog.policy_report = policy_report;
+    parliament::compile(stack, macros, defines, diagnostics, &mut catalog);
     catalog
 }
 

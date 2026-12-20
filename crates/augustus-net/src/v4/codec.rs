@@ -9,9 +9,9 @@ use augustus_core::{
     ActiveEstateAgenda, ActivePolicy, AnnexationProgress, CountryEstateSlot, CountryEstateState,
     DietAgendaOffer, DynamicCountryKind, DynamicCountryMeta, FaithBalance, FaithResourceKind,
     FaithResourceState, Fleet, FleetMission, GameDate, GovernmentHistory, GovernmentMechanicState,
-    GovernmentPublic, GrantedPrivilege, HreReformTrack, Money, MonthlyBudget, PolicyState,
-    PowerBalance, ShipCondition, ShipKind, TimedEstateModifier, TimedTask, UnitKind, Voyage, World,
-    sync::*,
+    GovernmentPublic, GrantedPrivilege, HreReformTrack, Money, MonthlyBudget, ParliamentPhase,
+    ParliamentState, PolicyState, PowerBalance, SeatVote, ShipCondition, ShipKind,
+    TimedEstateModifier, TimedTask, UnitKind, Voyage, World, sync::*,
 };
 use binary::{Reader, Writer};
 use flate2::{Compression, Decompress, FlushDecompress, Status, write::DeflateEncoder};
@@ -23,7 +23,15 @@ use std::{
 pub const MAX_BASELINE: usize = 256 << 20;
 pub const MAX_FRAME: usize = 64 << 20;
 
+#[derive(Default)]
+struct ParliamentDictionary {
+    provinces: BTreeSet<u32>,
+    issues: BTreeSet<String>,
+    bribes: BTreeSet<String>,
+}
+
 pub struct WireDictionary {
+    parliament: ParliamentDictionary,
     names: Vec<String>,
     index: HashMap<String, u16>,
 }
@@ -102,6 +110,8 @@ impl WireDictionary {
         extra.extend(script.faith_rules.foci.keys());
         extra.extend(script.policy_rules.definitions.keys());
         extra.extend(script.policy_rules.disabled.keys());
+        extra.extend(script.parliament_rules.issues.keys());
+        extra.extend(script.parliament_rules.bribes.keys());
         for tag in &names {
             for k in UnitKind::ALL {
                 extra.extend(w.unit_models(tag, k).map(|m| &m.name));
@@ -122,7 +132,16 @@ impl WireDictionary {
             .enumerate()
             .map(|(i, s)| (s.clone(), i as u16))
             .collect();
-        Ok(Self { names, index })
+        let parliament = ParliamentDictionary {
+            provinces: w.provinces().keys().copied().collect(),
+            issues: script.parliament_rules.issues.keys().cloned().collect(),
+            bribes: script.parliament_rules.bribes.keys().cloned().collect(),
+        };
+        Ok(Self {
+            names,
+            index,
+            parliament,
+        })
     }
 }
 
@@ -517,6 +536,161 @@ fn read_canonical_var(r: &mut Reader) -> Result<u64> {
         }
     }
     Err(invalid())
+}
+
+impl Record for ParliamentState {
+    fn encode(&self, w: &mut Writer) -> Result<()> {
+        use ParliamentPhase::*;
+        let domain = &w.dict.parliament;
+        if self.seats.len() > MAX_SYNC_COLLECTION || !self.seats.is_subset(&domain.provinces) {
+            return Err(invalid());
+        }
+        w.var(self.revision);
+        w.var(self.seats.len() as u64);
+        for id in &self.seats {
+            w.var((*id).into())
+        }
+        let name = |w: &mut Writer, id: &str, allowed: &BTreeSet<String>| {
+            if !allowed.contains(id) {
+                return Err(invalid());
+            }
+            w.name(id);
+            Ok(())
+        };
+        match &self.phase {
+            Idle => w.bytes.push(0),
+            Offered { drawn_on, issues } => {
+                if issues.is_empty()
+                    || issues.len() > MAX_SYNC_COLLECTION
+                    || issues.iter().collect::<BTreeSet<_>>().len() != issues.len()
+                {
+                    return Err(invalid());
+                }
+                w.bytes.push(1);
+                write_date(w, *drawn_on);
+                w.var(issues.len() as u64);
+                for id in issues {
+                    name(w, id, &domain.issues)?;
+                }
+            }
+            Debating {
+                issue_id,
+                started_on,
+                votes,
+            } => {
+                if !votes.keys().eq(self.seats.iter()) {
+                    return Err(invalid());
+                }
+                w.bytes.push(2);
+                name(w, issue_id, &domain.issues)?;
+                write_date(w, *started_on);
+                for vote in votes.values() {
+                    match vote {
+                        SeatVote::Opposed { bribe_id: None } => w.bytes.push(0),
+                        SeatVote::Backing => w.bytes.push(1),
+                        SeatVote::Opposed { bribe_id: Some(id) } => {
+                            w.bytes.push(2);
+                            name(w, id, &domain.bribes)?;
+                        }
+                    }
+                }
+            }
+            Enacted {
+                issue_id,
+                passed_on,
+                until,
+            } => {
+                w.bytes.push(3);
+                name(w, issue_id, &domain.issues)?;
+                write_date(w, *passed_on);
+                write_date(w, *until);
+            }
+        }
+        Ok(())
+    }
+    fn decode(r: &mut Reader) -> Result<Self> {
+        use ParliamentPhase::*;
+        let domain = &r.dict.parliament;
+        let name = |r: &mut Reader, allowed: &BTreeSet<String>| {
+            let id = r.dictionary_name()?;
+            if !allowed.contains(&id) {
+                return Err(invalid());
+            }
+            Ok(id)
+        };
+        let revision = read_canonical_var(r)?;
+        let count = usize::try_from(read_canonical_var(r)?).map_err(|_| invalid())?;
+        if count > MAX_SYNC_COLLECTION || count > r.bytes.len() || count > domain.provinces.len() {
+            return Err(invalid());
+        }
+        let mut seats = BTreeSet::new();
+        for _ in 0..count {
+            let id = u32::try_from(read_canonical_var(r)?).map_err(|_| invalid())?;
+            if seats.last().is_some_and(|prev| *prev >= id) || !domain.provinces.contains(&id) {
+                return Err(invalid());
+            }
+            seats.insert(id);
+        }
+        let phase = match r.byte()? {
+            0 => Idle,
+            1 => {
+                let drawn_on = read_date(r)?;
+                let n = usize::try_from(read_canonical_var(r)?).map_err(|_| invalid())?;
+                if n == 0
+                    || n > MAX_SYNC_COLLECTION
+                    || n > domain.issues.len()
+                    || n > r.bytes.len() / 2
+                {
+                    return Err(invalid());
+                }
+                let mut issues = Vec::with_capacity(n);
+                let mut seen = BTreeSet::new();
+                for _ in 0..n {
+                    let id = name(r, &domain.issues)?;
+                    if !seen.insert(id.clone()) {
+                        return Err(invalid());
+                    }
+                    issues.push(id);
+                }
+                Offered { drawn_on, issues }
+            }
+            2 => {
+                let issue_id = name(r, &domain.issues)?;
+                let started_on = read_date(r)?;
+                if seats.len() > r.bytes.len() {
+                    return Err(invalid());
+                }
+                let mut votes = BTreeMap::new();
+                for &id in &seats {
+                    let vote = match r.byte()? {
+                        0 => SeatVote::Opposed { bribe_id: None },
+                        1 => SeatVote::Backing,
+                        2 => SeatVote::Opposed {
+                            bribe_id: Some(name(r, &domain.bribes)?),
+                        },
+                        _ => return Err(invalid()),
+                    };
+                    votes.insert(id, vote);
+                }
+                Debating {
+                    issue_id,
+                    started_on,
+                    votes,
+                }
+            }
+            3 => Enacted {
+                issue_id: name(r, &domain.issues)?,
+                passed_on: read_date(r)?,
+                until: read_date(r)?,
+            },
+            _ => return Err(invalid()),
+        };
+        Ok(Self {
+            revision,
+            seats,
+            phase,
+        })
+    }
 }
 
 impl Record for PolicyState {
@@ -1255,6 +1429,9 @@ macro_rules! field_value_write {
     (faith_resources, $w:expr, $v:expr) => {
         $v.encode($w)?
     };
+    (parliament, $w:expr, $v:expr) => {
+        $v.encode($w)?
+    };
     (policies, $w:expr, $v:expr) => {
         $v.encode($w)?
     };
@@ -1290,6 +1467,9 @@ macro_rules! field_value_read {
     };
     (faith_resources, $r:expr) => {
         FaithResourceState::decode($r)?
+    };
+    (parliament, $r:expr) => {
+        ParliamentState::decode($r)?
     };
     (policies, $r:expr) => {
         PolicyState::decode($r)?
@@ -1404,7 +1584,8 @@ fields!(CountryOwnPatch,
     3 => reform_progress_milli,
     4 => government_mechanics,
     5 => faith_resources,
-    6 => policies
+    6 => policies,
+    7 => parliament
 );
 
 fields!(ListPatch,
@@ -1829,7 +2010,11 @@ mod tests {
             .enumerate()
             .map(|(index, name)| (name.clone(), index as u16))
             .collect();
-        WireDictionary { names, index }
+        WireDictionary {
+            names,
+            index,
+            parliament: Default::default(),
+        }
     }
 
     fn state(serial: u64) -> GovernmentMechanicState {
@@ -1875,7 +2060,11 @@ mod tests {
             .enumerate()
             .map(|(index, name)| (name.clone(), index as u16))
             .collect();
-        WireDictionary { names, index }
+        WireDictionary {
+            names,
+            index,
+            parliament: Default::default(),
+        }
     }
 
     fn faith_state(
@@ -2065,7 +2254,7 @@ mod tests {
         assert_eq!(decoded, original);
 
         let mut unknown_bit = encoded.clone();
-        unknown_bit[..4].copy_from_slice(&(1u32 << 7).to_le_bytes());
+        unknown_bit[..4].copy_from_slice(&(1u32 << 8).to_le_bytes());
         assert!(CountryOwnPatch::decode(&mut Reader::new(&dict, &unknown_bit)).is_err());
         assert!(CountryOwnPatch::decode(&mut Reader::new(&dict, &encoded[..4])).is_err());
 
@@ -2211,7 +2400,7 @@ mod tests {
 
         // 尾随未知位 6 拒绝。
         let mut unknown = w.bytes.clone();
-        unknown[..4].copy_from_slice(&(1u32 << 7).to_le_bytes());
+        unknown[..4].copy_from_slice(&(1u32 << 8).to_le_bytes());
         assert!(CountryOwnPatch::decode(&mut Reader::new(&dict, &unknown)).is_err());
         // bit5 置位但行载荷截断必须拒绝。
         assert!(CountryOwnPatch::decode(&mut Reader::new(&dict, &w_only.bytes[..5])).is_err());
@@ -2382,6 +2571,84 @@ mod tests {
         );
     }
 
+    #[test]
+    fn parliament_own_row_preserves_order_and_rejects_noncanonical_seats_and_wrong_domains() {
+        let mut dict = policy_dict();
+        dict.parliament = ParliamentDictionary {
+            provinces: [1, 3, 7].into(),
+            issues: ["adm_a".into(), "adm_b".into()].into(),
+            bribes: ["adm_b".into(), "dip_a".into()].into(),
+        };
+        let day = GameDate::new(1450, 1, 1).unwrap();
+        let mut last = CountryOwnPatch::default();
+        for phase in [
+            ParliamentPhase::Idle,
+            ParliamentPhase::Offered {
+                drawn_on: day,
+                issues: vec!["adm_b".into(), "adm_a".into()],
+            },
+            ParliamentPhase::Enacted {
+                issue_id: "adm_b".into(),
+                passed_on: day,
+                until: day.checked_add_months(12).unwrap(),
+            },
+            ParliamentPhase::Debating {
+                issue_id: "adm_a".into(),
+                started_on: day,
+                votes: [
+                    (1, SeatVote::Backing),
+                    (3, SeatVote::Opposed { bribe_id: None }),
+                    (
+                        7,
+                        SeatVote::Opposed {
+                            bribe_id: Some("dip_a".into()),
+                        },
+                    ),
+                ]
+                .into(),
+            },
+        ] {
+            let row = CountryOwnPatch {
+                parliament: Some(ParliamentState {
+                    revision: 8,
+                    seats: [1, 3, 7].into(),
+                    phase,
+                }),
+                ..Default::default()
+            };
+            let mut writer = Writer::new(&dict);
+            row.encode(&mut writer).unwrap();
+            let bytes = writer.bytes;
+            assert_eq!(&bytes[..4], &(1u32 << 7).to_le_bytes());
+            let decode = |data: &[u8]| CountryOwnPatch::decode(&mut Reader::new(&dict, data));
+            assert_eq!(decode(&bytes).unwrap(), row);
+            for end in 4..bytes.len() {
+                assert!(decode(&bytes[..end]).is_err())
+            }
+            for (index, value) in [(7, 1), (7, 9), (9, 4)] {
+                let mut bad = bytes.clone();
+                bad[index] = value;
+                assert!(decode(&bad).is_err());
+            }
+            if bytes[9] == 2 {
+                let mut bad = bytes.clone();
+                bad[10..12].copy_from_slice(&dict.index["dip_a"].to_le_bytes());
+                assert!(decode(&bad).is_err());
+            }
+            last.merge(row);
+        }
+        let cleared = ParliamentState {
+            revision: 9,
+            ..Default::default()
+        };
+        last.merge(CountryOwnPatch {
+            parliament: Some(cleared.clone()),
+            ..Default::default()
+        });
+        assert_eq!(last.parliament, Some(cleared));
+        assert!(serde_json::from_str::<CountryOwnPatch>(r#"{"parliament":null}"#).is_err());
+    }
+
     fn policy_dict() -> WireDictionary {
         let names = vec![
             "FRA".to_owned(),
@@ -2394,7 +2661,11 @@ mod tests {
             .enumerate()
             .map(|(index, name)| (name.clone(), index as u16))
             .collect();
-        WireDictionary { names, index }
+        WireDictionary {
+            names,
+            index,
+            parliament: Default::default(),
+        }
     }
 
     fn policy_state(revision: u64, entries: &[(&str, (i16, u8, u8))]) -> PolicyState {
@@ -2517,7 +2788,7 @@ mod tests {
         assert!(r.bytes.is_empty());
 
         let mut unknown_bit = encoded.clone();
-        unknown_bit[..4].copy_from_slice(&(1u32 << 7).to_le_bytes());
+        unknown_bit[..4].copy_from_slice(&(1u32 << 8).to_le_bytes());
         assert!(CountryOwnPatch::decode(&mut Reader::new(&dict, &unknown_bit)).is_err());
         assert!(CountryOwnPatch::decode(&mut Reader::new(&dict, &encoded[..5])).is_err());
         assert!(CountryOwnPatch::decode(&mut Reader::new(&dict, &encoded[..4])).is_err());
