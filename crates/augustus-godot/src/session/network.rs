@@ -264,6 +264,14 @@ impl AugustusSession {
         let disconnected = events
             .iter()
             .any(|e| e["phase"] == "Reconnecting" || e["terminal"] == true);
+        // A queued frame may accompany the disconnect notice or the loss of control.
+        let awaiting_baseline = events
+            .iter()
+            .rev()
+            .find(|e| {
+                e["terminal"] == true || e["phase"] == "Reconnecting" || e["phase"] == "Playing"
+            })
+            .is_some_and(|e| e["phase"] != "Playing");
         let invalidate = seat_changed || disconnected;
         if invalidate {
             self.runtime_changes
@@ -297,14 +305,6 @@ impl AugustusSession {
                     .as_ref()
                     .is_some_and(|u| u.reset || u.player_changed),
         );
-        // A queued frame may accompany the disconnect notice or the loss of control.
-        let awaiting_baseline = events
-            .iter()
-            .rev()
-            .find(|e| {
-                e["terminal"] == true || e["phase"] == "Reconnecting" || e["phase"] == "Playing"
-            })
-            .is_some_and(|e| e["phase"] != "Playing");
         if let Some(handle) = &mut self.room
             && (awaiting_baseline || discard_power || handle.observer)
         {
