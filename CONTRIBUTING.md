@@ -12,7 +12,7 @@
 | `crates/augustus-eu4` | EU4 游戏内容与适配层：Mod/Playset 拓扑加载、地图/历史/规则/书签/DLC、政府改革与政府机制声明装配（含支持性检查与生成修正键收口）、信仰资源声明装配（宗教组/宗教开关、热忱焦点、静态收入与被动段、数值参数、候补目录审计）、国家政策声明装配（`common/policies` 声明/覆盖/双门/支持性/槽位来源/事件引用与 `defines.lua` 六项参数）、普通议会声明与历史席位、历史初始修正与开局信仰事实回放、脚本编译、`defines.lua`、UI/FX 源解析与音视频/舰船资产适配（0 行 `.gdshader`）。 |
 | `crates/augustus-godot` | 薄 GDExtension 桥接层：提供会话、地图与资产三大桥接实例，负责有界读模型（含政府改革总览/摘要）、`QueryCache`（含政府机制、信仰资源、政策与议会查询失效域及过期/旧修订/异席/重置回复丢弃）、Mod/DLC 桥接、动态 `.gdshader` 发射与资源缓存。 |
 | `apps/augustus-cli` | 无头 CLI 与调试工具（workspace 默认构建成员）：地图/UI 检查、脚本审计、多年无头推演与 MCP 调试服务（不依赖进程内 Godot 与 `augustus-net`；13 工具描述含政府机制、信仰资源、政策与议会查询/合法动作/执行校验；同进程读档按会话内容栈重建不可变开局内容基准）。 |
-| `apps/augustus-server` | 独立零 `tokio` / 零 `rmcp` 无头专用服务端：`serve` 房间托管（直连或 `--relay` 中继、定期干净 v16 自动存档）、`relay` 独立明文/TLS 中继与 `probe` 联机验收探针（V2 含政府机制、信仰资源、政策与议会隐私，V3 含机制、信仰、政策与议会带宽子项）。 |
+| `apps/augustus-server` | 独立零 `tokio` / 零 `rmcp` 无头专用服务端：`serve` 房间托管（直连或 `--relay` 中继、定期干净 v17 自动存档）、`relay` 独立明文/TLS 中继与 `probe` 联机验收探针（V2 含政府机制、信仰资源、政策与议会隐私，V3 含机制、信仰、政策与议会带宽子项）。 |
 | `examples/sample-module` | 最小非 EU4 示例模块（仅依赖 `augustus-engine`），用于验证引擎独立性、VFS 与存档往返。 |
 | `tests/fixtures/` | 100% 原创共享测试夹具（位于 `godot/` 导入树之外，不含 EU4 版权资产）：纯模拟微世界 `mini_eu4/` 与离线原创正弦音频 `audio/`。 |
 | `godot/` | Godot 表现层：单轨声明式 UI 运行时、按逻辑 `name` 绑定的薄 Binder、启动器 Mod 管理器、2D/3D 地图与局内调试壳。 |
@@ -97,7 +97,7 @@ python scripts/godot_ci_check.py --godot "<GODOT_4_7_2_EXECUTABLE>"
 说明：
 - **`cargo test --workspace --locked`** 覆盖解析、核心规则、读档迁移、网络协议与微世界。普通议会相关用例包括席位失格、逐席报价与回滚、表决、AI 接管及私有同步。需要本机 EU4 内容的用例默认忽略。
 
-  当前版本常量为存档 v16（`SAVE_SCHEMA_VERSION = 16`、`POLICY_SCHEMA_VERSION = 15`、`PARLIAMENT_SCHEMA_VERSION = 16`）、锁步协议 16、规则 15、TCP 协议 4 与 RNG 1。`15→16` 为各国补空议会状态，拒绝预带 `parliament`（含 `null`）的旧档。详情见[存档与联机](docs/模拟与联机框架.md#普通议会的存档与联机)。`v1..v14` 旧档经 `14→15` 迁移为每国补入规范空政策状态（`revision = 0`、`active = {}`）并标记 `legacy_policies`；旧档 JSON 若在迁移前已带 `policies` 字段（含 `null`）则解码阶段直接拒绝，旧档须完成读档恢复与重新捕获后方可再编码。旧档不重放开局历史，读档后政策行保持空壳；既有的 11→12 政府重建、12→13 机制空台账与 13→14 规范空信仰状态语义保持不变。自 v15 起，严格校验活跃政策属于已知且可执行声明、国家可游玩、双理念门当前确定通过、启用日不晚于存档日、每系槽位与总上限不超限、修订号与启用日合法，非法状态返回 `save.invalid_policies` 并整体拒绝载入（`save.invalid_government`/`save.invalid_mechanics`/`save.invalid_faith` 继续分别负责政府、机制与信仰状态）。读档校验同时接受实时可保留的旧士气（以当前上限与内容基础士气 ×10 余量、封顶 `UNSET_MORALE-1` 的较大者为界，保留 `legacy_morale` 的旧档钳制语义，仍拒绝坏类型、负值与超界值）。
+  当前版本常量为存档 v17（`SAVE_SCHEMA_VERSION = 17`、`POLICY_SCHEMA_VERSION = 15`、`PARLIAMENT_SCHEMA_VERSION = 16`、`CELESTIAL_SCHEMA_VERSION = 17`）、锁步协议 17、规则 16、TCP 协议 4 与 RNG 1。`16→17` 保留议会，只在恢复旧档时按原书签与有效状态补齐天朝数据，不回放朝贡关系。`15→16` 为各国补空议会状态，拒绝预带 `parliament`（含 `null`）的旧档。详情见[存档与联机](docs/模拟与联机框架.md#普通议会的存档与联机)。`v1..v14` 旧档经 `14→15` 迁移为每国补入规范空政策状态（`revision = 0`、`active = {}`）并标记 `legacy_policies`；旧档 JSON 若在迁移前已带 `policies` 字段（含 `null`）则解码阶段直接拒绝，旧档须完成读档恢复与重新捕获后方可再编码。旧档不重放开局历史，读档后政策行保持空壳；既有的 11→12 政府重建、12→13 机制空台账与 13→14 规范空信仰状态语义保持不变。自 v15 起，严格校验活跃政策属于已知且可执行声明、国家可游玩、双理念门当前确定通过、启用日不晚于存档日、每系槽位与总上限不超限、修订号与启用日合法，非法状态返回 `save.invalid_policies` 并整体拒绝载入（`save.invalid_government`/`save.invalid_mechanics`/`save.invalid_faith` 继续分别负责政府、机制与信仰状态）。读档校验同时接受实时可保留的旧士气（以当前上限与内容基础士气 ×10 余量、封顶 `UNSET_MORALE-1` 的较大者为界，保留 `legacy_morale` 的旧档钳制语义，仍拒绝坏类型、负值与超界值）。
 - **`scripts/godot_ci_check.py`**（严判退出码、180s 超时、错误/泄漏日志及唯一完成标记，预先写入 `extension_list.cfg` 规避冷启动退出崩溃 `godotengine/godot#111645`）顺序执行 5 项校验：
   1. `import`（headless 导入刷新）
   2. `load check`（加载全部受版控生产 `.gd` 与 5 个核心 `.tscn`）
