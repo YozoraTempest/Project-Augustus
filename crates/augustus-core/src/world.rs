@@ -8,6 +8,7 @@ mod canonical;
 mod celestial;
 mod combat;
 mod construction;
+pub(crate) mod corruption;
 mod decrees;
 mod diplomacy;
 mod disasters;
@@ -199,6 +200,7 @@ pub struct World {
     estate_keys: Shared<std::sync::OnceLock<BTreeSet<ModifierKey>>>,
     faith_modifier_keys: Shared<std::sync::OnceLock<(usize, BTreeSet<ModifierKey>)>>,
     pub(crate) modifier_date: Option<crate::GameDate>,
+    corruption: Shared<BTreeMap<String, corruption::CorruptionAccount>>,
     pub(crate) celestial: crate::CelestialState,
     pub(crate) land_conditions: Shared<prosperity::LandConditions>,
     pub(crate) hre: crate::HreState,
@@ -493,6 +495,7 @@ impl World {
             estate_keys: Default::default(),
             faith_modifier_keys: Default::default(),
             modifier_date: None,
+            corruption: Default::default(),
             celestial: Default::default(),
             land_conditions: Shared::default(),
             hre: Default::default(),

@@ -835,6 +835,7 @@ impl World {
             restored.enabled_religions = script.enabled_religions;
         }
         restored.modifier_date = Some(date);
+        restored.restore_corruption(script.corruption)?;
         restored.restore_hre(self, script.hre, date)?;
         restored = restored.restore_papacy(self, script.papacy, date)?;
         // 新档先恢复任期，让政府校验可见当前皇帝。旧档须等政府重建后再确认候选。

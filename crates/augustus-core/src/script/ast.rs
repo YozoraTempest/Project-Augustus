@@ -181,6 +181,8 @@ pub enum Metric {
     ArmySize,
     NavySize,
     Stability,
+    /// 百万分点。
+    Corruption,
     Prestige,
     Legitimacy,
     CelestialReformCount,
@@ -1244,7 +1246,7 @@ impl TriggerExpr {
             | UsesMeritocracy
             | HasOwnerCulture
             | HasOwnerAcceptedCulture
-            | Compare(Metric::ImperialMandate | Metric::Meritocracy, ..)
+            | Compare(Metric::ImperialMandate | Metric::Meritocracy | Metric::Corruption, ..)
             | HasActiveDebate
             | CurrentDebate(_)
             | HasSeatInParliament

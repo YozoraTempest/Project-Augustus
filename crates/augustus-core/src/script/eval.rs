@@ -1354,6 +1354,7 @@ impl<'a> Evaluator<'a> {
                     .max()
                     .unwrap_or(0)
             }
+            Corruption => i64::try_from(w.corruption(t?)? * Money::from(1_000_000)).ok()?,
             Prestige => a()?.prestige_milli.into(),
             Legitimacy => (!w.uses_meritocracy(t?)).then_some(a()?.legitimacy_milli.into())?,
             Meritocracy => milli(w.meritocracy(t?)?)?,

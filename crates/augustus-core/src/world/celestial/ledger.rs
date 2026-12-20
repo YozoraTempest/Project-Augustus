@@ -8,7 +8,7 @@ use crate::{
     script::{Evaluator, ScopeContext, ScopeTarget},
 };
 
-fn next_month(date: GameDate) -> Option<GameDate> {
+pub(in crate::world) fn next_month(date: GameDate) -> Option<GameDate> {
     GameDate::new(date.year(), date.month(), 1)?.checked_add_months(1)
 }
 
@@ -120,7 +120,16 @@ impl World {
             }
         };
         for item in &rules.static_modifiers {
-            if let Some(scale) = self.celestial_scale(tag, &item.id, date) {
+            if item.clauses.iter().any(|clause| {
+                matches!(
+                    clause,
+                    Clause::Modifier {
+                        value: Effect::MonthlyMandate(_) | Effect::YearlyMeritocracy(_),
+                        ..
+                    }
+                )
+            }) && let Some(scale) = self.celestial_scale(tag, &item.id, date)
+            {
                 collect(&item.id, &item.clauses, scale);
             }
         }
@@ -144,6 +153,17 @@ impl World {
                 triggered(item, &ScopeContext::new(ScopeTarget::Province(*id)));
             }
         }
+        self.collect_account_income(tag, date, key, out);
+    }
+
+    pub(in crate::world) fn collect_account_income(
+        &self,
+        tag: &str,
+        date: GameDate,
+        key: ModifierKey,
+        out: &mut Vec<Contribution>,
+    ) {
+        let yearly = key != ModifierKey::MonthlyMandate;
         if let Some(breakdown) = self.country_modifier_breakdown(tag, key) {
             for entry in breakdown.entries {
                 if let ModifierValue::Flat(rate) = entry.value
@@ -186,6 +206,11 @@ impl World {
     fn celestial_scale(&self, tag: &str, id: &str, date: GameDate) -> Option<Money> {
         let max = Money::from(100);
         let scale = match id {
+            "corruption" => self.corruption(tag)? / max,
+            "over_extension" => Money::new(self.country_overextension_permille(tag)?.into(), 3),
+            "inverse_religious_unity" => {
+                Money::new((1000 - self.religious_unity_permille(tag)?).into(), 3)
+            }
             "base_values" => Money::ONE,
             "bankruptcy"
                 if self

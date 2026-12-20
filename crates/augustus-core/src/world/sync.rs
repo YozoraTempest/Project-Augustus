@@ -2073,6 +2073,7 @@ impl World {
         fresh.missions = Default::default();
         fresh.estates = Default::default();
         fresh.celestial = Default::default();
+        fresh.corruption = Default::default();
         fresh.hre = Default::default();
         fresh.papacy = Default::default();
         fresh.monarch_rng = Default::default();
