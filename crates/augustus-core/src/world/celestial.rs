@@ -178,7 +178,10 @@ impl World {
         if matches!(state.seat, CelestialSeat::Disabled)
             == self.script_catalog.celestial_rules.enabled
             || (!self.script_catalog.celestial_rules.enabled && !state.meritocracy.is_empty())
-            || matches!(&state.seat, CelestialSeat::Held {holder,mandate,decree} if !self.landed_celestial_country(holder) || !valid(mandate) || decree.as_ref().is_some_and(|d| !self.valid_saved_decree(d,date)))
+            || matches!(&state.seat, CelestialSeat::Held { holder, mandate, decree }
+                if !self.landed_celestial_country(holder)
+                    || !valid(mandate)
+                    || decree.as_ref().is_some_and(|d| !self.valid_saved_decree(d, date)))
             || state
                 .meritocracy
                 .iter()

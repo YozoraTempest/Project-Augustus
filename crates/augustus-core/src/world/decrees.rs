@@ -71,6 +71,18 @@ impl World {
                 == Some(decree.expires_on)
     }
 
+    fn action_meritocracy(&self, tag: &str) -> Result<Money, Block> {
+        if self
+            .shadow_target
+            .as_ref()
+            .is_some_and(|target| target.observer())
+            || !self.uses_meritocracy(tag)
+        {
+            return Err(Block::NoMeritocracy);
+        }
+        self.meritocracy(tag).ok_or(Block::NoMeritocracy)
+    }
+
     pub fn quote_celestial_decree(
         &self,
         tag: &str,
@@ -83,7 +95,7 @@ impl World {
         if self.active_celestial_decree().is_some() {
             return Err(Block::ActiveDecree);
         }
-        let meritocracy = self.meritocracy(tag).ok_or(Block::NoMeritocracy)?;
+        let meritocracy = self.action_meritocracy(tag)?;
         let def = self
             .supported_decree(decree_id)
             .ok_or(Block::UnsupportedDecree)?;
@@ -125,8 +137,10 @@ impl World {
             issued_on: date,
             expires_on: quote.expires_on,
         });
-        self.change_log
-            .country(D::MODIFIERS | D::ESTATES | D::INSTITUTIONS | D::SCRIPT, tag);
+        self.change_log.country(
+            D::CELESTIAL | D::MODIFIERS | D::ESTATES | D::INSTITUTIONS | D::SCRIPT,
+            tag,
+        );
         Ok(())
     }
 
@@ -136,7 +150,7 @@ impl World {
         {
             *decree = None;
             self.change_log.country(
-                D::MODIFIERS | D::ESTATES | D::INSTITUTIONS | D::SCRIPT,
+                D::CELESTIAL | D::MODIFIERS | D::ESTATES | D::INSTITUTIONS | D::SCRIPT,
                 holder,
             );
         }
@@ -195,7 +209,7 @@ impl World {
         tag: &str,
         date: GameDate,
     ) -> Result<StrengthenGovernmentQuote, Block> {
-        let meritocracy = self.meritocracy(tag).ok_or(Block::NoMeritocracy)?;
+        let meritocracy = self.action_meritocracy(tag)?;
         let params = &self.script_catalog.celestial_rules.parameters;
         let cost = params
             .strengthen_government_cost
@@ -247,7 +261,7 @@ impl World {
         self.change_meritocracy(tag, quote.gain)
             .ok_or(Block::NoMeritocracy)?;
         self.country_mut(tag).expect("quoted country").monarch_power = power;
-        self.change_log.country(D::MONARCH_PWR, tag);
+        self.change_log.country(D::CELESTIAL | D::MONARCH_PWR, tag);
         Ok(())
     }
 }
