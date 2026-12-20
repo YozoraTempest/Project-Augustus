@@ -44,9 +44,7 @@ impl CelestialDeclaration {
                 } => {
                     match (key, value) {
                         (ModifierKey::Diplomats, ModifierValue::Flat(n))
-                            if *n > Money::ZERO && *n == n.trunc() && i32::try_from(*n).is_ok() =>
-                        {
-                            ()
+                            if *n > Money::ZERO && *n == n.trunc() && i32::try_from(*n).is_ok() => {
                         }
                         (ModifierKey::TradeEfficiency, ModifierValue::Permille(n)) if *n > 0 => (),
                         _ => return false,
