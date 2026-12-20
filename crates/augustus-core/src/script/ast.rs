@@ -1587,6 +1587,10 @@ pub struct ScriptCatalog {
     pub parliament_rules: crate::ParliamentRules,
     #[serde(skip)]
     pub parliament_report: crate::ParliamentAssemblyReport,
+    #[serde(default)]
+    pub celestial_rules: crate::CelestialRules,
+    #[serde(skip)]
+    pub celestial_report: crate::CelestialAssemblyReport,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
