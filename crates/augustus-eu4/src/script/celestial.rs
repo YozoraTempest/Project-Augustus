@@ -77,6 +77,23 @@ pub(crate) fn compile(
     let report = &mut catalog.celestial_report;
     rules.enabled = catalog.enabled_dlcs.contains("Mandate of Heaven");
     rules.parameters = parameters(defines, diagnostics);
+    let land = &mut catalog.land_rules;
+    let mut number = |section: &str, key: &str| {
+        defines
+            .money(section, key)
+            .inspect_err(|e| {
+                diagnostics.push(ScriptDiagnostic::File {
+                    path: defines.source_path(section, key).into(),
+                    message: e.to_string(),
+                })
+            })
+            .ok()
+            .flatten()
+    };
+    land.control_yearly = number("NMilitary", "CONTROL_DEVASTATION_IMPACT");
+    land.passive_yearly = number("NMilitary", "PASSIVE_DEVASTATION_IMPACT");
+    land.increase_size = number("NCountry", "PROSPERITY_INCREASE_SIZE");
+    land.decline_monthly = number("NCountry", "PROSPERITY_MONTHLY_DECLINE");
     report.layers = stack.layers().iter().map(|l| l.id.clone()).collect();
     for (dir, kind, entries) in [
         ("common/decrees", Kind::Decree, &mut rules.decrees),
@@ -109,6 +126,18 @@ pub(crate) fn compile(
                 macro_budget: None,
             };
             for (i, root) in fields.iter().enumerate() {
+                if kind == Kind::Static {
+                    let value = || {
+                        root.text("local_monthly_devastation")?
+                            .parse::<Money>()
+                            .ok()
+                    };
+                    match root.key.as_str() {
+                        "occupied" => land.occupied_monthly = value(),
+                        "under_siege" => land.siege_monthly = value(),
+                        _ => {}
+                    }
+                }
                 // 同名后声明整份替换，失去天朝归属或资源项也不能留下旧效果。
                 let previous = entries.iter().position(|d| d.id == root.key);
                 if let Some(index) = previous {

@@ -87,6 +87,8 @@ fn income(w: &OpeningWorld, account: &CelestialIncome, gaps: &str) -> String {
         for item in &entry.sources {
             let name = match &item.source {
                 CelestialSource::PositiveStability => label(w, "positive_stability"),
+                CelestialSource::ProsperousStates => label(w, "prosperity"),
+                CelestialSource::DevastatedDevelopment => label(w, "devastation"),
                 CelestialSource::LoanGroups => label(w, "AUG_CELESTIAL_LOANS"),
                 CelestialSource::TributaryDevelopment => label(w, "AUG_CELESTIAL_TRIBUTARY"),
                 CelestialSource::Modifier(ModifierSource::CelestialDecree { decree_id }) => {

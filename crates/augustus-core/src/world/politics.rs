@@ -289,6 +289,7 @@ impl World {
             }
         }
         self.prune_landless_tributaries();
+        self.reconcile_states();
         self.prune_celestial();
     }
 

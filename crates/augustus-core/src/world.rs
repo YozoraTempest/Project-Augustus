@@ -43,6 +43,7 @@ mod peace;
 mod peace_ai;
 mod policies;
 mod politics;
+pub(crate) mod prosperity;
 mod recruitment_cancellation;
 mod reinforcement;
 mod religion;
@@ -199,6 +200,7 @@ pub struct World {
     faith_modifier_keys: Shared<std::sync::OnceLock<(usize, BTreeSet<ModifierKey>)>>,
     pub(crate) modifier_date: Option<crate::GameDate>,
     pub(crate) celestial: crate::CelestialState,
+    pub(crate) land_conditions: Shared<prosperity::LandConditions>,
     pub(crate) hre: crate::HreState,
     pub(crate) hre_rules: Shared<crate::HreRules>,
     pub(crate) papacy: crate::PapacyState,
@@ -492,6 +494,7 @@ impl World {
             faith_modifier_keys: Default::default(),
             modifier_date: None,
             celestial: Default::default(),
+            land_conditions: Shared::default(),
             hre: Default::default(),
             papacy: Default::default(),
             hre_rules: Default::default(),

@@ -164,6 +164,8 @@ pub struct CelestialAccount {
 pub enum CelestialSource {
     PositiveStability,
     TributaryDevelopment,
+    ProsperousStates,
+    DevastatedDevelopment,
     LoanGroups,
     Modifier(crate::ModifierSource),
 }

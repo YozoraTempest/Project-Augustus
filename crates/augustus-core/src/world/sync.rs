@@ -2096,6 +2096,7 @@ impl World {
         fresh.replace_shadow_sight(base.states.clone(), self.player_visibility_revision());
         fresh.commit_patch(opening, &base.initial, true);
         fresh.shadow_target = Some(base.initial.target.clone());
+        fresh.land_conditions = Default::default();
         fresh.control_changed = true;
         *self = fresh;
         Ok(())

@@ -124,21 +124,28 @@ impl View<'_> {
                 if control
                     && tag == holder
                     && world
+                        .owned_land_provinces(holder)
+                        .all(|id| self.explored(id))
+                    && world
                         .direct_tributaries(holder)
                         .all(|t| world.owned_land_provinces(t).all(|id| self.explored(id)))
                 {
                     let next = world.next_mandate_month();
-                    // 旧账没有逐国领土记录。只有其中的朝贡基数也已从当前可见领土获知，
+                    // 旧账须能探索当时的本国领土，且朝贡基数也已从当前可见领土获知，
                     // 才能给出历史分解和可反推该基数的实收合计。
                     let last = mandate.last_month.as_ref().filter(|month| {
-                        month.sources.iter().all(|item| {
-                            item.source != CelestialSource::TributaryDevelopment
-                                || next.as_ref().is_some_and(|projection| {
-                                    projection.sources.iter().any(|known| {
-                                        known.source == item.source && known.units == item.units
+                        world
+                            .last_mandate_land()
+                            .iter()
+                            .all(|&id| self.explored(id))
+                            && month.sources.iter().all(|item| {
+                                item.source != CelestialSource::TributaryDevelopment
+                                    || next.as_ref().is_some_and(|projection| {
+                                        projection.sources.iter().any(|known| {
+                                            known.source == item.source && known.units == item.units
+                                        })
                                     })
-                                })
-                        })
+                            })
                     });
                     mandate_income = Some(CelestialIncome::new(last, next));
                 }

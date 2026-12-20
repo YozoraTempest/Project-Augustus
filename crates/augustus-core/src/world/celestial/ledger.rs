@@ -30,6 +30,7 @@ impl World {
         };
         let country = self.country(holder)?;
         let p = &self.script_catalog.celestial_rules.parameters;
+        let (prosperous, devastated) = self.mandate_land_units(holder);
         let mut sources = Vec::new();
         for (source, units, rate) in [
             (
@@ -41,6 +42,16 @@ impl World {
                 Source::TributaryDevelopment,
                 Money::from(self.tributary_development(holder)) / Money::from(100),
                 p.yearly_per_hundred_tributary_dev,
+            ),
+            (
+                Source::ProsperousStates,
+                prosperous,
+                p.yearly_per_prosperous_state,
+            ),
+            (
+                Source::DevastatedDevelopment,
+                devastated,
+                p.yearly_per_hundred_devastation,
             ),
             (
                 Source::LoanGroups,

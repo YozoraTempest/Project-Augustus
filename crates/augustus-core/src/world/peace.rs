@@ -1523,6 +1523,7 @@ impl World {
             .then_some(*id)
         });
         self.countries.get_mut(tag).unwrap().capital = replacement;
+        self.ensure_capital_states();
         replacement
     }
 
