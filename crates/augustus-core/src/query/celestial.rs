@@ -145,7 +145,7 @@ impl View<'_> {
                 CelestialSeatView::Held {
                     holder: holder.clone(),
                     mandate: mandate.balance,
-                    decree: decree.clone(),
+                    decree: decree.as_deref().cloned(),
                     tributaries,
                 }
             }
