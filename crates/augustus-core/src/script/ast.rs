@@ -1563,6 +1563,16 @@ impl CustomGuiDef {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LandRules {
+    pub control_yearly: Option<crate::Money>,
+    pub passive_yearly: Option<crate::Money>,
+    pub occupied_monthly: Option<crate::Money>,
+    pub siege_monthly: Option<crate::Money>,
+    pub increase_size: Option<crate::Money>,
+    pub decline_monthly: Option<crate::Money>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScriptCatalog {
     #[serde(default)]
     pub four_year_events: Vec<(u64, String)>,
@@ -1600,6 +1610,8 @@ pub struct ScriptCatalog {
     pub parliament_report: crate::ParliamentAssemblyReport,
     #[serde(default)]
     pub celestial_rules: crate::CelestialRules,
+    #[serde(default)]
+    pub land_rules: LandRules,
     #[serde(skip)]
     pub celestial_report: crate::CelestialAssemblyReport,
 }

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use augustus_core::{
-    CelestialSeat, DirtyDomains, GameDate, ModifierKey, Money, SavedGame, Simulation, World,
+    CelestialSeat, CelestialSource, DirtyDomains, GameDate, ModifierKey, Money,
+    SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope, SavedGame, Simulation, World,
     debug::{DebugCommand, DebugContext, execute_debug},
 };
 use augustus_eu4::{
@@ -11,6 +12,10 @@ use augustus_eu4::{
 use std::fs;
 
 fn opening(enabled: bool, date: &str, mandate: i32) -> OpeningWorld {
+    scenario(enabled, date, mandate, false)
+}
+
+fn scenario(enabled: bool, date: &str, mandate: i32, occupied: bool) -> OpeningWorld {
     let base = ContentStack::single_base(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../tests/fixtures/mini_eu4"
@@ -30,6 +35,11 @@ fn opening(enabled: bool, date: &str, mandate: i32) -> OpeningWorld {
         NDefines.NDiplomacy.CELESTIAL_EMPIRE_MANDATE_PER_STABILITY = 0.48
         NDefines.NDiplomacy.CELESTIAL_EMPIRE_MANDATE_PER_5_LOANS = -0.6
         NDefines.NDiplomacy.CELESTIAL_EMPIRE_MANDATE_PER_HUNDRED_TRIBUTARY_DEV = 0.12
+        NDefines.NDiplomacy.CELESTIAL_EMPIRE_MANDATE_PER_STATE_WITH_PROSPERITY = 1.2
+        NDefines.NDiplomacy.CELESTIAL_EMPIRE_MANDATE_PER_HUNDRED_DEVASTATION = -24
+        NDefines.NCountry.PROSPERITY_INCREASE_SIZE = 100
+        NDefines.NCountry.PROSPERITY_MONTHLY_DECLINE = -7
+        NDefines.NMilitary.CONTROL_DEVASTATION_IMPACT = -60
         NDefines.NGovernment.GOVERNMENT_REFORM_BASE_COST = 15
         NDefines.NGovernment.GOVERNMENT_REFORM_COST_INCREASE = 5
         NDefines.NGovernment.GOVERNMENT_REFORM_YEARLY_BASE_PROGRESS = 7
@@ -87,6 +97,7 @@ fn opening(enabled: bool, date: &str, mandate: i32) -> OpeningWorld {
     write(
         "common/static_modifiers/zz_court.txt",
         r#"
+        occupied = { local_monthly_devastation = 25 }
         base_values = { meritocracy = -0.001 }
         positive_mandate = { global_unrest = -3 }
         negative_mandate = { global_unrest = 2 meritocracy = -2 }
@@ -109,6 +120,16 @@ fn opening(enabled: bool, date: &str, mandate: i32) -> OpeningWorld {
         "history/provinces/4 - Rose.txt",
         "owner = ENG controller = ENG add_core = ENG base_tax = 22 base_production = 21 base_manpower = 20 trade_goods = reed",
     );
+    write(
+        "map/area.txt",
+        "north = { 1 2 4 } south = { 3 } east = { 5 6 }",
+    );
+    if occupied {
+        write(
+            "history/provinces/1 - Dawn.txt",
+            "owner = FRA controller = ENG add_core = FRA base_tax = 8 base_production = 6 base_manpower = 6 trade_goods = reed",
+        );
+    }
     let mut layers = base.layers().to_vec();
     layers.push(ContentLayer {
         id: "Mandate of Heaven".into(),
@@ -308,4 +329,187 @@ fn mandate_uses_whole_loan_groups_current_land_and_positive_stability() {
         w.next_meritocracy_month("FRA").unwrap().credited,
         Money::new(-166750, 6)
     );
+}
+
+#[test]
+fn occupation_costs_mandate_only_in_the_owners_states() {
+    let first = scenario(true, "1444.11.11", 70, true);
+    let mut sim = Simulation::new(first.start_date());
+    let mut w = first.state().clone();
+    let initial = w.next_mandate_month().unwrap();
+    sim.advance_days(&mut w, 20, None);
+    assert_eq!(w.mandate(), Some(initial.closing));
+    let forecast = w.next_mandate_month().unwrap();
+    assert_eq!(forecast.change - initial.change, Money::new(-1, 1));
+    assert_eq!(w.province_devastation(1), Some(Money::from(25)));
+    assert_eq!(w.province_devastation(2), Some(Money::ZERO));
+    let damage = |world: &World| {
+        let month = world.next_mandate_month().unwrap();
+        let entries: Vec<_> = month
+            .sources
+            .iter()
+            .filter(|s| s.source == CelestialSource::DevastatedDevelopment)
+            .collect();
+        assert_eq!(entries.len(), 1);
+        entries[0].amount()
+    };
+    assert_eq!(damage(&w), Money::new(-12, 1));
+    sim.advance_days(&mut w, 31, None);
+    assert_eq!(w.mandate(), Some(forecast.closing));
+    assert_eq!(damage(&w), Money::new(-24, 1));
+
+    w = w.with_diplomacy(Default::default());
+    let save = SaveEnvelope {
+        schema_version: SAVE_SCHEMA_VERSION,
+        module_id: "eu4".into(),
+        content_root: "mini".into(),
+        debug_tainted: false,
+        opening_date: first.start_date(),
+        game: SavedGame::capture(&w, &sim, "FRA"),
+    };
+    let mut restored = SaveCodec::decode_json(&SaveCodec::encode_json(&save).unwrap())
+        .unwrap()
+        .game
+        .restore(first.state())
+        .unwrap();
+    sim.advance_days(&mut w, 90, None);
+    restored
+        .simulation
+        .advance_days(&mut restored.world, 90, None);
+    assert_eq!(restored.world.next_mandate_month(), w.next_mandate_month());
+    assert_eq!(w.province_devastation(1), Some(Money::from(100)));
+    use augustus_core::{
+        LedgerPolicy,
+        query::{QueryRequest, QueryResponse},
+        sync::SeatSyncTarget,
+    };
+    let date = sim.clock().date();
+    let income = |world: &World, fog: &[u8]| {
+        let QueryResponse::Celestial(view) = world.execute_query(
+            &SeatSyncTarget::Country("FRA".into()),
+            fog,
+            LedgerPolicy::Standard,
+            date,
+            &QueryRequest::Celestial,
+        ) else {
+            panic!("expected celestial query")
+        };
+        view.private.unwrap().mandate_income
+    };
+    let mut shadow = w.clone();
+    let (baseline, _) = w.extract_seat_baseline(
+        SeatSyncTarget::Observer {
+            focus: Some("FRA".into()),
+        },
+        &[0, 2, 2, 2, 2, 2, 2],
+        augustus_core::sync::SeatFrame {
+            date,
+            humans: &[],
+            events: &[],
+        },
+    );
+    shadow
+        .apply_authoritative_baseline(first.state(), &baseline)
+        .unwrap();
+    assert_eq!(shadow.mandate(), w.mandate());
+    assert!(w.is_state("FRA", "north") && !shadow.is_state("FRA", "north"));
+    assert_eq!(shadow.province_devastation(1), None);
+    let hidden = &[0, 0, 1, 1, 1, 1, 1];
+    assert!(income(&w, hidden).is_none());
+    debug(&mut w, &mut sim, transfer(1, "ENG"));
+    assert!(income(&w, &[1; 7]).unwrap().last.is_some());
+    let projected = income(&w, hidden).unwrap();
+    assert!(projected.last.is_none() && projected.next.is_some());
+    assert_eq!(damage(&w), Money::ZERO);
+    assert_eq!(w.province_devastation(1), Some(Money::from(100)));
+    sim.advance_days(&mut w, 30, None);
+    assert_eq!(w.province_devastation(1), Some(Money::from(95)));
+    debug(&mut w, &mut sim, transfer(1, "FRA"));
+    assert_eq!(damage(&w), Money::new(-456, 2));
+    sim.advance_days(&mut w, 620, None);
+    assert_eq!(w.province_devastation(1), Some(Money::ZERO));
+    assert_eq!(damage(&w), Money::ZERO);
+
+    let disabled = scenario(false, "1444.11.11", 70, true);
+    let mut w = disabled.state().clone();
+    Simulation::new(disabled.start_date()).advance_days(&mut w, 20, None);
+    assert_eq!(w.province_devastation(1), Some(Money::from(25)));
+    assert!(w.is_state("FRA", "south"));
+    assert_eq!(w.state_prosperity("FRA", "north"), None);
+    assert!(w.next_mandate_month().is_none());
+}
+
+#[test]
+fn prosperity_tracks_shared_areas_stability_and_the_loss_of_a_state() {
+    let first = scenario(true, "1444.11.11", 70, true);
+    let mut sim = Simulation::new(first.start_date());
+    let mut w = first.state().clone();
+    let stability = |value| DebugCommand::SetStability {
+        country: None,
+        value,
+    };
+    debug(&mut w, &mut sim, stability(1));
+    debug(
+        &mut w,
+        &mut sim,
+        DebugCommand::SetStability {
+            country: Some("ENG".into()),
+            value: 1,
+        },
+    );
+    let full = Some(Money::from(100));
+    for _ in 0..36 {
+        sim.advance_days(&mut w, 31, None);
+        if w.state_prosperity("FRA", "south") == full && w.state_prosperity("ENG", "north") == full
+        {
+            break;
+        }
+    }
+    assert_eq!(w.state_prosperity("FRA", "north"), Some(Money::ZERO));
+    assert_eq!(w.state_prosperity("ENG", "north"), full);
+    let mut loaded = SavedGame::capture(&w, &sim, "FRA")
+        .restore(first.state())
+        .unwrap();
+    debug(
+        &mut loaded.world,
+        &mut loaded.simulation,
+        transfer(1, "ENG"),
+    );
+    loaded.simulation.advance_days(&mut loaded.world, 31, None);
+    assert_eq!(
+        loaded.world.state_prosperity("ENG", "north"),
+        Some(Money::from(93))
+    );
+    assert_eq!(w.state_prosperity("FRA", "south"), full);
+    let bonus = |world: &World| {
+        world
+            .next_mandate_month()
+            .unwrap()
+            .sources
+            .into_iter()
+            .filter(|s| s.source == CelestialSource::ProsperousStates)
+            .map(|s| s.amount())
+            .sum::<Money>()
+    };
+    assert_eq!(bonus(&w), Money::new(12, 1));
+    debug(&mut w, &mut sim, stability(0));
+    sim.advance_days(&mut w, 31, None);
+    assert_eq!(w.state_prosperity("FRA", "south"), full);
+    debug(&mut w, &mut sim, stability(-1));
+    sim.advance_days(&mut w, 31, None);
+    assert_eq!(w.state_prosperity("FRA", "south"), Some(Money::from(93)));
+    assert_eq!(bonus(&w), Money::ZERO);
+    debug(&mut w, &mut sim, transfer(3, "ENG"));
+    assert_eq!(w.state_prosperity("ENG", "south"), None);
+    assert_eq!(w.state_prosperity("FRA", "south"), None);
+    debug(&mut w, &mut sim, transfer(3, "FRA"));
+    assert_eq!(w.state_prosperity("FRA", "south"), None);
+    for id in 1..=2 {
+        debug(&mut w, &mut sim, transfer(id, "ENG"));
+    }
+    assert!(w.is_state("FRA", "south"));
+    debug(&mut w, &mut sim, transfer(3, "ENG"));
+    assert!(!w.is_state("FRA", "south"));
+    assert_eq!(w.state_prosperity("FRA", "north"), None);
+    assert!(w.next_mandate_month().is_none());
 }

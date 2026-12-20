@@ -840,6 +840,7 @@ impl World {
         // 新档先恢复任期，让政府校验可见当前皇帝。旧档须等政府重建后再确认候选。
         let legacy_celestial = script.celestial.is_none();
         restored.restore_celestial(script.celestial, date)?;
+        restored.restore_land_conditions(self, script.land_conditions)?;
         // Government state must exist before estates, absolutism and derived checks read it.
         restored.restore_government_state(self, government, date)?;
         if legacy_celestial {

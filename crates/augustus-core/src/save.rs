@@ -42,6 +42,7 @@ pub(crate) struct ScriptRestore {
     pub state: crate::script::ScriptState,
     pub missions: crate::MissionState,
     pub celestial: Option<crate::CelestialState>,
+    pub land_conditions: Option<crate::world::prosperity::LandConditions>,
     pub hre: Option<crate::HreState>,
     pub papacy: Option<crate::PapacyState>,
     pub legacy_ages: bool,
@@ -100,6 +101,8 @@ pub struct SavedGame {
     legacy_hre_papacy: bool,
     #[serde(default)]
     celestial: Option<crate::CelestialState>,
+    #[serde(default)]
+    land_conditions: Option<crate::world::prosperity::LandConditions>,
     hre: Option<crate::HreState>,
     papacy: Option<crate::PapacyState>,
     monarch_rng: Option<augustus_engine::rng::RandomStream>,
@@ -254,6 +257,7 @@ impl SavedGame {
             legacy_celestial: false,
             government_history: world.government_histories().clone(),
             celestial: Some(world.celestial.clone()),
+            land_conditions: Some((*world.land_conditions).clone()),
             hre: Some(world.hre.clone()),
             papacy: Some(world.papacy.clone()),
             monarch_rng: Some(world.monarch_rng.clone()),
@@ -329,6 +333,7 @@ impl SavedGame {
                     opening_date: self.clock.opening_date,
                     state: self.script,
                     celestial: self.celestial,
+                    land_conditions: self.land_conditions,
                     hre: self.hre,
                     papacy: self.papacy,
                     missions: self.missions,
