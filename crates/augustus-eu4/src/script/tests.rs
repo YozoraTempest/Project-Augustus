@@ -8298,12 +8298,11 @@ fn faith_static_parameters_income_sources_and_passive_segments_parse_fixed_point
             .support
             .has_code(FaithSupportGapCode::DeferredThreshold)
     );
-    assert!(
-        high_harmony
-            .support
-            .has_code(FaithSupportGapCode::UnsupportedModifier)
-    );
-    assert_eq!(high_harmony.unsupported_keys, ["meritocracy"]);
+    assert!(high_harmony.modifiers.contains(&(
+        ModifierKey::YearlyMeritocracy,
+        ModifierValue::Flat(1.into())
+    )));
+    assert!(high_harmony.unsupported_keys.is_empty());
     assert_eq!(
         rules.passive["low_harmony"].support.status,
         FaithSupportStatus::Deferred

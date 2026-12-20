@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+mod ledger;
 use super::World;
 use crate::{
     CelestialAccount, CelestialSeat, CelestialState, GameDate, Money, REBEL_TAG, SaveError,
@@ -8,6 +9,11 @@ use crate::{
 const DISMANTLED: &str = "empire_of_china_dismantled";
 
 impl World {
+    fn invalidate_celestial(&mut self, tag: &str) {
+        use crate::DirtyDomains as D;
+        self.change_log
+            .country(D::CELESTIAL | D::MODIFIERS | D::SCRIPT, tag);
+    }
     /// 只在新场景装配时执行。先确定席位，随后政府条件才能查询当前持有国。
     pub fn with_celestial_opening(mut self, date: GameDate) -> Self {
         let rules = &self.script_catalog.celestial_rules;
@@ -27,6 +33,7 @@ impl World {
                 holder: tag.clone(),
                 mandate: CelestialAccount {
                     balance: balance.clamp(Money::ZERO, Money::from(100)),
+                    ..Default::default()
                 },
             }
         } else {
@@ -42,6 +49,7 @@ impl World {
                     tag.clone(),
                     CelestialAccount {
                         balance: Money::from(100),
+                        ..Default::default()
                     },
                 )
             })
@@ -110,7 +118,7 @@ impl World {
                 .entry(tag.to_owned())
                 .or_default()
                 .balance = after;
-            self.invalidate_government_mechanic_scope(tag);
+            self.invalidate_celestial(tag);
         }
         Some(after - before)
     }
@@ -123,7 +131,7 @@ impl World {
             let tag = holder.clone();
             self.celestial.seat = CelestialSeat::Dismantled;
             self.script_state.global_flags.insert(DISMANTLED.into());
-            self.invalidate_government_mechanic_scope(&tag);
+            self.invalidate_celestial(&tag);
         }
     }
 
@@ -135,7 +143,7 @@ impl World {
         let valid = |a: &CelestialAccount| (Money::ZERO..=Money::from(100)).contains(&a.balance);
         if matches!(state.seat, CelestialSeat::Disabled)
             == self.script_catalog.celestial_rules.enabled
-            || matches!(&state.seat, CelestialSeat::Held {holder,mandate} if !self.landed_celestial_country(holder) || !valid(mandate))
+            || matches!(&state.seat, CelestialSeat::Held {holder,mandate,..} if !self.landed_celestial_country(holder) || !valid(mandate))
             || state
                 .meritocracy
                 .iter()

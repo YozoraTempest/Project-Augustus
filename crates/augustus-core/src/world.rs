@@ -964,6 +964,7 @@ impl World {
         self.collect_institution_modifiers(tag, key, modifiers);
         self.collect_idea_modifiers(tag, key, modifiers);
         self.collect_politics_country_modifiers(tag, key, modifiers);
+        self.collect_celestial_modifiers(tag, key, modifiers);
         self.collect_economy_country_modifiers(tag, key, modifiers);
         self.collect_country_rule_modifiers(tag, key, modifiers);
         self.collect_faith_modifiers(tag, key, modifiers);

@@ -151,4 +151,78 @@ pub struct CelestialState {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CelestialAccount {
     pub balance: Money,
+    pub remainder: Money,
+    pub last_month: Option<CelestialMonth>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CelestialSource {
+    PositiveStability,
+    TributaryDevelopment,
+    LoanGroups,
+    Modifier(crate::ModifierSource),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CelestialContribution {
+    pub source: CelestialSource,
+    pub units: Money,
+    pub rate: Money,
+    pub yearly: bool,
+}
+
+impl CelestialContribution {
+    pub fn amount(&self) -> Money {
+        self.units * self.rate
+    }
+}
+
+/// 余数以年化点数记录，年项合并后每月只除一次十二。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CelestialMonth {
+    pub date: GameDate,
+    pub opening: Money,
+    pub sources: Vec<CelestialContribution>,
+    pub carried: Money,
+    pub change: Money,
+    pub credited: Money,
+    pub closing: Money,
+    pub remainder: Money,
+}
+
+impl CelestialMonth {
+    pub(crate) fn calculate(
+        date: GameDate,
+        opening: Money,
+        carried: Money,
+        sources: Vec<CelestialContribution>,
+    ) -> Self {
+        let annual = sources.iter().fold(carried, |sum, s| {
+            sum + if s.yearly {
+                s.amount()
+            } else {
+                s.amount() * Money::from(12)
+            }
+        });
+        let residue = annual % Money::new(12, 6);
+        let change = (annual - residue) / Money::from(12);
+        let closing = (opening + change).clamp(Money::ZERO, Money::from(100));
+        let remainder = if (closing.is_zero() && residue < Money::ZERO)
+            || (closing == Money::from(100) && residue > Money::ZERO)
+        {
+            Money::ZERO
+        } else {
+            residue
+        };
+        Self {
+            date,
+            opening,
+            sources,
+            carried,
+            change,
+            credited: closing - opening,
+            closing,
+            remainder,
+        }
+    }
 }

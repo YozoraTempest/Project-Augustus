@@ -133,6 +133,9 @@ pub(super) fn load(content: &ContentRoot, defines: &crate::Defines) -> Result<Ec
                 // 避免同一段声明既按月结解释器又按 BaseRule 重复计入。
                 rates.retain(|key, _| !script::is_fixed_faith_income_key(*key));
                 if block == "base_values" {
+                    // 天朝按生效的完整同名段结算，避免基础收入重复。
+                    rates.remove(&ModifierKey::MonthlyMandate);
+                    rates.remove(&ModifierKey::YearlyMeritocracy);
                     rates.remove(&ModifierKey::Merchants);
                     rates.remove(&ModifierKey::NumAcceptedCultures);
                     if let Some((_, op, value)) = object

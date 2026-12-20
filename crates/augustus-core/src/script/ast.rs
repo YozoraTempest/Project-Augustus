@@ -183,6 +183,8 @@ pub enum Metric {
     Stability,
     Prestige,
     Legitimacy,
+    ImperialMandate,
+    Meritocracy,
     WarExhaustion,
     AdmPower,
     DipPower,
@@ -227,6 +229,9 @@ pub enum FervorSelector {
 #[serde(rename_all = "snake_case")]
 pub enum TriggerExpr {
     IsEmperorOfChina,
+    UsesMeritocracy,
+    HasOwnerCulture,
+    HasOwnerAcceptedCulture,
     IsEmperor,
     IsElector,
     IsPartOfHre,

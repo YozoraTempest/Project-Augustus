@@ -859,6 +859,9 @@ impl<'a> Evaluator<'a> {
                     >= *value
             }
             IsEmperorOfChina => w.celestial_emperor() == Some(tag?),
+            UsesMeritocracy => w.uses_meritocracy(tag?),
+            HasOwnerCulture => w.culture_status(id?)? == crate::CultureStatus::Primary,
+            HasOwnerAcceptedCulture => w.culture_status(id?)? == crate::CultureStatus::Accepted,
             IsEmperor => w.hre.emperor.as_deref() == Some(tag?),
             IsElector => w.hre.electors.contains(tag?),
             IsPartOfHre => {
@@ -1342,7 +1345,9 @@ impl<'a> Evaluator<'a> {
                     .unwrap_or(0)
             }
             Prestige => a()?.prestige_milli.into(),
-            Legitimacy => a()?.legitimacy_milli.into(),
+            Legitimacy => (!w.uses_meritocracy(t?)).then_some(a()?.legitimacy_milli.into())?,
+            Meritocracy => milli(w.meritocracy(t?)?)?,
+            ImperialMandate => milli(w.mandate()?)?,
             WarExhaustion => a()?.war_exhaustion_milli.into(),
             AdmPower => a()?.monarch_power.adm.into(),
             DipPower => a()?.monarch_power.dip.into(),
