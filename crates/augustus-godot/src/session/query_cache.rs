@@ -1,7 +1,37 @@
 // SPDX-License-Identifier: GPL-3.0-only
 use super::*;
 use augustus_core::query::{QueryRequest, QueryResponse};
+use augustus_core::{LedgerPolicy, sync::SeatSyncTarget};
 use std::time::Instant;
+
+pub(super) fn read(session: &AugustusSession, req: QueryRequest) -> Option<Arc<QueryResponse>> {
+    let opening = session.world.as_ref()?;
+    let tag = session.player_country.as_deref()?;
+    if session.room.is_some() {
+        return session.query(req);
+    }
+    let state = opening.state();
+    Some(Arc::new(state.execute_query(
+        &SeatSyncTarget::Country(tag.to_owned()),
+        state.player_visibility(),
+        LedgerPolicy::Standard,
+        session.world_date(opening),
+        &req,
+    )))
+}
+
+pub(super) fn stamped(
+    session: &AugustusSession,
+    expected: &impl serde::Serialize,
+    mut args: Value,
+) -> Option<Value> {
+    let version = session.get_ui_read_version();
+    args["epoch"] = json!(version.get("epoch")?.try_to::<i64>().ok()?);
+    args["frame"] = json!(session.get_world_revision());
+    args["expected"] = json!(serde_json::to_string(expected).ok()?);
+    Some(args)
+}
+
 pub(super) type Reply = (u64, u64, QueryResponse);
 
 struct Flight {
@@ -39,6 +69,7 @@ fn is_parliament(req: &QueryRequest) -> bool {
 /// 查询响应所覆盖的失效域；未知请求才回退到外交域，机制查询明确标记新私有域。
 pub(super) fn invalidation_domain(req: &QueryRequest) -> DirtyDomains {
     match req {
+        QueryRequest::Celestial => DirtyDomains::CELESTIAL,
         QueryRequest::Parliament | QueryRequest::ParliamentSeatQuote { .. } => {
             DirtyDomains::PARLIAMENT
                 | DirtyDomains::CLOCK
@@ -180,7 +211,11 @@ impl QueryCache {
         let hit = self
             .entries
             .iter()
-            .find(|entry| entry.0 == req && (!is_parliament(&req) || entry.1 >= seat_tick))
+            .find(|entry| {
+                entry.0 == req
+                    && (entry.1 >= seat_tick
+                        || !(is_parliament(&req) || matches!(req, QueryRequest::Celestial)))
+            })
             .map(|entry| (entry.1, entry.2.clone()));
         let mut issued = None;
         if hit.as_ref().is_none_or(|entry| entry.0 < seat_tick)

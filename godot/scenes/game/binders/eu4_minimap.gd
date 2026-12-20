@@ -7,6 +7,7 @@ signal bottom_log_toggled
 signal hre_requested
 signal papacy_requested
 signal parliament_requested
+signal celestial_requested
 
 const PANEL := "interface/minimappanel.gui"
 const FRAME := "interface/menubar.gui"
@@ -57,6 +58,8 @@ var _category := ""
 var _category_buttons := {}
 var _floating := false
 var _floating_actions: Array[Signal] = []
+var _celestial_title := ""
+var _mandate := 0
 var _parliament_title := ""
 var _parliament_seats := 0
 var _hre_data: Dictionary = {}
@@ -190,6 +193,12 @@ func _open_floating(index: int) -> void:
 		_floating_actions[index].emit()
 
 
+func set_celestial(title: String, mandate: int) -> void:
+	_celestial_title = title
+	_mandate = mandate
+	_sync_floating()
+
+
 func set_parliament(title: String, seats: int) -> void:
 	_parliament_title = title
 	_parliament_seats = seats
@@ -282,6 +291,8 @@ func _sync_floating() -> void:
 		_add_floating(hre_requested, 3, GameText.label("AUG_HUD_HRE"), int(_hre_data.get("authority_milli", 0)) / 1000)
 	if not _parliament_title.is_empty():
 		_add_floating(parliament_requested, 6, _parliament_title, _parliament_seats)
+	if not _celestial_title.is_empty():
+		_add_floating(celestial_requested, 8, _celestial_title, _mandate)
 	if _view.has_control("hre_strip_glow"):
 		_view.set_visible("hre_strip_glow", hre_ready and papacy_ready)
 	for index in range(1, 9):

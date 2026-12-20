@@ -68,6 +68,7 @@ var _ledger := preload("res://scenes/game/binders/eu4_ledger.gd").new()
 var _ages := preload("res://scenes/game/binders/eu4_ages_view.gd").new()
 var _government_reforms := preload("res://scenes/game/binders/eu4_government_reforms_view.gd").new()
 var _hre := preload("res://scenes/game/binders/eu4_hre_view.gd").new()
+var _celestial := preload("res://scenes/game/binders/eu4_celestial_view.gd").new()
 var _parliament := preload("res://scenes/game/binders/eu4_parliament_view.gd").new()
 var _papacy := preload("res://scenes/game/binders/eu4_papacy_view.gd").new()
 var _province_refresh_id := 0
@@ -248,6 +249,12 @@ func _ready() -> void:
 	_parliament.entrance_changed.connect(_minimap.set_parliament)
 	_minimap.parliament_requested.connect(_toggle_parliament)
 	_parliament.setup(directory)
+	add_child(_celestial)
+	move_child(_celestial, menu_layer.get_index())
+	_celestial.entrance_changed.connect(_minimap.set_celestial)
+	_minimap.celestial_requested.connect(_toggle_celestial)
+	_celestial.country_requested.connect(_open_diplomacy)
+	_celestial.setup(directory)
 	_macrobuilder.hre_requested.connect(_toggle_hre)
 	_macrobuilder.papacy_requested.connect(_toggle_papacy)
 	_minimap.hre_requested.connect(_toggle_hre)
@@ -314,6 +321,7 @@ func _layout_hud() -> void:
 	_hre.layout(size, factor)
 	_papacy.layout(size, factor)
 	_parliament.layout(size, factor)
+	_celestial.layout(size, factor)
 	if _court.available:
 		var court_top: float = _court.art_origin.y * factor
 		var court_scale := minf(factor, minf(maxf(1.0, size.y - court_top) / _court.size.y,
@@ -368,6 +376,7 @@ func _toggle_hre() -> void:
 	if not _hre.is_open():
 		_papacy.close()
 		_parliament.close()
+		_celestial.close()
 	_hre.toggle()
 
 
@@ -377,13 +386,22 @@ func _toggle_papacy() -> void:
 	if not _papacy.is_open():
 		_hre.close()
 		_parliament.close()
+		_celestial.close()
 	_papacy.toggle()
 
 
 func _toggle_parliament() -> void:
 	_hre.close()
 	_papacy.close()
+	_celestial.close()
 	_parliament.toggle()
+
+
+func _toggle_celestial() -> void:
+	_hre.close()
+	_papacy.close()
+	_parliament.close()
+	_celestial.toggle()
 
 
 func _toggle_economy() -> void:
@@ -466,7 +484,7 @@ func _set_recruitment(province_id: int) -> void:
 
 
 func _input(event: InputEvent) -> void:
-	if _parliament.handle_key(event):
+	if _celestial.handle_key(event) or _parliament.handle_key(event):
 		get_viewport().set_input_as_handled()
 		return
 	if _hre != null and _hre.handle_key(event):
