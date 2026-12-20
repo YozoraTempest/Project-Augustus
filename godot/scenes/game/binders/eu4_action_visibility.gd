@@ -27,7 +27,7 @@ static func context(target: String, country: Dictionary, diplomacy: Dictionary, 
 
 static func snapshot(player: String, target: String, actor: Dictionary, country: Dictionary, diplomacy: Dictionary, relation: Dictionary) -> Dictionary:
 	var tributary := not Array(diplomacy.get("tributary_overlords", [])).is_empty()
-	var own_tributary := player in diplomacy.get("tributary_overlords", [])
+	var own_tributary: bool = player in diplomacy.get("tributary_overlords", [])
 	var attacker := false
 	var war_leader := false
 	for war: Dictionary in country.get("wars", []):
