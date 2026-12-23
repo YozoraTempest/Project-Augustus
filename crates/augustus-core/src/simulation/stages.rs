@@ -288,6 +288,36 @@ pub(super) fn system_ids() -> [Vec<u16>; 4] {
     })
 }
 
+/// Distribute voluntary decisions over days 2..27, leaving the first for the
+/// ledger and one day for follow-up events even in February. The opening month
+/// is partial. Dynamic tags and player handovers must never shift another slot.
+fn domestic_batch(world: &World, date: GameDate, opening: GameDate) -> Vec<String> {
+    if date.day() > 27 || (date.year(), date.month()) == (opening.year(), opening.month()) {
+        return Vec::new();
+    }
+    let roster = world.domestic_roster.get_or_init(|| {
+        let spread = world
+            .country_entries()
+            .filter(|(_, c)| c.dynamic_meta.is_none())
+            .nth(31)
+            .is_some();
+        let mut days: [Vec<String>; 27] = Default::default();
+        for tag in world.country_tags() {
+            let day = if spread { domestic_day(tag) } else { 1 };
+            days[usize::from(day - 1)].push(tag.clone());
+        }
+        days
+    });
+    roster[usize::from(date.day() - 1)].clone()
+}
+
+fn domestic_day(tag: &str) -> u8 {
+    let slot = tag
+        .bytes()
+        .fold(0u32, |slot, b| (slot * 31 + u32::from(b)) % 26);
+    2 + slot as u8
+}
+
 /// 结算已进入的游戏日。并行准备只读取前一阶段已提交的世界。
 pub(super) fn run_day(
     world: &mut World,
@@ -425,7 +455,23 @@ pub(super) fn run_day(
                 world.advance_conversions(date);
                 world.advance_culture_conversions(date);
             }
-            ScriptEvents => world.settle_scripts(date, monthly, humans, sink.as_deref_mut()),
+            ScriptEvents => {
+                let tags =
+                    humans.map_or_else(Vec::new, |_| domestic_batch(world, date, opening_date));
+                let ledger = world.settle_scripts(date, &tags, humans, sink.as_deref_mut());
+                if let Some(humans) = humans
+                    && !tags.is_empty()
+                {
+                    peace.extend(world.direct_domestic_batch(
+                        &tags,
+                        humans,
+                        date,
+                        opening_date,
+                        ledger,
+                        sink.as_deref_mut(),
+                    ));
+                }
+            }
             Rebels => world.settle_rebels(date, monthly, humans, sink.as_deref_mut()),
             Disasters => world.settle_disasters(date, humans, sink.as_deref_mut()),
             PeaceAi => peace.extend(world.direct_peace_ai(

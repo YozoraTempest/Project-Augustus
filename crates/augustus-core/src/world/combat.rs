@@ -26,7 +26,7 @@ use crate::{
 
 use crate::events::{EventKind, EventSink, emit};
 
-use super::World;
+use super::{World, occupation::ArmiesByProvince};
 
 #[derive(Clone)]
 struct ListedRegiment {
@@ -80,7 +80,7 @@ impl World {
 
     /// 这支军队的士气、交战或撤退说明。
     pub fn army_combat_status(&self, army_id: u32) -> String {
-        let Some(army) = self.armies().get(&army_id) else {
+        let Some(army) = self.army_rows().get(&army_id) else {
             return String::new();
         };
         let max = self.army_morale_milli(army.id());
@@ -200,7 +200,7 @@ impl World {
         entry_from: Option<u32>,
         sink: Option<&mut EventSink>,
     ) {
-        self.engage(province, date, arriver, entry_from, false, sink);
+        self.engage(province, date, (arriver, entry_from), false, sink, None);
     }
 
     /// 满十二个战斗日后脱离。先找好退路再离场；没有退路就留在战斗里。
@@ -212,7 +212,10 @@ impl World {
         date: GameDate,
     ) -> Result<(), MovementError> {
         self.country(country).ok_or(MovementError::UnknownCountry)?;
-        let army = self.armies().get(&id).ok_or(MovementError::UnknownArmy)?;
+        let army = self
+            .army_rows()
+            .get(&id)
+            .ok_or(MovementError::UnknownArmy)?;
         if army.country != country {
             return Err(MovementError::NotPlayerArmy);
         }
@@ -239,6 +242,8 @@ impl World {
 
     pub(crate) fn resolve_battles(&mut self, date: GameDate, mut sink: Option<&mut EventSink>) {
         // 按军队编号遍历。当天轮到的这支军队是进攻方，原驻敌军是防守方。
+        // 接战只锁定军队；部队离开或损失发生在下面的正式结算。
+        let stationed = ArmiesByProvince::collect(self);
         let army_ids: Vec<u32> = self.military.armies.keys().copied().collect();
         for id in army_ids {
             let Some(army) = self.military.armies.get(&id) else {
@@ -247,12 +252,19 @@ impl World {
             if army.battle_id().is_some()
                 || army.is_retreating()
                 || army.is_exiled()
-                || army.strength() == 0
+                || !army.regiments.iter().any(|regiment| regiment.strength > 0)
             {
                 continue;
             }
             let province = army.province;
-            self.engage(province, date, id, None, false, sink.as_deref_mut());
+            self.engage(
+                province,
+                date,
+                (id, None),
+                false,
+                sink.as_deref_mut(),
+                Some(&stationed),
+            );
         }
         // 先记下今天要处理的战斗。结束时新开的续战不在这张表里，下一日才初始化和结算。
         let today: Vec<u32> = self
@@ -307,7 +319,7 @@ impl World {
                     return Err(SaveError::InvalidMilitary);
                 }
                 for &army_id in battle.side_armies(side) {
-                    let Some(army) = self.armies().get(&army_id) else {
+                    let Some(army) = self.army_rows().get(&army_id) else {
                         return Err(SaveError::InvalidMilitary);
                     };
                     if !listed.insert(army_id)
@@ -321,7 +333,7 @@ impl World {
                 }
             }
         }
-        for army in self.armies().values() {
+        for army in self.army_rows().values() {
             if army.is_retreating() && (army.movement.is_none() || army.battle_id().is_some()) {
                 return Err(SaveError::InvalidMilitary);
             }
@@ -512,7 +524,7 @@ impl World {
 
     /// 伤害系数用所属国家的当前科技。团保存了点数时只覆盖点数。
     fn combatant_unit(&self, unit: &CombatantRef) -> UnitCombat {
-        let Some((country, kind, pips)) = self.armies().get(&unit.army_id).and_then(|army| {
+        let Some((country, kind, pips)) = self.army_rows().get(&unit.army_id).and_then(|army| {
             army.regiments.get(unit.index).map(|regiment| {
                 (
                     self.military_tag(army.id()).to_owned(),
@@ -567,7 +579,7 @@ impl World {
     }
 
     fn army_weighted_morale(&self, id: u32, max: u32) -> i64 {
-        let Some(army) = self.armies().get(&id) else {
+        let Some(army) = self.army_rows().get(&id) else {
             return 0;
         };
         let pairs: Vec<(u32, u32)> = army
@@ -588,16 +600,16 @@ impl World {
         &mut self,
         province: u32,
         date: GameDate,
-        arriver: u32,
-        entry_from: Option<u32>,
+        arrival: (u32, Option<u32>),
         defer: bool,
         sink: Option<&mut EventSink>,
+        stationed: Option<&ArmiesByProvince>,
     ) {
         if let Some(id) = self.battle_in_province(province).map(Battle::id) {
-            self.admit(id);
+            self.admit(id, stationed);
             return;
         }
-        self.try_start(province, date, (arriver, entry_from), defer, sink);
+        self.try_start(province, date, arrival, defer, sink, stationed);
     }
 
     /// 接战只建战斗并锁住军队。十倍覆灭要等当天军队都更新完，在初始化里做。
@@ -608,9 +620,10 @@ impl World {
         arrival: (u32, Option<u32>),
         defer: bool,
         sink: Option<&mut EventSink>,
+        stationed: Option<&ArmiesByProvince>,
     ) -> Option<u32> {
         let (arriver, entry_from) = arrival;
-        let (defenders, attackers) = self.arrival_pair(province, arriver)?;
+        let (defenders, attackers) = self.arrival_pair(province, arriver, stationed)?;
         let location = &self.provinces[&province];
         if defenders.is_empty() || attackers.is_empty() || self.military.next_battle_id == u32::MAX
         {
@@ -628,7 +641,7 @@ impl World {
         self.military.battles.insert(id, battle);
         self.lock_side(id, 0);
         self.lock_side(id, 1);
-        self.admit(id);
+        self.admit(id, stationed);
         if defer && let Some(battle) = self.military.battles.get_mut(&id) {
             // 当天结束战斗后新开的续战，下一日才初始化和结算。
             battle.last_resolved = Some(date);
@@ -642,22 +655,28 @@ impl World {
     }
 
     /// 新到的军队是进攻方。同省原驻、且与它交战的军队是防守方。
-    fn arrival_pair(&self, province: u32, arriver: u32) -> Option<(Vec<u32>, Vec<u32>)> {
-        let present = self.present_armies(province);
-        let mut attackers = vec![arriver];
+    fn arrival_pair(
+        &self,
+        province: u32,
+        arriver: u32,
+        stationed: Option<&ArmiesByProvince>,
+    ) -> Option<(Vec<u32>, Vec<u32>)> {
+        let present = self.present_armies(province, stationed);
         let mut defenders = Vec::new();
-        for &id in &present {
-            let candidate = id;
+        for candidate in present.clone() {
             if self.armies_hostile(arriver, candidate)
                 && defenders
                     .iter()
                     .all(|id| !self.armies_hostile(candidate, *id))
             {
-                defenders.push(id);
+                defenders.push(candidate);
             }
         }
-        for id in present.into_iter().filter(|id| *id != arriver) {
-            let candidate = id;
+        if defenders.is_empty() {
+            return None;
+        }
+        let mut attackers = vec![arriver];
+        for candidate in present.filter(|id| *id != arriver) {
             if self.same_battle_side(candidate, arriver)
                 && defenders
                     .iter()
@@ -666,11 +685,8 @@ impl World {
                     .iter()
                     .all(|id| !self.armies_hostile(candidate, *id))
             {
-                attackers.push(id);
+                attackers.push(candidate);
             }
-        }
-        if defenders.is_empty() || attackers.is_empty() {
-            return None;
         }
         if self.effective_fort_level(province) > 0 {
             let reverse = defenders
@@ -684,19 +700,29 @@ impl World {
     }
 
     /// 行军中的敌军也可以被卷入。撤退、已参战和没有兵力的军队除外。
-    fn present_armies(&self, province: u32) -> Vec<u32> {
-        self.military
-            .armies
-            .values()
-            .filter(|army| {
+    fn present_armies<'a>(
+        &'a self,
+        province: u32,
+        stationed: Option<&'a ArmiesByProvince>,
+    ) -> impl Iterator<Item = u32> + Clone {
+        stationed
+            .into_iter()
+            .flat_map(move |index| index.at(self, province))
+            .chain(
+                stationed
+                    .is_none()
+                    .then(|| self.army_rows().values())
+                    .into_iter()
+                    .flatten(),
+            )
+            .filter(move |army| {
                 army.province == province
                     && !army.is_retreating()
                     && !army.is_exiled()
                     && army.battle_id().is_none()
-                    && army.strength() > 0
+                    && army.regiments.iter().any(|regiment| regiment.strength > 0)
             })
             .map(|army| army.id())
-            .collect()
     }
 
     fn lock_side(&mut self, battle_id: u32, side: usize) {
@@ -725,30 +751,18 @@ impl World {
         side.joined_strength += joined;
     }
 
-    fn admit(&mut self, battle_id: u32) {
+    fn admit(&mut self, battle_id: u32, stationed: Option<&ArmiesByProvince>) {
         if !self.military.battles.contains_key(&battle_id) {
             return;
         }
         let province = self.military.battles[&battle_id].province();
-        let candidates: Vec<u32> = self
-            .military
-            .armies
-            .values()
-            .filter(|army| {
-                army.province == province
-                    && !army.is_retreating()
-                    && !army.is_exiled()
-                    && army.battle_id().is_none()
-                    && army.strength() > 0
-            })
-            .map(|army| army.id())
-            .collect();
+        let candidates: Vec<_> = self.present_armies(province, stationed).collect();
         for army_id in candidates {
-            let country = self.armies()[&army_id].country.clone();
+            let country = self.army_rows()[&army_id].country.clone();
             let Some(side) = self.reinforcement_side(battle_id, army_id) else {
                 continue;
             };
-            let joined = self.armies()[&army_id].strength();
+            let joined = self.army_rows()[&army_id].strength();
             {
                 let battle = self
                     .military
@@ -778,10 +792,10 @@ impl World {
             if allies.iter().all(|&id| !self.armies_hostile(army, id))
                 && enemies.iter().all(|&id| self.armies_hostile(army, id))
                 && (allies.iter().any(|&id| self.same_battle_side(army, id))
-                    || (self.armies()[&army].country != crate::REBEL_TAG
+                    || (self.army_rows()[&army].country != crate::REBEL_TAG
                         && allies
                             .iter()
-                            .all(|id| self.armies()[id].country != crate::REBEL_TAG)))
+                            .all(|id| self.army_rows()[id].country != crate::REBEL_TAG)))
             {
                 return Some(side);
             }
@@ -837,7 +851,7 @@ impl World {
         if !self.military.battles.contains_key(&battle_id) {
             return;
         }
-        self.admit(battle_id);
+        self.admit(battle_id, None);
         if self.military.battles[&battle_id].last_resolved == Some(date) {
             return;
         }
@@ -1413,7 +1427,7 @@ impl World {
             PhaseKind::Fire => attacker_unit.fire_damage,
             PhaseKind::Shock => attacker_unit.shock_damage,
         });
-        let tag = &self.armies()[&attacker.army_id].country;
+        let tag = &self.army_rows()[&attacker.army_id].country;
         let discipline = self.country_factor(tag, crate::ModifierKey::Discipline);
         let ability = self.country_factor(
             tag,
@@ -1424,7 +1438,7 @@ impl World {
             },
         );
         let defense = self.country_factor(
-            &self.armies()[&defender.army_id].country,
+            &self.army_rows()[&defender.army_id].country,
             crate::ModifierKey::Discipline,
         );
         let tactics = effective_tactics(
@@ -1769,7 +1783,14 @@ impl World {
             {
                 continue;
             }
-            self.engage(province, date, army_id, None, true, sink.as_deref_mut());
+            self.engage(
+                province,
+                date,
+                (army_id, None),
+                true,
+                sink.as_deref_mut(),
+                None,
+            );
         }
     }
 
@@ -1783,7 +1804,7 @@ impl World {
         let mut ok = true;
         let enemies = &battle.side(1 - side).participants;
         for army_id in battle.side_armies(side) {
-            if self.armies().contains_key(army_id)
+            if self.army_rows().contains_key(army_id)
                 && !self.begin_retreat(*army_id, date, report, enemies)
             {
                 ok = false;
@@ -1877,9 +1898,12 @@ impl World {
         let armies = self.military.battles[&battle_id].side_armies(side).to_vec();
         let side_strength: u64 = armies
             .iter()
-            .filter_map(|id| self.armies().get(id).map(crate::Army::strength))
+            .filter_map(|id| self.army_rows().get(id).map(crate::Army::strength))
             .sum();
-        let leaver_strength = self.armies().get(&leaver).map_or(0, crate::Army::strength);
+        let leaver_strength = self
+            .army_rows()
+            .get(&leaver)
+            .map_or(0, crate::Army::strength);
         let share = trunc_div(
             i64::try_from(leaver_strength).unwrap_or(i64::MAX),
             i64::try_from(side_strength).unwrap_or(0),
@@ -2100,7 +2124,7 @@ impl World {
         let province = self.military.battles[&battle_id].province();
         let listed = self.battle_armies(battle_id);
         for army_id in listed {
-            let keep = self.armies().get(&army_id).is_some_and(|army| {
+            let keep = self.army_rows().get(&army_id).is_some_and(|army| {
                 army.province == province
                     && army.battle_id() == Some(battle_id)
                     && !army.is_retreating()
@@ -2177,7 +2201,7 @@ impl World {
         self.military.battles[&battle_id]
             .side_armies(side)
             .iter()
-            .filter_map(|id| self.armies().get(id))
+            .filter_map(|id| self.army_rows().get(id))
             .map(crate::Army::strength)
             .sum()
     }
@@ -2196,7 +2220,7 @@ impl World {
     fn side_fightable(&self, battle_id: u32, side: usize) -> bool {
         let ids = self.military.battles[&battle_id].side_armies(side).to_vec();
         ids.iter().any(|id| {
-            let Some(rows) = self.armies().get(id).map(|army| {
+            let Some(rows) = self.army_rows().get(id).map(|army| {
                 let rows: Vec<(u32, u32)> = army
                     .regiments
                     .iter()
@@ -2217,7 +2241,7 @@ impl World {
         let mut total = 0_u64;
         let mut count = 0_u64;
         for army_id in ids {
-            let Some(rows) = self.armies().get(&army_id).map(|army| {
+            let Some(rows) = self.army_rows().get(&army_id).map(|army| {
                 let rows: Vec<(u32, u32)> = army
                     .regiments
                     .iter()
@@ -2246,7 +2270,7 @@ impl World {
             let mut countries = Vec::new();
             let mut losses_by_country = BTreeMap::new();
             for id in &army_ids {
-                if let Some(army) = self.armies().get(id) {
+                if let Some(army) = self.army_rows().get(id) {
                     if let Some(&lost) = battle.side(side).losses_by_army.get(id) {
                         *losses_by_country.entry(army.country.clone()).or_default() += lost;
                     }
@@ -2269,7 +2293,7 @@ impl World {
     fn battle_countries(&self, battle: &Battle) -> Vec<String> {
         (0..2)
             .flat_map(|side| battle.side_armies(side))
-            .filter_map(|id| self.armies().get(id).map(|army| army.country.as_str()))
+            .filter_map(|id| self.army_rows().get(id).map(|army| army.country.as_str()))
             .collect::<BTreeSet<_>>()
             .into_iter()
             .map(str::to_owned)
@@ -2338,7 +2362,7 @@ impl World {
     fn side_countries(&self, battle: &Battle, side: usize) -> String {
         let mut countries = Vec::new();
         for id in battle.side_armies(side) {
-            if let Some(country) = self.armies().get(id).map(|army| army.country.clone())
+            if let Some(country) = self.army_rows().get(id).map(|army| army.country.clone())
                 && !countries.contains(&country)
             {
                 countries.push(country);
@@ -2430,7 +2454,7 @@ impl World {
         let mut armies = self.military.battles[&battle_id].side_armies(side).to_vec();
         armies.sort_unstable();
         for army_id in armies {
-            let Some(rows) = self.armies().get(&army_id).map(|army| {
+            let Some(rows) = self.army_rows().get(&army_id).map(|army| {
                 let rows: Vec<_> = army
                     .regiments
                     .iter()
@@ -2504,7 +2528,7 @@ impl World {
         province: u32,
         unit: &CombatantRef,
     ) -> bool {
-        let Some((placed, regiment)) = self.armies().get(&unit.army_id).map(|army| {
+        let Some((placed, regiment)) = self.army_rows().get(&unit.army_id).map(|army| {
             let placed = army.province == province && army.battle_id() == Some(battle_id);
             let regiment = army
                 .regiments
@@ -2541,7 +2565,7 @@ impl World {
 
     fn regiment_snapshot(&self, unit: &CombatantRef) -> Option<RegimentView> {
         let regiment = self
-            .armies()
+            .army_rows()
             .get(&unit.army_id)?
             .regiments
             .get(unit.index)?;
@@ -2617,7 +2641,7 @@ impl World {
         let mut weighted = 0_i64;
         let mut count = 0_i64;
         for army_id in self.battle_armies(battle_id) {
-            let Some(regiments) = self.armies().get(&army_id).map(|army| {
+            let Some(regiments) = self.army_rows().get(&army_id).map(|army| {
                 army.regiments
                     .iter()
                     .filter(|regiment| regiment.strength > 0)

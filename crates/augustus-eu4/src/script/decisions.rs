@@ -14,6 +14,15 @@ pub(super) fn compile(c: &mut Compiler<'_>, root: &Field, out: &mut ScriptCatalo
             continue;
         }
         let id = &d.key;
+        if let Some(rgb) = d.get("color").and_then(|field| parse_rgb(&field.items)) {
+            out.decision_colors.insert(id.clone(), rgb);
+        } else {
+            // 同名声明整条覆盖，省略 color 会恢复默认条幅颜色。
+            out.decision_colors.remove(id);
+            if let Some(field) = d.get("color") {
+                c.invalid(field);
+            }
+        }
         out.decisions.insert(
             id.clone(),
             DecisionDef {
@@ -28,4 +37,9 @@ pub(super) fn compile(c: &mut Compiler<'_>, root: &Field, out: &mut ScriptCatalo
             },
         );
     }
+}
+
+fn parse_rgb(items: &[String]) -> Option<[u8; 3]> {
+    let [r, g, b] = items else { return None };
+    Some([r.parse().ok()?, g.parse().ok()?, b.parse().ok()?])
 }

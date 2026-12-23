@@ -25,6 +25,12 @@ mod institution_map;
 #[path = "political_map.rs"]
 pub(crate) mod political_map;
 
+#[path = "trade_map.rs"]
+mod trade_map;
+
+#[path = "trade_labels.rs"]
+mod trade_labels;
+
 #[derive(GodotClass)]
 #[class(init, base = RefCounted)]
 pub struct AugustusMapRenderer {
@@ -39,6 +45,8 @@ pub struct AugustusMapRenderer {
     province_border: Option<Gd<ImageTexture>>,
     exploration: Exploration,
     institutions: institution_map::InstitutionMap,
+    trade: trade_map::TradeMap,
+    trade_labels: trade_labels::TradeLabels,
     macro_overlay: Option<Gd<ImageTexture>>,
     macro_colors: Vec<[u8; 4]>,
 }
@@ -50,6 +58,8 @@ impl AugustusMapRenderer {
         let textures = session.bind().texture_snapshot();
         self.exploration.bind(session.bind().shared_geography());
         self.institutions = Default::default();
+        self.trade = Default::default();
+        self.trade_labels = Default::default();
         self.session = Some(session);
         self.map_texture = textures[0].clone();
         self.terrain_color = textures[1].clone();
@@ -161,6 +171,55 @@ impl AugustusMapRenderer {
             return self.institutions.hover(world, id);
         }
         VarDictionary::new()
+    }
+
+    #[func]
+    fn get_trade_map(&mut self, refresh_range: bool) -> VarDictionary {
+        let Some(session) = self.session.as_ref() else {
+            return VarDictionary::new();
+        };
+        let session = session.bind();
+        let Some((world, player)) = session.map_context() else {
+            return VarDictionary::new();
+        };
+        let Some(content) = session.map_content() else {
+            return VarDictionary::new();
+        };
+        self.trade
+            .snapshot(world, player.unwrap_or_default(), content, refresh_range)
+    }
+
+    /// 启动或收取本地图的贸易标签。排版尚未完成时返回空 Variant。
+    #[func]
+    fn poll_trade_labels(&mut self) -> Variant {
+        let Some(session) = self.session.as_ref() else {
+            return Array::<VarDictionary>::new().to_variant();
+        };
+        let session = session.bind();
+        let Some((world, _)) = session.map_context() else {
+            return Array::<VarDictionary>::new().to_variant();
+        };
+        self.trade_labels.poll(world)
+    }
+
+    /// 将字形框贴合贸易分区；返回 XY 平移与 Z 等比缩放。
+    #[func]
+    fn fit_trade_label(
+        &self,
+        points: PackedVector2Array,
+        pivot: Vector2,
+        normal: Vector2,
+        group: u32,
+    ) -> Vector3 {
+        let Some(session) = self.session.as_ref() else {
+            return Vector3::new(0., 0., 1.);
+        };
+        let session = session.bind();
+        let Some((world, _)) = session.map_context() else {
+            return Vector3::new(0., 0., 1.);
+        };
+        self.trade_labels
+            .fit(world.map(), points.as_slice(), pivot, normal, group)
     }
 
     #[func]

@@ -314,7 +314,7 @@ pub fn province_report(
 }
 
 pub fn army_report(world: &World, id: u32, date: GameDate) -> Result<Value, String> {
-    let army = world.armies().get(&id).ok_or("Unknown army")?;
+    let army = world.army_rows().get(&id).ok_or("Unknown army")?;
     Ok(army_value(world, army, date))
 }
 
@@ -323,7 +323,7 @@ pub fn armies_report(world: &World, tag: Option<&str>, date: GameDate) -> Result
         world.country(tag).ok_or("Unknown country")?;
     }
     let armies: Vec<_> = world
-        .armies()
+        .army_rows()
         .values()
         .filter(|army| tag.is_none_or(|tag| army.country == tag))
         .map(|army| army_value(world, army, date))

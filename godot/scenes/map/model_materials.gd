@@ -30,13 +30,14 @@ func for_surface(folder: String, record: Dictionary, layer_id: String, pdx_build
 	if not materials.has(key):
 		var mat := ShaderMaterial.new()
 		mat.shader = MODEL_FX.with_mesh(shader,effect)
+		var diffuse := _texture(folder,record.diff,layer_id)
 		if not effect.is_empty():
 			mat.set_shader_parameter("pdx_light_direction",programs.light_direction)
-			mat.set_shader_parameter("building_diffuse_map",_texture(folder,record.diff,layer_id))
+			mat.set_shader_parameter("building_diffuse_map",diffuse)
 		mat.set_meta("pdx_effect",effect)
 		mat.set_shader_parameter("pdx_building",pdx_building)
 		mat.set_shader_parameter("snow_surface",snow_surface)
-		mat.set_shader_parameter("building_diffuse_map" if pdx_building else "diffuse_map",_texture(folder,record.diff,layer_id))
+		mat.set_shader_parameter("building_diffuse_map" if pdx_building else "diffuse_map",diffuse)
 		if not normal_name.is_empty() and normal_name.to_lower() != "nonormal.dds" and record.has("ta"):
 			var n := _texture(folder,normal_name,layer_id)
 			mat.set_shader_parameter("has_detail_normal",n != null)

@@ -25,7 +25,6 @@ const REFORMS_STANDARD := "reform_container_nodlc"
 const REFORMS_MAINLINE := "reform_container_mainline"
 const REFORMS_LEFT := "reform_container_left_branch"
 const REFORMS_RIGHT := "reform_container_right_branch"
-const LISTS := [FREE_CITIES_LIST, MEMBERS_LIST, "hre_league", "hre_heretic_league"]
 const CLOSABLE_LISTS := [FREE_CITIES_LIST, MEMBERS_LIST]
 
 var _runtime: UiRuntime
@@ -137,14 +136,15 @@ func _mount_fallback() -> void:
 
 
 func _install_original() -> void:
-	for slot: String in ["join_league_button", "join_heretic_league_button", "hre_league",
-			"hre_heretic_league", "imperialdiet_label", "permanent_diet_location",
+	for slot: String in ["hre_bg_extended", "join_league_button", "join_heretic_league_button", "hre_league",
+			"hre_heretic_league", "permanent_diet_location", "hre_religion_icon",
 			"hre_war_peace_icon", "hre_status_icon", "hre_heretic_religion_icon",
-			"hre_religion_icon_2", "incident_label", "incident_options", "past_incidents_label",
+			"incident_label", "incident_options",
 			"previous_incidents_container"]:
 		_view.set_visible(slot, false)
 	_view.set_visible("no_incidents_label", true)
 	_view.set_visible("emepror_feature_window", false)
+	_set_text("hre_label", GameText.label("HRE_HRE"))
 	_bind_button("close_button", close_requested.emit)
 	_bind_button("vote_button", _open_vote)
 	_bind_button("dismantel_button", _dispatch_command.bind("dismantle_hre", {}, "HRE_DISMANTLE"))
@@ -311,14 +311,13 @@ func _present_authority(data: Dictionary) -> void:
 
 func _present_religion(data: Dictionary) -> void:
 	var tooltip := str(data.get("religion_tooltip", ""))
-	var icon := _view.get_control("hre_religion_icon") as TextureRect
+	var icon := _view.get_control("hre_religion_icon_2") as TextureRect
 	if icon != null:
-		icon.visible = true
 		var frame: Variant = data.get("dominant_religion_icon")
-		if frame != null and icon.has_meta("eu4_sprite_sheet"):
+		icon.visible = frame != null and icon.has_meta("eu4_sprite_sheet")
+		if icon.visible:
 			_view.set_control_frame(icon, int(frame))
 		GameSession.ui_tooltip_manager.set_text_tooltip(icon, tooltip)
-	_set_text("dominantfaith_label", str(data.get("dominant_religion_name", "")))
 	for slot: String in ["hre_official_religion_icon", "dominantfaith_label"]:
 		_set_tip(slot, tooltip)
 
@@ -378,7 +377,8 @@ func _present_reforms(data: Dictionary) -> void:
 	_set_visible("emepror_feature_window", emperor)
 	_set_visible("left_branch_label", emperor)
 	_set_visible("right_branch_label", emperor)
-	_set_visible("reforms_label", not emperor)
+	_set_visible("reforms_label", emperor)
+	_set_visible("imperialdiet_label", emperor)
 	if not emperor:
 		if _view.has_control(REFORMS_STANDARD):
 			_view.bind_grid(REFORMS_STANDARD, REFORM_ENTRY, reforms, "id", _bind_reform)
@@ -394,8 +394,7 @@ func _present_reforms(data: Dictionary) -> void:
 func _bind_reform(row: Control, item: Dictionary, _fresh: bool) -> void:
 	var box: Vector2 = row.get_meta("eu4_box", row.size)
 	var slot := _grid_slot(row)
-	row.custom_minimum_size = Vector2(maxf(box.x, slot.x) if box.x > 0.0 else row.size.x,
-		maxf(box.y, slot.y) if box.y > 0.0 else row.size.y)
+	row.custom_minimum_size = slot if slot.x > 0.0 and slot.y > 0.0 else box
 	var reform_id := str(item.get("id", ""))
 	row.set_meta("reform_id", reform_id)
 	var button := _view.get_control_in(row, "reform_button") as BaseButton
@@ -413,6 +412,7 @@ func _bind_reform(row: Control, item: Dictionary, _fresh: bool) -> void:
 		frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var checkbox := _view.get_control_in(row, "reform_checkbox") as BaseButton
 	if checkbox != null:
+		checkbox.visible = bool(item.get("enacted", false))
 		checkbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		checkbox.focus_mode = Control.FOCUS_NONE
 		if checkbox.has_meta("eu4_sprite_sheet"):
@@ -440,8 +440,8 @@ func _present_members(data: Dictionary) -> void:
 	if _members_grid != null and _view.has_control(MEMBERS_GRIDBOX):
 		_view.bind_grid(MEMBERS_GRIDBOX, MEMBER_ENTRY, members, "tag", _bind_member)
 		_fit_grid_row(_members_grid, _view.get_control(MEMBERS_GRIDBOX) as GridContainer)
-	_set_text("freecity_label", GameText.label("AUG_HRE_FREE_CITIES"))
-	_set_text("members_label", tr("AUG_HRE_MEMBER_STAT").replace("{num}", str(members.size())))
+	_set_text("freecity_label", str(data.get("free_cities_text", "")))
+	_set_text("members_label", str(data.get("members_text", "")))
 
 
 func _fit_grid_row(row: Control, grid: GridContainer) -> void:

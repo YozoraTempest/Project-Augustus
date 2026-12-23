@@ -402,10 +402,11 @@ impl World {
         call_allies: Vec<String>,
         expected: Option<DeclarationCost>,
         (date, humans): (GameDate, Option<&[&str]>),
-        mut sink: Option<&mut EventSink>,
+        sink: Option<&mut EventSink>,
     ) -> Result<(), CommandError> {
         let (slot, arrives_on) =
             self.declaration_diplomat(attacker, defender, date, expected.is_some())?;
+        self.check_diplomatic_action_script(attacker, defender, "declarewar", date, humans)?;
         let plan = self.plan_declaration(
             attacker,
             defender,
@@ -418,6 +419,27 @@ impl World {
         if expected.is_some_and(|expected| expected != cost) {
             return Err(WarActionError::DeclarationCostChanged.into());
         }
+        self.run_diplomatic_action_script(
+            [attacker, defender],
+            Some("declarewar"),
+            (date, humans),
+            sink,
+            |world, sink| {
+                world.commit_war_order([attacker, defender], plan, (slot, arrives_on), date, sink);
+                Ok(())
+            },
+        )
+    }
+
+    fn commit_war_order(
+        &mut self,
+        [attacker, defender]: [&str; 2],
+        plan: DeclarationPreview,
+        (slot, arrives_on): (usize, GameDate),
+        date: GameDate,
+        mut sink: Option<&mut EventSink>,
+    ) {
+        let cost = plan.cost;
         if cost.breaks_truce {
             self.war_state.truces.retain(|truce| {
                 let [left, right] = truce.countries();
@@ -449,7 +471,6 @@ impl World {
             .entry(attacker.to_owned())
             .or_default()
             .assign(slot, DiplomatTask::Returning { arrives_on });
-        Ok(())
     }
 
     fn declaration_diplomat(
@@ -500,6 +521,7 @@ impl World {
         humans: Option<&[&str]>,
     ) -> Result<DeclarationPreview, CommandError> {
         self.declaration_diplomat(attacker, defender, date, true)?;
+        self.check_diplomatic_action_script(attacker, defender, "declarewar", date, humans)?;
         Ok(self.plan_declaration(attacker, defender, cb, call_allies, (date, humans), true)?)
     }
 

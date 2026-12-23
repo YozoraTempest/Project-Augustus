@@ -12,4 +12,5 @@ enum Surface {
 	TERRAIN,
 	POLITICAL,
 	INSTITUTIONS,
+	TRADE,
 }

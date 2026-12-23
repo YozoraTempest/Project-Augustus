@@ -105,6 +105,14 @@ pub enum GeographicTarget {
     Scope(ScopeRef),
 }
 
+/// A regiment or ship category used by province-level presence triggers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProvinceUnit {
+    Land(crate::UnitKind),
+    Ship(crate::ShipKind),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum VariableOperand {
     Literal(i64),
@@ -217,6 +225,8 @@ pub enum Metric {
     ReformLevel,
     /// 信仰资源当前真值，单位为百万分之一（1.0 = 1_000_000）。
     FaithResource(FaithResourceKind),
+    /// 当前国家生效修正的脚本原单位值，按百万分之一表示。
+    GlobalModifierValue(ModifierKey),
 }
 
 /// `has_active_fervor` 的选择器：空集合、非空集合或具体焦点成员。
@@ -300,6 +310,8 @@ pub enum TriggerExpr {
     And(Vec<Self>),
     Or(Vec<Self>),
     Not(Box<Self>),
+    ScriptDescription(String, Box<Self>),
+    HiddenTrigger(Box<Self>),
     TriggerIf {
         limit: Box<Self>,
         body: Box<Self>,
@@ -420,6 +432,10 @@ pub enum TriggerExpr {
     Controls(ScopeRef),
     Capital(ScopeRef),
     AllianceWith(ScopeRef),
+    HasAggressiveExpansion(ScopeRef, Option<(CompareOp, i64)>),
+    MarriageWith(ScopeRef),
+    ProvinceUnitCount(ProvinceUnit, CompareOp, i64),
+    ProvinceUnitOwner(ProvinceUnit, ScopeRef),
     TruceWith(ScopeRef),
     IsNeighborOf(ScopeRef),
     ProvinceId(u32),
@@ -684,6 +700,8 @@ pub enum EffectStmt {
     },
     /// 省份静默调整原始自治值，不产生玩家手动路径的冷却、专制或叛乱惩罚。
     AddLocalAutonomyNoAuthorityEffect(i32),
+    ScriptDescription(String),
+    PreviewEffects(Vec<Self>),
 }
 
 pub(crate) fn unsupported_parliament_write(key: &str) -> bool {
@@ -1014,6 +1032,7 @@ impl EffectStmt {
             AddLocalAutonomyNoAuthorityEffect(_) => {
                 push(out, "add_local_autonomy_no_authority_effect")
             }
+            ScriptDescription(_) | PreviewEffects(_) => {}
         }
     }
 
@@ -1210,6 +1229,8 @@ impl TriggerExpr {
                 limit.references_faith_lexeme() || body.references_faith_lexeme()
             }
             Scope(_, inner)
+            | ScriptDescription(_, inner)
+            | HiddenTrigger(inner)
             | GeoScope { body: inner, .. }
             | CountOwned { body: inner, .. }
             | NumOfOwnedProvincesWith { body: inner, .. }
@@ -1260,6 +1281,8 @@ impl TriggerExpr {
                     || body.references_domestic_lexeme::<INCLUDE_PARLIAMENT>()
             }
             Scope(_, inner)
+            | ScriptDescription(_, inner)
+            | HiddenTrigger(inner)
             | GeoScope { body: inner, .. }
             | CountOwned { body: inner, .. }
             | NumOfOwnedProvincesWith { body: inner, .. }
@@ -1301,6 +1324,8 @@ impl TriggerExpr {
                 body.collect_policy_ids(out);
             }
             Scope(_, inner)
+            | ScriptDescription(_, inner)
+            | HiddenTrigger(inner)
             | GeoScope { body: inner, .. }
             | CountOwned { body: inner, .. }
             | NumOfOwnedProvincesWith { body: inner, .. }
@@ -1331,6 +1356,7 @@ impl TriggerExpr {
         use TriggerExpr::*;
         match self {
             Unsupported => out.push("unsupported_trigger".into()),
+            MarriageWith(_) => out.push("marriage_with".into()),
             And(terms) | Or(terms) => {
                 for term in terms {
                     term.unsupported_trigger_keys(out);
@@ -1342,6 +1368,8 @@ impl TriggerExpr {
                 body.unsupported_trigger_keys(out);
             }
             Scope(_, inner)
+            | ScriptDescription(_, inner)
+            | HiddenTrigger(inner)
             | GeoScope { body: inner, .. }
             | CountOwned { body: inner, .. }
             | NumOfOwnedProvincesWith { body: inner, .. }
@@ -1568,18 +1596,10 @@ impl CustomGuiDef {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TributaryConditions {
-    pub potential: TriggerExpr,
-    pub allow: TriggerExpr,
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TributaryRules {
     pub voluntary: bool,
     pub overlord: Option<TriggerExpr>,
-    pub offer: Option<TributaryConditions>,
-    pub ask: Option<TributaryConditions>,
     pub broke_free: Option<crate::OpinionModifier>,
     pub abandoned: Option<crate::OpinionModifier>,
     pub decline_trust: Option<i32>,
@@ -1602,13 +1622,20 @@ pub struct LandRules {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScriptCatalog {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub diplomatic_action_scripts: BTreeMap<String, super::DiplomaticActionScript>,
     #[serde(default)]
     pub tributary_rules: TributaryRules,
     #[serde(default)]
     pub four_year_events: Vec<(u64, String)>,
     pub enabled_dlcs: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub known_dlcs: BTreeSet<String>,
     pub modifiers: BTreeMap<String, ModifierDef>,
     pub decisions: BTreeMap<String, DecisionDef>,
+    /// 决议条幅的脚本 RGB（0–255）；缺省颜色按普通、重要决议区分。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub decision_colors: BTreeMap<String, [u8; 3]>,
     pub events: BTreeMap<String, EventDef>,
     pub custom_guis: BTreeMap<String, CustomGuiDef>,
     #[serde(default)]
@@ -1907,6 +1934,7 @@ pub fn static_trigger_value(trigger: &TriggerExpr) -> Option<bool> {
     match trigger {
         Always(value) => Some(*value),
         Not(inner) => static_trigger_value(inner).map(|value| !value),
+        ScriptDescription(_, inner) | HiddenTrigger(inner) => static_trigger_value(inner),
         And(terms) => {
             let mut value = Some(true);
             for term in terms {
@@ -2116,6 +2144,13 @@ impl<'a> ScriptAuditor<'a> {
                 None,
                 Some("unsupported_trigger".into()),
             ),
+            MarriageWith(_) => self.gap(
+                ScriptSupportCode::UnsupportedTrigger,
+                section,
+                path,
+                Some("marriage_with"),
+                Some("royal_marriage_state_unavailable".into()),
+            ),
             And(terms) | Or(terms) => {
                 for (index, term) in terms.iter().enumerate() {
                     self.check_trigger(term, section, &format!("{path}[{index}]"), depth + 1);
@@ -2128,6 +2163,9 @@ impl<'a> ScriptAuditor<'a> {
             }
             Scope(_, inner) => {
                 self.check_trigger(inner, section, &format!("{path}.scope"), depth + 1)
+            }
+            ScriptDescription(_, inner) | HiddenTrigger(inner) => {
+                self.check_trigger(inner, section, &format!("{path}.tooltip"), depth + 1)
             }
             GeoScope { body, .. } => {
                 self.check_trigger(body, section, &format!("{path}.area"), depth + 1)

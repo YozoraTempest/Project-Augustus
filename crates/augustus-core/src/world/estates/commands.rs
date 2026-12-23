@@ -2,6 +2,7 @@
 use super::*;
 use crate::{
     Command, CommandError,
+    compute::{BatchSize, per_owner},
     script::{ScriptError, TriggerExpr},
 };
 use EstateError as E;
@@ -13,6 +14,7 @@ impl World {
         date: GameDate,
         humans: Option<&[&str]>,
         mut sink: Option<&mut EventSink>,
+        mut ledger: Option<&mut crate::world::TradeLedger>,
     ) -> Result<(), CommandError> {
         let rules = self.estate_rules.clone();
         let grant = matches!(cmd, Command::GrantEstatePrivilege { .. });
@@ -174,26 +176,34 @@ impl World {
                 let until = date
                     .checked_add_months(def.cooldown_months.into())
                     .ok_or(ScriptError::InvalidDate)?;
-                if interaction_id == "seize_land" {
-                    if state.crown_land_milli >= FULL || self.wars_of(tag).next().is_some() {
-                        return Err(E::InteractionNotAllowed.into());
-                    }
-                    self.seize_land(tag, date);
-                } else {
-                    self.country_effects(
-                        tag,
-                        &def.effect,
-                        date,
-                        humans,
-                        sink.as_deref_mut(),
-                        |_| {},
-                    )?;
+                let seize = interaction_id == "seize_land";
+                if seize && (state.crown_land_milli >= FULL || self.wars_of(tag).next().is_some()) {
+                    return Err(E::InteractionNotAllowed.into());
                 }
-                let s = self.estates.countries.get_mut(tag).unwrap();
-                s.interaction_cooldowns
-                    .insert(interaction_id.clone(), until);
-                let crown_land_milli = s.crown_land_milli;
-                self.change_log.country(D::ESTATES | D::MODIFIERS, tag);
+                let effects = if seize {
+                    &[][..]
+                } else {
+                    def.effect.as_slice()
+                };
+                self.apply_estate_change(tag, effects, ledger.as_deref_mut(), |world| {
+                    if seize {
+                        world.seize_land(tag, date);
+                    } else {
+                        world.country_effects(
+                            tag,
+                            effects,
+                            date,
+                            humans,
+                            sink.as_deref_mut(),
+                            |_| {},
+                        )?;
+                    }
+                    let s = world.estates.countries.get_mut(tag).unwrap();
+                    s.interaction_cooldowns
+                        .insert(interaction_id.clone(), until);
+                    Ok(())
+                })?;
+                let crown_land_milli = self.estates.countries[tag].crown_land_milli;
                 emit(sink.as_deref_mut(), date, || {
                     EventKind::CrownLandInteractionUsed {
                         country: country.clone(),
@@ -202,7 +212,7 @@ impl World {
                     }
                 });
                 if diet {
-                    self.offer_agendas(tag, date, humans, sink);
+                    self.offer_agendas(tag, date, humans, sink, ledger);
                 }
             }
             Command::SelectEstateAgenda {
@@ -243,12 +253,20 @@ impl World {
                 };
                 let mut effects = d.pre_effect.clone();
                 effects.extend_from_slice(&d.immediate_effect);
-                self.country_effects(&country, &effects, date, humans, sink.as_deref_mut(), |w| {
-                    let s = w.estates.countries.get_mut(&country).unwrap();
-                    s.pending_diet_offers.clear();
-                    s.active_agenda = Some(active);
+                self.apply_estate_change(&country, &effects, ledger, |world| {
+                    world.country_effects(
+                        &country,
+                        &effects,
+                        date,
+                        humans,
+                        sink.as_deref_mut(),
+                        |w| {
+                            let s = w.estates.countries.get_mut(&country).unwrap();
+                            s.pending_diet_offers.clear();
+                            s.active_agenda = Some(active);
+                        },
+                    )
                 })?;
-                self.change_log.country(D::ESTATES | D::MODIFIERS, &country);
                 emit(sink, date, || EventKind::EstateAgendaStarted {
                     country,
                     estate_id,
@@ -260,60 +278,112 @@ impl World {
         Ok(())
     }
 
+    /// 批量执行王领和议程操作时，把复核信仰、政策等产生的跨国写入一并交给贸易账本。
+    /// 操作失败时脚本已回滚，恢复此前的日结记录并返回原错误。
+    fn apply_estate_change(
+        &mut self,
+        tag: &str,
+        effects: &[crate::script::EffectStmt],
+        ledger: Option<&mut crate::world::TradeLedger>,
+        apply: impl FnOnce(&mut World) -> Result<(), ScriptError>,
+    ) -> Result<(), ScriptError> {
+        let tracked = ledger.map(|ledger| (ledger, self.take_change_log()));
+        let result = apply(self);
+        if result.is_ok() {
+            self.change_log.country(D::ESTATES | D::MODIFIERS, tag);
+        }
+        if let Some((ledger, earlier)) = tracked {
+            if result.is_ok() {
+                ledger.transaction_committed(self, earlier.revision, tag, effects);
+            }
+            self.commit_change_log(earlier);
+        }
+        result
+    }
+
     fn offer_agendas(
         &mut self,
         tag: &str,
         date: GameDate,
         humans: Option<&[&str]>,
         sink: Option<&mut EventSink>,
+        ledger: Option<&mut crate::world::TradeLedger>,
     ) {
-        let eval = Evaluator::new(self, date, humans);
+        let prices = ledger.as_deref();
+        let discovery = std::cell::OnceCell::new();
+        let rank = std::sync::OnceLock::new();
+        let mut eval = Evaluator::new(self, date, humans);
+        eval.discovery = Some(&discovery);
+        eval.trade_rank = Some(&rank);
         let scope = ScopeContext::country(tag);
         let auto =
             eval.is_ai(tag) || eval.eval_bool(&scope, &TriggerExpr::HasEstateAgendaAutoCompletion);
-        let mut groups = eval.with_cached_income(|eval| {
-            let mut groups = Vec::new();
-            for id in self.estates.countries[tag].slots.keys() {
-                let Some(d) = self.estate_rules.definitions.iter().find(|d| d.id == *id) else {
-                    continue;
-                };
-                let mut choices = Vec::new();
-                for a in d
-                    .agendas
-                    .iter()
-                    .filter_map(|id| self.estate_rules.agendas.get(id))
-                {
-                    if eval.eval_bool(&scope, &a.can_select) {
-                        let weight = eval.eval_weight_milli(&scope, &a.selection_weight);
-                        if weight > 0 {
-                            choices.push((
-                                weight,
-                                DietAgendaOffer {
-                                    estate_id: id.clone(),
-                                    agenda_id: a.id.clone(),
-                                    target_province: None,
-                                },
-                            ));
-                        }
-                    }
-                }
-                if !choices.is_empty() {
-                    groups.push(choices)
-                }
-            }
-            groups
-        });
+        let rules = &self.estate_rules;
+        let definitions: Vec<_> = self.estates.countries[tag]
+            .slots
+            .keys()
+            .filter_map(|id| rules.definitions.iter().find(|d| d.id == *id))
+            .filter(|d| !d.agendas.is_empty())
+            .collect();
+        let assess = |d: &EstateDef, eval: Evaluator<'_>| {
+            d.agendas
+                .iter()
+                .filter_map(|id| rules.agendas.get(id))
+                .filter(|a| {
+                    a.selection_weight.base_milli > 0 && eval.eval_bool(&scope, &a.can_select)
+                })
+                .filter_map(|a| {
+                    let weight = eval.eval_weight_milli(&scope, &a.selection_weight);
+                    (weight > 0).then_some((weight, &a.id))
+                })
+                .collect::<Vec<_>>()
+        };
+        // 议程条件只读同一世界。分组和组内候选按原顺序返回，抽签留在提交线程。
+        let choices = if definitions.len() > 1
+            && definitions.iter().map(|d| d.agendas.len()).sum::<usize>() >= 96
+        {
+            let world = &*self;
+            per_owner(
+                &definitions,
+                2,
+                BatchSize::Ordinary,
+                |d| d.agendas.len(),
+                |d| {
+                    let discovery = std::cell::OnceCell::new();
+                    let mut eval = Evaluator::new(world, date, humans);
+                    eval.discovery = Some(&discovery);
+                    eval.trade_rank = Some(&rank);
+                    eval.with_trade_ledger(prices, |eval| assess(d, eval))
+                },
+            )
+        } else {
+            eval.with_trade_ledger(prices, |eval| {
+                definitions.iter().map(|d| assess(d, eval)).collect()
+            })
+        };
+        let mut groups: Vec<_> = definitions
+            .into_iter()
+            .zip(choices)
+            .filter_map(|(d, choices)| (!choices.is_empty()).then_some((&d.id, choices)))
+            .collect();
         let mut selected = Vec::new();
         while !groups.is_empty() && selected.len() < 3 {
             let index = self.estates.rng.next_bounded(groups.len() as u64) as usize;
-            let choices = groups.remove(index);
+            let (estate_id, choices) = groups.remove(index);
             let mut roll = self
                 .estates
                 .rng
                 .next_bounded(choices.iter().map(|(w, _)| w).sum());
-            for (weight, offer) in choices {
+            for (weight, agenda_id) in choices {
                 if roll < weight {
-                    selected.push((weight, offer));
+                    selected.push((
+                        weight,
+                        DietAgendaOffer {
+                            estate_id: estate_id.clone(),
+                            agenda_id: agenda_id.clone(),
+                            target_province: None,
+                        },
+                    ));
                     break;
                 }
                 roll -= weight;
@@ -335,6 +405,7 @@ impl World {
                 date,
                 humans,
                 sink,
+                ledger,
             );
         }
     }

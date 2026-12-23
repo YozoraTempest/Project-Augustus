@@ -193,7 +193,7 @@ fn annexation_pause_reason(world: &World, overlord: &str, subject: &str) -> &'st
     if world.wars_of(overlord).next().is_some() || world.wars_of(subject).next().is_some() {
         return "war";
     }
-    if world.armies().values().any(|army| {
+    if world.army_rows().values().any(|army| {
         (army.country == overlord || army.country == subject) && army.battle_id().is_some()
     }) {
         return "battle";
@@ -473,16 +473,13 @@ pub(super) fn topbar(
     crate::info::signed_money(&mut summary, "monthly_balance", budget.balance());
     summary.set("balance_negative", budget.balance() < Money::ZERO);
     summary.set("loans_count", country.finances.loans().len() as i64);
-    if let Some(total) = world.merchant_capacity(tag).filter(|&total| total > 0) {
-        summary.set(
-            "merchants",
-            format!(
-                "{}/{}",
-                total.saturating_sub(country.merchants.len()),
-                total
-            )
-            .as_str(),
-        );
+    if let Some(total) = world.merchant_capacity(tag) {
+        let available = total.saturating_sub(country.merchants.len());
+        summary.set("merchants_available", available as i64);
+        summary.set("merchants_total", total as i64);
+        if total > 0 {
+            summary.set("merchants", format!("{available}/{total}").as_str());
+        }
     }
     let pool = world.diplomacy().diplomat_pool(tag);
     let available = pool

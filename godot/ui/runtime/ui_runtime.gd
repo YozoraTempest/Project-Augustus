@@ -15,6 +15,8 @@ const DISPLAY_HOST := preload("res://ui/runtime/ui_display_host.gd")
 var source_file := ""
 var positions: Dictionary = {}
 var responsive := false
+## 首次复制时把这些只读行原型编成场景，缓存随文档释放。
+var repeated_templates := PackedStringArray()
 var focus: Control
 var view: UiView
 var font_cache := ASSETS_SCRIPT.new()
@@ -216,6 +218,27 @@ static func is_window_shown(target: Control) -> bool:
 func find_named(eu4_name: String, within: Control = null) -> Control:
 	return _search(within if within != null else (focus if focus != null else self), eu4_name)
 
+## containerWindowType 可用内嵌 background 声明底板，默认尺寸取自精灵。
+func mount_declared_background(panel: Control) -> void:
+	var spec: Dictionary = panel.get_meta("ui_declared_layout", {})
+	for field: Dictionary in spec.get("extensions", []):
+		if str(field.key).to_lower() != "background" or field.value.type != "object":
+			continue
+		var fields: Array = field.value.value
+		var sprite := UiBuilder._extension_text(fields, "quadtexturesprite")
+		if sprite.is_empty():
+			return
+		var background := _builder.build_node(UiSpec.icon(UiBuilder._extension_text(fields, "name"), {
+			"sprite": sprite, "extensions": fields, "mode": {
+				"kind": "absolute", "anchor": UiBuilder._extension_text(fields, "orientation"),
+				"position": UiBuilder._extension_object(fields, "position"), "show_position": null,
+				"hide_position": null, "size": UiBuilder._extension_object(fields, "size"),
+				"max_size": {}, "fullscreen": false,
+			},
+		}), panel)
+		panel.move_child(background, 0)
+		return
+
 func fit_window(view_size: Vector2, factor: float, resolution := Vector2.ZERO) -> void:
 	if view_size.x <= 0.0 or view_size.y <= 0.0 or factor <= 0.0:
 		return
@@ -264,6 +287,8 @@ func top_level_template(template_name: String) -> Control:
 			_template_host.hide()
 			add_child(_template_host, false, Node.INTERNAL_MODE_BACK)
 		var template := _builder.build_node(_template_specs[template_name], _template_host)
+		if template != null and template_name in repeated_templates:
+			template.set_meta("ui_pack_on_clone", true)
 		_template_nodes[template_name] = template
 		return template
 	# M1 also registers hand-built top-level templates for its fallback views.
@@ -287,8 +312,34 @@ func instance_template(template_name: String, parent: Node) -> Control:
 	instance.show()
 	return instance
 
+## 只打包声明生成的普通控件；自带脚本或场景归属的子树沿用原复制方式。
+static func _pack_template(template: Control) -> void:
+	template.remove_meta("ui_pack_on_clone")
+	if template.get_script() != null:
+		return
+	var nodes := template.get_children()
+	var index := 0
+	while index < nodes.size():
+		var node := nodes[index]
+		if node.owner != null or node.get_script() != null:
+			return
+		nodes.append_array(node.get_children())
+		index += 1
+	# PackedScene 只收录归属于根节点的子控件。
+	for node in nodes:
+		node.owner = template
+	var scene := PackedScene.new()
+	var result := scene.pack(template)
+	for node in nodes:
+		node.owner = null
+	if result == OK:
+		template.set_meta("ui_row_scene", scene)
+
 static func clone_template(template: Control, cache: UiFontCache) -> Control:
-	var instance := template.duplicate(0) as Control
+	if template.has_meta("ui_pack_on_clone"):
+		_pack_template(template)
+	var scene := template.get_meta("ui_row_scene") as PackedScene if template.has_meta("ui_row_scene") else null
+	var instance := (scene.instantiate() if scene != null else template.duplicate(0)) as Control
 	instance.set_meta("ui_cloned_template", true)
 	UiRichText.restore_subtree(instance, cache)
 	return instance
@@ -303,7 +354,8 @@ func attach_list_row(row: Control, host: Container, authored := false) -> void:
 		var mode: Dictionary = source.layout.mode
 		var origin: Variant = mode.show_position if mode.show_position is Dictionary else mode.position
 		var origo := UiBuilder._extension_text(source.extensions, "origo").to_upper()
-		if not marker.is_empty() or row.has_meta("ui_layout_source") or source.get("parked_root", false) \
+		if float(host.get_meta("ui_list_cell_extent", 0.0)) > 0.0 \
+				or not marker.is_empty() or row.has_meta("ui_layout_source") or source.get("parked_root", false) \
 				or _builder._baseline_reference(str(mode.anchor).to_upper(), Vector2.ONE) != Vector2.ZERO \
 				or _builder._baseline_reference(origo, Vector2.ONE) != Vector2.ZERO \
 				or not is_zero_approx(UiBuilder._axis(origin, "x")) or not is_zero_approx(UiBuilder._axis(origin, "y")):
@@ -555,6 +607,10 @@ func _fit_placement_wrapper(id: int) -> void:
 		var extent := Vector2(_wrapper_extent(start.x, instance.size.x, anchor.x),
 			_wrapper_extent(start.y, instance.size.y, anchor.y))
 		extent = extent.max(instance.custom_minimum_size)
+		var items := wrapper.get_parent() as BoxContainer
+		if items != null and items.has_meta("ui_list_cell_extent"):
+			# 列表单元格决定主轴步距；模板的声明尺寸与点击区域保留。
+			extent[Vector2.AXIS_Y if items.vertical else Vector2.AXIS_X] = float(items.get_meta("ui_list_cell_extent"))
 		if placement.has("clip_cross_axis"):
 			extent[placement.clip_cross_axis] = 0.0
 		wrapper.custom_minimum_size = extent

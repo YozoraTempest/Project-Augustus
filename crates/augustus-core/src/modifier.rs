@@ -72,6 +72,10 @@ pub enum ModifierKey {
     NavalForcelimitFlat,
     GlobalTradePower,
     TradeSteering,
+    TradeRange,
+    TradeRangeFromTechnology,
+    PrivateerEfficiency,
+    EmbargoEfficiency,
     ProvinceTradePowerValue,
     ProvinceTradePowerModifier,
     TechnologyCost,
@@ -131,6 +135,7 @@ pub enum ModifierKey {
     FreeMilPolicy,
     LocalSailorsModifier,
     NumOfParliamentIssues,
+    StabilityCostToDeclareWar,
 }
 impl ModifierKey {
     pub(crate) fn is_political_rate(self) -> bool {
@@ -173,6 +178,7 @@ impl ModifierKey {
                 | EmbracementCost
                 | IdeaCost
                 | StabilityCostModifier
+                | StabilityCostToDeclareWar
                 | WarExhaustion
                 | PrestigeDecay
                 | AeImpact

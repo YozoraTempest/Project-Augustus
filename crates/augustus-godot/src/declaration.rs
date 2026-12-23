@@ -107,7 +107,7 @@ pub(crate) fn preview(
         let mut cavalry = 0;
         let mut artillery = 0;
         for regiment in state
-            .armies()
+            .army_rows()
             .values()
             .filter(|army| participants.contains_key(&army.country))
             .flat_map(|army| &army.regiments)
@@ -203,7 +203,7 @@ pub(crate) fn remote_mandate(
     );
     let mut rows = Array::<VarDictionary>::new();
     let state = world.state();
-    for tag in state.countries().keys() {
+    for tag in state.country_tags() {
         let included = allies.contains(tag);
         if included || (tag != target && state.diplomacy().allied(player, tag)) {
             rows.push(

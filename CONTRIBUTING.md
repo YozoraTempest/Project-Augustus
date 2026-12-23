@@ -38,7 +38,6 @@
 
 核心规范文档：
 
-- [AI 协作与开发最高准则（AGENTS.md）](AGENTS.md)：协作与开发底线、测试硬约束与按任务文档路由。
 - [测试规范（docs/测试规范.md）](docs/测试规范.md)：五层测试体系、准入矩阵、命名规范与防无效测试反模式。
 - [架构规范（docs/ARCHITECTURE.md）](docs/ARCHITECTURE.md)：分层边界、单轨 UI/FX/本地化架构、10 条核心铁律与 13 类自动门禁索引。
 - [开发路线图（docs/ROADMAP.md）](docs/ROADMAP.md)：演进与当前已合入能力总览。

@@ -72,12 +72,15 @@ func _mount_original(source: Dictionary) -> bool:
 	var objectives_list := view.get_control(OBJECTIVES) as ScrollContainer
 	var abilities_list := view.get_control(ABILITIES) as ScrollContainer
 	var close_button := view.get_control("close_button") as Control
-	if objectives_list != null:
-		objectives_list.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
 	if abilities_list != null:
 		abilities_list.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
+	if abilities_list is UiBuilder.STOCK_LIST:
+		abilities_list.clip_to_row_height()
+	if objectives_list != null:
+		var items := objectives_list.get_node("Items") as VBoxContainer
+		items.sort_children.connect(func() -> void: UiBuilder.STOCK_LIST.fit_row_extent(items))
 	if objectives_list is UiBuilder.STOCK_LIST and close_button != null:
-		objectives_list.clip_above(close_button)
+		objectives_list.clip_above(close_button, background)
 	for age: String in AGE_WINDOWS:
 		if view.has_control(age):
 			view.set_visible(age, false)
@@ -150,8 +153,19 @@ func handle_key(event: InputEvent) -> bool:
 
 
 func layout(extent: Vector2, factor: float) -> void:
-	if _original and _runtime != null:
-		_runtime.fit_window(extent, factor)
+	if not _original or _window == null:
+		return
+	_runtime.set_layout_resolution(extent)
+	var background := _view.get_control("background")
+	var anchor := extent * Vector2(_window.anchor_left, _window.anchor_top)
+	var art := Rect2(Vector2(_window.offset_left, _window.offset_top) + background.position, background.size)
+	# 底板和外置滚动条要留在屏幕内，分辨率条件仍按实际窗口尺寸选择。
+	for axis in [Vector2.AXIS_X, Vector2.AXIS_Y]:
+		if art.position[axis] < 0.0:
+			factor = minf(factor, anchor[axis] / -art.position[axis])
+		if art.end[axis] > 0.0:
+			factor = minf(factor, (extent[axis] - anchor[axis]) / art.end[axis])
+	_runtime.fit_window(extent, factor)
 
 
 func _matches(change: Dictionary) -> bool:
@@ -210,8 +224,10 @@ func _present_original(data: Dictionary) -> void:
 	for objective: Variant in _list(data.get("objectives")):
 		if objective is Dictionary and objective.get("allowed", true):
 			objectives.append(objective)
-	if _view.has_control(OBJECTIVES):
+	var list := _view.get_control(OBJECTIVES) as ScrollContainer
+	if list != null:
 		_view.bind_keyed_list(OBJECTIVES, OBJECTIVE_ENTRY, objectives, "id", _bind_objective)
+		UiBuilder.STOCK_LIST.fit_row_extent(list.get_node("Items"))
 	if _view.has_control(ABILITIES):
 		_view.bind_keyed_list(ABILITIES, ABILITY_ENTRY, _list(data.get("abilities")), "id", _bind_ability)
 

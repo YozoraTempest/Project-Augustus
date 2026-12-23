@@ -26,27 +26,27 @@ const FALLBACK_ACTIONS := [
 
 class PieChart extends Control:
 	var slices: Array = []
+	var disk := Rect2(Vector2.ZERO, Vector2.ONE)
 
 	func set_slices(values: Array) -> void:
+		if slices == values:
+			return
 		slices = values
 		queue_redraw()
 
 	func _draw() -> void:
 		if slices.is_empty():
 			return
-		var extent := size
-		var radius := minf(extent.x, extent.y) * 0.5 - 4.0
-		if radius <= 1.0:
+		var radii := disk.size * size * 0.5
+		if radii.x <= 0.0 or radii.y <= 0.0:
 			return
-		var center := extent * 0.5
-		draw_circle(center, radius, Color(0.11, 0.09, 0.07, 1.0))
+		var center := disk.position * size + radii
 		var total := 0.0
 		for item: Dictionary in slices:
 			total += maxf(float(item.get("share", 0.0)), 0.0)
 		if total <= 0.0:
 			return
 		var angle := -PI * 0.5
-		var ring := Color(0.14, 0.10, 0.07, 0.9)
 		for item: Dictionary in slices:
 			var share := maxf(float(item.get("share", 0.0)), 0.0)
 			if share <= 0.0:
@@ -56,10 +56,9 @@ class PieChart extends Control:
 			var points := PackedVector2Array([center])
 			for step in steps:
 				var current := angle + sweep * float(step) / float(steps - 1)
-				points.append(center + Vector2(cos(current), sin(current)) * radius)
+				points.append(center + Vector2(cos(current), sin(current)) * radii)
 			draw_colored_polygon(points, item.get("color", Color(0.35, 0.35, 0.35)))
 			angle += sweep
-		draw_arc(center, radius, 0.0, TAU, 72, ring, 2.0, true)
 
 
 var _runtime: UiRuntime
@@ -98,8 +97,8 @@ func setup(directory: String, origin: Vector2 = Vector2.ZERO) -> void:
 	_view = _runtime.view
 	if _original:
 		_install_original()
-		_fit_art()
-		get_viewport().size_changed.connect(_fit_art)
+		_fit_art(_runtime.layout_resolution)
+		_runtime.layout_resolution_changed.connect(_fit_art)
 	else:
 		_install_fallback()
 	_build_modal()
@@ -124,7 +123,6 @@ func _mount_original(source: Dictionary, origin: Vector2) -> bool:
 	var document: Dictionary = source.duplicate()
 	document.roots = markers.values() + [window]
 	GameSession.ui_font_cache.use_directory(_directory)
-	document.templates = _estate_templates(source.templates)
 	document.coordinate_space = "baseline_1080"
 	_runtime.open_spec(document, GameSession.ui_font_cache)
 	_runtime.show_window(ROOT)
@@ -138,29 +136,15 @@ func _mount_original(source: Dictionary, origin: Vector2) -> bool:
 	var list := view.get_control("estates_listbox") as ScrollContainer
 	if list != null:
 		list.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+		var items := list.get_node("Items") as VBoxContainer
+		items.sort_children.connect(func() -> void: UiBuilder.STOCK_LIST.fit_row_extent(items))
+		var proxy := _runtime.top_level_template("estate_gridbox_proxy")
+		var grid := view.get_control_in(proxy, "estate_items_gridbox") as GridContainer
+		if grid != null:
+			var slot: Vector2 = grid.get_meta("ui_grid_slot_size", Vector2.ZERO)
+			if slot.y > 0.0:
+				items.set_meta("ui_list_cell_extent", slot.y)
 	return true
-
-
-func _estate_templates(source: Dictionary) -> Dictionary:
-	# 原版卡片占用高度由背景图实际底边决定；把行模板外框收到背景底边，避免列表步距多留约 60px 空隙。
-	var templates: Dictionary = source.duplicate(true)
-	var item: Dictionary = templates.get(ESTATE_ITEM, {})
-	var entry := Layout.child(item, "estate_entry")
-	if item.is_empty() or entry.is_empty():
-		return templates
-	var sprite := str(entry.get("style", {}).get("sprite", ""))
-	var texture := GameSession.ui_font_cache.texture_for(sprite) if not sprite.is_empty() else null
-	if texture == null:
-		return templates
-	var scale_value := float(entry.get("style", {}).get("scale", 1.0)) if entry.get("style", {}).get("scale") != null else 1.0
-	var art_bottom := Layout.shown(entry).y + float(texture.get_height()) * maxf(scale_value, 0.0)
-	var mode: Dictionary = item.get("layout", {}).get("mode", {})
-	var declared: Variant = mode.get("size")
-	if not declared is Dictionary or art_bottom <= 0.0:
-		return templates
-	declared["y"] = art_bottom
-	mode["size"] = declared
-	return templates
 
 
 func _install_original() -> void:
@@ -173,22 +157,26 @@ func _install_original() -> void:
 		_pie = PieChart.new()
 		_pie.name = "EstatePieSlices"
 		_pie.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		var bounds := _opaque_bounds(pie_slot.texture, pie_slot.size)
+		# 半透明阴影不能当饼面；扇形画在原版圆面的高光与边框下方。
+		_pie.disk = _opaque_bounds(pie_slot.texture, Vector2.ONE, 0.5)
+		_pie.show_behind_parent = true
 		pie_slot.add_child(_pie)
-		_pie.position = bounds.position
-		_pie.size = bounds.size
-		_pie.queue_redraw()
+		_pie.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		_pie.resized.connect(_pie.queue_redraw)
 	elif pie_control != null:
 		_pie = PieChart.new()
 		_pie.name = "EstatePieSlices"
 		_pie.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		var info: Dictionary = GameSession.assets.resolve_eu4_sprite("GFX_ledger_piechart_default")
-		var extent := float(info.get("size", 0.0))
+		var sprite := str(pie_control.get_meta("eu4_sprite", ""))
+		var info: Dictionary = GameSession.assets.resolve_eu4_sprite(sprite)
 		pie_control.add_child(_pie)
-		if extent > 0.0:
-			_pie.size = Vector2(extent, extent)
+		var radius: Variant = info.get("size")
+		if radius is float and radius > 0.0:
+			_pie.size = Vector2.ONE * float(radius) * 2.0
+			_pie.position = Vector2(-float(radius), 0.0)
 		else:
 			_pie.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		_pie.resized.connect(_pie.queue_redraw)
 		pie_control.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_view.bind_button("agenda_state", _on_agenda_pressed)
 
@@ -225,10 +213,9 @@ func _enable_autowrap(control: Control) -> void:
 		label.clip_text = true
 
 
-func _fit_art() -> void:
+func _fit_art(resolution: Vector2) -> void:
 	if not _original:
 		return
-	var resolution := get_viewport_rect().size
 	var background := _view.get_control("background") as TextureRect
 	if background == null:
 		return
@@ -254,7 +241,8 @@ func _fit_art() -> void:
 				extension = UiBuilder.marker_position(marker, resolution).y
 				break
 		var list_box: Vector2 = list.get_meta("eu4_box", list.size)
-		list.size = Vector2(list_box.x, list_box.y + extension)
+		var overhang: Vector2 = list.get_meta("ui_scroll_cross_overhang", Vector2.ZERO)
+		list.size = Vector2(list_box.x, list_box.y + extension) - overhang
 	size = (_runtime.focus.position + background.get_rect().end).max(background.size)
 
 
@@ -324,8 +312,10 @@ func _present_original(data: Dictionary) -> void:
 	_present_crown_land(data)
 	_present_interactions(data)
 	_present_agenda(data)
-	if _view.has_control("estates_listbox"):
+	var list := _view.get_control("estates_listbox") as ScrollContainer
+	if list != null:
 		_view.bind_keyed_list("estates_listbox", ESTATE_ITEM, _list(data.get("estates")), "estate_id", _bind_estate)
+		UiBuilder.STOCK_LIST.fit_row_extent(list.get_node("Items"))
 
 
 func _present_crown_land(data: Dictionary) -> void:
@@ -388,6 +378,9 @@ func _present_crown_land(data: Dictionary) -> void:
 			if shown:
 				_view.set_control_text(desc, str(display[slot].get("short_text", "")))
 				GameSession.ui_tooltip_manager.set_text_tooltip(desc, str(display[slot].get("text", "")))
+			elif slot == 0 and display.is_empty():
+				desc.show()
+				_view.set_control_text(desc, _loc("CROWN_LAND_NO_EFFECT"))
 	if _view.has_control("crown_land_modifier_icon_1"):
 		var crown_tip := str(data.get("crown_land_tooltip", ""))
 		for slot in 4:
@@ -513,7 +506,9 @@ func _bind_interaction(row: Control, item: Dictionary) -> void:
 	var button := _view.get_control_in(row, "interaction_button") as BaseButton
 	if button == null:
 		return
-	_apply_button_art(button, str(item.get("icon", "")))
+	var art := _apply_button_art(button, str(item.get("icon", "")))
+	if art != null:
+		Layout.fit_intrinsic_art(button, art)
 	var available := bool(item.get("can_trigger", false)) and not _pending
 	button.disabled = not available
 	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if available else Control.CURSOR_ARROW
@@ -538,13 +533,12 @@ func _bind_estate(row: Control, item: Dictionary) -> void:
 	var scrollbar := _view.get_control_in(row, "privileges_scrollbar")
 	if scrollbar != null:
 		scrollbar.visible = false
-	var loyalty_color := Color(str(item.get("loyalty_color", "#ffffff")))
 	var loyalty := _view.get_control_in(row, "loyalty")
 	if loyalty != null:
-		_view.set_control_text(loyalty, str(item.get("loyalty_short", item.get("loyalty_text", ""))), loyalty_color)
+		_view.set_control_text(loyalty, str(item.get("loyalty_short_rich", "")))
 	var influence := _view.get_control_in(row, "influence")
 	if influence != null:
-		_view.set_control_text(influence, str(item.get("influence_short", item.get("influence_text", ""))))
+		_view.set_control_text(influence, str(item.get("influence_short_rich", "")))
 	var loyalty_tip := str(item.get("loyalty_tooltip", ""))
 	for slot: Variant in [icon, _view.get_control_in(row, "name"), _view.get_control_in(row, "loyalty_icon"), loyalty]:
 		if slot != null:
@@ -579,9 +573,16 @@ func _bind_estate(row: Control, item: Dictionary) -> void:
 		GameSession.ui_tooltip_manager.set_text_tooltip(count, str(item.get("privileges_count_tooltip", "")))
 	var privileges_list := _view.get_control_in(row, "privileges_list") as ScrollContainer
 	if privileges_list != null:
-		privileges_list.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
-		privileges_list.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-		_view.bind_keyed_list("privileges_list", PRIVILEGE_ITEM, _list(item.get("privilege_slots")), "slot", _bind_privilege_slot, row)
+		# 这组特权以窗口模板自身的宽度紧接排列。
+		var cells := privileges_list.get_node("Items") as BoxContainer
+		if not cells.vertical and cells.get_theme_constant("separation") != 0:
+			cells.add_theme_constant_override("separation", 0)
+		var slots := _list(item.get("granted_privileges")).duplicate()
+		for slot: Dictionary in _list(item.get("privilege_slots")):
+			if not bool(slot.get("granted", false)):
+				slots.append(slot)
+				break
+		_view.bind_keyed_list("privileges_list", PRIVILEGE_ITEM, slots, "id", _bind_privilege_slot, row)
 
 
 func _bind_privilege_slot(row: Control, item: Dictionary) -> void:
@@ -590,44 +591,25 @@ func _bind_privilege_slot(row: Control, item: Dictionary) -> void:
 	var box: Vector2 = row.get_meta("eu4_box", row.size)
 	row.custom_minimum_size = Vector2(box.x if box.x > 0.0 else row.size.x, box.y if box.y > 0.0 else row.size.y)
 	var granted := bool(item.get("granted", false))
-	var sprite := str(item.get("icon_sprite", "GFX_privilege_add"))
 	var button := _view.get_control_in(row, "privilege_button") as BaseButton
 	var frame := _view.get_control_in(row, "privilege_frame_button") as BaseButton
 	if frame != null:
-		frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	if button == null:
+		frame.mouse_filter = Control.MOUSE_FILTER_IGNORE if granted else Control.MOUSE_FILTER_STOP
+		frame.disabled = granted or _pending
+	if button != null:
+		button.visible = granted
+		if granted:
+			_apply_button_art(button, str(item.get("icon_sprite", "")))
+	var target := button if granted else frame
+	if target == null:
 		return
-	var plus := button.find_child("SlotPlus", true, false) as Label
-	if plus == null:
-		plus = Label.new()
-		plus.name = "SlotPlus"
-		plus.text = "+"
-		plus.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		plus.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		plus.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-		plus.add_theme_font_size_override("font_size", 30)
-		plus.add_theme_color_override("font_color", Color("6fbf73"))
-		button.add_child(plus)
-		plus.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	plus.visible = not granted
-	if granted:
-		_apply_button_art(button, sprite)
-	else:
-		for state in ["normal", "hover", "pressed", "disabled", "focus"]:
-			button.add_theme_stylebox_override(state, StyleBoxEmpty.new())
-		button.flat = true
 	var estate_id := str(item.get("estate_id", ""))
-	if granted:
-		var handler := _revoke_confirm.bind(estate_id, item)
-		_bind_press(button, handler)
-		button.disabled = _pending
-	else:
-		var handler := _open_privileges.bind(estate_id)
-		_bind_press(button, handler)
-		button.disabled = _pending
-	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if not button.disabled else Control.CURSOR_ARROW
+	var handler := _revoke_confirm.bind(estate_id, item) if granted else _open_privileges.bind(estate_id)
+	_bind_press(target, handler)
+	target.disabled = _pending
+	target.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if not target.disabled else Control.CURSOR_ARROW
 	var tip := str(item.get("tooltip", ""))
-	GameSession.ui_tooltip_manager.set_text_tooltip(button, tip)
+	GameSession.ui_tooltip_manager.set_text_tooltip(target, tip)
 	GameSession.ui_tooltip_manager.set_text_tooltip(row, tip)
 
 
@@ -735,18 +717,19 @@ func _texture_for(sprite: String) -> Texture2D:
 	return _runtime.font_cache.texture_for(sprite)
 
 
-func _apply_button_art(button: BaseButton, sprite: String, frame := 1) -> void:
+func _apply_button_art(button: BaseButton, sprite: String, frame := 1) -> Texture2D:
 	var texture := _runtime.font_cache.inline_icon(sprite, frame) if frame > 1 else _texture_for(sprite)
 	if texture == null:
-		return
+		return null
 	var style := StyleBoxTexture.new()
 	style.texture = texture
 	for state in ["normal", "hover", "pressed", "disabled", "focus"]:
 		button.add_theme_stylebox_override(state, style)
 	button.flat = false
+	return texture
 
 
-func _opaque_bounds(texture: Texture2D, extent: Vector2) -> Rect2:
+func _opaque_bounds(texture: Texture2D, extent: Vector2, minimum_alpha := 0.16) -> Rect2:
 	if texture == null:
 		return Rect2(Vector2.ZERO, extent)
 	var image := texture.get_image()
@@ -762,7 +745,7 @@ func _opaque_bounds(texture: Texture2D, extent: Vector2) -> Rect2:
 	var max_y := -1
 	for y in height:
 		for x in width:
-			if image.get_pixel(x, y).a > 0.16:
+			if image.get_pixel(x, y).a > minimum_alpha:
 				min_x = mini(min_x, x)
 				min_y = mini(min_y, y)
 				max_x = maxi(max_x, x)
@@ -1004,10 +987,10 @@ func _bind_privilege_entry(row: Control, item: Dictionary) -> void:
 		elif text_control is Label:
 			(text_control as Label).add_theme_constant_override("line_spacing", 0)
 	for entry: Array in [
-		["loyalty_entry", "loyalty", "loyalty_text", "loyalty_milli"],
-		["influence_entry", "influence", "influence_text", "influence_milli"],
-		["landshare_entry", "landshare", "land_share_text", "land_share_milli"],
-		["max_absolutism_entry", "max_absolutism", "max_absolutism_text", "max_absolutism"],
+		["loyalty_entry", "loyalty", "loyalty_badge", "loyalty_milli"],
+		["influence_entry", "influence", "influence_badge", "influence_milli"],
+		["landshare_entry", "landshare", "land_share_badge", "land_share_milli"],
+		["max_absolutism_entry", "max_absolutism", "max_absolutism_badge", "max_absolutism"],
 	]:
 		var container := view.get_control_in(row, entry[0])
 		var label := view.get_control_in(row, entry[1])
@@ -1071,20 +1054,20 @@ func _open_privilege_modal(estate_id: String) -> void:
 			"enabled": bool(privilege.get("can_select", false)),
 			"callback": callback,
 		})
-	for slot: Dictionary in _list(estate.get("privilege_slots")):
-		if bool(slot.get("granted", false)):
-			entries.append({
-				"text": "%s: %s" % [tr("AUG_ESTATES_PRIVILEGES"), str(slot.get("name", ""))],
-				"tooltip": str(slot.get("tooltip", "")),
-				"enabled": bool(slot.get("can_revoke", false)),
-				"callback": _revoke_privilege.bind(estate_id, str(slot.get("id", ""))),
-			})
+	for slot: Dictionary in _list(estate.get("granted_privileges")):
+		entries.append({
+			"text": "%s: %s" % [tr("AUG_ESTATES_PRIVILEGES"), str(slot.get("name", ""))],
+			"tooltip": str(slot.get("tooltip", "")),
+			"enabled": bool(slot.get("can_revoke", false)),
+			"callback": _revoke_privilege.bind(estate_id, str(slot.get("id", ""))),
+		})
 	_show_modal(str(estate.get("name", estate_id)), entries)
 
 
 func _present_fallback(data: Dictionary) -> void:
 	var crown := _template("CROWNLAND", []) + ": " + str(data.get("crown_land_text", ""))
-	_view.set_text("fallback_crown", crown + "\n" + str(data.get("crown_land_modifier_lines", "")))
+	var effects := str(data.get("crown_land_modifier_lines", ""))
+	_view.set_text("fallback_crown", crown + "\n" + (_loc("CROWN_LAND_NO_EFFECT") if effects.is_empty() else effects))
 	var active: Variant = data.get("active_agenda")
 	var pending: Array = _list(data.get("pending_diet_offers"))
 	var agenda_text := ""

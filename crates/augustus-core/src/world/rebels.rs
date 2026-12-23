@@ -133,7 +133,7 @@ impl World {
     pub(super) fn suppression_milli(&self, id: u32) -> u32 {
         let owner = self.provinces[&id].owner.as_deref();
         let strength = self
-            .armies()
+            .army_rows()
             .values()
             .filter(|a| {
                 a.province == id
@@ -293,13 +293,14 @@ impl World {
             if self.rebels.has_army(id) {
                 continue;
             }
-            let f = self.rebels.factions.get_mut(&id).unwrap();
+            let rebels = &mut *self.rebels;
+            let f = rebels.factions.get_mut(&id).unwrap();
             if f.total_unrest_milli == 0 {
                 f.progress = f.progress.saturating_sub(10000);
-                if f.progress == 0 && !self.rebels.active(id) {
-                    self.rebels.factions.remove(&id);
+                if f.progress == 0 && !rebels.active(id) {
+                    rebels.factions.remove(&id);
                 }
-            } else if self.rebels.rng.next_bounded(10000)
+            } else if rebels.rng.next_bounded(10000)
                 < (f.total_unrest_milli * self.rebel_rules.chance_per_point_bp / 1000).min(10000)
             {
                 f.progress = (f.progress + 10000).min(100000);

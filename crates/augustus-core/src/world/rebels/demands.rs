@@ -8,7 +8,7 @@ impl World {
     pub(crate) fn track_rebel_besieger(&mut self, p: u32, controller: &str, present: bool) {
         let prior = self.rebels.besiegers.remove(&p);
         let current = if present {
-            self.armies()
+            self.army_rows()
                 .values()
                 .find(|a| a.country == REBEL_TAG && self.can_besiege(a, p, controller))
                 .and_then(|a| self.rebels.army_factions.get(&a.id()))
@@ -139,7 +139,7 @@ impl World {
     }
     pub(in crate::world) fn end_native_raids(&mut self, p: u32, date: GameDate) {
         let raids: Vec<_> = self
-            .armies()
+            .army_rows()
             .values()
             .filter(|a| a.province == p)
             .filter_map(|a| self.rebels.army_factions.get(&a.id()).copied())
@@ -164,7 +164,7 @@ impl World {
             .filter_map(|(&a, &f)| (f == id).then_some(a))
             .collect();
         for a in armies {
-            if let Some(b) = self.armies()[&a].battle_id() {
+            if let Some(b) = self.army_rows()[&a].battle_id() {
                 self.disengage_observed(b, date, None);
             }
             let army = self.military.armies.remove(&a).unwrap();

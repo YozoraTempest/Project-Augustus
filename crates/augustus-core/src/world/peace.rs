@@ -1489,7 +1489,7 @@ impl World {
                 && all_participants.contains(other)
         };
         let affected_armies = self
-            .armies()
+            .army_rows()
             .iter()
             .filter(|(_, army)| {
                 army.battle_id().is_none()
@@ -1558,7 +1558,10 @@ impl World {
             .filter(|(_, battle)| {
                 battle.side_armies(0).iter().any(|left| {
                     battle.side_armies(1).iter().any(|right| {
-                        bound(&self.armies()[left].country, &self.armies()[right].country)
+                        bound(
+                            &self.army_rows()[left].country,
+                            &self.army_rows()[right].country,
+                        )
                     })
                 })
             })

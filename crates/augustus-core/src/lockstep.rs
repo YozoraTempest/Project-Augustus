@@ -264,7 +264,7 @@ impl FrameState {
             };
             fn movement(world: &World, id: u32) -> Option<&crate::ArmyMovement> {
                 world
-                    .armies()
+                    .army_rows()
                     .get(&id)
                     .and_then(|army| army.movement.as_ref())
             }

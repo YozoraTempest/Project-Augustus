@@ -238,6 +238,44 @@ impl Default for DiplomacyRules {
 
 type Pair = (String, String);
 
+/// 同一个有序键既支持存档中的两段 String，也支持查询时借来的两个标签。
+/// 比较顺序与元组一致，只有联盟把双方按名称排序；意见和通行权保留方向。
+trait PairRef {
+    fn tags(&self) -> (&str, &str);
+}
+
+impl<T: AsRef<str>> PairRef for (T, T) {
+    fn tags(&self) -> (&str, &str) {
+        (self.0.as_ref(), self.1.as_ref())
+    }
+}
+
+impl<'a> std::borrow::Borrow<dyn PairRef + 'a> for Pair {
+    fn borrow(&self) -> &(dyn PairRef + 'a) {
+        self
+    }
+}
+
+impl PartialEq for dyn PairRef + '_ {
+    fn eq(&self, rhs: &Self) -> bool {
+        self.tags() == rhs.tags()
+    }
+}
+
+impl Eq for dyn PairRef + '_ {}
+
+impl PartialOrd for dyn PairRef + '_ {
+    fn partial_cmp(&self, rhs: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(rhs))
+    }
+}
+
+impl Ord for dyn PairRef + '_ {
+    fn cmp(&self, rhs: &Self) -> std::cmp::Ordering {
+        self.tags().cmp(&rhs.tags())
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiplomacyState {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -360,12 +398,13 @@ impl DiplomacyState {
 
     pub fn alliance_cooldown_until(&self, left: &str, right: &str) -> Option<GameDate> {
         self.alliance_cooldowns
-            .get(&alliance_key(left, right))
+            .get(&alliance_tags(left, right) as &dyn PairRef)
             .copied()
     }
 
     pub fn allied(&self, left: &str, right: &str) -> bool {
-        self.alliances.contains(&alliance_key(left, right))
+        self.alliances
+            .contains(&alliance_tags(left, right) as &dyn PairRef)
     }
 
     pub(crate) fn allies_of<'a>(&'a self, country: &'a str) -> impl Iterator<Item = &'a str> {
@@ -380,14 +419,19 @@ impl DiplomacyState {
         })
     }
 
+    pub(crate) fn historical_friend(&self, observer: &str, target: &str) -> bool {
+        self.historical_friends
+            .contains(&(observer, target) as &dyn PairRef)
+    }
+
     pub fn historical_rival(&self, observer: &str, target: &str) -> bool {
         self.historical_rivals
-            .contains(&(observer.to_owned(), target.to_owned()))
+            .contains(&(observer, target) as &dyn PairRef)
     }
 
     pub fn has_military_access(&self, grantee: &str, grantor: &str) -> bool {
         self.military_access
-            .contains(&(grantee.to_owned(), grantor.to_owned()))
+            .contains(&(grantee, grantor) as &dyn PairRef)
     }
 
     /// Records passage for the grantee's armies; military access does not grant shared sight.
@@ -434,7 +478,7 @@ impl DiplomacyState {
     /// Only the directional change from voluntary tributary diplomacy.
     pub fn tributary_trust_delta(&self, observer: &str, target: &str) -> i32 {
         self.tributary_trust
-            .get(&(observer.into(), target.into()))
+            .get(&(observer, target) as &dyn PairRef)
             .copied()
             .unwrap_or_default()
     }
@@ -508,13 +552,13 @@ impl DiplomacyState {
 
     pub fn opinion_modifiers(&self, observer: &str, target: &str) -> &[OpinionModifier] {
         self.opinions
-            .get(&(observer.to_owned(), target.to_owned()))
+            .get(&(observer, target) as &dyn PairRef)
             .map_or(&[], Vec::as_slice)
     }
 
     pub fn insult_cb_until(&self, attacker: &str, defender: &str) -> Option<GameDate> {
         self.insult_cbs
-            .get(&(attacker.to_owned(), defender.to_owned()))
+            .get(&(attacker, defender) as &dyn PairRef)
             .copied()
     }
 
@@ -573,10 +617,15 @@ impl DiplomacyState {
 }
 
 pub(crate) fn alliance_key(left: &str, right: &str) -> Pair {
+    let (a, b) = alliance_tags(left, right);
+    (a.to_owned(), b.to_owned())
+}
+
+fn alliance_tags<'a>(left: &'a str, right: &'a str) -> (&'a str, &'a str) {
     if left < right {
-        (left.to_owned(), right.to_owned())
+        (left, right)
     } else {
-        (right.to_owned(), left.to_owned())
+        (right, left)
     }
 }
 
@@ -649,6 +698,22 @@ impl TributaryOffer {
 }
 
 impl DiplomaticAction {
+    /// Returns the scripted rules' identifier for an action backed by a declaration.
+    pub fn script_id(self) -> Option<&'static str> {
+        Some(match self {
+            Self::OfferAlliance => "allianceaction",
+            Self::BreakAlliance => "break_alliance",
+            Self::RequestMilitaryAccess => "milaccess",
+            Self::SendImproveRelations => "improve_relation",
+            Self::DemandVassalization => "vassalaction",
+            Self::SendInsult | Self::SendScornfulInsult => "insultaction",
+            Self::StartAnnexation => "annexationaction",
+            Self::OfferTributary => "tributary_state_action",
+            Self::AskForTributary => "ask_for_tributary_state_action",
+            _ => return None,
+        })
+    }
+
     pub(crate) fn is_tributary(self) -> bool {
         matches!(
             self,
@@ -699,6 +764,10 @@ pub struct DiplomaticQuote<Code = &'static str> {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DiplomacyError {
+    #[error("diplomatic script requirements not met")]
+    ScriptRequirements,
+    #[error(transparent)]
+    ScriptEffect(crate::script::ScriptError),
     #[error("tributary relationship unavailable")]
     TributaryUnavailable,
     #[error("no matching live tributary offer")]
@@ -773,6 +842,8 @@ pub enum DiplomacyError {
 impl DiplomacyError {
     pub fn error_code(&self) -> &'static str {
         match self {
+            Self::ScriptRequirements => "diplomacy.script_requirements",
+            Self::ScriptEffect(error) => error.error_code(),
             Self::TributaryUnavailable => "diplomacy.tributary_unavailable",
             Self::InvalidTributaryOffer => "diplomacy.invalid_tributary_offer",
             Self::SubjectNotAnnexable => "diplomacy.subject_not_annexable",

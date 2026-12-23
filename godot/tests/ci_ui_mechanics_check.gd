@@ -22,8 +22,10 @@ func _run() -> void:
 	# Load after autoload registration so UiRuntime can resolve GameSession.
 	var ui: Control = load("res://ui/runtime/ui_runtime.gd").new()
 	ui.responsive = true
+	ui.repeated_templates = PackedStringArray(["choice_row"])
 	viewport.add_child(ui)
 	var assets := AugustusAssetBridge.new()
+	var shared_cache := UiFontCache.new(assets)
 	var loaded := assets.load_ui_document(paths[0], SOURCE)
 	_check(loaded.ok and loaded.document.coordinate_space == "baseline_1080", "Wrong coordinate space")
 	var original := _expected(40, 32)
@@ -32,7 +34,7 @@ func _run() -> void:
 	var extension := moved.end + Vector2(12, -6)
 	for i in paths.size():
 		var expected: Rect2 = [original, moved, wider][i]
-		if not ui.open(paths[i], SOURCE, assets):
+		if not ui.open(paths[i], SOURCE, assets, shared_cache, "dialog"):
 			_check(false, "Cannot open " + SOURCE)
 			break
 		ui.fit_window(SCREEN, SCALE)
@@ -61,6 +63,7 @@ func _run() -> void:
 			_click(viewport, extension, 1)
 			_click(viewport, wider.end + Vector2(3, -6), 0)
 	await _check_scroll_cross_overhang(viewport)
+	await _check_staged_rows(viewport)
 	await _check_stock_list_hidden_bar(viewport)
 	viewport.free()
 	await process_frame
@@ -75,6 +78,12 @@ func _check_list_row_hits(ui: Control, viewport: SubViewport) -> void:
 		var second: Control = ui.view.mount_template("choice_row", slot)
 		await process_frame
 		var button: Button = ui.view.get_control_in(first, "choose")
+		_check(ui.top_level_template("choice_row").has_meta("ui_row_scene"), "Choice rows should share one compiled scene")
+		var other: Button = ui.view.get_control_in(second, "choose")
+		var original_text := other.text
+		button.text = "Changed"
+		_check(other.text == original_text, "A row update must not edit a sibling")
+		button.text = original_text
 		button.pressed.connect(func(): clicks += 1)
 		var area := button.get_global_rect()
 		var gap := second.get_global_rect().position.y - area.end.y
@@ -275,6 +284,25 @@ func _make_scroll_case(viewport: SubViewport, origin: Vector2, extent: Vector2, 
 	child.size = Vector2(40, 40)
 	template.add_child(child)
 	return {"scroll": scroll, "host": host, "template": template, "panel": panel}
+
+
+func _check_staged_rows(viewport: SubViewport) -> void:
+	var test := _make_scroll_case(viewport, Vector2.ZERO, Vector2(200, 150), false, Vector2.ZERO, false)
+	var controller := load("res://ui/runtime/ui_list_controller.gd")
+	var list = controller.new(test.host, controller.Mode.VIRTUAL, test.template)
+	test.scroll.set_meta("ui_mount_budget_usec", 1)
+	var first := [{"id": 1}, {"id": 2}, {"id": 3}, {"id": 4}]
+	var seen := []
+	var bind := func(_row, item): seen.append(item.id)
+	list.bind_virtual(4, 50.0, func(start, count): return first.slice(start, start + count), bind)
+	_check(seen == [1] and list._bottom.custom_minimum_size.y == 150.0, "Pending rows must reserve scroll height")
+	list.bind_virtual(2, 50.0, func(_start, _count): return [{"id": 5}, {"id": 6}], bind)
+	await process_frame
+	await process_frame
+	_check(seen == [1, 5, 6] and list._bottom.custom_minimum_size.y == 0.0, "A new list must cancel previous batches")
+	list.dispose()
+	test.template.free()
+	test.scroll.free()
 
 
 func _check_stock_list_hidden_bar(viewport: SubViewport) -> void:

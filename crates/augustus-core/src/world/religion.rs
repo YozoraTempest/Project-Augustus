@@ -88,15 +88,22 @@ impl super::World {
         }
     }
     pub fn province_tolerance(&self, id: u32) -> Option<Money> {
-        let (_, _, kind) = self.faith_pair(self.province(id)?.owner.as_deref()?, id)?;
+        self.tolerance_with(id, |key| {
+            Some(self.province_modifier_breakdown(id, key)?.flat_total)
+        })
+    }
+
+    pub(super) fn tolerance_with(
+        &self,
+        id: u32,
+        local: impl FnOnce(crate::ModifierKey) -> Option<Money>,
+    ) -> Option<Money> {
+        let owner = self.province(id)?.owner.as_deref()?;
+        let (_, _, kind) = self.faith_pair(owner, id)?;
         use crate::ModifierKey::*;
         let key = [ToleranceOwn, ToleranceHeretic, ToleranceHeathen][kind];
-        let penalty = self
-            .rebels
-            .tolerance_penalty_until
-            .contains_key(self.province(id)?.owner.as_deref()?);
-        let tolerance =
-            self.province_modifier_breakdown(id, key)?.flat_total - Money::from(i32::from(penalty));
+        let penalty = self.rebels.tolerance_penalty_until.contains_key(owner);
+        let tolerance = local(key)? - Money::from(i32::from(penalty));
         Some(if kind == 0 {
             tolerance
         } else {
@@ -105,10 +112,11 @@ impl super::World {
     }
 
     pub(super) fn intolerance_tax(&self, id: u32) -> i64 {
-        let tolerance = self
-            .province_tolerance(id)
-            .unwrap_or_default()
-            .min(Money::ZERO);
+        self.tax_from_tolerance(self.province_tolerance(id))
+    }
+
+    pub(super) fn tax_from_tolerance(&self, tolerance: Option<Money>) -> i64 {
+        let tolerance = tolerance.unwrap_or_default().min(Money::ZERO);
         i64::try_from(
             (tolerance * Money::from(self.religion_rules.intolerance_tax_permille)).round(),
         )

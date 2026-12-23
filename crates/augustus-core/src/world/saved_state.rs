@@ -225,13 +225,16 @@ impl World {
         let mut previous = 0;
         for offer in diplomacy.tributary_offers() {
             let (a, b) = (&offer.actor, &offer.target);
+            if !offer.action.script_id().is_some_and(|id| {
+                self.script_catalog
+                    .diplomatic_action_scripts
+                    .contains_key(id)
+            }) {
+                return Err(SaveError::InvalidWar);
+            }
             let subject = match offer.action {
-                crate::DiplomaticAction::OfferTributary
-                    if rules.offer.is_some() && rules.decline_trust.is_some() =>
-                {
-                    b
-                }
-                crate::DiplomaticAction::AskForTributary if rules.ask.is_some() => a,
+                crate::DiplomaticAction::OfferTributary if rules.decline_trust.is_some() => b,
+                crate::DiplomaticAction::AskForTributary => a,
                 _ => return Err(SaveError::InvalidWar),
             };
             if !rules.voluntary
@@ -494,7 +497,7 @@ impl World {
     ) -> Result<(), SaveError> {
         self.hre_rules = content.hre_rules.clone();
         // The index includes enacted reforms, which can differ from the opening.
-        self.imperial_keys = Default::default();
+        self.modifier_keys.imperial.take();
         self.hre = if let Some(state) = saved {
             state
         } else {
@@ -583,7 +586,7 @@ impl World {
             return Ok(self.with_opening_papacy(content.papacy_rules().clone(), date));
         };
         self.papacy_rules = content.papacy_rules.clone();
-        self.papal_keys = Default::default();
+        self.modifier_keys.papal.take();
         if state
             .controller
             .iter()
@@ -614,7 +617,7 @@ impl World {
         {
             return Err(SaveError::InvalidScript);
         }
-        self.papacy = state;
+        self.papacy = state.into();
         Ok(self)
     }
 
@@ -847,8 +850,9 @@ impl World {
         restored.trade_graph = self.trade_graph.clone();
         restored.economy_rules = self.economy_rules.clone();
         restored.technology_rules = self.technology_rules.clone();
-        restored.construction_rules = self.construction_rules.clone();
+        restored.buildings = self.buildings.clone();
         restored.idea_rules = self.idea_rules.clone();
+        restored.modifier_keys.sources.take();
         if script.missions.completed.iter().any(|(tag, ids)| {
             tag == crate::REBEL_TAG
                 || restored.country(tag).is_none()
@@ -864,15 +868,16 @@ impl World {
         restored.age_rules = self.age_rules.clone();
         restored.disaster_rules = self.disaster_rules.clone();
         restored.institution_rules = self.institution_rules.clone();
+        restored.modifier_keys.sources = self.modifier_keys.sources.clone();
         // Historical triggers can read the current age, disasters and enabled faiths.
-        restored.ages = script.ages;
+        restored.ages = script.ages.into();
         restored.disasters = script.disasters;
         restored.country_disabled_estates = self.country_disabled_estates.clone();
         restored.government_attributes = self.government_attributes.clone();
         restored.culture_rules = self.culture_rules.clone();
         restored.estate_rules = self.estate_rules.clone();
         // Construction can prime the modifier index before content rules are attached.
-        restored.estate_keys = self.estate_keys.clone();
+        restored.modifier_keys.estate = self.modifier_keys.estate.clone();
         if script.legacy_ages {
             restored.initialize_religions(date);
             restored.enabled_religions.extend(script.enabled_religions);

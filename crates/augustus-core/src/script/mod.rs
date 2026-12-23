@@ -7,6 +7,10 @@
 
 pub mod ast;
 mod cache;
+mod diplomatic_actions;
+pub use diplomatic_actions::{
+    DiplomaticActionScript, DiplomaticCondition, DiplomaticConditionFailure,
+};
 pub mod eval;
 pub mod exec;
 mod index;

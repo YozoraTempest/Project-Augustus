@@ -90,6 +90,7 @@ func build_node(data: Dictionary, parent: Control) -> Control:
 		positions[_string(data.name)] = Vector2(_axis(point, "x"), _axis(point, "y"))
 		return null
 	var items: Dictionary = {} if layout.items == null else layout.items
+	var inline_bar := _extended_horizontal_parts(data) if kind == "scrollbar" else {}
 	var control: Control
 	var child_parent: Control
 	match kind:
@@ -114,7 +115,7 @@ func build_node(data: Dictionary, parent: Control) -> Control:
 		"list":
 			control = _list(data, mode, items)
 			child_parent = control.get_node("Items")
-		"scrollbar": control = _scrollbar(data)
+		"scrollbar": control = _scrollbar(data, not inline_bar.is_empty())
 		"edit_box": control = _edit_box(data)
 		"check_box":
 			control = _button(data) if baseline_layout else _checkbox(data)
@@ -133,6 +134,9 @@ func build_node(data: Dictionary, parent: Control) -> Control:
 			diagnostics.append("已跳过控件：" + kind)
 			return null
 	_apply_meta(control, data)
+	if not inline_bar.is_empty():
+		# 保留父框的声明布局，把逻辑名称留给负责输入的 Range。
+		control.set_meta("eu4_name", "")
 	control.set_meta("ui_source_file", source_file)
 	var markers := direct_markers(source.children)
 	if not markers.is_empty():
@@ -165,6 +169,12 @@ func build_node(data: Dictionary, parent: Control) -> Control:
 			if child_parent.get_child_count() >= capacity:
 				break
 			build_node(child, child_parent)
+	if not inline_bar.is_empty():
+		var parts := {}
+		for role: String in inline_bar:
+			parts[role] = build_node(inline_bar[role], control)
+		var scrollbar: Variant = load("res://ui/runtime/ui_horizontal_scrollbar.gd")
+		scrollbar.mount(control, true, 1.0, Callable(), parts)
 	return control
 
 static func grid_capacity(host: Control) -> int:
@@ -411,13 +421,48 @@ func _overlapping(items: Dictionary) -> HBoxContainer:
 	box.set_meta("alignment", _string(items.get("alignment")))
 	return box
 
-func _scrollbar(data: Dictionary) -> Control:
+func _scrollbar(data: Dictionary, has_inline_parts: bool) -> Control:
 	var horizontal: String = _property_map(data.extensions).get("horizontal", "0")
-	if horizontal in ["1", "1.0", "true", "yes"]:
-		if data.get("use_stock_horizontal_parts", false):
+	if has_inline_parts or horizontal in ["1", "1.0", "true", "yes"]:
+		if has_inline_parts or data.get("use_stock_horizontal_parts", false):
 			return Control.new()
 		return HSlider.new()
 	return preload("res://ui/runtime/ui_scrollbar.gd").new()
+
+
+func _extended_horizontal_parts(data: Dictionary) -> Dictionary:
+	if _string(data.source_type).to_lower() != "extendedscrollbartype" \
+			or _extension_text(data.extensions, "horizontal").to_lower() not in ["1", "1.0", "true", "yes"]:
+		return {}
+	var parts := {}
+	var roles := {"track": "track", "slider": "slider", "decreasebutton": "leftbutton", "increasebutton": "rightbutton"}
+	for field: Dictionary in data.extensions:
+		var key := str(field.key).to_lower()
+		if not roles.has(key) or field.value.type != "object":
+			continue
+		var fields: Array = field.value.value
+		var sprite := _extension_text(fields, "quadtexturesprite")
+		if sprite.is_empty():
+			sprite = _extension_text(fields, "spritetype")
+		if sprite.is_empty() or _sprite_texture(_sprite_info(sprite)) == null:
+			return {}
+		var anchor := _extension_text(fields, "orientation")
+		if anchor.is_empty() and key == "increasebutton":
+			anchor = "UPPER_RIGHT"
+		parts[roles[key]] = UiSpec.button(_extension_text(fields, "name"), {
+			"sprite": sprite, "extensions": fields,
+			"scale": _extension_text(fields, "scale"),
+			"tooltip_key": _extension_text(fields, "pdx_tooltip"),
+			"click_sound": _extension_text(fields, "clicksound"),
+			"mode": {
+				"kind": "absolute", "anchor": anchor,
+				"position": _extension_object(fields, "position"),
+				"show_position": null, "hide_position": null,
+				"size": _extension_object(fields, "size"),
+				"max_size": {}, "fullscreen": false,
+			},
+		})
+	return parts if parts.size() == roles.size() else {}
 
 ## 背景中自带边框时，编辑框只绘制文字，保留声明的水平内边距。
 static func use_embedded_edit_background(edit: LineEdit) -> void:
@@ -608,8 +653,15 @@ func _apply_meta(control: Control, data: Dictionary) -> void:
 	if not widget.is_empty():
 		control.set_meta("ui_scripted_widget", widget)
 	control.set_meta("eu4_type", _string(data.source_type))
-	if data.kind == "window" and data.interaction.get("moveable", false) == true:
-		control.set_meta(WINDOW_DRAG.DECLARED, true)
+	if data.kind in ["window", "container"]:
+		if data.interaction.get("moveable", false) == true:
+			control.set_meta(WINDOW_DRAG.DECLARED, true)
+		for field: Dictionary in data.extensions:
+			if str(field.key).to_lower() == "margin" and field.value.type == "object":
+				var sides: Array = field.value.value
+				control.set_meta("ui_content_margin", Vector4(
+					_extension_text(sides, "left").to_float(), _extension_text(sides, "top").to_float(),
+					_extension_text(sides, "right").to_float(), _extension_text(sides, "bottom").to_float()))
 	control.set_meta("eu4_style_scale", _style_scale(data))
 	control.set_meta("ui_slots", data.slots)
 	if _string(data.source_type).to_lower() == "eu3dialogtype":
@@ -748,6 +800,10 @@ func _apply_baseline_geometry(control: Control, data: Dictionary, parent: Contro
 	var origo := _extension_text(data.extensions, "origo").to_upper()
 	if orientation.is_empty():
 		orientation = "UPPER_LEFT"
+	if parent != null and parent.has_meta("ui_content_margin"):
+		var margin: Vector4 = parent.get_meta("ui_content_margin")
+		position += Vector2(margin.x, margin.y) - _baseline_reference(orientation,
+			Vector2(margin.x + margin.z, margin.y + margin.w))
 	if responsive_layout:
 		var anchor := _baseline_reference(orientation, Vector2.ONE)
 		control.anchor_left = anchor.x
@@ -828,9 +884,7 @@ func _sprite_texture(info: Dictionary) -> Texture2D:
 	return assets.texture_from_path(str(info.get("absolute_path", ""))) if assets != null else null
 
 func _sprite_info(sprite: String) -> Dictionary:
-	if assets == null or assets.backend == null or not assets.backend.has_method("resolve_eu4_sprite"):
-		return {}
-	return assets.backend.resolve_eu4_sprite(sprite)
+	return assets.sprite_info(sprite) if assets != null else {}
 
 func _sprite_frames(info: Dictionary, button: BaseButton = null) -> int:
 	if button != null:
@@ -1112,6 +1166,29 @@ func _reference_size(parent: Control, fixed_reference: bool) -> Vector2:
 
 static func _offsets(control: Control) -> Vector4:
 	return Vector4(control.offset_left, control.offset_top, control.offset_right, control.offset_bottom)
+
+
+## 同一父窗口内的一组控件按声明位置排布，展开浮层时整体让到其下沿。
+## 空间不足时随正文一同被覆盖；关闭或切换分辨率后从当前布局基线重新计算。
+static func fit_group_below_overlay(group: Array[Control], overlay: Control, background: Control) -> void:
+	if group.is_empty() or overlay == null or background == null:
+		return
+	var parent := group[0].get_parent() as Control
+	var to_local := parent.get_global_transform().affine_inverse()
+	var cover := (to_local * overlay.get_global_transform()) * Rect2(Vector2.ZERO, overlay.size)
+	var bounds := (to_local * background.get_global_transform()) * Rect2(Vector2.ZERO, background.size)
+	var area := Rect2()
+	for control in group:
+		var base: Vector4 = control.get_meta("ui_layout_offsets")
+		control.position.y += base.y - control.offset_top
+		var rect := control.get_rect()
+		if control is RichTextLabel:
+			rect.size.y = minf(rect.size.y, control.get_content_height())
+		area = area.merge(rect) if area.has_area() else rect
+	var shift := cover.end.y - area.position.y if overlay.is_visible_in_tree() and cover.intersects(area) else 0.0
+	for control in group:
+		control.visible = shift <= 0.0 or area.end.y + shift <= bounds.end.y
+		control.position.y += shift
 
 func _configure_range(control: Range, extensions: Array) -> void:
 	var values := _property_map(extensions)

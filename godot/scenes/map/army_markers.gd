@@ -259,6 +259,7 @@ func new_map() -> void:
 	_arrow_movement_speed = view.graphics_defines.get("arrow_speed", ARROW_MOVEMENT_SPEED)
 	if view._draw_armies:
 		_load_counter_art(get_viewport_rect().size)
+		_prepare_battle_voice()
 		if not view.map_viewport.disable_3d: _prepare_orders()
 		else: _ring_art = GameSession.assets.load_texture(GameSession.game_directory.path_join("gfx/models/Mapitems/Selection_diffuse.dds"))
 	refresh()
@@ -359,6 +360,13 @@ func _hide_figures() -> void:
 		_figures.hide()
 
 
+## 建立兵牌层时解码环境音，播放仍由战斗进入视野和时钟状态控制。
+func _prepare_battle_voice() -> void:
+	if _battle_voice == null:
+		_battle_voice = GameSession.ui_feedback.create_battle_ambience()
+		if _battle_voice != null: add_child(_battle_voice)
+
+
 func _set_battle_in_view(audible: bool) -> void:
 	if audible == _battle_in_view:
 		return
@@ -367,9 +375,8 @@ func _set_battle_in_view(audible: bool) -> void:
 		if _battle_voice != null: _battle_voice.stop()
 		return
 	if _battle_voice == null:
-		_battle_voice = GameSession.ui_feedback.create_battle_ambience()
+		_prepare_battle_voice()
 		if _battle_voice == null: return
-		add_child(_battle_voice)
 	_battle_voice.play()
 	_sync_battle_pause()
 

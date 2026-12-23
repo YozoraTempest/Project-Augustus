@@ -15,11 +15,14 @@ var meshes := {}
 var _jobs := {}
 var surfaces: RefCounted
 var landmarks: Dictionary
+var routes: Array
+var graphics: Dictionary
 var urban := {}
 var layouts := {}
 var flag_materials := {}
 var flag_clip := {}
 var _environment := {}
+var _animated_materials: Array[ShaderMaterial] = []
 var _surface_shader: Shader
 var _flag_shader: Shader
 
@@ -29,9 +32,9 @@ func _init(directory: String, definitions: Dictionary) -> void:
 	catalog = definitions
 	surfaces = preload("res://scenes/map/model_materials.gd").new(root)
 	var surface := GameSession.renderer.get_surface_details()
-	var graphics: Dictionary = surface.get("graphics", {})
-	_surface_shader = MAP_FX.with_war_fog(SETTLEMENT_SHADER, graphics)
-	_flag_shader = MAP_FX.with_war_fog(FLAG_SHADER, graphics)
+	var surface_graphics: Dictionary = surface.get("graphics", {})
+	_surface_shader = MAP_FX.with_war_fog(SETTLEMENT_SHADER, surface_graphics)
+	_flag_shader = MAP_FX.with_war_fog(FLAG_SHADER, surface_graphics)
 	var relief = GameSession.relief
 	var points: Vector2i = relief.cells+Vector2i.ONE
 	var elevations := Image.create_from_data(points.x,points.y,false,Image.FORMAT_RF,relief.heights.to_byte_array())
@@ -44,8 +47,27 @@ func _init(directory: String, definitions: Dictionary) -> void:
 	var index := GameSession.session.landmark_index()
 	landmarks = index.tiles
 	urban = index.urban
+	routes = index.get("routes",[])
+	graphics = index.get("graphics",{})
 	catalog.merge(index.models,true)
 	banners = UiFlagCache.new(GameSession.assets)
+
+
+## 城镇、贸易站和旗帜在载入时预热；标准模型既有单层纹理也有双层纹理。
+func prepare_surfaces(camera: Camera3D) -> void:
+	var basic: Array[Shader] = []
+	var atlas: Array[Shader] = []
+	for tag: String in ["PdxMeshAlphaBlend", "PdxMeshStandard", "PdxMeshSnow", "PdxMeshColor"]:
+		var shader := MODEL_FX.with_mesh(_surface_shader, MODEL_FX.mesh_effect(surfaces.programs, tag, false))
+		if shader not in basic:
+			basic.append(shader)
+		if tag == "PdxMeshStandard":
+			atlas.append(shader)
+	var paint := MODEL_FX.with_mesh(_surface_shader, MODEL_FX.mesh_effect(surfaces.programs, "PdxMeshTextureAtlas", false))
+	if paint not in atlas:
+		atlas.append(paint)
+	atlas.append(MODEL_FX.with_mesh(_flag_shader, MODEL_FX.mesh_effect(surfaces.programs, "PdxMeshTextureAtlas", true)))
+	MODEL_FX.prepare_pipelines(camera, basic, atlas, true)
 
 
 func set_player_view(lookup: Texture2D, playing: bool) -> void:
@@ -68,15 +90,20 @@ func _set_environment(values: Dictionary) -> void:
 			mat.set_shader_parameter(key,values[key])
 		for mat: ShaderMaterial in flag_materials.values():
 			mat.set_shader_parameter(key,values[key])
+		for mat: ShaderMaterial in _animated_materials:
+			mat.set_shader_parameter(key,values[key])
 
 
 ## 工作线程只处理内存中的模型和动画，材质和网格由主线程上传。
-static func _decode(path: String, bytes: PackedByteArray, output: Array, animation: PackedByteArray, clip: Array) -> void:
-	if not animation.is_empty(): clip.append(FLAG_MOTION.bake(bytes,animation))
+static func _decode(path: String, bytes: PackedByteArray, output: Array, animation: PackedByteArray) -> void:
 	var parts := PDX._parts(bytes,true)
 	for diffuse: String in parts:
 		for record: Dictionary in parts[diffuse]:
-			output.append([record,PDX._mesh_arrays(record,true)])
+			# 原版权重位于 mesh/skin；骨骼则在同一形状的 skeleton 节点。
+			var clip := FLAG_MOTION.bake(bytes,animation,record.p) if not animation.is_empty() else {}
+			if not clip.is_empty():
+				record.skinned = true
+			output.append([record,PDX._mesh_arrays(record,true),clip])
 	var file_name := path.get_file()
 	_group_footings(output,"_citycenter_" in file_name or "_buildings_" in file_name)
 
@@ -148,14 +175,19 @@ func _request(name: String) -> void:
 	var def: Dictionary = catalog[name]
 	var path: String = def.file
 	var layer_id: String = def.get("layer_id","")
-	var key := [layer_id,path]
+	var key := _mesh_key(def)
 	if meshes.has(key) or _jobs.has(key): return
 	var mesh_id := GameSession.assets.request_asset_bytes(root,layer_id,path)
 	var animation_id := 0
-	if name == "flag":
-		animation_id = GameSession.assets.request_asset_bytes(root,layer_id,path.get_basename()+"_idle.anim")
+	var animation: String = def.get("animation","")
+	if not animation.is_empty():
+		animation_id = GameSession.assets.request_asset_bytes(root,def.animation_layer_id,animation)
 	_jobs[key] = {"state":"reading","mesh_id":mesh_id,"animation_id":animation_id,
-		"bytes":null,"result":[],"clip":[]}
+		"bytes":null,"result":[]}
+
+
+func _mesh_key(def: Dictionary) -> Array:
+	return [def.get("layer_id",""),def.file,def.get("animation_layer_id",""),def.get("animation","")]
 
 
 func _start_decode(path: String, job: Dictionary, wait: bool) -> bool:
@@ -168,7 +200,7 @@ func _start_decode(path: String, job: Dictionary, wait: bool) -> bool:
 	if job.animation_id != 0:
 		animation = assets.wait_asset_bytes(job.animation_id) if wait else assets.poll_asset_bytes(job.animation_id)
 		if animation == null: return false
-	job.task = WorkerThreadPool.add_task(_decode.bind(path,job.bytes,job.result,animation,job.clip),false,"Map model: "+path.get_file())
+	job.task = WorkerThreadPool.add_task(_decode.bind(path,job.bytes,job.result,animation),false,"Map model: "+path.get_file())
 	job.erase("bytes")
 	job.state = "decoding"
 	return true
@@ -189,7 +221,7 @@ func prepare(names: Dictionary, deadline: int) -> bool:
 	for name: String in names:
 		if not catalog.has(name): continue
 		var def: Dictionary = catalog[name]
-		var job: Dictionary = _jobs.get([def.get("layer_id",""),def.file],{})
+		var job: Dictionary = _jobs.get(_mesh_key(def),{})
 		if job.is_empty(): continue
 		if not _start_decode(def.file,job,false) or not WorkerThreadPool.is_task_completed(job.task) or Time.get_ticks_usec() >= deadline:
 			ready = false
@@ -205,32 +237,42 @@ func model(name: String) -> ArrayMesh:
 		return null
 	var path: String = def.file
 	var layer_id: String = def.get("layer_id","")
-	var mesh_key := [layer_id,path]
+	var mesh_key := _mesh_key(def)
 	if not meshes.has(mesh_key):
 		var mesh := ArrayMesh.new()
 		_request(name)
 		var job: Dictionary = _jobs[mesh_key]
 		_start_decode(path,job,true)
 		WorkerThreadPool.wait_for_task_completion(job.task)
-		var pdx_building := name != "flag" and name != "capital_indicator"
+		var pdx_building := name not in ["flag","capital_indicator","coin","tradenode","tradenode_terrain"] and not "_traderoute_" in name
+		var animated_bounds := AABB()
+		var animated := false
+		if name == "flag":
+			flag_clip = {"fps":0.0}
 		for part: Array in job.result:
 			var mat: ShaderMaterial = surfaces.for_surface(path.get_base_dir(),part[0],layer_id,pdx_building,_surface_shader)
 			for key: String in _environment:
 				mat.set_shader_parameter(key,_environment[key])
-			var flags := 0
-			if part[1][Mesh.ARRAY_CUSTOM0] != null:
-				flags = (Mesh.ARRAY_CUSTOM_RGBA_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT) \
-					| (Mesh.ARRAY_CUSTOM_RG_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM1_SHIFT)
+			var clip: Dictionary = part[2]
+			if not clip.is_empty():
+				var motion := ImageTexture.create_from_image(clip.image)
+				animated_bounds = animated_bounds.merge(clip.bounds) if animated else clip.bounds
+				animated = true
+				if name == "flag":
+					flag_clip = {"fps":clip.fps,"texture":motion}
+				else:
+					mat = mat.duplicate()
+					mat.set_shader_parameter("cloth_frames",motion)
+					mat.set_shader_parameter("clip_fps",clip.fps)
+					_animated_materials.append(mat)
+			var flags := MODEL_FX.FOOTING_FORMAT if part[1][Mesh.ARRAY_CUSTOM0] != null else 0
 			mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,part[1],[],{},flags)
 			mesh.surface_set_material(mesh.get_surface_count()-1,mat)
-		if name == "flag":
-			var clip: Dictionary = job.clip[0] if not job.clip.is_empty() else {}
-			flag_clip = {"fps":0.0}
-			if clip.is_empty():
-				push_warning("缺少旗帜的骨骼或待机动画：" + path)
-			else:
-				flag_clip = {"fps":clip.fps,"texture":ImageTexture.create_from_image(clip.image)}
-				mesh.custom_aabb = mesh.get_aabb().merge(clip.bounds)
+		if name == "flag" and flag_clip.fps == 0.0:
+			push_warning("缺少旗帜的骨骼或待机动画：" + path)
+		if animated:
+			mesh.custom_aabb = mesh.get_aabb().merge(animated_bounds)
+			mesh.set_meta("motion_bounds", animated_bounds)
 		_jobs.erase(mesh_key)
 		meshes[mesh_key] = mesh if mesh.get_surface_count() > 0 else null
 		if meshes[mesh_key] == null:

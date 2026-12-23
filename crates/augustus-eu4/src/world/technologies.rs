@@ -5,7 +5,7 @@
 use crate::encoding::{Eu4Tape, Utf8OrWindows1252};
 use std::collections::BTreeMap;
 
-use augustus_core::{TechnologyLevel, TechnologyRules};
+use augustus_core::{Money, TechnologyLevel, TechnologyRules};
 
 use crate::{Error, content::ContentRoot, script};
 
@@ -154,6 +154,7 @@ fn table(
     let mut levels = Vec::new();
     let mut idea_slots = 0;
     let mut colonial_range = 0;
+    let mut trade_range = 0;
     for (key, operator, value) in tape.eu4_reader().fields() {
         if key.read_str() != "technology" {
             continue;
@@ -168,6 +169,7 @@ fn table(
             if matches!(
                 key,
                 ModifierKey::ColonialRange
+                    | ModifierKey::TradeRange
                     | ModifierKey::LandMoraleModifier
                     | ModifierKey::NavalMoraleModifier
             ) {
@@ -188,6 +190,12 @@ fn table(
             let key = key.read_str();
             if key == "range" {
                 colonial_range += whole(&file, &value, "range")?;
+            } else if key == "trade_range" {
+                trade_range += whole(&file, &value, "trade_range")?;
+                totals.insert(
+                    augustus_core::ModifierKey::TradeRangeFromTechnology,
+                    augustus_core::ModifierValue::Flat(Money::from(trade_range)),
+                );
             } else if key == "year" {
                 let reached = whole(&file, &value, "year")?;
                 gained += u32::from(reached > start_year && reached <= year as u32);

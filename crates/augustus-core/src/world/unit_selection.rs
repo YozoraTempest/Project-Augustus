@@ -34,6 +34,25 @@ impl World {
             .filter(move |model| military.is_some_and(|military| model.available(military, kind)))
     }
 
+    /// 按军事科技 `enable` 的声明顺序列出 `tag` 所属兵种组的 `kind` 型号及解锁状态。
+    /// 国家没有军事配置时，返回空迭代器。
+    pub fn unit_model_catalog(
+        &self,
+        tag: &str,
+        kind: UnitKind,
+    ) -> impl Iterator<Item = (&UnitModel, bool)> {
+        let military = self.country_military(tag);
+        self.technology_rules
+            .unit_models
+            .iter()
+            .filter_map(move |model| {
+                let military = military?;
+                model
+                    .matches_group_and_kind(&military.unit_group, kind)
+                    .then(|| (model, model.available(military, kind)))
+            })
+    }
+
     pub(crate) fn select_land_unit(
         &mut self,
         tag: &str,
@@ -97,7 +116,7 @@ impl World {
     }
 
     pub(super) fn apply_battle_refits(&mut self, army_id: u32) {
-        let Some(army) = self.armies().get(&army_id) else {
+        let Some(army) = self.army_rows().get(&army_id) else {
             return;
         };
         if !army.regiments.iter().any(|regiment| regiment.refit_pending) {

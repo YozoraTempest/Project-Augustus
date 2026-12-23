@@ -154,7 +154,14 @@ pub(super) fn invalidation_domain(req: &QueryRequest) -> DirtyDomains {
         QueryRequest::HreOverview => DirtyDomains::HRE | DirtyDomains::DIPLOMACY,
         QueryRequest::PapacyOverview => DirtyDomains::PAPACY | DirtyDomains::AGES,
         QueryRequest::FleetTradeMissionQuote { .. } => DirtyDomains::TRADE | DirtyDomains::MILITARY,
-        QueryRequest::TradeOverview => DirtyDomains::TRADE,
+        QueryRequest::TradeOverview => {
+            DirtyDomains::TRADE
+                | DirtyDomains::PROVINCE_ECO
+                | DirtyDomains::MAP_CONTROL
+                | DirtyDomains::MODIFIERS
+                | DirtyDomains::MILITARY
+                | DirtyDomains::DIPLOMACY
+        }
         _ => DirtyDomains::DIPLOMACY,
     }
 }

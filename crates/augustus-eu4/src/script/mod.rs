@@ -7,6 +7,7 @@ pub(crate) mod celestial;
 mod compiler;
 mod custom_gui;
 mod decisions;
+mod diplomatic_actions;
 pub(crate) mod disasters;
 mod effects;
 pub(crate) mod estates;
@@ -67,8 +68,8 @@ pub(crate) fn compile_with_macros(
     defines: &crate::Defines,
     diagnostics: &mut Vec<ScriptDiagnostic>,
 ) -> ScriptCatalog {
-    let dlcs = enabled_dlcs(stack, diagnostics);
     let mut catalog = ScriptCatalog::default();
+    let dlcs = load_dlcs(stack, diagnostics, Some(&mut catalog.known_dlcs));
     let (government_rules, government_report) =
         governments::compile(stack, macros, &dlcs, diagnostics);
     declarations(stack, "decisions", macros, diagnostics, |c, f| {
@@ -98,6 +99,19 @@ pub(crate) fn compile_with_macros(
     let (mut faith_rules, mut faith_report) =
         faith_resources::compile(stack, macros, defines, diagnostics);
     let mut referenced_static = referenced_static_modifiers(&government_rules);
+    declarations(
+        stack,
+        "common/diplomatic_actions",
+        macros,
+        diagnostics,
+        |c, f| {
+            diplomatic_actions::compile(c, f, &mut catalog);
+        },
+    );
+    for action in catalog.diplomatic_action_scripts.values() {
+        collect_effect_modifier_names(&action.pre_effect, &mut referenced_static);
+        collect_effect_modifier_names(&action.effect, &mut referenced_static);
+    }
     // 两个换帝钩子可分别引用事件修正和静态修正，必须在静态声明筛选前收集。
     if dlcs.contains("Mandate of Heaven")
         && let Some(war) = celestial::mandate::compile(stack, macros, defines, diagnostics)
@@ -326,6 +340,14 @@ pub(crate) fn enabled_dlcs(
     stack: &ContentStack,
     diagnostics: &mut Vec<ScriptDiagnostic>,
 ) -> std::collections::BTreeSet<String> {
+    load_dlcs(stack, diagnostics, None)
+}
+
+fn load_dlcs(
+    stack: &ContentStack,
+    diagnostics: &mut Vec<ScriptDiagnostic>,
+    mut known: Option<&mut std::collections::BTreeSet<String>>,
+) -> std::collections::BTreeSet<String> {
     let mut dlcs = std::collections::BTreeSet::new();
     dlcs.extend(
         stack
@@ -334,15 +356,20 @@ pub(crate) fn enabled_dlcs(
             .filter(|l| l.kind == LayerKind::Dlc)
             .map(|l| l.id.clone()),
     );
-    if !dlcs.is_empty() {
+    if !dlcs.is_empty() || known.is_some() {
         for dir in ["builtin_dlc", "dlc"] {
             for file in crate::content::ordered_files(stack, dir, "dlc", true) {
                 match file.and_then(|f| crate::assets::parse_dlc_bytes(&f.path, &f.bytes)) {
                     Ok(entry) => {
+                        let short_name = entry.name.trim_start_matches("Expansion - ");
+                        if let Some(known) = known.as_deref_mut() {
+                            known.insert(short_name.to_owned());
+                            known.insert(entry.name.clone());
+                        }
                         if let Some(archive) = entry.archive
                             && dlcs.contains(&archive.replace('\\', "/").to_ascii_lowercase())
                         {
-                            dlcs.insert(entry.name.trim_start_matches("Expansion - ").to_owned());
+                            dlcs.insert(short_name.to_owned());
                             dlcs.insert(entry.name);
                         }
                     }

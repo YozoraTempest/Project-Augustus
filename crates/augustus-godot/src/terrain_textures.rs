@@ -99,6 +99,8 @@ pub fn graphics_parameters(graphics: &GraphicsDefines) -> VarDictionary {
     result.set("detailed_cutoff", graphics.detailed_cutoff);
     result.set("refraction_cutoff", graphics.refraction_cutoff);
     result.set("arrow_speed", graphics.arrow_speed);
+    let [min_height, max_height] = graphics.camera_height;
+    result.set("camera_height", Vector2::new(min_height, max_height));
     let [r, g, b, a] = graphics.selection_border_color;
     result.set("selection_border_color", Vector4::new(r, g, b, a));
     result
@@ -213,10 +215,10 @@ impl RiverSource {
 
 /// 将地图的湖泊省份按省份编号存入 256 像素宽的 R8 查找图。
 pub fn lake_lookup(world: &OpeningWorld) -> Option<Gd<ImageTexture>> {
-    let provinces = world.state().provinces();
-    let height = i32::try_from(provinces.last_key_value()?.0 / 256 + 1).ok()?;
+    let state = world.state();
+    let height = i32::try_from(state.province_entries().last()?.0 / 256 + 1).ok()?;
     let mut mask = vec![0u8; height as usize * 256];
-    for (&id, province) in provinces {
+    for (&id, province) in state.province_entries() {
         if province.kind == augustus_core::ProvinceKind::Lake {
             mask[id as usize] = 255;
         }

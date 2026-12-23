@@ -188,16 +188,17 @@ macro_rules! tables {
         $age.golden_age_until = *$value;
     };
     (@write $world:ident, $rows:expr, estates.estate_privileges, $own:expr) => {
+        let mut countries = $world.estates().countries.clone();
         for (tag, value) in $rows {
             if Some(tag.as_str()) == $own {
                 continue;
             }
             match value {
                 None => {
-                    $world.estates.countries.remove(tag);
+                    countries.remove(tag);
                 }
                 Some(slots) => {
-                    $world.estates.countries.insert(
+                    countries.insert(
                         tag.clone(),
                         crate::CountryEstateState {
                             slots: slots
@@ -223,6 +224,16 @@ macro_rules! tables {
                         },
                     );
                 }
+            }
+        }
+        $world.estates.countries = countries.into();
+    };
+    (@write $world:ident, $rows:expr, military.armies, $own:expr) => {
+        for (&id, row) in $rows {
+            if let Some(army) = row {
+                $world.military.armies.insert(id, army.clone());
+            } else {
+                $world.military.armies.remove(&id);
             }
         }
     };
@@ -582,7 +593,7 @@ impl View<'_> {
 
     fn forces(&self, w: &World, t: &mut Tables) {
         let m = &w.military;
-        for (&id, a) in &m.armies {
+        for (&id, a) in m.armies.iter() {
             let shared = self.shares(&a.country);
             if !shared && !self.visible(a.province) {
                 continue;
@@ -700,7 +711,7 @@ impl View<'_> {
             }
         }
         t.active_disasters = select(&w.disasters.active, |tag, _| self.known(tag));
-        for (tag, state) in &w.estates.countries {
+        for (tag, state) in w.estates.countries.iter() {
             if self.known(tag) {
                 let public = state
                     .slots
@@ -818,7 +829,10 @@ impl View<'_> {
                 .unwrap_or_default(),
             own_had_golden_age: age.is_some_and(|a| a.has_had_golden_age),
             own_disaster_progress: self.private(&w.disasters.progress).unwrap_or_default(),
-            own_estates: self.private(&w.estates.countries),
+            own_estates: self
+                .own
+                .and_then(|tag| w.estates.countries.get(tag))
+                .cloned(),
             alliances: public(&d.alliances),
             military_access: public(&d.military_access),
             historical_friends: public(&d.historical_friends),
@@ -850,10 +864,19 @@ impl View<'_> {
             expedition: self.private(&w.naval.expeditions),
             colonists: self.private(&w.colonies.colonists),
             tolerance_penalty_until: self.private(&w.rebels.tolerance_penalty_until),
-            country_flags: self.private(&s.country_flags),
-            country_flag_dates: self.private(&s.country_flag_dates),
-            country_variables: self.private(&s.country_variables),
-            enacted_decisions: self.private(&s.enacted_decisions),
+            country_flags: self.own.and_then(|tag| s.country_flags.get(tag)).cloned(),
+            country_flag_dates: self
+                .own
+                .and_then(|tag| s.country_flag_dates.get(tag))
+                .cloned(),
+            country_variables: self
+                .own
+                .and_then(|tag| s.country_variables.get(tag))
+                .cloned(),
+            enacted_decisions: self
+                .own
+                .and_then(|tag| s.enacted_decisions.get(tag))
+                .cloned(),
             own_government_history: self.private(&w.government_history),
             celestial_state: CelestialSyncState {
                 seat: match &w.celestial.seat {
@@ -2184,6 +2207,7 @@ impl World {
                 if !self.countries.contains_key(name) {
                     self.countries
                         .insert(name.clone(), Country::new_dynamic(name, meta.clone()));
+                    self.domestic_roster = Default::default();
                     self.change_log.country(D::DYNAMIC_COUNTRIES, name);
                 }
             }
@@ -2307,6 +2331,12 @@ impl World {
             let province = self.provinces.get_mut(&id).unwrap();
             let old_owner = province.owner.clone();
             let old_control = province.controller.clone();
+            if !reindex
+                && let Some(next) = &row.controller
+                && self.active_provinces.contains(&id)
+            {
+                Self::update_control_link(&mut self.extra_territory, id, province, next.as_deref());
+            }
             row.write(province);
             let ownership = old_owner != province.owner;
             if ownership || old_control != province.controller {

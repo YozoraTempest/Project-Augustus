@@ -8,6 +8,9 @@ var contextual := true
 var _disabled := {}
 var _paused := false
 var _durations := {}
+var _playlist_times := {}
+var _duration_job := 0
+var _channels: Array[Dictionary] = []
 
 const FX := preload("res://ui/runtime/fx_shader.gd")
 
@@ -85,6 +88,9 @@ func use_directory(directory: String, assets: AugustusAssetBridge) -> void:
 	_tracks.clear()
 	_disabled.clear()
 	_durations.clear()
+	_playlist_times.clear()
+	_duration_job = 0
+	_channels.clear()
 	_paused = false
 	_music.stream_paused = false
 	_sounds.clear()
@@ -170,26 +176,57 @@ func _play_track(key: String) -> bool:
 	playback_changed.emit()
 	return true
 
-func playlist() -> Array[Dictionary]:
-	var items: Array[Dictionary] = []
-	for key: String in _tracks:
-		var enabled := track_enabled(key)
-		var current := key == _last_track
-		var duration := track_duration(key)
-		items.append({"id": key, "enabled": enabled, "current": current, "duration": duration,
-				"_ver": [enabled, current, duration]})
-	return items
+## 首次打开播放器时按本地化包名归组；同组曲序由 song 脚本决定。
+func music_channels() -> Array[Dictionary]:
+	if not _channels.is_empty():
+		return _channels
+	var groups := {}
+	for track: Dictionary in _tracks.values():
+		var id: String = track.channel
+		if not groups.has(id):
+			var title: String = _assets.localise_eu4(id)
+			if title.is_empty() or title == id:
+				title = track.channel_fallback
+			groups[id] = {"id": id, "title": title, "songs": []}
+			_channels.append(groups[id])
+		groups[id].songs.append(track.name)
+		track.title = track_title(track.name)
+	_channels.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return a.title.naturalnocasecmp_to(b.title) < 0)
+	var files := PackedStringArray()
+	for channel in _channels:
+		for key: String in channel.songs:
+			files.append(_tracks[key].file)
+	_duration_job = _assets.request_music_durations(_directory, files)
+	return _channels
+
+
+func poll_playlist_times() -> bool:
+	if _duration_job == 0:
+		return false
+	var update := _assets.poll_music_durations(_duration_job)
+	if update.done:
+		_duration_job = 0
+	_playlist_times.merge(update.durations, true)
+	return not update.durations.is_empty()
+
+
+func playlist_time(key: String) -> int:
+	return int(_playlist_times.get(_tracks[key].file, 0.0))
 
 
 func track_title(key: String) -> String:
 	if not _tracks.has(key):
 		return ""
+	if _tracks[key].has("title"):
+		return _tracks[key].title
 	var title := str(_assets.localise_eu4(key))
 	return str(_tracks[key].file).get_file().get_basename().capitalize() if title.is_empty() or title == key else title
 
 
 func track_duration(key: String) -> float:
-	return _durations.get(key, 0.0)
+	var listed := playlist_time(key) if _tracks.has(key) else 0
+	return float(listed) if listed > 0 else _durations.get(key, 0.0)
 
 
 func current_track() -> String:
@@ -209,16 +246,20 @@ func track_enabled(key: String) -> bool:
 
 
 func toggle_track(key: String) -> void:
-	if _disabled.erase(key):
-		if _last_track.is_empty():
-			_next_track()
-			return
+	toggle_tracks([key])
+
+
+func toggle_tracks(keys: Array) -> void:
+	var enable := not keys.all(track_enabled)
+	for key: String in keys:
+		if enable:
+			_disabled.erase(key)
+		else:
+			_disabled[key] = true
+	if not track_enabled(_last_track):
+		_next_track()
 	else:
-		_disabled[key] = true
-		if key == _last_track:
-			_next_track()
-			return
-	playback_changed.emit()
+		playback_changed.emit()
 
 
 func toggle_pause() -> void:
@@ -238,6 +279,15 @@ func toggle_shuffle() -> void:
 
 func toggle_context() -> void:
 	contextual = not contextual
+	if not contextual:
+		_cancel_fade()
+	playback_changed.emit()
+
+
+## 原版完整播放器只有顺序、普通随机、情境随机三种模式。
+func select_shuffle_mode(weighted: bool) -> void:
+	shuffle = not (shuffle and contextual == weighted)
+	contextual = shuffle and weighted
 	if not contextual:
 		_cancel_fade()
 	playback_changed.emit()
@@ -275,12 +325,16 @@ func _advance(direction: int) -> void:
 		push_warning("Menu music: maintheme is unreadable. Trying a regular track.")
 	var colonists := _colonists() if _in_game and contextual else 0
 	var keys := _tracks.keys()
+	if not shuffle and not _channels.is_empty():
+		keys = []
+		for channel in _channels:
+			keys.append_array(channel.songs)
 	var start := keys.find(_last_track)
 	var choices: Array[String] = []
 	var weights := PackedFloat32Array()
 	for step in range(1, keys.size() + 1):
 		var key: String = keys[posmod(start + direction * step, keys.size())]
-		if not track_enabled(key) or (key == "maintheme" and (_in_game or _theme_failed)):
+		if not track_enabled(key) or (key == "maintheme" and ((_in_game and contextual) or _theme_failed)):
 			continue
 		var weight := _weight(_tracks[key], _at_war, colonists) if contextual else 1.0
 		if weight <= 0:

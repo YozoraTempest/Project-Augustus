@@ -48,21 +48,26 @@ impl World {
 
     pub(super) fn clamp_country_army_morale(&mut self, tag: &str) {
         let max = self.country_morale_milli(tag);
-        for army in self
+        // 先借用整表筛选，写回时只分离有士气变化的页。
+        let changed: Vec<_> = self
             .military
             .armies
-            .values_mut()
-            .filter(|army| army.country == tag)
-        {
-            let mut changed = false;
+            .iter()
+            .filter(|(_, army)| {
+                army.country == tag
+                    && army
+                        .regiments
+                        .iter()
+                        .any(|r| r.morale != r.effective_morale(max).min(max))
+            })
+            .map(|(&id, _)| id)
+            .collect();
+        for id in changed {
+            let army = self.military.armies.get_mut(&id).unwrap();
             for regiment in &mut army.regiments {
-                let morale = regiment.effective_morale(max).min(max);
-                changed |= regiment.morale != morale;
-                regiment.morale = morale;
+                regiment.morale = regiment.effective_morale(max).min(max);
             }
-            if changed {
-                self.change_log.army(D::MILITARY, army.id, tag);
-            }
+            self.change_log.army(D::MILITARY, army.id, tag);
         }
     }
 
@@ -101,6 +106,11 @@ impl World {
     }
 
     pub fn armies(&self) -> &BTreeMap<u32, Army> {
+        self.military.armies.as_map()
+    }
+
+    /// 按军号有序借用陆军行，查询单支军队和遍历全军均直接读取当前快照。
+    pub fn army_rows(&self) -> &crate::ArmyRows {
         &self.military.armies
     }
 
@@ -318,12 +328,19 @@ impl World {
             regiment.pips = pips;
         }
         // 同国同省份的后续部队加入驻军，保留原军队编号。撤退中的军队不接收新兵。
-        if let Some(army) = self.military.armies.values_mut().find(|army| {
-            army.country == recruitment.country
-                && army.province == province
-                && army.movement.is_none()
-                && !army.retreating
-        }) {
+        let existing = self
+            .military
+            .armies
+            .values()
+            .find(|army| {
+                army.country == recruitment.country
+                    && army.province == province
+                    && army.movement.is_none()
+                    && !army.retreating
+            })
+            .map(|army| army.id);
+        if let Some(id) = existing {
+            let army = self.military.armies.get_mut(&id).unwrap();
             self.change_log
                 .army(D::MILITARY | D::TREASURY, army.id, &army.country);
             army.regiments.push(regiment);

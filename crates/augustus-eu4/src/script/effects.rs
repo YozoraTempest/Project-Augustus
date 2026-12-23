@@ -144,8 +144,13 @@ impl Compiler<'_> {
                         .unwrap_or_else(|| vec![E::Unsupported]);
                 }
                 match x.key.as_str() {
+                    "tooltip" if !x.non_object => vec![E::PreviewEffects(c.effects(x, &[]))],
                     "tooltip" | "log" => vec![],
-                    "hidden_effect" | "custom_tooltip" | "effect" => c.effects(x, &["tooltip"]),
+                    "custom_tooltip" => match scalar_arg(x) {
+                        Some(key) => vec![E::ScriptDescription(key.into())],
+                        None => c.effects(x, &["tooltip"]),
+                    },
+                    "hidden_effect" | "effect" => c.effects(x, &["tooltip"]),
                     _ => vec![c.effect(x).unwrap_or_else(|| {
                         c.invalid(x);
                         E::UnsupportedNamed(x.key.clone())
@@ -450,6 +455,17 @@ impl Compiler<'_> {
             "add_adm_power" => E::AddAdmPower(f.number(1)?),
             "add_dip_power" => E::AddDipPower(f.number(1)?),
             "add_mil_power" => E::AddMilPower(f.number(1)?),
+            "adm_power_cost" | "dip_power_cost" | "mil_power_cost" => {
+                let cost: i32 = f.number(1)?;
+                if cost < 0 {
+                    return None;
+                }
+                match k {
+                    "adm_power_cost" => E::AddAdmPower(-cost),
+                    "dip_power_cost" => E::AddDipPower(-cost),
+                    _ => E::AddMilPower(-cost),
+                }
+            }
             "add_stability" => E::AddStability(f.number(1)?),
             "add_prestige" => E::AddPrestige(f.number(1000)?),
             "add_legitimacy" => E::AddLegitimacy(f.number(1000)?),

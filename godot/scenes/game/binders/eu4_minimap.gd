@@ -26,6 +26,7 @@ const MODES := [
 const SURFACES := {
 	"terrain": MapMode.Surface.TERRAIN,
 	"political": MapMode.Surface.POLITICAL,
+	"trade": MapMode.Surface.TRADE,
 	"institutions": MapMode.Surface.INSTITUTIONS,
 }
 const ART := ["minimap_bg", "minimap_pic", "minimap_size"]
@@ -62,8 +63,7 @@ var _celestial_title := ""
 var _mandate := 0
 var _parliament_title := ""
 var _parliament_seats := 0
-var _hre_data: Dictionary = {}
-var _papacy_data: Dictionary = {}
+var _institution_data: Dictionary = {}
 
 
 ## 从原版窗口加载地图模式，并在屏幕右下角挂载地图底图。
@@ -84,7 +84,7 @@ func setup(directory: String, map: ProvinceMapView) -> void:
 	document.roots.append(panel)
 	var floating: Dictionary = _find_node(art.document, "floating_buttons")
 	if not floating.is_empty():
-		document.roots.append(_floating_root(floating))
+		document.roots.append(floating)
 	_runtime = UiRuntime.new()
 	_runtime.responsive = true
 	add_child(_runtime)
@@ -185,7 +185,6 @@ func _setup_floating_buttons() -> void:
 		if _view.has_control(button):
 			_view.bind_button(button, _open_floating.bind(index - 1))
 	GameSession.ui_refresh.register(self, [self], _matches_hud, _refresh_hud)
-	_refresh_hud({})
 
 
 func _open_floating(index: int) -> void:
@@ -203,27 +202,6 @@ func set_parliament(title: String, seats: int) -> void:
 	_parliament_title = title
 	_parliament_seats = seats
 	_sync_floating()
-
-
-## floating_buttons 在原版 menubar.gui 中是 nested fullscreen 窗口，内部控件用 LOWER_RIGHT
-## 负偏移贴右下角；改为右下角原点停靠，并按数字声明偏移预留底边安全距，避免数字与底图贴底裁切。
-func _floating_root(source: Dictionary) -> Dictionary:
-	var spec: Dictionary = source.duplicate(true)
-	var number: Dictionary = _find_named(spec, "floating_number_1")
-	var inset := 0.0
-	var number_mode: Variant = number.get("layout", {}).get("mode", {})
-	if number_mode is Dictionary:
-		var declared: Variant = number_mode.get("position")
-		if declared is Dictionary:
-			inset = maxf(0.0, -float(declared.get("y", 0.0)))
-	var mode: Dictionary = spec.get("layout", {}).get("mode", {}).duplicate(true)
-	mode["fullscreen"] = false
-	mode["anchor"] = "LOWER_RIGHT"
-	var position := {"x": 0.0, "y": -inset}
-	mode["position"] = position
-	mode["show_position"] = position.duplicate()
-	spec["layout"]["mode"] = mode
-	return spec
 
 
 func _find_node(document: Dictionary, node_name: String) -> Dictionary:
@@ -256,39 +234,26 @@ func _matches_hud(change: Dictionary) -> bool:
 		return true
 	var mask := AugustusSession.DIRTY_HRE | AugustusSession.DIRTY_PAPACY \
 		| AugustusSession.DIRTY_DIPLOMACY | AugustusSession.DIRTY_AGES \
-		| AugustusSession.DIRTY_MODIFIERS
+		| AugustusSession.DIRTY_MODIFIERS | AugustusSession.DIRTY_MAP_CONTROL
 	return (int(change.get("domains", 0)) & mask) != 0
 
 
-func _refresh_hud(change: Dictionary) -> void:
-	if change.get("reset", false):
-		_hre_data = {}
-		_papacy_data = {}
-	if not _floating or not GameSession.is_started():
-		_sync_floating()
-		return
-	var hre: Variant = GameSession.session.get_hre_overview()
-	if hre is Dictionary and not hre.is_empty() and not bool(hre.get("loading", false)):
-		_hre_data = hre
-	var papacy: Variant = GameSession.session.get_papacy_overview()
-	if papacy is Dictionary and not papacy.is_empty() and not bool(papacy.get("loading", false)):
-		_papacy_data = papacy
+func _refresh_hud(_change: Dictionary) -> void:
+	_institution_data = GameSession.session.get_floating_hud_summary() if GameSession.is_started() else {}
 	_sync_floating()
 
 
 func _sync_floating() -> void:
 	if not _floating:
 		return
-	var hre_ready: bool = not _hre_data.is_empty() and bool(_hre_data.get("available", false)) \
-		and not bool(_hre_data.get("dissolved", false))
-	var papacy_ready: bool = not _papacy_data.is_empty() and bool(_papacy_data.get("available", false)) \
-		and bool(_papacy_data.get("own_is_catholic", false))
+	var hre_ready: bool = _institution_data.get("hre_available", false)
+	var papacy_ready: bool = _institution_data.get("papacy_available", false)
 	# 原版浮动条按可见机构连续排列，帧号属于机构，位置属于声明的槽。
 	_floating_actions.clear()
 	if papacy_ready:
-		_add_floating(papacy_requested, 1, GameText.label("AUG_HUD_PAPACY"), int(_papacy_data.get("own_influence_milli", 0)) / 1000)
+		_add_floating(papacy_requested, 1, GameText.label("AUG_HUD_PAPACY"), int(_institution_data.get("own_influence_milli", 0)) / 1000)
 	if hre_ready:
-		_add_floating(hre_requested, 3, GameText.label("AUG_HUD_HRE"), int(_hre_data.get("authority_milli", 0)) / 1000)
+		_add_floating(hre_requested, 3, GameText.label("AUG_HUD_HRE"), int(_institution_data.get("authority_milli", 0)) / 1000)
 	if not _parliament_title.is_empty():
 		_add_floating(parliament_requested, 6, _parliament_title, _parliament_seats)
 	if not _celestial_title.is_empty():
@@ -505,6 +470,8 @@ func _change_surface(mode: String) -> void:
 			_map.cycle_map_institution()
 		else:
 			_map.set_map_mode_institution()
+	elif mode == "trade":
+		_map.set_map_mode_trade()
 	else:
 		_map.set_surface_terrain(mode == "terrain")
 	_sync_camera()

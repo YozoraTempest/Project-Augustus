@@ -363,7 +363,63 @@ impl World {
         humans: Option<&[&str]>,
         issues: impl Iterator<Item = (&'a String, &'a IssueDef)>,
     ) -> Result<ParliamentIssuePool> {
-        self.ordinary_parliament_status(tag, date, humans)
+        let mut weights = BTreeMap::new();
+        let mut excluded = BTreeMap::new();
+        let capacity =
+            self.evaluate_issue_pool(tag, date, humans, None, issues, |id, result| match result {
+                Ok(n) => {
+                    weights.insert(id.clone(), n);
+                }
+                Err(reason) => {
+                    excluded.insert(id.clone(), reason);
+                }
+            })?;
+        Ok(ParliamentIssuePool {
+            limit: capacity.min(weights.len()),
+            weights,
+            excluded,
+        })
+    }
+
+    /// 在原候选顺序内保留仍可选且在容量内的议题。返回 `None` 表示无需改动。
+    pub(super) fn reconcile_offered_issues(
+        &self,
+        tag: &str,
+        date: GameDate,
+        humans: Option<&[&str]>,
+        checked_status: Option<ParliamentStatus>,
+        ids: &[String],
+    ) -> Result<Option<Vec<String>>> {
+        let rules = &self.script_catalog().parliament_rules;
+        let issues = ids.iter().filter_map(|id| rules.issues.get_key_value(id));
+        let mut eligible = BTreeSet::new();
+        let capacity =
+            self.evaluate_issue_pool(tag, date, humans, checked_status, issues, |id, result| {
+                if result.is_ok() {
+                    eligible.insert(id.as_str());
+                }
+            })?;
+        let limit = capacity.min(eligible.len());
+        Ok((limit != ids.len()).then(|| {
+            ids.iter()
+                .filter(|id| eligible.contains(id.as_str()))
+                .take(limit)
+                .cloned()
+                .collect()
+        }))
+    }
+
+    fn evaluate_issue_pool<'a>(
+        &self,
+        tag: &str,
+        date: GameDate,
+        humans: Option<&[&str]>,
+        checked_status: Option<ParliamentStatus>,
+        issues: impl Iterator<Item = (&'a String, &'a IssueDef)>,
+        mut visit: impl FnMut(&'a String, Result<Money>),
+    ) -> Result<usize> {
+        checked_status
+            .unwrap_or_else(|| self.ordinary_parliament_status(tag, date, humans))
             .map_err(Parliament)?;
         let eval = Evaluator::new(self, date, humans);
         let scope = ScopeContext::country(tag);
@@ -386,28 +442,13 @@ impl World {
         if total != total.trunc() {
             return Err(Unsupported);
         }
-        let mut weights = BTreeMap::new();
-        let mut excluded = BTreeMap::new();
         for (id, issue) in issues {
-            match issue_reward(eval, &scope, issue)
-                .and_then(|_| weight(eval, &scope, &issue.script))
-            {
-                Ok(n) => {
-                    weights.insert(id.clone(), n);
-                }
-                Err(reason) => {
-                    excluded.insert(id.clone(), reason);
-                }
-            }
+            visit(
+                id,
+                issue_reward(eval, &scope, issue).and_then(|_| weight(eval, &scope, &issue.script)),
+            );
         }
-        let limit = usize::try_from(total.max(Money::ZERO))
-            .map_err(|_| Overflow)?
-            .min(weights.len());
-        Ok(ParliamentIssuePool {
-            limit,
-            weights,
-            excluded,
-        })
+        usize::try_from(total.max(Money::ZERO)).map_err(|_| Overflow)
     }
 
     pub(crate) fn validate_debate_hooks(
@@ -628,7 +669,7 @@ impl World {
             let E::AddEstateLoyalty { estate, .. } = &reward else {
                 return None;
             };
-            w.estates()
+            w.estates
                 .countries
                 .get(tag)?
                 .slots

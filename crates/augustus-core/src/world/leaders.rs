@@ -8,7 +8,7 @@ const GENERAL_COST: u32 = 50;
 impl World {
     pub(super) fn commission_wartime_general(&mut self, country: &str, date: crate::GameDate) {
         let army = self
-            .armies()
+            .army_rows()
             .values()
             .filter(|army| army.country == country && army.general.is_none() && army.strength() > 0)
             .filter(|army| {
@@ -62,7 +62,7 @@ impl World {
     }
 
     pub fn army_general(&self, id: u32) -> Option<&Leader> {
-        self.generals().get(&self.armies().get(&id)?.general?)
+        self.generals().get(&self.army_rows().get(&id)?.general?)
     }
 
     pub fn free_leader_pool(&self, tag: &str) -> u32 {
@@ -143,7 +143,7 @@ impl World {
         general: Option<u32>,
     ) -> Result<(), LeaderError> {
         let army = self
-            .armies()
+            .army_rows()
             .get(&army_id)
             .filter(|army| army.country == country)
             .ok_or(LeaderError::Army)?;

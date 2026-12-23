@@ -46,8 +46,7 @@ pub(crate) fn map_arrows(content: &ContentStack) -> Result<Vec<MapArrow>, String
 }
 
 impl Programs<'_> {
-    fn map_arrow_program(&self) -> Option<String> {
-        let effect = self.effect("ArrowEffect")?;
+    fn map_lighting(&self) -> Option<String> {
         let mut shader = self.map_constants(&[
             ("float", "AMBIENT"),
             ("vec3", "LIGHT_DIFFUSE"),
@@ -68,6 +67,37 @@ impl Programs<'_> {
             )
             .ok()?;
         }
+        Some(shader)
+    }
+
+    /// 从当前贸易路线效果读出光照与距离雾。缺少所需函数时返回空，使用贴图本色。
+    pub(crate) fn trade_route_lighting(&self) -> Option<String> {
+        let mut shader = self.map_lighting()?;
+        shader.push_str(&self.map_constants(&[
+            ("float", "FOG_BEGIN"),
+            ("float", "FOG_END"),
+            ("float", "FOG_MAX"),
+            ("vec3", "FOG_COLOR"),
+        ])?);
+        let (args, body) = self.shared_code().find_map(|shared| {
+            functions(shared, "float3", "ApplyDistanceFog")
+                .into_iter()
+                .find(|entry| arity(entry.args) == 2)
+                .map(|entry| (entry.args, entry.body))
+        })?;
+        writeln!(
+            shader,
+            "vec3 ApplyDistanceFog({}) {{ {} }}",
+            lower(args),
+            lower(body)
+        )
+        .ok()?;
+        Some(shader)
+    }
+
+    fn map_arrow_program(&self) -> Option<String> {
+        let effect = self.effect("ArrowEffect")?;
+        let mut shader = self.map_lighting()?;
         writeln!(
             shader,
             "ArrowVertex eu4_arrow_vertex(ArrowInput v, mat4 ViewProj) {{ {} }}",

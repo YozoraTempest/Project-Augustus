@@ -4,29 +4,12 @@ use augustus_core::{
     Army, GameDate, MilitaryRules, Money, ProvinceKind, REGIMENT_STRENGTH, RETREAT_LOCK_DAYS,
     Recruitment, RecruitmentError, UnitKind,
 };
-use augustus_eu4::world::OpeningWorld;
+use augustus_eu4::world::{OpeningWorld, army_counters::ArmyCounter};
 use godot::prelude::*;
 
 use crate::info::{money, text};
 
-#[derive(Clone, Copy)]
-pub(crate) enum Stance {
-    Own,
-    Ally,
-    Neutral,
-    Enemy,
-}
-
-impl Stance {
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Self::Own => "own",
-            Self::Ally => "ally",
-            Self::Neutral => "neutral",
-            Self::Enemy => "enemy",
-        }
-    }
-}
+pub(crate) use augustus_eu4::world::army_counters::{Stance, country_stance, stance};
 
 // REB stacks can have different allies and morale even though they fly the same flag.
 pub(crate) fn army_group<'a>(world: &OpeningWorld, army: &'a Army) -> (&'a str, Option<u32>) {
@@ -37,37 +20,6 @@ pub(crate) fn army_group<'a>(world: &OpeningWorld, army: &'a Army) -> (&'a str, 
         .get(&army.id())
         .copied();
     (&army.country, faction)
-}
-
-pub(crate) fn stance(world: &OpeningWorld, player: Option<&str>, army: &Army) -> Stance {
-    if army.country == augustus_core::REBEL_TAG {
-        return if player.is_some_and(|tag| world.state().hostile_to_state(army.id(), tag)) {
-            Stance::Enemy
-        } else {
-            Stance::Neutral
-        };
-    }
-    country_stance(world, player, &army.country)
-}
-
-pub(crate) fn country_stance(world: &OpeningWorld, player: Option<&str>, country: &str) -> Stance {
-    match player {
-        Some(player) if player == country => Stance::Own,
-        Some(player) if world.state().at_war(player, country) => Stance::Enemy,
-        Some(player)
-            if world.state().diplomacy().allied(player, country)
-                || world.state().diplomacy().subject_pair(player, country)
-                || world.state().war_allies(player, country)
-                || world.country_presentation(player).is_some_and(|p| {
-                    p.diplomacy
-                        .iter()
-                        .any(|tie| tie.other == country && tie.presentation_only_subject)
-                }) =>
-        {
-            Stance::Ally
-        }
-        _ => Stance::Neutral,
-    }
 }
 
 /// 返回小地图可见军队所在像素及其颜色档位。重叠像素保留敌军(3)、本军(2)、友军(1)中的最高档。
@@ -94,7 +46,7 @@ pub(crate) fn minimap_blips(
         size[1] as f32 / dimensions.height as f32,
     ];
     let mut ranks = BTreeMap::new();
-    for army in state.armies().values() {
+    for army in state.army_rows().values() {
         if sight.get(army.province as usize) != Some(&2) {
             continue;
         }
@@ -263,63 +215,32 @@ pub(crate) fn counter_info(
     info
 }
 
-/// 只给近景兵牌补充战斗阵营、围城信息和真实可指挥归属，兵模仍逐支读取。
-pub(crate) fn counter_locations(
+pub(crate) fn encode_counter(
     world: &OpeningWorld,
-    province: u32,
-    armies: &[&Army],
-    player: Option<&str>,
+    counter: ArmyCounter<'_>,
     soldiers: &crate::soldier_assets::SoldierAssets,
-) -> impl Iterator<Item = VarDictionary> {
-    let state = world.state();
-    let battle = state.battle_in_province(province);
-    let siege = battle
-        .is_none()
-        .then(|| {
-            let (ids, chance, phase) = state.siege_counter(province, armies)?;
-            let province = state.province(province)?;
-            let lead = match &province.siege {
-                Some(progress) => &progress.besieger,
-                None => &province.occupation.as_ref()?.occupier,
-            };
-            Some((ids, chance, phase, lead.as_str()))
-        })
-        .flatten();
-    let siege_applies = siege.as_ref().is_some_and(|(ids, _, _, _)| {
-        armies
-            .iter()
-            .any(|army| ids.contains(&army.id()) && player == Some(army.country.as_str()))
-    });
-    armies.iter().map(move |army| {
-        let mut row = VarDictionary::new();
-        row.set("id", i64::from(army.id()));
-        row.set("province", i64::from(province));
-        row.set("country", army.country.as_str());
-        row.set("can_command", player == Some(army.country.as_str()));
-        row.set("position", crate::movement::anchor(world, province));
-        if let Some(battle) = battle
-            && let Some(side) = (0..2).find(|&side| battle.side_armies(side).contains(&army.id()))
-        {
-            row.set("battle_id", i64::from(battle.id()));
-            row.set("counter_battle_side", side as i64);
-        }
-        if let Some((ids, chance, phase, lead)) = &siege {
-            if ids.contains(&army.id()) {
-                row.set("siege_chance", i64::from(*chance));
-                row.set("siege_phase", *phase);
-                row.set("siege_lead", *lead);
-            } else if siege_applies
-                && matches!(stance(world, player, army), Stance::Neutral)
-                && army.movement.is_none()
-                && !army.is_retreating()
-                && !army.is_exiled()
-            {
-                row.set("counter_hidden", true);
-            }
-        }
-        soldiers.marker_fields(&mut row, world, army);
-        row
-    })
+) -> VarDictionary {
+    let army = counter.army;
+    let mut row = VarDictionary::new();
+    row.set("id", i64::from(army.id()));
+    row.set("province", i64::from(army.province));
+    row.set("country", army.country.as_str());
+    row.set("can_command", counter.can_command);
+    let [x, y] = counter.position;
+    row.set("position", Vector2::new(x, y));
+    if let Some((id, side)) = counter.battle {
+        row.set("battle_id", i64::from(id));
+        row.set("counter_battle_side", side as i64);
+    }
+    if let Some((chance, phase, lead)) = counter.siege {
+        row.set("siege_chance", i64::from(chance));
+        row.set("siege_phase", phase);
+        row.set("siege_lead", lead);
+    } else if counter.hidden {
+        row.set("counter_hidden", true);
+    }
+    soldiers.marker_fields(&mut row, world, army);
+    row
 }
 
 pub(crate) fn army_info(
@@ -580,7 +501,11 @@ pub(crate) fn recruitment_info(
     let selected_id = selected
         .and_then(|info| info.get("id"))
         .and_then(|id| id.try_to::<i64>().ok());
-    for army in state.armies().values().filter(|army| army.province == id) {
+    for army in state
+        .army_rows()
+        .values()
+        .filter(|army| army.province == id)
+    {
         match selected {
             None => armies.push(&army_info(world, army, date, player)),
             Some(full) if selected_id == Some(i64::from(army.id())) => armies.push(full),
@@ -679,7 +604,7 @@ pub(crate) fn markers(
     soldiers: &crate::soldier_assets::SoldierAssets,
 ) -> Array<VarDictionary> {
     let mut markers = Array::new();
-    for army in world.state().armies().values() {
+    for army in world.state().army_rows().values() {
         markers.push(&one_marker(world, army, date, player, soldiers));
     }
     markers

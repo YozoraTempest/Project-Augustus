@@ -70,6 +70,9 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "naval_forcelimit" => NavalForcelimitFlat,
         "global_trade_power" => GlobalTradePower,
         "trade_steering" => TradeSteering,
+        "trade_range" => TradeRange,
+        "privateer_efficiency" => PrivateerEfficiency,
+        "embargo_efficiency" => EmbargoEfficiency,
         "province_trade_power_value" => ProvinceTradePowerValue,
         "global_institution_spread" => GlobalInstitutionSpread,
         "local_institution_spread" => LocalInstitutionSpread,
@@ -87,6 +90,7 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "mil_tech_cost_modifier" => MilTechCostModifier,
         "idea_cost" => IdeaCost,
         "stability_cost_modifier" => StabilityCostModifier,
+        "stability_cost_to_declare_war" => StabilityCostToDeclareWar,
         "war_exhaustion" => WarExhaustion,
         "prestige" => YearlyPrestige,
         "legitimacy" => YearlyLegitimacy,
@@ -200,6 +204,7 @@ pub(crate) fn parse_modifier_value(key: &str, raw: &str) -> Option<(ModifierKey,
         | GlobalAutonomy
         | NavalForcelimitFlat
         | ProvinceTradePowerValue
+        | StabilityCostToDeclareWar
         | WarExhaustion
         | YearlyPrestige
         | YearlyLegitimacy

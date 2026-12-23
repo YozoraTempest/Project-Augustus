@@ -43,20 +43,23 @@ pub struct ScheduledEvent {
     pub event_targets: BTreeMap<String, ScopeTarget>,
 }
 
+/// 以国家标签排序的脚本状态，与军团表共用增删行和快照分离机制。
+pub type CountryRows<T> = crate::world::rows::PagedRows<String, T>;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScriptState {
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub country_variables: BTreeMap<String, BTreeMap<String, i64>>,
+    #[serde(default, skip_serializing_if = "CountryRows::is_empty")]
+    pub country_variables: CountryRows<BTreeMap<String, i64>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub province_variables: BTreeMap<u32, BTreeMap<String, i64>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub global_event_targets: BTreeMap<String, ScopeTarget>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub global_flags: BTreeSet<String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub country_flag_dates: BTreeMap<String, BTreeMap<String, GameDate>>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub country_flags: BTreeMap<String, BTreeSet<String>>,
+    #[serde(default, skip_serializing_if = "CountryRows::is_empty")]
+    pub country_flag_dates: CountryRows<BTreeMap<String, GameDate>>,
+    #[serde(default, skip_serializing_if = "CountryRows::is_empty")]
+    pub country_flags: CountryRows<BTreeSet<String>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub province_flags: BTreeMap<u32, BTreeSet<String>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -65,8 +68,8 @@ pub struct ScriptState {
     pub province_modifiers: BTreeMap<u32, Vec<TimedModifier>>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub fired_unique_events: BTreeSet<String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub enacted_decisions: BTreeMap<String, BTreeSet<String>>,
+    #[serde(default, skip_serializing_if = "CountryRows::is_empty")]
+    pub enacted_decisions: CountryRows<BTreeSet<String>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_events: Vec<PendingEvent>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -115,24 +118,30 @@ impl ScriptState {
             Divide => a * 1000 / b,
         }
         .clamp(i64::MIN.into(), i64::MAX.into()) as i64;
-        fn store<K: Ord>(
-            table: &mut BTreeMap<K, BTreeMap<String, i64>>,
-            key: K,
-            name: &str,
-            n: i64,
-        ) {
-            if n != 0 {
-                table.entry(key).or_default().insert(name.into(), n);
-            } else if let Some(vars) = table.get_mut(&key) {
-                vars.remove(name);
-                if vars.is_empty() {
-                    table.remove(&key);
+        if n != 0 {
+            let vars = match scope {
+                ScopeTarget::Country(tag) => self.country_variables.row(tag),
+                ScopeTarget::Province(id) => self.province_variables.entry(*id).or_default(),
+            };
+            vars.insert(name.into(), n);
+            return;
+        }
+        let vars = match scope {
+            ScopeTarget::Country(tag) => self.country_variables.get_mut(tag),
+            ScopeTarget::Province(id) => self.province_variables.get_mut(id),
+        };
+        if let Some(vars) = vars {
+            vars.remove(name);
+            if vars.is_empty() {
+                match scope {
+                    ScopeTarget::Country(tag) => {
+                        self.country_variables.remove(tag);
+                    }
+                    ScopeTarget::Province(id) => {
+                        self.province_variables.remove(id);
+                    }
                 }
             }
-        }
-        match scope {
-            ScopeTarget::Country(tag) => store(&mut self.country_variables, tag.clone(), name, n),
-            ScopeTarget::Province(id) => store(&mut self.province_variables, *id, name, n),
         }
     }
 }
@@ -246,5 +255,58 @@ impl From<crate::FaithBlock> for ScriptError {
 impl From<crate::PolicyBlock> for ScriptError {
     fn from(block: crate::PolicyBlock) -> Self {
         Self::Policy(block)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn country_rows_keep_tag_order_and_isolate_snapshot_writes() {
+        let expected: BTreeMap<_, _> = (0..33).map(|n| (format!("C{n:02}"), n)).collect();
+        let mut rows = CountryRows::default();
+        assert_eq!(rows.get("C00"), None);
+        for (tag, &value) in expected.iter().rev().step_by(2) {
+            rows.insert(tag.clone(), value);
+        }
+        for (tag, &value) in expected.iter().skip(1).step_by(2) {
+            *rows.row(tag) = value;
+        }
+        assert!(rows.iter().eq(expected.iter()));
+
+        let snapshot = rows.clone();
+        *rows.get_mut("C16").unwrap() = 99;
+        rows.insert("C32".into(), 100);
+        for tag in expected
+            .keys()
+            .filter(|tag| !matches!(tag.as_str(), "C16" | "C32"))
+        {
+            rows.remove(tag);
+        }
+        rows.remove("C00");
+        assert!(rows.keys().map(String::as_str).eq(["C16", "C32"]));
+        assert!(rows.values().copied().eq([99, 100]));
+        rows.remove("C16");
+        rows.remove("C32");
+        assert!(rows.is_empty());
+        assert_eq!(rows.get_mut("C00"), None);
+        *rows.row("C17") = 8;
+        assert_eq!(rows["C17"], 8);
+        assert!(snapshot.iter().eq(expected.iter()));
+    }
+
+    #[test]
+    fn country_rows_save_as_a_sorted_map() {
+        let expected: BTreeMap<_, _> = (0..24).map(|n| (format!("C{n:02}"), vec![n])).collect();
+        let old_save = serde_json::to_vec(&expected).unwrap();
+        let decoded: CountryRows<Vec<i32>> = serde_json::from_slice(&old_save).unwrap();
+        assert!(decoded.iter().eq(expected.iter()));
+
+        let mut rows = CountryRows::default();
+        for (tag, value) in expected.into_iter().rev() {
+            rows.insert(tag, value);
+        }
+        assert_eq!(serde_json::to_vec(&rows).unwrap(), old_save);
     }
 }

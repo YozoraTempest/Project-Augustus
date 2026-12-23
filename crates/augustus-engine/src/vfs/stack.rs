@@ -163,28 +163,31 @@ impl ContentStack {
                 "content lookup has no layers or paths",
             ));
         }
-        let mut missing = self
-            .mounts
-            .last()
-            .unwrap()
-            .source
-            .path()
-            .join(&candidates[0].path);
+        // Build the diagnostic path only on failure, not for every missed layer and suffix.
+        let mut missing = (self.mounts.last().unwrap().source.path(), 0);
         for (layer, replacements) in self.layers_descending() {
-            for candidate in &mut candidates {
+            let mut remaining = false;
+            for (i, candidate) in candidates.iter_mut().enumerate() {
+                if candidate.shadowed {
+                    continue;
+                }
                 match layer.probe(candidate)? {
                     Probe::File(source) => return Ok(source),
                     Probe::Shadowed => candidate.shadowed = true,
-                    Probe::Missing => missing = layer.source.path().join(&candidate.path),
+                    Probe::Missing => {
+                        missing = (layer.source.path(), i);
+                        candidate.shadowed = replaced(&candidate.key, replacements);
+                        remaining |= !candidate.shadowed;
+                    }
                 }
             }
-            candidates
-                .retain(|candidate| !candidate.shadowed && !replaced(&candidate.key, replacements));
-            if candidates.is_empty() {
+            if !remaining {
                 break;
             }
         }
-        Err(VfsError::missing(missing))
+        Err(VfsError::missing(
+            missing.0.join(&candidates[missing.1].path),
+        ))
     }
 
     fn layers_descending(&self) -> impl Iterator<Item = (&ContentLayer, &[String])> {
@@ -410,7 +413,6 @@ fn metadata(path: &Path) -> Result<Option<fs::Metadata>, VfsError> {
 }
 
 fn directory_node(root: &Path, relative: &str) -> Result<Node, VfsError> {
-    let mut path = root.to_path_buf();
     // The normal case uses a single native lookup.
     let direct = root.join(relative);
     if let Some(metadata) = match metadata(&direct) {
@@ -427,6 +429,7 @@ fn directory_node(root: &Path, relative: &str) -> Result<Node, VfsError> {
             Node::Blocked
         });
     }
+    let mut path = root.to_path_buf();
     let mut parts = relative.split_terminator('/').peekable();
     while let Some(part) = parts.next() {
         let direct = path.join(part);

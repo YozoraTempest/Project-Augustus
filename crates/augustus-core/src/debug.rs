@@ -774,7 +774,7 @@ fn inspect(world: &World, target: InspectTarget) -> Result<DebugOutcome, DebugEr
         Province(id) => value(world.province(id).ok_or(DebugError::UnknownProvince(id))?),
         Army(id) => value(
             world
-                .armies()
+                .army_rows()
                 .get(&id)
                 .ok_or(DebugError::InvalidArgument("army"))?,
         ),

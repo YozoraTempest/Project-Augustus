@@ -4,7 +4,7 @@ use crate::{
     DiplomacyError as E, DiplomaticAction as A, DirtyDomains as D, GameDate, MIN_STABILITY, Money,
     OpinionModifier, TributaryOffer, World,
     events::{EventKind, EventSink, emit},
-    script::{Evaluator, ScopeContext, ScopeTarget, TriBool},
+    script::{Evaluator, ScopeContext},
 };
 
 pub(super) enum TributaryPlan {
@@ -58,12 +58,14 @@ impl World {
     ) -> Result<(), E> {
         self.check_tributary_pair(actor, target)?;
         let rules = &self.script_catalog.tributary_rules;
-        let condition = match action {
-            A::OfferTributary => rules.offer.as_ref(),
-            A::AskForTributary => rules.ask.as_ref(),
-            _ => None,
+        let script_id = action.script_id().ok_or(E::TributaryUnavailable)?;
+        if !self
+            .script_catalog
+            .diplomatic_action_scripts
+            .contains_key(script_id)
+        {
+            return Err(E::TributaryUnavailable);
         }
-        .ok_or(E::TributaryUnavailable)?;
         let (owner, subject) = parties(actor, target, action);
         if self.diplomacy.tributary_overlord(owner).is_some()
             || self.diplomacy.tributary_overlord(subject).is_some()
@@ -77,14 +79,7 @@ impl World {
         if !eval.eval_bool(&ScopeContext::country(owner), eligible) {
             return Err(E::TributaryUnavailable);
         }
-        let mut context = ScopeContext::country(actor);
-        context.from = ScopeTarget::Country(target.into());
-        // The action's allow clause applies only when its potential is active.
-        match eval.eval_tri(&context, &condition.potential) {
-            TriBool::False => Ok(()),
-            TriBool::True if eval.eval_bool(&context, &condition.allow) => Ok(()),
-            _ => Err(E::TributaryUnavailable),
-        }
+        self.check_diplomatic_action_script(actor, target, script_id, date, humans)
     }
 
     pub(super) fn plan_tributary(
@@ -348,6 +343,7 @@ impl World {
         accept: bool,
         date: GameDate,
         humans: Option<&[&str]>,
+        sink: Option<&mut EventSink>,
     ) -> Result<(), E> {
         let (index, offer) = self
             .diplomacy
@@ -367,15 +363,26 @@ impl World {
         } else {
             self.tributary_decline_trust(offer)?
         };
-        let offer = self.diplomacy.tributary_offers.remove(index);
         if accept {
-            self.establish_tributary(&offer.actor, actor, offer.action);
+            let offer = offer.clone();
+            self.run_diplomatic_action_script(
+                [&offer.actor, actor],
+                offer.action.script_id(),
+                (date, humans),
+                sink,
+                |world, _| {
+                    world.diplomacy.tributary_offers.remove(index);
+                    world.establish_tributary(&offer.actor, actor, offer.action);
+                    Ok(())
+                },
+            )
         } else {
+            let offer = self.diplomacy.tributary_offers.remove(index);
             self.change_tributary_trust(&offer.actor, actor, trust);
             self.change_log.country(D::DIPLOMACY, &offer.actor);
             self.change_log.country(D::DIPLOMACY, actor);
+            Ok(())
         }
-        Ok(())
     }
 
     pub(super) fn prune_tributary_offers(&mut self, date: Option<GameDate>) {

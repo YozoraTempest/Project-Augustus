@@ -50,7 +50,25 @@ impl World {
         })
     }
 
+    /// 把海峡按控制岸边的参战国分组，只有准备派舰的对手需要判断该场战争的双岸例外。
+    pub(super) fn straits_by_controller(&self) -> BTreeMap<&str, Vec<(u32, u32, u32)>> {
+        let mut banks = BTreeMap::<&str, Vec<_>>::new();
+        for (a, b, sea) in self.straits() {
+            for bank in [a, b] {
+                if let Some(tag) = self.provinces[&bank].controller.as_deref()
+                    && self.war_state.by_country.contains_key(tag)
+                {
+                    banks.entry(tag).or_default().push((a, b, sea));
+                }
+            }
+        }
+        banks
+    }
+
     pub(crate) fn hostile_fleet_seas(&self, tag: &str) -> BTreeSet<u32> {
+        if self.wars_of(tag).next().is_none() {
+            return BTreeSet::new();
+        }
         self.fleets()
             .values()
             .filter(|fleet| {
@@ -72,6 +90,7 @@ impl World {
         };
         !fleet.retreating
             && self.naval_rules.sea_edges.contains_key(&fleet.province)
+            && self.wars_of(&fleet.country).next().is_some()
             && self.fleets().values().any(|other| {
                 other.province == fleet.province
                     && !other.retreating
@@ -86,24 +105,30 @@ impl World {
     }
 
     fn naval_engagements(&self) -> BTreeMap<u32, Vec<(u32, u32)>> {
-        let mut present = BTreeMap::<u32, Vec<u32>>::new();
-        for (&id, fleet) in self.fleets() {
-            if !fleet.retreating && self.naval_rules.sea_edges.contains_key(&fleet.province) {
-                present.entry(fleet.province).or_default().push(id);
-            }
+        if self.war_state.by_country.is_empty() {
+            return BTreeMap::new();
         }
+        let mut present: Vec<_> = self
+            .fleets()
+            .iter()
+            .filter(|(_, fleet)| {
+                !fleet.retreating && self.naval_rules.sea_edges.contains_key(&fleet.province)
+            })
+            .map(|(&id, fleet)| (fleet.province, id))
+            .collect();
+        present.sort_unstable();
         present
-            .into_iter()
-            .filter_map(|(sea, ids)| {
+            .chunk_by(|a, b| a.0 == b.0)
+            .filter_map(|ids| {
                 let mut pairs = Vec::new();
-                for (i, &a) in ids.iter().enumerate() {
-                    for &b in &ids[i + 1..] {
+                for (i, &(_, a)) in ids.iter().enumerate() {
+                    for &(_, b) in &ids[i + 1..] {
                         if self.at_war(&self.fleets()[&a].country, &self.fleets()[&b].country) {
                             pairs.push((a, b));
                         }
                     }
                 }
-                (!pairs.is_empty()).then_some((sea, pairs))
+                (!pairs.is_empty()).then_some((ids[0].0, pairs))
             })
             .collect()
     }
@@ -334,11 +359,15 @@ impl World {
             }
         }
         self.finish_naval_battle_records(&groups, date, &sunk);
-        let ids: Vec<_> = self.fleets().keys().copied().collect();
+        let ids: Vec<_> = self
+            .fleets()
+            .iter()
+            .filter_map(|(&id, fleet)| {
+                (fleet.retreating || (!fleet.condition.is_empty() && !opponents.contains_key(&id)))
+                    .then_some(id)
+            })
+            .collect();
         for id in ids {
-            if opponents.contains_key(&id) && !self.fleets()[&id].retreating {
-                continue;
-            }
             self.recover_or_retreat_fleet(id, date);
         }
     }
@@ -380,18 +409,16 @@ impl World {
             }
         }
         let fleet = self.naval.fleets.get_mut(&id).unwrap();
-        if fleet.retreating || !fleet.condition.is_empty() {
-            fleet.retreating = false;
-            for condition in fleet.condition.values_mut() {
-                condition.morale = (condition.morale + if port { 80 } else { 20 }).min(1000);
-                if port {
-                    condition.hull = (condition.hull + 30).min(1000);
-                }
+        fleet.retreating = false;
+        for condition in fleet.condition.values_mut() {
+            condition.morale = (condition.morale + if port { 80 } else { 20 }).min(1000);
+            if port {
+                condition.hull = (condition.hull + 30).min(1000);
             }
-            fleet
-                .condition
-                .retain(|_, condition| *condition != ShipCondition::default());
-            self.change_log.country(D::MILITARY, &fleet.country);
         }
+        fleet
+            .condition
+            .retain(|_, condition| *condition != ShipCondition::default());
+        self.change_log.country(D::MILITARY, &fleet.country);
     }
 }

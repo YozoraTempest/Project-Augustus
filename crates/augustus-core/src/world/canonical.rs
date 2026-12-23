@@ -835,7 +835,7 @@ impl World {
         target.field("missions", &self.missions)?;
         target.field("ages", &self.ages)?;
         target.field("disasters", &self.disasters)?;
-        target.field("estates", &self.estates)?;
+        target.field("estates", self.estates())?;
         target.field("government_history", &self.government_history)?;
         target.field("celestial", &self.celestial)?;
         target.field("land_conditions", &self.land_conditions)?;
@@ -861,7 +861,7 @@ impl World {
     ) -> Result<(), FrameError> {
         target.field(
             "construction_rules",
-            (&self.construction_rules, &self.buildings),
+            (&self.buildings.rules, &self.buildings.definitions),
         )?;
         target.field("advisor_catalog", self.advisors.catalog.as_deref())?;
         target.field("rebel_rules", &self.rebel_rules)?;

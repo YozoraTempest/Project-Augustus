@@ -24,12 +24,24 @@ impl World {
             }
         }
         // One expedition per country. Finish returning cargo before finding another target.
-        let tags: Vec<_> = self.war_state.by_country.keys().cloned().collect();
-        for tag in tags {
-            if humans.contains(&tag.as_str()) || active.contains_key(&tag) {
+        let mut carriers = BTreeMap::<String, Vec<u32>>::new();
+        for (&id, fleet) in self.fleets() {
+            let tag = fleet.country.as_str();
+            if humans.contains(&tag)
+                || active.contains_key(tag)
+                || !self.war_state.by_country.contains_key(tag)
+            {
                 continue;
             }
-            if let Some(mut task) = self.choose_expedition(&tag, date)
+            if let Some(ids) = carriers.get_mut(tag) {
+                ids.push(id);
+            } else {
+                carriers.insert(tag.to_owned(), vec![id]);
+            }
+        }
+        // 只索引舰队归属和编号；各国下令前仍从当前局面读取舰队与军队。
+        for (tag, ids) in carriers {
+            if let Some(mut task) = self.choose_expedition(&tag, &ids, date)
                 && self.advance_expedition(&tag, &mut task, date)
             {
                 self.naval.expeditions.insert(tag, task);
@@ -61,62 +73,85 @@ impl World {
                 .is_none_or(|required| men >= required)
     }
 
-    fn choose_expedition(&self, tag: &str, date: GameDate) -> Option<Expedition> {
-        let fleets: Vec<_> = self
-            .fleets()
+    fn choose_expedition(&self, tag: &str, carriers: &[u32], date: GameDate) -> Option<Expedition> {
+        let fleets: Vec<_> = carriers
             .iter()
-            .filter_map(|(&id, fleet)| {
-                if fleet.country != tag || fleet.movement.is_some() || self.fleet(tag, id).is_err()
-                {
+            .filter_map(|&id| {
+                let fleet = self.fleets().get(&id)?;
+                if fleet.movement.is_some() || fleet.retreating {
                     return None;
                 }
                 let load = self.transport_load(id)?;
-                (load.capacity > 0 && load.loaded == 0).then_some((id, fleet, load.capacity))
+                (load.capacity > 0 && load.loaded == 0 && !self.fleet_engaged(id)).then_some((
+                    id,
+                    fleet,
+                    load.capacity,
+                ))
             })
             .collect();
-        if fleets.is_empty() {
-            return None;
-        }
-        let ports: Vec<_> = self.expedition_ports(tag).collect();
-        let threats = self.hostile_fleet_seas(tag);
-        let enemies: BTreeSet<_> = self
-            .wars_of(tag)
-            .flat_map(|war| {
-                war.participants(war.side_of(tag).unwrap().opposite())
-                    .keys()
-            })
-            .collect();
-        for (id, army) in self.armies() {
+        let max_capacity = fleets.iter().map(|&(_, _, capacity)| capacity).max()?;
+        let mut theater = None;
+        let mut morale = None;
+        let mut crossing_lengths = BTreeMap::new();
+        let mut carrier_lengths = BTreeMap::new();
+        for (id, army) in self.army_rows().iter() {
             if army.country != tag
+                || army.regiments.len() > max_capacity
                 || army.movement.is_some()
                 || army.battle_id().is_some()
                 || army.is_retreating()
                 || army.is_exiled()
-                || army.strength() == 0
-                || u64::from(army.average_morale(self.country_morale_milli(tag))) * 2
-                    < u64::from(self.country_morale_milli(tag))
                 || self.military.war_plans.contains_key(id)
             {
                 continue;
             }
+            let strength = army.strength();
+            if strength == 0 {
+                continue;
+            }
+            let max_morale = *morale.get_or_insert_with(|| self.country_morale_milli(tag));
+            if u64::from(army.average_morale(max_morale)) * 2 < u64::from(max_morale) {
+                continue;
+            }
+            // 有军队能出征时才查港口、敌军所在海域和战争对手。
+            let (ports, threats, enemies) = theater.get_or_insert_with(|| {
+                let ports: Vec<_> = self.expedition_ports(tag).collect();
+                let threats = self.hostile_fleet_seas(tag);
+                let enemies: BTreeSet<_> = self
+                    .wars_of(tag)
+                    .flat_map(|war| {
+                        war.participants(war.side_of(tag).unwrap().opposite())
+                            .keys()
+                    })
+                    .collect();
+                (ports, threats, enemies)
+            });
+            if ports.is_empty() {
+                return None;
+            }
             let mut best = None;
-            for enemy in &enemies {
+            let mut land_days = BTreeMap::new();
+            for enemy in enemies.iter() {
                 for &target in self.owned_land.get(*enemy).into_iter().flatten() {
                     let seas = self.naval_rules.landing_coasts.get(&target);
                     let port_sea = self.port_sea(target);
                     if (seas.is_none() && port_sea.is_none())
-                        || !self.expedition_target(tag, enemy, target, army.strength())
+                        || !self.expedition_target(tag, enemy, target, strength)
                         || army.province == target
                         || self.quote_movement(tag, *id, target, date).is_ok()
                     {
                         continue;
                     }
-                    for &port in &ports {
-                        let march = if port == army.province {
-                            0
-                        } else if let Ok(route) = self.quote_movement(tag, *id, port, date) {
-                            route.days_remaining(date)
-                        } else {
+                    for &port in ports.iter() {
+                        let Some(march) = *land_days.entry(port).or_insert_with(|| {
+                            if port == army.province {
+                                Some(0)
+                            } else {
+                                self.quote_movement(tag, *id, port, date)
+                                    .ok()
+                                    .map(|route| route.days_remaining(date))
+                            }
+                        }) else {
                             continue;
                         };
                         for sea in seas
@@ -125,49 +160,56 @@ impl World {
                             .copied()
                             .chain(port_sea.filter(|_| seas.is_none()))
                         {
-                            let Ok(path) = self.naval_path(tag, port, sea) else {
+                            let Some(crossing) =
+                                *crossing_lengths.entry((port, sea)).or_insert_with(|| {
+                                    let path = self.naval_path(tag, port, sea).ok()?;
+                                    path.iter()
+                                        .all(|node| !threats.contains(node))
+                                        .then_some(path.len())
+                                })
+                            else {
                                 continue;
                             };
-                            if path.iter().any(|node| threats.contains(node)) {
-                                continue;
-                            }
                             for &(carrier, fleet, capacity) in &fleets {
                                 if capacity < army.regiments.len() {
                                     continue;
                                 }
-                                let sail = if fleet.province == port {
-                                    0
-                                } else if let Ok(voyage) =
-                                    self.quote_voyage(tag, carrier, port, date)
-                                    && voyage.path.iter().all(|node| !threats.contains(node))
-                                {
-                                    voyage.path.len()
-                                } else {
+                                let Some(sail) =
+                                    *carrier_lengths.entry((carrier, port)).or_insert_with(|| {
+                                        if fleet.province == port {
+                                            return Some(0);
+                                        }
+                                        let voyage =
+                                            self.quote_voyage(tag, carrier, port, date).ok()?;
+                                        voyage
+                                            .path
+                                            .iter()
+                                            .all(|node| !threats.contains(node))
+                                            .then_some(voyage.path.len())
+                                    })
+                                else {
                                     continue;
                                 };
-                                let key = (march, sail + path.len(), target, port, sea, carrier);
+                                let key = (march, sail + crossing, target, port, sea, carrier);
                                 if best.as_ref().is_none_or(|(old, _)| key < *old) {
-                                    best = Some((
-                                        key,
-                                        Expedition {
-                                            army: *id,
-                                            carrier,
-                                            port,
-                                            sea,
-                                            target,
-                                            enemy: (*enemy).clone(),
-                                            regiments: army.regiments.len(),
-                                            returning: false,
-                                        },
-                                    ));
+                                    best = Some((key, *enemy));
                                 }
                             }
                         }
                     }
                 }
             }
-            if let Some((_, task)) = best {
-                return Some(task);
+            if let Some(((_, _, target, port, sea, carrier), enemy)) = best {
+                return Some(Expedition {
+                    army: *id,
+                    carrier,
+                    port,
+                    sea,
+                    target,
+                    enemy: enemy.clone(),
+                    regiments: army.regiments.len(),
+                    returning: false,
+                });
             }
         }
         None
@@ -216,7 +258,7 @@ impl World {
         }
 
         let Some(army) = self
-            .armies()
+            .army_rows()
             .get(&task.army)
             .filter(|army| army.country == tag)
         else {

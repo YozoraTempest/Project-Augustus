@@ -8,7 +8,7 @@ const OPTIONS := "outliner_configuration"
 const OPTION_ROW := "outliner_configuration_entry"
 # EU4 1.37.5 在列表达到高度上限时，把底边压入列表 6 像素。
 const CAPPED_FOOTER_OVERLAP := 6.0
-# 本地安装的侧栏分类键；配置用本地化标题排序，和游戏列表一致。
+# 本地安装的侧栏分类键；配置列表按本地化标题排序。
 const OPTION_KEYS := [
 	"PROVINCES", "SIEGES", "ENEMY_SIEGES", "COMBATS", "ARMY_RECRUITMENTS",
 	"NAVY_RECRUITMENTS", "COLONISTS_ENROUTE", "BUILDING_CONSTRUCTIONS",
@@ -18,18 +18,30 @@ const OPTION_KEYS := [
 	"SUBJECTS_REBEL_FACTIONS", "DISABLED_ALERTS", "ESTATES_TITLE", "centralize_state",
 	"GREAT_PROJECT_OUTLINER",
 ]
+# 动态分组按此顺序挂载；配置中的勾选只改变可见性。
 const CATEGORIES := {
-	"ARMIES": "outliner_unit_entry",
 	"SIEGES": "outliner_siege_entry",
 	"COMBATS": "outliner_combat_entry",
 	"ARMY_RECRUITMENTS": "outliner_buildarmy_entry",
+	"DIPLOMACY_CONSTRUCTIONS": "outliner_standard_entry",
+	"MERCHANT_CONSTRUCTIONS": "outliner_merchant_entry",
+	"NAVAL_COMBAT": "outliner_combat_entry",
+	"ARMIES": "outliner_unit_entry",
+	"NAVIES": "outliner_unit_entry",
+	"ESTATES_TITLE": "outliner_standard_entry",
 }
+const MERCHANT_DIRTY := AugustusSession.DIRTY_TRADE | AugustusSession.DIRTY_MODIFIERS \
+	| AugustusSession.DIRTY_PROVINCE_ECO | AugustusSession.DIRTY_MAP_CONTROL \
+	| AugustusSession.DIRTY_MILITARY | AugustusSession.DIRTY_DIPLOMACY
+const ESTATE_DIRTY := AugustusSession.DIRTY_ESTATES | AugustusSession.DIRTY_MODIFIERS \
+	| AugustusSession.DIRTY_GOVERNMENT | AugustusSession.DIRTY_SCRIPT | AugustusSession.DIRTY_DIPLOMACY
 
 class BitmapLine extends Control:
 	var font: Font
 	var face: int
 	var baseline: float
 	var line := TextLine.new()
+	var width_limit := INF
 	var left_inset := 0.0:
 		set(value):
 			left_inset = value
@@ -60,7 +72,7 @@ class BitmapLine extends Control:
 		line.add_string(run, font if has_bitmap else ThemeDB.fallback_font, face if has_bitmap else roundi(baseline))
 
 	func _fit_width() -> void:
-		line.set_width(maxf(size.x - left_inset, 0.0))
+		line.set_width(maxf(minf(size.x - left_inset, width_limit), 0.0))
 		queue_redraw()
 
 	func line_origin() -> Vector2:
@@ -85,6 +97,9 @@ var _groups := {}
 var _indent := 0.0
 var _available_height := INF
 var _refresh_id := 0
+var _names := {}
+var _named_country := ""
+var _fleet_name_slots := {}
 
 
 func setup(directory: String, map: ProvinceMapView) -> void:
@@ -112,8 +127,6 @@ func toggle_panel() -> void:
 		close_options()
 	UiRuntime.set_window_shown(_panel, opened)
 	GameSession.ui_refresh.set_active(_refresh_id, opened)
-	if opened:
-		GameSession.ui_refresh.request(_refresh_id)
 
 
 func close_options() -> bool:
@@ -262,6 +275,8 @@ func _set_category_enabled(enabled: bool, category: String) -> void:
 	if _groups.has(category):
 		_groups[category].enabled = enabled
 		_update_group_visibility(category)
+		if enabled and (category == "MERCHANT_CONSTRUCTIONS" or category == "ESTATES_TITLE"):
+			_refresh_summary(category)
 
 
 func _toggle_options() -> void:
@@ -345,7 +360,7 @@ func _matches_commit(change: Dictionary) -> bool:
 		or change.get("manual_step", false) or (int(change.get("domains", 0)) & ~AugustusSession.DIRTY_CLOCK) != 0
 
 
-func _refresh(_change: Dictionary) -> void:
+func _refresh(change: Dictionary) -> void:
 	if not is_visible_in_tree() or not UiRuntime.is_window_shown(_panel):
 		return
 	var backend := GameSession.backend
@@ -354,13 +369,34 @@ func _refresh(_change: Dictionary) -> void:
 	var sieges: Array[Dictionary] = []
 	var combats: Array[Dictionary] = []
 	var recruitments: Array[Dictionary] = []
-	if not player.is_empty() and GameSession.is_started():
+	var fleets: Array[Dictionary] = []
+	var naval_combats: Array[Dictionary] = []
+	var diplomats: Array[Dictionary] = []
+	var started := not player.is_empty() and GameSession.is_started()
+	var reset: bool = change.is_empty() or change.get("reset", false) or _named_country != player
+	if started:
+		if _named_country != player or change.get("reset", false):
+			_names = backend.get_player_outliner_names()
+			_named_country = player
+			_fleet_name_slots.clear()
 		var info := backend.get_player_outliner()
 		for army: Dictionary in info.armies:
 			armies.append({"id": army.id, "value": _group_digits(army.strength), "name": army.name,
 				"tip": army.province_name, "target": army.id, "frame": int(army.moving)})
 		for battle: Dictionary in info.combats:
 			combats.append({"id": battle.province, "name": battle.province_name, "target": battle.province})
+		for battle: Dictionary in info.naval_combats:
+			naval_combats.append({"id": battle.province, "name": battle.province_name, "target": battle.province})
+		for fleet: Dictionary in info.fleets:
+			fleets.append({"id": fleet.id, "name": _fleet_name(fleet),
+				"value": _group_digits(fleet.strength), "tip": fleet.province_name,
+				"target": fleet.province, "frame": int(fleet.moving)})
+		for diplomat: Dictionary in info.diplomats:
+			var status := _loc(diplomat.status)
+			var name := _envoy_name(diplomat.id, "ENVOY_DIPLOMAT")
+			diplomats.append({"id": diplomat.id, "name": name, "left_rich": status,
+				"tip": status if diplomat.destination.is_empty() else "%s: %s" % [status, diplomat.destination],
+				"target": diplomat.province})
 		for siege: Dictionary in info.sieges:
 			sieges.append({"id": siege.province, "value": "%d/%d" % [siege.days, siege.phase_days],
 				"name": siege.province_name, "target": siege.province})
@@ -375,6 +411,73 @@ func _refresh(_change: Dictionary) -> void:
 	_set_rows("SIEGES", sieges)
 	_set_rows("COMBATS", combats)
 	_set_rows("ARMY_RECRUITMENTS", recruitments)
+	_set_rows("NAVIES", fleets)
+	_set_rows("NAVAL_COMBAT", naval_combats)
+	_set_rows("DIPLOMACY_CONSTRUCTIONS", diplomats)
+	var domains := int(change.get("domains", 0))
+	if reset or change.get("month_ticked", false) or domains & ESTATE_DIRTY:
+		_refresh_summary("ESTATES_TITLE")
+	if reset or change.get("month_ticked", false) or domains & MERCHANT_DIRTY:
+		_refresh_summary("MERCHANT_CONSTRUCTIONS")
+
+
+func _refresh_summary(category: String) -> void:
+	var rows: Array[Dictionary] = []
+	if GameSession.is_started() and not GameSession.get_player_country().is_empty() and _groups[category].enabled:
+		if category == "ESTATES_TITLE":
+			for estate: Dictionary in GameSession.backend.get_player_outliner_estates():
+				var values := _loc("ESTATE_OL_ENTRY") \
+					.replace("$LOYALTY$", estate.loyalty_short_rich) \
+					.replace("$INFL$", estate.influence_short_rich) \
+					.replace("$TERR$", GameSession.assets.colorize_text(estate.land_share_short, "highlight"))
+				rows.append({"id": estate.estate_id, "name": estate.name, "left": estate.name,
+					"right_rich": values, "tip": estate.tooltip, "share": estate.land_share_milli})
+			rows.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+				if a.share != b.share:
+					return a.share > b.share
+				return a.name.naturalnocasecmp_to(b.name) < 0)
+		else:
+			for merchant: Dictionary in GameSession.backend.get_player_outliner_merchants():
+				if merchant.id < 0:
+					rows.append({"id": merchant.id, "left_rich": _loc("ENVOY_FREE"),
+						"name": _envoy_name(-merchant.id - 1, "ENVOY_MERCHANT")})
+					continue
+				var row := {"id": merchant.id, "name": merchant.name, "left": merchant.name,
+					"right": "", "target": merchant.province, "frame": 19 if merchant.steering else 20}
+				if not merchant.amount.is_empty():
+					var status := _loc("TRANSFER_IN_TRADE2" if merchant.steering else "INCOME_IN_TRADE2") \
+						.replace("$VAL$", "%.2f" % float(merchant.amount))
+					var values := status.replace("$WHERE$", merchant.destination)
+					row.merge({"right_rich": values, "tip": values, "status": status,
+						"destination": merchant.destination})
+				rows.append(row)
+			rows.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+				if a.id < 0 or b.id < 0:
+					return a.id > b.id
+				return a.name.naturalnocasecmp_to(b.name) > 0)
+	_set_rows(category, rows)
+
+
+func _envoy_name(slot: int, type_key: String) -> String:
+	var first: PackedStringArray = _names.get("first_names", PackedStringArray())
+	var last: PackedStringArray = _names.get("leader_names", PackedStringArray())
+	if first.is_empty() or last.is_empty():
+		return GameSession.assets.localise_eu4(type_key)
+	return "%s %s" % [first[slot % first.size()], last[slot % last.size()]]
+
+
+func _fleet_name(fleet: Dictionary) -> String:
+	if not _fleet_name_slots.has(fleet.id):
+		_fleet_name_slots[fleet.id] = _fleet_name_slots.size()
+	var names: PackedStringArray = _names.get("fleet_names", PackedStringArray())
+	var slot: int = _fleet_name_slots[fleet.id]
+	if slot < names.size():
+		return names[slot].replace("$PROVINCE$", fleet.province_name)
+	var order := "TH"
+	var number := slot + 1
+	if number % 100 < 11 or number % 100 > 13:
+		order = ["TH", "ST", "ND", "RD"][number % 10] if number % 10 <= 3 else "TH"
+	return _loc("NAVY_NAME").replace("$NUM$", str(number)).replace("$ORDER$", _loc(order))
 
 
 func _set_rows(category: String, entries: Array[Dictionary]) -> void:
@@ -382,10 +485,10 @@ func _set_rows(category: String, entries: Array[Dictionary]) -> void:
 	var rows: Dictionary = group.rows
 	var kept := {}
 	for entry: Dictionary in entries:
-		var id: int = entry.id
+		var id: Variant = entry.id
 		var row: Control = rows.get(id)
 		if row == null:
-			row = _create_row(category, group.host, entry.target)
+			row = _create_row(category, group.host)
 			rows[id] = row
 		if row.get_index() != kept.size():
 			group.host.move_child(row, kept.size())
@@ -393,27 +496,65 @@ func _set_rows(category: String, entries: Array[Dictionary]) -> void:
 		if row.get_meta("outliner_values", {}) == entry:
 			continue
 		row.set_meta("outliner_values", entry)
-		var info_box := _ui.find_named("info_text", row)
-		var title_box := _ui.find_named("entry_text", row)
+		var info_box := _ui.find_named("info_text", row) as RichTextLabel
+		var title_box := _ui.find_named("entry_text", row) as RichTextLabel
 		var info := info_box.get_node("BitmapLine") as BitmapLine
 		var title := title_box.get_node("BitmapLine") as BitmapLine
-		info.text = entry.get("value", "")
+		info.text = entry.get("left", entry.get("value", ""))
+		var rich_right := entry.has("right_rich")
+		info.width_limit = INF
+		if rich_right:
+			_set_right_status(title_box, entry)
+			var available := maxf(0.0, title_box.size.x - title_box.get_content_width())
+			var start := title_box.position.x
+			if title_box.horizontal_alignment == HORIZONTAL_ALIGNMENT_RIGHT:
+				start += available
+			elif title_box.horizontal_alignment == HORIZONTAL_ALIGNMENT_CENTER:
+				start += available * 0.5
+			var space := info.font.get_string_size(" ", HORIZONTAL_ALIGNMENT_LEFT, -1, info.face).x
+			info.width_limit = maxf(0.0, start - info_box.position.x - space)
+		info._fit_width()
 		title.left_inset = maxf(0.0, info_box.position.x + info.line.get_line_width() - title_box.position.x)
-		title.text = entry.name
+		title.text = "" if rich_right else entry.get("right", entry.name)
+		if entry.has("left_rich"):
+			UiRichText.set_source(info_box, entry.left_rich, _ui.font_cache)
+		else:
+			info_box.clear()
+		if not rich_right:
+			title_box.clear()
 		var button := _ui.find_named("outliner_standard", row) as Button
 		GameSession.ui_tooltip_manager.set_text_tooltip(button, "%s\n%s" % [entry.name, entry.tip] if entry.has("tip") else entry.name)
-		var icon := _ui.find_named("action" if category == "ARMIES" else "unit_type", row) as TextureRect
+		var icon := _ui.find_named("unit_type" if category == "ARMY_RECRUITMENTS" else "action", row) as TextureRect
 		if icon != null:
-			icon.visible = entry.frame != 0
+			icon.visible = entry.get("frame", 0) != 0
 			if category == "ARMY_RECRUITMENTS":
 				icon.texture = _ui.font_cache.inline_icon("GFX_unit_types_strip", entry.frame)
+			elif category == "MERCHANT_CONSTRUCTIONS" and icon.visible:
+				icon.texture = _ui.font_cache.inline_icon(icon.get_meta("eu4_sprite"), entry.frame)
 	var retired: Array[Node] = []
-	for id: int in rows.keys():
+	for id: Variant in rows.keys():
 		if not kept.has(id):
 			retired.append(rows[id])
 			rows.erase(id)
 	UiListController.retire_rows(retired)
 	_update_group_visibility(category)
+
+
+func _set_right_status(label: RichTextLabel, entry: Dictionary) -> void:
+	UiRichText.set_source(label, entry.right_rich, _ui.font_cache)
+	var destination: String = entry.get("destination", "")
+	var excess := label.get_content_width() - label.size.x
+	if destination.is_empty() or excess <= 0.0:
+		return
+	# 右槽不变，只截短目的地；金额、颜色和货币图标继续使用原版模板。
+	var font := label.get_theme_font("normal_font")
+	var face := label.get_theme_font_size("normal_font_size")
+	var ellipsis := "…" if font.has_char(0x2026) else "..."
+	var budget := font.get_string_size(destination, HORIZONTAL_ALIGNMENT_LEFT, -1, face).x - excess
+	while not destination.is_empty() \
+			and font.get_string_size(destination + ellipsis, HORIZONTAL_ALIGNMENT_LEFT, -1, face).x > budget:
+		destination = destination.left(-1)
+	UiRichText.set_source(label, entry.status.replace("$WHERE$", destination + ellipsis), _ui.font_cache)
 
 
 func _update_group_visibility(category: String) -> void:
@@ -423,20 +564,33 @@ func _update_group_visibility(category: String) -> void:
 	group.root.visible = group.enabled and (group.host.visible or has_country)
 
 
-func _create_row(category: String, host: VBoxContainer, target: int) -> Control:
+func _create_row(category: String, host: VBoxContainer) -> Control:
 	var row := _ui.instance_template(CATEGORIES[category], host)
 	row.custom_minimum_size.y = row.size.y
 	_shift_children(row)
 	_bitmap_label(row, "info_text")
 	_bitmap_label(row, "entry_text")
+	for slot: String in ["info_text", "entry_text"]:
+		var label := _ui.find_named(slot, row) as RichTextLabel
+		label.autowrap_mode = TextServer.AUTOWRAP_OFF
+		if slot == "entry_text" and category == "MERCHANT_CONSTRUCTIONS":
+			label.clip_contents = true
 	var button := _ui.find_named("outliner_standard", row) as Button
 	button.flat = false
 	button.remove_theme_stylebox_override("focus")
-	if category == "ARMIES":
-		button.pressed.connect(_map.focus_army.bind(target))
-	else:
-		button.pressed.connect(_map.focus_province.bind(target))
+	button.pressed.connect(_activate_row.bind(category, row))
 	return row
+
+
+func _activate_row(category: String, row: Control) -> void:
+	var entry: Dictionary = row.get_meta("outliner_values")
+	if category == "ARMIES":
+		_map.focus_army(entry.target)
+	elif category == "NAVIES":
+		_map.focus_province(entry.target)
+		_map.select_fleet(entry.id)
+	elif entry.get("target", 0) != 0:
+		_map.focus_province(entry.target)
 
 
 func _group_digits(value: int) -> String:

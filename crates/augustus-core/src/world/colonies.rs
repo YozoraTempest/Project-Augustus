@@ -13,6 +13,7 @@ mod growth;
 impl World {
     pub fn with_colony_rules(mut self, rules: ColonyRules) -> Self {
         self.colony_rules = rules.into();
+        self.modifier_keys.sources.take();
         self
     }
     pub fn colony_rules(&self) -> &ColonyRules {
@@ -130,7 +131,7 @@ impl World {
             .is_some()
     }
     // Province zero is the virtual origin shared by all owned core ports.
-    fn colonial_seas(&self, tag: &str) -> BTreeMap<u32, u32> {
+    pub(super) fn colonial_seas(&self, tag: &str) -> BTreeMap<u32, u32> {
         let routes = dijkstra_all(&0, |&p| -> Vec<(u32, u32)> {
             if p == 0 {
                 return self
@@ -149,7 +150,12 @@ impl World {
         });
         routes.into_iter().map(|(id, (_, d))| (id, d)).collect()
     }
-    fn colonial_distance(&self, tag: &str, id: u32, seas: &BTreeMap<u32, u32>) -> Option<u32> {
+    pub(super) fn colonial_distance(
+        &self,
+        tag: &str,
+        id: u32,
+        seas: &BTreeMap<u32, u32>,
+    ) -> Option<u32> {
         if self
             .direct_land_neighbors(id)
             .any(|n| self.owned_core(tag, n))

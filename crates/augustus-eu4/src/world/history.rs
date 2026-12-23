@@ -9,6 +9,7 @@ use augustus_core::{
     BuildingDefinition, Country, CourtPerson, FaithHistoryOp, FaithResourceKind, GameDate,
     GovernmentHistory, GovernmentHistoryOp, GovernmentRules, Money, Province, World,
     replay_government_history,
+    script::{ModifierDef, ScriptCatalog, TimedModifier},
 };
 
 use super::province_chronicle;
@@ -20,7 +21,7 @@ use jomini::{
 
 use crate::{
     Error,
-    content::{ContentFile, ContentRoot},
+    content::{ContentFile, ContentRoot, ContentStack},
     script,
 };
 
@@ -37,8 +38,8 @@ pub(super) struct CountryHistory {
     pub presentations: BTreeMap<String, CountryPresentation>,
     pub government_operations: BTreeMap<String, GovernmentOperationRecord>,
     pub government_operation_conflicts: BTreeSet<String>,
-    /// 历史中可证明必要且被机制效果实际引用的初始国家修正及到期日。
-    pub initial_modifiers: BTreeMap<String, Vec<(String, Option<GameDate>)>>,
+    /// 开局日期有效的国家历史修正。
+    pub initial_modifiers: BTreeMap<String, Vec<TimedModifier>>,
     /// 历史修正或资源写入需要玩家席位（例如 `ai = no`）而无法在装配期判定的国家。
     pub history_requires_seat: BTreeSet<String>,
     /// 历史中可证明的开局信仰事实（改教、实际在位者变化与资源增减）。
@@ -156,8 +157,6 @@ pub(super) fn apply_countries(
     at: Date,
     countries: &mut BTreeMap<String, Country>,
     dlcs: &BTreeSet<String>,
-    rules: &GovernmentRules,
-    known_modifiers: &BTreeMap<String, augustus_core::script::ModifierDef>,
 ) -> Result<CountryHistory, Error> {
     let files = match content.text_files("history/countries") {
         Ok(files) => files,
@@ -189,15 +188,10 @@ pub(super) fn apply_countries(
     let mut presentations = BTreeMap::new();
     let mut government_operations: BTreeMap<String, GovernmentOperationRecord> = BTreeMap::new();
     let mut government_operation_conflicts = BTreeSet::new();
-    let mut initial_modifiers_by_country: BTreeMap<String, Vec<(String, Option<GameDate>)>> =
-        BTreeMap::new();
+    let mut initial_modifiers_by_country: BTreeMap<String, Vec<TimedModifier>> = BTreeMap::new();
     let mut history_requires_seat = BTreeSet::new();
     let mut faith_history: BTreeMap<String, FaithHistoryRecord> = BTreeMap::new();
     let mut faith_history_conflicts = BTreeSet::new();
-    let allowed_modifiers: BTreeSet<String> = crate::script::referenced_static_modifiers(rules)
-        .into_iter()
-        .filter(|name| known_modifiers.contains_key(name))
-        .collect();
     let opening_date = GameDate::new(at.year(), at.month(), at.day())
         .ok_or_else(|| Error::invalid("opening date", "invalid opening date"))?;
     for path in files {
@@ -214,7 +208,7 @@ pub(super) fn apply_countries(
         let mut elector = false;
         let mut presentation = CountryPresentation::default();
         let mut government_ops: Vec<GovernmentOperation> = Vec::new();
-        let mut initial_modifiers: Vec<(String, Option<GameDate>)> = Vec::new();
+        let mut initial_modifiers: Vec<TimedModifier> = Vec::new();
         let mut faith = FaithOps::default();
         let mut requires_seat = false;
         let mut technology_group = None;
@@ -256,7 +250,6 @@ pub(super) fn apply_countries(
                         day,
                         opening_date,
                         dlcs,
-                        &allowed_modifiers,
                         &mut initial_modifiers,
                         &mut requires_seat,
                         &mut faith,
@@ -576,12 +569,7 @@ pub(super) fn apply_countries(
                 faith_history_conflicts.insert(tag.clone());
             }
             let existing = initial_modifiers_by_country.entry(tag.clone()).or_default();
-            for (id, expires_on) in initial_modifiers {
-                if let Some(position) = existing.iter().position(|(entry, _)| entry == &id) {
-                    existing.remove(position);
-                }
-                existing.push((id, expires_on));
-            }
+            existing.retain(|entry| initial_modifiers.contains(entry));
             if requires_seat {
                 history_requires_seat.insert(tag.clone());
             }
@@ -605,6 +593,53 @@ pub(super) fn apply_countries(
         faith_history,
         faith_history_conflicts,
     })
+}
+
+/// 为有效国家历史补齐目录未预载的事件修正和静态修正。
+pub(super) fn link_initial_modifiers(
+    stack: &ContentStack,
+    macros: &script::Macros,
+    initial: &BTreeMap<String, Vec<TimedModifier>>,
+    catalog: &mut ScriptCatalog,
+    diagnostics: &mut Vec<crate::ScriptDiagnostic>,
+) {
+    let mut missing: BTreeSet<&str> = initial
+        .values()
+        .flatten()
+        .map(|entry| entry.id.as_str())
+        .filter(|name| !catalog.modifiers.contains_key(*name))
+        .collect();
+    for dir in ["common/event_modifiers", "common/static_modifiers"] {
+        if missing.is_empty() {
+            break;
+        }
+        script::declarations(stack, dir, macros, diagnostics, |compiler, field| {
+            if !missing.contains(field.key.as_str()) {
+                return;
+            }
+            let (values, power_values, unsupported_keys, invalid_keys) =
+                compiler.modifiers_with_power_values(field, &catalog.government_rules);
+            catalog.modifiers.insert(
+                field.key.clone(),
+                ModifierDef {
+                    id: field.key.clone(),
+                    values: values.into_iter().collect(),
+                    power_values,
+                    unsupported_keys,
+                    invalid_keys,
+                },
+            );
+        });
+        missing.retain(|name| !catalog.modifiers.contains_key(*name));
+    }
+    diagnostics.extend(
+        missing
+            .into_iter()
+            .map(|name| crate::ScriptDiagnostic::File {
+                path: PathBuf::from("history/countries"),
+                message: format!("unknown opening country modifier: {name}"),
+            }),
+    );
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -767,8 +802,7 @@ fn apply_history_subset_effect(
     day: Option<Date>,
     opening_date: GameDate,
     dlcs: &BTreeSet<String>,
-    allowed_modifiers: &BTreeSet<String>,
-    initial_modifiers: &mut Vec<(String, Option<GameDate>)>,
+    initial_modifiers: &mut Vec<TimedModifier>,
     requires_seat: &mut bool,
     faith: &mut FaithOps,
 ) -> Result<(), Error> {
@@ -802,7 +836,6 @@ fn apply_history_subset_effect(
                     day,
                     opening_date,
                     dlcs,
-                    allowed_modifiers,
                     initial_modifiers,
                     requires_seat,
                     faith,
@@ -844,6 +877,7 @@ fn apply_history_subset_effect(
                 .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
             let mut modifier = None;
             let mut duration: Option<i64> = None;
+            let mut hidden = false;
             for (key, operator, value) in object.fields() {
                 let field = key.read_str();
                 match field.as_ref() {
@@ -854,6 +888,10 @@ fn apply_history_subset_effect(
                                 .read_string()
                                 .map_err(|error| Error::invalid(&file.path, error.to_string()))?,
                         );
+                    }
+                    "hidden" => {
+                        script::equal(file, operator, &field)?;
+                        hidden = optional_text(&value, file)?.as_deref() == Some("yes");
                     }
                     "duration" => {
                         script::equal(file, operator, &field)?;
@@ -872,9 +910,6 @@ fn apply_history_subset_effect(
             let Some(modifier) = modifier else {
                 return Ok(());
             };
-            if !allowed_modifiers.contains(&modifier) {
-                return Ok(());
-            }
             let effective = match day {
                 Some(day) => history_day_to_game_date(day)?,
                 None => opening_date,
@@ -896,20 +931,22 @@ fn apply_history_subset_effect(
             };
             if let Some(position) = initial_modifiers
                 .iter()
-                .position(|(entry, _)| entry == &modifier)
+                .position(|entry| entry.id == modifier)
             {
                 initial_modifiers.remove(position);
             }
-            initial_modifiers.push((modifier, expires_on));
+            initial_modifiers.push(TimedModifier {
+                id: modifier,
+                expires_on,
+                hidden,
+            });
             Ok(())
         }
         "remove_country_modifier" => {
             let modifier = value
                 .read_string()
                 .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
-            if allowed_modifiers.contains(&modifier) {
-                initial_modifiers.retain(|(entry, _)| entry != &modifier);
-            }
+            initial_modifiers.retain(|entry| entry.id != modifier);
             Ok(())
         }
         "add_government_power" => {
@@ -932,8 +969,7 @@ fn apply_history_object_effects(
     day: Option<Date>,
     opening_date: GameDate,
     dlcs: &BTreeSet<String>,
-    allowed_modifiers: &BTreeSet<String>,
-    initial_modifiers: &mut Vec<(String, Option<GameDate>)>,
+    initial_modifiers: &mut Vec<TimedModifier>,
     requires_seat: &mut bool,
     faith: &mut FaithOps,
 ) -> Result<(), Error> {
@@ -962,7 +998,6 @@ fn apply_history_object_effects(
             day,
             opening_date,
             dlcs,
-            allowed_modifiers,
             initial_modifiers,
             requires_seat,
             faith,
@@ -2012,8 +2047,10 @@ mod tests {
     }
 
     #[test]
-    fn country_history_keeps_only_referenced_initial_modifiers_and_flags_seat_power_writes() {
+    fn country_history_links_applied_modifiers_and_preserves_dates_and_visibility() {
         let (stack, _overlay) = opening_fixture(&[
+            ("common/countries/Fen.txt", "color = { 20 50 100 }"),
+            ("common/countries/Ember.txt", "color = { 140 30 10 }"),
             (
                 "common/country_tags/mini.txt",
                 "FRA = \"countries/Fen.txt\"\nENG = \"countries/Ember.txt\"\n",
@@ -2054,7 +2091,7 @@ history_mech = {
 capital = 2
 technology_group = belt
 add_country_modifier = { name = history_static duration = -1 }
-add_country_modifier = { name = unreferenced_static duration = -1 }
+add_country_modifier = { name = unreferenced_static duration = -1 hidden = yes }
 if = { limit = { has_dlc = "Domination" } add_country_modifier = { name = no_perfectionism_focus duration = -1 } }
 if = { limit = { NOT = { has_dlc = "Missing" } } add_country_modifier = { name = history_temp duration = 5 } }
 if = { limit = { has_dlc = "Missing" } add_country_modifier = { name = history_temp duration = -1 } }
@@ -2080,7 +2117,7 @@ if = { limit = { has_dlc = "Missing" } add_country_modifier = { name = history_s
         let content = ContentRoot::from_stack(&stack);
         let (definitions, _) = super::super::countries::load(&content).unwrap();
         let mut countries = definitions.states.clone();
-        let (catalog, _) = crate::compile_script_catalog(&stack);
+        let (mut catalog, mut diagnostics) = crate::compile_script_catalog(&stack);
         assert!(catalog.modifiers.contains_key("history_static"));
         assert!(catalog.modifiers.contains_key("history_temp"));
         assert!(catalog.modifiers.contains_key("no_perfectionism_focus"));
@@ -2091,22 +2128,27 @@ if = { limit = { has_dlc = "Missing" } add_country_modifier = { name = history_s
             Date::parse("1444.11.11").unwrap(),
             &mut countries,
             &dlcs,
-            &catalog.government_rules,
-            &catalog.modifiers,
         )
         .unwrap();
+        link_initial_modifiers(
+            &stack,
+            &script::Macros::default(),
+            &histories.initial_modifiers,
+            &mut catalog,
+            &mut diagnostics,
+        );
+        assert!(catalog.modifiers.contains_key("unreferenced_static"));
+        let resolved: Vec<_> = histories.initial_modifiers["FRA"]
+            .iter()
+            .map(|entry| (entry.id.as_str(), entry.expires_on, entry.hidden))
+            .collect();
         assert_eq!(
-            histories.initial_modifiers["FRA"],
-            vec![
-                ("no_perfectionism_focus".to_owned(), None),
-                (
-                    "history_temp".to_owned(),
-                    Some(GameDate::new(1444, 11, 16).unwrap()),
-                ),
-                (
-                    "history_static".to_owned(),
-                    Some(GameDate::new(1444, 11, 21).unwrap()),
-                ),
+            resolved,
+            [
+                ("unreferenced_static", None, true),
+                ("no_perfectionism_focus", None, false),
+                ("history_temp", GameDate::new(1444, 11, 16), false),
+                ("history_static", GameDate::new(1444, 11, 21), false),
             ]
         );
         assert!(
@@ -2126,18 +2168,13 @@ if = { limit = { has_dlc = "Missing" } add_country_modifier = { name = history_s
             Date::parse("1444.11.11").unwrap(),
             &mut countries_without,
             &without,
-            &catalog.government_rules,
-            &catalog.modifiers,
         )
         .unwrap();
-        assert!(
-            !no_dlc
-                .initial_modifiers
-                .get("FRA")
-                .is_some_and(|entries| entries
-                    .iter()
-                    .any(|(id, _)| id == "no_perfectionism_focus"))
-        );
+        assert!(!no_dlc.initial_modifiers.get("FRA").is_some_and(|entries| {
+            entries
+                .iter()
+                .any(|entry| entry.id == "no_perfectionism_focus")
+        }));
         assert!(no_dlc.history_requires_seat.is_empty());
     }
 
@@ -2179,13 +2216,15 @@ if = { limit = { has_dlc = "Missing" } add_country_modifier = { name = history_s
             Date::parse("1444.11.11").unwrap(),
             &mut countries,
             &with_dlcs,
-            &catalog.government_rules,
-            &catalog.modifiers,
         )
         .unwrap();
         assert_eq!(
             histories.initial_modifiers.get("KOR"),
-            Some(&vec![("no_perfectionism_focus".to_owned(), None)])
+            Some(&vec![TimedModifier {
+                id: "no_perfectionism_focus".to_owned(),
+                expires_on: None,
+                hidden: false
+            }])
         );
         assert!(histories.history_requires_seat.contains("VEN"));
         assert!(!histories.history_requires_seat.contains("KOR"));
@@ -2202,8 +2241,6 @@ if = { limit = { has_dlc = "Missing" } add_country_modifier = { name = history_s
             Date::parse("1444.11.11").unwrap(),
             &mut countries_without,
             &without,
-            &catalog.government_rules,
-            &catalog.modifiers,
         )
         .unwrap();
         assert!(

@@ -15,7 +15,7 @@ fn possible(expr: &TriggerExpr, want: bool, depth: u8, dlcs: &BTreeSet<String>) 
     }
     let child = |e, value| possible(e, value, depth + 1, dlcs);
     match expr {
-        Unsupported => false,
+        Unsupported | MarriageWith(_) => false,
         UsesFaithResource(_) | HasActiveFervor(_) | IsReformationCenter => true,
         Always(value) => *value == want,
         HasDlc(name) => dlcs.contains(name) == want,
@@ -26,7 +26,10 @@ fn possible(expr: &TriggerExpr, want: bool, depth: u8, dlcs: &BTreeSet<String>) 
         Or(xs) => xs.iter().all(|x| child(x, false)),
         TriggerIf { limit, body } if want => child(limit, false) || child(body, true),
         TriggerIf { limit, body } => child(limit, true) && child(body, false),
-        Scope(_, body) | InstitutionOrigin(_, body) => child(body, want),
+        Scope(_, body)
+        | InstitutionOrigin(_, body)
+        | ScriptDescription(_, body)
+        | HiddenTrigger(body) => child(body, want),
         CalcTrueIf { amount, terms } => {
             let n = terms.iter().filter(|x| child(x, want)).count();
             if want {
@@ -101,6 +104,9 @@ fn required_tag(expr: &TriggerExpr) -> Option<&str> {
     match expr {
         TriggerExpr::Tag(t) => Some(t),
         TriggerExpr::And(xs) => xs.iter().find_map(required_tag),
+        TriggerExpr::ScriptDescription(_, body) | TriggerExpr::HiddenTrigger(body) => {
+            required_tag(body)
+        }
         _ => None,
     }
 }
@@ -109,6 +115,13 @@ fn required_tag(expr: &TriggerExpr) -> Option<&str> {
 struct Buckets {
     common: BTreeSet<String>,
     tagged: BTreeMap<String, BTreeSet<String>>,
+}
+
+#[derive(Debug, Default)]
+struct DecisionGates {
+    required: Vec<(u8, TriggerExpr)>,
+    local_vetoes: Vec<TriggerExpr>,
+    vetoes: Vec<TriggerExpr>,
 }
 
 impl Buckets {
@@ -127,6 +140,10 @@ impl Buckets {
 pub(crate) struct ScriptIndex {
     pub(super) pulses: Vec<PulsePlan>,
     decisions: Buckets,
+    decision_gates: BTreeMap<String, DecisionGates>,
+    pub(crate) reform_keys: BTreeSet<crate::ModifierKey>,
+    pub(crate) rank_keys: BTreeSet<crate::ModifierKey>,
+    pub(crate) mechanic_keys: BTreeSet<crate::ModifierKey>,
     pub(crate) celestial_modifiers:
         BTreeMap<crate::ModifierKey, Vec<(usize, crate::ModifierValue)>>,
 }
@@ -135,6 +152,28 @@ impl ScriptIndex {
     pub(crate) fn new(catalog: &ScriptCatalog) -> Self {
         let mut index = Self::default();
         let dlcs = &catalog.enabled_dlcs;
+        // 规则决定可产出的键，国家和日期决定具体值。只索引前者。
+        let rules = &catalog.government_rules;
+        for reform in rules.reforms.values() {
+            index
+                .reform_keys
+                .extend(reform.modifiers.iter().map(|m| m.0));
+            for conditional in &reform.conditionals {
+                index
+                    .reform_keys
+                    .extend(conditional.modifiers.iter().map(|m| m.0));
+            }
+        }
+        for rank in rules.ranks.values() {
+            index.rank_keys.extend(rank.modifiers.iter().map(|m| m.0));
+        }
+        for power in rules.mechanics.values().flat_map(|m| &m.powers) {
+            for window in &power.modifiers {
+                index
+                    .mechanic_keys
+                    .extend(window.values.iter().map(|m| m.0));
+            }
+        }
         for (i, item) in catalog.celestial_rules.static_modifiers.iter().enumerate() {
             if catalog.celestial_rules.enabled
                 || matches!(
@@ -175,7 +214,8 @@ impl ScriptIndex {
                 .push(PulsePlan::new(id, d.kind, &d.trigger, dlcs));
         }
         for (id, d) in &catalog.decisions {
-            if possible(&d.potential, true, 0, dlcs)
+            if d.ai_will_do.base_milli != 0
+                && possible(&d.potential, true, 0, dlcs)
                 && possible(&d.allow, true, 0, dlcs)
                 && (!d.references_faith_lexeme()
                     || catalog
@@ -186,6 +226,23 @@ impl ScriptIndex {
                     id,
                     required_tag(&d.potential).or_else(|| required_tag(&d.allow)),
                 );
+                let mut gates = DecisionGates::default();
+                collect_guards(&d.potential, 0, &mut gates.required);
+                collect_guards(&d.allow, 0, &mut gates.required);
+                // 先排除本地零倍率。跨国搜索等到决议条件通过后再做。
+                (gates.local_vetoes, gates.vetoes) = d
+                    .ai_will_do
+                    .modifiers
+                    .iter()
+                    .filter(|factor| factor.factor_milli == 0)
+                    .map(|factor| factor.trigger.clone())
+                    .partition(|trigger| {
+                        only_reads(trigger, |e| {
+                            use TriggerExpr::*;
+                            scope_free(e) || matches!(e, Tag(_) | Ai | HasCountryFlag(_) | IsAtWar)
+                        })
+                    });
+                index.decision_gates.insert(id.clone(), gates);
             }
         }
         index
@@ -196,26 +253,62 @@ impl ScriptIndex {
         let common = &self.decisions.common;
         common.union(self.decisions.tagged.get(tag).unwrap_or(&EMPTY))
     }
+
+    /// AI 只判断意愿是否为正。便宜的必要条件和本地否决优先，完整条件沿用原作用域。
+    pub(super) fn eligible(
+        &self,
+        id: &str,
+        decision: &super::DecisionDef,
+        eval: Evaluator<'_>,
+        root: &ScopeContext,
+    ) -> bool {
+        let gates = &self.decision_gates[id];
+        gates
+            .required
+            .iter()
+            .all(|(depth, expr)| eval.evaluate(root, expr, *depth) == TriBool::True)
+            && !gates.local_vetoes.iter().any(|v| eval.eval_bool(root, v))
+            && eval.eval_bool(root, &decision.potential)
+            && eval.eval_bool(root, &decision.allow)
+            && !gates.vetoes.iter().any(|v| eval.eval_bool(root, v))
+    }
+}
+
+/// AI needs both visibility and permission. Test cheap mandatory terms from either
+/// tree before projecting trade or missions, retaining their original scope depth.
+fn collect_guards(expr: &TriggerExpr, depth: u8, out: &mut Vec<(u8, TriggerExpr)>) {
+    if depth > MAX_SCOPE_DEPTH {
+        return;
+    }
+    if let TriggerExpr::And(terms) = expr {
+        for term in terms {
+            collect_guards(term, depth + 1, out);
+        }
+    } else if only_reads(expr, cheap_local)
+        || matches!(expr, TriggerExpr::Scope(ScopeRef::ProvinceId(_), body) if only_reads(body, cheap_local))
+    {
+        out.push((depth, expr.clone()));
+    }
 }
 
 /// Bounds the pulse's targets using only requirements on its original root.
 fn restricted_targets<T: Ord>(
     expr: &TriggerExpr,
     depth: u8,
-    dlcs: &BTreeSet<String>,
+    possible_true: impl Fn(&TriggerExpr, u8) -> bool + Copy,
     target: impl Fn(&TriggerExpr) -> Option<T> + Copy,
 ) -> Option<Vec<T>> {
-    if !possible(expr, true, depth, dlcs) {
+    if depth > MAX_SCOPE_DEPTH || !possible_true(expr, depth) {
         return Some(Vec::new());
     }
     match expr {
         TriggerExpr::And(xs) => xs
             .iter()
-            .find_map(|x| restricted_targets(x, depth + 1, dlcs, target)),
+            .find_map(|x| restricted_targets(x, depth + 1, possible_true, target)),
         TriggerExpr::Or(xs) => {
             let mut targets = Vec::new();
             for x in xs {
-                targets.extend(restricted_targets(x, depth + 1, dlcs, target)?);
+                targets.extend(restricted_targets(x, depth + 1, possible_true, target)?);
             }
             targets.sort_unstable();
             targets.dedup();
@@ -229,7 +322,7 @@ fn only_reads(expr: &TriggerExpr, leaf: fn(&TriggerExpr) -> bool) -> bool {
     use TriggerExpr::*;
     match expr {
         And(xs) | Or(xs) => xs.iter().all(|x| only_reads(x, leaf)),
-        Not(x) => only_reads(x, leaf),
+        Not(x) | ScriptDescription(_, x) | HiddenTrigger(x) => only_reads(x, leaf),
         TriggerIf { limit, body } => only_reads(limit, leaf) && only_reads(body, leaf),
         CalcTrueIf { terms, .. } => terms.iter().all(|x| only_reads(x, leaf)),
         _ => leaf(expr),
@@ -325,6 +418,9 @@ fn cheap_local(e: &TriggerExpr) -> bool {
             e,
             Tag(_)
                 | ProvinceId(_)
+                | FullIdeaGroup(_)
+                | OwnedBy(_)
+                | IsAtWar
                 | Ai
                 | HasCountryFlag(_)
                 | HasProvinceFlag(_)
@@ -345,6 +441,9 @@ fn cheap_local(e: &TriggerExpr) -> bool {
                 | HasDisabledEstate(_)
                 | TechnologyGroup(_)
                 | HasActivePolicy(_)
+                | HasEstate(_)
+                | HasEstateAgenda(_)
+                | EstateLoyalty { .. }
                 | Religion(_)
                 | ReligionGroup(_)
                 | PrimaryCulture(_)
@@ -395,6 +494,71 @@ fn order_guards(expr: &mut TriggerExpr) {
     }
 }
 
+/// 提取必须在世界中存在的属国类型；只沿必需条件和要求至少一个目标的作用域查找。
+fn required_subject_kind(expr: &TriggerExpr) -> Option<crate::SubjectKind> {
+    use TriggerExpr::*;
+    match expr {
+        And(terms) => terms.iter().find_map(required_subject_kind),
+        Scope(_, body)
+        | AnyCountry(body)
+        | AnyNeighborCountry(body)
+        | AnySubjectCountry(body)
+        | ScriptDescription(_, body)
+        | HiddenTrigger(body) => required_subject_kind(body),
+        IsColonialNation => Some(crate::SubjectKind::Colony),
+        IsSubjectOfType(kind) => crate::SubjectKind::from_script_name(kind),
+        SubjectType(kind) => Some(*kind),
+        _ => None,
+    }
+}
+
+/// 从任务系列的原始国家作用域推导任务的候选标签。槽位覆盖和动态资格仍由求值器处理。
+pub(super) struct PulseMissionBounds<'a>(BTreeMap<&'a str, Option<BTreeSet<String>>>);
+
+impl<'a> PulseMissionBounds<'a> {
+    /// 为 `referenced` 中的任务索引候选国家标签。系列引用的任务定义不全时返回 `None`。
+    pub(super) fn new<'b>(
+        missions: &'a crate::MissionCatalog,
+        referenced: impl Iterator<Item = &'b str>,
+    ) -> Option<Self> {
+        let referenced = referenced.collect::<BTreeSet<_>>();
+        let mut bounds = BTreeMap::new();
+        for series in &missions.series {
+            let mut tags = None;
+            for key in &series.mission_ids {
+                let id = missions.missions.get(key)?.id.as_str();
+                if !referenced.contains(id) {
+                    continue;
+                }
+                let tags = tags.get_or_insert_with(|| {
+                    restricted_targets(
+                        &series.potential,
+                        0,
+                        |_, _| true,
+                        |expr| match expr {
+                            TriggerExpr::Tag(tag) => Some(tag.clone()),
+                            _ => None,
+                        },
+                    )
+                });
+                let entry = bounds.entry(id).or_insert_with(|| Some(BTreeSet::new()));
+                match (entry.as_mut(), tags.as_ref()) {
+                    (Some(all), Some(tags)) => all.extend(tags.iter().cloned()),
+                    (_, None) => *entry = None,
+                    _ => {}
+                }
+            }
+        }
+        Some(Self(bounds))
+    }
+
+    /// 查询已登记任务的候选标签；没有同名任务时返回空集合，无界时返回 `None`。
+    pub(super) fn tags(&self, mission: &str) -> Option<&BTreeSet<String>> {
+        static EMPTY: BTreeSet<String> = BTreeSet::new();
+        self.0.get(mission).map_or(Some(&EMPTY), Option::as_ref)
+    }
+}
+
 #[derive(Debug)]
 struct PulseTerm {
     expr: TriggerExpr,
@@ -408,15 +572,16 @@ pub(super) struct PulsePlan {
     pub(super) id: String,
     pub(super) tags: Option<Vec<String>>,
     pub(super) provinces: Option<Vec<u32>>,
+    pub(super) subject_kind: Option<crate::SubjectKind>,
     global: Vec<PulseTerm>,
     local: Vec<PulseTerm>,
 }
 
 /// Trigger results shared by the targets of one event until a transaction commits.
 #[derive(Default)]
-pub(super) struct PulseMemo {
+pub(super) struct PulseMemo<'a> {
     global: Option<bool>,
-    owners: BTreeMap<usize, BTreeMap<String, bool>>,
+    owners: BTreeMap<usize, BTreeMap<&'a str, bool>>,
 }
 
 impl PulsePlan {
@@ -425,18 +590,20 @@ impl PulsePlan {
             id: id.to_owned(),
             tags: None,
             provinces: None,
+            subject_kind: required_subject_kind(expr),
             global: Vec::new(),
             local: Vec::new(),
         };
+        let possible_true = |e: &TriggerExpr, depth| possible(e, true, depth, dlcs);
         match kind {
             ScopeKind::Country => {
-                plan.tags = restricted_targets(expr, 0, dlcs, |e| match e {
+                plan.tags = restricted_targets(expr, 0, possible_true, |e| match e {
                     TriggerExpr::Tag(t) => Some(t.clone()),
                     _ => None,
                 })
             }
             ScopeKind::Province => {
-                plan.provinces = restricted_targets(expr, 0, dlcs, |e| match e {
+                plan.provinces = restricted_targets(expr, 0, possible_true, |e| match e {
                     TriggerExpr::ProvinceId(p) => Some(*p),
                     _ => None,
                 })
@@ -480,7 +647,15 @@ impl PulsePlan {
         plan
     }
 
-    pub(super) fn global_passes(&self, eval: Evaluator<'_>, memo: &mut PulseMemo) -> bool {
+    /// 提取国家根作用域的必需任务，供任务标签索引排除不可能拥有它的目标。
+    pub(super) fn required_mission(&self) -> Option<&str> {
+        self.local.iter().find_map(|term| match &term.expr {
+            TriggerExpr::HasMission(id) => Some(id.as_str()),
+            _ => None,
+        })
+    }
+
+    pub(super) fn global_passes(&self, eval: Evaluator<'_>, memo: &mut PulseMemo<'_>) -> bool {
         self.global.is_empty()
             || *memo.global.get_or_insert_with(|| {
                 let unused_root = ScopeContext::new(ScopeTarget::Province(0));
@@ -490,12 +665,13 @@ impl PulsePlan {
             })
     }
 
-    pub(super) fn local_passes(
+    /// 以原条件深度判定根目标是否合格。只依赖所有者的条件按国家复用。
+    pub(super) fn local_passes<'a>(
         &self,
         eval: Evaluator<'_>,
         root: &ScopeContext,
-        owner: &str,
-        memo: &mut PulseMemo,
+        owner: &'a str,
+        memo: &mut PulseMemo<'a>,
     ) -> bool {
         self.local.iter().enumerate().all(|(slot, term)| {
             let read = || eval.evaluate(root, &term.expr, term.depth) == TriBool::True;
@@ -507,8 +683,91 @@ impl PulsePlan {
                 return cached;
             }
             let result = read();
-            owners.insert(owner.to_owned(), result);
+            owners.insert(owner, result);
             result
         })
+    }
+}
+
+#[cfg(test)]
+mod pulse_tests {
+    use super::*;
+    use crate::{MissionCatalog, MissionDef, MissionSeriesDef, SubjectKind};
+
+    #[test]
+    fn mission_scope_combines_series_and_preserves_unbounded_alternatives() {
+        use TriggerExpr::*;
+        let series = |key: &str, potential| MissionSeriesDef {
+            id: key.into(),
+            slot: 0,
+            generic: false,
+            ai: false,
+            has_country_shield: false,
+            potential,
+            mission_ids: vec![key.into()],
+        };
+        let mission = |key: &str| MissionDef {
+            id: "same_mission".into(),
+            series_id: key.into(),
+            slot: 0,
+            position: 1,
+            art_key: String::new(),
+            required_missions: Vec::new(),
+            provinces_to_highlight: None,
+            trigger: Always(true),
+            effect: Vec::new(),
+        };
+        let mut catalog = MissionCatalog {
+            series: vec![
+                series(
+                    "first",
+                    And(vec![
+                        HasGlobalFlag("gate".into()),
+                        Or(vec![Tag("AAA".into()), Tag("BBB".into())]),
+                    ]),
+                ),
+                series("second", Tag("CCC".into())),
+            ],
+            missions: BTreeMap::from([
+                ("first".into(), mission("first")),
+                ("second".into(), mission("second")),
+            ]),
+            ..Default::default()
+        };
+        let bounds =
+            PulseMissionBounds::new(&catalog, ["same_mission", "absent"].into_iter()).unwrap();
+        let tags = bounds.tags("same_mission").unwrap();
+        assert_eq!(
+            tags,
+            &BTreeSet::from(["AAA".to_owned(), "BBB".to_owned(), "CCC".to_owned()])
+        );
+        assert!(bounds.tags("absent").unwrap().is_empty());
+
+        catalog.series[1].potential = Or(vec![Tag("CCC".into()), HasGlobalFlag("bypass".into())]);
+        let bounds = PulseMissionBounds::new(&catalog, ["same_mission"].into_iter()).unwrap();
+        assert!(bounds.tags("same_mission").is_none());
+    }
+
+    #[test]
+    fn subject_gate_requires_positive_mandatory_existence() {
+        use TriggerExpr::*;
+        let neighbor_has_colony =
+            AnyNeighborCountry(Box::new(AnySubjectCountry(Box::new(IsColonialNation))));
+        assert_eq!(
+            required_subject_kind(&neighbor_has_colony),
+            Some(SubjectKind::Colony)
+        );
+        assert_eq!(
+            required_subject_kind(&Or(vec![neighbor_has_colony.clone(), Always(true)])),
+            None
+        );
+        assert_eq!(
+            required_subject_kind(&Not(Box::new(neighbor_has_colony))),
+            None
+        );
+        assert_eq!(
+            required_subject_kind(&AllSubjectCountry(Box::new(IsColonialNation))),
+            None
+        );
     }
 }

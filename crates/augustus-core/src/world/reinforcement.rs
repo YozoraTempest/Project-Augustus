@@ -77,7 +77,7 @@ impl World {
 
     /// 返回 `army_id` 对应军队在 `date` 后下一次月初结算的补员预测；不参加结算时返回空。
     pub fn army_reinforcement(&self, army_id: u32, date: GameDate) -> Option<ArmyReinforcement> {
-        let tag = &self.armies().get(&army_id)?.country;
+        let tag = &self.army_rows().get(&army_id)?.country;
         if tag == crate::REBEL_TAG {
             return None;
         }

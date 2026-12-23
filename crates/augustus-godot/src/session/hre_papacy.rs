@@ -33,6 +33,14 @@ fn signed_points(milli: i64) -> String {
     format!("{:+.2}", milli as f64 / 1000.0)
 }
 
+fn signed_color(value: i64, text: String) -> String {
+    match value.cmp(&0) {
+        std::cmp::Ordering::Greater => format!("§G{text}§!"),
+        std::cmp::Ordering::Less => format!("§R{text}§!"),
+        std::cmp::Ordering::Equal => text,
+    }
+}
+
 fn points(milli: i64) -> String {
     format!("{:.2}", milli as f64 / 1000.0)
 }
@@ -231,12 +239,26 @@ pub(super) fn overview_hre(session: &AugustusSession) -> VarDictionary {
     );
     let authority_tooltip = authority_lines.join("\n");
 
+    let eligible: Vec<&str> = if data.own_is_elector
+        || data
+            .electors
+            .iter()
+            .any(|row| !row.is_own && row.vote.is_none())
+    {
+        world
+            .country_tags()
+            .map(String::as_str)
+            .filter(|candidate| eligible_emperor(world, &data, candidate, date))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let mut electors = Array::<VarDictionary>::new();
     for elector in &data.electors {
         let elector_name = name_of(opening, &elector.elector);
         let display_vote: Option<String> = elector.vote.clone().or_else(|| {
             (!elector.is_own)
-                .then(|| best_vote_candidate(world, &data, &elector.elector, date))
+                .then(|| best_vote_candidate(world, &elector.elector, &eligible))
                 .flatten()
                 .filter(|candidate| known_country(world, tag, visibility, candidate))
         });
@@ -284,7 +306,7 @@ pub(super) fn overview_hre(session: &AugustusSession) -> VarDictionary {
             .own_score
             .as_ref()
             .or(elector.vote_score.as_ref())
-            .map(|score| format!("{:+}", score.score))
+            .map(|score| signed_color(i64::from(score.score), format!("{:+}", score.score)))
             .unwrap_or_default();
         let mut row = vdict! {
             "id" => elector.elector.as_str(),
@@ -409,11 +431,8 @@ pub(super) fn overview_hre(session: &AugustusSession) -> VarDictionary {
         .find(|elector| elector.elector == tag)
         .and_then(|elector| elector.vote.clone());
     let mut vote_candidates = Array::<VarDictionary>::new();
-    for candidate_tag in world.country_tags() {
-        let candidate = candidate_tag.as_str();
-        if !known_country(world, tag, visibility, candidate)
-            || !eligible_emperor(world, &data, candidate, date)
-        {
+    for candidate in eligible.into_iter().filter(|_| data.own_is_elector) {
+        if !known_country(world, tag, visibility, candidate) {
             continue;
         }
         let (score, parts) = augustus_core::elector_vote_score(world, tag, candidate);
@@ -556,7 +575,10 @@ pub(super) fn overview_hre(session: &AugustusSession) -> VarDictionary {
         "authority_milli" => i64::from(data.authority_milli),
         "authority_text" => points(i64::from(data.authority_milli)).as_str(),
         "monthly_authority_milli" => i64::from(data.monthly_authority_milli),
-        "monthly_authority_text" => signed_points(i64::from(data.monthly_authority_milli)).as_str(),
+        "monthly_authority_text" => signed_color(
+            i64::from(data.monthly_authority_milli),
+            signed_points(i64::from(data.monthly_authority_milli)),
+        ).as_str(),
         "authority_tooltip" => authority_tooltip.as_str(),
         "dominant_religion" => data.dominant_religion.as_str(),
         "dominant_religion_name" => dominant_religion_name.as_str(),
@@ -576,6 +598,10 @@ pub(super) fn overview_hre(session: &AugustusSession) -> VarDictionary {
         "reforms" => &reforms,
         "free_cities" => &free_cities,
         "members" => &members,
+        "free_cities_text" => tooltip::eu4_text(opening, "HRE_NUM_FREE_CITIES",
+            &[("NUM", &data.free_cities.len().to_string())]).unwrap_or_default(),
+        "members_text" => tooltip::eu4_text(opening, "HRE_MEMBER_STAT",
+            &[("NUM", &data.members.len().to_string())]).unwrap_or_default(),
         "can_join" => can_join,
         "join_error_code" => join_error_code.as_deref().unwrap_or(""),
         "join_error_text" => join_error.as_str(),
@@ -1139,19 +1165,17 @@ fn known_country(world: &augustus_core::World, player: &str, visibility: &[u8], 
 /// 开局 AI 选帝侯尚未落票时，按运行时同一评分规则展示其当前倾向目标。
 fn best_vote_candidate(
     world: &augustus_core::World,
-    overview: &HreOverview,
     elector: &str,
-    date: GameDate,
+    eligible: &[&str],
 ) -> Option<String> {
-    world
-        .country_tags()
-        .filter(|tag| eligible_emperor(world, overview, tag.as_str(), date))
-        .map(|tag| {
+    eligible
+        .iter()
+        .copied()
+        .min_by_key(|tag| {
             (
                 Reverse(augustus_core::elector_vote_score(world, elector, tag).0),
-                tag.as_str().to_owned(),
+                *tag,
             )
         })
-        .min()
-        .map(|(_, tag)| tag)
+        .map(str::to_owned)
 }

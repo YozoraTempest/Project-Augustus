@@ -17,7 +17,7 @@ fn supported_condition(expr: &TriggerExpr) -> bool {
     use TriggerExpr::*;
     match expr {
         And(terms) | Or(terms) => terms.iter().all(supported_condition),
-        Not(term) => supported_condition(term),
+        Not(term) | ScriptDescription(_, term) | HiddenTrigger(term) => supported_condition(term),
         Always(_)
         | HasCountryFlag(_)
         | HasDlc(_)

@@ -73,6 +73,35 @@ pub struct PapacyOverview {
     pub golden_bulls: Vec<GoldenBullView>,
 }
 
+/// 常驻机构摘要。直接从当前席位已提交的世界读取，不生成选举或行动报价。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct InstitutionSummary {
+    pub imperial_authority_milli: Option<i32>,
+    pub papal_influence_milli: Option<u32>,
+}
+
+impl World {
+    /// 为当前玩家或观战焦点返回千分单位的机构数值；无资格的机构返回空值。
+    pub fn institution_summary(&self, tag: &str) -> InstitutionSummary {
+        if !self.is_playable_country(tag) {
+            return InstitutionSummary::default();
+        }
+        let rules = self.papacy_rules();
+        let papacy_visible = !self.papacy.papal_tag.is_empty()
+            && !rules.papal_tag.is_empty()
+            && p_if_catholic(self, tag, &rules.religion);
+        InstitutionSummary {
+            imperial_authority_milli: (!self.hre.dissolved).then_some(self.hre.authority_milli),
+            papal_influence_milli: papacy_visible.then(|| {
+                self.papacy
+                    .countries
+                    .get(tag)
+                    .map_or(0, |slot| slot.influence_milli)
+            }),
+        }
+    }
+}
+
 impl View<'_> {
     pub(super) fn papacy_overview(&self, tag: &str) -> PapacyOverview {
         let w = self.world;
@@ -95,19 +124,16 @@ impl View<'_> {
             .collect();
         let papacy_factor_permille = i32::try_from(w.papacy_factor_permille()).unwrap_or(i32::MAX);
         let monthly_reform_desire_milli = monthly_reform_desire_milli(w);
+        let contributors = w.country_entries().filter_map(|(country_tag, country)| {
+            (country_tag != &rules.papal_tag
+                && self.known(country_tag)
+                && country.religion.as_deref() == Some(rules.religion.as_str()))
+            .then_some(country_tag.as_str())
+        });
         let mut monthly_tithe = Money::ZERO;
-        for (country_tag, country) in w.country_entries() {
-            if country_tag == rules.papal_tag.as_str()
-                || !self.known(country_tag)
-                || country.religion.as_deref() != Some(rules.religion.as_str())
-            {
-                continue;
-            }
-            let Some(budget) = w.country_monthly_budget(country_tag) else {
-                continue;
-            };
+        for (country_tag, monthly_tax) in w.monthly_taxes(contributors) {
             let factor = w.country_factor(country_tag, ModifierKey::CuriaTreasuryContribution);
-            monthly_tithe += budget.tax * Money::from(rules.papal_tithe_permille)
+            monthly_tithe += monthly_tax * Money::from(rules.papal_tithe_permille)
                 / Money::from(1000)
                 * Money::from(factor)
                 / Money::from(1000);

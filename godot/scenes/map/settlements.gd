@@ -3,6 +3,10 @@ extends Node3D
 
 const TILE := 128
 const HudChanges := preload("res://scenes/game/hud_changes.gd")
+const Trade := preload("res://scenes/map/settlement_trade.gd")
+const CameraMotion := preload("res://scenes/map/camera_motion.gd")
+const TRADE_STATIONS := 4
+const TRADE_PORTS := 5
 # 由远到近：堡垒、港口、城镇、国旗及王冠。
 const ZOOM := [4.0,6.0,7.5,9.0]
 var assets: RefCounted
@@ -15,12 +19,18 @@ var _ranges: Array = []
 var _levels := -1
 var _refresh_queued := false
 var _pending := {}
+var _restore := {}
 var _warm_levels := -1
 var _history_revision := 0
 var _shown_history := 0
 var _exploration := PackedByteArray()
 var _exploration_lookup: ImageTexture
+var _trade: Node3D
+var _show_trade := false
+var _show_transport := false
+var _trade_view := false
 const STREAM_USEC := 2800
+const RESTORE_BATCH := 12
 
 
 func bind(library: RefCounted, neighbor: Node3D, sun: DirectionalLight3D) -> void:
@@ -53,6 +63,12 @@ func set_player_view(states: PackedByteArray, playing: bool) -> void:
 
 func set_war_fog(levels: Texture2D, phase: float, weight: float) -> void:
 	assets.set_war_fog(levels,phase,weight)
+
+
+func set_trade_view(enabled: bool) -> void:
+	if _trade_view != enabled:
+		_trade_view = enabled
+		_levels = -1
 
 
 func set_season(values: Dictionary) -> void:
@@ -95,8 +111,14 @@ func update_view(rect: Rect2, map_size: Vector2, wrap: float, zoom: float, playi
 	var warm := levels
 	if levels < (4 if playing else 3) and zoom >= ZOOM[levels]*.84:
 		warm += 1
+	var camera := get_viewport().get_camera_3d()
+	var height := CameraMotion.height_for_span(camera.size) if camera != null else INF
+	var cutoff: float = assets.graphics.get("DRAW_TRADEROUTES_CUTOFF",0.)
+	var station_cutoff: float = assets.graphics.get("DRAW_TRADEROUTES_CUTOFF_TRADE_MAPMODE",cutoff) if _trade_view else cutoff
+	var show_trade := playing and (height <= station_cutoff if station_cutoff > 0. else levels > 1)
+	var show_transport := playing and not _trade_view and (height <= cutoff if cutoff > 0. else levels > 1)
 	var ranges := []
-	if warm > 0:
+	if warm > 0 or show_trade or show_transport:
 		var domain := Rect2(Vector2.ZERO,map_size)
 		for shift: float in [0.0,wrap]:
 			var area := Rect2(rect.position - Vector2(shift,0),rect.size).intersection(domain)
@@ -104,8 +126,17 @@ func update_view(rect: Rect2, map_size: Vector2, wrap: float, zoom: float, playi
 				var begin := Vector2i((area.position / TILE).floor())
 				var end := Vector2i((area.end / TILE).ceil())
 				ranges.append(Rect2i(begin,end-begin))
-	if ranges == _ranges and levels == _levels and warm == _warm_levels: return
+	if ranges == _ranges and levels == _levels and warm == _warm_levels and show_trade == _show_trade and show_transport == _show_transport: return
+	if _trade == null and show_transport and not assets.routes.is_empty():
+		_trade = Trade.new()
+		_trade.bind(assets,twin,map_size.x)
+		add_child(_trade)
+	if _trade != null:
+		_trade.set_tiles(ranges if show_transport else [])
+	_show_trade = show_trade
+	_show_transport = show_transport
 	_ranges = ranges
+	var returning := not _trade_view and _levels == -1
 	_levels = levels
 	_warm_levels = warm
 	var next := {}
@@ -114,19 +145,35 @@ func update_view(rect: Rect2, map_size: Vector2, wrap: float, zoom: float, playi
 		for y in range(region.position.y,region.end.y):
 			for x in range(region.position.x,region.end.x):
 				for group in warm:
+					if _trade_view and group != 3: continue
 					var key := Vector3i(x,y,group)
 					wanted[key] = true
 					if group < levels: next[key] = true
+				if show_trade:
+					var key := Vector3i(x,y,TRADE_STATIONS)
+					wanted[key] = true
+					next[key] = true
+					if _trade_view and warm >= 4 and assets.catalog.has("coin"):
+						var port := Vector3i(x,y,TRADE_PORTS)
+						wanted[port] = true
+						if levels >= 4: next[port] = true
 	for key: Vector3i in active:
 		if not next.has(key) and cache.has(key):
 			for node: Node3D in cache[key].nodes: node.hide()
 	for key: Vector3i in _pending.keys():
 		if not wanted.has(key): _discard_job(key)
+	for key: Vector3i in _restore.keys():
+		if not next.has(key): _restore.erase(key)
+	var previous := active
 	active = next
 	for key: Vector3i in wanted:
 		var entry: Dictionary = cache.get(key,{})
-		if not entry.is_empty() and entry.history == _shown_history and active.has(key):
-			for node: Node3D in entry.nodes: node.show()
+		if not entry.is_empty() and entry.history == _shown_history and active.has(key) and not previous.has(key):
+			if returning and not entry.nodes.is_empty():
+				_restore[key] = true
+				set_process(true)
+			else:
+				for node: Node3D in entry.nodes: node.show()
 		if entry.is_empty() or entry.version != revision:
 			_queue_tile(key)
 
@@ -147,10 +194,18 @@ func _queue_tile(key: Vector3i) -> void:
 	set_process(true)
 
 
-## 新区按帧预算备好整块实例再显示；缓存回访在 update_view 直接显隐，不经过任务队列。
+## 切回普通地图时按块恢复缓存的模型，再用剩余预算准备新区域。
 func _process(_delta: float) -> void:
 	if _history_revision != _shown_history and GameSession.scenario_pending(): return
 	var deadline := Time.get_ticks_usec()+STREAM_USEC
+	var restored := 0
+	for key: Vector3i in _restore.keys():
+		_restore.erase(key)
+		var entry: Dictionary = cache[key]
+		if entry.history == _shown_history:
+			for node: Node3D in entry.nodes: node.show()
+		restored += 1
+		if restored >= RESTORE_BATCH or Time.get_ticks_usec() >= deadline: return
 	var keys := _pending.keys()
 	for visible_first: bool in [true,false]:
 		if not visible_first: _publish_history()
@@ -180,11 +235,13 @@ func _advance_tile(key: Vector3i, deadline: int) -> void:
 	var entry: Dictionary = cache.get(key,{})
 	var job: Dictionary = _pending[key]
 	if job.get("version",-1) != revision:
-		var rows := GameSession.session.settlement_tile(Vector2i(key.x,key.y),key.z)
-		if key.z == 1:
+		var rows: Array = [] if key.z == TRADE_STATIONS else GameSession.session.settlement_tile(Vector2i(key.x,key.y),key.z)
+		if key.z == 1 or key.z == TRADE_STATIONS:
 			for landmark: Dictionary in assets.landmarks.get(Vector2i(key.x,key.y),[]):
+				var station: bool = landmark.model in ["tradenode","tradenode_terrain"]
+				if station != (key.z == TRADE_STATIONS): continue
 				# 预览归属先于完整历史；奇观与其他建筑统一读已载入的历史。
-				if landmark.host <= 0 or GameSession.session.get_committed_province_owner(landmark.host).is_empty():
+				if landmark.get("ambient",false) or landmark.host <= 0 or GameSession.session.get_committed_province_owner(landmark.host).is_empty():
 					rows.append(landmark)
 		if not entry.is_empty() and entry.rows == rows:
 			_discard_job(key)
@@ -226,6 +283,7 @@ func _advance_tile(key: Vector3i, deadline: int) -> void:
 
 
 func _publish_tile(key: Vector3i, job: Dictionary) -> void:
+	_restore.erase(key)
 	var entry: Dictionary = cache.get(key,{})
 	if job.has("staged"):
 		if not entry.is_empty():
@@ -259,25 +317,44 @@ func _collect(group: int, row: Dictionary, batches: Dictionary) -> void:
 			var landmark := piece.size() > 4
 			var lift: float = piece[4] if landmark else 0.
 			_add(batches,piece[0],null,p+offset.rotated(-yaw),yaw+piece[3],factor,instance,lift,landmark)
+	elif group == TRADE_PORTS:
+		var coin: ArrayMesh = assets.model(row.model)
+		if coin == null: return
+		var factor: float = assets.catalog.coin.scale
+		var box := coin.get_aabb()
+		var diameter := box.size.x * factor
+		# 从城市朝省内选取可容纳整摞金币的干地，窄岛沿用城市锚点。
+		var axis := Vector2(diameter * 0.5, 0.)
+		var anchor := p
+		for radius in [6., 3., 1.5]:
+			for step in 12:
+				var candidate := anchor + Vector2.LEFT.rotated(step * TAU / 12.) * diameter * float(radius)
+				if GameSession.session.settlement_cell_dry(province,candidate,axis):
+					p = candidate
+					break
+			if p != anchor: break
+		for layer in 6:
+			var lift := (box.size.y * layer - box.position.y) * factor
+			_add(batches,coin,null,p,site.w + layer * 0.5,factor,instance,lift)
 	elif group == 3:
 		var flag: ArrayMesh = assets.model("flag")
 		if flag != null:
 			var stock_scale: float = assets.catalog.flag.scale
 			var box := flag.get_aabb()
-			var ratio := minf(1.,4.5/(box.size.y*stock_scale))
-			var scale_factor := stock_scale*ratio
-			_add(batches,flag,assets.flag_material(row.tag),p,0.,scale_factor,instance,-box.position.y*scale_factor)
+			_add(batches,flag,assets.flag_material(row.tag),p,0.,stock_scale,instance,-box.position.y*stock_scale)
 			if row.capital:
 				var crown: ArrayMesh = assets.model("capital_indicator")
 				if crown != null:
-					_add(batches,crown,null,p,0.,assets.catalog.capital_indicator.scale*ratio,instance,5.8*ratio)
+					var height: float = assets.graphics.get("CAPITAL_INDICATOR_HEIGHT",box.size.y*stock_scale)
+					_add(batches,crown,null,p,0.,assets.catalog.capital_indicator.scale,instance,height)
 	else:
 		var mesh: ArrayMesh = assets.model(row.model)
 		if mesh == null:
 			return
 		var scale_factor: float = row.get("landmark_scale",assets.catalog[row.model].scale)
 		var landmark := row.has("landmark_scale")
-		_add(batches,mesh,null,p,site.w,scale_factor,instance,site.z if landmark else 0.,landmark and row.host > 0)
+		_add(batches,mesh,null,p,site.w,scale_factor,instance,site.z if landmark else 0.,
+			landmark and row.host > 0 and not row.get("ambient",false),row.model == "tradenode")
 
 
 ## 同一块的网格按预算上传，两份地图共享缓冲，资源就绪后整块同时显现。
@@ -288,6 +365,7 @@ func _upload(mesh: ArrayMesh, material: Material, poses: Array, nodes: Array) ->
 	mm.mesh = mesh
 	mm.instance_count = poses.size()
 	var box := mesh.get_aabb()
+	if mesh.custom_aabb != AABB(): box = mesh.custom_aabb
 	var bounds: AABB = poses[0][0] * box
 	var footing_reach := 0.
 	for i in poses.size():
@@ -311,12 +389,12 @@ func _upload(mesh: ArrayMesh, material: Material, poses: Array, nodes: Array) ->
 		node.add_child(batch)
 
 
-func _add(groups: Dictionary, mesh: ArrayMesh, material: Material, point: Vector2, yaw: float, scale_factor: float, instance: Color, lift := 0., ground := false) -> void:
+func _add(groups: Dictionary, mesh: ArrayMesh, material: Material, point: Vector2, yaw: float, scale_factor: float, instance: Color, lift := 0., ground := false, water := false) -> void:
 	if not groups.has(mesh):
 		groups[mesh] = {}
 	if not groups[mesh].has(material):
 		groups[mesh][material] = []
-	var height: float = GameSession.relief.altitude(point)
+	var height: float = 0.0 if water else GameSession.relief.altitude(point)
 	instance.a = float(ground)
 	var pose := Transform3D(Basis(Vector3.UP,yaw).scaled(Vector3.ONE*scale_factor),Vector3(point.x,height+lift,point.y))
 	groups[mesh][material].append([pose,instance])

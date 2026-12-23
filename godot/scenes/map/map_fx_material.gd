@@ -4,6 +4,20 @@ extends RefCounted
 const FX := preload("res://ui/runtime/fx_shader.gd")
 
 
+## 贸易线路共用地图的光照函数和距离雾；未声明效果时保留原贴图。
+static func with_route_light(shader: Shader, effect: Dictionary) -> Shader:
+	var source: String = effect.get("lighting_source", "")
+	if source.is_empty():
+		return shader
+	var bindings := """#define SOURCE_ROUTE_LIGHT
+uniform vec3 vLightDir;
+uniform vec3 vCamPos;
+float eu4_saturate(float value) { return clamp(value, 0., 1.); }
+vec3 eu4_saturate(vec3 value) { return clamp(value, vec3(0.), vec3(1.)); }
+"""
+	return _with_source(shader, bindings + source, "trade route lighting")
+
+
 ## 将共享 FX 后端翻译的源函数放在地图着色器的包含链前。
 static func with_war_fog(shader: Shader, graphics: Dictionary) -> Shader:
 	var source: String = graphics.get("war_fog_source", "")

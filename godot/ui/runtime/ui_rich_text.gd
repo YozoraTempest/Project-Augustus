@@ -41,8 +41,11 @@ static func render(label: RichTextLabel, segments: Array, cache: UiFontCache = n
 			"icon":
 				var frame := cache.inline_icon(segment.sprite, segment.frame) if cache != null else null
 				if frame != null:
-					var height: int = segment.height_px if segment.height_px != null else label.get_theme_font_size("normal_font_size")
-					label.add_image(frame, 0, height, Color.WHITE, INLINE_ALIGNMENT_CENTER)
+					if segment.height_px == null and label.get_meta("ui_inline_icons_native_top", false):
+						label.add_image(frame, 0, 0, Color.WHITE, INLINE_ALIGNMENT_TOP)
+					else:
+						var height: int = segment.height_px if segment.height_px != null else label.get_theme_font_size("normal_font_size")
+						label.add_image(frame, 0, height, Color.WHITE, INLINE_ALIGNMENT_CENTER)
 				else:
 					label.add_text(segment.get("source", ""))
 			"concept":

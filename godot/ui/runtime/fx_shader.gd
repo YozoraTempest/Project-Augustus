@@ -14,9 +14,13 @@ static func uniforms(shader: Shader) -> Dictionary:
 
 
 static func candidate(code: String, mode: Shader.Mode, label: String,
-		required: Dictionary = {}, fallback: Shader = null) -> Shader:
+		required: Dictionary = {}, fallback: Shader = null, include_source := "") -> Shader:
 	if DisplayServer.get_name() == "headless":
 		return fallback
+	# 模型函数通常没有独立声明。遇到会影响模板解析的指令，先合成再检查完整源码。
+	if "shader_type" in include_source or "include" in include_source or SENTINEL in include_source:
+		code = inject_include(code, include_source)
+		include_source = ""
 	if code.is_empty():
 		return rejected(label, "missing or ambiguous source slot", fallback)
 	if fallback != null and fallback.code.contains(SENTINEL_DECLARATION):
@@ -27,7 +31,12 @@ static func candidate(code: String, mode: Shader.Mode, label: String,
 	var shader := Shader.new()
 	if fallback != null and not fallback.resource_path.is_empty():
 		code = _relative_includes(code, fallback.resource_path.get_base_dir())
-	shader.code = code.insert(declaration.y, SENTINEL_DECLARATION)
+	code = code.insert(declaration.y, SENTINEL_DECLARATION)
+	if not include_source.is_empty():
+		code = inject_include(code, include_source)
+		if code.is_empty():
+			return rejected(label, "missing include", fallback)
+	shader.code = code
 	if shader.get_mode() != mode:
 		return rejected(label, "shader mode", fallback)
 	var reflected := uniforms(shader)

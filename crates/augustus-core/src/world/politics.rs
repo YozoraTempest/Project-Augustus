@@ -277,9 +277,26 @@ impl World {
 
     pub(super) fn reindex_owned_land(&mut self) {
         self.owned_land.clear();
+        self.extra_territory = Default::default();
         self.non_core_development.clear();
         for &id in &self.active_provinces {
             let province = &self.provinces[&id];
+            if province.controller != province.owner
+                && let Some(tag) = &province.controller
+            {
+                self.extra_territory
+                    .entry(tag.clone())
+                    .or_default()
+                    .insert(id);
+            }
+            if province.kind != ProvinceKind::Land
+                && let Some(tag) = &province.owner
+            {
+                self.extra_territory
+                    .entry(tag.clone())
+                    .or_default()
+                    .insert(id);
+            }
             if province.kind == ProvinceKind::Land
                 && let Some(owner) = &province.owner
             {
@@ -691,10 +708,10 @@ impl World {
         key: ModifierKey,
         modifiers: &mut ModifierAccumulator,
     ) {
-        let stability = self.countries[tag].stability;
+        let country = &self.countries[tag];
+        let stability = country.stability;
         let level = i64::from(stability);
         let rules = &self.economy_rules;
-        let country = &self.countries[tag];
         for (table, points, source) in [
             (
                 &rules.prestige_modifiers,
@@ -779,10 +796,18 @@ impl World {
     }
 
     pub(super) fn autonomy_modifier(&self, id: u32) -> ModifierBreakdown {
-        let autonomy = self.province_effective_autonomy_milli(id).unwrap_or(0);
-        let mut rate = self
+        let rate = self
             .province_modifiers(id, &self.provinces[&id], ModifierKey::LocalAutonomyEffect)
             .finish();
+        self.apply_effective_autonomy(id, rate)
+    }
+
+    pub(super) fn apply_effective_autonomy(
+        &self,
+        id: u32,
+        mut rate: ModifierBreakdown,
+    ) -> ModifierBreakdown {
+        let autonomy = self.province_effective_autonomy_milli(id).unwrap_or(0);
         rate.flat_total -= Money::new(i64::from(autonomy), 5);
         rate
     }
@@ -863,10 +888,7 @@ fn monthly_power_income(country: &Country, rules: &PoliticsRules) -> [u32; 3] {
         .map(|skill| rules.base_monthly_power.saturating_add(skill))
 }
 
-fn reset_capital_autonomy(
-    provinces: &mut super::SnapshotTable<u32, Province>,
-    country: &crate::Country,
-) {
+fn reset_capital_autonomy(provinces: &mut super::ProvinceTable, country: &crate::Country) {
     if let Some(id) = country.capital
         && let Some(province) = provinces.get_mut(&id)
         && province.owner.as_deref() == Some(country.tag())

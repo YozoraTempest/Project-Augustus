@@ -46,7 +46,7 @@ pub(crate) fn overview(world: &OpeningWorld, player: &str, id: u32) -> VarDictio
     data.set("battle_milli", score.battle_milli);
 
     let mut armies = BTreeMap::<&str, [i64; 3]>::new();
-    for army in state.armies().values() {
+    for army in state.army_rows().values() {
         if war.side_of(&army.country).is_some() {
             let strength = armies.entry(&army.country).or_default();
             for regiment in &army.regiments {

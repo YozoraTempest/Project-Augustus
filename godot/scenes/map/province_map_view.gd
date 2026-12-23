@@ -16,7 +16,7 @@ signal trade_requested(node_id: String)
 enum PeaceTermState { NONE, AVAILABLE, OVER_LIMIT, SELECTED }
 
 const ZOOM_STEP := 1.25
-const MAX_ZOOM := 44.0
+const FRONTEND_MAX_ZOOM := 44.0
 const OPENING_FOCUS_HEIGHT := 310.0
 const CAMERA_MOTION := preload("res://scenes/map/camera_motion.gd")
 const DRAG_THRESHOLD_SQUARED := 25.0
@@ -44,8 +44,11 @@ var zoom_level := 1.0
 var _navigation := CAMERA_MOTION.new()
 var _zoom_local := Vector2.ZERO
 var _zoom_anchor := Vector2.ZERO
+var _zoom_vertical := false
 var mode := MapMode.Type.COUNTRY
-var _draw_armies := true
+var _show_game_overlays := true
+var _draw_armies: bool:
+	get: return _show_game_overlays and not surface_trade
 var selected_province := 0
 var selected_country := ""
 var selected_fleet := 0
@@ -63,6 +66,8 @@ var _selection_box: Panel
 var _macrobuilder_active := false
 var _macrobuilder_tips: Dictionary
 var _institution_texture: ImageTexture
+var _trade_texture: ImageTexture
+var _trade_checkers: Texture2D
 var _macro_texture: ImageTexture
 var _diplomacy_map_active := false
 var _peace_map_active := false
@@ -95,6 +100,8 @@ var graphics_defines: Dictionary = {}
 var surface_mode := MapMode.Surface.POLITICAL
 var surface_terrain: bool:
 	get: return surface_mode == MapMode.Surface.TERRAIN
+var surface_trade: bool:
+	get: return surface_mode == MapMode.Surface.TRADE and not _macrobuilder_active and not _peace_map_active
 var _institution_hover := 0
 var _season_day := -1
 var _season_config := {}
@@ -135,12 +142,17 @@ func _ready() -> void:
 				_institution_hover = -1
 		if change.date_changed: _update_season()
 		var domains := int(change.get("domains", 0))
+		if surface_trade and (change.get("reset", false) or (domains & (
+				AugustusSession.DIRTY_MAP_CONTROL | AugustusSession.DIRTY_MODIFIERS |
+				AugustusSession.DIRTY_MONARCH_PWR)) != 0):
+			_sync_trade_surface()
+		var river_estuary_changed := surface_trade and (domains & AugustusSession.DIRTY_MODIFIERS) != 0
 		var markers_changed: bool = change.get("reset", false) or change.date_changed \
 				or (domains & (AugustusSession.DIRTY_CONSTRUCTION | AugustusSession.DIRTY_MILITARY
 					| AugustusSession.DIRTY_TRADE | AugustusSession.DIRTY_PROVINCE_ECO
-					| AugustusSession.DIRTY_MAP_CONTROL)) != 0
+					| AugustusSession.DIRTY_MAP_CONTROL)) != 0 or river_estuary_changed
 		if markers_changed:
-			var trade_changed: bool = change.get("reset", false) \
+			var trade_changed: bool = river_estuary_changed or change.get("reset", false) \
 					or (domains & (AugustusSession.DIRTY_TRADE | AugustusSession.DIRTY_MAP_CONTROL)) != 0
 			refresh_map_markers(trade_changed))
 	player_visibility_changed.connect(func() -> void: refresh_map_markers(true))
@@ -214,8 +226,7 @@ func _ground_at(local_position: Vector2) -> Vector2:
 
 
 func present_for_country_pick() -> void:
-	# 选国家时点击地图选择国家，不画军队。
-	_draw_armies = false
+	_show_game_overlays = false
 	mode = MapMode.Type.COUNTRY
 	army_markers.hide()
 	army_markers.show_armies([])
@@ -452,6 +463,8 @@ func show_map(backend: AugustusSession, renderer: AugustusMapRenderer) -> void:
 	_unit_assets = null
 	_backend = backend
 	_renderer = renderer
+	_trade_texture = null
+	_trade_checkers = null
 	var details := renderer.get_surface_details()
 	graphics_defines = details.get("graphics", {})
 	map_sprite.texture = renderer.get_map_texture()
@@ -471,6 +484,8 @@ func show_map(backend: AugustusSession, renderer: AugustusMapRenderer) -> void:
 	_season_day = -1
 	_season_values = {}
 	_names.bind_surface()
+	if map_markers != null:
+		map_markers.set_trade_art(_renderer.get_trade_map(false))
 	_sync_player_visibility(true)
 	_show_current_preview()
 	_apply_surface()
@@ -531,6 +546,11 @@ func set_surface_terrain(enabled: bool) -> void:
 	_apply_surface()
 
 
+func set_map_mode_trade() -> void:
+	surface_mode = MapMode.Surface.TRADE
+	_apply_surface()
+
+
 func set_map_mode_institution(id := "") -> void:
 	_set_institution_palette(_renderer.set_map_mode_institution(id))
 
@@ -579,6 +599,17 @@ func _update_institution_hover() -> void:
 
 func _apply_surface() -> void:
 	var enabled := surface_terrain and not _macrobuilder_active
+	if surface_trade:
+		_sync_trade_surface()
+	if map_markers != null:
+		map_markers.set_trade_active(surface_trade)
+	if fleet_markers != null:
+		fleet_markers.visible = not surface_trade
+	if _models != null:
+		_models.set_trade_view(surface_trade)
+	if surface_trade:
+		army_markers.hide()
+	army_markers.refresh()
 	_names.camera_changed()
 	if GameSession.forest != null:
 		GameSession.forest.set_political(not enabled)
@@ -586,6 +617,7 @@ func _apply_surface() -> void:
 		return
 	var show_terrain := enabled and _terrain_available and not _peace_map_active
 	var material := _flat_material()
+	material.set_shader_parameter("trade_active", surface_trade and _trade_texture != null)
 	var institutions := (_macrobuilder_active or surface_mode == MapMode.Surface.INSTITUTIONS) and not _peace_map_active
 	material.set_shader_parameter("institution_palette", _macro_texture if _macrobuilder_active else _institution_texture)
 	material.set_shader_parameter("institutions_active", institutions)
@@ -594,6 +626,27 @@ func _apply_surface() -> void:
 		_institution_hover = 0
 	material.set_shader_parameter("use_terrain", show_terrain)
 	material.set_shader_parameter("use_water", show_terrain and _water_available)
+	if map_sprite.texture != null:
+		_update_camera()
+
+
+func _sync_trade_surface() -> void:
+	if _renderer == null or map_sprite.material == null:
+		return
+	var data := _renderer.get_trade_map(true)
+	_trade_texture = data.get("palette")
+	if _trade_checkers == null:
+		var checker_image := GameSession.assets.load_texture_image(GameSession.game_directory.path_join("map/terrain/checkers.dds"))
+		if checker_image != null:
+			if checker_image.is_compressed():
+				checker_image.decompress()
+			checker_image.generate_mipmaps()
+			_trade_checkers = ImageTexture.create_from_image(checker_image)
+	var material := _flat_material()
+	material.set_shader_parameter("trade_palette", _trade_texture)
+	material.set_shader_parameter("trade_active", surface_trade and _trade_texture != null)
+	material.set_shader_parameter("trade_checkers", _trade_checkers)
+	material.set_shader_parameter("trade_checkers_ready", _trade_checkers != null)
 
 
 static func add_surface_modes(parent: Node, directory: String, map_view: ProvinceMapView) -> HBoxContainer:
@@ -682,11 +735,24 @@ func unit_assets() -> UnitAssets:
 	return _unit_assets
 
 
+func _settlement_assets() -> RefCounted:
+	if GameSession.settlement_library == null:
+		GameSession.settlement_library = preload("res://scenes/map/settlement_assets.gd").new(GameSession.game_directory,_backend.settlement_catalog())
+	return GameSession.settlement_library
+
+
+func prepare_model_pipelines() -> void:
+	if _relief_camera != null and not map_viewport.disable_3d and DisplayServer.get_name() != "headless":
+		unit_assets().prepare_surfaces(_relief_camera)
+		_settlement_assets().prepare_surfaces(_relief_camera)
+
+
 func enable_fleet_markers() -> void:
 	fleet_markers = preload("res://scenes/map/fleet_markers.gd").new()
 	add_child(fleet_markers)
 	move_child(fleet_markers, army_markers.get_index())
 	fleet_markers.setup(self)
+	fleet_markers.visible = not surface_trade
 	_fleet_figures = FleetFigures.new()
 	map_viewport.add_child(_fleet_figures)
 	_fleet_figures.bind(self, &"fleet_model_spec")
@@ -931,15 +997,14 @@ func _focus_camera(point: Vector2, height: float) -> void:
 
 
 func _advance_camera_focus(span: float, height: float, response: float) -> void:
-	var wanted_zoom := clampf(span / CAMERA_MOTION.span_for_height(_camera_target.z), 1.0, MAX_ZOOM)
-	var visible_span := span / wanted_zoom
-	var wanted_height := CAMERA_MOTION.height_for_span(visible_span)
+	var limits := _camera_height_limits(span)
+	var wanted_height := clampf(_camera_target.z, limits.x, limits.y)
+	var visible_span := CAMERA_MOTION.span_for_height(wanted_height)
 	var pitch := _view_pitch(visible_span)
 	var point := Vector2(_camera_target.x, _camera_target.y)
 	var width := float(map_sprite.texture.get_width())
 	point.x = camera.position.x + wrapf(point.x - camera.position.x, -width * 0.5, width * 0.5)
-	if _relief != null:
-		point.y -= GameSession.relief.altitude(Vector2(_camera_target.x, _camera_target.y)) * tan(pitch)
+	point.y -= _ground_altitude(Vector2(_camera_target.x, _camera_target.y)) * tan(pitch)
 	point.y = _limited_camera_y(point.y, visible_span * 0.5 / cos(pitch))
 	var next_height := lerpf(height, wanted_height, response)
 	var next_point := camera.position.lerp(point, response)
@@ -947,15 +1012,13 @@ func _advance_camera_focus(span: float, height: float, response: float) -> void:
 		next_height = wanted_height
 		next_point = point
 		_cancel_camera_pan()
-	zoom_level = clampf(span / CAMERA_MOTION.span_for_height(next_height), 1.0, MAX_ZOOM)
+	zoom_level = span / CAMERA_MOTION.span_for_height(next_height)
 	camera.position = next_point
 	_update_camera()
 
 
-## 复用选国场景的地图和镜头，只挂载对局专用的视野、选择与部队。
+## 复用选国地图，恢复后处理并准备对局镜头与省份点击。
 func enter_game_from_lobby() -> void:
-	process_mode = PROCESS_MODE_INHERIT
-	_draw_armies = true
 	if _map_post != null:
 		# 子视口进树时会重新推导父视口；恢复已有后处理链的绘制次序。
 		var options := MAP_POST.stock_options()
@@ -963,10 +1026,6 @@ func enter_game_from_lobby() -> void:
 	set_surface_terrain(false)
 	set_country_outline_hover("")
 	set_mode(MapMode.Type.PROVINCE)
-	army_markers.new_map()
-	refresh_armies()
-	_update_camera()
-	_names.show_opening_countries()
 	var capital: Variant = _backend.get_country_info(_backend.get_player_country()).get("capital")
 	if capital == null:
 		return
@@ -974,6 +1033,18 @@ func enter_game_from_lobby() -> void:
 	if point.x < 0.0:
 		return
 	_focus_camera(point, OPENING_FOCUS_HEIGHT)
+
+
+## HUD 就绪后开启地图操作，并挂载对局专用图层。
+func enable_opening_overlays() -> void:
+	_show_game_overlays = true
+	process_mode = PROCESS_MODE_INHERIT
+	army_markers.new_map()
+	refresh_armies()
+	_update_camera()
+	_names.show_opening_countries()
+	enable_fleet_markers()
+	enable_map_markers()
 
 
 func _focus_position(point: Vector2) -> void:
@@ -1068,7 +1139,7 @@ func province_visibility(id: int) -> int:
 
 ## 视野变化时上传按省编号索引的单通道贴图。移动镜头和缩放不读取世界数据。
 func _sync_player_visibility(force := false) -> bool:
-	var playing := _draw_armies and GameSession.is_started()
+	var playing := GameSession.is_started()
 	var player := _backend.get_player_country() if playing else ""
 	force = force or _visibility_reset or player != _visibility_player
 	_visibility_reset = false
@@ -1125,6 +1196,8 @@ func _sync_player_visibility(force := false) -> bool:
 func _set_war_fog_phase(value: float) -> void:
 	_war_fade.phase = value
 	_flat_material().set_shader_parameter("war_fog_phase",value)
+	if map_markers != null:
+		map_markers.set_fog_phase(value)
 	if _relief != null:
 		map_sprite.material.set_shader_parameter("war_fog_phase",value)
 	if _models != null:
@@ -1135,8 +1208,7 @@ func _sync_model_war_fog() -> void:
 	_models.set_war_fog(_war_fade.texture,_war_fade.phase,_flat_material().get_shader_parameter("war_fog_weight"))
 
 
-## Keep the lobby map on screen until the renderer has the selected country's
-## exploration surface. Entering the game then binds that same cached surface.
+## 开局身份确定后，先为底图绑定战争和探索迷雾，再切换到对局场景。
 func prepare_opening_visibility() -> void:
 	var update := _request_exploration(_backend.get_player_visibility(), true)
 	while update.get("pending", false):
@@ -1144,6 +1216,7 @@ func prepare_opening_visibility() -> void:
 		var result := _renderer.poll_exploration_surface()
 		if not result.is_empty():
 			update = result
+	_sync_player_visibility()
 
 
 func _sync_exploration_surface(states: PackedByteArray, rebind: bool) -> void:
@@ -1319,7 +1392,7 @@ func _apply_frontend_camera() -> void:
 	var fit_scale := _cover_scale(viewport_size, image_size)
 	if fit_scale <= 0.0 or _frontend_span <= 1.0:
 		return
-	zoom_level = clampf(viewport_size.y / (fit_scale * _frontend_span), 1.0, MAX_ZOOM)
+	zoom_level = clampf(viewport_size.y / (fit_scale * _frontend_span), 1.0, FRONTEND_MAX_ZOOM)
 	camera.position = _frontend_center
 	_update_camera()
 
@@ -1339,22 +1412,48 @@ func zoom_at(local_position: Vector2, factor: float) -> void:
 	var base := span / CAMERA_MOTION.span_for_height(_navigation.zoom_target) if _navigation.zoom_target > 0.0 else zoom_level
 	if (factor - 1.0) * (base - zoom_level) < 0.0:
 		base = zoom_level
-	_navigation.zoom_target = CAMERA_MOTION.height_for_span(span / clampf(base * factor, 1.0, MAX_ZOOM))
+	var limits := _camera_height_limits(span)
+	_navigation.zoom_target = clampf(CAMERA_MOTION.height_for_span(span / maxf(base * factor, 1.0)), limits.x, limits.y)
 	_navigation.wheel_time = 0.0
+	_zoom_vertical = false
 	_aim_zoom(local_position)
 
 
 func _zoom_wheel(local_position: Vector2, steps: float) -> void:
+	if steps == 0.0:
+		return
 	var span := _unzoomed_span()
-	var local := _navigation.wheel_step(local_position, Vector2(map_viewport.size), steps,
-		CAMERA_MOTION.height_for_span(span / zoom_level), CAMERA_MOTION.height_for_span(span / MAX_ZOOM),
-		CAMERA_MOTION.height_for_span(span))
-	_aim_zoom(local)
+	var height := CAMERA_MOTION.height_for_span(span / zoom_level)
+	if steps > 0.0 and (_navigation.wheel_time == 0.0 or _zoom_vertical):
+		_aim_zoom(local_position)
+	_zoom_vertical = steps < 0.0
+	_cancel_camera_pan()
+	var limits := _camera_height_limits(span)
+	var bound := limits.y if _zoom_vertical else limits.x
+	var remaining := absf(steps)
+	while remaining > 0.0:
+		var tick := minf(remaining, 1.0)
+		var target_offset := Vector2.ZERO
+		if not _zoom_vertical:
+			var target := _navigation.zoom_target if _navigation.zoom_target > 0.0 else height
+			target_offset = _zoom_anchor - _center_for_zoom_anchor(CAMERA_MOTION.span_for_height(target))
+		_navigation.wheel_step(tick * signf(steps), height, limits, target_offset)
+		if is_equal_approx(_navigation.zoom_target, bound):
+			break
+		remaining -= tick
 
 
 func _unzoomed_span() -> float:
 	var pixels := Vector2(map_viewport.size)
 	return pixels.y / _cover_scale(pixels, map_sprite.texture.get_size())
+
+
+func _camera_height_limits(span: float) -> Vector2:
+	return CAMERA_MOTION.height_limits(span, graphics_defines.get("camera_height", CAMERA_MOTION.DEFAULT_HEIGHT_LIMITS))
+
+
+func _ground_altitude(point: Vector2) -> float:
+	return GameSession.relief.altitude(point) if _relief != null else 0.0
 
 
 func _aim_zoom(local_position: Vector2) -> void:
@@ -1363,14 +1462,24 @@ func _aim_zoom(local_position: Vector2) -> void:
 	_zoom_anchor = _ground_at(local_position)
 
 
-func _zoom_frame(span: float, height: float, response: float) -> void:
-	var visible_height := CAMERA_MOTION.span_for_height(_navigation.zoom_step(height, response))
-	zoom_level = clampf(span / visible_height, 1.0, MAX_ZOOM)
+func _zoom_frame(span: float, height: float, limits: Vector2, response: float) -> void:
+	_navigation.zoom_target = clampf(_navigation.zoom_target, limits.x, limits.y)
+	var next_height := _navigation.zoom_step(height, response)
+	var visible_span := CAMERA_MOTION.span_for_height(next_height)
+	zoom_level = span / visible_span
+	if _zoom_vertical:
+		if _relief != null:
+			camera.position.y += CAMERA_MOTION.eye_offset(height) - CAMERA_MOTION.eye_offset(next_height)
+	else:
+		camera.position = _center_for_zoom_anchor(visible_span)
+
+
+func _center_for_zoom_anchor(visible_span: float) -> Vector2:
 	var pixels := Vector2(map_viewport.size)
-	var pitch := _view_pitch(span / zoom_level)
-	var displacement := (_zoom_local - pixels * 0.5) * (span / zoom_level / pixels.y)
-	var altitude: float = GameSession.relief.altitude(_zoom_anchor) if _relief != null else 0.0
-	camera.position = _zoom_anchor - Vector2(displacement.x, (displacement.y + altitude * sin(pitch)) / cos(pitch))
+	var pitch := _view_pitch(visible_span)
+	var displacement := (_zoom_local - pixels * 0.5) * (visible_span / pixels.y)
+	return _zoom_anchor - Vector2(displacement.x,
+		(displacement.y + _ground_altitude(_zoom_anchor) * sin(pitch)) / cos(pitch))
 
 
 func _view_pitch(visible_height: float) -> float:
@@ -1391,6 +1500,12 @@ func _update_camera() -> void:
 	var image_size := map_sprite.texture.get_size()
 	var viewport_size := Vector2(map_viewport.size)
 	var fit_scale := _cover_scale(viewport_size, image_size)
+	var maximum_zoom := FRONTEND_MAX_ZOOM
+	if not _frontend_framed:
+		var span := viewport_size.y / fit_scale
+		var limits := _camera_height_limits(span)
+		maximum_zoom = span / CAMERA_MOTION.span_for_height(limits.x)
+		zoom_level = clampf(zoom_level, span / CAMERA_MOTION.span_for_height(limits.y), maximum_zoom)
 	camera.zoom = Vector2.ONE * fit_scale * zoom_level
 	_flat_material().set_shader_parameter("war_fog_weight",smoothstep(4.0,8.5,zoom_level))
 	_pitch = _view_pitch(viewport_size.y / camera.zoom.y)
@@ -1416,11 +1531,13 @@ func _update_camera() -> void:
 		_other_sprite.position.x = offset
 	# 位置已按倾角和可见范围限位，保留亚像素位置，不把屏幕投影反写给下帧积分。
 	camera.force_update_scroll()
+	if map_markers != null:
+		map_markers.update_positions()
 	_names.camera_changed()
 	if _relief_camera != null:
 		_relief_camera.rotation.x = -PI * 0.5 + _pitch
 		var model_zoom := zoom_level if not _frontend_framed else 0.0
-		var playing := _draw_armies and GameSession.is_started()
+		var playing := _show_game_overlays and GameSession.is_started()
 		var depth_tilt := depth*sin(_pitch)
 		var camera_distance := RELIEF_CLEARANCE + depth_tilt
 		_relief_camera.set_orthogonal(half_view.y*2.0,RELIEF_NEAR,camera_distance+depth_tilt+72.)
@@ -1429,12 +1546,11 @@ func _update_camera() -> void:
 		# 阴影随画幅连续收紧；到特写半径后固定光栅，细旗杆不在纹素之间漂移。
 		var close_depth := sqrt(maxf(0.0,CLOSE_SHADOW_RADIUS*CLOSE_SHADOW_RADIUS-half_view.length_squared()))
 		_sun.directional_shadow_max_distance = maxf(camera_distance+depth_tilt+SHADOW_RECEIVER_MARGIN,RELIEF_NEAR+2.0*close_depth)
-		if _models == null and model_zoom >= SETTLEMENTS.ZOOM[0]*.84:
-			if GameSession.settlement_library == null:
-				GameSession.settlement_library = preload("res://scenes/map/settlement_assets.gd").new(GameSession.game_directory,_backend.settlement_catalog())
+		if playing and _models == null and (surface_trade or model_zoom >= SETTLEMENTS.ZOOM[0]*.84):
 			_models = SETTLEMENTS.new()
 			map_viewport.add_child(_models)
-			_models.bind(GameSession.settlement_library,_neighbor,_sun)
+			_models.bind(_settlement_assets(),_neighbor,_sun)
+			_models.set_trade_view(surface_trade)
 			_models.set_season(_season_values)
 			_models.set_player_view(visibility_states,playing)
 		if _models != null:
@@ -1455,7 +1571,7 @@ func _update_camera() -> void:
 			var half_ground := Vector2(half_view.x,depth)
 			var bounds := Rect2(camera.position-half_ground,half_ground*2.)
 			bounds.size.y += 56.*tan(_pitch)
-			GameSession.forest.set_zoom(zoom_level/MAX_ZOOM,bounds.grow(16.),offset)
+			GameSession.forest.set_zoom(zoom_level/maximum_zoom,bounds.grow(16.),offset)
 	if _water_refraction != null:
 		_water_refraction.sync_camera(_neighbor)
 
@@ -1493,10 +1609,9 @@ func _process(delta: float) -> void:
 	if (_macrobuilder_active or surface_mode == MapMode.Surface.INSTITUTIONS) and not _peace_map_active:
 		_update_institution_hover()
 	if fleet_markers != null:
-		fleet_markers.update_positions()
+		if not surface_trade:
+			fleet_markers.update_positions()
 		_fleet_figures.sync(delta)
-	if map_markers != null:
-		map_markers.update_positions()
 	if _exploration_pending and _apply_exploration_update(_renderer.poll_exploration_surface()):
 		army_markers.refresh()
 		if _models != null: _models.invalidate()
@@ -1525,15 +1640,17 @@ func _advance_navigation(delta: float, direction: Vector2) -> void:
 	var span := _unzoomed_span()
 	var height := CAMERA_MOTION.height_for_span(span / zoom_level)
 	var response := CAMERA_MOTION.response_at(dt)
+	var focus_response := CAMERA_MOTION.focus_response_at(delta)
 	if _camera_target.is_finite():
-		_advance_camera_focus(span, height, CAMERA_MOTION.focus_response_at(delta))
+		_advance_camera_focus(span, height, focus_response)
 		return
-	var shift := _navigation.pan_step(dt, direction, height, response)
+	var limits := _camera_height_limits(span)
+	var shift := _navigation.pan_step(dt, direction, height, limits.x, response)
 	if _navigation.zoom_target > 0.0:
-		_zoom_frame(span, height, response)
+		_zoom_frame(span, height, limits, focus_response)
 	camera.position += shift
 	_update_camera()
-	if _navigation.zoom_target > 0.0 and shift != Vector2.ZERO:
+	if not _zoom_vertical and shift != Vector2.ZERO and (_navigation.zoom_target > 0.0 or _navigation.wheel_time > 0.0):
 		_zoom_anchor = _ground_at(_zoom_local)
 
 

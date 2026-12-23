@@ -108,7 +108,7 @@ impl CommandSubject {
                 .find(|id| {
                     world
                         .state()
-                        .armies()
+                        .army_rows()
                         .get(id)
                         .is_some_and(|army| army.movement.is_some() || army.is_retreating())
                 })
@@ -203,6 +203,9 @@ pub(crate) fn player_command(
         }
         (CommandError::Trade(TradeError::Capacity), _) => loc("COTNOMERCHANT", &[]),
         (CommandError::Trade(TradeError::NoMerchant), _) => loc("NO_MERCHANT_HERE", &[]),
+        (CommandError::Trade(TradeError::MerchantAlreadyAssigned), _) => {
+            loc("TRADER_ALLREADY_THERE", &[])
+        }
         (CommandError::Conversion(ConversionError::Capacity), _) => loc("NOMISS", &[]),
         (
             CommandError::Conversion(ConversionError::AlreadyAssigned),
@@ -224,7 +227,7 @@ pub(crate) fn player_command(
         (CommandError::Leader(LeaderError::Assigned), CommandSubject::GeneralAssignment(id)) => {
             world
                 .state()
-                .armies()
+                .army_rows()
                 .values()
                 .find(|army| army.general_id() == Some(*id))
                 .and_then(|army| {

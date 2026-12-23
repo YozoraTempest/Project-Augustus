@@ -26,11 +26,11 @@ impl World {
     /// 预览严格晚于今天的下一个 1 日。当天若已是 1 日，则看下个月。
     pub fn supply_forecast(&self, army_id: u32, date: GameDate) -> Option<SupplyForecast> {
         let on = next_supply_date(date)?;
-        let army = self.armies().get(&army_id)?;
+        let army = self.army_rows().get(&army_id)?;
         let province = province_at(army, on);
         let supply_limit = self.land_supply_limit(province)?;
         let mut regiment_count = 0u32;
-        for other in self.armies().values() {
+        for other in self.army_rows().values() {
             if province_at(other, on) == province {
                 regiment_count = regiment_count.saturating_add(regiment_count_of(other));
             }
@@ -50,7 +50,7 @@ impl World {
             return;
         }
         let mut groups: BTreeMap<u32, (u32, Vec<u32>)> = BTreeMap::new();
-        for (&id, army) in &self.military.armies {
+        for (&id, army) in self.military.armies.iter() {
             let entry = groups.entry(army.province).or_default();
             entry.0 = entry.0.saturating_add(regiment_count_of(army));
             entry.1.push(id);
@@ -127,7 +127,7 @@ impl World {
             .iter()
             .map(|army| (province_at(army, on), 0_u32))
             .collect();
-        for army in self.armies().values() {
+        for army in self.army_rows().values() {
             if let Some(total) = occupation.get_mut(&province_at(army, on)) {
                 *total = total.saturating_add(regiment_count_of(army));
             }

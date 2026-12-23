@@ -25,6 +25,7 @@ pub use ideas::{
     Idea, IdeaEffect, IdeaError, IdeaGroup, IdeaGroupProgress, IdeaQuote, IdeaRules,
     NationalIdeaRules,
 };
+pub(crate) use trade::TradeLedger;
 mod colonies;
 mod institutions;
 mod leaders;
@@ -49,12 +50,14 @@ pub(crate) mod prosperity;
 mod recruitment_cancellation;
 mod reinforcement;
 mod religion;
+pub(crate) mod rows;
 pub use culture::{CultureConversion, CultureError, CultureStatus};
 mod rebels;
 mod saved_state;
 mod script;
 mod siege;
 pub(crate) mod snapshot;
+mod sources;
 mod starting_army;
 mod supply;
 mod technology;
@@ -65,6 +68,9 @@ mod war;
 
 use snapshot::{Shared, SnapshotTable};
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
+
+// 省份常按片区更新；国家和阶层事务通常只改一个国家，采用更小的默认页。
+type ProvinceTable = SnapshotTable<u32, Province, 16>;
 
 use crate::{
     BuildingDefinition, Country, DirtyDomains, EconomyRules, LandConnection, MilitaryRules,
@@ -168,21 +174,48 @@ pub enum WorldError {
     InvalidMerchant(String),
 }
 
+/// 建筑定义和建造规则在内容装载时一起确定，日结和脚本试算共用该目录。
+#[derive(Debug, Clone)]
+struct BuildingCatalog {
+    definitions: BTreeMap<String, BuildingDefinition>,
+    rules: crate::ConstructionRules,
+}
+
+impl std::ops::Deref for BuildingCatalog {
+    type Target = BTreeMap<String, BuildingDefinition>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.definitions
+    }
+}
+
+/// 记录各规则集会提供哪些修正，换规则或通过帝国改革时只重建对应项。
+#[derive(Debug, Clone, Default)]
+struct ModifierKeys {
+    sources: std::sync::OnceLock<Vec<sources::Sources>>,
+    imperial: std::sync::OnceLock<BTreeSet<ModifierKey>>,
+    papal: std::sync::OnceLock<BTreeSet<ModifierKey>>,
+    estate: std::sync::OnceLock<estates::EstateModifierIndex>,
+    faith: std::sync::OnceLock<(usize, BTreeSet<ModifierKey>)>,
+}
+
 #[derive(Debug, Clone)]
 pub struct World {
-    pub(crate) rebels: crate::RebelState,
+    pub(crate) rebels: Shared<crate::RebelState>,
     rebel_rules: Shared<crate::RebelRules>,
     pub(crate) script_catalog: std::sync::Arc<crate::script::ScriptCatalog>,
     pub(crate) script_index: std::sync::Arc<crate::script::ScriptIndex>,
     pub(crate) script_state: Shared<crate::script::ScriptState>,
     countries: SnapshotTable<String, Country>,
-    provinces: SnapshotTable<u32, Province>,
+    pub(crate) domestic_roster: Shared<std::sync::OnceLock<[Vec<String>; 27]>>,
+    provinces: ProvinceTable,
     // 内容可以保留废弃省份定义，只有实际存在于地图上的省份参与模拟。
     active_provinces: Shared<BTreeSet<u32>>,
     owned_land: Shared<BTreeMap<String, BTreeSet<u32>>>,
+    // Only links absent from owned_land: occupations and non-land territories.
+    extra_territory: Shared<BTreeMap<String, BTreeSet<u32>>>,
     non_core_development: Shared<BTreeMap<String, u64>>,
-    buildings: Shared<BTreeMap<String, BuildingDefinition>>,
-    construction_rules: crate::ConstructionRules,
+    buildings: Shared<BuildingCatalog>,
     military_rules: Shared<MilitaryRules>,
     politics_rules: PoliticsRules,
     religion_rules: Shared<crate::ReligionRules>,
@@ -196,10 +229,7 @@ pub struct World {
     diplomacy_rules: Shared<crate::DiplomacyRules>,
     colony_rules: Shared<crate::ColonyRules>,
     pub(crate) missions: crate::MissionState,
-    imperial_keys: Shared<std::sync::OnceLock<BTreeSet<ModifierKey>>>,
-    papal_keys: Shared<std::sync::OnceLock<BTreeSet<ModifierKey>>>,
-    estate_keys: Shared<std::sync::OnceLock<BTreeSet<ModifierKey>>>,
-    faith_modifier_keys: Shared<std::sync::OnceLock<(usize, BTreeSet<ModifierKey>)>>,
+    modifier_keys: Shared<ModifierKeys>,
     pub(crate) modifier_date: Option<crate::GameDate>,
     advisors: advisors::Advisors,
     corruption: Shared<BTreeMap<String, corruption::CorruptionAccount>>,
@@ -207,10 +237,10 @@ pub struct World {
     pub(crate) land_conditions: Shared<prosperity::LandConditions>,
     pub(crate) hre: crate::HreState,
     pub(crate) hre_rules: Shared<crate::HreRules>,
-    pub(crate) papacy: crate::PapacyState,
+    pub(crate) papacy: Shared<crate::PapacyState>,
     pub(crate) papacy_rules: Shared<crate::PapacyRules>,
     pub(crate) monarch_rng: augustus_engine::rng::RandomStream,
-    pub(crate) estates: Shared<crate::EstateState>,
+    pub(crate) estates: snapshot::EstateSnapshot,
     pub(crate) estate_rules: Shared<crate::EstateRules>,
     pub(crate) culture_rules: Shared<crate::CultureRules>,
     pub(crate) government_attributes: Shared<BTreeMap<String, BTreeSet<String>>>,
@@ -218,7 +248,7 @@ pub struct World {
     pub(crate) government_history: Shared<BTreeMap<String, crate::GovernmentHistory>>,
     government_progress_rules: crate::GovernmentProgressRules,
     pub(crate) government_diagnostics: Vec<crate::GovernmentDiagnostic>,
-    pub(crate) ages: crate::AgeState,
+    pub(crate) ages: Shared<crate::AgeState>,
     pub(crate) disasters: crate::DisasterState,
     pub(crate) enabled_religions: BTreeSet<String>,
     pub(crate) age_rules: Shared<crate::AgeRules>,
@@ -473,12 +503,17 @@ impl World {
             rebels: Default::default(),
             rebel_rules: Default::default(),
             countries: registry.into(),
+            domestic_roster: Default::default(),
             provinces: provinces.into(),
             active_provinces: active_provinces.into(),
             owned_land: Shared::default(),
+            extra_territory: Shared::default(),
             non_core_development: Shared::default(),
-            buildings: definitions.into(),
-            construction_rules: crate::ConstructionRules::default(),
+            buildings: BuildingCatalog {
+                definitions,
+                rules: crate::ConstructionRules::default(),
+            }
+            .into(),
             military_rules: military_rules.into(),
             politics_rules: PoliticsRules::default(),
             religion_rules: Shared::default(),
@@ -492,10 +527,7 @@ impl World {
             colony_rules: Default::default(),
             missions: Default::default(),
             mission_catalog: Default::default(),
-            imperial_keys: Default::default(),
-            papal_keys: Default::default(),
-            estate_keys: Default::default(),
-            faith_modifier_keys: Default::default(),
+            modifier_keys: Default::default(),
             modifier_date: None,
             advisors: Default::default(),
             corruption: Default::default(),
@@ -612,15 +644,15 @@ impl World {
         self.monarch_rng.state()
     }
     pub fn with_hre(mut self, rules: crate::HreRules, state: crate::HreState) -> Self {
-        self.imperial_keys = Default::default();
+        self.modifier_keys.imperial.take();
         self.hre_rules = rules.into();
         self.hre = state;
         self
     }
     pub fn with_papacy(mut self, rules: crate::PapacyRules, state: crate::PapacyState) -> Self {
-        self.papal_keys = Default::default();
+        self.modifier_keys.papal.take();
         self.papacy_rules = rules.into();
-        self.papacy = state;
+        self.papacy = state.into();
         self
     }
     pub(crate) fn papacy_factor_permille(&self) -> i64 {
@@ -631,13 +663,13 @@ impl World {
         &self.estate_rules
     }
     pub fn estates(&self) -> &crate::EstateState {
-        &self.estates
+        self.estates.view()
     }
     pub fn culture_rules(&self) -> &crate::CultureRules {
         &self.culture_rules
     }
     pub fn with_estates(mut self, rules: crate::EstateRules, state: crate::EstateState) -> Self {
-        self.estate_keys = Default::default();
+        self.modifier_keys.estate.take();
         self.estate_rules = rules.into();
         self.estates = state.into();
         self.init_estates();
@@ -709,12 +741,14 @@ impl World {
     ) -> Self {
         self.disasters = state;
         self.disaster_rules = rules.into();
+        self.modifier_keys.sources.take();
         self
     }
     pub fn with_age_rules(mut self, rules: crate::AgeRules, date: crate::GameDate) -> Self {
         use crate::script::{Evaluator, ScopeContext};
         self.modifier_date = Some(date);
         self.age_rules = rules.into();
+        self.modifier_keys.sources.take();
         self.ages = Default::default();
         self.initialize_religions(date);
         if let Some(index) = self.starting_age_index(date) {
@@ -764,6 +798,7 @@ impl World {
 
     pub fn with_economy_rules(mut self, rules: EconomyRules) -> Self {
         self.economy_rules = rules.into();
+        self.modifier_keys.sources.take();
         self
     }
 
@@ -778,6 +813,16 @@ impl World {
     /// 按国家标签顺序借用标签，不复制国家状态。
     pub fn country_tags(&self) -> impl Iterator<Item = &String> {
         self.countries.keys()
+    }
+
+    /// 只读批次按国家行号保存估值，国家表变动时随批次丢弃。
+    pub(crate) fn country_offset(&self, tag: &str) -> Option<usize> {
+        self.countries.offset(tag)
+    }
+
+    /// Country scopes with land, in the same order as the full registry.
+    pub(crate) fn landed_country_tags(&self) -> impl Iterator<Item = &String> {
+        self.owned_land.keys()
     }
 
     /// 按国家标签顺序借用实体，不建立额外的国家表。
@@ -809,6 +854,7 @@ impl World {
         }
         country.manpower = Some(crate::ManpowerPool::full(self.manpower_capacity(&tag)));
         self.countries.insert(tag.clone(), country);
+        self.domestic_roster = Default::default();
         self.change_log
             .country(crate::DirtyDomains::DYNAMIC_COUNTRIES, &tag);
         true
@@ -897,6 +943,17 @@ impl World {
         if let Some(tag) = country {
             self.collect_country_modifiers(tag, key, &mut modifiers);
         }
+        self.add_province_modifiers(id, province, key, modifiers, || self.intolerance_tax(id))
+    }
+
+    fn add_province_modifiers(
+        &self,
+        id: u32,
+        province: &Province,
+        key: ModifierKey,
+        mut modifiers: ModifierAccumulator,
+        intolerance: impl FnOnce() -> i64,
+    ) -> ModifierAccumulator {
         if province.hre && !self.hre.dissolved {
             for r in self.enacted() {
                 for &(k, value) in &r.province_modifiers {
@@ -938,7 +995,7 @@ impl World {
                     value: crate::ModifierValue::Flat(Money::new(culture, 3)),
                 });
             }
-            let rate = self.intolerance_tax(id);
+            let rate = intolerance();
             if rate != 0 {
                 modifiers.push(crate::ModifierEntry {
                     scope: crate::ModifierScope::Province,
@@ -969,15 +1026,32 @@ impl World {
         self.collect_estate_modifiers(tag, key, modifiers);
         self.collect_government_modifiers(tag, key, modifiers);
         self.collect_mechanic_modifiers(tag, key, modifiers);
-        self.collect_age_modifiers(tag, key, modifiers);
+        let sources = self.modifier_sources(key);
+        if sources.age {
+            self.collect_age_modifiers(tag, key, modifiers);
+        }
         self.collect_timed_country_modifiers(tag, key, modifiers);
-        self.collect_institution_modifiers(tag, key, modifiers);
-        self.collect_idea_modifiers(tag, key, modifiers);
-        self.collect_politics_country_modifiers(tag, key, modifiers);
+        if sources.institution {
+            self.collect_institution_modifiers(tag, key, modifiers);
+        }
+        if sources.idea {
+            self.collect_idea_modifiers(tag, key, modifiers);
+        }
+        if sources.politics {
+            self.collect_politics_country_modifiers(tag, key, modifiers);
+        }
         self.collect_advisor_modifiers(tag, key, modifiers);
         self.collect_celestial_modifiers(tag, key, modifiers);
         self.collect_economy_country_modifiers(tag, key, modifiers);
-        self.collect_country_rule_modifiers(tag, key, modifiers);
+        if sources.technology {
+            self.collect_technology_modifiers(tag, key, modifiers);
+        }
+        if sources.colony {
+            self.collect_colony_modifiers(tag, key, modifiers);
+        }
+        if sources.economy {
+            self.collect_country_rule_modifiers(tag, key, modifiers);
+        }
         self.collect_faith_modifiers(tag, key, modifiers);
         self.collect_faith_resource_modifiers(tag, key, modifiers);
         self.collect_policy_modifiers(tag, key, modifiers);
@@ -999,6 +1073,39 @@ impl World {
     /// 按省份编号返回国家拥有的有效陆地；未知国家返回空迭代器。
     pub fn owned_land_provinces(&self, country: &str) -> impl Iterator<Item = u32> + '_ {
         self.owned_land.get(country).into_iter().flatten().copied()
+    }
+
+    /// Active provinces owned or controlled by one country, once each in map order.
+    fn territory_ids(&self, tag: &str) -> impl Iterator<Item = u32> + '_ {
+        static EMPTY: BTreeSet<u32> = BTreeSet::new();
+        self.owned_land
+            .get(tag)
+            .unwrap_or(&EMPTY)
+            .union(self.extra_territory.get(tag).unwrap_or(&EMPTY))
+            .copied()
+    }
+
+    fn update_control_link(
+        extra: &mut Shared<BTreeMap<String, BTreeSet<u32>>>,
+        id: u32,
+        province: &Province,
+        next: Option<&str>,
+    ) {
+        let owner = province.owner.as_deref();
+        if let Some(old) = province
+            .controller
+            .as_deref()
+            .filter(|old| Some(*old) != owner)
+            && let Some(ids) = extra.get_mut(old)
+        {
+            ids.remove(&id);
+            if ids.is_empty() {
+                extra.remove(old);
+            }
+        }
+        if let Some(tag) = next.filter(|tag| Some(*tag) != owner) {
+            extra.entry(tag.to_owned()).or_default().insert(id);
+        }
     }
 
     pub fn provinces(&self) -> &BTreeMap<u32, Province> {
@@ -1061,6 +1168,9 @@ impl World {
         }
         self.change_log.country(domains, controller);
         self.change_log.map_control_provinces.insert(id);
+        if self.active_provinces.contains(&id) {
+            Self::update_control_link(&mut self.extra_territory, id, province, Some(controller));
+        }
         province.controller = Some(controller.to_owned());
         self.control_changed = true;
         self.visibility.invalidate_territory();
@@ -1084,6 +1194,23 @@ impl World {
                 ..WorldChangeLog::default()
             },
         )
+    }
+
+    /// Merge the current transaction's writes into the earlier day log. Both
+    /// logs use the same revision sequence started by `take_change_log`.
+    pub(crate) fn commit_change_log(&mut self, mut earlier: WorldChangeLog) {
+        let delta = self.take_change_log();
+        earlier.revision = delta.revision;
+        earlier.domains.insert(delta.domains);
+        earlier.countries.extend(delta.countries);
+        earlier.provinces.extend(delta.provinces);
+        earlier.armies.extend(delta.armies);
+        earlier
+            .map_control_provinces
+            .extend(delta.map_control_provinces);
+        earlier.map_ownership_changed |= delta.map_ownership_changed;
+        earlier.month_ticked |= delta.month_ticked;
+        self.change_log = earlier;
     }
 
     /// 取出并清除“控制者已变化”标记，供政治地图刷新一次。

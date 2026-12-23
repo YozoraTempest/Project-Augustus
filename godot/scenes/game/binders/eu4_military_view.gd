@@ -60,6 +60,12 @@ func setup(directory: String, origin: Vector2, source: Dictionary = {}) -> void:
 			button.pressed.connect(_show_picker.bind(kind))
 	if _original:
 		view.set_text_in_any(_page, ["unit_types_label"], GameText.label("UP_UNIT_TYPE"))
+		# 当前只呈现脚本给出的初始帧，模拟层尚无自动维护费开关。
+		view.set_disabled_in_any(_page, ["automatic_full_maintenance_checkbox"], true)
+		var overlay := view.get_control_in(_picker, "domesticpanel_overlay")
+		if overlay != null:
+			overlay.visibility_changed.connect(_fit_maintenance)
+		_ui.layout_resolution_changed.connect(_fit_maintenance.unbind(1))
 		var background := view.get_control_in(_page, "background") as TextureRect
 		background.mouse_filter = Control.MOUSE_FILTER_STOP
 		background.resized.connect(_resize.bind(background))
@@ -92,6 +98,7 @@ func _mount_original(source: Dictionary, origin: Vector2) -> bool:
 		if Layout.child(pair[0], pair[1]).is_empty():
 			return false
 	var fields := ["background", "window_title", "close_button", "unit_types_label", "icon_cost",
+		"automatic_full_maintenance_checkbox", "automatic_full_maintenance_label",
 		"icon_fire_mod", "icon_shock_mod", "land_morale_icon", "land_morale_value",
 		"icon_military_tactics", "military_tactics_value", "combat_width_icon", "combat_width_value"]
 	for kind: String in KINDS:
@@ -128,19 +135,33 @@ func _resize(background: TextureRect) -> void:
 	minimum_size_changed.emit()
 
 
+func _fit_maintenance() -> void:
+	var group: Array[Control] = []
+	for field: String in ["automatic_full_maintenance_checkbox", "automatic_full_maintenance_label"]:
+		var control := view.get_control_in(_page, field)
+		if control != null:
+			group.append(control)
+	UiBuilder.fit_group_below_overlay(group, view.get_control_in(_picker, "domesticpanel_overlay"),
+		view.get_control_in(_page, "background"))
+
+
 func _button(kind: String) -> Button:
 	return view.get_control_in(_page, kind + "_type_button") as Button
 
 
 func _show_page() -> void:
 	_kind = ""
-	_ui.show_window(PAGE)
+	_picker.hide()
+	_page.show()
 	_present()
 
 
 func _show_picker(kind: String) -> void:
 	_kind = kind
-	_ui.show_window(PICKER)
+	# 原版选择窗只覆盖军事页正文。保留页眉与下半部，阻止点击穿透到兵种按钮。
+	_page.visible = _original
+	_present()
+	_picker.show()
 	_show_candidates()
 
 
@@ -159,6 +180,7 @@ func _present() -> void:
 		var button := _button(kind)
 		var selected := str(entry.get("selected", ""))
 		if button != null:
+			button.visible = _kind.is_empty()
 			button.text = _text(selected) if not selected.is_empty() else "—"
 			button.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 			button.disabled = entry.get("candidates", []).is_empty()
@@ -183,10 +205,11 @@ func _show_candidates() -> void:
 	var candidates: Array = state.get("candidates", [])
 	var latest := 0
 	for model: Dictionary in candidates:
-		latest = maxi(latest, model.level)
+		if model.unlocked:
+			latest = maxi(latest, model.level)
 	for model: Dictionary in candidates:
 		var selected: bool = model.id == state.get("selected")
-		if not _outdated and not selected and model.level < latest:
+		if not _outdated and model.unlocked and model.level < latest:
 			continue
 		var key := [_kind, model.id]
 		var entry: Dictionary = _candidate_rows.get(key, {})
@@ -198,7 +221,10 @@ func _show_candidates() -> void:
 		var slot: Node = entry.slot
 		host.move_child(slot, next.size())
 		next[key] = entry
-		button.disabled = selected or _pending
+		button.disabled = not model.unlocked or _pending
+		if _original:
+			var level := view.get_control_in(entry.row, "level_required")
+			view.set_control_text(level, str(model.level), UiType.palette_color(level, "G" if model.unlocked else "R"))
 		button.set_meta("unit_model", model.id)
 		var name := _text(model.id)
 		button.tooltip_text = tr("AUG_UNIT_TYPE_STATS").format({
@@ -207,8 +233,9 @@ func _show_candidates() -> void:
 			"shock": GameText.label("SHOCK"), "shock_offense": model.shock_offensive, "shock_defense": model.shock_defensive,
 			"morale": GameText.label("MORALE"), "morale_offense": model.morale_offensive, "morale_defense": model.morale_defensive,
 		})
-		button.tooltip_text += "\n" + (GameSession.assets.localisation_source("MIL_VIEW_TYPE").replace("$TYPE$", name) \
-			if selected else tr("AUG_UNIT_TYPE_REFIT_EFFECT"))
+		if model.unlocked:
+			button.tooltip_text += "\n" + (GameSession.assets.localisation_source("MIL_VIEW_TYPE").replace("$TYPE$", name) \
+				if selected else tr("AUG_UNIT_TYPE_REFIT_EFFECT"))
 	var retired: Array[Node] = []
 	for key: Array in _candidate_rows.keys():
 		if not next.has(key):
@@ -230,7 +257,6 @@ func _candidate(model: Dictionary, list: Control) -> Dictionary:
 	if row == null:
 		return {}
 	view.set_text_in_any(row, ["name"], _text(model.id))
-	view.set_text_in_any(row, ["level_required"], str(model.level))
 	for field: String in PIPS:
 		var icon := view.get_control_in(row, field) as TextureRect
 		if icon != null and icon.has_meta("eu4_sprite_sheet"):
@@ -239,11 +265,11 @@ func _candidate(model: Dictionary, list: Control) -> Dictionary:
 			icon.texture = _ui.font_cache.atlas_frame(sheet, frames, clampi(model[field], 0, frames - 1))
 	var button := view.get_control_in(row, "unit_selection_button") as BaseButton
 	button.pressed.connect(_select.bind(_kind, model.id))
-	return {"button": button, "slot": row.get_parent()}
+	return {"button": button, "slot": row.get_parent(), "row": row}
 
 
 func _select(kind: String, id: String) -> void:
-	if _pending:
+	if _pending or id == _data.get("kinds", {}).get(kind, {}).get("selected"):
 		return
 	_pending = true
 	_show_candidates()

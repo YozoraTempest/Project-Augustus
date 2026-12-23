@@ -70,6 +70,8 @@ pub struct GraphicsDefines {
     pub selection_border_color: [f32; 4],
     /// 大国盾牌的透明度变化幅度；0 令光晕保持静止。
     pub shield_glow_range: f32,
+    /// 游戏地图镜头允许到达的最低和最高世界高度。
+    pub camera_height: [f32; 2],
 }
 
 impl Default for GraphicsDefines {
@@ -86,6 +88,7 @@ impl Default for GraphicsDefines {
             arrow_speed: 2.,
             selection_border_color: [1., 0.8, 0., 1.],
             shield_glow_range: 1.,
+            camera_height: [50., 3000.],
         }
     }
 }
@@ -100,6 +103,16 @@ impl GraphicsDefines {
 
     pub fn from_defines(defines: &crate::Defines) -> Self {
         let mut out = Self::default();
+        // 原版游戏地图镜头构造器（eu4.exe 0x14109bbba）读取 NFrontend 的这两个边界。
+        for (height, key) in out
+            .camera_height
+            .iter_mut()
+            .zip(["CAMERA_MIN_HEIGHT", "CAMERA_MAX_HEIGHT"])
+        {
+            if let Ok(Some(value)) = defines.f32("NFrontend", key) {
+                *height = value.trunc();
+            }
+        }
         let number = |key: &str, fallback| {
             defines
                 .f32("NGraphics", key)
@@ -161,5 +174,28 @@ impl GraphicsDefines {
             *value = number(&format!("BORDER_COLOR_SELECTION_{channel}"), *value);
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::GraphicsDefines;
+    use std::path::Path;
+
+    #[test]
+    fn camera_limits_follow_the_frontend_define_overlay() {
+        let base =
+            b"NDefines = { NFrontend = { CAMERA_MIN_HEIGHT = 50, CAMERA_MAX_HEIGHT = 3000 } }";
+        let patch = b"NDefines.NFrontend.CAMERA_MIN_HEIGHT = 75";
+        let defines = crate::Defines::parse_base_and_patches(
+            (Path::new("common/defines.lua"), base),
+            &[(Path::new("common/defines/camera.lua"), patch)],
+        )
+        .unwrap();
+
+        assert_eq!(
+            GraphicsDefines::from_defines(&defines).camera_height,
+            [75., 3000.]
+        );
     }
 }

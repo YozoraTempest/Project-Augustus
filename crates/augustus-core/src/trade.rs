@@ -16,6 +16,11 @@ pub struct TradeGraph {
     nodes: BTreeMap<String, TradeNode>,
     membership: BTreeMap<u32, String>,
     pub(crate) order: Vec<String>,
+    /// 节点序号和上游入口由同一份内容生成，沿用结算顺序，不参与存档。
+    #[serde(skip)]
+    pub(crate) position: BTreeMap<String, usize>,
+    #[serde(skip)]
+    pub(crate) incoming: Vec<Vec<usize>>,
 }
 
 impl TradeGraph {
@@ -63,10 +68,23 @@ impl TradeGraph {
                 unresolved.join(", ")
             ));
         }
+        let position: BTreeMap<_, _> = order
+            .iter()
+            .enumerate()
+            .map(|(i, id)| (id.clone(), i))
+            .collect();
+        let mut incoming = vec![Vec::new(); order.len()];
+        for (i, id) in order.iter().enumerate() {
+            for target in &nodes[id].outgoing {
+                incoming[position[target]].push(i);
+            }
+        }
         Ok(Self {
             nodes,
             membership,
             order,
+            position,
+            incoming,
         })
     }
 
@@ -149,6 +167,8 @@ pub enum TradeError {
     Capacity,
     #[error("no merchant assigned to node")]
     NoMerchant,
+    #[error("a merchant is already assigned to the destination node")]
+    MerchantAlreadyAssigned,
     #[error("cannot assign a merchant at the automatic collection node")]
     HomeNode,
     #[error("destination is not an outgoing trade edge")]
@@ -163,6 +183,7 @@ impl TradeError {
             Self::NoPresence => "trade.no_presence",
             Self::Capacity => "trade.capacity",
             Self::NoMerchant => "trade.no_merchant",
+            Self::MerchantAlreadyAssigned => "trade.merchant_already_assigned",
             Self::HomeNode => "trade.home_node",
             Self::InvalidEdge => "trade.invalid_edge",
         }

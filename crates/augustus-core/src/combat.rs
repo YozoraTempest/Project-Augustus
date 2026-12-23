@@ -228,8 +228,11 @@ pub struct UnitModel {
 
 impl UnitModel {
     pub fn is_unlocked_for(&self, group: &str, level: u32, kind: UnitKind) -> bool {
+        self.level <= level && self.matches_group_and_kind(group, kind)
+    }
+
+    pub(crate) fn matches_group_and_kind(&self, group: &str, kind: UnitKind) -> bool {
         self.kind == kind
-            && self.level <= level
             && self
                 .group
                 .as_deref()

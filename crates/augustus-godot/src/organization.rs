@@ -8,7 +8,7 @@ pub(crate) fn disband_info(world: &OpeningWorld, id: u32, player: &str) -> VarDi
     let mut info = VarDictionary::new();
     match world.state().quote_disband_army(player, id) {
         Ok(quote) => {
-            let army = &world.state().armies()[&id];
+            let army = &world.state().army_rows()[&id];
             info.set("error", "");
             info.set("id", i64::from(id));
             info.set("name", crate::military::army_name(world, army).as_str());
@@ -30,7 +30,7 @@ pub(crate) fn disband_info(world: &OpeningWorld, id: u32, player: &str) -> VarDi
 pub(crate) fn info(world: &OpeningWorld, id: u32, player: Option<&str>) -> VarDictionary {
     let mut info = VarDictionary::new();
     let state = world.state();
-    let Some(army) = state.armies().get(&id).filter(|army| {
+    let Some(army) = state.army_rows().get(&id).filter(|army| {
         player == Some(army.country.as_str())
             && army.movement.is_none()
             && army.battle_id().is_none()
@@ -40,7 +40,7 @@ pub(crate) fn info(world: &OpeningWorld, id: u32, player: Option<&str>) -> VarDi
     info.set("id", i64::from(id));
     info.set("regiment_count", army.regiments.len() as i64);
     let mut candidates: Array<VarDictionary> = Array::new();
-    for candidate in state.armies().values().filter(|candidate| {
+    for candidate in state.army_rows().values().filter(|candidate| {
         candidate.id() != id
             && candidate.country == army.country
             && candidate.province == army.province
@@ -84,7 +84,7 @@ pub(crate) fn error_message(
         ArmyOrganizationError::DifferentProvince => "NO_REORGANISE_UNITS_DIFFERENT_LOCATION",
         ArmyOrganizationError::NothingToMerge => "NO_REORGANISE_SINGLE_UNIT",
         ArmyOrganizationError::ArmyMoving => {
-            if let Some(army) = world.state().armies().get(&id) {
+            if let Some(army) = world.state().army_rows().get(&id) {
                 if army.is_retreating() {
                     "UNIT_MOVEMENT_RETREATING"
                 } else if let Some(movement) = &army.movement {

@@ -54,6 +54,18 @@ pub struct EstateSlotOverview {
     pub available_privileges: Vec<AvailablePrivilegeView>,
 }
 
+/// 单机侧栏的一行阶层数据，含该行悬浮提示所需的忠诚度明细。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EstateOutlinerRow {
+    pub estate_id: String,
+    pub loyalty_milli: u32,
+    pub loyalty_equilibrium_milli: u32,
+    pub loyalty_breakdown: Vec<EstateBreakdownEntry>,
+    pub influence_milli: u32,
+    pub land_share_milli: u32,
+    pub tier: EstateTier,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EstateBreakdownEntry {
     pub desc_key: String,
@@ -126,32 +138,43 @@ fn bundle_modifiers(
         .collect()
 }
 
+/// 按脚本声明顺序遍历现有阶层，其余状态项按阶层标识排在末尾。
+fn estate_slots<'a>(
+    rules: &'a EstateRules,
+    state: &'a CountryEstateState,
+) -> impl Iterator<Item = (&'a str, Option<&'a EstateDef>, &'a CountryEstateSlot)> {
+    let declared: BTreeSet<_> = rules
+        .definitions
+        .iter()
+        .map(|def| def.id.as_str())
+        .collect();
+    rules
+        .definitions
+        .iter()
+        .filter_map(|def| {
+            let slot = state.slots.get(&def.id)?;
+            Some((def.id.as_str(), Some(def), slot))
+        })
+        .chain(
+            state
+                .slots
+                .iter()
+                .filter(move |(id, _)| !declared.contains(id.as_str()))
+                .map(|(id, slot)| (id.as_str(), None, slot)),
+        )
+}
+
 impl View<'_> {
     pub(super) fn estates_overview(&self, tag: &str) -> EstatesOverview {
         let w = self.world;
         let rules = w.estate_rules();
         let empty = CountryEstateState::default();
-        let state = w.estates().countries.get(tag).unwrap_or(&empty);
+        let state = w.estates.countries.get(tag).unwrap_or(&empty);
         let eval = Evaluator::new(w, self.date, None);
         let scope = ScopeContext::country(tag);
 
         let crown_land_milli = state.crown_land_milli;
-        let bonus = rules
-            .crown_land
-            .bonuses
-            .iter()
-            .find(|b| {
-                i64::from(crown_land_milli) >= i64::from(b.range_from_milli)
-                    && i64::from(crown_land_milli) < i64::from(b.range_to_milli)
-            })
-            .or_else(|| {
-                rules
-                    .crown_land
-                    .bonuses
-                    .iter()
-                    .rev()
-                    .find(|b| i64::from(crown_land_milli) >= i64::from(b.range_from_milli))
-            });
+        let bonus = rules.crown_land.bonus_at(crown_land_milli);
         let crown_land_bonus_key = bonus.map(|b| b.key.clone());
         let crown_land_modifiers = bonus.map(|b| b.modifiers.clone()).unwrap_or_default();
 
@@ -213,30 +236,11 @@ impl View<'_> {
             .map(|o| agenda_view(&o.estate_id, &o.agenda_id, o.target_province, None))
             .collect();
 
-        let mut estates = Vec::new();
-        let mut seen = BTreeSet::new();
-        for def in &rules.definitions {
-            if let Some(slot) = state.slots.get(&def.id) {
-                seen.insert(def.id.clone());
-                estates.push(self.slot_overview(
-                    tag,
-                    &def.id,
-                    Some(def),
-                    slot,
-                    state,
-                    rules,
-                    &eval,
-                    &scope,
-                ));
-            }
-        }
-        for (estate_id, slot) in &state.slots {
-            if !seen.contains(estate_id) {
-                estates.push(
-                    self.slot_overview(tag, estate_id, None, slot, state, rules, &eval, &scope),
-                );
-            }
-        }
+        let estates = estate_slots(rules, state)
+            .map(|(id, def, slot)| {
+                self.slot_overview(tag, id, def, slot, state, rules, &eval, &scope)
+            })
+            .collect();
         EstatesOverview {
             crown_land_milli,
             crown_land_bonus_key,
@@ -260,16 +264,26 @@ impl View<'_> {
         eval: &Evaluator,
         scope: &ScopeContext,
     ) -> EstateSlotOverview {
-        let (loyalty_equilibrium_milli, influence_milli, loyalty_breakdown, influence_breakdown) =
-            self.estate_values(tag, estate_id, def, slot, state, rules, eval, scope);
-        let loyalty_milli = slot.loyalty_milli.min(100_000);
-        let tier = if loyalty_milli >= rules.happy_threshold_milli {
-            EstateTier::Happy
-        } else if loyalty_milli >= rules.angry_threshold_milli {
-            EstateTier::Neutral
-        } else {
-            EstateTier::Angry
-        };
+        let mut influence_breakdown = Vec::new();
+        let EstateOutlinerRow {
+            estate_id: owned_id,
+            loyalty_milli,
+            loyalty_equilibrium_milli,
+            loyalty_breakdown,
+            influence_milli,
+            land_share_milli,
+            tier,
+        } = self.world.estate_summary(
+            tag,
+            estate_id,
+            def,
+            slot,
+            state,
+            rules,
+            eval,
+            scope,
+            Some(&mut influence_breakdown),
+        );
         let active_modifiers = def.map_or_else(Vec::new, |def| {
             let bundle = match tier {
                 EstateTier::Happy => &def.country_modifier_happy,
@@ -354,7 +368,7 @@ impl View<'_> {
             .collect();
 
         EstateSlotOverview {
-            estate_id: estate_id.to_owned(),
+            estate_id: owned_id,
             icon_index: def.map_or(0, |d| d.icon_index),
             color_rgb: def.map_or([0; 3], |d| d.color_rgb),
             loyalty_milli,
@@ -362,16 +376,37 @@ impl View<'_> {
             loyalty_breakdown,
             influence_milli,
             influence_breakdown,
-            land_share_milli: slot.land_share_milli.min(100_000),
+            land_share_milli,
             tier,
             active_modifiers,
             granted_privileges,
             available_privileges,
         }
     }
+}
 
+impl World {
+    /// 读取 `tag` 国家在 `date` 当天的单机侧栏阶层行；无可玩国家或阶层时返回空列表。
+    pub fn estate_outliner_rows(&self, tag: &str, date: GameDate) -> Vec<EstateOutlinerRow> {
+        let Some(state) = self.estates.countries.get(tag) else {
+            return Vec::new();
+        };
+        if !self.is_playable_country(tag) {
+            return Vec::new();
+        }
+        let rules = self.estate_rules();
+        let eval = Evaluator::new(self, date, None);
+        let scope = ScopeContext::country(tag);
+        estate_slots(rules, state)
+            .map(|(id, def, slot)| {
+                self.estate_summary(tag, id, def, slot, state, rules, &eval, &scope, None)
+            })
+            .collect()
+    }
+
+    /// 用同一套脚本规则汇总当前阶层；完整面板可同时收集影响力明细。
     #[allow(clippy::too_many_arguments)]
-    fn estate_values(
+    fn estate_summary(
         &self,
         tag: &str,
         estate_id: &str,
@@ -381,13 +416,18 @@ impl View<'_> {
         rules: &EstateRules,
         eval: &Evaluator,
         scope: &ScopeContext,
-    ) -> (
-        u32,
-        u32,
-        Vec<EstateBreakdownEntry>,
-        Vec<EstateBreakdownEntry>,
-    ) {
-        let w = self.world;
+        mut influence_breakdown: Option<&mut Vec<EstateBreakdownEntry>>,
+    ) -> EstateOutlinerRow {
+        let w = self;
+        let mut record_influence = |desc_key: &str, value_milli, expires_on| {
+            if let Some(rows) = &mut influence_breakdown {
+                rows.push(EstateBreakdownEntry {
+                    desc_key: desc_key.to_owned(),
+                    value_milli,
+                    expires_on,
+                });
+            }
+        };
         let mut loyalty = i64::from(rules.default_loyalty_milli);
         let mut loyalty_breakdown = vec![EstateBreakdownEntry {
             desc_key: "estate_base_loyalty".into(),
@@ -396,11 +436,11 @@ impl View<'_> {
         }];
         let base_influence = def.map_or(0, |d| i64::from(d.base_influence_milli));
         let mut influence = base_influence;
-        let mut influence_breakdown = vec![EstateBreakdownEntry {
-            desc_key: "estate_base_influence".into(),
-            value_milli: i32::try_from(base_influence).unwrap_or(i32::MAX),
-            expires_on: None,
-        }];
+        record_influence(
+            "estate_base_influence",
+            i32::try_from(base_influence).unwrap_or(i32::MAX),
+            None,
+        );
         let land_scale = i64::from(slot.land_share_milli.min(100_000));
         let land_influence = def.map_or(0, |def| {
             let land = i64::from(slot.land_share_milli)
@@ -411,18 +451,18 @@ impl View<'_> {
             land.min(i64::from(rules.max_influence_from_dev_milli))
         });
         influence += land_influence;
-        influence_breakdown.push(EstateBreakdownEntry {
-            desc_key: "estate_land_share".into(),
-            value_milli: i32::try_from(land_influence).unwrap_or(i32::MAX),
-            expires_on: None,
-        });
+        record_influence(
+            "estate_land_share",
+            i32::try_from(land_influence).unwrap_or(i32::MAX),
+            None,
+        );
         let all_influence = 100 * w.country_rate(tag, ModifierKey::AllEstateInfluenceModifier);
         influence += all_influence;
-        influence_breakdown.push(EstateBreakdownEntry {
-            desc_key: "all_estate_influence_modifier".into(),
-            value_milli: i32::try_from(all_influence).unwrap_or(i32::MAX),
-            expires_on: None,
-        });
+        record_influence(
+            "all_estate_influence_modifier",
+            i32::try_from(all_influence).unwrap_or(i32::MAX),
+            None,
+        );
         let equilibrium_modifier =
             100 * w.country_rate(tag, ModifierKey::AllEstateLoyaltyEquilibrium);
         loyalty += equilibrium_modifier;
@@ -446,11 +486,7 @@ impl View<'_> {
             for m in &def.influence_modifiers {
                 if eval.eval_bool(scope, &m.trigger) {
                     influence += i64::from(m.value_milli);
-                    influence_breakdown.push(EstateBreakdownEntry {
-                        desc_key: m.desc_key.clone(),
-                        value_milli: m.value_milli,
-                        expires_on: None,
-                    });
+                    record_influence(&m.desc_key, m.value_milli, None);
                 }
             }
             if let Some(v) = def
@@ -473,15 +509,11 @@ impl View<'_> {
             {
                 let scaled = scale_milli(i64::from(*v), land_scale);
                 influence += scaled;
-                influence_breakdown.push(EstateBreakdownEntry {
-                    desc_key: "estate_land_ownership_modifier".into(),
-                    value_milli: scaled as i32,
-                    expires_on: None,
-                });
+                record_influence("estate_land_ownership_modifier", scaled as i32, None);
             }
         }
         for m in &slot.loyalty_modifiers {
-            if m.expires_on > self.date {
+            if m.expires_on > eval.date {
                 loyalty += i64::from(m.value_milli);
                 loyalty_breakdown.push(EstateBreakdownEntry {
                     desc_key: m.desc_key.clone(),
@@ -491,17 +523,13 @@ impl View<'_> {
             }
         }
         for m in &slot.influence_modifiers {
-            if m.expires_on > self.date {
+            if m.expires_on > eval.date {
                 influence += i64::from(m.value_milli);
-                influence_breakdown.push(EstateBreakdownEntry {
-                    desc_key: m.desc_key.clone(),
-                    value_milli: m.value_milli,
-                    expires_on: Some(m.expires_on),
-                });
+                record_influence(&m.desc_key, m.value_milli, Some(m.expires_on));
             }
         }
 
-        let mut conditionals: Vec<(String, &ConditionalModifier)> = Vec::new();
+        let mut conditionals: Vec<(&str, &ConditionalModifier)> = Vec::new();
         for (owner, other) in &state.slots {
             for granted in &other.privileges {
                 let Some(privilege) = rules.privileges.get(&granted.id) else {
@@ -518,11 +546,7 @@ impl View<'_> {
                         });
                     }
                     if privilege.influence_milli != 0 {
-                        influence_breakdown.push(EstateBreakdownEntry {
-                            desc_key: privilege.id.clone(),
-                            value_milli: privilege.influence_milli,
-                            expires_on: None,
-                        });
+                        record_influence(&privilege.id, privilege.influence_milli, None);
                     }
                 }
                 for bundle in [&privilege.benefits, &privilege.penalties] {
@@ -539,11 +563,7 @@ impl View<'_> {
                     if let Some(v) = bundle.estate_influence_milli.get(estate_id) {
                         influence += i64::from(*v);
                         if *v != 0 {
-                            influence_breakdown.push(EstateBreakdownEntry {
-                                desc_key: privilege.id.clone(),
-                                value_milli: *v,
-                                expires_on: None,
-                            });
+                            record_influence(&privilege.id, *v, None);
                         }
                     }
                 }
@@ -570,16 +590,12 @@ impl View<'_> {
                     let scaled = scale_milli(i64::from(*v), land_scale);
                     influence += scaled;
                     if scaled != 0 {
-                        influence_breakdown.push(EstateBreakdownEntry {
-                            desc_key: privilege.id.clone(),
-                            value_milli: scaled as i32,
-                            expires_on: None,
-                        });
+                        record_influence(&privilege.id, scaled as i32, None);
                     }
                 }
                 for conditional in &privilege.conditional_modifiers {
                     if eval.eval_bool(scope, &conditional.trigger) {
-                        conditionals.push((privilege.id.clone(), conditional));
+                        conditionals.push((privilege.id.as_str(), conditional));
                     }
                 }
             }
@@ -598,7 +614,7 @@ impl View<'_> {
                 loyalty += scaled;
                 if scaled != 0 {
                     loyalty_breakdown.push(EstateBreakdownEntry {
-                        desc_key: privilege_id.clone(),
+                        desc_key: privilege_id.to_owned(),
                         value_milli: scaled as i32,
                         expires_on: None,
                     });
@@ -608,11 +624,7 @@ impl View<'_> {
                 let scaled = scale_milli(i64::from(*v), scale);
                 influence += scaled;
                 if scaled != 0 {
-                    influence_breakdown.push(EstateBreakdownEntry {
-                        desc_key: privilege_id,
-                        value_milli: scaled as i32,
-                        expires_on: None,
-                    });
+                    record_influence(privilege_id, scaled as i32, None);
                 }
             }
         }
@@ -627,18 +639,29 @@ impl View<'_> {
         }
         let influence_total = influence.clamp(0, 100_000);
         if influence_total != influence {
-            influence_breakdown.push(EstateBreakdownEntry {
-                desc_key: "estate_influence_clamp".into(),
-                value_milli: (influence_total - influence) as i32,
-                expires_on: None,
-            });
+            record_influence(
+                "estate_influence_clamp",
+                (influence_total - influence) as i32,
+                None,
+            );
         }
-        (
-            loyalty_total as u32,
-            influence_total as u32,
+        let loyalty_milli = slot.loyalty_milli.min(100_000);
+        let tier = if loyalty_milli >= rules.happy_threshold_milli {
+            EstateTier::Happy
+        } else if loyalty_milli >= rules.angry_threshold_milli {
+            EstateTier::Neutral
+        } else {
+            EstateTier::Angry
+        };
+        EstateOutlinerRow {
+            estate_id: estate_id.to_owned(),
+            loyalty_milli,
+            loyalty_equilibrium_milli: loyalty_total as u32,
             loyalty_breakdown,
-            influence_breakdown,
-        )
+            influence_milli: influence_total as u32,
+            land_share_milli: slot.land_share_milli.min(100_000),
+            tier,
+        }
     }
 }
 
@@ -674,5 +697,115 @@ fn available_privilege(
         modifiers: bundle_modifiers(&p.benefits, &p.penalties),
         can_select: error.is_none(),
         error_code: error.map(|e| e.error_code().to_owned()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Country, LedgerPolicy, Province, ProvinceKind, TimedEstateModifier};
+
+    mod fixtures {
+        #![allow(dead_code)]
+        use crate as augustus_core;
+
+        include!("../../tests/common/mod.rs");
+    }
+
+    #[test]
+    fn estate_outliner_matches_overview_order_and_tooltip_inputs() {
+        let date = GameDate::new(1444, 11, 11).unwrap();
+        let mut country = Country::new("AAA");
+        country.capital = Some(1);
+        let mut province = Province::new(ProvinceKind::Land);
+        province.owner = Some("AAA".into());
+        province.development.tax = Some(1);
+        province.development.production = Some(1);
+        province.development.manpower = Some(1);
+        let mut state = crate::EstateState::default();
+        state.countries.insert(
+            "AAA".into(),
+            CountryEstateState {
+                crown_land_milli: 30_000,
+                slots: [
+                    ("old_estate".into(), CountryEstateSlot::default()),
+                    ("artisans".into(), CountryEstateSlot::default()),
+                    (
+                        "guild".into(),
+                        CountryEstateSlot {
+                            loyalty_milli: 63_000,
+                            land_share_milli: 70_000,
+                            loyalty_modifiers: vec![
+                                TimedEstateModifier {
+                                    desc_key: "active_bonus".into(),
+                                    value_milli: 5_000,
+                                    expires_on: date.checked_add_days(1).unwrap(),
+                                },
+                                TimedEstateModifier {
+                                    desc_key: "expired_bonus".into(),
+                                    value_milli: 12_000,
+                                    expires_on: date,
+                                },
+                            ],
+                            ..Default::default()
+                        },
+                    ),
+                ]
+                .into(),
+                ..Default::default()
+            },
+        );
+        let rules = EstateRules {
+            definitions: ["guild", "artisans"]
+                .map(|id| EstateDef {
+                    id: id.into(),
+                    base_influence_milli: 20_000,
+                    ..Default::default()
+                })
+                .into(),
+            default_loyalty_milli: 50_000,
+            happy_threshold_milli: 60_000,
+            ..Default::default()
+        };
+        let world = World::new(
+            [country],
+            [(1, province)].into(),
+            [1],
+            [],
+            fixtures::military_rules(),
+            [],
+        )
+        .unwrap()
+        .with_estates(rules, state);
+        let rows = world.estate_outliner_rows("AAA", date);
+        let QueryResponse::EstatesOverview(overview) = world.execute_query(
+            &SeatSyncTarget::Country("AAA".into()),
+            world.player_visibility(),
+            LedgerPolicy::Standard,
+            date,
+            &QueryRequest::EstatesOverview,
+        ) else {
+            panic!("missing estates overview");
+        };
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.estate_id.as_str())
+                .collect::<Vec<_>>(),
+            ["guild", "artisans", "old_estate"],
+        );
+        assert_eq!(rows[0].loyalty_equilibrium_milli, 55_000);
+        assert_eq!(rows.len(), overview.estates.len());
+        for (sidebar, full) in rows.iter().zip(&overview.estates) {
+            assert_eq!(sidebar.estate_id, full.estate_id);
+            assert_eq!(sidebar.loyalty_milli, full.loyalty_milli);
+            assert_eq!(
+                sidebar.loyalty_equilibrium_milli,
+                full.loyalty_equilibrium_milli
+            );
+            assert_eq!(sidebar.loyalty_breakdown, full.loyalty_breakdown);
+            assert_eq!(sidebar.influence_milli, full.influence_milli);
+            assert_eq!(sidebar.land_share_milli, full.land_share_milli);
+            assert_eq!(sidebar.tier, full.tier);
+        }
     }
 }

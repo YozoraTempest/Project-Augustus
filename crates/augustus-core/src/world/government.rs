@@ -171,30 +171,23 @@ pub fn default_base_rank(rules: &GovernmentRules) -> u8 {
 
 /// 从基础改革到当前层，按声明顺序取最后一个正的固定等级。
 pub fn effective_rank_for(rules: &GovernmentRules, government: &GovernmentPublic) -> u8 {
-    let mut rank = if government.base_rank == 0 {
+    effective_rank_for_definition(rules, government, rules.government(&government.kind))
+}
+
+fn effective_rank_for_definition(
+    rules: &GovernmentRules,
+    government: &GovernmentPublic,
+    definition: Option<&GovernmentDef>,
+) -> u8 {
+    let base_rank = if government.base_rank == 0 {
         default_base_rank(rules)
     } else {
         government.base_rank
     };
-    let mut layers: Vec<&str> = Vec::new();
-    if let Some(def) = rules.government(&government.kind)
-        && let Some(base) = def.basic_reform.as_deref()
-    {
-        layers.push(base);
-    }
-    layers.extend(government.selected_reforms());
-    let mut seen = BTreeSet::new();
-    for id in layers {
-        if !seen.insert(id) {
-            continue;
-        }
-        if let Some(reform) = rules.reform(id)
-            && let Some(fixed) = reform.fixed_rank.filter(|fixed| *fixed > 0)
-        {
-            rank = fixed;
-        }
-    }
-    rank
+    ordered_reform_layers(rules, government, definition, ReformLayerPurpose::FixedRank)
+        .filter_map(|reform| reform.fixed_rank.filter(|fixed| *fixed > 0))
+        .last()
+        .unwrap_or(base_rank)
 }
 
 /// 按当前状态构造一份最小、自洽的履历，用于旧档兼容回填与缺失行兜底。
@@ -1049,12 +1042,65 @@ fn conditional_applies_with_humans(
     }
 }
 
-fn push_reform_layer<'a>(rules: &'a GovernmentRules, id: &str, layers: &mut Vec<&'a ReformDef>) {
-    if !layers.iter().any(|reform| reform.id == id)
-        && let Some(def) = rules.reform(id)
-    {
-        layers.push(def);
-    }
+enum ReformLayerPurpose {
+    Effects,
+    FixedRank,
+}
+
+fn government_reform_layers<'a>(
+    rules: &'a GovernmentRules,
+    government: &'a GovernmentPublic,
+    definition: Option<&'a GovernmentDef>,
+) -> impl Iterator<Item = &'a ReformDef> {
+    ordered_reform_layers(rules, government, definition, ReformLayerPurpose::Effects)
+}
+
+/// 按默认、基础、旧制和槽位顺序遍历有定义的改革；旧制占用首槽。
+/// 修正按已产出定义的 ID 去重；固定等级不读默认层，按引用键去重。
+fn ordered_reform_layers<'a>(
+    rules: &'a GovernmentRules,
+    government: &'a GovernmentPublic,
+    definition: Option<&'a GovernmentDef>,
+    purpose: ReformLayerPurpose,
+) -> impl Iterator<Item = &'a ReformDef> {
+    let leading = [
+        match purpose {
+            ReformLayerPurpose::Effects => rules.default_reform.as_deref(),
+            ReformLayerPurpose::FixedRank => None,
+        },
+        definition.and_then(|def| def.basic_reform.as_deref()),
+        government.legacy.as_deref(),
+    ];
+    let slots = government
+        .slots
+        .iter()
+        .skip(usize::from(government.legacy.is_some()))
+        .map(Option::as_deref);
+    // 常见政体只需栈内记录；更多层仍按声明顺序完整遍历。
+    let mut seen = [""; 8];
+    let mut used = 0;
+    let mut overflow = Vec::new();
+    leading
+        .into_iter()
+        .chain(slots)
+        .flatten()
+        .filter_map(move |id| {
+            if seen[..used].contains(&id) || overflow.contains(&id) {
+                return None;
+            }
+            let reform = rules.reform(id)?;
+            let seen_id = match purpose {
+                ReformLayerPurpose::Effects => reform.id.as_str(),
+                ReformLayerPurpose::FixedRank => id,
+            };
+            if let Some(entry) = seen.get_mut(used) {
+                *entry = seen_id;
+                used += 1;
+            } else {
+                overflow.push(seen_id);
+            }
+            Some(reform)
+        })
 }
 
 fn add_modifier_value(target: &mut Option<ModifierValue>, value: ModifierValue) {
@@ -1408,6 +1454,7 @@ impl World {
     /// 测试与轻量装配入口：把正式政府规则写入共享目录，不复制内容指纹。
     pub fn with_government_rules(mut self, rules: GovernmentRules) -> Self {
         Arc::make_mut(&mut self.script_catalog).government_rules = rules;
+        self.script_index = Arc::new(crate::script::ScriptIndex::new(&self.script_catalog));
         self
     }
 
@@ -1497,6 +1544,16 @@ impl World {
     }
 
     pub fn has_attribute(&self, tag: &str, name: &str) -> Option<bool> {
+        self.has_attribute_at(tag, name, self.government_eval_date(), None)
+    }
+
+    pub(crate) fn has_attribute_at(
+        &self,
+        tag: &str,
+        name: &str,
+        date: GameDate,
+        humans: Option<&[&str]>,
+    ) -> Option<bool> {
         self.country(tag)?;
         if !self.has_government_content() {
             return Some(
@@ -1505,7 +1562,7 @@ impl World {
                     .is_some_and(|set| set.contains(name)),
             );
         }
-        let state = self.resolve_government_attribute(tag, name, self.government_eval_date())?;
+        let state = self.resolve_government_attribute(tag, name, date, humans)?;
         match state {
             ResolvedFlag::Unknown => None,
             ResolvedFlag::Known(true) => Some(true),
@@ -1532,16 +1589,13 @@ impl World {
         let Some(government) = self.government(tag) else {
             return Some(false);
         };
-        if self
-            .government_rules()
-            .government(&government.kind)
-            .is_none()
-        {
+        let rules = self.government_rules();
+        let Some(definition) = rules.government(&government.kind) else {
             return Some(false);
-        }
+        };
         let mut granted = false;
         let mut unknown = false;
-        for reform in self.government_reform_layers(government) {
+        for reform in government_reform_layers(rules, government, Some(definition)) {
             if reform
                 .government_abilities
                 .iter()
@@ -1591,7 +1645,8 @@ impl World {
             );
         }
         let name = format!("disables_{estate_id}");
-        let state = self.resolve_government_attribute(tag, &name, self.government_eval_date())?;
+        let state =
+            self.resolve_government_attribute(tag, &name, self.government_eval_date(), None)?;
         match state {
             ResolvedFlag::Known(value) => Some(value),
             ResolvedFlag::Unknown => None,
@@ -1685,10 +1740,10 @@ impl World {
         else {
             return referenced;
         };
-        if rules.government(&government.kind).is_none() {
+        let Some(definition) = rules.government(&government.kind) else {
             return referenced;
-        }
-        for reform in self.government_reform_layers(government) {
+        };
+        for reform in government_reform_layers(rules, government, Some(definition)) {
             referenced.extend(reform.government_abilities.iter().cloned());
             for conditional in &reform.conditionals {
                 referenced.extend(conditional.government_abilities.iter().cloned());
@@ -1718,10 +1773,10 @@ impl World {
         let Some(government) = self.country(tag).and_then(|c| c.government.as_ref()) else {
             return out;
         };
-        if rules.government(&government.kind).is_none() {
+        let Some(definition) = rules.government(&government.kind) else {
             return out;
-        }
-        for reform in self.government_modifier_layers(government) {
+        };
+        for reform in government_reform_layers(rules, government, Some(definition)) {
             let source = ModifierSource::GovernmentReform {
                 id: reform.id.clone(),
             };
@@ -1748,7 +1803,7 @@ impl World {
                 }
             }
         }
-        let rank = effective_rank_for(rules, government);
+        let rank = effective_rank_for_definition(rules, government, Some(definition));
         if let Some(def) = rules.rank(rank) {
             let source = ModifierSource::GovernmentRank { rank };
             for value in &def.power_values {
@@ -1794,8 +1849,8 @@ impl World {
         let Some(government) = self.government(tag) else {
             return Some(false);
         };
-        self.government_rules().government(&government.kind)?;
-        match self.resolve_government_flag_state(government, key, tag, date, humans) {
+        let definition = self.government_rules().government(&government.kind)?;
+        match self.resolve_government_flag_state(government, definition, key, tag, date, humans) {
             ResolvedFlag::Known(value) => Some(value),
             ResolvedFlag::Unknown => None,
         }
@@ -1806,17 +1861,22 @@ impl World {
             .unwrap_or_else(|| GameDate::new(1, 1, 1).unwrap())
     }
 
-    fn government_attribute_known(&self, name: &str) -> bool {
+    pub(crate) fn government_attribute_known(&self, name: &str) -> bool {
         let known = &self.estate_rules.known_government_attributes;
         if known.contains(name) {
             return true;
         }
+        // Diplomatic action rules can reference these optional flags even when no reform grants them.
         if matches!(
             name,
             "is_nomad"
                 | "is_colonial_nation"
                 | "is_pirate_republic_reform"
                 | "has_halved_absolutism_reduction_gov"
+                | "cannot_ally_non_pirates"
+                | "cannot_ally_non_republics"
+                | "cannot_ally_non_republics_or_non_rev"
+                | "cannot_form_alliances"
         ) || [
             "disables_estate_",
             "enables_estate_",
@@ -1843,52 +1903,28 @@ impl World {
         })
     }
 
-    pub(super) fn government_reform_layers<'a>(
-        &'a self,
+    pub(super) fn any_government_reform_layer(
+        &self,
         government: &GovernmentPublic,
-    ) -> Vec<&'a ReformDef> {
-        let rules: &'a GovernmentRules = self.government_rules();
-        let mut layers = Vec::new();
-        if let Some(id) = rules.default_reform.as_deref() {
-            push_reform_layer(rules, id, &mut layers);
-        }
-        if let Some(id) = rules
-            .government(&government.kind)
-            .and_then(|def| def.basic_reform.as_deref())
-        {
-            push_reform_layer(rules, id, &mut layers);
-        }
-        if let Some(id) = government.legacy.as_deref() {
-            push_reform_layer(rules, id, &mut layers);
-        }
-        for (index, slot) in government.slots.iter().enumerate() {
-            if index == 0 && government.legacy.is_some() {
-                continue;
-            }
-            if let Some(id) = slot.as_deref() {
-                push_reform_layer(rules, id, &mut layers);
-            }
-        }
-        layers
-    }
-
-    fn government_modifier_layers<'a>(
-        &'a self,
-        government: &GovernmentPublic,
-    ) -> Vec<&'a ReformDef> {
-        self.government_reform_layers(government)
+        predicate: impl FnMut(&ReformDef) -> bool,
+    ) -> bool {
+        let rules = self.government_rules();
+        let definition = rules.government(&government.kind);
+        government_reform_layers(rules, government, definition).any(predicate)
     }
 
     fn resolve_government_flag_state(
         &self,
         government: &GovernmentPublic,
+        definition: &GovernmentDef,
         key: &str,
         tag: &str,
         date: GameDate,
         humans: Option<&[&str]>,
     ) -> ResolvedFlag {
         let mut state = ResolvedFlag::Known(false);
-        for reform in self.government_reform_layers(government) {
+        let rules = self.government_rules();
+        for reform in government_reform_layers(rules, government, Some(definition)) {
             if let Some(value) = reform.flags.declared(key).flatten() {
                 state = ResolvedFlag::Known(value);
             }
@@ -1919,23 +1955,21 @@ impl World {
         tag: &str,
         name: &str,
         date: GameDate,
+        humans: Option<&[&str]>,
     ) -> Option<ResolvedFlag> {
         let country = self.country(tag)?;
-        if self.government_rules().governments.is_empty() {
+        let rules = self.government_rules();
+        if rules.governments.is_empty() {
             return None;
         }
         let Some(government) = country.government.as_ref() else {
             return Some(ResolvedFlag::Known(false));
         };
-        if self
-            .government_rules()
-            .government(&government.kind)
-            .is_none()
-        {
+        let Some(definition) = rules.government(&government.kind) else {
             return Some(ResolvedFlag::Known(false));
-        }
+        };
         let mut state = ResolvedFlag::Known(false);
-        for reform in self.government_reform_layers(government) {
+        for reform in government_reform_layers(rules, government, Some(definition)) {
             for (key, value) in &reform.custom_attributes {
                 if key == name {
                     state = ResolvedFlag::Known(*value);
@@ -1951,7 +1985,15 @@ impl World {
                 let Some(value) = value else {
                     continue;
                 };
-                match conditional_applies(self, tag, &reform.id, index, conditional, date) {
+                match conditional_applies_with_humans(
+                    self,
+                    tag,
+                    &reform.id,
+                    index,
+                    conditional,
+                    date,
+                    humans,
+                ) {
                     TriBool::True => state = ResolvedFlag::Known(value),
                     TriBool::False => {}
                     TriBool::Unknown => state = ResolvedFlag::Unknown,
@@ -1959,7 +2001,8 @@ impl World {
             }
         }
         if name == "is_nomad" {
-            let flag = self.resolve_government_flag_state(government, "nomad", tag, date, None);
+            let flag = self
+                .resolve_government_flag_state(government, definition, "nomad", tag, date, humans);
             state = match (state, flag) {
                 (ResolvedFlag::Known(true), _) | (_, ResolvedFlag::Known(true)) => {
                     ResolvedFlag::Known(true)
@@ -1978,7 +2021,9 @@ impl World {
         out: &mut ModifierAccumulator,
     ) {
         let rules = self.government_rules();
-        if rules.governments.is_empty() {
+        let has_reform = self.script_index.reform_keys.contains(&key);
+        let has_rank = self.script_index.rank_keys.contains(&key);
+        if !has_reform && !has_rank {
             return;
         }
         let Some(government) = self
@@ -1987,42 +2032,47 @@ impl World {
         else {
             return;
         };
-        if rules.government(&government.kind).is_none() {
+        let Some(definition) = rules.government(&government.kind) else {
             return;
-        }
-        let date = self.government_eval_date();
-        for reform in self.government_modifier_layers(government) {
-            let mut value = None;
-            for &(declared_key, declared) in &reform.modifiers {
-                if declared_key == key {
-                    add_modifier_value(&mut value, declared);
+        };
+        if has_reform {
+            let date = self.government_eval_date();
+            for reform in government_reform_layers(rules, government, Some(definition)) {
+                let mut value = None;
+                for &(declared_key, declared) in &reform.modifiers {
+                    if declared_key == key {
+                        add_modifier_value(&mut value, declared);
+                    }
                 }
-            }
-            for (index, conditional) in reform.conditionals.iter().enumerate() {
-                if !conditional.modifiers.iter().any(|(k, _)| *k == key) {
-                    continue;
-                }
-                if conditional_applies(self, tag, &reform.id, index, conditional, date)
-                    == TriBool::True
-                {
-                    for &(declared_key, declared) in &conditional.modifiers {
-                        if declared_key == key {
-                            add_modifier_value(&mut value, declared);
+                for (index, conditional) in reform.conditionals.iter().enumerate() {
+                    if !conditional.modifiers.iter().any(|(k, _)| *k == key) {
+                        continue;
+                    }
+                    if conditional_applies(self, tag, &reform.id, index, conditional, date)
+                        == TriBool::True
+                    {
+                        for &(declared_key, declared) in &conditional.modifiers {
+                            if declared_key == key {
+                                add_modifier_value(&mut value, declared);
+                            }
                         }
                     }
                 }
-            }
-            if let Some(value) = value {
-                out.push(ModifierEntry {
-                    scope: ModifierScope::Country,
-                    source: ModifierSource::GovernmentReform {
-                        id: reform.id.clone(),
-                    },
-                    value,
-                });
+                if let Some(value) = value {
+                    out.push(ModifierEntry {
+                        scope: ModifierScope::Country,
+                        source: ModifierSource::GovernmentReform {
+                            id: reform.id.clone(),
+                        },
+                        value,
+                    });
+                }
             }
         }
-        let rank = effective_rank_for(rules, government);
+        if !has_rank {
+            return;
+        }
+        let rank = effective_rank_for_definition(rules, government, Some(definition));
         let mut total = None;
         for &(rank_key, rank_value) in rules.rank_modifiers(rank) {
             if rank_key == key {
@@ -2294,7 +2344,7 @@ impl World {
         let def = rules.government(&government.kind)?;
         let date = self.government_eval_date();
         let mut lines = Vec::new();
-        for reform in self.government_modifier_layers(government) {
+        for reform in government_reform_layers(rules, government, Some(def)) {
             let source = ModifierSource::GovernmentReform {
                 id: reform.id.clone(),
             };
@@ -2322,7 +2372,7 @@ impl World {
                 }
             }
         }
-        let rank = effective_rank_for(rules, government);
+        let rank = effective_rank_for_definition(rules, government, Some(def));
         for &(key, value) in rules.rank_modifiers(rank) {
             lines.push(GovernmentModifierLine {
                 source: ModifierSource::GovernmentRank { rank },

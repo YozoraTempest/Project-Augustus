@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use super::{ModifierKey, World};
+
+/// 按修正键查找需要访问的规则表。只登记规则能提供哪些键，数值仍取自本次查询。
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Sources {
+    pub age: bool,
+    pub institution: bool,
+    pub idea: bool,
+    pub politics: bool,
+    pub economy: bool,
+    pub technology: bool,
+    pub colony: bool,
+}
+
+impl World {
+    /// 同一套规则只建立一次索引。枚举序号只用于本进程内的数组下标。
+    pub(super) fn modifier_sources(&self, key: ModifierKey) -> Sources {
+        self.modifier_keys
+            .sources
+            .get_or_init(|| self.index_sources())
+            .get(key as usize)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    fn index_sources(&self) -> Vec<Sources> {
+        use ModifierKey::*;
+        let mut entries = Vec::new();
+        let mut include = |key: ModifierKey, mark: fn(&mut Sources)| {
+            let i = key as usize;
+            if entries.len() <= i {
+                entries.resize(i + 1, Sources::default());
+            }
+            mark(&mut entries[i]);
+        };
+        let age = &self.age_rules;
+        for &(key, _) in age
+            .golden_era_modifiers
+            .iter()
+            .chain(&age.absolutism_modifiers)
+            .chain(
+                age.definitions
+                    .iter()
+                    .flat_map(|a| &a.abilities)
+                    .flat_map(|a| &a.modifiers),
+            )
+            .chain(
+                self.disaster_rules
+                    .definitions
+                    .iter()
+                    .flat_map(|d| &d.modifiers),
+            )
+        {
+            include(key, |s| s.age = true);
+        }
+        for &(key, _) in self
+            .institution_rules
+            .definitions
+            .iter()
+            .flat_map(|d| &d.bonus)
+        {
+            include(key, |s| s.institution = true);
+        }
+        let ideas = &self.idea_rules;
+        for effect in ideas.national.values().flat_map(|n| &n.traditions).chain(
+            ideas
+                .national
+                .values()
+                .flat_map(|n| n.ideas.iter().chain([&n.ambition]))
+                .chain(
+                    ideas
+                        .groups
+                        .values()
+                        .flat_map(|g| g.ideas.iter().chain([&g.bonus])),
+                )
+                .flat_map(|idea| &idea.effects),
+        ) {
+            include(effect.key, |s| s.idea = true);
+        }
+        let rules = &self.economy_rules;
+        for key in [GlobalAutonomy, GlobalUnrest].into_iter().chain(
+            [
+                &rules.prestige_modifiers,
+                &rules.legitimacy_modifiers,
+                &rules.stability_modifiers,
+                &rules.positive_stability_modifiers,
+                &rules.negative_stability_modifiers,
+                &rules.peace_modifiers,
+            ]
+            .into_iter()
+            .flat_map(|m| m.keys().copied()),
+        ) {
+            include(key, |s| s.politics = true);
+        }
+        for key in [AdvisorCost]
+            .into_iter()
+            .chain(rules.base_modifiers.keys().copied())
+            .chain(
+                rules
+                    .opening_modifiers
+                    .values()
+                    .flatten()
+                    .map(|entry| entry.0),
+            )
+        {
+            include(key, |s| s.economy = true);
+        }
+        for &key in self
+            .technology_rules
+            .levels
+            .iter()
+            .flatten()
+            .flat_map(|l| l.modifiers.keys())
+        {
+            include(key, |s| s.technology = true);
+        }
+        for key in [DiplomaticReputation].into_iter().chain(
+            self.colony_rules
+                .subject_nation_modifiers
+                .iter()
+                .chain(&self.colony_rules.large_colonial_modifiers)
+                .map(|v| v.0),
+        ) {
+            include(key, |s| s.colony = true);
+        }
+        entries
+    }
+}
