@@ -584,13 +584,19 @@ impl OpeningWorld {
             ))
         })?;
         let mut country_history = country_history;
-        history::link_initial_modifiers(
+        let catalog_only = history::link_initial_modifiers(
             stack,
             &macros,
             &country_history.initial_modifiers,
             &mut catalog,
             &mut script_diagnostics,
         );
+        if !catalog_only.is_empty() {
+            country_history.initial_modifiers.retain(|_, entries| {
+                entries.retain(|entry| !catalog_only.contains(&entry.id));
+                !entries.is_empty()
+            });
+        }
         let mut provinces = geography.provinces.clone();
         let government_history = history::apply_governments(
             &mut countries.states,

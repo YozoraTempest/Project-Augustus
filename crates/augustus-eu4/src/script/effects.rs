@@ -144,6 +144,13 @@ impl Compiler<'_> {
                         .unwrap_or_else(|| vec![E::Unsupported]);
                 }
                 match x.key.as_str() {
+                    // 政府机制按实际效果判定交互是否可用，纯提示不参与装配。
+                    "tooltip" | "custom_tooltip"
+                        if (x.key == "tooltip" || x.non_object)
+                            && c.path.starts_with("common/government_mechanics") =>
+                    {
+                        vec![]
+                    }
                     "tooltip" if !x.non_object => vec![E::PreviewEffects(c.effects(x, &[]))],
                     "tooltip" | "log" => vec![],
                     "custom_tooltip" => match scalar_arg(x) {

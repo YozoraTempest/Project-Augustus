@@ -595,14 +595,15 @@ pub(super) fn apply_countries(
     })
 }
 
-/// 为有效国家历史补齐目录未预载的事件修正和静态修正。
+/// 补齐历史引用的修正定义，返回仅供查阅、不应在开局生效的静态修正名。
 pub(super) fn link_initial_modifiers(
     stack: &ContentStack,
     macros: &script::Macros,
     initial: &BTreeMap<String, Vec<TimedModifier>>,
     catalog: &mut ScriptCatalog,
     diagnostics: &mut Vec<crate::ScriptDiagnostic>,
-) {
+) -> BTreeSet<String> {
+    let mut catalog_only = BTreeSet::new();
     let mut missing: BTreeSet<&str> = initial
         .values()
         .flatten()
@@ -613,9 +614,16 @@ pub(super) fn link_initial_modifiers(
         if missing.is_empty() {
             break;
         }
+        let referenced = (dir == "common/static_modifiers")
+            .then(|| script::referenced_static_modifiers(&catalog.government_rules));
         script::declarations(stack, dir, macros, diagnostics, |compiler, field| {
             if !missing.contains(field.key.as_str()) {
                 return;
+            }
+            if let Some(names) = &referenced
+                && !names.contains(&field.key)
+            {
+                catalog_only.insert(field.key.clone());
             }
             let (values, power_values, unsupported_keys, invalid_keys) =
                 compiler.modifiers_with_power_values(field, &catalog.government_rules);
@@ -640,6 +648,7 @@ pub(super) fn link_initial_modifiers(
                 message: format!("unknown opening country modifier: {name}"),
             }),
     );
+    catalog_only
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
