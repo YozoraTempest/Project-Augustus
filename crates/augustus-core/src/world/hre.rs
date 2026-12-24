@@ -400,7 +400,7 @@ impl World {
             })
             .collect();
         self.country_effects(t, &def.on_effect, date, humans, sink.as_deref_mut(), |w| {
-            w.imperial_keys = Default::default();
+            w.modifier_keys.imperial.take();
             w.adjust_authority(-cost);
             let h = &mut w.hre;
             h.enacted_reforms.push(def.id.clone());
@@ -483,7 +483,7 @@ impl World {
         if h.dissolved || h.emperor.is_none() {
             return;
         }
-        let keys = self.imperial_keys.get_or_init(|| {
+        let keys = self.modifier_keys.imperial.get_or_init(|| {
             self.hre_rules
                 .static_modifiers
                 .values()

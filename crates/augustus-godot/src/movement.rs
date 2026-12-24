@@ -24,7 +24,7 @@ pub(crate) fn attack_legs(state: &World, army: &Army, movement: &ArmyMovement) -
                 .and_then(|p| p.controller.as_deref())
                 .is_some_and(|tag| state.at_war(&army.country, tag));
         let enemy_army = (sight.is_empty() || sight.get(leg.to as usize) == Some(&2))
-            && state.armies().values().any(|other| {
+            && state.army_rows().values().any(|other| {
                 other.province == leg.to
                     && !other.is_retreating()
                     && !other.is_exiled()
@@ -76,11 +76,9 @@ pub(crate) fn details(
 }
 
 pub(crate) fn anchor(world: &OpeningWorld, province: u32) -> Vector2 {
-    let [x, y] = world
-        .map()
-        .province_anchor(province)
-        .expect("军队省份存在于地图");
-    Vector2::new(x as f32 + 0.5, y as f32 + 0.5)
+    let [x, y] =
+        augustus_eu4::world::army_counters::anchor(world, province).expect("军队省份存在于地图");
+    Vector2::new(x, y)
 }
 
 pub(crate) fn neighbors(world: &OpeningWorld, province: u32) -> Array<VarDictionary> {

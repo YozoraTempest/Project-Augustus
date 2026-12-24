@@ -1288,23 +1288,10 @@ impl World {
         key: ModifierKey,
         out: &mut ModifierAccumulator,
     ) {
-        if self.script_catalog.government_rules.mechanics.is_empty() {
+        if !self.script_index.mechanic_keys.contains(&key) {
             return;
         }
         let rules = &self.script_catalog.government_rules;
-        // 未出现在任何机制修正窗口中的键无需读取国家、政体或改革层。
-        if !rules.mechanics.values().any(|def| {
-            def.powers.iter().any(|power| {
-                power.modifiers.iter().any(|modifier| {
-                    modifier
-                        .values
-                        .iter()
-                        .any(|(declared_key, _)| *declared_key == key)
-                })
-            })
-        }) {
-            return;
-        }
         // 绝大多数机制没有该键的修正窗口；先做无分配资格声明预筛，避免每国每键重复扫描与求值。
         if !self.referenced_mechanic_modifier_matches(tag, key) {
             return;

@@ -39,30 +39,44 @@ impl World {
     }
 
     pub fn with_initial_country_flags(mut self, flags: BTreeMap<String, BTreeSet<String>>) -> Self {
-        self.script_state.country_flags = flags;
+        self.script_state.country_flags = flags.into();
         self
     }
 
-    /// 装配开局历史中可证明必要且有期限的初始国家修正（仅新开局调用）。
+    /// 为开局附加已定义的公开国家修正；空到期日表示永久。
     pub fn with_initial_country_modifiers(
-        mut self,
+        self,
         modifiers: BTreeMap<String, Vec<(String, Option<GameDate>)>>,
+    ) -> Self {
+        self.with_history_country_modifiers(modifiers.into_iter().map(|(tag, entries)| {
+            let entries = entries
+                .into_iter()
+                .map(|(id, expires_on)| TimedModifier {
+                    id,
+                    expires_on,
+                    hidden: false,
+                })
+                .collect();
+            (tag, entries)
+        }))
+    }
+
+    /// 为开局附加日期有效的国家历史修正，保留脚本声明的显隐；读档不重复添加。
+    pub fn with_history_country_modifiers(
+        mut self,
+        modifiers: impl IntoIterator<Item = (String, Vec<TimedModifier>)>,
     ) -> Self {
         for (tag, entries) in modifiers {
             if self.country(&tag).is_none() {
                 continue;
             }
             let row = self.script_state.country_modifiers.entry(tag).or_default();
-            for (id, expires_on) in entries {
-                if !self.script_catalog.modifiers.contains_key(&id) {
+            for entry in entries {
+                if !self.script_catalog.modifiers.contains_key(&entry.id) {
                     continue;
                 }
-                row.retain(|modifier| modifier.id != id);
-                row.push(TimedModifier {
-                    id,
-                    expires_on,
-                    hidden: false,
-                });
+                row.retain(|modifier| modifier.id != entry.id);
+                row.push(entry);
             }
         }
         self
@@ -601,15 +615,29 @@ impl World {
         }
     }
 
+    /// 按执行到此处的实际月收入增减国库，`years` 为千分之一年。批次账本仅替代贸易分账。
+    pub(crate) fn script_years_of_income(
+        &mut self,
+        t: &str,
+        years: i32,
+        ledger: Option<&super::TradeLedger>,
+    ) {
+        let monthly = self
+            .estimated_monthly_budget::<false>(t, || {
+                ledger.map_or_else(|| self.trade_income(t), |batch| batch.income(self, t))
+            })
+            .unwrap()
+            .total_income();
+        let amount = monthly * Money::from(12) * Money::new(years.into(), 3);
+        self.countries.get_mut(t).unwrap().finances.refund(amount);
+        self.change_log.country(D::TREASURY | D::SCRIPT, t);
+    }
+
     fn script_country_change(&mut self, t: &str, e: &EffectStmt, date: GameDate) {
         use EffectStmt::*;
-        let income = if let AddYearsOfIncome(n) = e {
-            self.country_monthly_budget(t).unwrap().total_income()
-                * Money::from(12)
-                * Money::new((*n).into(), 3)
-        } else {
-            Money::ZERO
-        };
+        if let AddYearsOfIncome(n) = e {
+            return self.script_years_of_income(t, *n, None);
+        }
         let men = if let AddYearlyManpower(n) = e {
             (i128::from(self.country_manpower(t).unwrap().monthly_recovery) * 12 * i128::from(*n)
                 / 1000)
@@ -620,33 +648,33 @@ impl World {
         if matches!(e, AddLegitimacy(_)) && self.uses_meritocracy(t) {
             return;
         }
+        if let SetCountryFlag(f) | ClrCountryFlag(f) = e {
+            let dates = &mut self.script_state.country_flag_dates;
+            if matches!(e, SetCountryFlag(_)) {
+                dates.row(t).insert(f.clone(), date);
+            } else if let Some(flags) = dates.get_mut(t) {
+                flags.remove(f);
+                if flags.is_empty() {
+                    dates.remove(t);
+                }
+            }
+            let flags = &mut self.script_state.country_flags;
+            if matches!(e, SetCountryFlag(_)) {
+                flags.row(t).insert(f.clone());
+            } else if let Some(row) = flags.get_mut(t) {
+                row.remove(f);
+                if row.is_empty() {
+                    flags.remove(t);
+                }
+            }
+            self.change_log.country(D::SCRIPT, t);
+            return;
+        }
         let a = self.countries.get_mut(t).unwrap();
         let pool = &mut a.monarch_power;
         let d = match e {
-            SetCountryFlag(f) | ClrCountryFlag(f) => {
-                let dates = &mut self.script_state.country_flag_dates;
-                if matches!(e, SetCountryFlag(_)) {
-                    dates.entry(t.into()).or_default().insert(f.clone(), date);
-                } else if let Some(flags) = dates.get_mut(t) {
-                    flags.remove(f);
-                    if flags.is_empty() {
-                        dates.remove(t);
-                    }
-                }
-                scoped_flag(
-                    &mut self.script_state.country_flags,
-                    t.into(),
-                    f,
-                    matches!(e, SetCountryFlag(_)),
-                );
-                D::SCRIPT
-            }
             AddTreasury(n) => {
                 a.finances.refund(Money::new(*n, 3));
-                D::TREASURY
-            }
-            AddYearsOfIncome(_) => {
-                a.finances.refund(income);
                 D::TREASURY
             }
             AddAdmPower(n) | AddDipPower(n) | AddMilPower(n) => {

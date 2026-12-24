@@ -4,6 +4,7 @@ use std::{
     cell::OnceCell,
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
+    sync::OnceLock,
 };
 
 use serde::Serialize;
@@ -16,10 +17,13 @@ use crate::{
 
 use crate::EventSink;
 use crate::compute::{BatchSize, per_owner};
+use crate::estate::EstatePrivilegeDef;
 
-use super::World;
+use super::{TradeLedger, World, estates::estate_weight_upper_bound};
 
 mod celestial;
+
+const ESTATE_GRANT_MIN_WEIGHT_MILLI: u64 = 10_000;
 
 /// Domestic and fiscal orders applied for one country on a game date.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
@@ -449,7 +453,7 @@ impl World {
         let strategic_armies = (date.month() == assessment_month).then(|| self.strategic_armies());
         let regiments = self.committed_regiments();
         let artillery: BTreeSet<_> = self
-            .armies()
+            .army_rows()
             .values()
             .chain(self.naval.cargo.values().flat_map(|armies| armies.values()))
             .filter(|army| {
@@ -499,9 +503,6 @@ impl World {
         for (tag, mut budget) in budgets {
             if humans.contains(&tag.as_str()) || !self.is_playable_country(&tag) {
                 continue;
-            }
-            if date.day() == 1 {
-                self.manage_estates(&tag, date, humans, sink.as_deref_mut());
             }
             let at_war = self.wars_of(&tag).next().is_some() || self.rebel_threats().contains(&tag);
             let limit = limits[&tag];
@@ -553,16 +554,6 @@ impl World {
                     PeaceAiAction::CompleteMission { mission_id },
                     sink.as_deref_mut(),
                     Some(humans),
-                );
-            }
-            if date.day() == 1
-                && date.month() == assessment_month
-                && let Some((node, assignment)) = self.best_merchant_order(&tag)
-            {
-                decision.order(
-                    self,
-                    PeaceAiAction::SetMerchant { node, assignment },
-                    sink.as_deref_mut(),
                 );
             }
             self.manage_domestic_affairs(
@@ -1636,7 +1627,7 @@ impl World {
 
     fn committed_regiments(&self) -> BTreeMap<String, u64> {
         let mut counts = BTreeMap::new();
-        for army in self.armies().values() {
+        for army in self.army_rows().values() {
             *counts.entry(army.country.clone()).or_default() += army.regiments.len() as u64;
         }
         for recruitment in self.recruitments().values().flatten() {
@@ -1717,7 +1708,7 @@ impl World {
 
     fn strategic_armies(&self) -> BTreeMap<String, (u64, u64)> {
         let mut armies = BTreeMap::<String, (u64, u64)>::new();
-        for army in self.armies().values() {
+        for army in self.army_rows().values() {
             let stats = armies.entry(army.country.clone()).or_default();
             stats.0 += army.regiments.len() as u64;
             stats.1 = stats.1.saturating_add(self.army_power(army));
@@ -1846,11 +1837,72 @@ fn expenses(budget: &MonthlyBudget) -> Money {
 }
 
 impl World {
+    /// Evaluate the day's AI countries in tag order. Each country reads the
+    /// latest grants and trade orders; merchant reassessment stays annual.
+    pub(crate) fn direct_domestic_batch(
+        &mut self,
+        tags: &[String],
+        humans: &[&str],
+        date: GameDate,
+        opening: GameDate,
+        mut ledger: TradeLedger,
+        mut sink: Option<&mut EventSink>,
+    ) -> Vec<PeaceAiDecision> {
+        let mut decisions = Vec::new();
+        let rules = self.estate_rules.clone();
+        let mut candidates = BTreeMap::new();
+        for def in &rules.definitions {
+            candidates.entry(def.id.as_str()).or_insert_with(|| {
+                def.privileges
+                    .iter()
+                    .filter_map(|id| rules.privileges.get(id))
+                    .filter(|p| {
+                        p.estate_id == def.id
+                            && estate_weight_upper_bound(&p.ai_will_do)
+                                >= ESTATE_GRANT_MIN_WEIGHT_MILLI
+                    })
+                    .collect::<Vec<_>>()
+            });
+        }
+        let reassess_merchants = date.month() == opening.month() % 12 + 1;
+        for tag in tags {
+            if humans.contains(&tag.as_str()) || !self.is_playable_country(tag) {
+                continue;
+            }
+            self.manage_estates(
+                tag,
+                date,
+                humans,
+                &candidates,
+                &mut ledger,
+                sink.as_deref_mut(),
+            );
+            if reassess_merchants
+                && let Some((node, assignment)) = self.best_merchant_order(tag, &mut ledger)
+            {
+                let previous = self.change_log.revision;
+                let mut decision = PeaceAiDecision::new(tag.clone(), date);
+                decision.order(
+                    self,
+                    PeaceAiAction::SetMerchant { node, assignment },
+                    sink.as_deref_mut(),
+                );
+                if let Some(PeaceAiAction::SetMerchant { node, .. }) = decision.actions.first() {
+                    ledger.merchant_committed(self, previous, tag, node);
+                    decisions.push(decision);
+                }
+            }
+        }
+        decisions
+    }
+
     fn manage_estates(
         &mut self,
         tag: &str,
         date: GameDate,
         humans: &[&str],
+        candidates_by_estate: &BTreeMap<&str, Vec<&EstatePrivilegeDef>>,
+        ledger: &mut TradeLedger,
         mut sink: Option<&mut EventSink>,
     ) {
         use crate::script::{Evaluator, ScopeContext};
@@ -1873,14 +1925,18 @@ impl World {
                         || slot.loyalty_milli >= rules.angry_threshold_milli + 20_000
                 }))
         {
-            let _ = self.execute_with_seats(
+            let _ = self.execute_in_batch(
                 interaction("seize_land"),
                 date,
                 sink.as_deref_mut(),
                 Some(humans),
+                Some(ledger),
             );
         }
         let scope = ScopeContext::country(tag);
+        let mut discovery = OnceCell::new();
+        let mut rank = OnceLock::new();
+        let mut candidates = Vec::new();
         for id in &ids {
             let state = &self.estates.countries[tag];
             let slot = &state.slots[id];
@@ -1909,6 +1965,8 @@ impl World {
                         )
                         .is_ok()
                     {
+                        discovery = OnceCell::new();
+                        rank = OnceLock::new();
                         break;
                     }
                 }
@@ -1919,33 +1977,44 @@ impl World {
             {
                 continue;
             }
-            let Some(def) = rules.definitions.iter().find(|d| d.id == *id) else {
+            let Some(privileges) = candidates_by_estate
+                .get(id.as_str())
+                .filter(|p| !p.is_empty())
+            else {
                 continue;
             };
             let influence = self
                 .estate_influence_milli(tag, id, date)
                 .unwrap_or_default();
-            let eval = Evaluator::new(self, date, Some(humans));
-            let mut candidates: Vec<_> = def
-                .privileges
-                .iter()
-                .filter_map(|p| rules.privileges.get(p))
-                .filter(|p| {
-                    p.estate_id == *id
-                        && !slot.privileges.iter().any(|h| h.id == p.id)
-                        && state.crown_land_milli as i64 - i64::from(p.land_share_milli) >= 15_000
-                        && influence.saturating_add_signed(p.influence_milli) < 90_000
-                        && eval.eval_bool(&scope, &p.is_valid)
-                        && eval.eval_bool(&scope, &p.can_select)
-                })
-                .filter_map(|p| {
-                    let score = eval.eval_weight_milli(&scope, &p.ai_will_do);
-                    (score >= 10_000).then_some((std::cmp::Reverse(score), &p.id))
-                })
-                .collect();
+            ledger.sync(self);
+            // 同一阶层共用查询结果；成功授予后，下一阶层按新状态重新计算。
+            let mut eval = Evaluator::new(self, date, Some(humans));
+            eval.discovery = Some(&discovery);
+            eval.trade_rank = Some(&rank);
+            eval.with_trade_ledger(Some(ledger), |eval| {
+                candidates.extend(
+                    privileges
+                        .iter()
+                        .copied()
+                        .filter(|p| {
+                            !slot.privileges.iter().any(|h| h.id == p.id)
+                                && i64::from(state.crown_land_milli) - i64::from(p.land_share_milli)
+                                    >= 15_000
+                                && influence.saturating_add_signed(p.influence_milli) < 90_000
+                                && eval.eval_bool(&scope, &p.is_valid)
+                                && eval.eval_bool(&scope, &p.can_select)
+                        })
+                        .filter_map(|p| {
+                            let score = eval.eval_weight_milli(&scope, &p.ai_will_do);
+                            (score >= ESTATE_GRANT_MIN_WEIGHT_MILLI)
+                                .then_some((Reverse(score), &p.id))
+                        }),
+                );
+            });
             candidates.sort_unstable();
-            for (_, p) in candidates {
-                let Some(mut events) = self.try_estate_grant(tag, id, p, date, humans) else {
+            for (_, p) in candidates.drain(..) {
+                let Some(mut events) = self.try_estate_grant(tag, id, p, date, humans, ledger)
+                else {
                     continue;
                 };
                 if let Some(out) = sink.as_deref_mut() {
@@ -1953,6 +2022,8 @@ impl World {
                         out.push(event.date, event.kind);
                     }
                 }
+                discovery = OnceCell::new();
+                rank = OnceLock::new();
                 break;
             }
         }
@@ -1965,8 +2036,13 @@ impl World {
                     .is_some_and(|n| n < 80_000)
             })
         {
-            let _ =
-                self.execute_with_seats(interaction("summon_the_diet"), date, sink, Some(humans));
+            let _ = self.execute_in_batch(
+                interaction("summon_the_diet"),
+                date,
+                sink,
+                Some(humans),
+                Some(ledger),
+            );
         }
     }
 
@@ -1977,6 +2053,7 @@ impl World {
         privilege: &str,
         date: GameDate,
         humans: &[&str],
+        ledger: &mut TradeLedger,
     ) -> Option<EventSink> {
         let mut events = EventSink::for_commit();
         let mut grant = |world: &mut World| {
@@ -1997,19 +2074,30 @@ impl World {
                     .estate_influence_milli(tag, id, date)
                     .is_some_and(|n| n < 90_000)
         };
+        let changes = self.take_change_log();
         if self
             .estate_rules
             .privileges
             .get(privilege)
             .is_some_and(|d| d.on_granted.is_empty())
         {
-            // Without grant effects, the command only writes this country's estates,
-            // the change log and the visibility refreshed by execute_with_seats.
-            let state = self.estates.countries[tag].clone();
-            let changes = self.change_log.clone();
+            // 原生命令只移动王领、追加特权；"all" 目标才会改动多个阶级。
+            let state = &self.estates.countries[tag];
+            let crown_land = state.crown_land_milli;
+            let slot = &state.slots[id];
+            let (land_share, held) = (slot.land_share_milli, slot.privileges.len());
+            let all_slots = (id == "all").then(|| state.clone());
             let visibility = self.visibility.clone();
             if !grant(self) {
-                self.estates.countries.insert(tag.into(), state);
+                let state = self.estates.countries.get_mut(tag).unwrap();
+                if let Some(before) = all_slots {
+                    *state = before;
+                } else {
+                    state.crown_land_milli = crown_land;
+                    let slot = state.slots.get_mut(id).unwrap();
+                    slot.land_share_milli = land_share;
+                    slot.privileges.truncate(held);
+                }
                 self.change_log = changes;
                 self.visibility = visibility;
                 return None;
@@ -2017,10 +2105,18 @@ impl World {
         } else {
             let mut proposed = self.clone();
             if !grant(&mut proposed) {
+                self.change_log = changes;
                 return None;
             }
             *self = proposed;
         }
+        ledger.transaction_committed(
+            self,
+            changes.revision,
+            tag,
+            &self.estate_rules.privileges[privilege].on_granted,
+        );
+        self.commit_change_log(changes);
         Some(events)
     }
 

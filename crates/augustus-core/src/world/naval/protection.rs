@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-use super::{BTreeSet, D, E, Fleet, GameDate, Money, ShipKind, Voyage, World};
+use super::{BTreeMap, BTreeSet, D, E, Fleet, GameDate, Money, ShipKind, Voyage, World};
 use crate::{FleetMission::ProtectTrade, ModifierKey};
 
 impl World {
@@ -46,8 +46,9 @@ impl World {
         self.route_to_sea(f.province, &avoid, |sea| seas.contains(&sea))
     }
     pub(super) fn clear_protection(&mut self, id: u32) {
-        let f = self.naval.fleets.get_mut(&id).unwrap();
-        if f.mission.take().is_some() {
+        if self.fleets()[&id].mission.is_some() {
+            let f = self.naval.fleets.get_mut(&id).unwrap();
+            f.mission = None;
             f.movement = None;
             self.change_log.country(D::TRADE | D::MILITARY, &f.country);
         }
@@ -93,41 +94,41 @@ impl World {
         Ok(())
     }
     pub(super) fn patrol_trade(&mut self, date: GameDate) {
-        let idle: Vec<_> = self
+        let mut seas_by_node = BTreeMap::<&str, _>::new();
+        let mut threats_by_country = BTreeMap::<&str, _>::new();
+        // 下令只更新下一段航程，舰队在抵达前仍占据当前海域。
+        let sailing: Vec<_> = self
             .fleets()
             .iter()
             .filter_map(|(&id, f)| {
                 let ProtectTrade { node_id } = f.mission.as_ref()?;
-                (f.movement.is_none() && !f.retreating && !self.fleet_engaged(id))
-                    .then(|| (id, node_id.clone()))
+                if f.movement.is_some() || f.retreating || self.fleet_engaged(id) {
+                    return None;
+                }
+                let edges = self.naval_rules.sea_edges.get(&f.province)?;
+                let seas = seas_by_node
+                    .entry(node_id)
+                    .or_insert_with(|| self.trade_seas(node_id));
+                let avoid = threats_by_country
+                    .entry(&f.country)
+                    .or_insert_with(|| self.hostile_fleet_seas(&f.country));
+                let next = edges
+                    .keys()
+                    .copied()
+                    .filter(|p| seas.contains(p) && !avoid.contains(p))
+                    .min_by_key(|&p| (p <= f.province, p))?;
+                let leg = self.naval_leg(f, next, date).ok()?;
+                Some((id, next, leg))
             })
             .collect();
-        for (id, node) in idle {
-            let f = &self.fleets()[&id];
-            let seas = self.trade_seas(&node);
-            let avoid = self.hostile_fleet_seas(&f.country);
-            let Some(edges) = self.naval_rules.sea_edges.get(&f.province) else {
-                continue;
-            };
-            let targets: Vec<_> = edges
-                .keys()
-                .copied()
-                .filter(|p| seas.contains(p) && !avoid.contains(p))
-                .collect();
-            if let Some(&next) = targets
-                .iter()
-                .find(|&&p| p > f.province)
-                .or(targets.first())
-                && let Ok(leg) = self.naval_leg(f, next, date)
-            {
-                self.start_voyage(
-                    id,
-                    Voyage {
-                        leg,
-                        path: vec![next],
-                    },
-                );
-            }
+        for (id, next, leg) in sailing {
+            self.start_voyage(
+                id,
+                Voyage {
+                    leg,
+                    path: vec![next],
+                },
+            );
         }
     }
 }

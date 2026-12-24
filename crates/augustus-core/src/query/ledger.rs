@@ -465,7 +465,7 @@ fn forces(
         page,
         LedgerPageKind::Army | LedgerPageKind::Wars | LedgerPageKind::Economy
     ) {
-        for a in s.armies().values().filter(|a| permitted(&a.country)) {
+        for a in s.army_rows().values().filter(|a| permitted(&a.country)) {
             let f = map.entry(&a.country).or_default();
             for r in &a.regiments {
                 f.land[r.kind as usize] += 1;

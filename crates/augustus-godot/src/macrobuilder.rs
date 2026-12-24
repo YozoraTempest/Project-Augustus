@@ -179,7 +179,7 @@ pub(crate) fn catalog(
         });
     }
     let force = vdict! {
-        "land_used" => state.armies().values().filter(|a| a.country == tag).map(|a| a.regiments.len()).sum::<usize>() as i64,
+        "land_used" => state.army_rows().values().filter(|a| a.country == tag).map(|a| a.regiments.len()).sum::<usize>() as i64,
         "land_limit" => state.country_land_force_limit(tag).unwrap_or_default() as i64,
         "land_in_prod" => army_counts.iter().map(|v| v.1).sum::<i32>(),
         "naval_used" => state.fleets().values().filter(|a| a.country == tag).map(|a| a.ships.len()).sum::<usize>() as i64,
@@ -241,7 +241,7 @@ impl Query<'_> {
                 }
             } else if let Some(kind) = action {
                 let sight = state.player_visibility();
-                for target in state.countries().keys() {
+                for target in state.country_tags() {
                     if target == self.tag
                         || !state.is_playable_country(target)
                         || (!sight.is_empty()

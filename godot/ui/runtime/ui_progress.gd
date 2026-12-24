@@ -1,23 +1,26 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends RefCounted
 
-const FX := preload("res://ui/runtime/fx_shader.gd")
-
 
 static func attach(meter: TextureRect, cache: UiFontCache) -> TextureProgressBar:
 	if meter == null:
 		return null
 	var sprite := str(meter.get_meta("eu4_sprite"))
-	var strip := cache.backend.resolve_eu4_sprite(sprite)
+	var strip := cache.sprite_info(sprite)
 	var bar := TextureProgressBar.new()
 	bar.texture_under = cache.texture_from_path(str(strip.get("absolute_path_2", "")))
 	bar.texture_progress = cache.texture_from_path(str(strip.get("absolute_path_1", "")))
 	var texture := bar.texture_under if bar.texture_under != null else bar.texture_progress
 	var native: Vector2 = strip.get("size", texture.get_size() if texture != null else meter.size)
-	var declared: Vector2 = meter.get_meta("eu4_box", Vector2.ZERO)
+	var rotated := not is_zero_approx(meter.rotation)
+	var declared: Vector2 = meter.size if rotated else meter.get_meta("eu4_box", Vector2.ZERO)
 	meter.texture = null
 	meter.size = Vector2(declared.x if declared.x > 0.0 else native.x,
 		declared.y if declared.y > 0.0 else native.y)
+	if rotated:
+		# Clausewitz rotates the laid-out progress quad around its lower-left corner.
+		meter.pivot_offset = Vector2(0.0, meter.size.y)
+		meter.rotation = -meter.rotation
 	bar.nine_patch_stretch = true
 	bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	meter.add_child(bar)
@@ -32,9 +35,7 @@ static func resolve(cache: UiFontCache, sprite: String, fill: Texture2D, empty: 
 		return {"status": effect.status}
 	if effect.textured and (fill == null or empty == null):
 		return {"status": "missing_texture"}
-	var shader := FX.candidate(effect.shader, Shader.MODE_CANVAS_ITEM, "progress " + sprite,
-		{"eu4_progress": TYPE_FLOAT, "eu4_fill": FX.SAMPLER_2D, "eu4_empty": FX.SAMPLER_2D,
-		"eu4_first_color": TYPE_COLOR, "eu4_second_color": TYPE_COLOR})
+	var shader := cache.progress_shader(effect.shader, sprite)
 	if shader == null:
 		return {"status": "invalid", "vertical": effect.vertical}
 	var material := ShaderMaterial.new()

@@ -501,6 +501,7 @@ pub fn evaluate_policy_gate(trigger: &TriggerExpr, facts: &PolicyGateFacts) -> T
     match trigger {
         Always(value) => TriBool::from(*value),
         Not(inner) => !evaluate_policy_gate(inner, facts),
+        ScriptDescription(_, inner) | HiddenTrigger(inner) => evaluate_policy_gate(inner, facts),
         And(terms) => {
             let mut result = TriBool::True;
             for term in terms {

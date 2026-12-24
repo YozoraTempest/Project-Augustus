@@ -45,7 +45,7 @@ use crate::{
 use crate::combat::thousandths;
 use crate::events::{EventKind, EventSink, emit};
 
-use super::World;
+use super::{World, occupation::ArmiesByProvince};
 
 /// `GARRISON_SIZE`。
 const GARRISON_SIZE: u32 = 1_000;
@@ -713,30 +713,36 @@ impl World {
     }
 
     pub(crate) fn tick_sieges(&mut self, date: GameDate, mut sink: Option<&mut EventSink>) {
-        let provinces: Vec<u32> = self.active_provinces.iter().copied().collect();
-        for province in provinces {
-            self.tick_siege(province, date, sink.as_deref_mut());
-        }
+        self.tick_provinces_with_besiegers(
+            |province| province.siege.is_some(),
+            |world, province, armies| world.tick_siege(province, date, armies, sink.as_deref_mut()),
+        );
     }
 
-    fn tick_siege(&mut self, id: u32, date: GameDate, sink: Option<&mut EventSink>) {
+    fn tick_siege(
+        &mut self,
+        id: u32,
+        date: GameDate,
+        armies: &ArmiesByProvince,
+        sink: Option<&mut EventSink>,
+    ) -> bool {
         if self.province_fort_level(id) == 0 {
             self.clear_siege(id);
-            return;
+            return false;
         }
         if self.battle_in_province(id).is_some() {
-            return;
+            return false;
         }
         let Some(controller) = self.provinces[&id].controller.clone() else {
             self.clear_siege(id);
-            return;
+            return false;
         };
         let owner = self.provinces[&id].owner.clone().expect("core_text");
-        let men = self.hostile_stopped_men(id, &controller);
+        let men = self.count_besiegers(id, &controller, armies.at(self, id));
         self.track_rebel_besieger(id, &controller, men.contains_key(crate::REBEL_TAG));
         if men.is_empty() {
             self.clear_siege(id);
-            return;
+            return false;
         }
         let garrison = self.provinces[&id].garrison.unwrap_or(0);
         let required = self.siege_required_men(id).expect("core_text");
@@ -744,9 +750,9 @@ impl World {
         let leading = self.leading_side(&men, &groups, &owner, required);
         if garrison < SIEGE_GARRISON_SURRENDER {
             if let Some(side) = leading {
-                self.finish_siege(id, &side, date, sink);
+                return self.finish_siege(id, &side, date, sink);
             }
-            return;
+            return false;
         }
         let recorded = self.provinces[&id].siege.clone();
         let Some(side) = leading else {
@@ -757,7 +763,7 @@ impl World {
             if !keep {
                 self.clear_siege(id);
             }
-            return;
+            return false;
         };
         let continued = recorded
             .as_ref()
@@ -777,8 +783,14 @@ impl World {
         self.change_log.province(D::MILITARY, id, Some(&owner));
         let days = previous.days + 1;
         if days >= self.phase_days_for(id, side.lead, &controller) {
-            self.resolve_siege_phase(id, &side, previous.status, previous.breaches, date, sink);
-            return;
+            return self.resolve_siege_phase(
+                id,
+                &side,
+                previous.status,
+                previous.breaches,
+                date,
+                sink,
+            );
         }
         self.provinces.get_mut(&id).expect("core_text").siege = Some(SiegeProgress {
             besieger: side.lead.to_owned(),
@@ -788,10 +800,11 @@ impl World {
             last_roll: previous.last_roll,
             last_result: previous.last_result,
         });
+        false
     }
 
     fn siege_general_pips(&self, id: u32, controller: &str, members: &[&str]) -> i32 {
-        self.armies()
+        self.army_rows()
             .values()
             .filter(|army| {
                 members.contains(&army.country.as_str()) && self.can_besiege(army, id, controller)
@@ -803,7 +816,7 @@ impl World {
     }
 
     fn siege_artillery_strength(&self, id: u32, controller: &str, members: &[&str]) -> u64 {
-        self.armies()
+        self.army_rows()
             .values()
             .filter(|army| {
                 members.contains(&army.country.as_str()) && self.can_besiege(army, id, controller)
@@ -843,15 +856,14 @@ impl World {
         breaches: u32,
         date: GameDate,
         sink: Option<&mut EventSink>,
-    ) {
+    ) -> bool {
         let roll = self.military.siege_random.roll_to(SIEGE_DICE_SIDES);
         let controller = self.provinces[&id].controller.as_deref().unwrap();
         let leader = self.siege_general_pips(id, controller, side.members);
         let artillery = self.siege_artillery_strength(id, controller, side.members);
         let outcome = self.siege_phase_outcomes(id, status, breaches, leader, artillery)(roll);
         if outcome.surrender {
-            self.finish_siege(id, side, date, sink);
-            return;
+            return self.finish_siege(id, side, date, sink);
         }
         if outcome.disease {
             self.apply_siege_disease(id, side.members);
@@ -872,7 +884,7 @@ impl World {
         let next_status = next_status(status, outcome.status_bonus, self.province_fort_level(id));
         if self.besieging_men(id) == 0 {
             self.clear_siege(id);
-            return;
+            return false;
         }
         self.provinces.get_mut(&id).expect("core_text").siege = Some(SiegeProgress {
             besieger: side.lead.to_owned(),
@@ -882,6 +894,7 @@ impl World {
             last_roll: Some(u8::try_from(roll).unwrap_or(u8::MAX)),
             last_result: Some(outcome.result),
         });
+        false
     }
 
     fn apply_siege_disease(&mut self, province: u32, members: &[&str]) {
@@ -988,7 +1001,7 @@ impl World {
         side: &SiegeSide<'_>,
         date: GameDate,
         sink: Option<&mut EventSink>,
-    ) {
+    ) -> bool {
         let owner = self.provinces[&id].owner.clone().expect("core_text");
         let next = if side.includes_owner
             || (side.lead != crate::REBEL_TAG
@@ -1003,7 +1016,7 @@ impl World {
         if next != crate::REBEL_TAG
             && self.provinces[&id].controller.as_deref() == Some(next.as_str())
         {
-            return;
+            return false;
         }
         emit(sink, date, || EventKind::SiegeCompleted {
             province: id,
@@ -1011,6 +1024,7 @@ impl World {
             previous_controller: self.provinces[&id].controller.clone().unwrap(),
         });
         self.finish_control(id, &next, date);
+        next == crate::REBEL_TAG
     }
 
     fn clear_siege(&mut self, id: u32) {

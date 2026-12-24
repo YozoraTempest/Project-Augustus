@@ -4,7 +4,7 @@ use super::{Compiler, Field, Macros, ScriptDiagnostic, declarations};
 use crate::{Defines, content::ContentStack};
 use augustus_core::{
     OpinionModifier, OpinionModifierKind,
-    script::{TributaryConditions, TributaryRules, TriggerExpr},
+    script::{TributaryRules, TriggerExpr},
 };
 use jomini::text::Operator;
 use std::collections::BTreeMap;
@@ -14,19 +14,6 @@ fn gate(c: &mut Compiler<'_>, field: &Field) -> Option<TriggerExpr> {
         return None;
     }
     Some(c.conditions(field, &[], false))
-}
-
-fn action(c: &mut Compiler<'_>, root: &Field) -> Option<TributaryConditions> {
-    let [condition] = root.fields.as_slice() else {
-        return None;
-    };
-    if condition.key != "condition" || condition.non_object || condition.fields.len() != 2 {
-        return None;
-    }
-    Some(TributaryConditions {
-        potential: gate(c, condition.get("potential")?)?,
-        allow: gate(c, condition.get("allow")?)?,
-    })
 }
 
 fn opinion(root: &Field, kind: OpinionModifierKind) -> Option<OpinionModifier> {
@@ -92,11 +79,7 @@ pub(super) fn compile(
         overlord: Option<Field>,
     }
     let mut types = BTreeMap::<String, Subject>::new();
-    for dir in [
-        "common/subject_types",
-        "common/diplomatic_actions",
-        "common/opinion_modifiers",
-    ] {
+    for dir in ["common/subject_types", "common/opinion_modifiers"] {
         declarations(stack, dir, macros, diagnostics, |c, root| {
             match (dir, root.key.as_str()) {
                 ("common/subject_types", _) => {
@@ -122,12 +105,6 @@ pub(super) fn compile(
                         rules.overlord = definition.overlord.as_ref().and_then(|f| gate(c, f));
                     }
                     types.insert(root.key.clone(), definition);
-                }
-                ("common/diplomatic_actions", "tributary_state_action") => {
-                    rules.offer = action(c, root)
-                }
-                ("common/diplomatic_actions", "ask_for_tributary_state_action") => {
-                    rules.ask = action(c, root)
                 }
                 ("common/opinion_modifiers", "tributary_state_broke_free") => {
                     rules.broke_free = opinion(root, OpinionModifierKind::TributaryBrokeFree)

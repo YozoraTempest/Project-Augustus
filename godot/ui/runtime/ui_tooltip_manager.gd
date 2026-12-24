@@ -292,7 +292,7 @@ func _matches_live(change: Dictionary) -> bool:
 	return change.get("date_changed", false) or (int(change.get("domains", 0)) & _live_domains(_id)) != 0
 
 static func _live_domains(id: String) -> int:
-	if id.begins_with("finance."):
+	if id.begins_with("finance.") or id.begins_with("mission."):
 		return AugustusSession.DIRTY_ALL & ~AugustusSession.DIRTY_CLOCK
 	match id:
 		"country.manpower": return AugustusSession.DIRTY_MANPOWER | AugustusSession.DIRTY_MODIFIERS

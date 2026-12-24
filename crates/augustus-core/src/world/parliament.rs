@@ -54,7 +54,7 @@ impl World {
         if self
             .government_flag_with_humans(tag, "revolutionary", date, humans)
             .ok_or(Block::Unknown)?
-            || self.government_reform_layers(government).iter().any(|r| {
+            || self.any_government_reform_layer(government, |r| {
                 r.effective_states_general_mechanic() || rules.special_sources.contains_key(&r.id)
             })
         {

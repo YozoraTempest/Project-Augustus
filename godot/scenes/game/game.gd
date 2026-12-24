@@ -136,8 +136,9 @@ func _ready() -> void:
 	else:
 		map_view.show_map(backend, GameSession.renderer)
 		map_view.set_mode(MapMode.Type.PROVINCE)
-	map_view.enable_fleet_markers()
-	map_view.enable_map_markers()
+		map_view.enable_fleet_markers()
+		map_view.enable_map_markers()
+	map_view.prepare_model_pipelines()
 	if staged:
 		await get_tree().process_frame
 	var directory := str(backend.get_game_directory())
@@ -153,6 +154,7 @@ func _ready() -> void:
 		_diplomacy.capital_requested.connect(map_view.pan_to_province)
 		_diplomacy.shield_hover_changed.connect(map_view.set_diplomacy_hover)
 		_court.origin_requested.connect(map_view.pan_to_province)
+		_court.mission_center_requested.connect(map_view.center_on_province)
 		_court.highlight_provinces_changed.connect(map_view.set_area_highlight)
 		_court.diplomacy_visibility_changed.connect(map_view.set_diplomacy_map_active)
 		_court.minimum_size_changed.connect(_layout_hud)
@@ -169,8 +171,10 @@ func _ready() -> void:
 	var toggle_stability := Callable()
 	if _court.available and _court.has_page("stability"):
 		toggle_stability = _toggle_country_page.bind("stability")
-	_topbar_binder.setup(directory, _toggle_economy if _court.available else Callable(),
-		_toggle_court if _court.available else Callable(), toggle_diplomacy, toggle_stability)
+	var toggle_religion := Callable()
+	if _court.available and _court.has_page("religion"):
+		toggle_religion = _toggle_country_page.bind("religion")
+	var toggle_trade := _toggle_country_page.bind("trade")
 	if not _court.has_page("trade"):
 		var trade := preload("res://scenes/game/binders/eu4_trade_view.gd").new()
 		add_child(trade)
@@ -180,8 +184,12 @@ func _ready() -> void:
 		var open_trade := Button.new()
 		open_trade.text = GameSession.assets.localise_eu4("HEADER_TRADE")
 		$RightHud.add_child(open_trade)
-		open_trade.pressed.connect(func() -> void: trade.visible = not trade.visible)
+		toggle_trade = func() -> void: trade.visible = not trade.visible
+		open_trade.pressed.connect(toggle_trade)
 		trade.set_anchors_and_offsets_preset(Control.PRESET_CENTER_LEFT)
+	_topbar_binder.setup(directory, _toggle_economy if _court.available else Callable(),
+		_toggle_court if _court.available else Callable(), toggle_diplomacy, toggle_stability,
+		toggle_trade, toggle_religion)
 	if staged:
 		await get_tree().process_frame
 	province_view.setup(directory)
@@ -279,7 +287,7 @@ func _ready() -> void:
 		add_child(_multiplayer)
 		move_child(_multiplayer, menu_layer.get_index())
 		_multiplayer.setup(_open_save_dialog, _return_to_menu)
-	_music_player.setup(directory, true)
+	_music_player.setup(directory, true, 0, _speed_controls.view)
 	_mount_in_game_menu(directory)
 	_land_combat = LandCombat.new()
 	add_child(_land_combat)
@@ -306,11 +314,12 @@ func _ready() -> void:
 			_court.install_fallback_decisions(_topbar_binder.view.get_control("actions"))
 		fallback_bar.minimum_size_changed.connect(_layout_hud)
 	_layout_hud()
-	map_view.selection_changed.connect(_refresh_selection)
-	GameSession.world_committed.connect(_queue_world_refresh)
 	if staged:
+		map_view.enable_opening_overlays()
 		for part in hud:
 			part.modulate.a = 1.0
+	map_view.selection_changed.connect(_refresh_selection)
+	GameSession.world_committed.connect(_queue_world_refresh)
 	opening_hud_built = true
 	opening_hud_ready.emit()
 

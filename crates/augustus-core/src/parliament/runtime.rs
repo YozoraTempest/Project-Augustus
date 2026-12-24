@@ -547,6 +547,18 @@ impl World {
         humans: Option<&[&str]>,
         sink: Option<&mut EventSink>,
     ) {
+        self.reconcile_debate_with_status(tag, date, humans, None, sink);
+    }
+
+    /// 未改动世界时复用同一国家、日期和人类席位的资格结果。
+    pub(crate) fn reconcile_debate_with_status(
+        &mut self,
+        tag: &str,
+        date: GameDate,
+        humans: Option<&[&str]>,
+        checked_status: Option<ParliamentStatus>,
+        sink: Option<&mut EventSink>,
+    ) {
         let Some(row) = self.country(tag).map(|c| c.parliament()) else {
             return;
         };
@@ -563,25 +575,13 @@ impl World {
                 Idle
             }
             Offered { drawn_on, issues } if !national => {
-                let Ok(pool) = self.offered_parliament_pool(tag, date, humans, issues) else {
-                    return self.clear_debate(tag, Idle);
-                };
-                let remaining: Vec<_> = issues
-                    .iter()
-                    .filter(|id| pool.weights.contains_key(*id))
-                    .take(pool.limit)
-                    .cloned()
-                    .collect();
-                if remaining.len() == issues.len() {
-                    return;
-                }
-                if remaining.is_empty() {
-                    Idle
-                } else {
-                    Offered {
+                match self.reconcile_offered_issues(tag, date, humans, checked_status, issues) {
+                    Ok(None) => return,
+                    Ok(Some(remaining)) if !remaining.is_empty() => Offered {
                         drawn_on: *drawn_on,
                         issues: remaining,
-                    }
+                    },
+                    _ => Idle,
                 }
             }
             Debating { issue_id, .. } if !national => {

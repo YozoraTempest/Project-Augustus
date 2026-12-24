@@ -294,7 +294,8 @@ func _quote() -> Dictionary:
 		var data := GameSession.backend.get_country_diplomacy(_target)
 		return {"allowed": bool(data.get("can_" + _action, false)), "accepted": true,
 			"claim_targets": data.get("claim_targets", []), "has_coalition": data.get("has_coalition", false),
-			"error_code": data.get(_action + "_code", "")}
+			"error_code": data.get(_action + "_code", ""),
+			"script_requirements": data.get(_action + "_script_requirements", "")}
 	return GameSession.backend.get_diplomatic_quote(_command(), _target)
 
 
@@ -382,7 +383,8 @@ func _reason_text(quote: Dictionary) -> String:
 func _description(quote: Dictionary) -> String:
 	if _action in TRIBUTARY:
 		var text := str(quote.get("description", ""))
-		return text if not quote.has("reason") else text + "\n" + str(quote.reason)
+		var message := str(quote.get("script_requirements", quote.get("reason", "")))
+		return text if message.is_empty() else text + "\n" + message
 	var assets := GameSession.assets
 	var name := _loc(_target)
 	var key: String = DESCRIPTION[_command()]
@@ -400,7 +402,10 @@ func _description(quote: Dictionary) -> String:
 				break
 	if not quote.get("allowed", false):
 		var code := str(quote.get("error_code", ""))
-		if code == "diplomacy_no_diplomat":
+		var requirements := str(quote.get("script_requirements", ""))
+		if not requirements.is_empty():
+			desc += "\n\n" + requirements
+		elif code == "diplomacy_no_diplomat":
 			desc += "\n\n" + assets.colorize_text(_loc("NODIPLOMATS"), "negative")
 		elif _action == "fabricate_claim":
 			desc += "\n\n" + assets.colorize_text(_loc("FABRICATECLAIMDESC_NOPROV"), "negative")

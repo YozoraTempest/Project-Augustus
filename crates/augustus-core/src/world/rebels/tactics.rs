@@ -18,14 +18,18 @@ impl World {
             .get(self.rebels.army_factions.get(&id)?)
     }
     pub fn hostile_to_state(&self, id: u32, tag: &str) -> bool {
-        let Some(a) = self.armies().get(&id) else {
+        let Some(a) = self.army_rows().get(&id) else {
             return false;
         };
         self.rebel_army(id)
             .map_or_else(|| self.at_war(&a.country, tag), |f| f.hostile_to_state(tag))
     }
     pub fn armies_hostile(&self, left: u32, right: u32) -> bool {
-        let Some((a, b)) = self.armies().get(&left).zip(self.armies().get(&right)) else {
+        let Some((a, b)) = self
+            .army_rows()
+            .get(&left)
+            .zip(self.army_rows().get(&right))
+        else {
             return false;
         };
         match (a.country == REBEL_TAG, b.country == REBEL_TAG) {
@@ -37,7 +41,11 @@ impl World {
         }
     }
     pub fn same_battle_side(&self, left: u32, right: u32) -> bool {
-        let Some((a, b)) = self.armies().get(&left).zip(self.armies().get(&right)) else {
+        let Some((a, b)) = self
+            .army_rows()
+            .get(&left)
+            .zip(self.army_rows().get(&right))
+        else {
             return false;
         };
         match (a.country == REBEL_TAG, b.country == REBEL_TAG) {
@@ -54,7 +62,7 @@ impl World {
         };
         if controller == REBEL_TAG {
             let occupier = self.rebels.province_occupiers.get(&p);
-            return self.armies().get(&id).is_some_and(|a| {
+            return self.army_rows().get(&id).is_some_and(|a| {
                 if a.country == REBEL_TAG {
                     return self.rebels.army_factions.get(&id) != occupier;
                 }
@@ -66,11 +74,13 @@ impl World {
         self.hostile_to_state(id, controller)
     }
     pub(crate) fn military_tag(&self, id: u32) -> &str {
-        self.rebel_army(id)
-            .map_or_else(|| self.armies()[&id].country.as_str(), |f| &f.owner_country)
+        self.rebel_army(id).map_or_else(
+            || self.army_rows()[&id].country.as_str(),
+            |f| &f.owner_country,
+        )
     }
     pub fn army_military_stats(&self, id: u32) -> Option<&CountryMilitary> {
-        self.armies().get(&id)?;
+        self.army_rows().get(&id)?;
         self.country_military(self.military_tag(id))
     }
     fn revolt_morale(&self, f: &RebelFaction) -> u32 {
@@ -92,7 +102,7 @@ impl World {
         if let Some(f) = self.rebel_army(id) {
             return self.revolt_morale(f);
         }
-        self.armies().get(&id).map_or_else(
+        self.army_rows().get(&id).map_or_else(
             || self.military_rules.combat.morale_milli().unwrap(),
             |a| self.country_morale_milli(&a.country),
         )
@@ -172,10 +182,12 @@ impl World {
                 general,
             },
         );
-        self.rebels.army_factions.insert(aid, id);
+        let rebels = &mut *self.rebels;
+        rebels.army_factions.insert(aid, id);
+        let faction = rebels.factions.get_mut(&id).unwrap();
         self.change_log
-            .army(D::MILITARY | D::REBELS, aid, &f.owner_country);
-        self.rebels.factions.get_mut(&id).unwrap().progress = 0;
+            .army(D::MILITARY | D::REBELS, aid, &faction.owner_country);
+        faction.progress = 0;
         self.engage_province(p, date, aid, None, None);
     }
     pub(crate) fn forget_rebel_army(&mut self, a: &Army) {
@@ -195,19 +207,19 @@ impl World {
         if !self.rebel_rules.types[&f.kind].resilient {
             return None;
         }
-        self.land_neighbors(self.armies()[&id].province)?
+        self.land_neighbors(self.army_rows()[&id].province)?
             .keys()
             .copied()
             .find(|p| {
                 self.provinces[p].owner.as_ref() == Some(&f.owner_country)
                     && !self
-                        .armies()
+                        .army_rows()
                         .values()
                         .any(|a| a.province == *p && self.armies_hostile(id, a.id()))
             })
     }
     fn rebel_step(&self, aid: u32, id: u32) -> Option<u32> {
-        let army = &self.armies()[&aid];
+        let army = &self.army_rows()[&aid];
         let start = army.province;
         if self.rebels.factions[&id].kind == NATIVE_RAID_KIND {
             return None;

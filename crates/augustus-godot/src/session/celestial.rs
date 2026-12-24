@@ -8,6 +8,7 @@ use augustus_core::{
     CelestialBlock, CelestialClause, CelestialDeclaration, CelestialModifier, CelestialReformQuote,
     CelestialScope, CelestialSource, ModifierSource,
     query::{CelestialIncome, CelestialSeatView, CelestialView, QueryRequest, QueryResponse},
+    script::{Evaluator, ScopeContext, TriBool},
 };
 use tooltip::{english, eu4_text, label};
 
@@ -307,39 +308,76 @@ pub(super) fn overview(session: &AugustusSession, details: bool) -> Option<VarDi
         result["title"] = json!(label(w, "CELESTIAL_CELESTIAL"));
         result["mandate"] = json!(format!("{mandate:.2}"));
         if details {
-            result["emperor"] = json!(
-                eu4_text(
-                    w,
-                    "CELESTIAL_EMPEROR",
-                    &[("EMPERORNAME", &w.display_name(holder))]
-                )
-                .unwrap_or_else(|| w.display_name(holder))
-            );
+            let state = w.state();
+            // 单机用完整朝廷名单；联机继续使用服务器裁剪后的关系和收入。
+            let local = session.room.is_none();
+            let monarch = state
+                .country(holder)
+                .and_then(|country| country.monarch.as_ref())
+                .map(|monarch| match monarch.dynasty.as_deref() {
+                    Some(dynasty) if !dynasty.is_empty() => format!("{} {dynasty}", monarch.name),
+                    _ => monarch.name.clone(),
+                })
+                .unwrap_or_else(|| w.display_name(holder));
+            result["emperor"] = json!(english(w, "CELESTIAL_EMPEROR").map_or_else(
+                || monarch.clone(),
+                |text| tooltip::fill_eu4(
+                    &text.replace("$EMPERORNAME|Y$", &format!("§Y{monarch}§!")),
+                    &[("EMPERORNAME", &monarch)],
+                ),
+            ));
+            let shields: Vec<_> = if local {
+                state.direct_tributaries(holder).collect()
+            } else {
+                tributaries.iter().map(String::as_str).collect()
+            };
             result["tributes"] = json!(
                 eu4_text(
                     w,
                     "CELESTIAL_TRIBUTARIES",
-                    &[("NUM", &tributaries.len().to_string())]
+                    &[("NUM", &shields.len().to_string())]
                 )
                 .unwrap_or_default()
             );
             result["shields"] = Value::Array(
-                tributaries
-                    .iter()
+                shields
+                    .into_iter()
                     .map(|tag| json!({"id":tag,"name":w.display_name(tag)}))
                     .collect(),
             );
-            if let Some(month) = view
+            let private_month = view
                 .private
                 .as_ref()
-                .and_then(|p| p.mandate_income.as_ref())
-            {
+                .and_then(|p| p.mandate_income.as_ref());
+            if let Some(month) = private_month {
                 result["mandate_tip"] = json!(income(w, month));
-                if let Some(next) = &month.next {
-                    result["growth"] = json!(format!("{:+.3}", next.credited));
-                }
             }
-            let rules = &w.state().script_catalog().celestial_rules;
+            let projected = private_month
+                .and_then(|month| month.next.as_ref())
+                .map(|next| next.credited)
+                .or_else(|| {
+                    local
+                        .then(|| state.next_mandate_month())
+                        .flatten()
+                        .map(|next| next.credited)
+                });
+            if let Some(value) = projected {
+                let text = format!("{value:+.2}");
+                result["growth"] = json!(if value > Money::ZERO {
+                    format!("§G{text}§!")
+                } else if value < Money::ZERO {
+                    format!("§R{text}§!")
+                } else {
+                    text
+                });
+            }
+            if local
+                && view.focus != *holder
+                && let Some(balance) = state.meritocracy(holder)
+            {
+                result["meritocracy"] = json!(format!("{balance:.0}"));
+            }
+            let rules = &state.script_catalog().celestial_rules;
             let disabled = label(w, "AUG_CELESTIAL_DISABLED");
             result["reforms"] = Value::Array(
                 rules
@@ -349,7 +387,23 @@ pub(super) fn overview(session: &AugustusSession, details: bool) -> Option<VarDi
                     .collect(),
             );
             let mut rows = Vec::new();
+            let humans = [view.focus.as_str()];
+            let holder_eval = (local && view.focus != *holder)
+                .then(|| Evaluator::new(state, view.as_of, Some(&humans)));
+            let holder_scope = ScopeContext::country(holder);
             for d in &rules.decrees {
+                let active = decree.as_ref().filter(|a| a.decree_id == d.id);
+                if active.is_none()
+                    && holder_eval.as_ref().is_some_and(|eval| {
+                        d.clauses.iter().any(|clause| {
+                            matches!(clause,
+                            CelestialClause::Potential(expr)
+                                if eval.eval_tri(&holder_scope, expr) == TriBool::False)
+                        })
+                    })
+                {
+                    continue;
+                }
                 if view.focus == *holder
                     && view
                         .private
@@ -366,7 +420,7 @@ pub(super) fn overview(session: &AugustusSession, details: bool) -> Option<VarDi
                         .or_else(|| eu4_text(w, "AUG_CELESTIAL_EXPIRY", &args))
                         .unwrap_or_default()
                 };
-                if let Some(active) = decree.as_ref().filter(|a| a.decree_id == d.id) {
+                if let Some(active) = active {
                     row["active"] = json!(true);
                     row["tip"] = json!(expiry(active.expires_on));
                 } else if let Some(quote) = view.private.as_ref().and_then(|p| p.decrees.get(&d.id))

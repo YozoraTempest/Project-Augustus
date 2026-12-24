@@ -30,6 +30,10 @@ pub struct BankruptcyState {
 pub struct EconomyRules {
     pub goods_produced_per_dev: Money,
     pub base_merchants: u32,
+    pub caravan_power_max: Money,
+    pub embargo_mercantilism_efficiency: Money,
+    pub home_merchant_income_bonus: Money,
+    pub merchant_power: Money,
     pub default_trade_good_price: Money,
     pub fort_maintenance_per_level: Money,
     pub mothballed_fort_ratio_permille: u32,
@@ -62,6 +66,10 @@ impl Default for EconomyRules {
         Self {
             goods_produced_per_dev: Money::new(20, 2),
             base_merchants: 2,
+            caravan_power_max: Money::ZERO,
+            embargo_mercantilism_efficiency: Money::ZERO,
+            home_merchant_income_bonus: Money::ZERO,
+            merchant_power: Money::ZERO,
             default_trade_good_price: Money::from(2),
             fort_maintenance_per_level: Money::new(5, 1),
             mothballed_fort_ratio_permille: 500,

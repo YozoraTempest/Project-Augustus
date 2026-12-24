@@ -122,7 +122,7 @@ fn faction(opening: &OpeningWorld, id: u32, f: &RebelFaction, date: GameDate) ->
         .army_factions
         .iter()
         .filter(|&(_, n)| *n == id)
-        .filter_map(|(army, _)| world.armies().get(army));
+        .filter_map(|(army, _)| world.army_rows().get(army));
     let has_leader = armies.clone().any(|army| army.general_id().is_some());
     let men: u64 = armies.map(|army| army.strength()).sum();
     let size = |scale| world.rebel_regiments(id, scale).unwrap_or_default() * REGIMENT_STRENGTH;

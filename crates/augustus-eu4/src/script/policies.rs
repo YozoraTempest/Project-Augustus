@@ -1283,7 +1283,7 @@ fn walk_gate(
                 );
             }
         }
-        Not(inner) => walk_gate(
+        Not(inner) | ScriptDescription(_, inner) | HiddenTrigger(inner) => walk_gate(
             inner,
             gate,
             id,

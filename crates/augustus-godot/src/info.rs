@@ -330,7 +330,7 @@ fn siege_panel(
     let state = world.state();
     let defender = state.province(id)?.controller.as_deref()?;
     let armies: Vec<_> = state
-        .armies()
+        .army_rows()
         .values()
         .filter(|army| army.province == id)
         .collect();
@@ -1019,7 +1019,7 @@ fn country_armies(world: &OpeningWorld, tag: &str, player: Option<&str>) -> Arra
     let mut armies = Array::new();
     for army in world
         .state()
-        .armies()
+        .army_rows()
         .values()
         .filter(|army| army.country == tag)
     {

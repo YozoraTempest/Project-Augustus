@@ -3,6 +3,7 @@ extends RefCounted
 
 const STEP := 6.0
 const HEIGHT := 0.30
+const SEA_LEVEL := 93.7
 var dimensions: Vector2
 var cells: Vector2i
 var heights := PackedFloat32Array()
@@ -27,7 +28,7 @@ func build(image: Image, map_size: Vector2) -> void:
 			var f := p - p.floor()
 			var h := _sample(a).lerp(_sample(a + Vector2i.RIGHT), f.x).lerp(
 				_sample(a + Vector2i.DOWN).lerp(_sample(a + Vector2i.ONE), f.x), f.y)
-			heights[y * (cells.x + 1) + x] = maxf(h.x - 93.7, 0.0) * HEIGHT
+			heights[y * (cells.x + 1) + x] = maxf(h.x - SEA_LEVEL, 0.0) * HEIGHT
 
 
 func _sample(p: Vector2i) -> Vector2:
@@ -39,13 +40,26 @@ func is_water(p: Vector2) -> bool:
 	return _sample(Vector2i(p)).y > 127.0
 
 
-func altitude(p: Vector2) -> float:
+## 返回点所在海面或湖面的高度；干地（含水域编号内高于水面的像素）返回 -1。
+func water_level_at(p: Vector2i) -> float:
+	if p.x < 0 or p.x >= _width or p.y < 0 or p.y >= _height:
+		return -1.0
+	var i := 4 * (p.y * _width + p.x)
+	var ground := int(_data[i])
+	var level := int(_data[i + 3])
+	# 高度图的 R 是地表，A 是含水面的高度；海平面以整数 94 写入 A。
+	if _data[i + 1] == 0 or ground > level or (ground == level and level != ceili(SEA_LEVEL)):
+		return -1.0
+	return maxf(level - SEA_LEVEL, 0.0) * HEIGHT
+
+
+func altitude(p: Vector2, base_surface := false) -> float:
 	var grid := (p * Vector2(cells) / dimensions).clamp(Vector2.ZERO, Vector2(cells))
 	var a := Vector2i(grid.floor()).min(cells - Vector2i.ONE)
 	var f := grid - Vector2(a)
 	var stride := cells.x + 1
 	var i := a.y * stride + a.x
-	var surface := heights if fog_heights.is_empty() else fog_heights
+	var surface := heights if base_surface or fog_heights.is_empty() else fog_heights
 	var h00 := surface[i]
 	var h11 := surface[i + stride + 1]
 	if f.x + f.y <= 1.0:

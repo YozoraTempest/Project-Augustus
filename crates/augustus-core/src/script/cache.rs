@@ -4,30 +4,84 @@ use crate::{MissionCatalog, Money, World, trade::TradeNodePower};
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
+    sync::OnceLock,
 };
+
+/// Expensive projections shared by workers borrowing the same immutable world.
+#[derive(Default)]
+pub(super) struct ScriptProjections {
+    sight_sources: OnceLock<BTreeMap<String, Vec<u32>>>,
+    pulse_income: OnceLock<Vec<OnceLock<Money>>>,
+}
 
 /// Reuses income estimates between balance changes.
 ///
 /// 所有缓存项都带 `WorldChangeLog::revision` 戳；任何资源、宗教、焦点、政府、
 /// 君主、属国或动态国家写入都会推进修订号，下一次读取立即丢弃旧估值。
 #[derive(Default)]
-pub(super) struct IncomeCache {
+pub(super) struct IncomeCache<'a> {
     per_country: bool,
+    ledger: Option<&'a crate::world::TradeLedger>,
+    pulse: Option<&'a ScriptProjections>,
     trade: RefCell<Option<(u64, BTreeMap<String, Money>)>>,
     income: RefCell<(u64, BTreeMap<String, Money>)>,
 }
 
-impl IncomeCache {
+impl<'a> IncomeCache<'a> {
     /// A short read usually queries one country. Skip collecting every country's
     /// trade breakdown while still caching each distinct scope by tag.
     pub(super) fn per_country() -> Self {
+        Self::with_ledger(None)
+    }
+
+    pub(super) fn with_ledger(ledger: Option<&'a crate::world::TradeLedger>) -> Self {
         Self {
             per_country: true,
+            ledger,
             ..Self::default()
         }
     }
 
+    /// 同一轮事件可能分别询问同一国家。成功提交事件后，整批只读估值随投影替换。
+    pub(super) fn for_pulses(
+        ledger: &'a crate::world::TradeLedger,
+        pulse: &'a ScriptProjections,
+    ) -> Self {
+        Self {
+            pulse: Some(pulse),
+            ..Self::with_ledger(Some(ledger))
+        }
+    }
+
+    /// 事务起点与初筛读取同一版世界。只移交已算好的收入，后续写入不再接触批次账本。
+    pub(super) fn into_transaction(self) -> IncomeCache<'static> {
+        IncomeCache {
+            income: self.income,
+            ..IncomeCache::per_country()
+        }
+    }
+
+    /// Drop mutable-world estimates without changing the income query strategy.
+    pub(super) fn clear(&mut self) {
+        *self = Self {
+            per_country: self.per_country,
+            ..Self::default()
+        };
+    }
+
     pub(super) fn monthly(&self, world: &World, tag: &str) -> Option<Money> {
+        if let (Some(pulse), Some(ledger)) = (self.pulse, self.ledger) {
+            let i = world.country_offset(tag)?;
+            let rows = pulse
+                .pulse_income
+                .get_or_init(|| world.country_tags().map(|_| OnceLock::new()).collect());
+            return Some(*rows[i].get_or_init(|| {
+                world
+                    .estimated_monthly_budget::<false>(tag, || ledger.income(world, tag))
+                    .expect("indexed country")
+                    .total_income()
+            }));
+        }
         let revision = world.change_log.revision;
         {
             let mut income = self.income.borrow_mut();
@@ -38,19 +92,26 @@ impl IncomeCache {
                 return Some(value);
             }
         }
-        let budget = if self.per_country {
-            world.country_monthly_budget(tag)?
+        let value = if let Some(ledger) = self.ledger {
+            world
+                .estimated_monthly_budget::<false>(tag, || ledger.income(world, tag))?
+                .total_income()
+        } else if self.per_country {
+            world.projected_monthly_income(tag)?
         } else {
             let mut trade = self.trade.borrow_mut();
             if trade.as_ref().is_none_or(|(stamp, _)| *stamp != revision) {
-                *trade = Some((revision, world.trade_projection().income));
+                *trade = Some((revision, world.trade_incomes()));
             }
             drop(trade);
             let trade = self.trade.borrow();
             let map = &trade.as_ref().expect("trade cache initialized").1;
-            world.monthly_budget_with_trade(tag, || map.get(tag).copied().unwrap_or_default())?
+            world
+                .estimated_monthly_budget::<false>(tag, || {
+                    map.get(tag).copied().unwrap_or_default()
+                })?
+                .total_income()
         };
-        let value = budget.total_income();
         let mut income = self.income.borrow_mut();
         if income.0 != revision {
             *income = (revision, BTreeMap::new());
@@ -62,7 +123,8 @@ impl IncomeCache {
 
 /// Reuses read-only projections between committed script transactions.
 #[derive(Default)]
-pub(super) struct EvaluationCache {
+pub(super) struct EvaluationCache<'a> {
+    projections: Option<&'a ScriptProjections>,
     revision: Cell<u64>,
     sight_sources: RefCell<Option<BTreeMap<String, Vec<u32>>>>,
     discovery: RefCell<BTreeMap<String, Vec<u8>>>,
@@ -130,7 +192,14 @@ impl MissionQuery {
     }
 }
 
-impl EvaluationCache {
+impl<'a> EvaluationCache<'a> {
+    pub(super) fn with_projections(projections: &'a ScriptProjections) -> Self {
+        Self {
+            projections: Some(projections),
+            ..Self::default()
+        }
+    }
+
     /// 世界修订号变化时整体失效；动态宗教、资源、资格与政府门不作为跨写入常量复用。
     fn sync(&self, world: &World) -> u64 {
         let revision = world.change_log.revision;
@@ -150,7 +219,12 @@ impl EvaluationCache {
         if let Some(levels) = self.discovery.borrow().get(tag) {
             return levels.get(province as usize).map(|&level| level > 0);
         }
-        let levels = {
+        let levels = if let Some(projections) = self.projections {
+            let sources = projections
+                .sight_sources
+                .get_or_init(|| world.sight_sources_by_country());
+            world.indexed_visibility(tag, sources)
+        } else {
             let mut sources = self.sight_sources.borrow_mut();
             if sources.is_none() {
                 *sources = Some(world.sight_sources_by_country());
@@ -336,6 +410,89 @@ mod tests {
                     },
                 )]),
             })
+    }
+
+    #[test]
+    fn earlier_ai_decision_changes_later_eligibility_in_country_order() {
+        use crate::script::{DecisionDef, WeightSpec};
+        let decision = |id: &str, tag: &str, gate, flag: &str| DecisionDef {
+            id: id.into(),
+            title_key: String::new(),
+            desc_key: String::new(),
+            major: false,
+            potential: TriggerExpr::And(vec![TriggerExpr::Tag(tag.into()), gate]),
+            allow: TriggerExpr::Always(true),
+            effect: vec![EffectStmt::SetGlobalFlag(flag.into())],
+            ai_will_do: WeightSpec::default(),
+        };
+        let owned = |tag: &str| {
+            let mut province = Province::new(ProvinceKind::Land);
+            province.owner = Some(tag.into());
+            province.controller = Some(tag.into());
+            province.development.tax = Some(1);
+            province.development.production = Some(1);
+            province.development.manpower = Some(1);
+            province
+        };
+        let mut world = World::new(
+            [Country::new("AAA"), Country::new("BBB")],
+            [(1, owned("AAA")), (2, owned("BBB"))].into(),
+            [1, 2],
+            [],
+            rules(),
+            [],
+        )
+        .unwrap()
+        .with_script_catalog(ScriptCatalog {
+            decisions: [
+                decision("a_first", "AAA", TriggerExpr::Always(true), "first"),
+                decision(
+                    "b_second",
+                    "AAA",
+                    TriggerExpr::HasGlobalFlag("first".into()),
+                    "second",
+                ),
+                decision(
+                    "a_stale",
+                    "BBB",
+                    TriggerExpr::Not(Box::new(TriggerExpr::HasGlobalFlag("first".into()))),
+                    "stale",
+                ),
+                decision(
+                    "b_third",
+                    "BBB",
+                    TriggerExpr::HasGlobalFlag("second".into()),
+                    "third",
+                ),
+            ]
+            .into_iter()
+            .map(|d| (d.id.clone(), d))
+            .collect(),
+            ..Default::default()
+        });
+        let date = GameDate::new(1450, 2, 1).unwrap();
+        let mut events = crate::EventSink::for_commit();
+        world.settle_scripts(
+            date,
+            &["AAA".into(), "BBB".into()],
+            Some(&["FRA"]),
+            Some(&mut events),
+        );
+        let decisions = events
+            .drain()
+            .filter_map(|event| match event.kind {
+                crate::EventKind::DecisionEnacted {
+                    country,
+                    decision_id,
+                } => Some((country, decision_id)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            decisions,
+            [("AAA", "a_first"), ("AAA", "b_second"), ("BBB", "b_third")]
+                .map(|(tag, id)| (tag.to_owned(), id.to_owned()))
+        );
     }
 
     #[test]

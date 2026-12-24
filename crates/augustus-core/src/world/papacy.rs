@@ -165,15 +165,17 @@ impl World {
                     Money::new(i64::from(s.land_share_milli), 5)
                         .max(r.papal_tithe_minimum_division_of_land)
                 });
-            self.papacy.curia_treasury += tax.max(Money::ZERO)
+            let tithe = tax.max(Money::ZERO)
                 * clergy
                 * Money::new(i64::from(r.papal_tithe_permille), 3)
                 * Money::new(self.country_factor(&t, K::CuriaTreasuryContribution), 3);
-            let s = self.papacy.countries.entry(t.clone()).or_default();
+            let papacy = &mut *self.papacy;
+            papacy.curia_treasury += tithe;
+            let s = papacy.countries.entry(t.clone()).or_default();
             if t == r.papal_tag {
                 if date.month() == 1 {
                     let weight = r.yearly_pope_invest_per_cardinal_milli.max(0) as usize
-                        * self.papacy.cardinal_provinces.len();
+                        * papacy.cardinal_provinces.len();
                     s.invested_influence =
                         s.invested_influence.saturating_add((weight / 1000) as u32);
                 }
@@ -566,7 +568,7 @@ impl World {
         if r.papal_tag.is_empty() {
             return;
         }
-        let keys = self.papal_keys.get_or_init(|| {
+        let keys = self.modifier_keys.papal.get_or_init(|| {
             [
                 &r.curia_controller_modifiers,
                 &r.excommunicated_modifiers,

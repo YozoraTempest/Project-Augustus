@@ -59,7 +59,8 @@ impl SeatPlan {
 use crate::{
     AbsolutismAction, DirtyDomains as D, EventKind, EventSink, GameDate, ModifierKey as K,
     ParliamentActionBlock as ActionBlock, ParliamentBlock as Block, ParliamentPhase,
-    SeatChangeReason as Reason, SeatExpectation, SeatGrantPhase, World, events::emit,
+    ParliamentStatus, SeatChangeReason as Reason, SeatExpectation, SeatGrantPhase, World,
+    events::emit,
 };
 
 impl crate::ParliamentState {
@@ -291,6 +292,17 @@ impl World {
         tag: &str,
         date: GameDate,
         humans: Option<&[&str]>,
+        sink: Option<&mut EventSink>,
+    ) {
+        self.reconcile_parliament_seats(tag, date, humans, None, sink);
+    }
+
+    fn reconcile_parliament_seats(
+        &mut self,
+        tag: &str,
+        date: GameDate,
+        humans: Option<&[&str]>,
+        checked_status: Option<ParliamentStatus>,
         mut sink: Option<&mut EventSink>,
     ) {
         let Some(row) = self
@@ -300,7 +312,8 @@ impl World {
         else {
             return;
         };
-        let status = self.ordinary_parliament_status(tag, date, humans);
+        let status =
+            checked_status.unwrap_or_else(|| self.ordinary_parliament_status(tag, date, humans));
         let lost: Vec<_> = row
             .seats
             .iter()
@@ -308,7 +321,9 @@ impl World {
             .filter(|&id| status.is_err() || self.validate_parliament_seat(tag, id, date).is_err())
             .collect();
         if lost.is_empty() {
-            self.reconcile_debate(tag, date, humans, sink);
+            if row.phase != ParliamentPhase::Idle {
+                self.reconcile_debate_with_status(tag, date, humans, Some(status), sink);
+            }
             return;
         }
         if lost.len() == row.seats.len() {
@@ -352,15 +367,17 @@ impl World {
         mut sink: Option<&mut EventSink>,
     ) -> Result<(), ActionBlock> {
         let tags: Vec<_> = self
-            .country_entries()
-            .filter(|(_, c)| !c.parliament().seats.is_empty())
-            .map(|(tag, _)| tag.clone())
+            .countries
+            .values()
+            .filter(|country| !country.parliament().seats.is_empty())
+            .map(|country| country.tag().to_owned())
             .collect();
         for tag in tags {
-            if self.ordinary_parliament_status(&tag, date, humans) == Err(Block::Unknown) {
+            let status = self.ordinary_parliament_status(&tag, date, humans);
+            if status == Err(Block::Unknown) {
                 return Err(Block::Unknown.into());
             }
-            self.reconcile_parliament(&tag, date, humans, sink.as_deref_mut());
+            self.reconcile_parliament_seats(&tag, date, humans, Some(status), sink.as_deref_mut());
         }
         Ok(())
     }

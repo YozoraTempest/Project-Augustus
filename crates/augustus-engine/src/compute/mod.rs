@@ -56,6 +56,9 @@ pub fn map_batch<T: Sync, U: Send>(
     if workers < 2 || items.len() < parallel_at {
         return items.iter().map(calculate).collect();
     }
+    if workers == items.len() {
+        return shared_pool().install(|| items.par_iter().map(calculate).collect());
+    }
     // 每段内部串行；段数限定实际并发，池大小不随批次变化。
     shared_pool().install(|| {
         (0..workers)
@@ -85,10 +88,13 @@ pub fn per_owner<T: Sync, U: Send>(
     if workers < 2 {
         return items.iter().map(calculate).collect();
     }
+    if workers == items.len() {
+        return shared_pool().install(|| items.par_iter().map(calculate).collect());
+    }
     fixed_blocks(
         shared_pool(),
         items,
-        cost_blocks(items, workers, &cost),
+        blocks_from_prefix(&cost_prefix(items, &cost), workers),
         &calculate,
     )
 }
@@ -123,13 +129,6 @@ pub fn propose_then_resolve<T: Sync, P: Send, U>(
 /// 在调用线程按 `items` 的迭代顺序提交；每次提交可以读取上一项修改后的状态。
 pub fn ordered<T>(items: impl IntoIterator<Item = T>, apply: impl FnMut(T)) {
     items.into_iter().for_each(apply);
-}
-
-fn cost_blocks<T>(items: &[T], count: usize, cost: &impl Fn(&T) -> usize) -> Vec<Range<usize>> {
-    if count == items.len() {
-        return (0..count).map(|index| index..index + 1).collect();
-    }
-    blocks_from_prefix(&cost_prefix(items, cost), count)
 }
 
 fn cost_prefix<T>(items: &[T], cost: &impl Fn(&T) -> usize) -> Vec<u128> {

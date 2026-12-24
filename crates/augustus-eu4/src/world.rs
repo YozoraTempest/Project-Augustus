@@ -2,6 +2,7 @@
 
 //! 将 EU4 的国家定义、地理分类和省份历史组合为固定日期的开局。
 
+pub mod army_counters;
 mod buildings;
 mod celestial_history;
 mod colonial_goods;
@@ -570,14 +571,7 @@ impl OpeningWorld {
             });
             let monuments = scope.spawn(|| great_projects::load(&content, at));
             let people = scope.spawn(|| (religions::load(stack), history::load_advisors(&content)));
-            let histories = history::apply_countries(
-                &content,
-                at,
-                &mut countries.states,
-                &dlcs,
-                &catalog.government_rules,
-                &catalog.modifiers,
-            );
+            let histories = history::apply_countries(&content, at, &mut countries.states, &dlcs);
             let (definitions, rules) = buildings.join().expect("buildings worker")?;
             let (religions, advisors) = people.join().expect("religion and advisor worker");
             Ok::<_, Error>((
@@ -590,6 +584,19 @@ impl OpeningWorld {
             ))
         })?;
         let mut country_history = country_history;
+        let catalog_only = history::link_initial_modifiers(
+            stack,
+            &macros,
+            &country_history.initial_modifiers,
+            &mut catalog,
+            &mut script_diagnostics,
+        );
+        if !catalog_only.is_empty() {
+            country_history.initial_modifiers.retain(|_, entries| {
+                entries.retain(|entry| !catalog_only.contains(&entry.id));
+                !entries.is_empty()
+            });
+        }
         let mut provinces = geography.provinces.clone();
         let government_history = history::apply_governments(
             &mut countries.states,
@@ -841,14 +848,11 @@ impl OpeningWorld {
         )?;
         state = state
             .with_script_catalog(catalog)
-            .with_initial_country_modifiers(initial_country_modifiers)
+            .with_history_country_modifiers(initial_country_modifiers)
             .with_history_requires_seat(history_requires_seat)
             .with_initial_country_flags(country_history.flags)
             .with_opening_states()
             .with_celestial_opening(opening_date);
-        // 交战状态决定各国开局陆军比例。
-        state.spawn_starting_armies();
-
         let mut hre_rules =
             crate::script::hre::compile(stack, defines, &macros, &mut script_diagnostics)?;
         let mut papacy_rules =
@@ -953,6 +957,12 @@ impl OpeningWorld {
                     message: format!("seat_in_parliament {id}: {reason}"),
                 });
         }
+        military::seed_opening_forces(
+            &mut opening.state,
+            &content,
+            opening.geography.defines.as_ref(),
+        )?;
+        trade::seed_opening(&mut opening.state, &landed);
         Ok(opening)
     }
 
@@ -1232,12 +1242,16 @@ impl OpeningWorld {
             .into_iter()
             .flat_map(|history| &history.modifiers)
             .chain(catalog.geography.climates.get(&id))
-            .map(|key| {
-                (
-                    key.as_str(),
-                    catalog.modifier_pictures.get(key).map(String::as_str),
-                )
-            })
+            .map(|key| (key.as_str(), self.province_modifier_picture(key)))
+    }
+
+    /// 返回省份修正 `id` 在当前内容中声明的图标基名；未声明 picture 时返回 None。
+    pub fn province_modifier_picture(&self, id: &str) -> Option<&str> {
+        self.geography
+            .province_view
+            .modifier_pictures
+            .get(id)
+            .map(String::as_str)
     }
 
     pub fn religion_icon(&self, religion: &str) -> Option<u32> {

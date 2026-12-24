@@ -5,8 +5,38 @@ use crate::{
     ModifierAccumulator, ModifierEntry, ModifierKey, ModifierScope, ModifierSource, ModifierValue,
     Money, World,
     events::emit,
-    script::{Evaluator, ScopeContext},
+    script::{Evaluator, ScopeContext, TriggerExpr},
 };
+
+fn reads_discovery(expr: &TriggerExpr) -> bool {
+    use TriggerExpr::*;
+    match expr {
+        HasDiscovered(_) => true,
+        And(terms) | Or(terms) | CalcTrueIf { terms, .. } => terms.iter().any(reads_discovery),
+        TriggerIf { limit, body } => reads_discovery(limit) || reads_discovery(body),
+        Not(body)
+        | ScriptDescription(_, body)
+        | HiddenTrigger(body)
+        | Scope(_, body)
+        | GeoScope { body, .. }
+        | CountOwned { body, .. }
+        | NumOfOwnedProvincesWith { body, .. }
+        | InstitutionOrigin(_, body)
+        | AnyElector(body)
+        | AllStateProvince(body)
+        | AllSubjectCountry(body)
+        | AnyOwnedProvince(body)
+        | AllOwnedProvince(body)
+        | AnyCountry(body)
+        | AllCountry(body)
+        | AnyNeighborCountry(body)
+        | AllNeighborCountry(body)
+        | AnyNeighborProvince(body)
+        | AnySubjectCountry(body)
+        | AnyFriendlyCoastBorderProvince(body) => reads_discovery(body),
+        _ => false,
+    }
+}
 
 impl World {
     pub(super) fn starting_age_index(&self, date: GameDate) -> Option<usize> {
@@ -116,36 +146,57 @@ impl World {
             });
         }
         let land = self.owned_land.clone();
-        for tag in land.keys() {
-            let eval = Evaluator::new(self, date, humans);
-            let scope = ScopeContext::country(tag);
-            let objectives: std::collections::BTreeSet<_> = age
-                .objectives
-                .iter()
-                .filter(|o| {
-                    eval.eval_bool(&scope, &o.allow) && eval.eval_bool(&scope, &o.condition)
-                })
-                .map(|o| o.id.clone())
-                .collect();
-            // The first income belongs to the first full month in the new age.
-            let gain = if changed {
-                0
-            } else {
-                let amount = Money::from(rules.base_monthly_splendor)
-                    + Money::from(rules.objective_monthly_splendor)
-                        * Money::from(objectives.len() as u64)
-                    + self.country_flat(tag, ModifierKey::MonthlySplendor);
-                u32::try_from(amount.floor().max(Money::ZERO)).unwrap_or(u32::MAX)
-            };
-            if gain == 0 && objectives.is_empty() && !self.ages.countries.contains_key(tag) {
-                continue;
-            }
-            let state = self.ages.countries.entry(tag.clone()).or_default();
-            let splendor = state.splendor.saturating_add(gain);
-            if state.completed_objectives != objectives || state.splendor != splendor {
-                state.completed_objectives = objectives;
-                state.splendor = splendor;
-                self.change_log.country(D::AGES, tag);
+        let tags: Vec<_> = land.keys().collect();
+        let sources = age
+            .objectives
+            .iter()
+            .any(|o| reads_discovery(&o.allow) || reads_discovery(&o.condition))
+            .then(|| self.sight_sources_by_country());
+
+        // 目标和修正可读取前一个国家刚更新的辉煌值；只有视野投影独立于这些写入。
+        // Limit temporary level maps to 8 MiB per pass on large modded maps.
+        let width = self.active_provinces.last().copied().unwrap_or(0) as usize + 1;
+        for batch in tags.chunks((8 * 1024 * 1024 / width).max(1)) {
+            let mut visibility = sources
+                .as_ref()
+                .map(|index| self.batch_visibility(batch, index))
+                .into_iter()
+                .flatten();
+            for &tag in batch {
+                let discovery = visibility
+                    .next()
+                    .map(|levels| std::cell::OnceCell::from((tag.clone(), levels)));
+                let mut eval = Evaluator::new(self, date, humans);
+                eval.discovery = discovery.as_ref();
+                let scope = ScopeContext::country(tag);
+                let objectives: std::collections::BTreeSet<_> = age
+                    .objectives
+                    .iter()
+                    .filter(|o| {
+                        eval.eval_bool(&scope, &o.allow) && eval.eval_bool(&scope, &o.condition)
+                    })
+                    .map(|o| o.id.clone())
+                    .collect();
+                // The first income belongs to the first full month in the new age.
+                let gain = if changed {
+                    0
+                } else {
+                    let amount = Money::from(rules.base_monthly_splendor)
+                        + Money::from(rules.objective_monthly_splendor)
+                            * Money::from(objectives.len() as u64)
+                        + self.country_flat(tag, ModifierKey::MonthlySplendor);
+                    u32::try_from(amount.floor().max(Money::ZERO)).unwrap_or(u32::MAX)
+                };
+                if gain == 0 && objectives.is_empty() && !self.ages.countries.contains_key(tag) {
+                    continue;
+                }
+                let state = self.ages.countries.entry(tag.clone()).or_default();
+                let splendor = state.splendor.saturating_add(gain);
+                if state.completed_objectives != objectives || state.splendor != splendor {
+                    state.completed_objectives = objectives;
+                    state.splendor = splendor;
+                    self.change_log.country(D::AGES, tag);
+                }
             }
         }
     }

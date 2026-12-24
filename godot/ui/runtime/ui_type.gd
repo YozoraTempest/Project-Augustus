@@ -29,6 +29,12 @@ static func face_of(control: Control) -> Font:
 			return font
 	return null
 
+## 按当前字体的 .gfx 调色板取色；未声明的颜色沿用控件默认字体色。
+static func palette_color(control: Control, code: String) -> Color:
+	var face := face_of(control)
+	var palette: Dictionary = face.get_meta("eu4_text_colors", {}) if face != null else {}
+	return Color.from_string(palette.get(code, ""), Color.TRANSPARENT)
+
 static func paint_label(label: Label, size: int) -> void:
 	var face := face_of(label)
 	if face == null:

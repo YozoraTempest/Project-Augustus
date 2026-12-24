@@ -684,11 +684,12 @@ func _render_right() -> void:
 	var claim_hint := ""
 	var can_claim := bool(_relation.get("can_fabricate_claim", false))
 	if _expanded.has("covert") and not can_claim:
-		claim_hint = "FABRICATECLAIMDESC_NOPROV"
+		claim_hint = _text("FABRICATECLAIMDESC_NOPROV")
 		if int(_relation.get("diplomats_available", 0)) <= 0:
-			claim_hint = "NODIPLOMATS"
+			claim_hint = _text("NODIPLOMATS")
 		elif _relation.get("at_war", false):
-			claim_hint = "FABRICATECLAIMDESC_AT_WAR"
+			claim_hint = _text("FABRICATECLAIMDESC_AT_WAR")
+		claim_hint = str(_relation.get("fabricate_claim_script_requirements", claim_hint))
 	var details := _detail_lines()
 	var state: Array = [tag, _subtab, _expanded.duplicate(), foreign, peace, can_offer,
 		declaration, reason, actions, details, claim_targets, claim_hint, shown, _peace_hint()]
@@ -731,7 +732,7 @@ func _render_right() -> void:
 
 func _present_claim_actions(provinces: Array, reason := "") -> void:
 	_action_row(ACTION, "FABRICATECLAIMTITLE", "", _open_action.bind("fabricate_claim", "FABRICATECLAIMTITLE", provinces),
-		not provinces.is_empty() and reason.is_empty(), "" if reason.is_empty() else _text(reason))
+		not provinces.is_empty() and reason.is_empty(), reason)
 
 
 func _action_description(title: String) -> String:
@@ -959,6 +960,8 @@ func _date(date: String) -> String:
 
 func _declaration_hint() -> String:
 	match str(_country.get("declare_war_code", "")):
+		"diplomacy.script_requirements":
+			return str(_country.get("declare_war_script_requirements", ""))
 		"war.truce":
 			for truce: Dictionary in _country.get("truces", []):
 				if truce.active and truce.other == GameSession.get_player_country():
@@ -1009,7 +1012,9 @@ func _action_row(template: String, title: String, sprite: String, press: Callabl
 		var description := str(quote.get("description", _action_description(title)))
 		hint = str(quote.get("reason", hint))
 		if not enabled:
-			description += "\n\n" + GameSession.assets.colorize_text(hint if not hint.is_empty() else _text("DISABLED"), "negative")
+			var requirements := str(quote.get("script_requirements", ""))
+			description += "\n\n" + (requirements if not requirements.is_empty() else
+				GameSession.assets.colorize_text(hint if not hint.is_empty() else _text("DISABLED"), "negative"))
 		elif quote.get("needs_acceptance", false):
 			description += "\n\n" + _text("DIPLOMACYACTION_ACCEPT" if quote.get("accepted", false) else "DIPLOMACYACTION_NOACCEPT")
 		GameSession.ui_tooltip_manager.set_text_tooltip(button, description, _action_details(quote))

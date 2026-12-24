@@ -106,7 +106,7 @@ pub(crate) fn fleets(world: &OpeningWorld, player: &str, date: GameDate) -> Arra
         }
         row.set("cargo", &cargo);
         let embark = if load.capacity > load.loaded && state.port_sea(fleet.province).is_some() {
-            state.armies().values().find(|army| {
+            state.army_rows().values().find(|army| {
                 army.province == fleet.province && state.quote_embark(player, id, army.id()).is_ok()
             })
         } else {
@@ -153,7 +153,7 @@ pub(crate) fn embark_offer(world: &OpeningWorld, player: &str, army: u32) -> Var
     let mut offer = VarDictionary::new();
     let mut reason = augustus_core::NavalError::EmbarkPort;
     if let Some(unit) = state
-        .armies()
+        .army_rows()
         .get(&army)
         .filter(|unit| unit.country == player)
     {

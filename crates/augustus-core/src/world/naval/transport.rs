@@ -13,7 +13,7 @@ impl World {
     }
 
     pub(in crate::world) fn all_armies(&self) -> impl Iterator<Item = &Army> {
-        self.armies()
+        self.army_rows()
             .values()
             .chain(self.naval.cargo.values().flat_map(|armies| armies.values()))
     }
@@ -37,7 +37,7 @@ impl World {
     pub fn quote_embark(&self, tag: &str, fleet: u32, army: u32) -> Result<TransportLoad, E> {
         let carrier = self.fleet(tag, fleet)?;
         let unit = self
-            .armies()
+            .army_rows()
             .get(&army)
             .filter(|army| {
                 army.country == tag

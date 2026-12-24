@@ -7,6 +7,10 @@
 uniform sampler2D owner_ids : filter_nearest, repeat_disable;
 uniform bool institutions_active = false;
 uniform sampler2D institution_palette : filter_nearest, repeat_disable;
+uniform bool trade_active = false;
+uniform sampler2D trade_palette : filter_nearest, repeat_disable;
+uniform sampler2D trade_checkers : filter_linear_mipmap, repeat_enable;
+uniform bool trade_checkers_ready = false;
 uniform bool historical_preview = false;
 uniform sampler2D historical_palette : filter_nearest, repeat_disable;
 uniform sampler2D political_colors : filter_nearest, repeat_disable;
@@ -96,6 +100,15 @@ vec4 political_at(vec2 uv) {
         return texelFetch(institution_palette, ivec2(int(id & 255u), int(id >> 8u)), 0);
     }
     vec4 ink = historical_preview ? province_entry(uv,1u) : textureLod(political_colors,map_uv(uv),0.);
+    if (trade_active && ink.a >= .82) {
+        uint id = province_at(uv);
+        ivec2 at = ivec2(int(id & 255u), int(id >> 8u));
+        if (at.y < textureSize(trade_palette, 0).y) {
+            vec4 trade = texelFetch(trade_palette, at, 0);
+            // 253 为无节点的荒地遮罩；254 和 255 带有实际节点颜色。
+            if (trade.a > 253.5 / 255.) return trade;
+        }
+    }
     if (!peace_map_active || ink.a < .82) return ink;
     uint term = peace_index(peace_term_palette, province_at(uv));
     if (term == 1u) return vec4(.78, .22, .20, ink.a);
@@ -442,7 +455,7 @@ vec3 political_rgb(vec2 uv, vec2 pigment_uv, vec3 detailed, vec4 lighting, vec2 
             color = mix(bed, sea, 0.65);
         }
     } else if (terrain_ready) {
-        bool painted = peace_map_active || owner_at(pigment_uv) != 0u;
+        bool painted = peace_map_active || trade_active || owner_at(pigment_uv) != 0u;
         vec3 paper = surface_details_ready ? detailed : terrain_surface(uv, painted ? .50 : .75, false);
         vec3 ink = country_sample.rgb;
         if (!painted) {
@@ -453,7 +466,7 @@ vec3 political_rgb(vec2 uv, vec2 pigment_uv, vec3 detailed, vec4 lighting, vec2 
         }
     }
     color = light_terrain(color, lighting);
-    if (!institutions_active && occupation_mask_ready && historical_preview && country_sample.a == 1.0) {
+    if (!institutions_active && !trade_active && occupation_mask_ready && historical_preview && country_sample.a == 1.0) {
         vec4 occupation = province_entry(pigment_uv,2u);
         if (occupation.a > 0.0) {
             // EU4 在地形光照之后按 occupation.dds 的 alpha 叠色，地图北向与纹理 V 相反。
@@ -520,7 +533,7 @@ vec3 known_map_color(vec2 uv, vec2 dx, vec2 dy, vec3 view, vec2 screen) {
             coast = mix(coast,beach,weight);
             if (political_at(pigment_uv).a<.5) pigment_uv=shore_land;
         }
-        bool painted = !use_terrain && owner_at(pigment_uv)!=0u;
+        bool painted = !use_terrain && (trade_active || owner_at(pigment_uv)!=0u);
         vec3 land = vec3(0.0);
         vec4 lighting = vec4(0.);
         if (coast < 0.995) {
@@ -548,6 +561,26 @@ vec3 known_map_color(vec2 uv, vec2 dx, vec2 dy, vec3 view, vec2 screen) {
         color = use_terrain ? terrain_rgb(uv) : political_rgb(uv, pigment_uv, vec3(0.0), vec4(0.0), dx, dy);
         color *= terrain_shadow;
         if (war_active) war_ink=war_fallback_coverage(p);
+    }
+    if (trade_active && trade_checkers_ready) {
+        uint id = province_at(uv);
+        ivec2 at = ivec2(int(id & 255u), int(id >> 8u));
+        float flag = at.y < textureSize(trade_palette, 0).y ? texelFetch(trade_palette, at, 0).a : 0.;
+        if (flag > .99 && flag < .999) {
+            // EU4 binds checkers.dds to OccupationMask in trade mode (eu4.exe 0x12E6AF2).
+            vec2 orientation = terrain_map_size * vec2(1.,-1.);
+            vec2 position = (p - vec2(0.,1.)) * orientation - .5;
+#ifdef SOURCE_OCCUPATION
+            vec2 mask_uv = eu4_occupation_uv(position);
+            float shade = textureGrad(trade_checkers, mask_uv,
+                eu4_occupation_uv(position + dx * orientation) - mask_uv,
+                eu4_occupation_uv(position + dy * orientation) - mask_uv).a;
+#else
+            float shade = textureGrad(trade_checkers, position / 8., dx * orientation / 8., dy * orientation / 8.).a;
+#endif
+            color = mix(color, vec3(dot(color,vec3(.299,.587,.114))), .55);
+            color *= 1. - shade;
+        }
     }
     if (clouds_ready) {
         // 云随世界坐标飘移，远景看见云幕和投影，近景自然透出地表。

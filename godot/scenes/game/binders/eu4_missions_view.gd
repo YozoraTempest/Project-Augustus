@@ -3,6 +3,7 @@ extends Control
 
 signal close_requested
 signal highlight_provinces_changed(ids: PackedInt64Array)
+signal mission_center_requested(province: int)
 
 const Layout := preload("res://scenes/game/binders/eu4_diplomatic_layout.gd")
 const WINDOW := "countrymissionsview"
@@ -24,9 +25,14 @@ const DIRTY := (
 
 var _runtime := UiRuntime.new()
 var _grid: GridContainer
+var _cells: Array = []
+var _list: ScrollContainer
+var _grid_top := 0.0
+var _window := Vector2i(-1, -1)
 var _flags: UiFlagCache
 var _directory: String
 var _hovered: Control
+var _highlighted := PackedInt64Array()
 
 
 func setup(directory: String, origin: Vector2) -> void:
@@ -53,10 +59,16 @@ func setup(directory: String, origin: Vector2) -> void:
 func _mount(source: Dictionary, origin: Vector2) -> void:
 	var document := source.duplicate()
 	var window: Dictionary = source.templates[WINDOW].duplicate(true)
+	var grid_row: Dictionary = source.templates[LIST + "_entry"].duplicate(true)
+	# The grid row is stationary inside the list, not the animated country window.
+	grid_row.layout.mode.show_position = null
+	document.templates = source.templates.duplicate()
+	document.templates[LIST + "_entry"] = grid_row
 	Layout.shift(window, -origin)
 	document.roots = UiBuilder.direct_markers(source.roots).values() + [window]
 	document.coordinate_space = "baseline_1080"
 	GameSession.ui_font_cache.use_directory(_directory)
+	_runtime.repeated_templates = PackedStringArray([ENTRY])
 	_runtime.open_spec(document, GameSession.ui_font_cache)
 	_runtime.show_window(WINDOW)
 	var view := _runtime.view
@@ -69,7 +81,11 @@ func _mount(source: Dictionary, origin: Vector2) -> void:
 			child.hide()
 	var host := view.mount_clipped_list_template(LIST + "_entry", LIST)
 	_grid = view.get_control_in(host, GRID) as GridContainer
-	_grid.minimum_size_changed.connect(_fit_grid.bind(host))
+	_grid.set_meta("ui_mount_budget_usec", 6000)
+	_list = view.get_control(LIST)
+	_grid_top = _grid.position.y
+	_list.get_v_scroll_bar().value_changed.connect(_draw_tiers)
+	_list.resized.connect(_draw_tiers)
 	_flags = UiFlagCache.new(GameSession.assets)
 	art.mouse_filter = Control.MOUSE_FILTER_STOP
 	get_viewport().size_changed.connect(_fit.bind(art))
@@ -96,8 +112,27 @@ func _fit(art: TextureRect) -> void:
 	size = (_runtime.focus.position + art.get_rect().end).max(art.size)
 
 
-func _fit_grid(host: Control) -> void:
-	host.custom_minimum_size.y = _grid.position.y + _grid.get_combined_minimum_size().y
+## 滚动范围覆盖整张任务树；只挂载可见层及上下相接的箭头。
+func _draw_tiers(_offset := 0.0) -> void:
+	if _cells.is_empty():
+		return
+	var slot: Vector2 = _grid.get_meta("ui_grid_slot_size")
+	var gap := _grid.get_theme_constant("v_separation")
+	var stride := slot.y + gap
+	var count := ceili(float(_cells.size()) / _grid.columns)
+	var first := 0
+	var end := count
+	if stride > 0.0:
+		var top := _list.get_v_scroll_bar().value - _grid_top
+		first = clampi(floori(top / stride) - 1, 0, count - 1)
+		end = clampi(ceili((top + _list.size.y) / stride) + 1, first + 1, count)
+	if _window == Vector2i(first, end):
+		return
+	_window = Vector2i(first, end)
+	_grid.position.y = _grid_top + first * stride
+	_runtime.view.bind_grid(GRID, ENTRY, _cells.slice(first * _grid.columns, end * _grid.columns), "cell", _bind_cell)
+	var host := _grid.get_parent() as Control
+	host.custom_minimum_size.y = _grid_top + (stride * count - gap if stride > 0.0 else _grid.get_combined_minimum_size().y)
 
 
 func motion_definition() -> Control:
@@ -128,7 +163,13 @@ func _refresh(_change: Dictionary) -> void:
 				var arrows: PackedStringArray = model.connections.get(cell, PackedStringArray())
 				cells.append({"cell": cell, "mission": mission, "arrows": arrows,
 					"_ver": [mission, arrows, country]})
-		_runtime.view.bind_grid(GRID, ENTRY, cells, "cell", _bind_cell)
+		_cells = cells
+		_window = Vector2i(-1, -1)
+		if _cells.is_empty():
+			_runtime.view.bind_grid(GRID, ENTRY, [], "cell", _bind_cell)
+			_grid.get_parent().custom_minimum_size.y = _grid_top
+		else:
+			_draw_tiers()
 	if is_instance_valid(_hovered):
 		if _hovered.is_visible_in_tree():
 			_highlight(_hovered)
@@ -137,9 +178,7 @@ func _refresh(_change: Dictionary) -> void:
 
 
 func _bind_cell(row: Control, item: Dictionary, _fresh: bool) -> void:
-	if not row.has_meta("mission_view"):
-		row.set_meta("mission_view", UiView.new(row, null, _runtime))
-	var view: UiView = row.get_meta("mission_view")
+	var view := _row_view(row)
 	var mission: Dictionary = item.mission
 	for child in row.get_children():
 		var key: String = child.get_meta("eu4_name", "")
@@ -147,8 +186,10 @@ func _bind_cell(row: Control, item: Dictionary, _fresh: bool) -> void:
 	if mission.is_empty():
 		return
 	view.set_text("mission_title", mission.title)
+	var locked: bool = mission.status == "prerequisite"
 	var icon := view.get_control("mission_icon") as TextureRect
 	icon.texture = _runtime.font_cache.texture_for(mission.art_key)
+	icon.material = GameSession.ui_feedback.disabled_material() if locked or mission.branching else null
 	Layout.fit_intrinsic_art(icon, icon.texture)
 	var shield := view.get_control("country_icon") as TextureRect
 	shield.visible = mission.has_country_shield
@@ -159,34 +200,44 @@ func _bind_cell(row: Control, item: Dictionary, _fresh: bool) -> void:
 	var frame := view.get_control("mission_entry_icon") as TextureRect
 	frame.visible = not completed
 	var base: String = frame.get_meta("eu4_sprite")
-	frame.texture = _runtime.font_cache.texture_for(base if mission.can_complete else base + "_locked")
+	# The banner marks tree progression; the reward glow and button mark eligibility to claim.
+	frame.texture = _runtime.font_cache.texture_for(base + "_locked" if locked else base)
 	var button := view.get_control(BUTTON) as BaseButton
 	button.self_modulate = Color.WHITE if completed else Color.TRANSPARENT
 	view.set_visible("mission_entry_rewards_glow", mission.can_complete)
 	view.set_sprite_frame(REWARDS, 3 if completed else (2 if mission.can_complete else 1))
 	view.set_visible("mission_entry_conditions", false)
-	_bind_action(button, mission)
-	_bind_hover(view.get_control(CONDITIONS), mission, mission.conditions_tooltip)
-	_bind_hover(view.get_control(REWARDS), mission, mission.rewards_tooltip)
+	_bind_action(view, button, mission)
+	_bind_hover(view, CONDITIONS, mission, "mission.conditions")
+	_bind_hover(view, REWARDS, mission, "mission.rewards")
+	var conditions := view.get_control(CONDITIONS) as BaseButton
+	if not conditions.pressed.is_connected(_center_targets.bind(conditions)):
+		conditions.pressed.connect(_center_targets.bind(conditions))
+
+
+func _row_view(row: Control) -> UiView:
+	if not row.has_meta("mission_view"):
+		row.set_meta("mission_view", UiView.new(row, null, _runtime))
+	return row.get_meta("mission_view")
 
 
 func _bind_fallback(button: BaseButton, mission: Dictionary, _fresh: bool) -> void:
 	button.text = mission.title
-	_bind_action(button, mission)
+	_bind_action(_row_view(button), button, mission)
 
 
-func _bind_action(button: BaseButton, mission: Dictionary) -> void:
+func _bind_action(view: UiView, button: BaseButton, mission: Dictionary) -> void:
 	button.disabled = not mission.can_complete
 	if not button.pressed.is_connected(_claim.bind(button)):
 		button.pressed.connect(_claim.bind(button))
-	_bind_hover(button, mission, "\n".join([mission.title, mission.description,
-		mission.conditions_tooltip, mission.rewards_tooltip]))
+	_bind_hover(view, BUTTON, mission, "mission.details")
 
 
-func _bind_hover(control: Control, mission: Dictionary, text: String) -> void:
+func _bind_hover(view: UiView, name: String, mission: Dictionary, tooltip_id: String) -> void:
+	var control := view.get_control(name)
 	control.set_meta("mission_id", mission.mission_id)
 	control.set_meta("has_targets", mission.has_targets)
-	GameSession.ui_tooltip_manager.set_text_tooltip(control, text)
+	view.set_tooltip_ref(name, tooltip_id, {"id": mission.mission_id})
 	if not control.mouse_entered.is_connected(_highlight.bind(control)):
 		control.mouse_entered.connect(_highlight.bind(control))
 		control.mouse_exited.connect(_leave.bind(control))
@@ -202,7 +253,16 @@ func _highlight(control: Control) -> void:
 	var ids := PackedInt64Array()
 	if control.get_meta("has_targets"):
 		ids = GameSession.session.get_mission_highlight_provinces(control.get_meta("mission_id"))
-	highlight_provinces_changed.emit(ids)
+	if _highlighted != ids:
+		_highlighted = ids
+		highlight_provinces_changed.emit(_highlighted)
+
+
+func _center_targets(control: Control) -> void:
+	if _hovered != control:
+		_highlight(control)
+	if not _highlighted.is_empty():
+		mission_center_requested.emit(_highlighted[0])
 
 
 func _leave(control: Control) -> void:
@@ -211,6 +271,7 @@ func _leave(control: Control) -> void:
 
 
 func clear_highlight() -> void:
-	if _hovered != null:
-		_hovered = null
-		highlight_provinces_changed.emit(PackedInt64Array())
+	_hovered = null
+	if not _highlighted.is_empty():
+		_highlighted = PackedInt64Array()
+		highlight_provinces_changed.emit(_highlighted)

@@ -64,6 +64,18 @@ pub(super) fn load(content: &ContentRoot, defines: &crate::Defines) -> Result<Ec
         inflation_per_loan: defines
             .money("NEconomy", "INFLATION_FROM_LOAN")?
             .unwrap_or_default(),
+        caravan_power_max: defines
+            .money("NEconomy", "CARAVAN_POWER_MAX")?
+            .unwrap_or_default(),
+        embargo_mercantilism_efficiency: defines
+            .money("NEconomy", "EMBARGO_MERCANTILISM_EFFICIENCY")?
+            .unwrap_or_default(),
+        home_merchant_income_bonus: defines
+            .money("NEconomy", "TRADE_MERCHANT_PRESENT")?
+            .unwrap_or_default(),
+        merchant_power: defines
+            .money("NEconomy", "MERCHANT_MAX_POWER_BONUS")?
+            .unwrap_or_default(),
         trade_good_prices: prices::load(content)?,
         ..EconomyRules::default()
     };

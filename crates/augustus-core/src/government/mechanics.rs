@@ -464,12 +464,21 @@ impl<'a> SupportAnalyzer<'a> {
         use TriggerExpr::*;
         match trigger {
             Unsupported => self.gap(SupportGapCode::UnsupportedTrigger, category, path, None),
+            MarriageWith(_) => self.gap(
+                SupportGapCode::UnsupportedTrigger,
+                category,
+                path,
+                Some("marriage_with".into()),
+            ),
             And(terms) | Or(terms) => {
                 for (index, term) in terms.iter().enumerate() {
                     self.check_trigger(term, &format!("{path}[{index}]"), category);
                 }
             }
             Not(inner) => self.check_trigger(inner, &format!("{path}.not"), category),
+            ScriptDescription(_, inner) | HiddenTrigger(inner) => {
+                self.check_trigger(inner, path, category);
+            }
             TriggerIf { limit, body } => {
                 self.check_trigger(limit, &format!("{path}.limit"), category);
                 self.check_trigger(body, &format!("{path}.body"), category);
@@ -939,6 +948,7 @@ fn static_trigger_value(trigger: &TriggerExpr) -> Option<bool> {
     match trigger {
         Always(value) => Some(*value),
         Not(inner) => static_trigger_value(inner).map(|value| !value),
+        ScriptDescription(_, inner) | HiddenTrigger(inner) => static_trigger_value(inner),
         And(terms) => {
             let mut value = Some(true);
             for term in terms {

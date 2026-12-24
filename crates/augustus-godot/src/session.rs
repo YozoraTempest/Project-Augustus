@@ -2,7 +2,7 @@
 
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::mpsc::SyncSender,
     sync::{
@@ -28,7 +28,10 @@ use augustus_core::{
 use augustus_eu4::{
     content::{ContentLayer, ContentStack, LayerKind, MountSource, ZipLayer},
     map::landmarks::{Landmark, Landmarks},
-    world::{DateBounds, OpeningWorld, ScenarioGeography, TerrainLayers, ui_budget::UiBudgetCache},
+    world::{
+        DateBounds, OpeningWorld, ScenarioGeography, TerrainLayers, army_counters::ArmyCounterView,
+        ui_budget::UiBudgetCache,
+    },
 };
 use godot::{
     classes::{Image, ImageTexture, Json, image::Format},
@@ -58,6 +61,9 @@ mod missions;
 mod network;
 mod parliament;
 mod query_cache;
+mod trade;
+#[path = "trade_sites.rs"]
+mod trade_sites;
 mod tributaries;
 use augustus_core::query::{OwnedPeaceTerms, QueryError, QueryRequest, QueryResponse};
 mod read_models;
@@ -75,6 +81,7 @@ pub(crate) struct AugustusSession {
     world: Option<OpeningWorld>,
     ui_read_version: ui_version::ReadVersion,
     ui_budget: RefCell<UiBudgetCache>,
+    ui_trade: RefCell<Option<trade::CachedTrade>>,
     ledger: RefCell<Option<crate::ledger::LedgerCache>>,
     inflation_history: RefCell<InflationHistory>,
     opening_state: Option<augustus_core::World>,
@@ -93,6 +100,8 @@ pub(crate) struct AugustusSession {
     surface_details: Option<crate::terrain_textures::SurfaceTextures>,
     map_graphics: VarDictionary,
     landmarks: Landmarks,
+    trade_node_centers: HashMap<String, (u32, bool)>,
+    trade_sites: Option<trade_sites::TradeSites>,
     preparing_map: Arc<AtomicBool>,
     scenario: Option<JoinHandle<Result<Scenario, String>>>,
     recent_openings: std::collections::VecDeque<OpeningWorld>,
@@ -139,6 +148,7 @@ pub(crate) struct AugustusSession {
     debug_replies: BTreeMap<i64, SyncSender<Value>>,
     game_directory: String,
     soldier_assets: crate::soldier_assets::SoldierAssets,
+    army_counter_view: RefCell<ArmyCounterView>,
     // 军队标签的上次指纹。跨日只为变了的军队重建字典。
     army_marker_fp: BTreeMap<u32, (u64, Option<crate::soldier_assets::ModelIdentity>)>,
     shared: Arc<RwLock<SessionSharedState>>,
@@ -854,6 +864,10 @@ impl AugustusSession {
         {
             return project_message("session.map_display");
         }
+        self.trade_sites = self
+            .content_view
+            .as_ref()
+            .map(|view| trade_sites::TradeSites::new(&data.world, &view.stack));
         if let Some(old) = self.world.replace(data.world)
             && cache_old
         {
@@ -1082,6 +1096,23 @@ impl AugustusSession {
             |simulation| simulation.clock().date(),
         );
         let tooltip_id = tooltip_id.to_string();
+        if matches!(
+            tooltip_id.as_str(),
+            "mission.details" | "mission.conditions" | "mission.rewards"
+        ) {
+            return self
+                .scripts()
+                .and_then(|scripts| {
+                    missions::tooltip(
+                        opening?,
+                        self.player_country.as_deref()?,
+                        &tooltip_id,
+                        &string_arg("id")?,
+                        &scripts,
+                    )
+                })
+                .unwrap_or_default();
+        }
         if matches!(tooltip_id.as_str(), "decision" | "event_option") {
             return tooltip::document(
                 self.scripts()
@@ -1139,7 +1170,7 @@ impl AugustusSession {
                 province,
                 observer.as_deref().or(self.player_country.as_deref()),
                 date,
-                budget.as_deref(),
+                budget.as_ref(),
                 |tag| self.monthly_power(world, tag),
                 quote,
             )
@@ -1768,98 +1799,7 @@ impl AugustusSession {
 
     #[func]
     fn get_trade_overview(&self) -> VarArray {
-        let mut rows = VarArray::new();
-        let (Some(world), Some(tag)) = (&self.world, self.player_country.as_deref()) else {
-            return rows;
-        };
-        if self.room.is_some() {
-            use augustus_core::MerchantAssignment::*;
-            if let Some(QueryResponse::TradeOverview(nodes)) =
-                self.query(QueryRequest::TradeOverview).as_deref()
-            {
-                for n in nodes {
-                    let mut actions = VarArray::new();
-                    for a in &n.assignments {
-                        match a {
-                            Collect => actions.push("collect"),
-                            Steer { target } => {
-                                actions.push(&GString::from(&format!("steer:{target}")))
-                            }
-                        }
-                    }
-                    if n.can_recall {
-                        actions.push("recall");
-                    }
-                    let mission = if n.home {
-                        "Home".into()
-                    } else {
-                        match &n.mission {
-                            Some(Collect) => "Collect".into(),
-                            Some(Steer { target }) => format!("→ {target}"),
-                            None => String::new(),
-                        }
-                    };
-                    rows.push(&vdict!{"id"=>n.summary.id.as_str(),"mission"=>mission.as_str(),"value"=>n.summary.value.to_string().as_str(),"collection"=>n.collection.to_string().as_str(),"actions"=>&actions}.to_variant());
-                }
-            }
-            return rows;
-        }
-        let world = world.state();
-        let Some(country) = world.country(tag) else {
-            return rows;
-        };
-        let projection = world.trade_projection();
-        for (id, node) in world.trade_graph().nodes() {
-            let mut row = VarDictionary::new();
-            let flow = &projection.nodes[id];
-            let mut actions = VarArray::new();
-            let collect = augustus_core::MerchantAssignment::Collect;
-            if world.quote_merchant(tag, id, Some(&collect)).is_ok() {
-                actions.push("collect");
-            }
-            for target in &node.outgoing {
-                let steer = augustus_core::MerchantAssignment::Steer {
-                    target: target.clone(),
-                };
-                if world.quote_merchant(tag, id, Some(&steer)).is_ok() {
-                    actions.push(&GString::from(&format!("steer:{target}")));
-                }
-            }
-            if world.quote_merchant(tag, id, None).is_ok() {
-                actions.push("recall");
-            }
-            let mission = if world.main_trade_node(tag) == Some(id) {
-                "Home".to_owned()
-            } else {
-                match country.merchants.get(id) {
-                    Some(augustus_core::MerchantAssignment::Collect) => "Collect".to_owned(),
-                    Some(augustus_core::MerchantAssignment::Steer { target }) => {
-                        format!("→ {target}")
-                    }
-                    None => String::new(),
-                }
-            };
-            row.set("id", &GString::from(id));
-            row.set("mission", &GString::from(&mission));
-            row.set(
-                "value",
-                &GString::from(&(flow.local + flow.incoming).to_string()),
-            );
-            row.set(
-                "collection",
-                &GString::from(
-                    &flow
-                        .collected
-                        .get(tag)
-                        .copied()
-                        .unwrap_or_default()
-                        .to_string(),
-                ),
-            );
-            row.set("actions", &actions);
-            rows.push(&row.to_variant());
-        }
-        rows
+        trade::overview(self)
     }
 
     #[func]
@@ -1905,23 +1845,7 @@ impl AugustusSession {
 
     #[func]
     fn get_trade_panel(&self) -> VarDictionary {
-        let mut panel = vdict! { "rows" => &self.get_trade_overview() };
-        if self.room.is_some() {
-            panel.set("loading", self.query(QueryRequest::TradeOverview).is_none());
-        }
-        let (Some(world), Some(tag)) = (&self.world, self.player_country.as_deref()) else {
-            return panel;
-        };
-        if let Some(budget) = self.budget(world, tag, self.world_date(world)) {
-            crate::info::money(&mut panel, "monthly_trade", Some(budget.trade));
-        }
-        if let Some((key, value)) = crate::economy::income_percentages(world.state(), tag)
-            .into_iter()
-            .find(|(key, _)| *key == "trade_modifier_percent")
-        {
-            panel.set(key, value.as_str());
-        }
-        panel
+        trade::panel(self)
     }
 
     #[func]
@@ -1966,6 +1890,21 @@ impl AugustusSession {
     #[func]
     fn get_estates_overview(&self) -> VarDictionary {
         estates::overview(self)
+    }
+
+    /// 将当前席位的机构摘要转换为浮动栏字段；未进入对局时返回空字典。
+    #[func]
+    fn get_floating_hud_summary(&self) -> VarDictionary {
+        let (Some(world), Some(tag)) = (&self.world, self.player_country.as_deref()) else {
+            return VarDictionary::new();
+        };
+        let info = world.state().institution_summary(tag);
+        vdict! {
+            "hre_available" => info.imperial_authority_milli.is_some(),
+            "authority_milli" => info.imperial_authority_milli.unwrap_or_default(),
+            "papacy_available" => info.papal_influence_milli.is_some(),
+            "own_influence_milli" => info.papal_influence_milli.unwrap_or_default(),
+        }
     }
 
     /// 返回神圣罗马帝国皇帝、选帝侯、改革与成员概况；联机时经 QueryCache 刷新。
@@ -2473,7 +2412,7 @@ impl AugustusSession {
                     row.set("opinion", i64::from(opinion / 1000));
                 }
                 let regiment_count: usize = state
-                    .armies()
+                    .army_rows()
                     .values()
                     .chain(
                         state
@@ -2731,7 +2670,22 @@ impl AugustusSession {
                 continue;
             }
             match part.to_string().as_str() {
-                "country" => panel.set(part, &self.get_country_info(target.clone())),
+                "country" => {
+                    let mut country = self.get_country_info(target.clone());
+                    if country
+                        .get("declare_war_code")
+                        .is_some_and(|code| code == "diplomacy.script_requirements".to_variant())
+                        && let Some(scripts) = self.scripts()
+                    {
+                        country.set(
+                            "declare_war_script_requirements",
+                            scripts
+                                .diplomatic_requirements(&other, "declarewar")
+                                .as_str(),
+                        );
+                    }
+                    panel.set(part, &country);
+                }
                 "relations" => panel.set(
                     part,
                     &self.get_country_diplomacy(target.clone(), false, false),
@@ -2758,6 +2712,12 @@ impl AugustusSession {
                             .get("claim_targets")
                             .is_some_and(|targets| !targets.to::<VarArray>().is_empty());
                         relation.set("can_fabricate_claim", has_targets && available > 0);
+                        if !has_targets && let Some(scripts) = self.scripts() {
+                            let hint = scripts.diplomatic_requirements(&other, "fabricate_claim");
+                            if !hint.is_empty() {
+                                relation.set("fabricate_claim_script_requirements", hint.as_str());
+                            }
+                        }
                     }
                     if self.room.is_some() {
                         let reply = self.query(QueryRequest::DiplomacyTarget {
@@ -2805,6 +2765,19 @@ impl AugustusSession {
                                     let mut quote = vdict! { "allowed" => join.is_ok() };
                                     if let Err(error) = join {
                                         quote.set("error_code", error.error_code());
+                                        if error.error_code() == "diplomacy.script_requirements"
+                                            && let Some(scripts) = self.scripts()
+                                        {
+                                            quote.set(
+                                                "script_requirements",
+                                                scripts
+                                                    .diplomatic_requirements(
+                                                        &other,
+                                                        "form_coalition",
+                                                    )
+                                                    .as_str(),
+                                            );
+                                        }
                                     }
                                     quotes.set("join_coalition", &quote);
                                 }
@@ -2910,6 +2883,14 @@ impl AugustusSession {
         );
         if let Some(code) = quote.error_code {
             view.set("error_code", code.as_str());
+            if code == "diplomacy.script_requirements"
+                && let (Some(script), Some(scripts)) = (kind.script_id(), self.scripts())
+            {
+                view.set(
+                    "script_requirements",
+                    scripts.diplomatic_requirements(&target, script).as_str(),
+                );
+            }
         }
         let mut reasons = Array::<VarDictionary>::new();
         if kind.needs_acceptance() {
@@ -3214,6 +3195,64 @@ impl AugustusSession {
         }
     }
 
+    /// 返回当前席位的阶层侧栏和悬浮明细，无对应席位时返回空列表。
+    #[func]
+    fn get_player_outliner_estates(&self) -> Array<VarDictionary> {
+        estates::outliner(self)
+    }
+
+    #[func]
+    fn get_player_outliner_merchants(&self) -> Array<VarDictionary> {
+        let (Some(world), Some(tag)) = (&self.world, self.player_country.as_deref()) else {
+            return Array::new();
+        };
+        let state = world.state();
+        if state.country(tag).is_none_or(|c| c.merchants.is_empty()) {
+            return crate::military_overview::outliner_merchants(world, tag, |_, _| None);
+        }
+        if self.room.is_some() {
+            let response = trade::read_overview(self);
+            return crate::military_overview::outliner_merchants(world, tag, |id, order| {
+                let QueryResponse::TradeOverview(nodes) = response.as_deref()? else {
+                    return None;
+                };
+                let node = nodes
+                    .iter()
+                    .find(|row| row.summary.id == id && row.mission.as_ref() == Some(order))?;
+                Some(match order {
+                    augustus_core::MerchantAssignment::Collect => node.collection,
+                    augustus_core::MerchantAssignment::Steer { .. } => node.transferred,
+                })
+            });
+        }
+        let date = self.world_date(world);
+        let version = self
+            .ui_read_version
+            .observe(core_revision(Some(world)), Some(date));
+        let mut cache = self.ui_budget.borrow_mut();
+        let forecast = cache.player((version.epoch, version.revision), state, tag, date);
+        let visibility = state.player_visibility();
+        crate::military_overview::outliner_merchants(world, tag, |id, _| {
+            let node = state.trade_graph().nodes().get(id)?;
+            if !node
+                .members
+                .iter()
+                .any(|&p| visibility.get(p as usize).is_some_and(|&v| v > 0))
+            {
+                return None;
+            }
+            forecast?.merchants.get(id).copied()
+        })
+    }
+
+    #[func]
+    fn get_player_outliner_names(&self) -> VarDictionary {
+        self.map_content()
+            .zip(self.player_country.as_deref())
+            .map(|(stack, tag)| crate::military_overview::outliner_names(stack, tag))
+            .unwrap_or_default()
+    }
+
     /// 供可见行军部队共享，每帧只读一个浮点值，不重建时钟或军队字典。
     #[func]
     fn movement_day_fraction(&self) -> f64 {
@@ -3236,9 +3275,9 @@ impl AugustusSession {
 
     #[func]
     fn has_army(&self, id: i64) -> bool {
-        self.world
-            .as_ref()
-            .is_some_and(|w| u32::try_from(id).is_ok_and(|id| w.state().armies().contains_key(&id)))
+        self.world.as_ref().is_some_and(|w| {
+            u32::try_from(id).is_ok_and(|id| w.state().army_rows().contains_key(&id))
+        })
     }
 
     #[func]
@@ -3249,7 +3288,7 @@ impl AugustusSession {
         };
         let Some(army) = u32::try_from(id)
             .ok()
-            .and_then(|id| world.state().armies().get(&id))
+            .and_then(|id| world.state().army_rows().get(&id))
         else {
             return data;
         };
@@ -3334,7 +3373,7 @@ impl AugustusSession {
         self.world
             .as_ref()
             .and_then(|world| {
-                let army = world.state().armies().get(&u32::try_from(id).ok()?)?;
+                let army = world.state().army_rows().get(&u32::try_from(id).ok()?)?;
                 let date = self.simulation.as_ref().map_or_else(
                     || world.start_date(),
                     |simulation| simulation.clock().date(),
@@ -3397,7 +3436,7 @@ impl AugustusSession {
         };
         let army = u32::try_from(id)
             .ok()
-            .and_then(|id| world.state().armies().get(&id));
+            .and_then(|id| world.state().army_rows().get(&id));
         army.map_or_else(VarDictionary::new, |a| {
             let mut row = crate::military::counter_info(world, a, self.player_country.as_deref());
             self.soldier_assets.marker_fields(&mut row, world, a);
@@ -3410,7 +3449,7 @@ impl AugustusSession {
         self.world
             .as_ref()
             .and_then(|world| {
-                let army = world.state().armies().get(&u32::try_from(id).ok()?)?;
+                let army = world.state().army_rows().get(&u32::try_from(id).ok()?)?;
                 let country = world.state().country(&army.country)?;
                 self.soldier_assets.spec(country, army)
             })
@@ -3453,32 +3492,26 @@ impl AugustusSession {
         let Some(world) = &self.world else {
             return rows;
         };
-        let width = world.map().summary().width as f32;
-        let half = bounds.size * 0.5;
-        let center = bounds.position + half;
-        let sight = world.state().player_visibility();
-        let mut provinces = BTreeMap::<_, Vec<_>>::new();
-        for army in world.state().armies().values() {
-            if !sight.is_empty() && sight.get(army.province as usize) != Some(&2) {
-                continue;
-            }
-            let anchor = crate::movement::anchor(world, army.province);
-            let dx = (anchor.x - center.x + width * 0.5).rem_euclid(width) - width * 0.5;
-            if half.x > 0.0 && (dx.abs() > half.x || (anchor.y - center.y).abs() > half.y) {
-                continue;
-            }
-            provinces.entry(army.province).or_default().push(army);
-        }
-        for (province, armies) in provinces {
-            for row in crate::military::counter_locations(
+        let epoch = self
+            .ui_read_version
+            .observe(
+                core_revision(self.world.as_ref()),
+                Some(self.world_date(world)),
+            )
+            .epoch;
+        let counters = self.army_counter_view.borrow_mut().query(
+            world,
+            self.player_country.as_deref(),
+            epoch,
+            [bounds.position.x, bounds.position.y],
+            [bounds.size.x, bounds.size.y],
+        );
+        for counter in counters {
+            rows.push(&crate::military::encode_counter(
                 world,
-                province,
-                &armies,
-                self.player_country.as_deref(),
+                counter,
                 &self.soldier_assets,
-            ) {
-                rows.push(&row);
-            }
+            ));
         }
         rows
     }
@@ -3517,7 +3550,7 @@ impl AugustusSession {
         let mut status_by_group = BTreeMap::new();
         let current_fingerprints: Vec<_> = world
             .state()
-            .armies()
+            .army_rows()
             .values()
             .map(|army| {
                 let (max, stance, reduced_maintenance) = *status_by_group
@@ -3554,7 +3587,7 @@ impl AugustusSession {
         );
         let changed: HashSet<u32> = diff.changed.into_iter().collect();
         let mut markers: Array<VarDictionary> = Array::new();
-        for army in world.state().armies().values() {
+        for army in world.state().army_rows().values() {
             if !changed.contains(&army.id()) {
                 continue;
             }
@@ -4789,93 +4822,126 @@ impl AugustusSession {
         let mut forts = Array::<VarDictionary>::new();
         let mut construction = Array::<VarDictionary>::new();
         let mut battles = Array::<VarDictionary>::new();
-        for &id in world.map().mapped_province_ids() {
-            if !visible(id) {
-                continue;
-            }
-            let Some(province) = state.province(id) else {
-                continue;
-            };
-            let position = anchor(id);
-            if position.x < 0.0 {
-                continue;
-            }
-            match province.kind {
-                ProvinceKind::Land => {
-                    if state.province_is_fortified(id) {
-                        let mut row = VarDictionary::new();
-                        row.set("province", i64::from(id));
-                        row.set("position", position);
-                        row.set("name", world.province_name(id).as_str());
-                        row.set("owner", province.owner.as_deref().unwrap_or(""));
-                        row.set("level", i64::from(state.province_fort_level(id)));
-                        row.set("mothballed", province.fort_mothballed);
-                        forts.push(&row);
+        if !include_trade {
+            for &id in world.map().mapped_province_ids() {
+                if !visible(id) {
+                    continue;
+                }
+                let Some(province) = state.province(id) else {
+                    continue;
+                };
+                let position = anchor(id);
+                if position.x < 0.0 {
+                    continue;
+                }
+                match province.kind {
+                    ProvinceKind::Land => {
+                        let level = state.province_fort_level(id);
+                        if level > 0 {
+                            let owner = province.owner.as_deref();
+                            let capital =
+                                owner.and_then(|tag| state.country(tag)?.capital) == Some(id);
+                            let capital_fort_only = capital
+                                && (province.fort_mothballed
+                                    || !province.buildings.iter().any(|building| {
+                                        state
+                                            .building_definitions()
+                                            .get(building)
+                                            .is_some_and(|definition| definition.fort_level > 0)
+                                    }));
+                            let mut row = VarDictionary::new();
+                            row.set("province", i64::from(id));
+                            row.set("position", position);
+                            row.set("name", world.province_name(id).as_str());
+                            row.set("owner", owner.unwrap_or(""));
+                            row.set("level", i64::from(level));
+                            row.set("capital_fort_only", capital_fort_only);
+                            row.set("mothballed", province.fort_mothballed);
+                            forts.push(&row);
+                        }
+                        let building = province.construction.as_ref().map(|project| {
+                            f64::from(project.progress(date).progress_permille) / 10.0
+                        });
+                        let army = state.recruitment_queue(id).first().and_then(|order| {
+                            (order.started_on <= date).then(|| order.progress(date))
+                        });
+                        let naval = state.ship_queue(id).first().and_then(|order| {
+                            (order.task.started_on <= date).then(|| {
+                                f64::from(order.task.progress(date).progress_permille) / 10.0
+                            })
+                        });
+                        if building.is_some() || army.is_some() || naval.is_some() {
+                            let mut row = VarDictionary::new();
+                            row.set("province", i64::from(id));
+                            row.set("position", position);
+                            row.set("name", world.province_name(id).as_str());
+                            if let Some(progress) = building {
+                                row.set("building", progress);
+                            }
+                            if let Some(progress) = army {
+                                row.set("army", progress);
+                            }
+                            if let Some(progress) = naval {
+                                row.set("naval", progress);
+                            }
+                            construction.push(&row);
+                        }
+                        if state.battle_in_province(id).is_some() {
+                            let mut row = VarDictionary::new();
+                            row.set("kind", "land");
+                            row.set("province", i64::from(id));
+                            row.set("position", position);
+                            row.set("name", world.province_name(id).as_str());
+                            battles.push(&row);
+                        }
                     }
-                    let building = province
-                        .construction
-                        .as_ref()
-                        .map(|project| f64::from(project.progress(date).progress_permille) / 10.0);
-                    let army = state
-                        .recruitment_queue(id)
-                        .first()
-                        .and_then(|order| (order.started_on <= date).then(|| order.progress(date)));
-                    let naval = state.ship_queue(id).first().and_then(|order| {
-                        (order.task.started_on <= date)
-                            .then(|| f64::from(order.task.progress(date).progress_permille) / 10.0)
-                    });
-                    if building.is_some() || army.is_some() || naval.is_some() {
+                    ProvinceKind::Sea if state.naval_battle_at(id) => {
                         let mut row = VarDictionary::new();
-                        row.set("province", i64::from(id));
-                        row.set("position", position);
-                        row.set("name", world.province_name(id).as_str());
-                        if let Some(progress) = building {
-                            row.set("building", progress);
-                        }
-                        if let Some(progress) = army {
-                            row.set("army", progress);
-                        }
-                        if let Some(progress) = naval {
-                            row.set("naval", progress);
-                        }
-                        construction.push(&row);
-                    }
-                    if state.battle_in_province(id).is_some() {
-                        let mut row = VarDictionary::new();
-                        row.set("kind", "land");
+                        row.set("kind", "naval");
                         row.set("province", i64::from(id));
                         row.set("position", position);
                         row.set("name", world.province_name(id).as_str());
                         battles.push(&row);
                     }
+                    _ => {}
                 }
-                ProvinceKind::Sea if state.naval_battle_at(id) => {
-                    let mut row = VarDictionary::new();
-                    row.set("kind", "naval");
-                    row.set("province", i64::from(id));
-                    row.set("position", position);
-                    row.set("name", world.province_name(id).as_str());
-                    battles.push(&row);
-                }
-                _ => {}
             }
-        }
-        data.set("forts", &forts);
-        data.set("construction", &construction);
-        data.set("battles", &battles);
-        if !include_trade {
+            data.set("forts", &forts);
+            data.set("construction", &construction);
+            data.set("battles", &battles);
             return data;
         }
 
         let mut trade = Array::<VarDictionary>::new();
-        let locations = self
-            .content_view
-            .as_ref()
-            .map(|view| crate::ledger::trade_node_centers(&view.stack))
-            .unwrap_or_default();
-        let projection = state.trade_projection();
+        let mut escorts = BTreeMap::<&str, i64>::new();
+        for fleet in state
+            .fleets()
+            .values()
+            .filter(|fleet| fleet.country == player)
+        {
+            if let Some(augustus_core::FleetMission::ProtectTrade { node_id }) = &fleet.mission {
+                *escorts.entry(node_id).or_default() += fleet
+                    .ships
+                    .values()
+                    .filter(|model| {
+                        state
+                            .ship_definition(model)
+                            .is_some_and(|definition| definition.kind == ShipKind::Light)
+                    })
+                    .count() as i64;
+            }
+        }
+        let shadow_projection;
+        let local_projection;
+        let projection = if self.room.is_some() {
+            shadow_projection = state.trade_projection();
+            &shadow_projection
+        } else {
+            local_projection = trade::local_projection(self, world, player, date);
+            &*local_projection
+        };
         for (id, node) in state.trade_graph().nodes() {
-            let Some((location, inland)) = locations.get(id).copied().or_else(|| {
+            let Some((location, inland)) = self.trade_node_centers.get(id).copied().or_else(|| {
                 node.members
                     .iter()
                     .next()
@@ -4883,7 +4949,7 @@ impl AugustusSession {
             }) else {
                 continue;
             };
-            if !visible(location) {
+            if !sight.is_empty() && !matches!(sight.get(location as usize), Some(1 | 2)) {
                 continue;
             }
             let Some(flow) = projection.nodes.get(id) else {
@@ -4906,27 +4972,14 @@ impl AugustusSession {
             } else {
                 0.0
             };
-            let ships: i64 = state
-                .fleets()
-                .values()
-                .filter(|fleet| {
-                    fleet.country == player
-                        && matches!(
-                            &fleet.mission,
-                            Some(augustus_core::FleetMission::ProtectTrade { node_id })
-                                if node_id == id
-                        )
-                })
-                .flat_map(|fleet| fleet.ships.values())
-                .filter(|model| {
-                    state
-                        .ship_definition(model)
-                        .is_some_and(|definition| definition.kind == ShipKind::Light)
-                })
-                .count() as i64;
-            let merchant = state
+            let ships = escorts.get(id.as_str()).copied().unwrap_or_default();
+            let mission = state
                 .country(player)
-                .is_some_and(|country| country.merchants.contains_key(id));
+                .and_then(|country| country.merchants.get(id));
+            let steer_target = match mission {
+                Some(augustus_core::MerchantAssignment::Steer { target }) => target.as_str(),
+                _ => "",
+            };
             let mut row = VarDictionary::new();
             row.set("id", id.as_str());
             row.set("name", world.display_name(id).as_str());
@@ -4938,25 +4991,77 @@ impl AugustusSession {
                 "total_value",
                 total_value.round_dp(1).normalize().to_string().as_str(),
             );
+            let share = (own_power * Money::from(100))
+                .checked_div(total_power)
+                .unwrap_or_default();
             row.set(
                 "influence",
                 format!(
-                    "{}/{}",
-                    own_power.round_dp(0).normalize(),
-                    total_power.round_dp(0).normalize()
+                    "{} ({}%)",
+                    own_power.round_dp(1).normalize(),
+                    share.round_dp(0)
                 )
                 .as_str(),
             );
+            let mut powers: Vec<_> = flow
+                .powers
+                .iter()
+                .filter(|(_, power)| **power > Money::ZERO)
+                .collect();
+            powers.sort_unstable_by_key(|(tag, power)| (std::cmp::Reverse(**power), *tag));
+            let flags: PackedStringArray = powers
+                .iter()
+                .map(|(tag, _)| GString::from(tag.as_str()))
+                .collect();
+            row.set("flags", &flags);
+            let mut by_target = BTreeMap::<&str, PackedStringArray>::new();
+            for (tag, _) in powers {
+                if let Some(augustus_core::MerchantAssignment::Steer { target }) = state
+                    .country(tag)
+                    .and_then(|country| country.merchants.get(id))
+                {
+                    by_target.entry(target).or_default().push(tag.as_str());
+                }
+            }
+            let mut branch_flags = VarDictionary::new();
+            for (target, tags) in by_target {
+                branch_flags.set(target, &tags);
+            }
+            row.set("branch_flags", &branch_flags);
+            row.set("steer_target", steer_target);
+            let mut can_steer = PackedStringArray::new();
+            if !steer_target.is_empty() {
+                for target in &node.outgoing {
+                    let order = augustus_core::MerchantAssignment::Steer {
+                        target: target.clone(),
+                    };
+                    if state.quote_merchant(player, id, Some(&order)).is_ok() {
+                        can_steer.push(target.as_str());
+                    }
+                }
+            }
+            row.set("can_steer", &can_steer);
+            let mut outgoing = VarDictionary::new();
+            for (target, amount) in &flow.outgoing {
+                outgoing.set(
+                    target.as_str(),
+                    amount.round_dp(2).normalize().to_string().as_str(),
+                );
+            }
+            row.set("outgoing", &outgoing);
             row.set(
                 "collection",
                 collected.round_dp(1).normalize().to_string().as_str(),
             );
             row.set("potential", potential);
-            row.set("merchant", merchant);
+            row.set("merchant", mission.is_some());
             row.set("ships", ships);
             trade.push(&row);
         }
         data.set("trade", &trade);
+        if let Some(sites) = &self.trade_sites {
+            data.set("sites", &sites.rows(world, date));
+        }
         data
     }
 
@@ -5190,7 +5295,7 @@ impl AugustusSession {
         })
     }
 
-    /// 按 128 像素块和类别（堡垒、港口、城市、旗）读取当前世界。
+    /// 按 128 像素块和类别（堡垒、港口、城市、旗、贸易本埠）读取当前世界。
     /// 建筑风格随领有国的主文化变化；无主省和在建堡垒不生成实例。
     #[func]
     fn settlement_tile(&self, tile: Vector2i, group: i32) -> Array<VarDictionary> {
@@ -5205,12 +5310,28 @@ impl AugustusSession {
         };
         let state = world.state();
         for s in sites {
-            if !matches!((s.kind, group), (Kind::City, 0 | 2 | 3) | (Kind::Port, 1)) {
+            if !matches!(
+                (s.kind, group),
+                (Kind::City, 0 | 2 | 3 | 5) | (Kind::Port, 1)
+            ) {
                 continue;
             }
             let Some(country) = state.province_owner(s.province) else {
                 continue;
             };
+            if group == 5 {
+                // 与 main_trade_node 共用本埠判定，节点本身可以位于海上。
+                if country.capital == Some(s.province)
+                    && state.main_trade_node(country.tag()).is_some()
+                {
+                    let mut row = VarDictionary::new();
+                    row.set("province", i64::from(s.province));
+                    row.set("model", "coin");
+                    row.set("site", Vector4::new(s.point[0], s.point[1], 0., s.yaw));
+                    out.push(&row);
+                }
+                continue;
+            }
             let p = state.province(s.province).expect("owner has province");
             let style = country
                 .primary_culture
@@ -5384,7 +5505,7 @@ impl AugustusSession {
                 let [x, z, y, yaw] = site.site;
                 rows.push(
                     &vdict! {
-                        "model" => site.model.as_str(), "host" => site.host,
+                        "model" => site.model.as_str(), "host" => site.host, "ambient" => site.ambient,
                         "site" => Vector4::new(x,z,y,yaw), "landmark_scale" => site.landmark_scale,
                     }
                     .to_variant(),
@@ -5404,9 +5525,20 @@ impl AugustusSession {
         for (name, model) in &self.landmarks.models {
             models.set(name.as_str(), &vdict! {
                 "file" => model.file.as_str(), "scale" => model.scale, "layer_id" => model.layer_id.as_str(),
+                "animation" => model.animation.as_str(), "animation_layer_id" => model.animation_layer_id.as_str(),
             });
         }
-        vdict! { "tiles" => &tiles, "urban" => &urban, "models" => &models }
+        let mut routes = VarArray::new();
+        for route in &self.landmarks.routes {
+            let points: PackedVector2Array =
+                route.iter().map(|&[x, y]| Vector2::new(x, y)).collect();
+            routes.push(&points.to_variant());
+        }
+        let mut graphics = VarDictionary::new();
+        for (name, value) in &self.landmarks.graphics {
+            graphics.set(name.as_str(), *value);
+        }
+        vdict! { "tiles" => &tiles, "urban" => &urban, "models" => &models, "routes" => &routes, "graphics" => &graphics }
     }
 
     /// 返回省份编号；0 表示无省份，-1 表示未载入地图或坐标越界。
@@ -5532,7 +5664,7 @@ impl AugustusSession {
         ledger
             .snapshot(
                 world,
-                self.content_view.as_ref().map(|v| v.stack.as_ref()),
+                &self.trade_node_centers,
                 player,
                 date,
                 (version.epoch, version.revision),
@@ -5664,21 +5796,25 @@ impl AugustusSession {
         world: &OpeningWorld,
         tag: &str,
         date: GameDate,
-    ) -> Option<Arc<augustus_core::MonthlyBudget>> {
+    ) -> Option<augustus_core::MonthlyBudget> {
         if let Some(room) = &self.room
             && self.player_country.as_deref() == Some(tag)
         {
-            return room.seat.budget.clone();
+            return room.seat.budget.as_deref().cloned();
         }
         let version = self
             .ui_read_version
             .observe(core_revision(Some(world)), Some(date));
-        self.ui_budget.borrow_mut().get_or_compute(
-            (version.epoch, version.revision),
-            world.state(),
-            tag,
-            date,
-        )
+        let key = (version.epoch, version.revision);
+        let mut cache = self.ui_budget.borrow_mut();
+        if self.player_country.as_deref() == Some(tag) {
+            Some(cache.player(key, world.state(), tag, date)?.budget.clone())
+        } else {
+            cache
+                .get_or_compute(key, world.state(), tag, date)
+                .as_deref()
+                .cloned()
+        }
     }
 
     fn stop_runtime(&mut self) {
@@ -5771,6 +5907,7 @@ impl AugustusSession {
         self.runtime_suspended = update.suspended;
         if let (Some(world), Some(next)) = (&mut self.world, update.world.take()) {
             *world.state_mut() = next;
+            self.army_counter_view.get_mut().invalidate();
         }
         if update.reset {
             self.ensure_dynamic_country_render_ids();
@@ -6086,6 +6223,10 @@ impl AugustusSession {
         self.inflation_history.borrow_mut().clear();
     }
 
+    pub(crate) fn map_content(&self) -> Option<&ContentStack> {
+        self.content_view.as_ref().map(|view| view.stack.as_ref())
+    }
+
     pub(crate) fn map_context(&self) -> Option<(&OpeningWorld, Option<&str>)> {
         Some((self.world.as_ref()?, self.player_country.as_deref()))
     }
@@ -6328,6 +6469,7 @@ impl AugustusSession {
             graphics,
             war_fog_source,
             landmarks,
+            trade_node_centers,
             water_reflection,
             selection_border_source,
         } = prepared;
@@ -6369,6 +6511,9 @@ impl AugustusSession {
         self.preview_date.clear();
         self.opening_ink = Some(opening_ink);
         self.bookmark_ink = bookmark_ink;
+        self.trade_node_centers = trade_node_centers;
+        *self.ui_trade.get_mut() = None;
+        self.trade_sites = Some(trade_sites::TradeSites::new(&world, &view.stack));
         self.world = Some(world);
         self.ui_read_version.reset();
         self.opening_state = None;
@@ -6465,30 +6610,24 @@ impl AugustusSession {
         let Some(world) = &self.world else {
             return BTreeSet::new();
         };
-        let missing: Vec<String> = world
-            .state()
-            .countries()
-            .keys()
-            .filter(|tag| !self.country_render_ids.contains_key(tag.as_str()))
-            .cloned()
-            .collect();
-        if missing.is_empty() {
-            return BTreeSet::new();
-        }
+        let state = world.state();
         let mut provinces = BTreeSet::new();
-        for tag in &missing {
-            provinces.extend(world.state().owned_land_provinces(tag));
-        }
-        let mut next = self
-            .country_render_ids
-            .values()
-            .copied()
-            .max()
-            .unwrap_or(0)
-            .saturating_add(1);
-        for tag in missing {
-            self.country_render_ids.insert(tag, next);
-            next = next.saturating_add(1);
+        let mut next = None;
+        for tag in state.country_tags() {
+            if self.country_render_ids.contains_key(tag.as_str()) {
+                continue;
+            }
+            let id = next.get_or_insert_with(|| {
+                self.country_render_ids
+                    .values()
+                    .copied()
+                    .max()
+                    .unwrap_or(0)
+                    .saturating_add(1)
+            });
+            provinces.extend(state.owned_land_provinces(tag));
+            self.country_render_ids.insert(tag.clone(), *id);
+            *id = id.saturating_add(1);
         }
         provinces
     }
@@ -7031,6 +7170,7 @@ fn parse_player_command(
     let province = || id("province_id");
     let army = || id("army_id");
     Ok(match kind {
+        "set_policy" => script_views::policy_command(country, get)?,
         "enact_decision" => Command::EnactDecision {
             country,
             decision_id: text("decision_id")?,
@@ -7238,17 +7378,32 @@ fn parse_player_command(
             target: text("target")?,
             province: province()?,
         },
-        "set_merchant" => Command::SetMerchant {
-            country: country.to_owned(),
-            node: text("node")?,
-            assignment: Some(match text("mode")?.as_str() {
+        "set_merchant" => {
+            let node = text("node")?;
+            let assignment = match text("mode")?.as_str() {
                 "collect" => augustus_core::MerchantAssignment::Collect,
                 "steer" => augustus_core::MerchantAssignment::Steer {
                     target: text("target")?,
                 },
                 _ => return Err(InvalidArgument("mode")),
-            }),
-        },
+            };
+            match get("source") {
+                Some(DispatchArg::Text(source)) if !source.is_empty() => {
+                    Command::ReassignMerchant {
+                        country,
+                        source,
+                        node,
+                        assignment,
+                    }
+                }
+                None | Some(DispatchArg::Text(_)) => Command::SetMerchant {
+                    country,
+                    node,
+                    assignment: Some(assignment),
+                },
+                _ => return Err(InvalidArgument("source")),
+            }
+        }
         "recall_merchant" => Command::SetMerchant {
             country: country.to_owned(),
             node: text("node")?,
@@ -7729,6 +7884,7 @@ struct PreparedOpening {
     graphics: augustus_eu4::map::graphics::GraphicsDefines,
     war_fog_source: Result<Option<String>, String>,
     landmarks: Result<Landmarks, augustus_eu4::Error>,
+    trade_node_centers: HashMap<String, (u32, bool)>,
     water_reflection: Vec<(&'static str, String)>,
     selection_border_source: Result<Option<String>, String>,
 }
@@ -7770,6 +7926,7 @@ impl PreparedOpening {
         let graphics = augustus_eu4::map::graphics::GraphicsDefines::from_defines(world.defines());
         let war_fog_source = crate::fx::war_fog_source(content);
         let landmarks = Landmarks::read_from_stack(content, &world);
+        let trade_node_centers = crate::ledger::trade_node_centers(content);
         let water_reflection = crate::terrain_textures::water_reflection(content);
         let selection_border_source = crate::terrain_textures::selection_border_source(content);
         let (opening_ink, bookmark_ink, (palette, ids), terrain) = thread::scope(|scope| {
@@ -7823,6 +7980,7 @@ impl PreparedOpening {
             graphics,
             war_fog_source,
             landmarks,
+            trade_node_centers,
             water_reflection,
             selection_border_source,
         }
@@ -7926,7 +8084,5 @@ fn current_capitals(
 }
 
 fn country_render_ids(world: &OpeningWorld) -> BTreeMap<String, u32> {
-    crate::map_renderer::assign_country_render_ids(
-        world.state().countries().keys().map(String::as_str),
-    )
+    crate::map_renderer::assign_country_render_ids(world.state().country_tags().map(String::as_str))
 }

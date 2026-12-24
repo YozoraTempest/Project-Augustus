@@ -10,13 +10,14 @@
 //! [`World::direct_war_ai`] 返回当天的决定，供调试读取。
 //! 这些记录不写入世界。跨日任务写在 `MilitaryState::war_plans` 里。
 
+use std::cell::OnceCell;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 use serde_json::json;
 
-use crate::combat::{UnitPips, enemy_strength_blocks_retreat};
+use crate::combat::{UNSET_MORALE, UnitPips, enemy_strength_blocks_retreat};
 use crate::compute::{BatchSize, per_owner};
 use crate::military::ArmyPlan;
 use crate::{
@@ -26,7 +27,7 @@ use crate::{
 
 use crate::EventSink;
 
-use super::{World, economy::RecruitBudget};
+use super::{World, diplomacy::SubjectArmyStrengths, economy::RecruitBudget, movement::Transit};
 
 /// 从本国视角低于这个战争分数时提出白和平。-25 点，单位是千分点。
 const LOSING_WARSCORE_MILLI: i64 = -25_000;
@@ -110,6 +111,66 @@ pub struct ArmyChoice {
     pub reason: String,
 }
 
+/// 同国、同起点上下文、同速度的军队共用一张行军天数表。
+#[derive(Default)]
+struct ArmyTravel {
+    by_army: BTreeMap<u32, Option<usize>>,
+    maps: Vec<BTreeMap<u32, u32>>,
+    transit: Option<Transit>,
+}
+
+impl ArmyTravel {
+    fn insert(&mut self, ids: Vec<u32>, map: BTreeMap<u32, u32>) {
+        let index = self.maps.len();
+        for id in ids {
+            let previous = self.by_army.insert(id, Some(index));
+            debug_assert!(previous.flatten().is_none());
+        }
+        self.maps.push(map);
+    }
+}
+
+#[derive(Default)]
+struct WarAiCache<'a> {
+    budgets: BTreeMap<String, RecruitBudget>,
+    travel: Option<BTreeMap<&'a str, ArmyTravel>>,
+    armies: Option<WarArmyIndex>,
+}
+
+/// 保存战争 AI 阶段内的军队编号及外交所用的人数，行军目的地仍在各国轮次读取。
+/// 本阶段不交付新兵或处理登船、登陆；执行和约前丢弃此索引。
+#[derive(Default)]
+struct WarArmyIndex {
+    by_country: BTreeMap<String, Vec<u32>>,
+    rebels_by_province: BTreeMap<u32, Vec<u32>>,
+    subject_strengths: OnceCell<SubjectArmyStrengths<String>>,
+}
+
+impl WarArmyIndex {
+    fn from_world(world: &World) -> Self {
+        let mut index = Self::default();
+        for (&id, army) in world.military.armies.iter() {
+            if let Some(ids) = index.by_country.get_mut(army.country.as_str()) {
+                ids.push(id);
+            } else {
+                index.by_country.insert(army.country.clone(), vec![id]);
+            }
+            if army.country == crate::REBEL_TAG {
+                index
+                    .rebels_by_province
+                    .entry(army.province)
+                    .or_default()
+                    .push(id);
+            }
+        }
+        index
+    }
+
+    fn owned_by(&self, tag: &str) -> &[u32] {
+        self.by_country.get(tag).map_or(&[], Vec::as_slice)
+    }
+}
+
 impl World {
     pub fn ai_trace_enabled(&self) -> bool {
         self.ai_trace_enabled
@@ -174,14 +235,13 @@ impl World {
             .collect();
         let mut decisions = Vec::new();
         let mut powers = None;
-        let mut budgets = BTreeMap::new();
+        let mut cache = WarAiCache::default();
         for (index, tag) in tags.iter().enumerate() {
             if self.wars_of(tag).next().is_none() && !uprisings.contains(tag) {
                 continue;
             }
-            let diplomacy =
-                self.plan_wartime_diplomacy(tag, date, sink.as_deref_mut(), &mut budgets);
-            let peace = self.offer_peace(tag, date, humans, sink.as_deref_mut(), &mut budgets);
+            let diplomacy = self.plan_wartime_diplomacy(tag, date, sink.as_deref_mut(), &mut cache);
+            let peace = self.offer_peace(tag, date, humans, sink.as_deref_mut(), &mut cache);
             // Peace can end battles or bankrupt the payer. Recruitment and moves only issue orders.
             if !diplomacy.is_empty()
                 || peace.iter().any(|choice| {
@@ -208,18 +268,46 @@ impl World {
                 });
                 continue;
             }
-            if !budgets.contains_key(tag) {
+            if !cache.budgets.contains_key(tag) {
                 let missing = tags[index..].iter().filter(|&other| {
-                    !budgets.contains_key(other)
+                    !cache.budgets.contains_key(other)
                         && (self.wars_of(other).next().is_some() || uprisings.contains(other))
                 });
                 let fresh = self.recruit_budgets(missing.map(String::as_str));
-                budgets.extend(fresh);
+                cache.budgets.extend(fresh);
             }
             self.commission_wartime_general(tag, date);
-            let recruit = self.recruit_for_war(tag, date, budgets.remove(tag).unwrap());
-            let powers = powers.get_or_insert_with(|| self.army_powers());
-            let armies = self.order_armies(tag, humans, date, powers);
+            let army_index = cache
+                .armies
+                .get_or_insert_with(|| WarArmyIndex::from_world(self));
+            let recruit = self.recruit_for_war(
+                tag,
+                date,
+                cache.budgets.remove(tag).unwrap(),
+                army_index.owned_by(tag),
+            );
+            let powers =
+                powers.get_or_insert_with(|| self.army_powers(humans, &uprisings, army_index));
+            // 属国的自由渴望可受脚本修正影响，按下令时的状态计算通行权。
+            let travel = if self.diplomacy.subject(tag).is_some() {
+                self.prepare_war_travel(std::iter::once(tag.as_str()), army_index)
+                    .remove(tag.as_str())
+            } else {
+                cache
+                    .travel
+                    .get_or_insert_with(|| {
+                        self.prepare_war_travel(
+                            tags[index..].iter().map(String::as_str).filter(|tag| {
+                                self.diplomacy.subject(tag).is_none()
+                                    && (self.wars_of(tag).next().is_some()
+                                        || uprisings.contains(*tag))
+                            }),
+                            army_index,
+                        )
+                    })
+                    .remove(tag.as_str())
+            };
+            let armies = self.order_armies(tag, humans, date, powers, travel.unwrap(), army_index);
             decisions.push(WarAiDecision {
                 date,
                 country: tag.clone(),
@@ -241,7 +329,7 @@ impl World {
         country: &str,
         date: GameDate,
         mut sink: Option<&mut EventSink>,
-        budgets: &mut BTreeMap<String, RecruitBudget>,
+        cache: &mut WarAiCache<'_>,
     ) -> Vec<WarDiplomacyChoice> {
         let mut candidates = BTreeSet::new();
         for war in self.wars_of(country) {
@@ -284,7 +372,7 @@ impl World {
                 return_cores: Vec::new(),
             };
             if self
-                .execute_ai_peace(command, date, sink.as_deref_mut(), budgets, None)
+                .execute_ai_peace(command, date, sink.as_deref_mut(), cache, None)
                 .is_ok()
             {
                 choices.push(WarDiplomacyChoice {
@@ -305,7 +393,7 @@ impl World {
         date: GameDate,
         humans: &[&str],
         mut sink: Option<&mut EventSink>,
-        budgets: &mut BTreeMap<String, RecruitBudget>,
+        cache: &mut WarAiCache<'_>,
     ) -> Vec<PeaceChoice> {
         let enemies: Vec<String> = self
             .wars_of(country)
@@ -363,7 +451,7 @@ impl World {
                             },
                             date,
                             sink.as_deref_mut(),
-                            budgets,
+                            cache,
                             Some(humans),
                         );
                         choices.push(PeaceChoice {
@@ -406,7 +494,7 @@ impl World {
                             },
                             date,
                             sink.as_deref_mut(),
-                            budgets,
+                            cache,
                             None,
                         );
                         choices.push(PeaceChoice {
@@ -431,7 +519,25 @@ impl World {
                     continue;
                 }
             }
-            if self.peace_has_coalition_risk(country, &enemy, date) {
+            // AI only demands land it already controls. Build the full treaty sheet once,
+            // and only for wars with at least one such province.
+            let sheet = self
+                .owned_land_provinces(&enemy)
+                .any(|id| self.provinces[&id].controller.as_deref() == Some(country))
+                .then(|| self.peace_sheet(country, &enemy, date).ok())
+                .flatten();
+            if sheet.as_ref().is_some_and(|sheet| {
+                let provinces: Vec<_> = sheet
+                    .provinces
+                    .iter()
+                    .filter(|demand| demand.controlled_by_offerer)
+                    .map(|demand| demand.province)
+                    .collect();
+                !provinces.is_empty()
+                    && self
+                        .quote_peace(country, &enemy, &provinces, date)
+                        .is_ok_and(|quote| !quote.coalition_risk_countries.is_empty())
+            }) {
                 choices.push(
                     match self.execute_ai_peace(
                         Command::MakePeace {
@@ -441,7 +547,7 @@ impl World {
                         },
                         date,
                         sink.as_deref_mut(),
-                        budgets,
+                        cache,
                         None,
                     ) {
                         Ok(_) => PeaceChoice {
@@ -462,7 +568,10 @@ impl World {
                 );
                 continue;
             }
-            if let Some((provinces, spare_score)) = self.affordable_demands(country, &enemy, date) {
+            let white_peace = sheet.as_ref().map(|sheet| sheet.white_peace.clone());
+            if let Some((provinces, spare_score)) =
+                sheet.and_then(|sheet| self.affordable_demands(country, &enemy, date, sheet))
+            {
                 let allowed = (spare_score / 5_000).clamp(0, 5) as u32;
                 let ducats_loans = (1..=allowed)
                     .rev()
@@ -487,16 +596,11 @@ impl World {
                         ducats_loans,
                     }
                 };
-                let (action, reason) = match self.execute_ai_peace(
-                    command,
-                    date,
-                    sink.as_deref_mut(),
-                    budgets,
-                    None,
-                ) {
-                    Ok(_) => ("cede", "demands_accepted".to_owned()),
-                    Err(error) => ("failed", error.error_code().to_owned()),
-                };
+                let (action, reason) =
+                    match self.execute_ai_peace(command, date, sink.as_deref_mut(), cache, None) {
+                        Ok(_) => ("cede", "demands_accepted".to_owned()),
+                        Err(error) => ("failed", error.error_code().to_owned()),
+                    };
                 choices.push(PeaceChoice {
                     enemy,
                     action: action.to_owned(),
@@ -506,7 +610,9 @@ impl World {
                 });
                 continue;
             }
-            let (offer, reason) = self.white_peace_choice(country, &enemy, date);
+            let quote =
+                white_peace.map_or_else(|| self.quote_peace(country, &enemy, &[], date), Ok);
+            let (offer, reason) = self.white_peace_choice(country, quote);
             if offer {
                 choices.push(
                     match self.execute_ai_peace(
@@ -517,7 +623,7 @@ impl World {
                         },
                         date,
                         sink.as_deref_mut(),
-                        budgets,
+                        cache,
                         None,
                     ) {
                         Ok(_) => PeaceChoice {
@@ -555,19 +661,22 @@ impl World {
         command: Command,
         date: GameDate,
         sink: Option<&mut EventSink>,
-        budgets: &mut BTreeMap<String, RecruitBudget>,
+        cache: &mut WarAiCache<'_>,
         humans: Option<&[&str]>,
     ) -> Result<CommandOutcome, CommandError> {
+        // 和约可能改变通行权、军队与属国关系。招募下单、委任将领和行军下令都不改变人数。
+        cache.travel = None;
+        cache.armies = None;
         let mut earlier = self.take_change_log();
         let result = self.execute_with_seats(command, date, sink, humans);
         for tag in &self.change_log.countries {
-            budgets.remove(tag);
+            cache.budgets.remove(tag);
             // 新首都的自治度归零；它若还被第三国占领，增收也归第三国。
             if let Some(controller) = self.countries[tag]
                 .capital
                 .and_then(|id| self.province_tax_country(id))
             {
-                budgets.remove(controller);
+                cache.budgets.remove(controller);
             }
         }
         let delta = &mut self.change_log;
@@ -583,30 +692,14 @@ impl World {
         result
     }
 
-    fn peace_has_coalition_risk(&self, country: &str, enemy: &str, date: GameDate) -> bool {
-        let Ok(sheet) = self.peace_sheet(country, enemy, date) else {
-            return false;
-        };
-        let provinces: Vec<_> = sheet
-            .provinces
-            .into_iter()
-            .filter(|demand| demand.controlled_by_offerer)
-            .map(|demand| demand.province)
-            .collect();
-        !provinces.is_empty()
-            && self
-                .quote_peace(country, enemy, &provinces, date)
-                .is_ok_and(|quote| !quote.coalition_risk_countries.is_empty())
-    }
-
     /// 只考虑提出方已经控制的省份，按费用从低到高装进当前战争分数。
     fn affordable_demands(
         &self,
         country: &str,
         enemy: &str,
         date: GameDate,
+        sheet: crate::PeaceSheet,
     ) -> Option<(Vec<u32>, i64)> {
-        let sheet = self.peace_sheet(country, enemy, date).ok()?;
         let mut demands = sheet.provinces;
         demands.retain(|demand| demand.controlled_by_offerer);
         demands.sort_by(|left, right| {
@@ -633,8 +726,12 @@ impl World {
     }
 
     /// 与原先的白和平门槛相同，并带回提出或跳过的原因。
-    fn white_peace_choice(&self, country: &str, enemy: &str, date: GameDate) -> (bool, String) {
-        let quote = match self.quote_peace(country, enemy, &[], date) {
+    fn white_peace_choice(
+        &self,
+        country: &str,
+        quote: Result<crate::PeaceQuote, crate::PeaceError>,
+    ) -> (bool, String) {
+        let quote = match quote {
             Ok(quote) => quote,
             Err(error) => return (false, error.error_code().to_owned()),
         };
@@ -648,7 +745,7 @@ impl World {
             return (true, "warscore_below_threshold".to_owned());
         }
         let fielded = self
-            .armies()
+            .army_rows()
             .values()
             .filter(|army| army.country == country)
             .map(crate::Army::strength)
@@ -670,14 +767,17 @@ impl World {
         country: &str,
         date: GameDate,
         budget: RecruitBudget,
+        army_ids: &[u32],
     ) -> RecruitChoice {
-        if budget.queued {
-            return skip_recruit("recruitment_pending");
-        }
-        if budget.fielded >= budget.limit {
-            return skip_recruit("force_limit_reached");
-        }
-        if budget.monthly_maintenance > budget.monthly_tax {
+        let (monthly_tax, monthly_maintenance) = match budget {
+            RecruitBudget::Pending => return skip_recruit("recruitment_pending"),
+            RecruitBudget::AtLimit => return skip_recruit("force_limit_reached"),
+            RecruitBudget::Available {
+                monthly_tax,
+                monthly_maintenance,
+            } => (monthly_tax, monthly_maintenance),
+        };
+        if monthly_maintenance > monthly_tax {
             return skip_recruit("maintenance_exceeds_tax");
         }
         let extra = self.military_rules.annual_maintenance(UnitKind::Infantry) / Money::from(12);
@@ -685,49 +785,58 @@ impl World {
             .country(country)
             .map(|state| state.finances.treasury())
             .unwrap_or(Money::ZERO);
-        if budget.monthly_maintenance + extra > budget.monthly_tax
-            && treasury < extra * Money::from(12)
-        {
+        if monthly_maintenance + extra > monthly_tax && treasury < extra * Money::from(12) {
             return skip_recruit("insufficient_recruitment_reserves");
         }
-        let provinces = || self.owned_land.get(country).into_iter().flatten().copied();
+        let Some(state) = self.country(country) else {
+            return skip_recruit("no_eligible_recruitment");
+        };
+        let manpower = state.manpower.as_ref().map_or(0, |pool| pool.available);
+        let military = state.military.as_ref();
+        let provinces = || {
+            self.owned_land
+                .get(country)
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(|&id| self.is_safe_home(country, id))
+        };
         let mut artillery = None;
-        if self
-            .country_military(country)
-            .is_some_and(|m| m.artillery.is_some())
+        if military.is_some_and(|m| m.artillery.is_some())
+            && manpower >= self.military_rules.manpower_cost(UnitKind::Artillery)
         {
-            // Train guns where they will join a screened army, not in a detached battery.
-            let screened: BTreeSet<_> = self
-                .armies()
-                .values()
+            // 同一省份只看编号最小且可用的军队，保持炮兵不会独自入列。
+            let screened = army_ids
+                .iter()
+                .map(|id| &self.military.armies[id])
                 .filter(|army| {
-                    army.country == country
-                        && army.movement.is_none()
+                    army.movement.is_none()
                         && !army.is_retreating()
                         && !army.is_exiled()
                         && army.battle_id().is_none()
                 })
-                .map(|army| {
-                    let guns = army.composition(UnitKind::Artillery).0;
-                    (army.province, army.regiments.len() - guns > (guns + 1) * 2)
-                })
-                .fold(BTreeMap::new(), |mut first, (province, screened)| {
-                    first.entry(province).or_insert(screened);
+                .fold(BTreeMap::new(), |mut first, army| {
+                    first.entry(army.province).or_insert_with(|| {
+                        let guns = army.composition(UnitKind::Artillery).0;
+                        army.regiments.len() - guns > (guns + 1) * 2
+                    });
                     first
-                })
-                .into_iter()
-                .filter_map(|(province, screened)| screened.then_some(province))
-                .collect();
+                });
             let annual = self.military_rules.annual_maintenance(UnitKind::Artillery);
-            artillery = provinces().filter(|id| screened.contains(id)).find(|&id| {
-                self.quote_recruitment(country, id, UnitKind::Artillery, date)
-                    .is_ok_and(|quote| {
-                        budget.monthly_maintenance + annual / Money::from(12) <= budget.monthly_tax
-                            || treasury - quote.cost >= annual
-                    })
-            });
+            artillery = provinces()
+                .filter(|id| screened.get(id) == Some(&true))
+                .find(|&id| {
+                    self.quote_recruitment(country, id, UnitKind::Artillery, date)
+                        .is_ok_and(|quote| {
+                            monthly_maintenance + annual / Money::from(12) <= monthly_tax
+                                || treasury - quote.cost >= annual
+                        })
+                });
         }
         let order = artillery.map(|id| (id, UnitKind::Artillery)).or_else(|| {
+            if manpower < self.military_rules.manpower_cost(UnitKind::Infantry) {
+                return None;
+            }
             provinces()
                 .find(|&id| {
                     self.quote_recruitment(country, id, UnitKind::Infantry, date)
@@ -765,9 +874,15 @@ impl World {
         humans: &[&str],
         date: GameDate,
         powers: &BTreeMap<u32, u64>,
+        travel: ArmyTravel,
+        army_index: &WarArmyIndex,
     ) -> Vec<ArmyChoice> {
-        let snaps = self.own_snaps(country, powers, date);
-        let old = self.military.war_plans.clone();
+        let snaps = self.own_snaps(country, powers, date, &travel);
+        let mut assignments = BTreeMap::new();
+        if snaps.iter().all(OwnArmy::locked) {
+            return self.apply_orders(country, date, &snaps, &assignments, &BTreeSet::new());
+        }
+        let old = &self.military.war_plans;
         let enemies: BTreeSet<_> = self
             .wars_of(country)
             .flat_map(|war| {
@@ -784,24 +899,24 @@ impl World {
             self.owned_land_provinces(country)
                 .filter(|id| self.rebels.province_occupiers.contains_key(id)),
         );
-        let picture = self.war_picture(country, humans, &enemies, powers);
+        let picture = self.war_picture(country, humans, &enemies, powers, army_index);
         let siege_targets: Vec<_> = enemy_land
             .iter()
             .copied()
             .filter(|&id| {
                 self.provinces[&id].controller.as_deref() != Some(country)
-                    && self.siege_required_men(id).is_some()
+                    && self.province_fort_level(id) > 0
             })
             .collect();
-        let relieve = self.relieve_provinces(country, &picture);
+        let relieve = self.relieve_provinces(country, &picture, army_index);
         let relieve_at: BTreeSet<u32> = relieve.iter().copied().collect();
         let blocked = standing_hostiles(&picture);
-        let mut assignments = BTreeMap::new();
         {
             let mut plan = Plan {
                 country,
+                transit: travel.transit.expect("an unlocked army has a transit mode"),
                 snaps: &snaps,
-                old: &old,
+                old,
                 picture: &picture,
                 assignments: &mut assignments,
             };
@@ -819,24 +934,19 @@ impl World {
 
     /// 军队消失、属于玩家，或国家已经不在战争中时，计划不再保留。
     fn prune_war_plans(&mut self, humans: &[&str], uprisings: &BTreeSet<String>) {
-        let ids: Vec<u32> = self.military.war_plans.keys().copied().collect();
-        let mut keep = BTreeSet::new();
-        for id in ids {
-            let Some(country) = self
-                .military
-                .armies
-                .get(&id)
-                .map(|army| army.country.clone())
-            else {
-                continue;
-            };
-            if !humans.contains(&country.as_str())
-                && (self.wars_of(&country).next().is_some() || uprisings.contains(&country))
-            {
-                keep.insert(id);
+        let mut expired = Vec::new();
+        for &id in self.military.war_plans.keys() {
+            if self.military.armies.get(&id).is_none_or(|army| {
+                let country = army.country.as_str();
+                humans.contains(&country)
+                    || (self.wars_of(country).next().is_none() && !uprisings.contains(country))
+            }) {
+                expired.push(id);
             }
         }
-        self.military.war_plans.retain(|id, _| keep.contains(id));
+        for id in expired {
+            self.military.war_plans.remove(&id);
+        }
     }
 
     pub(super) fn rebel_threats(&self) -> BTreeSet<String> {
@@ -845,26 +955,84 @@ impl World {
             .keys()
             .filter_map(|p| self.provinces[p].owner.clone())
             .chain(self.rebels.army_factions.keys().filter_map(|id| {
-                let tag = self.provinces[&self.armies()[id].province].owner.as_ref()?;
+                let tag = self.provinces[&self.army_rows()[id].province]
+                    .owner
+                    .as_ref()?;
                 self.hostile_to_state(*id, tag).then(|| tag.clone())
             }))
             .collect()
     }
-    fn army_powers(&self) -> BTreeMap<u32, u64> {
-        let armies: Vec<_> = self.military.armies.iter().collect();
+    /// 计算本轮下令、战场图和交战增援会读取的战力，保留和约前后的取数边界。
+    fn army_powers(
+        &self,
+        humans: &[&str],
+        uprisings: &BTreeSet<String>,
+        army_index: &WarArmyIndex,
+    ) -> BTreeMap<u32, u64> {
+        let mut ids: Vec<_> = army_index
+            .by_country
+            .iter()
+            .filter(|(tag, _)| {
+                let tag = tag.as_str();
+                self.war_state.by_country.contains_key(tag)
+                    || uprisings.contains(tag)
+                    || humans.contains(&tag)
+                    || tag == crate::REBEL_TAG
+            })
+            .flat_map(|(_, ids)| ids.iter().copied())
+            .chain(self.military.battles.values().flat_map(|battle| {
+                // 反叛军交战的两侧可能含有不在正式战争中的国家。
+                [battle.side_armies(0), battle.side_armies(1)]
+                    .into_iter()
+                    .flatten()
+                    .copied()
+            }))
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let mut morale_by_country = BTreeMap::new();
+        let armies: Vec<_> = ids
+            .into_iter()
+            .filter_map(|id| {
+                let army = self.military.armies.get(&id)?;
+                let max = if !uses_default_morale(army) {
+                    0
+                } else if self
+                    .rebels
+                    .army_factions
+                    .get(&id)
+                    .is_some_and(|faction| self.rebels.factions.contains_key(faction))
+                {
+                    self.army_morale_milli(id)
+                } else {
+                    *morale_by_country
+                        .entry(army.country.as_str())
+                        .or_insert_with(|| self.country_morale_milli(&army.country))
+                };
+                Some((id, army, max))
+            })
+            .collect();
         per_owner(
             &armies,
             64,
             BatchSize::Ordinary,
-            |(_, army)| army.regiments.len(),
-            |&(&id, army)| (id, self.army_power(army)),
+            |(_, army, _)| army.regiments.len(),
+            |&(id, army, max)| (id, self.army_power_at_morale(army, max)),
         )
         .into_iter()
         .collect()
     }
 
     pub(super) fn army_power(&self, army: &crate::Army) -> u64 {
-        let max = self.army_morale_milli(army.id());
+        let max = if uses_default_morale(army) {
+            self.army_morale_milli(army.id())
+        } else {
+            0
+        };
+        self.army_power_at_morale(army, max)
+    }
+
+    fn army_power_at_morale(&self, army: &crate::Army, max: u32) -> u64 {
         army.regiments.iter().fold(0, |total, regiment| {
             let pips = self.regiment_pips(army, regiment);
             total.saturating_add(regiment_power(
@@ -886,35 +1054,85 @@ impl World {
             .unwrap_or_else(zero_pips)
     }
 
-    fn own_snaps(
+    /// 按活动国家汇总起点和速度相同的陆路查询，返回各军队的行军天数。
+    /// 本批只读取未下令国家；军力、将领与其他国家的进军意图仍按轮次读取。
+    fn prepare_war_travel<'a>(
+        &self,
+        tags: impl Iterator<Item = &'a str>,
+        army_index: &WarArmyIndex,
+    ) -> BTreeMap<&'a str, ArmyTravel> {
+        let mut by_country: BTreeMap<_, ArmyTravel> =
+            tags.map(|tag| (tag, ArmyTravel::default())).collect();
+        let mut requests = BTreeMap::<_, (Transit, Vec<_>)>::new();
+        for (&tag, travel) in &mut by_country {
+            for &id in army_index.owned_by(tag) {
+                if self.expedition_army(tag, id) {
+                    continue;
+                }
+                let army = &self.military.armies[&id];
+                travel.by_army.insert(id, None);
+                if army.battle_id().is_none()
+                    && !army.is_retreating()
+                    && !army.is_exiled()
+                    && army.strength() > 0
+                {
+                    let transit = *travel.transit.get_or_insert_with(|| {
+                        if self.diplomacy.subject(tag).is_none() {
+                            return Transit::Diplomatic;
+                        }
+                        let strengths = army_index.subject_strengths.get_or_init(|| {
+                            self.diplomatic_army_strength()
+                                .into_iter()
+                                .map(|(overlord, strength)| (overlord.to_owned(), strength))
+                                .collect()
+                        });
+                        Transit::from_liberty_desire(
+                            self.liberty_desire_with_strengths(tag, strengths),
+                        )
+                    });
+                    let Ok(position) = self.command_route_start(army, || transit) else {
+                        continue;
+                    };
+                    let speed = army.march_speed(&self.military_rules);
+                    requests
+                        .entry((tag, position, speed))
+                        .or_insert_with(|| (transit, Vec::new()))
+                        .1
+                        .push(id);
+                }
+            }
+        }
+        let routes: Vec<_> = requests
+            .iter()
+            .map(|(&(tag, position, speed), (transit, _))| (tag, position, speed, *transit))
+            .collect();
+        let results = self.land_travel_by_country(&routes);
+        for (((tag, _, _), (_, ids)), map) in requests.into_iter().zip(results) {
+            by_country.get_mut(tag).unwrap().insert(ids, map);
+        }
+        by_country
+    }
+
+    fn own_snaps<'a>(
         &self,
         country: &str,
         powers: &BTreeMap<u32, u64>,
         date: GameDate,
-    ) -> Vec<OwnArmy> {
+        travel: &'a ArmyTravel,
+    ) -> Vec<OwnArmy<'a>> {
+        let mut snaps = Vec::with_capacity(travel.by_army.len());
+        if travel.by_army.is_empty() {
+            return snaps;
+        }
         let max = self.country_morale_milli(country);
-        let mut snaps = Vec::new();
-        let mut routes = Vec::new();
-        for (&id, army) in &self.military.armies {
-            if army.country != country || self.expedition_army(country, id) {
-                continue;
-            }
+        for (&id, &route) in &travel.by_army {
+            let army = &self.military.armies[&id];
             let men = army.strength();
             let zero = men == 0 || army.regiments.is_empty();
-            // 流放和没有兵力的军队不会被派出去。
-            let speed = if army.is_exiled() || zero {
-                Money::ZERO
-            } else {
-                army.march_speed(&self.military_rules)
-            };
-            routes.push(
-                self.command_route_start(army)
-                    .map_or((army.into(), Money::ZERO), |position| (position, speed)),
-            );
             let morale_ready =
                 !zero && u64::from(army.average_morale(max)).saturating_mul(2) >= u64::from(max);
             let (guns, artillery) = army.composition(UnitKind::Artillery);
-            snaps.push(OwnArmy {
+            let mut snap = OwnArmy {
                 id,
                 province: army.province,
                 dest: army.movement.as_ref().map(crate::ArmyMovement::destination),
@@ -930,26 +1148,20 @@ impl World {
                 exiled: army.is_exiled(),
                 zero,
                 morale_ready,
-                travel: BTreeMap::new(),
-            });
-        }
-        // 当前国家的和谈结束后才取通行条件；本批所有军令在寻路完成后按编号提交。
-        for (army, mut travel) in
-            snaps
-                .iter_mut()
-                .zip(self.land_travel_batch(country, &routes, &BTreeSet::new()))
-        {
-            if let Some(movement) = &self.armies()[&army.id].movement {
+                travel: route.map(|index| &travel.maps[index]),
+                travel_remaining: 0,
+                can_stop: false,
+            };
+            // 尚未走出本省的军队可取消首段，即使之后的路已断开。
+            if !snap.locked()
+                && let Some(movement) = &army.movement
+            {
                 let current = movement.current_leg();
-                let remaining = u32::try_from(date.days_until(current.arrives_on)).unwrap_or(0);
-                for days in travel.values_mut() {
-                    *days = days.saturating_add(remaining);
-                }
-                if date == current.started_on {
-                    travel.insert(army.province, 0);
-                }
+                snap.travel_remaining =
+                    u32::try_from(date.days_until(current.arrives_on)).unwrap_or(0);
+                snap.can_stop = date == current.started_on;
             }
-            army.travel = travel;
+            snaps.push(snap);
         }
         snaps
     }
@@ -960,6 +1172,7 @@ impl World {
         humans: &[&str],
         enemies: &BTreeSet<&str>,
         powers: &BTreeMap<u32, u64>,
+        army_index: &WarArmyIndex,
     ) -> WarPicture {
         let mut picture = WarPicture {
             hostile_power: BTreeMap::new(),
@@ -973,8 +1186,23 @@ impl World {
                 .map(crate::Battle::province)
                 .collect(),
         };
-        for (&id, army) in &self.military.armies {
-            if army.is_retreating() || army.is_exiled() || army.strength() == 0 {
+        let mut ids: Vec<_> = enemies
+            .iter()
+            .copied()
+            .chain(humans.iter().copied())
+            .chain(std::iter::once(crate::REBEL_TAG))
+            .flat_map(|tag| army_index.owned_by(tag).iter().copied())
+            .collect();
+        // 玩家也是敌人时仍只计一次；按陆军表原有的编号顺序汇总。
+        ids.sort_unstable();
+        ids.dedup();
+        for id in ids {
+            let army = &self.military.armies[&id];
+            if army.is_retreating() || army.is_exiled() {
+                continue;
+            }
+            let men = army.strength();
+            if men == 0 {
                 continue;
             }
             let power = powers.get(&id).copied().unwrap_or(0);
@@ -987,7 +1215,7 @@ impl World {
             }
             if is_enemy {
                 *picture.hostile_power.entry(army.province).or_default() += power;
-                *picture.hostile_men.entry(army.province).or_default() += army.strength();
+                *picture.hostile_men.entry(army.province).or_default() += men;
                 if let Some(movement) = &army.movement {
                     let dest = movement.destination();
                     if dest != army.province {
@@ -1000,26 +1228,31 @@ impl World {
     }
 
     /// 本国省份上的敌方围城，或敌军正停在我国要塞。没有敌军时不列任务。
-    fn relieve_provinces(&self, country: &str, picture: &WarPicture) -> Vec<u32> {
-        self.owned_land
-            .get(country)
-            .into_iter()
-            .flatten()
-            .copied()
-            .filter(|&id| {
-                if value_at(&picture.hostile_power, id) == 0 {
-                    return false;
+    fn relieve_provinces(
+        &self,
+        country: &str,
+        picture: &WarPicture,
+        army_index: &WarArmyIndex,
+    ) -> Vec<u32> {
+        let Some(owned) = self.owned_land.get(country) else {
+            return Vec::new();
+        };
+        picture
+            .hostile_power
+            .iter()
+            .filter_map(|(&id, &power)| {
+                if power == 0 || !owned.contains(&id) {
+                    return None;
                 }
                 let enemy_siege = self.province_siege(id).is_some_and(|siege| {
                     siege.besieger != country && self.at_war(country, &siege.besieger)
                 });
-                enemy_siege
+                (enemy_siege
                     || self.province_fort_level(id) > 0
-                    || self.armies().values().any(|a| {
-                        a.country == crate::REBEL_TAG
-                            && a.province == id
-                            && self.hostile_to_state(a.id(), country)
-                    })
+                    || army_index.rebels_by_province.get(&id).is_some_and(|ids| {
+                        ids.iter().any(|&id| self.hostile_to_state(id, country))
+                    }))
+                .then_some(id)
             })
             .collect()
     }
@@ -1031,8 +1264,12 @@ impl World {
             let enemy = value_at(&plan.picture.hostile_power, target);
             let base = present_battle_power(plan.snaps, target)
                 + value_at(&plan.picture.player_power, target);
+            if base > enemy {
+                continue;
+            }
             let chosen = {
-                let mut candidates = reachable(plan, P_RELIEVE, target, &BTreeSet::new());
+                let mut candidates: Vec<_> =
+                    reachable(plan, P_RELIEVE, target, &BTreeSet::new()).collect();
                 sort_by_travel(&mut candidates, plan.old, ROLE_RELIEVE, target);
                 pick_until(&candidates, base, enemy)
             };
@@ -1073,22 +1310,9 @@ impl World {
         powers: &BTreeMap<u32, u64>,
         reserved: &BTreeSet<u32>,
     ) {
-        let battles: Vec<(u32, [Vec<u32>; 2])> = self
-            .military
-            .battles
-            .values()
-            .map(|battle| {
-                (
-                    battle.province(),
-                    [
-                        battle.side_armies(0).to_vec(),
-                        battle.side_armies(1).to_vec(),
-                    ],
-                )
-            })
-            .collect();
         let mut needs = Vec::new();
-        for (province, sides) in &battles {
+        for battle in self.military.battles.values() {
+            let sides = [battle.side_armies(0), battle.side_armies(1)];
             let our = (0..2).find(|&side| {
                 sides[side].iter().any(|id| {
                     self.military
@@ -1100,12 +1324,12 @@ impl World {
             let Some(our) = our else {
                 continue;
             };
-            let our_power = side_power(&sides[our], powers);
-            let enemy_power = side_power(&sides[1 - our], powers);
+            let our_power = side_power(sides[our], powers);
+            let enemy_power = side_power(sides[1 - our], powers);
             if our_power > enemy_power {
                 continue;
             }
-            needs.push((*province, our_power, enemy_power));
+            needs.push((battle.province(), our_power, enemy_power));
         }
         let mut targets: Vec<u32> = needs.iter().map(|(province, _, _)| *province).collect();
         order_targets(&mut targets, plan.snaps, plan.old, ROLE_REINFORCE);
@@ -1117,11 +1341,9 @@ impl World {
             };
             let chosen = {
                 let mut candidates: Vec<&OwnArmy> = reachable(plan, P_REINFORCE, target, reserved)
-                    .into_iter()
                     .filter(|army| {
-                        army.travel
-                            .get(&target)
-                            .is_some_and(|days| *days <= REINFORCE_WITHIN_DAYS)
+                        army.days_to(target)
+                            .is_some_and(|days| days <= REINFORCE_WITHIN_DAYS)
                     })
                     .collect();
                 sort_by_travel(&mut candidates, plan.old, ROLE_REINFORCE, target);
@@ -1149,9 +1371,8 @@ impl World {
         order_targets(&mut targets, plan.snaps, plan.old, ROLE_SIEGE);
         let mut abandoned = BTreeSet::new();
         for target in targets {
-            let committed = self.siege_committed(plan, target);
             let Some(pick) = self.choose_siege(plan, target) else {
-                if committed {
+                if self.siege_committed(plan, target) {
                     abandoned.insert(target);
                 }
                 continue;
@@ -1209,12 +1430,15 @@ impl World {
         if value_at(&plan.picture.hostile_power, target) > 0 {
             return None;
         }
+        let mut candidates: Vec<_> = reachable(plan, P_SIEGE, target, &BTreeSet::new()).collect();
+        if candidates.is_empty() {
+            return None;
+        }
         let required = self.siege_required_men(target)?;
         if required == 0 {
             return None;
         }
         let supply = self.province_supply_limit(target);
-        let mut candidates = reachable(plan, P_SIEGE, target, &BTreeSet::new());
         candidates.sort_by_key(|army| {
             let (sticky, present, travel, men, id) = siege_key(army, plan.old, target);
             let bonus = self.artillery_bonus_at_siege(target, army.artillery);
@@ -1241,15 +1465,11 @@ impl World {
             .fold(0, u64::saturating_add);
         let mut threat_added = false;
         if threat > stack {
-            let mut extras: Vec<&OwnArmy> = candidates
+            let extra = candidates
                 .iter()
                 .copied()
-                .filter(|army| !ids.contains(&army.id))
-                .collect();
-            extras.sort_by_key(|army| (army.travel[&target], army.id));
-            let extra = extras
-                .into_iter()
-                .find(|army| stack.saturating_add(army.power) > threat)?;
+                .filter(|army| !ids.contains(&army.id) && stack.saturating_add(army.power) > threat)
+                .min_by_key(|army| (army.days_to(target).unwrap(), army.id))?;
             ids.push(extra.id);
             threat_added = true;
         }
@@ -1277,7 +1497,7 @@ impl World {
                 .min_by_key(|army| {
                     (
                         Reverse(self.artillery_bonus_at_siege(target, strength + army.artillery)),
-                        army.travel[&target],
+                        army.days_to(target).unwrap(),
                         army.id,
                     )
                 })
@@ -1308,25 +1528,18 @@ impl World {
         if targets.is_empty() {
             return;
         }
-        // 敌军已经站着的本国省不能当集合点，否则先到的一军会单独接战。没有安全集合点就不出发。
-        let musters: Vec<u32> = self
-            .owned_provinces(plan.country)
-            .into_iter()
-            .filter(|&province| value_at(&plan.picture.hostile_power, province) == 0)
-            .collect();
         // 到齐前的天数也要避开这些省。普通最短路会抄近路穿过敌军，先到的一军会单独接战。
-        let safe = self.safe_assembly_days(plan.country, plan.snaps, blocked);
+        let mut musters = None;
+        let mut safe = None;
+        let mut candidates = Vec::new();
         for target in targets {
             let enemy = value_at(&plan.picture.hostile_power, target);
-            let solo = {
-                let candidates = reachable(plan, P_ASSEMBLE, target, &BTreeSet::new());
-                if candidates.is_empty() {
-                    None
-                } else {
-                    self.pick_solo(plan, target, &candidates, enemy)
-                }
-            };
-            if let Some(id) = solo {
+            candidates.clear();
+            candidates.extend(reachable(plan, P_ASSEMBLE, target, &BTreeSet::new()));
+            if candidates.is_empty() {
+                continue;
+            }
+            if let Some(id) = self.pick_solo(plan, target, &candidates, enemy) {
                 put(
                     plan.assignments,
                     id,
@@ -1342,10 +1555,33 @@ impl World {
                 );
                 continue;
             }
-            let Some(group) = ({
-                let candidates = reachable(plan, P_ASSEMBLE, target, &BTreeSet::new());
-                self.pick_group(plan, target, &candidates, &musters, enemy, &safe)
-            }) else {
+            let max_power = candidates
+                .iter()
+                .fold(present_battle_power(plan.snaps, target), |power, army| {
+                    power.saturating_add(army.power)
+                });
+            if max_power <= enemy {
+                continue;
+            }
+            // 敌军所在省不能当集合点，否则先到的一军会单独接战。
+            let musters = musters.get_or_insert_with(|| {
+                self.owned_land_provinces(plan.country)
+                    .filter(|&province| {
+                        value_at(&plan.picture.hostile_power, province) == 0
+                            && self.may_transit(plan.country, province, plan.transit)
+                    })
+                    .collect::<Vec<_>>()
+            });
+            if musters.is_empty() {
+                continue;
+            }
+            let Some(exit) = self.weakest_retreat_exit(plan, target) else {
+                continue;
+            };
+            let safe = safe.get_or_insert_with(|| self.safe_assembly_days(plan, blocked));
+            let Some(group) =
+                Self::pick_group(plan, target, &candidates, musters, enemy, exit, safe)
+            else {
                 continue;
             };
             let reason = if group.destination == target {
@@ -1373,25 +1609,38 @@ impl World {
         }
     }
 
-    /// 每支还能出动的军队，到齐前不进入 `blocked` 的最短天数。起点本身仍算 0 天。
-    fn safe_assembly_days(
-        &self,
-        country: &str,
-        snaps: &[OwnArmy],
-        blocked: &BTreeSet<u32>,
-    ) -> BTreeMap<u32, BTreeMap<u32, u32>> {
-        let (ids, routes): (Vec<_>, Vec<_>) = snaps
-            .iter()
-            .filter(|army| army.morale_ready && !army.locked() && army.men > 0)
-            .filter_map(|army| {
-                let unit = self.military.armies.get(&army.id)?;
+    /// 返回计划中仍可参与集结的军队避开 `blocked` 的最短天数，起点为 0 天。
+    /// 本次集结只会新增同级任务，已有更高或同级任务的军队不会再次成为候选。
+    fn safe_assembly_days(&self, plan: &Plan, blocked: &BTreeSet<u32>) -> ArmyTravel {
+        let mut requests = BTreeMap::<_, Vec<_>>::new();
+        for army in plan.snaps.iter().filter(|army| {
+            army.morale_ready
+                && !army.locked()
+                && army.men > 0
+                && plan
+                    .assignments
+                    .get(&army.id)
+                    .is_none_or(|task| task.priority > P_ASSEMBLE)
+        }) {
+            if let Some(unit) = self.military.armies.get(&army.id) {
+                let Ok(start) = self.command_route_start(unit, || plan.transit) else {
+                    continue;
+                };
                 let speed = unit.march_speed(&self.military_rules);
-                Some((army.id, (self.command_route_start(unit).ok()?, speed)))
-            })
-            .unzip();
-        ids.into_iter()
-            .zip(self.land_travel_batch(country, &routes, blocked))
-            .collect()
+                requests.entry((start, speed)).or_default().push(army.id);
+            }
+        }
+        let mut travel = ArmyTravel::default();
+        let routes: Vec<_> = requests.keys().copied().collect();
+        for ((_, ids), map) in requests.into_iter().zip(self.land_travel_batch(
+            plan.country,
+            &routes,
+            blocked,
+            plan.transit,
+        )) {
+            travel.insert(ids, map);
+        }
+        travel
     }
 
     fn pick_solo(
@@ -1401,42 +1650,39 @@ impl World {
         candidates: &[&OwnArmy],
         enemy: u64,
     ) -> Option<u32> {
-        let mut solos: Vec<&OwnArmy> = candidates
+        candidates
             .iter()
             .copied()
-            .filter(|army| {
-                army.power > enemy
-                    && self.retreat_allows(plan.country, target, army.men, plan.picture)
+            .filter(|army| army.power > enemy && self.retreat_allows(plan, target, army.men))
+            .min_by_key(|army| {
+                let sticky = u8::from(!plan.old.get(&army.id).is_some_and(|saved| {
+                    saved.role == ROLE_ASSEMBLE && saved.target == target && saved.muster.is_none()
+                }));
+                (sticky, army.days_to(target).unwrap(), army.id)
             })
-            .collect();
-        solos.sort_by_key(|army| {
-            let sticky = u8::from(!plan.old.get(&army.id).is_some_and(|saved| {
-                saved.role == ROLE_ASSEMBLE && saved.target == target && saved.muster.is_none()
-            }));
-            (sticky, army.travel[&target], army.id)
-        });
-        solos.first().map(|army| army.id)
+            .map(|army| army.id)
     }
 
     fn pick_group(
-        &self,
         plan: &Plan,
         target: u32,
         candidates: &[&OwnArmy],
         musters: &[u32],
         enemy: u64,
-        safe: &BTreeMap<u32, BTreeMap<u32, u32>>,
+        exit: u64,
+        safe: &ArmyTravel,
     ) -> Option<GroupPick> {
         let mut selected: Option<GroupAt> = None;
         if let Some(muster) = common_muster(candidates, plan.old, target)
             && musters.contains(&muster)
-            && let Some(group) = self.group_at(plan, target, muster, candidates, enemy, safe)
+            && let Some(group) = Self::group_at(plan, target, muster, candidates, enemy, exit, safe)
         {
             selected = Some(group);
         }
         if selected.is_none() {
             for &muster in musters {
-                let Some(group) = self.group_at(plan, target, muster, candidates, enemy, safe)
+                let Some(group) =
+                    Self::group_at(plan, target, muster, candidates, enemy, exit, safe)
                 else {
                     continue;
                 };
@@ -1449,7 +1695,7 @@ impl World {
             }
         }
         let group = selected?;
-        let destination = self.group_destination(plan, target, group.muster, &group.ids, group.men);
+        let destination = Self::group_destination(plan.snaps, target, group.muster, &group.ids);
         Some(GroupPick {
             muster: group.muster,
             destination,
@@ -1458,13 +1704,13 @@ impl World {
     }
 
     fn group_at(
-        &self,
         plan: &Plan,
         target: u32,
         muster: u32,
         candidates: &[&OwnArmy],
         enemy: u64,
-        safe: &BTreeMap<u32, BTreeMap<u32, u32>>,
+        exit: u64,
+        safe: &ArmyTravel,
     ) -> Option<GroupAt> {
         let days_of = |army: &OwnArmy| safe_days(safe, army.id, muster);
         let mut pool: Vec<&OwnArmy> = candidates
@@ -1485,9 +1731,8 @@ impl World {
         let mut men = 0_u64;
         let mut max_days = 0_u32;
         for army in pool {
-            let ready = power > enemy
-                && !ids.is_empty()
-                && self.retreat_allows(plan.country, target, men, plan.picture);
+            let ready =
+                power > enemy && !ids.is_empty() && !enemy_strength_blocks_retreat(men, exit);
             if ready {
                 break;
             }
@@ -1496,12 +1741,11 @@ impl World {
             men = men.saturating_add(army.men);
             max_days = max_days.max(days_of(army).unwrap_or(u32::MAX));
         }
-        if power > enemy && self.retreat_allows(plan.country, target, men, plan.picture) {
+        if power > enemy && !enemy_strength_blocks_retreat(men, exit) {
             Some(GroupAt {
                 muster,
                 max_days,
                 ids,
-                men,
             })
         } else {
             None
@@ -1509,57 +1753,58 @@ impl World {
     }
 
     /// 全员还没在集合省停稳时，目的地保持集合省。已经一起出发后不再拉回去。
-    fn group_destination(
-        &self,
-        plan: &Plan,
-        target: u32,
-        muster: u32,
-        ids: &[u32],
-        men: u64,
-    ) -> u32 {
+    fn group_destination(snaps: &[OwnArmy], target: u32, muster: u32, ids: &[u32]) -> u32 {
         let ready = ids.iter().all(|id| {
-            let army = snap(plan.snaps, *id);
+            let army = snap(snaps, *id);
             !army.moving && !army.in_battle && army.province == muster
         });
         let en_route = ids.iter().all(|id| {
-            let army = snap(plan.snaps, *id);
+            let army = snap(snaps, *id);
             army.province == target || (army.moving && army.dest == Some(target))
         });
-        if (ready || en_route) && self.retreat_allows(plan.country, target, men, plan.picture) {
-            target
-        } else {
-            muster
-        }
+        if ready || en_route { target } else { muster }
     }
 
-    fn owned_provinces(&self, country: &str) -> Vec<u32> {
-        self.owned_land
-            .get(country)
-            .into_iter()
-            .flatten()
-            .copied()
-            .filter(|&id| self.can_enter(country, id))
-            .collect()
+    /// 退路封锁随敌军人数单调增加，每个集合点都可用目标旁最弱的有效退路验证。
+    fn weakest_retreat_exit(&self, plan: &Plan, target: u32) -> Option<u64> {
+        self.land_neighbors(target)?
+            .keys()
+            .filter(|&&next| next != target && self.may_transit(plan.country, next, plan.transit))
+            .map(|&next| value_at(&plan.picture.hostile_men, next))
+            .min()
     }
 
     /// 从拟定目标看相邻土地。能进入，且敌军人数不触发退路封锁，才可以进攻。
-    fn retreat_allows(
-        &self,
-        country: &str,
-        target: u32,
-        our_men: u64,
-        picture: &WarPicture,
-    ) -> bool {
+    fn retreat_allows(&self, plan: &Plan, target: u32, our_men: u64) -> bool {
         self.land_neighbors(target).is_some_and(|neighbors| {
             neighbors.keys().any(|&next| {
                 next != target
-                    && self.can_enter(country, next)
-                    && !enemy_strength_blocks_retreat(our_men, value_at(&picture.hostile_men, next))
+                    && self.may_transit(plan.country, next, plan.transit)
+                    && !enemy_strength_blocks_retreat(
+                        our_men,
+                        value_at(&plan.picture.hostile_men, next),
+                    )
             })
         })
     }
 
     fn assign_occupation(&self, plan: &mut Plan, enemy_land: &BTreeSet<u32>) {
+        let mut candidates: Vec<_> = plan
+            .snaps
+            .iter()
+            .filter(|army| {
+                army.morale_ready
+                    && !army.locked()
+                    && army.men >= u64::from(REGIMENT_STRENGTH)
+                    && plan
+                        .assignments
+                        .get(&army.id)
+                        .is_none_or(|task| task.priority > P_OCCUPY)
+            })
+            .collect();
+        if candidates.is_empty() {
+            return;
+        }
         let mut targets: Vec<u32> = enemy_land
             .iter()
             .copied()
@@ -1567,20 +1812,18 @@ impl World {
             .collect();
         order_targets(&mut targets, plan.snaps, plan.old, ROLE_OCCUPY);
         for target in targets {
-            let chosen = {
-                let mut candidates: Vec<&OwnArmy> =
-                    reachable(plan, P_OCCUPY, target, &BTreeSet::new())
-                        .into_iter()
-                        .filter(|army| army.men >= u64::from(REGIMENT_STRENGTH))
-                        .collect();
-                candidates.sort_by_key(|army| {
+            let chosen = candidates
+                .iter()
+                .enumerate()
+                .filter_map(|(index, army)| {
+                    let days = army.days_to(target)?;
                     let present = u8::from(army.province != target);
                     let sticky = u8::from(!has_plan(plan.old, army.id, ROLE_OCCUPY, target));
-                    (present, sticky, army.travel[&target], army.id)
-                });
-                candidates.first().map(|army| army.id)
-            };
-            if let Some(id) = chosen {
+                    Some(((present, sticky, days, army.id), index))
+                })
+                .min_by_key(|&(key, _)| key);
+            if let Some((_, index)) = chosen {
+                let id = candidates.swap_remove(index).id;
                 put(
                     plan.assignments,
                     id,
@@ -1594,15 +1837,17 @@ impl World {
                         reason: "hold_siege".to_owned(),
                     },
                 );
+                if candidates.is_empty() {
+                    break;
+                }
             }
         }
     }
 
     fn can_occupy(&self, country: &str, province: u32, picture: &WarPicture) -> bool {
-        if self.province_fort_level(province) > 0 || value_at(&picture.hostile_men, province) > 0 {
-            return false;
-        }
         self.provinces[&province].controller.as_deref() != Some(country)
+            && value_at(&picture.hostile_men, province) == 0
+            && self.province_fort_level(province) == 0
     }
 
     fn assign_recovery(&self, plan: &mut Plan) {
@@ -1616,10 +1861,9 @@ impl World {
                 .filter(|saved| saved.role == ROLE_RECOVER)
                 .map(|saved| saved.target)
                 .filter(|&province| {
-                    self.is_safe_home(plan.country, province) && army.travel.contains_key(&province)
+                    self.is_safe_home(plan.country, province) && army.days_to(province).is_some()
                 });
-            let Some(destination) = saved.or_else(|| self.nearest_home(plan.country, &army.travel))
-            else {
+            let Some(destination) = saved.or_else(|| self.nearest_home(plan.country, army)) else {
                 continue;
             };
             put(
@@ -1673,12 +1917,12 @@ impl World {
             if !into_lost && !leave_siege && !spare_siege && !spare_occupy {
                 continue;
             }
-            let home = if army.travel.contains_key(&army.province)
+            let home = if army.days_to(army.province).is_some()
                 && self.is_safe_home(plan.country, army.province)
             {
                 Some(army.province)
             } else {
-                self.nearest_home(plan.country, &army.travel)
+                self.nearest_home(plan.country, army)
             };
             let Some(home) = home else {
                 continue;
@@ -1711,18 +1955,33 @@ impl World {
         }
     }
 
-    fn nearest_home(&self, country: &str, travel: &BTreeMap<u32, u32>) -> Option<u32> {
-        let mut best: Option<(u32, u32)> = None;
-        for (&province, &days) in travel {
-            if !self.is_safe_home(country, province) {
-                continue;
+    fn nearest_home(&self, country: &str, army: &OwnArmy) -> Option<u32> {
+        let stationary = (army.can_stop && self.is_safe_home(country, army.province))
+            .then_some((0, army.province));
+        let arrival = |province, days: u32| {
+            self.is_safe_home(country, province)
+                .then_some((days.saturating_add(army.travel_remaining), province))
+        };
+        // 路表只有有效陆地；原地停步仍单独比较，不要求出现在路表里。
+        let reachable = army.travel.and_then(|travel| {
+            let owned = self.owned_land.get(country)?;
+            if owned.len() < travel.len() {
+                owned
+                    .iter()
+                    .filter_map(|&province| arrival(province, *travel.get(&province)?))
+                    .min()
+            } else {
+                travel
+                    .iter()
+                    .filter_map(|(&province, &days)| arrival(province, days))
+                    .min()
             }
-            let candidate = (days, province);
-            if best.is_none_or(|current| candidate < current) {
-                best = Some(candidate);
-            }
-        }
-        best.map(|(_, province)| province)
+        });
+        reachable
+            .into_iter()
+            .chain(stationary)
+            .min()
+            .map(|(_, province)| province)
     }
 
     fn is_safe_home(&self, country: &str, province: u32) -> bool {
@@ -1787,8 +2046,7 @@ impl World {
         };
         // 目的地没变、且剩下的路段不再进入敌军省时，不重复下令。
         // 已经在走的当前路段会保留；只重算后面的路。
-        let crosses = task.avoid_hostile && self.remaining_legs_enter(army.id, blocked);
-        if same && !crosses {
+        if same && (!task.avoid_hostile || !self.remaining_legs_enter(army.id, blocked)) {
             return task_choice(army.id, "stay", task);
         }
         if !task.avoid_hostile {
@@ -1853,6 +2111,13 @@ impl World {
             },
         );
     }
+}
+
+/// 有实际士气值的团直接使用原值；只有满士气占位需要查询当前上限。
+fn uses_default_morale(army: &crate::Army) -> bool {
+    army.regiments
+        .iter()
+        .any(|regiment| regiment.morale == UNSET_MORALE)
 }
 
 /// 训练度和伤害修正在仓库里还没有，因子保持 1，不乘进战力。
@@ -1943,8 +2208,9 @@ fn standing_hostiles(picture: &WarPicture) -> BTreeSet<u32> {
         .collect()
 }
 
-fn safe_days(safe: &BTreeMap<u32, BTreeMap<u32, u32>>, id: u32, province: u32) -> Option<u32> {
-    safe.get(&id).and_then(|days| days.get(&province).copied())
+fn safe_days(safe: &ArmyTravel, id: u32, province: u32) -> Option<u32> {
+    let index = safe.by_army.get(&id).copied().flatten()?;
+    safe.maps[index].get(&province).copied()
 }
 
 fn present_battle_power(snaps: &[OwnArmy], province: u32) -> u64 {
@@ -1961,11 +2227,10 @@ fn side_power(ids: &[u32], powers: &BTreeMap<u32, u64>) -> u64 {
         .sum()
 }
 
-fn snap(snaps: &[OwnArmy], id: u32) -> &OwnArmy {
-    snaps
-        .iter()
-        .find(|army| army.id == id)
-        .expect("assigned army must be in the planning inputs")
+fn snap<'a>(snaps: &'a [OwnArmy<'a>], id: u32) -> &'a OwnArmy<'a> {
+    &snaps[snaps
+        .binary_search_by_key(&id, |army| army.id)
+        .expect("assigned army must be in the planning inputs")]
 }
 
 fn has_plan(old: &BTreeMap<u32, ArmyPlan>, id: u32, role: &str, target: u32) -> bool {
@@ -1979,34 +2244,33 @@ fn order_targets(
     old: &BTreeMap<u32, ArmyPlan>,
     role: &str,
 ) {
-    targets.sort_by_key(|target| {
-        let sticky = snaps
-            .iter()
-            .any(|army| has_plan(old, army.id, role, *target));
-        (u8::from(!sticky), *target)
-    });
+    let sticky: BTreeSet<_> = snaps
+        .iter()
+        .filter_map(|army| {
+            let saved = old.get(&army.id)?;
+            (saved.role == role).then_some(saved.target)
+        })
+        .collect();
+    targets.sort_by_key(|target| (!sticky.contains(target), *target));
 }
 
-fn reachable<'a>(
-    plan: &'a Plan,
+fn reachable<'a, 'b>(
+    plan: &'b Plan<'a>,
     priority: u8,
     target: u32,
-    reserved: &BTreeSet<u32>,
-) -> Vec<&'a OwnArmy> {
-    plan.snaps
-        .iter()
-        .filter(|army| {
-            army.morale_ready
-                && !army.locked()
-                && army.men > 0
-                && army.travel.contains_key(&target)
-                && !reserved.contains(&army.id)
-                && plan
-                    .assignments
-                    .get(&army.id)
-                    .is_none_or(|task| task.priority > priority)
-        })
-        .collect()
+    reserved: &'b BTreeSet<u32>,
+) -> impl Iterator<Item = &'a OwnArmy<'a>> + 'b {
+    plan.snaps.iter().filter(move |army| {
+        army.morale_ready
+            && !army.locked()
+            && army.men > 0
+            && army.days_to(target).is_some()
+            && !reserved.contains(&army.id)
+            && plan
+                .assignments
+                .get(&army.id)
+                .is_none_or(|task| task.priority > priority)
+    })
 }
 
 fn sort_by_travel(
@@ -2017,7 +2281,7 @@ fn sort_by_travel(
 ) {
     candidates.sort_by_key(|army| {
         let sticky = u8::from(!has_plan(old, army.id, role, target));
-        (sticky, army.travel[&target], army.id)
+        (sticky, army.days_to(target).unwrap(), army.id)
     });
 }
 
@@ -2031,7 +2295,7 @@ fn siege_key(
     (
         sticky,
         present,
-        army.travel[&target],
+        army.days_to(target).unwrap(),
         Reverse(army.men),
         army.id,
     )
@@ -2115,13 +2379,14 @@ fn common_muster(
 
 struct Plan<'a> {
     country: &'a str,
-    snaps: &'a [OwnArmy],
+    transit: Transit,
+    snaps: &'a [OwnArmy<'a>],
     old: &'a BTreeMap<u32, ArmyPlan>,
     picture: &'a WarPicture,
     assignments: &'a mut BTreeMap<u32, Assignment>,
 }
 
-struct OwnArmy {
+struct OwnArmy<'a> {
     id: u32,
     province: u32,
     dest: Option<u32>,
@@ -2137,12 +2402,23 @@ struct OwnArmy {
     exiled: bool,
     zero: bool,
     morale_ready: bool,
-    travel: BTreeMap<u32, u32>,
+    travel: Option<&'a BTreeMap<u32, u32>>,
+    travel_remaining: u32,
+    can_stop: bool,
 }
 
-impl OwnArmy {
+impl OwnArmy<'_> {
     fn locked(&self) -> bool {
         self.in_battle || self.retreating || self.exiled || self.zero
+    }
+
+    fn days_to(&self, province: u32) -> Option<u32> {
+        if self.can_stop && province == self.province {
+            return Some(0);
+        }
+        self.travel?
+            .get(&province)
+            .map(|days| days.saturating_add(self.travel_remaining))
     }
 }
 
@@ -2175,7 +2451,6 @@ struct GroupAt {
     muster: u32,
     max_days: u32,
     ids: Vec<u32>,
-    men: u64,
 }
 
 struct GroupPick {

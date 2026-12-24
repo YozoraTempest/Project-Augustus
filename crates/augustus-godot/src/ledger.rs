@@ -17,7 +17,6 @@ pub(crate) struct LedgerCache {
     version: (u64, u64),
     player: String,
     projection: Option<TradeProjection>,
-    centers: Option<HashMap<String, u32>>,
     pages: HashMap<String, Page>,
 }
 
@@ -174,7 +173,7 @@ fn provinces(s: &World, economy: bool) -> HashMap<&str, ProvinceRollup> {
 fn forces<'a>(s: &'a World, page: &str) -> HashMap<&'a str, Forces> {
     let mut map = HashMap::<&str, Forces>::new();
     if matches!(page, "army" | "wars" | "economy") {
-        for a in s.armies().values() {
+        for a in s.army_rows().values() {
             let f = map.entry(&a.country).or_default();
             for r in &a.regiments {
                 f.land[r.kind as usize] += 1;
@@ -219,16 +218,13 @@ impl LedgerCache {
     pub(crate) fn snapshot(
         &mut self,
         world: &OpeningWorld,
-        stack: Option<&ContentStack>,
+        locations: &HashMap<String, (u32, bool)>,
         player: &str,
         date: GameDate,
         version: (u64, u64),
         page: &str,
     ) -> &Page {
         if self.version != version || self.player != player {
-            if self.version.0 != version.0 {
-                self.centers = None;
-            }
             self.projection = None;
             self.pages.clear();
             self.version = version;
@@ -244,9 +240,6 @@ impl LedgerCache {
                 self.projection = Some(world.state().trade_projection());
             }
             let rows = if page == "trade" {
-                let locations = self
-                    .centers
-                    .get_or_insert_with(|| stack.map(centers).unwrap_or_default());
                 trade(world, player, self.projection.as_ref().unwrap(), locations)
             } else {
                 build(
@@ -379,7 +372,7 @@ fn build(
             }
         }
     }
-    let mut rows = Vec::with_capacity(s.countries().len());
+    let mut rows = Vec::with_capacity(s.country_tags().size_hint().0);
     let empty = Forces::default();
     for (tag, c) in s.country_entries() {
         let tag = tag.as_str();
@@ -561,7 +554,7 @@ fn economy(r: &mut LedgerRow, s: &World, p: &ProvinceRollup, f: &Forces, trade: 
     r.text.push(("inflation", "—".into()));
 }
 
-// TradeGraph retains membership and edges, but the map anchor is presentation data.
+/// 按内容栈的覆盖顺序读取节点锚点及内陆标记；忽略缺少合法位置的声明。
 pub(crate) fn trade_node_centers(stack: &ContentStack) -> HashMap<String, (u32, bool)> {
     let mut centers = HashMap::new();
     for path in stack
@@ -592,18 +585,11 @@ pub(crate) fn trade_node_centers(stack: &ContentStack) -> HashMap<String, (u32, 
     centers
 }
 
-fn centers(stack: &ContentStack) -> HashMap<String, u32> {
-    trade_node_centers(stack)
-        .into_iter()
-        .map(|(node, (province, _))| (node, province))
-        .collect()
-}
-
 fn trade(
     world: &OpeningWorld,
     player: &str,
     projection: &TradeProjection,
-    locations: &HashMap<String, u32>,
+    locations: &HashMap<String, (u32, bool)>,
 ) -> Vec<LedgerRow> {
     let s = world.state();
 
@@ -641,6 +627,7 @@ fn trade(
             .unwrap_or_default();
         let center = locations
             .get(id)
+            .map(|(province, _)| province)
             .or_else(|| node.members.first())
             .copied()
             .unwrap_or_default();

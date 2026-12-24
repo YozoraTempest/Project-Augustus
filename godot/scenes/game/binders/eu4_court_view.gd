@@ -4,6 +4,7 @@ extends Control
 signal close_requested
 signal origin_requested(id: int)
 signal highlight_provinces_changed(ids: PackedInt64Array)
+signal mission_center_requested(province: int)
 signal diplomacy_visibility_changed(shown: bool)
 
 const COURT := "interface/countrycourtview.gui"
@@ -167,6 +168,7 @@ func setup(directory: String, diplomacy_page: Control = null, war_sheet: Control
 	if _view.has_control("tab_missions"):
 		var missions := MissionsView.new()
 		missions.highlight_provinces_changed.connect(highlight_provinces_changed.emit)
+		missions.mission_center_requested.connect(mission_center_requested.emit)
 		_install_page("missions", missions, directory)
 	if _view.has_control("tab_decisions"):
 		_install_page("decisions", DecisionsView.new(), directory)

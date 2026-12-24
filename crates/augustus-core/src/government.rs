@@ -914,6 +914,7 @@ fn dlc_closure_value(expression: &TriggerExpr, dlcs: &BTreeSet<String>) -> Optio
         HasDlc(id) => Some(dlcs.contains(id)),
         Always(value) => Some(*value),
         Not(inner) => dlc_closure_value(inner, dlcs).map(|value| !value),
+        ScriptDescription(_, inner) | HiddenTrigger(inner) => dlc_closure_value(inner, dlcs),
         And(terms) => {
             let mut value = Some(true);
             for term in terms {
@@ -935,7 +936,7 @@ fn dlc_closure_value(expression: &TriggerExpr, dlcs: &BTreeSet<String>) -> Optio
 fn trigger_has_unsupported(expression: &TriggerExpr) -> bool {
     use TriggerExpr::*;
     match expression {
-        Unsupported => true,
+        Unsupported | MarriageWith(_) => true,
         And(terms) | Or(terms) => terms.iter().any(trigger_has_unsupported),
         AnyElector(body)
         | AllStateProvince(body)
@@ -950,6 +951,8 @@ fn trigger_has_unsupported(expression: &TriggerExpr) -> bool {
         | AnySubjectCountry(body)
         | AnyFriendlyCoastBorderProvince(body)
         | Not(body)
+        | ScriptDescription(_, body)
+        | HiddenTrigger(body)
         | Scope(_, body)
         | GeoScope { body, .. }
         | CountOwned { body, .. }

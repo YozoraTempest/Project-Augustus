@@ -9,8 +9,13 @@ use crate::SaveError;
 
 use super::{Shared, World};
 
+#[cfg(windows)]
+mod gpu;
+
 #[derive(Debug, Default)]
 struct VisibilityMap {
+    #[cfg(windows)]
+    projection: Option<gpu::Projection>,
     neighbors: BTreeMap<u32, Vec<u32>>,
     discoveries: BTreeMap<String, Vec<u32>>,
     island_shores: BTreeMap<u32, Vec<u32>>,
@@ -166,6 +171,23 @@ fn project_fog(
     discovered: impl Iterator<Item = u32>,
     sources: impl Iterator<Item = u32>,
 ) -> Vec<u32> {
+    project_levels(
+        map,
+        next,
+        memory,
+        discovered,
+        sources.flat_map(|id| map.direct_sight(id)),
+    )
+}
+
+// CPU 与 GPU 共用历史探索、岛岸和湖面的顺序，只有直接视野的求并方式不同。
+fn project_levels(
+    map: &VisibilityMap,
+    next: &mut [u8],
+    memory: Option<&BTreeSet<u32>>,
+    discovered: impl Iterator<Item = u32>,
+    direct: impl Iterator<Item = u32>,
+) -> Vec<u32> {
     let mut newly_explored = Vec::new();
     for &id in memory.into_iter().flatten() {
         next[id as usize] = 1;
@@ -176,13 +198,11 @@ fn project_fog(
             next[id as usize] = 1;
         }
     }
-    for source in sources {
-        for id in map.direct_sight(source) {
-            if next[id as usize] == 0 {
-                newly_explored.push(id);
-            }
-            next[id as usize] = 2;
+    for id in direct {
+        if next[id as usize] == 0 {
+            newly_explored.push(id);
         }
+        next[id as usize] = 2;
     }
     for (sea, islands) in &map.island_shores {
         if next[*sea as usize] == 2 {
@@ -310,6 +330,8 @@ impl World {
             }
         }
         self.visibility.map = Arc::new(VisibilityMap {
+            #[cfg(windows)]
+            projection: gpu::Projection::prepare(&self, &neighbors),
             neighbors,
             discoveries,
             island_shores,
@@ -406,12 +428,7 @@ impl World {
         };
         let tag = country.tag();
         let providers = sight_providers(&self.diplomacy, &self.war_state, tag);
-        let territory = territory_sources(
-            self.active_provinces
-                .iter()
-                .map(|id| (id, &self.provinces[id])),
-            &providers,
-        );
+        let territory = providers.iter().flat_map(|tag| self.territory_ids(tag));
         let arms = self
             .military
             .armies
@@ -445,7 +462,7 @@ impl World {
 
     fn territory_index<'a>(
         active: &BTreeSet<u32>,
-        provinces: &'a super::SnapshotTable<u32, crate::Province>,
+        provinces: &'a super::ProvinceTable,
     ) -> BTreeMap<&'a str, Vec<u32>> {
         let mut sources = BTreeMap::<&str, Vec<u32>>::new();
         for &id in active {
@@ -496,6 +513,27 @@ impl World {
                 .flatten()
                 .copied(),
         )
+    }
+
+    /// 批量投影同一时点的各国视野，按输入国家顺序返回逐省等级。
+    pub(super) fn batch_visibility(
+        &self,
+        tags: &[&String],
+        sources: &BTreeMap<String, Vec<u32>>,
+    ) -> Vec<Vec<u8>> {
+        use crate::compute::{BatchSize, map_batch};
+        let cpu = || {
+            map_batch(tags, 8, BatchSize::Ordinary, |tag| {
+                self.indexed_visibility(tag, sources)
+            })
+        };
+        #[cfg(windows)]
+        if let Some(device) = &self.visibility.map.projection
+            && let Some(levels) = device.project(self, tags, sources, cpu)
+        {
+            return levels;
+        }
+        cpu()
     }
 
     fn project_visibility(&self, tag: &str, sources: impl Iterator<Item = u32>) -> Vec<u8> {

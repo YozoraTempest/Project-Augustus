@@ -920,8 +920,7 @@ impl Pending {
 fn living(world: &OpeningWorld) -> Vec<String> {
     world
         .state()
-        .countries()
-        .keys()
+        .country_tags()
         .filter(|t| world.state().owned_land_provinces(t).next().is_some())
         .cloned()
         .collect()

@@ -99,6 +99,7 @@ impl IdeaError {
 impl World {
     pub fn with_idea_rules(mut self, rules: IdeaRules) -> Self {
         self.idea_rules = rules.into();
+        self.modifier_keys.sources.take();
         self
     }
 
@@ -109,13 +110,7 @@ impl World {
     pub fn national_idea_progress(&self, tag: &str) -> Option<(usize, bool)> {
         let country = self.country(tag)?;
         let national = self.idea_rules.national.get(tag)?;
-        let purchased: usize = country
-            .idea_groups()
-            .iter()
-            .map(|group| group.purchased)
-            .sum();
-        let unlocked = (purchased / 3).min(national.ideas.len());
-        Some((unlocked, unlocked > 0 && unlocked == national.ideas.len()))
+        Some(national.progress(country.idea_groups()))
     }
 
     pub fn quote_idea_group(&self, tag: &str, group: &str) -> Result<(), IdeaError> {
@@ -229,13 +224,15 @@ impl World {
                 });
             }
         };
+        let groups = self.countries[tag].idea_groups();
         if let Some(national) = self.idea_rules.national.get(tag) {
             add(&national.traditions, &|| {
                 ModifierSource::NationalTraditions {
                     id: national.id.clone(),
                 }
             });
-            if let Some((unlocked, ambition)) = self.national_idea_progress(tag) {
+            if !groups.is_empty() {
+                let (unlocked, ambition) = national.progress(groups);
                 for idea in national.ideas.iter().take(unlocked) {
                     add(&idea.effects, &|| ModifierSource::NationalIdea {
                         group: national.id.clone(),
@@ -251,7 +248,7 @@ impl World {
                 }
             }
         }
-        for slot in self.countries[tag].idea_groups() {
+        for slot in groups {
             let Some(group) = self.idea_rules.groups.get(&slot.group) else {
                 continue;
             };
@@ -267,5 +264,13 @@ impl World {
                 });
             }
         }
+    }
+}
+
+impl NationalIdeaRules {
+    fn progress(&self, groups: &[IdeaGroupProgress]) -> (usize, bool) {
+        let purchased: usize = groups.iter().map(|group| group.purchased).sum();
+        let unlocked = (purchased / 3).min(self.ideas.len());
+        (unlocked, unlocked > 0 && unlocked == self.ideas.len())
     }
 }

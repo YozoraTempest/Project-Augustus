@@ -60,10 +60,7 @@ impl World {
             self.change_colony_size(id, gain as i32, date, sink.as_deref_mut());
             self.check_uprising(id, date);
         }
-        let tags: Vec<String> = self.country_tags().cloned().collect();
-        for tag in tags {
-            self.check_and_form_colonial_nation(&tag, date, sink.as_deref_mut());
-        }
+        self.settle_colonial_nations(date, sink);
     }
     fn reveal_good(&mut self, id: u32) {
         let Some(site) = self.colony_rules.sites.get(&id) else {
@@ -149,7 +146,7 @@ impl World {
         let population = self.native_population(id);
         if population == 0
             || c.native_uprising_cooldown.is_some_and(|until| until > date)
-            || self.armies().values().any(|a| {
+            || self.army_rows().values().any(|a| {
                 a.province == id
                     && a.country == c.owner
                     && a.movement.is_none()

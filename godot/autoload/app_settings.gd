@@ -27,9 +27,13 @@ var eu4_directory := ""
 var message_delivery := {}
 var _config_error := OK
 var _game_window_active := false
+var _music_save := Timer.new()
 
 
 func _ready() -> void:
+	_music_save.one_shot = true
+	_music_save.timeout.connect(_save_music_level)
+	add_child(_music_save)
 	var error := load_settings()
 	if error != OK and error != ERR_FILE_NOT_FOUND:
 		push_warning("无法读取设置：" + error_string(error))
@@ -140,9 +144,42 @@ func _apply_audio() -> void:
 			AudioServer.set_bus_name(bus, AUDIO_BUSES[channel])
 			if AUDIO_BUSES[channel] != &"Master":
 				AudioServer.set_bus_send(bus, &"Master")
-		AudioServer.set_bus_volume_linear(bus, float(audio_levels[channel]) / 100.0)
-		AudioServer.set_bus_mute(bus, audio_levels[channel] == 0)
+		_apply_audio_level(channel)
 	audio_changed.emit()
+
+
+func _apply_audio_level(channel: String) -> void:
+	var bus := AudioServer.get_bus_index(AUDIO_BUSES[channel])
+	var level: int = audio_levels[channel]
+	AudioServer.set_bus_volume_linear(bus, float(level) / 100.0)
+	AudioServer.set_bus_mute(bus, level == 0)
+
+
+## 播放器实时调整音乐总线。连续输入仅保存最终值，不重新应用显示设置。
+func set_music_level(level: int) -> void:
+	level = clampi(level, 0, 100)
+	if level == audio_levels.music:
+		return
+	audio_levels.music = level
+	_apply_audio_level("music")
+	audio_changed.emit()
+	_music_save.start(0.25)
+
+
+func _save_music_level() -> void:
+	var config := _load_config()
+	if config == null:
+		push_warning(error_string(_config_error))
+		return
+	config.set_value("audio", "music", audio_levels.music)
+	var error := config.save(config_path)
+	if error != OK:
+		push_warning(error_string(error))
+
+
+func _exit_tree() -> void:
+	if not _music_save.is_stopped():
+		_save_music_level()
 
 
 func set_eu4_directory(path: String) -> Error:

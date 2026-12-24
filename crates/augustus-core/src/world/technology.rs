@@ -124,6 +124,7 @@ fn branch_index(branch: MonarchPowerKind) -> usize {
 impl World {
     pub fn with_technology_rules(mut self, rules: TechnologyRules) -> Self {
         self.technology_rules = rules.into();
+        self.modifier_keys.sources.take();
         self
     }
 

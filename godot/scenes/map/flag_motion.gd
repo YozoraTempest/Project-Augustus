@@ -11,23 +11,27 @@ static func _quat(data: PackedFloat32Array, i: int) -> Quaternion:
 	return Quaternion(data[i],data[i+1],data[i+2],data[i+3]).normalized()
 
 
-## 把原版旗帜骨骼动画烘成共享的顶点位移纹理；每行是一帧，旗杆由不动的根骨控制。
-static func bake(mesh: PackedByteArray, animation: PackedByteArray) -> Dictionary:
+## 按原版网格面的顶点顺序烘焙共享位移纹理，每行是一帧。
+static func bake(mesh: PackedByteArray, animation: PackedByteArray, source_points: PackedByteArray) -> Dictionary:
 	var indices := PackedInt32Array()
 	var weights := PackedFloat32Array()
 	var points := PackedFloat32Array()
 	var skeleton := {}
 	var in_skeleton := false
+	var matching_shape := false
 	for row in PDX.read(mesh,["p","ix","w","pa","tx"]):
 		var f: Dictionary = row.fields
+		if row.level == 2:
+			matching_shape = false
 		if row.level <= 3:
 			in_skeleton = row.level == 3 and row.name == "skeleton"
-		if row.level == 3 and row.name == "mesh":
+		if row.level == 3 and row.name == "mesh" and f.get("p") == source_points:
+			matching_shape = true
 			points = f.p.to_float32_array()
-		elif row.name == "skin":
+		elif matching_shape and row.level == 4 and row.name == "skin":
 			indices = f.ix.to_int32_array()
 			weights = f.w.to_float32_array()
-		elif in_skeleton and row.level == 4:
+		elif matching_shape and in_skeleton and row.level == 4:
 			var tx: PackedFloat32Array = f.tx.to_float32_array()
 			skeleton[row.name] = {"id":f.ix.decode_s32(0),"parent":f.pa.decode_s32(0) if f.has("pa") else -1,
 				"inverse_bind":Transform3D(Basis(_vec(tx,0),_vec(tx,3),_vec(tx,6)),_vec(tx,9))}
@@ -42,8 +46,8 @@ static func bake(mesh: PackedByteArray, animation: PackedByteArray) -> Dictionar
 			frames = f.sa.decode_s32(0)
 			fps = f.fps.decode_float(0)
 		elif row.name == "samples":
-			translations = f.t.to_float32_array()
-			rotations = f.q.to_float32_array()
+			translations = f.get("t",PackedByteArray()).to_float32_array()
+			rotations = f.get("q",PackedByteArray()).to_float32_array()
 		elif row.level == 2:
 			if not skeleton.has(row.name):
 				return {}
@@ -57,7 +61,7 @@ static func bake(mesh: PackedByteArray, animation: PackedByteArray) -> Dictionar
 	if count==0 or indices.size()!=count*4 or indices.size()!=weights.size() or frames==0 or joints.size()!=skeleton.size():
 		return {}
 	var image := Image.create_empty(count,frames,false,Image.FORMAT_RGBAH)
-	var bounds := AABB(_vec(points,0),Vector3.ZERO)
+	var bounds := AABB()
 	var ti := 0
 	var qi := 0
 	var poses: Array[Transform3D] = []
@@ -87,6 +91,7 @@ static func bake(mesh: PackedByteArray, animation: PackedByteArray) -> Dictionar
 					delta += ((skin[indices[j]]*p)-p)*weights[j]
 			image.set_pixel(i,frame,Color(delta.x,delta.y,-delta.z,1.))
 			p += delta
-			bounds = bounds.expand(Vector3(p.x,p.y,-p.z))
+			var at := Vector3(p.x,p.y,-p.z)
+			bounds = AABB(at,Vector3.ZERO) if frame == 0 and i == 0 else bounds.expand(at)
 	return {"image":image,"fps":fps,"bounds":bounds}
 

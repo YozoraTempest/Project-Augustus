@@ -26,6 +26,21 @@ func _init(reader: Callable) -> void:
 	_programs = MODEL_FX.programs(GameSession.game_directory,GameSession.assets)
 
 
+## 在对局载入时编译舰船、旗帜和兵模的常用材质。滚轮首次拉近时复用同一批 Shader。
+func prepare_surfaces(camera: Camera3D) -> void:
+	var basic: Array[Shader] = []
+	var atlas: Array[Shader] = []
+	for tag: String in ["PdxMeshColor", "PdxMeshTextureAtlas", "PdxMeshStandard"]:
+		var group := atlas if tag == "PdxMeshTextureAtlas" else basic
+		for skinned: bool in [false, true]:
+			var effect := MODEL_FX.mesh_effect(_programs, tag, skinned)
+			if not effect.is_empty():
+				var shader := MODEL_FX.with_mesh(Cutout if effect.blend else Surface, effect)
+				if shader not in group:
+					group.append(shader)
+	MODEL_FX.prepare_pipelines(camera, basic, atlas, false)
+
+
 static func _vec(data: PackedFloat32Array, i: int) -> Vector3:
 	return Vector3(data[i],data[i+1],data[i+2])
 

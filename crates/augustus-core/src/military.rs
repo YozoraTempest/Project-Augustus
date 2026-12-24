@@ -376,6 +376,9 @@ pub(crate) struct ArmyPlan {
     pub since: GameDate,
 }
 
+/// 按军号排序的陆上军团表，登船时整行移入舰队货舱。
+pub type ArmyRows = crate::world::rows::PagedRows<u32, Army>;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MilitaryState {
     #[serde(default)]
@@ -384,7 +387,7 @@ pub struct MilitaryState {
     pub(crate) next_general_id: u32,
     #[serde(default)]
     pub(crate) general_random: RandomStream,
-    pub(crate) armies: Shared<BTreeMap<u32, Army>>,
+    pub(crate) armies: ArmyRows,
     // 每个省份按完成顺序保存订单。第 9 版之前每个省份只有一个对象，读取时视为仅含队首的队列。
     #[serde(deserialize_with = "deserialize_recruitments")]
     pub(crate) recruitments: Shared<BTreeMap<u32, Vec<Recruitment>>>,
@@ -456,7 +459,7 @@ impl Default for MilitaryState {
             generals: Shared::default(),
             next_general_id: first_general_id(),
             general_random: RandomStream::default(),
-            armies: Shared::default(),
+            armies: ArmyRows::default(),
             recruitments: Shared::default(),
             next_army_id: 1,
             battles: Shared::default(),

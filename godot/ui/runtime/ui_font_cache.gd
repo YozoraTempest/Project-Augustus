@@ -3,13 +3,16 @@ class_name UiFontCache
 extends RefCounted
 
 const TEXT_FX := preload("res://ui/runtime/ui_text_fx.gd")
+const FX := preload("res://ui/runtime/fx_shader.gd")
 
 var backend: AugustusAssetBridge
 var _fonts: Dictionary = {}
 var _textures: Dictionary = {}
+var _sprites: Dictionary[String, Dictionary] = {}
 var _atlas_frames: Dictionary = {}
 var _inline_icons: Dictionary = {}
 var _frame_styles: Dictionary = {}
+var _progress_shaders: Dictionary[String, Shader] = {}
 var _directory := ""
 var _view_id := 0
 var _tip_directory := ""
@@ -29,8 +32,10 @@ func use_directory(directory: String) -> void:
 	_directory = directory
 	_fonts.clear()
 	_textures.clear()
+	_sprites.clear()
 	_atlas_frames.clear()
 	_frame_styles.clear()
+	_progress_shaders.clear()
 	_inline_icons.clear()
 	_tip_directory = ""
 	_tip_layout.clear()
@@ -100,7 +105,7 @@ func inline_icon(sprite_name: String, frame: int = 1) -> AtlasTexture:
 		return null
 	var key := [sprite_name, frame]
 	if not _inline_icons.has(key):
-		var info := backend.resolve_eu4_sprite(sprite_name)
+		var info := sprite_info(sprite_name)
 		var sheet := texture_from_path(str(info.get("absolute_path", "")))
 		if sheet == null:
 			return null
@@ -121,8 +126,31 @@ func texture_from_path(path: String) -> Texture2D:
 func texture_for(sprite_name: String) -> Texture2D:
 	if backend == null or sprite_name.is_empty():
 		return null
-	var info: Dictionary = backend.resolve_eu4_sprite(sprite_name)
+	var info := sprite_info(sprite_name)
 	return texture_from_path(str(info.get("absolute_path", "")))
+
+## 复用当前内容视图的精灵声明，实际控件各自绑定帧、边框和着色器。
+func sprite_info(sprite_name: String) -> Dictionary:
+	if backend == null or sprite_name.is_empty():
+		return {}
+	use_directory(_directory)
+	if not _sprites.has(sprite_name):
+		var info := backend.resolve_eu4_sprite(sprite_name)
+		info.make_read_only()
+		_sprites[sprite_name] = info
+	return _sprites[sprite_name]
+
+## 相同的进度条程序只编译和校验一次；填充纹理、颜色和进度由各控件单独持有。
+func progress_shader(code: String, sprite: String) -> Shader:
+	use_directory(_directory)
+	if _progress_shaders.has(code):
+		return _progress_shaders[code]
+	var shader := FX.candidate(code, Shader.MODE_CANVAS_ITEM, "progress " + sprite,
+		{"eu4_progress": TYPE_FLOAT, "eu4_fill": FX.SAMPLER_2D, "eu4_empty": FX.SAMPLER_2D,
+		"eu4_first_color": TYPE_COLOR, "eu4_second_color": TYPE_COLOR})
+	if shader != null:
+		_progress_shaders[code] = shader
+	return shader
 
 func font_for(font_name: String, paint_text := false) -> Font:
 	use_directory(_directory)
@@ -131,8 +159,8 @@ func font_for(font_name: String, paint_text := false) -> Font:
 	var key := [font_name, paint_text]
 	if _fonts.has(key):
 		return _fonts[key]
-	var sprite_info: Dictionary = backend.resolve_eu4_sprite(font_name)
-	var font_path := str(sprite_info.get("texture_file", ""))
+	var info := sprite_info(font_name)
+	var font_path := str(info.get("texture_file", ""))
 	if font_path.is_empty():
 		font_path = font_name
 	var data: Dictionary = backend.load_bitmap_font_data(font_path)
@@ -144,14 +172,14 @@ func font_for(font_name: String, paint_text := false) -> Font:
 		var page: Dictionary = pages[page_index]
 		var texture: Texture2D
 		if page_index == 0:
-			texture = texture_from_path(str(sprite_info.get("texture_file_1", "")))
+			texture = texture_from_path(str(info.get("texture_file_1", "")))
 		if texture == null:
 			texture = texture_from_path(font_path.get_base_dir().path_join(str(page.file)))
 		if texture == null:
 			return null
 		images[int(page.id)] = texture.get_image()
 	if images.is_empty():
-		var page_path := str(sprite_info.get("texture_file_1", ""))
+		var page_path := str(info.get("texture_file_1", ""))
 		if page_path.is_empty():
 			page_path = font_path.get_basename() + ".tga"
 		var texture := texture_from_path(page_path)
@@ -172,7 +200,7 @@ func font_for(font_name: String, paint_text := false) -> Font:
 	for page: int in images:
 		var image: Image = images[page]
 		if text_material != null:
-			image = TEXT_FX.mark_atlas(image, sprite_info.get("text_border", Color.TRANSPARENT))
+			image = TEXT_FX.mark_atlas(image, info.get("text_border", Color.TRANSPARENT))
 		font.set_texture_image(0, cache_size, page, image)
 	var baseline := maxi(int(data.get("base", data.get("line_height", face))), 0)
 	var line_height := maxi(int(data.get("line_height", face)), 1)
@@ -186,8 +214,8 @@ func font_for(font_name: String, paint_text := false) -> Font:
 		font.set_glyph_size(0, cache_size, id, Vector2(int(glyph.get("width", 0)), int(glyph.get("height", 0))))
 		font.set_glyph_offset(0, cache_size, id, Vector2(int(glyph.get("xoffset", 0)), int(glyph.get("yoffset", 0)) - baseline))
 		font.set_glyph_advance(0, face, id, Vector2(int(glyph.get("xadvance", 0)), 0))
-	font.set_meta("eu4_font_color", sprite_info.get("font_color", Color.WHITE))
-	font.set_meta("eu4_text_colors", sprite_info.get("text_colors", {}))
+	font.set_meta("eu4_font_color", info.get("font_color", Color.WHITE))
+	font.set_meta("eu4_text_colors", info.get("text_colors", {}))
 	font.set_meta("eu4_face", face)
 	font.set_meta("eu4_line_height", line_height)
 	_fonts[key] = font

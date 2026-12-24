@@ -26,8 +26,10 @@ var _mode_dialog: UiRuntime
 var _load_banner: UiRuntime
 
 var _online: LobbyMultiplayer
-var _prepared: PackedScene
 var _launch_serial := 0
+# 整个选国流程共享一个后台请求；离开选国页后也会取回已完成的资源。
+static var _prepared: PackedScene
+static var _scene_loading := false
 
 func _open_lobby() -> bool:
 	if _ui.open(str(_backend.get_game_directory()), "interface/frontend.gui", GameSession.assets) and _ui.find_named("lobby") != null:
@@ -61,7 +63,6 @@ func _attach_room() -> void:
 
 func _abort_room() -> void:
 	_launch_serial += 1
-	_prepared = null
 	_loading = false
 	_lock_lobby(false)
 	_online.refresh()
@@ -72,14 +73,14 @@ func _preload_room() -> void:
 	_loading = true
 	_lock_lobby(true)
 	var serial := _launch_serial
-	var scene := await _wait_scene(ResourceLoader.load_threaded_request(GAME_SCENE, "PackedScene"))
+	_prepare_game_scene(get_tree())
+	var scene := await _wait_scene()
 	if serial != _launch_serial:
 		return
 	if scene == null:
 		_abort_room()
 		_show_save_error(_localise("LOAD_GAME_FAILED"))
 		return
-	_prepared = scene
 	GameSession.session.lobby_action("launch", "", "")
 
 
@@ -103,6 +104,14 @@ func _prepare_map() -> void:
 	else:
 		map_view.present_for_country_pick()
 		map_view.show_map(_backend, GameSession.renderer)
+	_prime_game_scene.call_deferred()
+
+func _prime_game_scene() -> void:
+	var tree := get_tree()
+	if DisplayServer.get_name() != "headless":
+		await RenderingServer.frame_post_draw
+	if is_inside_tree():
+		_prepare_game_scene(tree)
 
 func _fit_lobby() -> void:
 	var factor := minf(AppSettings.gui_scale, minf(size.x / 1600.0, size.y / 960.0))
@@ -126,7 +135,10 @@ func _load_saved_game(path: String) -> void:
 	if not error.is_empty():
 		_show_save_error(error)
 		return
-	get_tree().change_scene_to_file(GAME_SCENE)
+	if _prepared != null:
+		get_tree().change_scene_to_packed(_prepared)
+	else:
+		get_tree().change_scene_to_file(GAME_SCENE)
 
 func _show_save_error(message: String) -> void:
 	if STOCK_DIALOG.open(self, save_error.title, message) == null:
@@ -240,7 +252,7 @@ func _load_game_scene(network: bool) -> void:
 			_lock_lobby(false)
 		return
 	_loading = true
-	var scene_request := ResourceLoader.load_threaded_request(GAME_SCENE, "PackedScene") if _prepared == null else OK
+	_prepare_game_scene(get_tree())
 	_load_banner.view.set_text("text", _localise("LOAD_INIT"))
 	_fit_lobby()
 	if _mode_dialog != null:
@@ -252,9 +264,7 @@ func _load_game_scene(network: bool) -> void:
 	await get_tree().process_frame
 	if not headless:
 		await RenderingServer.frame_post_draw
-	var scene := _prepared
-	if scene == null:
-		scene = await _wait_scene(scene_request)
+	var scene := await _wait_scene()
 	var error := ""
 	if scene == null:
 		if network:
@@ -273,10 +283,21 @@ func _load_game_scene(network: bool) -> void:
 	GameSession.reveal_game_after_draw(scene, map_view, _load_banner)
 
 
-func _wait_scene(request: Error) -> PackedScene:
-	while request == OK and ResourceLoader.load_threaded_get_status(GAME_SCENE) == ResourceLoader.THREAD_LOAD_IN_PROGRESS:
+static func _prepare_game_scene(tree: SceneTree) -> void:
+	if _prepared != null or _scene_loading:
+		return
+	if ResourceLoader.load_threaded_request(GAME_SCENE, "PackedScene") != OK:
+		return
+	_scene_loading = true
+	while ResourceLoader.load_threaded_get_status(GAME_SCENE) == ResourceLoader.THREAD_LOAD_IN_PROGRESS:
+		await tree.process_frame
+	_prepared = ResourceLoader.load_threaded_get(GAME_SCENE) as PackedScene
+	_scene_loading = false
+
+func _wait_scene() -> PackedScene:
+	while _scene_loading:
 		await get_tree().process_frame
-	return ResourceLoader.load_threaded_get(GAME_SCENE) as PackedScene if request == OK else null
+	return _prepared
 
 
 func _date_parts(value: String) -> Vector3i:

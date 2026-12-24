@@ -232,6 +232,7 @@ l_english:
  AUGUSTUS_ERROR_TRADE_NO_PRESENCE:0 "Your country has no trade presence in this node."
  AUGUSTUS_ERROR_TRADE_CAPACITY:0 "You have no free merchants."
  AUGUSTUS_ERROR_TRADE_NO_MERCHANT:0 "You have no merchant to recall from this node."
+ AUGUSTUS_ERROR_TRADE_MERCHANT_ALREADY_ASSIGNED:0 "You already have a merchant at the destination."
  AUGUSTUS_ERROR_TRADE_HOME_NODE:0 "You already collect trade automatically in your home node."
  AUGUSTUS_ERROR_TRADE_INVALID_EDGE:0 "Choose a node downstream from the merchant's trade node."
 

@@ -7,6 +7,8 @@ extends ScrollContainer
 
 var _bar: ScrollBar
 var _clip_height := INF
+var _clip_width := INF
+var _row_right := INF
 
 
 func _init() -> void:
@@ -29,32 +31,90 @@ func _notification(what: int) -> void:
 		_bar.queue_free()
 
 
-## 保留声明尺寸，但让底部按钮占用的区域同时退出绘制、命中和滚动页高。
-func clip_above(footer: Control) -> void:
-	var panel := get_theme_stylebox("panel").duplicate() as StyleBox
-	add_theme_stylebox_override("panel", panel)
-	var update := _update_clip.bind(footer, panel, panel.get_margin(SIDE_BOTTOM))
-	item_rect_changed.connect(update)
-	footer.item_rect_changed.connect(update)
+## 把伸出声明步距的行内容纳入滚动范围，保留相邻行的位置。
+static func fit_row_extent(items: VBoxContainer) -> void:
+	var bottom := 0.0
+	var right := 0.0
+	for cell: Control in items.get_children():
+		var wrapped := not cell.has_meta("_ui_list_row")
+		var row := cell.get_child(0) as Control if wrapped else cell
+		var row_transform := row.get_transform()
+		for child: Control in row.get_children():
+			if not child.visible:
+				continue
+			var height := child.size.y
+			if child is ScrollContainer:
+				# 横向子列表的空白不计入行高，只计已放入的控件。
+				var slots := child.get_node("Items") as BoxContainer
+				var panel := child.get_theme_stylebox("panel")
+				height = minf(height, panel.get_margin(SIDE_TOP) + slots.get_minimum_size().y)
+			var bounds := (row_transform * child.get_transform()) * Rect2(Vector2.ZERO, Vector2(child.size.x, height))
+			bottom = maxf(bottom, bounds.end.y + (cell.position.y if wrapped else 0.0))
+			right = maxf(right, bounds.end.x)
+	items.custom_minimum_size.y = ceilf(bottom)
+	var list := items.get_parent()
+	if list is UiBuilder.STOCK_LIST and right > 0.0:
+		list._row_right = ceilf(right)
+		list._place_bar()
+
+
+## 仅在横向列表实际有条目的一行内绘制并接收鼠标，空白不遮挡下方列表。
+func clip_to_row_height() -> void:
+	var items := get_node("Items") as BoxContainer
+	var update := _update_row_clip.bind(items)
+	items.minimum_size_changed.connect(update)
 	draw.connect(_draw_clip)
 	update.call()
 
 
-func _update_clip(footer: Control, panel: StyleBox, margin: float) -> void:
+func _update_row_clip(items: BoxContainer) -> void:
+	_clip_height = items.get_combined_minimum_size().y + get_theme_stylebox("panel").get_minimum_size().y
+	queue_redraw()
+
+
+## 保留声明尺寸，将绘制、命中和滚动范围限制在页脚之上和可选的底板内。
+func clip_above(footer: Control, backdrop: Control = null) -> void:
+	var panel := get_theme_stylebox("panel").duplicate() as StyleBox
+	add_theme_stylebox_override("panel", panel)
+	var margins := Vector2(panel.get_margin(SIDE_RIGHT), panel.get_margin(SIDE_BOTTOM))
+	var update := _update_clip.bind(footer, backdrop, panel, margins)
+	item_rect_changed.connect(update)
+	footer.item_rect_changed.connect(update)
+	if backdrop != null:
+		backdrop.item_rect_changed.connect(update)
+		get_v_scroll_bar().minimum_size_changed.connect(update)
+	draw.connect(_draw_clip)
+	update.call()
+
+
+func _update_clip(footer: Control, backdrop: Control, panel: StyleBox, margins: Vector2) -> void:
 	_clip_height = size.y
 	if get_rect().intersects(footer.get_rect()) and footer.position.y > position.y:
 		_clip_height = footer.position.y - position.y
-	panel.set_content_margin(SIDE_BOTTOM, margin + size.y - _clip_height)
+	if backdrop != null:
+		var edge := backdrop.get_rect().end - position
+		var bar_width := get_v_scroll_bar().get_combined_minimum_size().x
+		_clip_width = clampf(edge.x - bar_width, 0.0, size.x)
+		_clip_height = clampf(edge.y, 0.0, _clip_height)
+	# 右侧只裁切显示区域；把溢出量写回横向边距会不断放大容器的最小宽度。
+	var bottom := margins.y + size.y - _clip_height
+	if not is_equal_approx(panel.get_margin(SIDE_BOTTOM), bottom):
+		panel.set_content_margin(SIDE_BOTTOM, bottom)
 	queue_redraw()
 	_place_bar()
 
 
 func _draw_clip() -> void:
-	RenderingServer.canvas_item_set_custom_rect(get_canvas_item(), true, Rect2(0, 0, size.x, _clip_height))
+	var extent := size.min(Vector2(_content_width(), _clip_height))
+	RenderingServer.canvas_item_set_custom_rect(get_canvas_item(), true, Rect2(Vector2.ZERO, extent))
+
+
+func _content_width() -> float:
+	return minf(_row_right, _clip_width) if is_finite(_clip_width) else size.x
 
 
 func _has_point(point: Vector2) -> bool:
-	return point.y < _clip_height and Rect2(Vector2.ZERO, size).has_point(point)
+	return point.x < _content_width() and point.y < _clip_height and Rect2(Vector2.ZERO, size).has_point(point)
 
 
 func _mount_bar() -> void:
@@ -96,7 +156,7 @@ func _place_bar() -> void:
 		_bar.position = position + Vector2(0, size.y) + bar_offset
 	else:
 		_bar.size = Vector2(minimum.x, minf(size.y, _clip_height))
-		_bar.position = position + Vector2(-minimum.x if bar_left else size.x, 0) + bar_offset
+		_bar.position = position + Vector2(-minimum.x if bar_left else _content_width(), 0) + bar_offset
 
 
 func _sync_bar_visibility() -> void:

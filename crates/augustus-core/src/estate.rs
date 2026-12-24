@@ -124,6 +124,17 @@ pub struct CrownLandRules {
     pub alert_threshold_milli: u32,
 }
 
+impl CrownLandRules {
+    /// Returns the active bonus at `share_milli` thousandths of a percentage point.
+    /// A share outside all declared ranges has no crown land effects.
+    pub(crate) fn bonus_at(&self, share_milli: u32) -> Option<&CrownLandBonusDef> {
+        let share = i32::try_from(share_milli).ok()?;
+        self.bonuses
+            .iter()
+            .find(|bonus| (bonus.range_from_milli..bonus.range_to_milli).contains(&share))
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct EstateRules {
     pub known_government_attributes: BTreeSet<String>,

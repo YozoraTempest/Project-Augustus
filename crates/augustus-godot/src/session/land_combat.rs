@@ -43,7 +43,7 @@ pub(super) fn report(world: &OpeningWorld, event: &SimulationEvent, player: &str
 pub(super) fn active(world: &OpeningWorld, player: &str, army_id: u32) -> Option<Value> {
     let state = world.state();
     let army = state
-        .armies()
+        .army_rows()
         .get(&army_id)
         .filter(|army| army.country == player)?;
     let battle = state.battle(army.battle_id()?)?;
@@ -54,7 +54,7 @@ pub(super) fn active(world: &OpeningWorld, player: &str, army_id: u32) -> Option
         for army in battle
             .side_armies(index)
             .iter()
-            .filter_map(|id| state.armies().get(id))
+            .filter_map(|id| state.army_rows().get(id))
         {
             if !countries.contains(&army.country) {
                 countries.push(army.country.clone());

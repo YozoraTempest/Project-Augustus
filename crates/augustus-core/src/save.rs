@@ -256,12 +256,12 @@ impl SavedGame {
             countries,
             provinces,
             script: world.script_state().clone(),
-            rebels: world.rebels.clone(),
+            rebels: (*world.rebels).clone(),
             missions: world.missions.clone(),
             colonies: world.colonies.clone(),
             legacy_ages: false,
             legacy_estates: false,
-            ages: world.ages.clone(),
+            ages: world.ages().clone(),
             disasters: world.disasters.clone(),
             estates: world.estates().clone(),
             legacy_government: false,
@@ -277,7 +277,7 @@ impl SavedGame {
             advisors: world.capture_advisors(),
             corruption: world.capture_corruption(),
             hre: Some(world.hre.clone()),
-            papacy: Some(world.papacy.clone()),
+            papacy: Some((*world.papacy).clone()),
             monarch_rng: Some(world.monarch_rng.clone()),
             enabled_religions: world.enabled_religions.clone(),
 
@@ -382,7 +382,7 @@ impl SavedGame {
             world.monarch_rng = rng;
         }
         world.restore_colonies(self.colonies, self.clock.date)?;
-        world.rebels = self.rebels;
+        world.rebels = self.rebels.into();
         // 军队路线校验依赖已恢复的战争关系和通行权。
         world.restore_wars(self.wars, self.clock.date)?;
         world.restore_navy(self.naval, self.clock.date)?;

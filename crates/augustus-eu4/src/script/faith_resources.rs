@@ -201,9 +201,11 @@ fn normalize_empty_trigger(trigger: TriggerExpr, empty: bool) -> TriggerExpr {
 fn trigger_has_unsupported(trigger: &TriggerExpr) -> bool {
     use TriggerExpr::*;
     match trigger {
-        Unsupported => true,
+        Unsupported | MarriageWith(_) => true,
         And(terms) | Or(terms) => terms.iter().any(trigger_has_unsupported),
-        Not(inner) => trigger_has_unsupported(inner),
+        Not(inner) | ScriptDescription(_, inner) | HiddenTrigger(inner) => {
+            trigger_has_unsupported(inner)
+        }
         TriggerIf { limit, body } => {
             trigger_has_unsupported(limit) || trigger_has_unsupported(body)
         }
@@ -235,6 +237,7 @@ fn static_trigger_bool(trigger: &TriggerExpr) -> Option<bool> {
     match trigger {
         Always(value) => Some(*value),
         Not(inner) => static_trigger_bool(inner).map(|value| !value),
+        ScriptDescription(_, inner) | HiddenTrigger(inner) => static_trigger_bool(inner),
         And(terms) => {
             let mut all_true = true;
             for term in terms {
@@ -1683,6 +1686,9 @@ fn collect_private_conditions(trigger: &TriggerExpr, path: &str, out: &mut Vec<S
             }
         }
         Not(inner) => collect_private_conditions(inner, &format!("{path}.not"), out),
+        ScriptDescription(_, inner) | HiddenTrigger(inner) => {
+            collect_private_conditions(inner, path, out)
+        }
         TriggerIf { limit, body } => {
             collect_private_conditions(limit, &format!("{path}.limit"), out);
             collect_private_conditions(body, &format!("{path}.body"), out);

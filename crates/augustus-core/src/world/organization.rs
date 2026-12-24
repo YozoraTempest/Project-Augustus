@@ -239,7 +239,7 @@ impl World {
             return Err(ArmyOrganizationError::UnknownCountry);
         }
         let army = self
-            .armies()
+            .army_rows()
             .get(&id)
             .ok_or(ArmyOrganizationError::UnknownArmy)?;
         if army.country != country {

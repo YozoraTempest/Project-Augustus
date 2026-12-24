@@ -16,7 +16,7 @@ use super::World;
 
 impl World {
     pub fn with_construction_rules(mut self, rules: ConstructionRules) -> Self {
-        self.construction_rules = rules;
+        self.buildings.rules = rules;
         self
     }
 
@@ -25,7 +25,7 @@ impl World {
         let Some(province) = self.province(id).filter(|p| p.kind == ProvinceKind::Land) else {
             return Vec::new();
         };
-        let rules = &self.construction_rules;
+        let rules = &self.buildings.rules;
         let base = self.base_building_slots(id, province);
         (1..=rules.slot_limit)
             .map(|slot| {
@@ -48,7 +48,7 @@ impl World {
     }
 
     fn base_building_slots(&self, id: u32, province: &Province) -> Money {
-        let rules = &self.construction_rules;
+        let rules = &self.buildings.rules;
         let terrain = Money::from(province.terrain_building_slots);
         let climate = if rules.arctic_provinces.contains(&id) {
             rules.arctic_slots
@@ -69,7 +69,7 @@ impl World {
     }
 
     fn building_slot_capacity(&self, id: u32, province: &Province) -> usize {
-        let rules = &self.construction_rules;
+        let rules = &self.buildings.rules;
         let development = Money::from(province.development.total().unwrap_or_default());
         let slots =
             self.base_building_slots(id, province) + development * rules.slots_per_development;
@@ -131,19 +131,6 @@ impl World {
         )
     }
 
-    pub fn province_annual_tax(&self, id: u32) -> Option<Money> {
-        let country_rate = self.province_tax_modifier(id);
-        self.modified_annual_tax(id, self.province(id)?, &country_rate)
-    }
-
-    pub fn province_monthly_tax_after_building(&self, id: u32, building: &str) -> Option<Money> {
-        let completed = self.province_after_building(id, building)?;
-        Some(
-            self.modified_annual_tax(id, &completed, &self.province_tax_modifier(id))?
-                / Money::from(12),
-        )
-    }
-
     pub(super) fn province_after_building(&self, id: u32, building: &str) -> Option<Province> {
         let mut completed = self.province(id)?.clone();
         completed
@@ -151,39 +138,6 @@ impl World {
             .insert(self.buildings.get(building)?.id.clone());
         remove_obsolete(&mut completed, &self.buildings);
         Some(completed)
-    }
-
-    fn province_tax_modifier(&self, id: u32) -> ModifierBreakdown {
-        self.province(id)
-            .and_then(|_| self.province_tax_country(id))
-            .map_or_else(ModifierBreakdown::default, |tag| {
-                self.country_tax_modifier(tag)
-            })
-    }
-
-    pub(super) fn country_tax_modifier(&self, tag: &str) -> ModifierBreakdown {
-        self.country_modifier_breakdown(tag, crate::ModifierKey::GlobalTaxModifier)
-            .expect("registered country")
-    }
-
-    pub(super) fn modified_annual_tax(
-        &self,
-        id: u32,
-        province: &Province,
-        country_rate: &ModifierBreakdown,
-    ) -> Option<Money> {
-        if self.colonies.active_colonies.contains_key(&id) {
-            return Some(Money::ZERO);
-        }
-        let base = province.annual_tax()?;
-        let local = self
-            .province_modifiers(id, province, crate::ModifierKey::LocalTaxModifier)
-            .finish();
-        let rate = (country_rate.apply(Money::ONE, Money::ZERO)
-            + local.flat_total
-            + Money::new(local.permille_total, 3))
-        .max(Money::ZERO);
-        Some(base * rate * self.autonomy_modifier(id).apply(Money::ONE, Money::ZERO))
     }
 
     pub fn construction_terms(
@@ -241,12 +195,13 @@ impl World {
             .buildings
             .get(building)
             .ok_or(ConstructionError::UnavailableBuilding)?;
-        let upgrade = self.construction_rules.upgrades.get(building);
+        let upgrade = self.buildings.rules.upgrades.get(building);
         if !definition.constructible && upgrade.is_none() {
             return Err(ConstructionError::UnavailableBuilding);
         }
         if let Some(&(index, level)) = self
-            .construction_rules
+            .buildings
+            .rules
             .technology_requirements
             .get(building)
             .or(upgrade)
@@ -387,7 +342,7 @@ impl World {
 
     /// 返回建筑脚本中声明的省份修正，用于建造报价展示。
     pub fn construction_effects(&self, building: &str) -> Option<&BTreeMap<String, Money>> {
-        self.construction_rules.building_effects.get(building)
+        self.buildings.rules.building_effects.get(building)
     }
 
     /// 已付款的建设不因失去控制而取消或退款，仍按完工日建成。

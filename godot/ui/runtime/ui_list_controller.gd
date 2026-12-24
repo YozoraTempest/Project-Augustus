@@ -14,6 +14,7 @@ var _slot_name: String
 var _runtime: WeakRef
 var _rows: Dictionary = {}
 var _pool := UiNodePool.new()
+var _binding := 0
 var _top: Control
 var _bottom: Control
 var _total_count := 0
@@ -191,6 +192,8 @@ func dispose() -> void:
 	_scroll = null
 
 func _reconcile(entries: Dictionary, binder: Callable, start_index := -1) -> void:
+	_binding += 1
+	var binding := _binding
 	for key: Variant in _rows.keys():
 		if not entries.has(key):
 			var row: Control = _rows[key].row
@@ -199,7 +202,14 @@ func _reconcile(entries: Dictionary, binder: Callable, start_index := -1) -> voi
 			_pool.recycle(row)
 			_rows.erase(key)
 	var arity := binder.get_argument_count() if binder.is_valid() else 0
-	var position := 1 if mode == Mode.VIRTUAL else 0
+	var first_position := 1 if mode == Mode.VIRTUAL else 0
+	var position := first_position
+	var budget := 0
+	if entries.size() > _rows.size() + _pool.available.size() and _host.is_visible_in_tree():
+		if mode == Mode.VIRTUAL or mode == Mode.GRID:
+			budget = int((_scroll if mode == Mode.VIRTUAL else _host).get_meta("ui_mount_budget_usec", 0))
+	var deadline := Time.get_ticks_usec() + budget
+	var columns := (_host as GridContainer).columns if mode == Mode.GRID else 1
 	for key: Variant in entries:
 		var item: Variant = entries[key]
 		var version: Variant = item.get("_ver") if item is Dictionary else null
@@ -218,6 +228,17 @@ func _reconcile(entries: Dictionary, binder: Callable, start_index := -1) -> voi
 			elif arity == 2:
 				binder.call(row, item)
 		_rows[key] = {"row": row, "version": version, "index": row_index}
+		# 已有行当帧更新。只拆分尚未创建的整行，空余高度留在底部，滚动条长度保持不变。
+		if budget > 0 and _rows.size() == position - first_position and _rows.size() < entries.size() \
+				and _rows.size() % columns == 0 and Time.get_ticks_usec() >= deadline:
+			if mode == Mode.VIRTUAL:
+				_set_spacer_extent(_bottom, _total_count - start_index - _rows.size())
+			await _host.get_tree().process_frame
+			if binding != _binding or not is_instance_valid(_host) or not _host.is_visible_in_tree():
+				return
+			deadline = Time.get_ticks_usec() + budget
+	if budget > 0 and mode == Mode.VIRTUAL:
+		_set_spacer_extent(_bottom, _total_count - start_index - entries.size())
 
 func _checkout() -> Control:
 	var row := _pool.take()

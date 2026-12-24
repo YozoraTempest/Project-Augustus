@@ -18,6 +18,7 @@ impl World {
     pub fn with_institution_rules(mut self, rules: InstitutionRules, date: GameDate) -> Self {
         self.modifier_date = Some(date);
         self.institution_rules = rules.into();
+        self.modifier_keys.sources.take();
         self.institutions = InstitutionState::default().into();
         self.replay_institutions(date);
         self

@@ -10,6 +10,7 @@ use std::{
     fs::File,
     io::Read,
     path::{Path, PathBuf},
+    sync::mpsc::{self, Receiver, TryRecvError},
 };
 
 use crate::{
@@ -45,6 +46,18 @@ struct DdsRequest {
     fallbacks: Vec<String>,
 }
 
+#[derive(Default)]
+struct MusicDurationReader {
+    next_id: i64,
+    job: Option<MusicDurationJob>,
+}
+
+struct MusicDurationJob {
+    id: i64,
+    view: i64,
+    updates: Receiver<(String, f64)>,
+}
+
 #[derive(GodotClass)]
 #[class(init, base = RefCounted)]
 pub struct AugustusAssetBridge {
@@ -52,6 +65,7 @@ pub struct AugustusAssetBridge {
     textures: HashMap<(i64, PathBuf), Gd<ImageTexture>>,
     preview: RefCell<Option<ContentView>>,
     reader: RefCell<async_reader::Reader>,
+    music_durations: RefCell<MusicDurationReader>,
     dds_origins: RefCell<HashMap<DdsRequest, AssetOrigin>>,
     dds: RefCell<HashMap<(i64, AssetOrigin), Gd<ImageTexture>>>,
     opening_scope: Option<(String, i64)>,
@@ -369,9 +383,76 @@ impl AugustusAssetBridge {
                 }
                 modifiers.push(&row);
             }
-            tracks.push(&godot::builtin::vdict!{"name"=>track.name.as_str(),"file"=>track.file.as_str(),"modifiers"=>&modifiers});
+            tracks.push(&godot::builtin::vdict! {
+                "name" => track.name.as_str(),
+                "file" => track.file.as_str(),
+                "channel" => track.channel.as_str(),
+                "channel_fallback" => track.channel_fallback.as_str(),
+                "modifiers" => &modifiers,
+            });
         }
         tracks
+    }
+
+    /// 在后台读取当前内容视图的曲目时长；新请求替换前一个请求。
+    #[func]
+    fn request_music_durations(&self, directory: GString, files: PackedStringArray) -> i64 {
+        let Some(view) = self.view(&directory.to_string()) else {
+            return 0;
+        };
+        let files: Vec<_> = files
+            .as_slice()
+            .iter()
+            .filter_map(|file| {
+                let file = file.to_string();
+                normalize_relative_path(&file).map(|_| file)
+            })
+            .collect();
+        if files.is_empty() {
+            return 0;
+        }
+        let (send, updates) = mpsc::channel();
+        let mut reader = self.music_durations.borrow_mut();
+        reader.next_id += 1;
+        let id = reader.next_id;
+        reader.job = Some(MusicDurationJob {
+            id,
+            view: view.id,
+            updates,
+        });
+        std::thread::spawn(move || {
+            for file in files {
+                let duration = music::playlist_duration(&view.stack, &file);
+                if send.send((file, duration)).is_err() {
+                    break;
+                }
+            }
+        });
+        id
+    }
+
+    /// 返回已读取的 `file → 秒数`，最后一批同时标记 `done`。
+    #[func]
+    fn poll_music_durations(&self, job_id: i64) -> VarDictionary {
+        let mut durations = VarDictionary::new();
+        let mut done = true;
+        let mut reader = self.music_durations.borrow_mut();
+        if let Some(job) = reader.job.as_ref().filter(|job| job.id == job_id) {
+            loop {
+                match job.updates.try_recv() {
+                    Ok((file, duration)) => durations.set(file.as_str(), duration),
+                    Err(TryRecvError::Empty) => {
+                        done = false;
+                        break;
+                    }
+                    Err(TryRecvError::Disconnected) => break,
+                }
+            }
+            if done {
+                reader.job = None;
+            }
+        }
+        godot::builtin::vdict! { "done" => done, "durations" => &durations }
     }
 
     #[func]
@@ -1144,29 +1225,18 @@ impl AugustusAssetBridge {
         if let Some(texture) = self.textures.get(&key) {
             return Some(texture.clone());
         }
-        let bytes = std::fs::read(&path).ok()?;
-        let image = if path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("dds"))
-        {
-            let mut decoded = augustus_eu4::assets::decode_dds_bytes(&path, &bytes).ok()?;
-            restore_dxt1_transparency(&bytes, &mut decoded);
-            let width = i32::try_from(decoded.width).ok()?;
-            let height = i32::try_from(decoded.height).ok()?;
-            let pixels = PackedByteArray::from(decoded.rgba8.as_slice());
-            Image::create_from_data(
-                width,
-                height,
-                false,
-                godot::classes::image::Format::RGBA8,
-                &pixels,
-            )?
-        } else {
-            Image::load_from_file(&path.to_string_lossy().to_string())?
-        };
+        let image = decode_texture_image(&path)?;
         let texture = ImageTexture::create_from_image(&image)?;
         self.textures.insert(key, texture.clone());
         Some(texture)
+    }
+
+    /// 按当前内容视图解析 `path`，返回可独立修改的 CPU 图像，供盾徽等合成使用。
+    /// 路径无法解析或图像无法解码时返回 `None`。
+    #[func]
+    fn load_texture_image(&self, path: GString) -> Option<Gd<Image>> {
+        let (_, path) = self.asset_path(PathBuf::from(path.to_string()))?;
+        decode_texture_image(&path).filter(|image| !image.is_empty())
     }
 
     #[func]
@@ -1256,6 +1326,23 @@ impl AugustusAssetBridge {
         }
         result.set("glyphs", &glyphs);
         result
+    }
+}
+
+fn decode_texture_image(path: &Path) -> Option<Gd<Image>> {
+    let bytes = std::fs::read(path).ok()?;
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("dds"))
+    {
+        let mut decoded = augustus_eu4::assets::decode_dds_bytes(path, &bytes).ok()?;
+        restore_dxt1_transparency(&bytes, &mut decoded);
+        let width = i32::try_from(decoded.width).ok()?;
+        let height = i32::try_from(decoded.height).ok()?;
+        let pixels = PackedByteArray::from(decoded.rgba8.as_slice());
+        Image::create_from_data(width, height, false, Format::RGBA8, &pixels)
+    } else {
+        Image::load_from_file(&path.to_string_lossy().to_string())
     }
 }
 
@@ -1398,6 +1485,14 @@ fn load_fx(
 impl AugustusAssetBridge {
     fn retain_assets(&self, view: Option<i64>) {
         self.reader.borrow_mut().retain_views(|id| Some(id) == view);
+        let mut reader = self.music_durations.borrow_mut();
+        if reader
+            .job
+            .as_ref()
+            .is_some_and(|job| Some(job.view) != view)
+        {
+            reader.job = None;
+        }
         self.dds_origins
             .borrow_mut()
             .retain(|request, _| Some(request.view) == view);

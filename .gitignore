@@ -4,6 +4,8 @@
 /target/
 /godot/.godot/
 /scripts/__pycache__/
+/information/
+/AGENTS.md
 
 # Previous implementation, maintained as a separate local checkout.
 /demo/

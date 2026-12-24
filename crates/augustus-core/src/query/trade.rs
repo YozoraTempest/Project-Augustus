@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use super::{LedgerFlags, View};
-use crate::{MerchantAssignment, Money, TradeFlow, TradeNode};
+use crate::{
+    GameDate, MerchantAssignment, Money, TradeFlow, TradeNode, TradeProjection, World,
+    sync::SeatSyncTarget,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
@@ -27,6 +30,9 @@ pub struct TradeOverviewNode {
     pub home: bool,
     pub mission: Option<MerchantAssignment>,
     pub collection: Money,
+    pub transferred: Money,
+    pub toward_collection: bool,
+    pub in_range: bool,
     pub assignments: Vec<MerchantAssignment>,
     pub can_recall: bool,
 }
@@ -37,64 +43,159 @@ pub struct TradeShare {
     pub share_percent: Money,
 }
 
+impl World {
+    /// 使用当前世界版本的 `projection`，返回本地席位 `tag` 在 `date` 的贸易面板行。
+    /// 只返回该席位已探索至少一个成员省份的节点。
+    pub fn local_trade_overview(
+        &self,
+        tag: &str,
+        date: GameDate,
+        projection: &TradeProjection,
+    ) -> Vec<TradeOverviewNode> {
+        View {
+            world: self,
+            viewer: &SeatSyncTarget::Country(tag.to_owned()),
+            visibility: self.player_visibility(),
+            date,
+            humans: Some(&[tag]),
+        }
+        .trade_overview_with_projection(projection)
+    }
+}
+
 impl View<'_> {
     pub(super) fn trade_ledger(&self, neighbors: &HashSet<&str>) -> Vec<TradeSummary> {
-        self.trade_rows(neighbors, |summary, _, _, _| summary)
+        self.trade_rows(
+            &self.world.trade_projection(),
+            neighbors,
+            |summary, _, _, _| summary,
+        )
     }
 
     pub(super) fn trade_overview(&self) -> Vec<TradeOverviewNode> {
+        self.trade_overview_with_projection(&self.world.trade_projection())
+    }
+
+    fn trade_overview_with_projection(
+        &self,
+        projection: &TradeProjection,
+    ) -> Vec<TradeOverviewNode> {
         let s = self.world;
         let own = self.viewer.own();
-        self.trade_rows(&self.neighbors(), |summary, node, flow, powers| {
-            let countries = powers
-                .into_iter()
-                .map(|(tag, power)| {
-                    (
-                        tag.into(),
-                        TradeShare {
-                            power,
-                            share_percent: percent(power, summary.power),
-                        },
-                    )
-                })
-                .collect();
-            let id = &summary.id;
-            let mut assignments = vec![];
-            if let Some(tag) = own {
-                assignments.extend(
-                    std::iter::once(MerchantAssignment::Collect)
-                        .chain(
-                            node.outgoing
-                                .iter()
-                                .map(|target| MerchantAssignment::Steer {
-                                    target: target.clone(),
-                                }),
-                        )
-                        .filter(|order| s.quote_merchant(tag, id, Some(order)).is_ok()),
-                );
+        let reach = own.map(|tag| s.merchant_reach(tag)).unwrap_or_default();
+        let country = own.and_then(|tag| s.country(tag));
+        // At capacity, an assigned merchant can move without using another slot.
+        let can_assign = own
+            .and_then(|tag| s.merchant_capacity(tag))
+            .zip(country)
+            .is_some_and(|(capacity, country)| capacity > 0 && country.merchants.len() <= capacity);
+        let collectors: HashSet<&str> = own
+            .into_iter()
+            .flat_map(|tag| {
+                s.main_trade_node(tag)
+                    .into_iter()
+                    .chain(s.country(tag).into_iter().flat_map(|country| {
+                        country.merchants.iter().filter_map(|(id, assignment)| {
+                            matches!(assignment, MerchantAssignment::Collect).then_some(id.as_str())
+                        })
+                    }))
+            })
+            .collect();
+        let mut feeding_collectors = collectors.clone();
+        for id in s.trade_graph().order.iter().rev() {
+            if s.trade_graph().nodes()[id]
+                .outgoing
+                .iter()
+                .any(|edge| feeding_collectors.contains(edge.as_str()))
+            {
+                feeding_collectors.insert(id);
             }
-            TradeOverviewNode {
-                home: own.is_some_and(|t| s.main_trade_node(t) == Some(id)),
-                mission: own.and_then(|t| s.country(t)?.merchants.get(id)).cloned(),
-                collection: own
-                    .and_then(|t| flow.collected.get(t))
+        }
+        self.trade_rows(
+            projection,
+            &self.neighbors(),
+            |summary, node, flow, powers| {
+                let own_power = own
+                    .and_then(|tag| powers.get(tag))
                     .copied()
-                    .unwrap_or_default(),
-                assignments,
-                can_recall: own.is_some_and(|t| s.quote_merchant(t, id, None).is_ok()),
-                summary,
-                countries,
-            }
-        })
+                    .unwrap_or_default();
+                let countries = powers
+                    .into_iter()
+                    .map(|(tag, power)| {
+                        (
+                            tag.into(),
+                            TradeShare {
+                                power,
+                                share_percent: percent(power, summary.power),
+                            },
+                        )
+                    })
+                    .collect();
+                let id = &summary.id;
+                let mut assignments = vec![];
+                let mission = country
+                    .and_then(|country| country.merchants.get(id))
+                    .cloned();
+                let in_range = reach.contains(id.as_str())
+                    || own.is_some_and(|tag| s.owns_trade_node_member(tag, node));
+                if let Some(tag) = own
+                    && (mission.is_some() || (can_assign && in_range))
+                {
+                    assignments.extend(
+                        std::iter::once(MerchantAssignment::Collect)
+                            .chain(
+                                node.outgoing
+                                    .iter()
+                                    .map(|target| MerchantAssignment::Steer {
+                                        target: target.clone(),
+                                    }),
+                            )
+                            .filter(|order| s.quote_merchant_mission(tag, id, node, order).is_ok()),
+                    );
+                }
+                TradeOverviewNode {
+                    home: own.is_some_and(|t| s.main_trade_node(t) == Some(id)),
+                    collection: own.map_or(Money::ZERO, |tag| {
+                        let base = flow.collected.get(tag).copied().unwrap_or_default();
+                        s.trade_collection_income(tag, id, base, mission.as_ref())
+                    }),
+                    transferred: if collectors.contains(id.as_str()) {
+                        Money::ZERO
+                    } else {
+                        crate::World::transferred_amount(
+                            summary.value,
+                            own_power,
+                            summary.power,
+                            summary.outgoing,
+                        )
+                    },
+                    toward_collection: match &mission {
+                        Some(MerchantAssignment::Steer { target }) => {
+                            feeding_collectors.contains(target.as_str())
+                        }
+                        _ => node
+                            .outgoing
+                            .iter()
+                            .any(|id| feeding_collectors.contains(id.as_str())),
+                    },
+                    in_range,
+                    mission,
+                    assignments,
+                    can_recall: own.is_some_and(|t| s.quote_merchant(t, id, None).is_ok()),
+                    summary,
+                    countries,
+                }
+            },
+        )
     }
 
     fn trade_rows<T>(
         &self,
+        projection: &TradeProjection,
         neighbors: &HashSet<&str>,
         mut build: impl FnMut(TradeSummary, &TradeNode, &TradeFlow, BTreeMap<&str, Money>) -> T,
     ) -> Vec<T> {
         let s = self.world;
-        let projection = s.trade_projection();
         let mut rows = vec![];
         for (id, node) in s.trade_graph().nodes() {
             if !self.viewer.observer() && !node.members.iter().any(|&p| self.explored(p)) {
@@ -140,4 +241,83 @@ impl View<'_> {
 
 fn percent(amount: Money, total: Money) -> Money {
     amount.checked_div(total).unwrap_or_default() * Money::from(100)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::query::{QueryRequest, QueryResponse};
+    use crate::{Country, LedgerPolicy, Province, ProvinceKind, TradeGraph};
+
+    mod fixtures {
+        #![allow(dead_code)]
+        use crate as augustus_core;
+
+        include!("../../tests/common/mod.rs");
+    }
+
+    #[test]
+    fn local_trade_overview_preserves_seat_visibility_and_amounts() {
+        let country = |tag, id| {
+            let mut country = Country::new(tag);
+            country.capital = Some(id);
+            country
+        };
+        let province = |tag: &str, good: &str, production| {
+            let mut province = Province::new(ProvinceKind::Land);
+            province.owner = Some(tag.into());
+            province.trade_good = Some(good.into());
+            province.development.tax = Some(1);
+            province.development.production = Some(production);
+            province.development.manpower = Some(1);
+            province
+        };
+        let graph = TradeGraph::new(
+            [("home", 1), ("remote", 2)]
+                .into_iter()
+                .map(|(name, id)| {
+                    (
+                        name.into(),
+                        TradeNode {
+                            members: [id].into(),
+                            ..Default::default()
+                        },
+                    )
+                })
+                .collect(),
+        )
+        .unwrap();
+        let mut world = World::new(
+            [country("AAA", 1), country("BBB", 2)],
+            BTreeMap::from([
+                (1, province("AAA", "grain", 2)),
+                (2, province("BBB", "salt", 3)),
+            ]),
+            [1, 2],
+            [],
+            fixtures::military_rules(),
+            [],
+        )
+        .unwrap()
+        .with_trade_graph(graph);
+        let date = GameDate::new(1444, 11, 11).unwrap();
+        let projection = world.trade_projection();
+        for (tag, known_node) in [("AAA", "home"), ("BBB", "remote")] {
+            world.track_player_visibility(Some(tag));
+            let local = world.local_trade_overview(tag, date, &projection);
+            assert_eq!(local.len(), 1);
+            assert_eq!(local[0].summary.id, known_node);
+            assert!(local[0].summary.value > Money::ZERO);
+            assert_eq!(
+                QueryResponse::TradeOverview(local),
+                world.execute_query(
+                    &SeatSyncTarget::Country(tag.into()),
+                    world.player_visibility(),
+                    LedgerPolicy::Standard,
+                    date,
+                    &QueryRequest::TradeOverview,
+                ),
+            );
+        }
+    }
 }

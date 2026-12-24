@@ -156,7 +156,7 @@ impl World {
                 Effect::Mapped(Key::AllEstateLoyaltyEquilibrium, ModifierValue::Permille(n))
                     if *n > 0 =>
                 {
-                    self.estates().countries.get(tag).is_some_and(|estates| {
+                    self.estates.countries.get(tag).is_some_and(|estates| {
                         estates.slots.keys().any(|id| {
                             self.estate_loyalty_equilibrium_milli(tag, id, date)
                                 .is_some_and(|value| value < 100_000)

@@ -34,21 +34,58 @@ fn governor(overlord: &str, tag: &str, date: GameDate) -> CourtPerson {
 }
 
 impl World {
+    pub(super) fn settle_colonial_nations(
+        &mut self,
+        date: GameDate,
+        mut sink: Option<&mut EventSink>,
+    ) {
+        let candidates = |world: &Self| {
+            world
+                .colony_rules
+                .region_defs
+                .values()
+                .flat_map(|region| region.provinces.iter().copied())
+                .filter_map(|id| {
+                    let province = world.province(id)?;
+                    let owner = province.owner.as_ref()?;
+                    (province.cores.contains(owner) && world.is_city(id)).then(|| owner.clone())
+                })
+                .collect::<BTreeSet<_>>()
+        };
+        let mut owners = candidates(self);
+        let tags: Vec<_> = self.country_tags().cloned().collect();
+        for tag in tags {
+            if owners.contains(&tag)
+                && self.form_or_transfer_colonial_nations(&tag, date, sink.as_deref_mut())
+            {
+                // 转让可执行脚本；下一国读取新状态，仍按原国家顺序提交。
+                owners = candidates(self);
+            }
+        }
+    }
+
     /// 在事件驱动钩子与月度兜底扫描中检查某一母国是否满足殖民领建国或自动划转条件。
     pub(crate) fn check_and_form_colonial_nation(
         &mut self,
         overlord: &str,
         date: GameDate,
-        mut sink: Option<&mut EventSink>,
+        sink: Option<&mut EventSink>,
     ) {
+        self.form_or_transfer_colonial_nations(overlord, date, sink);
+    }
+
+    fn form_or_transfer_colonial_nations(
+        &mut self,
+        overlord: &str,
+        date: GameDate,
+        mut sink: Option<&mut EventSink>,
+    ) -> bool {
         if overlord == crate::REBEL_TAG || !self.colonial_nation_eligible(overlord) {
-            return;
+            return false;
         }
-        let region_ids: Vec<String> = self.colony_rules.region_defs.keys().cloned().collect();
-        for region_id in region_ids {
-            let Some(region) = self.colony_rules.region_defs.get(&region_id).cloned() else {
-                continue;
-            };
+        let rules = self.colony_rules.clone();
+        let mut changed = false;
+        for (region_id, region) in &rules.region_defs {
             let mut provinces: Vec<u32> = region
                 .provinces
                 .iter()
@@ -60,7 +97,7 @@ impl World {
             if provinces.is_empty() {
                 continue;
             }
-            if let Some(colony) = self.existing_colony_in_region(overlord, &region_id) {
+            if let Some(colony) = self.existing_colony_in_region(overlord, region_id) {
                 self.transfer_provinces_to_colony(
                     overlord,
                     &colony,
@@ -68,6 +105,7 @@ impl World {
                     date,
                     sink.as_deref_mut(),
                 );
+                changed = true;
                 continue;
             }
             if provinces.len() <= self.colony_rules.max_crown_colonies {
@@ -79,12 +117,14 @@ impl World {
             self.form_colonial_nation(
                 overlord,
                 &tag,
-                &region,
+                region,
                 &provinces,
                 date,
                 sink.as_deref_mut(),
             );
+            changed = true;
         }
+        changed
     }
 
     fn colonial_nation_eligible(&self, overlord: &str) -> bool {

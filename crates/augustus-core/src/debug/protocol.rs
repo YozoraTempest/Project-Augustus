@@ -405,7 +405,7 @@ impl SessionRead<'_> {
                 hints.push(json!({"code": "province.uncored", "count": uncored.len()}));
             }
             let idle: Vec<_> = world
-                .armies()
+                .army_rows()
                 .iter()
                 .filter(|(_, army)| {
                     army.country == tag && army.movement.is_none() && army.battle_id().is_none()
@@ -442,7 +442,7 @@ impl SessionRead<'_> {
                 player.is_none_or(|tag| {
                     (0..=1).flat_map(|side| battle.side_armies(side)).any(|id| {
                         world
-                            .armies()
+                            .army_rows()
                             .get(id)
                             .is_some_and(|army| army.country == tag)
                     })
@@ -634,7 +634,7 @@ impl SessionRead<'_> {
                     .count();
                 Ok(
                     json!({"clock": report::clock_report(self.simulation), "countries": world.countries().len(),
-                    "provinces": world.provinces().len(), "armies": world.armies().len(), "battles": world.battles().len(), "wars": wars}),
+                    "provinces": world.provinces().len(), "armies": world.army_rows().len(), "battles": world.battles().len(), "wars": wars}),
                 )
             }
             _ => Err(Failure::new(
@@ -658,7 +658,7 @@ pub fn event_type_name(kind: EventType) -> String {
 
 pub fn daily_events(world: &World) -> EventSink {
     let capacity =
-        4 * world.provinces().len() + 8 * world.countries().len() + 4 * world.armies().len();
+        4 * world.provinces().len() + 8 * world.countries().len() + 4 * world.army_rows().len();
     EventSink::new(capacity.max(512))
 }
 

@@ -60,7 +60,7 @@ void vertex() {
 #ifdef PDX_ALPHA_SHADOW
 	pdx_shadow_pass = IN_SHADOW_PASS ? 1.0 : 0.0;
 #endif
-	if (national_flag && clip_fps > 0.) {
+	if (clip_fps > 0.) {
 		int count = textureSize(cloth_frames,0).y;
 		float f = mod(TIME * clip_fps + fract(MODEL_MATRIX[3].z * .117) * float(count), float(count));
 		vec3 a = texelFetch(cloth_frames, ivec2(VERTEX_ID,int(f)),0).xyz;

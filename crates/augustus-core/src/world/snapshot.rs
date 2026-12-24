@@ -83,8 +83,6 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Shared<T> {
     }
 }
 
-const PAGE_SIZE: usize = 32;
-
 type PageIterMut<'a, V> = FlatMap<
     slice::IterMut<'a, Arc<[V]>>,
     slice::IterMut<'a, V>,
@@ -93,14 +91,14 @@ type PageIterMut<'a, V> = FlatMap<
 
 /// 按键排序的省份/国家表。版本共享索引和数据页，写入只复制涉及的页。
 #[derive(Debug, Clone)]
-pub(super) struct SnapshotTable<K, V> {
+pub(crate) struct SnapshotTable<K, V, const PAGE_SIZE: usize = 4> {
     index: Arc<BTreeMap<K, usize>>,
     pages: Arc<Vec<Arc<[V]>>>,
     // 兼容需直接借用 BTreeMap 的公共调用者；模拟不使用此视图。
     map: OnceLock<Arc<BTreeMap<K, V>>>,
 }
 
-impl<K: Ord, V> From<BTreeMap<K, V>> for SnapshotTable<K, V> {
+impl<K: Ord, V, const PAGE_SIZE: usize> From<BTreeMap<K, V>> for SnapshotTable<K, V, PAGE_SIZE> {
     fn from(map: BTreeMap<K, V>) -> Self {
         let mut index = BTreeMap::new();
         let mut pages = Vec::with_capacity(map.len().div_ceil(PAGE_SIZE));
@@ -123,13 +121,29 @@ impl<K: Ord, V> From<BTreeMap<K, V>> for SnapshotTable<K, V> {
     }
 }
 
-impl<K: Ord, V> SnapshotTable<K, V> {
-    pub(super) fn get<Q: Ord + ?Sized>(&self, key: &Q) -> Option<&V>
+impl<K: Ord, V, const PAGE_SIZE: usize> SnapshotTable<K, V, PAGE_SIZE> {
+    pub(super) fn is_empty(&self) -> bool {
+        self.index.is_empty()
+    }
+
+    pub(crate) fn get<Q: Ord + ?Sized>(&self, key: &Q) -> Option<&V>
     where
         K: Borrow<Q>,
     {
-        let offset = *self.index.get(key)?;
-        Some(&self.pages[offset / PAGE_SIZE][offset % PAGE_SIZE])
+        self.offset(key).map(|i| self.at(i))
+    }
+
+    /// 返回有序表中的行号。新增或删除键后须重建依赖该行号的临时索引。
+    pub(super) fn offset<Q: Ord + ?Sized>(&self, key: &Q) -> Option<usize>
+    where
+        K: Borrow<Q>,
+    {
+        self.index.get(key).copied()
+    }
+
+    /// 读取本表现有行号对应的数据，行号来自同一索引的 `offset`。
+    pub(super) fn at(&self, offset: usize) -> &V {
+        &self.pages[offset / PAGE_SIZE][offset % PAGE_SIZE]
     }
 
     pub(super) fn contains_key<Q: Ord + ?Sized>(&self, key: &Q) -> bool
@@ -152,8 +166,8 @@ impl<K: Ord, V> SnapshotTable<K, V> {
     }
 }
 
-impl<K: Ord + Clone, V: Clone> SnapshotTable<K, V> {
-    pub(super) fn get_mut<Q: Ord + ?Sized>(&mut self, key: &Q) -> Option<&mut V>
+impl<K: Ord + Clone, V: Clone, const PAGE_SIZE: usize> SnapshotTable<K, V, PAGE_SIZE> {
+    pub(crate) fn get_mut<Q: Ord + ?Sized>(&mut self, key: &Q) -> Option<&mut V>
     where
         K: Borrow<Q>,
     {
@@ -165,10 +179,28 @@ impl<K: Ord + Clone, V: Clone> SnapshotTable<K, V> {
 
     /// 新键会改变排序偏移，重建页表并丢弃旧映射。常规更新仍走 get_mut。
     pub(super) fn insert(&mut self, key: K, value: V) {
+        if let Some(slot) = self.get_mut(&key) {
+            *slot = value;
+            return;
+        }
         let mut entries: BTreeMap<_, _> =
             self.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
         entries.insert(key, value);
         *self = entries.into();
+    }
+
+    pub(super) fn remove<Q: Ord + ?Sized>(&mut self, key: &Q)
+    where
+        K: Borrow<Q>,
+    {
+        if self.contains_key(key) {
+            let entries: BTreeMap<_, _> = self
+                .iter()
+                .filter(|(k, _)| K::borrow(*k) != key)
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            *self = entries.into();
+        }
     }
 
     pub(super) fn values_mut(&mut self) -> impl Iterator<Item = &mut V> {
@@ -181,7 +213,7 @@ impl<K: Ord + Clone, V: Clone> SnapshotTable<K, V> {
     }
 }
 
-impl<K: Ord + Borrow<Q>, Q: Ord + ?Sized, V> Index<&Q> for SnapshotTable<K, V> {
+impl<K: Ord + Borrow<Q>, Q: Ord + ?Sized, V, const N: usize> Index<&Q> for SnapshotTable<K, V, N> {
     type Output = V;
 
     fn index(&self, key: &Q) -> &V {
@@ -189,7 +221,69 @@ impl<K: Ord + Borrow<Q>, Q: Ord + ?Sized, V> Index<&Q> for SnapshotTable<K, V> {
     }
 }
 
-impl<'a, K: Ord, V: Clone> IntoIterator for &'a mut SnapshotTable<K, V> {
+/// Script transactions write one country's privileges at a time. Share untouched
+/// pages with the rollback snapshot and flatten only for public reads and saves.
+#[derive(Debug, Clone)]
+pub(crate) struct EstateSnapshot {
+    pages: EstatePages,
+    view: OnceLock<Arc<crate::EstateState>>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct EstatePages {
+    pub(crate) countries: SnapshotTable<String, crate::CountryEstateState>,
+    pub(super) rng: augustus_engine::rng::RandomStream,
+}
+
+impl Default for EstateSnapshot {
+    fn default() -> Self {
+        crate::EstateState::default().into()
+    }
+}
+
+impl From<crate::EstateState> for EstateSnapshot {
+    fn from(state: crate::EstateState) -> Self {
+        Self {
+            pages: EstatePages {
+                countries: state.countries.into(),
+                rng: state.rng,
+            },
+            view: OnceLock::new(),
+        }
+    }
+}
+
+impl Deref for EstateSnapshot {
+    type Target = EstatePages;
+
+    fn deref(&self) -> &EstatePages {
+        &self.pages
+    }
+}
+
+impl DerefMut for EstateSnapshot {
+    fn deref_mut(&mut self) -> &mut EstatePages {
+        self.view.take();
+        &mut self.pages
+    }
+}
+
+impl EstateSnapshot {
+    pub(super) fn view(&self) -> &crate::EstateState {
+        self.view.get_or_init(|| {
+            Arc::new(crate::EstateState {
+                countries: self
+                    .countries
+                    .iter()
+                    .map(|(tag, state)| (tag.clone(), state.clone()))
+                    .collect(),
+                rng: self.rng.clone(),
+            })
+        })
+    }
+}
+
+impl<'a, K: Ord, V: Clone, const N: usize> IntoIterator for &'a mut SnapshotTable<K, V, N> {
     type Item = (&'a K, &'a mut V);
     type IntoIter = Zip<Keys<'a, K, usize>, PageIterMut<'a, V>>;
 

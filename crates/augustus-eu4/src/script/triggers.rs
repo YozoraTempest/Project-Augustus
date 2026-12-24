@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use super::compiler::{Compiler, Field, UnknownContext, scope};
-use augustus_core::script::{CompareOp, FervorSelector, Metric, TriggerExpr as T};
-use augustus_core::{FaithResourceKind, Money};
+use super::event_modifiers::parse_modifier_key;
+use augustus_core::script::{CompareOp, FervorSelector, Metric, ProvinceUnit, TriggerExpr as T};
+use augustus_core::{FaithResourceKind, ModifierKey, Money, ShipKind, UnitKind};
 use jomini::text::Operator;
 
 fn metric(f: &Field) -> Option<(Metric, i64)> {
@@ -49,9 +50,9 @@ fn metric(f: &Field) -> Option<(Metric, i64)> {
         "empire_of_china_num_reforms_passed" => (CelestialReformCount, 1),
         "imperial_mandate" => (ImperialMandate, 1000),
         "meritocracy" => (Meritocracy, 1000),
-        "adm_power" => (AdmPower, 1),
-        "dip_power" => (DipPower, 1),
-        "mil_power" => (MilPower, 1),
+        "adm_power" | "adm_power_cost" => (AdmPower, 1),
+        "dip_power" | "dip_power_cost" => (DipPower, 1),
+        "mil_power" | "mil_power_cost" => (MilPower, 1),
         "adm" => (Adm, 1),
         "dip" => (Dip, 1),
         "mil" => (Mil, 1),
@@ -266,6 +267,27 @@ fn comparison(op: Operator) -> Option<CompareOp> {
     })
 }
 
+fn global_modifier_condition(f: &Field) -> Option<T> {
+    if f.non_object || f.op != Operator::Equal || f.fields.len() != 2 {
+        return None;
+    }
+    let which = f.get("which")?;
+    if which.op != Operator::Equal {
+        return None;
+    }
+    // shortcut: cover the declaration restriction; add other keys after checking their units.
+    let key = parse_modifier_key(scalar_id(which)?)?;
+    if key != ModifierKey::StabilityCostToDeclareWar {
+        return None;
+    }
+    let value = f.get("value")?;
+    Some(T::Compare(
+        Metric::GlobalModifierValue(key),
+        comparison(value.op)?,
+        strict_scalar_micro(value)?,
+    ))
+}
+
 impl Field {
     // “no” 否定整次触发器调用。实参、运算符和展开预算仍由宏编译器校验。
     pub(super) fn positive_call_for_negation(&self) -> Option<Self> {
@@ -433,7 +455,8 @@ impl Compiler<'_> {
             )
         };
         let term = match k {
-            "AND" | "and" | "hidden_trigger" => self.conditions(f, &[], false),
+            "AND" | "and" => self.conditions(f, &[], false),
+            "hidden_trigger" => T::HiddenTrigger(Box::new(self.conditions(f, &[], false))),
             "has_estate" => T::HasEstate(v?.into()),
             "has_any_estates" => boolean(T::HasAnyEstates)?,
             "has_estate_privilege" => T::HasEstatePrivilege(v?.into()),
@@ -546,7 +569,10 @@ impl Compiler<'_> {
             "all_state_province" => T::AllStateProvince(Box::new(self.conditions(f, &[], false))),
             "all_subject_country" => T::AllSubjectCountry(Box::new(self.conditions(f, &[], false))),
             "exclude_from_progress" => self.conditions(f, &[], false),
-            "custom_trigger_tooltip" => self.conditions(f, &["tooltip"], false),
+            "custom_trigger_tooltip" => T::ScriptDescription(
+                scalar_id(f.get("tooltip")?)?.into(),
+                Box::new(self.conditions(f, &["tooltip"], false)),
+            ),
             "OR" | "or" => self.conditions(f, &[], true),
             // Each child is excluded (e.g. mutually exclusive technology groups).
             "NOT" | "not" => T::Not(Box::new(self.conditions(f, &[], true))),
@@ -800,6 +826,7 @@ impl Compiler<'_> {
             "has_global_flag" => T::HasGlobalFlag(v?.into()),
             "has_province_flag" => T::HasProvinceFlag(v?.into()),
             "has_country_modifier" => T::HasCountryModifier(v?.into()),
+            "has_global_modifier_value" => return global_modifier_condition(f),
             "has_province_modifier" => T::HasProvinceModifier(v?.into()),
             "has_dlc" => T::HasDlc(v?.into()),
             "has_idea_group" => T::HasIdeaGroup(v?.into()),
@@ -829,6 +856,33 @@ impl Compiler<'_> {
             "controls" => T::Controls(scope(v?)?),
             "capital" => T::Capital(scope(v?)?),
             "alliance_with" => T::AllianceWith(scope(v?)?),
+            "has_opinion_modifier" if f.text("modifier") == Some("aggressive_expansion") => {
+                let value = match f.get("value") {
+                    Some(value) => Some((comparison(value.op)?, strict_scalar_milli(value)?)),
+                    None => None,
+                };
+                T::HasAggressiveExpansion(scope(f.text("who")?)?, value)
+            }
+            "marriage_with" | "royal_marriage_with" => T::MarriageWith(scope(v?)?),
+            "infantry_in_province"
+            | "cavalry_in_province"
+            | "artillery_in_province"
+            | "transports_in_province" => {
+                let unit = match k {
+                    "infantry_in_province" => ProvinceUnit::Land(UnitKind::Infantry),
+                    "cavalry_in_province" => ProvinceUnit::Land(UnitKind::Cavalry),
+                    "artillery_in_province" => ProvinceUnit::Land(UnitKind::Artillery),
+                    _ => ProvinceUnit::Ship(ShipKind::Transport),
+                };
+                if let Some(count) = strict_whole(f) {
+                    return Some(T::ProvinceUnitCount(unit, comparison(f.op)?, count));
+                }
+                let owner = scope(v?)?;
+                if matches!(owner, augustus_core::script::ScopeRef::ProvinceId(_)) {
+                    return None;
+                }
+                T::ProvinceUnitOwner(unit, owner)
+            }
             "truce_with" => T::TruceWith(scope(v?)?),
             "is_neighbor_of" => T::IsNeighborOf(scope(v?)?),
             "owned_by" => T::OwnedBy(scope(v?)?),
@@ -849,5 +903,89 @@ impl Compiler<'_> {
             Operator::NotEqual => Some(T::Not(Box::new(term))),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::encoding::Eu4Tape;
+    use crate::script::compiler::Macros;
+    use augustus_core::script::ScopeRef;
+
+    #[test]
+    fn scoped_unit_condition_retains_tooltip_and_both_operand_types() {
+        let tape = jomini::TextTape::from_slice(
+            br#"trigger = {
+                42 = {
+                    custom_trigger_tooltip = {
+                        tooltip = arrival_hint
+                        transports_in_province = 7
+                        hidden_trigger = { transports_in_province = ROOT }
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+        let fields = Field::read(tape.eu4_reader(), 0).unwrap();
+        let mut diagnostics = Vec::new();
+        let mut compiler = Compiler {
+            path: "test.txt".into(),
+            diagnostics: &mut diagnostics,
+            macros: &Macros::default(),
+            calls: Vec::new(),
+            depth: 0,
+            macro_budget: None,
+        };
+        let ship = ProvinceUnit::Ship(ShipKind::Transport);
+        assert_eq!(
+            compiler.conditions(&fields[0], &[], false),
+            T::Scope(
+                ScopeRef::ProvinceId(42),
+                Box::new(T::ScriptDescription(
+                    "arrival_hint".into(),
+                    Box::new(T::And(vec![
+                        T::ProvinceUnitCount(ship, CompareOp::Ge, 7),
+                        T::HiddenTrigger(Box::new(T::ProvinceUnitOwner(ship, ScopeRef::Root))),
+                    ])),
+                )),
+            )
+        );
+        assert!(diagnostics.is_empty());
+    }
+
+    #[test]
+    fn global_modifier_condition_preserves_key_and_comparison() {
+        let tape = jomini::TextTape::from_slice(
+            br#"
+                known = {
+                    has_global_modifier_value = {
+                        value < 0.125
+                        which = stability_cost_to_declare_war
+                    }
+                }
+                unknown = { has_global_modifier_value = { which = missing_key value = 2 } }
+            "#,
+        )
+        .unwrap();
+        let fields = Field::read(tape.eu4_reader(), 0).unwrap();
+        let mut diagnostics = Vec::new();
+        let mut compiler = Compiler {
+            path: "test.txt".into(),
+            diagnostics: &mut diagnostics,
+            macros: &Macros::default(),
+            calls: Vec::new(),
+            depth: 0,
+            macro_budget: None,
+        };
+        assert_eq!(
+            compiler.conditions(&fields[0], &[], false),
+            T::Compare(
+                Metric::GlobalModifierValue(ModifierKey::StabilityCostToDeclareWar),
+                CompareOp::Lt,
+                125_000
+            )
+        );
+        assert_eq!(compiler.conditions(&fields[1], &[], false), T::Unsupported);
     }
 }

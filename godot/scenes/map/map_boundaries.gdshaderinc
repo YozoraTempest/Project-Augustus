@@ -104,6 +104,9 @@ vec4 boundary_distances(vec2 uv, bool surface_edges, bool war_active, float sea_
         }
         vec2 side=side_a?sides.xy:sides.zw;
         bool national=owner_a!=owner_b && !wet_a && !wet_b;
+        if (trade_active && !wet_a && !wet_b) {
+            national = any(notEqual(political_at(sides.xy).rgb, political_at(sides.zw).rgb));
+        }
         // 荒地即使投票填成邻国颜色也仍是不可通行地块。笔带只占可通行一侧。
         bool waste_rim=(waste_a!=waste_b) && !wet_a && !wet_b;
         bool province_line=!waste_rim && !(waste_a && waste_b && !national);

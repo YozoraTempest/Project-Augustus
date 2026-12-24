@@ -16,16 +16,19 @@ static func with_parts(source: Dictionary) -> Dictionary:
 	return template
 
 
-static func mount(frame: Control, editable: bool, value_scale: float, baked_center: Callable) -> HSlider:
+static func mount(frame: Control, editable: bool, value_scale: float, baked_center: Callable,
+		parts: Dictionary = {}) -> HSlider:
 	var spec: Dictionary = frame.get_meta("ui_layout_data")
 	var fields: Array = spec.extensions
-	var parts := {}
-	for role in ["track", "slider", "leftbutton", "rightbutton"]:
-		var name := UiBuilder._extension_text(fields, role)
-		for child: Control in frame.get_children():
-			if child.get_meta("eu4_name", "") == name:
-				parts[role] = child
-				break
+	var extended := not parts.is_empty()
+	if not extended:
+		parts = {}
+		for role in ["track", "slider", "leftbutton", "rightbutton"]:
+			var name := UiBuilder._extension_text(fields, role)
+			for child: Control in frame.get_children():
+				if child.get_meta("eu4_name", "") == name:
+					parts[role] = child
+					break
 	var track := parts.get("track") as Button
 	var thumb := parts.get("slider") as Button
 	var left := parts.get("leftbutton") as Button
@@ -37,8 +40,11 @@ static func mount(frame: Control, editable: bool, value_scale: float, baked_cent
 	slider.step = value_scale * float(_value(fields, "stepsize", "0.01"))
 	slider.set_value_no_signal(value_scale * float(_value(fields, "startvalue", "1")))
 	slider.focus_mode = Control.FOCUS_NONE
-	slider.scrollable = false
+	slider.scrollable = extended
 	slider.editable = editable
+	if extended:
+		slider.set_meta("eu4_name", spec.name)
+		slider.tooltip_text = thumb.tooltip_text if not thumb.tooltip_text.is_empty() else track.tooltip_text
 	var transparent := StyleBoxEmpty.new()
 	for state in ["slider", "grabber_area", "grabber_area_highlight"]:
 		slider.add_theme_stylebox_override(state, transparent)
@@ -60,9 +66,15 @@ static func mount(frame: Control, editable: bool, value_scale: float, baked_cent
 		arrow.disabled = not editable
 		arrow.set_meta("eu4_effect", "buttonstate")
 		if editable:
-			arrow.pressed.connect(func() -> void: slider.value += direction * slider.step)
-	var layout := _layout.bind(frame, slider, track, thumb, left, right, baked_center)
+			var advance := func() -> void: slider.value += direction * slider.step
+			arrow.pressed.connect(advance)
+			if extended:
+				_repeat_on_hold(arrow, advance)
+	var layout := _layout.bind(frame, slider, track, thumb, left, right, baked_center, extended)
 	frame.item_rect_changed.connect(layout)
+	if extended:
+		left.item_rect_changed.connect(layout)
+		right.item_rect_changed.connect(layout)
 	for part: Button in [track, thumb, left, right]:
 		if part != null:
 			part.resized.connect(layout)
@@ -72,6 +84,22 @@ static func mount(frame: Control, editable: bool, value_scale: float, baked_cent
 		slider.value_changed.connect(func(_next: float) -> void: update.call())
 	layout.call()
 	return slider
+
+
+## 点按立即走一个声明步长；按住时持续调节，松开或隐藏时停止。
+static func _repeat_on_hold(button: Button, advance: Callable) -> void:
+	button.action_mode = BaseButton.ACTION_MODE_BUTTON_PRESS
+	var repeat := Timer.new()
+	button.add_child(repeat)
+	button.button_down.connect(func() -> void: repeat.start(0.35))
+	button.button_up.connect(repeat.stop)
+	button.visibility_changed.connect(repeat.stop)
+	repeat.timeout.connect(func() -> void:
+		if not button.button_pressed or button.disabled:
+			repeat.stop()
+			return
+		repeat.wait_time = 0.05
+		advance.call())
 
 
 static func _value(fields: Array, field: String, fallback: String) -> String:
@@ -85,24 +113,37 @@ static func _declared_position(part: Control) -> Vector2:
 
 
 static func _layout(frame: Control, slider: HSlider, track: Button, thumb: Button, left: Button,
-		right: Button, baked_center: Callable) -> void:
+		right: Button, baked_center: Callable, extended: bool) -> void:
 	var spec: Dictionary = frame.get_meta("ui_layout_data")
 	var border := UiBuilder._extension_object(spec.extensions, "bordersize")
+	var lead := UiBuilder._axis(border, "x")
+	var end := frame.size.x - UiBuilder._axis(border, "y")
+	if extended:
+		# 内嵌式横条的扬声器各自按声明定位，轨道填入两按钮之间。
+		var origin := Vector2(maxf(lead, left.position.x + left.size.x * left.scale.x), left.position.y)
+		var start := origin + _declared_position(track)
+		var tile := UiBuilder._extension_object(spec.extensions, "tilesize")
+		var declared: Variant = track.get_meta("ui_layout_data").layout.mode.size
+		var extent := track.size
+		if not declared is Dictionary or not declared.has("x"):
+			extent.x = maxf(0.0, minf(end, right.position.x) - start.x)
+		if (not declared is Dictionary or not declared.has("y")) and tile.has("y"):
+			extent.y = UiBuilder._axis(tile, "y")
+		track.position = start + Vector2(0, extent.y * 0.5)
+		track.size = extent
 	var rail := Rect2(Vector2.ZERO, frame.size)
 	var center := rail.get_center().y
 	if track != null:
 		var size_declared: Variant = track.get_meta("ui_layout_data").layout.mode.size
-		if not size_declared is Dictionary or not size_declared.has("x"):
+		if not extended and (not size_declared is Dictionary or not size_declared.has("x")):
 			track.size.x = maxf(0.0, frame.size.x - track.position.x)
 		rail = Rect2(track.position, track.size * track.scale)
 		var ink := _painted_rect(track)
 		center = rail.position.y + ink.get_center().y
 		if not ink.has_area():
 			center = baked_center.call(frame, rail) if baked_center.is_valid() else rail.get_center().y
-	var lead := UiBuilder._axis(border, "x")
-	var end := frame.size.x - UiBuilder._axis(border, "y")
 	for arrow: Button in [left, right]:
-		if arrow == null:
+		if extended or arrow == null:
 			continue
 		var extent := arrow.size * arrow.scale
 		# 横条以端点排两个箭头；纵条素材中的 y 坐标不是横条的下移量。
@@ -118,6 +159,9 @@ static func _layout(frame: Control, slider: HSlider, track: Button, thumb: Butto
 	var painted := _painted_rect(thumb) if thumb != null else Rect2(Vector2.ZERO, Vector2.ONE)
 	var offset := _declared_position(thumb) if thumb != null else Vector2.ZERO
 	var thumb_y := center + offset.y
+	if extended:
+		# 内嵌滑块的偏移以轨道左上角为原点，命中区与图像共用同一位置。
+		thumb_y = rail.position.y + offset.y + painted.get_center().y
 	var top := minf(center - rail.size.y * 0.5, thumb_y - painted.size.y * 0.5)
 	var bottom := maxf(center + rail.size.y * 0.5, thumb_y + painted.size.y * 0.5)
 	slider.position = Vector2(lead + offset.x, top)

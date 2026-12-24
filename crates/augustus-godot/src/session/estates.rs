@@ -12,6 +12,7 @@ use augustus_core::{
     ModifierValue, Money, ShipKind,
 };
 use godot::builtin::vdict;
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 fn localize(opening: &OpeningWorld, key: &str, fields: &[(&str, &str)]) -> Option<String> {
@@ -51,6 +52,19 @@ fn signed_badge(milli: i32) -> String {
     } else {
         format!("{:+.1}", f64::from(milli) / 1000.0)
     }
+}
+
+fn value_color(order: Ordering) -> char {
+    match order {
+        Ordering::Greater => 'G',
+        Ordering::Less => 'R',
+        Ordering::Equal => 'Y',
+    }
+}
+
+fn colored_badge(value: i32) -> String {
+    let color = value_color(value.cmp(&0));
+    format!("§{color}{}§!", signed_badge(value))
 }
 
 fn money_text(amount: Money) -> String {
@@ -120,16 +134,30 @@ fn modifier_entries(
     modifiers: &[(ModifierKey, ModifierValue)],
 ) -> (Array<VarDictionary>, Vec<String>, Array<VarDictionary>) {
     let rows = super::ages::modifier_rows(opening, modifiers);
-    let lines = super::ages::modifier_lines(opening, modifiers);
+    let mut lines = super::ages::modifier_lines(opening, modifiers);
     let mut display = Array::<VarDictionary>::new();
     for (index, &(key, value)) in modifiers.iter().enumerate() {
-        let mut row = vdict! {
-            "key" => script_key(key).as_str(),
-            "text" => lines.get(index).map(String::as_str).unwrap_or(""),
-            "short_text" => modifier_short(value).as_str(),
-            "icon" => modifier_icon(key),
+        let amount = modifier_short(value);
+        let order = match value {
+            ModifierValue::Flat(value) => value.cmp(&Money::ZERO),
+            ModifierValue::Permille(value) => value.cmp(&0),
         };
-        row.set("flat", modifier_short(value).as_str());
+        let color = value_color(if key.lower_is_better() {
+            order.reverse()
+        } else {
+            order
+        });
+        let rich = format!("§{color}{amount}§!");
+        let line = &mut lines[index];
+        line.truncate(line.len() - amount.len());
+        line.push_str(&rich);
+        let row = vdict! {
+            "key" => script_key(key).as_str(),
+            "text" => line.as_str(),
+            "short_text" => rich.as_str(),
+            "icon" => modifier_icon(key),
+            "flat" => amount.as_str(),
+        };
         display.push(&row);
     }
     (rows, lines, display)
@@ -180,6 +208,19 @@ fn error_text(code: &str) -> String {
     crate::error_text::project(code, &[])
 }
 
+/// 返回分项的本地化名称、带符号数值和提示行。
+fn breakdown_entry_text(
+    opening: &OpeningWorld,
+    entry: &EstateBreakdownEntry,
+) -> (String, String, String) {
+    let label = crate::tooltip::english(opening, &entry.desc_key)
+        .map(str::to_owned)
+        .unwrap_or_else(|| entry.desc_key.replace('_', " "));
+    let value_text = signed_percent(entry.value_milli);
+    let line = format!("{label}: {value_text}");
+    (label, value_text, line)
+}
+
 fn breakdown_rows(
     opening: &OpeningWorld,
     entries: &[EstateBreakdownEntry],
@@ -187,11 +228,7 @@ fn breakdown_rows(
     let mut rows = Array::<VarDictionary>::new();
     let mut lines = Vec::new();
     for entry in entries {
-        let label = crate::tooltip::english(opening, &entry.desc_key)
-            .map(str::to_owned)
-            .unwrap_or_else(|| entry.desc_key.replace('_', " "));
-        let value_text = signed_percent(entry.value_milli);
-        let line = format!("{label}: {value_text}");
+        let (label, value_text, line) = breakdown_entry_text(opening, entry);
         let mut row = vdict! {
             "key" => entry.desc_key.as_str(),
             "name" => label.as_str(),
@@ -558,9 +595,13 @@ fn privilege_entry(
         "land_share_milli" => i64::from(view.land_share_milli),
         "max_absolutism" => i64::from(view.max_absolutism),
         "loyalty_text" => signed_badge(view.loyalty_milli).as_str(),
+        "loyalty_badge" => colored_badge(view.loyalty_milli).as_str(),
         "influence_text" => signed_badge(view.influence_milli).as_str(),
+        "influence_badge" => format!("§Y{}§!", signed_badge(view.influence_milli)).as_str(),
         "land_share_text" => signed_badge(-view.land_share_milli).as_str(),
+        "land_share_badge" => format!("§Y{}§!", signed_badge(-view.land_share_milli)).as_str(),
         "max_absolutism_text" => format!("{:+}", view.max_absolutism).as_str(),
+        "max_absolutism_badge" => format!("§{}{:+}§!", value_color(view.max_absolutism.cmp(&0)), view.max_absolutism).as_str(),
         "modifier_rows" => &modifier_rows,
         "modifier_rows_display" => &display_modifiers,
         "modifiers_text" => modifiers_text.as_str(),
@@ -814,6 +855,29 @@ fn agenda_row(
     row
 }
 
+/// 返回忠诚度档位的界面标识与对应的原版色码。
+fn tier_style(tier: EstateTier) -> (&'static str, char) {
+    match tier {
+        EstateTier::Happy => ("happy", 'G'),
+        EstateTier::Neutral => ("neutral", 'Y'),
+        EstateTier::Angry => ("angry", 'R'),
+    }
+}
+
+/// 为已经格式化的短数值添加 EU4 富文本色码。
+fn rich_short(color: char, text: &str) -> String {
+    format!("§{color}{text}§!")
+}
+
+/// 由阶层名称、可选描述和忠诚度明细拼出完整行提示。
+fn estate_tooltip(name: &str, desc: &str, loyalty_tooltip: &str) -> String {
+    if desc.is_empty() {
+        format!("§Y{name}§!\n{loyalty_tooltip}")
+    } else {
+        format!("§Y{name}§!\n{desc}\n{loyalty_tooltip}")
+    }
+}
+
 fn estate_row(
     opening: &OpeningWorld,
     view: &EstateSlotOverview,
@@ -825,16 +889,9 @@ fn estate_row(
     let (loyalty_rows, loyalty_lines) = breakdown_rows(opening, &view.loyalty_breakdown);
     let (influence_rows, influence_lines) = breakdown_rows(opening, &view.influence_breakdown);
     let (_, active_lines, active_display) = modifier_entries(opening, &view.active_modifiers);
-    let tier = match view.tier {
-        EstateTier::Happy => "happy",
-        EstateTier::Neutral => "neutral",
-        EstateTier::Angry => "angry",
-    };
-    let loyalty_color = match view.tier {
-        EstateTier::Happy => "#6fbf73",
-        EstateTier::Neutral => "#d4af37",
-        EstateTier::Angry => "#c44536",
-    };
+    let (tier, loyalty_color) = tier_style(view.tier);
+    let loyalty_short = whole_percent(view.loyalty_milli);
+    let influence_short = whole_percent(view.influence_milli);
     let loyalty_tooltip = loyalty_tooltip(
         opening,
         &name,
@@ -899,13 +956,8 @@ fn estate_row(
             opening, privilege, &estate_id, def, scripts, date,
         ));
     }
-    let mut tooltip_lines = vec![format!("§Y{name}§!")];
     let desc = estate_desc(opening, &view.estate_id);
-    if !desc.is_empty() {
-        tooltip_lines.push(desc.clone());
-    }
-    tooltip_lines.push(loyalty_tooltip.clone());
-    let tooltip = tooltip_lines.join("\n");
+    let tooltip = estate_tooltip(&name, &desc, &loyalty_tooltip);
     vdict! {
         "estate_id" => view.estate_id.as_str(),
         "name" => name.as_str(),
@@ -914,16 +966,17 @@ fn estate_row(
         "color_hex" => format!("#{:02x}{:02x}{:02x}", view.color_rgb[0], view.color_rgb[1], view.color_rgb[2]).as_str(),
         "loyalty_milli" => i64::from(view.loyalty_milli),
         "loyalty_text" => percent_text(view.loyalty_milli).as_str(),
-        "loyalty_short" => whole_percent(view.loyalty_milli).as_str(),
+        "loyalty_short" => loyalty_short.as_str(),
+        "loyalty_short_rich" => rich_short(loyalty_color, &loyalty_short).as_str(),
         "loyalty_equilibrium_milli" => i64::from(view.loyalty_equilibrium_milli),
         "loyalty_equilibrium_text" => percent_text(view.loyalty_equilibrium_milli).as_str(),
         "loyalty_tier" => tier,
-        "loyalty_color" => loyalty_color,
         "loyalty_tooltip" => loyalty_tooltip.as_str(),
         "loyalty_breakdown" => &loyalty_rows,
         "influence_milli" => i64::from(view.influence_milli),
         "influence_text" => percent_text(view.influence_milli).as_str(),
-        "influence_short" => whole_percent(view.influence_milli).as_str(),
+        "influence_short" => influence_short.as_str(),
+        "influence_short_rich" => rich_short('Y', &influence_short).as_str(),
         "influence_tooltip" => influence_tooltip.as_str(),
         "influence_breakdown" => &influence_rows,
         "land_share_milli" => i64::from(view.land_share_milli),
@@ -940,6 +993,87 @@ fn estate_row(
         "available_privileges" => &available,
         "tooltip" => tooltip.as_str(),
     }
+}
+
+/// 把阶层数值和忠诚度明细转为侧栏六项字段和原有悬浮提示。
+#[allow(clippy::too_many_arguments)]
+fn outliner_row(
+    opening: &OpeningWorld,
+    estate_id: &str,
+    loyalty_milli: u32,
+    loyalty_equilibrium_milli: u32,
+    loyalty_breakdown: &[EstateBreakdownEntry],
+    influence_milli: u32,
+    land_share_milli: u32,
+    tier: EstateTier,
+) -> VarDictionary {
+    let name = estate_name(opening, estate_id);
+    let desc = estate_desc(opening, estate_id);
+    let loyalty_lines: Vec<_> = loyalty_breakdown
+        .iter()
+        .map(|entry| breakdown_entry_text(opening, entry).2)
+        .collect();
+    let loyalty = loyalty_tooltip(
+        opening,
+        &name,
+        loyalty_milli,
+        loyalty_equilibrium_milli,
+        &loyalty_lines,
+    );
+    let tooltip = estate_tooltip(&name, &desc, &loyalty);
+    let (_, loyalty_color) = tier_style(tier);
+    vdict! {
+        "estate_id" => estate_id,
+        "name" => name.as_str(),
+        "loyalty_short_rich" => rich_short(loyalty_color, &whole_percent(loyalty_milli)).as_str(),
+        "influence_short_rich" => rich_short('Y', &whole_percent(influence_milli)).as_str(),
+        "land_share_short" => whole_percent(land_share_milli).as_str(),
+        "land_share_milli" => i64::from(land_share_milli),
+        "tooltip" => tooltip.as_str(),
+    }
+}
+
+/// 读取当前席位的阶层侧栏；联机只映射已授权的缓存，无响应时返回空列表。
+pub(super) fn outliner(session: &AugustusSession) -> Array<VarDictionary> {
+    let mut rows = Array::new();
+    let (Some(opening), Some(tag)) = (&session.world, session.player_country.as_deref()) else {
+        return rows;
+    };
+    if session.room.is_some() {
+        if let Some(QueryResponse::EstatesOverview(data)) =
+            session.query(QueryRequest::EstatesOverview).as_deref()
+        {
+            for slot in &data.estates {
+                rows.push(&outliner_row(
+                    opening,
+                    &slot.estate_id,
+                    slot.loyalty_milli,
+                    slot.loyalty_equilibrium_milli,
+                    &slot.loyalty_breakdown,
+                    slot.influence_milli,
+                    slot.land_share_milli,
+                    slot.tier,
+                ));
+            }
+        }
+    } else {
+        for slot in opening
+            .state()
+            .estate_outliner_rows(tag, session.world_date(opening))
+        {
+            rows.push(&outliner_row(
+                opening,
+                &slot.estate_id,
+                slot.loyalty_milli,
+                slot.loyalty_equilibrium_milli,
+                &slot.loyalty_breakdown,
+                slot.influence_milli,
+                slot.land_share_milli,
+                slot.tier,
+            ));
+        }
+    }
+    rows
 }
 
 fn overview_data(session: &AugustusSession) -> Option<EstatesOverview> {

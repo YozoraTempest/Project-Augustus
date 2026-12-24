@@ -1874,14 +1874,14 @@ impl World {
 
     fn faith_modifier_key_relevant(&self, key: ModifierKey) -> bool {
         let catalog_ptr = std::sync::Arc::as_ptr(&self.script_catalog) as usize;
-        if let Some((cached_ptr, keys)) = self.faith_modifier_keys.get()
+        if let Some((cached_ptr, keys)) = self.modifier_keys.faith.get()
             && *cached_ptr == catalog_ptr
         {
             return keys.contains(&key);
         }
         let keys = faith_modifier_keys_for(&self.script_catalog.faith_rules);
         let relevant = keys.contains(&key);
-        let _ = self.faith_modifier_keys.set((catalog_ptr, keys));
+        let _ = self.modifier_keys.faith.set((catalog_ptr, keys));
         relevant
     }
 

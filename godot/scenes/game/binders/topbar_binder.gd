@@ -28,7 +28,7 @@ const ALIASES := {
 	"diplomatic_power": ["text_DIP"], "military_power": ["text_MIL"],
 	"stability": ["text_stability"], "prestige": ["text_prestige"], "legitimacy": ["text_leg"],
 }
-const CAPTIONS := {"merchants": "MERCHANTS", "missionaries": "MISSIONARIES", "treasury": "HINT_DUCATS_TITLE", "monthly_balance": "BALANCE", "manpower": "manpower", "sailors": "sailors",
+const CAPTIONS := {"merchants": "NUMBER_OF_MERCHANTS", "missionaries": "NUMBER_OF_MISSIONARIES", "treasury": "HINT_DUCATS_TITLE", "monthly_balance": "BALANCE", "manpower": "manpower", "sailors": "sailors",
 	"admin_power": "ADM_POWER", "diplomatic_power": "DIP_POWER", "military_power": "MIL_POWER", "stability": "stability"}
 const BUTTON_CAPTIONS := {"boost_stability": "BOOST", "open_economy": "HEADER_ECONOMY", "open_build_interface_button": "MACRO_ARMY_BUILDER"}
 const ICON_TOOLTIPS := {"icon_manpower": "manpower", "icon_ADM": "adm", "icon_DIP": "dip",
@@ -53,6 +53,9 @@ var _country_key: Array = []
 var _directory: String
 var _flags: UiFlagCache
 var _age_key: Array = []
+var _envoy_counts: Dictionary = {}
+var _missionary_key: Array = []
+var _colonist_tip := ""
 var _alert_items: Dictionary = {}
 var _alert_banners: Dictionary = {}
 var _alert_origin: Vector2
@@ -64,7 +67,8 @@ var _reforms_disabled_art: TextureRect
 
 
 func setup(directory: String, toggle_economy: Callable = Callable(), toggle_court: Callable = Callable(),
-		toggle_diplomacy: Callable = Callable(), toggle_stability: Callable = Callable()) -> void:
+		toggle_diplomacy: Callable = Callable(), toggle_stability: Callable = Callable(),
+		toggle_trade: Callable = Callable(), toggle_religion: Callable = Callable()) -> void:
 	if view != null:
 		return
 	_toggle_economy = toggle_economy
@@ -86,18 +90,14 @@ func setup(directory: String, toggle_economy: Callable = Callable(), toggle_cour
 		view = runtime.view
 		_setup_original_art(toggle_court)
 		_setup_alerts()
-		view.set_tooltip_ref("text_diplomats", "diplomacy.diplomats")
-		if toggle_diplomacy.is_valid():
-			view.alias_control("open_diplomacy", ["open_diplomacy", "icon_diplomat"])
-			var diplomacy := view.get_control("open_diplomacy") as BaseButton
-			if diplomacy != null:
-				diplomacy.disabled = false
-				diplomacy.focus_mode = Control.FOCUS_ALL
-				diplomacy.mouse_filter = Control.MOUSE_FILTER_STOP
-				diplomacy.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-				diplomacy.accessibility_name = GameSession.assets.localise_eu4("HEADER_DIPLOMACY")
-				view.bind_button("open_diplomacy", toggle_diplomacy)
-				view.set_tooltip_ref("open_diplomacy", "diplomacy.diplomats")
+		_bind_envoy("icon_merchant", toggle_trade, "HEADER_TRADE")
+		view.alias_control("open_diplomacy", ["open_diplomacy", "icon_diplomat"])
+		_bind_envoy("open_diplomacy", toggle_diplomacy, "HEADER_DIPLOMACY")
+		_bind_envoy("icon_missionary", toggle_religion, "HEADER_RELIGION")
+		if view.has_control("open_diplomacy"):
+			view.set_tooltip_ref("open_diplomacy", "diplomacy.diplomats")
+		else:
+			view.set_tooltip_ref("text_diplomats", "diplomacy.diplomats")
 	else:
 		_setup_fallback(mounted)
 		view = runtime.view
@@ -123,7 +123,9 @@ func setup(directory: String, toggle_economy: Callable = Callable(), toggle_cour
 	for icon: String in ICON_TOOLTIPS:
 		if view.has_control(icon):
 			view.set_tooltip_ref(icon, TOOLTIPS[ICON_TOOLTIPS[icon]].id)
-	view.note_read_source("get_topbar_summary", ["treasury", "text_gold", "manpower", "text_manpower", "text_stability", "text_diplomats", "text_settlers", "icon_settler"])
+	view.note_read_source("get_topbar_summary", ["treasury", "text_gold", "manpower", "text_manpower",
+		"text_stability", "text_merchants", "icon_merchant", "text_diplomats", "text_settlers", "icon_settler",
+		"text_missionaries", "icon_missionary"])
 	GameSession.ui_refresh.register(self, [self, view.root], _matches_commit, _refresh)
 
 
@@ -150,7 +152,7 @@ func _refresh(change: Dictionary) -> void:
 	var data: Dictionary = GameSession.session.get_topbar_summary()
 	var fields := {"prestige": "prestige", "legitimacy": "legitimacy", "monthly_balance": "monthly_balance", "monthly_tax": "monthly_tax",
 		"army_maintenance": "army_maintenance", "admin_power": "adm", "diplomatic_power": "dip",
-		"military_power": "mil", "merchants": "merchants"}
+		"military_power": "mil"}
 	for name: String in fields:
 		if view.get_control_any(_names(name)) != null:
 			view.set_text_any(_names(name), str(data.get(fields[name], "")))
@@ -167,7 +169,7 @@ func _refresh(change: Dictionary) -> void:
 	if not _stock:
 		view.set_disabled("open_economy", not _toggle_economy.is_valid() or data.is_empty())
 		view.set_text_any(_names("stability"), str(data.get("stability", "")))
-	_update_merchants(data.get("merchants"))
+	_update_merchants(data.get("merchants_available"), data.get("merchants_total"))
 	_update_missionaries(data)
 	_update_sailor_tip(data)
 	_update_age(data)
@@ -193,41 +195,76 @@ static func _compact(value: Variant) -> String:
 	return "%dk" % roundi(amount / 1000.0) if absi(whole) >= 1000 else str(whole)
 
 
-func _update_merchants(value: Variant) -> void:
-	var capacity := str(value) if value != null else ""
-	for name in ["text_merchants", "merchants", "icon_merchant"]:
-		var control := view.get_control(name)
+func _set_envoy_count(name: String, free: int, total: int) -> void:
+	var count := Vector2i(free, total)
+	if _envoy_counts.get(name) == count or not view.has_control(name):
+		return
+	_envoy_counts[name] = count
+	if total < 0:
+		view.set_text(name, "")
+	else:
+		var idle := str(free)
+		if free > 0:
+			idle = GameSession.assets.colorize_text(idle, "positive")
+		view.set_text(name, "%s/%d" % [idle, total])
+
+
+func _update_merchants(free: Variant, total: Variant) -> void:
+	var available := 0 if free == null else int(free)
+	var capacity := -1 if total == null else int(total)
+	var name := "text_merchants" if view.has_control("text_merchants") else "merchants"
+	if _envoy_counts.get(name) == Vector2i(available, capacity):
+		return
+	_set_envoy_count(name, available, capacity)
+	var tip := ""
+	if total != null:
+		tip = GameSession.assets.localisation_source("MERCHANT_IRO").replace(
+			"$CURRENT$", str(available)).replace("$TOTAL$", str(capacity))
+	# 计数文本与肖像下缘重叠；提示由按钮承载，让整个肖像均可点击。
+	var icon := view.get_control("icon_merchant")
+	for slot in [name, "icon_merchant"]:
+		var control := view.get_control(slot)
 		if control != null:
-			control.visible = not capacity.is_empty()
-			control.mouse_filter = Control.MOUSE_FILTER_STOP
-			control.tooltip_text = GameSession.assets.localise_eu4("MERCHANTS") + " " + capacity
+			control.visible = total != null
+			if control == icon or icon == null:
+				GameSession.ui_tooltip_manager.set_text_tooltip(control, tip)
 
 
 func _update_colonists(data: Dictionary) -> void:
-	view.set_text("text_settlers", "" if data.is_empty() else "%d/%d" % [data.free, data.capacity])
+	_set_envoy_count("text_settlers", int(data.get("free", 0)), int(data.get("capacity", -1)))
+	var tip: String = data.get("tooltip", "")
+	if tip == _colonist_tip:
+		return
+	_colonist_tip = tip
 	for name in ["icon_settler", "text_settlers"]:
 		var slot := view.get_control(name)
-		if slot == null: continue
-		slot.mouse_filter = Control.MOUSE_FILTER_STOP
-		GameSession.ui_tooltip_manager.set_text_tooltip(slot, data.get("tooltip", ""))
+		if slot != null:
+			slot.mouse_filter = Control.MOUSE_FILTER_STOP
+			GameSession.ui_tooltip_manager.set_text_tooltip(slot, tip)
 
 
 func _update_missionaries(value: Variant) -> void:
 	if not value is Dictionary: return
-	var capacity: Variant = value.get("missionary_capacity")
-	var deployed := int(value.get("missionary_used", 0)) if capacity != null else 0
+	var capacity := int(value.get("missionary_capacity", -1))
+	var deployed := int(value.get("missionary_used", 0))
 	var unity: Variant = value.get("religious_unity_permille")
-	var tip := "" if capacity == null else tr("AUG_MISSIONARIES_AVAILABLE").format({
-		"missionaries": GameText.label("NUMBER_OF_MISSIONARIES"), "free": int(capacity) - deployed,
-		"total": int(capacity), "unity": GameText.label("religious_unity"), "percent": "%.1f%%" % (float(unity) / 10.0)})
+	var key := [capacity, deployed, unity]
+	if key == _missionary_key:
+		return
+	_missionary_key = key
+	var available := maxi(capacity - deployed, 0)
+	var tip := "" if capacity < 0 else tr("AUG_MISSIONARIES_AVAILABLE").format({
+		"missionaries": GameText.label("NUMBER_OF_MISSIONARIES"), "free": available,
+		"total": capacity, "unity": GameText.label("religious_unity"), "percent": "%.1f%%" % (float(unity) / 10.0)})
+	var icon := view.get_control("icon_missionary")
 	for name in ["text_missionaries", "missionaries", "icon_missionary"]:
 		var control := view.get_control(name)
 		if control == null: continue
-		control.visible = capacity != null
-		control.mouse_filter = Control.MOUSE_FILTER_STOP
-		control.tooltip_text = tip
-		if name != "icon_missionary" and capacity != null:
-			view.set_text(name, "%d/%d" % [int(capacity) - deployed, int(capacity)])
+		control.visible = capacity >= 0
+		if control == icon or icon == null:
+			GameSession.ui_tooltip_manager.set_text_tooltip(control, tip)
+		if control != icon:
+			_set_envoy_count(name, available, capacity)
 
 
 func _update_sailor_tip(value: Variant) -> void:
@@ -325,6 +362,18 @@ func _setup_original_art(toggle_court: Callable) -> void:
 	if glow != null:
 		glow.hide()
 		STOCK_GLOW.shield(glow, GameSession.assets.load_eu4_shield_glow_range(_directory))
+
+
+func _bind_envoy(name: String, action: Callable, title: String) -> void:
+	var button := view.get_control(name) as BaseButton
+	if button == null or not action.is_valid():
+		return
+	button.disabled = false
+	button.focus_mode = Control.FOCUS_ALL
+	button.mouse_filter = Control.MOUSE_FILTER_STOP
+	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	button.accessibility_name = GameText.label(title)
+	view.bind_button(name, action)
 
 
 func _setup_reforms_controls() -> void:
@@ -535,9 +584,8 @@ func _update_stability(value: Variant) -> void:
 	view.set_text("text_stability", "" if value == null else "%+d" % int(value))
 
 
-func _update_diplomats(value: Variant) -> void:
-	view.set_text("text_diplomats", "" if not value is Dictionary or not value.has("diplomats_available") else "%d/%d" % [
-		value.diplomats_available, value.diplomats_total])
+func _update_diplomats(data: Dictionary) -> void:
+	_set_envoy_count("text_diplomats", int(data.get("diplomats_available", 0)), int(data.get("diplomats_total", -1)))
 
 
 func _setup_alerts() -> void:

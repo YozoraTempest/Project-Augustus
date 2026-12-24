@@ -2,18 +2,34 @@
 class_name UiFlagCache
 extends RefCounted
 
+const BANNER_IMAGE_CACHE_LIMIT := 64
+const MAX_CACHED_BANNER_BYTES := 64 * 1024
+
 var assets: AugustusAssetBridge
 var _cache := {}
+var _banner_images := {}
 var _layers := {}
 var _dynamic := {}
+var _content_id := 0
 
 func _init(asset_bridge: AugustusAssetBridge) -> void:
 	assets = asset_bridge
+
+func _sync_content() -> void:
+	var content_id := assets.content_identity("")
+	if content_id == _content_id:
+		return
+	_content_id = content_id
+	_cache.clear()
+	_banner_images.clear()
+	_layers.clear()
+	_dynamic.clear()
 
 ## 动态殖民领没有 `gfx/flags/<tag>.tga`；登记母国与配色供盾旗缓存合成。
 func register_dynamic_country(tag: String, parent_tag: String, color: Color) -> void:
 	if tag.is_empty():
 		return
+	_sync_content()
 	_dynamic[tag] = {"parent": parent_tag, "color": color}
 
 ## 盾旗是按国家合成的纹理；GUI 未指定的尺寸轴跟随实际旗框。
@@ -58,6 +74,7 @@ func bind_button(button: BaseButton, root: String, tag: String, sprite: String) 
 	return flag
 
 func get_flag(root: String, tag: String, shield_sprite: String = "GFX_shield_thin", state: String = "Up") -> Texture2D:
+	_sync_content()
 	var key := [root, tag, shield_sprite, state]
 	if _cache.has(key):
 		return _cache[key]
@@ -68,11 +85,13 @@ func get_flag(root: String, tag: String, shield_sprite: String = "GFX_shield_thi
 	var rules: Dictionary = effect.get("states", {}).get(state, {}) if effect.status == "supported_alpha" else {}
 	if rules.is_empty() and state != "Up":
 		return get_flag(root, tag, shield_sprite)
-	var banner := get_banner(root, tag)
-	if banner == null:
+	var flag := _banner_image(root, tag)
+	if flag == null:
 		return null
-	var flag := banner.get_image()
 	if mask != null:
+		var source := flag
+		flag = Image.new()
+		flag.copy_from(source)
 		flag.resize(mask.get_width(), mask.get_height(), Image.INTERPOLATE_NEAREST)
 		flag.convert(Image.FORMAT_RGBA8)
 		var size := overlay.get_size() if overlay != null else mask.get_size()
@@ -106,28 +125,40 @@ func get_flag(root: String, tag: String, shield_sprite: String = "GFX_shield_thi
 	return composed
 
 func get_banner(root: String, tag: String) -> Texture2D:
+	_sync_content()
 	var key := [root, tag]
 	if _cache.has(key):
 		return _cache[key]
+	var flag := _banner_image(root, tag)
+	if flag == null:
+		return null
+	var banner := ImageTexture.create_from_image(flag)
+	if banner != null:
+		_cache[key] = banner
+	return banner
+
+## 缓存的旗面仅供读取；改像素的合成路径先复制图像。
+func _banner_image(root: String, tag: String) -> Image:
+	var key := [root, tag]
+	if _banner_images.has(key):
+		return _banner_images[key]
 	var stem := root.path_join("gfx/flags").path_join(tag)
-	var texture := assets.load_texture(stem + ".tga")
-	if texture == null:
-		texture = assets.load_texture(stem + ".dds")
-	if texture == null:
+	var flag := assets.load_texture_image(stem + ".tga")
+	if flag == null:
+		flag = assets.load_texture_image(stem + ".dds")
+	if flag == null:
 		var meta := _dynamic_meta(tag)
 		if meta.is_empty():
 			return null
-		var composed := _compose_colonial_banner(root, tag, meta)
-		if composed == null:
-			return null
-		_cache[key] = composed
-		return composed
-	var flag := texture.get_image()
-	# The attribute bit of EU4's 16-bit RLE flag is not its transparency mask.
-	flag.convert(Image.FORMAT_RGB8)
-	var banner := ImageTexture.create_from_image(flag)
-	_cache[key] = banner
-	return banner
+		flag = _compose_colonial_banner(root, tag, meta)
+	else:
+		# EU4 的 16 位 RLE 旗面不使用属性位作为透明度。
+		flag.convert(Image.FORMAT_RGB8)
+	if flag.get_data_size() <= MAX_CACHED_BANNER_BYTES:
+		if _banner_images.size() == BANNER_IMAGE_CACHE_LIMIT:
+			_banner_images.erase(_banner_images.keys()[0])
+		_banner_images[key] = flag
+	return flag
 
 func _dynamic_meta(tag: String) -> Dictionary:
 	if _dynamic.has(tag):
@@ -145,14 +176,15 @@ func _dynamic_meta(tag: String) -> Dictionary:
 	return meta
 
 ## 经典 EU4 殖民领半拼旗：左半母国旗面，右半殖民领颜色；无母国旗则整面纯色。
-func _compose_colonial_banner(root: String, tag: String, meta: Dictionary) -> Texture2D:
+func _compose_colonial_banner(root: String, tag: String, meta: Dictionary) -> Image:
 	var color: Color = meta.get("color", Color(0.66, 0.64, 0.57))
 	var parent := str(meta.get("parent", ""))
 	var image: Image
 	if not parent.is_empty() and parent != tag:
-		var source := get_banner(root, parent)
+		var source := _banner_image(root, parent)
 		if source != null:
-			image = source.get_image()
+			image = Image.new()
+			image.copy_from(source)
 			if image.is_compressed():
 				image.decompress()
 			image.convert(Image.FORMAT_RGBA8)
@@ -163,7 +195,7 @@ func _compose_colonial_banner(root: String, tag: String, meta: Dictionary) -> Te
 	if image == null:
 		image = Image.create(128, 128, false, Image.FORMAT_RGBA8)
 		image.fill(color)
-	return ImageTexture.create_from_image(image)
+	return image
 
 func _shield_layers(root: String, sprite: String) -> Array:
 	var key := [root, sprite]
@@ -185,10 +217,9 @@ func _shield_layers(root: String, sprite: String) -> Array:
 			continue
 		if path.is_empty():
 			continue
-		var texture := assets.load_texture(path)
-		if texture == null:
+		var image := assets.load_texture_image(path)
+		if image == null:
 			continue
-		var image := texture.get_image()
 		if image.is_compressed():
 			image.decompress()
 		image.convert(Image.FORMAT_RGBA8)
