@@ -12708,9 +12708,9 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         assert!(!def.effect_declared && !def.removed_effect_declared);
     }
     assert_eq!(report.counts.modifier_entries, 387);
-    assert_eq!(report.counts.mapped_modifiers, 219);
-    assert_eq!(report.counts.unmapped_modifiers, 168);
-    assert_eq!(report.counts.distinct_unmapped_modifier_keys, 112);
+    assert_eq!(report.counts.mapped_modifiers, 231);
+    assert_eq!(report.counts.unmapped_modifiers, 156);
+    assert_eq!(report.counts.distinct_unmapped_modifier_keys, 107);
     assert_eq!(report.counts.has_idea_group_references, 406);
     assert_eq!(report.counts.full_idea_group_references, 406);
     assert_eq!(report.counts.unresolved_gate_references, 812);
@@ -12730,8 +12730,8 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         .filter(|modifier| modifier.state == PolicyModifierState::UnmappedKey)
         .map(|modifier| modifier.key.as_str())
         .collect();
-    assert_eq!(unmapped_occurrences, 168);
-    assert_eq!(unmapped_keys.len(), 112);
+    assert_eq!(unmapped_occurrences, 156);
+    assert_eq!(unmapped_keys.len(), 107);
     let first_batch_modifiers: BTreeSet<ModifierKey> = rules
         .definitions
         .values()
@@ -12973,8 +12973,8 @@ fn real_eu4_policy_declarations_and_idea_classification() {
     assert_eq!(report.class_counts.dip.p, 2);
     assert_eq!(report.class_counts.dip.total(), 71);
     assert_eq!(report.class_counts.mil.g, 28);
-    assert_eq!(report.class_counts.mil.u, 27);
-    assert_eq!(report.class_counts.mil.c, 7);
+    assert_eq!(report.class_counts.mil.u, 26);
+    assert_eq!(report.class_counts.mil.c, 8);
     assert_eq!(report.class_counts.mil.p, 3);
     assert_eq!(report.class_counts.mil.total(), 65);
     let first_batch: BTreeSet<&str> = rules
@@ -13076,7 +13076,7 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         );
     }
     assert_eq!(consumed_occurrences, 41);
-    assert_eq!(report.counts.missing_consumer_modifiers, 178);
+    assert_eq!(report.counts.missing_consumer_modifiers, 190);
     let press = rules.definition("the_licensing_of_the_press_act").unwrap();
     assert_eq!(press.class, PolicyClass::MissingIdeaGroup);
     assert_eq!(press.support.status, PolicySupportStatus::Blocked);

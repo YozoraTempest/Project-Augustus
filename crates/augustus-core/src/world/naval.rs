@@ -84,6 +84,10 @@ impl World {
                     .port_sailor_capacity(p.development, autonomy, rate)
             })
             .fold(0u32, u32::saturating_add);
+        // 国家平值以人为单位，即便没有港口也只加入一次。
+        let flat = self.country_flat(tag, crate::ModifierKey::GlobalSailors);
+        let capacity = u32::try_from((Money::from(capacity) + flat).max(Money::ZERO).trunc())
+            .unwrap_or(u32::MAX);
         (
             self.naval
                 .sailors
@@ -95,9 +99,30 @@ impl World {
         )
     }
 
+    /// 供投资等改变上限的事务使用。变更前先展开满额省略行，撤效也只截去溢出。
+    pub fn change_sailor_capacity<R>(
+        &mut self,
+        tag: &str,
+        change: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let (available, old_cap) = self.sailors(tag);
+        let result = change(self);
+        let new_cap = self.sailors(tag).1;
+        if old_cap != new_cap {
+            self.store_sailors(tag, available.min(new_cap), new_cap);
+            self.change_log.country(D::MANPOWER | D::MILITARY, tag);
+        }
+        result
+    }
+
     // 缺省行表示满额。上限提高时保存变更前余额，降低时截断超额部分。
     pub(super) fn preserve_sailors(&mut self, tag: &str, available: u32) {
-        if available < self.sailors(tag).1 {
+        let cap = self.sailors(tag).1;
+        self.store_sailors(tag, available.min(cap), cap);
+    }
+
+    fn store_sailors(&mut self, tag: &str, available: u32, cap: u32) {
+        if available < cap {
             self.naval.sailors.insert(tag.to_owned(), available);
         } else {
             self.naval.sailors.remove(tag);
@@ -507,9 +532,6 @@ impl World {
         }
     }
     pub(crate) fn recover_sailors(&mut self) {
-        if self.naval_rules.ports.is_empty() {
-            return;
-        }
         let mut at_sea = BTreeMap::<String, Money>::new();
         for fleet in self
             .fleets()
@@ -542,11 +564,7 @@ impl World {
                 .try_into()
                 .unwrap_or(u32::MAX);
             let new = old.saturating_add(recovery).saturating_sub(upkeep).min(cap);
-            if new == cap {
-                self.naval.sailors.remove(&tag);
-            } else {
-                self.naval.sailors.insert(tag.clone(), new);
-            }
+            self.store_sailors(&tag, new, cap);
             if old != new {
                 self.change_log.country(D::MANPOWER, &tag);
             }

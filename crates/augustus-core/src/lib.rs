@@ -86,6 +86,7 @@ pub use religion::{
 mod save;
 mod simulation;
 mod timed_task;
+pub mod tradition;
 mod unique_map;
 mod war;
 mod world;
@@ -162,10 +163,10 @@ pub use war::{
 };
 pub use world::advisors::{AdvisorQuote, AdvisorRules, AdvisorType, HistoricalAdvisor};
 pub use world::{
-    ArmyChoice, GovernmentAiCandidateTrace, GovernmentAiTrace, PeaceAiAction, PeaceAiDecision,
-    PeaceAiTrace, PeaceChoice, RecruitChoice, SupplyForecast, TECHNOLOGY_BRANCHES, TechnologyError,
-    TechnologyLevel, TechnologyQuote, TechnologyRules, WarAiDecision, WarDiplomacyChoice, World,
-    WorldError,
+    ArmyChoice, GovernmentAiCandidateTrace, GovernmentAiTrace, NodeSiegeModifiers, PeaceAiAction,
+    PeaceAiDecision, PeaceAiTrace, PeaceChoice, RecruitChoice, SiegeContext, SupplyForecast,
+    TECHNOLOGY_BRANCHES, TechnologyError, TechnologyLevel, TechnologyQuote, TechnologyRules,
+    WarAiDecision, WarDiplomacyChoice, World, WorldError,
 };
 pub use world::{CultureConversion, CultureError, CultureStatus, UnitSelectionError};
 pub use world::{
