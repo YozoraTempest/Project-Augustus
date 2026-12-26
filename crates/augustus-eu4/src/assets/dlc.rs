@@ -239,3 +239,7 @@ pub fn selected_archives(
     }
     Ok(archives)
 }
+
+#[path = "rules.rs"]
+mod rules;
+pub use rules::*;

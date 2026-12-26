@@ -58,8 +58,15 @@ struct Peer {
     queue: ClientSyncQueue,
     failed: bool,
 }
+struct Pending {
+    link: V4Link,
+    since: Instant,
+    requested: Option<u64>,
+    ready: bool,
+}
 pub struct AuthorityRoom {
     pub lobby: Lobby,
+    admitted_dlcs: Vec<String>,
     world: World,
     simulation: Simulation,
     dict: WireDictionary,
@@ -67,7 +74,7 @@ pub struct AuthorityRoom {
     fog: MultiSeatFog,
     options: RoomOptions,
     peers: BTreeMap<PeerId, Peer>,
-    pending: Vec<(V4Link, Instant)>,
+    pending: Vec<Pending>,
     local: VecDeque<LocalUpdate>,
 }
 fn prepare(
@@ -75,6 +82,14 @@ fn prepare(
     s: &Scenario,
     save: Option<SaveEnvelope>,
 ) -> Result<(World, Simulation, WireDictionary)> {
+    let rules = s.rules()?;
+    if !rules
+        .dlcs
+        .iter()
+        .all(|id| opening.script_catalog().enabled_dlcs.contains(id))
+    {
+        return Err("missing_rules".into());
+    }
     if !s
         .content
         .diff_domains(&content_fingerprint(opening)?)
@@ -86,7 +101,10 @@ fn prepare(
     match (s.source, save) {
         (Source::History, None) => Ok((opening.clone(), Simulation::new(s.date), dict)),
         (Source::CleanSave, Some(e))
-            if !e.debug_tainted && e.schema_version == SAVE_SCHEMA_VERSION =>
+            if !e.debug_tainted
+                && e.schema_version == SAVE_SCHEMA_VERSION
+                && e.module_id == "eu4"
+                && e.opening_date == s.date =>
         {
             let r = e.game.restore_with_observer(opening)?;
             if r.world.yesman_enabled() || r.simulation.clock().date() < e.opening_date {
@@ -97,19 +115,49 @@ fn prepare(
         _ => Err("invalid_source".into()),
     }
 }
+fn validate_countries(s: &mut Scenario, opening: &World, world: &World) -> Result<()> {
+    if s.content_hint.is_empty() {
+        return Ok(());
+    }
+    // A country may have disappeared or formed since the bookmark. Preserve
+    // explicitly restricted seat lists, but rebuild a full lobby from the save.
+    if s.source == Source::CleanSave
+        && opening
+            .country_tags()
+            .filter(|tag| opening.is_playable_country(tag))
+            .eq(s.countries.iter())
+    {
+        s.countries = world
+            .country_tags()
+            .filter(|tag| world.is_playable_country(tag))
+            .cloned()
+            .collect();
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    if s.countries
+        .iter()
+        .any(|tag| !world.is_playable_country(tag) || !seen.insert(tag))
+    {
+        return Err("invalid_country".into());
+    }
+    Ok(())
+}
+
 impl AuthorityRoom {
     pub fn new(
-        lobby: Lobby,
+        mut lobby: Lobby,
         opening: &World,
         save: Option<SaveEnvelope>,
         options: RoomOptions,
     ) -> Result<Self> {
         let (world, simulation, dict) = prepare(opening, &lobby.state.scenario, save)?;
+        validate_countries(&mut lobby.state.scenario, opening, &world)?;
         let mut peers = BTreeMap::new();
         if lobby.host_kind == HostKind::Listen {
             peers.insert(HOST, Peer::default());
         }
         Ok(Self {
+            admitted_dlcs: lobby.state.scenario.rules()?.dlcs,
             lobby,
             world,
             simulation,
@@ -220,7 +268,12 @@ impl AuthorityRoom {
         self.local.pop_front()
     }
     pub fn attach(&mut self, link: V4Link) {
-        self.pending.push((link, Instant::now()));
+        self.pending.push(Pending {
+            link,
+            since: Instant::now(),
+            requested: None,
+            ready: false,
+        });
     }
     pub fn install_scenario(
         &mut self,
@@ -232,16 +285,10 @@ impl AuthorityRoom {
             return Err("already_started".into());
         }
         let prepared = prepare(opening, &s, save)?;
-        s.scenario_rev = self.lobby.state.scenario.scenario_rev + 1;
-        for m in self.lobby.state.members.values_mut() {
-            m.ready = false;
-            m.loaded = m.peer == HOST;
-            m.seat = None;
-            m.country = None;
-        }
-        self.lobby.state.scenario = s;
+        validate_countries(&mut s, opening, &prepared.0)?;
+        self.lobby.replace_scenario(s)?;
         (self.world, self.simulation, self.dict) = prepared;
-        self.changed();
+        self.states();
         Ok(())
     }
     fn send(&mut self, id: PeerId, m: Message) {
@@ -253,9 +300,15 @@ impl AuthorityRoom {
             p.failed |= link.send(m).is_err();
         }
     }
+    pub fn reject_scenario(&mut self, code: &str) {
+        if let Some(id) = self.lobby.operator {
+            self.send(id, Message::Reject(Reject::new(code, vec![])));
+        }
+    }
     fn states(&mut self) {
         let state = RoomState {
             lobby: self.lobby.state.clone(),
+            admitted_dlcs: self.admitted_dlcs.clone(),
             host_kind: self.lobby.host_kind,
             operator: self.lobby.operator,
             limited_ledger: self.lobby.limited_ledger,
@@ -268,6 +321,73 @@ impl AuthorityRoom {
         self.lobby.elect_operator();
         self.lobby.state.rev += 1;
         self.states();
+    }
+    fn negotiate(&self, pending: &mut Pending, message: Message) -> Result<Option<Message>> {
+        let scenario = &self.lobby.state.scenario;
+        match message {
+            Message::RulesRequest { versions, access } if pending.requested.is_none() => {
+                if versions != Versions::default() {
+                    return Err("version_mismatch".into());
+                }
+                match access {
+                    RulesAccess::Join { password, role } if !self.started() => {
+                        if self.options.password != password {
+                            return Err("invalid_password".into());
+                        }
+                        self.lobby.space(0, role)?;
+                    }
+                    RulesAccess::Resume(token) if self.started() => {
+                        if !self
+                            .peers
+                            .values()
+                            .any(|p| p.link.is_none() && p.token == Some(token))
+                        {
+                            return Err("invalid_token".into());
+                        }
+                    }
+                    _ => return Err("invalid_handshake".into()),
+                }
+                pending.link.send(Message::RulesManifest(RulesManifest {
+                    scenario_rev: scenario.scenario_rev,
+                    rules: scenario.rules()?,
+                }))?;
+                pending.requested = Some(scenario.scenario_rev);
+                pending.since = Instant::now();
+                Ok(None)
+            }
+            Message::RulesReady(manifest) if !pending.ready => {
+                if pending.requested != Some(manifest.scenario_rev)
+                    || manifest.scenario_rev != scenario.scenario_rev
+                {
+                    return Err("stale_scenario".into());
+                }
+                scenario.rules()?.check(&manifest.rules)?;
+                pending.ready = true;
+                Ok(None)
+            }
+            m @ (Message::Hello(_) | Message::Resume { .. }) => {
+                if let Some(rev) = pending.requested {
+                    if rev != scenario.scenario_rev {
+                        return Err("stale_scenario".into());
+                    }
+                    if !pending.ready {
+                        return Err("rules_required".into());
+                    }
+                } else if !scenario.content_hint.is_empty() {
+                    let versions = match &m {
+                        Message::Hello(h) => &h.versions,
+                        Message::Resume { versions, .. } => versions,
+                        _ => unreachable!(),
+                    };
+                    if *versions != Versions::default() {
+                        return Err("version_mismatch".into());
+                    }
+                    return Err("rules_required".into());
+                }
+                Ok(Some(m))
+            }
+            _ => Err("invalid_handshake".into()),
+        }
     }
     fn handshake(&mut self, m: Message, link: &mut Option<V4Link>) -> Result<()> {
         let mut token = [0; 32];
@@ -599,21 +719,31 @@ impl AuthorityRoom {
 
 impl AuthorityRoom {
     pub fn poll(&mut self) -> Result<()> {
-        for (link, since) in std::mem::take(&mut self.pending) {
-            match link.poll() {
-                Ok(Some(Frame::Control(m))) => {
-                    let mut l = Some(link);
-                    if let Err(e) = self.handshake(*m, &mut l)
-                        && let Some(l) = l
-                    {
-                        let _ = l.send(Message::Reject(Reject::new(&e.to_string(), vec![])));
-                        l.finish();
-                    }
+        for mut pending in std::mem::take(&mut self.pending) {
+            let timeout = if pending.requested.is_some() { 180 } else { 10 };
+            let result = match pending.link.poll() {
+                Ok(Some(Frame::Control(m))) => self.negotiate(&mut pending, *m),
+                Ok(None) if pending.since.elapsed() < Duration::from_secs(timeout) => Ok(None),
+                _ => continue,
+            };
+            let message = match result {
+                Ok(None) => {
+                    self.pending.push(pending);
+                    continue;
                 }
-                Ok(None) if since.elapsed() < Duration::from_secs(10) => {
-                    self.pending.push((link, since))
-                }
-                _ => {}
+                Ok(Some(message)) => Ok(message),
+                Err(error) => Err(error),
+            };
+            let mut link = Some(pending.link);
+            if let Err(e) = message.and_then(|m| self.handshake(m, &mut link))
+                && let Some(link) = link
+            {
+                let r = e
+                    .downcast_ref::<Reject>()
+                    .cloned()
+                    .unwrap_or_else(|| Reject::new(&e.to_string(), vec![]));
+                let _ = link.send(Message::Reject(r));
+                link.finish();
             }
         }
         for id in self.peers.keys().copied().collect::<Vec<_>>() {
@@ -663,6 +793,26 @@ impl AuthorityRoom {
                 match action {
                     Action::Kick(peer) => self.control(id, Control::Kick(peer))?,
                     Action::SetScenario(s) if admin => {
+                        let current = &self.lobby.state.scenario;
+                        if s.scenario_rev != current.scenario_rev {
+                            return Err("stale_scenario".into());
+                        }
+                        if id != HOST {
+                            let mut allowed = current.rules()?;
+                            let requested = s.rules()?;
+                            if !requested
+                                .dlcs
+                                .iter()
+                                .all(|id| self.admitted_dlcs.contains(id))
+                            {
+                                return Err("rules_not_admitted".into());
+                            }
+                            allowed.dlcs = requested.dlcs.clone();
+                            allowed.check(&requested)?;
+                            if s.source == Source::CleanSave && s.bookmark.is_some() {
+                                return Err("forbidden".into());
+                            }
+                        }
                         self.local.push_back(LocalUpdate::ScenarioRequest(s))
                     }
                     Action::SetScenario(_) => return Err("forbidden".into()),

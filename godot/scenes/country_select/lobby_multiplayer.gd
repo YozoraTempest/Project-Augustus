@@ -27,6 +27,8 @@ var _summary: Label
 var _feed: Label
 var _play: Button
 var _limited: BaseButton
+var _rules_button: Button
+var _rules_dialog: AcceptDialog
 
 
 func attach(screen: Control) -> void:
@@ -72,6 +74,19 @@ func attach(screen: Control) -> void:
 
 
 func _listen() -> void:
+	_rules_button = Button.new()
+	_rules_button.pressed.connect(_open_rules)
+	if _fallback != null:
+		_fallback.add_child(_rules_button)
+	else:
+		# Align to the stock lobby's hidden DLC list without changing its tree.
+		var slot := _left.get_control("enabled_dlc_list_0")
+		if slot != null:
+			slot.get_parent().add_child(_rules_button)
+			_rules_button.position = slot.position
+		else:
+			_screen._ui.add_child(_rules_button)
+			_rules_button.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
 	_chat.text_submitted.connect(_send)
 	_chat.focus_entered.connect(_focus.bind(true))
 	_chat.focus_exited.connect(_focus.bind(false))
@@ -122,7 +137,7 @@ func _focus(editing: bool) -> void:
 
 
 func _pick(tag: String) -> void:
-	if not _chat.has_focus() and tag in _room.countries and tag != _me.country:
+	if _me.loaded and not _chat.has_focus() and tag in _room.countries and tag != _me.country:
 		_request("select", tag)
 
 
@@ -198,6 +213,9 @@ func _open_checksum() -> void:
 
 
 func refresh() -> void:
+	var active: Dictionary = _room.get("rules", {})
+	_rules_button.text = "%s (%d)" % [tr("Room rules"), active.get("dlcs", []).size()]
+	_rules_button.tooltip_text = _rule_summary(active)
 	_limited.disabled = not _host
 	_limited.set_pressed_no_signal(_room.limited_ledger)
 	_limited.text = ("✓ " if _room.limited_ledger else "") + _text("AUG_MP_LIMITED")
@@ -234,6 +252,8 @@ func refresh() -> void:
 
 func _updated(batch: Dictionary) -> void:
 	if batch.has("room"):
+		if is_instance_valid(_rules_dialog) and (batch.room.scenario_rev != _room.scenario_rev or batch.room.operator != _room.operator):
+			_rules_dialog.queue_free()
 		_room = batch.room
 		_me = _room.members[str(_room.peer)]
 		var operator: bool = _room.operator == _room.peer
@@ -412,3 +432,133 @@ func _refresh_fallback() -> void:
 	for line: Dictionary in _chat_lines().slice(-6):
 		lines.append(line.nick + ": " + line.text)
 	_feed.text = "\n".join(lines)
+
+
+func _rule_summary(rules: Dictionary) -> String:
+	var dlcs := ", ".join(rules.get("dlcs", []))
+	var mods := " → ".join(rules.get("mods", []))
+	return "DLC: %s\nMods: %s\n%s: %s" % [dlcs if not dlcs.is_empty() else "—", mods if not mods.is_empty() else "—", tr("Scripts"), tr("On") if rules.get("scripts", true) else tr("Off")]
+
+
+func _rules_label(box: VBoxContainer, value: String) -> Label:
+	var label := Label.new()
+	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	label.text = value
+	box.add_child(label)
+	return label
+
+
+func _open_rules() -> void:
+	var local: Dictionary = GameSession.session.lobby_rules(false)
+	if local.has("error"):
+		StockDialog.open_notice(_screen, tr("Room rules"), local.error)
+		return
+	var active: Dictionary = _room.rules
+	var draft := active.duplicate(true)
+	var revision := int(_room.scenario_rev)
+	var dedicated: bool = _room.host_kind == "Dedicated"
+	var editable: bool = _host and _room.source != "CleanSave"
+	var dialog := ConfirmationDialog.new()
+	_rules_dialog = dialog
+	dialog.title = tr("Room rules")
+	dialog.canceled.connect(dialog.queue_free)
+	dialog.confirmed.connect(dialog.queue_free)
+	_screen.add_child(dialog)
+	var panel := VBoxContainer.new()
+	dialog.add_child(panel)
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	panel.add_child(scroll)
+	var list := VBoxContainer.new()
+	list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.add_child(list)
+	_rules_label(list, tr("Active") + " · " + _rule_summary(active))
+	if _room.source == "CleanSave":
+		_rules_label(list, tr("Rules are locked to this save."))
+	var installed := {}
+	for pack: Dictionary in local.packs:
+		installed[pack.id] = pack.name
+	var missing := PackedStringArray()
+	for id: String in active.dlcs:
+		if not installed.has(id):
+			missing.append(id)
+	for id: String in active.mods:
+		if not local.mods.has(id):
+			missing.append(id)
+	if not missing.is_empty():
+		_rules_label(list, tr("Missing locally") + ": " + ", ".join(missing))
+	var changes := _rules_label(list, "")
+	_rules_label(list, tr("Installed DLC"))
+	var checks := {}
+	var update := func() -> void:
+		var ids: Array = []
+		for id: String in checks:
+			if checks[id].button_pressed:
+				ids.append(id)
+		draft.dlcs = ids
+		var changed: bool = draft.dlcs != active.dlcs or draft.mods != active.mods
+		changes.text = tr("Draft") + " · " + _rule_summary(draft) if editable and changed else ""
+		dialog.get_ok_button().disabled = editable and not changed
+	for id: String in installed:
+		var check := CheckBox.new()
+		check.text = installed[id]
+		check.tooltip_text = id
+		check.button_pressed = active.dlcs.has(id)
+		check.disabled = not editable or not active.scripts or (dedicated and not _room.admitted_dlcs.has(id))
+		check.toggled.connect(func(_on: bool) -> void: update.call())
+		list.add_child(check)
+		checks[id] = check
+	if editable:
+		dialog.ok_button_text = tr("Apply")
+		dialog.get_ok_button().disabled = true
+		dialog.confirmed.connect(func() -> void:
+			if not GameSession.session.lobby_action("rules", JSON.stringify(draft), str(revision)):
+				StockDialog.open_notice(_screen, tr("Room rules"), tr("Room rules changed. Reopen and try again.")))
+		if not dedicated:
+			dialog.add_button(tr("Preview playset"), true, "preview")
+			dialog.custom_action.connect(func(_action: StringName) -> void:
+				_preview_rules(dialog, draft, checks, update))
+	else:
+		dialog.ok_button_text = tr("Close")
+		dialog.get_cancel_button().hide()
+	if _room.peer != _room.host and not _me.loaded:
+		var retry := Button.new()
+		retry.text = tr("Retry local loading")
+		retry.pressed.connect(func() -> void:
+			_request("retry_rules")
+			dialog.queue_free())
+		panel.add_child(retry)
+	dialog.popup_centered_clamped(Vector2i(610, 540), 0.9)
+
+
+func _preview_rules(parent: ConfirmationDialog, draft: Dictionary, checks: Dictionary, update: Callable) -> void:
+	var imported: Dictionary = GameSession.session.lobby_rules(true)
+	var preview := ConfirmationDialog.new()
+	preview.title = tr("Playset preview")
+	preview.canceled.connect(preview.queue_free)
+	preview.confirmed.connect(preview.queue_free)
+	parent.add_child(preview)
+	var scroll := ScrollContainer.new()
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	preview.add_child(scroll)
+	var box := VBoxContainer.new()
+	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.add_child(box)
+	if imported.has("error"):
+		_rules_label(box, imported.error)
+		preview.get_ok_button().disabled = true
+	else:
+		_rules_label(box, _rule_summary(imported))
+		_rules_label(box, tr("Replaced directories") + "\n" + "\n".join(imported.replace))
+		for id: String in imported.dlcs:
+			if not checks.has(id):
+				_rules_label(box, tr("Missing locally") + ": " + id)
+				preview.get_ok_button().disabled = true
+		preview.ok_button_text = tr("Adopt")
+		preview.confirmed.connect(func() -> void:
+			draft.mods = imported.mods
+			for id: String in checks:
+				checks[id].set_pressed_no_signal(imported.dlcs.has(id))
+			update.call())
+	preview.popup_centered_clamped(Vector2i(550, 410), 0.85)

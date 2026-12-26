@@ -4,21 +4,18 @@ use augustus_core::{
     GameDate, SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope, SavedGame, World,
     lockstep::content_fingerprint,
 };
-use augustus_eu4::{
-    assets::{
-        mods::{build_mod_layers, discover_mods, load_explicit_mod, resolve_selected_mods},
-        playset::import_paradox_playset,
-    },
-    content::ContentStack,
-    world::OpeningWorld,
+use augustus_eu4::assets::{
+    dlc::{AssembledRules, RulesSelection, assemble_rules, playset_rules, rule_packs},
+    mods::{ModCatalog, discover_mods, load_explicit_mod},
+    playset::import_paradox_playset,
 };
 use augustus_net::{
     Result,
-    lobby::{Scenario, Source},
+    lobby::{RoomRules, RoomSave, RoomSelection, Scenario, Source},
     v4::AuthorityRoom,
 };
 use clap::Args;
-use serde::{Deserialize, Serialize};
+
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -41,6 +38,15 @@ pub struct Content {
     /// 导入 Paradox 启动器当前启用的模组
     #[arg(long)]
     playset: bool,
+    /// 使用 --list-rules-dlc 列出的规范 ID，可重复指定
+    #[arg(long, conflicts_with_all = ["rules_dlc_from_playset", "no_scripts"])]
+    rules_dlc: Vec<String>,
+    /// 显式采用活动集 DLC 开关，与只导入 Mod 的 --playset 独立
+    #[arg(long, conflicts_with = "no_scripts")]
+    rules_dlc_from_playset: bool,
+    /// 列出本机可用规则 DLC 的规范 ID 和名称并退出
+    #[arg(long)]
+    pub list_rules_dlc: bool,
     #[arg(long)]
     no_scripts: bool,
     /// 开局日期或书签名
@@ -53,8 +59,8 @@ pub struct Content {
 
 pub struct Assets {
     args: Content,
-    stack: ContentStack,
-    active_mods: Vec<String>,
+    rules: AssembledRules,
+    catalog: ModCatalog,
 }
 pub struct Opening {
     pub world: World,
@@ -62,65 +68,109 @@ pub struct Opening {
     pub save: Option<SaveEnvelope>,
 }
 
-#[derive(Serialize)]
-struct File<'a> {
-    #[serde(flatten)]
-    envelope: SaveEnvelope,
-    active_mods: &'a [String],
-}
-
-#[derive(Deserialize)]
-struct Selection {
-    #[serde(default)]
-    active_mods: Vec<String>,
-}
-
 impl Content {
     pub(crate) fn game_dir(&self) -> &Path {
         &self.game_dir
     }
 
+    pub fn list(&self) -> Result<()> {
+        let packs = rule_packs(&self.game_dir)?;
+        let dlcs = packs.iter().map(|pack| pack.id.clone()).collect();
+        let available = assemble_rules(
+            &self.game_dir,
+            &ModCatalog::default(),
+            RulesSelection {
+                dlcs,
+                mods: vec![],
+                scripts: true,
+            },
+        )?;
+        for (id, pack) in available.selection.dlcs.iter().zip(packs) {
+            println!("{}  {}", id, pack.name);
+        }
+        Ok(())
+    }
     pub fn mount(self) -> Result<Assets> {
         let game = &self.game_dir;
-        let mut layers = ContentStack::single_base(game).layers().to_vec();
-        let mut active_mods = vec![];
-        if self.playset || !self.mods.is_empty() {
-            let profile = self.user_dir.as_deref();
-            let mut catalog = discover_mods(game, profile);
-            let mut issues = vec![];
-            let mut ids = self.mods.clone();
-            if self.playset {
-                let selected = import_paradox_playset(game, profile, &catalog);
-                if !selected.error.is_empty() || !selected.missing_ids.is_empty() {
-                    return Err(format!(
-                        "playset: {} missing {:?}",
-                        selected.error, selected.missing_ids
-                    )
-                    .into());
+        let profile = self.user_dir.as_deref();
+        let mut catalog = discover_mods(game, profile);
+        let mut mods = self.mods.clone();
+        if self.playset {
+            let selected = import_paradox_playset(game, profile, &catalog);
+            if !selected.error.is_empty() || !selected.missing_ids.is_empty() {
+                return Err(format!(
+                    "playset: {} missing {:?}",
+                    selected.error, selected.missing_ids
+                )
+                .into());
+            }
+            mods = selected.enabled_mods;
+        }
+        for id in &mut mods {
+            if Path::new(id).is_file() {
+                let mut issues = vec![];
+                let mut descriptor = load_explicit_mod(game, Path::new(id), &mut issues)?;
+                if !issues.is_empty() {
+                    return Err(format!("invalid mod: {issues:?}").into());
                 }
-                ids = selected.enabled_mods;
-            }
-            for id in &mut ids {
-                if Path::new(id).is_file() {
-                    let descriptor = load_explicit_mod(game, Path::new(id), &mut issues)?;
-                    *id = descriptor.id.clone();
-                    catalog.entries.push(descriptor);
-                }
-            }
-            let resolved = resolve_selected_mods(&catalog, &ids, &mut issues);
-            for layer in build_mod_layers(&resolved, &mut issues) {
-                active_mods.push(layer.id.trim_start_matches("mod:").to_owned());
-                layers.push(layer);
-            }
-            if !issues.is_empty() || active_mods.len() != ids.len() {
-                return Err(format!("invalid mods: {issues:?}").into());
+                // A portable registry ID, even for a descriptor outside the game.
+                *id = format!(
+                    "mod/{}",
+                    descriptor
+                        .descriptor_path
+                        .file_name()
+                        .ok_or("invalid mod")?
+                        .to_string_lossy()
+                        .to_ascii_lowercase()
+                );
+                descriptor.id = id.clone();
+                catalog.entries.retain(|entry| entry.id != *id);
+                catalog.entries.push(descriptor);
             }
         }
+        let mut dlcs = if self.rules_dlc_from_playset {
+            playset_rules(game, profile)?
+        } else {
+            self.rules_dlc.clone()
+        };
+        let mut scripts = !self.no_scripts;
+        if let Some(path) = &self.save {
+            let saved: RoomSelection = serde_json::from_slice(&fs::read(path)?)?;
+            if let Some(rules) = saved.room_rules {
+                rules.validate()?;
+                if self.rules_dlc.is_empty() && !self.rules_dlc_from_playset {
+                    dlcs = rules.dlcs;
+                }
+                if !self.no_scripts {
+                    scripts = rules.scripts;
+                }
+                if mods.is_empty() && !self.playset {
+                    mods = rules.mods;
+                }
+            }
+        }
+        let rules = assemble_rules(
+            game,
+            &catalog,
+            RulesSelection {
+                dlcs,
+                mods,
+                scripts,
+            },
+        )?;
         Ok(Assets {
             args: self,
-            stack: ContentStack::from_layers(layers),
-            active_mods,
+            rules,
+            catalog,
         })
+    }
+}
+
+fn manifest(rules: &AssembledRules) -> RoomRules {
+    RoomRules {
+        dlcs: rules.selection.dlcs.clone(),
+        mods: rules.selection.mods.clone(),
+        scripts: rules.selection.scripts,
     }
 }
 
@@ -132,11 +182,52 @@ impl Assets {
         if self.args.save.is_some() {
             return self.load(true, "", ai);
         }
-        let catalog = augustus_eu4::assets::load_bookmarks(&self.stack)?;
+        let catalog = augustus_eu4::assets::load_bookmarks(&self.rules.stack)?;
         let selection = catalog.default_bookmark().map_or("1444.11.11", |b| &b.name);
         self.load(false, selection, ai)
     }
     pub fn load(&self, from_save: bool, selection: &str, ai: bool) -> Result<Opening> {
+        self.load_rules(&self.rules, from_save, selection, ai)
+    }
+    pub fn requested(&self, scenario: &Scenario, ai: bool) -> Result<Opening> {
+        let requested = scenario.rules()?;
+        let allowed = &self.rules.selection;
+        if requested.mods != allowed.mods
+            || requested.scripts != allowed.scripts
+            || !requested.dlcs.iter().all(|id| allowed.dlcs.contains(id))
+        {
+            return Err("rules_not_admitted".into());
+        }
+        let rules = assemble_rules(
+            &self.args.game_dir,
+            &self.catalog,
+            RulesSelection {
+                dlcs: requested.dlcs.clone(),
+                mods: requested.mods.clone(),
+                scripts: requested.scripts,
+            },
+        )?;
+        requested.check(&manifest(&rules))?;
+        let date = scenario.date.to_string();
+        let selection = scenario
+            .bookmark
+            .as_deref()
+            .filter(|b| !b.is_empty())
+            .unwrap_or(&date);
+        let mut opening =
+            self.load_rules(&rules, scenario.source == Source::CleanSave, selection, ai)?;
+        opening.scenario.scenario_rev = scenario.scenario_rev;
+        Ok(opening)
+    }
+    fn load_rules(
+        &self,
+        rules: &AssembledRules,
+        from_save: bool,
+        selection: &str,
+        ai: bool,
+    ) -> Result<Opening> {
+        let effective = manifest(rules);
+        let mut saved_bookmark = None;
         // Never take a filesystem path or a list of playable countries from a peer.
         let save = if from_save {
             let path = self.args.save.as_ref().ok_or("no server save configured")?;
@@ -144,14 +235,19 @@ impl Assets {
             let bytes = fs::read(path)?;
             // Deserialize integer-keyed province maps directly, without serde flatten.
             let e: SaveEnvelope = serde_json::from_slice(&bytes)?;
-            let selection: Selection = serde_json::from_slice(&bytes)?;
+            let selection: RoomSelection = serde_json::from_slice(&bytes)?;
             if e.schema_version != SAVE_SCHEMA_VERSION
                 || e.debug_tainted
                 || e.module_id != "eu4"
-                || selection.active_mods != self.active_mods
+                || selection.rules()? != effective
             {
-                return Err("expected clean current-schema EU4 save with matching mods".into());
+                return Err(
+                    "incompatible_save: expected clean current-schema EU4 save with matching rules"
+                        .into(),
+                );
             }
+            saved_bookmark =
+                (!selection.opening_bookmark.is_empty()).then_some(selection.opening_bookmark);
             Some(e)
         } else {
             None
@@ -165,15 +261,9 @@ impl Assets {
             } else {
                 (None, Some(requested.as_str()))
             };
-        let (opening, _) = OpeningWorld::load_requested_with_scripts(
-            &self.stack,
-            date,
-            bookmark,
-            None,
-            !self.args.no_scripts,
-        )?;
+        let opening = rules.opening(date, bookmark, None)?;
         let world = opening.state();
-        let scenario = Scenario {
+        let mut scenario = Scenario {
             source: if from_save {
                 Source::CleanSave
             } else {
@@ -182,13 +272,10 @@ impl Assets {
             date: opening.start_date(),
             bookmark: bookmark
                 .and_then(|query| opening.bookmark_catalog().resolve_date(query))
-                .map(|b| b.name.clone()),
+                .map(|b| b.name.clone())
+                .or(saved_bookmark),
             ai,
-            content_hint: format!(
-                "scripts={} mods={}",
-                !self.args.no_scripts,
-                self.active_mods.join(",")
-            ),
+            content_hint: String::new(),
             scenario_rev: 1,
             content: content_fingerprint(world)?,
             countries: world
@@ -197,6 +284,7 @@ impl Assets {
                 .cloned()
                 .collect(),
         };
+        scenario.set_rules(&effective)?;
         Ok(Opening {
             world: world.clone(),
             scenario,
@@ -204,8 +292,15 @@ impl Assets {
         })
     }
     pub fn write(&self, room: &AuthorityRoom, path: &Path) -> Result<()> {
-        let file = File {
-            active_mods: &self.active_mods,
+        let scenario = &room.lobby.state.scenario;
+        let rules = scenario.rules()?;
+        let file = RoomSave {
+            selection: RoomSelection {
+                active_mods: rules.mods.clone(),
+                room_rules: Some(rules),
+                opening_bookmark: scenario.bookmark.clone().unwrap_or_default(),
+                manual_opening_date: scenario.bookmark.is_none(),
+            },
             envelope: SaveEnvelope {
                 schema_version: SAVE_SCHEMA_VERSION,
                 module_id: "eu4".into(),
@@ -217,5 +312,137 @@ impl Assets {
         };
         SaveCodec::write_encoded_atomic(path, &serde_json::to_vec(&file)?)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+#[path = "../../../crates/augustus-net/tests/support/rules_world.rs"]
+mod rules_world;
+
+#[cfg(test)]
+mod tests {
+    use super::{rules_world::*, *};
+    use augustus_net::{
+        lobby::{Action, Lobby},
+        v4::room::RoomOptions,
+    };
+    use clap::Parser;
+    #[derive(Parser)]
+    struct Args {
+        #[command(flatten)]
+        content: Content,
+    }
+
+    #[test]
+    fn dedicated_rules_cli_playset_save_and_missing_archives() {
+        let dir = installation();
+        let root = dir.path();
+        let parse = |args: &[&str]| {
+            Args::try_parse_from(
+                ["server", "--game-dir", root.to_str().unwrap()]
+                    .into_iter()
+                    .chain(args.iter().copied()),
+            )
+        };
+        let mount = |args: &[&str]| parse(args).unwrap().content.mount();
+        assert!(parse(&["--rules-dlc", COURT, "--no-scripts"]).is_err());
+        assert!(parse(&["--rules-dlc", COURT, "--rules-dlc-from-playset"]).is_err());
+        let base = mount(&["--playset"]).unwrap().initial(false).unwrap();
+        assert!(base.scenario.rules().unwrap().dlcs.is_empty());
+        assert!(base.world.celestial_emperor().is_none());
+        let imported = mount(&["--rules-dlc-from-playset"])
+            .unwrap()
+            .initial(false)
+            .unwrap();
+        assert_eq!(imported.scenario.rules().unwrap().dlcs, [COURT, COUNCIL]);
+        let disabled = mount(&["--no-scripts"]).unwrap().initial(false).unwrap();
+        assert!(!disabled.scenario.rules().unwrap().scripts);
+        fs::create_dir_all(root.join("mod/blank")).unwrap();
+        fs::write(
+            root.join("mod/clear.mod"),
+            r#"name="Reset" path="mod/blank" replace_path="common/government_reforms""#,
+        )
+        .unwrap();
+        let replaced = mount(&["--rules-dlc", COUNCIL, "--mods", "mod/clear.mod"])
+            .unwrap()
+            .initial(false)
+            .unwrap();
+        assert!(
+            replaced
+                .world
+                .ordinary_parliament_status("FRA", replaced.scenario.date, None)
+                .is_err()
+        );
+        assert_eq!(replaced.scenario.rules().unwrap().mods, ["mod/clear.mod"]);
+        let assets = mount(&[
+            "--rules-dlc",
+            COUNCIL,
+            "--rules-dlc",
+            COURT,
+            "--rules-dlc",
+            COURT,
+        ])
+        .unwrap();
+        let opening = assets.initial(false).unwrap();
+        assert_eq!(
+            opening.scenario.rules().unwrap(),
+            imported.scenario.rules().unwrap()
+        );
+        let lobby = Lobby::new_dedicated(opening.scenario, Default::default(), "Dedicated".into());
+        let mut room = AuthorityRoom::new(
+            lobby,
+            &opening.world,
+            None,
+            RoomOptions {
+                password: Some("orchid".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut client = join(&mut room, &imported.world);
+        for action in [Action::SelectCountry("ENG".into()), Action::Ready(true)] {
+            client.action(action).unwrap();
+            poll(&mut room, &mut client, |p| p.room_changed);
+        }
+        room.start().unwrap();
+        poll(&mut room, &mut client, |p| p.baselines == 1);
+        assert_eq!(room.world().celestial_emperor(), Some("ENG"));
+        assert!(
+            room.world()
+                .ordinary_parliament_status("FRA", room.simulation().clock().date(), None)
+                .is_ok()
+        );
+        let save = root.join("match.json");
+        assets.write(&room, &save).unwrap();
+        let path = save.to_str().unwrap();
+        let restored = mount(&["--save", path]).unwrap().initial(false).unwrap();
+        assert_eq!(
+            restored.scenario.rules().unwrap(),
+            room.lobby.state.scenario.rules().unwrap()
+        );
+        assert!(
+            mount(&["--save", path, "--rules-dlc", COURT])
+                .unwrap()
+                .initial(false)
+                .is_err()
+        );
+        assert!(mount(&["--rules-dlc", "missing"]).is_err());
+        fs::write(root.join(COURT), b"broken").unwrap();
+        assert!(
+            mount(&["--rules-dlc", COURT])
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("damaged DLC")
+        );
+        fs::remove_file(root.join(COURT)).unwrap();
+        assert!(
+            mount(&["--save", path])
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("missing DLC")
+        );
+        assert!(mount(&["--rules-dlc", COUNCIL]).is_ok());
     }
 }

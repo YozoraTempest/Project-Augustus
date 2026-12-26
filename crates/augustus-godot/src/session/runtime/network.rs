@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+use super::super::network::{prepare, restore};
 use super::super::query_cache::Reply;
 use super::*;
 use augustus_core::lockstep::content_fingerprint;
@@ -9,14 +10,15 @@ use augustus_core::{
 };
 use augustus_net::{
     Result as NetResult,
-    lobby::{Action, Capacity, HOST, HostKind, Lobby, Role, Scenario, Source, Status},
+    lobby::{Action, Capacity, HOST, HostKind, Lobby, Role, RoomRules, Scenario, Source, Status},
     relay::{ConnectEndpoint, RelayHost},
     v4::{
         AuthorityRoom, ShadowClient, V4Link,
         link::Wake,
         room::{LocalUpdate, RoomOptions},
         wire::{
-            self, Control as Remote, Hello, Message, RoomState, TCP_PROTOCOL_VERSION_V4, Versions,
+            self, Control as Remote, Hello, Message, RoomState, RulesAccess,
+            TCP_PROTOCOL_VERSION_V4, Versions,
         },
     },
 };
@@ -24,11 +26,16 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, VecDeque},
     net::TcpListener,
-    path::Path,
+    path::PathBuf,
 };
 
 pub(in crate::session) enum Input {
     Action(Action),
+    Rules {
+        rev: u64,
+        rules: RoomRules,
+    },
+    RetryRules,
     Scenario {
         save: bool,
         value: String,
@@ -38,10 +45,12 @@ pub(in crate::session) enum Input {
     Limited(bool),
 }
 pub(in crate::session) struct Config {
-    pub inputs: Receiver<Input>,
+    pub inputs: Receiver<(u64, Input)>,
     pub interactive: bool,
     pub name: String,
-    pub stack: Option<Arc<augustus_eu4::content::ContentStack>>,
+    pub game: PathBuf,
+    pub profile: Option<PathBuf>,
+    pub cache: PathBuf,
     pub endpoint: ConnectEndpoint,
     pub tls_ca: Option<std::path::PathBuf>,
     pub host: bool,
@@ -52,7 +61,7 @@ pub(in crate::session) struct Config {
     pub seats: Vec<String>,
     pub spectator: bool,
     pub save: String,
-    pub mods: Vec<String>,
+    pub rules: RoomRules,
     pub bookmark: String,
     pub manual: bool,
 }
@@ -71,6 +80,31 @@ impl Notices {
         self.events.push(
             json!({"code":code,"message":crate::error_text::room_error(code),"terminal":true}),
         )
+    }
+    fn rule_error(&mut self, reason: &str, terminal: bool) {
+        let reason = reason.trim_start_matches("rules: ");
+        let reason = match reason.split_whitespace().next() {
+            Some("layer_order_mismatch") => {
+                "DLC or mod order differs. Check the room rules and retry."
+            }
+            Some("scripts_disabled" | "scripts_mismatch") => {
+                "Scripts are disabled or do not match the room."
+            }
+            Some("rules_not_admitted") => "The dedicated server has not enabled that DLC.",
+            Some("save_rules_locked") => "Rules are locked to this save.",
+            Some("incompatible_save") => {
+                "This save requires different rules or a different version."
+            }
+            Some("content_mismatch") => {
+                "Local content differs. Check the installed DLC and mods, then retry."
+            }
+            Some("invalid_scenario") => {
+                "The server could not load this scenario. Check the server rules and save."
+            }
+            _ => reason,
+        };
+        self.events
+            .push(json!({"code":"rules", "message": reason, "terminal":terminal}));
     }
     fn phase(&mut self, phase: &str) {
         self.events.push(json!({"phase":phase}))
@@ -111,11 +145,10 @@ impl Drop for Server {
 }
 pub(super) struct Client {
     endpoint: ConnectEndpoint,
-    tls_ca: Option<std::path::PathBuf>,
     remote: ShadowClient,
     scenario_rev: Option<u64>,
     awaiting_room: bool,
-    content: augustus_core::lockstep::StateFingerprint,
+    blocked: Option<u64>,
     resume: Option<(wire::Token, u64)>,
     progress: (usize, usize),
 }
@@ -372,7 +405,14 @@ impl Runtime {
                         {
                             "invalid_nickname" => "net.nickname",
                             "room_full" => "net.full",
-                            "save" => "net.save",
+                            "save" | "incompatible_save" => "net.save",
+                            "version_mismatch" => {
+                                return n.rule_error(
+                                    "Version mismatch. Update the game before joining.",
+                                    true,
+                                );
+                            }
+                            "rules:" => return n.rule_error(&e.to_string(), true),
                             "invalid_country" => "net.country",
                             "invalid_password" => "net.password",
                             "content_mismatch" | "launch_mismatch" => "net.content",
@@ -434,6 +474,7 @@ impl Worker<'_> {
             .collect();
 
         let value = json!({
+            "rules": lobby.scenario.rules().ok(), "admitted_dlcs": state.admitted_dlcs,
             "operator": state.operator, "host_kind": state.host_kind,
             "limited_ledger": state.limited_ledger, "ai": lobby.scenario.ai, "lost": lost,
             "launchable": lobby.roster_for(state.host_kind).is_ok(),
@@ -473,20 +514,55 @@ impl Worker<'_> {
 
     fn connect(
         &self,
-        endpoint: &ConnectEndpoint,
-        tls_ca: Option<&Path>,
-        opening: &OpeningWorld,
+        config: &Config,
+        opening: &mut OpeningWorld,
+        resume: Option<(wire::Token, u64)>,
     ) -> NetResult<ShadowClient> {
-        let stream = endpoint.connect(tls_ca)?;
-        Ok(ShadowClient::new(
-            opening.state().clone(),
-            V4Link::with_wake(stream, false, self.wake.clone())?,
-        )?)
+        let stream = config.endpoint.connect(config.tls_ca.as_deref())?;
+        let link = V4Link::with_wake(stream, false, self.wake.clone())?;
+        let role = if config.spectator {
+            Role::Observer
+        } else {
+            Role::Human
+        };
+        let access = match resume {
+            Some((token, _)) => RulesAccess::Resume(token),
+            None => RulesAccess::Join {
+                password: config.password.clone(),
+                role,
+            },
+        };
+        let manifest = ShadowClient::fetch_rules(&link, access, || {
+            if self.stop.load(Ordering::Acquire) {
+                return Err("closed".into());
+            }
+            Ok(())
+        })?;
+        let rules = manifest.rules.clone();
+        let local =
+            prepare(config, &rules, opening.start_date()).map_err(|e| format!("rules: {e}"))?;
+        let mut remote = ShadowClient::with_rules(local.state().clone(), link, manifest, &rules)?;
+        if let Some((token, seq)) = resume {
+            remote.resume(token, seq)?;
+        } else {
+            remote.hello(Hello {
+                versions: Versions::default(),
+                nickname: config.nick.clone(),
+                role,
+                password: config.password.clone(),
+                admin_password: (!config.admin_password.is_empty())
+                    .then(|| config.admin_password.clone()),
+                content: content_fingerprint(local.state())?,
+            })?;
+        }
+        *opening = local;
+        Ok(remote)
     }
     fn run(&self, mut config: Config, mut world: OpeningWorld) -> NetResult<()> {
-        super::super::network::prepare(&mut config, &mut world)?;
         let driver = if config.host {
             let save = if config.save.is_empty() {
+                world = prepare(&config, &config.rules, world.start_date())
+                    .map_err(|e| format!("rules: {e}"))?;
                 let catalog = world.bookmark_catalog();
                 let selected = if config.manual {
                     None
@@ -501,7 +577,13 @@ impl Worker<'_> {
                     .unwrap_or_default();
                 None
             } else {
-                Some(super::super::network::restore(&mut config, &mut world).map_err(|_| "save")?)
+                let (next, header, save) = restore(&config, &config.save)
+                    .map_err(|e| format!("rules: incompatible_save: {e}"))?;
+                world = next;
+                config.rules = header.rules()?;
+                config.bookmark = header.opening_bookmark;
+                config.manual = header.manual_opening_date;
+                Some(save)
             };
             let server = Server::new(&config, &world, save)?;
             if let Some((code, uri)) = server.relay_info() {
@@ -518,29 +600,14 @@ impl Worker<'_> {
             );
             RuntimeDriver::NetHost(Box::new(server))
         } else {
-            let remote = self.connect(&config.endpoint, config.tls_ca.as_deref(), &world)?;
-            let content = content_fingerprint(world.state())?;
-            remote.hello(Hello {
-                versions: Versions::default(),
-                nickname: config.nick.clone(),
-                role: if config.spectator {
-                    Role::Observer
-                } else {
-                    Role::Human
-                },
-                password: config.password.clone(),
-                admin_password: (!config.admin_password.is_empty())
-                    .then(|| config.admin_password.clone()),
-                content: content.clone(),
-            })?;
+            let remote = self.connect(&config, &mut world, None)?;
             let client = Client {
                 endpoint: config.endpoint.clone(),
-                tls_ca: config.tls_ca.clone(),
                 remote,
                 resume: None,
                 scenario_rev: None,
                 awaiting_room: false,
-                content,
+                blocked: None,
                 progress: Default::default(),
             };
             if let Some((code, uri)) = client.relay_info() {
@@ -690,11 +757,15 @@ impl Worker<'_> {
         }
         h.room.poll()?;
         if !h.room.started() {
-            while let Ok(input) = config.inputs.try_recv() {
+            while let Ok((rev, input)) = config.inputs.try_recv() {
+                if rev != h.room.lobby.state.scenario.scenario_rev || h.room.started() {
+                    self.publish(|n| n.notice("net.conflict"));
+                    continue;
+                }
                 if let Err(e) = h.input(input, config, opening, self) {
                     eprintln!("Lobby action: {e}");
                     self.publish(|n| {
-                        n.notice("net.conflict");
+                        n.rule_error(&e.to_string(), false);
                         n.phase("Lobby")
                     });
                 }
@@ -733,7 +804,9 @@ impl Worker<'_> {
                         h.generation = generation;
                         h.sequence = sequence;
                     }
-                    Message::LobbyState(r) => self.room(&r, HOST, None),
+                    Message::LobbyState(r) if r.lobby.rev == h.room.lobby.state.rev => {
+                        self.room(&r, HOST, None)
+                    }
                     Message::ChatLine(l) => self.chat(chat, &l),
                     Message::CommandReceipt(r) => pending.receive(r),
                     _ => {}
@@ -786,12 +859,16 @@ impl Worker<'_> {
                 eprintln!("Connection: {e}");
                 pending.cancel();
                 pending.flush(self);
-                c.reconnect(self, opening)?;
+                c.reconnect(self, config, opening)?;
                 return Ok(None);
             }
             Err(e) => return Err(e.into()),
         };
         if let Some(r) = poll.rejected.first() {
+            if c.remote.peer.is_none() && r.code == "stale_scenario" && !playing {
+                c.remote = self.connect(config, opening, None)?;
+                return Ok(None);
+            }
             if c.remote.peer.is_none() {
                 return Err(r.code.clone().into());
             }
@@ -803,7 +880,14 @@ impl Worker<'_> {
                     self.publish(|n| n.phase("Lobby"));
                 }
 
-                self.publish(|n| n.notice("net.conflict"));
+                self.publish(|n| match r.code.as_str() {
+                    "layer_order_mismatch"
+                    | "scripts_mismatch"
+                    | "invalid_scenario"
+                    | "rules_not_admitted"
+                    | "save_rules_locked" => n.rule_error(&r.code, false),
+                    _ => n.notice("net.conflict"),
+                });
             }
         }
         for line in poll.chat {
@@ -836,7 +920,7 @@ impl Worker<'_> {
             }
             pending.cancel();
             pending.flush(self);
-            c.reconnect(self, opening)?;
+            c.reconnect(self, config, opening)?;
             return Ok(None);
         }
         if poll.room_changed || !poll.rejected.is_empty() {
@@ -847,8 +931,22 @@ impl Worker<'_> {
             // Mutations consume a lobby revision. Wait for the next state
             // before sending another action based on that revision.
             while !c.awaiting_room
-                && let Ok(input) = config.inputs.try_recv()
+                && let Ok((rev, input)) = config.inputs.try_recv()
             {
+                if c.remote
+                    .state
+                    .as_ref()
+                    .is_none_or(|s| s.lobby.scenario.scenario_rev != rev)
+                {
+                    self.publish(|n| n.notice("net.conflict"));
+                    continue;
+                }
+                if matches!(input, Input::RetryRules) {
+                    c.blocked = None;
+                    c.scenario_rev = Some(0);
+                    c.lobby(config, opening, self)?;
+                    continue;
+                }
                 c.awaiting_room = matches!(
                     input,
                     Input::Limited(_)
@@ -921,7 +1019,7 @@ fn living(world: &OpeningWorld) -> Vec<String> {
     world
         .state()
         .country_tags()
-        .filter(|t| world.state().owned_land_provinces(t).next().is_some())
+        .filter(|t| world.state().is_playable_country(t))
         .cloned()
         .collect()
 }
@@ -942,19 +1040,21 @@ fn endpoint_label(endpoint: &ConnectEndpoint) -> String {
 
 fn scenario(
     config: &Config,
+    rules: &RoomRules,
+    bookmark: &str,
     world: &OpeningWorld,
     save: Option<&SaveEnvelope>,
 ) -> NetResult<Scenario> {
-    Ok(Scenario {
+    let mut scenario = Scenario {
         source: if save.is_some() {
             Source::CleanSave
         } else {
             Source::History
         },
         date: world.start_date(),
-        bookmark: (!config.bookmark.is_empty()).then(|| config.bookmark.clone()),
+        bookmark: (!bookmark.is_empty()).then(|| bookmark.to_owned()),
         ai: true,
-        content_hint: config.mods.join(", "),
+        content_hint: String::new(),
         scenario_rev: 1,
         content: content_fingerprint(world.state())?,
         countries: if config.interactive {
@@ -962,7 +1062,9 @@ fn scenario(
         } else {
             config.seats.clone()
         },
-    })
+    };
+    scenario.set_rules(rules)?;
+    Ok(scenario)
 }
 impl Server {
     fn new(config: &Config, world: &OpeningWorld, save: Option<SaveEnvelope>) -> NetResult<Self> {
@@ -977,7 +1079,13 @@ impl Server {
             return Err("invalid_country".into());
         }
 
-        let scenario = scenario(config, world, save.as_ref())?;
+        let scenario = scenario(
+            config,
+            &config.rules,
+            &config.bookmark,
+            world,
+            save.as_ref(),
+        )?;
         let mut lobby = Lobby::new(
             scenario,
             Capacity::default(),
@@ -1035,6 +1143,7 @@ impl Server {
         let l = &self.room.lobby;
         RoomState {
             lobby: l.state.clone(),
+            admitted_dlcs: vec![],
             host_kind: HostKind::Listen,
             operator: l.operator,
             limited_ledger: l.limited_ledger,
@@ -1051,6 +1160,18 @@ impl Server {
         io: &Worker,
     ) -> NetResult<()> {
         let m = match input {
+            Input::RetryRules => return Err("forbidden".into()),
+            Input::Rules { rev, rules } => {
+                let mut r = self.room.lobby.state.scenario.clone();
+                if r.source == Source::CleanSave {
+                    return Err("save_rules_locked".into());
+                }
+                if rev != r.scenario_rev {
+                    return Err("stale_scenario".into());
+                }
+                r.set_rules(&rules)?;
+                return self.install(config, world, r, io);
+            }
             Input::Action(action) => Message::LobbyAction {
                 rev: self.room.lobby.state.rev,
                 action,
@@ -1083,22 +1204,28 @@ impl Server {
         r: Scenario,
         io: &Worker,
     ) -> NetResult<()> {
-        let mut next = world.clone();
-        let save = if r.source == Source::CleanSave {
-            config.save = r.bookmark.unwrap_or_default();
-            Some(super::super::network::restore(config, &mut next)?)
+        let (next, rules, manual, bookmark, save) = if r.source == Source::CleanSave {
+            let (next, header, save) =
+                restore(config, r.bookmark.as_deref().ok_or("incompatible_save")?)?;
+            (
+                next,
+                header.rules()?,
+                header.manual_opening_date,
+                header.opening_bookmark,
+                Some(save),
+            )
         } else {
-            next = OpeningWorld::from_geography(
-                config.stack.as_ref().ok_or("content")?,
-                world.shared_geography(),
-                &r.date.to_string(),
-            )?;
-            config.bookmark = r.bookmark.unwrap_or_default();
-            config.manual = config.bookmark.is_empty();
-            None
+            let rules = r.rules()?;
+            let next = prepare(config, &rules, r.date)?;
+            let bookmark = r.bookmark.unwrap_or_default();
+            (next, rules, bookmark.is_empty(), bookmark, None)
         };
-        let scenario = scenario(config, &next, save.as_ref())?;
+        let mut scenario = scenario(config, &rules, &bookmark, &next, save.as_ref())?;
+        scenario.scenario_rev = r.scenario_rev;
         self.room.install_scenario(scenario, next.state(), save)?;
+        config.rules = rules;
+        config.manual = manual;
+        config.bookmark = bookmark;
         *world = next;
         self.shadow = world.state().clone();
         io.room(&self.state(), HOST, Some(world.clone()));
@@ -1138,33 +1265,48 @@ impl Client {
         let scenario = &r.lobby.scenario;
         let m = &r.lobby.members[&id];
         let changed = self.scenario_rev != Some(scenario.scenario_rev);
-        let reload = changed && world.start_date() != scenario.date;
-        if changed {
-            if reload {
-                *world = OpeningWorld::from_geography(
-                    config.stack.as_ref().ok_or("content")?,
-                    world.shared_geography(),
-                    &scenario.date.to_string(),
-                )?;
-            }
-            self.scenario_rev = Some(scenario.scenario_rev);
+        if self.blocked == Some(scenario.scenario_rev) {
+            io.room(r, id, None);
+            return Ok(());
         }
+        if changed && c.shadow().is_none() {
+            let local = if self.scenario_rev.is_none()
+                && c.negotiated_revision == Some(scenario.scenario_rev)
+                && world.start_date() == scenario.date
+                && self.blocked.is_none()
+                && !m.loaded
+            {
+                Ok(world.clone())
+            } else {
+                prepare(config, &scenario.rules()?, scenario.date)
+            };
+            let result = local.and_then(|next| {
+                if !scenario
+                    .content
+                    .diff_domains(&content_fingerprint(next.state())?)
+                    .is_empty()
+                {
+                    return Err("content_mismatch".into());
+                }
+                Ok(next)
+            });
+            match result {
+                Ok(next) => *world = next,
+                Err(e) if config.interactive && self.scenario_rev.is_some() => {
+                    self.blocked = Some(scenario.scenario_rev);
+                    io.room(r, id, None);
+                    io.publish(|n| n.rule_error(&e.to_string(), false));
+                    return Ok(());
+                }
+                Err(e) => return Err(format!("rules: {e}").into()),
+            }
+        }
+        self.blocked = None;
+        self.scenario_rev = Some(scenario.scenario_rev);
         io.room(r, id, changed.then(|| world.clone()));
         if c.shadow().is_none() {
-            if !m.loaded && !reload && !scenario.content.diff_domains(&self.content).is_empty() {
-                return Err("content_mismatch".into());
-            }
             if !m.loaded {
-                if reload {
-                    let content = scenario.content.clone();
-                    c.loaded(world.state().clone())?;
-                    self.content = content;
-                } else {
-                    c.action(Action::Loaded {
-                        scenario_rev: scenario.scenario_rev,
-                        content: self.content.clone(),
-                    })?;
-                }
+                c.loaded(world.state().clone())?;
             } else if !config.interactive && !m.ready {
                 if !config.spectator && m.country.is_none() {
                     c.action(Action::SelectCountry(config.country.clone()))?;
@@ -1178,6 +1320,21 @@ impl Client {
     fn input(&self, input: Input) -> NetResult<()> {
         let c = &self.remote;
         match input {
+            Input::RetryRules => unreachable!(),
+            Input::Rules { rev, rules } => {
+                let mut r = c
+                    .state
+                    .as_ref()
+                    .ok_or("missing_room")?
+                    .lobby
+                    .scenario
+                    .clone();
+                if rev != r.scenario_rev || r.source == Source::CleanSave {
+                    return Ok(());
+                }
+                r.set_rules(&rules)?;
+                c.action(Action::SetScenario(Box::new(r)))?;
+            }
             Input::Action(a) => c.action(a)?,
             Input::Launch => c.send_control(Remote::Start)?,
             Input::Limited(b) => c.send_control(Remote::LimitedLedger(b))?,
@@ -1206,7 +1363,12 @@ impl Client {
         }
         Ok(())
     }
-    fn reconnect(&mut self, io: &Worker, opening: &OpeningWorld) -> NetResult<()> {
+    fn reconnect(
+        &mut self,
+        io: &Worker,
+        config: &Config,
+        opening: &mut OpeningWorld,
+    ) -> NetResult<()> {
         io.publish(|n| n.phase("Reconnecting"));
         if let Some(t) = self.remote.token {
             self.resume = Some((t, self.remote.last_event_seq));
@@ -1217,13 +1379,13 @@ impl Client {
                 return Err("closed".into());
             }
             thread::park_timeout(Duration::from_millis(150));
-            if let Ok(mut client) = io.connect(&self.endpoint, self.tls_ca.as_deref(), opening)
-                && client.resume(token, seq).is_ok()
-            {
-                self.remote = client;
-                io.publish(|n| n.phase("CatchingUp"));
-                return Ok(());
+            match io.connect(config, opening, Some((token, seq))) {
+                Err(e) if e.to_string().starts_with("rules:") => return Err(e),
+                Err(_) => continue,
+                Ok(client) => self.remote = client,
             }
+            io.publish(|n| n.phase("CatchingUp"));
+            return Ok(());
         }
         Err("disconnected".into())
     }
