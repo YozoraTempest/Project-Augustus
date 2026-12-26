@@ -57,6 +57,7 @@ pub(super) fn load(stack: &ContentStack, report: &mut Report) -> BTreeMap<String
             return values;
         }
     };
+    let mut grace_declared = false;
     for (section, keys) in [
         ("NDiplomacy", DIPLOMACY),
         ("NCountry", COUNTRY),
@@ -64,7 +65,14 @@ pub(super) fn load(stack: &ContentStack, report: &mut Report) -> BTreeMap<String
     ] {
         for &key in keys {
             let source = lua.source_path(section, key).to_owned();
-            match lua.money(section, key) {
+            let grace = matches!(
+                key,
+                "LEAVING_GREAT_POWER_YEARS" | "GREAT_POWER_YEARS_TO_DROP"
+            );
+            let result = lua.money(section, key);
+            // Only Ok(None) denotes absence. A type error still has a writer.
+            grace_declared |= grace && !matches!(result, Ok(None));
+            match result {
                 Ok(Some(value)) => {
                     values.insert(
                         key.into(),
@@ -75,11 +83,7 @@ pub(super) fn load(stack: &ContentStack, report: &mut Report) -> BTreeMap<String
                         },
                     );
                 }
-                Ok(None)
-                    if matches!(
-                        key,
-                        "LEAVING_GREAT_POWER_YEARS" | "GREAT_POWER_YEARS_TO_DROP"
-                    ) => {}
+                Ok(None) if grace => {}
                 Ok(None) => report.missing.push(format!("{section}.{key}")),
                 Err(error) => report.diagnostics.push(ScriptDiagnostic::File {
                     path: source,
@@ -90,9 +94,7 @@ pub(super) fn load(stack: &ContentStack, report: &mut Report) -> BTreeMap<String
     }
     // 1.37.5 names the grace period LEAVING_GREAT_POWER_YEARS. Keep the actual
     // name (and both writers if content explicitly declares both).
-    if !values.contains_key("LEAVING_GREAT_POWER_YEARS")
-        && !values.contains_key("GREAT_POWER_YEARS_TO_DROP")
-    {
+    if !grace_declared {
         report
             .missing
             .push("NDiplomacy.LEAVING_GREAT_POWER_YEARS".into());

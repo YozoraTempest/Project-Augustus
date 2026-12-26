@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use super::{
-    BTreeMap, ContentStack, Field, Money, Report, ScriptDiagnostic, UnknownContext, decimal,
+    BTreeMap, ContentStack, Domain, Field, Money, Report, ScriptDiagnostic, UnknownContext, decimal,
 };
-use crate::script::parse_modifier_value;
+use crate::script::{event_modifiers::parse_modifier_key, parse_modifier_value};
 use augustus_core::ModifierKey;
 use std::path::Path;
 
@@ -29,6 +29,10 @@ pub(super) fn modifiers(
                 .and_then(|v| parse_modifier_value(&f.key, v))
                 .map(|(key, _)| key);
             if supported_key.is_none() {
+                if parse_modifier_key(&f.key).is_some() {
+                    diagnostics.push(f.invalid(path.into()));
+                    continue;
+                }
                 diagnostics.push(ScriptDiagnostic::UnknownStatement {
                     context: UnknownContext::EventModifier,
                     path: path.into(),
@@ -53,7 +57,7 @@ pub(super) fn compile(
 ) -> BTreeMap<String, Vec<Modifier>> {
     let blocks = report.blocks(
         stack,
-        "common/static_modifiers",
+        Domain::StaticModifier,
         &[
             "is_great_power",
             "revolution_target",
@@ -78,7 +82,8 @@ pub(super) fn compile(
     blocks
         .into_iter()
         .map(|(key, block)| {
-            let values = modifiers(&block, &report.sources[&key], &mut report.diagnostics);
+            let path = &report.sources[&(Domain::StaticModifier, key.clone())];
+            let values = modifiers(&block, path, &mut report.diagnostics);
             let expected = match key.as_str() {
                 "in_golden_era" | "golden_era" => Some("max_revolutionary_zeal"),
                 "at_peace_revolutionary" => Some("yearly_revolutionary_zeal"),

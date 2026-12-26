@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use super::{
-    BTreeMap, Compiler, Condition, ContentStack, Field, Macros, Money, Operator, Report,
+    BTreeMap, Compiler, Condition, ContentStack, Domain, Field, Macros, Money, Operator, Report,
     ScriptDiagnostic, decimal,
 };
 use crate::{
+    Error,
     content::ordered_files,
     encoding::{Eu4Tape, Utf8OrWindows1252},
     script::parse,
@@ -213,7 +214,7 @@ fn goal(body: Object<'_, '_>) -> Option<WarGoal> {
 }
 
 fn goals(stack: &ContentStack, report: &mut Report, war: &mut WarTerms) {
-    let dir = "common/wargoal_types";
+    let dir = Domain::WarGoal.directory();
     let names: std::collections::BTreeSet<_> = war
         .casus_belli
         .values()
@@ -227,7 +228,7 @@ fn goals(stack: &ContentStack, report: &mut Report, war: &mut WarTerms) {
                 if !names.contains(name.as_str()) {
                     continue;
                 }
-                report.record(&name, file.path.clone());
+                report.record(Domain::WarGoal, &name, file.path.clone());
                 war.goals.remove(&name);
                 if op.is_none_or(|o| o == Operator::Equal)
                     && let Ok(body) = value.read_object()
@@ -245,8 +246,12 @@ fn goals(stack: &ContentStack, report: &mut Report, war: &mut WarTerms) {
             Ok(())
         });
         if let Err(error) = read {
+            let path = match &error {
+                Error::Read { path, .. } | Error::InvalidData { path, .. } => path.clone(),
+                Error::OutOfBounds { .. } => dir.into(),
+            };
             report.diagnostics.push(ScriptDiagnostic::File {
-                path: dir.into(),
+                path,
                 message: error.to_string(),
             });
         }
@@ -260,13 +265,13 @@ fn goals(stack: &ContentStack, report: &mut Report, war: &mut WarTerms) {
 
 pub(super) fn compile(stack: &ContentStack, macros: &Macros, report: &mut Report) -> WarTerms {
     let mut war = WarTerms::default();
-    let blocks = report.blocks(stack, "common/cb_types", &CBS);
+    let blocks = report.blocks(stack, Domain::CasusBelli, &CBS);
     for key in CBS {
         let Some(root) = blocks.get(key) else {
             report.missing.push(key.into());
             continue;
         };
-        let mut c = report.compiler(key, macros);
+        let mut c = report.compiler(Domain::CasusBelli, key, macros);
         if let Some(parsed) = cb(&mut c, root) {
             war.casus_belli.insert(key.into(), parsed);
         } else {
@@ -275,10 +280,10 @@ pub(super) fn compile(stack: &ContentStack, macros: &Macros, report: &mut Report
     }
     goals(stack, report, &mut war);
     if let Some(root) = report
-        .blocks(stack, "common/peace_treaties", &[EXTINGUISH])
+        .blocks(stack, Domain::PeaceTreaty, &[EXTINGUISH])
         .get(EXTINGUISH)
     {
-        let mut c = report.compiler(EXTINGUISH, macros);
+        let mut c = report.compiler(Domain::PeaceTreaty, EXTINGUISH, macros);
         war.extinguish = treaty(&mut c, root);
         if war.extinguish.is_none() {
             c.invalid(root);

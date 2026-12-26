@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use super::{
-    Compiler, Condition, ContentStack, Declarations, Field, Macros, Money, Operator, decimal,
-    static_sources::modifiers,
+    Compiler, Condition, ContentStack, Declarations, Domain, Field, Macros, Money, Operator,
+    decimal, static_sources::modifiers,
 };
 
 #[derive(Debug)]
@@ -53,7 +53,7 @@ fn weights(c: &mut Compiler<'_>, body: &Field) -> ProvinceWeights {
 pub(super) fn compile(stack: &ContentStack, macros: &Macros, result: &mut Declarations) {
     let report = &mut result.report;
     let Some(root) = report
-        .blocks(stack, "common/revolution", &["revolution"])
+        .blocks(stack, Domain::Revolution, &["revolution"])
         .remove("revolution")
     else {
         report.missing.push("revolution".into());
@@ -76,7 +76,7 @@ pub(super) fn compile(stack: &ContentStack, macros: &Macros, result: &mut Declar
             report.missing.push(format!("revolution.{key}"));
             continue;
         };
-        let mut c = report.compiler("revolution", macros);
+        let mut c = report.compiler(Domain::Revolution, "revolution", macros);
         if blocks.next().is_some() || body.op != Operator::Equal || body.non_object {
             c.invalid(body);
             continue;
@@ -104,7 +104,7 @@ mod f02_rules {
     use crate::{
         ScriptDiagnostic,
         content::{ContentLayer, ContentStack, LayerKind, MountSource},
-        script::revolution::{compile, files},
+        script::revolution::{Domain, compile, files},
     };
     use augustus_core::{
         Money,
@@ -234,13 +234,14 @@ mod f02_rules {
             rules.target_province_weights.unwrap().factor,
             Some(Money::from(2))
         );
-        assert!(rules.report.sources["revolution"].starts_with(overlay.path()));
+        let id = (Domain::Revolution, "revolution".into());
+        assert!(rules.report.sources[&id].starts_with(overlay.path()));
         assert!(
             rules
                 .report
                 .overridden
                 .iter()
-                .any(|(key, path)| key == "revolution" && path.starts_with(base.path()))
+                .any(|(key, path)| *key == id && path.starts_with(base.path()))
         );
         assert!(
             rules
