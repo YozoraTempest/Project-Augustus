@@ -496,7 +496,7 @@ pub(super) fn run_day(
                 war = world.direct_war_ai_observed(humans.unwrap(), date, sink.as_deref_mut());
             }
             NavalAi => world.direct_naval_ai(humans.unwrap(), date),
-            CompanyClose => world.reconcile_company_day(),
+            CompanyClose => world.reconcile_company_day(date),
             Visibility => world.refresh_player_visibility(),
         }
     }

@@ -25,6 +25,7 @@ impl TradeLedger {
         next: &World,
         tag: &str,
         sources: &std::collections::BTreeSet<&str>,
+        national: bool,
     ) -> (Money, Money) {
         let nodes = world.trade_income_nodes(tag, sources.iter().copied());
         let mut forecast = self.forecast(world, tag, &nodes);
@@ -41,7 +42,11 @@ impl TradeLedger {
         for id in nodes {
             let i = graph.position[id];
             let old = forecast.nodes[i].unwrap().price;
-            if !sources.contains(id) && !old.dynamic && !efficiency_changed {
+            // A merchant or patrol can participate where its country owns no
+            // province. Include those nodes on the same terms as the commit.
+            let national_input =
+                national && old.participants.binary_search(&forecast.actor).is_ok();
+            if !sources.contains(id) && !old.dynamic && !efficiency_changed && !national_input {
                 continue;
             }
             let price = candidate.price(next, i);

@@ -79,6 +79,7 @@ fn company_rules(
     diagnostics: &mut Vec<crate::ScriptDiagnostic>,
     index: &trade_companies::CompanyIndex,
     enabled: bool,
+    scripts: bool,
 ) -> Result<augustus_core::TradeCompanyRules, Error> {
     use crate::script::{declarations, scaled_define_or};
     use augustus_core::{AutonomyCurve, TradeCompanyRules};
@@ -160,6 +161,9 @@ fn company_rules(
             }
         },
     );
+    if !scripts {
+        return Ok(rules);
+    }
     declarations(stack, "common/on_actions", macros, diagnostics, |c, f| {
         let body = match f.key.as_str() {
             "on_added_to_trade_company" => &mut rules.hooks.added,
@@ -901,6 +905,7 @@ impl OpeningWorld {
             &mut script_diagnostics,
             &companies,
             dlcs.contains("Wealth of Nations") || dlcs.contains("Dharma"),
+            scripts,
         )?;
         let mut state = World::with_garrison_monuments(
             countries.states.into_values(),
@@ -1825,7 +1830,15 @@ mod company_tests {
         let overlay = layers.last_mut().unwrap();
         overlay.kind = LayerKind::Dlc;
         overlay.id = "Dharma".into();
-        let opening = OpeningWorld::load_from_stack(&ContentStack::from_layers(layers)).unwrap();
+        let stack = ContentStack::from_layers(layers);
+        for scripts in [true, false] {
+            run_company_hooks(&stack, scripts);
+        }
+    }
+
+    fn run_company_hooks(stack: &ContentStack, scripts: bool) {
+        let (opening, _) =
+            OpeningWorld::load_requested_with_scripts(stack, None, None, None, scripts).unwrap();
         let date = opening.start_date();
         let mut world = opening.into_world();
         let country = "FRA".to_string();
@@ -1860,10 +1873,13 @@ mod company_tests {
             .unwrap();
         assert_eq!(
             world.country(&country).unwrap().mercantilism_milli,
-            original + 1000
+            original + if scripts { 1000 } else { 0 }
         );
         for id in [1, 3] {
-            assert_eq!(world.province(id).unwrap().development.production, Some(7));
+            assert_eq!(
+                world.province(id).unwrap().development.production,
+                Some(if scripts { 7 } else { 6 })
+            );
         }
         let expected = world
             .quote_trade_company_area(&country, "bay", false, date)

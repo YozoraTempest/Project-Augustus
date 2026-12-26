@@ -52,27 +52,57 @@ impl World {
         recalled
     }
 
-    pub(crate) fn reconcile_company_provinces(&mut self, ids: &[u32]) {
-        if self.companies.members.is_empty() {
-            return;
+    pub(super) fn settle_company_regions(
+        &mut self,
+        regions: BTreeSet<String>,
+        mut owners: BTreeSet<String>,
+        date: GameDate,
+    ) -> Vec<(String, String)> {
+        for region in regions {
+            self.update_company_control(&region, date);
+            if let Some(companies) = self.companies.members.get(&region) {
+                owners.extend(companies.keys().cloned());
+            }
         }
-        let owners = ids
-            .iter()
-            .filter_map(|&id| self.trade_company_region(id))
-            .filter_map(|region| self.companies.members.get(region))
-            .flat_map(|m| m.keys().cloned())
-            .collect();
-        self.recall_excess_merchants(owners);
+        self.recall_excess_merchants(owners)
     }
 
-    /// Time-limited province effects, construction and scripts can also change
-    /// shares outside a company order. Only regions touched by that day need
-    /// review, unless a national modifier changed.
-    pub(crate) fn reconcile_company_day(&mut self) {
+    pub(crate) fn reconcile_company_provinces(&mut self, ids: &[u32], date: GameDate) {
+        if self.companies.members.is_empty() && self.companies.controls.is_empty() {
+            return;
+        }
+        let regions = ids
+            .iter()
+            .filter_map(|&id| self.trade_company_region(id).map(str::to_owned))
+            .collect();
+        self.settle_company_regions(regions, BTreeSet::new(), date);
+    }
+
+    /// Scheduled claims can mature on an otherwise quiet day. Keyed writes
+    /// also recheck the affected regions immediately, resetting interrupted claims.
+    pub(crate) fn reconcile_company_day(&mut self, date: GameDate) {
         if self.companies.members.is_empty() {
             return;
         }
         let delta = self.change_log();
+        if delta.domains.intersects(D::MODIFIERS)
+            && delta.provinces.is_empty()
+            && delta.countries.is_empty()
+        {
+            self.settle_all_company_regions(BTreeSet::new(), date);
+            return;
+        }
+        let mut regions: BTreeSet<String> = self
+            .companies
+            .controls
+            .iter()
+            .filter_map(|(region, control)| {
+                let since = control.challenge.as_ref()?.since;
+                (i64::from(since.days_until(date))
+                    >= i64::from(self.trade_company_rules().leader_swap_days))
+                .then(|| region.clone())
+            })
+            .collect();
         if delta
             .domains
             .intersects(D::MODIFIERS | D::TRADE | D::SCRIPT | D::PROVINCE_ECO)
@@ -87,13 +117,20 @@ impl World {
                 .filter_map(|tag| self.companies.regions_by_country.get(tag))
                 .flatten()
                 .map(String::as_str);
-            let owners = local
-                .chain(national)
-                .filter_map(|region| self.companies.members.get(region))
-                .flat_map(|m| m.keys().cloned())
-                .collect();
-            self.recall_excess_merchants(owners);
+            regions.extend(local.chain(national).map(str::to_owned));
         }
+        self.settle_company_regions(regions, BTreeSet::new(), date);
+    }
+
+    pub(super) fn settle_all_company_regions(&mut self, owners: BTreeSet<String>, date: GameDate) {
+        let regions = self
+            .companies
+            .members
+            .keys()
+            .chain(self.companies.controls.keys())
+            .cloned()
+            .collect();
+        self.settle_company_regions(regions, owners, date);
     }
 
     pub(crate) fn reconcile_company_merchants(&mut self) {

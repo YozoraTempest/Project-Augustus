@@ -69,11 +69,29 @@ fn local_hook(body: &[EffectStmt], country: bool) -> bool {
     })
 }
 
+// The hook preflight limits writes to the province or its operating country.
+// Follow both sides of conditionals so new country effects share the same scope.
+fn can_write_country(body: &[EffectStmt]) -> bool {
+    body.iter().any(|effect| match effect {
+        EffectStmt::Scope(ScopeRef::Owner | ScopeRef::From, _) => true,
+        EffectStmt::Scope(_, nested) => can_write_country(nested),
+        EffectStmt::If {
+            branches,
+            otherwise,
+        } => {
+            branches.iter().any(|(_, nested)| can_write_country(nested))
+                || can_write_country(otherwise)
+        }
+        _ => false,
+    })
+}
+
 impl World {
     pub fn capture_trade_companies(&self) -> TradeCompanyState {
         TradeCompanyState {
             revision: self.companies.revision,
             provinces: self.companies.rows.values().cloned().collect(),
+            controls: self.companies.controls.clone(),
         }
     }
 
@@ -84,6 +102,7 @@ impl World {
     ) -> Result<(), E> {
         let mut restored = Companies {
             revision: state.revision,
+            controls: state.controls,
             ..Default::default()
         };
         for row in state.provinces {
@@ -103,7 +122,12 @@ impl World {
             }
             restored.replace(row.id, Some(row));
         }
-        self.companies = restored.into();
+        let mut next = self.clone();
+        next.companies = restored.into();
+        if !next.valid_company_controls(date) {
+            return Err(E::InvalidState);
+        }
+        self.companies = next.companies;
         self.index_company_regions();
         Ok(())
     }
@@ -208,7 +232,7 @@ impl World {
         next: Option<CompanyProvince>,
         date: GameDate,
         mut sink: Option<&mut EventSink>,
-    ) -> Result<(), E> {
+    ) -> Result<bool, E> {
         let directory = self.company_directory.clone();
         let region = &directory.by_province[&id];
         let add = next.as_ref().is_some_and(|row| row.member);
@@ -241,10 +265,12 @@ impl World {
         } else {
             (&hooks.removed, &hooks.dissolved)
         };
+        let mut national = false;
         for body in std::iter::once(province)
             .chain(boundary.then_some(company))
             .filter(|b| !b.is_empty())
         {
+            national |= can_write_country(body);
             let mut context = ScopeContext::new(ScopeTarget::Province(id));
             context.from = ScopeTarget::Country(tag.into());
             self.companies.settling = true;
@@ -253,7 +279,7 @@ impl World {
             self.companies.settling = false;
             result.map_err(|_| E::Hook)?;
         }
-        Ok(())
+        Ok(national)
     }
 
     /// Revalidate all company regions after a capital move, including regions
@@ -303,13 +329,7 @@ impl World {
             self.reindex_owned_land();
             self.companies.settling = false;
         }
-        owners.extend(
-            self.companies
-                .members
-                .values()
-                .flat_map(|m| m.keys().cloned()),
-        );
-        self.recall_excess_merchants(owners);
+        self.settle_all_company_regions(owners, self.government_eval_date());
     }
 
     pub(in crate::world) fn force_company_exit(
@@ -318,6 +338,6 @@ impl World {
         id: u32,
         date: GameDate,
     ) -> Result<(), E> {
-        self.change_member(id, tag, None, date, None)
+        self.change_member(id, tag, None, date, None).map(|_| ())
     }
 }

@@ -899,14 +899,17 @@ impl World {
         let a = self
             .province_effective_autonomy_milli(id)
             .unwrap_or_default();
-        (Money::ONE + Money::new(i64::from(a), 5) * Money::new(coefficient, 3)).max(Money::ZERO)
+        Money::ONE + Self::autonomy_adjustment(a, coefficient)
+    }
+
+    fn autonomy_adjustment(milli: u32, coefficient: i64) -> Money {
+        (Money::new(i64::from(milli), 5) * Money::new(coefficient, 3)).max(-Money::ONE)
     }
 
     pub(super) fn autonomy_modifier(&self, id: u32, coefficient: i64) -> ModifierBreakdown {
-        let rate = self
+        let mut rate = self
             .province_modifiers(id, &self.provinces[&id], ModifierKey::LocalAutonomyEffect)
             .finish();
-        let mut rate = rate;
         rate.flat_total += self.autonomy_factor(id, coefficient) - Money::ONE;
         rate
     }
@@ -915,27 +918,35 @@ impl World {
         &self,
         id: u32,
         province: &Province,
+        key: ModifierKey,
         modifiers: &mut ModifierAccumulator,
     ) {
+        let coefficient = if key == ModifierKey::LocalManpowerModifier {
+            self.autonomy_curve(id).manpower
+        } else {
+            -1000
+        };
         if let Some(effective) = self
             .province_effective_autonomy_milli(id)
             .filter(|&value| value > 0)
         {
-            let stored = province.local_autonomy_milli;
-            if stored > 0 {
+            let stored = province.local_autonomy_milli.min(effective);
+            let stored_delta = Self::autonomy_adjustment(stored, coefficient);
+            let floor_delta = Self::autonomy_adjustment(effective, coefficient) - stored_delta;
+            if !stored_delta.is_zero() {
                 modifiers.push(ModifierEntry {
                     scope: ModifierScope::Province,
                     source: ModifierSource::LocalAutonomy {
                         permille: stored / 100,
                     },
-                    value: ModifierValue::Flat(-Money::new(i64::from(stored), 5)),
+                    value: ModifierValue::Flat(stored_delta),
                 });
             }
-            if effective > stored {
+            if !floor_delta.is_zero() {
                 modifiers.push(ModifierEntry {
                     scope: ModifierScope::Province,
                     source: ModifierSource::NonCorePenalty,
-                    value: ModifierValue::Flat(-Money::new(i64::from(effective - stored), 5)),
+                    value: ModifierValue::Flat(floor_delta),
                 });
             }
         }

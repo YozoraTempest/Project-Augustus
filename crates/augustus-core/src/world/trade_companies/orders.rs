@@ -98,13 +98,12 @@ impl World {
         let mut next = self.clone();
         let mut events = EventSink::for_commit();
         let mut affected = BTreeSet::new();
-        let mut owners = BTreeSet::from([tag.to_owned()]);
+        let mut national = false;
+        let mut regions = BTreeSet::new();
         for &id in &provinces {
             let region = self.trade_company_region(id).unwrap();
             affected.extend(&rules.regions[region]);
-            if let Some(companies) = self.companies.members.get(region) {
-                owners.extend(companies.keys().cloned());
-            }
+            regions.insert(region.to_owned());
             let penalty_until = if add {
                 self.trade_company_province(id)
                     .and_then(|r| r.penalty_until)
@@ -121,23 +120,21 @@ impl World {
                     reentry_on,
                     penalty_until,
                 });
-            next.change_member(id, tag, row, date, Some(&mut events))?;
+            national |= next.change_member(id, tag, row, date, Some(&mut events))?;
         }
-        if self.countries[tag].mercantilism_milli != next.countries[tag].mercantilism_milli {
+        if national {
             for id in self.owned_land_provinces(tag) {
                 affected.insert(id);
                 if let Some(region) = self.trade_company_region(id) {
                     affected.extend(&rules.regions[region]);
-                    if let Some(companies) = self.companies.members.get(region) {
-                        owners.extend(companies.keys().cloned());
-                    }
+                    regions.insert(region.to_owned());
                 }
             }
         }
-        let recalled = next.recall_excess_merchants(owners);
+        let recalled = next.settle_company_regions(regions, BTreeSet::from([tag.to_owned()]), date);
         for &id in &affected {
             next.change_log.province(
-                D::TRADE | D::PROVINCE_ECO | D::TREASURY,
+                D::TRADE | D::PROVINCE_ECO | D::TREASURY | D::MODIFIERS,
                 id,
                 self.provinces[&id].owner.as_deref(),
             );
@@ -147,7 +144,8 @@ impl World {
             .filter_map(|&id| self.trade_graph().province_node(id))
             .chain(recalled.iter().map(|(_, id)| id.as_str()))
             .collect();
-        let (trade_before, trade_after) = ledger.company_income(self, &next, tag, &sources);
+        let (trade_before, trade_after) =
+            ledger.company_income(self, &next, tag, &sources, national);
         let monthly_balance_delta = next.forecast_with_trade(tag, date, trade_after).balance()
             - self.forecast_with_trade(tag, date, trade_before).balance();
         let quote = TradeCompanyQuote {
@@ -172,6 +170,7 @@ impl World {
             events,
             quote,
             affected: affected.into_iter().collect(),
+            national,
         })
     }
 
@@ -205,7 +204,14 @@ impl World {
             .iter()
             .map(|(t, n)| (t.as_str(), n.as_str()))
             .collect();
-        ledger.local_committed(self, previous, &[], &plan.affected, &orders);
+        ledger.regional_committed(
+            self,
+            previous,
+            &[],
+            &plan.affected,
+            &orders,
+            plan.national.then_some(tag),
+        );
         if let Some(sink) = sink {
             for event in plan.events.into_events() {
                 sink.push(event.date, event.kind);
@@ -220,4 +226,5 @@ struct CompanyPlan {
     events: EventSink,
     quote: TradeCompanyQuote,
     affected: Vec<u32>,
+    national: bool,
 }

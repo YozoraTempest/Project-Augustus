@@ -26,12 +26,21 @@ impl NavalRules {
         local_permille: i64,
     ) -> u32 {
         let full = crate::MAX_AUTONOMY_MILLI;
-        let base = u128::from(development.total().unwrap_or_default())
-            * u128::from(self.sailors_per_development)
-            * u128::from(full.saturating_sub(autonomy_milli));
-        let factor = (1000 + i128::from(local_permille)).max(0) as u128;
-        let capacity = base.saturating_mul(factor) / (u128::from(full) * 1000);
-        u32::try_from(capacity).unwrap_or(u32::MAX)
+        let factor = Money::from(full.saturating_sub(autonomy_milli)) / Money::from(full);
+        self.port_sailors_with_factor(development, factor, local_permille)
+    }
+
+    fn port_sailors_with_factor(
+        &self,
+        development: crate::Development,
+        autonomy_factor: Money,
+        local_permille: i64,
+    ) -> u32 {
+        let base = Money::from(development.total().unwrap_or_default())
+            * Money::from(self.sailors_per_development);
+        let local = (Money::ONE + Money::new(local_permille, 3)).max(Money::ZERO);
+        let capacity = base.saturating_mul(autonomy_factor).saturating_mul(local);
+        u32::try_from(capacity.floor()).unwrap_or(u32::MAX)
     }
 }
 
@@ -74,15 +83,12 @@ impl World {
             .map(|id| {
                 let p = &self.provinces[id];
                 let factor = self.autonomy_factor(*id, self.autonomy_curve(*id).sailors);
-                let autonomy =
-                    u32::try_from((Money::ONE - factor) * Money::from(crate::MAX_AUTONOMY_MILLI))
-                        .unwrap_or_default();
                 let rate = self
                     .province_modifiers(*id, p, crate::ModifierKey::LocalSailorsModifier)
                     .finish()
                     .permille_total;
                 self.naval_rules
-                    .port_sailor_capacity(p.development, autonomy, rate)
+                    .port_sailors_with_factor(p.development, factor, rate)
             })
             .fold(0u32, u32::saturating_add);
         // 国家平值以人为单位，即便没有港口也只加入一次。

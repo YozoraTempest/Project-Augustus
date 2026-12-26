@@ -983,7 +983,7 @@ impl World {
         if outcome.is_ok()
             && let Some(ids) = local
         {
-            self.reconcile_company_provinces(&ids);
+            self.reconcile_company_provinces(&ids, date);
             if let Some(ledger) = ledger {
                 ledger.land_committed(self, previous, &ids);
             }

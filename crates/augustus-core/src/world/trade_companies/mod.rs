@@ -36,6 +36,7 @@ pub(super) struct Directory {
 #[derive(Debug, Clone, Default)]
 pub(super) struct Companies {
     pub revision: u64,
+    pub controls: BTreeMap<String, crate::CompanyControl>,
     pub rows: super::rows::PagedRows<u32, CompanyProvince>,
     pub members: BTreeMap<String, BTreeMap<String, BTreeSet<u32>>>,
     pub settling: bool,

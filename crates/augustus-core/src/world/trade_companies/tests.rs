@@ -458,3 +458,248 @@ fn hooks_are_transactional_and_ai_only_operates_its_own_provinces() {
     assert_eq!(w.country("AAA").unwrap().mercantilism_milli, 0);
     assert_eq!(w.province(2).unwrap().development.production, Some(10));
 }
+
+#[test]
+fn national_hooks_reprice_remote_merchants_in_quote_and_commit() {
+    for mercantilism in [0, 10_000] {
+        let mut r = rules();
+        let mut effects = vec![Effect::AddPrestige(100_000)];
+        if mercantilism != 0 {
+            effects.push(Effect::AddMercantilism(mercantilism));
+        }
+        r.hooks.added = vec![Effect::Scope(ScopeRef::Owner, effects)];
+        let mut w = islands(&[], r);
+        let mut economy = w.economy_rules().clone();
+        economy
+            .prestige_modifiers
+            .insert(ModifierKey::GlobalTradePower, ModifierValue::Permille(1000));
+        w = w.with_economy_rules(economy);
+        assign(&mut w, "z_port");
+        w.transfer_debug_province(8, "BBB", false, day(), None);
+        assert!(
+            !w.owned_land_provinces("AAA")
+                .any(|id| w.trade_graph().province_node(id) == Some("z_port"))
+        );
+        let initial = w.trade_projection();
+        let mut ledger = TradeLedger::default();
+        let expected = w
+            .quote_trade_company("AAA", CompanyTarget::Province(2), true, day(), &mut ledger)
+            .unwrap();
+        assert_eq!(ledger.income(&w, "AAA"), initial.income["AAA"]);
+        let forecast = expected.trade_after;
+        w.execute_in_batch(
+            Command::AddTradeCompanyProvince {
+                country: "AAA".into(),
+                expected,
+            },
+            day(),
+            None,
+            None,
+            Some(&mut ledger),
+        )
+        .unwrap();
+        let actual = w.trade_projection();
+        assert!(actual.nodes["z_port"].powers["AAA"] > initial.nodes["z_port"].powers["AAA"]);
+        assert_eq!(forecast, actual.income["AAA"]);
+        assert_eq!(ledger.income(&w, "AAA"), forecast);
+    }
+}
+
+#[test]
+fn global_modifier_loss_recalls_excess_without_country_keys() {
+    let mut w = islands(&[], rules());
+    join(&mut w, "AAA", 2);
+    assign(&mut w, "home");
+    assign(&mut w, "z_port");
+    let mut economy = w.economy_rules().clone();
+    economy.base_merchants = 0;
+    w = w.with_economy_rules(economy);
+    w.take_change_log();
+    w.change_log.mark(DirtyDomains::MODIFIERS);
+    w.reconcile_company_day(day());
+    assert_eq!(w.merchant_capacity("AAA"), Some(1));
+    assert_eq!(
+        w.country("AAA")
+            .unwrap()
+            .merchants
+            .keys()
+            .collect::<Vec<_>>(),
+        ["home"]
+    );
+}
+
+#[test]
+fn naval_growth_and_land_limits_use_the_selected_company_channels() {
+    let mut r = rules();
+    r.company.sailors = 500;
+    r.company.manpower = -500;
+    r.member_modifiers.insert(
+        ModifierKey::LandForcelimitFlat,
+        ModifierValue::Flat(Money::TEN),
+    );
+    r.member_modifiers.insert(
+        ModifierKey::LocalAutonomyEffect,
+        ModifierValue::Flat(Money::new(1, 1)),
+    );
+    let mut w = islands(&[], r).with_naval_rules(NavalRules {
+        ports: [(2, 9)].into(),
+        sailors_per_development: 10,
+        ..Default::default()
+    });
+    assert_eq!(w.sailors("AAA").1, 44);
+    join(&mut w, "AAA", 2);
+    assert_eq!(w.sailors("AAA").1, 308);
+    assert_eq!(w.local_land_force_limit(2), Some(Money::from(3)));
+    assert_eq!(
+        w.province_modifier_breakdown(2, ModifierKey::LocalManpowerModifier)
+            .unwrap()
+            .flat_total,
+        Money::new(-4, 1)
+    );
+}
+
+#[test]
+fn ai_skips_a_loss_and_accepts_profitable_withdrawal_with_recall() {
+    let mut r = rules();
+    r.hooks.added = vec![Effect::If {
+        branches: vec![(
+            TriggerExpr::ProvinceId(2),
+            vec![Effect::AddBaseProduction(-11)],
+        )],
+        otherwise: vec![],
+    }];
+    r.hooks.removed = vec![Effect::AddBaseProduction(120)];
+    r.penalty_months = 0;
+    let mut w = islands(&[], r);
+    w.provinces.get_mut(&2).unwrap().development.production = Some(12);
+    assert!(
+        w.quote_trade_company_province("AAA", 2, true, day())
+            .unwrap()
+            .monthly_balance_delta
+            < Money::ZERO
+    );
+    assert!(
+        w.quote_trade_company_province("AAA", 4, true, day())
+            .unwrap()
+            .monthly_balance_delta
+            > Money::ZERO
+    );
+    let decide = |w: &mut World| {
+        w.direct_domestic_batch(
+            &["AAA".into()],
+            &[],
+            day(),
+            day(),
+            TradeLedger::default(),
+            None,
+        );
+    };
+    decide(&mut w);
+    assert!(!w.is_in_trade_company(2));
+    assert!(w.is_in_trade_company(4));
+    assign(&mut w, "home");
+    assign(&mut w, "z_port");
+    let exit = w
+        .quote_trade_company_province("AAA", 4, false, day())
+        .unwrap();
+    assert!(exit.monthly_balance_delta > Money::ZERO);
+    assert_eq!(exit.recalled.len(), 1);
+    decide(&mut w);
+    assert!(!w.is_in_trade_company(4));
+    assert_eq!(w.country("AAA").unwrap().merchants.len(), 1);
+}
+
+#[test]
+fn regional_control_requires_continuous_threshold_across_restore_and_challenges() {
+    let mut r = rules();
+    r.ordinary.trade_power = -625;
+    r.cooldown_months = 0;
+    r.penalty_months = 0;
+    let mut w = islands(
+        &[
+            (2, Money::new(5, 1)),
+            (3, Money::from(3)),
+            (4, Money::new(5, 1)),
+            (5, Money::new(3002, 3)),
+        ],
+        r,
+    );
+    join(&mut w, "AAA", 2);
+    join(&mut w, "AAA", 4);
+    // Both are strong, but only the exact 3:2 region starts a control timer.
+    assert_eq!(w.merchant_capacity("AAA"), Some(3));
+    assert!(w.trade_company_control("e").is_none());
+    let mut custom = rules();
+    custom.control_permille = 500;
+    custom.leader_swap_days = 0;
+    custom.ordinary.trade_power = 0;
+    let mut immediate = islands(&[(3, Money::ONE)], custom);
+    join(&mut immediate, "AAA", 2);
+    assert_eq!(immediate.merchant_capacity("AAA"), Some(1));
+    assert_eq!(
+        immediate
+            .trade_company_control("w")
+            .unwrap()
+            .leader
+            .as_deref(),
+        Some("AAA")
+    );
+    let mut sim = Simulation::new(day());
+    sim.advance_days(&mut w, 29, None);
+    let checkpoint = day().checked_add_days(29).unwrap();
+    let saved = w.capture_trade_companies();
+    let control = w.trade_company_control("w").unwrap();
+    assert!(control.leader.is_none());
+    assert_eq!(control.challenge.as_ref().unwrap().since, day());
+    let mut corrupt = saved.clone();
+    corrupt
+        .controls
+        .get_mut("w")
+        .unwrap()
+        .challenge
+        .as_mut()
+        .unwrap()
+        .owner = "BBB".into();
+    assert_eq!(
+        w.restore_trade_companies(corrupt, checkpoint),
+        Err(CompanyError::InvalidState)
+    );
+    assert_eq!(w.capture_trade_companies(), saved);
+    w.restore_trade_companies(TradeCompanyState::default(), checkpoint)
+        .unwrap();
+    w.restore_trade_companies(saved, checkpoint).unwrap();
+    // No dirty keys are required on the effective date.
+    w.take_change_log();
+    sim.advance_days(&mut w, 1, None);
+    let leader = |w: &World, tag: &str| {
+        assert_eq!(
+            w.trade_company_control("w").unwrap().leader.as_deref(),
+            Some(tag)
+        )
+    };
+    leader(&w, "AAA");
+    let change = |w: &mut World, add: bool, date: GameDate| {
+        let country = "BBB".to_string();
+        let expected = w
+            .quote_trade_company_province(&country, 3, add, date)
+            .unwrap();
+        let cmd = if add {
+            Command::AddTradeCompanyProvince { country, expected }
+        } else {
+            Command::RemoveTradeCompanyProvince { country, expected }
+        };
+        w.execute(cmd, date).unwrap();
+    };
+    change(&mut w, true, sim.clock().date());
+    assert_eq!(w.merchant_capacity("BBB"), Some(2));
+    sim.advance_days(&mut w, 15, None);
+    leader(&w, "AAA");
+    change(&mut w, false, sim.clock().date());
+    assert!(w.trade_company_control("w").unwrap().challenge.is_none());
+    change(&mut w, true, sim.clock().date());
+    sim.advance_days(&mut w, 29, None);
+    leader(&w, "AAA");
+    sim.advance_days(&mut w, 1, None);
+    leader(&w, "BBB");
+    assert!(w.trade_company_control("w").unwrap().challenge.is_none());
+}

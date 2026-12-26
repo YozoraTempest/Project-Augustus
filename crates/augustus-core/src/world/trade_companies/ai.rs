@@ -31,18 +31,28 @@ impl World {
                     .unwrap_or_default(),
                 std::cmp::Reverse(id),
             );
-            let candidate = shortlist.entry(add).or_insert(rank);
-            *candidate = (*candidate).max(rank);
+            shortlist
+                .entry(add)
+                .or_insert_with(BTreeSet::new)
+                .insert(rank);
         }
         let expected = shortlist
             .into_iter()
-            .filter_map(|(add, (_, std::cmp::Reverse(id)))| {
-                self.quote_trade_company(tag, CompanyTarget::Province(id), add, date, ledger)
-                    .ok()
-            })
-            .filter(|q| {
-                q.monthly_balance_delta > Money::ZERO
-                    && !q.recalled.iter().any(|(owner, _)| owner == tag)
+            .filter_map(|(add, candidates)| {
+                candidates
+                    .into_iter()
+                    .rev()
+                    .find_map(|(_, std::cmp::Reverse(id))| {
+                        self.quote_trade_company(
+                            tag,
+                            CompanyTarget::Province(id),
+                            add,
+                            date,
+                            ledger,
+                        )
+                        .ok()
+                        .filter(|q| q.monthly_balance_delta > Money::ZERO)
+                    })
             })
             .max_by_key(|q| {
                 (

@@ -955,7 +955,7 @@ impl World {
             key,
             ModifierKey::LocalAutonomyEffect | ModifierKey::LocalManpowerModifier
         ) {
-            self.collect_autonomy_modifiers(id, province, &mut modifiers);
+            self.collect_autonomy_modifiers(id, province, key, &mut modifiers);
         }
         Some(modifiers.finish())
     }

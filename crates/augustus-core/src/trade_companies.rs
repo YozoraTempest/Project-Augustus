@@ -105,6 +105,22 @@ pub struct CompanyProvince {
 pub struct TradeCompanyState {
     pub revision: u64,
     pub provinces: Vec<CompanyProvince>,
+    #[serde(default)]
+    pub controls: BTreeMap<String, CompanyControl>,
+}
+
+/// The incumbent can retain leadership during a continuous challenge. A
+/// missing leader means the region has not yet completed its first election.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompanyControl {
+    pub leader: Option<String>,
+    pub challenge: Option<CompanyChallenge>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompanyChallenge {
+    pub owner: String,
+    pub since: GameDate,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

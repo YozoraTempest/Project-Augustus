@@ -43,7 +43,7 @@ struct Node {
 
 /// 行号均来自同一份按标签排序的国家表。换国家、换内容或换日时整批丢弃。
 pub(super) struct Price {
-    participants: Vec<usize>,
+    pub(super) participants: Vec<usize>,
     pub(super) dynamic: bool,
     pub(super) local: i128,
     pub(super) power: Vec<(usize, i128)>,
@@ -374,6 +374,7 @@ impl TradeLedger {
                         | EffectStmt::AddBaseTax(_)
                         | EffectStmt::AddBaseManpower(_)
                         | EffectStmt::AddLocalAutonomy(_)
+                        | EffectStmt::AddLocalAutonomyNoAuthorityEffect(_)
                 )
             })
         {
@@ -449,6 +450,18 @@ impl TradeLedger {
         region_provinces: &[u32],
         merchants: &[(&str, &str)],
     ) {
+        self.regional_committed(world, previous, nodes, region_provinces, merchants, None);
+    }
+
+    pub(in crate::world) fn regional_committed(
+        &mut self,
+        world: &World,
+        previous: u64,
+        nodes: &[&str],
+        region_provinces: &[u32],
+        merchants: &[(&str, &str)],
+        country: Option<&str>,
+    ) {
         let Some(batch) = self.data.get_mut() else {
             return;
         };
@@ -471,7 +484,7 @@ impl TradeLedger {
         for &(tag, id) in merchants {
             batch.update_merchant(world, tag, id);
         }
-        batch.invalidate(world, None);
+        batch.invalidate(world, country.and_then(|tag| world.countries.offset(tag)));
     }
 
     /// 从已结算的节点读取本国分账。效率、主埠加成和最后一次截断均沿用实际入账规则。
