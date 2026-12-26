@@ -908,6 +908,16 @@ impl OpeningWorld {
             dlcs.contains("Wealth of Nations") || dlcs.contains("Dharma"),
             scripts,
         )?;
+        let trading_policies = if scripts && dlcs.contains("Cradle of Civilization") {
+            Some(crate::script::trading_policies::load_rules(
+                stack,
+                defines,
+                &macros,
+                &mut script_diagnostics,
+            )?)
+        } else {
+            None
+        };
         let mut state = World::with_garrison_monuments(
             countries.states.into_values(),
             provinces,
@@ -1105,6 +1115,9 @@ impl OpeningWorld {
             opening.geography.defines.as_ref(),
         )?;
         trade::seed_opening(&mut opening.state, &landed);
+        if let Some(rules) = trading_policies {
+            opening.state = opening.state.with_trading_policy_rules(rules, opening_date);
+        }
         Ok(opening)
     }
 

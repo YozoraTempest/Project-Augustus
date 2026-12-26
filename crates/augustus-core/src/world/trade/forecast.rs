@@ -208,6 +208,20 @@ impl<'a> TradeForecast<'a> {
         let Some(node) = self.nodes[i] else {
             return self.income();
         };
+        // Arrival may select the default. A recall also removes the old node
+        // factor. Reprice that source only, retaining all unaffected flows.
+        if node.assignment.is_some() != assignment.is_some()
+            && !self.world.trading_policy_rules().policies.is_empty()
+        {
+            let mut candidate = self.world.clone();
+            if candidate
+                .set_merchant(self.tag, id.into(), assignment.cloned())
+                .is_ok()
+            {
+                let batch = Batch::new(&candidate);
+                return self.replace_one(i, batch.price(&candidate, i).weights.clone(), assignment);
+            }
+        }
         let weights = self.candidate_weights(
             id,
             node,
@@ -246,9 +260,9 @@ impl<'a> TradeForecast<'a> {
             }
         }
         for tag in assigned {
-            let bonus = self
-                .world
-                .merchant_bonus_with(|| self.batch.global_power(self.world, tag));
+            let bonus = self.world.merchant_bonus_with(|| {
+                self.batch.global_power(self.world, tag) + self.world.policy_power(tag, id)
+            });
             if bonus > 0 {
                 *powers.entry(tag).or_default() += bonus;
             }

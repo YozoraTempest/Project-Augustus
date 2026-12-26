@@ -404,7 +404,10 @@ pub(super) fn run_day(
                 }
             }
             CompanyExpiry => world.expire_trade_companies(date),
-            CompanySettlement => world.reconcile_company_merchants(),
+            CompanySettlement => {
+                world.reconcile_company_merchants();
+                world.reconcile_trading_policies(date);
+            }
             MonthlyDiplomacy => world.settle_monthly_diplomacy(date, sink.as_deref_mut()),
             BudgetForecast | TributeTerms => {
                 unreachable!("preparation nodes run on a read-only world")
@@ -461,6 +464,7 @@ pub(super) fn run_day(
             Sieges => world.tick_sieges(date, sink.as_deref_mut()),
             Coring => world.complete_corings(date, sink.as_deref_mut()),
             Conversion => {
+                world.reconcile_trading_policies(date);
                 world.advance_conversions(date);
                 world.advance_culture_conversions(date);
             }
@@ -496,7 +500,10 @@ pub(super) fn run_day(
                 war = world.direct_war_ai_observed(humans.unwrap(), date, sink.as_deref_mut());
             }
             NavalAi => world.direct_naval_ai(humans.unwrap(), date),
-            CompanyClose => world.reconcile_company_day(date),
+            CompanyClose => {
+                world.reconcile_company_day(date);
+                world.reconcile_trading_policies(date);
+            }
             Visibility => world.refresh_player_visibility(),
         }
     }

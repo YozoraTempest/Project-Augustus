@@ -1459,6 +1459,7 @@ impl World {
             self.refresh_defender_modifiers(&religion);
         }
         self.refresh_defender_modifiers(target);
+        self.reconcile_trading_policies(date);
         self.invalidate_government_mechanic_scope(tag);
         self.country_religion_changed(tag);
         self.change_log.country(domains, tag);
