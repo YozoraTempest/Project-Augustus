@@ -1181,7 +1181,8 @@ impl World {
                     * religion_percent
                     * culture_percent
                     * ae_factor
-                    / (100_i128.pow(5) * 1000);
+                    * self.spy_ae_factor(offerer, observer)
+                    / (100_i128.pow(5) * 1000 * 100_000_000);
                 if milli > 0 {
                     let total = impacts.entry(observer.to_owned()).or_default();
                     *total =

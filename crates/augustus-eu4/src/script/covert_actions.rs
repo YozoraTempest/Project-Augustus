@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Ordered, read-only declarations. No implication of runtime support or DLC eligibility.
+//! Ordered declarations and the executable subset accepted by the simulation.
 use super::{Field, ScriptDiagnostic, compiler::FieldKind, for_source_file, parse};
 use crate::{content::ContentStack, encoding::Eu4Tape};
 use jomini::text::Operator;
@@ -143,8 +143,84 @@ impl CovertAction {
 #[derive(Debug, Default)]
 pub struct CovertCatalog {
     pub actions: Vec<CovertAction>,
+    pub ideas: augustus_core::espionage::CovertIdeas,
     pub capabilities: CovertCapabilities,
+    pub modifiers: BTreeMap<String, augustus_core::script::ModifierDef>,
     pub diagnostics: Vec<ScriptDiagnostic>,
+}
+
+impl CovertCatalog {
+    /// Install the effective declarations after overlay resolution, replacing the standalone defaults.
+    pub fn install(&self, world: augustus_core::World) -> augustus_core::World {
+        use augustus_core::{MonarchPowerKind as Branch, espionage::CovertCapabilities};
+        let capabilities = self
+            .capabilities
+            .unlocks
+            .iter()
+            .map(|(key, &(branch, level))| {
+                let branch = match branch {
+                    TechnologyBranch::Administrative => Branch::Adm,
+                    TechnologyBranch::Diplomatic => Branch::Dip,
+                };
+                (key.clone(), (branch, level))
+            })
+            .collect();
+        let scripts = self
+            .actions
+            .iter()
+            .filter_map(|action| Some((action.id.clone(), action.executable()?)))
+            .collect();
+        world
+            .with_covert_capabilities(CovertCapabilities(capabilities))
+            .with_covert_scripts(scripts)
+            .with_covert_ideas(self.ideas.clone())
+            .with_covert_modifiers(self.modifiers.clone())
+    }
+}
+
+impl CovertAction {
+    pub fn executable(&self) -> Option<augustus_core::espionage::CovertScript> {
+        use augustus_core::espionage::{CovertClause as Node, CovertScript};
+        fn node(c: &CovertClause) -> Option<Node> {
+            if c.guard.is_some() || c.operator != Operator::Equal || !c.items.is_empty() {
+                return None;
+            }
+            Some(Node {
+                key: c.key.clone(),
+                value: c.value.clone(),
+                children: c.children.iter().map(node).collect::<Option<_>>()?,
+            })
+        }
+        if self.require_acceptance != Some(false)
+            || !matches!(
+                self.id.as_str(),
+                "fabricate_ottoman_invasion_cb"
+                    | "fabricate_tributary_cb"
+                    | "steal_modern_ideas"
+                    | "fabricate_spread_the_true_faith_cb"
+                    | "send_royal_ambassador"
+            )
+        {
+            return None;
+        }
+        let mut out = CovertScript::default();
+        for clause in &self.clauses {
+            let block = match clause.key.as_str() {
+                "is_visible" => &mut out.visible,
+                "is_allowed" => &mut out.allowed,
+                "on_accept" => &mut out.accept,
+                "ai_will_do" => &mut out.ai,
+                "category" | "require_acceptance" | "is_alert" | "alert_index"
+                | "alert_tooltip" | "on_decline" | "ai_acceptance" => continue,
+                _ => return None,
+            };
+            if clause.value.is_some() {
+                return None;
+            }
+            block.extend(node(clause)?.children);
+        }
+        (!out.accept.is_empty()).then_some(out)
+    }
 }
 
 pub fn compile_covert_actions(stack: &ContentStack) -> CovertCatalog {
@@ -166,6 +242,9 @@ pub fn compile_covert_actions(stack: &ContentStack) -> CovertCatalog {
                 }
                 let mut require_acceptance = None;
                 for field in &root.fields {
+                    if field.key == "require_acceptance" {
+                        require_acceptance = None;
+                    }
                     if field.op != Operator::Equal {
                         diagnostics.push(field.invalid(file.virtual_path.clone()));
                         continue;
@@ -193,6 +272,86 @@ pub fn compile_covert_actions(stack: &ContentStack) -> CovertCatalog {
                     require_acceptance,
                     clauses: root.fields.into_iter().map(CovertClause::from).collect(),
                 });
+            }
+        },
+    );
+    for_source_file(
+        stack,
+        "common/static_modifiers",
+        &mut catalog.diagnostics,
+        |file, roots, diagnostics| {
+            for root in roots {
+                if !matches!(
+                    root.key.as_str(),
+                    "merchants_slandered"
+                        | "recruitment_sabotaged"
+                        | "discontent_sowed"
+                        | "reputation_sabotaged"
+                        | "corrupt_officials"
+                ) {
+                    continue;
+                }
+                let mut def = augustus_core::script::ModifierDef {
+                    id: root.key.clone(),
+                    values: BTreeMap::new(),
+                    power_values: Vec::new(),
+                    invalid_keys: Vec::new(),
+                    unsupported_keys: Vec::new(),
+                };
+                for field in &root.fields {
+                    if super::event_modifiers::parse_modifier_key(&field.key).is_none() {
+                        def.unsupported_keys.push(field.key.clone());
+                    } else if field.op == Operator::Equal
+                        && let Some((key, value)) = field.value.as_deref().and_then(|v| {
+                            super::event_modifiers::parse_modifier_value(&field.key, v)
+                        })
+                    {
+                        def.values.insert(key, value);
+                    } else {
+                        diagnostics.push(field.invalid(file.virtual_path.clone()));
+                        def.invalid_keys.push(field.key.clone());
+                    }
+                }
+                catalog.modifiers.insert(root.key, def);
+            }
+        },
+    );
+    for_source_file(
+        stack,
+        "common/ideas",
+        &mut catalog.diagnostics,
+        |file, roots, diagnostics| {
+            for group in roots {
+                catalog.ideas.remove(&group.key);
+                for idea in &group.fields {
+                    let mut effect = augustus_core::espionage::CovertPrivileges::default();
+                    for field in &idea.fields {
+                        match field.key.as_str() {
+                            "can_claim_states" => {
+                                effect.claim_states = field.value.as_deref() == Some("yes")
+                            }
+                            "spy_action_cost_modifier" | "rebel_support_efficiency" => {
+                                let Some(amount) = field.number::<i16>(1000) else {
+                                    diagnostics.push(field.invalid(file.virtual_path.clone()));
+                                    continue;
+                                };
+                                if field.key == "spy_action_cost_modifier" {
+                                    effect.action_cost_permille = amount
+                                } else {
+                                    effect.support_efficiency_permille = amount
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    if effect != Default::default() {
+                        catalog
+                            .ideas
+                            .entry(group.key.clone())
+                            .or_default()
+                            .insert(idea.key.clone(), effect);
+                    }
+                }
             }
         },
     );
@@ -251,11 +410,12 @@ mod tests {
             &stack,
             &[(
                 path,
-                "bad = { category = covert is_alert = maybe alert_index = many alert_tooltip = {}
+                "bad = { category = covert require_acceptance = no require_acceptance = maybe is_alert = maybe alert_index = many alert_tooltip = {}
                 on_decline = no ai_acceptance > {} bogus = yes }",
             )],
         );
         let result = compile_covert_actions(&patched);
+        assert_eq!(result.actions[0].require_acceptance, None);
         let invalid = result
             .diagnostics
             .iter()
@@ -267,6 +427,7 @@ mod tests {
         assert_eq!(
             invalid,
             [
+                "require_acceptance",
                 "is_alert",
                 "alert_index",
                 "alert_tooltip",
@@ -335,6 +496,10 @@ mod tests {
         assert!(catalog.actions.iter().map(|a| a.id.as_str()).eq(ids));
         for action in catalog.actions {
             assert_eq!(action.require_acceptance, Some(false));
+            assert!(
+                action.executable().is_none(),
+                "unresolved parameters cannot be executed"
+            );
             assert_eq!(action.blocks("is_visible").next().unwrap()[0].key, "flag");
             let from = &action.blocks("is_allowed").next().unwrap()[0];
             assert_eq!(from.key, "FROM");
@@ -366,6 +531,32 @@ mod tests {
             if level > 0 {
                 assert!(!caps.unlocked(gate, 30, level - 1));
             }
+        }
+        let executable = actions.replace("amount > 7 [[!ALT] season = rain ]", "is_subject = no");
+        let (_overlay, active) = trade_overlay(
+            &stack,
+            &[
+                (
+                    "common/new_diplomatic_actions/00_diplomatic_actions.txt",
+                    &executable,
+                ),
+                (
+                    "common/static_modifiers/active.txt",
+                    "recruitment_sabotaged = { manpower_recovery_speed = -0.17 }",
+                ),
+            ],
+        );
+        let loaded = compile_covert_actions(&active);
+        assert_eq!(
+            loaded.modifiers["recruitment_sabotaged"].values
+                [&augustus_core::ModifierKey::ManpowerRecoverySpeed],
+            augustus_core::ModifierValue::Permille(-170)
+        );
+        assert_eq!(loaded.actions.len(), 5);
+        for action in &loaded.actions {
+            let runtime = action.executable().unwrap();
+            assert_eq!(runtime.accept.len(), 2);
+            assert_eq!(runtime.allowed[0].children[0].key, "is_subject");
         }
         let (_patch, patched) = trade_overlay(
             &stack,
