@@ -13,6 +13,8 @@ pub mod france;
 pub mod guard;
 pub mod spread;
 pub mod target;
+pub mod treaty;
+pub mod war;
 pub mod zeal;
 
 #[cfg(test)]
