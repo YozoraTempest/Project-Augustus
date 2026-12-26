@@ -980,12 +980,18 @@ fn government_overview_reports_own_state_and_hides_private_candidates() {
     );
     assert_eq!(
         beta.modifiers,
-        vec![(
-            ModifierKey::MaxAbsolutism,
-            augustus_core::ModifierValue::Flat(Money::from(-1))
-        )]
+        vec![
+            (
+                ModifierKey::GoverningCapacity,
+                augustus_core::ModifierValue::Flat(Money::from(50))
+            ),
+            (
+                ModifierKey::MaxAbsolutism,
+                augustus_core::ModifierValue::Flat(Money::from(-1))
+            ),
+        ]
     );
-    assert_eq!(beta.unsupported_modifiers, ["governing_capacity"]);
+    assert!(beta.unsupported_modifiers.is_empty());
     assert!(!beta.available);
     assert_eq!(beta.cost_milli, Some(6_000));
     assert!(!beta.affordable);
