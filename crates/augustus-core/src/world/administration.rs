@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use crate::politics::{CoreGrade, CoreOrder, CoreTransition};
+use crate::politics::{CoreGrade, CoreTransition};
 use crate::{DirtyDomains as D, GameDate, Money, PoliticsError, ProvinceKind, World};
 use serde::{Deserialize, Serialize};
 
@@ -135,6 +135,12 @@ impl World {
             .filter(|a| !a.is_empty())
     }
 
+    pub(in crate::world) fn has_administrative_areas(&self) -> bool {
+        self.script_regions.iter().any(|(name, (kind, members))| {
+            *kind == crate::script::GeoKind::Area && !name.is_empty() && !members.is_empty()
+        })
+    }
+
     pub fn owned_state_provinces<'a>(&'a self, tag: &'a str) -> impl Iterator<Item = u32> + 'a {
         self.owned_land_provinces(tag)
             .filter(move |&id| self.land_status(tag, id) == LandStatus::State)
@@ -161,11 +167,13 @@ impl World {
                 if p.core_grade(tag) == Some(CoreGrade::LegacyUnclassified) {
                     p.set_core_grade(tag, Some(target));
                 }
-                if let Some(project) = &mut p.coring {
-                    project.transition.get_or_insert(CoreTransition {
-                        order: CoreOrder::LegacyPaid,
-                        to: target,
-                    });
+                // World::new 先于地图和存档州键恢复，此时索引只能标记未分级的旧工程。
+                if let Some(project) = &mut p.coring
+                    && project
+                        .transition
+                        .is_none_or(|t| t == CoreTransition::legacy(CoreGrade::LegacyUnclassified))
+                {
+                    project.transition = Some(CoreTransition::legacy(target));
                 }
             }
         }

@@ -290,11 +290,17 @@ impl World {
         self.owned_land.clear();
         self.extra_territory = Default::default();
         self.non_core_development.clear();
+        let mut legacy_orders = Vec::new();
         for &id in &self.active_provinces {
             if !self.provinces[&id].core_keys_match() {
                 self.provinces.get_mut(&id).unwrap().import_core_keys();
             }
             let province = &self.provinces[&id];
+            if let Some(project) = &province.coring
+                && project.transition.is_none()
+            {
+                legacy_orders.push((id, project.country.clone()));
+            }
             if province.controller != province.owner
                 && let Some(tag) = &province.controller
             {
@@ -327,6 +333,12 @@ impl World {
         }
         self.prune_landless_tributaries();
         self.apply_land_changes(changes);
+        for (id, country) in legacy_orders {
+            let target = self.owner_core_target(&country, id);
+            if let Some(order) = &mut self.provinces.get_mut(&id).unwrap().coring {
+                order.transition = Some(CoreTransition::legacy(target));
+            }
+        }
         self.prune_celestial();
     }
 
@@ -419,8 +431,8 @@ impl World {
             return Err(PoliticsError::AlreadyCore);
         }
         let to = self.owner_core_target(tag, id);
-        // 无行政地图的旧规则场景仍可付原价造未分级核；局部缺图不能据此打折。
-        if to == CoreGrade::LegacyUnclassified && !self.script_geography.is_empty() {
+        // 旧场景可以只有地形而没有地区。仅整张地图缺少地区时沿用原价造未分级核。
+        if to == CoreGrade::LegacyUnclassified && self.has_administrative_areas() {
             return Err(PoliticsError::UnknownArea);
         }
         if order == CoreOrder::Upgrade
@@ -546,20 +558,26 @@ impl World {
             .active_provinces
             .iter()
             .copied()
-            .filter(|id| {
-                let province = &self.provinces[id];
-                province.coring.as_ref().is_some_and(|project| {
-                    project.task.is_complete(date)
-                        && province.controller.as_deref() == Some(&project.country)
-                        && !self.coring_blocked_by_war(&project.country, province)
+            .filter_map(|id| {
+                let province = &self.provinces[&id];
+                let project = province.coring.as_ref()?;
+                (project.task.is_complete(date)
+                    && province.controller.as_deref() == Some(&project.country)
+                    && !self.coring_blocked_by_war(&project.country, province))
+                .then(|| {
+                    // 仅下发造核字段的旧同步增量不会触发领土索引重建。
+                    let target = project.transition.map_or_else(
+                        || self.owner_core_target(&project.country, id),
+                        |transition| transition.to,
+                    );
+                    (id, target)
                 })
             })
             .collect();
         let mut completed_countries = std::collections::BTreeSet::new();
-        for id in completed {
+        for (id, target) in completed {
             let province = self.provinces.get_mut(&id).expect("known province");
             let project = province.coring.take().expect("completed project");
-            let target = project.transition.expect("restored core target").to;
             if !province.cores.contains(&project.country) {
                 completed_countries.insert(project.country.clone());
                 let development = province

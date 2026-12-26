@@ -700,11 +700,8 @@ impl Compiler<'_> {
                     "is_territorial_core" => T::IsTerritorialCore,
                     _ => T::IsCore,
                 };
-                if matches!(v, Some("yes" | "no")) {
-                    boolean(predicate(augustus_core::script::ScopeRef::Owner))?
-                } else {
-                    predicate(scope(v?)?)
-                }
+                boolean(predicate(augustus_core::script::ScopeRef::Owner))
+                    .or_else(|| scope(v?).map(predicate))?
             }
             "highest_value_trade_node" => boolean(T::HighestValueTradeNode)?,
             "any_active_trade_node"
@@ -927,8 +924,12 @@ mod tests {
     #[test]
     fn is_state_and_core_predicates_keep_owner_and_explicit_scope_distinct() {
         let tape = jomini::TextTape::from_slice(
-            br#"trigger = { is_state = no is_state_core = yes is_territorial_core = BBB is_core = ROOT }"#,
-        ).unwrap();
+            br#"trigger = {
+                is_state = no is_state_core = yes is_territorial_core = BBB is_core = ROOT
+                is_state_core = false is_territorial_core = true is_core = false
+            }"#,
+        )
+        .unwrap();
         let fields = Field::read(tape.eu4_reader(), 0).unwrap();
         let mut diagnostics = Vec::new();
         let mut compiler = Compiler {
@@ -946,6 +947,9 @@ mod tests {
                 T::IsStateCore(ScopeRef::Owner),
                 T::IsTerritorialCore(ScopeRef::CountryTag("BBB".into())),
                 T::IsCore(ScopeRef::Root),
+                T::Not(Box::new(T::IsStateCore(ScopeRef::Owner))),
+                T::IsTerritorialCore(ScopeRef::Owner),
+                T::Not(Box::new(T::IsCore(ScopeRef::Owner))),
             ])
         );
         assert!(diagnostics.is_empty());

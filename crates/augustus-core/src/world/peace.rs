@@ -1306,6 +1306,7 @@ impl World {
                     .get_mut(&id)
                     .unwrap()
                     .set_core_grade(tag, Some(crate::politics::CoreGrade::LegacyUnclassified));
+                self.change_log.province(D::SCRIPT, id, Some(tag));
             }
             self.transfer_province(id, tag, date);
             self.cancel_uncontrolled_recruitment(id, tag, date);

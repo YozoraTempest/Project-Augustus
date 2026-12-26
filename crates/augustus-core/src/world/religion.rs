@@ -200,8 +200,11 @@ impl super::World {
         let task = TimedTask::append(date, None, days).ok_or(E::Date)?;
         // Deterministic linear maintenance approximation, prepaid at the quoted
         // rate. Paused days do not cost anything, and unused days are refundable.
+        let autonomy = self
+            .province_effective_autonomy_milli(id)
+            .ok_or(E::Ownership)?;
         let monthly = Money::new(dev.min(30) as i64 * 5, 2)
-            * (Money::ONE + Money::new(i64::from(province.local_autonomy_milli) * 75, 5))
+            * (Money::ONE + Money::new(i64::from(autonomy) * 75, 5))
             * (Money::ONE + Money::new(i64::from(faith.maintenance_permille), 3)).max(Money::ZERO);
         let paid = (monthly * Money::from(days) / Money::from(30)).trunc_with_scale(3);
         let country = &self.countries[tag];

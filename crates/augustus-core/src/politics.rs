@@ -107,6 +107,13 @@ pub struct CoreTransition {
 }
 
 impl CoreTransition {
+    pub(crate) fn legacy(to: CoreGrade) -> Self {
+        Self {
+            order: CoreOrder::LegacyPaid,
+            to,
+        }
+    }
+
     pub fn from_grade(self) -> Option<CoreGrade> {
         (self.order == CoreOrder::Upgrade).then_some(CoreGrade::Territorial)
     }

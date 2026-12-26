@@ -1072,8 +1072,10 @@ impl<'a> Evaluator<'a> {
                 LandStatus::Territory => false,
                 _ => return None,
             },
-            IsStateCore(r) => w.core_grade(other(r)?, id?) == Some(CoreGrade::Full),
-            IsTerritorialCore(r) => w.core_grade(other(r)?, id?) == Some(CoreGrade::Territorial),
+            IsStateCore(r) => province()?.core_grade(other(r)?) == Some(CoreGrade::Full),
+            IsTerritorialCore(r) => {
+                province()?.core_grade(other(r)?) == Some(CoreGrade::Territorial)
+            }
             IsIsland => w.is_island(id?),
             HighestValueTradeNode | StrongestInHighestNode => {
                 let local = std::sync::OnceLock::new();

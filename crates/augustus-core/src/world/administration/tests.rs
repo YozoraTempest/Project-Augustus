@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use super::*;
+use crate::politics::CoreOrder;
 use crate::script::{
     Evaluator, ProvinceGeography, ScopeContext, ScopeRef, ScopeTarget, ScriptCatalog, TriBool,
     TriggerExpr as T,
@@ -122,6 +123,12 @@ fn state_scripts_distinguish_uncored_state_land_from_territorial_and_foreign_cor
         assert_eq!(eval(2, T::IsState), TriBool::True);
         assert_eq!(eval(3, T::IsState), TriBool::False);
         assert_eq!(eval(6, T::IsState), TriBool::Unknown);
+        for predicate in [T::IsStateCore, T::IsTerritorialCore] {
+            let check = predicate(ScopeRef::CountryTag("AAA".into()));
+            assert_eq!(eval(2, check.clone()), TriBool::False);
+            assert_eq!(eval(999, check.clone()), TriBool::Unknown);
+            assert_eq!(eval(999, T::Not(Box::new(check))), TriBool::Unknown);
+        }
         for (id, full, half, any) in [
             (1, true, false, true),
             (2, false, false, false),
@@ -144,6 +151,216 @@ fn state_scripts_distinguish_uncored_state_land_from_territorial_and_foreign_cor
         assert!(!all_except(2));
         assert!(all_except(3));
     }
+}
+
+#[test]
+fn maps_without_areas_keep_full_price_and_core_membership_without_creating_states() {
+    let mut country = Country::new("AAA");
+    country.monarch_power.adm = 100;
+    let mut land = map(false, 100).province(2).unwrap().clone();
+    land.set_core_grade("BBB", Some(Full));
+    land.cores.clear();
+    land.set_core_grade("BBB", Some(Territorial));
+    let mut w = World::new([country], [(2, land)].into(), [2], [], military_rules(), [])
+        .unwrap()
+        .with_script_geography(
+            [(
+                2,
+                ProvinceGeography {
+                    terrain: Some("grass".into()),
+                    ..Default::default()
+                },
+            )]
+            .into(),
+        )
+        .with_politics_rules(PoliticsRules {
+            core_months: 1,
+            ..Default::default()
+        })
+        .with_opening_states();
+    assert_eq!(w.core_grade("BBB", 2), Some(Territorial));
+    assert!(w.province(2).unwrap().cores.contains("BBB"));
+    assert_eq!(w.quote_coring("AAA", 2, day(1)).unwrap().paid_adm, 100);
+    w.execute(
+        Command::StartCoring {
+            country: "AAA".into(),
+            province: 2,
+        },
+        day(1),
+    )
+    .unwrap();
+    assert_eq!(w.country("AAA").unwrap().monarch_power.adm, 0);
+    Simulation::new(day(1)).advance_days(&mut w, 31, None);
+    assert_eq!(w.core_grade("AAA", 2), Some(LegacyUnclassified));
+    assert_eq!(w.land_status("AAA", 2), LandStatus::UnknownGeography);
+    assert!(w.owned_state_provinces("AAA").next().is_none());
+    let partial = map(false, 500).with_script_geography(
+        [(
+            1,
+            ProvinceGeography {
+                area: Some("home".into()),
+                ..Default::default()
+            },
+        )]
+        .into(),
+    );
+    assert_eq!(
+        partial.quote_coring("AAA", 4, day(1)),
+        Err(PoliticsError::UnknownArea)
+    );
+}
+
+#[test]
+fn synced_coring_completes_with_or_without_an_ownership_reindex() {
+    use crate::sync::{AuthoritativeDelta, SeatFrame, SeatSyncTarget};
+    let opening = map(false, 500);
+    let mut w = opening.clone();
+    change(&mut w, "bay", false, day(1));
+    let frame = || SeatFrame {
+        date: day(1),
+        humans: &["AAA"],
+        events: &[],
+    };
+    let (_, mut cursor) =
+        w.extract_seat_baseline(SeatSyncTarget::Country("AAA".into()), &[2; 11], frame());
+    let mut source = w.clone();
+    source.take_change_log();
+    source
+        .execute(
+            Command::StartCoring {
+                country: "AAA".into(),
+                province: 4,
+            },
+            day(1),
+        )
+        .unwrap();
+    let patch = source.extract_seat_delta(&mut cursor, frame(), source.change_log(), None);
+    let mut patch: AuthoritativeDelta =
+        serde_json::from_slice(&serde_json::to_vec(&patch).unwrap()).unwrap();
+    for reindex in [false, true] {
+        let mut receiver = w.clone();
+        if reindex {
+            patch.provinces.get_mut(&4).unwrap().development =
+                Some(source.province(4).unwrap().development);
+        }
+        receiver
+            .apply_authoritative_patch(&opening, &patch)
+            .unwrap();
+        if reindex {
+            assert_eq!(
+                receiver
+                    .province(4)
+                    .unwrap()
+                    .coring
+                    .as_ref()
+                    .unwrap()
+                    .transition,
+                Some(CoreTransition {
+                    order: CoreOrder::LegacyPaid,
+                    to: Territorial
+                })
+            );
+        }
+        Simulation::new(day(1)).advance_days(&mut receiver, 31, None);
+        assert_eq!(receiver.core_grade("AAA", 4), Some(Territorial));
+        assert_eq!(receiver.country_overextension_permille("AAA"), Some(800));
+    }
+}
+
+#[test]
+fn missionary_prepayment_tracks_effective_autonomy_across_area_changes() {
+    use crate::{Faith, ReligionRules};
+    let opening = map(false, 500);
+    let mut a = opening.country("AAA").unwrap().clone();
+    a.religion = Some("sun".into());
+    a.finances.refund(Money::from(500));
+    let mut bay = opening.province(3).unwrap().clone();
+    bay.religion = Some("moon".into());
+    let mut w = World::new(
+        [a],
+        [(1, opening.province(1).unwrap().clone()), (3, bay)].into(),
+        [1, 3],
+        [],
+        military_rules(),
+        [],
+    )
+    .unwrap()
+    .with_script_geography(
+        [(1, "home"), (3, "bay")]
+            .map(|(id, area)| {
+                (
+                    id,
+                    ProvinceGeography {
+                        area: Some(area.into()),
+                        ..Default::default()
+                    },
+                )
+            })
+            .into(),
+    )
+    .with_opening_states()
+    .with_religion_rules(ReligionRules {
+        base_strength_permille: 30_000,
+        faiths: [
+            ("sun".into(), Faith::default()),
+            ("moon".into(), Faith::default()),
+        ]
+        .into(),
+        ..Default::default()
+    });
+    let cost = |w: &World| w.quote_conversion("AAA", 3, day(1)).unwrap().paid;
+    let full = cost(&w);
+    change(&mut w, "bay", false, day(1));
+    let territory = cost(&w);
+    change(&mut w, "bay", true, day(1));
+    assert!(full < cost(&w) && cost(&w) < territory);
+    assert_eq!(w.province(3).unwrap().local_autonomy_milli, 12_000);
+}
+
+#[test]
+fn unification_grants_a_core_and_invalidates_script_conditions() {
+    use crate::{DiplomacyState, HreReformDef, HreRules, HreState, SubjectKind};
+    let opening = map(false, 500);
+    let countries = ["AAA", "BBB"].map(|tag| opening.country(tag).unwrap().clone());
+    let land = [1, 5].map(|id| {
+        let mut p = opening.province(id).unwrap().clone();
+        p.hre = true;
+        (id, p)
+    });
+    let mut ties = DiplomacyState::default();
+    ties.add_subject("AAA", "BBB", SubjectKind::Vassal);
+    let mut w = World::new(countries, land.into(), [1, 5], [], military_rules(), [])
+        .unwrap()
+        .with_diplomacy(ties)
+        .with_hre(
+            HreRules {
+                reform_cost_milli: 50_000,
+                reform_ia_acceptance: 1,
+                nodlc_reforms: vec![HreReformDef {
+                    id: "union".into(),
+                    unifies_empire: true,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            HreState {
+                emperor: Some("AAA".into()),
+                authority_milli: 100_000,
+                ..Default::default()
+            },
+        );
+    w.take_change_log();
+    assert_eq!(w.core_grade("AAA", 5), None);
+    w.execute(
+        Command::EnactImperialReform {
+            country: "AAA".into(),
+            reform_id: "union".into(),
+        },
+        day(1),
+    )
+    .unwrap();
+    assert!(w.province(5).unwrap().cores.contains("AAA"));
+    assert!(w.change_log().domains.contains(D::SCRIPT));
 }
 
 #[test]

@@ -155,13 +155,11 @@ impl Province {
         if self.core_grades.is_empty() && !self.cores.is_empty() {
             self.import_core_keys();
         }
-        let changed = match grade {
-            Some(value) => self.core_grades.insert(tag.into(), value).is_none(),
-            None => self.core_grades.remove(tag).is_some(),
+        match grade {
+            Some(value) => self.core_grades.insert(tag.into(), value),
+            None => self.core_grades.remove(tag),
         };
-        if changed {
-            self.cores = self.core_grades.keys().cloned().collect();
-        }
+        self.cores = self.core_grades.keys().cloned().collect();
     }
 
     pub fn new(kind: ProvinceKind) -> Self {
