@@ -191,28 +191,36 @@ mod f41_exile {
         );
     }
 
-    fn check_window(role: ExileRole, flag: &str, last_day: u32, cutoff: u32) {
+    fn check_window(
+        rules: &ExileRules<'_>,
+        role: ExileRole,
+        flag: &str,
+        last_day: u32,
+        cutoff: u32,
+    ) {
         for (offset, allowed) in [(last_day, true), (cutoff, false)] {
             let mut court = family();
             let mut script = ScriptState::default();
             let id = court.active(role).unwrap().id.clone();
-            RULES.exile(&mut court, &mut script, false, day(0), 10);
+            rules.exile(&mut court, &mut script, false, day(0), 10);
+            assert_eq!(flag_date(&script, flag), Some(day(0)));
             // 将置旗日和流亡日错开，确保窗口不取槽中的流亡日。
             script
                 .country_flag_dates
                 .row("FRA")
                 .insert(flag.into(), day(2));
-            let result = RULES.restore(&mut court, &mut script, role, day(2 + offset));
+            let result = rules.restore(&mut court, &mut script, role, day(2 + offset));
             assert_eq!(result, allowed.then_some(id), "{role:?} at {offset} days");
             assert_eq!(court.active(role).is_some(), allowed);
             if !allowed {
+                assert_eq!(flag_date(&script, flag), None);
                 script.country_flags.row("FRA").insert(flag.into());
                 script
                     .country_flag_dates
                     .row("FRA")
                     .insert(flag.into(), day(2 + offset));
                 assert_eq!(
-                    RULES.restore(&mut court, &mut script, role, day(3 + offset)),
+                    rules.restore(&mut court, &mut script, role, day(3 + offset)),
                     None
                 );
             }
@@ -221,12 +229,53 @@ mod f41_exile {
 
     #[test]
     fn ruler_window_excludes_day_7300_from_flag_date() {
-        check_window(RulerOfFrance, RULES.ruler.flag, 7299, 7300);
+        check_window(&RULES, RulerOfFrance, RULES.ruler.flag, 7299, 7300);
     }
 
     #[test]
     fn heir_window_excludes_day_10950_from_flag_date() {
-        check_window(HeirOfFrance, RULES.heir.flag, 10949, 10950);
+        check_window(&RULES, HeirOfFrance, RULES.heir.flag, 10949, 10950);
+    }
+
+    #[test]
+    fn custom_flags_and_short_windows_apply_to_each_role() {
+        let rules = ExileRules {
+            ruler: ExileWindow {
+                flag: "crown_abroad",
+                days: 2,
+            },
+            heir: ExileWindow {
+                flag: "successor_abroad",
+                days: 4,
+            },
+        };
+        check_window(&rules, RulerOfFrance, rules.ruler.flag, 1, 2);
+        check_window(&rules, HeirOfFrance, rules.heir.flag, 3, 4);
+    }
+
+    #[test]
+    fn trial_requires_a_remaining_exile_and_does_not_block_later_exile() {
+        let mut court = family();
+        let mut script = ScriptState::default();
+        assert!(!RULES.begin_trial(&mut court, &mut script, 1));
+        assert_eq!(
+            RULES.exile(&mut court, &mut script, false, day(0), 2),
+            [HeirOfFrance, RulerOfFrance]
+        );
+        for role in [RulerOfFrance, HeirOfFrance] {
+            assert!(
+                RULES
+                    .restore(&mut court, &mut script, role, day(1))
+                    .is_some()
+            );
+        }
+        assert!(!RULES.begin_trial(&mut court, &mut script, 3));
+
+        let mut court = Court::from_legacy(country("FRA"), Some(monarch(1750)), None);
+        RULES.exile(&mut court, &mut script, true, day(2), 4);
+        assert_eq!(flag_date(&script, RULES.ruler.flag), None);
+        assert!(RULES.begin_trial(&mut court, &mut script, 5));
+        assert!(!RULES.begin_trial(&mut court, &mut script, 6));
     }
 
     #[test]
@@ -238,8 +287,20 @@ mod f41_exile {
             let mut court = family();
             let mut script = ScriptState::default();
             let id = court.active(RulerOfFrance).unwrap().id.clone();
+            let heir = court.active(HeirOfFrance).unwrap().id.clone();
+            for role in [RulerOfFrance, HeirOfFrance] {
+                let effects = court.effects_mut(role).unwrap();
+                for (name, end) in [("expires_at_trial", 1), ("still_valid", 2)] {
+                    effects.modifiers.push(TimedModifier {
+                        id: name.into(),
+                        expires_on: Some(day(end)),
+                        hidden: false,
+                    });
+                }
+            }
             RULES.exile(&mut court, &mut script, false, day(0), 11);
             assert!(court.bind_event(&id, 15));
+            assert!(court.bind_event(&heir, 15));
             assert_eq!(flag_date(&script, RULES.ruler.flag), Some(day(0)));
             assert_eq!(flag_date(&script, RULES.heir.flag), Some(day(0)));
             assert!(RULES.begin_trial(&mut court, &mut script, 12));
@@ -249,10 +310,15 @@ mod f41_exile {
                 RULES.restore(&mut court, &mut script, RulerOfFrance, day(1)),
                 None
             );
-            assert!(!court.resolve_trial(13, verdict));
-            assert!(court.resolve_trial(12, verdict));
+            assert!(!court.resolve_trial(13, verdict, day(1)));
+            assert!(court.resolve_trial(12, verdict, day(1)));
             assert_eq!(court.departure(&id), Some(reason));
-            assert!(!court.resolve_trial(12, verdict));
+            for person in [&id, &heir] {
+                let modifiers = &court.person(person).unwrap().effects.modifiers;
+                assert_eq!(modifiers.len(), 1);
+                assert_eq!(modifiers[0].id, "still_valid");
+            }
+            assert!(!court.resolve_trial(12, verdict, day(1)));
             assert!(!RULES.begin_trial(&mut court, &mut script, 14));
             for role in [RulerOfFrance, HeirOfFrance] {
                 assert_eq!(RULES.restore(&mut court, &mut script, role, day(2)), None);

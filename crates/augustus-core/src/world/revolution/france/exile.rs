@@ -143,7 +143,7 @@ impl ExileRules<'_> {
         script: &mut ScriptState,
         instance_id: u64,
     ) -> bool {
-        if matches!(court.phase, Phase::Trial(_) | Phase::Closed) {
+        if court.phase != Phase::InExile || court.exiles.is_empty() {
             return false;
         }
         clear_flag(script, &court.country.tag, self.ruler.flag);
@@ -159,16 +159,17 @@ impl Court {
     }
 
     /// 选项只结算人物去向，不能写回脚本旗标。
-    pub fn resolve_trial(&mut self, instance_id: u64, verdict: Verdict) -> bool {
+    pub fn resolve_trial(&mut self, instance_id: u64, verdict: Verdict, date: GameDate) -> bool {
         if self.phase != Phase::Trial(instance_id) {
             return false;
         }
         self.phase = Phase::Closed;
-        for (role, slot) in std::mem::take(&mut self.exiles) {
+        for (role, mut slot) in std::mem::take(&mut self.exiles) {
             let reason = match (role, verdict) {
                 (RulerOfFrance, Verdict::Execute) => Departure::Execution,
                 _ => Departure::Deposition,
             };
+            slot.person.effects.expire(date);
             self.retire(slot.person, reason);
         }
         true
