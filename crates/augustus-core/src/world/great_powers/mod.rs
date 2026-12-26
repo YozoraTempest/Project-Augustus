@@ -2,9 +2,12 @@
 
 //! 列强评分、普通顺位与身份变迁。由调用方汇总同批最终变化后提交。
 
+pub mod break_alliance;
 #[cfg(test)]
 mod f14_status;
+pub mod influence_debt;
 mod inputs;
+pub mod intervene;
 pub use inputs::{GreatPowerHistory, GreatPowersState};
 mod membership;
 mod score;

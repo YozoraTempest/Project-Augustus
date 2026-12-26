@@ -21,6 +21,7 @@ pub mod center;
 pub mod coverage;
 pub mod france;
 pub mod guard;
+pub mod legacy;
 pub mod quotes;
 pub mod spread;
 pub mod target;
