@@ -302,6 +302,7 @@ pub(in crate::world) enum LandChangeReason {
     Peace,
     Script(u32),
     Annexation,
+    DiplomaticAnnexation,
     Colony(u32),
     ColonialNation,
 }
@@ -319,7 +320,7 @@ impl World {
             owners: Default::default(),
         };
         if self.shadow_target.is_some()
-            || (self.owned_land.is_empty() && reason == LandChangeReason::Annexation)
+            || (self.owned_land.is_empty() && reason == LandChangeReason::DiplomaticAnnexation)
         {
             return changes;
         }
@@ -353,6 +354,12 @@ impl World {
             .flat_map(|(old, new)| old.iter().chain(new))
             .collect();
         for tag in &tags {
+            // 外交吞并后，第三国外交官仍从属国旧都返程。失地州由下方按实际领土清除。
+            if changes.reason == LandChangeReason::DiplomaticAnnexation
+                && !self.owned_land.contains_key(*tag)
+            {
+                continue;
+            }
             if let Some(id) = self.ensure_owned_capital(tag) {
                 self.sync_province_fort(id);
                 self.reset_capital_autonomy(tag);

@@ -279,7 +279,7 @@ impl World {
 
     pub(super) fn reindex_owned_land(&mut self) {
         use super::prosperity::administration::LandChangeReason;
-        self.reindex_land_changes(LandChangeReason::Annexation);
+        self.reindex_land_changes(LandChangeReason::DiplomaticAnnexation);
     }
 
     pub(in crate::world) fn reindex_land_changes(
