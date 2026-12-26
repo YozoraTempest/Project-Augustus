@@ -29,6 +29,7 @@ mod naval;
 mod organization;
 mod rebels;
 mod relief_light;
+pub mod revolution;
 mod river_field;
 mod save;
 mod session;
