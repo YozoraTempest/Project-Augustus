@@ -14,6 +14,7 @@ mod decrees;
 mod diplomacy;
 mod disasters;
 mod economy;
+mod espionage;
 mod estates;
 mod faith;
 mod government;
@@ -267,6 +268,8 @@ pub struct World {
     naval_rules: Shared<crate::NavalRules>,
     war_state: WarState,
     pub(crate) diplomacy: Shared<crate::DiplomacyState>,
+    espionage: Shared<crate::espionage::EspionageState>,
+    improve_relation_bonuses: Shared<BTreeMap<(String, String), i32>>,
     diplomat_travel: Option<Shared<diplomacy::DiplomatTravel>>,
     // Debug-only runtime toggle. It is intentionally outside SavedGame so saves stay compatible.
     yesman: bool,
@@ -567,6 +570,8 @@ impl World {
             naval_rules: Default::default(),
             war_state: WarState::default(),
             diplomacy: Shared::default(),
+            espionage: Shared::default(),
+            improve_relation_bonuses: Shared::default(),
             diplomat_travel: None,
             yesman: false,
             ai_trace_enabled: false,

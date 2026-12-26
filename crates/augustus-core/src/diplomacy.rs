@@ -76,22 +76,56 @@ pub enum DiplomatTask {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpyMission {
+    BuildSpyNetwork,
+    Counterespionage,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpyAssignment {
+    pub mission: SpyMission,
+    pub target: String,
+    pub started_on: GameDate,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiplomatPool {
     tasks: Vec<DiplomatTask>,
+    // Private assignments reserve slots here. Only the espionage domain exports them.
+    #[serde(skip)]
+    pub(crate) spy_tasks: BTreeMap<usize, SpyAssignment>,
 }
 
 impl Default for DiplomatPool {
     fn default() -> Self {
         Self {
             tasks: vec![DiplomatTask::Idle; BASE_DIPLOMATS],
+            spy_tasks: BTreeMap::new(),
         }
     }
 }
 
 impl DiplomatPool {
+    /// Public assignments only. A reserved spy slot has no public assignment.
     pub fn tasks(&self) -> &[DiplomatTask] {
         &self.tasks
+    }
+
+    pub fn spy_tasks(&self) -> &BTreeMap<usize, SpyAssignment> {
+        &self.spy_tasks
+    }
+
+    pub(crate) fn spy_slot(&self, target: &str, mission: SpyMission) -> Option<usize> {
+        self.spy_tasks.iter().find_map(|(&slot, task)| {
+            (task.target == target && task.mission == mission).then_some(slot)
+        })
+    }
+
+    pub(crate) fn assign_spy(&mut self, index: usize, task: SpyAssignment) {
+        self.assign(index, DiplomatTask::Idle);
+        self.spy_tasks.insert(index, task);
     }
 
     pub(crate) fn available_slot(&self, date: GameDate, limit: usize) -> Option<usize> {
@@ -99,7 +133,7 @@ impl DiplomatPool {
         let mut free = None;
         let mut busy = 0;
         for (index, task) in self.tasks.iter().enumerate() {
-            if matches!(task, DiplomatTask::Idle)
+            if (matches!(task, DiplomatTask::Idle) && !self.spy_tasks.contains_key(&index))
                 || matches!(task, DiplomatTask::Returning { arrives_on } if *arrives_on <= date)
             {
                 free.get_or_insert(index);
@@ -111,6 +145,7 @@ impl DiplomatPool {
     }
 
     pub(crate) fn assign(&mut self, index: usize, task: DiplomatTask) {
+        self.spy_tasks.remove(&index);
         if index == self.tasks.len() {
             self.tasks.push(task);
         } else {
