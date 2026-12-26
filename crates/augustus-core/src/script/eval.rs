@@ -607,18 +607,19 @@ impl<'a> Evaluator<'a> {
                     )
                 })
             }
-            AnyOwnedProvince(x) | AllStateProvince(x) | AllOwnedProvince(x) => {
+            AllStateProvince(x) => c.current.country().map_or(TriBool::Unknown, |tag| {
+                combine(
+                    self.world
+                        .owned_state_provinces(tag)
+                        .map(|id| nested(Target::Province(id), x)),
+                    true,
+                )
+            }),
+            AnyOwnedProvince(x) | AllOwnedProvince(x) => {
                 c.current.country().map_or(TriBool::Unknown, |tag| {
                     combine(
                         self.world
                             .owned_land_provinces(tag)
-                            .filter(|id| {
-                                !matches!(e, AllStateProvince(_))
-                                    || self
-                                        .world
-                                        .province(*id)
-                                        .is_some_and(|p| p.cores.contains(tag))
-                            })
                             .map(|id| nested(Target::Province(id), x)),
                         !matches!(e, AnyOwnedProvince(_)),
                     )
@@ -1066,7 +1067,13 @@ impl<'a> Evaluator<'a> {
                     .unwrap_or_default()
                     >= *level
             }
-            IsState => province()?.cores.contains(province()?.owner.as_ref()?),
+            IsState => match w.land_status(province()?.owner.as_deref()?, id?) {
+                LandStatus::State => true,
+                LandStatus::Territory => false,
+                _ => return None,
+            },
+            IsStateCore(r) => w.core_grade(other(r)?, id?) == Some(CoreGrade::Full),
+            IsTerritorialCore(r) => w.core_grade(other(r)?, id?) == Some(CoreGrade::Territorial),
             IsIsland => w.is_island(id?),
             HighestValueTradeNode | StrongestInHighestNode => {
                 let local = std::sync::OnceLock::new();

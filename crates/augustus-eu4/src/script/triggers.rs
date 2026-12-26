@@ -694,6 +694,18 @@ impl Compiler<'_> {
             "has_seat_in_parliament" if f.op == Operator::Equal => boolean(T::HasSeatInParliament)?,
             "is_island" => boolean(T::IsIsland)?,
             "is_state" => boolean(T::IsState)?,
+            "is_state_core" | "is_territorial_core" | "is_core" => {
+                let predicate = match k {
+                    "is_state_core" => T::IsStateCore,
+                    "is_territorial_core" => T::IsTerritorialCore,
+                    _ => T::IsCore,
+                };
+                if matches!(v, Some("yes" | "no")) {
+                    boolean(predicate(augustus_core::script::ScopeRef::Owner))?
+                } else {
+                    predicate(scope(v?)?)
+                }
+            }
             "highest_value_trade_node" => boolean(T::HighestValueTradeNode)?,
             "any_active_trade_node"
                 if f.fields.len() == 2
@@ -887,7 +899,6 @@ impl Compiler<'_> {
             "is_neighbor_of" => T::IsNeighborOf(scope(v?)?),
             "owned_by" => T::OwnedBy(scope(v?)?),
             "controlled_by" => T::ControlledBy(scope(v?)?),
-            "is_core" => T::IsCore(scope(v?)?),
             "is_claim" => T::IsClaim(scope(v?)?),
             "province_id" => T::ProvinceId(v?.parse().ok()?),
             _ if v.is_none() && scope(k).is_some() => {
@@ -912,6 +923,33 @@ mod tests {
     use crate::encoding::Eu4Tape;
     use crate::script::compiler::Macros;
     use augustus_core::script::ScopeRef;
+
+    #[test]
+    fn is_state_and_core_predicates_keep_owner_and_explicit_scope_distinct() {
+        let tape = jomini::TextTape::from_slice(
+            br#"trigger = { is_state = no is_state_core = yes is_territorial_core = BBB is_core = ROOT }"#,
+        ).unwrap();
+        let fields = Field::read(tape.eu4_reader(), 0).unwrap();
+        let mut diagnostics = Vec::new();
+        let mut compiler = Compiler {
+            path: "test.txt".into(),
+            diagnostics: &mut diagnostics,
+            macros: &Macros::default(),
+            calls: Vec::new(),
+            depth: 0,
+            macro_budget: None,
+        };
+        assert_eq!(
+            compiler.conditions(&fields[0], &[], false),
+            T::And(vec![
+                T::Not(Box::new(T::IsState)),
+                T::IsStateCore(ScopeRef::Owner),
+                T::IsTerritorialCore(ScopeRef::CountryTag("BBB".into())),
+                T::IsCore(ScopeRef::Root),
+            ])
+        );
+        assert!(diagnostics.is_empty());
+    }
 
     #[test]
     fn scoped_unit_condition_retains_tooltip_and_both_operand_types() {
