@@ -52,19 +52,25 @@ fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
 }
 
 macro_rules! fields {
-    ($patch:ident, $entity:ty, $($key:ident: $ty:ty),+ $(,)?) => {
+    ($patch:ident, $entity:ty, $($key:ident: $ty:ty),+ $(,)? $(; $marker:ident)?) => {
         #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
         pub struct $patch {
             $(
                 #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
                 pub $key: Option<$ty>,
             )+
+            $(
+                /// Seat-projected map marker only. None retains, false clears, true sets.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                pub $marker: Option<bool>,
+            )?
         }
 
         impl $patch {
             fn between(old: Option<&$entity>, new: &$entity) -> Option<Self> {
                 let patch = Self {
                     $($key: old.is_none_or(|v| v.$key != new.$key).then(|| new.$key.clone()),)+
+                    $($marker: None,)?
                 };
                 ($(patch.$key.is_some())||+).then_some(patch)
             }
@@ -101,6 +107,7 @@ fields!(
     autonomy_changed_until: Option<GameDate>,
     autonomy_action: Option<AutonomyAction>,
     hre: bool,
+    ; trade_company_member
 );
 
 fields!(
@@ -249,12 +256,16 @@ macro_rules! tables {
         #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
         pub struct TablePatch {
             $($(#[$attr])* pub $name: Rows<$k, $v>,)+
+            // Storage only. Extensions have their own wire section after the legacy tables/lists.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub extensions: Option<Box<DeltaExtensions>>,
         }
 
         impl Tables {
             fn changes(&self, old: &Self) -> TablePatch {
                 TablePatch {
                     $($name: diff(&old.$name, &self.$name),)+
+                    extensions: None,
                 }
             }
         }
@@ -489,6 +500,39 @@ fields!(
 pub enum MonthlyPowerChange {
     Set([i64; 3]),
     Clear,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdministrationSummary {
+    pub capacity_milli: u64,
+    pub used_milli: u64,
+    pub state_maintenance: Money,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VisibleCoreLevel {
+    Territorial,
+    Full,
+}
+
+/// Only projected, authorized rows. Rows use None for removal, including loss of access.
+/// Names refer to public definitions, never to a runtime purchase or undiscovered target.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DeltaExtensions {
+    /// Region -> visible member count, area -> purchased investments, node -> policy.
+    pub company_regions: Rows<String, u32>,
+    pub investments: Rows<String, Set<String>>,
+    pub node_policies: Rows<String, String>,
+    pub invalidated_provinces: Set<u32>,
+    pub administration: Option<AdministrationSummary>,
+    pub core_levels: Rows<u32, VisibleCoreLevel>,
+    pub administration_version: Option<u64>,
+    pub army_tradition_milli: Option<u32>,
+    pub navy_tradition_milli: Option<u32>,
+    pub action_version: Option<u64>,
+    /// Authorized origin node -> active. No target, progress or random state.
+    pub propagation: Rows<String, bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1514,6 +1558,16 @@ fn policy_candidate_world(patch: &AuthoritativeDelta, w: &World, tag: &str) -> W
 }
 
 impl AuthoritativeDelta {
+    /// The optional section shares storage with sparse patches so existing
+    /// callers constructing a delta with default tables remain source-compatible.
+    pub fn extensions(&self) -> Option<&DeltaExtensions> {
+        self.tables.extensions.as_deref()
+    }
+
+    pub fn extensions_mut(&mut self) -> &mut DeltaExtensions {
+        self.tables.extensions.get_or_insert_default()
+    }
+
     /// A new baseline always discards the previous seat's private read model.
     pub fn updated_monthly_power(
         &self,
