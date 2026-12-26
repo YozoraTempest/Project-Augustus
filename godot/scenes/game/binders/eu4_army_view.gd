@@ -956,12 +956,12 @@ func _present_fallback(army: Dictionary) -> void:
 	var data: Dictionary = army.get("training", {})
 	var title := GameText.label("DISABLE_ARMY_DRILL" if data.get("drilling", false) else "ENABLE_ARMY_DRILL")
 	Guard.action(_fallback, title, data.get("can_toggle", false), _toggle_drill)
-	var can_split := _stationary(army) and army.regiments.size() > 1
+	var can_split: bool = _stationary(army) and army.regiments.size() > 1
 	for index in army.regiments.size():
 		var regiment: Dictionary = army.regiments[index]
 		var side := "→" if index in _fallback_right else "←"
 		Guard.action(_fallback, "%s %s · %s" % [side, regiment.name, Guard.describe(regiment)], can_split, _move_fallback_row.bind(index))
-	var changed := not _fallback_right.is_empty() and _fallback_right.size() < army.regiments.size()
+	var changed: bool = not _fallback_right.is_empty() and _fallback_right.size() < army.regiments.size()
 	Guard.action(_fallback, GameText.label("NEW_UNIT"), changed and can_split, _split_fallback)
 
 
