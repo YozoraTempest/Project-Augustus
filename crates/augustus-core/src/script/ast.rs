@@ -340,6 +340,21 @@ pub enum TriggerExpr {
     FullIdeaGroup(String),
     HasDiscovered(ScopeRef),
     StrongestTradePower(ScopeRef),
+    HasTrader(ScopeRef),
+    IsNodeInTradeCompanyRegion,
+    DominantReligion(ScopeRef),
+    TradingPolicyInNode {
+        node: ScopeRef,
+        policy: String,
+        include_upgrade: bool,
+    },
+    AnyActiveTradeNode(Box<Self>),
+    AllTradeNode(Box<Self>),
+    AnyCountryActiveInNode(Box<Self>),
+    AnyTradeNodeMemberProvince(Box<Self>),
+    AllTradeNodeMemberProvince(Box<Self>),
+    /// Sibling branches share one level of the evaluation depth budget.
+    FirstMatch(Vec<(Self, Self)>),
     IsPermanentClaim(ScopeRef),
     CountryOrSubjectHolds(ScopeRef),
     OwnsOrSubject(ScopeRef),
@@ -366,6 +381,8 @@ pub enum TriggerExpr {
     HasGlobalFlag(String),
     HasCountryModifier(String),
     HasProvinceModifier(String),
+    HasTradeCompanyInvestmentInArea(ScopeRef, String),
+    NumInvestmentsInTradeCompanyRegion(String, u32),
     IsSubject,
     IsSubjectOfType(String),
     IsColonialNation,
@@ -613,6 +630,7 @@ pub enum EffectStmt {
     AddTariffValue(i32),
     CreateGeneral(u8),
     SetCountryFlag(String),
+    UnlockDiplomaticAction(String),
     ClrCountryFlag(String),
     SetGlobalFlag(String),
     ClrGlobalFlag(String),
@@ -980,6 +998,7 @@ impl EffectStmt {
             AddTariffValue(_) => push(out, "add_tariff_value"),
             CreateGeneral(_) => push(out, "create_general"),
             SetCountryFlag(_) => push(out, "set_country_flag"),
+            UnlockDiplomaticAction(_) => push(out, "unlock_diplomatic_action"),
             ClrCountryFlag(_) => push(out, "clr_country_flag"),
             SetGlobalFlag(_) => push(out, "set_global_flag"),
             ClrGlobalFlag(_) => push(out, "clr_global_flag"),
@@ -1229,6 +1248,9 @@ impl TriggerExpr {
             UsesFaithResource(_) | HasActiveFervor(_) | IsReformationCenter => true,
             Compare(Metric::FaithResource(_), ..) => true,
             And(terms) | Or(terms) => terms.iter().any(Self::references_faith_lexeme),
+            FirstMatch(arms) => arms
+                .iter()
+                .any(|(a, b)| a.references_faith_lexeme() || b.references_faith_lexeme()),
             Not(inner) => inner.references_faith_lexeme(),
             TriggerIf { limit, body } => {
                 limit.references_faith_lexeme() || body.references_faith_lexeme()
@@ -1243,6 +1265,11 @@ impl TriggerExpr {
             | AnyElector(inner)
             | AllStateProvince(inner)
             | AllSubjectCountry(inner)
+            | AnyActiveTradeNode(inner)
+            | AllTradeNode(inner)
+            | AnyCountryActiveInNode(inner)
+            | AnyTradeNodeMemberProvince(inner)
+            | AllTradeNodeMemberProvince(inner)
             | AnyOwnedProvince(inner)
             | AllOwnedProvince(inner)
             | AnyCountry(inner)
@@ -1280,6 +1307,10 @@ impl TriggerExpr {
             And(terms) | Or(terms) => terms
                 .iter()
                 .any(Self::references_domestic_lexeme::<INCLUDE_PARLIAMENT>),
+            FirstMatch(arms) => arms.iter().any(|(a, b)| {
+                a.references_domestic_lexeme::<INCLUDE_PARLIAMENT>()
+                    || b.references_domestic_lexeme::<INCLUDE_PARLIAMENT>()
+            }),
             Not(inner) => inner.references_domestic_lexeme::<INCLUDE_PARLIAMENT>(),
             TriggerIf { limit, body } => {
                 limit.references_domestic_lexeme::<INCLUDE_PARLIAMENT>()
@@ -1295,6 +1326,11 @@ impl TriggerExpr {
             | AnyElector(inner)
             | AllStateProvince(inner)
             | AllSubjectCountry(inner)
+            | AnyActiveTradeNode(inner)
+            | AllTradeNode(inner)
+            | AnyCountryActiveInNode(inner)
+            | AnyTradeNodeMemberProvince(inner)
+            | AllTradeNodeMemberProvince(inner)
             | AnyOwnedProvince(inner)
             | AllOwnedProvince(inner)
             | AnyCountry(inner)
@@ -1323,6 +1359,12 @@ impl TriggerExpr {
                     term.collect_policy_ids(out);
                 }
             }
+            FirstMatch(arms) => {
+                for (limit, body) in arms {
+                    limit.collect_policy_ids(out);
+                    body.collect_policy_ids(out);
+                }
+            }
             Not(inner) => inner.collect_policy_ids(out),
             TriggerIf { limit, body } => {
                 limit.collect_policy_ids(out);
@@ -1338,6 +1380,11 @@ impl TriggerExpr {
             | AnyElector(inner)
             | AllStateProvince(inner)
             | AllSubjectCountry(inner)
+            | AnyActiveTradeNode(inner)
+            | AllTradeNode(inner)
+            | AnyCountryActiveInNode(inner)
+            | AnyTradeNodeMemberProvince(inner)
+            | AllTradeNodeMemberProvince(inner)
             | AnyOwnedProvince(inner)
             | AllOwnedProvince(inner)
             | AnyCountry(inner)
@@ -1367,6 +1414,12 @@ impl TriggerExpr {
                     term.unsupported_trigger_keys(out);
                 }
             }
+            FirstMatch(arms) => {
+                for (limit, body) in arms {
+                    limit.unsupported_trigger_keys(out);
+                    body.unsupported_trigger_keys(out);
+                }
+            }
             Not(inner) => inner.unsupported_trigger_keys(out),
             TriggerIf { limit, body } => {
                 limit.unsupported_trigger_keys(out);
@@ -1382,6 +1435,11 @@ impl TriggerExpr {
             | AnyElector(inner)
             | AllStateProvince(inner)
             | AllSubjectCountry(inner)
+            | AnyActiveTradeNode(inner)
+            | AllTradeNode(inner)
+            | AnyCountryActiveInNode(inner)
+            | AnyTradeNodeMemberProvince(inner)
+            | AllTradeNodeMemberProvince(inner)
             | AnyOwnedProvince(inner)
             | AllOwnedProvince(inner)
             | AnyCountry(inner)
@@ -2165,6 +2223,12 @@ impl<'a> ScriptAuditor<'a> {
                     self.check_trigger(term, section, &format!("{path}[{index}]"), depth + 1);
                 }
             }
+            FirstMatch(arms) => {
+                for (i, (limit, body)) in arms.iter().enumerate() {
+                    self.check_trigger(limit, section, &format!("{path}[{i}].limit"), depth + 1);
+                    self.check_trigger(body, section, &format!("{path}[{i}].body"), depth + 1);
+                }
+            }
             Not(inner) => self.check_trigger(inner, section, &format!("{path}.not"), depth + 1),
             TriggerIf { limit, body } => {
                 self.check_trigger(limit, section, &format!("{path}.limit"), depth + 1);
@@ -2196,6 +2260,11 @@ impl<'a> ScriptAuditor<'a> {
             AnyElector(inner)
             | AllStateProvince(inner)
             | AllSubjectCountry(inner)
+            | AnyActiveTradeNode(inner)
+            | AllTradeNode(inner)
+            | AnyCountryActiveInNode(inner)
+            | AnyTradeNodeMemberProvince(inner)
+            | AllTradeNodeMemberProvince(inner)
             | AnyOwnedProvince(inner)
             | AllOwnedProvince(inner)
             | AnyCountry(inner)

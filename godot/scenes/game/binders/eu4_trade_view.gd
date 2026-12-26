@@ -18,6 +18,8 @@ const StockDialog := preload("res://scenes/save/stock_dialog.gd")
 
 signal close_requested
 
+const Commerce := preload("res://scenes/game/binders/commerce_window.gd")
+var _policies: Commerce
 var _runtime: UiRuntime
 var _fallback_rows: VBoxContainer
 var _fallback_list: UiListController
@@ -302,7 +304,7 @@ func _bind_row(control: Control, row: Dictionary) -> void:
 		shield.visible = texture != null
 		_set_press(shield, "trade_goto", _focus_node.bind(int(row.province)))
 	if goto_node != null:
-		_set_press(goto_node, "trade_goto", _focus_node.bind(int(row.province)))
+		_set_press(goto_node, "trade_goto", _open_policies.bind(row.id))
 	_set_frame(view.get_control_in(control, "trader_mission"), 1 if row.mission == "" else (2 if row.mission == "collect" else 3))
 	var target := view.get_control_in(control, "income_indicator")
 	if target != null:
@@ -315,6 +317,12 @@ func _bind_row(control: Control, row: Dictionary) -> void:
 		send.tooltip_text = _mission_label(row)
 		_bind_action(send, row)
 
+
+func _open_policies(node: String) -> void:
+	if is_instance_valid(_policies):
+		_policies.dismiss()
+	_policies = Commerce.new()
+	_policies.open_for(self, _directory, {"kind": "trading_policies", "node": node})
 
 func _focus_node(province: int) -> void:
 	var scene := get_tree().current_scene
@@ -338,7 +346,7 @@ func _set_press(button: BaseButton, key: String, callback: Callable) -> void:
 
 func _bind_action(button: BaseButton, row: Dictionary) -> void:
 	_set_press(button, "trade_action", _show_actions.bind(button, row))
-	button.disabled = _merchant_window == null and row.actions.is_empty()
+	button.disabled = _fallback_list == null and _merchant_window == null and row.actions.is_empty()
 
 func _show_actions(button: BaseButton, row: Dictionary) -> void:
 	if _pending:
@@ -346,6 +354,8 @@ func _show_actions(button: BaseButton, row: Dictionary) -> void:
 	if _merchant_window != null and _show_stock_actions(row):
 		return
 	var options: Array[Dictionary] = []
+	if _fallback_list != null:
+		options.append({"title": tr("AUG_NODE_POLICIES"), "action": "policies"})
 	for merchant: Dictionary in _merchant_choices(row, _mission_actions(row, ["collect", "steer"])):
 		for action: String in merchant.actions:
 			var title := GameText.label("TRADE_MISSION_OFFICE") if action == "collect" else (
@@ -368,7 +378,10 @@ func _choose_action(button: BaseButton, node: String, options: Array[Dictionary]
 		_popup.add_item(option.title)
 	_popup.id_pressed.connect(func(index: int) -> void:
 		var option := options[index]
-		_dispatch(node, option.action, option.slot, option.source))
+		if option.action == "policies":
+			_open_policies(node)
+		else:
+			_dispatch(node, option.action, option.slot, option.source))
 	_popup.position = Vector2i(button.get_screen_position() + Vector2(0, button.size.y))
 	_popup.popup()
 

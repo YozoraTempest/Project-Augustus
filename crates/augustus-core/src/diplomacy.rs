@@ -225,6 +225,8 @@ pub enum AnnexationCancelReason {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DiplomacyRules {
+    #[serde(skip)]
+    pub covert: crate::CovertTreatyRules,
     pub independence_cost_milli: Option<u32>,
     pub goal_cap_milli: u32,
     pub goal_tick_milli: u32,
@@ -248,6 +250,7 @@ pub struct DiplomacyRules {
 impl Default for DiplomacyRules {
     fn default() -> Self {
         Self {
+            covert: Default::default(),
             diploannex_liberty_threshold: 50,
             independence_cost_milli: Some(22_500),
             goal_cap_milli: 25_000,

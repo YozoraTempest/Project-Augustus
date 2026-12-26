@@ -319,6 +319,16 @@ impl Compiler<'_> {
             "add_liberty_desire" => E::AddLibertyDesire(f.number(1)?),
             "add_tariff_value" => E::AddTariffValue(f.number(1000)?),
             "create_general" => E::CreateGeneral(f.get("tradition")?.number(1)?),
+            "unlock_diplomatic_action"
+                if f.value.is_none()
+                    && f.fields.iter().all(|child| {
+                        matches!(child.key.as_str(), "type" | "custom_tooltip")
+                            && scalar_arg(child).is_some()
+                    })
+                    && f.fields.iter().filter(|child| child.key == "type").count() == 1 =>
+            {
+                E::UnlockDiplomaticAction(f.text("type")?.into())
+            }
             "set_country_flag" => E::SetCountryFlag(v?.into()),
             "clr_country_flag" => E::ClrCountryFlag(v?.into()),
             "set_global_flag" => E::SetGlobalFlag(v?.into()),

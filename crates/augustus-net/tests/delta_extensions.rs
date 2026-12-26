@@ -129,6 +129,9 @@ fn optional_groups_preserve_legacy_lists_events_and_province_markers() {
     e.navy_tradition_milli = Some(50_000);
     e.action_version = Some(u64::MAX);
     e.propagation.insert("port".into(), Some(true));
+    e.military_intel.extend([(1, Some(0)), (2, None)]);
+    e.covert_effects
+        .extend([(1, Some(GameDate::new(1500, 1, 1).unwrap())), (2, None)]);
     d.events.push(SyncEvent {
         seq: 1,
         date: d.date,
@@ -372,8 +375,8 @@ fn slow_seat_sends_only_known_removals_and_discards_revoked_details() {
 }
 
 #[test]
-fn protocol_19_preserves_nonzero_state_bills_and_company_only_changes() {
-    assert_eq!(augustus_core::lockstep::PROTOCOL_VERSION, 19);
+fn protocol_20_preserves_nonzero_state_bills_and_company_only_changes() {
+    assert_eq!(augustus_core::lockstep::PROTOCOL_VERSION, 20);
     let stack = ContentStack::single_base(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../tests/fixtures/mini_eu4"
@@ -503,4 +506,242 @@ fn f12_groups_send_five_alone_merge_remove_and_forget_previous_seat() {
         .unwrap();
     assert!(shadow.projected_great_power("FRA").is_none());
     assert_eq!(shadow.is_great_power("FRA"), Some(true));
+}
+
+#[test]
+#[ignore = "requires local EU4 1.37.5 with the selected expansions"]
+fn release_20_explicit_trade_and_espionage_room() {
+    use augustus_core::{
+        Command, SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope, SavedGame, Simulation,
+        espionage::{CovertKind, CovertSelection},
+        sync::SeatFrame,
+    };
+    use augustus_eu4::assets::dlc::{RulesSelection, assemble_rules, rule_packs};
+    let root = std::path::PathBuf::from(std::env::var_os("EU4_GAME_DIR").unwrap());
+    let names = [
+        "Dharma",
+        "Cradle of Civilization",
+        "Wealth of Nations",
+        "Mandate of Heaven",
+    ];
+    let dlcs: Vec<_> = rule_packs(&root)
+        .unwrap()
+        .into_iter()
+        .filter(|p| names.contains(&p.name.trim_start_matches("Expansion - ")))
+        .map(|p| p.id)
+        .collect();
+    assert_eq!(dlcs.len(), names.len());
+    let rules = assemble_rules(
+        &root,
+        &Default::default(),
+        RulesSelection {
+            dlcs,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let game = rules.opening(Some("1444.11.11"), None, None).unwrap();
+    let date = game.start_date();
+    let mut w = game.state().clone();
+    use augustus_core::espionage::CovertWarGoal as Goal;
+    let treaties = &w.diplomacy_rules().covert;
+    assert_eq!(treaties.goals.len(), 6);
+    for goal in Goal::ALL {
+        let rule = &treaties.goals[goal.reason()];
+        assert_eq!(rule.name, goal.war_goal());
+        assert_eq!(
+            rule.options,
+            goal.attacker_terms()
+                .iter()
+                .map(|t| t.to_string())
+                .collect()
+        );
+        assert!(rule.defender_options.contains("po_demand_provinces"));
+    }
+    let embargo = &treaties.goals[Goal::BlockadePorts.reason()];
+    assert!(embargo.disabled.contains("po_demand_provinces"));
+    assert_eq!(embargo.trade_cost_permille, 500);
+    assert!(
+        treaties.goals[Goal::EstablishEyalet.reason()]
+            .required_for_land
+            .contains("po_establish_eyalet")
+    );
+    assert!(
+        treaties.goals[Goal::ForceTributary.reason()]
+            .required_for_land
+            .contains("po_subjugate_tributary_state")
+    );
+    assert_eq!(
+        treaties.goals[Goal::SpyDiscovered.reason()].cost_permille,
+        750
+    );
+    assert_eq!(
+        treaties.goals[Goal::SpreadFaith.reason()].cost_permille,
+        250
+    );
+    assert_eq!(
+        (treaties.eyalet_permille, treaties.eyalet_cap_milli),
+        (750, 60000)
+    );
+    assert_eq!(
+        (treaties.tributary_cap_milli, treaties.enforce_milli),
+        (80000, 50000)
+    );
+    assert_eq!(w.trade_company_rules().investments.len(), 15);
+    assert!(w.trade_company_rules().enabled);
+    assert_eq!(w.trading_policy_rules().policies.len(), 9);
+    assert!(w.script_catalog().faith_rules.propagate_religion.is_some());
+    assert!(w.covert_unlocked("FRA", "may_fabricate_claims"));
+    let expected = w
+        .quote_covert(
+            "FRA",
+            "ENG",
+            CovertKind::StartNetwork,
+            CovertSelection::None,
+            date,
+        )
+        .unwrap()
+        .confirmation();
+    w.execute(
+        Command::StartSpyNetwork {
+            country: "FRA".into(),
+            expected,
+        },
+        date,
+    )
+    .unwrap();
+    let save = SaveEnvelope {
+        schema_version: SAVE_SCHEMA_VERSION,
+        rules_selection: rules.selection.clone(),
+        module_id: "eu4".into(),
+        content_root: "eu4".into(),
+        opening_date: date,
+        debug_tainted: false,
+        game: SavedGame::capture(&w, &Simulation::new(date), "FRA"),
+    };
+    let encoded = SaveCodec::encode_json(&save).unwrap();
+    let loaded = SaveCodec::decode_current_json(&encoded)
+        .unwrap()
+        .game
+        .restore(game.state())
+        .unwrap()
+        .world;
+    assert_eq!(
+        loaded.capture_trading_policies(),
+        w.capture_trading_policies()
+    );
+    assert_eq!(
+        serde_json::json!(loaded.capture_espionage()),
+        serde_json::json!(w.capture_espionage())
+    );
+    let vis = loaded.visibility_for(Some("FRA"));
+    let (base, _) = loaded.extract_seat_baseline(
+        SeatSyncTarget::Country("FRA".into()),
+        &vis,
+        SeatFrame {
+            date,
+            humans: &["FRA"],
+            events: &[],
+        },
+    );
+    let dict = WireDictionary::new(game.state()).unwrap();
+    let bytes = codec::encode_baseline(&dict, &base).unwrap();
+    let mut client = game.state().clone();
+    client
+        .apply_authoritative_baseline(
+            game.state(),
+            &codec::decode_baseline(&dict, &bytes).unwrap(),
+        )
+        .unwrap();
+    assert!(client.capture_espionage().assignments.is_empty());
+}
+
+#[test]
+fn protocol_20_treaty_truce_roundtrip_and_unrelated_recipient_rejection() {
+    let dict = dictionary();
+    let mut d = delta();
+    let truce = |tag: &str| {
+        serde_json::from_value::<augustus_core::Truce>(serde_json::json!({
+            "countries":["ENG","FRA"], "until":GameDate::new(1500,1,1).unwrap(),
+            "trade":{"recipient":tag, "share_permille":500, "steer":true}
+        }))
+        .unwrap()
+    };
+    d.lists.truces = Some(vec![truce("FRA")]);
+    assert_eq!(
+        decode_delta(&dict, &encode_delta(&dict, &d).unwrap()).unwrap(),
+        d
+    );
+    d.lists.truces = Some(vec![truce("CAS")]);
+    assert!(encode_delta(&dict, &d).is_err());
+}
+
+#[test]
+fn protocol_20_preserves_each_special_term_and_its_confirmation() {
+    use augustus_core::{
+        Command, CovertPeaceOrder, CovertTerm as T, espionage::CovertWarGoal as Goal,
+        lockstep::Proposal, query::OwnedPeaceTerms,
+    };
+    use augustus_net::v4::wire::Message;
+    for (goal, term) in [
+        (
+            Goal::EnforceRebelDemands { faction: 9 },
+            T::EnforceRebelDemands { faction: 9 },
+        ),
+        (Goal::ForceTributary, T::ForceTributary),
+        (Goal::EstablishEyalet, T::EstablishEyalet),
+        (Goal::SpreadFaith, T::ChangeReligion),
+        (Goal::SpreadFaith, T::ChangeCulture),
+        (Goal::SpreadFaith, T::ChangeRelatedCulture),
+        (
+            Goal::SpreadFaith,
+            T::ReleaseVassal {
+                subject: "CAS".into(),
+            },
+        ),
+        (Goal::BlockadePorts, T::TransferTrade),
+        (Goal::BlockadePorts, T::SteerTrade),
+        (Goal::SpyDiscovered, T::ConcedeDefeat),
+        (Goal::SpyDiscovered, T::RevokeCore { province: 5 }),
+    ] {
+        let expected = CovertPeaceOrder {
+            proposer: "FRA".into(),
+            target: "ENG".into(),
+            war_id: 1,
+            goal,
+            date: delta().date,
+            terms: OwnedPeaceTerms {
+                covert: vec![term],
+                ..Default::default()
+            },
+            score_milli: 12450,
+            cost_milli: 9750,
+            support: matches!(goal, Goal::EnforceRebelDemands { .. }).then_some(27),
+            religions: [Some("a".into()), Some("b".into())],
+            cultures: [None, None],
+            governments: [None, None],
+            capitals: [Some(1), Some(2)],
+            founded: [None, None],
+        };
+        let proposal = Proposal {
+            generation: 3,
+            seat: 1,
+            sequence: 20,
+            command: Command::ConcludeCovertPeace {
+                proposer: "FRA".into(),
+                expected: Box::new(expected),
+            },
+        };
+        let mut data = Vec::new();
+        Frame::from(Message::SubmitCommand(proposal.clone()))
+            .write(&mut data)
+            .unwrap();
+        let Frame::Control(message) = Frame::read(data.as_slice()).unwrap() else {
+            panic!("expected a control frame")
+        };
+        let Message::SubmitCommand(decoded) = *message else {
+            panic!("expected a submitted peace order")
+        };
+        assert_eq!(decoded, proposal);
+    }
 }

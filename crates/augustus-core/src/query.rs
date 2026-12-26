@@ -4,7 +4,9 @@
 //! date from the same revision. None of these is chosen by the requesting peer.
 
 pub mod administration;
+mod commerce;
 pub use administration::{AdministrationView, CompanyProvinceView, CompanyRegionPage};
+pub use commerce::*;
 mod ages;
 mod celestial;
 mod disasters;
@@ -58,6 +60,7 @@ pub enum QueryRequest {
         limit: usize,
     },
     OwnGreatPower,
+    Commerce(CommerceQuery),
     Administration {
         province: Option<u32>,
         area: Option<String>,
@@ -120,7 +123,10 @@ pub enum QueryRequest {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct OwnedPeaceTerms {
+    #[serde(default)]
+    pub covert: Vec<crate::CovertTerm>,
     #[serde(default)]
     pub independence: bool,
     #[serde(default)]
@@ -137,6 +143,7 @@ impl OwnedPeaceTerms {
         PeaceTerms {
             offer: self.offer,
             independence: self.independence,
+            covert: &self.covert,
             take_mandate: self.take_mandate,
             provinces: &self.provinces,
             ducats_loans: self.ducats_loans,
@@ -150,6 +157,7 @@ impl OwnedPeaceTerms {
 pub enum QueryResponse {
     GreatPowersPage(great_powers::GreatPowersPage),
     OwnGreatPower(Box<great_powers::OwnGreatPower>),
+    Commerce(Box<CommerceView>),
     Administration(Box<AdministrationView>),
     CoreQuote(crate::politics::CoreQuote),
     CompanyProvince(Box<CompanyProvinceView>),
@@ -358,6 +366,7 @@ impl View<'_> {
                 self.great_power_page(policy, *offset, *limit)?
             }
             QueryRequest::OwnGreatPower => self.own_great_power()?,
+            QueryRequest::Commerce(q) => QueryResponse::Commerce(Box::new(self.commerce(q)?)),
             QueryRequest::Administration { province, area } => QueryResponse::Administration(
                 Box::new(self.administration(*province, area.as_deref())?),
             ),
@@ -502,7 +511,11 @@ impl View<'_> {
                     .flat_map(|edges| edges.keys().copied())
                     .collect::<BTreeSet<_>>()
                     .into_iter()
-                    .filter(|&id| world.quote_claim(actor, target, id, self.date).is_ok())
+                    .filter(|&id| {
+                        self.controller() == Ok(actor)
+                            && self.explored(id)
+                            && world.claimable(actor, target, id, self.visibility)
+                    })
                     .filter_map(|id| {
                         Some((
                             id,
@@ -606,6 +619,9 @@ impl View<'_> {
                 terms,
             } => {
                 let actor = self.actor()?;
+                if !terms.covert.is_empty() {
+                    self.controller()?;
+                }
                 if terms.take_mandate && (*war_id == 0 || !self.controls_celestial_diplomacy(actor))
                 {
                     return Err(QueryError::UnavailableTarget);

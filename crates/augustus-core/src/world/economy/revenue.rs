@@ -12,7 +12,7 @@ pub(super) struct Revenue<'a> {
     regions: crate::world::trade_companies::RegionCache,
     tax: OnceCell<Money>,
     production: OnceCell<Money>,
-    bases: [OnceCell<ModifierAccumulator>; 8],
+    bases: [OnceCell<ModifierAccumulator>; 9],
 }
 
 impl<'a> Revenue<'a> {
@@ -46,6 +46,7 @@ impl<'a> Revenue<'a> {
             ToleranceOwn => 5,
             ToleranceHeretic => 6,
             ToleranceHeathen => 7,
+            TradeValueModifier => 8,
             _ => return world.province_modifiers(id, province, key),
         };
         let base = self.bases[slot].get_or_init(|| {
@@ -130,7 +131,7 @@ impl<'a> Revenue<'a> {
         province: &Province,
         autonomy: &OnceCell<Money>,
     ) -> Option<Money> {
-        let (_, trade_value) = self
+        let output = self
             .world
             .goods_with_modifiers(province, |key| self.local(id, province, key))?;
         let national = self
@@ -142,7 +143,7 @@ impl<'a> Revenue<'a> {
         let rate =
             (*national + local.flat_total + Money::new(local.permille_total, 3)).max(Money::ZERO);
         Some(
-            trade_value
+            output.production_base
                 * rate
                 * self.autonomy(id, autonomy, self.world.autonomy_curve(id).production),
         )

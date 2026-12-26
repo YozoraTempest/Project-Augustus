@@ -92,7 +92,7 @@ const MANPOWER_GARRISON_GROWTH_PERMILLE: u64 = 10;
 const SIEGE_DICE_SIDES: u32 = 14;
 
 /// 由贸易政策投影按国家和节点整体刷新，不在围城进度中固化。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct NodeSiegeModifiers {
     pub artillery_levels: i32,
     pub siege_ability_permille: i32,
@@ -489,7 +489,10 @@ impl World {
                 + i64::from(policy.artillery_levels),
             siege_ability_permille: attacker
                 .map_or(0, |tag| self.country_rate(tag, ModifierKey::SiegeAbility))
-                + i64::from(policy.siege_ability_permille),
+                + i64::from(policy.siege_ability_permille)
+                + attacker
+                    .zip(self.province(province).and_then(|p| p.owner.as_deref()))
+                    .map_or(0, |(actor, host)| self.spy_siege_bonus(actor, host)),
         }
     }
 

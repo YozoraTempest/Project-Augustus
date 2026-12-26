@@ -15,6 +15,14 @@ use super::World;
 mod revenue;
 use revenue::Revenue;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GoodsOutput {
+    pub quantity: Money,
+    pub base_value: Money,
+    pub node_value: Money,
+    pub production_base: Money,
+}
+
 /// 一国当前陆军的基础年费和超编超额年费。上限不随团数变化。
 pub(super) struct CountryArmyCost {
     pub base_annual: Money,
@@ -108,9 +116,12 @@ impl World {
 
     /// 给定省份，返回年商品产量与按当前价格计算的年贸易值；没有基础生产时返回空。
     pub fn province_goods_output(&self, id: u32) -> Option<(Money, Money)> {
-        self.goods_output(id, self.province(id)?)
+        self.goods_output(id)
+            .map(|goods| (goods.quantity, goods.node_value))
     }
-    fn goods_output(&self, id: u32, province: &Province) -> Option<(Money, Money)> {
+
+    pub fn goods_output(&self, id: u32) -> Option<GoodsOutput> {
+        let province = self.province(id)?;
         self.goods_with_modifiers(province, |key| self.province_modifiers(id, province, key))
     }
 
@@ -118,7 +129,7 @@ impl World {
         &self,
         province: &Province,
         mut modifiers: impl FnMut(ModifierKey) -> ModifierAccumulator,
-    ) -> Option<(Money, Money)> {
+    ) -> Option<GoodsOutput> {
         let rules = &self.economy_rules;
         let quantity = Money::from(province.development.production?) * rules.goods_produced_per_dev;
         let flat = modifiers(ModifierKey::GoodsProducedFlat)
@@ -133,7 +144,25 @@ impl World {
             .map_or(rules.default_trade_good_price, |good| {
                 rules.trade_good_price(good)
             });
-        Some((quantity, quantity * price))
+        let base_value = quantity * price;
+        let node_value = modifiers(ModifierKey::TradeValueModifier)
+            .finish()
+            .apply(base_value, Money::ZERO);
+        Some(GoodsOutput {
+            quantity,
+            base_value,
+            node_value,
+            production_base: node_value,
+        })
+    }
+
+    pub(super) fn investment_price(&self, tag: &str, base: Money) -> (i64, i64, Money) {
+        let rate = self.country_rate(tag, ModifierKey::TradeCompanyInvestmentCost);
+        let inflation = self.countries[tag].finances.inflation
+            * Money::from(self.trade_company_rules().investment_cost_per_inflation);
+        let inflation = i64::try_from(inflation.round()).unwrap_or_default();
+        let price = base * Money::new((1000 + rate + inflation).max(0), 3);
+        (rate, inflation, price.round_dp(3))
     }
 
     pub(super) fn annual_income_gain(&self, id: u32, building: &str, tag: &str) -> Money {

@@ -50,6 +50,9 @@ impl World {
                     .country(D::TRADE | D::TRADE_COMPANIES | D::TREASURY, &tag);
             }
         }
+        for (tag, node) in &recalled {
+            self.merchants_changed(tag, &[node]);
+        }
         recalled
     }
 

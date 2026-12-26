@@ -259,6 +259,13 @@ fn war_labels<'a>(
             "CORE_WAR_NAME",
             Some(province),
         ),
+        CasusBelli::Covert(goal) => (
+            goal.reason(),
+            goal.reason(),
+            goal.war_goal(),
+            "NORMAL_WAR_NAME",
+            None,
+        ),
         CasusBelli::Insult => (
             "insult",
             "cb_insult",

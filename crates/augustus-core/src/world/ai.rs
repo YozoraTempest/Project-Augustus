@@ -416,6 +416,55 @@ impl World {
                 continue;
             }
             if let Some(war) = self.war_between(country, &enemy)
+                && matches!(war.casus_belli(), crate::CasusBelli::Covert(_))
+            {
+                if let Some(order) = self.covert_peace_choice(country, &enemy, war.id(), date) {
+                    let result = self.execute_ai_peace(
+                        order,
+                        date,
+                        sink.as_deref_mut(),
+                        cache,
+                        Some(humans),
+                    );
+                    choices.push(PeaceChoice {
+                        enemy,
+                        action: if result.is_ok() {
+                            "covert_treaty"
+                        } else {
+                            "failed"
+                        }
+                        .into(),
+                        provinces: vec![],
+                        ducats_loans: 0,
+                        reason: result.err().map_or("war_goal", |e| e.error_code()).into(),
+                    });
+                    continue;
+                }
+                if self
+                    .war_score(war.attacker(), war.id())
+                    .is_some_and(|score| score.total_milli > 0)
+                    && self
+                        .covert_peace_options(war.id(), war.attacker(), war.defender(), false)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .any(|term| {
+                            self.quote_peace_treaty_in_war(
+                                war.id(),
+                                war.attacker(),
+                                war.defender(),
+                                crate::PeaceTerms {
+                                    covert: &[term],
+                                    ..Default::default()
+                                },
+                                date,
+                            )
+                            .is_ok()
+                        })
+                {
+                    continue;
+                }
+            }
+            if let Some(war) = self.war_between(country, &enemy)
                 && matches!(war.casus_belli(), crate::CasusBelli::TakeMandate { .. })
                 && let Some(rules) = self.mandate_terms(war, war.attacker(), war.defender())
                 && rules.cost_milli <= self.peace_cost_cap_milli()

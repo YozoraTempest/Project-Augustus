@@ -61,7 +61,7 @@ pub(super) struct QueryCache {
 
 fn is_mandate(req: &QueryRequest) -> bool {
     matches!(req, QueryRequest::MandateDeclaration { .. })
-        || matches!(req, QueryRequest::PeaceQuote { terms, .. } if terms.take_mandate)
+        || matches!(req, QueryRequest::PeaceQuote { terms, .. } if terms.take_mandate || !terms.covert.is_empty())
 }
 
 fn is_parliament(req: &QueryRequest) -> bool {
@@ -157,6 +157,7 @@ pub(super) fn invalidation_domain(req: &QueryRequest) -> DirtyDomains {
         QueryRequest::GreatPowersPage { .. } | QueryRequest::OwnGreatPower => {
             DirtyDomains::GREAT_POWERS
         }
+        QueryRequest::Commerce(_) => DirtyDomains::ALL,
         req if req.is_administration() => {
             DirtyDomains::TRADE_COMPANIES
                 | DirtyDomains::TRADE
@@ -262,7 +263,8 @@ impl QueryCache {
         seat_tick: u64,
         now: Instant,
     ) -> (Option<Arc<QueryResponse>>, Option<(u64, QueryRequest)>) {
-        let mandate = is_mandate(&req) || req.is_great_powers() || req.is_administration();
+        let mandate =
+            is_mandate(&req) || req.is_great_powers() || req.is_administration() || matches!(req, QueryRequest::Commerce(_));
         self.flight.retain(|_, flight| {
             now.saturating_duration_since(flight.sent_at).as_secs() < 8
                 && !(mandate && flight.request == req && flight.sent_tick < seat_tick)

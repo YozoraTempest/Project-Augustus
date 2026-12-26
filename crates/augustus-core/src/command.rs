@@ -12,6 +12,43 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Command {
+    BuyTradeCompanyInvestment {
+        country: String,
+        expected: crate::InvestmentQuote,
+    },
+    SetTradingPolicy {
+        country: String,
+        expected: crate::TradingPolicyQuote,
+    },
+    ClaimDefenderOfFaith {
+        country: String,
+        expected: GameDate,
+    },
+    StartSpyNetwork {
+        country: String,
+        expected: crate::espionage::CovertConfirmation,
+    },
+    RecallSpyNetwork {
+        country: String,
+        expected: crate::espionage::CovertConfirmation,
+    },
+    StartCounterespionage {
+        country: String,
+        expected: crate::espionage::CovertConfirmation,
+    },
+    RecallCounterespionage {
+        country: String,
+        expected: crate::espionage::CovertConfirmation,
+    },
+    CancelCovertOperation {
+        country: String,
+        expected: crate::espionage::CovertConfirmation,
+    },
+    CovertOrder {
+        country: String,
+        expected: crate::espionage::CovertConfirmation,
+    },
+
     CastImperialVote {
         country: String,
         candidate: String,
@@ -479,6 +516,10 @@ pub enum Command {
         country: String,
         target: String,
     },
+    ConcludeCovertPeace {
+        proposer: String,
+        expected: Box<crate::CovertPeaceOrder>,
+    },
     DemandMandate {
         war_id: u32,
         proposer: String,
@@ -690,6 +731,15 @@ impl Command {
             | Self::StartConversion { country, .. }
             | Self::CancelConversion { country, .. }
             | Self::ExpandAdministration { country, .. }
+            | Self::BuyTradeCompanyInvestment { country, .. }
+            | Self::SetTradingPolicy { country, .. }
+            | Self::ClaimDefenderOfFaith { country, .. }
+            | Self::StartSpyNetwork { country, .. }
+            | Self::RecallSpyNetwork { country, .. }
+            | Self::StartCounterespionage { country, .. }
+            | Self::RecallCounterespionage { country, .. }
+            | Self::CancelCovertOperation { country, .. }
+            | Self::CovertOrder { country, .. }
             | Self::AddTradeCompanyProvince { country, .. }
             | Self::RemoveTradeCompanyProvince { country, .. }
             | Self::AddTradeCompanyArea { country, .. }
@@ -776,7 +826,8 @@ impl Command {
             | Self::DeclareWarWithOptions { attacker, .. }
             | Self::DeclareWarQuoted { attacker, .. } => attacker,
             Self::CallToArms { caller, .. } => caller,
-            Self::DemandMandate { proposer, .. }
+            Self::ConcludeCovertPeace { proposer, .. }
+            | Self::DemandMandate { proposer, .. }
             | Self::DemandIndependence { proposer, .. }
             | Self::NegotiatePeace { proposer, .. }
             | Self::MakePeaceTreaty { proposer, .. }
@@ -867,6 +918,12 @@ pub enum CommandError {
     #[error(transparent)]
     TradeCompany(#[from] crate::CompanyError),
     #[error(transparent)]
+    TradingPolicy(#[from] crate::TradingPolicyError),
+    #[error(transparent)]
+    Espionage(#[from] crate::espionage::SpyError),
+    #[error(transparent)]
+    Defender(#[from] crate::religion::resources::DefenderOfFaithError),
+    #[error(transparent)]
     Diplomacy(#[from] DiplomacyError),
     #[error(transparent)]
     Construction(#[from] ConstructionError),
@@ -934,6 +991,10 @@ impl CommandError {
             Self::Conversion(error) => error.error_code(),
             Self::Culture(error) => error.error_code(),
             Self::Trade(error) => error.error_code(),
+            Self::TradingPolicy(_) => "trade.policy",
+            Self::Espionage(crate::espionage::SpyError::Stale) => "espionage.stale",
+            Self::Espionage(_) => "espionage.unavailable",
+            Self::Defender(_) => "faith.defender",
             Self::TradeCompany(_) => "trade.company",
             Self::Construction(error) => error.error_code(),
             Self::Recruitment(error) => error.error_code(),
@@ -1019,6 +1080,26 @@ impl World {
         outcome
     }
 
+    fn confirm_covert(
+        &mut self,
+        country: &str,
+        expected: crate::espionage::CovertConfirmation,
+        date: GameDate,
+        sink: Option<&mut EventSink>,
+    ) -> Result<(), CommandError> {
+        let order = self.quote_covert(
+            country,
+            &expected.target,
+            expected.kind.clone(),
+            expected.selection.clone(),
+            date,
+        )?;
+        if order.confirmation() != expected {
+            return Err(crate::espionage::SpyError::Stale.into());
+        }
+        self.execute_covert(country, &order, date, sink)?;
+        Ok(())
+    }
     fn apply_command(
         &mut self,
         command: Command,
@@ -1219,6 +1300,71 @@ impl World {
             }
             Command::ExpandAdministration { country, expected } => {
                 self.expand_administration(&country, expected, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::BuyTradeCompanyInvestment { country, expected } => {
+                self.buy_company_investment(&country, &expected, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::SetTradingPolicy { country, expected } => {
+                if self.trading_policy_quote(&country, &expected.node, &expected.policy, date)?
+                    != expected
+                {
+                    return Err(CommandError::Unavailable);
+                }
+                self.set_trading_policy(
+                    &country,
+                    &expected.node,
+                    &expected.policy,
+                    date,
+                    humans.is_none_or(|h| h.contains(&country.as_str())),
+                )?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::ClaimDefenderOfFaith { country, expected } => {
+                if date != expected {
+                    return Err(CommandError::Unavailable);
+                }
+                self.claim_defender_of_faith(&country, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::StartSpyNetwork { country, expected } => {
+                if expected.kind != crate::espionage::CovertKind::StartNetwork {
+                    return Err(CommandError::Unavailable);
+                }
+                self.confirm_covert(&country, expected, date, sink)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::RecallSpyNetwork { country, expected } => {
+                if expected.kind != crate::espionage::CovertKind::RecallNetwork {
+                    return Err(CommandError::Unavailable);
+                }
+                self.confirm_covert(&country, expected, date, sink)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::StartCounterespionage { country, expected } => {
+                if expected.kind != crate::espionage::CovertKind::StartCounterespionage {
+                    return Err(CommandError::Unavailable);
+                }
+                self.confirm_covert(&country, expected, date, sink)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::RecallCounterespionage { country, expected } => {
+                if expected.kind != crate::espionage::CovertKind::RecallCounterespionage {
+                    return Err(CommandError::Unavailable);
+                }
+                self.confirm_covert(&country, expected, date, sink)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::CancelCovertOperation { country, expected } => {
+                if expected.kind != crate::espionage::CovertKind::Cancel {
+                    return Err(CommandError::Unavailable);
+                }
+                self.confirm_covert(&country, expected, date, sink)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::CovertOrder { country, expected } => {
+                self.confirm_covert(&country, expected, date, sink)?;
                 Ok(CommandOutcome::Applied)
             }
             Command::AddTradeCompanyProvince { country, expected } => {
@@ -1763,7 +1909,17 @@ impl World {
                 target,
                 province,
             } => {
-                self.fabricate_claim(country, target, province, date, sink, humans)?;
+                let order = self.quote_covert(
+                    &country,
+                    &target,
+                    crate::espionage::CovertKind::FabricateClaim,
+                    crate::espionage::CovertSelection::Province {
+                        province,
+                        beneficiary: country.clone(),
+                    },
+                    date,
+                )?;
+                self.execute_covert(&country, &order, date, sink)?;
                 Ok(CommandOutcome::Applied)
             }
             Command::CallToArms {
@@ -1834,6 +1990,10 @@ impl World {
                 self.leave_coalition(country, target, date, sink)?;
                 Ok(CommandOutcome::Applied)
             }
+            Command::ConcludeCovertPeace { proposer, expected } => {
+                self.sign_covert_peace(&proposer, &expected, date, humans, sink)?;
+                Ok(CommandOutcome::Applied)
+            }
             Command::DemandMandate {
                 war_id,
                 proposer,
@@ -1844,6 +2004,7 @@ impl World {
                     &proposer,
                     &target,
                     crate::PeaceTerms {
+                        covert: &[],
                         take_mandate: true,
                         ..Default::default()
                     },
@@ -1858,6 +2019,7 @@ impl World {
                     &proposer,
                     &target,
                     crate::PeaceTerms {
+                        covert: &[],
                         independence: true,
                         ..Default::default()
                     },
@@ -1881,6 +2043,7 @@ impl World {
                     &proposer,
                     &target,
                     crate::PeaceTerms {
+                        covert: &[],
                         independence: false,
                         take_mandate: false,
                         offer,
@@ -1907,6 +2070,7 @@ impl World {
                     &proposer,
                     &target,
                     crate::PeaceTerms {
+                        covert: &[],
                         independence: false,
                         take_mandate: false,
                         offer: false,

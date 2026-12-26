@@ -6,6 +6,9 @@ use super::{MAX_SCOPE_DEPTH, ScopeContext, ScopeRef, ScopeTarget, World};
 #[derive(Clone, Copy)]
 pub(super) enum Target<'a> {
     Country(&'a str),
+    // Only the borrowed trigger view admits nodes. Effects and persistent
+    // event targets cannot accidentally materialize a writable node.
+    TradeNode(&'a str),
     Province(u32),
 }
 
@@ -19,24 +22,33 @@ impl<'a> From<&'a ScopeTarget> for Target<'a> {
 }
 
 impl<'a> Target<'a> {
-    pub(super) fn owned(self) -> ScopeTarget {
+    pub(super) fn owned(self) -> Option<ScopeTarget> {
         match self {
-            Self::Country(t) => ScopeTarget::Country(t.into()),
-            Self::Province(p) => ScopeTarget::Province(p),
+            Self::Country(t) => Some(ScopeTarget::Country(t.into())),
+            Self::TradeNode(_) => None,
+            Self::Province(p) => Some(ScopeTarget::Province(p)),
         }
     }
 
     pub(super) fn country(self) -> Option<&'a str> {
         match self {
             Self::Country(t) => Some(t),
-            Self::Province(_) => None,
+            Self::Province(_) | Self::TradeNode(_) => None,
         }
     }
 
     pub(super) fn province(self) -> Option<u32> {
         match self {
-            Self::Country(_) => None,
+            Self::Country(_) | Self::TradeNode(_) => None,
             Self::Province(p) => Some(p),
+        }
+    }
+
+    pub(super) fn node(self, world: &'a World) -> Option<&'a str> {
+        match self {
+            Self::TradeNode(n) => Some(n),
+            Self::Province(id) => world.trade_graph().province_node(id),
+            Self::Country(_) => None,
         }
     }
 
@@ -44,6 +56,7 @@ impl<'a> Target<'a> {
         match self {
             Self::Province(p) => Some(p),
             Self::Country(t) => world.country(t)?.capital,
+            Self::TradeNode(_) => None,
         }
     }
 
@@ -51,6 +64,7 @@ impl<'a> Target<'a> {
         match self {
             Self::Country(t) => Some(t),
             Self::Province(p) => world.province(p)?.owner.as_deref(),
+            Self::TradeNode(_) => None,
         }
     }
 }
@@ -59,6 +73,7 @@ impl<'a> Target<'a> {
 pub(super) struct View<'a> {
     pub(super) origin: &'a ScopeContext,
     pub(super) current: Target<'a>,
+    pub(super) from: Target<'a>,
     prev: Option<Target<'a>>,
     depth: u8,
 }
@@ -68,6 +83,7 @@ impl<'a> View<'a> {
         Self {
             origin,
             current: (&origin.current).into(),
+            from: (&origin.from).into(),
             prev: origin.prev.as_ref().map(Target::from),
             depth: origin.depth,
         }
@@ -78,21 +94,25 @@ impl<'a> View<'a> {
         (self.depth < MAX_SCOPE_DEPTH).then_some(Self {
             origin: self.origin,
             current,
+            from: self.from,
             prev: Some(self.current),
             depth: self.depth.saturating_add(1),
         })
     }
 
     /// 阶层规则可再次调用完整的脚本求值器。仅在已切换作用域时构造对应的上下文。
-    pub(super) fn with_context<R>(&self, read: impl FnOnce(&ScopeContext) -> R) -> R {
+    pub(super) fn with_context<R>(
+        &self,
+        read: impl FnOnce(&ScopeContext) -> Option<R>,
+    ) -> Option<R> {
         if self.depth == self.origin.depth {
             return read(self.origin);
         }
         read(&ScopeContext {
-            current: self.current.owned(),
+            current: self.current.owned()?,
             root: self.origin.root.clone(),
-            from: self.origin.from.clone(),
-            prev: self.prev.map(Target::owned),
+            from: self.from.owned()?,
+            prev: self.prev.and_then(Target::owned),
             depth: self.depth,
             event_targets: self.origin.event_targets.clone(),
         })
@@ -104,7 +124,7 @@ impl<'a> View<'a> {
         let t = match r {
             Emperor => Target::Country(w.hre.emperor.as_deref()?),
             Root => (&self.origin.root).into(),
-            From => (&self.origin.from).into(),
+            From => self.from,
             Prev => self.prev?,
             Owner => Target::Country(w.province(self.current.province()?)?.owner.as_deref()?),
             Controller => Target::Country(
@@ -113,9 +133,8 @@ impl<'a> View<'a> {
                     .as_deref()?,
             ),
             SeaZone => Target::Province(w.port_sea(self.current.province()?)?),
-            HomeTradeNode | Capital => {
-                Target::Province(w.country(self.current.owner(w)?)?.capital?)
-            }
+            HomeTradeNode => Target::TradeNode(w.main_trade_node(self.current.owner(w)?)?),
+            Capital => Target::Province(w.country(self.current.owner(w)?)?.capital?),
             ColonialParent => Target::Country(
                 &w.diplomacy()
                     .subject(self.current.country()?)
@@ -134,6 +153,9 @@ impl<'a> View<'a> {
             ProvinceId(p) => Target::Province(*p),
         };
         match t {
+            Target::TradeNode(id) => {
+                w.trade_graph().nodes().get(id)?;
+            }
             Target::Country(tag) => {
                 w.country(tag)?;
             }

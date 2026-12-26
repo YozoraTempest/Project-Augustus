@@ -19,6 +19,7 @@ impl World {
         if self.companies.rows.is_empty() {
             return;
         }
+        self.collect_investment_province(id, key, out);
         let rules = self.trade_company_rules();
         let mut push = |source, value| {
             out.push(ModifierEntry {

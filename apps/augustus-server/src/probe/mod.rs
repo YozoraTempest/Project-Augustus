@@ -298,7 +298,22 @@ fn verify(room: &AuthorityRoom, c: &ShadowClient, world: &World, tag: &str) -> R
     let b = snapshot(shadow)?;
     for (key, v) in a.as_object().ok_or("invalid snapshot")? {
         if b[key] != *v {
-            return Err(format!("{tag} shadow mismatch: {key}").into());
+            let mut path = key.clone();
+            let (mut expected, mut observed) = (v, &b[key]);
+            while let (Some(left), Some(right)) = (expected.as_object(), observed.as_object()) {
+                let Some(part) = left
+                    .keys()
+                    .chain(right.keys())
+                    .find(|k| left.get(*k) != right.get(*k))
+                else {
+                    break;
+                };
+                path.push('.');
+                path.push_str(part);
+                expected = &expected[part];
+                observed = &observed[part];
+            }
+            return Err(format!("{tag} shadow mismatch: {path}").into());
         }
     }
     Ok(())

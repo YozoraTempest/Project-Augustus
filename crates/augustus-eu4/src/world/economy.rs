@@ -243,3 +243,27 @@ pub(super) fn parse_money(value: &str, path: &Path, key: &str) -> Result<Money, 
         .parse()
         .map_err(|_| Error::invalid(path, format!("{key} must be numeric")))
 }
+
+pub(super) fn investment_inflation(stack: &crate::content::ContentStack) -> Result<i64, Error> {
+    let mut coefficient = 0;
+    for file in crate::content::ordered_files(stack, "common/static_modifiers", "txt", false) {
+        let file = file?;
+        let tape = script::parse(&file)?;
+        for (key, operator, value) in tape.eu4_reader().fields() {
+            if key.read_str() != "inflation" {
+                continue;
+            }
+            script::equal(&file, operator, "inflation")?;
+            let object = value
+                .read_object()
+                .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
+            coefficient = match modifier_values(&file, &object)?
+                .get(&ModifierKey::TradeCompanyInvestmentCost)
+            {
+                Some(ModifierValue::Permille(rate)) => *rate,
+                _ => 0,
+            };
+        }
+    }
+    Ok(coefficient)
+}

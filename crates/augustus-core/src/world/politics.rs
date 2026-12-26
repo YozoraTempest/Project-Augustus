@@ -115,6 +115,31 @@ impl World {
         Some(net)
     }
 
+    fn active_government_asset(&self, tag: &str) -> Option<(usize, ModifierKey)> {
+        if self.uses_meritocracy(tag) {
+            return None;
+        }
+        match self.government(tag)?.kind.as_str() {
+            "republic" => Some((0, ModifierKey::YearlyRepublicanTradition)),
+            "theocracy" => Some((1, ModifierKey::YearlyDevotion)),
+            "tribal"
+                if self.has_attribute(tag, "is_horde") == Some(true)
+                    || self.has_reform(tag, "steppe_horde") == Some(true) =>
+            {
+                Some((2, ModifierKey::YearlyHordeUnity))
+            }
+            _ => None,
+        }
+    }
+    pub fn active_government_balance(&self, tag: &str) -> Option<(ModifierKey, u32)> {
+        let (idx, key) = self.active_government_asset(tag)?;
+        Some((
+            key,
+            self.country(tag)?
+                .government_balances
+                .map_or(100_000, |rows| rows[idx].0),
+        ))
+    }
     /// Annual decay and net monthly changes, in thousandths of a point.
     pub fn political_changes(&self, tag: &str) -> Option<(i32, i32, i32)> {
         let current = self.country(tag)?.prestige_milli;
@@ -134,7 +159,7 @@ impl World {
         Some((
             decay,
             monthly(ModifierKey::YearlyPrestige, decay),
-            if self.uses_meritocracy(tag) {
+            if self.uses_meritocracy(tag) || self.active_government_asset(tag).is_some() {
                 0
             } else {
                 monthly(ModifierKey::YearlyLegitimacy, 0)
@@ -185,6 +210,8 @@ impl World {
                         self.political_changes(tag).unwrap(),
                         self.leader_upkeep(tag),
                         self.gross_monarch_power(tag).unwrap(),
+                        self.active_government_asset(tag)
+                            .map(|(idx, key)| (idx, delta(key))),
                     ),
                 )
             })
@@ -198,6 +225,21 @@ impl World {
             let old = (country.prestige_milli, country.legitimacy_milli);
             country.add_prestige_milli(prestige);
             country.add_legitimacy_milli(legitimacy);
+            if let Some((idx, income)) = monthly[tag].5
+                && income != 0
+            {
+                let (value, carry) =
+                    &mut country.government_balances.get_or_insert([(100_000, 0); 3])[idx];
+                let change = income.saturating_add(*carry);
+                *value = value.saturating_add_signed(change / 12).min(100_000);
+                *carry = if (*value == 0 && change < 0) || (*value == 100_000 && change > 0) {
+                    0
+                } else {
+                    change % 12
+                };
+                self.change_log
+                    .country(D::GOVERNMENT | D::MODIFIERS | D::SCRIPT, tag);
+            }
             if country.prestige_milli < old.0 {
                 reduced_morale.push(tag.clone());
             }
@@ -330,6 +372,10 @@ impl World {
                         .expect("active owned land has development");
                 }
             }
+        }
+        if self.shadow_target.is_some() {
+            // Only indexes are derived on a client. The authority supplies all transitions.
+            return;
         }
         self.prune_landless_tributaries();
         self.apply_land_changes(changes);
@@ -614,7 +660,17 @@ impl World {
         let Some(owner) = province.owner.as_deref() else {
             return 0;
         };
-        self.administrative_floor(self.land_status(owner, id), province.core_grade(owner))
+        let floor =
+            self.administrative_floor(self.land_status(owner, id), province.core_grade(owner));
+        let delta = self
+            .province_modifiers(id, province, ModifierKey::MinLocalAutonomy)
+            .finish()
+            .flat_total;
+        (Money::from(floor) + delta * Money::from(1000))
+            .round()
+            .clamp(Money::ZERO, Money::from(MAX_AUTONOMY_MILLI))
+            .try_into()
+            .unwrap()
     }
 
     pub(in crate::world) fn administrative_floor(

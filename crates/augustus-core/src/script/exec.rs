@@ -3789,9 +3789,9 @@ impl World {
         date: GameDate,
         target: ScopeTarget,
         effects: &[EffectStmt],
-    ) {
+    ) -> bool {
         let mut context = ScopeContext::new(target);
-        let _ = Runner {
+        Runner {
             world: self,
             date,
             humans: None,
@@ -3807,7 +3807,8 @@ impl World {
             faith_strict: false,
             policy_strict: false,
         }
-        .attempt(|r| r.run(&mut context, effects, 0));
+        .attempt(|r| r.run(&mut context, effects, 0))
+        .is_ok()
     }
     pub(crate) fn debug_event(
         &mut self,

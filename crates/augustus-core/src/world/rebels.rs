@@ -293,6 +293,7 @@ impl World {
             if self.rebels.has_army(id) {
                 continue;
             }
+            let support = self.rebel_support_bonus_bp(id, date);
             let rebels = &mut *self.rebels;
             let f = rebels.factions.get_mut(&id).unwrap();
             if f.total_unrest_milli == 0 {
@@ -301,7 +302,8 @@ impl World {
                     rebels.factions.remove(&id);
                 }
             } else if rebels.rng.next_bounded(10000)
-                < (f.total_unrest_milli * self.rebel_rules.chance_per_point_bp / 1000).min(10000)
+                < (f.total_unrest_milli * self.rebel_rules.chance_per_point_bp / 1000 + support)
+                    .min(10000)
             {
                 f.progress = (f.progress + 10000).min(100000);
                 if f.progress >= 100000 {
@@ -316,10 +318,15 @@ impl World {
         date: GameDate,
         monthly: bool,
         humans: Option<&[&str]>,
-        sink: Option<&mut crate::EventSink>,
+        mut sink: Option<&mut crate::EventSink>,
     ) {
+        self.settle_covert_operations(date, monthly);
         if monthly {
             self.refresh_factions(date);
+            self.settle_covert_operations(date, false);
+            if let Some(humans) = humans {
+                self.run_covert_ai(date, humans, sink.as_deref_mut());
+            }
         }
         self.advance_demands(date, humans, sink);
         self.direct_rebels(date);
@@ -345,6 +352,19 @@ impl World {
             return false;
         };
         self.spawn_stack(id, p, scale, date);
+        if self.rebels.has_army(id) {
+            for op in self.espionage.operations.values_mut() {
+                if let crate::espionage::CovertEffect::Support {
+                    faction, uprising, ..
+                } = &mut op.effect
+                    && *faction == id
+                    && date < op.expires_on
+                {
+                    *uprising = true;
+                    self.change_log.country(D::DIPLOMACY, &op.actor);
+                }
+            }
+        }
         true
     }
     pub(crate) fn spawn_script_rebels(
@@ -515,5 +535,21 @@ impl World {
             p,
             Some(tag),
         );
+    }
+}
+
+impl World {
+    pub fn rebel_support_bonus_bp(&self, id: u32, date: GameDate) -> u64 {
+        use crate::espionage::CovertEffect;
+        let sponsor=self.espionage.operations.values().find(|op|{
+            matches!(op.effect, CovertEffect::Support { faction, uprising:false, .. } if faction==id)
+                && op.started_on<=date && op.expires_on>date && self.valid_covert_operation(op)
+        });
+        sponsor.map_or(0, |op| {
+            let efficiency = self
+                .covert_privileges(&op.actor)
+                .support_efficiency_permille;
+            (1000 + i64::from(efficiency)).clamp(0, 10_000) as u64
+        })
     }
 }
