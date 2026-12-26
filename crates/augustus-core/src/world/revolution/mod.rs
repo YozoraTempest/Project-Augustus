@@ -9,6 +9,7 @@
 
 pub mod center;
 pub mod coverage;
+pub mod france;
 pub mod spread;
 pub mod target;
 pub mod zeal;
