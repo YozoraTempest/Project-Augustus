@@ -8,8 +8,17 @@ const ORIGINAL := "interface/countryeconomyview.gui"
 const ART := preload("res://scenes/game/binders/eu4_economy_art.gd")
 const STOCK_DIALOG := preload("res://scenes/save/stock_dialog.gd")
 const INCOME := {"monthly_tax": "INCOMETAX", "monthly_production": "INCOMEPROD", "monthly_trade": "INCOMETRADE", "vassal_income": "INCOMEVASSAL"}
-const EXPENSES := {"advisor_salaries": "EXPENSECOURT", "base_army_maintenance": "BASE_MAINTENANCE", "excess_army_maintenance": "ARMY_MAINTENANCE_OVERFORCE",
+const EXPENSES := {"advisor_salaries": "EXPENSECOURT", "state_maintenance": "EXPENSE_STATE_MAINTENANCE", "base_army_maintenance": "BASE_MAINTENANCE", "excess_army_maintenance": "ARMY_MAINTENANCE_OVERFORCE",
 	"army_reinforcement": "MODIFIER_REINFORCE_COST", "naval_maintenance": "EXPENSEFM", "fort_maintenance": "EXPENSEFORTM", "colony_maintenance": "COLONIESMAINTENANCE", "loan_interest": "EXPENSEINTEREST", "vassal_fee": "EXPENSEDIPLOMATIC"}
+const MAINTENANCE_LABELS := {
+	"base": ["BASE", "AUG_CELESTIAL_BASE"],
+	"distance": ["AGGRESSIVE_EXPANSION_DISTANCE_MODIFIER", "AUG_STATE_DISTANCE"],
+	"continent": ["CONTINENT", "AUG_STATE_CONTINENT"],
+	"culture": ["CULTURE", "AUG_STATE_CULTURE"],
+	"capital_state": ["in_capital_state", "AUG_STATE_CAPITAL"],
+	"modifiers": ["STATE_MAINTENANCE_MODIFIER", "AUG_STATE_MODIFIERS"],
+	"inflation": ["inflation", "AUG_STATE_INFLATION"],
+}
 const LOAN_PANEL := "countryeconomyview_repayloan"
 
 var runtime: UiRuntime
@@ -70,14 +79,14 @@ func _refresh(_change: Dictionary) -> void:
 	if _original:
 		ART.present_totals(view, economy)
 		view.bind_keyed_list("incomes_listbox", "budget_entry", ART.budget_rows(ART.INCOME, economy), "id", _bind_budget_row)
-		view.bind_keyed_list("expenses_listbox", "budget_entry", ART.budget_rows(ART.EXPENSES, economy), "id", _bind_budget_row)
+		view.bind_keyed_list("expenses_listbox", "budget_entry", _expense_rows(economy), "id", _bind_budget_row)
 		view.set_sprite_frame("balance_icon", 2 if economy.balance_negative else 1)
 		view.set_disabled("repay_loan", int(economy.get("loans_count", 0)) == 0)
 	else:
 		for field: String in ["treasury", "total_income", "total_expense", "monthly_balance", "loan_size"]:
 			view.set_text(field, str(economy.get(field, "—")))
 		view.bind_keyed_list("income_rows", "budget_entry", _budget_rows(INCOME, economy), "id", _bind_budget_row)
-		view.bind_keyed_list("expense_rows", "budget_entry", _budget_rows(EXPENSES, economy), "id", _bind_budget_row)
+		view.bind_keyed_list("expense_rows", "budget_entry", _expense_rows(economy), "id", _bind_budget_row)
 	view.set_disabled("take_loan", not economy.get("can_take_loan", false))
 	view.set_disabled("go_bankrupt" if _original else "declare_bankruptcy", not economy.get("can_declare_bankruptcy", false))
 	view.bind_keyed_list("loans_listbox" if _original else "loans_list", "loan_entry", economy.get("loans", []), "id", _bind_loan_row)
@@ -187,12 +196,48 @@ static func _budget_rows(labels: Dictionary, data: Dictionary) -> Array:
 	return rows
 
 
+func _expense_rows(data: Dictionary) -> Array:
+	var rows := ART.budget_rows(ART.EXPENSES, data) if _original else _budget_rows(EXPENSES, data)
+	for item: Dictionary in rows:
+		if item.id != ("EXPENSE_STATE_MAINTENANCE" if _original else "state_maintenance"):
+			continue
+		var last: Variant = data.get("last_state_maintenance")
+		item.previous = "—" if last == null else str(last)
+		item.value = data.get("state_maintenance")
+		item.supported = true
+		var lines := PackedStringArray()
+		if last != null:
+			lines.append("%s   %s" % [data.last_settlement_month, item.previous])
+		if data.has("maintenance_month"):
+			lines.append("%s   ≈ %s" % [data.maintenance_month, item.value])
+		var parts: Dictionary = data.get("state_maintenance_parts", {})
+		for key: String in MAINTENANCE_LABELS:
+			if not parts.has(key):
+				continue
+			var labels: Array = MAINTENANCE_LABELS[key]
+			var label := _loc(labels[0]).strip_edges()
+			if label.is_empty() or label == labels[0]:
+				label = GameSession.session.lobby_text(labels[1])
+			lines.append("%s   %s" % [label, parts[key]])
+		item.tip = "\n".join(lines)
+		item._ver = [item.value, item.previous, item.tip]
+		break
+	return rows
+
+
 func _bind_budget_row(row: Control, item: Dictionary, is_new: bool) -> void:
 	if _original:
 		ART.bind_budget_row(view, row, item, is_new)
+		if item.has("previous"):
+			view.set_text_in_any(row, ["value2"], "(%s)" % item.previous)
 		return
 	view.set_text_in_any(row, ["name"], item.label)
-	view.set_text_in_any(row, ["value"], item.value)
+	if item.has("previous"):
+		view.set_text_in_any(row, ["value"], "%s → %s" % [item.previous, item.value])
+		row.tooltip_text = item.tip
+		row.mouse_filter = Control.MOUSE_FILTER_PASS
+	else:
+		view.set_text_in_any(row, ["value"], item.value)
 	if is_new and row is not Container:
 		row.custom_minimum_size.y = row.size.y
 

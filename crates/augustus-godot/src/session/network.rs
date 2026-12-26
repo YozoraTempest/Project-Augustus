@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 use super::*;
-use augustus_net::relay::ConnectEndpoint;
+use augustus_eu4::assets::{
+    dlc::{RulesSelection, assemble_rules, playset_rules, rule_packs},
+    mods::discover_mods,
+    playset::import_paradox_playset,
+};
+use augustus_net::{
+    lobby::{RoomRules, RoomSave, RoomSelection},
+    relay::ConnectEndpoint,
+};
 use runtime::network::{Config, Input, Notices};
 use std::{io::Read, path::PathBuf};
 
@@ -12,8 +20,9 @@ pub(super) struct RoomHandle {
     pub seat: runtime::network::SeatRead,
     pub cache: RefCell<query_cache::QueryCache>,
     pub original: Option<OpeningWorld>,
-    actions: std::sync::mpsc::Sender<Input>,
+    actions: std::sync::mpsc::Sender<(u64, Input)>,
     pub lobby: Option<Runtime>,
+    scenario_rev: u64,
     outstanding: BTreeSet<i64>,
 }
 
@@ -55,6 +64,15 @@ impl AugustusSession {
         };
         use augustus_net::lobby::Action;
         let input = match key {
+            "retry_rules" if !handle.host => Input::RetryRules,
+            "rules" if handle.operator => {
+                let (Ok(rules), Ok(rev)) =
+                    (serde_json::from_str::<RoomRules>(&value), bookmark.parse())
+                else {
+                    return false;
+                };
+                Input::Rules { rev, rules }
+            }
             "select" => Input::Action(Action::SelectCountry(value)),
             "observe" => Input::Action(Action::Observe),
             "chat" => Input::Action(Action::Chat(value)),
@@ -73,7 +91,7 @@ impl AugustusSession {
 
             _ => return false,
         };
-        handle.lobby.is_some() && handle.actions.send(input).is_ok()
+        handle.lobby.is_some() && handle.actions.send((handle.scenario_rev, input)).is_ok()
     }
     pub(super) fn show_room_world(&mut self, world: OpeningWorld) {
         let ids = country_render_ids(&world);
@@ -165,10 +183,17 @@ impl AugustusSession {
             seats,
             spectator,
             save,
-            mods: self.active_mods().to_vec(),
+            rules: RoomRules {
+                mods: self.active_mods().to_vec(),
+                ..Default::default()
+            },
+            game: PathBuf::from(&self.game_directory),
+            profile: crate::soldier_dlc::profile_dir(&ContentStack::single_base(
+                &self.game_directory,
+            )),
+            cache: map_cache_dir(),
             bookmark: arg("bookmark"),
             manual: !arg("start-date").is_empty(),
-            stack: self.content_view.as_ref().map(|view| view.stack.clone()),
         };
         let opening = world.clone();
         let original = interactive.then(|| world.clone());
@@ -187,6 +212,7 @@ impl AugustusSession {
                     lobby: Some(runtime),
                     actions,
                     original,
+                    scenario_rev: 0,
                     outstanding: BTreeSet::new(),
                 });
                 GString::new()
@@ -224,9 +250,13 @@ impl AugustusSession {
             result.set("room_world", true);
         }
         let mut seat_changed = false;
+        let mut scenario_changed = false;
         let mut discard_power = false;
         if let Some(value) = room {
             if let Some(handle) = &mut self.room {
+                let rev = value["scenario_rev"].as_u64().unwrap_or_default();
+                scenario_changed = rev != handle.scenario_rev;
+                handle.scenario_rev = rev;
                 handle.operator = value["operator"] == value["peer"];
                 let member = &value["members"][value["peer"].to_string()];
                 let observer = member["role"] == "Observer";
@@ -272,7 +302,10 @@ impl AugustusSession {
                 e["terminal"] == true || e["phase"] == "Reconnecting" || e["phase"] == "Playing"
             })
             .is_some_and(|e| e["phase"] != "Playing");
-        let invalidate = seat_changed || disconnected;
+        let invalidate = seat_changed || disconnected || scenario_changed;
+        if scenario_changed {
+            batch.query_replies.clear();
+        }
         if invalidate {
             self.runtime_changes
                 .get_or_insert_with(Default::default)
@@ -330,13 +363,47 @@ impl AugustusSession {
         let directory = self.game_directory.clone();
         let manual = self.manual_opening_date;
         let bookmark = self.opening_bookmark.clone();
-        let mods = self.active_mods().to_vec();
         let path = PathBuf::from(path.to_string());
         if runtime.network_save(id, move |room, opening| {
             let game = SavedGame::capture_observing(room.world(), room.simulation());
-            let file =
-                crate::save::SaveFile::new(directory, opening, game, false, manual, bookmark, mods);
-            Box::new(move || file.write(&path, compress))
+            let rules = room.lobby.state.scenario.rules();
+            Box::new(move || {
+                let rules = rules.map_err(|e| e.to_string())?;
+                let file = RoomSave {
+                    envelope: augustus_core::SaveEnvelope {
+                        rules_selection: augustus_core::RulesSelection {
+                            dlcs: rules.dlcs.clone(),
+                            mods: rules.mods.clone(),
+                            scripts: rules.scripts,
+                        },
+                        game,
+                        schema_version: augustus_core::SAVE_SCHEMA_VERSION,
+                        module_id: "eu4".into(),
+                        content_root: directory,
+                        debug_tainted: false,
+                        opening_date: opening,
+                    },
+                    selection: RoomSelection {
+                        active_mods: rules.mods.clone(),
+                        room_rules: Some(rules),
+                        manual_opening_date: manual,
+                        opening_bookmark: bookmark,
+                    },
+                };
+                let mut bytes = serde_json::to_vec(&file).map_err(|e| e.to_string())?;
+                if compress {
+                    use std::io::Write;
+                    if bytes.len() > 256 * 1024 * 1024 {
+                        return Err(project("save.compression_limit", &[]));
+                    }
+                    let mut encoder =
+                        flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+                    encoder.write_all(&bytes).map_err(|e| e.to_string())?;
+                    bytes = encoder.finish().map_err(|e| e.to_string())?;
+                }
+                augustus_core::SaveCodec::write_encoded_atomic(&path, &bytes)
+                    .map_err(|e| e.to_string())
+            })
         }) {
             self.track_request(id)
         } else {
@@ -375,66 +442,97 @@ pub(super) fn denied() -> VarDictionary {
     )
 }
 
-// Match the CLI rules stack. Automatically mounted art archives stay available
-// through the renderer and asset bridge, but do not add scripts to room rules.
-pub(super) fn prepare(config: &mut Config, world: &mut OpeningWorld) -> augustus_net::Result<()> {
-    if let Some(stack) = &config.stack
-        && stack.layers().iter().any(|l| l.kind == LayerKind::Dlc)
-    {
-        let rules = ContentStack::from_layers(
-            stack
-                .layers()
-                .iter()
-                .filter(|l| l.kind != LayerKind::Dlc)
-                .cloned()
-                .collect(),
-        );
-        *world = OpeningWorld::load_with_terrain(&rules, &world.start_date().to_string(), None)?.0;
-        config.stack = Some(Arc::new(rules));
+impl AugustusSession {
+    pub(super) fn local_rules(&self, playset: bool) -> VarDictionary {
+        let game = Path::new(&self.game_directory);
+        let profile = crate::soldier_dlc::profile_dir(&ContentStack::single_base(game));
+        let catalog = discover_mods(game, profile.as_deref());
+        let read = || -> augustus_net::Result<Value> {
+            if !playset {
+                let packs: Vec<_> = rule_packs(game)?
+                    .into_iter()
+                    .filter(|p| p.installed)
+                    .map(|p| json!({"id":p.id,"name":p.name}))
+                    .collect();
+                let mods: Vec<_> = catalog
+                    .entries
+                    .iter()
+                    .filter(|m| m.source.is_some())
+                    .map(|m| &m.id)
+                    .collect();
+                return Ok(json!({"packs":packs, "mods":mods}));
+            }
+            let imported = import_paradox_playset(game, profile.as_deref(), &catalog);
+            if !imported.error.is_empty() || !imported.missing_ids.is_empty() {
+                return Err(format!(
+                    "Playset: {} missing {:?}",
+                    imported.error, imported.missing_ids
+                )
+                .into());
+            }
+            let dlcs = playset_rules(game, profile.as_deref())?;
+            let mut issues = vec![];
+            let mods = augustus_eu4::assets::mods::resolve_selected_mods(
+                &catalog,
+                &imported.enabled_mods,
+                &mut issues,
+            );
+            if !issues.is_empty() || mods.len() != imported.enabled_mods.len() {
+                return Err(format!("Playset mods: {issues:?}").into());
+            }
+            let replace: Vec<_> = mods.iter().flat_map(|m| &m.replace_paths).collect();
+            let ids: Vec<_> = mods.iter().map(|m| &m.id).collect();
+            Ok(json!({"dlcs":dlcs, "mods":ids, "replace":replace}))
+        };
+        json_dict(&read().unwrap_or_else(|e| json!({"error":e.to_string()})))
     }
-    Ok(())
 }
+
+pub(super) fn prepare(
+    config: &Config,
+    rules: &RoomRules,
+    date: GameDate,
+) -> augustus_net::Result<OpeningWorld> {
+    rules.validate()?;
+    let catalog = discover_mods(&config.game, config.profile.as_deref());
+    let assembled = assemble_rules(
+        &config.game,
+        &catalog,
+        RulesSelection {
+            dlcs: rules.dlcs.clone(),
+            mods: rules.mods.clone(),
+            scripts: rules.scripts,
+        },
+    )?;
+    rules.check(&RoomRules {
+        dlcs: assembled.selection.dlcs.clone(),
+        mods: assembled.selection.mods.clone(),
+        scripts: assembled.selection.scripts,
+    })?;
+    Ok(assembled.opening(Some(&date.to_string()), None, Some(&config.cache))?)
+}
+
 pub(super) fn restore(
-    config: &mut Config,
-    world: &mut OpeningWorld,
-) -> augustus_net::Result<augustus_core::SaveEnvelope> {
-    #[derive(serde::Deserialize)]
-    struct Header {
-        schema_version: u32,
-        #[serde(default)]
-        active_mods: Vec<String>,
-        #[serde(default)]
-        manual_opening_date: bool,
-        #[serde(default)]
-        opening_bookmark: String,
-    }
-    let mut data = std::fs::read(&config.save)?;
+    config: &Config,
+    path: &str,
+) -> augustus_net::Result<(OpeningWorld, RoomSelection, augustus_core::SaveEnvelope)> {
+    let mut data = std::fs::read(path)?;
     if data.starts_with(&[0x1f, 0x8b]) {
         let mut decoded = Vec::new();
         flate2::read::GzDecoder::new(data.as_slice())
             .take(256 * 1024 * 1024)
             .read_to_end(&mut decoded)?;
-        data = decoded
+        data = decoded;
     }
-    let header: Header = serde_json::from_slice(&data)?;
-    if header.schema_version != augustus_core::SAVE_SCHEMA_VERSION
-        || header.active_mods != config.mods
+    let header: RoomSelection = serde_json::from_slice(&data)?;
+    let save = augustus_core::SaveCodec::decode_current_json(&data)?;
+    if save.schema_version != augustus_core::SAVE_SCHEMA_VERSION
+        || save.module_id != "eu4"
+        || save.debug_tainted
+        || (header.room_rules.is_none() && header.active_mods != config.rules.mods)
     {
         return Err("incompatible_save".into());
     }
-    let save = augustus_core::SaveCodec::decode_json(&data)?;
-    if save.module_id != "eu4" || save.debug_tainted {
-        return Err("incompatible_save".into());
-    }
-    if save.opening_date != world.start_date() {
-        *world = OpeningWorld::load_with_terrain(
-            config.stack.as_ref().ok_or("content")?,
-            &save.opening_date.to_string(),
-            None,
-        )?
-        .0;
-    }
-    config.bookmark = header.opening_bookmark;
-    config.manual = header.manual_opening_date;
-    Ok(save)
+    let opening = prepare(config, &header.rules()?, save.opening_date)?;
+    Ok((opening, header, save))
 }

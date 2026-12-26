@@ -621,6 +621,62 @@ impl World {
         Ok(self)
     }
 
+    pub(crate) fn restore_administration(
+        &mut self,
+        mut saved: crate::save::Administration,
+    ) -> Result<(), SaveError> {
+        use crate::politics::{CoreGrade, CoreOrder};
+        self.restore_administration_expansions(saved.expansions)
+            .map_err(|_| SaveError::InvalidDomain("game.administration.expansions".into()))?;
+        for country in self.countries.values_mut() {
+            let (carry, paid) = country.finances.capture_state_maintenance();
+            country
+                .finances
+                .restore_state_maintenance(carry, paid)
+                .map_err(|_| SaveError::InvalidDomain("game.countries.finances".into()))?;
+        }
+        for id in self.provinces.keys().copied().collect::<Vec<_>>() {
+            let p = &self.provinces[&id];
+            let grades = saved.grades.remove(&id).unwrap_or_default();
+            let target = p.owner.as_ref().map(|tag| self.owner_core_target(tag, id));
+            let invalid = || SaveError::InvalidDomain(format!("game.administration.grades.{id}"));
+            if !grades.keys().eq(p.cores.iter())
+                || grades.iter().any(|(tag, grade)| {
+                    p.owner.as_ref() == Some(tag)
+                        && match target {
+                            Some(CoreGrade::Territorial) => *grade != CoreGrade::Territorial,
+                            Some(CoreGrade::Full) => *grade == CoreGrade::LegacyUnclassified,
+                            _ => false,
+                        }
+                })
+            {
+                return Err(invalid());
+            }
+            let p = self.provinces.get_mut(&id).unwrap();
+            for (tag, grade) in grades {
+                p.set_core_grade(&tag, Some(grade));
+            }
+            if let Some(project) = p.coring.as_ref() {
+                let t = saved
+                    .projects
+                    .remove(&id)
+                    .ok_or(WorldError::InvalidCoring(id))?;
+                if Some(t.to) != target
+                    || t.from_grade() != p.core_grade(&project.country)
+                    || (t.order == CoreOrder::Upgrade && t.to != CoreGrade::Full)
+                {
+                    return Err(WorldError::InvalidCoring(id).into());
+                }
+                p.coring.as_mut().unwrap().transition = Some(t);
+            }
+            p.administration_revision = saved.revisions.remove(&id).unwrap_or_default();
+        }
+        if !(saved.grades.is_empty() && saved.projects.is_empty() && saved.revisions.is_empty()) {
+            return Err(SaveError::InvalidDomain("game.administration".into()));
+        }
+        Ok(())
+    }
+
     pub(crate) fn restore_state(
         &self,
         mut countries: Vec<Country>,
@@ -629,6 +685,9 @@ impl World {
         restore: crate::save::WorldRestore,
     ) -> Result<Self, SaveError> {
         let crate::save::WorldRestore {
+            administration,
+            companies,
+            traditions,
             government,
             mechanics,
             faith,
@@ -753,7 +812,7 @@ impl World {
                     || province.kind != ProvinceKind::Land
                     || province.owner.as_deref() != Some(&project.country)
                     || !pools.contains_key(project.country.as_str())
-                    || province.cores.contains(&project.country)
+                    || (administration.is_none() && province.cores.contains(&project.country))
                     || project.task.started_on > date
                     || project.task.completes_on <= project.task.started_on
                     || project.paid_adm > pools[project.country.as_str()])
@@ -849,6 +908,10 @@ impl World {
         restored.culture_groups = self.culture_groups.clone();
         restored.trade_graph = self.trade_graph.clone();
         restored.economy_rules = self.economy_rules.clone();
+        restored.rules_selection = self.rules_selection.clone();
+        restored.administration_rules = self.administration_rules.clone();
+        restored.company_directory = self.company_directory.clone();
+        restored.state_maintenance = self.state_maintenance.clone();
         restored.technology_rules = self.technology_rules.clone();
         restored.buildings = self.buildings.clone();
         restored.idea_rules = self.idea_rules.clone();
@@ -901,6 +964,15 @@ impl World {
         let legacy_celestial = script.celestial.is_none();
         restored.restore_celestial(script.celestial, date)?;
         restored.restore_land_conditions(self, script.land_conditions)?;
+        if let Some(saved) = administration {
+            restored.restore_administration(saved)?;
+        }
+        restored
+            .restore_trade_companies(companies, date)
+            .map_err(|_| SaveError::InvalidDomain("game.trade_companies".into()))?;
+        restored
+            .restore_traditions(traditions, date)
+            .map_err(SaveError::InvalidDomain)?;
         // Government state must exist before estates, absolutism and derived checks read it.
         restored.restore_government_state(self, government, date)?;
         if legacy_celestial {
@@ -909,8 +981,10 @@ impl World {
         restored.restore_government_mechanics(mechanics, date)?;
         restored.restore_faith_resources(faith, date)?;
         restored.restore_estates(script.estates, script.legacy_estates)?;
-        restored.validate_era_state(date)?;
         restored.restore_institutions(institutions, date)?;
+        restored.great_powers = self.great_powers.clone();
+        restored.restore_great_powers(date, Default::default())?;
+        restored.validate_era_state(date)?;
         restored.restore_policies(policies, date)?;
         for (tag, country) in restored.country_entries() {
             let state = country.parliament();

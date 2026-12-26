@@ -607,18 +607,19 @@ impl<'a> Evaluator<'a> {
                     )
                 })
             }
-            AnyOwnedProvince(x) | AllStateProvince(x) | AllOwnedProvince(x) => {
+            AllStateProvince(x) => c.current.country().map_or(TriBool::Unknown, |tag| {
+                combine(
+                    self.world
+                        .owned_state_provinces(tag)
+                        .map(|id| nested(Target::Province(id), x)),
+                    true,
+                )
+            }),
+            AnyOwnedProvince(x) | AllOwnedProvince(x) => {
                 c.current.country().map_or(TriBool::Unknown, |tag| {
                     combine(
                         self.world
                             .owned_land_provinces(tag)
-                            .filter(|id| {
-                                !matches!(e, AllStateProvince(_))
-                                    || self
-                                        .world
-                                        .province(*id)
-                                        .is_some_and(|p| p.cores.contains(tag))
-                            })
                             .map(|id| nested(Target::Province(id), x)),
                         !matches!(e, AnyOwnedProvince(_)),
                     )
@@ -842,6 +843,7 @@ impl<'a> Evaluator<'a> {
             UsesMeritocracy => w.uses_meritocracy(tag?),
             HasOwnerCulture => w.culture_status(id?)? == crate::CultureStatus::Primary,
             HasOwnerAcceptedCulture => w.culture_status(id?)? == crate::CultureStatus::Accepted,
+            IsGreatPower => w.is_great_power(tag?)?,
             IsEmperor => w.hre.emperor.as_deref() == Some(tag?),
             IsElector => w.hre.electors.contains(tag?),
             IsPartOfHre => {
@@ -994,6 +996,7 @@ impl<'a> Evaluator<'a> {
                 .country_modifiers
                 .get(tag?)
                 .is_some_and(|v| v.iter().any(|m| m.id == *x)),
+            HasProvinceModifier(x) if x == "in_trade_company" => w.is_in_trade_company(id?),
             HasProvinceModifier(x) => s
                 .province_modifiers
                 .get(&id?)
@@ -1066,7 +1069,15 @@ impl<'a> Evaluator<'a> {
                     .unwrap_or_default()
                     >= *level
             }
-            IsState => province()?.cores.contains(province()?.owner.as_ref()?),
+            IsState => match w.land_status(province()?.owner.as_deref()?, id?) {
+                LandStatus::State => true,
+                LandStatus::Territory => false,
+                _ => return None,
+            },
+            IsStateCore(r) => province()?.core_grade(other(r)?) == Some(CoreGrade::Full),
+            IsTerritorialCore(r) => {
+                province()?.core_grade(other(r)?) == Some(CoreGrade::Territorial)
+            }
             IsIsland => w.is_island(id?),
             HighestValueTradeNode | StrongestInHighestNode => {
                 let local = std::sync::OnceLock::new();
@@ -1427,6 +1438,8 @@ impl<'a> Evaluator<'a> {
                 }
                 a()?.reform_progress_milli
             }
+            GreatPowerRank => w.great_power_rank(t?)? as i64,
+            NumOfGreatPowers => w.num_of_great_powers()? as i64,
             GovernmentRank => w.effective_rank(t?)?.into(),
             ReformLevel => i64::try_from(w.reform_level(t?)?).ok()?,
             GlobalModifierValue(key @ crate::ModifierKey::StabilityCostToDeclareWar) => {

@@ -244,6 +244,7 @@ impl World {
                         orders.pop_last();
                     }
                 }
+                self.reconcile_sailors(tag);
                 self.clamp_country_army_morale(tag);
                 for p in self.owned_land_provinces(tag).collect::<Vec<_>>() {
                     if self.province_garrison(p).is_some() {
@@ -254,6 +255,9 @@ impl World {
             ScopeTarget::Province(id) => {
                 self.change_log
                     .province(domains, *id, self.provinces[id].owner.as_deref());
+                if let Some(tag) = self.provinces[id].owner.clone() {
+                    self.reconcile_sailors(&tag);
+                }
                 if self.province_garrison(*id).is_some() {
                     self.sync_province_fort(*id)
                 }
@@ -318,11 +322,7 @@ impl World {
                         _ => unreachable!(),
                     };
                     let new = (i128::from(old) + delta).clamp(0, cap.into()) as u32;
-                    if new == cap {
-                        self.naval.sailors.remove(tag);
-                    } else {
-                        self.naval.sailors.insert(tag.into(), new);
-                    }
+                    self.store_sailors(tag, new, cap);
                     self.change_log.country(D::SCRIPT | D::MILITARY, tag);
                 }
             }
@@ -357,9 +357,23 @@ impl World {
                     .transpose()?;
                 let list = match &c.current {
                     ScopeTarget::Country(t) => {
-                        state.country_modifiers.entry(t.clone()).or_default()
+                        // 同一来源也可能改变港口本地乘率，必须在生效前展开旧的省略行。
+                        if self.script_catalog.modifiers[id]
+                            .values
+                            .contains_key(&ModifierKey::GlobalSailors)
+                            && !self.naval.sailors.contains_key(t)
+                        {
+                            let available = self.sailors(t).0;
+                            self.naval.sailors.insert(t.clone(), available);
+                        }
+                        self.script_state
+                            .country_modifiers
+                            .entry(t.clone())
+                            .or_default()
                     }
-                    ScopeTarget::Province(p) => state.province_modifiers.entry(*p).or_default(),
+                    ScopeTarget::Province(p) => {
+                        self.script_state.province_modifiers.entry(*p).or_default()
+                    }
                 };
                 list.retain(|m| m.id != *id);
                 list.push(TimedModifier {
@@ -517,7 +531,7 @@ impl World {
             InvalidFaithEffect(_) => return Err(ScriptError::Faith(FaithBlock::InvalidValue)),
             _ => match &c.current {
                 ScopeTarget::Country(t) => self.script_country_change(t, e, date),
-                ScopeTarget::Province(p) => self.script_province_change(*p, e),
+                ScopeTarget::Province(p) => self.script_province_change(*p, e, date),
             },
         }
         Ok(())
@@ -596,6 +610,7 @@ impl World {
                 }
                 self.diplomacy.alliances.remove(&key);
                 self.diplomacy.add_subject_since(t, other, kind, Some(date));
+                self.refresh_great_powers(date);
             }
             AddTruce(_) => {
                 if let Some(until) = crate::peace::truce_expiry(date, 0)
@@ -734,7 +749,7 @@ impl World {
         self.change_log.country(d | D::SCRIPT, t);
     }
 
-    fn script_province_change(&mut self, id: u32, e: &EffectStmt) {
+    fn script_province_change(&mut self, id: u32, e: &EffectStmt, date: GameDate) {
         use EffectStmt::*;
         let mut domains = D::SCRIPT | D::PROVINCE_ECO | D::MODIFIERS | D::TREASURY | D::MANPOWER;
         let p = self.provinces.get_mut(&id).unwrap();
@@ -770,6 +785,9 @@ impl World {
                 };
                 *x = Some(x.unwrap_or_default().saturating_add_signed(*n).max(1));
                 self.reindex_owned_land();
+                if let Some(tag) = self.provinces[&id].owner.clone() {
+                    self.rescore_great_power(&tag, date);
+                }
                 domains.insert(D::TRADE | D::MILITARY)
             }
             AddLocalAutonomy(n) => {

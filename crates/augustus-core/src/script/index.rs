@@ -91,6 +91,9 @@ fn possible(expr: &TriggerExpr, want: bool, depth: u8, dlcs: &BTreeSet<String>) 
         | StrongestInHighestNode
         | ProvinceHasCenterOfTradeOfLevel(_)
         | IsState
+        | IsStateCore(_)
+        | IsTerritorialCore(_)
+        | IsCore(_)
         | IsIsland
         | IsSea => true,
         // 政策启用状态随命令、月结与资格清理变化，不能视为静态常量。
@@ -340,7 +343,11 @@ fn scope_free(e: &TriggerExpr) -> bool {
             | HasSavedGlobalEventTarget(_)
             | IsInstitutionEnabled(_)
             | Exists(ScopeRef::CountryTag(_) | ScopeRef::ProvinceId(_))
-            | Compare(Metric::Year | Metric::Month, _, _)
+            | Compare(
+                Metric::Year | Metric::Month | Metric::NumOfGreatPowers,
+                _,
+                _
+            )
     )
 }
 
@@ -353,6 +360,7 @@ fn owner_local(e: &TriggerExpr) -> bool {
                 | Ai
                 | HasCountryFlag(_)
                 | HasCountryModifier(_)
+                | IsGreatPower
                 | IsSubject
                 | SubjectType(_)
                 | IsSubjectOfType(_)
@@ -402,6 +410,7 @@ fn owner_local(e: &TriggerExpr) -> bool {
                     | Metric::DipTech
                     | Metric::MilTech
                     | Metric::GovernmentReformProgress
+                    | Metric::GreatPowerRank
                     | Metric::GovernmentRank
                     | Metric::ReformLevel
                     | Metric::FaithResource(_),
@@ -418,6 +427,10 @@ fn cheap_local(e: &TriggerExpr) -> bool {
             e,
             Tag(_)
                 | ProvinceId(_)
+                | IsState
+                | IsCore(ScopeRef::Owner | ScopeRef::CountryTag(_))
+                | IsStateCore(ScopeRef::Owner | ScopeRef::CountryTag(_))
+                | IsTerritorialCore(ScopeRef::Owner | ScopeRef::CountryTag(_))
                 | FullIdeaGroup(_)
                 | OwnedBy(_)
                 | IsAtWar
@@ -449,6 +462,7 @@ fn cheap_local(e: &TriggerExpr) -> bool {
                 | PrimaryCulture(_)
                 | Culture(_)
                 | CultureGroup(_)
+                | IsGreatPower
                 | IsSubject
                 | SubjectType(_)
                 | TradeGoods(_)
@@ -469,6 +483,7 @@ fn cheap_local(e: &TriggerExpr) -> bool {
                         | Metric::BaseManpower
                         | Metric::Development
                         | Metric::GovernmentReformProgress
+                        | Metric::GreatPowerRank
                         | Metric::GovernmentRank
                         | Metric::ReformLevel
                         | Metric::FaithResource(_),

@@ -47,6 +47,7 @@ use crate::map_renderer::political_map::{
 use crate::{mod_stack, tooltip};
 use read_models::COUNTRY_DIPLOMATIC_ACTIONS;
 
+mod administration;
 mod advisors;
 mod ages;
 mod celestial;
@@ -82,6 +83,7 @@ pub(crate) struct AugustusSession {
     ui_read_version: ui_version::ReadVersion,
     ui_budget: RefCell<UiBudgetCache>,
     ui_trade: RefCell<Option<trade::CachedTrade>>,
+    ui_administration: RefCell<administration::Cache>,
     ledger: RefCell<Option<crate::ledger::LedgerCache>>,
     inflation_history: RefCell<InflationHistory>,
     opening_state: Option<augustus_core::World>,
@@ -229,6 +231,10 @@ impl AugustusSession {
     #[constant]
     const DIRTY_HRE: i64 = DirtyDomains::HRE.bits() as i64;
     #[constant]
+    const DIRTY_TRADE_COMPANIES: i64 = DirtyDomains::TRADE_COMPANIES.bits() as i64;
+    #[constant]
+    const DIRTY_GREAT_POWERS: i64 = DirtyDomains::GREAT_POWERS.bits() as i64;
+    #[constant]
     const DIRTY_CELESTIAL: i64 = DirtyDomains::CELESTIAL.bits() as i64;
     #[constant]
     const DIRTY_PARLIAMENT: i64 = DirtyDomains::PARLIAMENT.bits() as i64;
@@ -244,6 +250,10 @@ impl AugustusSession {
     #[func]
     fn lobby_action(&self, key: GString, value: GString, bookmark: GString) -> bool {
         self.send_lobby(&key.to_string(), value.to_string(), bookmark.to_string())
+    }
+    #[func]
+    fn lobby_rules(&self, playset: bool) -> VarDictionary {
+        self.local_rules(playset)
     }
     #[func]
     fn poll_room_shutdown(&mut self) -> bool {
@@ -1381,7 +1391,26 @@ impl AugustusSession {
                 BridgeCommandError::NotStarted,
             );
         };
-        let command = if kind == "respond_tributary"
+        let command = if matches!(
+            kind.as_str(),
+            "set_area_status"
+                | "expand_administration"
+                | "upgrade_core"
+                | "core_all"
+                | "add_trade_company_province"
+                | "remove_trade_company_province"
+                | "add_trade_company_area"
+                | "remove_trade_company_area"
+        ) {
+            let Some(command) = administration::command(self, &kind, &args, &country) else {
+                return player_bridge_failure(
+                    &kind,
+                    self.world.as_ref(),
+                    BridgeCommandError::InvalidArgument("expected"),
+                );
+            };
+            command
+        } else if kind == "respond_tributary"
             || tributaries::ACTIONS.iter().any(|(name, _)| *name == kind)
         {
             let Some(command) = tributaries::command(self, &kind, &args) else {
@@ -1918,7 +1947,78 @@ impl AugustusSession {
         celestial::overview(self, details).unwrap_or_default()
     }
 
-    /// 只读本国或当前观战焦点的议会，未获授权时返回空字典。
+    #[func]
+    fn get_great_power_status(&self) -> VarDictionary {
+        let Some(world) = &self.world else {
+            return VarDictionary::new();
+        };
+        let tag = self.player_country.as_deref().unwrap_or_default();
+        let w = world.state();
+        if !w.great_powers_enabled() {
+            return VarDictionary::new();
+        }
+        let rank = w
+            .great_power_rank(tag)
+            .map_or(String::new(), |r| r.to_string());
+        let expires = w
+            .great_power_expiry(tag)
+            .map_or(String::new(), |d| d.to_string());
+        vdict! {"enabled"=>true,"member"=>w.is_great_power(tag)==Some(true),"rank"=>rank.as_str(),"expires"=>expires.as_str()}
+    }
+
+    #[func]
+    fn get_great_powers_page(&self) -> VarDictionary {
+        let Some(world) = &self.world else {
+            return VarDictionary::new();
+        };
+        let request = QueryRequest::GreatPowersPage {
+            offset: 0,
+            limit: u16::MAX as usize,
+        };
+        let page = if self.room.is_some() {
+            self.query(request)
+        } else if self.player_country.is_none() {
+            Some(Arc::new(world.state().execute_query(
+                &augustus_core::sync::SeatSyncTarget::Observer { focus: None },
+                &[],
+                augustus_core::LedgerPolicy::Standard,
+                self.world_date(world),
+                &request,
+            )))
+        } else {
+            query_cache::read(self, request)
+        };
+        let own = if self.room.as_ref().is_some_and(|room| room.observer) {
+            None
+        } else {
+            query_cache::read(self, QueryRequest::OwnGreatPower)
+        };
+        let Some(QueryResponse::GreatPowersPage(page)) = page.as_deref() else {
+            return VarDictionary::new();
+        };
+        let own = match own.as_deref() {
+            Some(QueryResponse::OwnGreatPower(detail))
+                if Some(&detail.row.country.tag) == self.player_country.as_ref() =>
+            {
+                Some(detail.as_ref())
+            }
+            _ => None,
+        };
+        crate::great_powers::page_dictionary(page, own, |tag| world.display_name(tag))
+    }
+
+    #[func]
+    fn get_administration(&self, province: i64, area: GString) -> VarDictionary {
+        administration::overview(self, province, area.to_string())
+    }
+    #[func]
+    fn get_company_province(&self, province: i64) -> VarDictionary {
+        administration::company(self, province)
+    }
+    #[func]
+    fn get_company_regions(&self, offset: i64) -> VarDictionary {
+        administration::regions(self, offset)
+    }
     #[func]
     fn get_parliament_overview(&self) -> VarDictionary {
         parliament::overview(self)
@@ -6513,6 +6613,7 @@ impl AugustusSession {
         self.bookmark_ink = bookmark_ink;
         self.trade_node_centers = trade_node_centers;
         *self.ui_trade.get_mut() = None;
+        *self.ui_administration.get_mut() = Default::default();
         self.trade_sites = Some(trade_sites::TradeSites::new(&world, &view.stack));
         self.world = Some(world);
         self.ui_read_version.reset();

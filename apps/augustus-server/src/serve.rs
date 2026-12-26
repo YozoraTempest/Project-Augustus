@@ -3,7 +3,7 @@
 use crate::{FAST_DAY, content::Content};
 use augustus_net::{
     Result,
-    lobby::{Capacity, Lobby, Role, Source, Status},
+    lobby::{Capacity, Lobby, Role, Status},
     relay::{ConnectEndpoint, RelayHost},
     v4::{
         AuthorityRoom, V4Link,
@@ -81,6 +81,9 @@ enum Incoming {
 }
 
 pub fn run(opts: Options) -> Result<()> {
+    if opts.content.list_rules_dlc {
+        return opts.content.list(io::stdout().lock());
+    }
     if opts.min_humans == 0 || opts.min_humans > opts.max_humans {
         return Err("invalid human capacity".into());
     }
@@ -105,6 +108,7 @@ pub fn run(opts: Options) -> Result<()> {
             on_query: None,
         },
     )?;
+    print_rules(&room)?;
     drop(opening.world);
     if opts.autosave_months > 0 {
         fs::create_dir_all(&opts.save_dir)?;
@@ -153,18 +157,18 @@ pub fn run(opts: Options) -> Result<()> {
             if let LocalUpdate::ScenarioRequest(s) = update
                 && !room.started()
             {
-                let date = s.date.to_string();
-                let selection = s
-                    .bookmark
-                    .as_deref()
-                    .filter(|b| !b.is_empty())
-                    .unwrap_or(&date);
                 match assets
-                    .load(s.source == Source::CleanSave, selection, !opts.no_ai)
+                    .requested(&s, !opts.no_ai)
                     .and_then(|o| room.install_scenario(o.scenario, &o.world, o.save))
                 {
-                    Ok(()) => println!("event=scenario date={}", room.simulation().clock().date()),
-                    Err(e) => eprintln!("event=scenario_rejected error={e:?}"),
+                    Ok(()) => {
+                        println!("event=scenario date={}", room.simulation().clock().date());
+                        print_rules(&room)?;
+                    }
+                    Err(e) => {
+                        room.reject_scenario("invalid_scenario");
+                        eprintln!("event=scenario_rejected error={e:?}");
+                    }
                 }
             }
         }
@@ -233,5 +237,17 @@ pub fn run(opts: Options) -> Result<()> {
     }
     room.finish();
     println!("event=shutdown");
+    Ok(())
+}
+
+fn print_rules(room: &AuthorityRoom) -> Result<()> {
+    let rules = room.lobby.state.scenario.rules()?;
+    println!(
+        "event=rules base dlcs={:?} mods={:?} scripts={} features={:?}",
+        rules.dlcs,
+        rules.mods,
+        rules.scripts,
+        room.world().script_catalog().enabled_dlcs
+    );
     Ok(())
 }

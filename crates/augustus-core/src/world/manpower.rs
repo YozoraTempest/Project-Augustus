@@ -94,9 +94,12 @@ impl World {
             .province_modifiers(id, province, crate::ModifierKey::LocalManpowerModifier)
             .finish()
             .apply(base, Money::ZERO);
-        let contribution = (base * self.autonomy_modifier(id).apply(Money::ONE, Money::ZERO))
-            .max(Money::ZERO)
-            .floor();
+        let contribution = (base
+            * self
+                .autonomy_modifier(id, self.autonomy_curve(id).manpower)
+                .apply(Money::ONE, Money::ZERO))
+        .max(Money::ZERO)
+        .floor();
         Some(u64::try_from(contribution).unwrap_or(u64::MAX))
     }
 

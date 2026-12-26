@@ -18,6 +18,12 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "improve_relation_modifier" => ImproveRelationModifier,
         "global_tax_income" => GlobalTaxIncome,
         "global_manpower" => GlobalManpower,
+        "supply_limit_modifier" => SupplyLimitModifier,
+        "global_sailors" => GlobalSailors,
+        "army_tradition" => ArmyTradition,
+        "navy_tradition" => NavyTradition,
+        "recover_army_morale_speed" => RecoverArmyMoraleSpeed,
+        "artillery_levels_available_vs_fort" => ArtilleryLevelsAvailableVsFort,
         "diplomats" => Diplomats,
         "inflation_reduction" => InflationReduction,
         "local_development_cost" => LocalDevelopmentCost,
@@ -41,6 +47,8 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "local_unrest" => LocalUnrest,
         "global_unrest" => GlobalUnrest,
         "interest" | "interest_rate" => InterestRate,
+        "state_maintenance_modifier" => StateMaintenanceModifier,
+        "local_state_maintenance_modifier" => LocalStateMaintenanceModifier,
         "fort_maintenance_modifier" => FortMaintenanceModifier,
         "local_autonomy" | "monthly_autonomy_change" => MonthlyAutonomyChange,
         "local_autonomy_effect" => LocalAutonomyEffect,
@@ -140,6 +148,13 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "free_mil_policy" => FreeMilPolicy,
         "local_sailors_modifier" => LocalSailorsModifier,
         "num_of_parliament_issues" => NumOfParliamentIssues,
+        "governing_capacity" => GoverningCapacity,
+        "governing_capacity_modifier" => GoverningCapacityModifier,
+        "local_governing_cost" => LocalGoverningCost,
+        "local_governing_cost_increase" => LocalGoverningCostIncrease,
+        "state_governing_cost" => StateGoverningCost,
+        "trade_company_governing_cost" => TradeCompanyGoverningCost,
+        "expand_administration_cost" => ExpandAdministrationCost,
         _ => return None,
     })
 }
@@ -178,18 +193,27 @@ pub(crate) fn parse_modifier_value(key: &str, raw: &str) -> Option<(ModifierKey,
     use ModifierKey::*;
     let kind = parse_modifier_key(key)?;
     let amount = raw.parse::<Money>().ok()?;
-    if is_policy_slot_key(kind) || kind == ModifierKey::NumOfParliamentIssues {
+    if is_policy_slot_key(kind)
+        || matches!(
+            kind,
+            NumOfParliamentIssues | ArtilleryLevelsAvailableVsFort | GlobalSailors
+        )
+    {
         if amount != amount.trunc() {
             return None;
         }
         return Some((kind, ModifierValue::Flat(amount)));
     }
     let value = match kind {
-        Colonists
+        GoverningCapacity
+        | LocalGoverningCostIncrease
+        | Colonists
         | ImperialAuthorityValue
         | PapalInfluence
         | GlobalTaxIncome
         | GlobalManpower
+        | ArmyTradition
+        | NavyTradition
         | Diplomats
         | InflationReduction
         | GlobalColonialGrowth
@@ -231,7 +255,9 @@ pub(crate) fn parse_modifier_value(key: &str, raw: &str) -> Option<(ModifierKey,
         | MonthlyKarma
         | YearlyHarmony
         | MonthlyFervorIncrease => {
-            let amount = if is_fixed_faith_income_key(kind) || kind == YearlyCorruption {
+            let amount = if is_fixed_faith_income_key(kind)
+                || matches!(kind, YearlyCorruption | ArmyTradition | NavyTradition)
+            {
                 income_micro(amount)?
             } else {
                 amount

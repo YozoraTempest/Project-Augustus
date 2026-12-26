@@ -21,13 +21,15 @@ signal area_highlight_changed(members: PackedInt64Array)
 const CONTENT := {
 	"provinceview": "provinceview_bg provinceview_foreign_bg provinceview_bg_large provinceview_foreign_bg_large trade_icon military_icon province_terrain top_section_window province_window state_window buildings_window history_window institution_icon institutions_window",
 	"top_section_window": "province_tab_button states_tab_button province_banner_foreign province_banner provincename capitalname area_name region_name move_capital move_trade_port add_parliament have_parliament have_capital history close_button",
-	"province_window": "tax_base_increase_button tax_base_exploit_button tax_base_value prod_base_increase_button prod_base_exploit_button prod_base_value mp_base_increase_button mp_base_exploit_button mp_base_value development_icon development_value tax tax_value production production_value total total_value religion_title religion bad_religion_icon religion_button religion_icon claims_title add_core_button abandon_core_button claim_province_button cores_box progress_bar_window unrest_title unrest_value local_autonomy_title local_autonomy_value inc_autonomy_button dec_autonomy_button culture_title change_culture_button culture build_landunit_button build_merc_button build_navy_button occupied_by transfer_occupation_button occupied_by_shield sailor sailor_value manpower manpower_value supply supply_value warscore_icon warscore_value no_building_fort maintenance_icon fort_maintenance_checkbox defensiveness_icon garrison_value building_fort fort_number tradepower tradepower_value tradevalue tradevalue_value goodsproduced goodsproduced_value resource_icon resource_price_value resource_price_gold queue_window foreign_province_window buildings_button tradegoods_province_window hre_button",
+	"province_window": "trade_company_icon trade_company_button tax_base_increase_button tax_base_exploit_button tax_base_value prod_base_increase_button prod_base_exploit_button prod_base_value mp_base_increase_button mp_base_exploit_button mp_base_value development_icon development_value tax tax_value production production_value total total_value religion_title religion bad_religion_icon religion_button religion_icon claims_title add_core_button abandon_core_button claim_province_button cores_box progress_bar_window unrest_title unrest_value local_autonomy_title local_autonomy_value inc_autonomy_button dec_autonomy_button culture_title change_culture_button culture build_landunit_button build_merc_button build_navy_button occupied_by transfer_occupation_button occupied_by_shield sailor sailor_value manpower manpower_value supply supply_value warscore_icon warscore_value no_building_fort maintenance_icon fort_maintenance_checkbox defensiveness_icon garrison_value building_fort fort_number tradepower tradepower_value tradevalue tradevalue_value goodsproduced goodsproduced_value resource_icon resource_price_value resource_price_gold queue_window foreign_province_window buildings_button tradegoods_province_window hre_button",
 	"progress_bar_window": "mutually_progress_frame mutually_progress mutually_progress_icon mutually_cancel",
-	"state_window": "states_view_bg state_name income_label income_value governing_capacity_label governing_capacity_value prosperity_progress_frame prosperity edict_overlay edict_icon current_edict view_edicts_button is_state concentrate_development centralize_state abandon_state core_all stateviews_listbox sort_state_core sort_state_devastation sort_state_province_name sort_state_shield sort_state_development sort_state_religion sort_state_province_culture sort_state_unrest sort_state_fort provinces_listbox",
-	"state_province_entry": "core_status name name_overlay owner development religion culture sp_unrest fort_level sp_devastation",
+	"state_window": "make_state is_territory states_view_bg state_name income_label income_value governing_capacity_label governing_capacity_value prosperity_progress_frame prosperity edict_overlay edict_icon current_edict view_edicts_button is_state concentrate_development centralize_state abandon_state core_all stateviews_listbox sort_state_core sort_state_devastation sort_state_province_name sort_state_shield sort_state_development sort_state_religion sort_state_province_culture sort_state_unrest sort_state_fort provinces_listbox",
+	"state_province_entry": "trade_company_icon core_status name name_overlay owner development religion culture sp_unrest fort_level sp_devastation",
 	"building_progress_entry": "building required_development building_progress building_currentlybuilding building_canbuild",
 	"foreign_province_window": "shield country_name demographics_header military_header trade_header miltech_icon miltech_value button_diploaction",
-	"buildings_window": "great_projects_window general_buildings_window province_values_window building_close_button select_building select_building_large",
+	"natives_buildings_window": "province_values_window",
+	"natives_buildings_window_large": "province_values_window",
+	"buildings_window": "natives_buildings_window natives_buildings_window_large great_projects_window general_buildings_window province_values_window building_close_button select_building select_building_large",
 	"select_building": "background back_button window_title list1",
 	"select_building_large": "background back_button window_title list1",
 	"general_buildings_window": "provinceview_building_bg province_improvements_label",
@@ -61,6 +63,8 @@ var _military_level: Variant
 var _state_open := false
 var _buildings_open := true
 var _area_data: Array = []
+var _admin := preload("res://scenes/game/binders/administration_actions.gd").new()
+var _admin_rows := {}
 var _area_members := PackedInt64Array()
 var _backgrounds := PackedStringArray()
 var _available_backgrounds := PackedStringArray()
@@ -134,6 +138,9 @@ func open(root: String, runtime: UiRuntime, supplied: Dictionary = {}) -> bool:
 	# 原脚本的示例数字不属于任何省份。尚无模拟数据的栏位用短横线。
 	for key in ["sailor_value", "tradepower_value", "naval_forcelimit_value", "land_forcelimit_value", "capacity_value", "build_allowed_value", "build_cost_modifier", "build_time_modifier"]:
 		view.set_text(key, "—")
+	for branch in ["natives_buildings_window", "natives_buildings_window_large"]:
+		if view.has_control(branch):
+			view.set_visible(branch, false)
 	view.set_visible("state_window", false)
 	view.set_visible("tradegoods_province_window", false)
 	# 州背景和省份标题使用同一区域，只有标签和关闭按钮应留在州页上方。
@@ -316,6 +323,7 @@ func _close_institutions() -> void:
 		_toggle_institutions()
 
 func begin_slide_out() -> void:
+	_admin.dismiss()
 	_seat.clear()
 	_close_institutions()
 	chronicle.close()
@@ -378,8 +386,11 @@ func present(p: Dictionary, military_level: Variant, reset: bool) -> void:
 		return
 	var changed: bool = _current.get("id") != p.id
 	_current = p
+	_refresh_administration()
 	_military_level = military_level
 	if changed:
+		_admin.dismiss()
+		_admin_rows.clear()
 		close_state()
 		close_building_picker()
 		_buildings_open = true
@@ -562,6 +573,8 @@ func _refresh_construction() -> void:
 
 
 func refresh_related(commits: Array[Dictionary], date_stamp: int, player: String, reset: bool) -> void:
+	if province_id() > 0 and (reset or date_stamp != 0 or not commits.is_empty()):
+		_refresh_administration()
 	var institution_dirty := false
 	var project_dirty := reset or (date_stamp != 0 and (_buildings.has_project() or _buildings.picker_visible()))
 	var area_dirty := _state_open and (reset or _area_data.any(func(row: Dictionary) -> bool: return HudChanges.autonomy_expires(row, date_stamp)))
@@ -676,10 +689,12 @@ func _show_state(opened: bool) -> void:
 	if _state_open == opened or _current.is_empty(): return
 	if opened: close_building_picker()
 	if opened: chronicle.close()
+	_admin.dismiss()
 	_state_open = opened
 	_apply_tabs()
 	if opened:
 		_area_members = GameSession.backend.get_area_provinces(int(_current.id))
+		_refresh_administration()
 		_fill_area()
 	else:
 		_area_members = PackedInt64Array()
@@ -738,10 +753,9 @@ func _draw_area() -> void:
 	var capital := _area_data.any(func(p: Dictionary) -> bool: return p.get("owner") == tag and p.get("is_country_capital", false))
 	var title := GameSession.assets.colorize_text(str(_current.area_name), "highlight")
 	view.set_text("state_name", str(GameSession.assets.localisation_source("CAPITAL_STATE_OF")).replace("$NAME|Y$", title) if capital else title)
-	view.set_visible("is_state", capital)
-	view.set_visible("abandon_state", capital and own)
+
 	view.set_text("governing_capacity_label", str(GameSession.assets.localisation_source("GOVERNING_CAPACITY")) + ":")
-	view.set_text("governing_capacity_value", "—")
+	_present_state()
 	view.set_text("current_edict", str(GameSession.assets.localisation_source("NO_CURRRENT_EDICT")))
 	var label := view.get_control("income_label") as RichTextLabel
 	var parts := str(GameSession.assets.localisation_source("STATE_INCOME_LABEL")).split("@$OWNER$", true, 1)
@@ -780,7 +794,15 @@ func _draw_area() -> void:
 			view.set_text_in_any(row, [pair[0]], str(value) if value != null else "—")
 		view.set_text_in_any(row, ["sp_unrest"], _unrest(p.get("unrest"), true))
 		view.set_text_in_any(row, ["sp_devastation"], "—")
-		view.get_control_in(row, "core_status").visible = p.player_core != 0
+		var admin: Dictionary = _admin_rows.get(p.id, {})
+		var core := view.get_control_in(row, "core_status")
+		core.visible = p.player_core != 0 or admin.get("grade") != null
+		if core.visible and not admin.is_empty():
+			GameSession.ui_tooltip_manager.set_text_tooltip(core, _admin.grade(admin.grade))
+			view.set_control_frame(core, 2 if admin.grade == "territorial" else 1)
+		var member := view.get_control_in(row, "trade_company_icon")
+		if member != null:
+			member.visible = admin.get("member", false)
 		var owner := view.get_control_in(row, "owner") as Button
 		_button_shield(owner, str(p.owner) if p.get("owner") != null else "")
 		if owner.visible: owner.pressed.connect(owner_requested.emit.bind(str(p.owner)))
@@ -804,6 +826,8 @@ func _select_area_province(id: int) -> void:
 	province_requested.emit(id)
 
 func clear_selection() -> void:
+	_admin.dismiss()
+	_admin_rows.clear()
 	_close_institutions()
 	chronicle.close()
 	_buildings.dismiss_confirmation()
@@ -816,3 +840,43 @@ func clear_selection() -> void:
 	_area_data.clear()
 	_war_hover = null
 	GameSession.ui_tooltip_manager.end_hover_within(view.root)
+
+
+func _refresh_administration() -> void:
+	var own: bool = _current.get("owner") == GameSession.get_player_country() and GameSession.is_started()
+	var id := province_id() if own else 0
+	_admin.company(ui.focus, view, view.get_control("province_window"), id, _refresh_administration)
+	var data: Dictionary = GameSession.session.get_administration(id, "") if own else {}
+	var rows: Array = data.get("provinces", [])
+	var value := str(rows[0].used) if not rows.is_empty() else "—"
+	var buildings := view.get_control("buildings_window")
+	for panel in [buildings, view.get_control_in(buildings, "natives_buildings_window"), view.get_control_in(buildings, "natives_buildings_window_large")]:
+		var values := view.get_control_in(panel, "province_values_window")
+		if values != null:
+			view.set_text_in_any(values, ["capacity_value"], value)
+	var area := str(rows[0].area) if not rows.is_empty() and rows[0].area != null else ""
+	if _state_open:
+		var state: Dictionary = GameSession.session.get_administration(0, area) if not area.is_empty() else {}
+		var next := {}
+		for province: Dictionary in state.get("provinces", []):
+			next[province.id] = province
+		if next != _admin_rows:
+			_admin_rows = next
+			_fill_area(true)
+		_present_state(state)
+
+func _present_state(data: Dictionary = {}) -> void:
+	var state := false
+	var cost := 0.0
+	for row: Dictionary in _admin_rows.values():
+		state = row.state
+		cost += float(row.used)
+	var panel := view.get_control("state_window")
+	view.set_text_in_any(panel, ["governing_capacity_value"], _decimal(cost) if not _admin_rows.is_empty() else "—")
+	for key: String in ["is_state", "is_territory", "make_state", "abandon_state"]:
+		var slot := view.get_control_in(panel, key)
+		if slot != null:
+			slot.visible = not _admin_rows.is_empty() and state == (key in ["is_state", "abandon_state"])
+	if not data.is_empty() or _admin_rows.is_empty():
+		_admin.bind(ui.focus, view.get_control_in(panel, "abandon_state" if state else "make_state") as BaseButton, data, ["set_area_status"], _refresh_administration)
+		_admin.bind(ui.focus, view.get_control_in(panel, "core_all") as BaseButton, data, ["core_all"], _refresh_administration)

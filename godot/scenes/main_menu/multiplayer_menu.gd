@@ -4,6 +4,7 @@ extends Control
 signal entered
 signal closed
 
+const StockDialog := preload("res://scenes/save/stock_dialog.gd")
 const RelayDialog := preload("res://scenes/main_menu/lobby_relay_dialog.gd")
 
 var _page: Control
@@ -219,6 +220,9 @@ func _updated(batch: Dictionary) -> void:
 	if not _connecting:
 		return
 	for event: Dictionary in batch.get("network_events", []):
+		if event.get("code") == "rules_retry":
+			_offer_rules_retry(event)
+			return
 		if event.get("terminal", false):
 			_status.set("text", event.message)
 			return
@@ -229,3 +233,59 @@ func _updated(batch: Dictionary) -> void:
 		_connecting = false
 		GameSession.startup_country = ""
 		entered.emit()
+
+
+func _offer_rules_retry(event: Dictionary) -> void:
+	var rules: Dictionary = event.rules
+	var local: Dictionary = GameSession.session.lobby_rules(false)
+	if not str(local.get("error", "")).is_empty():
+		_status.set("text", local.error)
+		return
+	var missing := PackedStringArray()
+	var installed := {}
+	for pack: Dictionary in local.get("packs", []):
+		installed[pack.id] = true
+	for id: String in rules.dlcs:
+		if not installed.has(id):
+			missing.append(id)
+	for id: String in rules.mods:
+		if not local.get("mods", []).has(id):
+			missing.append(id)
+	var title := tr("Room rules")
+	var lines := PackedStringArray([tr("Repair local files, then confirm to retry joining.")])
+	if not missing.is_empty():
+		lines.append(tr("Missing locally") + ": " + ", ".join(missing))
+	lines.append(event.message)
+	lines.append("DLC: " + ", ".join(rules.dlcs))
+	lines.append("Mods: " + " → ".join(rules.mods))
+	lines.append(tr("Scripts") + ": " + (tr("On") if rules.scripts else tr("Off")))
+	var message := "\n".join(lines)
+	_status.set("text", title)
+	var ticket := _attempt
+	var retry := func() -> void:
+		if ticket != _attempt or not _connecting:
+			return
+		_attempt += 1
+		_status.set("text", _text("CONNECTING"))
+		if not GameSession.session.lobby_action("retry_rules", "", ""):
+			_cancel()
+	# StockDialog hides before invoking its confirmation callback.
+	var close := func() -> void: _cancel_if_pending.call_deferred(ticket)
+	if StockDialog.open(_page, title, message, retry, close) != null:
+		return
+	var dialog := ConfirmationDialog.new()
+	dialog.title = title
+	dialog.ok_button_text = tr("Retry")
+	dialog.confirmed.connect(retry)
+	dialog.confirmed.connect(dialog.queue_free)
+	dialog.canceled.connect(_cancel)
+	_page.add_child(dialog)
+	var details := RichTextLabel.new()
+	details.text = message
+	dialog.add_child(details)
+	dialog.popup_centered_clamped(Vector2i(550, 380), 0.9)
+
+
+func _cancel_if_pending(ticket: int) -> void:
+	if _connecting and ticket == _attempt:
+		_cancel()

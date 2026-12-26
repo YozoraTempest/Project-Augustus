@@ -1224,6 +1224,7 @@ fn colonial_world_inner(capital: u32, fifth_cored: bool) -> World {
         id: "feudalism".into(),
         historical_start_year: 1400,
         historical_start_province: Some(1),
+        trade_company_efficiency: None,
         bonus: vec![],
         history_trigger: T::Always(true),
         can_start: T::Always(true),

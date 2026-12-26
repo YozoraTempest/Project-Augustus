@@ -530,6 +530,7 @@ fn economy(r: &mut LedgerRow, s: &World, p: &ProvinceRollup, f: &Forces, trade: 
             f.navy * (Money::ONE + excess)
         };
         let cost = p.fort
+            + s.monthly_state_maintenance(tag).unwrap_or_default()
             + s.colony_maintenance(tag)
             + ((f.army + extra) * ratio + naval_upkeep + interest) / Money::from(12);
         (
@@ -870,6 +871,9 @@ fn remote(world: &OpeningWorld, page: &LedgerPage, revision: u64) -> Page {
                     a.fallback_province,
                     flags(a.flags),
                 );
+                if !a.complete {
+                    return r;
+                }
                 r.text = vec![("leader", world.display_name(tag))];
                 r.numbers = vec![
                     ("value", value(a.value)),

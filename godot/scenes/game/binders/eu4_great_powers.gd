@@ -14,7 +14,7 @@ const COLUMNS := {
 	"tech": ["great_power_tech_cost_sort", "GREATPOWERWIN_TECH", "Institutions", 132],
 }
 
-var _runtime := UiRuntime.new()
+var _runtime: UiRuntime
 var _view: UiView
 var _entry := "gp_entry"
 var _original := false
@@ -26,10 +26,36 @@ var _descending := false
 var _headers := {}
 
 
+func toggle(directory: String) -> void:
+	if _view == null:
+		var loaded := GameSession.assets.load_ui_document(directory, SOURCE) if not directory.is_empty() else {}
+		setup(loaded.get("document", {}), false, GameSession.ui_font_cache, directory)
+		GameSession.ui_refresh.register(self, [self], _matches, _refresh)
+	if visible:
+		close()
+	else:
+		show()
+		_refresh({})
+
+
+func _matches(change: Dictionary) -> bool:
+	return change.get("reset", false) or (int(change.get("domains", 0)) & AugustusSession.DIRTY_GREAT_POWERS) != 0
+
+
+func _refresh(_change: Dictionary) -> void:
+	if not visible:
+		return
+	if not GameSession.session.get_great_power_status().get("enabled", false):
+		close()
+		return
+	present(GameSession.session.get_great_powers_page())
+
+
 ## 宿主传入已经解析的文档和同一内容栈的资源缓存。旧窗口只表示布局选择。
 func setup(document: Dictionary = {}, prefer_old := false, cache: UiFontCache = null, directory := "") -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_runtime = UiRuntime.new()
 	add_child(_runtime)
 	_directory = directory
 	_original = _mount(document, prefer_old, cache)
@@ -141,6 +167,9 @@ func _layout() -> void:
 
 func present(page: Dictionary) -> void:
 	_rows = page.get("rows", [])
+	var label := _view.get_control("gp_label")
+	if label != null:
+		GameSession.ui_tooltip_manager.set_text_tooltip(label, str(page.get("score_formula", "")))
 	_render()
 
 
@@ -209,6 +238,9 @@ func _bind_row(row: Control, data: Dictionary) -> void:
 	if active:
 		hint = _label("LEAVING_GREAT_POWER", "$COUNTRY|Y$ · Grace until $DATE|Y$").replace(
 			"$COUNTRY|Y$", hint).replace("$DATE|Y$", data.grace_expires)
+	if data.has("score_formula"):
+		hint += "
+" + str(data.score_formula)
 	GameSession.ui_tooltip_manager.set_text_tooltip(_view.get_control_in(row, "name"), hint)
 
 

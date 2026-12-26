@@ -154,8 +154,39 @@ pub(super) fn invalidation_domain(req: &QueryRequest) -> DirtyDomains {
         QueryRequest::HreOverview => DirtyDomains::HRE | DirtyDomains::DIPLOMACY,
         QueryRequest::PapacyOverview => DirtyDomains::PAPACY | DirtyDomains::AGES,
         QueryRequest::FleetTradeMissionQuote { .. } => DirtyDomains::TRADE | DirtyDomains::MILITARY,
+        QueryRequest::GreatPowersPage { .. } | QueryRequest::OwnGreatPower => {
+            DirtyDomains::GREAT_POWERS
+        }
+        req if req.is_administration() => {
+            DirtyDomains::TRADE_COMPANIES
+                | DirtyDomains::TRADE
+                | DirtyDomains::PROVINCE_ECO
+                | DirtyDomains::MAP_CONTROL
+                | DirtyDomains::MODIFIERS
+                | DirtyDomains::GOVERNMENT
+                | DirtyDomains::GOVERNMENT_MECHANICS
+                | DirtyDomains::ESTATES
+                | DirtyDomains::INSTITUTIONS
+                | DirtyDomains::CONSTRUCTION
+                | DirtyDomains::TREASURY
+                | DirtyDomains::MONARCH_PWR
+                | DirtyDomains::COLONIES
+                | DirtyDomains::SCRIPT
+                | DirtyDomains::DYNAMIC_COUNTRIES
+                | DirtyDomains::CELESTIAL
+                | DirtyDomains::MILITARY
+                | DirtyDomains::DIPLOMACY
+                | DirtyDomains::CLOCK
+        }
         QueryRequest::TradeOverview => {
             DirtyDomains::TRADE
+                | DirtyDomains::TRADE_COMPANIES
+                | DirtyDomains::COLONIES
+                | DirtyDomains::INSTITUTIONS
+                | DirtyDomains::GOVERNMENT
+                | DirtyDomains::GOVERNMENT_MECHANICS
+                | DirtyDomains::SCRIPT
+                | DirtyDomains::DYNAMIC_COUNTRIES
                 | DirtyDomains::PROVINCE_ECO
                 | DirtyDomains::MAP_CONTROL
                 | DirtyDomains::MODIFIERS
@@ -231,7 +262,7 @@ impl QueryCache {
         seat_tick: u64,
         now: Instant,
     ) -> (Option<Arc<QueryResponse>>, Option<(u64, QueryRequest)>) {
-        let mandate = is_mandate(&req);
+        let mandate = is_mandate(&req) || req.is_great_powers() || req.is_administration();
         self.flight.retain(|_, flight| {
             now.saturating_duration_since(flight.sent_at).as_secs() < 8
                 && !(mandate && flight.request == req && flight.sent_tick < seat_tick)
@@ -390,6 +421,43 @@ mod tests {
         FaithBlock, FaithResourceStatus, FaithResourcesView, GovernmentMechanicsView, PoliciesView,
         PolicyCatalogSummary, PolicyStatus,
     };
+
+    #[test]
+    fn f15_rank_great_powers_clear_stale_and_reconnected_queries() {
+        let mut cache = QueryCache::default();
+        let now = Instant::now();
+        let req = QueryRequest::GreatPowersPage {
+            offset: 0,
+            limit: 8,
+        };
+        let response = QueryResponse::GreatPowersPage(
+            augustus_core::query::great_powers::GreatPowersPage::from_visible(vec![], 0, 8),
+        );
+        let (id, _) = cache.request(req.clone(), 4, now).1.unwrap();
+        let accepted = cache.receive(Some(4), false, vec![(id, 4, response.clone())]);
+        assert_eq!(accepted[0].domain, DirtyDomains::GREAT_POWERS);
+        assert!(cache.request(req.clone(), 4, now).0.is_some());
+        let (stale, new) = cache.request(req.clone(), 5, now);
+        assert!(stale.is_none());
+        let (private, _) = cache
+            .request(QueryRequest::OwnGreatPower, 5, now)
+            .1
+            .unwrap();
+        let (id, _) = new.unwrap();
+        assert!(
+            cache
+                .receive(
+                    Some(5),
+                    true,
+                    vec![
+                        (id, 5, response),
+                        (private, 5, QueryResponse::Error(QueryError::NoCountry))
+                    ]
+                )
+                .is_empty()
+        );
+        assert!(cache.request(req, 5, now).0.is_none());
+    }
 
     fn empty_mechanics_response() -> QueryResponse {
         QueryResponse::GovernmentMechanics(Box::new(GovernmentMechanicsView {

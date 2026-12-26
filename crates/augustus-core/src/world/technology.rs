@@ -284,6 +284,7 @@ impl World {
                 available: quote.available,
             })?;
         self.apply_technology_level(tag, branch, level);
+        self.rescore_great_power(tag, date);
         Ok(())
     }
 
@@ -300,6 +301,7 @@ impl World {
                 break;
             };
             self.apply_technology_level(tag, branch, quote.next_level);
+            self.rescore_great_power(tag, date);
         }
     }
 

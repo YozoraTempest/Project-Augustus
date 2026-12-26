@@ -85,6 +85,8 @@ fn metric(f: &Field) -> Option<(Metric, i64)> {
         "num_of_age_rewards" => (NumOfAgeRewards, 1),
         "has_opinion" => (Opinion(scope(f.text("who")?)?), 1000),
         "government_reform_progress" => (GovernmentReformProgress, 1000),
+        "great_power_rank" => (GreatPowerRank, 1),
+        "num_of_great_powers" => (NumOfGreatPowers, 1),
         "government_rank" => (GovernmentRank, 1),
         "reform_level" => (ReformLevel, 1),
         _ => return None,
@@ -408,6 +410,8 @@ impl Compiler<'_> {
             if matches!(
                 m,
                 Metric::CelestialReformCount
+                    | Metric::GreatPowerRank
+                    | Metric::NumOfGreatPowers
                     | Metric::GovernmentRank
                     | Metric::ReformLevel
                     | Metric::CurrentSizeOfParliament
@@ -420,6 +424,15 @@ impl Compiler<'_> {
                     self.invalid(f);
                     return Some(T::Unsupported);
                 };
+                // The first-place shorthand selects the leader. Other EU4 thresholds
+                // keep numeric >=, so NOT { great_power_rank = 2 } also selects the leader.
+                let op =
+                    if m == Metric::GreatPowerRank && value == 1 && matches!(f.op, Operator::Equal)
+                    {
+                        CompareOp::Eq
+                    } else {
+                        op
+                    };
                 return Some(T::Compare(m, op, value));
             }
             return compare(
@@ -533,6 +546,7 @@ impl Compiler<'_> {
             "uses_meritocracy" => boolean(T::UsesMeritocracy)?,
             "has_owner_culture" => boolean(T::HasOwnerCulture)?,
             "has_owner_accepted_culture" => boolean(T::HasOwnerAcceptedCulture)?,
+            "is_great_power" => boolean(T::IsGreatPower)?,
             "is_emperor" => boolean(T::IsEmperor)?,
             "is_elector" => boolean(T::IsElector)?,
             "is_part_of_hre" => boolean(T::IsPartOfHre)?,
@@ -693,7 +707,19 @@ impl Compiler<'_> {
             "current_debate" if f.op == Operator::Equal => T::CurrentDebate(scalar_id(f)?.into()),
             "has_seat_in_parliament" if f.op == Operator::Equal => boolean(T::HasSeatInParliament)?,
             "is_island" => boolean(T::IsIsland)?,
+            "is_owned_by_trade_company" => {
+                boolean(T::HasProvinceModifier("in_trade_company".into()))?
+            }
             "is_state" => boolean(T::IsState)?,
+            "is_state_core" | "is_territorial_core" | "is_core" => {
+                let predicate = match k {
+                    "is_state_core" => T::IsStateCore,
+                    "is_territorial_core" => T::IsTerritorialCore,
+                    _ => T::IsCore,
+                };
+                boolean(predicate(augustus_core::script::ScopeRef::Owner))
+                    .or_else(|| scope(v?).map(predicate))?
+            }
             "highest_value_trade_node" => boolean(T::HighestValueTradeNode)?,
             "any_active_trade_node"
                 if f.fields.len() == 2
@@ -887,7 +913,6 @@ impl Compiler<'_> {
             "is_neighbor_of" => T::IsNeighborOf(scope(v?)?),
             "owned_by" => T::OwnedBy(scope(v?)?),
             "controlled_by" => T::ControlledBy(scope(v?)?),
-            "is_core" => T::IsCore(scope(v?)?),
             "is_claim" => T::IsClaim(scope(v?)?),
             "province_id" => T::ProvinceId(v?.parse().ok()?),
             _ if v.is_none() && scope(k).is_some() => {
@@ -912,6 +937,40 @@ mod tests {
     use crate::encoding::Eu4Tape;
     use crate::script::compiler::Macros;
     use augustus_core::script::ScopeRef;
+
+    #[test]
+    fn is_state_and_core_predicates_keep_owner_and_explicit_scope_distinct() {
+        let tape = jomini::TextTape::from_slice(
+            br#"trigger = {
+                is_state = no is_state_core = yes is_territorial_core = BBB is_core = ROOT
+                is_state_core = false is_territorial_core = true is_core = false
+            }"#,
+        )
+        .unwrap();
+        let fields = Field::read(tape.eu4_reader(), 0).unwrap();
+        let mut diagnostics = Vec::new();
+        let mut compiler = Compiler {
+            path: "test.txt".into(),
+            diagnostics: &mut diagnostics,
+            macros: &Macros::default(),
+            calls: Vec::new(),
+            depth: 0,
+            macro_budget: None,
+        };
+        assert_eq!(
+            compiler.conditions(&fields[0], &[], false),
+            T::And(vec![
+                T::Not(Box::new(T::IsState)),
+                T::IsStateCore(ScopeRef::Owner),
+                T::IsTerritorialCore(ScopeRef::CountryTag("BBB".into())),
+                T::IsCore(ScopeRef::Root),
+                T::Not(Box::new(T::IsStateCore(ScopeRef::Owner))),
+                T::IsTerritorialCore(ScopeRef::Owner),
+                T::Not(Box::new(T::IsCore(ScopeRef::Owner))),
+            ])
+        );
+        assert!(diagnostics.is_empty());
+    }
 
     #[test]
     fn scoped_unit_condition_retains_tooltip_and_both_operand_types() {

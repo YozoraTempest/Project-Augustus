@@ -97,7 +97,18 @@ impl SessionEvents {
         kind: &str,
         args: &Map<String, Value>,
     ) -> Result<Reply> {
-        let command = command_args::decode(kind, args, current_player(player)?)?;
+        let actor = current_player(player)?;
+        let command = command_args::decode(kind, args, actor)?;
+        let mut sight = None;
+        if !command.administration_targets_visible(|id| {
+            let vis = sight.get_or_insert_with(|| world.visibility_for(Some(actor)));
+            vis.get(id as usize).is_some_and(|&v| v > 0)
+                && world
+                    .province(id)
+                    .is_some_and(|p| p.owner.as_deref() == Some(actor))
+        }) {
+            return Err(Failure::new("command.unavailable", "Unavailable target"));
+        }
         let since = self.events.latest_seq();
         let outcome = world
             .execute_with_seats(
@@ -299,6 +310,56 @@ pub struct SessionRead<'a> {
 }
 
 impl SessionRead<'_> {
+    fn administration_read(&self, kind: &str, values: &Map<String, Value>) -> Result {
+        use crate::{QueryRequest as Q, QueryResponse as R};
+        let player = self.player()?;
+        let args = Args::new(values, "query.invalid_argument");
+        let company = kind == "trade_companies";
+        if let Some(k) = values.keys().find(|k| {
+            !matches!(k.as_str(), "province_id" | "area")
+                && !(company && matches!(k.as_str(), "region" | "offset"))
+        }) {
+            return Err(args.invalid(k));
+        }
+        let province = args.optional("province_id")?;
+        let area: Option<String> = args.optional("area")?;
+        let q = if company {
+            if let Some(province) = province {
+                Q::CompanyProvince { province }
+            } else if let Some(a) = area {
+                let province = self
+                    .world
+                    .owned_land_provinces(player)
+                    .find(|&id| self.world.area_of(id) == Some(a.as_str()))
+                    .ok_or_else(|| args.invalid("area"))?;
+                Q::CompanyProvince { province }
+            } else {
+                Q::CompanyRegionPage {
+                    region: args.optional("region")?,
+                    offset: args.optional("offset")?.unwrap_or_default(),
+                }
+            }
+        } else {
+            Q::Administration { province, area }
+        };
+        match self.world.execute_query(
+            &crate::sync::SeatSyncTarget::Country(player.into()),
+            &self.world.visibility_for(Some(player)),
+            crate::LedgerPolicy::Limited,
+            self.simulation.clock().date(),
+            &q,
+        ) {
+            R::Administration(view) if kind == "core_grades" => Ok(json!(view.provinces)),
+            R::Administration(view) => Ok(json!(view)),
+            R::CompanyProvince(view) => Ok(json!(view)),
+            R::CompanyRegionPage(page) => Ok(json!(page)),
+            _ => Err(Failure::new(
+                "query.unavailable_target",
+                "Unavailable target",
+            )),
+        }
+    }
+
     fn parliament_view(&self) -> Result<Box<crate::query::ParliamentView>> {
         let player = self.player()?;
         match self.world.execute_query(
@@ -464,6 +525,9 @@ impl SessionRead<'_> {
         };
         let eval = crate::script::Evaluator::new(world, date, Some(self.player.as_slice()));
         match kind {
+            "administration" | "core_grades" | "trade_companies" => {
+                self.administration_read(kind, values)
+            }
             "colonies" => Ok(report::colonies(world, &tag()?)),
             "missions" => Ok(json!(eval.mission_tree(&tag()?))),
             "decisions" => Ok(report::decisions(eval, &tag()?)),

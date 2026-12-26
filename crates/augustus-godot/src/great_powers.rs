@@ -43,6 +43,8 @@ struct Row {
 }
 
 fn project(row: &GreatPowerRow, own: Option<&OwnGreatPower>, name: String) -> Row {
+    let details = own.filter(|own| own.row.country == row.country);
+    let row = details.map_or(row, |own| &own.row);
     let rank = match row.rank {
         Field::Known(Some(value)) => Cell::number(value as u128, ""),
         Field::Known(None) => Cell::unavailable("none"),
@@ -55,7 +57,6 @@ fn project(row: &GreatPowerRow, own: Option<&OwnGreatPower>, name: String) -> Ro
         Field::Hidden => Cell::unavailable("hidden"),
     };
     // 公开页没有发展度和思潮惩罚。不可用本国明细填补外主行或同标签的另一世代。
-    let details = own.filter(|own| own.row.country == row.country);
     let (development, tech) = match details.map(|own| &own.breakdown) {
         Some(Field::Known(value)) if value.country == row.country => (
             Cell::number(value.own_development.into(), ""),
@@ -94,6 +95,17 @@ pub fn page_dictionary(
     own: Option<&OwnGreatPower>,
     name_of: impl Fn(&str) -> String,
 ) -> VarDictionary {
+    let formula = own.and_then(|own| match &own.breakdown {
+        Field::Known(s) if s.country == own.row.country => Some(format!(
+            "({} + {} × {}‰) ÷ (1 + {}‰) ≈ {}",
+            s.own_development,
+            s.subject_development,
+            s.subject_contribution_permille,
+            s.institution_penalty_permille,
+            s.rounded_score()
+        )),
+        _ => None,
+    });
     let rows: Array<VarDictionary> = page
         .rows
         .iter()
@@ -106,13 +118,18 @@ pub fn page_dictionary(
                 "grace_state" => view.grace_state,
                 "grace_expires" => view.grace_expires.as_str(),
             };
+            if own.is_some_and(|d| d.row.country == *country)
+                && let Some(text) = &formula
+            {
+                data.set("score_formula", text.as_str());
+            }
             for (key, cell) in view.columns {
                 data.set(key, &cell.dictionary());
             }
             data
         })
         .collect();
-    vdict! { "visible_count" => page.visible_count as i64, "rows" => &rows }
+    vdict! { "visible_count" => page.visible_count as i64, "rows" => &rows, "score_formula"=>formula.as_deref().unwrap_or_default() }
 }
 
 #[cfg(test)]
@@ -120,9 +137,8 @@ mod f13_rows {
     use super::*;
     use augustus_core::{
         GameDate,
-        revolution_types::{
-            CountryInstance, CountryStatus, ScoreInput, great_powers::ScoreBreakdown,
-        },
+        great_powers::ScoreBreakdown,
+        revolution_types::{CountryInstance, CountryStatus, ScoreInput},
     };
 
     fn leader() -> GreatPowerRow {

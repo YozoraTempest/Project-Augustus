@@ -374,6 +374,7 @@ impl World {
             .entry(tag.into())
             .or_default()
             .insert(key);
+        self.rescore_great_power(tag, date);
         self.change_log.country(
             D::INSTITUTIONS | D::TREASURY | D::MODIFIERS | D::TRADE | D::MANPOWER | D::SCRIPT,
             tag,
@@ -447,6 +448,7 @@ impl World {
         tag: &str,
         id: u32,
         kind: DevelopmentKind,
+        date: GameDate,
     ) -> Result<(), CommandError> {
         let cost = self.quote_develop_province(tag, id, kind)?;
         let gain = self.development_institution_gain(id);
@@ -462,6 +464,7 @@ impl World {
             .monarch_power
             .spend(power, cost)?;
         *slot = Some(slot.unwrap() + 1);
+        self.rescore_great_power(tag, date);
         if let Some((key, delta)) = gain {
             self.institutions.advance(id, &key, i64::from(delta));
         }

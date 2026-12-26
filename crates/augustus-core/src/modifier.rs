@@ -49,6 +49,8 @@ pub enum ModifierKey {
     InterestRate,
     LandMoraleModifier,
     FortMaintenanceModifier,
+    StateMaintenanceModifier,
+    LocalStateMaintenanceModifier,
     GarrisonSizeModifier,
     MonthlyAutonomyChange,
     LocalAutonomyEffect,
@@ -136,6 +138,20 @@ pub enum ModifierKey {
     LocalSailorsModifier,
     NumOfParliamentIssues,
     StabilityCostToDeclareWar,
+    SupplyLimitModifier,
+    GlobalSailors,
+    ArmyTradition,
+    NavyTradition,
+    RecoverArmyMoraleSpeed,
+    ArtilleryLevelsAvailableVsFort,
+
+    GoverningCapacity,
+    GoverningCapacityModifier,
+    LocalGoverningCost,
+    LocalGoverningCostIncrease,
+    StateGoverningCost,
+    TradeCompanyGoverningCost,
+    ExpandAdministrationCost,
 }
 impl ModifierKey {
     pub(crate) fn is_political_rate(self) -> bool {
@@ -164,6 +180,8 @@ impl ModifierKey {
                 | InterestRate
                 | CoreCreationCost
                 | FortMaintenanceModifier
+                | StateMaintenanceModifier
+                | LocalStateMaintenanceModifier
                 | MonthlyAutonomyChange
                 | BuildCost
                 | BuildTime
@@ -182,6 +200,11 @@ impl ModifierKey {
                 | WarExhaustion
                 | PrestigeDecay
                 | AeImpact
+                | LocalGoverningCost
+                | LocalGoverningCostIncrease
+                | StateGoverningCost
+                | TradeCompanyGoverningCost
+                | ExpandAdministrationCost
         )
     }
 }
@@ -222,6 +245,7 @@ pub enum ModifierSource {
     HreReform {
         reform_id: String,
     },
+    GreatPower,
     CuriaController,
     GoldenBull {
         bull_id: String,
@@ -344,6 +368,20 @@ pub enum ModifierSource {
     /// 当前已启用的国家政策声明提供的修正。
     Policy {
         policy_id: String,
+    },
+    OverGoverningCapacity,
+    TradeCompany {
+        region: String,
+    },
+    TradeCompanyStrong {
+        region: String,
+    },
+    TradeCompanyBonus {
+        region: String,
+        owner: String,
+    },
+    LeftTradeCompany {
+        until: crate::GameDate,
     },
 }
 

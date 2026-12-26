@@ -5,7 +5,7 @@ use super::{
     link::V4Link,
     wire::{ClockState, Frame},
 };
-use augustus_core::sync::{AuthoritativeDelta, SeatSyncTarget, SyncEvent};
+use augustus_core::sync::{AuthoritativeDelta, DeltaExtensions, SeatSyncTarget, SyncEvent};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     io::Result,
@@ -19,10 +19,15 @@ pub struct CoalescedDelta {
 impl CoalescedDelta {
     /// A stream always belongs to one view. Switching focus starts a new stream.
     pub fn merge(&mut self, n: AuthoritativeDelta) {
+        self.merge_view(n, None);
+    }
+
+    fn merge_view(&mut self, mut n: AuthoritativeDelta, sent: Option<&codec::SentExtensions>) {
         if self.delta.target != n.target {
             return;
         }
         let d = &mut self.delta;
+        merge_private(&mut d.tables.extensions, &mut n, sent);
         d.date = n.date;
         d.month_ticked |= n.month_ticked;
         if !n.visibility.is_empty() {
@@ -32,6 +37,11 @@ impl CoalescedDelta {
                 if sight == 0 {
                     d.provinces.remove(&id);
                     d.province_progress.remove(&id);
+                } else if sight == 1
+                    && let Some(p) = d.provinces.get_mut(&id)
+                    && p.trade_company_member.is_some()
+                {
+                    p.trade_company_member = Some(false);
                 }
             }
             states.extend(n.visibility);
@@ -66,6 +76,51 @@ impl CoalescedDelta {
     }
 }
 
+fn merge_private(
+    current: &mut Option<Box<DeltaExtensions>>,
+    next: &mut AuthoritativeDelta,
+    sent: Option<&codec::SentExtensions>,
+) {
+    let mut incoming = next.tables.extensions.take();
+    // A pending public badge must disappear with the country. The registry
+    // cancels deletes for rows that never reached this seat.
+    for tag in &next.forgotten {
+        if current
+            .as_ref()
+            .is_some_and(|e| e.great_powers.contains_key(tag))
+        {
+            incoming
+                .get_or_insert_default()
+                .great_powers
+                .insert(tag.clone(), None);
+        }
+    }
+    for &(id, sight) in &next.visibility {
+        if sight != 0 {
+            continue;
+        }
+        if let Some(p) = next.provinces.get_mut(&id) {
+            p.trade_company_member = None;
+        }
+        // A revocation also cancels earlier invalidations. Do not materialize
+        // the ID of a province the receiver has never seen.
+        for fields in [current.as_deref_mut(), incoming.as_deref_mut()]
+            .into_iter()
+            .flatten()
+        {
+            fields.invalidated_provinces.remove(&id);
+            fields.core_levels.remove(&id);
+        }
+        if sent.is_some_and(|s| s.has_core(id)) {
+            incoming
+                .get_or_insert_default()
+                .core_levels
+                .insert(id, None);
+        }
+    }
+    codec::merge_extensions(current, incoming, sent);
+}
+
 #[derive(Default)]
 pub struct ClientSyncQueue {
     target: Option<SeatSyncTarget>,
@@ -73,6 +128,8 @@ pub struct ClientSyncQueue {
     // TCP delivers queued frames in order. Forgotten countries keep their
     // registered stubs until a new baseline replaces the entire view.
     registered: BTreeSet<String>,
+    sent_extensions: codec::SentExtensions,
+    sent_members: BTreeSet<u32>,
     queued_ticks: u32,
     // Exact outstanding ticks prevent duplicate or stale ACKs opening the window.
     outstanding: VecDeque<u64>,
@@ -91,6 +148,18 @@ impl ClientSyncQueue {
     pub fn queued_ticks(&self) -> u32 {
         self.queued_ticks
     }
+    pub(super) fn restrict_events(
+        &mut self,
+        snapshot: &augustus_core::sync::SeatSnapshot,
+        world: &augustus_core::World,
+    ) {
+        let mut recent = std::mem::take(&mut self.recent).into();
+        snapshot.retain_visible_events(world, &mut recent);
+        self.recent = recent.into();
+        if let Some(pending) = &mut self.pending {
+            snapshot.retain_visible_events(world, &mut pending.delta.events);
+        }
+    }
     pub fn remember(&mut self, events: &mut [SyncEvent]) {
         for e in events {
             self.last_event_seq += 1;
@@ -106,6 +175,8 @@ impl ClientSyncQueue {
     }
     fn begin_inner(&mut self, tick: u64, resume: Option<u64>, drop_events: bool) -> Vec<SyncEvent> {
         self.registered.clear();
+        self.sent_extensions = Default::default();
+        self.sent_members.clear();
         self.sync_tick = Some(tick);
         self.outstanding.clear();
         self.queued_ticks = 0;
@@ -140,6 +211,23 @@ impl ClientSyncQueue {
     }
 
     fn register(&mut self, delta: &AuthoritativeDelta) {
+        for &(id, sight) in &delta.visibility {
+            if sight == 0 {
+                self.sent_members.remove(&id);
+            }
+        }
+        for (&id, patch) in &delta.provinces {
+            if let Some(member) = patch.trade_company_member {
+                if member {
+                    self.sent_members.insert(id);
+                } else {
+                    self.sent_members.remove(&id);
+                }
+            }
+        }
+        if let Some(fields) = delta.extensions() {
+            self.sent_extensions.remember(fields);
+        }
         if let Some(entries) = &delta.lists.dynamic_countries {
             self.registered.extend(entries.keys().cloned());
         }
@@ -150,7 +238,7 @@ impl ClientSyncQueue {
         &mut self,
         tick: u64,
         clock: ClockState,
-        delta: AuthoritativeDelta,
+        mut delta: AuthoritativeDelta,
         dict: &WireDictionary,
         link: &V4Link,
         shared: Option<&mut codec::PublicTickDelta>,
@@ -160,9 +248,24 @@ impl ClientSyncQueue {
             .as_ref()
             .is_some_and(|target| target != &delta.target)
         {
+            self.pending = None;
+            self.queued_ticks = 0;
+            self.recent.clear();
             return Ok(true);
         }
         self.target.get_or_insert_with(|| delta.target.clone());
+        // Revoke live markers on loss of sight unless this seat's projection
+        // explicitly supplies a still-authorized marker.
+        for &(id, sight) in &delta.visibility {
+            if sight == 1 && self.sent_members.contains(&id) {
+                delta
+                    .provinces
+                    .entry(id)
+                    .or_default()
+                    .trade_company_member
+                    .get_or_insert(false);
+            }
+        }
         // Discovery and loss in the same unsent batch can leave a province
         // referring to a tag the receiver has never registered. Restart the
         // view instead of forwarding stale metadata or an orphaned tombstone.
@@ -183,11 +286,14 @@ impl ClientSyncQueue {
                 });
             p.server_tick = tick;
             p.clock = clock;
-            p.merge(delta);
+            p.merge_view(delta, Some(&self.sent_extensions));
             if reset {
                 return Ok(true);
             }
         } else {
+            let mut extensions = None;
+            merge_private(&mut extensions, &mut delta, Some(&self.sent_extensions));
+            delta.tables.extensions = extensions;
             self.pending = Some(CoalescedDelta {
                 server_tick: tick,
                 clock,

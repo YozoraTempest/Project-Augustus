@@ -48,6 +48,7 @@ struct Assembly {
 }
 pub struct ShadowClient {
     opening: World,
+    pub negotiated_revision: Option<u64>,
     shadow: Option<World>,
     dict: WireDictionary,
     link: V4Link,
@@ -67,10 +68,64 @@ pub struct ShadowClient {
     pub target: Option<SeatSyncTarget>,
 }
 impl ShadowClient {
+    /// Negotiate on the same unaffiliated link that will carry Hello or Resume.
+    pub fn request_rules(link: &V4Link, access: RulesAccess) -> Result<()> {
+        link.send(Message::RulesRequest {
+            versions: Versions::default(),
+            access,
+        })
+    }
+    pub fn poll_rules(link: &V4Link) -> crate::Result<Option<RulesManifest>> {
+        match link.poll()? {
+            None => Ok(None),
+            Some(Frame::Control(m)) => match *m {
+                Message::RulesManifest(manifest) => {
+                    manifest.rules.validate()?;
+                    Ok(Some(manifest))
+                }
+                Message::Reject(error) => Err(error.into()),
+                _ => Err(invalid().into()),
+            },
+            _ => Err(invalid().into()),
+        }
+    }
+    pub fn fetch_rules(
+        link: &V4Link,
+        access: RulesAccess,
+        mut drive: impl FnMut() -> crate::Result<()>,
+    ) -> crate::Result<RulesManifest> {
+        use std::time::{Duration, Instant};
+        Self::request_rules(link, access)?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            drive()?;
+            if let Some(manifest) = Self::poll_rules(link)? {
+                return Ok(manifest);
+            }
+            if Instant::now() >= deadline {
+                return Err("rules_timeout".into());
+            }
+            std::thread::park_timeout(Duration::from_millis(2));
+        }
+    }
+    pub fn with_rules(
+        opening: World,
+        link: V4Link,
+        manifest: RulesManifest,
+        local: &crate::lobby::RoomRules,
+    ) -> crate::Result<Self> {
+        manifest.rules.check(local)?;
+        let mut client = Self::new(opening, link)?;
+        client.negotiated_revision = Some(manifest.scenario_rev);
+        client.link.send(Message::RulesReady(manifest))?;
+        Ok(client)
+    }
+
     pub fn new(opening: World, link: V4Link) -> Result<Self> {
         let dict = WireDictionary::new(&opening)?;
         Ok(Self {
             opening,
+            negotiated_revision: None,
             shadow: None,
             dict,
             link,
@@ -117,7 +172,7 @@ impl ShadowClient {
         let scenario = &self.state.as_ref().ok_or_else(invalid)?.lobby.scenario;
         let content = content_fingerprint(&opening).map_err(io::Error::other)?;
         if !scenario.content.diff_domains(&content).is_empty() {
-            return Err(invalid());
+            return Err(io::Error::other("content_mismatch"));
         }
         self.dict = WireDictionary::new(&opening)?;
         self.opening = opening;
