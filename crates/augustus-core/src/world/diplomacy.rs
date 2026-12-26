@@ -772,6 +772,7 @@ impl World {
                 let kind = if action == A::DemandVassalization {
                     self.diplomacy
                         .add_subject(actor, target, SubjectKind::Vassal);
+                    self.reconcile_defender_of_faith_for_country(target, date);
                     self.reconcile_parliament(target, date, None, sink.as_deref_mut());
                     Some(SubjectKind::Vassal)
                 } else {

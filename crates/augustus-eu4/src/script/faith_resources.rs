@@ -2160,6 +2160,261 @@ fn parse_raw_catalog_file(
     Some(out)
 }
 
+const PROPAGATE: &str = "propagate_religion_policy";
+const CONVERT_HOOK: &str = "on_convert_by_trade_policy";
+
+// Keep the trade catalog's VFS resolution and exact decimals. Only the
+// remaining predicates need to go through the shared trigger compiler.
+fn weight_field(clause: &super::TradeClause) -> Field {
+    Field {
+        key: clause.key.clone(),
+        op: clause.operator,
+        value: clause.value.clone(),
+        fields: clause.children.iter().map(weight_field).collect(),
+        non_object: clause.value.is_some(),
+        items: vec![],
+        kind: super::compiler::FieldKind::Normal,
+    }
+}
+
+fn take_bool(c: &mut Compiler<'_>, block: &mut Field, key: &str) -> Option<bool> {
+    let mut result = None;
+    block.fields.retain(|field| {
+        if field.key != key {
+            return true;
+        }
+        match (result, field.op, field.value.as_deref()) {
+            (None, Operator::Equal, Some("yes")) => result = Some(true),
+            (None, Operator::Equal, Some("no")) => result = Some(false),
+            _ => c.invalid(field),
+        }
+        false
+    });
+    result
+}
+
+fn compile_propagation(
+    stack: &ContentStack,
+    macros: &Macros,
+    rules: &mut FaithResourceRules,
+    report: &mut FaithAssemblyReport,
+    diagnostics: &mut Vec<ScriptDiagnostic>,
+) {
+    let catalog = match super::compile_policy_conversions(stack) {
+        Ok(catalog) => catalog,
+        Err(error) => {
+            diagnostics.push(ScriptDiagnostic::File {
+                path: "common/religious_conversions".into(),
+                message: error.to_string(),
+            });
+            return;
+        }
+    };
+    for d in catalog
+        .declarations
+        .into_iter()
+        .filter(|d| d.id == PROPAGATE)
+    {
+        let path = d.path.to_string_lossy().replace('\\', "/");
+        report.sources.push(FaithSourceRecord {
+            kind: FaithDeclarationKind::TradeConversion,
+            layer: d.layer,
+            path: path.clone(),
+            object_id: PROPAGATE.into(),
+            subpath: "target_province_weights".into(),
+            ordinal: d.ordinal,
+        });
+        let speed = d.data.base_conversion_speed.unwrap_or_default();
+        let weights = d.data.target_province_weights.unwrap_or_default();
+        let factor = weights.factor.unwrap_or_default();
+        if d.report.blocked()
+            || speed <= Money::ZERO
+            || factor <= Money::ZERO
+            || weights.modifiers.iter().any(|m| m.factor < Money::ZERO)
+        {
+            report.gaps.push(gap(
+                FaithSupportGapCode::InvalidStructure,
+                PROPAGATE,
+                &path,
+                Some("target_province_weights"),
+            ));
+            diagnostics.push(ScriptDiagnostic::InvalidValue {
+                path: d.path,
+                key: PROPAGATE.into(),
+                value: format!("speed={speed} factor={factor} {:?}", d.report.parse),
+            });
+            continue;
+        }
+        let mut c = Compiler {
+            path: d.path,
+            diagnostics,
+            macros,
+            calls: vec![],
+            depth: 0,
+            macro_budget: None,
+        };
+        let start = c.diagnostics.len();
+        let rule = rules.propagate_religion.get_or_insert_default();
+        rule.base_conversion_speed = speed;
+        rule.factor = factor;
+        for modifier in weights.modifiers {
+            let mut block = Field {
+                key: "modifier".into(),
+                op: Operator::Equal,
+                value: None,
+                items: vec![],
+                fields: modifier.conditions.iter().map(weight_field).collect(),
+                non_object: false,
+                kind: super::compiler::FieldKind::Normal,
+            };
+            let owner = take_bool(&mut c, &mut block, "has_owner_religion");
+            let missionary = take_bool(&mut c, &mut block, "has_missionary");
+            let condition = c.conditions(&block, &[], false);
+            rule.add_weight(modifier.factor, condition, owner, missionary);
+        }
+        if c.diagnostics.len() != start
+            || rule
+                .modifiers
+                .iter()
+                .any(|m| trigger_has_unsupported(&m.condition))
+        {
+            report.gaps.push(gap(
+                FaithSupportGapCode::UnsupportedTrigger,
+                PROPAGATE,
+                &path,
+                Some("target_province_weights"),
+            ));
+            rules.propagate_religion = None;
+        }
+    }
+    if rules.propagate_religion.is_none() {
+        return;
+    }
+    each_file(
+        stack,
+        "common/on_actions",
+        macros,
+        diagnostics,
+        |file, c, field, _, index| {
+            if field.key != CONVERT_HOOK {
+                return;
+            }
+            report.sources.push(FaithSourceRecord {
+                kind: FaithDeclarationKind::TradeConversionHook,
+                layer: file.layer_id.clone(),
+                path: rel_path(file),
+                object_id: CONVERT_HOOK.into(),
+                subpath: field
+                    .fields
+                    .iter()
+                    .map(|f| f.key.as_str())
+                    .collect::<Vec<_>>()
+                    .join("/"),
+                ordinal: index + 1,
+            });
+            let start = c.diagnostics.len();
+            compile_conversion_hook(c, field, rules);
+            diagnostics_gaps(
+                &c.diagnostics[start..],
+                CONVERT_HOOK,
+                FaithSupportGapCode::UnsupportedEffect,
+                FaithSupportGapCode::InvalidEffect,
+                &mut report.gaps,
+            );
+        },
+    );
+}
+
+fn compile_conversion_hook(c: &mut Compiler<'_>, block: &Field, rules: &mut FaithResourceRules) {
+    for statement in &block.fields {
+        if let Some(def) = c.macros.effects.get(&statement.key) {
+            if c.expand(statement, def, |c, body| {
+                compile_conversion_hook(c, body, rules)
+            })
+            .is_none()
+            {
+                rules
+                    .propagate_religion
+                    .as_mut()
+                    .unwrap()
+                    .add_branch(TriggerExpr::Always(true), None, None)
+                    .add_effects(vec![EffectStmt::Unsupported]);
+            }
+            continue;
+        }
+        let mut region = None;
+        let mut defender = None;
+        let mut body = block.without_children();
+        let limit = if statement.key == "if" {
+            body.fields.extend(
+                statement
+                    .fields
+                    .iter()
+                    .filter(|f| f.key != "limit")
+                    .cloned(),
+            );
+            if let Some(mut limit) = statement.get("limit").cloned() {
+                let before = c.diagnostics.len();
+                limit.fields.retain_mut(|f| {
+                    if f.key == "trade_company_region" {
+                        if f.op != Operator::Equal || region.is_some() || f.value.is_none() {
+                            c.invalid(f);
+                        }
+                        region.clone_from(&f.value);
+                        return false;
+                    }
+                    if f.key == "FROM" && f.get("is_defender_of_faith").is_some() {
+                        if defender.is_some() {
+                            c.invalid(f);
+                        }
+                        defender = take_bool(c, f, "is_defender_of_faith");
+                        return !f.fields.is_empty();
+                    }
+                    true
+                });
+                if before == c.diagnostics.len() {
+                    c.conditions(&limit, &[], false)
+                } else {
+                    TriggerExpr::Unsupported
+                }
+            } else {
+                c.invalid(statement);
+                TriggerExpr::Unsupported
+            }
+        } else {
+            body.fields.push(statement.clone());
+            TriggerExpr::Always(true)
+        };
+        let branch = rules
+            .propagate_religion
+            .as_mut()
+            .unwrap()
+            .add_branch(limit, region, defender);
+        let mut pending = body.without_children();
+        for f in body.fields {
+            if f.key == "FROM"
+                && let [navy] = f.fields.as_slice()
+                && navy.key == "add_navy_tradition"
+            {
+                branch.add_effects(c.effects(&pending, &[]));
+                pending.fields.clear();
+                if f.op == Operator::Equal
+                    && navy.op == Operator::Equal
+                    && let Some(micro) = navy.number(augustus_core::tradition::MICRO_PER_POINT)
+                {
+                    branch.add_navy_tradition(micro);
+                } else {
+                    c.invalid(navy);
+                    branch.add_effects(vec![EffectStmt::Unsupported]);
+                }
+            } else {
+                pending.fields.push(f);
+            }
+        }
+        branch.add_effects(c.effects(&pending, &[]));
+    }
+}
+
 fn audit_deferred(
     stack: &ContentStack,
     rules: &mut FaithResourceRules,
@@ -2194,11 +2449,14 @@ fn audit_deferred(
             };
             for (id, audit) in raw_entries {
                 let mut notes = audit.notes.clone();
-                for field in &audit.fields {
-                    pending_fields.insert(field.clone());
-                }
-                for nested in &audit.nested_fields {
-                    pending_fields.insert(nested.clone());
+                // Preserve the raw declaration alongside the executable rule, as for defender tiers.
+                if title == "religious_conversions"
+                    && id == PROPAGATE
+                    && rules.propagate_religion.is_some()
+                {
+                    notes.push("compiled".into());
+                } else {
+                    pending_fields.extend(audit.fields.iter().chain(&audit.nested_fields).cloned());
                 }
                 if title == "church_aspects" {
                     if !audit.fields.iter().any(|field| field == "cost") {
@@ -2535,6 +2793,11 @@ fn validate_defender_intervals(
 
 pub(crate) fn static_modifier_references(rules: &FaithResourceRules) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
+    if let Some(rule) = &rules.propagate_religion {
+        for effect in rule.script_effects() {
+            collect_effect_modifier_names(std::slice::from_ref(effect), &mut names);
+        }
+    }
     for features in rules.features.values() {
         if let Some(effects) = &features.on_convert {
             collect_effect_modifier_names(effects, &mut names);
@@ -2590,6 +2853,7 @@ pub(crate) fn compile(
     let mut rules = FaithResourceRules::default();
     let mut report = FaithAssemblyReport::default();
     compile_religions(stack, macros, diagnostics, &mut rules, &mut report);
+    compile_propagation(stack, macros, &mut rules, &mut report, diagnostics);
     audit_deferred(stack, &mut rules, &mut report, diagnostics);
     read_params(defines, &mut rules, &mut report, diagnostics);
     compile_foci(stack, macros, diagnostics, &mut rules, &mut report);
@@ -3275,10 +3539,277 @@ fn finalize_static(rules: &mut FaithResourceRules) {
 }
 
 #[cfg(test)]
+mod test_fixtures {
+    include!("../../../augustus-core/tests/common/mod.rs");
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use augustus_core::{ModifierKey, ModifierValue};
     use std::fs;
+
+    #[test]
+    fn propagation_compiles_trade_weights_and_runs_only_eligible_hook_branches() {
+        use super::super::trade_investments::trade_overlay;
+        use augustus_core::{
+            Country, Faith, GameDate, MerchantAssignment, Province, ProvinceKind, ReligionRules,
+            Simulation, TradeCompanyRules, TradeGraph, TradeNode, World, script::ScopeTarget,
+        };
+        let (_dir, stack) = trade_overlay(
+            &ContentStack::from_layers(vec![]),
+            &[
+                (
+                    "common/religious_conversions/river.txt",
+                    r#"
+                propagate_religion_policy = { trading_policy = yes base_conversion_speed = 2
+                    target_province_weights = { factor = 5
+                        modifier = { factor = 0 province_id = 3 }
+                        modifier = { factor = 0 has_missionary = yes }
+                        modifier = { factor = 0 has_owner_religion = yes owner = { has_country_flag = exempt } }
+                        modifier = { factor = 0 religion_group = sky FROM = { NOT = { has_country_flag = beacon } } }
+                        modifier = { factor = 0.25 has_port = no }
+                        modifier = { factor = 1.25 owner = { religion_group = FROM } }
+                        modifier = { factor = 10 religion = reed FROM = { has_country_flag = beacon } }
+                    }
+                }
+                hill = { religion = stone }
+            "#,
+                ),
+                (
+                    "common/on_actions/river.txt",
+                    "on_convert_by_trade_policy = { river_reward = yes }",
+                ),
+                (
+                    "common/scripted_effects/river.txt",
+                    r#"
+                river_reward = {
+                    FROM = { change_variable = { which = journeys value = 1 } }
+                    if = { limit = { trade_company_region = delta FROM = { is_defender_of_faith = yes } }
+                        FROM = {
+                            if = { limit = { ai = no NOT = { check_variable = { which = visits value = 1 } } }
+                                set_variable = { which = visits value = 1 } }
+                            else_if = { limit = { ai = no NOT = { check_variable = { which = visits value = 6 } } }
+                                change_variable = { which = visits value = 1 } }
+                        }
+                    }
+                    if = { limit = { FROM = { has_country_flag = beacon } } FROM = { add_navy_tradition = 1 } }
+                    if = { limit = { religion = reed } FROM = { add_piety = 0.005 } }
+                    add_province_modifier = { name = river_market duration = 7300 }
+                    if = { limit = { FROM = { has_country_flag = fail } } add_province_modifier = { name = missing } }
+                }
+            "#,
+                ),
+                (
+                    "common/event_modifiers/river.txt",
+                    "river_market = { local_tax_modifier = 0.1 }",
+                ),
+            ],
+        );
+        let mut diagnostics = vec![];
+        let (macros, _) = super::super::load_macros_and_institutions(&stack, &mut diagnostics);
+        let mut catalog = ScriptCatalog::default();
+        let mut report = FaithAssemblyReport::default();
+        let rules = &mut catalog.faith_rules;
+        compile_propagation(&stack, &macros, rules, &mut report, &mut diagnostics);
+        audit_deferred(&stack, rules, &mut report, &mut diagnostics);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert!(
+            report.deferred[0]
+                .entries
+                .iter()
+                .any(|e| e.id == PROPAGATE && e.notes.iter().any(|n| n == "compiled"))
+        );
+        assert!(
+            report.deferred[0]
+                .entries
+                .iter()
+                .any(|e| e.id == "hill" && e.notes.is_empty())
+        );
+        assert!(
+            report
+                .sources
+                .iter()
+                .any(|s| s.path.ends_with("river.txt") && s.object_id == PROPAGATE)
+        );
+        let mut feature = FaithFeatures {
+            religion: "sun".into(),
+            group: "sky".into(),
+            ..Default::default()
+        };
+        feature
+            .switches
+            .insert(FaithResourceKind::Piety, FaithSwitchState::Yes);
+        rules.features.insert("sun".into(), feature);
+        rules.groups.insert(
+            "sky".into(),
+            FaithGroupDef {
+                id: "sky".into(),
+                defender_of_faith: Some(true),
+                ..Default::default()
+            },
+        );
+        rules.defender_of_faith.get_or_insert_default().tiers[0].level = 1;
+        catalog.modifiers = super::super::compile_script_catalog(&stack).0.modifiers;
+        let date = GameDate::new(1500, 3, 8).unwrap();
+        let mut a = Country::new("AAA");
+        a.capital = Some(1);
+        a.religion = Some("sun".into());
+        a.merchants
+            .insert("market".into(), MerchantAssignment::Collect);
+        let mut b = Country::new("BBB");
+        b.capital = Some(2);
+        b.religion = Some("reed".into());
+        let provinces = (1..=3)
+            .map(|id| {
+                let mut p = Province::new(ProvinceKind::Land);
+                p.owner = Some(if id == 1 { "AAA" } else { "BBB" }.into());
+                p.controller = p.owner.clone();
+                p.religion = Some(if id == 1 { "sun" } else { "reed" }.into());
+                p.development.tax = Some(3);
+                p.development.production = Some(1);
+                p.development.manpower = Some(1);
+                (id, p)
+            })
+            .collect();
+        let graph = TradeGraph::new(BTreeMap::from([(
+            "market".into(),
+            TradeNode {
+                members: [1, 2, 3].into(),
+                ..Default::default()
+            },
+        )]))
+        .unwrap();
+        let world = World::new(
+            [a, b],
+            provinces,
+            1..=3,
+            [],
+            test_fixtures::military_rules(),
+            [],
+        )
+        .unwrap()
+        .with_trade_graph(graph)
+        .with_trade_company_rules(TradeCompanyRules {
+            regions: BTreeMap::from([("delta".into(), [2].into())]),
+            ..Default::default()
+        })
+        .with_religion_rules(ReligionRules {
+            faiths: ["sun", "reed"]
+                .map(|id| {
+                    (
+                        id.into(),
+                        Faith {
+                            group: "sky".into(),
+                            ..Default::default()
+                        },
+                    )
+                })
+                .into(),
+            ..Default::default()
+        })
+        .with_script_catalog(catalog)
+        .with_age_rules(test_fixtures::age_rules(), date)
+        .with_initial_country_flags(BTreeMap::from([("AAA".into(), ["beacon".into()].into())]));
+        assert_eq!(
+            world.quote_trade_propagation("AAA", "market", date),
+            [(2, Money::new(15625, 3))]
+        );
+        for flags in [
+            BTreeMap::new(),
+            BTreeMap::from([
+                ("AAA".into(), ["beacon".into()].into()),
+                ("BBB".into(), ["exempt".into()].into()),
+            ]),
+        ] {
+            assert!(
+                world
+                    .clone()
+                    .with_initial_country_flags(flags)
+                    .quote_trade_propagation("AAA", "market", date)
+                    .is_empty()
+            );
+        }
+        let scope = ScopeTarget::Country("AAA".into());
+        for (holder, human, fail, visits) in [
+            (false, true, false, 0),
+            (true, false, false, 0),
+            (true, true, false, 1000),
+            (true, true, true, 0),
+        ] {
+            let mut w = world.clone();
+            if holder {
+                w.claim_defender_of_faith("AAA", date).unwrap();
+            }
+            if fail {
+                w = w.with_initial_country_flags(BTreeMap::from([(
+                    "AAA".into(),
+                    ["beacon".into(), "fail".into()].into(),
+                )]));
+            }
+            let treasury = w.country("AAA").unwrap().finances.treasury();
+            w.activate_trade_propagation("AAA", "market", date, 0, 4, human)
+                .unwrap();
+            let mut simulation = Simulation::new(date);
+            simulation.advance_days(&mut w, 1, Some("AAA"));
+            assert_eq!(w.province(2).unwrap().religion.as_deref(), Some("reed"));
+            simulation.advance_days(&mut w, 2, Some("AAA"));
+            let applied = i64::from(!fail);
+            assert_eq!(
+                w.province(2).unwrap().religion.as_deref(),
+                Some(if fail { "reed" } else { "sun" })
+            );
+            assert_eq!(w.script_state().variable(&scope, "visits"), visits);
+            assert_eq!(
+                w.script_state().variable(&scope, "journeys"),
+                applied * 1000
+            );
+            let tradition = w.traditions("AAA").unwrap();
+            assert_eq!(
+                (tradition.navy.balance_micro, tradition.army.balance_micro),
+                (applied * 1_000_000, 0)
+            );
+            assert_eq!(
+                w.faith_resource("AAA", FaithResourceKind::Piety)
+                    .unwrap()
+                    .value_micro,
+                applied * 5000
+            );
+            assert_eq!(
+                w.script_state()
+                    .province_modifiers
+                    .get(&2)
+                    .and_then(|v| v[0].expires_on),
+                if fail {
+                    None
+                } else {
+                    date.checked_add_days(7302)
+                }
+            );
+            assert_eq!(w.country("AAA").unwrap().finances.treasury(), treasury);
+            assert_eq!(w.missionaries("AAA"), Some((1, 0)));
+            assert_eq!(
+                w.religious_unity_permille("BBB"),
+                Some(if fail { 1000 } else { 500 })
+            );
+        }
+        let (_bad, overlay) = trade_overlay(
+            &stack,
+            &[(
+                "common/religious_conversions/river.txt",
+                "propagate_religion_policy = { trading_policy = yes base_conversion_speed = 2 target_province_weights = { factor = 1 modifier = { factor = 0 missing_test = yes } } }",
+            )],
+        );
+        let mut bad = FaithResourceRules::default();
+        compile_propagation(&overlay, &macros, &mut bad, &mut report, &mut diagnostics);
+        assert!(bad.propagate_religion.is_none());
+        assert!(
+            report
+                .gaps
+                .iter()
+                .any(|g| g.code == FaithSupportGapCode::UnsupportedTrigger)
+        );
+    }
 
     #[test]
     fn defender_rules_compile_fixed_cost_both_scopes_and_reject_overlap() {
