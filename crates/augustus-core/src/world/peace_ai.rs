@@ -130,6 +130,7 @@ pub enum PeaceAiAction {
         unit: String,
     },
     StartRecruitment {
+        class: super::revolution::guard::RegimentClass,
         province: u32,
         unit_kind: UnitKind,
     },
@@ -332,6 +333,20 @@ impl PeaceAiDecision {
                 unit: unit.clone(),
             },
             PeaceAiAction::StartRecruitment {
+                class: super::revolution::guard::RegimentClass::RevolutionaryGuard,
+                province,
+                unit_kind,
+            } => {
+                let quote = world
+                    .quote_guard_recruitment(&country, *province, *unit_kind, self.date)
+                    .map_err(CommandError::Recruitment)?;
+                world
+                    .start_quoted_regiment(&country, &quote, self.date)
+                    .map_err(CommandError::Recruitment)?;
+                return Ok(action);
+            }
+            PeaceAiAction::StartRecruitment {
+                class: super::revolution::guard::RegimentClass::Regular,
                 province,
                 unit_kind,
             } => Command::StartRecruitment {
@@ -641,6 +656,18 @@ impl World {
                 if declared_war {
                     self.set_fiscal_posture(&mut decision, false);
                 }
+            }
+            if date.day() == 1 {
+                let months = (12 + u32::from(assessment_month) - u32::from(date.month())) % 12;
+                let preparing = months <= self.military.guard_rules.stop_months
+                    && self.owned_land.get(&tag).is_some_and(|ids| {
+                        ids.iter().any(|&id| self.has_foreign_neighbor(id, &tag))
+                    });
+                self.ai_army_drill(
+                    &tag,
+                    date,
+                    at_war || preparing || self.wars_of(&tag).next().is_some(),
+                );
             }
             if !at_war
                 && date.day() == 1
@@ -1678,25 +1705,30 @@ impl World {
     ) -> bool {
         let tag = &decision.country;
         let country = &self.countries[tag];
-        let cash = country.finances.treasury();
-        let reserve = expenses(budget) * Money::from(3);
-        let upkeep = self.military_rules.annual_maintenance(kind) / Money::from(12);
-        if !country.finances.loans().is_empty() || budget.balance() <= upkeep {
+        if !country.finances.loans().is_empty() || budget.balance() <= Money::ZERO {
             return false;
         }
+        let Some(forecast) = self.forecast_country_monthly_budget(tag, decision.date) else {
+            return false;
+        };
         let best = self.owned_land[tag]
             .iter()
-            .filter_map(|&id| {
-                let quote = self.quote_recruitment(tag, id, kind, decision.date).ok()?;
-                (cash >= quote.cost + reserve).then_some((quote.completes_on, quote.cost, id))
-            })
-            .min();
-        if let Some((_, _, province)) = best {
+            .filter_map(|&id| self.ai_regiment(tag, id, kind, decision.date, &forecast, false))
+            .min_by_key(|q| {
+                (
+                    q.class == super::revolution::guard::RegimentClass::Regular,
+                    q.completes_on,
+                    q.cost,
+                    q.province,
+                )
+            });
+        if let Some(quote) = best {
             let previous = decision.actions.len();
             decision.order(
                 self,
                 PeaceAiAction::StartRecruitment {
-                    province,
+                    class: quote.class,
+                    province: quote.province,
                     unit_kind: kind,
                 },
                 None,

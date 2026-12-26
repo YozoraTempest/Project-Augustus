@@ -6,6 +6,10 @@ use rust_decimal::RoundingStrategy;
 use serde::{Deserialize, Serialize};
 
 use crate::combat::{CombatRules, RandomStream, UNSET_MORALE, UnitPips};
+use crate::world::revolution::guard::{
+    GuardCountry, GuardRules, RegimentClass,
+    drill::{ArmyDrill, Drill, Professionalism},
+};
 use crate::world::snapshot::Shared;
 use crate::{ArmyMovement, GameDate, ManpowerRules, Money};
 
@@ -39,6 +43,10 @@ fn unset_morale() -> u32 {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Regiment {
+    #[serde(skip)]
+    pub class: RegimentClass,
+    #[serde(skip, default = "untrained")]
+    pub(crate) drill: Drill,
     pub kind: UnitKind,
     pub strength: u32,
     /// 以千分之一点保存。旧档没有该字段时先占位，读入后改成满士气。
@@ -61,10 +69,26 @@ pub struct Regiment {
     pub(crate) refit_pending: bool,
 }
 
+fn untrained() -> Drill {
+    Drill::restore((0, 0)).unwrap()
+}
+
 impl Regiment {
+    pub fn drill_milli(&self) -> i32 {
+        self.drill.capture().0
+    }
+    pub fn capture_drill(&self) -> (i32, i64) {
+        self.drill.capture()
+    }
+    pub fn restore_drill(&mut self, saved: (i32, i64)) -> Result<(), crate::SaveError> {
+        self.drill = Drill::restore(saved).ok_or(crate::SaveError::InvalidMilitary)?;
+        Ok(())
+    }
     /// 测试和直接驻军使用满士气占位。招募完成时写入规则中的实际满士气。
     pub fn fresh(kind: UnitKind, strength: u32) -> Self {
         Self {
+            class: RegimentClass::Regular,
+            drill: untrained(),
             kind,
             strength,
             morale: UNSET_MORALE,
@@ -183,6 +207,8 @@ impl Army {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Recruitment {
+    #[serde(skip)]
+    pub class: RegimentClass,
     // 发起招募时预留编号，读取存档或多省份同时完成都不会重复分配。
     pub(crate) army_id: u32,
     pub country: String,
@@ -346,8 +372,15 @@ impl MilitaryRules {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecruitmentQuote {
+    pub province: u32,
+    pub country: String,
+    pub kind: UnitKind,
+    pub class: RegimentClass,
+    pub queue_tail: Option<u32>,
+    pub quota: Option<crate::world::revolution::guard::quota::Quota>,
+    pub eligibility_version: u64,
     pub cost: Money,
     pub manpower: u64,
     pub unit: String,
@@ -387,7 +420,13 @@ pub struct MilitaryState {
     pub(crate) next_general_id: u32,
     #[serde(default)]
     pub(crate) general_random: RandomStream,
-    pub(crate) armies: ArmyRows,
+    pub(crate) armies: LandArmies,
+    #[serde(skip)]
+    pub(crate) guard_rules: Shared<GuardRules>,
+    #[serde(skip)]
+    pub(crate) guard_countries: Shared<BTreeMap<String, GuardCountry>>,
+    #[serde(skip)]
+    pub(crate) army_professionalism: Shared<BTreeMap<String, Professionalism>>,
     // 每个省份按完成顺序保存订单。第 9 版之前每个省份只有一个对象，读取时视为仅含队首的队列。
     #[serde(deserialize_with = "deserialize_recruitments")]
     pub(crate) recruitments: Shared<BTreeMap<u32, Vec<Recruitment>>>,
@@ -459,7 +498,10 @@ impl Default for MilitaryState {
             generals: Shared::default(),
             next_general_id: first_general_id(),
             general_random: RandomStream::default(),
-            armies: ArmyRows::default(),
+            armies: LandArmies::default(),
+            guard_rules: Default::default(),
+            guard_countries: Default::default(),
+            army_professionalism: Default::default(),
             recruitments: Shared::default(),
             next_army_id: 1,
             battles: Shared::default(),
@@ -474,6 +516,12 @@ impl Default for MilitaryState {
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum RecruitmentError {
+    #[error("guard recruitment unavailable")]
+    GuardUnavailable,
+    #[error("guard quota exhausted")]
+    GuardFull,
+    #[error("recruitment quote changed")]
+    StaleQuote,
     #[error("unknown country")]
     UnknownCountry,
     #[error("recruitment requires an active land province")]
@@ -540,6 +588,9 @@ where
 impl RecruitmentError {
     pub fn error_code(&self) -> &'static str {
         match self {
+            Self::GuardUnavailable => "recruitment.guard_unavailable",
+            Self::GuardFull => "recruitment.guard_full",
+            Self::StaleQuote => "recruitment.stale_quote",
             Self::UnknownCountry => "recruitment.unknown_country",
             Self::InvalidProvince => "recruitment.invalid_province",
             Self::NotOwnedAndControlled => "recruitment.not_owned_and_controlled",
@@ -554,5 +605,32 @@ impl RecruitmentError {
             Self::ArmyLimit => "recruitment.army_limit",
             Self::NoUnit { .. } => "recruitment.no_unit",
         }
+    }
+}
+
+// 操练命令属于陆军驻军表。移出时（包括登船、歼灭）自动撤销，团的训练值随团走。
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct LandArmies {
+    rows: ArmyRows,
+    #[serde(skip)]
+    pub(crate) drilling: Shared<BTreeMap<u32, ArmyDrill>>,
+}
+
+impl std::ops::Deref for LandArmies {
+    type Target = ArmyRows;
+    fn deref(&self) -> &ArmyRows {
+        &self.rows
+    }
+}
+impl std::ops::DerefMut for LandArmies {
+    fn deref_mut(&mut self) -> &mut ArmyRows {
+        &mut self.rows
+    }
+}
+impl LandArmies {
+    pub(crate) fn remove(&mut self, id: &u32) -> Option<Army> {
+        self.drilling.remove(id);
+        self.rows.remove(id)
     }
 }

@@ -185,6 +185,9 @@ impl World {
         general: Option<u32>,
     ) -> Result<(), LeaderError> {
         self.quote_general_assignment(country, army_id, general)?;
+        if self.army_rows()[&army_id].general != general {
+            self.stop_drilling(army_id)
+        }
         self.military.armies.get_mut(&army_id).unwrap().general = general;
         self.change_log.army(D::MILITARY, army_id, country);
         Ok(())

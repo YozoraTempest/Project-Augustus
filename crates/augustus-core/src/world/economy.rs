@@ -855,33 +855,64 @@ impl World {
         limit: u64,
         armies: impl IntoIterator<Item = &'a Army>,
     ) -> CountryArmyCost {
-        let mut base_annual = Money::ZERO;
-        let mut regiments = 0_u64;
-        for army in armies {
-            regiments += army.regiments.len() as u64;
-            base_annual += army
-                .regiments
+        let serving = armies.into_iter().flat_map(|a| {
+            let drilling = self.army_drill(a.id()).drilling();
+            a.regiments
                 .iter()
-                .map(|regiment| self.military_rules.annual_maintenance(regiment.kind))
-                .sum::<Money>();
-        }
-        let ratio = Money::new(
-            i64::from(500 + self.countries[tag].finances.army_maintenance_permille() / 2),
-            3,
-        );
-        let ratio = ratio
-            * Money::new(
-                self.country_factor(tag, ModifierKey::LandMaintenanceModifier),
+                .map(move |r| (self.regiment_cost(r.kind, r.class), drilling))
+        });
+        self.maintenance_quote(tag, limit, serving).annual
+    }
+
+    fn maintenance_quote(
+        &self,
+        tag: &str,
+        limit: u64,
+        rows: impl IntoIterator<Item = (super::revolution::guard::costs::RegimentCost, bool)>,
+    ) -> super::revolution::guard::costs::MaintenanceQuote {
+        super::revolution::guard::costs::Maintenance {
+            country_modifier: Money::new(
+                self.country_factor(tag, ModifierKey::LandMaintenanceModifier) - 1000,
                 3,
-            );
-        CountryArmyCost {
-            excess_annual: self.military_rules.excess_annual_maintenance(
-                base_annual,
-                regiments,
-                limit,
-            ) * ratio,
-            base_annual: base_annual * ratio,
+            ),
+            guard_modifier: self.guard_modifiers(tag).maintenance,
+            slider_permille: self.countries[tag].finances.army_maintenance_permille() as u16,
         }
+        .quote(rows, limit, |base, count, limit| {
+            self.military_rules
+                .excess_annual_maintenance(base, count, limit)
+        })
+    }
+
+    pub fn projected_army_maintenance(
+        &self,
+        tag: &str,
+        extra: Option<(crate::UnitKind, super::revolution::guard::RegimentClass)>,
+        drill: Option<u32>,
+    ) -> Money {
+        let serving = self
+            .all_armies()
+            .filter(|a| a.country == tag)
+            .flat_map(|a| {
+                let training = Some(a.id()) == drill || self.army_drill(a.id()).drilling();
+                a.regiments
+                    .iter()
+                    .map(move |r| (self.regiment_cost(r.kind, r.class), training))
+            });
+        let future = self
+            .recruitments()
+            .values()
+            .flatten()
+            .filter(|o| o.country == tag)
+            .map(|o| (o.kind, o.class))
+            .chain(extra)
+            .map(|(kind, class)| (self.regiment_cost(kind, class), false));
+        self.maintenance_quote(
+            tag,
+            self.country_land_force_limit(tag).unwrap_or_default(),
+            serving.chain(future),
+        )
+        .monthly
     }
 
     /// 有控制者时，扣除自治度后的税额全部归控制者。
