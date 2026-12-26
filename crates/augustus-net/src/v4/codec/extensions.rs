@@ -103,6 +103,15 @@ impl Value for VisibleCoreLevel {
     }
 }
 
+impl Value for GameDate {
+    fn put(&self, w: &mut Writer) -> Result<()> {
+        write_date(w, *self);
+        Ok(())
+    }
+    fn get(r: &mut Reader) -> Result<Self> {
+        read_date(r)
+    }
+}
 impl Value for bool {
     fn put(&self, w: &mut Writer) -> Result<()> {
         write_bool(w, *self);
@@ -150,10 +159,32 @@ impl Value for BTreeSet<String> {
 }
 
 trait Key: Clone + Ord {
+    fn limit(domain: &BTreeSet<Self>) -> usize {
+        domain.len()
+    }
     fn put_key(&self, w: &mut Writer, domain: &BTreeSet<Self>) -> Result<()>;
     fn get_key(r: &mut Reader, domain: &BTreeSet<Self>) -> Result<Self>;
 }
 
+// Runtime operation IDs are private and never enter the shared name dictionary.
+impl Key for u64 {
+    fn limit(_: &BTreeSet<Self>) -> usize {
+        65536
+    }
+    fn put_key(&self, w: &mut Writer, _: &BTreeSet<Self>) -> Result<()> {
+        if *self == 0 {
+            return Err(invalid());
+        }
+        self.put(w)
+    }
+    fn get_key(r: &mut Reader, _: &BTreeSet<Self>) -> Result<Self> {
+        let id = var(r)?;
+        if id == 0 {
+            return Err(invalid());
+        }
+        Ok(id)
+    }
+}
 impl Key for String {
     fn put_key(&self, w: &mut Writer, domain: &BTreeSet<Self>) -> Result<()> {
         name(w, self, domain)
@@ -253,7 +284,7 @@ impl<K: Key, V: Value> Field for Rows<K, V> {
     }
     fn read(r: &mut Reader, domain: &Self::Domain) -> Result<Self> {
         let mut rows = Self::new();
-        for _ in 0..count(r, domain.len())? {
+        for _ in 0..count(r, K::limit(domain))? {
             let key = K::get_key(r, domain)?;
             if rows.last_key_value().is_some_and(|(last, _)| last >= &key) {
                 return Err(invalid());
@@ -400,6 +431,8 @@ registry! {
         1 => navy_tradition_milli: Option<u32>;
         2 => action_version: Option<u64>;
         3 => propagation: Rows<String, bool>, nodes;
+        4 => military_intel: Rows<u32,u32>, provinces;
+        5 => covert_effects: Rows<u64,GameDate>, operation_ids;
     }
 }
 

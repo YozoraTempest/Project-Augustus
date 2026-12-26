@@ -76,7 +76,8 @@ pub(super) fn player_target(
             matches!(task, DiplomatTask::Idle)
                 || matches!(task, DiplomatTask::Returning { arrives_on } if *arrives_on <= date)
         })
-        .count();
+        .count()
+        .saturating_sub(pool.spy_tasks().len());
     let allied = diplomacy.allied(player, target);
     let coalition = diplomacy
         .coalition_members(target)
@@ -101,7 +102,11 @@ pub(super) fn player_target(
             .into_iter()
             .filter_map(|id| {
                 let province = world.province(id)?;
-                if province.owner.as_deref() != Some(target)
+                if world
+                    .player_visibility()
+                    .get(id as usize)
+                    .is_none_or(|&v| v == 0)
+                    || province.owner.as_deref() != Some(target)
                     || world.quote_claim(player, target, id, date).is_err()
                 {
                     return None;
@@ -646,6 +651,7 @@ pub(super) fn technology(
     opening: &OpeningWorld,
     country: &Country,
     date: GameDate,
+    quotes: &serde_json::Value,
 ) -> Array<VarDictionary> {
     let world = opening.state();
     TECHNOLOGY_BRANCHES
@@ -656,7 +662,11 @@ pub(super) fn technology(
             if let Some(level) = country.technology_level(branch) {
                 row.set("current_level", i64::from(level));
             }
-            match world.quote_technology(tag, branch, date) {
+            let data = &quotes[branch.id()];
+            if let Some(discount) = data["study"][1].as_i64() {
+                row.set("study_permille", discount);
+            }
+            match serde_json::from_value::<augustus_core::TechnologyQuote>(data["quote"].clone()) {
                 Ok(quote) => {
                     row.set("next_level", i64::from(quote.next_level));
                     row.set("historical_year", i64::from(quote.historical_year));
@@ -690,7 +700,10 @@ pub(super) fn technology(
                     row.set("available", i64::from(quote.available));
                     row.set("shortfall", i64::from(quote.shortfall()));
                 }
-                Err(error) => row.set("error", error.error_code()),
+                Err(_) => row.set(
+                    "error",
+                    data["error"].as_str().unwrap_or("technology.unavailable"),
+                ),
             }
             if branch == MonarchPowerKind::Adm
                 && let Some(slots) = world.idea_group_slots(tag)

@@ -772,6 +772,7 @@ impl World {
                 let kind = if action == A::DemandVassalization {
                     self.diplomacy
                         .add_subject(actor, target, SubjectKind::Vassal);
+                    self.reconcile_defender_of_faith_for_country(target, date);
                     self.reconcile_parliament(target, date, None, sink.as_deref_mut());
                     Some(SubjectKind::Vassal)
                 } else {
@@ -878,43 +879,6 @@ impl World {
             .ok_or(E::NoDiplomat)?;
         let completes_on = date.checked_add_days(180).ok_or(E::ReturnDateOutOfRange)?;
         Ok((slot, completes_on))
-    }
-
-    pub(crate) fn fabricate_claim(
-        &mut self,
-        country: String,
-        target: String,
-        province: u32,
-        date: GameDate,
-        sink: Option<&mut EventSink>,
-        humans: Option<&[&str]>,
-    ) -> Result<(), DiplomacyError> {
-        let (slot, completes_on) =
-            self.quote_claim_with_seats(&country, &target, province, date, humans)?;
-        self.run_diplomatic_action_script(
-            [&country, &target],
-            Some("fabricate_claim"),
-            (date, humans),
-            sink,
-            |world, _| {
-                world
-                    .diplomacy
-                    .diplomats
-                    .entry(country.clone())
-                    .or_default()
-                    .assign(
-                        slot,
-                        DiplomatTask::FabricatingClaim {
-                            target_country: target.clone(),
-                            province,
-                            started_on: date,
-                            completes_on,
-                        },
-                    );
-                world.change_log.country(D::DIPLOMACY, &country);
-                Ok(())
-            },
-        )
     }
 
     fn is_claim_target(&self, country: &str, target: &str, province: u32) -> bool {

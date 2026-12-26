@@ -112,6 +112,8 @@ pub struct FaithResourceState {
     active_foci: BTreeSet<String>,
     #[serde(skip)]
     defender_terms: Vec<DefenderOfFaithTerm>,
+    #[serde(skip)]
+    pub(super) propagation: Option<Box<super::religion::TradePropagationState>>,
 }
 
 impl FaithResourceState {
@@ -125,6 +127,7 @@ impl FaithResourceState {
             balance,
             active_foci,
             defender_terms: Vec::new(),
+            propagation: None,
         }
     }
 
@@ -136,6 +139,7 @@ impl FaithResourceState {
     }
 
     fn reset_resources(&mut self, mut next: Self) -> Self {
+        next.propagation = self.propagation.take();
         next.defender_terms = std::mem::take(&mut self.defender_terms);
         std::mem::replace(self, next)
     }
@@ -233,6 +237,7 @@ impl<'de> Deserialize<'de> for FaithResourceState {
                 }
                 Ok(FaithResourceState {
                     defender_terms: Vec::new(),
+                    propagation: None,
                     revision: revision.ok_or_else(|| de::Error::missing_field("revision"))?,
                     balance: balance.ok_or_else(|| de::Error::missing_field("balance"))?,
                     active_foci: active_foci
@@ -1240,9 +1245,13 @@ impl World {
         date: GameDate,
         sink: Option<&mut EventSink>,
     ) -> bool {
+        self.release_changed_propagation_targets();
         let lost = self.reconcile_defender_of_faith_for_country(tag, date);
         if self.is_playable_country(tag) {
             return lost;
+        }
+        if let Some(country) = self.country_mut(tag) {
+            country.faith_resources.propagation = None;
         }
         self.clear_ineligible_faith_state(tag, date, FervorFocusChangeReason::EligibilityLost, sink)
             || lost
@@ -1442,6 +1451,7 @@ impl World {
         let new_state = FaithResourceState::new(revision, None, BTreeSet::new());
         let domains = self.faith_change_domains(&old_state, &new_state);
         self.end_defender_term(tag, date);
+        self.clear_trade_propagation(tag);
         let country = self.country_mut(tag).expect("checked country");
         country.religion = Some(target.to_owned());
         country.faith_resources.reset_resources(new_state);
@@ -1449,6 +1459,7 @@ impl World {
             self.refresh_defender_modifiers(&religion);
         }
         self.refresh_defender_modifiers(target);
+        self.reconcile_trading_policies(date);
         self.invalidate_government_mechanic_scope(tag);
         self.country_religion_changed(tag);
         self.change_log.country(domains, tag);
@@ -3311,15 +3322,23 @@ mod defender_tests {
         assert_eq!(w.is_defender_of_faith("A01"), Ok(true));
         assert_eq!(w.is_defender_of_faith("A53"), Ok(false));
 
-        let independent = w.diplomacy().clone();
-        let mut subject = independent.clone();
-        subject.add_subject("A02", "A01", SubjectKind::Vassal);
-        w = w.with_diplomacy(subject);
-        assert_eq!(w.is_defender_of_faith("A01"), Ok(false));
-        assert!(w.reconcile_defender_of_faith_for_country("A01", date));
-
-        w = w.with_diplomacy(independent);
-        assert_eq!(w.is_defender_of_faith("A01"), Ok(false));
+        w.set_yesman(true);
+        for action in [
+            crate::DiplomaticAction::DemandVassalization,
+            crate::DiplomaticAction::ReleaseSubject,
+        ] {
+            w.apply_diplomatic_action_with_seats(
+                "A02".into(),
+                "A01".into(),
+                action,
+                date,
+                None,
+                None,
+            )
+            .unwrap();
+            assert_eq!(w.is_defender_of_faith("A01"), Ok(false));
+        }
+        assert!(w.diplomacy().subject("A01").is_none());
         assert_eq!(w.capture_defender_of_faith().terms[0].lost_on, Some(date));
         assert_eq!(prestige(&w, "A01"), Money::ZERO);
     }

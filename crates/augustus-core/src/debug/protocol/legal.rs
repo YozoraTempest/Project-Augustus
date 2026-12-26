@@ -183,8 +183,22 @@ impl SessionRead<'_> {
         let date = self.simulation.clock().date();
         let args = Args::new(values, "legal.invalid_argument");
         let mut actions = Vec::new();
-        if matches!(scope, "administration" | "core_grades" | "trade_companies") {
-            let view = self.administration_read(
+        if matches!(
+            scope,
+            "administration"
+                | "core_grades"
+                | "trade_companies"
+                | "traditions"
+                | "company_investments"
+                | "trading_policies"
+                | "trade_propagation"
+                | "espionage_overview"
+                | "covert_targets"
+                | "covert_quote"
+                | "covert_effects"
+                | "technology_quote"
+        ) {
+            let view = self.query(
                 if scope == "core_grades" {
                     "administration"
                 } else {

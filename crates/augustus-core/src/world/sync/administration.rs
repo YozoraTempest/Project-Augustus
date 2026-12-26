@@ -7,6 +7,13 @@ use crate::politics::CoreGrade;
 pub(crate) struct SeatAdministration {
     pub(crate) members: Set<u32>,
     regions: Map<String, u32>,
+    investments: Map<String, Set<String>>,
+    policies: Map<String, String>,
+    propagation: Map<String, bool>,
+    traditions: Option<(u32, u32)>,
+    action_version: Option<u64>,
+    pub(in crate::world) intel: Map<u32, u32>,
+    effects: Map<u64, GameDate>,
     grades: Map<u32, VisibleCoreLevel>,
     summary: Option<AdministrationSummary>,
     version: u64,
@@ -91,6 +98,87 @@ impl SeatAdministration {
                 .collect(),
             ..Default::default()
         };
+        let mut investments = Map::<String, Set<String>>::new();
+        for row in w.capture_company_investments() {
+            if row.investor == tag
+                && w.trade_company_rules()
+                    .investment_areas
+                    .get(&row.area)
+                    .is_some_and(|ids| {
+                        ids.iter()
+                            .any(|id| companies.get(id).is_some_and(|c| c.member))
+                    })
+            {
+                investments
+                    .entry(row.area)
+                    .or_default()
+                    .insert(row.investment);
+            }
+        }
+        let mut policies = Map::new();
+        let mut propagation = Map::new();
+        for node in w.countries[tag].merchants.keys() {
+            if w.trade_graph.nodes().get(node).is_none_or(|n| {
+                !n.members
+                    .iter()
+                    .any(|&id| view.explored(id) && w.is_active_land(id))
+            }) {
+                continue;
+            }
+            if let Some(id) = w.trading_policy(tag, node) {
+                policies.insert(node.clone(), id.to_owned());
+            }
+            if w.trade_propagation(tag, node).is_some() {
+                propagation.insert(node.clone(), true);
+            }
+        }
+        let mut intel: Map<u32, u32> = w
+            .infiltration_sight(tag, view.states, patch.date)
+            .into_iter()
+            .map(|id| (id, 0))
+            .collect();
+        if !intel.is_empty() {
+            for army in w.military.armies.values() {
+                if let Some(count) = intel.get_mut(&army.province) {
+                    *count += 1;
+                }
+            }
+        }
+        let effects = w
+            .espionage
+            .operations
+            .values()
+            .filter(|op| op.actor == tag && op.expires_on > patch.date)
+            .map(|op| (op.id, op.expires_on))
+            .collect();
+        delta.investments = diff(&self.investments, &investments);
+        delta.node_policies = diff(&self.policies, &policies);
+        delta.propagation = diff(&self.propagation, &propagation);
+        delta.military_intel = diff(&self.intel, &intel);
+        delta.covert_effects = diff(&self.effects, &effects);
+        self.investments = investments;
+        self.policies = policies;
+        self.propagation = propagation;
+        self.intel = intel;
+        self.effects = effects;
+        let version = w.covert_revision(tag);
+        if self.action_version != Some(version) {
+            delta.action_version = Some(version);
+            self.action_version = Some(version);
+        }
+        if let Some(t) = w.traditions(tag) {
+            let balances = (
+                (t.army.balance_micro / 1000) as u32,
+                (t.navy.balance_micro / 1000) as u32,
+            );
+            if self.traditions.map(|v| v.0) != Some(balances.0) {
+                delta.army_tradition_milli = Some(balances.0)
+            }
+            if self.traditions.map(|v| v.1) != Some(balances.1) {
+                delta.navy_tradition_milli = Some(balances.1)
+            }
+            self.traditions = Some(balances);
+        }
         delta.core_levels.retain(|&id, _| view.explored(id));
         let milli = |v: Money| u64::try_from((v * Money::from(1000)).round()).unwrap_or_default();
         let summary = w
@@ -161,12 +249,44 @@ impl AuthoritativeDelta {
             .invalidated_provinces
             .iter()
             .any(|&id| sight(id) == 0 || !w.provinces.contains_key(&id))
-            || !e.investments.is_empty()
-            || !e.node_policies.is_empty()
-            || e.army_tradition_milli.is_some()
-            || e.navy_tradition_milli.is_some()
-            || e.action_version.is_some()
-            || !e.propagation.is_empty()
+            || e.investments.iter().any(|(a, row)| {
+                w.trade_company_rules()
+                    .investment_areas
+                    .get(a)
+                    .is_none_or(|ids| {
+                        row.as_ref().is_some_and(|keys| {
+                            keys.is_empty()
+                                || keys
+                                    .iter()
+                                    .any(|k| !w.trade_company_rules().investments.contains_key(k))
+                                || !ids
+                                    .iter()
+                                    .any(|&id| sight(id) > 0 && owner(id) == Some(tag))
+                        })
+                    })
+            })
+            || e.node_policies
+                .values()
+                .flatten()
+                .any(|id| !w.trading_policy_rules.policies.contains_key(id))
+            || e.node_policies
+                .iter()
+                .map(|(n, v)| (n, v.is_some()))
+                .chain(e.propagation.iter().map(|(n, v)| (n, v.is_some())))
+                .any(|(node, insert)| {
+                    w.trade_graph
+                        .nodes()
+                        .get(node)
+                        .is_none_or(|n| insert && !n.members.iter().any(|&id| sight(id) > 0))
+                })
+            || e.army_tradition_milli.is_some_and(|n| n > 100000)
+            || e.navy_tradition_milli.is_some_and(|n| n > 100000)
+            || e.military_intel
+                .iter()
+                .any(|(&id, count)| !w.is_active_land(id) || count.is_some() && sight(id) != 1)
+            || e.covert_effects
+                .iter()
+                .any(|(&id, v)| id == 0 || v.is_some_and(|d| d <= self.date))
         {
             return Err(InvalidPatch);
         }
@@ -184,6 +304,15 @@ impl World {
             VisibleCoreLevel::Territorial => CoreGrade::Territorial,
         })
     }
+    pub fn projected_military_intel(&self) -> &Map<u32, u32> {
+        &self.shadow_administration.intel
+    }
+    pub fn projected_covert_effects(&self) -> &Map<u64, GameDate> {
+        &self.shadow_administration.effects
+    }
+    pub fn projected_traditions(&self) -> Option<(u32, u32)> {
+        self.shadow_administration.traditions
+    }
     pub fn projected_administration(&self) -> Option<&AdministrationSummary> {
         self.shadow_administration.summary.as_ref()
     }
@@ -193,6 +322,9 @@ impl World {
     pub(super) fn apply_administration(&mut self, p: &AuthoritativeDelta) {
         let state = &mut self.shadow_administration;
         for &(id, v) in &p.visibility {
+            if v != 1 {
+                state.intel.remove(&id);
+            }
             if v == 0 {
                 state.grades.remove(&id);
             }
@@ -209,6 +341,39 @@ impl World {
             }
         }
         if let Some(e) = p.extensions() {
+            write_rows(&mut state.investments, &e.investments);
+            write_rows(&mut state.policies, &e.node_policies);
+            write_rows(&mut state.propagation, &e.propagation);
+            write_rows(&mut state.intel, &e.military_intel);
+            write_rows(&mut state.effects, &e.covert_effects);
+            if let Some(version) = e.action_version {
+                state.action_version = Some(version);
+            }
+            if e.army_tradition_milli.is_some() || e.navy_tradition_milli.is_some() {
+                let old = state.traditions.unwrap_or_default();
+                state.traditions = Some((
+                    e.army_tradition_milli.unwrap_or(old.0),
+                    e.navy_tradition_milli.unwrap_or(old.1),
+                ));
+                self.change_log.domains.insert(D::MILITARY);
+            }
+            if !e.military_intel.is_empty()
+                || !e.covert_effects.is_empty()
+                || e.action_version.is_some()
+            {
+                self.change_log
+                    .domains
+                    .insert(D::MILITARY | D::DIPLOMACY | D::MONARCH_PWR);
+                self.change_log.provinces.extend(e.military_intel.keys());
+            }
+            if !e.propagation.is_empty() {
+                self.change_log.domains.insert(D::FAITH | D::SCRIPT);
+            }
+            if !e.node_policies.is_empty() || !e.investments.is_empty() {
+                self.change_log
+                    .domains
+                    .insert(D::TRADE | D::TRADE_COMPANIES);
+            }
             write_rows(&mut state.grades, &e.core_levels);
             write_rows(&mut state.regions, &e.company_regions);
             if let Some(summary) = &e.administration {

@@ -129,6 +129,9 @@ fn optional_groups_preserve_legacy_lists_events_and_province_markers() {
     e.navy_tradition_milli = Some(50_000);
     e.action_version = Some(u64::MAX);
     e.propagation.insert("port".into(), Some(true));
+    e.military_intel.extend([(1, Some(0)), (2, None)]);
+    e.covert_effects
+        .extend([(1, Some(GameDate::new(1500, 1, 1).unwrap())), (2, None)]);
     d.events.push(SyncEvent {
         seq: 1,
         date: d.date,
@@ -372,8 +375,8 @@ fn slow_seat_sends_only_known_removals_and_discards_revoked_details() {
 }
 
 #[test]
-fn protocol_19_preserves_nonzero_state_bills_and_company_only_changes() {
-    assert_eq!(augustus_core::lockstep::PROTOCOL_VERSION, 19);
+fn protocol_20_preserves_nonzero_state_bills_and_company_only_changes() {
+    assert_eq!(augustus_core::lockstep::PROTOCOL_VERSION, 20);
     let stack = ContentStack::single_base(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../tests/fixtures/mini_eu4"
@@ -397,4 +400,108 @@ fn protocol_19_preserves_nonzero_state_bills_and_company_only_changes() {
         decode_delta(&dict, &encode_delta(&dict, &d).unwrap()).unwrap(),
         d
     );
+}
+
+#[test]
+#[ignore = "requires local EU4 1.37.5 with the selected expansions"]
+fn release_20_explicit_trade_and_espionage_room() {
+    use augustus_core::{
+        Command, SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope, SavedGame, Simulation,
+        espionage::{CovertKind, CovertSelection},
+        sync::SeatFrame,
+    };
+    use augustus_eu4::assets::dlc::{RulesSelection, assemble_rules, rule_packs};
+    let root = std::path::PathBuf::from(std::env::var_os("EU4_GAME_DIR").unwrap());
+    let names = [
+        "Dharma",
+        "Cradle of Civilization",
+        "Wealth of Nations",
+        "Mandate of Heaven",
+    ];
+    let dlcs: Vec<_> = rule_packs(&root)
+        .unwrap()
+        .into_iter()
+        .filter(|p| names.contains(&p.name.trim_start_matches("Expansion - ")))
+        .map(|p| p.id)
+        .collect();
+    assert_eq!(dlcs.len(), names.len());
+    let rules = assemble_rules(
+        &root,
+        &Default::default(),
+        RulesSelection {
+            dlcs,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let game = rules.opening(Some("1444.11.11"), None, None).unwrap();
+    let date = game.start_date();
+    let mut w = game.state().clone();
+    assert_eq!(w.trade_company_rules().investments.len(), 15);
+    assert!(w.trade_company_rules().enabled);
+    assert_eq!(w.trading_policy_rules().policies.len(), 9);
+    assert!(w.script_catalog().faith_rules.propagate_religion.is_some());
+    assert!(w.covert_unlocked("FRA", "may_fabricate_claims"));
+    let expected = w
+        .quote_covert(
+            "FRA",
+            "ENG",
+            CovertKind::StartNetwork,
+            CovertSelection::None,
+            date,
+        )
+        .unwrap()
+        .confirmation();
+    w.execute(
+        Command::StartSpyNetwork {
+            country: "FRA".into(),
+            expected,
+        },
+        date,
+    )
+    .unwrap();
+    let save = SaveEnvelope {
+        schema_version: SAVE_SCHEMA_VERSION,
+        rules_selection: rules.selection.clone(),
+        module_id: "eu4".into(),
+        content_root: "eu4".into(),
+        opening_date: date,
+        debug_tainted: false,
+        game: SavedGame::capture(&w, &Simulation::new(date), "FRA"),
+    };
+    let encoded = SaveCodec::encode_json(&save).unwrap();
+    let loaded = SaveCodec::decode_current_json(&encoded)
+        .unwrap()
+        .game
+        .restore(game.state())
+        .unwrap()
+        .world;
+    assert_eq!(
+        loaded.capture_trading_policies(),
+        w.capture_trading_policies()
+    );
+    assert_eq!(
+        serde_json::json!(loaded.capture_espionage()),
+        serde_json::json!(w.capture_espionage())
+    );
+    let vis = loaded.visibility_for(Some("FRA"));
+    let (base, _) = loaded.extract_seat_baseline(
+        SeatSyncTarget::Country("FRA".into()),
+        &vis,
+        SeatFrame {
+            date,
+            humans: &["FRA"],
+            events: &[],
+        },
+    );
+    let dict = WireDictionary::new(game.state()).unwrap();
+    let bytes = codec::encode_baseline(&dict, &base).unwrap();
+    let mut client = game.state().clone();
+    client
+        .apply_authoritative_baseline(
+            game.state(),
+            &codec::decode_baseline(&dict, &bytes).unwrap(),
+        )
+        .unwrap();
+    assert!(client.capture_espionage().assignments.is_empty());
 }

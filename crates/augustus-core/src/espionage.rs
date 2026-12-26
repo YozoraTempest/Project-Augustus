@@ -59,8 +59,13 @@ impl SpyNetwork {
 }
 
 /// Simulation inputs. Defaults are an original monthly model, pending runtime calibration.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize)]
 pub struct SpyRules {
+    pub share_wartime_infiltration: bool,
+    pub siege_permille: u16,
+    pub ae_discount_permille: u16,
+    pub study_per_level_permille: u16,
+    pub study_cap_permille: u16,
     pub growth_milli: u32,
     pub decay_milli: u32,
     pub discovery_threshold_milli: u32,
@@ -75,6 +80,11 @@ pub struct SpyRules {
 impl Default for SpyRules {
     fn default() -> Self {
         Self {
+            share_wartime_infiltration: false,
+            siege_permille: 200,
+            ae_discount_permille: 300,
+            study_per_level_permille: 50,
+            study_cap_permille: 300,
             growth_milli: 1500,
             decay_milli: 1000,
             discovery_threshold_milli: 25_000,
@@ -161,6 +171,13 @@ impl Default for SpyStreams {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct EspionageState {
     pub rules: SpyRules,
+    pub serial: u64,
+    pub revisions: BTreeMap<String, u64>,
+    pub operations: BTreeMap<u64, CovertOperation>,
+    pub privileges: BTreeMap<String, CovertPrivileges>,
+    pub idea_privileges: std::sync::Arc<CovertIdeas>,
+    pub scripts: std::sync::Arc<BTreeMap<String, CovertScript>>,
+    pub capabilities: CovertCapabilities,
     pub modifiers: BTreeMap<NetworkKey, SpyModifiers>,
     pub networks: BTreeMap<NetworkKey, SpyNetwork>,
     pub streams: SpyStreams,
@@ -234,6 +251,14 @@ pub enum SpyError {
     InsufficientBalance,
     #[error("diplomat return date outside calendar")]
     Calendar,
+    #[error("covert order changed")]
+    Stale,
+    #[error("action unavailable")]
+    Unavailable,
+    #[error("insufficient treasury")]
+    Treasury,
+    #[error("unsupported covert script")]
+    Script,
     #[error("invalid espionage state")]
     InvalidState,
 }
@@ -256,9 +281,276 @@ pub struct AssignmentRow {
     pub assignment: SpyAssignment,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 pub struct EspionageSnapshot {
+    pub serial: u64,
+    pub revisions: BTreeMap<String, u64>,
+    pub operations: Vec<CovertOperation>,
+    pub privileges: BTreeMap<String, CovertPrivileges>,
     pub networks: Vec<NetworkRow>,
     pub assignments: Vec<AssignmentRow>,
     pub streams: SpyStreams,
+}
+
+/// Installed from the effective technology files. Missing entries grant no capability.
+#[derive(Debug, Clone)]
+pub struct CovertCapabilities(pub BTreeMap<String, (crate::MonarchPowerKind, u32)>);
+
+impl Default for CovertCapabilities {
+    fn default() -> Self {
+        use crate::MonarchPowerKind::{Adm, Dip};
+        Self(
+            [
+                ("may_fabricate_claims", Dip, 0),
+                ("may_support_rebels", Adm, 3),
+                ("may_steal_maps", Dip, 6),
+                ("may_study_technology", Dip, 9),
+                ("may_slander_merchants", Dip, 12),
+                ("may_sabotage_recruitment", Dip, 15),
+                ("may_sow_discontent", Dip, 18),
+                ("may_sabotage_reputation", Dip, 21),
+                ("may_corrupt_officials", Dip, 24),
+                ("may_agitate_for_liberty", Dip, 27),
+                ("may_infiltrate_administration", Dip, 30),
+            ]
+            .into_iter()
+            .map(|(k, b, l)| (k.into(), (b, l)))
+            .collect(),
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum CovertKind {
+    StartNetwork,
+    RecallNetwork,
+    StartCounterespionage,
+    RecallCounterespionage,
+    FabricateClaim,
+    ClaimState,
+    JustifyTradeConflict,
+    SupportRebels,
+    StealMaps,
+    SlanderMerchants,
+    SabotageRecruitment,
+    SowDiscontent,
+    SabotageReputation,
+    CorruptOfficials,
+    AgitateForLiberty,
+    InfiltrateAdministration,
+    Scripted(String),
+    Cancel,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum CovertSelection {
+    None,
+    Province { province: u32, beneficiary: String },
+    Area { area: String, beneficiary: String },
+    Node(String),
+    Faction(u32),
+    Region(String),
+    Operation(u64),
+}
+
+/// Only this summary is suitable for a seat. The authoritative order never leaves the server.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CovertQuote {
+    pub network_milli: u32,
+    pub treasury: crate::Money,
+    pub count: usize,
+    pub expires_on: Option<GameDate>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct CovertOrder {
+    pub(crate) actor: String,
+    pub(crate) target: String,
+    pub(crate) kind: CovertKind,
+    pub(crate) selection: CovertSelection,
+    pub(crate) expected: ExpectedCovert,
+}
+
+/// Public confirmation. Never serialize the authoritative order or its map difference.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CovertConfirmation {
+    pub target: String,
+    pub kind: CovertKind,
+    pub selection: CovertSelection,
+    pub date: GameDate,
+    pub revision: u64,
+    pub founded: [Option<GameDate>; 4],
+    pub balance_milli: u32,
+    pub treasury: crate::Money,
+    pub quote: CovertQuote,
+}
+impl CovertOrder {
+    pub fn confirmation(&self) -> CovertConfirmation {
+        let e = &self.expected;
+        CovertConfirmation {
+            target: self.target.clone(),
+            kind: self.kind.clone(),
+            selection: self.selection.clone(),
+            date: e.date,
+            revision: e.revision,
+            founded: e.founded,
+            balance_milli: e.network.balance_milli,
+            treasury: e.treasury,
+            quote: e.quote.clone(),
+        }
+    }
+    pub fn quote(&self) -> &CovertQuote {
+        &self.expected.quote
+    }
+    pub fn target(&self) -> &str {
+        &self.target
+    }
+    pub fn kind(&self) -> &CovertKind {
+        &self.kind
+    }
+    pub fn selection(&self) -> &CovertSelection {
+        &self.selection
+    }
+}
+impl std::fmt::Debug for CovertOrder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CovertOrder")
+            .field("actor", &self.actor)
+            .field("target", &self.target)
+            .field("kind", &self.kind)
+            .field("selection", &self.selection)
+            .field("quote", self.quote())
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct ExpectedCovert {
+    pub quote: CovertQuote,
+    pub date: GameDate,
+    pub revision: u64,
+    pub slot: Option<usize>,
+    pub network: SpyNetwork,
+    pub host: String,
+    pub founded: [Option<GameDate>; 4],
+    pub treasury: crate::Money,
+    pub tech: [Option<u32>; 2],
+    pub provinces: Vec<u32>,
+    pub effect: Option<CovertEffect>,
+    pub resources: Vec<(String, String, i64)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CovertEffect {
+    Claims {
+        beneficiary: String,
+        provinces: Vec<u32>,
+    },
+    CasusBelli(String),
+    Support {
+        faction: u32,
+        kind: String,
+        uprising: bool,
+    },
+    Agitation {
+        amount: u8,
+        winding_down: bool,
+    },
+    Infiltration {
+        war: Option<u32>,
+    },
+    Modifier(String),
+    Visit(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CovertOperation {
+    pub id: u64,
+    pub actor: String,
+    pub target: String,
+    pub host: String,
+    pub founded: [Option<GameDate>; 4],
+    pub started_on: GameDate,
+    pub expires_on: GameDate,
+    pub kind: CovertKind,
+    pub effect: CovertEffect,
+    pub paid_milli: u32,
+    pub paid_gold: crate::Money,
+}
+
+/// The content layer strips unsupported operators and parameterized clauses by rejecting the action.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct CovertClause {
+    pub key: String,
+    pub value: Option<String>,
+    pub children: Vec<CovertClause>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct CovertScript {
+    pub visible: Vec<CovertClause>,
+    pub allowed: Vec<CovertClause>,
+    pub accept: Vec<CovertClause>,
+    pub ai: Vec<CovertClause>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CovertPrivileges {
+    pub claim_states: bool,
+    pub action_cost_permille: i16,
+    pub support_efficiency_permille: i16,
+    pub actions: std::collections::BTreeSet<String>,
+}
+
+/// Group -> idea ID (or completion bonus) -> directional action permissions.
+pub type CovertIdeas = BTreeMap<String, BTreeMap<String, CovertPrivileges>>;
+
+/// Declaration and treaty constraints for the next protocol's typed war command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CovertWarGoal {
+    BlockadePorts,
+    EnforceRebelDemands { faction: u32 },
+    EstablishEyalet,
+    ForceTributary,
+    SpreadFaith,
+}
+impl CovertWarGoal {
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::BlockadePorts => "cb_trade_conflict",
+            Self::EnforceRebelDemands { .. } => "cb_support_rebels",
+            Self::EstablishEyalet => "cb_ottoman_subjugation_war",
+            Self::ForceTributary => "cb_force_tributary_mission",
+            Self::SpreadFaith => "cb_spread_the_true_faith",
+        }
+    }
+    pub fn attacker_terms(self) -> &'static [&'static str] {
+        match self {
+            Self::BlockadePorts => &[
+                "po_gold",
+                "po_concede_defeat",
+                "po_trade_power",
+                "po_steer_trade",
+            ],
+            Self::EnforceRebelDemands { .. } => &["po_enforce_rebel_demands"],
+            Self::EstablishEyalet => &["po_establish_eyalet", "po_demand_provinces"],
+            Self::ForceTributary => &["po_subjugate_tributary_state"],
+            Self::SpreadFaith => &[
+                "po_change_religion",
+                "po_gold",
+                "po_change_culture",
+                "po_change_culture_same_culture_group",
+            ],
+        }
+    }
+    pub fn allows_attacker_terms(self, terms: &[&str]) -> bool {
+        terms
+            .iter()
+            .all(|term| self.attacker_terms().contains(term))
+            && (!terms.contains(&"po_demand_provinces") || terms.contains(&"po_establish_eyalet"))
+    }
 }

@@ -154,6 +154,7 @@ pub(super) fn invalidation_domain(req: &QueryRequest) -> DirtyDomains {
         QueryRequest::HreOverview => DirtyDomains::HRE | DirtyDomains::DIPLOMACY,
         QueryRequest::PapacyOverview => DirtyDomains::PAPACY | DirtyDomains::AGES,
         QueryRequest::FleetTradeMissionQuote { .. } => DirtyDomains::TRADE | DirtyDomains::MILITARY,
+        QueryRequest::Commerce(_) => DirtyDomains::ALL,
         req if req.is_administration() => {
             DirtyDomains::TRADE_COMPANIES
                 | DirtyDomains::TRADE
@@ -259,7 +260,8 @@ impl QueryCache {
         seat_tick: u64,
         now: Instant,
     ) -> (Option<Arc<QueryResponse>>, Option<(u64, QueryRequest)>) {
-        let mandate = is_mandate(&req) || req.is_administration();
+        let mandate =
+            is_mandate(&req) || req.is_administration() || matches!(req, QueryRequest::Commerce(_));
         self.flight.retain(|_, flight| {
             now.saturating_duration_since(flight.sent_at).as_secs() < 8
                 && !(mandate && flight.request == req && flight.sent_tick < seat_tick)

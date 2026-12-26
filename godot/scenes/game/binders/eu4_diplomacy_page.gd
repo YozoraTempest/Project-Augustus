@@ -7,6 +7,8 @@ signal peace_requested(tag: String)
 signal capital_requested(province_id: int)
 signal shield_hover_changed(tag: String)
 
+const Commerce := preload("res://scenes/game/binders/commerce_window.gd")
+var _covert: Commerce
 const GUI := "interface/countrydiplomacyview.gui"
 const FRAME := "countrydiplomacyview"
 const Layout := preload("res://scenes/game/binders/eu4_diplomatic_layout.gd")
@@ -171,6 +173,7 @@ func setup(directory: String, host_origin := Vector2.ZERO) -> void:
 		"monarch_heir_info", "label_enemies", "enemies_box", "label_rivals", "rivals_box",
 		"diplomatic_listbox", "diploaction_list", "button_view_player_country",
 		"relation_bg", "relation_bg_2", "relation_value", "relation_value_2", "techgroup_icon"]
+	keep.append_array(["spy_icon", "spy_value"])
 	keep.append_array(SUBTABS)
 	keep.append_array(Opinions.CONTROLS)
 	var stats := STATS.keys() + MILITARY_STATS
@@ -332,6 +335,8 @@ func present(country_tag: String) -> void:
 		return
 	var next := GameSession.get_player_country() if country_tag.is_empty() else country_tag
 	if next != tag:
+		if is_instance_valid(_covert):
+			_covert.dismiss()
 		close_action_sheet()
 		if _action_sheet.visible:
 			return
@@ -659,7 +664,7 @@ func _render_right() -> void:
 	if foreign and _subtab == 0:
 		for group: String in GROUPS:
 			var keys: Array = GROUP_ROWS[group].filter(func(key: String) -> bool: return _row_shown(key, visibility))
-			if not keys.is_empty():
+			if group == "covert" or not keys.is_empty():
 				shown[group] = keys
 	var actions := {}
 	if foreign and _subtab == 0:
@@ -680,19 +685,17 @@ func _render_right() -> void:
 				actions[CANCEL_ANNEX_ROW] = _annex_state("cancel_annexation", CANCEL_ANNEX_TITLE)
 			elif _annex().get("vassal", false):
 				actions[ANNEX_ROW] = _annex_state("start_annexation", ANNEX_TITLE)
-	var claim_targets: Array = _relation.get("claim_targets", []) if _expanded.has("covert") else []
-	var claim_hint := ""
-	var can_claim := bool(_relation.get("can_fabricate_claim", false))
-	if _expanded.has("covert") and not can_claim:
-		claim_hint = _text("FABRICATECLAIMDESC_NOPROV")
-		if int(_relation.get("diplomats_available", 0)) <= 0:
-			claim_hint = _text("NODIPLOMATS")
-		elif _relation.get("at_war", false):
-			claim_hint = _text("FABRICATECLAIMDESC_AT_WAR")
-		claim_hint = str(_relation.get("fabricate_claim_script_requirements", claim_hint))
+	var covert := Commerce.read({"kind": "espionage_overview", "target": tag}) if foreign and _subtab == 0 else {}
+	var summary: Dictionary = covert.get("summary", {})
+	for key in ["spy_icon", "spy_value"]:
+		if view.has_control(key):
+			view.set_visible(key, not summary.is_empty())
+			view.set_tooltip(key, Commerce.overview(summary))
+	if not summary.is_empty() and view.has_control("spy_value"):
+		view.set_text("spy_value", "%.1f" % (float(summary.balance_milli) / 1000.0))
 	var details := _detail_lines()
 	var state: Array = [tag, _subtab, _expanded.duplicate(), foreign, peace, can_offer,
-		declaration, reason, actions, details, claim_targets, claim_hint, shown, _peace_hint()]
+		declaration, reason, actions, details, covert, shown, _peace_hint()]
 	if state == _last_rows:
 		return
 	_last_rows = state
@@ -715,10 +718,15 @@ func _render_right() -> void:
 		expand.texture = GameSession.ui_font_cache.inline_icon("GFX_diplo_expand_contract", 2 if _expanded.has(group) else 1)
 		if not foreign or not _expanded.has(group):
 			continue
+		if group == "covert":
+			for item: Dictionary in covert.get("actions", []):
+				var label := Commerce.title(item.id)
+				var hint := Commerce.overview(summary)
+				var selectable := bool(item.available) or int(item.get("count", 0)) > 1
+				_action_row(ACTION, "FABRICATECLAIMTITLE", "", _open_covert.bind(item.id), selectable, str(item.get("reason", "")), 0, {"title": label, "description": hint})
+			continue
 		for key: String in shown[group]:
-			if key == "FABRICATECLAIMTITLE":
-				_present_claim_actions(claim_targets, claim_hint)
-			elif key == ANNEX_ROW or key == CANCEL_ANNEX_ROW:
+			if key == ANNEX_ROW or key == CANCEL_ANNEX_ROW:
 				var action: Array = actions[key]
 				_action_row(ACTION, action[1], "", _dispatch_annex.bind(action[0]), action[2],
 					action[4] if not action[2] else _annex_hint(), 0, action[5])
@@ -730,9 +738,11 @@ func _render_right() -> void:
 				_action_row(ACTION, key, "", Callable(), false, "", 1 if key in DISABLED_ACCEPTANCE_ROWS else 0)
 
 
-func _present_claim_actions(provinces: Array, reason := "") -> void:
-	_action_row(ACTION, "FABRICATECLAIMTITLE", "", _open_action.bind("fabricate_claim", "FABRICATECLAIMTITLE", provinces),
-		not provinces.is_empty() and reason.is_empty(), reason)
+func _open_covert(action: Variant) -> void:
+	if is_instance_valid(_covert):
+		_covert.dismiss()
+	_covert = Commerce.new()
+	_covert.open_for(self, _directory, {"kind": "covert_targets", "target": tag, "action": action})
 
 
 func _action_description(title: String) -> String:

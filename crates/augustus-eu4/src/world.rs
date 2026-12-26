@@ -113,6 +113,7 @@ fn company_rules(
             != 0,
         ..Default::default()
     };
+    trade_companies::load_investments(stack, index, &mut rules)?;
     for &id in index.provinces.keys() {
         if let Some(region) = index.company_for_land(id) {
             rules.regions.entry(region.into()).or_default().insert(id);
@@ -907,6 +908,16 @@ impl OpeningWorld {
             dlcs.contains("Wealth of Nations") || dlcs.contains("Dharma"),
             scripts,
         )?;
+        let trading_policies = if scripts && dlcs.contains("Cradle of Civilization") {
+            Some(crate::script::trading_policies::load_rules(
+                stack,
+                defines,
+                &macros,
+                &mut script_diagnostics,
+            )?)
+        } else {
+            None
+        };
         let mut state = World::with_garrison_monuments(
             countries.states.into_values(),
             provinces,
@@ -1104,6 +1115,14 @@ impl OpeningWorld {
             opening.geography.defines.as_ref(),
         )?;
         trade::seed_opening(&mut opening.state, &landed);
+        if scripts {
+            let covert = crate::script::covert_actions::compile_covert_actions(stack);
+            opening.state = covert.install(opening.state);
+            opening.script_diagnostics.extend(covert.diagnostics);
+        }
+        if let Some(rules) = trading_policies {
+            opening.state = opening.state.with_trading_policy_rules(rules, opening_date);
+        }
         Ok(opening)
     }
 

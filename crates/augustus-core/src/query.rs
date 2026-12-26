@@ -4,7 +4,9 @@
 //! date from the same revision. None of these is chosen by the requesting peer.
 
 pub mod administration;
+mod commerce;
 pub use administration::{AdministrationView, CompanyProvinceView, CompanyRegionPage};
+pub use commerce::*;
 mod ages;
 mod celestial;
 mod disasters;
@@ -51,6 +53,7 @@ pub enum LedgerPolicy {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum QueryRequest {
+    Commerce(CommerceQuery),
     Administration {
         province: Option<u32>,
         area: Option<String>,
@@ -141,6 +144,7 @@ impl OwnedPeaceTerms {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum QueryResponse {
+    Commerce(Box<CommerceView>),
     Administration(Box<AdministrationView>),
     CoreQuote(crate::politics::CoreQuote),
     CompanyProvince(Box<CompanyProvinceView>),
@@ -345,6 +349,7 @@ impl View<'_> {
     ) -> Result<QueryResponse, QueryError> {
         let world = self.world;
         Ok(match request {
+            QueryRequest::Commerce(q) => QueryResponse::Commerce(Box::new(self.commerce(q)?)),
             QueryRequest::Administration { province, area } => QueryResponse::Administration(
                 Box::new(self.administration(*province, area.as_deref())?),
             ),
@@ -489,7 +494,11 @@ impl View<'_> {
                     .flat_map(|edges| edges.keys().copied())
                     .collect::<BTreeSet<_>>()
                     .into_iter()
-                    .filter(|&id| world.quote_claim(actor, target, id, self.date).is_ok())
+                    .filter(|&id| {
+                        self.controller() == Ok(actor)
+                            && self.explored(id)
+                            && world.claimable(actor, target, id, self.visibility)
+                    })
                     .filter_map(|id| {
                         Some((
                             id,

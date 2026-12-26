@@ -454,6 +454,26 @@ impl World {
         let score = self.treaty_score(scope, offerer, target);
         let war = &self.war_state.active[&scope.war_id];
         let (recipient, payer) = tribute_parties(offerer, target, offer);
+        if let CasusBelli::Covert(goal) = war.casus_belli()
+            && war.side_of(recipient) == Some(WarSide::Attacker)
+        {
+            let mut requested = Vec::new();
+            if !provinces.is_empty() {
+                requested.push("po_demand_provinces");
+            }
+            if ducats_loans != 0 {
+                requested.push("po_gold");
+            }
+            if !annul_alliances.is_empty() {
+                requested.push("po_annul_treaties");
+            }
+            if !return_cores.is_empty() {
+                requested.push("po_return_cores");
+            }
+            if !goal.allows_attacker_terms(&requested) {
+                return Err(PeaceError::NotCession);
+            }
+        }
         if independence
             && (scope.separate.is_some()
                 || offer
@@ -1181,7 +1201,8 @@ impl World {
                     * religion_percent
                     * culture_percent
                     * ae_factor
-                    / (100_i128.pow(5) * 1000);
+                    * self.spy_ae_factor(offerer, observer)
+                    / (100_i128.pow(5) * 1000 * 100_000_000);
                 if milli > 0 {
                     let total = impacts.entry(observer.to_owned()).or_default();
                     *total =

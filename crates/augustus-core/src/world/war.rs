@@ -181,10 +181,38 @@ impl World {
 
     pub(super) fn tick_capital_goals(&mut self) {
         let cap = i64::from(self.diplomacy_rules.goal_cap_milli);
+        use crate::espionage::CovertWarGoal as Goal;
+        let blockades: BTreeMap<_, _> = self
+            .war_state
+            .active
+            .values()
+            .filter(|war| war.casus_belli() == CasusBelli::Covert(Goal::BlockadePorts))
+            .map(|war| {
+                let seas: BTreeSet<_> = self
+                    .owned_land_provinces(war.defender())
+                    .filter_map(|p| self.port_sea(p))
+                    .collect();
+                let active = self.fleets().values().any(|fleet| {
+                    war.side_of(&fleet.country) == Some(WarSide::Attacker)
+                        && seas.contains(&fleet.province)
+                        && !fleet.retreating
+                        && !self.naval_battle_at(fleet.province)
+                });
+                (war.id(), active)
+            })
+            .collect();
         for war in self.war_state.active.values_mut() {
+            if let Some(&blocked) = blockades.get(&war.id()) {
+                let tick = i64::from(self.diplomacy_rules.goal_tick_milli);
+                war.capital_score_milli =
+                    (war.capital_score_milli + if blocked { tick } else { -tick }).clamp(-cap, cap);
+                self.change_log.country(D::DIPLOMACY, war.attacker());
+                self.change_log.country(D::DIPLOMACY, war.defender());
+                continue;
+            }
             let owner = match war.casus_belli() {
                 CasusBelli::ColonialIndependence => war.attacker(),
-                CasusBelli::TakeMandate { .. } => war.defender(),
+                CasusBelli::TakeMandate { .. } | CasusBelli::Covert(_) => war.defender(),
                 _ => continue,
             };
             let Some(controller) = self.countries[owner]
@@ -286,6 +314,11 @@ impl World {
                 result.push(CasusBelli::Crusade);
             }
         }
+        result.extend(
+            self.covert_war_goals(attacker, defender, date)
+                .into_iter()
+                .map(CasusBelli::Covert),
+        );
         result.push(CasusBelli::NoCb);
         // 夺位必须显式指定，不能改变未指定理由时的默认选择。
         if self.celestial_emperor() == Some(defender) {
@@ -1066,6 +1099,16 @@ impl World {
                 {
                     return Err(SaveError::InvalidWar);
                 }
+            } else if let CasusBelli::Covert(goal) = war.casus_belli() {
+                if war.capital_score_milli.unsigned_abs()
+                    > u64::from(self.diplomacy_rules.goal_cap_milli)
+                    || matches!(
+                        goal,
+                        crate::espionage::CovertWarGoal::EnforceRebelDemands { faction: 0 }
+                    )
+                {
+                    return Err(SaveError::InvalidWar);
+                }
             } else if war.capital_score_milli != 0 {
                 return Err(SaveError::InvalidWar);
             }
@@ -1146,5 +1189,56 @@ impl World {
         wars.reindex();
         self.war_state = wars;
         Ok(())
+    }
+}
+
+impl World {
+    /// Private reasons are independent of the public v19 declaration enum.
+    pub fn covert_casus_belli(
+        &self,
+        actor: &str,
+        target: &str,
+        date: GameDate,
+    ) -> Vec<&'static str> {
+        self.covert_war_goals(actor, target, date)
+            .into_iter()
+            .map(|g| g.reason())
+            .collect()
+    }
+    pub fn covert_war_goals(
+        &self,
+        actor: &str,
+        target: &str,
+        date: GameDate,
+    ) -> Vec<crate::espionage::CovertWarGoal> {
+        use crate::espionage::{CovertEffect, CovertWarGoal as Goal};
+        self.espionage
+            .operations
+            .values()
+            .filter(|op| {
+                op.actor == actor
+                    && op.target == target
+                    && op.started_on <= date
+                    && date < op.expires_on
+                    && self.valid_covert_operation(op)
+            })
+            .filter_map(|op| match &op.effect {
+                CovertEffect::CasusBelli(id) => match id.as_str() {
+                    "cb_trade_conflict" => Some(Goal::BlockadePorts),
+                    "cb_ottoman_subjugation_war" => Some(Goal::EstablishEyalet),
+                    "cb_force_tributary_mission" => Some(Goal::ForceTributary),
+                    "cb_spread_the_true_faith" => Some(Goal::SpreadFaith),
+                    _ => None,
+                },
+                CovertEffect::Support {
+                    uprising: true,
+                    faction,
+                    ..
+                } if self.script_catalog.enabled_dlcs.contains("Art of War") => {
+                    Some(Goal::EnforceRebelDemands { faction: *faction })
+                }
+                _ => None,
+            })
+            .collect()
     }
 }

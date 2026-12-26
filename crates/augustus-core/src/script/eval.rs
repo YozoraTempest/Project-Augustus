@@ -112,6 +112,11 @@ impl TriggerExpr {
                     worst.min(Partial)
                 }
             }
+            FirstMatch(arms) => arms
+                .iter()
+                .map(|(a, b)| a.support_for(true).max(b.support_for(want)))
+                .max()
+                .unwrap_or(Clean),
             TriggerIf { limit, body } => limit
                 .support_for(!want)
                 .max(body.support_for(want))
@@ -120,6 +125,9 @@ impl TriggerExpr {
                 x.support_for(want)
             }
             CalcTrueIf { amount, terms } => {
+                if let [AllTradeNode(body) | AllTradeNodeMemberProvince(body)] = terms.as_slice() {
+                    return body.support_for(want);
+                }
                 let needed = if want {
                     *amount
                 } else {
@@ -153,6 +161,9 @@ impl TriggerExpr {
             }
             | AnyElector(x)
             | AnyCountry(x)
+            | AnyActiveTradeNode(x)
+            | AnyTradeNodeMemberProvince(x)
+            | AnyCountryActiveInNode(x)
             | AnyOwnedProvince(x)
             | AnyNeighborCountry(x)
             | AnyFriendlyCoastBorderProvince(x)
@@ -166,6 +177,8 @@ impl TriggerExpr {
             | AllCountry(x)
             | AllSubjectCountry(x)
             | AllStateProvince(x)
+            | AllTradeNode(x)
+            | AllTradeNodeMemberProvince(x)
             | AllOwnedProvince(x)
             | AllNeighborCountry(x) => {
                 x.support_for(want)
@@ -247,7 +260,7 @@ impl ScopeContext {
     }
 
     pub fn resolve(&self, w: &World, r: &ScopeRef) -> Option<ScopeTarget> {
-        View::new(self).resolve(w, r).map(Target::owned)
+        View::new(self).resolve(w, r).and_then(Target::owned)
     }
 }
 
@@ -454,6 +467,19 @@ impl<'a> Evaluator<'a> {
         self.eval_tri(c, e) == TriBool::True
     }
 
+    /// ROOT and THIS start on the actor. FROM stays a node across nested PREV hops.
+    pub fn eval_trading_policy(&self, actor: &str, node: &str, expr: &TriggerExpr) -> TriBool {
+        if self.world.country(actor).is_none()
+            || !self.world.trade_graph().nodes().contains_key(node)
+        {
+            return TriBool::Unknown;
+        }
+        let origin = ScopeContext::country(actor);
+        let mut view = View::new(&origin);
+        view.from = Target::TradeNode(node);
+        self.evaluate_view(&view, expr, 0)
+    }
+
     pub fn eval_tri(&self, c: &ScopeContext, e: &TriggerExpr) -> TriBool {
         // A single region condition may visit hundreds of provinces for one country.
         let cache = std::cell::OnceCell::new();
@@ -483,7 +509,79 @@ impl<'a> Evaluator<'a> {
                 .current
                 .country()
                 .map_or(TriBool::Unknown, |tag| self.has_mission(tag, id, depth + 1)),
-            CalcTrueIf { amount, terms } => at_least(*amount, terms.iter().map(eval)),
+            FirstMatch(arms) => {
+                for (limit, body) in arms {
+                    match eval(limit) {
+                        TriBool::True => return eval(body),
+                        TriBool::Unknown => return TriBool::Unknown,
+                        TriBool::False => {}
+                    }
+                }
+                TriBool::True
+            }
+            CalcTrueIf { amount, terms } => match terms.as_slice() {
+                [AllTradeNode(body)] => at_least(
+                    *amount,
+                    self.world
+                        .trade_graph()
+                        .nodes()
+                        .keys()
+                        .map(|n| nested(Target::TradeNode(n), body)),
+                ),
+                [AllTradeNodeMemberProvince(body)] => {
+                    c.current.node(self.world).map_or(TriBool::Unknown, |node| {
+                        at_least(
+                            *amount,
+                            self.world.trade_graph().nodes()[node]
+                                .members
+                                .iter()
+                                .map(|&id| nested(Target::Province(id), body)),
+                        )
+                    })
+                }
+                _ => at_least(*amount, terms.iter().map(eval)),
+            },
+            AllTradeNode(body) => combine(
+                self.world
+                    .trade_graph()
+                    .nodes()
+                    .keys()
+                    .map(|n| nested(Target::TradeNode(n), body)),
+                true,
+            ),
+            AnyActiveTradeNode(body) => c.current.country().map_or(TriBool::Unknown, |actor| {
+                combine(
+                    self.world
+                        .trade_graph()
+                        .nodes()
+                        .keys()
+                        .filter(|n| self.world.active_in_trade_node(actor, n))
+                        .map(|n| nested(Target::TradeNode(n), body)),
+                    false,
+                )
+            }),
+            AnyCountryActiveInNode(body) => {
+                c.current.node(self.world).map_or(TriBool::Unknown, |node| {
+                    combine(
+                        self.world
+                            .landed_country_tags()
+                            .filter(|tag| self.world.active_in_trade_node(tag, node))
+                            .map(|tag| nested(Target::Country(tag), body)),
+                        false,
+                    )
+                })
+            }
+            AnyTradeNodeMemberProvince(body) | AllTradeNodeMemberProvince(body) => {
+                c.current.node(self.world).map_or(TriBool::Unknown, |node| {
+                    combine(
+                        self.world.trade_graph().nodes()[node]
+                            .members
+                            .iter()
+                            .map(|&id| nested(Target::Province(id), body)),
+                        matches!(e, AllTradeNodeMemberProvince(_)),
+                    )
+                })
+            }
             GeoScope {
                 kind,
                 name,
@@ -896,7 +994,7 @@ impl<'a> Evaluator<'a> {
             HasSavedGlobalEventTarget(name) => s.global_event_targets.contains_key(name),
             Compare(m, op, b) => op.matches(self.metric(c, m)?, *b),
             CheckVariable(name, op, rhs) => {
-                let target = c.current.owned();
+                let target = c.current.owned()?;
                 op.matches(s.variable(&target, name), s.operand(&target, rhs))
             }
             HasSpawnedRebels(kind) | HasRebelFaction(kind) => {
@@ -933,7 +1031,44 @@ impl<'a> Evaluator<'a> {
                             .is_some_and(|s| s.overlord == t)
                 })
             }
-            StrongestTradePower(r) => self.node_power(id?, other(r)?)?.1,
+            HasTrader(r) => w
+                .country(other(r)?)?
+                .merchants
+                .contains_key(c.current.node(w)?),
+            IsNodeInTradeCompanyRegion => w.trade_graph().nodes()[c.current.node(w)?]
+                .members
+                .iter()
+                .any(|&id| w.trade_company_region(id).is_some()),
+            TradingPolicyInNode {
+                node,
+                policy,
+                include_upgrade,
+            } => {
+                let node = c.resolve(w, node)?.node(w)?;
+                w.has_trading_policy(tag?, node, policy, *include_upgrade)
+            }
+            DominantReligion(r) => {
+                let expected = w.country(other(r)?)?.religion.as_deref()?;
+                let mut counts = BTreeMap::new();
+                let mut count = |id| {
+                    if let Some(faith) = w.province(id).and_then(|p| p.religion.as_deref()) {
+                        *counts.entry(faith).or_insert(0usize) += 1;
+                    }
+                };
+                if let Some(tag) = tag {
+                    w.owned_land_provinces(tag).for_each(count);
+                } else {
+                    for &id in &w.trade_graph().nodes()[c.current.node(w)?].members {
+                        count(id);
+                    }
+                }
+                let votes = counts.remove(expected).unwrap_or_default();
+                votes > 0 && counts.values().all(|&n| n < votes)
+            }
+            StrongestTradePower(r) => match c.current {
+                Target::TradeNode(n) => w.trade_node_power(n).for_country(other(r)?)?.1,
+                _ => self.node_power(id?, other(r)?)?.1,
+            },
             HasDiscovered(r) => {
                 if let (Some(p), ScopeRef::Root, None, Some((owner, levels))) = (
                     id,
@@ -964,6 +1099,9 @@ impl<'a> Evaluator<'a> {
                     *w.visibility_for(Some(t)).get(p as usize)? > 0
                 }
             }
+            Tag(t) if t.eq_ignore_ascii_case("root") => tag? == c.origin.root.country()?,
+            Tag(t) if t.eq_ignore_ascii_case("from") => tag? == c.from.country()?,
+            Tag(t) if t.eq_ignore_ascii_case("prev") => tag? == other(&ScopeRef::Prev)?,
             Tag(t) => tag? == t,
             Exists(r) => c.resolve(w, r).is_some_and(|t| {
                 t.country()
@@ -995,6 +1133,13 @@ impl<'a> Evaluator<'a> {
                 .country_modifiers
                 .get(tag?)
                 .is_some_and(|v| v.iter().any(|m| m.id == *x)),
+            HasTradeCompanyInvestmentInArea(investor, investment) => {
+                w.has_trade_company_investment_in_area(other(investor)?, id?, investment)
+            }
+            NumInvestmentsInTradeCompanyRegion(investment, value) => {
+                w.num_investments_in_trade_company_region(other(&ScopeRef::Root)?, id?, investment)
+                    >= *value as usize
+            }
             HasProvinceModifier(x) if x == "in_trade_company" => w.is_in_trade_company(id?),
             HasProvinceModifier(x) => s
                 .province_modifiers
@@ -1036,6 +1181,7 @@ impl<'a> Evaluator<'a> {
                     .is_some_and(|s| s.overlord == t)
             }
             HasInstitution(key) => match &c.current {
+                Target::TradeNode(_) => return None,
                 Target::Province(p) => w.institutions.progress(*p, key) == crate::FULL_PROGRESS,
                 Target::Country(t) => w.institutions.embraced(t, key),
             },
@@ -1088,7 +1234,7 @@ impl<'a> Evaluator<'a> {
                 if matches!(e, StrongestInHighestNode) {
                     tag? == leader
                 } else {
-                    w.trade_graph().province_node(id?) == Some(node.as_str())
+                    c.current.node(w)? == node.as_str()
                 }
             }
             HasPort => w.port_sea(id?).is_some(),
@@ -1306,6 +1452,7 @@ impl<'a> Evaluator<'a> {
                 .definitions
                 .iter()
                 .filter(|def| match &c.current {
+                    Target::TradeNode(_) => false,
                     Target::Country(t) => w.institutions.embraced(t, &def.id),
                     Target::Province(id) => {
                         w.institutions.progress(*id, &def.id) == crate::FULL_PROGRESS
@@ -1343,7 +1490,13 @@ impl<'a> Evaluator<'a> {
                 let tag = t?;
                 w.generals().values().filter(|g| g.country == tag).count() as i64
             }
-            TradeShare(r) => self.node_power(p?, c.resolve(w, r)?.country()?)?.0,
+            TradeShare(r) => {
+                let actor = c.resolve(w, r)?.country()?;
+                match c.current {
+                    Target::TradeNode(node) => w.trade_node_power(node).for_country(actor)?.0,
+                    _ => self.node_power(p?, actor)?.0,
+                }
+            }
             ArmySizePercentage | NavySizePercentage => {
                 let (size, limit) = if matches!(m, ArmySizePercentage) {
                     (ArmySize, w.country_land_force_limit(t?)?)

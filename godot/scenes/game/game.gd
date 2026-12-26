@@ -43,6 +43,8 @@ var opening_hud_built := false
 @onready var _minimap = $RightHud/Minimap
 @onready var _pause_banner: UiRuntime = $PauseBanner
 var _diplomacy: Control
+const CommerceWindow := preload("res://scenes/game/binders/commerce_window.gd")
+var _covert_fallback: CommerceWindow
 @onready var _court = $CourtView
 const MultiplayerHud := preload("res://scenes/game/binders/multiplayer_hud.gd")
 var _multiplayer: MultiplayerHud
@@ -438,7 +440,14 @@ func _answer_tributary(offer: Dictionary) -> void:
 
 
 func _open_diplomacy(tag: String) -> void:
-	if not _court.available or not _diplomacy.available or tag.is_empty():
+	if tag.is_empty():
+		return
+	if not _court.available or not _diplomacy.available:
+		if tag != GameSession.get_player_country():
+			if is_instance_valid(_covert_fallback):
+				_covert_fallback.dismiss()
+			_covert_fallback = CommerceWindow.new()
+			_covert_fallback.open_for(self, "", {"kind": "espionage_overview", "target": tag})
 		return
 	_close_war_pages()
 	if not _court.is_shown() or _court.active_page != "diplomacy":

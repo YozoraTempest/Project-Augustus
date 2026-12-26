@@ -99,14 +99,15 @@ impl SessionEvents {
     ) -> Result<Reply> {
         let actor = current_player(player)?;
         let command = command_args::decode(kind, args, actor)?;
-        let mut sight = None;
-        if !command.administration_targets_visible(|id| {
-            let vis = sight.get_or_insert_with(|| world.visibility_for(Some(actor)));
-            vis.get(id as usize).is_some_and(|&v| v > 0)
-                && world
-                    .province(id)
-                    .is_some_and(|p| p.owner.as_deref() == Some(actor))
-        }) {
+        let vis = world.visibility_for(Some(actor));
+        if !world.commerce_order_visible(actor, &vis, simulation.clock().date(), &command)
+            || !command.administration_targets_visible(|id| {
+                vis.get(id as usize).is_some_and(|&v| v > 0)
+                    && world
+                        .province(id)
+                        .is_some_and(|p| p.owner.as_deref() == Some(actor))
+            })
+        {
             return Err(Failure::new("command.unavailable", "Unavailable target"));
         }
         let since = self.events.latest_seq();
@@ -310,6 +311,28 @@ pub struct SessionRead<'a> {
 }
 
 impl SessionRead<'_> {
+    fn commerce_read(&self, kind: &str, values: &Map<String, Value>) -> Result {
+        let player = self.player()?;
+        let mut data = values.clone();
+        if data.insert("kind".into(), json!(kind)).is_some() {
+            return Err(Failure::new("query.invalid_argument", "kind"));
+        }
+        let query = serde_json::from_value(Value::Object(data))
+            .map_err(|e| Failure::new("query.invalid_argument", e))?;
+        match self.world.execute_query(
+            &crate::sync::SeatSyncTarget::Country(player.into()),
+            &self.world.visibility_for(Some(player)),
+            crate::LedgerPolicy::Limited,
+            self.simulation.clock().date(),
+            &crate::QueryRequest::Commerce(query),
+        ) {
+            crate::QueryResponse::Commerce(view) => Ok(json!(view)),
+            _ => Err(Failure::new(
+                "query.unavailable_target",
+                "Unavailable target",
+            )),
+        }
+    }
     fn administration_read(&self, kind: &str, values: &Map<String, Value>) -> Result {
         use crate::{QueryRequest as Q, QueryResponse as R};
         let player = self.player()?;
@@ -525,6 +548,15 @@ impl SessionRead<'_> {
         };
         let eval = crate::script::Evaluator::new(world, date, Some(self.player.as_slice()));
         match kind {
+            "traditions"
+            | "company_investments"
+            | "trading_policies"
+            | "trade_propagation"
+            | "espionage_overview"
+            | "covert_targets"
+            | "covert_quote"
+            | "covert_effects"
+            | "technology_quote" => self.commerce_read(kind, values),
             "administration" | "core_grades" | "trade_companies" => {
                 self.administration_read(kind, values)
             }

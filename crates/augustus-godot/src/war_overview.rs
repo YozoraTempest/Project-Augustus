@@ -259,6 +259,17 @@ fn war_labels<'a>(
             "CORE_WAR_NAME",
             Some(province),
         ),
+        CasusBelli::Covert(goal) => (
+            goal.reason(),
+            goal.reason(),
+            if matches!(goal, augustus_core::espionage::CovertWarGoal::BlockadePorts) {
+                "blockade_ports"
+            } else {
+                "take_capital"
+            },
+            "NORMAL_WAR_NAME",
+            None,
+        ),
         CasusBelli::Insult => (
             "insult",
             "cb_insult",

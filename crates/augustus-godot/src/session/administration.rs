@@ -102,3 +102,23 @@ pub(super) fn command(
         serde_json::from_str(&args.get("expected")?.try_to::<GString>().ok()?.to_string()).ok()?;
     command_args::decode(kind, json!({"expected":expected}).as_object()?, country).ok()
 }
+
+pub(super) fn commerce(session: &AugustusSession, request: &str) -> VarDictionary {
+    let Ok(q) = serde_json::from_str(request) else {
+        return VarDictionary::new();
+    };
+    match read(session, Q::Commerce(q)).as_deref() {
+        Some(R::Commerce(view)) => ordered(session, json!(view)),
+        _ => VarDictionary::new(),
+    }
+}
+pub(super) fn technology(session: &AugustusSession) -> Option<Value> {
+    let reply = read(
+        session,
+        Q::Commerce(augustus_core::query::CommerceQuery::TechnologyQuote),
+    )?;
+    match reply.as_ref() {
+        R::Commerce(view) => Some(view.summary.clone()),
+        _ => None,
+    }
+}

@@ -15,10 +15,12 @@ pub mod espionage;
 pub use diplomacy::{SpyAssignment, SpyMission};
 mod trade;
 pub mod trade_companies;
+pub mod trading_policies;
 pub use trade::{
     MerchantAssignment, TradeError, TradeFlow, TradeGraph, TradeNode, TradeProjection,
 };
 pub use trade_companies::*;
+pub use trading_policies::*;
 pub use world::ProvincePowerInputs;
 pub mod colony;
 pub mod events;
@@ -154,11 +156,13 @@ pub use province::{
 };
 pub use rust_decimal::Decimal as Money;
 pub use save::{
-    ADMINISTRATION_SCHEMA_VERSION, CELESTIAL_SCHEMA_VERSION, FAITH_SCHEMA_VERSION,
-    GOVERNMENT_SCHEMA_VERSION, LAND_CONDITIONS_SCHEMA_VERSION, MECHANICS_SCHEMA_VERSION,
-    MIN_SUPPORTED_SAVE_SCHEMA_VERSION, PARLIAMENT_SCHEMA_VERSION, POLICY_SCHEMA_VERSION,
-    RestoredGame, RulesSelection, SAVE_SCHEMA_VERSION, SaveCodec, SaveCodecError, SaveEnvelope,
-    SaveError, SavedGame, TRADE_COMPANY_SCHEMA_VERSION, TRADITION_SCHEMA_VERSION,
+    ADMINISTRATION_SCHEMA_VERSION, CELESTIAL_SCHEMA_VERSION, COMPANY_INVESTMENTS_SCHEMA_VERSION,
+    ESPIONAGE_SCHEMA_VERSION, FAITH_SCHEMA_VERSION, GOVERNMENT_SCHEMA_VERSION,
+    LAND_CONDITIONS_SCHEMA_VERSION, MECHANICS_SCHEMA_VERSION, MIN_SUPPORTED_SAVE_SCHEMA_VERSION,
+    PARLIAMENT_SCHEMA_VERSION, POLICY_SCHEMA_VERSION, RestoredGame, RulesSelection,
+    SAVE_SCHEMA_VERSION, SaveCodec, SaveCodecError, SaveEnvelope, SaveError, SavedGame,
+    TRADE_COMPANY_SCHEMA_VERSION, TRADE_PROPAGATION_SCHEMA_VERSION,
+    TRADING_POLICIES_SCHEMA_VERSION, TRADITION_SCHEMA_VERSION,
 };
 pub use simulation::{DayAdvance, Simulation};
 pub use timed_task::{RefundPolicy, TaskProgress, TaskRefund, TimedTask};

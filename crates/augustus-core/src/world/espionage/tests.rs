@@ -1,0 +1,870 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use super::*;
+use crate::world::trade::test_fixtures::military_rules;
+use crate::{Command, Country, Province, ProvinceKind, Simulation, SpyMission::*};
+
+fn day(month: u8) -> GameDate {
+    GameDate::new(1500, month, 1).unwrap()
+}
+
+fn month_start(world: &mut World, month: u8) {
+    Simulation::new(day(month).previous_day().unwrap()).advance_days(world, 1, None);
+}
+
+fn world() -> World {
+    let tags = ["AAA", "BBB", "CCC"];
+    let provinces = (1..)
+        .zip(tags)
+        .map(|(id, tag)| {
+            let mut p = Province::new(ProvinceKind::Land);
+            p.owner = Some(tag.into());
+            p.controller = p.owner.clone();
+            p.development.tax = Some(1);
+            p.development.production = Some(1);
+            p.development.manpower = Some(1);
+            (id, p)
+        })
+        .collect();
+    World::new(
+        tags.map(Country::new),
+        provinces,
+        [1, 2, 3],
+        [],
+        military_rules(),
+        [],
+    )
+    .unwrap()
+    .with_visibility_map([(1, 2), (1, 3), (2, 3)], BTreeMap::new())
+}
+
+#[test]
+fn postings_share_slots_and_only_modify_the_directed_network() {
+    let mut w = world();
+    let ab = NetworkKey::new("AAA", "BBB");
+    let ac = NetworkKey::new("AAA", "CCC");
+    let ba = NetworkKey::new("BBB", "AAA");
+    let cb = NetworkKey::new("CCC", "BBB");
+    w.start_spy_mission("BBB", "AAA", Counterespionage, day(1))
+        .unwrap();
+    for key in [&ac, &cb, &ba, &ab] {
+        w.start_spy_mission(&key.actor, &key.host, BuildSpyNetwork, day(1))
+            .unwrap();
+    }
+    assert_eq!(
+        w.start_spy_mission("AAA", "BBB", BuildSpyNetwork, day(1)),
+        Err(SpyError::Duplicate)
+    );
+    assert!(
+        !w.quote_diplomatic_action(
+            "AAA",
+            "BBB",
+            crate::DiplomaticAction::SendImproveRelations,
+            day(1)
+        )
+        .allowed
+    );
+    w.set_spy_modifiers(
+        ab.clone(),
+        SpyModifiers {
+            targeted_offence_permille: 250,
+            ..Default::default()
+        },
+    );
+    let base = w.spy_rate_breakdown(&ac);
+    assert!(w.spy_rate_breakdown(&ab).monthly_discovery_ppm > base.monthly_discovery_ppm);
+    month_start(&mut w, 2);
+    assert_eq!(w.spy_network(&ab).balance_milli, 1125);
+    for key in [&ba, &cb, &ac] {
+        assert_eq!(w.spy_rate_breakdown(key), base);
+        assert_eq!(w.spy_network(key).balance_milli, 1500);
+    }
+    w.recall_spy_mission("BBB", "AAA", Counterespionage, day(2))
+        .unwrap();
+    assert_eq!(w.spy_rate_breakdown(&ab).growth_micro, 1_875_000);
+    w.set_spy_modifiers(
+        ab.clone(),
+        SpyModifiers {
+            targeted_offence_permille: 330,
+            ..Default::default()
+        },
+    );
+    month_start(&mut w, 3);
+    assert_eq!(w.spy_network(&ab).balance_milli, 3120);
+    let arrival = w
+        .recall_spy_mission("AAA", "BBB", BuildSpyNetwork, day(3))
+        .unwrap();
+    assert_eq!(w.spy_network(&ab).balance_milli, 3120);
+    assert_eq!(
+        w.start_spy_mission("AAA", "BBB", BuildSpyNetwork, day(3)),
+        Err(SpyError::NoDiplomat)
+    );
+    month_start(&mut w, 4);
+    assert_eq!(w.spy_network(&ab).balance_milli, 2120);
+    assert!(arrival < day(4));
+    w.start_spy_mission("AAA", "BBB", BuildSpyNetwork, day(4))
+        .unwrap();
+    w.set_spy_modifiers(
+        ab.clone(),
+        SpyModifiers {
+            targeted_offence_permille: 1,
+            ..Default::default()
+        },
+    );
+    month_start(&mut w, 5);
+    assert_eq!(w.spy_network(&ab).remainder_micro, 500);
+    month_start(&mut w, 6);
+    assert_eq!(w.spy_network(&ab).balance_milli, 5123);
+    w.adjust_spy_network(&ab, -10_000).unwrap();
+    assert_eq!(w.spy_network(&ab).balance_milli, 0);
+}
+
+#[test]
+fn discovery_replays_after_spending_and_failed_detection_does_not_shift_loss() {
+    let rules = SpyRules {
+        monthly_discovery_ppm: 1_000_000,
+        ..Default::default()
+    };
+    let mut w = world().with_spy_rules(rules);
+    // Advance both streams before saving, so resetting either on load changes the replay.
+    w.start_spy_mission("BBB", "CCC", BuildSpyNetwork, day(1))
+        .unwrap();
+    w.adjust_spy_network(&NetworkKey::new("BBB", "CCC"), 50_000)
+        .unwrap();
+    let ab = NetworkKey::new("AAA", "BBB");
+    let ac = NetworkKey::new("AAA", "CCC");
+    w.start_spy_mission("AAA", "CCC", BuildSpyNetwork, day(1))
+        .unwrap();
+    w.adjust_spy_network(&ac, 23_500).unwrap();
+    month_start(&mut w, 2);
+    assert_eq!(w.spy_network(&ac).balance_milli, 25_000);
+    w.adjust_spy_network(&ac, 100_000).unwrap();
+    assert_eq!(
+        w.spend_spy_network(&ac, 100_001),
+        Err(SpyError::InsufficientBalance)
+    );
+    w.spend_spy_network(&ac, 20_000).unwrap();
+    assert_eq!(w.spy_network(&ac).balance_milli, 80_000);
+    let cb = NetworkKey::new("CCC", "BBB");
+    w.start_spy_mission("CCC", "BBB", BuildSpyNetwork, day(2))
+        .unwrap();
+    w.adjust_spy_network(&cb, 60_000).unwrap();
+    let snapshot = serde_json::to_vec(&w.capture_espionage()).unwrap();
+    let diplomacy = serde_json::to_vec(w.diplomacy()).unwrap();
+    let mut restored = world()
+        .with_spy_rules(rules)
+        .with_diplomacy(serde_json::from_slice(&diplomacy).unwrap());
+    restored
+        .restore_espionage(serde_json::from_slice(&snapshot).unwrap(), day(2))
+        .unwrap();
+    for _ in 0..10 {
+        let _ = w.spy_rate_breakdown(&ac);
+    }
+    assert_eq!(
+        serde_json::to_vec(&w.capture_espionage()).unwrap(),
+        snapshot
+    );
+    let mut extra = w.clone();
+    extra
+        .start_spy_mission("AAA", "BBB", BuildSpyNetwork, day(2))
+        .unwrap();
+    extra.adjust_spy_network(&ab, 30_000).unwrap();
+    extra.set_spy_modifiers(
+        ab.clone(),
+        SpyModifiers {
+            defence_permille: -999,
+            ..Default::default()
+        },
+    );
+    for run in [&mut w, &mut restored, &mut extra] {
+        month_start(run, 3);
+    }
+    assert_eq!(extra.spy_network(&ab).balance_milli, 31_500);
+    assert_eq!(extra.spy_network(&ac), w.spy_network(&ac));
+    assert_eq!(extra.spy_network(&cb), w.spy_network(&cb));
+    assert_eq!(
+        serde_json::to_vec(&restored.capture_espionage()).unwrap(),
+        serde_json::to_vec(&w.capture_espionage()).unwrap()
+    );
+    let after = w.spy_network(&ac).balance_milli;
+    assert!((51_500..=71_500).contains(&after));
+    let until = GameDate::new(1501, 3, 1).unwrap();
+    assert_eq!(
+        w.start_spy_mission("AAA", "CCC", BuildSpyNetwork, until.previous_day().unwrap()),
+        Err(SpyError::Blocked(until))
+    );
+    assert!(
+        matches!(w.diplomacy().diplomat_pool("AAA").tasks()[0], DiplomatTask::Returning { arrives_on } if arrives_on > day(3))
+    );
+    w.spend_spy_network(&ac, 1000).unwrap();
+    month_start(&mut w, 4);
+    assert_eq!(w.spy_network(&ac).balance_milli, after - 2000);
+    w.start_spy_mission("AAA", "CCC", BuildSpyNetwork, until)
+        .unwrap();
+    let mut invalid = w.capture_espionage();
+    invalid.networks.push(invalid.networks[0].clone());
+    assert_eq!(
+        w.restore_espionage(invalid, until),
+        Err(SpyError::InvalidState)
+    );
+    assert_eq!(w.spy_network(&ac).balance_milli, after - 2000);
+}
+
+#[test]
+fn diplomacy_improvement_follows_the_posting_and_updates_only_the_observer() {
+    let mut w = world();
+    for (actor, target) in [("AAA", "BBB"), ("AAA", "CCC"), ("BBB", "AAA")] {
+        w.execute(
+            Command::SendImproveRelations {
+                actor: actor.into(),
+                target: target.into(),
+            },
+            day(1),
+        )
+        .unwrap();
+    }
+    w.set_improve_relation_bonus("AAA", "BBB", 200);
+    month_start(&mut w, 2);
+    assert_eq!(w.opinion_milli("BBB", "AAA"), Some(3600));
+    assert_eq!(w.opinion_milli("AAA", "BBB"), Some(3000));
+    assert_eq!(w.opinion_milli("CCC", "AAA"), Some(3000));
+    assert_eq!(w.opinion_milli("AAA", "CCC"), Some(0));
+    w.set_improve_relation_bonus("AAA", "BBB", 0);
+    month_start(&mut w, 3);
+    assert_eq!(w.opinion_milli("BBB", "AAA"), Some(6600));
+}
+#[test]
+fn networks_discount_only_the_besieger_observer_and_unlocked_research() {
+    use crate::{MonarchPowerKind::Adm, TechnologyLevel, TechnologyRules};
+    let mut w = world()
+        .with_province_regions([(2, 1), (3, 1)])
+        .with_opening_wars(
+            vec![crate::OpeningWarSpec {
+                started_on: day(1),
+                casus_belli: crate::CasusBelli::NoCb,
+                attackers: vec![("AAA".into(), day(1))],
+                defenders: vec![("BBB".into(), day(1))],
+            }],
+            vec![],
+        );
+    let cost = |w: &World| {
+        w.quote_peace("AAA", "BBB", &[2], day(1))
+            .unwrap()
+            .ae_impacts
+    };
+    let base = cost(&w);
+    let ab = NetworkKey::new("AAA", "BBB");
+    w.adjust_spy_network(&NetworkKey::new("BBB", "AAA"), 100_000)
+        .unwrap();
+    assert_eq!(cost(&w), base);
+    assert_eq!(w.siege_context(Some("AAA"), 2, 0).siege_ability_permille, 0);
+    w.adjust_spy_network(&ab, 50_000).unwrap();
+    assert_eq!(
+        w.siege_context(Some("AAA"), 2, 0).siege_ability_permille,
+        100
+    );
+    assert_eq!(cost(&w)["BBB"], 2295);
+    assert_eq!(cost(&w)["CCC"], base["CCC"]);
+    let mut rules = TechnologyRules {
+        base_cost: 600,
+        ..Default::default()
+    };
+    rules.levels[0] = vec![
+        TechnologyLevel {
+            year: 1450,
+            idea_slots: 0,
+            colonial_range: 0,
+            modifiers: Default::default(),
+            expects_institution: Default::default()
+        };
+        8
+    ];
+    w = w.with_technology_rules(rules);
+    let a = w.country_mut("AAA").unwrap();
+    a.dip_tech = Some(8);
+    a.adm_tech = Some(0);
+    a.monarch_power.adm = 700;
+    w.country_mut("BBB").unwrap().adm_tech = Some(6);
+    w.country_mut("CCC").unwrap().adm_tech = Some(1);
+    w.adjust_spy_network(&NetworkKey::new("AAA", "CCC"), 100_000)
+        .unwrap();
+    assert_eq!(w.quote_technology("AAA", Adm, day(1)).unwrap().cost, 600);
+    w.country_mut("AAA").unwrap().dip_tech = Some(9);
+    assert_eq!(w.study_technology("AAA", Adm), Some(("BBB", 150)));
+    assert_eq!(w.quote_technology("AAA", Adm, day(1)).unwrap().cost, 510);
+    w.advance_technology("AAA", Adm, 1, 510, day(1)).unwrap();
+    assert_eq!(w.country("AAA").unwrap().monarch_power.adm, 190);
+    assert_eq!(w.spy_network(&ab).balance_milli, 50_000);
+}
+
+use crate::{
+    Money, MultiSeatFog, SeatViewKind, WorldChangeLog,
+    espionage::{
+        CovertClause, CovertKind as K, CovertPrivileges, CovertScript, CovertSelection as S,
+    },
+};
+fn frontier() -> World {
+    let tags = ["AAA", "BBB", "CCC", "DDD"];
+    let mut countries = tags.map(Country::new);
+    for country in &mut countries {
+        country.dip_tech = Some(30);
+        country.adm_tech = Some(3);
+        country.finances.refund(Money::from(1000));
+    }
+    let provinces = (1..)
+        .zip(["AAA", "BBB", "CCC", "BBB", "BBB", "CCC", "DDD", "DDD"])
+        .map(|(id, t)| {
+            let mut p = Province::new(ProvinceKind::Land);
+            p.owner = Some(t.into());
+            p.controller = p.owner.clone();
+            p.development.tax = Some(1);
+            p.development.production = Some(1);
+            p.development.manpower = Some(1);
+            (id, p)
+        })
+        .collect();
+    let edges = [(1, 2), (1, 4), (3, 2), (3, 4)].map(|(from, to)| crate::LandConnection {
+        from,
+        to,
+        distance: 10,
+    });
+    let mut w = World::new(countries, provinces, 1..=8, [], military_rules(), edges)
+        .unwrap()
+        .with_visibility_map(
+            [(1, 2), (4, 8)],
+            BTreeMap::from([
+                ("AAA".into(), vec![3, 4]),
+                ("BBB".into(), vec![5, 7]),
+                ("CCC".into(), vec![2, 4]),
+            ]),
+        )
+        .with_script_geography(
+            (2..=8)
+                .map(|p| {
+                    (
+                        p,
+                        crate::script::ProvinceGeography {
+                            area: Some("plain".into()),
+                            region: Some("coast".into()),
+                            ..Default::default()
+                        },
+                    )
+                })
+                .collect(),
+        );
+    w.adjust_spy_network(&NetworkKey::new("AAA", "BBB"), 100_000)
+        .unwrap();
+    w
+}
+
+fn act(w: &mut World, kind: K, s: S) -> u64 {
+    let order = w.quote_covert("AAA", "BBB", kind, s, day(1)).unwrap();
+    w.execute_covert("AAA", &order, day(1), None).unwrap()
+}
+
+#[test]
+fn infiltration_is_revocable_and_stolen_maps_only_commit_permanent_differences() {
+    let mut w = frontier();
+    let mut fog = MultiSeatFog::default();
+    let a = SeatViewKind::Country("AAA".into());
+    fog.add_seat(&mut w, a.clone());
+    let before = w.exploration_memory().clone();
+    let id = act(&mut w, K::InfiltrateAdministration, S::None);
+    let changes = fog.sync(&mut w, &WorldChangeLog::default());
+    assert!(changes[&a].discovered.is_empty());
+    let seat = &fog.seats()[&a];
+    assert!(!seat.sight_providers.contains("BBB"));
+    assert_eq!(seat.states[4], 1);
+    assert!(seat.military_visible(4));
+    assert!(!seat.military_visible(5));
+    assert!(!seat.military_visible(6));
+    assert_eq!(w.exploration_memory(), &before);
+    let mut expired = w.clone();
+    let end = day(1).checked_add_months(60).unwrap();
+    Simulation::new(end.previous_day().unwrap()).advance_days(&mut expired, 1, None);
+    assert!(
+        expired
+            .infiltration_sight("AAA", &seat.states, end)
+            .is_empty()
+    );
+    assert!(expired.capture_espionage().operations.is_empty());
+
+    // Two grants can overlap after a rejoin. Removing one must not erase the other.
+    let mut saved = w.capture_espionage();
+    let mut second = saved.operations[0].clone();
+    saved.serial += 1;
+    second.id = saved.serial;
+    let second_id = second.id;
+    saved.operations.push(second);
+    w.restore_espionage(saved, day(1)).unwrap();
+    act(&mut w, K::Cancel, S::Operation(id));
+    fog.sync(&mut w, &WorldChangeLog::default());
+    assert!(fog.seats()[&a].military_visible(4));
+    w.adjust_spy_network(&NetworkKey::new("BBB", "DDD"), 40_000)
+        .unwrap();
+    let bd = w
+        .quote_covert("BBB", "DDD", K::InfiltrateAdministration, S::None, day(1))
+        .unwrap();
+    w.execute_covert("BBB", &bd, day(1), None).unwrap();
+    let steal = || S::Region("coast".into());
+    let order = w
+        .quote_covert("AAA", "BBB", K::StealMaps, steal(), day(1))
+        .unwrap();
+    assert_eq!(order.quote().count, 2);
+    assert_eq!(w.exploration_memory(), &before);
+    assert_eq!(
+        w.execute_covert("CCC", &order, day(1), None),
+        Err(SpyError::Stale)
+    );
+    w.execute_covert("AAA", &order, day(1), None).unwrap();
+    assert!(
+        w.quote_covert("AAA", "BBB", K::StealMaps, steal(), day(1))
+            .is_err()
+    );
+    let delta = fog.sync(&mut w, &WorldChangeLog::default());
+    assert_eq!(delta[&a].discovered, vec![5, 7]);
+    act(&mut w, K::Cancel, S::Operation(second_id));
+    fog.sync(&mut w, &WorldChangeLog::default());
+    let seat = &fog.seats()[&a];
+    assert!(seat.military_visible(2));
+    assert!(!seat.military_visible(4));
+    assert!(!seat.military_visible(5));
+    assert_eq!(&seat.states[4..], &[1, 1, 0, 1, 0]);
+    assert_eq!(
+        w.spy_network(&NetworkKey::new("AAA", "BBB")).balance_milli,
+        10_000
+    );
+}
+
+#[test]
+fn paid_claims_bind_the_beneficiary_and_fail_atomically_on_balance_or_seat_changes() {
+    let mut w = frontier();
+    let mut dip = w.diplomacy().clone();
+    dip.add_subject("AAA", "CCC", crate::SubjectKind::Vassal);
+    w = w.with_diplomacy(dip);
+    let key = NetworkKey::new("AAA", "BBB");
+    let area = |tag: &str| S::Area {
+        area: "plain".into(),
+        beneficiary: tag.into(),
+    };
+    assert!(
+        w.quote_covert("AAA", "BBB", K::ClaimState, area("CCC"), day(1))
+            .is_err()
+    );
+    w.set_covert_privileges(
+        "AAA",
+        CovertPrivileges {
+            claim_states: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        w.quote_covert("AAA", "BBB", K::ClaimState, area("DDD"), day(1))
+            .is_err()
+    );
+    let order = w
+        .quote_covert("AAA", "BBB", K::ClaimState, area("CCC"), day(1))
+        .unwrap();
+    assert_eq!(order.quote().network_milli, 22_500);
+    w.spend_spy_network(&key, 1000).unwrap();
+    assert_eq!(
+        w.execute_covert("AAA", &order, day(1), None),
+        Err(SpyError::Stale)
+    );
+    assert!(!w.diplomacy().has_claim("CCC", 2));
+    assert_eq!(w.spy_network(&key).balance_milli, 99_000);
+    w.adjust_spy_network(&key, 1000).unwrap();
+    assert_eq!(
+        w.execute_covert("AAA", &order, day(1), None),
+        Err(SpyError::Stale)
+    );
+    act(&mut w, K::ClaimState, area("CCC"));
+    assert!(w.diplomacy().has_claim("CCC", 2) && w.diplomacy().has_claim("CCC", 4));
+    assert!(!w.diplomacy().has_claim("AAA", 2));
+    let province = |id| S::Province {
+        province: id,
+        beneficiary: "AAA".into(),
+    };
+    act(&mut w, K::FabricateClaim, province(2));
+    let next = w
+        .quote_covert("AAA", "BBB", K::FabricateClaim, province(4), day(1))
+        .unwrap();
+    assert_eq!(next.quote().network_milli, 25_000);
+    assert!(
+        w.quote_covert("AAA", "BBB", K::FabricateClaim, province(2), day(1))
+            .is_err()
+    );
+}
+
+#[test]
+fn rebel_support_and_agitation_charge_the_host_and_end_without_permanent_bonuses() {
+    let mut w = frontier();
+    w.rebels.factions.insert(
+        1,
+        crate::RebelFaction {
+            owner_country: "BBB".into(),
+            kind: "locals".into(),
+            provinces: [2].into(),
+            ..Default::default()
+        },
+    );
+    w.country_mut("AAA").unwrap().adm_tech = Some(2);
+    let quote = |w: &World| w.quote_covert("AAA", "BBB", K::SupportRebels, S::Faction(1), day(1));
+    assert!(quote(&w).is_err());
+    w.country_mut("AAA").unwrap().adm_tech = Some(3);
+    let gold = |w: &World| w.country("AAA").unwrap().finances.treasury();
+    let before = gold(&w);
+    let price = quote(&w).unwrap().quote().treasury;
+    assert!(price > Money::ZERO);
+    let id = act(&mut w, K::SupportRebels, S::Faction(1));
+    assert_eq!(gold(&w), before - price);
+    assert_eq!(w.rebel_support_bonus_bp(1, day(1)), 1000);
+    assert!(quote(&w).is_err());
+    act(&mut w, K::Cancel, S::Operation(id));
+    assert_eq!(w.rebel_support_bonus_bp(1, day(1)), 0);
+    assert_eq!(gold(&w), before - price);
+
+    let mut w = frontier();
+    let mut d = w.diplomacy().clone();
+    d.add_subject("BBB", "CCC", crate::SubjectKind::Vassal);
+    w = w.with_diplomacy(d);
+    let base = w.liberty_desire("CCC").unwrap();
+    let order = w
+        .quote_covert("AAA", "CCC", K::AgitateForLiberty, S::None, day(1))
+        .unwrap();
+    let id = w.execute_covert("AAA", &order, day(1), None).unwrap();
+    assert_eq!(
+        w.spy_network(&NetworkKey::new("AAA", "BBB")).balance_milli,
+        10_000
+    );
+    month_start(&mut w, 2);
+    assert_eq!(w.liberty_desire("CCC"), Some(base + 1));
+    let cancel = w
+        .quote_covert("AAA", "CCC", K::Cancel, S::Operation(id), day(2))
+        .unwrap();
+    w.execute_covert("AAA", &cancel, day(2), None).unwrap();
+    month_start(&mut w, 3);
+    assert_eq!(w.liberty_desire("CCC"), Some(base));
+}
+
+#[test]
+fn sabotage_changes_actual_recovery_and_ai_ignores_foreign_networks_and_humans() {
+    let mut w = frontier();
+    let ai = |w: &World| w.plan_covert_ai("AAA", day(1), Some(&["CCC"])).unwrap();
+    let choice = ai(&w);
+    w.adjust_spy_network(&NetworkKey::new("BBB", "AAA"), 100_000)
+        .unwrap();
+    assert_eq!(ai(&w), choice);
+    let incoming = w
+        .quote_covert("BBB", "AAA", K::SlanderMerchants, S::None, day(1))
+        .unwrap();
+    w.execute_covert("BBB", &incoming, day(1), None).unwrap();
+    assert_eq!(ai(&w), choice);
+    assert!(w.plan_covert_ai("AAA", day(1), Some(&["AAA"])).is_none());
+    assert!(w.plan_covert_ai("AAA", day(1), None).is_none());
+    let recovery = |w: &World| {
+        w.country_modifier_breakdown("BBB", crate::ModifierKey::ManpowerRecoverySpeed)
+            .unwrap()
+            .permille_total
+    };
+    let before = recovery(&w);
+    act(&mut w, K::SabotageRecruitment, S::None);
+    assert_eq!(recovery(&w), before - 200);
+    assert_eq!(
+        w.quote_covert("AAA", "BBB", K::SabotageRecruitment, S::None, day(1)),
+        Err(SpyError::Duplicate)
+    );
+    let end = day(1).checked_add_months(60).unwrap();
+    Simulation::new(end.previous_day().unwrap()).advance_days(&mut w, 1, None);
+    assert_eq!(recovery(&w), before);
+}
+
+#[test]
+fn scripted_payment_occurs_once_and_late_unknown_effect_rolls_everything_back() {
+    let id = "fabricate_tributary_cb";
+    let scalar = |key: &str, value: &str| CovertClause {
+        key: key.into(),
+        value: Some(value.into()),
+        ..Default::default()
+    };
+    let block = |key: &str, children| CovertClause {
+        key: key.into(),
+        children,
+        ..Default::default()
+    };
+    let mut script = CovertScript {
+        visible: vec![scalar("has_country_flag", "mission_grant")],
+        allowed: vec![block(
+            "has_spy_network_in",
+            vec![scalar("who", "FROM"), scalar("value", "80")],
+        )],
+        accept: vec![
+            block(
+                "add_spy_network_in",
+                vec![scalar("who", "FROM"), scalar("value", "-80")],
+            ),
+            block(
+                "add_casus_belli",
+                vec![
+                    scalar("target", "FROM"),
+                    scalar("type", "cb_force_tributary_mission"),
+                    scalar("months", "60"),
+                ],
+            ),
+        ],
+        ..Default::default()
+    };
+    let mut w = frontier().with_covert_scripts(BTreeMap::from([(id.into(), script.clone())]));
+    let quote = |w: &World| w.quote_covert("AAA", "BBB", K::Scripted(id.into()), S::None, day(1));
+    assert!(quote(&w).is_err());
+    w = w.with_initial_country_flags(BTreeMap::from([(
+        "AAA".into(),
+        ["mission_grant".into()].into(),
+    )]));
+    w.set_covert_privileges(
+        "AAA",
+        CovertPrivileges {
+            action_cost_permille: -200,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let order = quote(&w).unwrap();
+    assert_eq!(order.quote().network_milli, 80_000);
+    let key = NetworkKey::new("AAA", "BBB");
+    script.accept.push(scalar("unrecognized", "yes"));
+    let mut broken = w
+        .clone()
+        .with_covert_scripts(BTreeMap::from([(id.into(), script)]));
+    let mut events = crate::EventSink::for_commit();
+    assert_eq!(
+        broken.execute_covert("AAA", &order, day(1), Some(&mut events)),
+        Err(SpyError::Script)
+    );
+    assert!(events.drain().next().is_none());
+    assert_eq!(broken.spy_network(&key).balance_milli, 100_000);
+    assert!(broken.covert_casus_belli("AAA", "BBB", day(1)).is_empty());
+    w.execute_covert("AAA", &order, day(1), None).unwrap();
+    assert_eq!(w.spy_network(&key).balance_milli, 20_000);
+    assert_eq!(
+        w.covert_casus_belli("AAA", "BBB", day(1)),
+        vec!["cb_force_tributary_mission"]
+    );
+    assert_eq!(
+        w.execute_covert("AAA", &order, day(1), None),
+        Err(SpyError::Stale)
+    );
+    assert!(
+        w.covert_casus_belli("AAA", "BBB", day(1).checked_add_months(60).unwrap())
+            .is_empty()
+    );
+}
+
+#[test]
+fn wartime_intelligence_tracks_participation_without_sharing_ordinary_sight() {
+    let mut w = frontier().with_spy_rules(SpyRules {
+        share_wartime_infiltration: true,
+        ..Default::default()
+    });
+    let mut fog = MultiSeatFog::default();
+    let view = SeatViewKind::Country("CCC".into());
+    fog.add_seat(&mut w, view.clone());
+    act(&mut w, K::InfiltrateAdministration, S::None);
+    fog.sync(&mut w, &WorldChangeLog::default());
+    assert!(!fog.seats()[&view].military_visible(4));
+    let ordinary = fog.seats()[&view].states.clone();
+    w = w.with_opening_wars(
+        vec![crate::OpeningWarSpec {
+            started_on: day(1),
+            casus_belli: crate::CasusBelli::NoCb,
+            attackers: vec![("AAA".into(), day(1)), ("CCC".into(), day(1))],
+            defenders: vec![("BBB".into(), day(1))],
+        }],
+        vec![],
+    );
+    let added = fog.sync(&mut w, &WorldChangeLog::default());
+    assert!(added[&view].discovered.is_empty());
+    assert_eq!(
+        fog.seats()[&view].military_changes,
+        vec![(2, true), (4, true)]
+    );
+    assert_eq!(fog.seats()[&view].states, ordinary);
+    w.force_white_peace("AAA", "BBB", day(1)).unwrap();
+    fog.sync(&mut w, &WorldChangeLog::default());
+    assert_eq!(
+        fog.seats()[&view].military_changes,
+        vec![(2, false), (4, false)]
+    );
+    assert_eq!(fog.seats()[&view].states, ordinary);
+}
+
+#[test]
+fn trade_conflict_requires_a_merchant_and_excludes_conquest_terms() {
+    let graph = crate::TradeGraph::new(BTreeMap::from([(
+        "market".into(),
+        crate::TradeNode {
+            members: [1, 2].into(),
+            outgoing: Default::default(),
+        },
+    )]))
+    .unwrap();
+    let mut w = frontier().with_trade_graph(graph);
+    let node = || S::Node("market".into());
+    assert!(
+        w.quote_covert("AAA", "BBB", K::JustifyTradeConflict, node(), day(1))
+            .is_err()
+    );
+    w.country_mut("AAA")
+        .unwrap()
+        .merchants
+        .insert("market".into(), crate::MerchantAssignment::Collect);
+    act(&mut w, K::JustifyTradeConflict, node());
+    let goals = w.covert_war_goals("AAA", "BBB", day(1));
+    assert_eq!(goals, [crate::espionage::CovertWarGoal::BlockadePorts]);
+    assert!(goals[0].allows_attacker_terms(&["po_gold", "po_trade_power"]));
+    assert!(!goals[0].allows_attacker_terms(&["po_demand_provinces"]));
+    assert!(
+        w.covert_war_goals("AAA", "BBB", day(1).checked_add_months(24).unwrap())
+            .is_empty()
+    );
+    assert_eq!(
+        w.spy_network(&NetworkKey::new("AAA", "BBB")).balance_milli,
+        90_000
+    );
+}
+
+#[test]
+fn release_20_covert_commands_save_and_revoke_only_the_authorized_overlay() {
+    use crate::{
+        SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope, SavedGame,
+        debug::protocol::{SessionEvents, SessionRead},
+        sync::{SeatFrame, SeatSyncTarget as Target},
+    };
+    use serde_json::json;
+    let opening = frontier();
+    let mut w = opening.clone();
+    let date = day(1);
+    let simulation = Simulation::new(date);
+    let query = json!({"target":"BBB"});
+    let args = query.as_object().unwrap();
+    let player = Some("AAA");
+    let session = SessionRead {
+        world: &w,
+        simulation: &simulation,
+        player,
+        events: None,
+        status: json!({}),
+        country_name: &str::to_owned,
+        province_name: &|p| p.to_string(),
+    };
+    let overview = session.query("espionage_overview", args).unwrap();
+    assert_eq!(overview["summary"]["balance_milli"], 100000);
+    assert!(!overview.to_string().contains("streams"));
+    assert!(
+        session
+            .query(
+                "espionage_overview",
+                json!({"target":"BBB","actor":"CCC"}).as_object().unwrap()
+            )
+            .is_err()
+    );
+    let legal = session.legal("espionage_overview", args).unwrap();
+    let row = legal["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["args"]["expected"]["kind"] == "InfiltrateAdministration")
+        .unwrap();
+    let order = row["args"].as_object().unwrap();
+    let mut events = SessionEvents::default();
+    let mut fake = order.clone();
+    fake.insert("country".into(), json!("BBB"));
+    assert!(
+        events
+            .execute(&mut w, &simulation, player, "covert_order", &fake)
+            .is_err()
+    );
+    events
+        .execute(&mut w, &simulation, player, "covert_order", order)
+        .unwrap();
+    assert!(
+        events
+            .execute(&mut w, &simulation, player, "covert_order", order)
+            .is_err()
+    );
+    let id = w.capture_espionage().operations[0].id;
+    w.start_spy_mission("AAA", "BBB", Counterespionage, date)
+        .unwrap();
+    let save = SaveEnvelope {
+        schema_version: SAVE_SCHEMA_VERSION,
+        rules_selection: Default::default(),
+        module_id: "eu4".into(),
+        content_root: "mini".into(),
+        opening_date: date,
+        debug_tainted: false,
+        game: SavedGame::capture(&w, &simulation, "AAA"),
+    };
+    let bytes = SaveCodec::encode_json(&save).unwrap();
+    let restored = SaveCodec::decode_json(&bytes)
+        .unwrap()
+        .game
+        .restore(&opening)
+        .unwrap()
+        .world;
+    assert_eq!(
+        json!(w.capture_espionage()),
+        json!(restored.capture_espionage())
+    );
+    let mut bad = json!(save);
+    bad["game"]["espionage"]["streams"]["loss"]
+        .as_object_mut()
+        .unwrap()
+        .remove("count");
+    assert!(SaveCodec::decode_json(&serde_json::to_vec(&bad).unwrap()).is_err());
+    let frame = || SeatFrame {
+        date,
+        humans: &["AAA"],
+        events: &[],
+    };
+    let vis = w.visibility_for(player);
+    let (base, mut cursor) = w.extract_seat_baseline(Target::Country("AAA".into()), &vis, frame());
+    let mut shadow = opening.clone();
+    shadow
+        .apply_authoritative_baseline(&opening, &base)
+        .unwrap();
+    assert_eq!(shadow.projected_military_intel().get(&4), Some(&0));
+    assert!(!shadow.projected_military_intel().contains_key(&5));
+    assert!(shadow.projected_covert_effects().contains_key(&id));
+    assert_eq!(shadow.player_visibility()[4], 1);
+    let observer = Target::Observer {
+        focus: Some("AAA".into()),
+    };
+    let (focus, _) = w.extract_seat_baseline(observer.clone(), &vis, frame());
+    assert!(focus.initial.extensions().is_none());
+    assert!(matches!(
+        w.execute_query(
+            &observer,
+            &vis,
+            crate::LedgerPolicy::Limited,
+            date,
+            &crate::QueryRequest::Commerce(crate::query::CommerceQuery::EspionageOverview {
+                target: "BBB".into()
+            })
+        ),
+        crate::QueryResponse::Error(_)
+    ));
+    act(&mut w, K::Cancel, S::Operation(id));
+    let delta = w.extract_seat_delta(&mut cursor, frame(), &w.change_log().clone(), None);
+    assert_eq!(delta.extensions().unwrap().military_intel[&4], None);
+    shadow.apply_authoritative_patch(&opening, &delta).unwrap();
+    assert!(shadow.projected_military_intel().is_empty());
+    shadow
+        .apply_authoritative_baseline(&opening, &base)
+        .unwrap();
+    shadow
+        .apply_authoritative_baseline(&opening, &focus)
+        .unwrap();
+    assert!(shadow.projected_military_intel().is_empty());
+    assert!(shadow.projected_covert_effects().is_empty());
+}

@@ -28,6 +28,7 @@ pub const MAX_FRAME: usize = 64 << 20;
 
 #[derive(Default)]
 struct DictionaryDomains {
+    operation_ids: BTreeSet<u64>,
     extensions: ExtensionCatalog,
     nodes: BTreeSet<String>,
     provinces: BTreeSet<u32>,
@@ -54,7 +55,13 @@ impl WireDictionary {
                     .province_entries()
                     .filter_map(|(&id, _)| w.area_of(id).map(str::to_owned))
                     .collect(),
-                ..Default::default()
+                investments: w
+                    .trade_company_rules()
+                    .investments
+                    .keys()
+                    .cloned()
+                    .collect(),
+                policies: w.trading_policy_rules().policies.keys().cloned().collect(),
             },
         )
     }
@@ -160,6 +167,7 @@ impl WireDictionary {
             .map(|(i, s)| (s.clone(), i as u16))
             .collect();
         let parliament = DictionaryDomains {
+            operation_ids: BTreeSet::new(),
             extensions,
             nodes: w.trade_graph().nodes().keys().cloned().collect(),
             provinces: w.provinces().keys().copied().collect(),

@@ -275,6 +275,23 @@ impl World {
         use EffectStmt::*;
         let state = &mut self.script_state;
         match e {
+            UnlockDiplomaticAction(id) => {
+                let actor = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                if !self.espionage.scripts.contains_key(id) {
+                    return Err(ScriptError::Unavailable);
+                }
+                let mut privileges = self
+                    .espionage
+                    .privileges
+                    .get(actor)
+                    .cloned()
+                    .unwrap_or_default();
+                if privileges.actions.insert(id.clone()) {
+                    self.set_covert_privileges(actor, privileges)
+                        .map_err(|_| ScriptError::Unavailable)?;
+                    self.change_log.country(D::SCRIPT | D::DIPLOMACY, actor);
+                }
+            }
             CreateGeneral(tradition) => {
                 if let Some(t) = c.current.country() {
                     self.create_general(t, *tradition);
@@ -317,7 +334,7 @@ impl World {
                     let delta = match e {
                         AddSailors(n) => i128::from(*n),
                         AddYearlySailors(n) => {
-                            i128::from(*n) * 12 * i128::from(self.monthly_sailors(cap)) / 1000
+                            i128::from(*n) * 12 * i128::from(self.monthly_sailors(tag, cap)) / 1000
                         }
                         _ => unreachable!(),
                     };
@@ -537,6 +554,131 @@ impl World {
         Ok(())
     }
 
+    /// Run on the conversion candidate only. Unknown conditions and unsupported
+    /// writes are errors only when execution reaches them.
+    pub(super) fn run_trade_conversion_hook(
+        &mut self,
+        id: u32,
+        tag: &str,
+        date: GameDate,
+        humans: &[&str],
+    ) -> Result<(), ScriptError> {
+        use crate::religion::resources::PropagationAction;
+        use crate::tradition::{Branch, TraditionSource};
+        let catalog = self.script_catalog.clone();
+        let rule = catalog
+            .faith_rules
+            .propagate_religion
+            .as_ref()
+            .ok_or(ScriptError::Unavailable)?;
+        let mut scope = ScopeContext::new(ScopeTarget::Province(id));
+        scope.from = ScopeTarget::Country(tag.into());
+        for branch in &rule.on_convert {
+            if branch
+                .company_region
+                .as_ref()
+                .is_some_and(|r| self.trade_company_region(id) != Some(r.as_str()))
+            {
+                continue;
+            }
+            match Evaluator::new(self, date, Some(humans)).eval_tri(&scope, &branch.limit) {
+                TriBool::False => continue,
+                TriBool::Unknown => return Err(FaithBlock::UnknownCondition.into()),
+                TriBool::True => {}
+            }
+            if let Some(expected) = branch.defender
+                && self
+                    .is_defender_of_faith(tag)
+                    .map_err(|_| FaithBlock::UnknownCondition)?
+                    != expected
+            {
+                continue;
+            }
+            for action in &branch.actions {
+                match action {
+                    PropagationAction::Script(effect) => {
+                        self.trade_conversion_effect(&scope, effect, date, humans)?
+                    }
+                    PropagationAction::FromNavyTradition(amount) => {
+                        self.change_tradition(
+                            tag,
+                            Branch::Navy,
+                            *amount,
+                            TraditionSource::Script,
+                            date,
+                        )
+                        .ok_or(ScriptError::InvalidScope)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn trade_conversion_effect(
+        &mut self,
+        scope: &ScopeContext,
+        effect: &EffectStmt,
+        date: GameDate,
+        humans: &[&str],
+    ) -> Result<(), ScriptError> {
+        use EffectStmt::*;
+        let mut nested = scope.clone();
+        let effects = match effect {
+            Scope(reference, body) => {
+                let target = scope
+                    .resolve(self, reference)
+                    .ok_or(ScriptError::InvalidScope)?;
+                nested = scope.enter(target).ok_or(ScriptError::StepLimit)?;
+                body
+            }
+            If {
+                branches,
+                otherwise,
+            } => {
+                let mut chosen = otherwise;
+                for (limit, body) in branches {
+                    match Evaluator::new(self, date, Some(humans)).eval_tri(scope, limit) {
+                        TriBool::False => continue,
+                        TriBool::Unknown => return Err(FaithBlock::UnknownCondition.into()),
+                        TriBool::True => {
+                            chosen = body;
+                            break;
+                        }
+                    }
+                }
+                chosen
+            }
+            AddModifier { id, .. }
+                if !self
+                    .script_catalog
+                    .modifiers
+                    .get(id)
+                    .is_some_and(|def| def.invalid_keys.is_empty())
+                    || self.script_catalog.ambiguous_modifiers.contains(id) =>
+            {
+                return Err(ScriptError::Unavailable);
+            }
+            Variable(..) | AddFaithResource { .. } | AddModifier { .. } => {
+                return self.script_change(scope, effect, date, None);
+            }
+            ScheduleEvent { id, .. } if self.script_catalog.events.contains_key(id) => {
+                return self.diplomatic_script_effects(
+                    &mut nested,
+                    std::slice::from_ref(effect),
+                    date,
+                    Some(humans),
+                    None,
+                );
+            }
+            _ => return Err(FaithBlock::UnsupportedEffect.into()),
+        };
+        for effect in effects {
+            self.trade_conversion_effect(&nested, effect, date, humans)?;
+        }
+        Ok(())
+    }
+
     fn validate_script_religion(&self, religion: &str) -> Result<(), ScriptError> {
         self.validate_script_religion_target(religion)
             .map_err(ScriptError::Faith)
@@ -570,6 +712,7 @@ impl World {
         province.religion = Some(religion.to_owned());
         province.conversion = None;
         self.conversions.remove(&id);
+        self.release_changed_propagation_targets();
         self.maintain_cardinals(false);
         self.change_log.province(
             D::SCRIPT | D::PROVINCE_ECO | D::MODIFIERS | D::TREASURY | D::MANPOWER,
@@ -610,6 +753,7 @@ impl World {
                 }
                 self.diplomacy.alliances.remove(&key);
                 self.diplomacy.add_subject_since(t, other, kind, Some(date));
+                self.reconcile_defender_of_faith_for_country(other, date);
             }
             AddTruce(_) => {
                 if let Some(until) = crate::peace::truce_expiry(date, 0)
