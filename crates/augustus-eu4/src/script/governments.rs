@@ -863,3 +863,72 @@ fn declared_bool(field: &Field) -> Option<bool> {
         _ => None,
     }
 }
+
+pub(super) fn administration_static(rules: &mut augustus_core::AdministrationRules, f: &Field) {
+    let rate = |key| {
+        f.get(key)
+            .and_then(|v| v.number::<i64>(1000))
+            .unwrap_or_default()
+    };
+    let local = || rate("local_governing_cost");
+    match f.key.as_str() {
+        "expand_administation_modifier" => {
+            rules.expand_capacity = f
+                .text("governing_capacity")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or_default();
+            rules.expand_cost_permille = rate("expand_administration_cost");
+        }
+        "over_governing_capacity_modifier" => rules.penalty_id = Some(f.key.clone()),
+        "in_capital_state" => rules.capital_permille = local(),
+        "in_state" => rules.state_permille = local(),
+        "territory_core" => rules.territorial_core_permille = local(),
+        "territory_non_core" => rules.territorial_non_core_permille = local(),
+        "colonial_core" => rules.colonial_core_permille = local(),
+        "in_trade_company" => rules.company_permille = local(),
+        "merchant_republic_mechanics_modifier" => {
+            rules.merchant_state_permille = rate("state_governing_cost");
+            rules.merchant_company_permille = rate("trade_company_governing_cost");
+        }
+        _ => {}
+    }
+}
+
+// 建筑本地常规修正由 BuildingDefinition 处理。州范围与特殊商品奖励保留独立作用域。
+pub(super) fn administration_buildings(
+    rules: &mut augustus_core::AdministrationRules,
+    stack: &ContentStack,
+    macros: &Macros,
+    diagnostics: &mut Vec<ScriptDiagnostic>,
+) {
+    declarations(stack, "common/buildings", macros, diagnostics, |_, f| {
+        let Some(area) = f
+            .get("modifier")
+            .and_then(|m| m.get("statewide_governing_cost"))
+        else {
+            return;
+        };
+        let bonus = |key| f.get("bonus_modifier").and_then(|b| b.get(key));
+        let rate = |key| {
+            bonus(key)
+                .and_then(|v| v.number::<i64>(1000))
+                .unwrap_or_default()
+        };
+        rules.buildings.insert(
+            f.key.clone(),
+            augustus_core::GoverningBuildingRule {
+                area_permille: area.number(1000).unwrap_or_default(),
+                bonus_goods: f
+                    .get("bonus_manufactory")
+                    .into_iter()
+                    .flat_map(|v| v.items.iter().cloned())
+                    .collect(),
+                bonus_area_permille: rate("statewide_governing_cost"),
+                bonus_local_permille: rate("local_governing_cost"),
+                bonus_flat: bonus("local_governing_cost_increase")
+                    .and_then(|v| v.value.as_deref()?.parse().ok())
+                    .unwrap_or_default(),
+            },
+        );
+    });
+}

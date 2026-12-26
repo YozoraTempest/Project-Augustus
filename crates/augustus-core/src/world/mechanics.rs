@@ -985,6 +985,30 @@ impl World {
                 }
             }
         }
+        if let Some(penalty) = self.capacity_penalty_definition()
+            && penalty.power_values.iter().any(|v| v.power_id == power_id)
+        {
+            // 仅在已通过资源资格检查的结算路径读取该资源的月增。
+            let ratio = self.capacity_excess_ratio(tag);
+            for value in penalty
+                .power_values
+                .iter()
+                .filter(|v| v.power_id == power_id && v.kind == PowerModifierValueKind::Monthly)
+            {
+                let mut scaled = value.clone();
+                scaled.amount = (Money::from(value.amount) * ratio)
+                    .round()
+                    .try_into()
+                    .map_err(|_| MechanicError::Overflow)?;
+                add_value(
+                    &scaled,
+                    ModifierSource::OverGoverningCapacity,
+                    &mut monthly,
+                    &mut gain,
+                    &mut sources,
+                )?;
+            }
+        }
         for (value, source) in self.collect_government_power_values(tag, date, humans) {
             add_value(&value, source, &mut monthly, &mut gain, &mut sources)?;
         }

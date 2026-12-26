@@ -146,6 +146,13 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "free_mil_policy" => FreeMilPolicy,
         "local_sailors_modifier" => LocalSailorsModifier,
         "num_of_parliament_issues" => NumOfParliamentIssues,
+        "governing_capacity" => GoverningCapacity,
+        "governing_capacity_modifier" => GoverningCapacityModifier,
+        "local_governing_cost" => LocalGoverningCost,
+        "local_governing_cost_increase" => LocalGoverningCostIncrease,
+        "state_governing_cost" => StateGoverningCost,
+        "trade_company_governing_cost" => TradeCompanyGoverningCost,
+        "expand_administration_cost" => ExpandAdministrationCost,
         _ => return None,
     })
 }
@@ -196,7 +203,9 @@ pub(crate) fn parse_modifier_value(key: &str, raw: &str) -> Option<(ModifierKey,
         return Some((kind, ModifierValue::Flat(amount)));
     }
     let value = match kind {
-        Colonists
+        GoverningCapacity
+        | LocalGoverningCostIncrease
+        | Colonists
         | ImperialAuthorityValue
         | PapalInfluence
         | GlobalTaxIncome

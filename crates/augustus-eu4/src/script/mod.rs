@@ -115,6 +115,7 @@ pub(crate) fn compile_with_macros(
     let (mut faith_rules, mut faith_report) =
         faith_resources::compile(stack, macros, defines, diagnostics);
     let mut referenced_static = referenced_static_modifiers(&government_rules);
+    referenced_static.insert("over_governing_capacity_modifier".into());
     declarations(
         stack,
         "common/diplomatic_actions",

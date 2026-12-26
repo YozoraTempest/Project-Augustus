@@ -571,6 +571,10 @@ pub enum Command {
         node: String,
         assignment: crate::MerchantAssignment,
     },
+    ExpandAdministration {
+        country: String,
+        expected: crate::ExpandAdministrationQuote,
+    },
 }
 
 /// 交互报价锁定的支付快照；无付费动作必须显式声明 `None`。
@@ -642,6 +646,7 @@ impl Command {
             | Self::CancelCultureConversion { country, .. }
             | Self::StartConversion { country, .. }
             | Self::CancelConversion { country, .. }
+            | Self::ExpandAdministration { country, .. }
             | Self::SetAreaStatus { country, .. }
             | Self::UpgradeCore { country, .. }
             | Self::CoreAll { country, .. }
@@ -1132,6 +1137,10 @@ impl World {
             }
             Command::CancelConversion { country, province } => {
                 self.cancel_conversion(&country, province, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::ExpandAdministration { country, expected } => {
+                self.expand_administration(&country, expected, date)?;
                 Ok(CommandOutcome::Applied)
             }
             Command::SetAreaStatus { country, expected } => {

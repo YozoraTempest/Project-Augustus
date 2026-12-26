@@ -142,6 +142,14 @@ pub enum ModifierKey {
     NavyTradition,
     RecoverArmyMoraleSpeed,
     ArtilleryLevelsAvailableVsFort,
+
+    GoverningCapacity,
+    GoverningCapacityModifier,
+    LocalGoverningCost,
+    LocalGoverningCostIncrease,
+    StateGoverningCost,
+    TradeCompanyGoverningCost,
+    ExpandAdministrationCost,
 }
 impl ModifierKey {
     pub(crate) fn is_political_rate(self) -> bool {
@@ -188,6 +196,11 @@ impl ModifierKey {
                 | WarExhaustion
                 | PrestigeDecay
                 | AeImpact
+                | LocalGoverningCost
+                | LocalGoverningCostIncrease
+                | StateGoverningCost
+                | TradeCompanyGoverningCost
+                | ExpandAdministrationCost
         )
     }
 }
@@ -351,6 +364,7 @@ pub enum ModifierSource {
     Policy {
         policy_id: String,
     },
+    OverGoverningCapacity,
 }
 
 pub type ModifierValue = modifier::ModifierValue<Money>;
