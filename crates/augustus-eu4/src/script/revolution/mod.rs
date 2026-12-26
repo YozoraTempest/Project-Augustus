@@ -4,6 +4,9 @@
 //! neither enables a DLC nor installs rules in the simulation.
 
 mod defines;
+mod events;
+mod france;
+mod guard;
 mod static_sources;
 mod war_terms;
 mod weights;
@@ -15,6 +18,9 @@ use jomini::text::Operator;
 use std::{collections::BTreeMap, path::PathBuf};
 
 pub use defines::Define;
+pub use events::{Action, Dependency, Event, EventCall, EventOption, Role, Timing, WeightedEvent};
+pub use france::{France, FrenchDisaster};
+pub use guard::{GuardRules, GuardValue, TrainingDecision};
 pub use static_sources::Modifier;
 pub use war_terms::{CasusBelli, Extinguish, Side, WarGoal, WarTerms};
 pub use weights::{ProvinceWeights, WeightModifier};
@@ -27,6 +33,10 @@ pub struct Declarations {
     pub at_full_zeal: Vec<Modifier>,
     pub static_modifiers: BTreeMap<String, Vec<Modifier>>,
     pub war: WarTerms,
+    pub events: BTreeMap<String, Event>,
+    pub on_actions: BTreeMap<String, Vec<Action>>,
+    pub france: France,
+    pub guard: GuardRules,
     pub report: Report,
 }
 
@@ -37,11 +47,21 @@ pub enum Domain {
     CasusBelli,
     WarGoal,
     PeaceTreaty,
+    Event,
+    OnAction,
+    Disaster,
+    Decision,
+    EventModifier,
 }
 
 impl Domain {
     fn directory(self) -> &'static str {
         match self {
+            Self::Event => "events",
+            Self::OnAction => "common/on_actions",
+            Self::Disaster => "common/disasters",
+            Self::Decision => "decisions",
+            Self::EventModifier => "common/event_modifiers",
             Self::Revolution => "common/revolution",
             Self::StaticModifier => "common/static_modifiers",
             Self::CasusBelli => "common/cb_types",
@@ -105,6 +125,11 @@ pub fn compile(stack: &ContentStack) -> Declarations {
                 "common/defines.lua",
                 "common/scripted_triggers",
                 Domain::StaticModifier.directory(),
+                Domain::Event.directory(),
+                Domain::OnAction.directory(),
+                Domain::Disaster.directory(),
+                Domain::Decision.directory(),
+                Domain::EventModifier.directory(),
                 Domain::Revolution.directory(),
                 Domain::CasusBelli.directory(),
                 Domain::WarGoal.directory(),
@@ -136,6 +161,9 @@ pub fn compile(stack: &ContentStack) -> Declarations {
     result.defines = defines::load(stack, &mut result.report);
     weights::compile(stack, &macros, &mut result);
     result.static_modifiers = static_sources::compile(stack, &mut result.report);
+    events::compile(stack, &mut result);
+    result.france = france::compile(stack, &mut result.report);
+    guard::compile(stack, &mut result);
     result.war = war_terms::compile(stack, &macros, &mut result.report);
     result
 }
