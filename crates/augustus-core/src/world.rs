@@ -17,6 +17,7 @@ mod economy;
 mod estates;
 mod faith;
 mod government;
+pub mod great_powers;
 mod hre;
 mod ideas;
 mod papacy;

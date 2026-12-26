@@ -83,6 +83,7 @@ pub use religion::{
         HarmonyParams, KarmaParams, PietyParams, merge_group_scalars,
     },
 };
+pub mod revolution_types;
 mod save;
 mod simulation;
 mod timed_task;
