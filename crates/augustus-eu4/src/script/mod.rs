@@ -23,6 +23,7 @@ pub(crate) mod missions;
 pub(crate) mod papacy;
 pub(crate) mod parliament;
 pub(crate) mod policies;
+pub mod revolution;
 #[cfg(test)]
 mod tests;
 mod tributaries;
