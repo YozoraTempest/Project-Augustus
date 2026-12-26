@@ -2519,6 +2519,7 @@ if = { limit = { has_country_flag = mystery } add_piety = 0.25 }
         );
         let current = SavedGame::capture(world, &simulation, "FRA");
         let bytes = SaveCodec::encode_json(&SaveEnvelope {
+            rules_selection: Default::default(),
             schema_version: SAVE_SCHEMA_VERSION,
             module_id: "eu4".into(),
             content_root: "eu4".into(),
@@ -2529,6 +2530,13 @@ if = { limit = { has_country_flag = mystery } add_piety = 0.25 }
         .unwrap();
         let mut v13: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         v13["schema_version"] = serde_json::json!(13);
+        mod v18 {
+            include!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../tests/support/v18.rs"
+            ));
+        }
+        v18::remove_release_fields(&mut v13);
         // 此版本早于天朝与直属朝贡存档，不能携带新字段。
         let game = v13["game"].as_object_mut().unwrap();
         game.remove("land_conditions");
@@ -2630,6 +2638,7 @@ if = { limit = { has_country_flag = mystery } add_piety = 0.25 }
 
         // 重存为当前格式后再次恢复一致；跨月续跑与旧档迁移世界只差私有信仰行。
         let resaved_bytes = SaveCodec::encode_json(&SaveEnvelope {
+            rules_selection: Default::default(),
             schema_version: SAVE_SCHEMA_VERSION,
             module_id: "eu4".into(),
             content_root: "eu4".into(),

@@ -82,7 +82,20 @@ fn definition(c: &mut Compiler<'_>, f: &Field) -> Option<InstitutionDef> {
             trigger,
         });
     }
+    let mut efficiencies = f.named("trade_company_efficiency");
+    let trade_company_efficiency = efficiencies.next().and_then(|field| {
+        if field.op != jomini::text::Operator::Equal || efficiencies.next().is_some() {
+            c.invalid(field);
+            return None;
+        }
+        let value = field.value.as_deref().and_then(|raw| raw.parse().ok());
+        if value.is_none() {
+            c.invalid(field);
+        }
+        value
+    });
     Some(InstitutionDef {
+        trade_company_efficiency,
         id: f.key.clone(),
         historical_start_year,
         historical_start_province: f.get("historical_start_province").and_then(|x| x.number(1)),
@@ -94,4 +107,39 @@ fn definition(c: &mut Compiler<'_>, f: &Field) -> Option<InstitutionDef> {
         can_embrace: c.condition(f, "can_embrace"),
         spread_rules,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::script::{compile_institutions, trade_investments::trade_overlay};
+    use crate::{ScriptDiagnostic, content::ContentStack};
+    use augustus_core::Money;
+
+    #[test]
+    fn institution_efficiency_distinguishes_absent_zero_and_invalid_values() {
+        let (_dir, stack) = trade_overlay(
+            &ContentStack::from_layers(vec![]),
+            &[(
+                "common/institutions/ideas.txt",
+                r#"
+                paper = { history = { is_year = 1400 } trade_company_efficiency = 1.0625 }
+                ink = { history = { is_year = 1410 } trade_company_efficiency = 0 }
+                chalk = { history = { is_year = 1420 } }
+                reed = { history = { is_year = 1430 } trade_company_efficiency = bad }
+            "#,
+            )],
+        );
+        let (definitions, issues) = compile_institutions(&stack);
+        let values: Vec<_> = definitions
+            .iter()
+            .map(|d| d.trade_company_efficiency)
+            .collect();
+        assert_eq!(
+            values,
+            [Some(Money::new(10625, 4)), Some(Money::ZERO), None, None]
+        );
+        assert!(
+            matches!(issues.as_slice(), [ScriptDiagnostic::InvalidValue {key, ..}] if key == "trade_company_efficiency")
+        );
+    }
 }

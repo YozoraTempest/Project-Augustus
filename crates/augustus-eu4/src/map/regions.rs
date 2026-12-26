@@ -8,15 +8,28 @@ use crate::{content::ContentFile, script};
 use jomini::{TextTape, TextToken};
 
 #[derive(Debug, Default)]
+pub struct DeclaredArea {
+    pub first_province: Option<u32>,
+    pub provinces: Vec<u32>,
+}
+
+#[derive(Debug, Default)]
 pub(crate) struct LabelRegions {
     pub(super) areas: BTreeMap<u32, u32>,
     per_province: Vec<u32>,
     keys: Vec<String>,
     area_keys: Vec<String>,
     members: Vec<Vec<u32>>,
+    declared: Vec<DeclaredArea>,
 }
 
 pub(super) fn areas(bytes: &[u8]) -> Result<(BTreeMap<u32, u32>, Vec<String>), String> {
+    let parsed = parse_areas(bytes)?;
+    Ok((parsed.areas, parsed.area_keys))
+}
+
+fn parse_areas(bytes: &[u8]) -> Result<LabelRegions, String> {
+    let mut declared = vec![DeclaredArea::default()];
     let tape = TextTape::from_slice(bytes).map_err(|e| e.to_string())?;
     let mut provinces = BTreeMap::new();
     let mut keys = vec![String::new()];
@@ -29,6 +42,7 @@ pub(super) fn areas(bytes: &[u8]) -> Result<(BTreeMap<u32, u32>, Vec<String>), S
             }
             TextToken::Array { .. } | TextToken::Object { .. } => {
                 if depth == 0 {
+                    declared.push(DeclaredArea::default());
                     keys.push(std::mem::take(&mut key));
                 }
                 depth += 1;
@@ -36,13 +50,21 @@ pub(super) fn areas(bytes: &[u8]) -> Result<(BTreeMap<u32, u32>, Vec<String>), S
             TextToken::End(_) => depth -= 1,
             TextToken::Unquoted(s) | TextToken::Quoted(s) if depth == 1 => {
                 if let Some(id) = s.to_u64().ok().and_then(|v| u32::try_from(v).ok()) {
+                    let area = &mut declared[keys.len() - 1];
+                    area.first_province.get_or_insert(id);
+                    area.provinces.push(id);
                     provinces.insert(id, (keys.len() - 1) as u32);
                 }
             }
             _ => {}
         }
     }
-    Ok((provinces, keys))
+    Ok(LabelRegions {
+        areas: provinces,
+        area_keys: keys,
+        declared,
+        ..Default::default()
+    })
 }
 
 impl LabelRegions {
@@ -62,29 +84,19 @@ impl LabelRegions {
         let Some(area) = optional(area)? else {
             return Ok(Self::default());
         };
-        let (areas, names) = areas(&area.bytes).map_err(|e| Error::invalid(area.path, e))?;
-        let mut members = vec![Vec::new(); names.len()];
-        for (&id, &area) in &areas {
+        let mut result = parse_areas(&area.bytes).map_err(|e| Error::invalid(area.path, e))?;
+        let mut members = vec![Vec::new(); result.area_keys.len()];
+        for (&id, &area) in &result.areas {
             members[area as usize].push(id);
         }
-        let mut result = Self {
-            areas,
-            members,
-            ..Default::default()
-        };
+        result.members = members;
         if let Some(file) = optional(region)? {
-            result.bind_regions(&file, &names, count)?;
+            result.bind_regions(&file, count)?;
         }
-        result.area_keys = names;
         Ok(result)
     }
 
-    fn bind_regions(
-        &mut self,
-        file: &ContentFile,
-        areas: &[String],
-        count: usize,
-    ) -> Result<(), Error> {
+    fn bind_regions(&mut self, file: &ContentFile, count: usize) -> Result<(), Error> {
         let tape = script::parse(file)?;
         let mut by_area = BTreeMap::new();
         self.keys.push(String::new());
@@ -101,7 +113,8 @@ impl LabelRegions {
                 }
             }
         }
-        let area_regions: Vec<_> = areas
+        let area_regions: Vec<_> = self
+            .area_keys
             .iter()
             .map(|k| by_area.get(k).copied().unwrap_or(0))
             .collect();
@@ -127,6 +140,15 @@ impl LabelRegions {
             .get(&province)
             .and_then(|i| self.area_keys.get(*i as usize));
         (area.map(String::as_str), self.key(self.region(province)))
+    }
+
+    /// 与按省号排序的 area_members 分开，保留脚本作用域所需的声明顺序。
+    pub(crate) fn into_declared_areas(self) -> BTreeMap<String, DeclaredArea> {
+        self.area_keys
+            .into_iter()
+            .zip(self.declared)
+            .skip(1)
+            .collect()
     }
 
     pub(crate) fn area_members(&self, id: u32) -> &[u32] {

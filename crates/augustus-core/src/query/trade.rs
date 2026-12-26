@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::{LedgerFlags, View};
+use super::{LedgerFlags, LedgerPolicy, View};
 use crate::{
     GameDate, MerchantAssignment, Money, TradeFlow, TradeNode, TradeProjection, World,
     sync::SeatSyncTarget,
@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, HashSet};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TradeSummary {
+    pub complete: bool,
     /// Resolve the static map anchor by node ID before using the fallback.
     pub id: String,
     pub fallback_province: u32,
@@ -59,29 +60,35 @@ impl World {
             date,
             humans: Some(&[tag]),
         }
-        .trade_overview_with_projection(projection)
+        .trade_overview_with_projection(projection, LedgerPolicy::Standard)
     }
 }
 
 impl View<'_> {
-    pub(super) fn trade_ledger(&self, neighbors: &HashSet<&str>) -> Vec<TradeSummary> {
+    pub(super) fn trade_ledger(
+        &self,
+        neighbors: &HashSet<&str>,
+        policy: LedgerPolicy,
+    ) -> Vec<TradeSummary> {
         self.trade_rows(
             &self.world.trade_projection(),
             neighbors,
+            policy,
             |summary, _, _, _| summary,
         )
     }
 
-    pub(super) fn trade_overview(&self) -> Vec<TradeOverviewNode> {
-        self.trade_overview_with_projection(&self.world.trade_projection())
+    pub(super) fn trade_overview(&self, policy: LedgerPolicy) -> Vec<TradeOverviewNode> {
+        self.trade_overview_with_projection(&self.world.trade_projection(), policy)
     }
 
     fn trade_overview_with_projection(
         &self,
         projection: &TradeProjection,
+        policy: LedgerPolicy,
     ) -> Vec<TradeOverviewNode> {
         let s = self.world;
-        let own = self.viewer.own();
+        let own = self.controller().ok();
         let reach = own.map(|tag| s.merchant_reach(tag)).unwrap_or_default();
         let country = own.and_then(|tag| s.country(tag));
         // At capacity, an assigned merchant can move without using another slot.
@@ -114,6 +121,7 @@ impl View<'_> {
         self.trade_rows(
             projection,
             &self.neighbors(),
+            policy,
             |summary, node, flow, powers| {
                 let own_power = own
                     .and_then(|tag| powers.get(tag))
@@ -138,6 +146,12 @@ impl View<'_> {
                     .cloned();
                 let in_range = reach.contains(id.as_str())
                     || own.is_some_and(|tag| s.owns_trade_node_member(tag, node));
+                let discovered = |target: &str| {
+                    s.trade_graph()
+                        .nodes()
+                        .get(target)
+                        .is_some_and(|n| n.members.iter().any(|&id| self.explored(id)))
+                };
                 if let Some(tag) = own
                     && (mission.is_some() || (can_assign && in_range))
                 {
@@ -146,6 +160,7 @@ impl View<'_> {
                             .chain(
                                 node.outgoing
                                     .iter()
+                                    .filter(|target| discovered(target))
                                     .map(|target| MerchantAssignment::Steer {
                                         target: target.clone(),
                                     }),
@@ -163,10 +178,12 @@ impl View<'_> {
                         Money::ZERO
                     } else {
                         crate::World::transferred_amount(
-                            summary.value,
-                            own_power,
-                            summary.power,
-                            summary.outgoing,
+                            flow.local + flow.incoming,
+                            own.and_then(|tag| flow.powers.get(tag))
+                                .copied()
+                                .unwrap_or(own_power),
+                            flow.powers.values().copied().sum(),
+                            flow.outgoing.values().copied().sum(),
                         )
                     },
                     toward_collection: match &mission {
@@ -193,18 +210,30 @@ impl View<'_> {
         &self,
         projection: &TradeProjection,
         neighbors: &HashSet<&str>,
+        policy: LedgerPolicy,
         mut build: impl FnMut(TradeSummary, &TradeNode, &TradeFlow, BTreeMap<&str, Money>) -> T,
     ) -> Vec<T> {
         let s = self.world;
         let mut rows = vec![];
         for (id, node) in s.trade_graph().nodes() {
-            if !self.viewer.observer() && !node.members.iter().any(|&p| self.explored(p)) {
+            let Some(&fallback_province) = node.members.iter().find(|&&p| {
+                self.world.is_active_land(p)
+                    && self.visibility.get(p as usize).is_some_and(|&v| v > 0)
+            }) else {
                 continue;
-            }
+            };
+            let complete = policy == LedgerPolicy::Standard
+                && !self.viewer.observer()
+                && node
+                    .members
+                    .iter()
+                    .filter(|&&id| self.world.is_active_land(id))
+                    .all(|&id| self.visibility.get(id as usize) == Some(&2));
             let flow = &projection.nodes[id];
             let powers: BTreeMap<_, _> = flow
                 .powers
                 .iter()
+                .filter(|(tag, _)| complete && self.known(tag))
                 .map(|(tag, &power)| (tag.as_str(), power))
                 .collect();
             let power: Money = powers.values().copied().sum();
@@ -212,17 +241,26 @@ impl View<'_> {
 
             let summary = TradeSummary {
                 id: id.clone(),
-                fallback_province: node.members.first().copied().unwrap_or_default(),
+                fallback_province,
+                complete,
                 flags: LedgerFlags {
                     known: true,
                     neighbor: leader.is_some_and(|t| neighbors.contains(t)),
                     at_war: leader.is_some_and(|t| s.wars_of(t).next().is_some()),
                 },
                 leader: leader.map(str::to_owned),
-                value: flow.local + flow.incoming,
-                local: flow.local,
-                incoming: flow.incoming,
-                outgoing: flow.outgoing.values().copied().sum(),
+                value: if complete {
+                    flow.local + flow.incoming
+                } else {
+                    Money::ZERO
+                },
+                local: if complete { flow.local } else { Money::ZERO },
+                incoming: if complete { flow.incoming } else { Money::ZERO },
+                outgoing: if complete {
+                    flow.outgoing.values().copied().sum()
+                } else {
+                    Money::ZERO
+                },
                 power,
                 share_percent: percent(
                     self.viewer

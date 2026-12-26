@@ -100,16 +100,23 @@ pub(super) fn overview(session: &AugustusSession) -> VarArray {
             None => ("", ""),
         };
         let summary = &node.summary;
+        let display = |v: Money| {
+            if summary.complete {
+                v.to_string()
+            } else {
+                "—".into()
+            }
+        };
         let own_power = node.countries.get(tag).map_or(Money::ZERO, |s| s.power);
         rows.push(&vdict! {
             "id" => summary.id.as_str(), "mission" => mission, "target" => target,
             "home" => node.home, "toward_collection" => node.toward_collection, "in_range" => node.in_range,
             "leader" => summary.leader.as_deref().unwrap_or_default(), "province" => i64::from(summary.fallback_province),
-            "value" => summary.value.to_string().as_str(),
+            "value" => display(summary.value).as_str(),
             "collection" => node.collection.to_string().as_str(),
-            "transferred" => node.transferred.to_string().as_str(),
-            "total_power" => summary.power.to_string().as_str(),
-            "current_power" => own_power.to_string().as_str(), "actions" => &actions,
+            "transferred" => display(node.transferred).as_str(),
+            "total_power" => display(summary.power).as_str(),
+            "current_power" => display(own_power).as_str(), "actions" => &actions,
         }.to_variant());
     }
     rows

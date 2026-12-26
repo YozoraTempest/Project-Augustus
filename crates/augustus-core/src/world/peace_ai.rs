@@ -1832,6 +1832,7 @@ fn expenses(budget: &MonthlyBudget) -> Money {
     budget.army_maintenance
         + budget.advisor_salaries
         + budget.fort_maintenance
+        + budget.state_maintenance
         + budget.loan_interest
         + budget.colony_maintenance
 }
@@ -1877,6 +1878,15 @@ impl World {
                 &mut ledger,
                 sink.as_deref_mut(),
             );
+            if let Some(command) = self.company_order(tag, date, &mut ledger) {
+                let _ = self.execute_in_batch(
+                    command,
+                    date,
+                    sink.as_deref_mut(),
+                    Some(humans),
+                    Some(&mut ledger),
+                );
+            }
             if reassess_merchants
                 && let Some((node, assignment)) = self.best_merchant_order(tag, &mut ledger)
             {

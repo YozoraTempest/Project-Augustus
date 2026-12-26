@@ -7,6 +7,7 @@ const Layout := preload("res://scenes/game/binders/eu4_diplomatic_layout.gd")
 const StockDialog := preload("res://scenes/save/stock_dialog.gd")
 const SOURCE := "interface/countrysubjectsview.gui"
 const WINDOW := "countrysubjectview"
+const COMPANY := "subject_trade_company_item"
 const ROW := "subject_item"
 const LIST := "subjects_listbox"
 const DETAIL := "selected_subject_window"
@@ -28,7 +29,7 @@ const DIRTY := (
 	AugustusSession.DIRTY_PROVINCE_ECO | AugustusSession.DIRTY_MILITARY |
 	AugustusSession.DIRTY_DIPLOMACY | AugustusSession.DIRTY_MODIFIERS |
 	AugustusSession.DIRTY_MAP_CONTROL | AugustusSession.DIRTY_DYNAMIC_COUNTRIES |
-	AugustusSession.DIRTY_COLONIES
+	AugustusSession.DIRTY_COLONIES | AugustusSession.DIRTY_TRADE_COMPANIES
 )
 const FALLBACK_TEXT := {
 	"HEADER_SUBJECTS": "Subjects",
@@ -172,6 +173,10 @@ func _mount_original(source: Dictionary, origin: Vector2) -> bool:
 		INTERACTION_ENTRY: templates[INTERACTION_ENTRY],
 		"subject_interaction_item": templates["subject_interaction_item"],
 	}
+	if templates.has(COMPANY):
+		var company: Dictionary = templates[COMPANY].duplicate(true)
+		_keep(company, ["flag", "subject_company_icon", "name", "income", "icon_strong_merchant"])
+		mounted.templates[COMPANY] = company
 	mounted.coordinate_space = "baseline_1080"
 	GameSession.ui_font_cache.use_directory(_directory)
 	_runtime.open_spec(mounted, GameSession.ui_font_cache)
@@ -285,6 +290,13 @@ func _render() -> void:
 	for tag: String in _data.get("overlords" if _overlord else "subjects", PackedStringArray()):
 		rows.append(details[tag])
 	rows.sort_custom(_ordered)
+	var companies: Array[Dictionary] = []
+	if not _overlord and GameSession.is_started():
+		var page: Dictionary = GameSession.session.get_company_regions(0)
+		for company: Dictionary in page.get("regions", []):
+			companies.append({"company": true, "key": "company:" + page.country + ":" + company.region,
+				"tag": page.country, "name": GameText.label(company.region), "strong": company.strong == true,
+				"text": GameText.label(company.region) + " · " + str(company.members.size()), "tooltip": GameText.label(company.region)})
 	if not _selected.is_empty() and not rows.any(func(row: Dictionary) -> bool: return row.tag == _selected):
 		_selected = ""
 	if not _original:
@@ -303,7 +315,10 @@ func _render() -> void:
 				"text": ("◆ " if row.kind == "colony" else "") + row.name + " · " + _kind_label(row),
 				"tooltip": _subject_tooltip(row),
 			})
-		view.bind_keyed_list("fallback_subjects", "fallback_subject", fallback_rows, "tag", _bind_fallback_row)
+		for item: Dictionary in fallback_rows:
+			item.key = "subject:" + item.tag
+		fallback_rows.append_array(companies)
+		view.bind_keyed_list("fallback_subjects", "fallback_subject", fallback_rows, "key", _bind_fallback_row)
 		var item: Dictionary = _data.get("subject_details", {}).get(_interaction_tag, {})
 		var annex: Dictionary = item.get("annex", {})
 		if item.is_empty():
@@ -340,7 +355,13 @@ func _render() -> void:
 	view.set_text("vassal_income_efficiency_value", str(_data.get("vassal_rate", "")))
 	view.set_text("vassal_income_value", _money(_data.get("vassal_income")))
 	view.set_text("total_subjects_income", _money(_data.get("vassal_income")))
-	view.bind_keyed_list(LIST, ROW, rows, "tag", _bind_row)
+	var entries: Array[Dictionary] = []
+	for item: Dictionary in rows:
+		var entry := item.duplicate()
+		entry.key = "subject:" + item.tag
+		entries.append(entry)
+	entries.append_array(companies)
+	view.bind_keyed_list(LIST, ROW, entries, "key", _bind_row)
 	if _interaction_open:
 		_show_interactions()
 	else:
@@ -380,6 +401,30 @@ func _ordered(left: Dictionary, right: Dictionary) -> bool:
 
 func _bind_row(row: Control, item: Dictionary, _is_new: bool) -> void:
 	row.custom_minimum_size.y = row.get_meta("eu4_box", row.size).y
+	var is_company := bool(item.get("company", false))
+	var panel := row.get_node_or_null("CompanyRow") as Control
+	for child in row.get_children():
+		if child is Control:
+			child.visible = is_company if child == panel else not is_company
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE if is_company else Control.MOUSE_FILTER_STOP
+	if is_company:
+		row.set_meta("subject_tag", "")
+		row.tooltip_text = item.tooltip
+		if panel == null and _runtime.top_level_template(COMPANY) != null:
+			panel = _runtime.instance_template(COMPANY, row)
+			panel.name = "CompanyRow"
+		if panel != null:
+			_set_flag(panel, item)
+			view.set_text_in_any(panel, ["name"], item.text)
+			view.set_text_in_any(panel, ["income"], "—")
+			var strong := view.get_control_in(panel, "icon_strong_merchant")
+			if strong != null: strong.visible = item.strong
+		else:
+			var label := view.get_control_in(row, "name")
+			if label != null:
+				label.show()
+				view.set_control_text(label, item.text)
+		return
 	view.set_text_in_any(row, ["name"], item.name)
 	view.set_text_in_any(row, ["relation"], _opinion(item))
 	view.set_text_in_any(row, ["liberty_value"], "%d%%" % item.liberty if item.has("liberty") else "")
@@ -646,6 +691,7 @@ func _bind_fallback_row(row: Control, item: Dictionary, _is_new: bool) -> void:
 	var button := row as Button
 	if button == null:
 		return
+	button.disabled = item.get("company", false)
 	button.text = str(item.text)
 	button.tooltip_text = str(item.tooltip)
 	if not button.has_meta("fallback_bound"):

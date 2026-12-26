@@ -11,10 +11,15 @@ pub mod debug;
 mod diplomacy;
 mod dirty;
 mod economy;
+pub mod espionage;
+pub use diplomacy::{SpyAssignment, SpyMission};
 mod trade;
+pub mod trade_companies;
 pub use trade::{
     MerchantAssignment, TradeError, TradeFlow, TradeGraph, TradeNode, TradeProjection,
 };
+pub use trade_companies::*;
+pub use world::ProvincePowerInputs;
 pub mod colony;
 pub mod events;
 pub use colony::*;
@@ -86,6 +91,7 @@ pub use religion::{
 mod save;
 mod simulation;
 mod timed_task;
+pub mod tradition;
 mod unique_map;
 mod war;
 mod world;
@@ -148,10 +154,11 @@ pub use province::{
 };
 pub use rust_decimal::Decimal as Money;
 pub use save::{
-    CELESTIAL_SCHEMA_VERSION, FAITH_SCHEMA_VERSION, GOVERNMENT_SCHEMA_VERSION,
-    LAND_CONDITIONS_SCHEMA_VERSION, MECHANICS_SCHEMA_VERSION, MIN_SUPPORTED_SAVE_SCHEMA_VERSION,
-    PARLIAMENT_SCHEMA_VERSION, POLICY_SCHEMA_VERSION, RestoredGame, SAVE_SCHEMA_VERSION, SaveCodec,
-    SaveCodecError, SaveEnvelope, SaveError, SavedGame,
+    ADMINISTRATION_SCHEMA_VERSION, CELESTIAL_SCHEMA_VERSION, FAITH_SCHEMA_VERSION,
+    GOVERNMENT_SCHEMA_VERSION, LAND_CONDITIONS_SCHEMA_VERSION, MECHANICS_SCHEMA_VERSION,
+    MIN_SUPPORTED_SAVE_SCHEMA_VERSION, PARLIAMENT_SCHEMA_VERSION, POLICY_SCHEMA_VERSION,
+    RestoredGame, RulesSelection, SAVE_SCHEMA_VERSION, SaveCodec, SaveCodecError, SaveEnvelope,
+    SaveError, SavedGame, TRADE_COMPANY_SCHEMA_VERSION, TRADITION_SCHEMA_VERSION,
 };
 pub use simulation::{DayAdvance, Simulation};
 pub use timed_task::{RefundPolicy, TaskProgress, TaskRefund, TimedTask};
@@ -161,11 +168,18 @@ pub use war::{
     WarConclusion, WarError, WarLosses, WarParticipant, WarRole, WarSide, WarStatus,
 };
 pub use world::advisors::{AdvisorQuote, AdvisorRules, AdvisorType, HistoricalAdvisor};
+pub use world::prosperity::administration::maintenance::{
+    AreaMaintenance, ProvinceMaintenance, StateMaintenanceBreakdown, StateMaintenanceRules,
+};
 pub use world::{
-    ArmyChoice, GovernmentAiCandidateTrace, GovernmentAiTrace, PeaceAiAction, PeaceAiDecision,
-    PeaceAiTrace, PeaceChoice, RecruitChoice, SupplyForecast, TECHNOLOGY_BRANCHES, TechnologyError,
-    TechnologyLevel, TechnologyQuote, TechnologyRules, WarAiDecision, WarDiplomacyChoice, World,
-    WorldError,
+    AdministrationAssessment, AdministrationRules, ExpandAdministrationQuote,
+    GoverningBuildingRule, ProvinceGoverningCost,
+};
+pub use world::{
+    ArmyChoice, GovernmentAiCandidateTrace, GovernmentAiTrace, NodeSiegeModifiers, PeaceAiAction,
+    PeaceAiDecision, PeaceAiTrace, PeaceChoice, RecruitChoice, SiegeContext, SupplyForecast,
+    TECHNOLOGY_BRANCHES, TechnologyError, TechnologyLevel, TechnologyQuote, TechnologyRules,
+    WarAiDecision, WarDiplomacyChoice, World, WorldError,
 };
 pub use world::{CultureConversion, CultureError, CultureStatus, UnitSelectionError};
 pub use world::{

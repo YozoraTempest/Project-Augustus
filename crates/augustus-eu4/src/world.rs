@@ -32,10 +32,12 @@ mod religions;
 mod technologies;
 mod terrain;
 mod trade;
+pub mod trade_companies;
 pub mod ui_budget;
 mod wars;
 pub use province_chronicle::ProvinceChronicleEntry;
 pub use terrain::TerrainLayers;
+pub use trade_companies::compile_trade_companies;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -68,6 +70,111 @@ impl Default for DateBounds {
             default: start,
         }
     }
+}
+
+fn company_rules(
+    stack: &ContentStack,
+    defines: &crate::Defines,
+    macros: &crate::script::Macros,
+    diagnostics: &mut Vec<crate::ScriptDiagnostic>,
+    index: &trade_companies::CompanyIndex,
+    enabled: bool,
+    scripts: bool,
+) -> Result<augustus_core::TradeCompanyRules, Error> {
+    use crate::script::{declarations, scaled_define_or};
+    use augustus_core::{AutonomyCurve, TradeCompanyRules};
+    let cooldown = defines
+        .u32("NEconomy", "TRADE_COMPANY_COOLDOWN")?
+        .unwrap_or(60);
+    let mut rules = TradeCompanyRules {
+        enabled,
+        cooldown_months: cooldown,
+        penalty_months: cooldown,
+        strong_permille: scaled_define_or(
+            defines,
+            "NEconomy",
+            "TRADE_COMPANY_STRONG_LIMIT",
+            1000,
+            510,
+        )?,
+        control_permille: scaled_define_or(
+            defines,
+            "NEconomy",
+            "TRADE_COMPANY_CONTROL_LIMIT",
+            1000,
+            600,
+        )?,
+        leader_swap_days: defines
+            .u32("NEconomy", "TRADE_COMPANY_DAYS_TO_SWAP_LEADER")?
+            .unwrap_or(30),
+        religion_restriction: defines
+            .u32("NEconomy", "TRADE_COMPANY_RELIGION_RESTRICTION")?
+            .unwrap_or_default()
+            != 0,
+        ..Default::default()
+    };
+    for &id in index.provinces.keys() {
+        if let Some(region) = index.company_for_land(id) {
+            rules.regions.entry(region.into()).or_default().insert(id);
+        }
+    }
+    declarations(
+        stack,
+        "common/static_modifiers",
+        macros,
+        diagnostics,
+        |c, f| {
+            let rate = |name| f.get(name).and_then(|v| v.number(1000)).unwrap_or_default();
+            let curve = || AutonomyCurve {
+                tax: rate("local_tax_modifier"),
+                production: rate("local_production_efficiency"),
+                manpower: rate("local_manpower_modifier"),
+                sailors: rate("local_sailors_modifier"),
+                trade_power: rate("province_trade_power_modifier"),
+                land_limit: rate("land_forcelimit_modifier"),
+                naval_limit: rate("naval_forcelimit_modifier"),
+            };
+            match f.key.as_str() {
+                "local_autonomy_multiplicative" => rules.ordinary = curve(),
+                "local_autonomy_trade_company_multiplicative" => rules.company = curve(),
+                "in_trade_company" => {
+                    rules.member_modifiers.clear();
+                    for field in &f.fields {
+                        if let Some((key, value)) = field
+                            .value
+                            .as_deref()
+                            .and_then(|v| crate::script::parse_modifier_value(&field.key, v))
+                        {
+                            rules.member_modifiers.insert(key, value);
+                        } else {
+                            c.invalid(field);
+                            rules.enabled = false;
+                        }
+                    }
+                }
+                "left_trade_company" => rules.left_permille = rate("trade_goods_size_modifier"),
+                "trade_company_bonus" => rules.bonus_permille = rate("trade_goods_size_modifier"),
+                "trade_company_strong" => {
+                    rules.strong_merchants = augustus_core::Money::new(rate("merchants"), 3)
+                }
+                _ => {}
+            }
+        },
+    );
+    if !scripts {
+        return Ok(rules);
+    }
+    declarations(stack, "common/on_actions", macros, diagnostics, |c, f| {
+        let body = match f.key.as_str() {
+            "on_added_to_trade_company" => &mut rules.hooks.added,
+            "on_removed_from_company" => &mut rules.hooks.removed,
+            "on_company_formed" => &mut rules.hooks.formed,
+            "on_company_disolved" => &mut rules.hooks.dissolved,
+            _ => return,
+        };
+        body.extend(c.effects(f, &[]));
+    });
+    Ok(rules)
 }
 
 fn game_date(date: Date, path: &Path) -> Result<GameDate, Error> {
@@ -790,6 +897,16 @@ impl OpeningWorld {
         let history_requires_seat = std::mem::take(&mut country_history.history_requires_seat);
         let faith_history = std::mem::take(&mut country_history.faith_history);
         let faith_history_conflicts = std::mem::take(&mut country_history.faith_history_conflicts);
+        let companies = trade_companies::compile_trade_companies_for_map(stack, map)?;
+        let company_rules = company_rules(
+            stack,
+            defines,
+            &macros,
+            &mut script_diagnostics,
+            &companies,
+            dlcs.contains("Wealth of Nations") || dlcs.contains("Dharma"),
+            scripts,
+        )?;
         let mut state = World::with_garrison_monuments(
             countries.states.into_values(),
             provinces,
@@ -805,7 +922,8 @@ impl OpeningWorld {
         .with_naval_rules(naval_rules)
         .with_river_edges(geography.river_edges.clone())
         .with_economy_rules(economy_rules)
-        .with_trade_graph(trade::load(&content)?)
+        .with_trade_graph(companies.graph)
+        .with_trade_company_rules(company_rules)
         .with_technology_rules(technology_rules)
         .with_idea_rules(idea_rules)
         .with_religion_rules(religions.rules)
@@ -826,16 +944,39 @@ impl OpeningWorld {
                 .diplomacy
                 .retain(|tie| tie.label != "alliance" || state.diplomacy().allied(tag, &tie.other));
         }
-        if let Some(speed) = diplomacy::diplomat_speed(defines)? {
-            state = state.with_diplomat_travel(
-                map.summary().width,
-                map.mapped_province_ids()
-                    .iter()
-                    .filter_map(|&id| map.province_anchor(id).map(|position| (id, position)))
-                    .collect(),
-                speed,
-            );
+        let mut maintenance = augustus_core::StateMaintenanceRules::default();
+        for (key, value) in [
+            ("STATE_MAINTENANCE_DEV_FACTOR", &mut maintenance.development),
+            (
+                "STATE_MAINTENANCE_DISTANCE_FACTOR",
+                &mut maintenance.distance,
+            ),
+            (
+                "STATE_MAINTENANCE_CONTINENT_FACTOR",
+                &mut maintenance.continent,
+            ),
+            ("STATE_MAINTENANCE_CULTURE_FACTOR", &mut maintenance.culture),
+        ] {
+            if let Some(factor) = defines.money("NCountry", key)? {
+                *value = factor;
+            }
         }
+        let anchors: BTreeMap<_, _> = map
+            .mapped_province_ids()
+            .iter()
+            .filter_map(|&id| map.province_anchor(id).map(|position| (id, position)))
+            .collect();
+        if let Some(speed) = diplomacy::diplomat_speed(defines)? {
+            state = state.with_diplomat_travel(map.summary().width, anchors.clone(), speed);
+        }
+        state = state
+            .with_state_maintenance(maintenance, map.summary().width, anchors)
+            .map_err(|id| {
+                Error::invalid(
+                    content.path(),
+                    format!("invalid maintenance coordinates for province {id}"),
+                )
+            })?;
         if let Some(cap) = diplomacy::peace_cost_cap(defines)? {
             state = state.with_peace_cost_cap(cap);
         }
@@ -1640,4 +1781,124 @@ fn assign_opening_military(
         country.military = Some(resolved);
     }
     Ok(profiles)
+}
+
+#[cfg(test)]
+mod company_tests {
+    use super::*;
+    use crate::{content::LayerKind, script::trade_investments::trade_overlay};
+    use augustus_core::{Command, CompanyError};
+
+    #[test]
+    fn trade_company_overlay_runs_scoped_hooks_once_per_company_and_per_member() {
+        let base = ContentStack::single_base(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/mini_eu4"
+        ));
+        let mut map = base.read("map/default.map").unwrap().bytes;
+        map.extend_from_slice(b"\nsuperregion = super.txt");
+        let (_dir, stack) = trade_overlay(
+            &base,
+            &[
+                ("map/default.map", std::str::from_utf8(&map).unwrap()),
+                ("map/area.txt", "bay = { 1 3 } ridge = { 2 4 5 6 }"),
+                (
+                    "map/region.txt",
+                    "shoal = { areas = { bay } } summit = { areas = { ridge } }",
+                ),
+                ("map/super.txt", "south = { shoal } north = { summit }"),
+                (
+                    "common/tradenodes/port.txt",
+                    "harbor = { members = { 1 2 3 } }",
+                ),
+                (
+                    "common/trade_companies/port.txt",
+                    "pier = { provinces = { 1 3 } }",
+                ),
+                (
+                    "common/on_actions/port.txt",
+                    r#"
+                on_added_to_trade_company = { if = { limit = { is_owned_by_trade_company = yes } add_base_production = 1 } }
+                on_removed_from_company = { if = { limit = { is_owned_by_trade_company = no } add_base_production = -1 } }
+                on_company_formed = { FROM = { add_mercantilism = 1 } }
+                on_company_disolved = { owner = { add_mercantilism = -1 } }
+            "#,
+                ),
+            ],
+        );
+        let mut layers = stack.layers().to_vec();
+        let overlay = layers.last_mut().unwrap();
+        overlay.kind = LayerKind::Dlc;
+        overlay.id = "Dharma".into();
+        let stack = ContentStack::from_layers(layers);
+        for scripts in [true, false] {
+            run_company_hooks(&stack, scripts);
+        }
+    }
+
+    fn run_company_hooks(stack: &ContentStack, scripts: bool) {
+        let (opening, _) =
+            OpeningWorld::load_requested_with_scripts(stack, None, None, None, scripts).unwrap();
+        let date = opening.start_date();
+        let mut world = opening.into_world();
+        let country = "FRA".to_string();
+        let original = world.country(&country).unwrap().mercantilism_milli;
+        let expected = world
+            .quote_area_status(&country, "bay", false, date)
+            .unwrap();
+        world
+            .execute(
+                Command::SetAreaStatus {
+                    country: country.clone(),
+                    expected,
+                },
+                date,
+            )
+            .unwrap();
+        assert_eq!(
+            world.quote_trade_company_province(&country, 2, true, date),
+            Err(CompanyError::State)
+        );
+        let expected = world
+            .quote_trade_company_area(&country, "bay", true, date)
+            .unwrap();
+        world
+            .execute(
+                Command::AddTradeCompanyArea {
+                    country: country.clone(),
+                    expected,
+                },
+                date,
+            )
+            .unwrap();
+        assert_eq!(
+            world.country(&country).unwrap().mercantilism_milli,
+            original + if scripts { 1000 } else { 0 }
+        );
+        for id in [1, 3] {
+            assert_eq!(
+                world.province(id).unwrap().development.production,
+                Some(if scripts { 7 } else { 6 })
+            );
+        }
+        let expected = world
+            .quote_trade_company_area(&country, "bay", false, date)
+            .unwrap();
+        world
+            .execute(
+                Command::RemoveTradeCompanyArea {
+                    country: country.clone(),
+                    expected,
+                },
+                date,
+            )
+            .unwrap();
+        assert_eq!(
+            world.country(&country).unwrap().mercantilism_milli,
+            original
+        );
+        for id in [1, 3] {
+            assert_eq!(world.province(id).unwrap().development.production, Some(6));
+        }
+    }
 }

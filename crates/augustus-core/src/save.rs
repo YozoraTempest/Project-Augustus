@@ -9,7 +9,7 @@ use std::{
 use crate::world::advisors::AdvisorAccounts;
 use crate::world::corruption::SavedCorruption;
 pub use augustus_engine::save::SaveCodecError;
-use augustus_engine::save::{self, decode_envelope_with_migration, encode_json_pretty, read_bytes};
+use augustus_engine::save::{self, decode_with_migration, encode_json_pretty, read_bytes};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -19,7 +19,13 @@ use crate::{
 };
 
 /// Save schema version used by every core save envelope.
-pub const SAVE_SCHEMA_VERSION: u32 = 18;
+pub const SAVE_SCHEMA_VERSION: u32 = 19;
+pub const ADMINISTRATION_SCHEMA_VERSION: u32 = 19;
+pub const TRADE_COMPANY_SCHEMA_VERSION: u32 = 19;
+pub const TRADITION_SCHEMA_VERSION: u32 = 19;
+mod release;
+pub(crate) use release::Administration;
+pub use release::RulesSelection;
 pub const MIN_SUPPORTED_SAVE_SCHEMA_VERSION: u32 = 1;
 
 /// First schema version whose saves carry authoritative government state.
@@ -37,7 +43,17 @@ pub const CELESTIAL_SCHEMA_VERSION: u32 = 17;
 /// 省州状态、上次天命结算范围、腐败和已通过的中华改革首次落盘。
 pub const LAND_CONDITIONS_SCHEMA_VERSION: u32 = 18;
 
-pub type SaveEnvelope = augustus_engine::save::SaveEnvelope<SavedGame>;
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SaveEnvelope {
+    pub schema_version: u32,
+    pub module_id: String,
+    pub content_root: String,
+    pub opening_date: GameDate,
+    pub rules_selection: RulesSelection,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub debug_tainted: bool,
+    pub game: SavedGame,
+}
 
 pub struct SaveCodec;
 
@@ -91,6 +107,9 @@ pub(crate) struct ParliamentRestore {
 }
 
 pub(crate) struct WorldRestore {
+    pub administration: Option<Administration>,
+    pub companies: crate::TradeCompanyState,
+    pub traditions: Option<crate::tradition::SavedTraditions>,
     pub government: GovernmentRestore,
     pub mechanics: MechanicsRestore,
     pub faith: FaithRestore,
@@ -103,6 +122,11 @@ pub(crate) struct WorldRestore {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SavedGame {
+    #[serde(skip)]
+    rules_selection: RulesSelection,
+    administration: Option<Administration>,
+    trade_companies: crate::TradeCompanyState,
+    traditions: Option<crate::tradition::SavedTraditions>,
     #[serde(skip)]
     legacy_hre_papacy: bool,
     #[serde(default)]
@@ -193,6 +217,8 @@ pub struct RestoredGame {
 
 #[derive(Debug, thiserror::Error)]
 pub enum SaveError {
+    #[error("invalid save data at {0}")]
+    InvalidDomain(String),
     #[error("save script references are invalid")]
     InvalidScript,
     #[error("save content is incompatible with current country or province definitions")]
@@ -226,6 +252,9 @@ pub enum SaveError {
 }
 
 impl SavedGame {
+    pub fn rules_selection(&self) -> &RulesSelection {
+        &self.rules_selection
+    }
     /// 旧档没有天朝账本。仅在恢复并重新保存之前提示一次初始化规则。
     pub fn needs_celestial_migration(&self) -> bool {
         self.legacy_celestial
@@ -239,6 +268,10 @@ impl SavedGame {
         let clock = simulation.clock();
         let (countries, provinces) = world.capture_entities();
         Self {
+            rules_selection: world.rules_selection().clone(),
+            administration: Some(world.capture_administration()),
+            trade_companies: world.capture_trade_companies(),
+            traditions: world.capture_traditions(),
             legacy_hre_papacy: false,
             legacy_morale: false,
             legacy_institutions: false,
@@ -311,6 +344,9 @@ impl SavedGame {
         content: &World,
         allow_observer: bool,
     ) -> Result<RestoredGame, SaveError> {
+        if self.administration.is_some() && &self.rules_selection != content.rules_selection() {
+            return Err(SaveError::IncompatibleContent);
+        }
         let progress = Duration::from_nanos(u64::from(self.clock.progress_nanos));
         let speed = GameSpeed::from_level(self.clock.speed)
             .filter(|speed| {
@@ -335,6 +371,9 @@ impl SavedGame {
             self.provinces,
             self.clock.date,
             WorldRestore {
+                administration: self.administration,
+                companies: self.trade_companies,
+                traditions: self.traditions,
                 government: GovernmentRestore {
                     history: self.government_history,
                     legacy: self.legacy_government,
@@ -420,7 +459,10 @@ impl SavedGame {
 impl SaveCodec {
     pub fn encode_json(envelope: &SaveEnvelope) -> Result<Vec<u8>, SaveCodecError> {
         ensure_schema_version(envelope.schema_version)?;
-        if envelope.game.legacy_government
+        if envelope.game.administration.is_none()
+            || envelope.game.traditions.is_none()
+            || envelope.game.rules_selection != envelope.rules_selection
+            || envelope.game.legacy_government
             || envelope.game.legacy_mechanics
             || envelope.game.legacy_faith
             || envelope.game.legacy_policies
@@ -439,12 +481,27 @@ impl SaveCodec {
         encode_json_pretty(envelope)
     }
 
+    pub fn decode_current_json(bytes: &[u8]) -> Result<SaveEnvelope, SaveCodecError> {
+        #[derive(Deserialize)]
+        struct Header {
+            schema_version: u32,
+        }
+        let header: Header = serde_json::from_slice(bytes).map_err(SaveCodecError::Decode)?;
+        ensure_schema_version(header.schema_version)?;
+        Self::decode_json(bytes)
+    }
+
     pub fn decode_json(bytes: &[u8]) -> Result<SaveEnvelope, SaveCodecError> {
         #[derive(Deserialize)]
         struct Header {
             schema_version: u32,
         }
         let header: Header = serde_json::from_slice(bytes).map_err(SaveCodecError::Decode)?;
+        if (MIN_SUPPORTED_SAVE_SCHEMA_VERSION..=SAVE_SCHEMA_VERSION)
+            .contains(&header.schema_version)
+        {
+            release::validate(bytes, header.schema_version)?;
+        }
         if (MIN_SUPPORTED_SAVE_SCHEMA_VERSION..SAVE_SCHEMA_VERSION).contains(&header.schema_version)
         {
             let value: Value = serde_json::from_slice(bytes).map_err(SaveCodecError::Decode)?;
@@ -513,7 +570,7 @@ impl SaveCodec {
             }
         }
         let mut source_version = SAVE_SCHEMA_VERSION;
-        let mut envelope: SaveEnvelope = decode_envelope_with_migration(
+        let mut envelope: SaveEnvelope = decode_with_migration(
             bytes,
             SAVE_SCHEMA_VERSION,
             MIN_SUPPORTED_SAVE_SCHEMA_VERSION,
@@ -542,12 +599,19 @@ impl SaveCodec {
                             value
                         }
                         17 => migrate_v17_to_v18(value),
+                        18 => release::migrate(value),
                         _ => unreachable!(),
                     };
                 }
                 value
             },
         )?;
+        if !envelope.rules_selection.valid() {
+            return Err(SaveCodecError::Decode(serde::de::Error::custom(
+                "invalid rules_selection",
+            )));
+        }
+        envelope.game.rules_selection = envelope.rules_selection.clone();
         envelope.game.legacy_land = source_version < LAND_CONDITIONS_SCHEMA_VERSION;
         if envelope.game.legacy_land
             && envelope
@@ -1129,6 +1193,7 @@ fn migrate_v3_to_v4(mut envelope: Value) -> Value {
 impl SaveError {
     pub fn error_code(&self) -> &'static str {
         match self {
+            Self::InvalidDomain(_) => "save.invalid_domain",
             Self::IncompatibleContent => "save.incompatible_content",
             Self::UnknownPlayer => "save.unknown_player",
             Self::InvalidClock => "save.invalid_clock",

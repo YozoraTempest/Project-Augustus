@@ -101,7 +101,10 @@ impl World {
             .unwrap()
             .monarch_power
             .spend(MonarchPowerKind::Mil, cost)?;
-        self.create_general(country, 0);
+        let tradition = self.traditions(country).map_or(0, |s| {
+            (s.army.balance_micro / crate::tradition::MICRO_PER_POINT) as u8
+        });
+        self.create_general(country, tradition);
         Ok(())
     }
 

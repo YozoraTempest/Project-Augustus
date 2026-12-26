@@ -419,6 +419,8 @@ pub enum TriggerExpr {
     StrongestInHighestNode,
     ProvinceHasCenterOfTradeOfLevel(u8),
     IsState,
+    IsStateCore(ScopeRef),
+    IsTerritorialCore(ScopeRef),
     IsIsland,
     AnyFriendlyCoastBorderProvince(Box<Self>),
     InstitutionOrigin(String, Box<Self>),
@@ -2942,3 +2944,6 @@ impl ScriptCatalog {
         })
     }
 }
+
+pub use crate::politics::{CoreGrade, CoreOrder, CoreQuote, CoreTarget, CoreTransition};
+pub use crate::world::prosperity::administration::{AreaProvinceChange, AreaQuote, LandStatus};

@@ -433,6 +433,7 @@ fn decree_payment_and_expiry_replace_private_balances_and_public_terms() {
     assert!(mandate.last_month.is_some());
     assert!(!mandate.remainder.is_zero());
     let save = augustus_core::SaveEnvelope {
+        rules_selection: Default::default(),
         schema_version: augustus_core::SAVE_SCHEMA_VERSION,
         module_id: "eu4".into(),
         content_root: "mini".into(),
@@ -564,6 +565,7 @@ fn previous_save_recovers_only_the_original_landed_emperor_without_replaying_tri
     let host = game.state();
     let sim = Simulation::new(game.start_date());
     let envelope = SaveEnvelope {
+        rules_selection: Default::default(),
         schema_version: SAVE_SCHEMA_VERSION,
         module_id: "eu4".into(),
         content_root: "mini".into(),
@@ -577,6 +579,13 @@ fn previous_save_recovers_only_the_original_landed_emperor_without_replaying_tri
         let mut old = original.clone();
         assert!(decode(&original).is_ok());
         old["schema_version"] = augustus_core::CELESTIAL_SCHEMA_VERSION.into();
+        mod v18 {
+            include!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../tests/support/v18.rs"
+            ));
+        }
+        v18::remove_release_fields(&mut old);
         let state = old["game"]["celestial"].as_object_mut().unwrap();
         state.remove("passed_reforms").unwrap();
         state.remove("reign").unwrap();
@@ -652,6 +661,7 @@ fn previous_save_recovers_only_the_original_landed_emperor_without_replaying_tri
         );
         assert_eq!(recovered.world.corruption("FRA"), Some(Money::ZERO));
         let upgraded = SaveEnvelope {
+            rules_selection: Default::default(),
             game: SavedGame::capture(&recovered.world, &recovered.simulation, "FRA"),
             ..envelope
         };
@@ -677,6 +687,13 @@ fn previous_save_recovers_only_the_original_landed_emperor_without_replaying_tri
         .unwrap()
         .remove("last_tributary_offer");
     old["schema_version"] = PARLIAMENT_SCHEMA_VERSION.into();
+    mod v18 {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/support/v18.rs"
+        ));
+    }
+    v18::remove_release_fields(&mut old);
     let ties = old["game"]["diplomacy"]
         .as_object_mut()
         .unwrap()
@@ -727,6 +744,7 @@ fn celestial_save_rejects_duplicate_overlords_and_meritocracy_accounts() {
     let game = opening();
     let world = game.state();
     let original = serde_json::to_string(&SaveEnvelope {
+        rules_selection: Default::default(),
         schema_version: SAVE_SCHEMA_VERSION,
         module_id: "eu4".into(),
         content_root: "mini".into(),
@@ -980,6 +998,7 @@ fn advisor_payroll_and_tributary_changes_survive_delta_and_reconnection() {
     let trust = world.diplomacy().tributary_trust_delta("FRA", "ENG");
     assert!(trust < 0);
     let saved = SaveEnvelope {
+        rules_selection: Default::default(),
         schema_version: SAVE_SCHEMA_VERSION,
         module_id: "eu4".into(),
         content_root: "mini".into(),
@@ -1045,6 +1064,7 @@ fn legacy_settlement_retains_paid_amounts_without_advisor_or_tributary_history()
     let mut sim = Simulation::new(game.start_date());
     sim.advance_days(&mut world, 20, None);
     let original = serde_json::to_value(SaveEnvelope {
+        rules_selection: Default::default(),
         schema_version: SAVE_SCHEMA_VERSION,
         module_id: "eu4".into(),
         content_root: "mini".into(),
@@ -1056,6 +1076,13 @@ fn legacy_settlement_retains_paid_amounts_without_advisor_or_tributary_history()
     let decode = |v: &Value| SaveCodec::decode_json(&serde_json::to_vec(v).unwrap());
     let mut old = original.clone();
     old["schema_version"] = json!(augustus_core::CELESTIAL_SCHEMA_VERSION);
+    mod v18 {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/support/v18.rs"
+        ));
+    }
+    v18::remove_release_fields(&mut old);
     for key in ["advisors", "corruption", "land_conditions"] {
         old["game"].as_object_mut().unwrap().remove(key).unwrap();
     }

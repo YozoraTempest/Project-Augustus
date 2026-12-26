@@ -556,6 +556,7 @@ fn conversion_world(
 
 fn save_json(world: &World, simulation: &Simulation) -> Value {
     let envelope = SaveEnvelope {
+        rules_selection: Default::default(),
         schema_version: SAVE_SCHEMA_VERSION,
         module_id: "test".into(),
         content_root: "test".into(),
@@ -1109,6 +1110,13 @@ fn v13_save_migrates_to_v14_with_canonical_empty_faith_shells() {
 
     let mut v13 = current.clone();
     v13["schema_version"] = json!(FAITH_SCHEMA_VERSION - 1);
+    mod v18 {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/support/v18.rs"
+        ));
+    }
+    v18::remove_release_fields(&mut v13);
     v13["game"]
         .as_object_mut()
         .unwrap()

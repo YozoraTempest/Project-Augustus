@@ -1,0 +1,435 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#[path = "support/rules_world.rs"]
+mod rules_world;
+use augustus_core::{
+    Command, ParliamentBlock,
+    lockstep::{Proposal, content_fingerprint},
+    query::{QueryRequest, QueryResponse},
+};
+use augustus_eu4::assets::{
+    dlc::{RulesSelection, assemble_rules},
+    mods::discover_mods,
+};
+use augustus_net::{
+    lobby::{Action, HOST, Lobby, Role, RoomRules, Scenario, Source, Status},
+    v4::{
+        AuthorityRoom, ShadowClient,
+        room::{LocalUpdate, RoomOptions},
+        wire::{Frame, Hello, Message, RulesAccess, Versions},
+    },
+};
+use rules_world::*;
+
+#[test]
+fn listen_rules_reload_and_rejoin() {
+    let dir = installation();
+    let game = dir.path();
+    let load = |ids: &[&str]| {
+        let rules = assemble_rules(
+            game,
+            &discover_mods(game, None),
+            RulesSelection {
+                dlcs: ids.iter().map(|s| s.to_string()).collect(),
+                mods: vec![],
+                scripts: true,
+            },
+        )
+        .unwrap();
+        let world = rules.opening(None, None, None).unwrap();
+        let mut scenario = Scenario {
+            source: Source::History,
+            date: world.start_date(),
+            bookmark: None,
+            ai: false,
+            content_hint: String::new(),
+            scenario_rev: 1,
+            content: content_fingerprint(world.state()).unwrap(),
+            countries: vec!["FRA".into(), "ENG".into()],
+        };
+        scenario
+            .set_rules(&RoomRules {
+                dlcs: rules.selection.dlcs,
+                ..Default::default()
+            })
+            .unwrap();
+        (scenario, world)
+    };
+    let (base, opening) = load(&[]);
+    let lobby = Lobby::new(base, Default::default(), "Host".into(), "Island".into()).unwrap();
+    let mut room = AuthorityRoom::new(
+        lobby,
+        opening.state(),
+        None,
+        RoomOptions {
+            password: Some("orchid".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let date = opening.start_date();
+    assert_eq!(room.world().celestial_emperor(), None);
+    assert!(
+        room.world()
+            .ordinary_parliament_status("FRA", date, None)
+            .is_err()
+    );
+    assert!(
+        !room
+            .world()
+            .script_catalog()
+            .enabled_dlcs
+            .contains("Portraits")
+    );
+    let host = |room: &mut AuthorityRoom, action| {
+        room.local(Message::LobbyAction {
+            rev: room.lobby.state.rev,
+            action,
+        })
+    };
+    host(&mut room, Action::SelectCountry("FRA".into())).unwrap();
+    host(&mut room, Action::Ready(true)).unwrap();
+    let before = serde_json::to_value(&room.lobby.state).unwrap();
+    let (candidate, selected) = load(&[COUNCIL, COURT, COURT]);
+    assert_eq!(candidate.rules().unwrap().dlcs, [COURT, COUNCIL]);
+    assert_eq!(
+        serde_json::to_value(&room.lobby.state).unwrap(),
+        before,
+        "preview must not apply"
+    );
+    assert!(
+        room.install_scenario(candidate.clone(), opening.state(), None)
+            .is_err()
+    );
+    assert_eq!(serde_json::to_value(&room.lobby.state).unwrap(), before);
+    let (pending, old) = negotiate(&mut room);
+    let old_rev = room.lobby.state.rev;
+    room.install_scenario(candidate.clone(), selected.state(), None)
+        .unwrap();
+    pending.send(Message::RulesReady(old)).unwrap();
+    let rejected = wait(&mut room, |_| pending.poll().unwrap());
+    assert!(
+        matches!(rejected,Frame::Control(m) if matches!(*m,Message::Reject(ref r) if r.code=="stale_scenario"))
+    );
+    let member = &room.lobby.state.members[&HOST];
+    assert!(!member.ready && member.country.as_deref() == Some("FRA"));
+    assert!(
+        room.local(Message::LobbyAction {
+            rev: old_rev,
+            action: Action::Ready(true)
+        })
+        .is_err()
+    );
+    assert!(
+        room.install_scenario(candidate, selected.state(), None)
+            .is_err()
+    );
+    assert_eq!(room.lobby.state.scenario.scenario_rev, 2);
+    assert_eq!(room.world().celestial_emperor(), Some("ENG"));
+    assert!(
+        room.world()
+            .ordinary_parliament_status("ENG", date, None)
+            .is_err()
+    );
+    let mut client = join(&mut room, selected.state());
+    for action in [Action::SelectCountry("ENG".into()), Action::Ready(true)] {
+        client.action(action).unwrap();
+        poll(&mut room, &mut client, |p| p.room_changed);
+    }
+    room.start().unwrap();
+    poll(&mut room, &mut client, |p| p.baselines == 1);
+    let Some(QueryResponse::ParliamentSeatQuote(quote)) =
+        room.query_local(&QueryRequest::ParliamentSeatQuote { province: 1 })
+    else {
+        panic!("no seat quote")
+    };
+    let generation = std::iter::from_fn(|| room.pop_local())
+        .find_map(|event| match event {
+            LocalUpdate::Message(m) => match *m {
+                Message::Launch { generation, .. } => Some(generation),
+                _ => None,
+            },
+            _ => None,
+        })
+        .unwrap();
+    room.local(Message::SubmitCommand(Proposal {
+        generation,
+        seat: 1,
+        sequence: 1,
+        command: Command::AssignParliamentSeat {
+            country: "FRA".into(),
+            province: 1,
+            expected: quote.expected.unwrap(),
+        },
+    }))
+    .unwrap();
+    assert!(
+        matches!(room.query_local(&QueryRequest::Parliament), Some(QueryResponse::Parliament(v)) if v.seats.contains(&1))
+    );
+    client
+        .send_query(1, serde_json::to_vec(&QueryRequest::Celestial).unwrap())
+        .unwrap();
+    let reply = poll(&mut room, &mut client, |p| !p.query_replies.is_empty());
+    let QueryResponse::Celestial(view) =
+        serde_json::from_slice(&reply.query_replies[0].payload).unwrap()
+    else {
+        panic!("missing emperor")
+    };
+    let expected = view.private.unwrap().decrees["fund_new_centers_of_education_decree"]
+        .clone()
+        .unwrap();
+    client
+        .send_command(Command::EnactCelestialDecree {
+            country: "ENG".into(),
+            expected,
+        })
+        .unwrap();
+    poll(&mut room, &mut client, |p| !p.receipts.is_empty());
+    assert!(room.world().active_celestial_decree().is_some());
+    let (special, other) = load(&[COUNCIL, SPECIAL]);
+    assert_eq!(
+        other.state().ordinary_parliament_status("FRA", date, None),
+        Err(ParliamentBlock::UnsupportedSpecial)
+    );
+    assert_eq!(
+        room.install_scenario(special, other.state(), None)
+            .unwrap_err()
+            .to_string(),
+        "already_started"
+    );
+
+    let (peer, token, seq) = (
+        client.peer.unwrap(),
+        client.token.unwrap(),
+        client.last_event_seq,
+    );
+    client.finish();
+    wait(&mut room, |r| {
+        (r.lobby.state.members[&peer].status == Status::Lost).then_some(())
+    });
+    let rejected = link(&mut room);
+    ShadowClient::request_rules(&rejected, RulesAccess::Resume([0; 32])).unwrap();
+    assert!(
+        wait(&mut room, |_| ShadowClient::poll_rules(&rejected).err())
+            .to_string()
+            .contains("invalid_token")
+    );
+    assert!(room.lobby.state.members[&peer].status == Status::Lost);
+    let resume = link(&mut room);
+    ShadowClient::request_rules(&resume, RulesAccess::Resume(token)).unwrap();
+    let required = wait(&mut room, |_| ShadowClient::poll_rules(&resume).unwrap());
+    let mut back = ShadowClient::with_rules(
+        selected.state().clone(),
+        resume,
+        required,
+        &room.lobby.state.scenario.rules().unwrap(),
+    )
+    .unwrap();
+    back.resume(token, seq).unwrap();
+    poll(&mut room, &mut back, |p| p.baselines == 1);
+    assert_eq!(back.peer, Some(peer));
+}
+
+#[test]
+fn admission_rejects_wrong_version_password_and_layer_order() {
+    let dir = installation();
+    let assembled = assemble_rules(
+        dir.path(),
+        &Default::default(),
+        RulesSelection {
+            dlcs: vec![COURT.into(), COUNCIL.into()],
+            mods: vec![],
+            scripts: true,
+        },
+    )
+    .unwrap();
+    let opening = assembled.opening(None, None, None).unwrap();
+    let mut scenario = Scenario {
+        source: Source::History,
+        date: opening.start_date(),
+        bookmark: None,
+        ai: false,
+        content_hint: String::new(),
+        scenario_rev: 1,
+        content: content_fingerprint(opening.state()).unwrap(),
+        countries: vec!["ENG".into()],
+    };
+    scenario
+        .set_rules(&RoomRules {
+            dlcs: assembled.selection.dlcs,
+            ..Default::default()
+        })
+        .unwrap();
+    let lobby = Lobby::new_dedicated(scenario, Default::default(), "Island".into());
+    let mut room = AuthorityRoom::new(
+        lobby,
+        opening.state(),
+        None,
+        RoomOptions {
+            password: Some("orchid".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    for reason in [
+        "version_mismatch",
+        "invalid_password",
+        "layer_order_mismatch",
+        "scripts_mismatch",
+        "content_mismatch",
+    ] {
+        let link = link(&mut room);
+        let mut versions = serde_json::to_value(Versions::default()).unwrap();
+        if reason == "version_mismatch" {
+            versions["protocol"] = 0.into();
+        }
+        let password = (reason != "invalid_password").then(|| "orchid".to_owned());
+        link.send(Message::RulesRequest {
+            versions: serde_json::from_value(versions).unwrap(),
+            access: RulesAccess::Join {
+                password,
+                role: Role::Human,
+            },
+        })
+        .unwrap();
+        if matches!(
+            reason,
+            "layer_order_mismatch" | "scripts_mismatch" | "content_mismatch"
+        ) {
+            let mut manifest = wait(&mut room, |_| ShadowClient::poll_rules(&link).unwrap());
+            assert_eq!(manifest.rules.dlcs, [COURT, COUNCIL]);
+            match reason {
+                "layer_order_mismatch" => manifest.rules.dlcs.reverse(),
+                "scripts_mismatch" => manifest.rules.scripts = false,
+                _ => {}
+            }
+            link.send(Message::RulesReady(manifest)).unwrap();
+            if reason == "content_mismatch" {
+                link.send(Message::Hello(Hello {
+                    versions: Default::default(),
+                    nickname: "Drift".into(),
+                    role: Role::Human,
+                    password: Some("orchid".into()),
+                    admin_password: None,
+                    content: Default::default(),
+                }))
+                .unwrap();
+            }
+        }
+        let error = wait(&mut room, |_| ShadowClient::poll_rules(&link).err());
+        assert!(error.to_string().contains(reason), "{error}");
+        assert!(room.lobby.state.members.is_empty());
+    }
+    let client = join(&mut room, opening.state());
+    assert!(room.lobby.state.members[&client.peer.unwrap()].loaded);
+}
+
+#[test]
+#[ignore = "requires EU4_GAME_DIR with installed expansion archives"]
+fn real_release_administration_rules_room_and_clean_save() {
+    use augustus_core::{SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope, SavedGame, Simulation};
+    let root = std::path::PathBuf::from(std::env::var_os("EU4_GAME_DIR").unwrap());
+    let installed = augustus_eu4::assets::dlc::rule_packs(&root).unwrap();
+    let dlcs: Vec<_> = installed
+        .iter()
+        .filter(|p| {
+            p.installed
+                && ["dlc039_", "dlc066_", "dlc084_", "dlc090_"]
+                    .iter()
+                    .any(|prefix| p.id.contains(prefix))
+        })
+        .map(|p| p.id.clone())
+        .collect();
+    assert_eq!(dlcs.len(), 4, "{dlcs:?}");
+    for explicit in [false, true] {
+        let assembled = assemble_rules(
+            &root,
+            &discover_mods(&root, None),
+            RulesSelection {
+                dlcs: if explicit { dlcs.clone() } else { vec![] },
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let opening = assembled.opening(Some("1444.11.11"), None, None).unwrap();
+        let w = opening.state();
+        let date = opening.start_date();
+        let mut scenario = Scenario {
+            source: Source::History,
+            date,
+            bookmark: None,
+            ai: false,
+            content_hint: String::new(),
+            scenario_rev: 1,
+            content: content_fingerprint(w).unwrap(),
+            countries: ["MNG", "TUR", "ENG", "FRA"].map(str::to_owned).into(),
+        };
+        scenario
+            .set_rules(&RoomRules {
+                dlcs: assembled.selection.dlcs.clone(),
+                ..Default::default()
+            })
+            .unwrap();
+        let room = |s, save| {
+            AuthorityRoom::new(
+                Lobby::new(s, Default::default(), "Host".into(), "Release".into()).unwrap(),
+                w,
+                save,
+                RoomOptions::default(),
+            )
+            .unwrap()
+        };
+        let mut host = room(scenario.clone(), None);
+        let seat = if explicit { "MNG" } else { "TUR" };
+        for action in [Action::SelectCountry(seat.into()), Action::Ready(true)] {
+            host.local(Message::LobbyAction {
+                rev: host.lobby.state.rev,
+                action,
+            })
+            .unwrap();
+        }
+        host.start().unwrap();
+        assert!(matches!(
+            host.query_local(&QueryRequest::Administration {
+                province: None,
+                area: None
+            }),
+            Some(QueryResponse::Administration(_))
+        ));
+        for tag in ["MNG", "TUR", "ENG", "FRA"] {
+            let assessment = w.administration_assessment(tag).unwrap();
+            assert!(assessment.used > augustus_core::Money::ZERO, "{tag}");
+            eprintln!(
+                "explicit={explicit} {tag} used={} limit={}",
+                assessment.used, assessment.limit
+            );
+        }
+        if explicit {
+            assert_eq!(w.celestial_emperor(), Some("MNG"));
+            assert_eq!(
+                w.government_flag_at("ENG", "has_parliament", date),
+                Some(true)
+            );
+            assert_eq!(w.ordinary_parliament_status("ENG", date, None), Ok(()));
+        }
+        let envelope = SaveEnvelope {
+            schema_version: SAVE_SCHEMA_VERSION,
+            module_id: "eu4".into(),
+            content_root: String::new(),
+            opening_date: date,
+            debug_tainted: false,
+            rules_selection: w.rules_selection().clone(),
+            game: SavedGame::capture(w, &Simulation::new(date), seat),
+        };
+        let bytes = SaveCodec::encode_json(&envelope).unwrap();
+        let decoded = SaveCodec::decode_current_json(&bytes).unwrap();
+        scenario.source = Source::CleanSave;
+        let resumed = room(scenario, Some(decoded));
+        assert_eq!(resumed.world().rules_selection(), w.rules_selection());
+        assert_eq!(resumed.world().celestial_emperor(), w.celestial_emperor());
+        assert_eq!(
+            resumed.world().capture_trade_companies(),
+            w.capture_trade_companies()
+        );
+        assert_eq!(resumed.world().capture_traditions(), w.capture_traditions());
+    }
+}

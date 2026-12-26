@@ -138,6 +138,7 @@ impl HeadlessRun<'_> {
         orders(0, &mut continuous, self.start_date);
         evolution.maintenance_changes += maintenance.observe(&continuous);
         let save = |world: &World, simulation: &Simulation| SaveEnvelope {
+            rules_selection: world.rules_selection().clone(),
             debug_tainted,
             schema_version: SAVE_SCHEMA_VERSION,
             module_id: "eu4".to_owned(),
