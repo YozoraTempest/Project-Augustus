@@ -56,6 +56,7 @@ impl World {
                 return Err(ArmyOrganizationError::DifferentProvince);
             }
         }
+        self.stop_drilling(target);
         for id in sources {
             let source = self.military.armies.remove(id).expect("core_text");
             let target = self.military.armies.get_mut(&target).expect("core_text");
@@ -91,6 +92,7 @@ impl World {
         count: usize,
     ) -> Result<u32, ArmyOrganizationError> {
         self.quote_split_army(country, id, count)?;
+        self.stop_drilling(id);
         let army = self.military.armies.get_mut(&id).expect("core_text");
         let new_id = self.military.next_army_id;
         let ratio = count * 1_000 / army.regiments.len();
@@ -184,6 +186,8 @@ impl World {
             }
         }
 
+        self.stop_drilling(source_id);
+        self.stop_drilling(target_id);
         let armies = &mut self.military.armies;
         let source_regiments = std::mem::take(&mut armies.get_mut(&source_id).unwrap().regiments);
         let target_regiments = if target_id == 0 {

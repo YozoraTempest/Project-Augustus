@@ -24,11 +24,37 @@ pub(super) fn seed_opening_forces(
         Ok(amount)
     };
     let mut cavalry_support = Money::ZERO;
+    let mut guard = crate::script::revolution::GuardRules::default();
     for path in content.text_files("common/static_modifiers")? {
         let file = content.read(path)?;
         let tape = crate::script::parse(&file)?;
         for (key, op, value) in tape.eu4_reader().fields() {
-            if key.read_str() != "base_values" {
+            let name = key.read_str();
+            if matches!(
+                name.as_ref(),
+                "revolutionary_guard_regiment"
+                    | "drilling_armies"
+                    | "regiment_drill_modifier"
+                    | "army_drill_modifier"
+                    | "high_army_professionalism"
+            ) {
+                crate::script::equal(&file, op, &name)?;
+                let object = value
+                    .read_object()
+                    .map_err(|e| Error::invalid(&file.path, e.to_string()))?;
+                let entries = object
+                    .fields()
+                    .filter_map(|(key, _, v)| {
+                        Some(crate::script::revolution::GuardValue {
+                            key: key.read_str().into_owned(),
+                            value: v.read_string().ok()?.parse().ok()?,
+                        })
+                    })
+                    .collect();
+                guard.static_sources.insert(name.into_owned(), entries);
+                continue;
+            }
+            if name != "base_values" {
                 continue;
             }
             crate::script::equal(&file, op, "base_values")?;
@@ -51,6 +77,10 @@ pub(super) fn seed_opening_forces(
             }
         }
     }
+    install_guard_rules(world, defines, &guard)?;
+    if world.guard_rules_mut().emperor {
+        install_guard_shares(world, content)?;
+    }
     world.spawn_scenario_armies(
         fraction("NCountry", "STARTING_ARMY_SIZE_REBEL_THREAT", None)?.unwrap_or_default(),
         cavalry_support,
@@ -67,6 +97,129 @@ pub(super) fn seed_opening_forces(
             Some(Money::ONE),
         )?,
     );
+    Ok(())
+}
+
+fn install_guard_shares(world: &mut World, content: &ContentRoot) -> Result<(), Error> {
+    // 政体加载器只保留未登记修正名。这里读取同一内容栈中最终获胜的数值。
+    let rules = world.guard_rules_mut();
+    for (directory, source) in [
+        ("common/government_reforms", "modifiers"),
+        ("common/revolution", "zeal_modifiers"),
+    ] {
+        for path in content.text_files(directory)? {
+            let file = content.read(path)?;
+            let tape = crate::script::parse(&file)?;
+            for (key, _, value) in tape.eu4_reader().fields() {
+                let Ok(block) = value.read_object() else {
+                    continue;
+                };
+                let name = key.read_str();
+                if source == "modifiers" {
+                    rules.reform_fractions.remove(name.as_ref());
+                } else if name != "revolution" {
+                    continue;
+                } else {
+                    rules.full_zeal_fraction = Money::ZERO;
+                }
+                for (key, _, field) in block.fields() {
+                    if key.read_str() != source {
+                        continue;
+                    }
+                    let Ok(values) = field.read_object() else {
+                        continue;
+                    };
+                    for (key, _, value) in values.fields() {
+                        if key.read_str() != "allowed_rev_guard_fraction" {
+                            continue;
+                        }
+                        let fraction = value
+                            .read_string()
+                            .ok()
+                            .and_then(|v| v.parse::<Money>().ok())
+                            .ok_or_else(|| {
+                                Error::invalid(&file.path, "invalid allowed_rev_guard_fraction")
+                            })?;
+                        if source == "modifiers" {
+                            rules.reform_fractions.insert(name.to_string(), fraction);
+                        } else {
+                            rules.full_zeal_fraction = fraction;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn install_guard_rules(
+    world: &mut World,
+    defines: &crate::Defines,
+    guard: &crate::script::revolution::GuardRules,
+) -> Result<(), Error> {
+    let value = |section: &str, key: &str| {
+        guard
+            .static_sources
+            .get(section)
+            .and_then(|entries| entries.iter().find(|v| v.key == key))
+            .map(|v| v.value)
+            .unwrap_or_default()
+    };
+    let milli = |v: Money| i32::try_from((v * Money::from(1000)).trunc()).unwrap_or_default();
+    let phase = |section: &str, keys: [&str; 2]| keys.map(|k| i64::from(milli(value(section, k))));
+    let received = ["fire_damage_received", "shock_damage_received"];
+    let dealt = ["fire_damage", "shock_damage"];
+    let military = |key| {
+        defines
+            .money("NMilitary", key)
+            .map(Option::unwrap_or_default)
+    };
+    let emperor = world.script_catalog().enabled_dlcs.contains("Emperor");
+    let cradle = world
+        .script_catalog()
+        .enabled_dlcs
+        .contains("Cradle of Civilization");
+    let rules = world.guard_rules_mut();
+    rules.initial_strength =
+        u32::try_from(milli(military("REVOLUTIONARY_GUARD_STARTING_STRENGTH")?))
+            .unwrap_or_default();
+    rules.max_ratio = military("REVOLUTIONARY_GUARD_MAXIMUM_RATIO")?;
+    rules.recruitment = military("REVOLUTIONARY_GUARD_BASE_COST_MODIFIER")?;
+    // 三条独立参数。维护与补员采用蓝图的专属基础价候选，绝不再乘通用 BASE_COST_MODIFIER。
+    rules.maintenance = rules.recruitment;
+    rules.reinforcement = rules.recruitment;
+    rules.emperor = emperor
+        && military("REVOLUTIONARY_GUARD_USES_CONSTRUCTION")? == Money::ONE
+        && (1..=augustus_core::REGIMENT_STRENGTH).contains(&rules.initial_strength)
+        && rules.recruitment > Money::ZERO;
+    rules.allowed = vec![augustus_core::UnitKind::Infantry];
+    rules.cradle = cradle && military("ARMY_DRILL_MAX")? == Money::from(100);
+    rules.yearly_gain = milli(military("ARMY_DRILL_YEARLY_GAIN")?).max(0);
+    rules.yearly_decay = milli(military("ARMY_DRILL_YEARLY_DECAY")?.abs());
+    rules.morale_factor = military("ARMY_DRILL_MAX_MORALE")?;
+    rules.annual_ppm = u32::try_from(
+        (value("drilling_armies", "yearly_army_professionalism") * Money::from(1_000_000)).trunc(),
+    )
+    .unwrap_or_default();
+    rules.movement = value("army_drill_modifier", "movement_speed");
+    let intrinsic = "revolutionary_guard_regiment";
+    rules.guard_gain = milli(value(intrinsic, "drill_gain_modifier"));
+    rules.guard_decay = milli(value(intrinsic, "drill_decay_modifier"));
+    rules.guard_received = phase(intrinsic, received);
+    rules.full_received = phase("regiment_drill_modifier", received);
+    rules.full_dealt = phase("regiment_drill_modifier", dealt);
+    rules.professional_dealt = phase("high_army_professionalism", dealt);
+    rules.professional_decay = milli(value("high_army_professionalism", "drill_decay_modifier"));
+    rules.drill_budget = defines
+        .money("NAI", "DRILLING_BUDGET_OF_SURPLUS")?
+        .unwrap_or_default();
+    rules.debt_threshold = defines
+        .money("NAI", "DRILLING_DEBT_SURPLUS_RATIO_THRESHOLD")?
+        .unwrap_or_default();
+    rules.stop_months = defines
+        .u32("NAI", "MONTHS_STOP_DRILLING_BEFORE_WAR")?
+        .unwrap_or_default();
     Ok(())
 }
 

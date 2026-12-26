@@ -58,6 +58,8 @@ struct CountryReinforcement {
 struct RegimentDemand {
     index: usize,
     kind: UnitKind,
+    class: super::revolution::guard::RegimentClass,
+    strength: u32,
     wanted: u64,
 }
 
@@ -137,12 +139,14 @@ impl World {
             let plan = self.reinforcement_plan(&tag, None, || (treasury, manpower));
             for (army_id, index, men) in plan.grants {
                 self.change_log.army(D::MILITARY, army_id, &tag);
-                self.military
+                let regiment = &mut self
+                    .military
                     .armies
                     .get_mut(&army_id)
                     .expect("core_text")
-                    .regiments[index]
-                    .strength += men;
+                    .regiments[index];
+                regiment.drill.reinforce(regiment.strength, men);
+                regiment.strength += men;
             }
             let country = self.countries.get_mut(&tag).expect("core_text");
             country.finances.settle_reinforcement(plan.cost);
@@ -210,7 +214,7 @@ impl World {
         let mut regiments = Vec::new();
         for (index, regiment) in army.regiments.iter().enumerate() {
             let loss = overload.map_or(0, |(total, limit)| {
-                regiment_loss(regiment.strength, total, limit)
+                regiment_loss(regiment, total, limit, self.guard_modifiers(tag).attrition)
             });
             let strength = regiment.strength.saturating_sub(loss);
             if strength == 0 {
@@ -224,6 +228,8 @@ impl World {
                     regiments.push(RegimentDemand {
                         index,
                         kind: regiment.kind,
+                        class: regiment.class,
+                        strength,
                         wanted,
                     });
                 }
@@ -259,42 +265,43 @@ impl World {
             for RegimentDemand {
                 index,
                 kind,
+                class,
+                strength,
                 wanted,
             } in army.regiments
             {
-                let cost_of = |men| self.military_rules.reinforcement_cost(kind, men);
-                if let Some(reason) = blocked {
-                    match reason {
-                        ReinforcementBlock::Treasury => report.short_treasury = true,
-                        ReinforcementBlock::Manpower => report.short_manpower = true,
-                    }
-                    if manpower < wanted {
-                        report.short_manpower = true;
-                    }
-                    if affordable_men(cost_of, wanted, treasury) < wanted {
-                        report.short_treasury = true;
-                    }
-                    continue;
-                }
+                use super::revolution::guard::orders::Resources;
+                let price = self
+                    .regiment_cost(kind, class)
+                    .reinforcements(self.military_rules.extra_land_reinforce_cost);
+                let grant = price.quote(
+                    wanted,
+                    strength,
+                    Resources {
+                        gold: treasury,
+                        manpower,
+                    },
+                );
+                let affordable = grant.manpower;
                 let by_manpower = wanted.min(manpower);
-                if by_manpower == 0 {
-                    blocked = Some(ReinforcementBlock::Manpower);
-                    report.short_manpower = true;
-                    if affordable_men(cost_of, wanted, treasury) < wanted {
-                        report.short_treasury = true;
-                    }
+                if let Some(reason) = blocked {
+                    report.short_manpower |=
+                        matches!(reason, ReinforcementBlock::Manpower) || manpower < wanted;
+                    report.short_treasury |= matches!(reason, ReinforcementBlock::Treasury)
+                        || price.price(wanted) > treasury;
                     continue;
                 }
-                let affordable = affordable_men(cost_of, by_manpower, treasury);
                 if affordable == 0 {
-                    blocked = Some(ReinforcementBlock::Treasury);
-                    report.short_treasury = true;
-                    if by_manpower < wanted {
-                        report.short_manpower = true;
-                    }
+                    report.short_manpower |= manpower < wanted;
+                    report.short_treasury |= price.price(wanted) > treasury;
+                    blocked = Some(if manpower == 0 {
+                        ReinforcementBlock::Manpower
+                    } else {
+                        ReinforcementBlock::Treasury
+                    });
                     continue;
                 }
-                let cost = cost_of(affordable);
+                let cost = grant.gold;
                 treasury -= cost;
                 manpower -= affordable;
                 total_men += affordable;
@@ -359,21 +366,4 @@ impl World {
 enum ReinforcementBlock {
     Manpower,
     Treasury,
-}
-
-fn affordable_men(cost_of: impl Fn(u64) -> Money, men: u64, treasury: Money) -> u64 {
-    if men == 0 || treasury < Money::ZERO {
-        return 0;
-    }
-    let mut low = 0_u64;
-    let mut high = men;
-    while low < high {
-        let mid = low + (high - low).div_ceil(2);
-        if cost_of(mid) <= treasury {
-            low = mid;
-        } else {
-            high = mid - 1;
-        }
-    }
-    low
 }

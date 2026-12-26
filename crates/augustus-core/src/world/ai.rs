@@ -240,6 +240,7 @@ impl World {
             if self.wars_of(tag).next().is_none() && !uprisings.contains(tag) {
                 continue;
             }
+            self.ai_army_drill(tag, date, true);
             let diplomacy = self.plan_wartime_diplomacy(tag, date, sink.as_deref_mut(), &mut cache);
             let peace = self.offer_peace(tag, date, humans, sink.as_deref_mut(), &mut cache);
             // Peace can end battles or bankrupt the payer. Recruitment and moves only issue orders.
@@ -780,14 +781,9 @@ impl World {
         if monthly_maintenance > monthly_tax {
             return skip_recruit("maintenance_exceeds_tax");
         }
-        let extra = self.military_rules.annual_maintenance(UnitKind::Infantry) / Money::from(12);
-        let treasury = self
-            .country(country)
-            .map(|state| state.finances.treasury())
-            .unwrap_or(Money::ZERO);
-        if monthly_maintenance + extra > monthly_tax && treasury < extra * Money::from(12) {
-            return skip_recruit("insufficient_recruitment_reserves");
-        }
+        let Some(forecast) = self.forecast_country_monthly_budget(country, date) else {
+            return skip_recruit("no_eligible_recruitment");
+        };
         let Some(state) = self.country(country) else {
             return skip_recruit("no_eligible_recruitment");
         };
@@ -822,37 +818,34 @@ impl World {
                     });
                     first
                 });
-            let annual = self.military_rules.annual_maintenance(UnitKind::Artillery);
             artillery = provinces()
                 .filter(|id| screened.get(id) == Some(&true))
-                .find(|&id| {
-                    self.quote_recruitment(country, id, UnitKind::Artillery, date)
-                        .is_ok_and(|quote| {
-                            monthly_maintenance + annual / Money::from(12) <= monthly_tax
-                                || treasury - quote.cost >= annual
-                        })
+                .find_map(|id| {
+                    self.ai_regiment(country, id, UnitKind::Artillery, date, &forecast, true)
                 });
         }
-        let order = artillery.map(|id| (id, UnitKind::Artillery)).or_else(|| {
-            if manpower < self.military_rules.manpower_cost(UnitKind::Infantry) {
-                return None;
-            }
-            provinces()
-                .find(|&id| {
-                    self.quote_recruitment(country, id, UnitKind::Infantry, date)
-                        .is_ok()
-                })
-                .map(|id| (id, UnitKind::Infantry))
+        let order = artillery.or_else(|| {
+            provinces().find_map(|id| {
+                self.ai_regiment(country, id, UnitKind::Infantry, date, &forecast, true)
+            })
         });
-        if let Some((province, kind)) = order {
-            return match self.execute(
-                Command::StartRecruitment {
-                    country: country.to_owned(),
-                    province,
-                    kind,
-                },
-                date,
-            ) {
+        if let Some(quote) = order {
+            let province = quote.province;
+            let committed = if quote.class == super::revolution::guard::RegimentClass::Regular {
+                self.execute(
+                    Command::StartRecruitment {
+                        country: country.into(),
+                        province,
+                        kind: quote.kind,
+                    },
+                    date,
+                )
+                .map(|_| ())
+            } else {
+                self.start_quoted_regiment(country, &quote, date)
+                    .map_err(CommandError::Recruitment)
+            };
+            return match committed {
                 Ok(_) => RecruitChoice {
                     action: "order".to_owned(),
                     province: Some(province),
@@ -1093,7 +1086,7 @@ impl World {
                     let Ok(position) = self.command_route_start(army, || transit) else {
                         continue;
                     };
-                    let speed = army.march_speed(&self.military_rules);
+                    let speed = self.army_march_speed(army);
                     requests
                         .entry((tag, position, speed))
                         .or_insert_with(|| (transit, Vec::new()))
@@ -1628,7 +1621,7 @@ impl World {
                 let Ok(start) = self.command_route_start(unit, || plan.transit) else {
                     continue;
                 };
-                let speed = unit.march_speed(&self.military_rules);
+                let speed = self.army_march_speed(unit);
                 requests.entry((start, speed)).or_default().push(army.id);
             }
         }

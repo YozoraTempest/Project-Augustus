@@ -110,7 +110,7 @@ impl World {
             }
             let province = army.province;
             let country = army.country.clone();
-            let max = self.army_morale_milli(id);
+            let max = self.drilling_morale(id, self.army_morale_milli(id));
             let rate = self.recovery_rate(&country, province);
             self.recover_army(id, max, rate);
         }
@@ -173,7 +173,7 @@ impl World {
         if movement.leg_index >= movement.legs.len() {
             return;
         }
-        let speed = army.march_speed(&self.military_rules);
+        let speed = self.army_march_speed(army);
         let mut started = movement.legs[movement.leg_index].started_on;
         let mut updated = movement;
         for leg in &mut updated.legs[updated.leg_index..] {
@@ -733,6 +733,7 @@ impl World {
         let mut joined = 0_u64;
         let mut participants = Vec::new();
         for army_id in armies {
+            self.stop_drilling(army_id);
             let Some(army) = self.military.armies.get_mut(&army_id) else {
                 continue;
             };
@@ -779,6 +780,7 @@ impl World {
                 }
                 battle_side.joined_strength += joined;
             }
+            self.stop_drilling(army_id);
             let army = self.military.armies.get_mut(&army_id).expect("core_text");
             self.change_log.army(D::MILITARY, army_id, &army.country);
             army.battle_id = Some(battle_id);
@@ -1431,7 +1433,17 @@ impl World {
             PhaseKind::Shock => attacker_unit.shock_damage,
         });
         let tag = &self.army_rows()[&attacker.army_id].country;
-        let discipline = self.country_factor(tag, crate::ModifierKey::Discipline);
+        let strikes = super::revolution::guard::strikes::Strike {
+            attacker: self.strike_regiment(
+                tag,
+                &self.army_rows()[&attacker.army_id].regiments[attacker.index],
+            ),
+            defender: self.strike_regiment(
+                &self.army_rows()[&defender.army_id].country,
+                &self.army_rows()[&defender.army_id].regiments[defender.index],
+            ),
+        };
+        let discipline = strikes.attacker.discipline();
         let ability = self.country_factor(
             tag,
             match attacker_regiment.kind {
@@ -1440,31 +1452,32 @@ impl World {
                 UnitKind::Artillery => crate::ModifierKey::ArtilleryPower,
             },
         );
-        let defense = self.country_factor(
-            &self.army_rows()[&defender.army_id].country,
-            crate::ModifierKey::Discipline,
-        );
+        let defense = strikes.defender.discipline();
         let tactics = effective_tactics(
             self.combatant_tactics(defender) * defense / 1000,
             defender_regiment.kind == UnitKind::Cavalry,
             defender_penalty,
         );
-        let men = strength_damage(StrengthStrike {
-            die,
-            margin: margin - phase_support / 2,
-            strength: i64::from(attacker_regiment.strength),
-            discipline,
-            front_scalar: scalar,
-            defender_tactics: tactics,
-            tech_multiplier: tech,
-            ability,
-            defender_received: 0,
-            attacker_dealt: 0,
-            elapsed_days: elapsed,
-            same_column_empty,
-            quarter: strength_quarter(attacker_regiment.strength, REGIMENT_STRENGTH),
-        });
-        let morale = morale_damage(MoraleStrike {
+        let men = strength_damage(strikes.strength(
+            StrengthStrike {
+                die,
+                margin: margin - phase_support / 2,
+                strength: i64::from(attacker_regiment.strength),
+                discipline,
+                front_scalar: scalar,
+                defender_tactics: tactics,
+                tech_multiplier: tech,
+                ability,
+                defender_received: 0,
+                attacker_dealt: 0,
+                elapsed_days: elapsed,
+                same_column_empty,
+                quarter: strength_quarter(attacker_regiment.strength, REGIMENT_STRENGTH),
+            },
+            phase,
+            self.military.guard_rules.full_drill(),
+        ));
+        let morale = morale_damage(strikes.morale(MoraleStrike {
             die,
             margin: margin + morale_off - morale_def - (phase_support + morale_support) / 2,
             max_morale: i64::from(attacker_max),
@@ -1477,7 +1490,7 @@ impl World {
             elapsed_days: elapsed,
             defender_received: 0,
             attacker_dealt: 0,
-        });
+        }));
         self.add_pending(defender, men * exposure, morale * exposure);
     }
 
@@ -1910,20 +1923,14 @@ impl World {
             return self
                 .rebel_retreat(army_id)
                 .and_then(|p| {
-                    self.route_between(
-                        &country,
-                        from,
-                        p,
-                        army.march_speed(&self.military_rules),
-                        date,
-                    )
-                    .ok()
+                    self.route_between(&country, from, p, self.army_march_speed(army), date)
+                        .ok()
                 })
                 .filter(|m| m.legs().len() == 1)
                 .map_or(RetreatPlan::NoDestination, RetreatPlan::Ready);
         }
         let our_men = army.strength();
-        let speed = army.march_speed(&self.military_rules)
+        let speed = self.army_march_speed(army)
             * (Money::ONE + self.military_rules.combat.shattered_retreat_speed);
         let max = self.army_morale_milli(army_id);
         let low = self.army_weighted_morale(army_id, max) < LOW_MORALE_THRESHOLD;

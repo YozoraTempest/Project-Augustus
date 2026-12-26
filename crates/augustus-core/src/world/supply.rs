@@ -40,7 +40,12 @@ impl World {
             on,
             supply_limit,
             regiment_count,
-            loss: army_loss(army, regiment_count, supply_limit),
+            loss: army_loss(
+                army,
+                regiment_count,
+                supply_limit,
+                self.guard_modifiers(&army.country).attrition,
+            ),
         })
     }
 
@@ -49,6 +54,7 @@ impl World {
         if date.day() != 1 {
             return;
         }
+        self.settle_army_drill(date);
         let mut groups: BTreeMap<u32, (u32, Vec<u32>)> = BTreeMap::new();
         for (&id, army) in self.military.armies.iter() {
             let entry = groups.entry(army.province).or_default();
@@ -64,10 +70,13 @@ impl World {
                 continue;
             }
             for id in ids {
+                let modifier = self
+                    .guard_modifiers(&self.army_rows()[&id].country)
+                    .attrition;
                 let army = self.military.armies.get_mut(&id).expect("core_text");
                 let mut losses = [0_u64; 3];
                 army.regiments.retain_mut(|regiment| {
-                    let loss = regiment_loss(regiment.strength, occupation, limit);
+                    let loss = regiment_loss(regiment, occupation, limit, modifier);
                     losses[regiment.kind as usize] += u64::from(loss);
                     regiment.strength = regiment.strength.saturating_sub(loss);
                     regiment.strength > 0
@@ -203,14 +212,20 @@ fn regiment_count_of(army: &Army) -> u32 {
     u32::try_from(army.regiments.len()).unwrap_or(u32::MAX)
 }
 
-fn army_loss(army: &Army, occupation: u32, limit: u32) -> u32 {
+fn army_loss(army: &Army, occupation: u32, limit: u32, modifier: crate::Money) -> u32 {
     army.regiments.iter().fold(0u32, |total, regiment| {
-        total.saturating_add(regiment_loss(regiment.strength, occupation, limit))
+        total.saturating_add(regiment_loss(regiment, occupation, limit, modifier))
     })
 }
 
 /// 超出上限时百分比为 min(5, 超出团数 × 10 / 上限)，每人损失按这个比例向下取整。
-pub(super) fn regiment_loss(strength: u32, occupation: u32, limit: u32) -> u32 {
+pub(super) fn regiment_loss(
+    regiment: &crate::Regiment,
+    occupation: u32,
+    limit: u32,
+    modifier: crate::Money,
+) -> u32 {
+    let strength = regiment.strength;
     if occupation <= limit {
         return 0;
     }
@@ -222,5 +237,13 @@ pub(super) fn regiment_loss(strength: u32, occupation: u32, limit: u32) -> u32 {
     } else {
         strength * excess * 10 / (limit * 100)
     };
-    u32::try_from(loss).unwrap_or(u32::MAX)
+    let loss = u32::try_from(loss).unwrap_or(u32::MAX);
+    if regiment.class == super::revolution::guard::RegimentClass::Regular {
+        return loss;
+    }
+    u32::try_from(
+        (crate::Money::from(loss) * (crate::Money::ONE + modifier).max(crate::Money::ZERO)).floor(),
+    )
+    .unwrap_or(regiment.strength)
+    .min(regiment.strength)
 }

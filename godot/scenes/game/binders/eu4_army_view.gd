@@ -13,6 +13,9 @@ signal split_requested(army_ids: PackedInt64Array)
 signal merge_requested(target: int, sources: PackedInt64Array)
 signal reorganize_requested(army_id: int, right_indices: PackedInt32Array, select_right: bool, target_id: int)
 
+const Guard := preload("res://scenes/game/binders/eu4_guard_rows.gd")
+var _fallback: VBoxContainer
+var _fallback_right := PackedInt32Array()
 const REORGANIZATION := preload("res://scenes/game/binders/eu4_army_reorganization.gd")
 const ARMY_ROWS := preload("res://scenes/game/binders/eu4_army_rows.gd")
 const STOCK_GLOW := preload("res://ui/runtime/ui_stock_glow.gd")
@@ -27,7 +30,7 @@ const ACTIONS := {
 	"enable_carpet_siege": "MANAGE_CARPET_SIEGE", "next_unit_button": "NEXT_UNIT", "prev_unit_button": "PREV_UNIT",
 }
 const CARD := [
-	"unitpanel_bg_pc", "land_units", "army_professionalism_level", "unit_drill_frame", "unit_morale_bar_bg", "unit_morale", "unit_morale_yellow",
+	"unitpanel_bg_pc", "land_units", "army_professionalism_level", "unit_drill", "unit_drill_frame", "unit_morale_bar_bg", "unit_morale", "unit_morale_yellow",
 	"unit_morale_frame", "unit_shattered_retreat_icon", "unit_exile_icon", "unitname", "unitstrength_land",
 	"leader_button", "no_leader_glow_button", "unitleader", "unitlocation", "unitattrition", "loot_capability_icon", "loot_capability",
 	"siege_capability_icon", "siege_capability", "attach_to_transport_button", "conform_to_template_button",
@@ -77,20 +80,20 @@ func _init() -> void:
 
 
 func setup(directory: String) -> bool:
-	if _ui != null:
+	if _ui != null or _fallback != null:
 		return true
 	hide()
 	if directory.is_empty():
-		return false
+		return _setup_fallback()
 	var assets := GameSession.assets
 	var main := assets.load_ui_document(directory, "interface/unitpanel_main.gui")
 	var card := assets.load_ui_document(directory, "interface/unitpanel_card.gui")
 	var sub := assets.load_ui_document(directory, "interface/unitpanel_sub.gui")
 	if not main.ok or not card.ok or not sub.ok:
-		return false
+		return _setup_fallback()
 	if not main.document.templates.has_all(["single_unitpanel", "multi_unitpanel"]) \
 			or not card.document.templates.has("unitpanel") or not sub.document.templates.has("subunit_entry"):
-		return false
+		return _setup_fallback()
 	return _mount(directory, main.document, card.document, sub.document)
 
 
@@ -101,10 +104,10 @@ func _mount(directory: String, main: Dictionary, card: Dictionary, sub: Dictiona
 	var summary := _spec_child(card_spec, "actual")
 	var row: Dictionary = sub.templates.subunit_entry.duplicate(true)
 	panel.children = panel.children.filter(func(child: Dictionary) -> bool:
-		return child.name in ACTIONS or child.name in ["regiment_bg", "subunitlist", "rebel_suppression_icon", "rebel_suppression"] or child.name.begins_with("lu_"))
+		return child.name in ACTIONS or child.name in ["army_drill_button_glow", "regiment_bg", "subunitlist", "rebel_suppression_icon", "rebel_suppression"] or child.name.begins_with("lu_"))
 	summary.children = summary.children.filter(func(child: Dictionary) -> bool: return child.name in CARD)
 	row.children = row.children.filter(func(child: Dictionary) -> bool:
-		return child.name in ["band_regiment", "icon_type", "subunit_amount", "subunit_name", "subunit_type", "subunit_drill_frame"])
+		return child.name in ["band_regiment", "band_regiment_revolutionary_guard", "subunit_drill", "icon_type", "subunit_amount", "subunit_name", "subunit_type", "subunit_drill_frame"])
 	for name in ["unitname", "subunit_name"]:
 		var label := _spec_child(summary if name == "unitname" else row, name)
 		label.kind = "text"
@@ -199,13 +202,30 @@ func _mount(directory: String, main: Dictionary, card: Dictionary, sub: Dictiona
 
 
 func present(id: int, selected_ids: PackedInt64Array = PackedInt64Array()) -> void:
-	if _ui == null:
+	if _ui == null and _fallback == null:
 		return
-	var army := GameSession.backend.get_army_info(id) if id > 0 else {}
+	var army := Guard.army(id) if id > 0 else {}
+	if _fallback != null:
+		if _army_id != id or army.get("regiments", []) != _army.get("regiments", []):
+			_fallback_right.clear()
+		_present_fallback(army)
+		return
 	if _leader_panel != null and (id != _army_id or not army.get("can_command", false)):
 		_leader_panel.hide()
 	if not army.get("can_command", false):
 		_dismiss_reorganization()
+		_army = {}
+		_reorg_target = {}
+		var glow := _view.get_control_in(_details, "army_drill_button_glow")
+		if glow != null: glow.hide()
+		var drill := _view.get_control_in(_details, "army_drill_button") as BaseButton
+		if drill != null: drill.disabled = true
+		for card: Control in _selection_cards.values():
+			Guard.paint(_ui, card, "unit_drill", -1)
+		if _right_card != null:
+			Guard.paint(_ui, _right_card, "unit_drill", -1)
+		_present_rows([])
+		Guard.paint(_ui, _card, "unit_drill", -1)
 		_army_id = 0
 		_selected.clear()
 		_retreat.hide()
@@ -218,7 +238,7 @@ func present(id: int, selected_ids: PackedInt64Array = PackedInt64Array()) -> vo
 	for other in selected_ids:
 		if armies.has(other):
 			continue
-		var other_army := GameSession.backend.get_army_info(other)
+		var other_army := Guard.army(other)
 		if other_army.get("can_command", false):
 			armies[other] = other_army
 			selected.append(other)
@@ -317,6 +337,7 @@ func show_error(message: String) -> void:
 
 func _bind_controls() -> void:
 	var commands := {
+		"army_drill_button": ["ENABLE_ARMY_DRILL", _toggle_drill],
 		"mergebutton": ["MERGE_UNITS", _merge_selection], "reorganizebutton": ["REORGANISE_UNITS", _reorganize_pair],
 		"reorganize_units_button": ["NEW_UNIT", _toggle_reorganization], "newunitbutton02": ["UNIT_SPLIT_HALF", _split_in_half],
 		"remove_unit_from_selection_button": ["CLOSE", _close], "deselect_all": ["DESELECT_ALL", _close],
@@ -488,6 +509,14 @@ func _on_card_input(event: InputEvent, id: int, button: MouseButton) -> void:
 
 func _present_summary(army: Dictionary) -> void:
 	_paint_card(_card, army, _morale)
+	var data: Dictionary = army.get("training", {})
+	var button := _view.get_control_in(_details, "army_drill_button") as BaseButton
+	if button != null:
+		_set_button(button, data.get("can_toggle", false), _loc("DISABLE_ARMY_DRILL" if data.get("drilling", false) else "ENABLE_ARMY_DRILL"), "")
+	var glow := _view.get_control_in(_details, "army_drill_button_glow")
+	if glow != null:
+		glow.visible = data.get("drilling", false)
+		glow.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_present_embark(_card, _army_id)
 	for index in range(1, 4):
 		var total := 0
@@ -531,6 +560,7 @@ func _embark(army: int) -> void:
 
 
 func _paint_card(card: Control, army: Dictionary, morale: Array[TextureProgressBar]) -> void:
+	Guard.paint(_ui, card, "unit_drill", army.get("training", {}).get("average", -1))
 	var movement: Variant = army.get("movement")
 	var supply: Variant = army.get("supply")
 	var location_tip := str(army.province_name)
@@ -590,6 +620,7 @@ func _present_rows(regiments: Array) -> void:
 			row = ARMY_ROWS.mount_template(_ui, "subunit_entry", _list)
 			_ui.clip_template_list_cross_axis(row)
 		var data: Dictionary = regiments[index]
+		Guard.regiment(_ui, row, data)
 		var kind := KINDS.find(str(data.get("kind_id", "")))
 		var icon := _view.get_control_in(row, "icon_type") as TextureRect
 		icon.texture = _ui.font_cache.inline_icon(str(icon.get_meta("eu4_sprite")), maxi(1, kind + 1))
@@ -599,7 +630,7 @@ func _present_rows(regiments: Array) -> void:
 		for pair: Array in [["subunit_name", title], ["subunit_type", unit], ["subunit_amount", _number(data.strength)]]:
 			_view.set_text_in_any(row, [pair[0]], pair[1])
 		row.mouse_filter = Control.MOUSE_FILTER_PASS
-		row.tooltip_text = "%s · %s\n%s" % [title, unit, _loc("REGIMENT_STRENGTH").replace("$VALUE$", _number(data.strength))]
+		row.tooltip_text = "%s · %s\n%s" % [title, unit + " · " + Guard.describe(data), _loc("REGIMENT_STRENGTH").replace("$VALUE$", _number(data.strength))]
 
 
 func _add_morale(card: Control) -> Array[TextureProgressBar]:
@@ -702,7 +733,7 @@ func _toggle_reorganization() -> void:
 	if _leader_panel != null:
 		_leader_panel.hide()
 	_reorg_target_id = _selected[1] if _selected.size() == 2 else 0
-	_reorg_target = GameSession.backend.get_army_info(_reorg_target_id) if _reorg_target_id > 0 else {}
+	_reorg_target = Guard.army(_reorg_target_id) if _reorg_target_id > 0 else {}
 	show_error("")
 	# 编组卡占用单独的原版位置，普通选中栏不再盖在卡片上。
 	WINDOW_MOTION.set_immediate(_header, false)
@@ -783,8 +814,8 @@ func close_reorganization() -> bool:
 
 
 func _commit_reorganization(indices: PackedInt32Array, select_right: bool) -> void:
-	var current := GameSession.backend.get_army_info(_army_id)
-	var target := GameSession.backend.get_army_info(_reorg_target_id) if _reorg_target_id > 0 else {}
+	var current := Guard.army(_army_id)
+	var target := Guard.army(_reorg_target_id) if _reorg_target_id > 0 else {}
 	if _stationary(current) and (_reorg_target_id == 0 or _stationary(target)) and _reorg.refresh(current, target):
 		reorganize_requested.emit(_army_id, indices, select_right, _reorg_target_id)
 	else:
@@ -792,6 +823,7 @@ func _commit_reorganization(indices: PackedInt32Array, select_right: bool) -> vo
 
 
 func finish_reorganization() -> void:
+	_fallback_right.clear()
 	_dismiss_reorganization()
 	show_error("")
 
@@ -824,6 +856,7 @@ func _present_draft() -> void:
 	for side in 2:
 		var draft: Dictionary = _reorg.summaries[side]
 		var card := _card if side == 0 else _right_card
+		Guard.paint(_ui, card, "unit_drill", draft.average)
 		var embark := _view.get_control_in(card, "attach_to_transport_button") as BaseButton
 		if embark != null: _set_button(embark, false, GameText.label("CONNECT_TO_SHIP"), tr("AUG_FINISH_REORGANIZATION_FIRST"))
 		var morale := _morale if side == 0 else _right_morale
@@ -897,3 +930,48 @@ static func _number(amount: int) -> String:
 	for index in range(digits.length() - 3, 0, -3):
 		digits = digits.insert(index, ",")
 	return digits
+
+
+func _toggle_drill() -> void:
+	var data: Dictionary = _army.get("training", {})
+	if not data.get("can_toggle", false): return
+	var result := await GameSession.dispatch_command("set_army_drill", {
+		"army_id": _army_id, "enabled": not data.drilling, "expected": data.expected,
+	})
+	if not result.ok: show_error(result.message)
+	present(_army_id, _selected)
+
+
+func _setup_fallback() -> bool:
+	_fallback = Guard.fallback(self, "ARMY", _close)
+	return true
+
+
+func _present_fallback(army: Dictionary) -> void:
+	UiListController.replace_contents(_fallback)
+	visible = army.get("can_command", false)
+	_army = army if visible else {}
+	_army_id = _army.get("id", 0)
+	if not visible: return
+	var data: Dictionary = army.get("training", {})
+	var title := GameText.label("DISABLE_ARMY_DRILL" if data.get("drilling", false) else "ENABLE_ARMY_DRILL")
+	Guard.action(_fallback, title, data.get("can_toggle", false), _toggle_drill)
+	var can_split := _stationary(army) and army.regiments.size() > 1
+	for index in army.regiments.size():
+		var regiment: Dictionary = army.regiments[index]
+		var side := "→" if index in _fallback_right else "←"
+		Guard.action(_fallback, "%s %s · %s" % [side, regiment.name, Guard.describe(regiment)], can_split, _move_fallback_row.bind(index))
+	var changed := not _fallback_right.is_empty() and _fallback_right.size() < army.regiments.size()
+	Guard.action(_fallback, GameText.label("NEW_UNIT"), changed and can_split, _split_fallback)
+
+
+func _move_fallback_row(index: int) -> void:
+	if index in _fallback_right:
+		_fallback_right.remove_at(_fallback_right.find(index))
+	else:
+		_fallback_right.append(index)
+	_present_fallback.call_deferred(_army)
+
+
+func _split_fallback() -> void:
+	reorganize_requested.emit(_army_id, _fallback_right.duplicate(), false, 0)

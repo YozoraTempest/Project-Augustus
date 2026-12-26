@@ -4,6 +4,7 @@ extends RefCounted
 signal hre_requested
 signal papacy_requested
 
+const Guard := preload("res://scenes/game/binders/eu4_guard_rows.gd")
 const ROOT := "macro_build_interface"
 const Recruitment := preload("res://scenes/game/binders/eu4_recruitment_view.gd")
 const Shipyard := preload("res://scenes/game/binders/eu4_shipyard.gd")
@@ -57,6 +58,7 @@ var _flags: UiFlagCache
 var _tab := "land"
 var _group := "relations"
 var _subject := ""
+var _has_guard := false
 var _sort := "name"
 var _descending := false
 var _filters := 0
@@ -251,7 +253,27 @@ func _refresh(_change: Dictionary) -> void:
 	var units := _tab in ["land", "navy"]
 	var grid := _tab == "building" and _subject.is_empty()
 	if units or grid or (_tab == "culture" and (_change.get("reset", false) or _catalog.is_empty())):
-		_catalog = GameSession.backend.get_macrobuilder_catalog()
+		_catalog = GameSession.backend.get_macrobuilder_catalog().duplicate(true)
+		if _tab == "land":
+			var ids := []
+			_has_guard = false
+			for item: Dictionary in _catalog.land_units:
+				item["id"] = str(item.kind) + ":regular"
+				ids.append(item.id)
+			if Guard.local_seat():
+				for item: Dictionary in AugustusGuardView.catalog(GameSession.session):
+					_has_guard = true
+					item["name"] = Guard.caption(item)
+					ids.append(item.id)
+					for ordinary: Dictionary in _catalog.land_units:
+						if ordinary.kind == item.kind:
+							ordinary.in_production -= item.in_production
+							break
+					_catalog.land_units.append(item)
+			if _content == "land" and ids != _units.keys():
+				_content = ""
+			if _subject not in ids:
+				_subject = ""
 	var rows: Array = []
 	var states := PackedInt64Array()
 	var tips := {}
@@ -259,7 +281,12 @@ func _refresh(_change: Dictionary) -> void:
 	if _tab == "states":
 		rows = _state_rows()
 	elif not grid and (not units or not _subject.is_empty()):
-		var result := GameSession.backend.get_macrobuilder_rows(_tab, _subject, _sort, _descending, _filters)
+		var result: Dictionary
+		if _tab == "land" and _has_guard and Guard.local_seat():
+			result = AugustusGuardView.provinces(GameSession.session, _subject, Guard.day())
+		else:
+			var subject := _subject.trim_suffix(":regular") if _tab == "land" else _subject
+			result = GameSession.backend.get_macrobuilder_rows(_tab, subject, _sort, _descending, _filters)
 		rows = result.get("rows", [])
 		states = result.map_states
 		if _tab != "diplomacy":
@@ -337,7 +364,7 @@ func _short_list() -> void:
 				_text(category, "title", label)
 				var row := _append_row(host, "window_for_" + kind + "_units")
 				var icon := _view.get_control_in(row, "icon_type") as TextureRect
-				var frame: int = Recruitment.UNITS.find(item.id) + 1 if _tab == "land" else Shipyard.FRAMES[Shipyard.KINDS.find(item.id)]
+				var frame: int = Recruitment.UNITS.find(item.kind) + 1 if _tab == "land" else Shipyard.FRAMES[Shipyard.KINDS.find(item.id)]
 				icon.texture = _ui.font_cache.inline_icon(icon.get_meta("eu4_sprite"), frame)
 				_units[item.id] = row
 				_view.bind_button_in_any(row, ["build_button"], _choose.bind(item.id))
@@ -356,7 +383,10 @@ func _show_units() -> void:
 	var production := GameText.label("MACRO_LAND_UNIT_PRODUCTION" if land else "MACRO_NAVAL_UNIT_PRODUCTION")
 	for item: Dictionary in _catalog[kind + "_units"]:
 		var row: Control = _units[item.id]
-		_text(row, "unit_name", item.get("unit", item.name))
+		var title: String = item.get("unit", item.name)
+		if land and item.get("class") == Guard.CLASS:
+			title = Guard.caption(item)
+		_text(row, "unit_name", title)
 		_text(row, "base_cost", item.get("cost", "—"))
 		_text(row, "amount", item.in_production)
 		for key in ["fire_offensive", "fire_defensive", "shock_offensive", "shock_defensive", "morale_offensive", "morale_defensive"] if land else ["sailors", "trade_power", "size_value", "cannons_value", "speed_value"]:
@@ -367,8 +397,15 @@ func _show_units() -> void:
 		var button := _view.get_control_in(row, "build_button") as BaseButton
 		_mark(button, item.id == _subject)
 		GameSession.ui_tooltip_manager.set_text_tooltip(button, _tip(item))
-		var token: String = item.id.left(3) if land else item.id
-		production = production.replace("$" + token.to_upper() + "$", str(item.in_production))
+		if land and item.get("class") == Guard.CLASS:
+			continue
+		var token: String = item.kind.left(3) if land else item.id
+		var total: int = item.in_production
+		if land and _has_guard:
+			for special: Dictionary in _catalog.land_units:
+				if special.kind == item.kind and special.get("class") == Guard.CLASS:
+					total += special.in_production
+		production = production.replace("$" + token.to_upper() + "$", str(total))
 	_view.set_text("units_in_production", production.replace("$VAL$", str(limit[kind + "_in_prod"])))
 
 
@@ -542,6 +579,9 @@ func _province_row(row: Control, item: Dictionary) -> void:
 
 func _tip(item: Dictionary, key := "") -> String:
 	var parts := PackedStringArray([item.name])
+	if item.get("class") == Guard.CLASS:
+		parts.append(Guard.caption(item))
+		parts.append("%s %s" % [GameText.label("PW_MANPOWER"), item.manpower_cost])
 	var cost: Variant = item.get(key + "_cost", item.get("cost"))
 	if cost != null:
 		var pool: String = {"core": "ADM_POWER", "culture": "DIP_POWER", "tax": "ADM_POWER",
@@ -592,7 +632,14 @@ func _order(item: Dictionary, action: String, cancel: bool) -> void:
 			command = "cancel_recruitment" if cancel else "start_recruitment"
 			if cancel and not item.has("order_id"): return
 			if cancel: args.order_id = item.order_id
-			else: args.kind = _subject
+			elif item.get("class") == Guard.CLASS:
+				if not item.get("can_queue", false): return
+				command = "start_guard_recruitment"
+				args.kind = item.kind_id
+				args["class"] = Guard.CLASS
+				args.expected = item.expected
+			else:
+				args.kind = _subject.trim_suffix(":regular")
 		"navy":
 			if cancel: return
 			command = "build_ship"
@@ -616,6 +663,7 @@ func _order(item: Dictionary, action: String, cancel: bool) -> void:
 			command = ("cancel_" if cancel else "start_") + PROJECTS[_tab][0]
 	var cue: String = {"land": "build_army", "navy": "build_navy", "building": "build_building"}.get(_tab, "click")
 	var result := await GameSession.dispatch_command(command, args)
+	if _tab == "land": GameSession.ui_refresh.request(_refresh_id)
 	if result.ok:
 		GameSession.ui_feedback.play_cue("close_window" if cancel else cue)
 	elif is_instance_valid(_window) and _view != null:

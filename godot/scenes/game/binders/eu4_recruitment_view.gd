@@ -3,6 +3,10 @@ extends Control
 
 signal close_requested
 
+const Guard := preload("res://scenes/game/binders/eu4_guard_rows.gd")
+var _fallback: VBoxContainer
+var _quotes := {}
+
 const SOURCE := "interface/provinceview.gui"
 const UNITS := ["infantry", "cavalry", "artillery"]
 const OFFER_MARKERS := ["build_unit", "build_unit_offset"]
@@ -19,15 +23,15 @@ var _province_host: Control
 
 
 func setup(directory: String, province_host: Control = null) -> bool:
-	if _ui != null:
+	if _ui != null or _fallback != null:
 		return true
 	hide()
-	if directory.is_empty():
-		return false
-	var loaded := GameSession.assets.load_ui_document(directory, SOURCE)
-	if not loaded.ok or not loaded.document.templates.has_all(["provinceview", "unit", "queue_entry"]):
-		return false
-	return _mount(directory, loaded.document, province_host)
+	GameSession.ui_refresh.register(self, [self], _matches, func(_change: Dictionary) -> void: _schedule_refresh())
+	var loaded := GameSession.assets.load_ui_document(directory, SOURCE) if not directory.is_empty() else {}
+	if loaded.get("ok", false) and loaded.document.templates.has_all(["provinceview", "unit", "queue_entry"]) and _mount(directory, loaded.document, province_host):
+		return true
+	_fallback = Guard.fallback(self, "ARMY_RECRUITMENTS", _close)
+	return true
 
 
 func _mount(directory: String, source: Dictionary, province_host: Control = null) -> bool:
@@ -82,14 +86,6 @@ func _mount(directory: String, source: Dictionary, province_host: Control = null
 		icon.mouse_filter = Control.MOUSE_FILTER_STOP
 		icon.tooltip_text = _loc("PW_" + type.to_upper())
 	_queue = _ui.find_named("buildqueue").get_node("Items")
-	var markers := PackedStringArray(OFFER_MARKERS)
-	for index in UNITS.size():
-		var kind: String = UNITS[index]
-		var row := _ui.view.mount_template("unit", "build_army_view", _ui.focus, null, null, markers, index)
-		var button := _ui.find_named("build_unit_banner", row) as Button
-		_set_unit(row, kind)
-		button.pressed.connect(_recruit.bind(kind))
-		_offers[kind] = row
 	var queue_label := _ui.find_named("label_buildq")
 	_failure = Label.new()
 	_failure.position = queue_label.position - Vector2(0, 31)
@@ -98,10 +94,11 @@ func _mount(directory: String, source: Dictionary, province_host: Control = null
 	_failure.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_failure.mouse_filter = Control.MOUSE_FILTER_STOP
 	_ui.focus.add_child(_failure)
-	GameSession.world_committed.connect(func(change: Dictionary) -> void:
-		if change.reset or change.date_changed or _province_id in change.provinces or GameSession.get_player_country() in change.countries:
-			_schedule_refresh())
 	return true
+
+
+func _matches(change: Dictionary) -> bool:
+	return change.get("reset", false) or change.get("date_changed", false) or _province_id in change.get("provinces", []) or GameSession.get_player_country() in change.get("countries", []) or (int(change.get("domains", 0)) & AugustusSession.DIRTY_MILITARY) != 0
 
 
 func _fit_window() -> void:
@@ -110,6 +107,11 @@ func _fit_window() -> void:
 
 
 func present(province_id: int) -> void:
+	if _fallback != null:
+		_province_id = province_id
+		visible = province_id > 0
+		if visible: _refresh()
+		return
 	if _ui == null:
 		return
 	if province_id != _province_id:
@@ -132,21 +134,35 @@ func _refresh() -> void:
 	_refresh_queued = false
 	if _province_id == 0 or not is_visible_in_tree():
 		return
-	var info := GameSession.backend.get_recruitment_info(_province_id)
-	for kind: String in UNITS:
-		var row := _offers[kind]
-		var offer := {}
+	var info := Guard.recruitment(_province_id)
+	_quotes.clear()
+	if _fallback != null:
+		UiListController.replace_contents(_fallback)
 		for entry: Dictionary in info.get("offers", []):
-			if entry.kind_id == kind:
-				offer = entry
-				break
+			var key := Guard.key(entry)
+			_quotes[key] = entry
+			var title: String = Guard.caption(entry) if entry.get("class") == Guard.CLASS else entry.kind
+			Guard.action(_fallback, "%s · %s¤ · %s · %s" % [title, entry.cost, entry.manpower_cost, entry.reason], entry.can_recruit, _recruit.bind(key))
+		for order: Dictionary in info.get("orders", []):
+			Guard.action(_fallback, "%s · %s · %s" % [GameText.label("CANCEL"), Guard.describe(order), order.completes_on], order.can_cancel, _cancel.bind(order.id))
+		return
+	for old: Control in _offers.values():
+		old.hide()
+	for offer: Dictionary in info.get("offers", []):
+		var key := Guard.key(offer)
+		var kind: String = offer.kind_id
+		var row: Control = _offers.get(key)
+		if row == null:
+			row = _ui.view.mount_template("unit", "build_army_view", _ui.focus, null, null, PackedStringArray(OFFER_MARKERS), _quotes.size())
+			_set_unit(row, kind)
+			_ui.find_named("build_unit_banner", row).pressed.connect(_recruit.bind(key))
+			_offers[key] = row
+		row.show()
+		_quotes[key] = offer
+		if offer.get("class") == Guard.CLASS:
+			_set_row_text(row, "unit_name", Guard.caption(offer))
 		var button := _ui.find_named("build_unit_banner", row) as Button
 		button.disabled = not offer.get("can_recruit", false)
-		if offer.is_empty():
-			GameSession.ui_tooltip_manager.set_text_tooltip(button, _loc("MACRO_NOT_CONTROLLED").replace("$PROV$", str(info.get("province_name", ""))))
-			_set_row_text(row, "unit_cost", "—")
-			_set_row_text(row, "unit_buildtime", "")
-			continue
 		var price := str(offer.cost)
 		if "." in price: price = price.rstrip("0").trim_suffix(".")
 		_set_row_text(row, "unit_cost", price + "¤")
@@ -156,8 +172,10 @@ func _refresh() -> void:
 			tip = _loc(offer.unit) + "\n" + tip
 		if button.disabled:
 			tip += "\n" + str(offer.reason)
-		elif offer.completes_on != null:
+		elif offer.get("completes_on") != null:
 			tip += "\n" + _loc("DIP_FABRICATE_COMPLETION_DATE").replace("$DATE$", str(offer.completes_on))
+		if offer.has("monthly"):
+			tip += "\n%s %s" % [GameText.label("MONTHLY_COST"), offer.monthly]
 		GameSession.ui_tooltip_manager.set_text_tooltip(button, tip)
 	var manpower: Variant = info.get("manpower")
 	_ui.view.set_text("force_limit", "%s: %d" % [_loc("PW_MANPOWER"), manpower.available] if manpower != null else "")
@@ -189,6 +207,7 @@ func _fill_queue(items: Array) -> void:
 				date.position.y)
 			row.add_child(mark)
 			_orders[id] = row
+		_set_row_text(row, "unit_name", Guard.label() if order.get("class") == Guard.CLASS else _loc("LEDGER_" + str(order.kind_id).to_upper()))
 		stale.erase(id)
 		var button := _ui.find_named("qband_regiment", row) as Button
 		button.disabled = not order.can_cancel
@@ -213,8 +232,11 @@ func _fill_queue(items: Array) -> void:
 	UiListController.retire_rows(retired)
 
 
-func _recruit(kind: String) -> void:
-	var result := await GameSession.dispatch_command("start_recruitment", {"province_id": _province_id, "kind": kind})
+func _recruit(key: String) -> void:
+	var offer: Dictionary = _quotes.get(key, {})
+	if not offer.get("can_recruit", false): return
+	var result := await Guard.submit(offer, _province_id)
+	_schedule_refresh()
 	if result.ok: GameSession.ui_feedback.play_cue("build_army")
 	_show_failure(result.message)
 
@@ -224,6 +246,9 @@ func _cancel(id: int) -> void:
 
 
 func _show_failure(message: String) -> void:
+	if _fallback != null:
+		_fallback.tooltip_text = message
+		return
 	_failure.text = message
 	_failure.tooltip_text = message
 	_failure.visible = not message.is_empty()
