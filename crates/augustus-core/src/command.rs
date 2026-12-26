@@ -179,6 +179,22 @@ pub enum Command {
         country: String,
         province: u32,
     },
+    AddTradeCompanyProvince {
+        country: String,
+        expected: crate::TradeCompanyQuote,
+    },
+    RemoveTradeCompanyProvince {
+        country: String,
+        expected: crate::TradeCompanyQuote,
+    },
+    AddTradeCompanyArea {
+        country: String,
+        expected: crate::TradeCompanyQuote,
+    },
+    RemoveTradeCompanyArea {
+        country: String,
+        expected: crate::TradeCompanyQuote,
+    },
     SetAreaStatus {
         country: String,
         expected: crate::script::AreaQuote,
@@ -647,6 +663,10 @@ impl Command {
             | Self::StartConversion { country, .. }
             | Self::CancelConversion { country, .. }
             | Self::ExpandAdministration { country, .. }
+            | Self::AddTradeCompanyProvince { country, .. }
+            | Self::RemoveTradeCompanyProvince { country, .. }
+            | Self::AddTradeCompanyArea { country, .. }
+            | Self::RemoveTradeCompanyArea { country, .. }
             | Self::SetAreaStatus { country, .. }
             | Self::UpgradeCore { country, .. }
             | Self::CoreAll { country, .. }
@@ -818,6 +838,8 @@ pub enum CommandError {
     #[error(transparent)]
     Trade(#[from] crate::TradeError),
     #[error(transparent)]
+    TradeCompany(#[from] crate::CompanyError),
+    #[error(transparent)]
     Diplomacy(#[from] DiplomacyError),
     #[error(transparent)]
     Construction(#[from] ConstructionError),
@@ -885,6 +907,7 @@ impl CommandError {
             Self::Conversion(error) => error.error_code(),
             Self::Culture(error) => error.error_code(),
             Self::Trade(error) => error.error_code(),
+            Self::TradeCompany(_) => "trade.company",
             Self::Construction(error) => error.error_code(),
             Self::Recruitment(error) => error.error_code(),
             Self::Leader(error) => error.error_code(),
@@ -936,7 +959,35 @@ impl World {
         humans: Option<&[&str]>,
         ledger: Option<&mut crate::world::TradeLedger>,
     ) -> Result<CommandOutcome, CommandError> {
-        let outcome = self.apply_command(command, date, sink, humans, ledger);
+        let previous = self.change_log().revision;
+        let mut ledger = ledger;
+        let local = match &command {
+            Command::DevelopProvince { province, .. }
+            | Command::ChangeAutonomy { province, .. } => Some(vec![*province]),
+            Command::SetAreaStatus { country, expected } => {
+                let hooks = &self.trade_company_rules().hooks;
+                if expected.provinces.iter().any(|p| p.leaves_trade_company)
+                    && (!hooks.removed.is_empty() || !hooks.dissolved.is_empty())
+                {
+                    Some(self.owned_land_provinces(country).collect())
+                } else {
+                    Some(expected.provinces.iter().map(|p| p.id).collect())
+                }
+            }
+            Command::EmbraceInstitution { country, .. } => {
+                Some(self.owned_land_provinces(country).collect())
+            }
+            _ => None,
+        };
+        let outcome = self.apply_command(command, date, sink, humans, ledger.as_deref_mut());
+        if outcome.is_ok()
+            && let Some(ids) = local
+        {
+            self.reconcile_company_provinces(&ids);
+            if let Some(ledger) = ledger {
+                ledger.land_committed(self, previous, &ids);
+            }
+        }
         self.refresh_player_visibility();
         outcome
     }
@@ -1141,6 +1192,22 @@ impl World {
             }
             Command::ExpandAdministration { country, expected } => {
                 self.expand_administration(&country, expected, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::AddTradeCompanyProvince { country, expected } => {
+                self.commit_trade_company(&country, expected, (true, false), date, sink, ledger)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::RemoveTradeCompanyProvince { country, expected } => {
+                self.commit_trade_company(&country, expected, (false, false), date, sink, ledger)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::AddTradeCompanyArea { country, expected } => {
+                self.commit_trade_company(&country, expected, (true, true), date, sink, ledger)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::RemoveTradeCompanyArea { country, expected } => {
+                self.commit_trade_company(&country, expected, (false, true), date, sink, ledger)?;
                 Ok(CommandOutcome::Applied)
             }
             Command::SetAreaStatus { country, expected } => {

@@ -203,7 +203,20 @@ impl World {
             .country(tag)
             .and_then(|c| c.capital)
             .and_then(|id| self.area_of(id));
-        let state_rate = self.country_rate(tag, K::StateGoverningCost);
+        let merchant = (rules.merchant_state_permille != 0 || rules.merchant_company_permille != 0)
+            && self.has_attribute(tag, "is_merchant_republic") == Some(true);
+        let state_rate = self.country_rate(tag, K::StateGoverningCost)
+            + if merchant {
+                rules.merchant_state_permille
+            } else {
+                0
+            };
+        let company_rate = self.country_rate(tag, K::TradeCompanyGoverningCost)
+            + if merchant {
+                rules.merchant_company_permille
+            } else {
+                0
+            };
         let local_rate = self.country_rate(tag, K::LocalGoverningCost);
         let local_flat = self.country_flat(tag, K::LocalGoverningCostIncrease);
         let mut shared =
@@ -255,7 +268,13 @@ impl World {
                 development: Money::from(p.development.total().expect("active owned land")),
                 base_permille,
                 state_permille: if state { state_rate } else { 0 },
-                local_permille: local_rate + local(K::LocalGoverningCost).permille_total,
+                local_permille: local_rate
+                    + local(K::LocalGoverningCost).permille_total
+                    + if self.is_in_trade_company(id) {
+                        company_rate
+                    } else {
+                        0
+                    },
                 flat: local_flat + local(K::LocalGoverningCostIncrease).flat_total,
                 ..Default::default()
             };

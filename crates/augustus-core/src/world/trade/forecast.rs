@@ -17,6 +17,46 @@ pub(in crate::world) struct NodeChange<'a> {
 }
 
 impl TradeLedger {
+    /// The candidate owns its own region/account caches. Reprice only changed
+    /// sources, including other owners' recalls, then merge their downstream deltas.
+    pub(in crate::world) fn company_income(
+        &mut self,
+        world: &World,
+        next: &World,
+        tag: &str,
+        sources: &std::collections::BTreeSet<&str>,
+    ) -> (Money, Money) {
+        let nodes = world.trade_income_nodes(tag, sources.iter().copied());
+        let mut forecast = self.forecast(world, tag, &nodes);
+        let before = forecast.income();
+        let efficiency = next
+            .country_modifier_breakdown(tag, ModifierKey::TradeEfficiency)
+            .unwrap();
+        let efficiency_changed = forecast.efficiency != efficiency;
+        forecast.efficiency = efficiency;
+        let candidate = Batch::new(next);
+        let graph = world.trade_graph();
+        let mut replacements = BTreeMap::new();
+        let mut pending = BTreeMap::new();
+        for id in nodes {
+            let i = graph.position[id];
+            let old = forecast.nodes[i].unwrap().price;
+            if !sources.contains(id) && !old.dynamic && !efficiency_changed {
+                continue;
+            }
+            let price = candidate.price(next, i);
+            pending.insert(i, price.local - old.local);
+            replacements.insert(
+                i,
+                (price.weights.clone(), next.countries[tag].merchants.get(id)),
+            );
+        }
+        (
+            before,
+            forecast.replace_income(pending, |i| replacements.remove(&i)),
+        )
+    }
+
     /// 所有直接变化点及新旧收集点的上游都要结算。下游只需覆盖能到达收集点的路径。
     #[allow(
         dead_code,

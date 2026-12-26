@@ -693,6 +693,9 @@ impl Compiler<'_> {
             "current_debate" if f.op == Operator::Equal => T::CurrentDebate(scalar_id(f)?.into()),
             "has_seat_in_parliament" if f.op == Operator::Equal => boolean(T::HasSeatInParliament)?,
             "is_island" => boolean(T::IsIsland)?,
+            "is_owned_by_trade_company" => {
+                boolean(T::HasProvinceModifier("in_trade_company".into()))?
+            }
             "is_state" => boolean(T::IsState)?,
             "is_state_core" | "is_territorial_core" | "is_core" => {
                 let predicate = match k {

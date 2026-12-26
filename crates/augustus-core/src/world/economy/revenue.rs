@@ -9,6 +9,7 @@ use super::{AnnualBudget, ModifierAccumulator, ModifierKey, Money, Province, Pro
 pub(super) struct Revenue<'a> {
     world: &'a World,
     tag: Option<&'a str>,
+    regions: crate::world::trade_companies::RegionCache,
     tax: OnceCell<Money>,
     production: OnceCell<Money>,
     bases: [OnceCell<ModifierAccumulator>; 8],
@@ -19,6 +20,7 @@ impl<'a> Revenue<'a> {
         Self {
             world,
             tag,
+            regions: crate::world::trade_companies::RegionCache::new(world),
             tax: OnceCell::new(),
             production: OnceCell::new(),
             bases: Default::default(),
@@ -51,16 +53,23 @@ impl<'a> Revenue<'a> {
             world.collect_country_modifiers(tag, key, &mut base);
             base
         });
-        world.add_province_modifiers(id, province, key, base.clone(), || {
-            let tolerance = world.tolerance_with(id, |faith| {
-                Some(
-                    self.local(id, &world.provinces[&id], faith)
-                        .finish()
-                        .flat_total,
-                )
-            });
-            world.tax_from_tolerance(tolerance)
-        })
+        world.add_local_modifiers(
+            id,
+            province,
+            key,
+            base.clone(),
+            || {
+                let tolerance = world.tolerance_with(id, |faith| {
+                    Some(
+                        self.local(id, &world.provinces[&id], faith)
+                            .finish()
+                            .flat_total,
+                    )
+                });
+                world.tax_from_tolerance(tolerance)
+            },
+            Some(&self.regions),
+        )
     }
 
     fn national_rate(&self, key: ModifierKey) -> Money {
@@ -72,17 +81,26 @@ impl<'a> Revenue<'a> {
         })
     }
 
-    fn autonomy(&self, id: u32, value: &OnceCell<Money>) -> Money {
-        *value.get_or_init(|| {
-            let rate = self.local(
+    fn autonomy(&self, id: u32, value: &OnceCell<Money>, coefficient: i64) -> Money {
+        let a = *value.get_or_init(|| {
+            Money::new(
+                i64::from(
+                    self.world
+                        .province_effective_autonomy_milli(id)
+                        .unwrap_or_default(),
+                ),
+                5,
+            )
+        });
+        let rate = self
+            .local(
                 id,
                 &self.world.provinces[&id],
                 ModifierKey::LocalAutonomyEffect,
-            );
-            self.world
-                .apply_effective_autonomy(id, rate.finish())
-                .apply(Money::ONE, Money::ZERO)
-        })
+            )
+            .finish();
+        rate.apply(Money::ONE + a * Money::new(coefficient, 3), Money::ZERO)
+            .max(Money::ZERO)
     }
 
     pub(super) fn tax(
@@ -103,7 +121,7 @@ impl<'a> Revenue<'a> {
             .finish();
         let rate =
             (*national + local.flat_total + Money::new(local.permille_total, 3)).max(Money::ZERO);
-        Some(base * rate * self.autonomy(id, autonomy))
+        Some(base * rate * self.autonomy(id, autonomy, self.world.autonomy_curve(id).tax))
     }
 
     pub(super) fn production(
@@ -123,7 +141,11 @@ impl<'a> Revenue<'a> {
             .finish();
         let rate =
             (*national + local.flat_total + Money::new(local.permille_total, 3)).max(Money::ZERO);
-        Some(trade_value * rate * self.autonomy(id, autonomy))
+        Some(
+            trade_value
+                * rate
+                * self.autonomy(id, autonomy, self.world.autonomy_curve(id).production),
+        )
     }
 
     pub(super) fn add(&self, id: u32, budget: &mut AnnualBudget) {

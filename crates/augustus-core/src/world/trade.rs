@@ -40,13 +40,15 @@ struct TradeInput<'a> {
     power: BTreeMap<&'a str, i128>,
 }
 
-/// 单省贡献。自治是省上的原始来源，现行省贸易力不额外套用税收的自治倍率。
+/// 单省贡献。只应用贸易力对应的自治曲线。
 /// 两列贸易力均未截断，只有分账权重使用双倍千分单位。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProvincePowerInputs {
     pub flat: Money,
     pub local_permille: i64,
     pub stored_autonomy_milli: u32,
+    pub effective_autonomy_milli: u32,
+    pub autonomy_factor: Money,
     pub before_mercantilism: Money,
     pub after_mercantilism: Money,
     pub weight: i128,
@@ -600,7 +602,7 @@ impl World {
             return None;
         }
         Some(
-            self.province_power_inputs(province, province.owner.as_deref()?, |key| {
+            self.province_power_inputs(id, province, province.owner.as_deref()?, |key| {
                 self.province_modifiers(id, province, key)
             }),
         )
@@ -608,6 +610,7 @@ impl World {
 
     fn province_power_inputs(
         &self,
+        id: u32,
         province: &crate::Province,
         owner: &str,
         mut modifiers: impl FnMut(ModifierKey) -> ModifierAccumulator,
@@ -616,13 +619,19 @@ impl World {
             .finish()
             .flat_total;
         let rate = modifiers(ModifierKey::ProvinceTradePowerModifier).finish();
-        let before_mercantilism = rate.apply((Money::ONE + flat).max(Money::ZERO), Money::ZERO);
+        let autonomy_factor = self.autonomy_factor(id, self.autonomy_curve(id).trade_power);
+        let before_mercantilism =
+            rate.apply((Money::ONE + flat).max(Money::ZERO), Money::ZERO) * autonomy_factor;
         let mercantilism = Money::new(i64::from(self.countries[owner].mercantilism_milli) * 2, 5);
         let after_mercantilism = before_mercantilism * (Money::ONE + mercantilism);
         ProvincePowerInputs {
             flat,
             local_permille: rate.permille_total,
             stored_autonomy_milli: province.local_autonomy_milli,
+            effective_autonomy_milli: self
+                .province_effective_autonomy_milli(id)
+                .unwrap_or_default(),
+            autonomy_factor,
             before_mercantilism,
             after_mercantilism,
             weight: units(after_mercantilism) * 2,
@@ -645,6 +654,13 @@ impl World {
     ) -> (Money, BTreeMap<&'a str, i128>) {
         let mut local = Money::ZERO;
         let mut power = BTreeMap::<&'a str, i128>::new();
+        let uncached;
+        let regions = if let Some(batch) = batch {
+            &batch.regions
+        } else {
+            uncached = super::trade_companies::RegionCache::new(self);
+            &uncached
+        };
         // 同一只读批次复用各国的共同修正，再为每省追加自己的修正条目。
         for &id in &self.trade_graph.nodes()[id].members {
             if !self.active_provinces.contains(&id) {
@@ -670,14 +686,28 @@ impl World {
                         .clone()
                     }
                 };
-                self.add_province_modifiers(id, province, key, base, || self.intolerance_tax(id))
+                self.add_local_modifiers(
+                    id,
+                    province,
+                    key,
+                    base,
+                    || self.intolerance_tax(id),
+                    Some(regions),
+                )
             };
             if LOCAL && let Some((_, value)) = self.goods_with_modifiers(province, &mut modifiers) {
                 local += value.max(Money::ZERO);
             }
             if let Some(owner) = province.owner.as_deref() {
-                let input = self.province_power_inputs(province, owner, modifiers);
-                *power.entry(owner).or_default() += input.weight;
+                let weight = self
+                    .trade_company_region(id)
+                    .and_then(|region| regions.inputs(self, region))
+                    .and_then(|input| input.power.get(&id).copied())
+                    .unwrap_or_else(|| {
+                        self.province_power_inputs(id, province, owner, modifiers)
+                            .weight
+                    });
+                *power.entry(owner).or_default() += weight;
             }
         }
         (local, power)

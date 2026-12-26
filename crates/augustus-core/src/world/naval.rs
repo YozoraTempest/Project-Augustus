@@ -73,9 +73,10 @@ impl World {
             .filter(|&&id| self.port_sea(id).is_some())
             .map(|id| {
                 let p = &self.provinces[id];
-                let autonomy = self
-                    .province_effective_autonomy_milli(*id)
-                    .unwrap_or_default();
+                let factor = self.autonomy_factor(*id, self.autonomy_curve(*id).sailors);
+                let autonomy =
+                    u32::try_from((Money::ONE - factor) * Money::from(crate::MAX_AUTONOMY_MILLI))
+                        .unwrap_or_default();
                 let rate = self
                     .province_modifiers(*id, p, crate::ModifierKey::LocalSailorsModifier)
                     .finish()
@@ -512,10 +513,14 @@ impl World {
             let mut extra = crate::ModifierAccumulator::new(NavalForcelimitFlat);
             self.collect_timed_province_modifiers(id, NavalForcelimitFlat, &mut extra);
             self.collect_building_modifiers(p, NavalForcelimitFlat, &mut extra);
+            self.collect_company_modifiers(id, NavalForcelimitFlat, &mut extra, None);
             let local = Money::from(p.development.total()?)
                 * self.military_rules.development_naval_forcelimit
                 + extra.finish().flat_total;
-            total += self.autonomy_modifier(id).apply(Money::ONE, Money::ZERO) * local;
+            total += self
+                .autonomy_modifier(id, self.autonomy_curve(id).naval_limit)
+                .apply(Money::ONE, Money::ZERO)
+                * local;
         }
         u64::try_from(
             (total * Money::new(self.country_factor(tag, NavalForcelimitModifier), 3))

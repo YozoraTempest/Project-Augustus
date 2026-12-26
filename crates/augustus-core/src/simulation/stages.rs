@@ -23,6 +23,8 @@ enum System {
     DiplomatTasks = 104,
     TimedModifiers = 105,
     ColonistTasks = 106,
+    CompanyExpiry = 107,
+    CompanySettlement = 216,
     MonthlyDiplomacy = 201,
     MonthlyFinances = 202,
     Manpower = 203,
@@ -59,6 +61,7 @@ enum System {
     WarAi = 503,
     Visibility = 504,
     NavalAi = 505,
+    CompanyClose = 506,
 }
 
 #[derive(Clone, Copy)]
@@ -126,10 +129,12 @@ const SYSTEMS: &[Node] = {
         (Bankruptcies, &[MobilizeAtStart], Daily),
         (DiplomatTasks, &[Bankruptcies], Daily),
         (TimedModifiers, &[DiplomatTasks], Daily),
-        (ColonistTasks, &[TimedModifiers], Daily),
+        (CompanyExpiry, &[TimedModifiers], Daily),
+        (ColonistTasks, &[CompanyExpiry], Daily),
         (MonthlyDiplomacy, &[ColonistTasks], Monthly),
-        (BudgetForecast, &[MonthlyDiplomacy], Monthly),
-        (TributeTerms, &[MonthlyDiplomacy], Monthly),
+        (CompanySettlement, &[MonthlyDiplomacy], Monthly),
+        (BudgetForecast, &[CompanySettlement], Monthly),
+        (TributeTerms, &[CompanySettlement], Monthly),
         (MonthlyFinances, &[BudgetForecast, TributeTerms], Monthly),
         (Manpower, &[MonthlyFinances], Monthly),
         (Sailors, &[Manpower], Monthly),
@@ -163,7 +168,8 @@ const SYSTEMS: &[Node] = {
         (MobilizeAfterPeaceAi, &[PeaceAi], MonthlyAi),
         (WarAi, &[MobilizeAfterPeaceAi], Ai),
         (NavalAi, &[WarAi], Ai),
-        (Visibility, &[NavalAi], Daily),
+        (CompanyClose, &[NavalAi], Daily),
+        (Visibility, &[CompanyClose], Daily),
     ]
 };
 
@@ -397,6 +403,8 @@ pub(super) fn run_day(
                     world.settle_traditions(date);
                 }
             }
+            CompanyExpiry => world.expire_trade_companies(date),
+            CompanySettlement => world.reconcile_company_merchants(),
             MonthlyDiplomacy => world.settle_monthly_diplomacy(date, sink.as_deref_mut()),
             BudgetForecast | TributeTerms => {
                 unreachable!("preparation nodes run on a read-only world")
@@ -488,6 +496,7 @@ pub(super) fn run_day(
                 war = world.direct_war_ai_observed(humans.unwrap(), date, sink.as_deref_mut());
             }
             NavalAi => world.direct_naval_ai(humans.unwrap(), date),
+            CompanyClose => world.reconcile_company_day(),
             Visibility => world.refresh_player_visibility(),
         }
     }

@@ -35,6 +35,8 @@ pub struct AreaProvinceChange {
     pub revision: u64,
     pub from: Option<CoreGrade>,
     pub to: Option<CoreGrade>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub leaves_trade_company: bool,
     pub autonomy_before_milli: u32,
     pub autonomy_after_milli: u32,
 }
@@ -132,7 +134,7 @@ impl World {
         }
     }
 
-    fn area_of(&self, id: u32) -> Option<&str> {
+    pub(in crate::world) fn area_of(&self, id: u32) -> Option<&str> {
         self.script_geography
             .get(&id)?
             .area
@@ -222,12 +224,13 @@ impl World {
             provinces.push(AreaProvinceChange {
                 id,
                 revision: p.administration_revision,
+                leaves_trade_company: state && self.is_in_trade_company(id),
                 from,
                 to,
                 autonomy_before_milli: self.province_effective_autonomy_milli(id).unwrap(),
                 autonomy_after_milli: p
                     .local_autonomy_milli
-                    .max(Self::administrative_floor(status, to)),
+                    .max(self.administrative_floor(status, to)),
             });
         }
         if provinces.is_empty() {
@@ -251,6 +254,14 @@ impl World {
     ) -> Result<(), PoliticsError> {
         if self.quote_area_status(tag, &expected.area, expected.state, date)? != expected {
             return Err(PoliticsError::StaleAdministrationQuote);
+        }
+        if expected.provinces.iter().any(|p| p.leaves_trade_company) {
+            let mut next = self.clone();
+            for row in expected.provinces.iter().filter(|p| p.leaves_trade_company) {
+                next.force_company_exit(tag, row.id, date)
+                    .map_err(|_| PoliticsError::InvalidAreaChange)?;
+            }
+            *self = next;
         }
         let states = &mut self.land_conditions.states;
         if expected.state {
@@ -283,6 +294,7 @@ impl World {
                 Some(tag),
             );
         }
+        self.recall_excess_merchants(std::collections::BTreeSet::from([tag.to_owned()]));
         Ok(())
     }
 }
@@ -356,7 +368,7 @@ impl World {
     }
 
     pub(in crate::world) fn apply_land_changes(&mut self, changes: LandChangeSet) {
-        if self.shadow_target.is_some() {
+        if self.shadow_target.is_some() || self.companies.settling {
             return;
         }
         let tags: std::collections::BTreeSet<_> = changes
@@ -365,6 +377,7 @@ impl World {
             .flat_map(|(old, new)| old.iter().chain(new))
             .collect();
         for tag in &tags {
+            self.index_company_country(tag);
             // 外交吞并后，第三国外交官仍从属国旧都返程。失地州由下方按实际领土清除。
             if changes.reason == LandChangeReason::DiplomaticAnnexation
                 && !self.owned_land.contains_key(*tag)
@@ -396,6 +409,7 @@ impl World {
                 }
             }
         }
+        self.clean_company_land();
     }
 }
 

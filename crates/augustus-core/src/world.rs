@@ -22,6 +22,8 @@ mod hre;
 mod ideas;
 mod papacy;
 mod trade;
+mod trade_companies;
+pub use trade::ProvincePowerInputs;
 mod tradition;
 pub use ideas::{
     Idea, IdeaEffect, IdeaError, IdeaGroup, IdeaGroupProgress, IdeaQuote, IdeaRules,
@@ -234,6 +236,8 @@ pub struct World {
     administration_expansions: Shared<BTreeMap<String, u32>>,
     state_maintenance:
         Option<std::sync::Arc<prosperity::administration::maintenance::MaintenanceMap>>,
+    company_directory: Shared<trade_companies::Directory>,
+    companies: Shared<trade_companies::Companies>,
     trade_graph: Shared<crate::TradeGraph>,
     node_siege: Shared<siege::NodeSiegeIndex>,
     pub(crate) mission_catalog: std::sync::Arc<crate::MissionCatalog>,
@@ -539,6 +543,8 @@ impl World {
             administration_rules: Default::default(),
             administration_expansions: Default::default(),
             state_maintenance: None,
+            company_directory: Default::default(),
+            companies: Default::default(),
             trade_graph: Default::default(),
             node_siege: Default::default(),
             colonies: Default::default(),
@@ -976,9 +982,22 @@ impl World {
         id: u32,
         province: &Province,
         key: ModifierKey,
-        mut modifiers: ModifierAccumulator,
+        modifiers: ModifierAccumulator,
         intolerance: impl FnOnce() -> i64,
     ) -> ModifierAccumulator {
+        self.add_local_modifiers(id, province, key, modifiers, intolerance, None)
+    }
+
+    fn add_local_modifiers(
+        &self,
+        id: u32,
+        province: &Province,
+        key: ModifierKey,
+        mut modifiers: ModifierAccumulator,
+        intolerance: impl FnOnce() -> i64,
+        regions: Option<&trade_companies::RegionCache>,
+    ) -> ModifierAccumulator {
+        self.collect_company_modifiers(id, key, &mut modifiers, regions);
         if province.hre && !self.hre.dissolved {
             for r in self.enacted() {
                 for &(k, value) in &r.province_modifiers {
@@ -1045,6 +1064,9 @@ impl World {
             for id in self.owned_land_provinces(tag) {
                 self.collect_building_modifiers(&self.provinces[&id], key, modifiers);
             }
+        }
+        if key == ModifierKey::Merchants {
+            self.collect_company_merchants(tag, modifiers);
         }
         self.collect_tradition_modifiers(tag, key, modifiers);
         self.collect_capacity_penalty(tag, key, modifiers);

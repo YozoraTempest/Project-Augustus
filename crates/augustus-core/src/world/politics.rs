@@ -614,15 +614,16 @@ impl World {
         let Some(owner) = province.owner.as_deref() else {
             return 0;
         };
-        Self::administrative_floor(self.land_status(owner, id), province.core_grade(owner))
+        self.administrative_floor(self.land_status(owner, id), province.core_grade(owner))
     }
 
     pub(in crate::world) fn administrative_floor(
+        &self,
         status: LandStatus,
         grade: Option<CoreGrade>,
     ) -> u32 {
         match (status, grade) {
-            (LandStatus::Territory, _) => 90_000,
+            (LandStatus::Territory, _) => self.trade_company_rules().territory_floor_milli,
             (LandStatus::State, Some(CoreGrade::Territorial)) => 50_000,
             (_, None) => NON_CORE_AUTONOMY_MILLI,
             _ => 0,
@@ -885,20 +886,28 @@ impl World {
         }
     }
 
-    pub(super) fn autonomy_modifier(&self, id: u32) -> ModifierBreakdown {
+    pub fn autonomy_curve(&self, id: u32) -> crate::AutonomyCurve {
+        let rules = self.trade_company_rules();
+        if self.is_in_trade_company(id) {
+            rules.company
+        } else {
+            rules.ordinary
+        }
+    }
+
+    pub(super) fn autonomy_factor(&self, id: u32, coefficient: i64) -> Money {
+        let a = self
+            .province_effective_autonomy_milli(id)
+            .unwrap_or_default();
+        (Money::ONE + Money::new(i64::from(a), 5) * Money::new(coefficient, 3)).max(Money::ZERO)
+    }
+
+    pub(super) fn autonomy_modifier(&self, id: u32, coefficient: i64) -> ModifierBreakdown {
         let rate = self
             .province_modifiers(id, &self.provinces[&id], ModifierKey::LocalAutonomyEffect)
             .finish();
-        self.apply_effective_autonomy(id, rate)
-    }
-
-    pub(super) fn apply_effective_autonomy(
-        &self,
-        id: u32,
-        mut rate: ModifierBreakdown,
-    ) -> ModifierBreakdown {
-        let autonomy = self.province_effective_autonomy_milli(id).unwrap_or(0);
-        rate.flat_total -= Money::new(i64::from(autonomy), 5);
+        let mut rate = rate;
+        rate.flat_total += self.autonomy_factor(id, coefficient) - Money::ONE;
         rate
     }
 

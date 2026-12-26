@@ -205,6 +205,16 @@ impl<'a> Text<'a> {
                     ("seat_in_parliament".into(), String::new())
                 }
                 ModifierSource::Policy { policy_id } => (policy_id, String::new()),
+                ModifierSource::TradeCompany { region } => ("in_trade_company".into(), region),
+                ModifierSource::TradeCompanyStrong { region } => {
+                    ("trade_company_strong".into(), region)
+                }
+                ModifierSource::TradeCompanyBonus { owner, .. } => {
+                    ("trade_company_bonus".into(), owner)
+                }
+                ModifierSource::LeftTradeCompany { .. } => {
+                    ("left_trade_company".into(), String::new())
+                }
                 ModifierSource::OverGoverningCapacity => {
                     ("over_governing_capacity_modifier".into(), String::new())
                 }
