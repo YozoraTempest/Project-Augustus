@@ -13,9 +13,10 @@ pub struct Shares {
 
 impl Shares {
     pub fn cap(self, land_limit: Money) -> u64 {
+        let land_limit = land_limit.max(Money::ZERO);
         let ratio = (self.sum_fraction * (Money::ONE + self.special_unit_forcelimit))
             .max(Money::ZERO)
-            .min(self.max_ratio);
+            .min(self.max_ratio.max(Money::ZERO));
         u64::try_from((land_limit * ratio).floor()).expect("invalid guard limit")
     }
 }
@@ -70,6 +71,20 @@ mod f42_quota {
         assert_eq!(shares.cap(3.into()), 3);
         shares.sum_fraction = -Money::ONE;
         assert_eq!(shares.cap(3.into()), 0);
+    }
+
+    #[test]
+    fn negative_land_limit_or_max_ratio_grants_no_slots() {
+        let mut shares = Shares {
+            max_ratio: Money::ONE,
+            sum_fraction: Money::ONE,
+            special_unit_forcelimit: Money::ZERO,
+        };
+        assert_eq!(shares.cap(Money::ONE), 1);
+        assert_eq!(shares.cap(-Money::ONE), 0);
+        shares.max_ratio = -Money::ONE;
+        assert_eq!(shares.cap(Money::ONE), 0);
+        assert_eq!(shares.cap(-Money::ONE), 0);
     }
 
     #[test]
