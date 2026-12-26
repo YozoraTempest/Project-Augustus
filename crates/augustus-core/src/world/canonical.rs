@@ -880,6 +880,7 @@ impl World {
         target.field("government_progress_rules", self.government_progress_rules)?;
         target.field("culture_rules", &self.culture_rules)?;
         target.field("estate_rules", &self.estate_rules)?;
+        target.field("covert_treaty_rules", &self.diplomacy_rules.covert)?;
         target.field("diplomacy_rules", &*self.diplomacy_rules)?;
         target.field("tributary_rules", &self.script_catalog.tributary_rules)?;
         target.field("hre_rules", &self.hre_rules)?;

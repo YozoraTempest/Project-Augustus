@@ -118,6 +118,7 @@ fn project_actor_income(world: &World, inputs: &[NodeInput<'_>], actor: &str) ->
         let mut transfer = 0i128;
         let mut steering = BTreeMap::<&str, i128>::new();
         for (&tag, &power) in &input.power {
+            let tag = world.steering_beneficiary(tag);
             if world.main_trade_node(tag) == Some(id.as_str()) {
                 collectors.insert(tag, power);
                 continue;

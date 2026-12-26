@@ -186,13 +186,14 @@ impl World {
             &f.owner_country,
         );
     }
-    fn enforce(
+    pub(in crate::world) fn enforce(
         &mut self,
         id: u32,
         date: GameDate,
         humans: Option<&[&str]>,
         mut sink: Option<&mut crate::EventSink>,
-    ) {
+    ) -> bool {
+        let mut applied = true;
         let f = self.rebels.factions[&id].clone();
         let tag = &f.owner_country;
         let def = &self.rebel_rules.types[&f.kind];
@@ -216,6 +217,8 @@ impl World {
                             );
                         }
                     }
+                } else {
+                    applied = false;
                 }
             }
             Religious => {
@@ -229,13 +232,17 @@ impl World {
                 };
                 if total(true) * 2 >= total(false) {
                     if let Some(religion) = f.religion.as_deref() {
-                        let _ = self.change_state_religion(
-                            tag,
-                            religion,
-                            date,
-                            crate::FaithChangeOrigin::Rebel,
-                            sink.as_deref_mut(),
-                        );
+                        applied = self
+                            .change_state_religion(
+                                tag,
+                                religion,
+                                date,
+                                crate::FaithChangeOrigin::Rebel,
+                                sink.as_deref_mut(),
+                            )
+                            .is_ok();
+                    } else {
+                        applied = false;
                     }
                 } else {
                     self.countries
@@ -281,7 +288,7 @@ impl World {
                     && !def.demands_enforced_effects.is_empty()
                 {
                     let effects = def.demands_enforced_effects.clone();
-                    self.rebel_effects(date, ScopeTarget::Country(tag.clone()), &effects);
+                    applied = self.rebel_effects(date, ScopeTarget::Country(tag.clone()), &effects);
                 } else {
                     let particular = behavior == Particularist;
                     for p in owned {
@@ -303,6 +310,7 @@ impl World {
             }
         }
         self.dissolve(id, date);
+        applied
     }
     pub(super) fn advance_demands(
         &mut self,

@@ -2581,3 +2581,48 @@ impl World {
         order(self, Command::InvestPapalInfluence { country });
     }
 }
+
+impl World {
+    /// Legal signed offers and demands share one score calculation. Keep a winning
+    /// claimant at war until it can secure its objective, including against a human.
+    pub(super) fn covert_peace_choice(
+        &self,
+        actor: &str,
+        target: &str,
+        war_id: u32,
+        date: GameDate,
+    ) -> Option<Command> {
+        let war = self.war(war_id)?;
+        let offer = actor == war.defender();
+        let score = self.war_score(actor, war_id)?.total_milli;
+        if (offer && score >= 0) || (!offer && score <= 0) {
+            return None;
+        }
+        let options = self
+            .covert_peace_options(war_id, actor, target, offer)
+            .ok()?;
+        for term in options {
+            let terms = crate::query::OwnedPeaceTerms {
+                offer,
+                covert: vec![term],
+                ..Default::default()
+            };
+            let Ok((quote, expected)) = self.covert_peace_order(war_id, actor, target, terms, date)
+            else {
+                continue;
+            };
+            if quote.accepted
+                && (!offer || quote.cost_milli <= -score + 5000)
+                && self
+                    .check_peace_dispatch_in_war(war_id, actor, target, date)
+                    .is_ok()
+            {
+                return Some(Command::ConcludeCovertPeace {
+                    proposer: actor.into(),
+                    expected: Box::new(expected),
+                });
+            }
+        }
+        None
+    }
+}

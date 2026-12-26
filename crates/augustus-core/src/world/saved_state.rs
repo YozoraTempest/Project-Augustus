@@ -908,6 +908,7 @@ impl World {
         restored.diplomacy_rules = diplomacy
             .rules
             .map_or_else(|| self.diplomacy_rules.clone(), Into::into);
+        restored.diplomacy_rules.covert = self.diplomacy_rules.covert.clone();
         restored.restore_diplomacy(diplomacy.state, date)?;
         restored.restore_script_state(script.state, date)?;
         restored.naval_rules = self.naval_rules.clone();

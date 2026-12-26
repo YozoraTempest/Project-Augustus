@@ -352,6 +352,16 @@ fn real_release_administration_rules_room_and_clean_save() {
         .unwrap();
         let opening = assembled.opening(Some("1444.11.11"), None, None).unwrap();
         let w = opening.state();
+        let treaties = &w.diplomacy_rules().covert;
+        for goal in augustus_core::espionage::CovertWarGoal::ALL {
+            let rule = &treaties.goals[goal.reason()];
+            assert_eq!(rule.name, goal.war_goal());
+            assert!(
+                goal.attacker_terms()
+                    .iter()
+                    .all(|key| rule.options.contains(*key))
+            );
+        }
         let date = opening.start_date();
         let mut scenario = Scenario {
             source: Source::History,

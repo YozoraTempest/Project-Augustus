@@ -19,6 +19,7 @@ use crate::{
 };
 
 use super::World;
+mod covert;
 
 const ANNUL_ALLIANCE_COST_MILLI: i64 = 10_000;
 const RETURN_CORE_COST_PER_DEVELOPMENT_MILLI: i64 = 600;
@@ -443,6 +444,7 @@ impl World {
         date: GameDate,
     ) -> Result<PeaceQuote, PeaceError> {
         let PeaceTerms {
+            covert,
             take_mandate,
             independence,
             offer,
@@ -454,26 +456,13 @@ impl World {
         let score = self.treaty_score(scope, offerer, target);
         let war = &self.war_state.active[&scope.war_id];
         let (recipient, payer) = tribute_parties(offerer, target, offer);
-        if let CasusBelli::Covert(goal) = war.casus_belli()
-            && war.side_of(recipient) == Some(WarSide::Attacker)
-        {
-            let mut requested = Vec::new();
-            if !provinces.is_empty() {
-                requested.push("po_demand_provinces");
-            }
-            if ducats_loans != 0 {
-                requested.push("po_gold");
-            }
-            if !annul_alliances.is_empty() {
-                requested.push("po_annul_treaties");
-            }
-            if !return_cores.is_empty() {
-                requested.push("po_return_cores");
-            }
-            if !goal.allows_attacker_terms(&requested) {
-                return Err(PeaceError::NotCession);
-            }
-        }
+        let special = self.special_price(
+            war,
+            (recipient, payer),
+            terms,
+            date,
+            scope.separate.is_some(),
+        )?;
         if independence
             && (scope.separate.is_some()
                 || offer
@@ -510,7 +499,8 @@ impl World {
             .ok_or(PeaceError::UnknownCountry)?
             * Money::from(ducats_loans);
         let cost_milli = demands.iter().map(|demand| demand.cost_milli).sum::<i64>()
-            + i64::from(ducats_loans) * crate::peace::DUCATS_LOAN_COST_MILLI
+            + special.gold
+            + special.rows.iter().map(|r| r.1).sum::<i64>()
             + extensions.cost_milli
             + mandate.map_or(0, |rules| rules.cost_milli)
             + if independence {
@@ -522,7 +512,8 @@ impl World {
             } else {
                 0
             };
-        let white_peace = !take_mandate
+        let white_peace = covert.is_empty()
+            && !take_mandate
             && !independence
             && provinces.is_empty()
             && ducats_loans == 0
@@ -593,10 +584,19 @@ impl World {
             .collect();
         // 特殊条款替代通常的每二十分一点威望，不能重复支付。
         let prestige_milli = mandate.map_or_else(
-            || (cost_milli / 20).clamp(0, 5000) as i32,
+            || {
+                ((if special.prestige != 0 {
+                    i64::from(special.prestige)
+                } else {
+                    (cost_milli / 20).clamp(0, 5000)
+                }) * i64::from(special.factor)
+                    / 1000)
+                    .clamp(0, 100000) as i32
+            },
             |rules| rules.prestige_milli,
         );
         Ok(PeaceQuote {
+            covert: special.rows,
             prestige_milli,
             offer,
             white_peace,
@@ -782,6 +782,30 @@ impl World {
         offerer: &str,
         target: &str,
         terms: PeaceTerms<'_>,
+        context: (GameDate, Option<&[&str]>),
+        sink: Option<&mut EventSink>,
+    ) -> Result<GameDate, TreatyError> {
+        if terms.covert.is_empty() {
+            return self.settle_peace(war_id, offerer, target, terms, context, sink);
+        }
+        let mut candidate = self.clone();
+        let mut staged = EventSink::for_commit();
+        let until =
+            candidate.settle_peace(war_id, offerer, target, terms, context, Some(&mut staged))?;
+        *self = candidate;
+        if let Some(out) = sink {
+            for event in staged.drain() {
+                out.push(event.date, event.kind);
+            }
+        }
+        Ok(until)
+    }
+    fn settle_peace(
+        &mut self,
+        war_id: Option<u32>,
+        offerer: &str,
+        target: &str,
+        terms: PeaceTerms<'_>,
         (date, humans): (GameDate, Option<&[&str]>),
         mut sink: Option<&mut EventSink>,
     ) -> Result<GameDate, TreatyError> {
@@ -865,6 +889,16 @@ impl World {
             quote.truce_until,
             sink.as_deref_mut(),
         );
+        if !terms.covert.is_empty() {
+            self.apply_special_terms(
+                recipient,
+                payer,
+                terms.covert,
+                date,
+                humans,
+                sink.as_deref_mut(),
+            )?;
+        }
         self.reward_victory(recipient, quote.prestige_milli);
         if let Some(until) = quote.alliance_cooldown_until {
             for ally in terms.annul_alliances.iter().collect::<BTreeSet<_>>() {
@@ -1133,6 +1167,20 @@ impl World {
             {
                 cost_milli = cost_milli * 75 / 100;
             }
+            if let CasusBelli::Covert(goal) = war.casus_belli() {
+                let rule = self
+                    .diplomacy_rules
+                    .covert
+                    .goals
+                    .get(goal.reason())
+                    .ok_or(PeaceError::InvalidCovertTreaty)?;
+                let factor = if war.side_of(offerer) == Some(WarSide::Attacker) {
+                    rule.cost_permille
+                } else {
+                    rule.defender_cost_permille
+                };
+                cost_milli = cost_milli * i64::from(factor) / 1000;
+            }
             cost_milli = cost_milli * self.admin_cost_factor(offerer) / 1000;
             demands.push(ProvinceCost {
                 province: id,
@@ -1161,6 +1209,11 @@ impl World {
             let claimed = self.diplomacy.has_claim(offerer, id) || province.cores.contains(offerer);
             let demand_percent = if separate || !claimed { 150 } else { 100 };
             let cb_percent = match war.casus_belli() {
+                CasusBelli::Covert(crate::espionage::CovertWarGoal::SpreadFaith)
+                    if war.side_of(offerer) == Some(WarSide::Defender) =>
+                {
+                    50
+                }
                 CasusBelli::Conquest { province }
                     if offerer == war.attacker() && province == id =>
                 {

@@ -116,7 +116,10 @@ pub enum QueryRequest {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct OwnedPeaceTerms {
+    #[serde(default)]
+    pub covert: Vec<crate::CovertTerm>,
     #[serde(default)]
     pub independence: bool,
     #[serde(default)]
@@ -133,6 +136,7 @@ impl OwnedPeaceTerms {
         PeaceTerms {
             offer: self.offer,
             independence: self.independence,
+            covert: &self.covert,
             take_mandate: self.take_mandate,
             provinces: &self.provinces,
             ducats_loans: self.ducats_loans,
@@ -602,6 +606,9 @@ impl View<'_> {
                 terms,
             } => {
                 let actor = self.actor()?;
+                if !terms.covert.is_empty() {
+                    self.controller()?;
+                }
                 if terms.take_mandate && (*war_id == 0 || !self.controls_celestial_diplomacy(actor))
                 {
                     return Err(QueryError::UnavailableTarget);

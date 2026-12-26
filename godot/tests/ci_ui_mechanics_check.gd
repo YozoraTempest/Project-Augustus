@@ -65,6 +65,7 @@ func _run() -> void:
 	await _check_scroll_cross_overhang(viewport)
 	await _check_staged_rows(viewport)
 	await _check_stock_list_hidden_bar(viewport)
+	_check_covert_treaties(viewport)
 	viewport.free()
 	await process_frame
 	if not failed:
@@ -389,3 +390,29 @@ func _check(ok: bool, message: String) -> void:
 	if not ok:
 		failed = true
 		printerr(message)
+
+
+func _check_covert_treaties(viewport: SubViewport) -> void:
+	var ui: Control = load("res://ui/runtime/ui_runtime.gd").new()
+	viewport.add_child(ui)
+	var binder: RefCounted = load("res://scenes/game/binders/covert_peace.gd").new()
+	var noop: Callable = func() -> void: pass
+	var adjust: Callable = func(_value: Variant) -> void: pass
+	binder.fallback(ui, noop, noop, adjust, adjust, noop)
+	var term: Dictionary = {"id": "po_enforce_rebel_demands", "faction": 17}
+	binder.rows.append({"term": term, "key": "rebel", "title": binder.title(term), "active": false,
+		"selectable": true, "cost_milli": 25000})
+	binder.quote = {"can_send": false, "cost_milli": 25000}
+	binder.render_fallback(ui.view, {"target_name": "ABC", "score_milli": 12000}, {"ducats_loans": 0}, noop)
+	var buttons: Array[Node] = ui.view.get_control("options").find_children("*", "Button", true, false)
+	var found := false
+	for node: Node in buttons:
+		var button: Button = node as Button
+		if not button.has_meta("covert_term"):
+			continue
+		found = true
+		_check(not button.disabled and "25.00" in button.text and "#17" in button.text, "Wrong rebel treaty row")
+		button.pressed.emit()
+		_check(binder.selected == [term], "Treaty button did not retain the uprising")
+	_check(found and ui.view.get_control("send").disabled, "Missing treaty controls or allowed an unaffordable offer")
+	ui.free()

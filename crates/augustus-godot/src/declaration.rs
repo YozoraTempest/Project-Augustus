@@ -7,6 +7,7 @@ use godot::prelude::*;
 pub(crate) fn parse_goal(kind: &str, province: i64) -> Option<CasusBelli> {
     use augustus_core::espionage::CovertWarGoal as Goal;
     match (kind, province) {
+        ("cb_spy_discovered", 0) => Some(CasusBelli::Covert(Goal::SpyDiscovered)),
         ("cb_trade_conflict", 0) => Some(CasusBelli::Covert(Goal::BlockadePorts)),
         ("cb_support_rebels", 1..) => Some(CasusBelli::Covert(Goal::EnforceRebelDemands {
             faction: u32::try_from(province).ok()?,

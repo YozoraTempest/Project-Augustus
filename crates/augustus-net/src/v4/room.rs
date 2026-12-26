@@ -182,7 +182,7 @@ impl AuthorityRoom {
                 | QueryRequest::MacroDiplomacy { .. }
         );
         let mandate = matches!(req, QueryRequest::MandateDeclaration { .. })
-            || matches!(req, QueryRequest::PeaceQuote { terms, .. } if terms.take_mandate);
+            || matches!(req, QueryRequest::PeaceQuote { terms, .. } if terms.take_mandate || !terms.covert.is_empty());
         let private = (req.is_administration() || matches!(req, QueryRequest::Commerce(_)))
             || mandate
             || matches!(req, QueryRequest::TributaryInbox)

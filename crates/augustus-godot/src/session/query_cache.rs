@@ -61,7 +61,7 @@ pub(super) struct QueryCache {
 
 fn is_mandate(req: &QueryRequest) -> bool {
     matches!(req, QueryRequest::MandateDeclaration { .. })
-        || matches!(req, QueryRequest::PeaceQuote { terms, .. } if terms.take_mandate)
+        || matches!(req, QueryRequest::PeaceQuote { terms, .. } if terms.take_mandate || !terms.covert.is_empty())
 }
 
 fn is_parliament(req: &QueryRequest) -> bool {

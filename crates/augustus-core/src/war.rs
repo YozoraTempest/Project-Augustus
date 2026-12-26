@@ -335,15 +335,24 @@ impl War {
 /// 双方共享的停战。`until` 当天已经可以再次宣战，停战在该日之前有效。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Truce {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) trade: Option<crate::TradeObligation>,
     countries: [String; 2],
     until: GameDate,
 }
 
 impl Truce {
     pub(crate) fn new(countries: [String; 2], until: GameDate) -> Self {
-        Self { countries, until }
+        Self {
+            countries,
+            until,
+            trade: None,
+        }
     }
 
+    pub fn trade_obligation(&self) -> Option<&crate::TradeObligation> {
+        self.trade.as_ref()
+    }
     pub fn countries(&self) -> &[String; 2] {
         &self.countries
     }

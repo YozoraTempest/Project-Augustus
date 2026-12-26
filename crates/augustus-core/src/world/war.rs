@@ -202,6 +202,25 @@ impl World {
             })
             .collect();
         for war in self.war_state.active.values_mut() {
+            if matches!(
+                war.casus_belli(),
+                CasusBelli::Covert(Goal::SpyDiscovered | Goal::SpreadFaith)
+            ) {
+                let balance = crate::peace::clamp_battle_milli(
+                    war.battles().iter().map(|b| b.attacker_milli()).sum(),
+                );
+                if balance == 0
+                    || balance.unsigned_abs()
+                        < u64::from(self.diplomacy_rules.covert.superiority_threshold_milli)
+                {
+                    continue;
+                }
+                let delta = balance.signum() * i64::from(self.diplomacy_rules.goal_tick_milli);
+                war.capital_score_milli = (war.capital_score_milli + delta).clamp(-cap, cap);
+                self.change_log.country(D::DIPLOMACY, war.attacker());
+                self.change_log.country(D::DIPLOMACY, war.defender());
+                continue;
+            }
             if let Some(&blocked) = blockades.get(&war.id()) {
                 let tick = i64::from(self.diplomacy_rules.goal_tick_milli);
                 war.capital_score_milli =
@@ -1178,7 +1197,11 @@ impl World {
             let [left, right] = truce.countries();
             let mut pair = [left.clone(), right.clone()];
             pair.sort();
-            if left == right
+            if truce.trade.as_ref().is_some_and(|t| {
+                !truce.countries().contains(&t.recipient)
+                    || (!t.steer && t.share_permille == 0)
+                    || t.share_permille > 1000
+            }) || left == right
                 || self.country(left).is_none()
                 || self.country(right).is_none()
                 || !truce_pairs.insert((pair[0].clone(), pair[1].clone()))
@@ -1211,7 +1234,15 @@ impl World {
         target: &str,
         date: GameDate,
     ) -> Vec<crate::espionage::CovertWarGoal> {
-        use crate::espionage::{CovertEffect, CovertWarGoal as Goal};
+        use crate::espionage::{CovertEffect, CovertWarGoal as Goal, NetworkKey};
+        if self.diplomacy.subject(actor).is_some() {
+            return Vec::new();
+        }
+        let discovered = self
+            .spy_network(&NetworkKey::new(target, actor))
+            .discovered_until
+            .is_some_and(|end| date < end)
+            .then_some(Goal::SpyDiscovered);
         self.espionage
             .operations
             .values()
@@ -1238,6 +1269,13 @@ impl World {
                     Some(Goal::EnforceRebelDemands { faction: *faction })
                 }
                 _ => None,
+            })
+            .chain(discovered)
+            .filter(|goal| {
+                self.diplomacy_rules
+                    .covert
+                    .goals
+                    .contains_key(goal.reason())
             })
             .collect()
     }

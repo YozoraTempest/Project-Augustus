@@ -1398,6 +1398,7 @@ impl AugustusSession {
                 | "add_trade_company_province"
                 | "remove_trade_company_province"
                 | "add_trade_company_area"
+                | "conclude_covert_peace"
                 | "buy_trade_company_investment"
                 | "set_trading_policy"
                 | "claim_defender_of_faith"
@@ -4089,6 +4090,7 @@ impl AugustusSession {
                     war_id,
                     target,
                     terms: OwnedPeaceTerms {
+                        covert: Vec::new(),
                         independence: false,
                         take_mandate: false,
                         offer,
@@ -4105,6 +4107,7 @@ impl AugustusSession {
             &proposer,
             &target,
             augustus_core::PeaceTerms {
+                covert: &[],
                 independence: false,
                 take_mandate: false,
                 offer,
@@ -4166,6 +4169,7 @@ impl AugustusSession {
                     war_id: 0,
                     target: tag,
                     terms: OwnedPeaceTerms {
+                        covert: Vec::new(),
                         independence: false,
                         take_mandate: false,
                         provinces,
@@ -4251,6 +4255,7 @@ impl AugustusSession {
                     war_id: 0,
                     target,
                     terms: OwnedPeaceTerms {
+                        covert: Vec::new(),
                         independence: false,
                         take_mandate: false,
                         offer: false,

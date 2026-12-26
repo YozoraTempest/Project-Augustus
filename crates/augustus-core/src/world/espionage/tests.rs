@@ -186,6 +186,17 @@ fn discovery_replays_after_spending_and_failed_detection_does_not_shift_loss() {
         serde_json::to_vec(&restored.capture_espionage()).unwrap(),
         serde_json::to_vec(&w.capture_espionage()).unwrap()
     );
+    let spy = crate::espionage::CovertWarGoal::SpyDiscovered;
+    assert!(
+        restored
+            .covert_war_goals("CCC", "AAA", day(3))
+            .contains(&spy)
+    );
+    assert!(
+        !restored
+            .covert_war_goals("CCC", "AAA", day(3).checked_add_months(12).unwrap())
+            .contains(&spy)
+    );
     let after = w.spy_network(&ac).balance_milli;
     assert!((51_500..=71_500).contains(&after));
     let until = GameDate::new(1501, 3, 1).unwrap();

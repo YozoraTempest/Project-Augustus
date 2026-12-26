@@ -188,6 +188,7 @@ impl SessionRead<'_> {
             "administration"
                 | "core_grades"
                 | "trade_companies"
+                | "covert_peace"
                 | "traditions"
                 | "company_investments"
                 | "trading_policies"
@@ -418,6 +419,14 @@ impl SessionRead<'_> {
             .strip_prefix("war:")
             .filter(|tag| !tag.trim().is_empty())
         {
+            if world
+                .war_between(country, enemy)
+                .is_some_and(|war| matches!(war.casus_belli(), crate::CasusBelli::Covert(_)))
+            {
+                let options =
+                    self.legal("covert_peace", json!({"target":enemy}).as_object().unwrap())?;
+                actions.extend(options["actions"].as_array().into_iter().flatten().cloned());
+            }
             let declare = world
                 .declaration_error(country, enemy, date)
                 .map(|()| Value::Null)

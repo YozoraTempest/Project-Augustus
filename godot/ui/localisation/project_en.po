@@ -614,3 +614,48 @@ msgstr "Add eligible provinces in this area to the trade company"
 
 msgid "AUG_ADMIN_REMOVE_TRADE_COMPANY_AREA"
 msgstr "Remove this area from the trade company"
+
+msgid "AUG_PO_ENFORCE_REBEL_DEMANDS"
+msgstr "Enforce rebel demands"
+
+msgid "AUG_PO_SUBJUGATE_TRIBUTARY_STATE"
+msgstr "Force tributary status"
+
+msgid "AUG_PO_ESTABLISH_EYALET"
+msgstr "Establish an eyalet (vassal)"
+
+msgid "AUG_PO_CHANGE_RELIGION"
+msgstr "Force conversion"
+
+msgid "AUG_PO_CHANGE_CULTURE"
+msgstr "Enforce primary culture"
+
+msgid "AUG_PO_CHANGE_CULTURE_SAME_CULTURE_GROUP"
+msgstr "Enforce related culture"
+
+msgid "AUG_PO_TRADE_POWER"
+msgstr "Transfer trade power"
+
+msgid "AUG_PO_STEER_TRADE"
+msgstr "Steer trade"
+
+msgid "AUG_PO_CONCEDE_DEFEAT"
+msgstr "Concede defeat"
+
+msgid "AUG_PO_REVOKE_CORES"
+msgstr "Revoke core"
+
+msgid "AUG_PO_RELEASE_VASSALS"
+msgstr "Release vassal"
+
+msgid "AUG_TREATY_SEND"
+msgstr "Send treaty"
+
+msgid "AUG_TREATY_DEMAND"
+msgstr "Demand tribute"
+
+msgid "AUG_TREATY_OFFER"
+msgstr "Offer tribute"
+
+msgid "AUG_TREATY_CLEAR"
+msgstr "Clear terms"

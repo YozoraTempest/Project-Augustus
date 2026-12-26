@@ -162,6 +162,12 @@ impl<'de> Visitor<'de> for Check<'_> {
                 "data" => "data".to_owned(),
                 _ => format!("{parent}.{key}"),
             };
+            if self.version < ESPIONAGE_SCHEMA_VERSION
+                && parent == "game.wars.truces"
+                && field == "trade"
+            {
+                return Err(de::Error::custom(format!("unexpected field {path}")));
+            }
             if matches!(
                 parent,
                 "" | "game"

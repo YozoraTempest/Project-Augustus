@@ -767,6 +767,30 @@ impl World {
                 *power.entry(tie.overlord.as_str()).or_default() += moved;
             }
         }
+        // Move each payer's own contribution once. Received shares are not re-exported.
+        let mut incoming = BTreeMap::<&str, i128>::new();
+        for truce in self
+            .war_state
+            .truces
+            .iter()
+            .filter(|t| t.trade.is_some() && t.active_on(self.government_eval_date()))
+        {
+            let treaty = truce.trade.as_ref().unwrap();
+            let [left, right] = truce.countries();
+            let payer = if left == &treaty.recipient {
+                right
+            } else {
+                left
+            };
+            if let Some(own) = power.get_mut(payer.as_str()) {
+                let moved = *own * i128::from(treaty.share_permille) / 1000;
+                *own -= moved;
+                *incoming.entry(treaty.recipient.as_str()).or_default() += moved;
+            }
+        }
+        for (actor, value) in incoming {
+            *power.entry(actor).or_default() += value;
+        }
         power.retain(|_, value| *value > 0);
     }
 
@@ -819,6 +843,20 @@ impl World {
         .max(0)
     }
 
+    pub(crate) fn steering_beneficiary<'a>(&'a self, tag: &'a str) -> &'a str {
+        self.war_state
+            .truces
+            .iter()
+            .find_map(|truce| {
+                let obligation = truce.trade.as_ref()?;
+                (obligation.steer
+                    && obligation.recipient != tag
+                    && truce.countries().iter().any(|t| t == tag)
+                    && truce.active_on(self.government_eval_date()))
+                .then_some(obligation.recipient.as_str())
+            })
+            .unwrap_or(tag)
+    }
     fn trade_weights<'a>(
         &'a self,
         id: &str,
@@ -832,6 +870,7 @@ impl World {
         let mut transfer = 0;
         let mut steering = BTreeMap::<&str, i128>::new();
         for (&tag, &power) in power {
+            let tag = self.steering_beneficiary(tag);
             if self.main_trade_node(tag) == Some(id) {
                 collection.push((Some(tag), power));
                 continue;

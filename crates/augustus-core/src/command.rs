@@ -516,6 +516,10 @@ pub enum Command {
         country: String,
         target: String,
     },
+    ConcludeCovertPeace {
+        proposer: String,
+        expected: Box<crate::CovertPeaceOrder>,
+    },
     DemandMandate {
         war_id: u32,
         proposer: String,
@@ -822,7 +826,8 @@ impl Command {
             | Self::DeclareWarWithOptions { attacker, .. }
             | Self::DeclareWarQuoted { attacker, .. } => attacker,
             Self::CallToArms { caller, .. } => caller,
-            Self::DemandMandate { proposer, .. }
+            Self::ConcludeCovertPeace { proposer, .. }
+            | Self::DemandMandate { proposer, .. }
             | Self::DemandIndependence { proposer, .. }
             | Self::NegotiatePeace { proposer, .. }
             | Self::MakePeaceTreaty { proposer, .. }
@@ -1985,6 +1990,10 @@ impl World {
                 self.leave_coalition(country, target, date, sink)?;
                 Ok(CommandOutcome::Applied)
             }
+            Command::ConcludeCovertPeace { proposer, expected } => {
+                self.sign_covert_peace(&proposer, &expected, date, humans, sink)?;
+                Ok(CommandOutcome::Applied)
+            }
             Command::DemandMandate {
                 war_id,
                 proposer,
@@ -1995,6 +2004,7 @@ impl World {
                     &proposer,
                     &target,
                     crate::PeaceTerms {
+                        covert: &[],
                         take_mandate: true,
                         ..Default::default()
                     },
@@ -2009,6 +2019,7 @@ impl World {
                     &proposer,
                     &target,
                     crate::PeaceTerms {
+                        covert: &[],
                         independence: true,
                         ..Default::default()
                     },
@@ -2032,6 +2043,7 @@ impl World {
                     &proposer,
                     &target,
                     crate::PeaceTerms {
+                        covert: &[],
                         independence: false,
                         take_mandate: false,
                         offer,
@@ -2058,6 +2070,7 @@ impl World {
                     &proposer,
                     &target,
                     crate::PeaceTerms {
+                        covert: &[],
                         independence: false,
                         take_mandate: false,
                         offer: false,

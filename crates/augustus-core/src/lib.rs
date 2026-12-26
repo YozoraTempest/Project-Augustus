@@ -141,9 +141,9 @@ pub use movement::{ArmyMovement, LandConnection, MovementError, MovementLeg};
 pub use organization::{ArmyDisbandQuote, ArmyOrganizationError};
 pub use parliament::*;
 pub use peace::{
-    PeaceError, PeaceNegotiationSheet, PeaceQuote, PeaceSheet, PeaceTerms, ProvinceCost,
-    ProvinceCostBreakdown, TreatyError, WarScoreView, format_warscore_milli, province_cost,
-    province_cost_milli,
+    CovertPeaceOrder, CovertTerm, CovertTreatyRules, PeaceError, PeaceNegotiationSheet, PeaceQuote,
+    PeaceSheet, PeaceTerms, ProvinceCost, ProvinceCostBreakdown, TradeObligation, TreatyError,
+    WarGoalTerms, WarScoreView, format_warscore_milli, province_cost, province_cost_milli,
 };
 pub use policy::*;
 pub use politics::{

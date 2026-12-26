@@ -125,6 +125,7 @@ func _ready() -> void:
 	disband_dialog.army_disband_requested.connect(_disband_army)
 	peace_dialog.confirmed_peace.connect(_make_peace)
 	peace_dialog.confirmed_mandate.connect(_demand_mandate)
+	peace_dialog.confirmed_covert.connect(_conclude_covert_peace)
 	_war_overview.opened.connect(_on_war_overview_opened)
 	_war_overview.peace_requested.connect(_open_peace_dialog)
 	save_dialog.file_selected.connect(_save_or_load_game)
@@ -1036,6 +1037,18 @@ func _open_peace_dialog(tag: String, war_id := 0) -> void:
 		return
 	_war_overview.close()
 	_close_country_and_selection()
+
+
+func _conclude_covert_peace(war_id: int, order: Dictionary) -> void:
+	var epoch: int = backend.get_ui_read_version().epoch
+	var key: Array = [epoch, war_id]
+	if _peace_pending.has(key) or int(order.get("epoch", -1)) != epoch:
+		return
+	_peace_pending[key] = true
+	var result: Dictionary = await GameSession.dispatch_command("conclude_covert_peace", order)
+	_peace_pending.erase(key)
+	if epoch == int(backend.get_ui_read_version().epoch) and not bool(result.ok):
+		_show_notice("PEACETITLE", str(result.message))
 
 
 func _demand_mandate(war_id: int, order: Dictionary) -> void:

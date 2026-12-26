@@ -548,7 +548,8 @@ impl SessionRead<'_> {
         };
         let eval = crate::script::Evaluator::new(world, date, Some(self.player.as_slice()));
         match kind {
-            "traditions"
+            "covert_peace"
+            | "traditions"
             | "company_investments"
             | "trading_policies"
             | "trade_propagation"

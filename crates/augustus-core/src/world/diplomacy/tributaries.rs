@@ -203,6 +203,9 @@ impl World {
 
     fn establish_tributary(&mut self, actor: &str, target: &str, action: A) {
         let (owner, subject) = parties(actor, target, action);
+        self.establish_tributary_pair(owner, subject);
+    }
+    pub(in crate::world) fn establish_tributary_pair(&mut self, owner: &str, subject: &str) {
         self.diplomacy
             .tributary_overlords
             .insert(subject.into(), owner.into());

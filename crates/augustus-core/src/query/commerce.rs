@@ -7,6 +7,19 @@ use serde_json::{Value, json};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CommerceQuery {
+    CovertPeace {
+        target: String,
+        #[serde(default)]
+        war_id: u32,
+        #[serde(default)]
+        offer: bool,
+        #[serde(default)]
+        selected: Vec<crate::CovertTerm>,
+        #[serde(default)]
+        provinces: Vec<u32>,
+        #[serde(default)]
+        ducats_loans: u32,
+    },
     #[serde(rename = "company_investments")]
     InvestmentPage {
         area: Option<String>,
@@ -92,6 +105,100 @@ impl View<'_> {
         let mut actions = Vec::new();
         let date = self.date;
         let summary = match q {
+            CovertPeace {
+                target,
+                war_id,
+                offer,
+                selected,
+                provinces,
+                ducats_loans,
+            } => {
+                let id = self.resolve_war(*war_id, actor, target)?;
+                let war = w
+                    .war(id)
+                    .filter(|war| war.binds(actor, target))
+                    .ok_or(err.clone())?;
+                let crate::CasusBelli::Covert(goal) = war.casus_belli() else {
+                    return Err(err);
+                };
+                let mut options = w
+                    .covert_peace_options(id, actor, target, *offer)
+                    .map_err(QueryError::Treaty)?;
+                options.retain(|term| match term {
+                    crate::CovertTerm::RevokeCore { province } => self.explored(*province),
+                    crate::CovertTerm::ReleaseVassal { subject } => self.known(subject),
+                    _ => true,
+                });
+                if selected.iter().any(|term| !options.contains(term)) {
+                    return Err(err);
+                }
+                let terms = OwnedPeaceTerms {
+                    offer: *offer,
+                    covert: selected.clone(),
+                    provinces: provinces.clone(),
+                    ducats_loans: *ducats_loans,
+                    ..Default::default()
+                };
+                let dispatch = w.check_peace_dispatch_in_war(id, actor, target, date).err();
+                let mut quote = json!({"ok":false,"can_send":false});
+                for choice in &options {
+                    let mut candidate = terms.clone();
+                    let active = selected.contains(choice);
+                    if !active {
+                        candidate.covert.push(choice.clone());
+                    }
+                    let mut row = json!({"kind":"conclude_covert_peace","id":choice.id(),"term":choice,"active":active,"available":false});
+                    match w.covert_peace_order(id, actor, target, candidate, date) {
+                        Ok((q, expected)) => {
+                            row["cost_milli"] =
+                                json!(q.covert.iter().find(|(t, _)| t == choice).map(|r| r.1));
+                            row["available"] = json!(q.accepted && dispatch.is_none());
+                            row["selectable"] = json!(true);
+                            row["reason"] = json!(
+                                dispatch
+                                    .as_ref()
+                                    .map_or(q.reason.clone(), ToString::to_string)
+                            );
+                            row["expected"] = json!(expected);
+                        }
+                        Err(e) => row["reason"] = json!(e.to_string()),
+                    }
+                    actions.push(row);
+                }
+                match w.covert_peace_order(id, actor, target, terms, date) {
+                    Ok((q, expected)) => {
+                        let can_send = q.accepted && dispatch.is_none();
+                        quote = json!({"ok":true,"score_milli":q.score_milli,"cost_milli":q.cost_milli,"prestige_milli":q.prestige_milli,"ducats":q.ducats,"until":q.truce_until,"accepted":q.accepted,"reason":q.reason,"can_send":can_send,
+                            "send_error":dispatch.as_ref().map(ToString::to_string).unwrap_or_default()});
+                        if !selected.is_empty() {
+                            actions.push(json!({"kind":"conclude_covert_peace","id":"submit","available":can_send,"reason":dispatch.as_ref().map_or(q.reason,ToString::to_string),"expected":expected}));
+                        }
+                    }
+                    Err(e) => {
+                        quote["reason"] = json!(e.to_string());
+                    }
+                }
+                let attacking = war.side_of(if *offer { target } else { actor })
+                    == Some(crate::WarSide::Attacker);
+                let rules = w
+                    .diplomacy_rules()
+                    .covert
+                    .goals
+                    .get(goal.reason())
+                    .ok_or(err)?;
+                let (available, factor) = if attacking {
+                    (&rules.options, rules.cost_permille)
+                } else {
+                    (&rules.defender_options, rules.defender_cost_permille)
+                };
+                let allows = |key: &str| {
+                    available.contains(key) && (!attacking || !rules.disabled.contains(key))
+                };
+                json!({"war_id":id,"target":target,"cb":goal.reason(),"goal":rules.name,"quote":quote,
+                    "loan_cost_milli":crate::peace::DUCATS_LOAN_COST_MILLI * i64::from(factor)/1000,
+                    "land":allows("po_demand_provinces")&&(!attacking||rules.required_for_land.iter().all(|id|selected.iter().any(|t|t.id()==id))),
+                    "gold":allows("po_gold")})
+            }
             TraditionView => {
                 let t = w.traditions(actor).ok_or(err)?;
                 json!({"army_micro":t.army.balance_micro,"navy_micro":t.navy.balance_micro,"army_month":t.army.last_month,"navy_month":t.navy.last_month})
@@ -382,6 +489,19 @@ impl World {
     ) -> bool {
         use crate::Command::*;
         let q = match command {
+            ConcludeCovertPeace { proposer, expected } => {
+                if actor != proposer || actor != expected.proposer {
+                    return false;
+                }
+                CommerceQuery::CovertPeace {
+                    target: expected.target.clone(),
+                    war_id: expected.war_id,
+                    offer: expected.terms.offer,
+                    selected: expected.terms.covert.clone(),
+                    provinces: expected.terms.provinces.clone(),
+                    ducats_loans: expected.terms.ducats_loans,
+                }
+            }
             BuyTradeCompanyInvestment { expected, .. } => CommerceQuery::InvestmentPage {
                 area: Some(expected.row.area.clone()),
                 province_id: None,

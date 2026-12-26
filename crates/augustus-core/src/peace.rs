@@ -226,6 +226,7 @@ impl ProvinceCost {
 /// Treaty selections. `offer` makes the proposer, rather than their opponent, give tribute.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PeaceTerms<'a> {
+    pub covert: &'a [CovertTerm],
     pub independence: bool,
     pub take_mandate: bool,
     pub offer: bool,
@@ -238,6 +239,8 @@ pub struct PeaceTerms<'a> {
 /// 条款是否合法、能否接受，以及接受后的停战到期日。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PeaceQuote {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub covert: Vec<(CovertTerm, i64)>,
     /// 成交时受领国获得的威望，按千分点计，尚未按国家上限裁剪。
     pub prestige_milli: i32,
     pub offer: bool,
@@ -316,6 +319,16 @@ impl TreatyError {
 
 #[derive(Debug, Clone, thiserror::Error, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PeaceError {
+    #[error("This war goal does not allow the requested treaty")]
+    InvalidCovertTreaty,
+    #[error("The selected treaty no longer matches its quote")]
+    StaleTreaty,
+    #[error("The sponsored uprising is no longer active")]
+    InvalidUprising,
+    #[error("Country cannot be made a subject under these terms")]
+    InvalidSubjugation,
+    #[error("Country cannot be converted under these terms")]
+    InvalidConversion,
     #[error("only the colonial war leader may demand independence")]
     InvalidIndependence,
     #[error("the attacking leader cannot claim the current mandate under these terms")]
@@ -343,6 +356,11 @@ pub enum PeaceError {
 impl PeaceError {
     pub fn error_code(&self) -> &'static str {
         match self {
+            Self::InvalidCovertTreaty => "peace.invalid_covert_treaty",
+            Self::StaleTreaty => "peace.stale_treaty",
+            Self::InvalidUprising => "peace.invalid_uprising",
+            Self::InvalidSubjugation => "peace.invalid_subjugation",
+            Self::InvalidConversion => "peace.invalid_conversion",
             Self::InvalidMandate => "peace.invalid_mandate",
             Self::InvalidIndependence => "peace.invalid_independence",
             Self::UnknownCountry => "peace.unknown_country",
@@ -357,3 +375,6 @@ impl PeaceError {
         }
     }
 }
+
+mod covert;
+pub use covert::*;

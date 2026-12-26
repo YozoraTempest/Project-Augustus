@@ -18,7 +18,7 @@ impl World {
             .unwrap_or_default()
     }
 
-    fn invalidate_covert_quotes(&mut self, actor: &str) {
+    pub(in crate::world) fn invalidate_covert_quotes(&mut self, actor: &str) {
         let value = self.espionage.revisions.entry(actor.into()).or_default();
         *value = value.wrapping_add(1);
         self.change_log.country(
@@ -207,6 +207,13 @@ impl World {
             let slot = self.spy_slot(&key.actor, &key.host, SpyMission::BuildSpyNetwork);
             let active = slot.map(|_| self.spy_rate_breakdown(&key));
             if self.espionage.settle(&key, date, active) {
+                let until = date.checked_add_months(self.diplomacy_rules.covert.spy_months);
+                self.espionage
+                    .networks
+                    .get_mut(&key)
+                    .unwrap()
+                    .discovered_until = until;
+                self.invalidate_covert_quotes(&key.host);
                 let arrival = self
                     .diplomat_return_date(&key.actor, &key.host, date)
                     .unwrap_or(date);
@@ -276,6 +283,14 @@ impl World {
                 || self.founded(&key.actor) != row.actor_founded
                 || self.founded(&key.host) != row.host_founded
                 || !row.network.valid(date)
+                || row.network.discovered_until.is_some_and(|until| {
+                    row.network.last_settled.is_none_or(|last| {
+                        until <= last
+                            || last
+                                .checked_add_months(self.diplomacy_rules.covert.spy_months)
+                                .is_none_or(|max| until > max)
+                    })
+                })
                 || networks.insert(key, row.network).is_some()
             {
                 return Err(SpyError::InvalidState);

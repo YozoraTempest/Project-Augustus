@@ -32,6 +32,8 @@ pub struct SpyNetwork {
     pub last_settled: Option<GameDate>,
     /// First day on which building can resume. Spending remains available.
     pub blocked_until: Option<GameDate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discovered_until: Option<GameDate>,
 }
 
 impl SpyNetwork {
@@ -201,6 +203,9 @@ impl EspionageState {
             return false;
         }
         network.last_settled = Some(date);
+        if network.discovered_until.is_some_and(|end| date >= end) {
+            network.discovered_until = None;
+        }
         if !network.blocked(date) {
             network.blocked_until = None;
         }
@@ -209,6 +214,7 @@ impl EspionageState {
             if network.balance_milli == 0
                 && network.remainder_micro == 0
                 && network.blocked_until.is_none()
+                && network.discovered_until.is_none()
             {
                 self.networks.remove(key);
             }
@@ -512,6 +518,7 @@ pub type CovertIdeas = BTreeMap<String, BTreeMap<String, CovertPrivileges>>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CovertWarGoal {
+    SpyDiscovered,
     BlockadePorts,
     EnforceRebelDemands { faction: u32 },
     EstablishEyalet,
@@ -519,8 +526,35 @@ pub enum CovertWarGoal {
     SpreadFaith,
 }
 impl CovertWarGoal {
+    pub const ALL: [Self; 6] = [
+        Self::SpyDiscovered,
+        Self::BlockadePorts,
+        Self::EnforceRebelDemands { faction: 0 },
+        Self::ForceTributary,
+        Self::EstablishEyalet,
+        Self::SpreadFaith,
+    ];
+    pub fn war_goal(self) -> &'static str {
+        match self {
+            Self::SpyDiscovered => "superiority_spy",
+            Self::BlockadePorts => "blockade_ports",
+            Self::EnforceRebelDemands { .. } => "take_capital_support_rebels",
+            Self::ForceTributary => "take_capital_force_tributary",
+            Self::EstablishEyalet => "take_capital_eyalet_war",
+            Self::SpreadFaith => "superiority_spread_the_true_faith",
+        }
+    }
+    pub fn objective(self) -> &'static str {
+        match self {
+            Self::SpyDiscovered | Self::SpreadFaith => "superiority",
+            Self::BlockadePorts => "blockade_ports",
+            _ => "take_capital",
+        }
+    }
+
     pub fn reason(self) -> &'static str {
         match self {
+            Self::SpyDiscovered => "cb_spy_discovered",
             Self::BlockadePorts => "cb_trade_conflict",
             Self::EnforceRebelDemands { .. } => "cb_support_rebels",
             Self::EstablishEyalet => "cb_ottoman_subjugation_war",
@@ -530,6 +564,7 @@ impl CovertWarGoal {
     }
     pub fn attacker_terms(self) -> &'static [&'static str] {
         match self {
+            Self::SpyDiscovered => &["po_revoke_cores", "po_gold", "po_concede_defeat"],
             Self::BlockadePorts => &[
                 "po_gold",
                 "po_concede_defeat",

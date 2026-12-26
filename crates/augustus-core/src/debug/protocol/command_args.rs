@@ -104,6 +104,10 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
     let province = || id("province_id");
     let army = || id("army_id");
     Ok(match kind {
+        "conclude_covert_peace" => Command::ConcludeCovertPeace {
+            proposer: country,
+            expected: args.quoted_expected(&["expected"])?,
+        },
         "buy_trade_company_investment" => Command::BuyTradeCompanyInvestment {
             country,
             expected: args.quoted_expected(&["expected"])?,
