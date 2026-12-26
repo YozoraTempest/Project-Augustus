@@ -3825,3 +3825,111 @@ impl World {
         Ok(true)
     }
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExpandAdministrationQuote {
+    pub country: String,
+    pub date: GameDate,
+    pub expansions: u32,
+    pub balance_milli: i64,
+    pub cost_milli: i64,
+    pub affordable: bool,
+    pub capacity_gain: Money,
+}
+
+impl World {
+    pub fn capture_administration_expansions(&self) -> BTreeMap<String, u32> {
+        (*self.administration_expansions).clone()
+    }
+
+    pub fn restore_administration_expansions(
+        &mut self,
+        counts: BTreeMap<String, u32>,
+    ) -> Result<(), GovernmentError> {
+        for (tag, count) in &counts {
+            if self.country(tag).is_none() || *count == 0 {
+                return Err(GovernmentReformBlock::InvariantViolation.into());
+            }
+        }
+        self.administration_expansions = counts.into();
+        Ok(())
+    }
+
+    pub fn quote_expand_administration(
+        &self,
+        tag: &str,
+        date: GameDate,
+    ) -> Result<ExpandAdministrationQuote, GovernmentError> {
+        use GovernmentReformBlock as Block;
+        let country = self.country(tag).ok_or(Block::UnknownCountry)?;
+        let government = country.government.as_ref().ok_or(Block::NoGovernment)?;
+        if !self.has_government_content() {
+            return Err(Block::NoGovernment.into());
+        }
+        if self
+            .government_rules()
+            .government(&government.kind)
+            .is_none()
+        {
+            return Err(Block::UnknownGovernment.into());
+        }
+        if self.owned_land_provinces(tag).next().is_none() {
+            return Err(Block::NoLand.into());
+        }
+        let rules = &self.administration_rules;
+        let base = rules.expand_cost.ok_or(Block::NotApplicable)?;
+        if base < Money::ZERO || rules.expand_capacity <= Money::ZERO {
+            return Err(Block::InvalidCost.into());
+        }
+        let expansions = self
+            .administration_expansions
+            .get(tag)
+            .copied()
+            .unwrap_or_default();
+        let rate = rules
+            .expand_cost_permille
+            .checked_mul(i64::from(expansions))
+            .and_then(|n| {
+                n.checked_add(self.country_rate(tag, ModifierKey::ExpandAdministrationCost))
+            })
+            .and_then(|n| n.checked_add(1000))
+            .ok_or(Block::Overflow)?;
+        // 基价以点计，千分率直接换出千分点，最后一次舍入。
+        let cost_milli = base
+            .checked_mul(Money::from(rate.max(0)))
+            .and_then(|n| i64::try_from(n.round()).ok())
+            .ok_or(Block::Overflow)?;
+        let capacity_gain = self.expansion_gain(tag).ok_or(Block::RecursionCycle)?;
+        Ok(ExpandAdministrationQuote {
+            country: tag.into(),
+            date,
+            expansions,
+            balance_milli: country.reform_progress_milli,
+            cost_milli,
+            affordable: country.reform_progress_milli >= cost_milli,
+            capacity_gain,
+        })
+    }
+
+    pub(crate) fn expand_administration(
+        &mut self,
+        tag: &str,
+        expected: ExpandAdministrationQuote,
+        date: GameDate,
+    ) -> Result<(), GovernmentError> {
+        if self.quote_expand_administration(tag, date)? != expected {
+            return Err(GovernmentReformBlock::QuoteChanged.into());
+        }
+        let next = expected
+            .expansions
+            .checked_add(1)
+            .ok_or(GovernmentReformBlock::Overflow)?;
+        self.deduct_reform_progress(tag, expected.cost_milli)?;
+        self.administration_expansions.insert(tag.to_owned(), next);
+        self.change_log.country(
+            D::GOVERNMENT | D::MODIFIERS | D::GOVERNMENT_MECHANICS | D::DIPLOMACY | D::TREASURY,
+            tag,
+        );
+        Ok(())
+    }
+}

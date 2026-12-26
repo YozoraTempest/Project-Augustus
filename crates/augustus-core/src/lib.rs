@@ -168,6 +168,10 @@ pub use world::prosperity::administration::maintenance::{
     AreaMaintenance, ProvinceMaintenance, StateMaintenanceBreakdown, StateMaintenanceRules,
 };
 pub use world::{
+    AdministrationAssessment, AdministrationRules, ExpandAdministrationQuote,
+    GoverningBuildingRule, ProvinceGoverningCost,
+};
+pub use world::{
     ArmyChoice, GovernmentAiCandidateTrace, GovernmentAiTrace, NodeSiegeModifiers, PeaceAiAction,
     PeaceAiDecision, PeaceAiTrace, PeaceChoice, RecruitChoice, SiegeContext, SupplyForecast,
     TECHNOLOGY_BRANCHES, TechnologyError, TechnologyLevel, TechnologyQuote, TechnologyRules,

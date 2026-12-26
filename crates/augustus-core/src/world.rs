@@ -88,14 +88,14 @@ pub use faith::{
     FaithMonthlySource, FaithResourceState, FervorFocusQuote, FervorFocusStop,
 };
 pub use government::{
-    GovernmentDiagnostic, GovernmentError, GovernmentHistory, GovernmentHistoryOp,
-    GovernmentInvariantViolation, GovernmentModifierLine, GovernmentNextTierQuote,
-    GovernmentProgressBreakdown, GovernmentProgressError, GovernmentProgressPolicy,
-    GovernmentProgressRules, GovernmentProgressSource, GovernmentPublic, GovernmentReformAction,
-    GovernmentReformBlock, GovernmentReformQuote, GovernmentReplay, GovernmentReplayIssue,
-    GovernmentReplayIssueKind, GovernmentSourceSummary, REFORM_PROGRESS_MILLI_PER_POINT,
-    REFORM_PROGRESS_REMAINDER_DENOMINATOR, default_base_rank, default_government_history,
-    effective_rank_for, replay_government_history,
+    ExpandAdministrationQuote, GovernmentDiagnostic, GovernmentError, GovernmentHistory,
+    GovernmentHistoryOp, GovernmentInvariantViolation, GovernmentModifierLine,
+    GovernmentNextTierQuote, GovernmentProgressBreakdown, GovernmentProgressError,
+    GovernmentProgressPolicy, GovernmentProgressRules, GovernmentProgressSource, GovernmentPublic,
+    GovernmentReformAction, GovernmentReformBlock, GovernmentReformQuote, GovernmentReplay,
+    GovernmentReplayIssue, GovernmentReplayIssueKind, GovernmentSourceSummary,
+    REFORM_PROGRESS_MILLI_PER_POINT, REFORM_PROGRESS_REMAINDER_DENOMINATOR, default_base_rank,
+    default_government_history, effective_rank_for, replay_government_history,
 };
 pub(crate) use mechanics::PlannedPowerWrite;
 pub use mechanics::{
@@ -112,6 +112,9 @@ pub use policies::{
     POLICY_KINDS, PolicyBudget, PolicyBudgetItem, PolicyCapacity, PolicyChangeReason,
     PolicyExpectation, PolicyFreeBaseSource, PolicyKindBudget, PolicyKindCapacity,
     PolicyModifierEvidence, PolicyPlannedStop, PolicyQuote, PolicySettlement,
+};
+pub use prosperity::administration::capacity::{
+    AdministrationAssessment, AdministrationRules, GoverningBuildingRule, ProvinceGoverningCost,
 };
 pub use siege::{NodeSiegeModifiers, SiegeContext};
 pub use supply::SupplyForecast;
@@ -227,6 +230,8 @@ pub struct World {
     culture_conversions: Shared<BTreeSet<u32>>,
     conversions: Shared<BTreeSet<u32>>,
     economy_rules: Shared<EconomyRules>,
+    administration_rules: Shared<AdministrationRules>,
+    administration_expansions: Shared<BTreeMap<String, u32>>,
     state_maintenance:
         Option<std::sync::Arc<prosperity::administration::maintenance::MaintenanceMap>>,
     trade_graph: Shared<crate::TradeGraph>,
@@ -531,6 +536,8 @@ impl World {
             culture_groups: Shared::default(),
             culture_conversions: culture_conversions.into(),
             economy_rules: Default::default(),
+            administration_rules: Default::default(),
+            administration_expansions: Default::default(),
             state_maintenance: None,
             trade_graph: Default::default(),
             node_siege: Default::default(),
@@ -1040,6 +1047,7 @@ impl World {
             }
         }
         self.collect_tradition_modifiers(tag, key, modifiers);
+        self.collect_capacity_penalty(tag, key, modifiers);
         self.collect_imperial_modifiers(tag, key, modifiers);
         self.collect_papal_modifiers(tag, key, modifiers);
         self.collect_estate_modifiers(tag, key, modifiers);

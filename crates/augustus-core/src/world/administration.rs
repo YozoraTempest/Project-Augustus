@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+#[path = "administration/capacity.rs"]
+pub(crate) mod capacity;
 #[path = "administration/maintenance.rs"]
 pub(crate) mod maintenance;
+
 use crate::politics::{CoreGrade, CoreTransition};
 use crate::{DirtyDomains as D, GameDate, Money, PoliticsError, ProvinceKind, World};
 use serde::{Deserialize, Serialize};
@@ -138,9 +141,7 @@ impl World {
     }
 
     pub(in crate::world) fn has_administrative_areas(&self) -> bool {
-        self.script_regions.iter().any(|(name, (kind, members))| {
-            *kind == crate::script::GeoKind::Area && !name.is_empty() && !members.is_empty()
-        })
+        self.active_land().any(|id| self.area_of(id).is_some())
     }
 
     pub fn owned_state_provinces<'a>(&'a self, tag: &'a str) -> impl Iterator<Item = u32> + 'a {
