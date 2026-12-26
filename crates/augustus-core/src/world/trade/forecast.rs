@@ -1,11 +1,64 @@
 // SPDX-License-Identifier: GPL-3.0-only
 use super::{
-    TradeShares, TradeTransfers, TradeWeights, World,
+    TradeLedger, TradeShares, TradeTransfers, TradeWeights, World,
     ledger::{Batch, Flow, Price},
     money, units,
 };
 use crate::{MerchantAssignment, ModifierBreakdown, ModifierKey, Money};
 use std::collections::BTreeMap;
+
+/// 同一节点的净变化。local 为月价值千分单位，power 为节点倍率与殖民转移后、
+/// 商人加成前的双倍内部权重。派驻表缺项表示沿用，显式 None 表示撤回。
+#[derive(Default)]
+pub(in crate::world) struct NodeChange<'a> {
+    pub local: i128,
+    pub power: BTreeMap<&'a str, i128>,
+    pub assignments: BTreeMap<&'a str, Option<&'a MerchantAssignment>>,
+}
+
+impl TradeLedger {
+    /// 所有直接变化点及新旧收集点的上游都要结算。下游只需覆盖能到达收集点的路径。
+    #[allow(
+        dead_code,
+        reason = "entry point for trade company and investment quotes"
+    )]
+    pub(in crate::world) fn quote_income(
+        &mut self,
+        world: &World,
+        tag: &str,
+        changes: &BTreeMap<&str, NodeChange<'_>>,
+    ) -> Money {
+        let nodes = world.trade_income_nodes(tag, changes.keys().copied());
+        let forecast = self.forecast(world, tag, &nodes);
+        let graph = world.trade_graph();
+        // 队列从各点的本地差额开始，同一拓扑序号再累加所有上游的流出变化。
+        let pending = changes
+            .iter()
+            .map(|(&id, change)| (graph.position[id], change.local))
+            .collect();
+        forecast.replace_income(pending, |i| {
+            let id = graph.order[i].as_str();
+            let change = changes.get(id)?;
+            let node = forecast.nodes[i]?;
+            let weights = forecast.candidate_weights(
+                id,
+                node,
+                change.power.iter().map(|(&tag, &delta)| (tag, delta)),
+                |tag| change.assignments.get(tag).copied(),
+                change
+                    .assignments
+                    .iter()
+                    .filter_map(|(&tag, order)| order.is_some().then_some(tag)),
+            );
+            let assignment = change
+                .assignments
+                .get(tag)
+                .copied()
+                .unwrap_or(node.assignment);
+            Some((weights, assignment))
+        })
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Baseline<'a> {
@@ -110,31 +163,54 @@ impl<'a> TradeForecast<'a> {
         let Some(node) = self.nodes[i] else {
             return self.income();
         };
+        let weights = self.candidate_weights(
+            id,
+            node,
+            std::iter::empty(),
+            |tag| (tag == self.tag).then_some(assignment),
+            assignment.map(|_| self.tag).into_iter(),
+        );
+        self.replace_one(i, weights, assignment)
+    }
+
+    fn candidate_weights<'b>(
+        &'b self,
+        id: &str,
+        node: Baseline<'_>,
+        delta: impl Iterator<Item = (&'b str, i128)>,
+        proposed: impl Fn(&str) -> Option<Option<&'b MerchantAssignment>>,
+        assigned: impl Iterator<Item = &'b str>,
+    ) -> TradeWeights<usize> {
         let mut powers = node
             .price
             .power
             .iter()
             .map(|&(actor, value)| (self.world.countries.at(actor).tag(), value))
             .collect::<BTreeMap<_, _>>();
-        for &(actor, bonus) in &node.price.bonuses {
-            if actor != self.actor {
-                *powers
-                    .entry(self.world.countries.at(actor).tag())
-                    .or_default() += bonus;
+        for (tag, amount) in delta {
+            let power = powers.entry(tag).or_default();
+            *power += amount;
+            if *power <= 0 {
+                powers.remove(tag);
             }
         }
-        if assignment.is_some() {
+        for &(actor, bonus) in &node.price.bonuses {
+            let tag = self.world.countries.at(actor).tag();
+            if proposed(tag).is_none() {
+                *powers.entry(tag).or_default() += bonus;
+            }
+        }
+        for tag in assigned {
             let bonus = self
                 .world
-                .merchant_bonus_with(|| self.batch.global_power(self.world, self.tag));
+                .merchant_bonus_with(|| self.batch.global_power(self.world, tag));
             if bonus > 0 {
-                *powers.entry(self.tag).or_default() += bonus;
+                *powers.entry(tag).or_default() += bonus;
             }
         }
-        let weights = self
-            .batch
-            .weights(self.world, id, &powers, Some((self.tag, assignment)));
-        self.replace_income(i, weights, assignment)
+        self.batch.weights(self.world, id, &powers, |tag| {
+            proposed(tag).unwrap_or_else(|| self.world.countries[tag].merchants.get(id))
+        })
     }
 
     pub(super) fn protection_income(&self, id: &str, fleet: u32) -> Money {
@@ -148,8 +224,10 @@ impl<'a> TradeForecast<'a> {
                 .entry(self.world.countries.at(actor).tag())
                 .or_default() += bonus;
         }
-        let weights = self.batch.weights(self.world, id, &powers, None);
-        self.replace_income(i, weights, node.assignment)
+        let weights = self.batch.weights(self.world, id, &powers, |tag| {
+            self.world.countries[tag].merchants.get(id)
+        });
+        self.replace_one(i, weights, node.assignment)
     }
 
     fn collected(
@@ -182,19 +260,26 @@ impl<'a> TradeForecast<'a> {
         }
     }
 
-    fn replace_income(
+    fn replace_one(
         &self,
         changed: usize,
         weights: TradeWeights<usize>,
         assignment: Option<&MerchantAssignment>,
     ) -> Money {
-        let mut pending = BTreeMap::from([(changed, 0)]);
-        let mut incomes = self.income.clone();
         let mut proposal = Some((weights, assignment));
+        self.replace_income(BTreeMap::from([(changed, 0)]), |_| proposal.take())
+    }
+
+    fn replace_income<'b>(
+        &self,
+        mut pending: BTreeMap<usize, i128>,
+        mut proposal: impl FnMut(usize) -> Option<(TradeWeights<usize>, Option<&'b MerchantAssignment>)>,
+    ) -> Money {
+        let mut incomes = self.income.clone();
         while let Some((i, delta)) = pending.pop_first() {
             let node = self.nodes[i].unwrap();
-            let (weights, assignment) = if let Some(first) = proposal.take() {
-                first
+            let (weights, assignment) = if let Some(replacement) = proposal(i) {
+                replacement
             } else if delta != 0 {
                 (node.price.weights.clone(), node.assignment)
             } else {
