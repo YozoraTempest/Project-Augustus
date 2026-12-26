@@ -25,6 +25,8 @@ pub(crate) mod parliament;
 pub(crate) mod policies;
 #[cfg(test)]
 mod tests;
+pub mod trade_investments;
+pub mod trading_policies;
 mod tributaries;
 mod triggers;
 use crate::{
@@ -41,6 +43,20 @@ use jomini::{
     text::{ObjectReader, Operator, ValueReader},
 };
 use std::path::PathBuf;
+pub use trade_investments::{
+    TradeCatalog, TradeClause, TradeDeclaration, TradeFile, TradeIssue, TradeModifier,
+    TradeSupport, compile_trade_investments,
+};
+pub use trading_policies::{compile_policy_conversions, compile_trading_policies};
+
+/// Read institution definitions independently of an opening or live world.
+pub fn compile_institutions(
+    stack: &ContentStack,
+) -> (Vec<augustus_core::InstitutionDef>, Vec<ScriptDiagnostic>) {
+    let mut diagnostics = vec![];
+    let (_, definitions) = load_macros_and_institutions(stack, &mut diagnostics);
+    (definitions, diagnostics)
+}
 
 pub fn compile_script_catalog(stack: &ContentStack) -> (ScriptCatalog, Vec<ScriptDiagnostic>) {
     let mut diagnostics = vec![];

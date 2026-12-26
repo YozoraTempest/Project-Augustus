@@ -32,10 +32,12 @@ mod religions;
 mod technologies;
 mod terrain;
 mod trade;
+pub mod trade_companies;
 pub mod ui_budget;
 mod wars;
 pub use province_chronicle::ProvinceChronicleEntry;
 pub use terrain::TerrainLayers;
+pub use trade_companies::compile_trade_companies;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
