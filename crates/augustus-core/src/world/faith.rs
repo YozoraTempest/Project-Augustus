@@ -1240,6 +1240,17 @@ impl World {
         date: GameDate,
         sink: Option<&mut EventSink>,
     ) -> bool {
+        let lost = self.reconcile_defender_of_faith_for_country(tag, date);
+        if self.is_playable_country(tag) {
+            return lost;
+        }
+        self.clear_ineligible_faith_state(tag, date, FervorFocusChangeReason::EligibilityLost, sink)
+            || lost
+    }
+
+    /// 领土或属国关系变更后立即调用，防止同月恢复独立时旧任期复活。
+    /// 按变更日结束失去资格的任期，刷新同教档位，返回是否撤销了头衔。
+    pub fn reconcile_defender_of_faith_for_country(&mut self, tag: &str, date: GameDate) -> bool {
         let lost = self
             .faith_resources(tag)
             .and_then(FaithResourceState::current_defender_term)
@@ -1251,11 +1262,7 @@ impl World {
         if let Some(religion) = self.country(tag).and_then(|c| c.religion.clone()) {
             self.refresh_defender_modifiers(&religion);
         }
-        if self.is_playable_country(tag) {
-            return lost;
-        }
-        self.clear_ineligible_faith_state(tag, date, FervorFocusChangeReason::EligibilityLost, sink)
-            || lost
+        lost
     }
 
     /// 脚本事务写完旗或条件后复核本国活跃焦点；国门失效者按 ID 顺序停止并记原因。
@@ -2243,7 +2250,10 @@ impl World {
         Ok(())
     }
 
-    /// 脚本应传 FROM 国家。资格不等于持有，无法判断也不能折叠成 false。
+    /// 脚本谓词查询 FROM 国家是否为现任守护者。国家不存在、国教未知、
+    /// 缺少规则或教派不允许担任时返回 `Err`。在规则可用的教派中，
+    /// 附庸、无地国和其他未持有者均返回 `Ok(false)`。
+    /// 声称时由 `claim_defender_of_faith` 区分 `Subject` 与 `Landless`。
     pub fn is_defender_of_faith(&self, tag: &str) -> Result<bool, DefenderError> {
         let religion = self.defender_religion(tag)?;
         self.defender_rules(religion)?;
@@ -3291,6 +3301,27 @@ mod defender_tests {
                 .collect::<Vec<_>>(),
             [Some(until); 3]
         );
+    }
+
+    #[test]
+    fn defender_term_ends_on_vassalization_even_if_released_same_month() {
+        let mut w = world();
+        let date = GameDate::new(1500, 2, 1).unwrap();
+        w.claim_defender_of_faith("A01", opening()).unwrap();
+        assert_eq!(w.is_defender_of_faith("A01"), Ok(true));
+        assert_eq!(w.is_defender_of_faith("A53"), Ok(false));
+
+        let independent = w.diplomacy().clone();
+        let mut subject = independent.clone();
+        subject.add_subject("A02", "A01", SubjectKind::Vassal);
+        w = w.with_diplomacy(subject);
+        assert_eq!(w.is_defender_of_faith("A01"), Ok(false));
+        assert!(w.reconcile_defender_of_faith_for_country("A01", date));
+
+        w = w.with_diplomacy(independent);
+        assert_eq!(w.is_defender_of_faith("A01"), Ok(false));
+        assert_eq!(w.capture_defender_of_faith().terms[0].lost_on, Some(date));
+        assert_eq!(prestige(&w, "A01"), Money::ZERO);
     }
 
     #[test]

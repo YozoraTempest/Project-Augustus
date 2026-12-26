@@ -768,7 +768,8 @@ pub struct DefenderOfFaithRules {
 impl DefenderOfFaithRules {
     pub fn tier(&self, countries: usize) -> Option<&DefenderOfFaithTier> {
         self.tiers.iter().find(|tier| {
-            countries >= tier.range_from as usize
+            tier.level != 0
+                && countries >= tier.range_from as usize
                 && tier.range_to.is_none_or(|end| countries < end as usize)
         })
     }
@@ -1180,6 +1181,20 @@ pub fn merge_group_scalars(target: &mut FaithGroupDef, patch: &FaithGroupDef) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn defender_of_faith_tier_ignores_unconfigured_slots() {
+        let mut rules = DefenderOfFaithRules::default();
+        assert_eq!([0, 1, 50].map(|count| rules.tier(count)), [None; 3]);
+
+        rules.tiers[4] = DefenderOfFaithTier {
+            level: 5,
+            range_from: 50,
+            ..Default::default()
+        };
+        assert_eq!(rules.tier(49), None);
+        assert_eq!(rules.tier(50).map(|tier| tier.level), Some(5));
+    }
 
     #[test]
     fn resource_kind_and_switch_serialize_with_stable_snake_case_names() {
