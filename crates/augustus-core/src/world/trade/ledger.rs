@@ -19,6 +19,7 @@ pub(super) struct Batch {
     patrols: TradePatrols,
     nodes: Vec<Node>,
     accounts: Vec<Account>,
+    pub(super) regions: crate::world::trade_companies::RegionCache,
 }
 
 /// 同国在多个节点的共同输入。省份、舰队和商人仍各自在所在节点结算。
@@ -42,9 +43,9 @@ struct Node {
 
 /// 行号均来自同一份按标签排序的国家表。换国家、换内容或换日时整批丢弃。
 pub(super) struct Price {
-    participants: Vec<usize>,
-    dynamic: bool,
-    local: i128,
+    pub(super) participants: Vec<usize>,
+    pub(super) dynamic: bool,
+    pub(super) local: i128,
     pub(super) power: Vec<(usize, i128)>,
     pub(super) bonuses: Vec<(usize, i128)>,
     pub(super) weights: TradeWeights<usize>,
@@ -57,7 +58,7 @@ pub(super) struct Flow {
 }
 
 impl Batch {
-    fn new(world: &World) -> Self {
+    pub(super) fn new(world: &World) -> Self {
         let graph = world.trade_graph();
         let mut nodes: Vec<Node> = graph.order.iter().map(|_| Node::default()).collect();
         for (i, country) in world.countries.values().enumerate() {
@@ -69,6 +70,7 @@ impl Batch {
         }
         Self {
             revision: world.change_log.revision,
+            regions: crate::world::trade_companies::RegionCache::new(world),
             patrols: world.trade_patrols_by_node(),
             nodes,
             accounts: (0..world.countries.keys().len())
@@ -285,12 +287,24 @@ impl Batch {
         let graph = world.trade_graph();
         if let Some(actor) = country {
             self.accounts[actor] = Account::default();
+            for id in world.owned_land_provinces(world.countries.at(actor).tag()) {
+                if let Some(region) = world.trade_company_region(id) {
+                    self.regions.invalidate(world, region);
+                }
+            }
         }
         for i in 0..self.nodes.len() {
             if self.nodes[i].price.get().is_some_and(|price| {
                 price.dynamic
                     || country.is_some_and(|actor| price.participants.binary_search(&actor).is_ok())
             }) {
+                if self.nodes[i].price.get().is_some_and(|price| price.dynamic) {
+                    for &id in &graph.nodes()[&graph.order[i]].members {
+                        if let Some(region) = world.trade_company_region(id) {
+                            self.regions.invalidate(world, region);
+                        }
+                    }
+                }
                 self.clear_price(i);
             } else if graph.incoming[i]
                 .iter()
@@ -351,6 +365,28 @@ impl TradeLedger {
             | D::DIPLOMACY
             | D::ESTATES
             | D::MANPOWER;
+        if !delta.provinces.is_empty()
+            && effects.iter().all(|effect| {
+                matches!(
+                    effect,
+                    EffectStmt::CedeProvince(_)
+                        | EffectStmt::AddBaseProduction(_)
+                        | EffectStmt::AddBaseTax(_)
+                        | EffectStmt::AddBaseManpower(_)
+                        | EffectStmt::AddLocalAutonomy(_)
+                        | EffectStmt::AddLocalAutonomyNoAuthorityEffect(_)
+                )
+            })
+        {
+            let mut affected = delta.provinces.clone();
+            if delta.map_ownership_changed {
+                for country in &delta.countries {
+                    affected.extend(world.owned_land_provinces(country));
+                }
+            }
+            self.land_committed(world, previous, &affected.into_iter().collect::<Vec<_>>());
+            return;
+        }
         if delta.countries.len() != 1
             || !delta.countries.contains(tag)
             || !delta.provinces.is_empty()
@@ -360,6 +396,37 @@ impl TradeLedger {
         } else {
             self.country_committed(world, previous, tag, effects);
         }
+    }
+
+    /// State, development and transfer writes also affect competitors. Compare
+    /// the batch roster with final assignments so a recall at another node
+    /// invalidates that price even when its provinces are unchanged.
+    pub(crate) fn land_committed(&mut self, world: &World, previous: u64, ids: &[u32]) {
+        let Some(batch) = self.data.get_mut() else {
+            return;
+        };
+        if batch.revision != previous || batch.accounts.len() != world.countries.keys().len() {
+            self.data.take();
+            return;
+        }
+        let graph = world.trade_graph();
+        for (i, id) in graph.order.iter().enumerate() {
+            let removed: Vec<_> = batch.nodes[i]
+                .merchants
+                .iter()
+                .copied()
+                .filter(|&actor| !world.countries.at(actor).merchants.contains_key(id))
+                .collect();
+            for actor in removed {
+                batch.update_merchant(world, world.countries.at(actor).tag(), id);
+            }
+        }
+        for &id in ids {
+            if let Some(tag) = world.provinces[&id].owner.as_deref() {
+                batch.accounts[world.countries.offset(tag).unwrap()] = Account::default();
+            }
+        }
+        self.local_committed(world, previous, &[], ids, &[]);
     }
 
     pub(in crate::world) fn merchant_committed(
@@ -383,6 +450,18 @@ impl TradeLedger {
         region_provinces: &[u32],
         merchants: &[(&str, &str)],
     ) {
+        self.regional_committed(world, previous, nodes, region_provinces, merchants, None);
+    }
+
+    pub(in crate::world) fn regional_committed(
+        &mut self,
+        world: &World,
+        previous: u64,
+        nodes: &[&str],
+        region_provinces: &[u32],
+        merchants: &[(&str, &str)],
+        country: Option<&str>,
+    ) {
         let Some(batch) = self.data.get_mut() else {
             return;
         };
@@ -395,6 +474,9 @@ impl TradeLedger {
             batch.clear_price(graph.position[id]);
         }
         for &province in region_provinces {
+            if let Some(region) = world.trade_company_region(province) {
+                batch.regions.invalidate(world, region);
+            }
             if let Some(id) = graph.province_node(province) {
                 batch.clear_price(graph.position[id]);
             }
@@ -402,7 +484,7 @@ impl TradeLedger {
         for &(tag, id) in merchants {
             batch.update_merchant(world, tag, id);
         }
-        batch.invalidate(world, None);
+        batch.invalidate(world, country.and_then(|tag| world.countries.offset(tag)));
     }
 
     /// 从已结算的节点读取本国分账。效率、主埠加成和最后一次截断均沿用实际入账规则。

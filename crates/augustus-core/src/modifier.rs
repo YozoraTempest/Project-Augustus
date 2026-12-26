@@ -365,6 +365,19 @@ pub enum ModifierSource {
         policy_id: String,
     },
     OverGoverningCapacity,
+    TradeCompany {
+        region: String,
+    },
+    TradeCompanyStrong {
+        region: String,
+    },
+    TradeCompanyBonus {
+        region: String,
+        owner: String,
+    },
+    LeftTradeCompany {
+        until: crate::GameDate,
+    },
 }
 
 pub type ModifierValue = modifier::ModifierValue<Money>;

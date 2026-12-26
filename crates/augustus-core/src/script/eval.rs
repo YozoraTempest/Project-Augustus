@@ -995,6 +995,7 @@ impl<'a> Evaluator<'a> {
                 .country_modifiers
                 .get(tag?)
                 .is_some_and(|v| v.iter().any(|m| m.id == *x)),
+            HasProvinceModifier(x) if x == "in_trade_company" => w.is_in_trade_company(id?),
             HasProvinceModifier(x) => s
                 .province_modifiers
                 .get(&id?)

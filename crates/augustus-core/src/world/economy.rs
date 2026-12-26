@@ -372,7 +372,12 @@ impl World {
         Some((self.forecast_with_trade(tag, date, trade), merchants))
     }
 
-    fn forecast_with_trade(&self, tag: &str, date: GameDate, trade: Money) -> MonthlyBudget {
+    pub(super) fn forecast_with_trade(
+        &self,
+        tag: &str,
+        date: GameDate,
+        trade: Money,
+    ) -> MonthlyBudget {
         let (mut budget, annual_income) = self.before_reinforcement_with_trade(tag, trade);
         budget.army_reinforcement =
             self.forecast_reinforcement_cost(tag, date, annual_income, budget.balance());
@@ -926,7 +931,11 @@ impl World {
         let mut extra = ModifierAccumulator::new(ModifierKey::LandForcelimitFlat);
         self.collect_timed_province_modifiers(id, ModifierKey::LandForcelimitFlat, &mut extra);
         self.collect_building_modifiers(province, ModifierKey::LandForcelimitFlat, &mut extra);
+        self.collect_company_modifiers(id, ModifierKey::LandForcelimitFlat, &mut extra, None);
         extra.finish().apply(raw, Money::ZERO)
+            * self
+                .autonomy_modifier(id, self.autonomy_curve(id).land_limit)
+                .apply(Money::ONE, Money::ZERO)
     }
 
     /// 按省份编号取得对拥有者陆军上限的贡献，保留小数；非活跃或无主陆地没有贡献。

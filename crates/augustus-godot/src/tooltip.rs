@@ -205,6 +205,19 @@ impl<'a> Text<'a> {
                     ("seat_in_parliament".into(), String::new())
                 }
                 ModifierSource::Policy { policy_id } => (policy_id, String::new()),
+                ModifierSource::TradeCompany { region } => {
+                    ("in_trade_company".into(), format!(" {region}"))
+                }
+                ModifierSource::TradeCompanyStrong { region } => {
+                    ("trade_company_strong".into(), format!(" {region}"))
+                }
+                ModifierSource::TradeCompanyBonus { owner, .. } => {
+                    let name = (self.loc)(&owner).unwrap_or(&owner);
+                    ("trade_company_bonus".into(), format!(" {name}"))
+                }
+                ModifierSource::LeftTradeCompany { until } => {
+                    ("left_trade_company".into(), format!(" {until}"))
+                }
                 ModifierSource::OverGoverningCapacity => {
                     ("over_governing_capacity_modifier".into(), String::new())
                 }

@@ -1,4 +1,8 @@
 l_english:
+ in_trade_company:0 "In Trade Company"
+ trade_company_strong:0 "Strong Trade Company"
+ trade_company_bonus:0 "Trade Company Bonus from"
+ left_trade_company:0 "Left Trade Company until"
  prestige:0 "Prestige"
  legitimacy:0 "Legitimacy"
  GLOBAL_UNREST:0 "National Unrest"

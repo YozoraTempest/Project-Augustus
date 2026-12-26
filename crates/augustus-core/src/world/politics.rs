@@ -614,15 +614,16 @@ impl World {
         let Some(owner) = province.owner.as_deref() else {
             return 0;
         };
-        Self::administrative_floor(self.land_status(owner, id), province.core_grade(owner))
+        self.administrative_floor(self.land_status(owner, id), province.core_grade(owner))
     }
 
     pub(in crate::world) fn administrative_floor(
+        &self,
         status: LandStatus,
         grade: Option<CoreGrade>,
     ) -> u32 {
         match (status, grade) {
-            (LandStatus::Territory, _) => 90_000,
+            (LandStatus::Territory, _) => self.trade_company_rules().territory_floor_milli,
             (LandStatus::State, Some(CoreGrade::Territorial)) => 50_000,
             (_, None) => NON_CORE_AUTONOMY_MILLI,
             _ => 0,
@@ -885,20 +886,31 @@ impl World {
         }
     }
 
-    pub(super) fn autonomy_modifier(&self, id: u32) -> ModifierBreakdown {
-        let rate = self
-            .province_modifiers(id, &self.provinces[&id], ModifierKey::LocalAutonomyEffect)
-            .finish();
-        self.apply_effective_autonomy(id, rate)
+    pub fn autonomy_curve(&self, id: u32) -> crate::AutonomyCurve {
+        let rules = self.trade_company_rules();
+        if self.is_in_trade_company(id) {
+            rules.company
+        } else {
+            rules.ordinary
+        }
     }
 
-    pub(super) fn apply_effective_autonomy(
-        &self,
-        id: u32,
-        mut rate: ModifierBreakdown,
-    ) -> ModifierBreakdown {
-        let autonomy = self.province_effective_autonomy_milli(id).unwrap_or(0);
-        rate.flat_total -= Money::new(i64::from(autonomy), 5);
+    pub(super) fn autonomy_factor(&self, id: u32, coefficient: i64) -> Money {
+        let a = self
+            .province_effective_autonomy_milli(id)
+            .unwrap_or_default();
+        Money::ONE + Self::autonomy_adjustment(a, coefficient)
+    }
+
+    fn autonomy_adjustment(milli: u32, coefficient: i64) -> Money {
+        (Money::new(i64::from(milli), 5) * Money::new(coefficient, 3)).max(-Money::ONE)
+    }
+
+    pub(super) fn autonomy_modifier(&self, id: u32, coefficient: i64) -> ModifierBreakdown {
+        let mut rate = self
+            .province_modifiers(id, &self.provinces[&id], ModifierKey::LocalAutonomyEffect)
+            .finish();
+        rate.flat_total += self.autonomy_factor(id, coefficient) - Money::ONE;
         rate
     }
 
@@ -906,27 +918,35 @@ impl World {
         &self,
         id: u32,
         province: &Province,
+        key: ModifierKey,
         modifiers: &mut ModifierAccumulator,
     ) {
+        let coefficient = if key == ModifierKey::LocalManpowerModifier {
+            self.autonomy_curve(id).manpower
+        } else {
+            -1000
+        };
         if let Some(effective) = self
             .province_effective_autonomy_milli(id)
             .filter(|&value| value > 0)
         {
-            let stored = province.local_autonomy_milli;
-            if stored > 0 {
+            let stored = province.local_autonomy_milli.min(effective);
+            let stored_delta = Self::autonomy_adjustment(stored, coefficient);
+            let floor_delta = Self::autonomy_adjustment(effective, coefficient) - stored_delta;
+            if !stored_delta.is_zero() {
                 modifiers.push(ModifierEntry {
                     scope: ModifierScope::Province,
                     source: ModifierSource::LocalAutonomy {
                         permille: stored / 100,
                     },
-                    value: ModifierValue::Flat(-Money::new(i64::from(stored), 5)),
+                    value: ModifierValue::Flat(stored_delta),
                 });
             }
-            if effective > stored {
+            if !floor_delta.is_zero() {
                 modifiers.push(ModifierEntry {
                     scope: ModifierScope::Province,
                     source: ModifierSource::NonCorePenalty,
-                    value: ModifierValue::Flat(-Money::new(i64::from(effective - stored), 5)),
+                    value: ModifierValue::Flat(floor_delta),
                 });
             }
         }
