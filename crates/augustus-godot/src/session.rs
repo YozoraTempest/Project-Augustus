@@ -246,6 +246,10 @@ impl AugustusSession {
         self.send_lobby(&key.to_string(), value.to_string(), bookmark.to_string())
     }
     #[func]
+    fn lobby_rules(&self, playset: bool) -> VarDictionary {
+        self.local_rules(playset)
+    }
+    #[func]
     fn poll_room_shutdown(&mut self) -> bool {
         self.shutdown_room()
     }

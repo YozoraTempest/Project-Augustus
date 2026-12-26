@@ -18,7 +18,7 @@ use augustus_net::{
         AuthorityRoom, ShadowClient, V4Link,
         client::Poll,
         room::RoomOptions,
-        wire::{CommandResult, Control, Hello},
+        wire::{CommandResult, Control, Hello, RulesAccess},
     },
 };
 use clap::{Args, ValueEnum};
@@ -132,7 +132,21 @@ fn join(
     let (socket, server) = sockets()?;
     room.attach(V4Link::new(server, true)?);
     let (socket, trace) = capture::tap(socket, record)?;
-    let mut client = ShadowClient::new(world.clone(), V4Link::new(socket, false)?)?;
+    let link = V4Link::new(socket, false)?;
+    let manifest = ShadowClient::fetch_rules(
+        &link,
+        RulesAccess::Join {
+            role: Role::Human,
+            password: None,
+        },
+        || room.poll(),
+    )?;
+    let mut client = ShadowClient::with_rules(
+        world.clone(),
+        link,
+        manifest,
+        &room.lobby.state.scenario.rules()?,
+    )?;
     client.hello(Hello {
         versions: Default::default(),
         nickname: tag.to_owned(),
@@ -390,8 +404,13 @@ fn resume(o: &Opening) -> Result<Value> {
     s.room.attach(V4Link::new(server, true)?);
     // Rebuilding the client's dictionary and preparing Resume must not block the host.
     let world = o.world.clone();
+    let local = o.scenario.rules()?;
     let reconnect = thread::spawn(move || {
-        let mut c = ShadowClient::new(world, V4Link::new(socket, false)?)?;
+        let link = V4Link::new(socket, false)?;
+        let manifest = ShadowClient::fetch_rules(&link, RulesAccess::Resume(token), || Ok(()))
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        let mut c = ShadowClient::with_rules(world, link, manifest, &local)
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
         c.resume(token, seq)?;
         std::io::Result::Ok(c)
     });

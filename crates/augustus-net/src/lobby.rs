@@ -37,6 +37,105 @@ pub struct Scenario {
     pub content: StateFingerprint,
     pub countries: Vec<String>,
 }
+/// Portable identifiers only. Absolute mod descriptors remain local to the installer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoomRules {
+    pub dlcs: Vec<String>,
+    pub mods: Vec<String>,
+    pub scripts: bool,
+}
+impl Default for RoomRules {
+    fn default() -> Self {
+        Self {
+            dlcs: vec![],
+            mods: vec![],
+            scripts: true,
+        }
+    }
+}
+impl RoomRules {
+    pub fn validate(&self) -> Result<(), Reject> {
+        if !self.scripts && !self.dlcs.is_empty() {
+            return Err(reject("scripts_disabled"));
+        }
+        for ids in [&self.dlcs, &self.mods] {
+            let mut seen = std::collections::BTreeSet::new();
+            for id in ids {
+                if id.contains([':', '\\'])
+                    || id.chars().any(char::is_control)
+                    || id.split('/').any(|part| matches!(part, "" | "." | ".."))
+                    || !seen.insert(id)
+                {
+                    return Err(reject("invalid_rule_id"));
+                }
+            }
+        }
+        Ok(())
+    }
+    pub fn check(&self, local: &Self) -> Result<(), Reject> {
+        if self.scripts != local.scripts {
+            return Err(reject("scripts_mismatch"));
+        }
+        if self != local {
+            return Err(reject("layer_order_mismatch"));
+        }
+        Ok(())
+    }
+}
+/// Network save metadata lives alongside the unchanged core save envelope.
+/// Keep integer-keyed game maps out of serde's flattened *deserializer*.
+#[derive(Serialize)]
+pub struct RoomSave {
+    #[serde(flatten)]
+    pub envelope: augustus_core::SaveEnvelope,
+    #[serde(flatten)]
+    pub selection: RoomSelection,
+}
+
+#[derive(Default, Clone, Serialize, Deserialize)]
+pub struct RoomSelection {
+    #[serde(default)]
+    pub manual_opening_date: bool,
+    #[serde(default)]
+    pub opening_bookmark: String,
+    #[serde(default)]
+    pub active_mods: Vec<String>,
+    pub room_rules: Option<RoomRules>,
+}
+impl RoomSelection {
+    pub fn rules(&self) -> Result<RoomRules, Reject> {
+        let rules = self.room_rules.clone().unwrap_or_else(|| RoomRules {
+            mods: self.active_mods.clone(),
+            ..Default::default()
+        });
+        rules.validate()?;
+        if rules.mods != self.active_mods {
+            return Err(reject("incompatible_save"));
+        }
+        Ok(rules)
+    }
+}
+
+impl Scenario {
+    /// Keep the existing scenario layout for callers constructing base rooms.
+    /// An empty hint is the original scripts-on, no-layers scenario.
+    pub fn rules(&self) -> Result<RoomRules, Reject> {
+        if self.content_hint.is_empty() {
+            return Ok(RoomRules::default());
+        }
+        let rules: RoomRules =
+            serde_json::from_str(&self.content_hint).map_err(|_| reject("invalid_rules"))?;
+        rules.validate()?;
+        Ok(rules)
+    }
+    pub fn set_rules(&mut self, rules: &RoomRules) -> Result<(), Reject> {
+        rules.validate()?;
+        self.content_hint = serde_json::to_string(rules).map_err(|_| reject("invalid_rules"))?;
+        Ok(())
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Member {
     pub peer: PeerId,
@@ -172,7 +271,7 @@ impl Lobby {
         lobby.state.members.get_mut(&HOST).unwrap().loaded = true;
         Ok(lobby)
     }
-    fn space(&self, peer: PeerId, role: Role) -> Result<(), Reject> {
+    pub(crate) fn space(&self, peer: PeerId, role: Role) -> Result<(), Reject> {
         let cap = self.state.capacity;
         let limit = if role == Role::Human {
             cap.humans
@@ -275,7 +374,7 @@ impl Lobby {
                 m.loaded = true;
                 m.ready = false;
             }
-            Action::SelectCountry(tag) => {
+            Action::SelectCountry(tag) if m.loaded => {
                 self.space(peer, Role::Human)?;
                 let seat = seat_for(&s.scenario, &tag).ok_or(reject("invalid_country"))?;
                 if s.members
@@ -303,18 +402,8 @@ impl Lobby {
                 self.leave(id);
                 return Ok(None);
             }
-            Action::SetScenario(mut next) if Some(peer) == self.operator => {
-                next.scenario_rev = s.scenario.scenario_rev + 1;
-                for v in self.state.members.values_mut() {
-                    v.loaded = v.peer == HOST;
-                    v.ready = false;
-                    v.seat = v.country.as_ref().and_then(|tag| seat_for(&next, tag));
-                    if v.seat.is_none() {
-                        v.country = None
-                    }
-                }
-                self.state.scenario = *next;
-                self.state.rev += 1;
+            Action::SetScenario(next) if Some(peer) == self.operator => {
+                self.replace_scenario(*next)?;
                 return Ok(None);
             }
             _ => return Err(reject("forbidden")),
@@ -323,6 +412,48 @@ impl Lobby {
         self.elect_operator();
         self.state.rev += 1;
         Ok(None)
+    }
+    pub(crate) fn replace_scenario(&mut self, mut next: Scenario) -> Result<(), Reject> {
+        let current = &self.state.scenario;
+        if next.scenario_rev != current.scenario_rev {
+            return Err(reject("stale_scenario"));
+        }
+        let rules = next.rules()?;
+        let same_rules = current.rules()? == rules;
+        if current.source == Source::CleanSave && !same_rules {
+            return Err(reject("save_rules_locked"));
+        }
+        let same_opening = current.source == next.source
+            && current.date == next.date
+            && current.bookmark == next.bookmark;
+        if same_opening
+            && same_rules
+            && next.content == current.content
+            && next.source == Source::History
+        {
+            return Err(reject("unchanged_scenario"));
+        }
+        next.scenario_rev = current
+            .scenario_rev
+            .checked_add(1)
+            .ok_or_else(|| reject("scenario_limit"))?;
+        for member in self.state.members.values_mut() {
+            member.loaded = member.peer == HOST;
+            member.ready = false;
+            // A bookmark change starts country selection anew. Rules edits at the
+            // same opening retain only countries still playable in the new world.
+            member.seat = member
+                .country
+                .as_ref()
+                .filter(|_| same_opening)
+                .and_then(|tag| seat_for(&next, tag));
+            if member.seat.is_none() {
+                member.country = None;
+            }
+        }
+        self.state.scenario = next;
+        self.state.rev += 1;
+        Ok(())
     }
     pub fn roster(&self) -> Result<SeatRoster, Reject> {
         self.state.roster_for(self.host_kind)
