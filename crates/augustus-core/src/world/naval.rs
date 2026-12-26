@@ -65,7 +65,7 @@ impl World {
         self.naval.orders.get(&port).map_or(&[], Vec::as_slice)
     }
     pub fn sailors(&self, tag: &str) -> (u32, u32) {
-        let capacity = self
+        let ports = self
             .owned_land
             .get(tag)
             .into_iter()
@@ -84,20 +84,72 @@ impl World {
                     .port_sailor_capacity(p.development, autonomy, rate)
             })
             .fold(0u32, u32::saturating_add);
-        (
-            self.naval
-                .sailors
-                .get(tag)
-                .copied()
-                .unwrap_or(capacity)
-                .min(capacity),
-            capacity,
-        )
+        // 国家平值以人为单位，即便没有港口也只加入一次。
+        let flat = self.country_flat(tag, crate::ModifierKey::GlobalSailors);
+        let capacity =
+            u32::try_from((Money::from(ports) + flat).max(Money::ZERO).trunc()).unwrap_or(u32::MAX);
+        // 省略行只代表港口原有的满额库存。新增国家平值扩大可恢复空间，不能发放库存。
+        let available = self.naval.sailors.get(tag).copied().unwrap_or(ports);
+        (available.min(capacity), capacity)
     }
 
-    // 缺省行表示满额。上限提高时保存变更前余额，降低时截断超额部分。
+    // 规则重装可能同时移除旧的国家平值、引入新的平值。旧库存须在替换规则前读取。
+    pub(super) fn sailors_before_rule_change(
+        &self,
+        next: &crate::EconomyRules,
+    ) -> Vec<(String, u32)> {
+        let key = crate::ModifierKey::GlobalSailors;
+        let mut affected = BTreeSet::new();
+        for rules in [self.economy_rules(), next] {
+            if rules.base_modifiers.contains_key(&key) {
+                affected.extend(self.landed_country_tags());
+            }
+            for (tag, entries) in &rules.opening_modifiers {
+                if entries.iter().any(|entry| entry.0 == key) {
+                    affected.insert(tag);
+                }
+            }
+        }
+        affected
+            .into_iter()
+            .map(|tag| (tag.clone(), self.sailors(tag).0))
+            .collect()
+    }
+
+    /// 供投资等改变上限的事务使用。变更前先展开满额省略行，撤效也只截去溢出。
+    pub fn change_sailor_capacity<R>(
+        &mut self,
+        tag: &str,
+        change: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let (available, old_cap) = self.sailors(tag);
+        let result = change(self);
+        let new_cap = self.sailors(tag).1;
+        if old_cap != new_cap {
+            self.store_sailors(tag, available.min(new_cap), new_cap);
+            self.change_log.country(D::MANPOWER | D::MILITARY, tag);
+        }
+        result
+    }
+
+    // 上限提高时保存变更前余额，降低时截断超额部分。
     pub(super) fn preserve_sailors(&mut self, tag: &str, available: u32) {
-        if available < self.sailors(tag).1 {
+        let cap = self.sailors(tag).1;
+        self.store_sailors(tag, available.min(cap), cap);
+    }
+
+    // 修正撤销当天立即记下截断后的库存，避免同日重新激活时取回已经失去的水手。
+    pub(super) fn reconcile_sailors(&mut self, tag: &str) {
+        let (available, cap) = self.sailors(tag);
+        self.store_sailors(tag, available, cap);
+    }
+
+    pub(super) fn store_sailors(&mut self, tag: &str, available: u32, cap: u32) {
+        if available < cap
+            || !self
+                .country_flat(tag, crate::ModifierKey::GlobalSailors)
+                .is_zero()
+        {
             self.naval.sailors.insert(tag.to_owned(), available);
         } else {
             self.naval.sailors.remove(tag);
@@ -507,9 +559,6 @@ impl World {
         }
     }
     pub(crate) fn recover_sailors(&mut self) {
-        if self.naval_rules.ports.is_empty() {
-            return;
-        }
         let mut at_sea = BTreeMap::<String, Money>::new();
         for fleet in self
             .fleets()
@@ -524,10 +573,18 @@ impl World {
                 })
                 .sum::<Money>();
         }
+        // 常驻、政策等来源可能没有触发库存写入。让这些国家从港口余额开始正常恢复。
+        let unrecorded = self.landed_country_tags().filter(|tag| {
+            !self.naval.sailors.contains_key(*tag)
+                && !self
+                    .country_flat(tag, crate::ModifierKey::GlobalSailors)
+                    .is_zero()
+        });
         let tags: BTreeSet<_> = self
             .naval
             .sailors
             .keys()
+            .chain(unrecorded)
             .chain(at_sea.keys())
             .cloned()
             .collect();
@@ -542,11 +599,7 @@ impl World {
                 .try_into()
                 .unwrap_or(u32::MAX);
             let new = old.saturating_add(recovery).saturating_sub(upkeep).min(cap);
-            if new == cap {
-                self.naval.sailors.remove(&tag);
-            } else {
-                self.naval.sailors.insert(tag.clone(), new);
-            }
+            self.store_sailors(&tag, new, cap);
             if old != new {
                 self.change_log.country(D::MANPOWER, &tag);
             }

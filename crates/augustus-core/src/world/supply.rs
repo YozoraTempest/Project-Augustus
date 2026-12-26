@@ -145,23 +145,26 @@ impl World {
         self.land_supply_limit(province)
     }
 
-    fn land_supply_limit(&self, province: u32) -> Option<u32> {
-        let province = self.province(province)?;
+    fn land_supply_limit(&self, id: u32) -> Option<u32> {
+        let province = self.province(id)?;
         (province.kind == ProvinceKind::Land).then(|| {
             supply_limit_value(
                 self.military_rules.supply_base,
                 province.terrain_supply,
                 development_sum(province.development),
+                self.province_modifiers(id, province, crate::ModifierKey::SupplyLimitModifier)
+                    .finish()
+                    .permille_total,
             )
         })
     }
 }
 
-/// 上限 = floor((基础 + 地形补给) × (1.25 + 0.02 × 发展度))。
-fn supply_limit_value(base: u32, terrain: u32, development: u32) -> u32 {
-    let weight = u128::from(base) + u128::from(terrain);
-    let factor = 125 + u128::from(development) * 2;
-    u32::try_from(weight.saturating_mul(factor) / 100).unwrap_or(u32::MAX)
+/// 发展度与省份修正同属乘率，合并后只取整一次。
+fn supply_limit_value(base: u32, terrain: u32, development: u32, modifier: i64) -> u32 {
+    let weight = i128::from(base) + i128::from(terrain);
+    let factor = 1250 + i128::from(development) * 20 + i128::from(modifier);
+    u32::try_from(weight * factor.max(0) / 1000).unwrap_or(u32::MAX)
 }
 
 /// 未填写的发展度不记入，也不改写成 0。

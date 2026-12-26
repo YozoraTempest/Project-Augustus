@@ -136,6 +136,12 @@ pub enum ModifierKey {
     LocalSailorsModifier,
     NumOfParliamentIssues,
     StabilityCostToDeclareWar,
+    SupplyLimitModifier,
+    GlobalSailors,
+    ArmyTradition,
+    NavyTradition,
+    RecoverArmyMoraleSpeed,
+    ArtilleryLevelsAvailableVsFort,
 }
 impl ModifierKey {
     pub(crate) fn is_political_rate(self) -> bool {

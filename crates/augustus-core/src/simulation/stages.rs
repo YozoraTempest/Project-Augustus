@@ -394,6 +394,7 @@ pub(super) fn run_day(
                 world.expire_parliament_issues(date, humans, sink.as_deref_mut());
                 if monthly {
                     world.settle_monthly_policies(date, humans, sink.as_deref_mut());
+                    world.settle_traditions(date);
                 }
             }
             MonthlyDiplomacy => world.settle_monthly_diplomacy(date, sink.as_deref_mut()),

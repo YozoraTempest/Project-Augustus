@@ -1439,9 +1439,11 @@ impl World {
             return None;
         }
         let supply = self.province_supply_limit(target);
+        let artillery_bonus =
+            |strength| self.artillery_bonus_at_siege_for(target, strength, Some(plan.country));
         candidates.sort_by_key(|army| {
             let (sticky, present, travel, men, id) = siege_key(army, plan.old, target);
-            let bonus = self.artillery_bonus_at_siege(target, army.artillery);
+            let bonus = artillery_bonus(army.artillery);
             (
                 sticky,
                 present,
@@ -1484,7 +1486,7 @@ impl World {
                         totals.2 + army.regiments,
                     )
                 });
-            let bonus = self.artillery_bonus_at_siege(target, strength);
+            let bonus = artillery_bonus(strength);
             if let Some(extra) = candidates
                 .iter()
                 .filter(|army| {
@@ -1492,11 +1494,11 @@ impl World {
                         && army.guns > 0
                         && regiments + army.regiments <= supply
                         && (guns + army.guns) * 2 <= regiments + army.regiments
-                        && self.artillery_bonus_at_siege(target, strength + army.artillery) > bonus
+                        && artillery_bonus(strength + army.artillery) > bonus
                 })
                 .min_by_key(|army| {
                     (
-                        Reverse(self.artillery_bonus_at_siege(target, strength + army.artillery)),
+                        Reverse(artillery_bonus(strength + army.artillery)),
                         army.days_to(target).unwrap(),
                         army.id,
                     )

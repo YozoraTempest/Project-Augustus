@@ -21,6 +21,7 @@ mod hre;
 mod ideas;
 mod papacy;
 mod trade;
+mod tradition;
 pub use ideas::{
     Idea, IdeaEffect, IdeaError, IdeaGroup, IdeaGroupProgress, IdeaQuote, IdeaRules,
     NationalIdeaRules,
@@ -111,6 +112,7 @@ pub use policies::{
     PolicyExpectation, PolicyFreeBaseSource, PolicyKindBudget, PolicyKindCapacity,
     PolicyModifierEvidence, PolicyPlannedStop, PolicyQuote, PolicySettlement,
 };
+pub use siege::{NodeSiegeModifiers, SiegeContext};
 pub use supply::SupplyForecast;
 pub use technology::{
     TECHNOLOGY_BRANCHES, TechnologyError, TechnologyLevel, TechnologyQuote, TechnologyRules,
@@ -217,6 +219,7 @@ pub struct World {
     non_core_development: Shared<BTreeMap<String, u64>>,
     buildings: Shared<BuildingCatalog>,
     military_rules: Shared<MilitaryRules>,
+    traditions: Shared<BTreeMap<String, crate::tradition::TraditionState>>,
     politics_rules: PoliticsRules,
     religion_rules: Shared<crate::ReligionRules>,
     culture_groups: Shared<BTreeMap<String, String>>,
@@ -224,6 +227,7 @@ pub struct World {
     conversions: Shared<BTreeSet<u32>>,
     economy_rules: Shared<EconomyRules>,
     trade_graph: Shared<crate::TradeGraph>,
+    node_siege: Shared<siege::NodeSiegeIndex>,
     pub(crate) mission_catalog: std::sync::Arc<crate::MissionCatalog>,
     pub(crate) colonies: crate::ColonyState,
     diplomacy_rules: Shared<crate::DiplomacyRules>,
@@ -515,6 +519,7 @@ impl World {
             }
             .into(),
             military_rules: military_rules.into(),
+            traditions: Default::default(),
             politics_rules: PoliticsRules::default(),
             religion_rules: Shared::default(),
             conversions: conversions.into(),
@@ -522,6 +527,7 @@ impl World {
             culture_conversions: culture_conversions.into(),
             economy_rules: Default::default(),
             trade_graph: Default::default(),
+            node_siege: Default::default(),
             colonies: Default::default(),
             diplomacy_rules: Default::default(),
             colony_rules: Default::default(),
@@ -797,8 +803,12 @@ impl World {
     }
 
     pub fn with_economy_rules(mut self, rules: EconomyRules) -> Self {
+        let sailors = self.sailors_before_rule_change(&rules);
         self.economy_rules = rules.into();
         self.modifier_keys.sources.take();
+        for (tag, available) in sailors {
+            self.preserve_sailors(&tag, available);
+        }
         self
     }
 
@@ -1021,6 +1031,7 @@ impl World {
                 self.collect_building_modifiers(&self.provinces[&id], key, modifiers);
             }
         }
+        self.collect_tradition_modifiers(tag, key, modifiers);
         self.collect_imperial_modifiers(tag, key, modifiers);
         self.collect_papal_modifiers(tag, key, modifiers);
         self.collect_estate_modifiers(tag, key, modifiers);
