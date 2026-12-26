@@ -124,6 +124,27 @@ impl Reader<'_> {
         self.diagnostics.push(f.invalid(self.path.to_owned()));
     }
 
+    /// Optional flags default to false. A malformed declaration is distinct
+    /// from absence so a bad scope marker cannot grant a country-wide bonus.
+    pub fn flag(&mut self, root: &Field, key: &str) -> Option<bool> {
+        let mut fields = root.named(key);
+        let Some(f) = fields.next() else {
+            return Some(false);
+        };
+        if let Some(duplicate) = fields.next() {
+            self.invalid(duplicate);
+            return None;
+        }
+        match (f.op, f.value.as_deref()) {
+            (Operator::Equal, Some("yes" | "true")) => Some(true),
+            (Operator::Equal, Some("no" | "false")) => Some(false),
+            _ => {
+                self.invalid(f);
+                None
+            }
+        }
+    }
+
     pub fn block(&mut self, f: &Field) -> bool {
         if f.non_object || f.op != Operator::Equal {
             self.invalid(f);
@@ -205,17 +226,10 @@ impl Reader<'_> {
                     .collect(),
             });
         }
-        for key in ["fire_only_once", "is_triggered_only"] {
-            if let Some(f) = root.get(key)
-                && !matches!(f.value.as_deref(), Some("yes" | "no" | "true" | "false"))
-            {
-                self.invalid(f);
-            }
-        }
         Event {
             kind,
-            fire_only_once: root.yes("fire_only_once"),
-            is_triggered_only: root.yes("is_triggered_only"),
+            fire_only_once: self.flag(root, "fire_only_once").unwrap_or(false),
+            is_triggered_only: self.flag(root, "is_triggered_only").unwrap_or(false),
             trigger: self.section(root, "trigger", Role::Trigger),
             mtth: self.section(root, "mean_time_to_happen", Role::Weight),
             immediate: self.section(root, "immediate", Role::Effect),
@@ -468,5 +482,27 @@ mod f03_events {
         };
         assert_eq!(branch.children[0].children[0].role, Role::Trigger);
         assert_eq!(branch.children[1].role, Role::Effect);
+    }
+
+    #[test]
+    fn comparisons_cannot_enable_event_flags() {
+        let path = "events/flags.txt";
+        let base = files(&[(
+            path,
+            r#"
+            country_event = { id = revolution.1 fire_only_once = true is_triggered_only = yes }
+            country_event = { id = revolution.2 fire_only_once != yes is_triggered_only != true }
+        "#,
+        )]);
+        let d = compile(&ContentStack::single_base(base.path()));
+        let valid = &d.events["revolution.1"];
+        assert!(valid.fire_only_once && valid.is_triggered_only);
+        let invalid = &d.events["revolution.2"];
+        assert!(!invalid.fire_only_once && !invalid.is_triggered_only);
+        for flag in ["fire_only_once", "is_triggered_only"] {
+            assert!(d.report.diagnostics.iter().any(|issue| matches!(issue,
+                crate::ScriptDiagnostic::InvalidValue { path: source, key, .. }
+                    if *source == base.path().join(path) && key == flag)));
+        }
     }
 }

@@ -178,6 +178,23 @@ fn values(report: &mut Report, domain: Domain, block: &Field) -> Vec<GuardValue>
         .collect()
 }
 
+fn collect_grants<'a>(effects: &'a [Dependency], names: &mut BTreeSet<&'a str>) {
+    for effect in effects.iter().filter(|f| f.role == Role::Effect) {
+        if effect.key == "add_country_modifier" {
+            if let Some(name) = effect
+                .children
+                .iter()
+                .find(|f| f.key == "name")
+                .and_then(|f| f.value.as_deref())
+            {
+                names.insert(name);
+            }
+        } else {
+            collect_grants(&effect.children, names);
+        }
+    }
+}
+
 fn event_modifiers(stack: &ContentStack, report: &mut Report, guard: &mut GuardRules) {
     let domain = Domain::EventModifier;
     let mut names: BTreeSet<_> = TRAINING.iter().map(|id| format!("{id}_modifier")).collect();
@@ -190,24 +207,14 @@ fn event_modifiers(stack: &ContentStack, report: &mut Report, guard: &mut GuardR
         ]
         .map(String::from),
     );
-    let country = [
+    let mut country = BTreeSet::from([
         "elite_revolutionary_guard_modifier_country",
         "mass_revolutionary_guard_modifier_country",
-    ];
-    names.extend(country.map(String::from));
+    ]);
     for decision in guard.training.values() {
-        for effect in &decision.effects {
-            if effect.key == "add_country_modifier"
-                && let Some(name) = effect
-                    .children
-                    .iter()
-                    .find(|f| f.key == "name")
-                    .and_then(|f| f.value.as_ref())
-            {
-                names.insert(name.clone());
-            }
-        }
+        collect_grants(&decision.effects, &mut country);
     }
+    names.extend(country.iter().copied().map(String::from));
     // Discover marked rewards under arbitrary names. Keep tracking that name
     // even if a subsequent mod replaces the whole block without a marker.
     let mut blocks = BTreeMap::new();
@@ -231,16 +238,14 @@ fn event_modifiers(stack: &ContentStack, report: &mut Report, guard: &mut GuardR
         if !read.block(block) {
             continue;
         }
-        let mut markers = block.named(MARKER);
-        let target = match markers.next() {
-            Some(f) if f.op == Operator::Equal && markers.next().is_none() && block.yes(MARKER) => {
-                &mut guard.regiment_modifiers
-            }
-            None if country.contains(&name.as_str()) => &mut guard.country_modifiers,
-            marker => {
-                read.invalid(marker.unwrap_or(block));
+        let target = match read.flag(block, MARKER) {
+            Some(true) => &mut guard.regiment_modifiers,
+            Some(false) if country.contains(name.as_str()) => &mut guard.country_modifiers,
+            Some(false) => {
+                read.invalid(block.get(MARKER).unwrap_or(block));
                 continue;
             }
+            None => continue,
         };
         target.insert(name, values(report, domain, block));
     }
@@ -288,14 +293,6 @@ pub(super) fn compile(stack: &ContentStack, result: &mut Declarations) {
                     .collect(),
             );
         }
-    }
-    if guard
-        .static_sources
-        .contains_key("revolutionary_guard_modifier")
-    {
-        report
-            .missing
-            .retain(|key| key != "revolutionary_guard_regiment");
     }
 }
 
@@ -416,5 +413,83 @@ mod f42_rules {
         assert!(path.ends_with("z.txt"));
         assert!(d.report.diagnostics.iter().any(|issue| matches!(issue,
             ScriptDiagnostic::InvalidValue { path: source, key, .. } if source == path && key == lost)));
+    }
+
+    #[test]
+    fn nested_training_grants_track_missing_rewards_only_in_effects() {
+        let base = files(&[
+            (
+                "decisions/drill.txt",
+                r#"country_decisions = {
+                mass_revolutionary_guard = { effect = {
+                    if = {
+                        limit = { has_country_modifier = prerequisite }
+                        random = { chance = 40
+                            add_country_modifier = { name = mobilized }
+                            add_country_modifier = { name = unavailable }
+                        }
+                    }
+                } }
+            }"#,
+            ),
+            (
+                "common/event_modifiers/drill.txt",
+                "mobilized = { special_unit_forcelimit = 0.1 }",
+            ),
+        ]);
+        let d = compile(&ContentStack::single_base(base.path()));
+        assert!(d.report.missing.contains(&"unavailable".into()));
+        assert!(!d.report.missing.contains(&"prerequisite".into()));
+        assert!(d.guard.country_modifiers.contains_key("mobilized"));
+    }
+
+    #[test]
+    fn training_grants_use_the_effective_regiment_marker_for_custom_names() {
+        let path = "common/event_modifiers/rewards.txt";
+        let base = files(&[
+            (
+                "decisions/rewards.txt",
+                r#"country_decisions = {
+                mass_revolutionary_guard = { effect = {
+                    add_country_modifier = { name = quota }
+                    add_country_modifier = { name = grants }
+                    add_country_modifier = { name = badge }
+                } }
+            }"#,
+            ),
+            (
+                path,
+                r#"
+                quota = { special_unit_forcelimit = 0.2 }
+                grants = { is_revolutionary_guard_modifier = no global_tax_modifier = 0.1 }
+                badge = { is_revolutionary_guard_modifier = yes discipline = 0.05 }
+            "#,
+            ),
+        ]);
+        let d = compile(&ContentStack::single_base(base.path()));
+        let country = &d.guard.country_modifiers;
+        assert!(country.contains_key("quota") && country.contains_key("grants"));
+        assert!(!country.contains_key("badge") && d.guard.regiment_modifiers.contains_key("badge"));
+        assert!(!d.report.diagnostics.iter().any(|issue| matches!(issue,
+            ScriptDiagnostic::InvalidValue { path: source, .. } if *source == base.path().join(path))));
+    }
+
+    #[test]
+    fn guard_bonus_cannot_replace_the_intrinsic_regiment_source() {
+        let key = "revolutionary_guard_regiment";
+        for (extra, missing) in [
+            ("", true),
+            ("revolutionary_guard = { discipline = 0.1 }", false),
+        ] {
+            let script = format!("revolutionary_guard_modifier = {{ discipline = 0.2 }} {extra}");
+            let base = files(&[("common/static_modifiers/guard.txt", &script)]);
+            let d = compile(&ContentStack::single_base(base.path()));
+            assert!(
+                d.guard
+                    .static_sources
+                    .contains_key("revolutionary_guard_modifier")
+            );
+            assert_eq!(d.report.missing.contains(&key.into()), missing);
+        }
     }
 }

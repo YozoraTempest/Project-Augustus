@@ -10,6 +10,7 @@ pub struct France {
     /// Event definitions and named pulses live once in the common event and
     /// on-action catalogs. Only the disaster owns the monthly draw.
     pub disaster: Option<FrenchDisaster>,
+    /// French monthly entries also present in the general disaster, in French script order.
     pub shared_monthly: Vec<String>,
 }
 
@@ -37,8 +38,8 @@ fn monthly(read: &mut Reader<'_>, root: &Field) -> Vec<Action> {
     actions
 }
 
-fn ids(actions: &[Action]) -> BTreeSet<&str> {
-    let mut ids = BTreeSet::new();
+fn ids(actions: &[Action]) -> Vec<&str> {
+    let mut ids = Vec::new();
     for action in actions {
         match action {
             Action::Events(list) => ids.extend(list.iter().map(String::as_str)),
@@ -68,7 +69,9 @@ pub(super) fn compile(stack: &ContentStack, report: &mut Report) -> France {
         }
     }
     let disaster = FrenchDisaster {
-        ended_by_country_breaking_to_rebels: root.yes("ended_by_country_breaking_to_rebels"),
+        ended_by_country_breaking_to_rebels: read
+            .flag(&root, "ended_by_country_breaking_to_rebels")
+            .unwrap_or(false),
         potential: read.section(&root, "potential", Role::Trigger),
         can_start: read.section(&root, "can_start", Role::Trigger),
         can_stop: read.section(&root, "can_stop", Role::Trigger),
@@ -83,9 +86,11 @@ pub(super) fn compile(stack: &ContentStack, report: &mut Report) -> France {
     // rename the files containing either declaration.
     let shared_monthly = if let Some(generic) = blocks.get("revolution") {
         let other = monthly(&mut report.reader(Domain::Disaster, &generic.key), generic);
+        let generic_ids: BTreeSet<_> = ids(&other).into_iter().collect();
         ids(&disaster.monthly)
-            .intersection(&ids(&other))
-            .map(|id| (*id).to_owned())
+            .into_iter()
+            .filter(|id| generic_ids.contains(id))
+            .map(str::to_owned)
             .collect()
     } else {
         report.missing.push("revolution (disaster)".into());
@@ -209,5 +214,49 @@ mod f41_catalog {
             rules.events["napoleon.1"].options[0].trigger[0].children[0].key,
             "manuever"
         );
+    }
+
+    #[test]
+    fn shared_events_follow_french_order_including_repeated_draws() {
+        let base = files(&[(
+            "common/disasters/order.txt",
+            r#"
+            revolution = { on_monthly = { events = { a b c } } }
+            french_revolution = { on_monthly = {
+                events = { c french_only }
+                random_events = { 1 = b 2 = 0 3 = a 4 = b }
+            } }
+        "#,
+        )]);
+        let d = compile(&ContentStack::single_base(base.path()));
+        assert_eq!(d.france.shared_monthly, ["c", "b", "a", "b"]);
+    }
+
+    #[test]
+    fn rebel_break_flag_distinguishes_invalid_assignments_from_explicit_false() {
+        let path = "common/disasters/flags.txt";
+        let key = "ended_by_country_breaking_to_rebels";
+        for (assignment, enabled, invalid) in [
+            ("= yes", true, false),
+            ("= false", false, false),
+            ("= maybe", false, true),
+            ("!= yes", false, true),
+        ] {
+            let script = format!("french_revolution = {{ {key} {assignment} }}");
+            let base = files(&[(path, &script)]);
+            let d = compile(&ContentStack::single_base(base.path()));
+            let disaster = d.france.disaster.unwrap();
+            assert_eq!(
+                disaster.ended_by_country_breaking_to_rebels, enabled,
+                "{assignment}"
+            );
+            assert_eq!(
+                d.report.diagnostics.iter().any(|issue| matches!(issue,
+                crate::ScriptDiagnostic::InvalidValue { path: source, key: name, .. }
+                    if *source == base.path().join(path) && name == key)),
+                invalid,
+                "{assignment}"
+            );
+        }
     }
 }
