@@ -1091,6 +1091,9 @@ impl World {
                     let increment = (i64::from(IMPROVE_MONTHLY_MILLI) * factor / 1000)
                         .min(i64::from(IMPROVE_LIMIT_MILLI))
                         as i32;
+                    if increment == 0 {
+                        continue;
+                    }
                     let modifiers = diplomacy
                         .opinions
                         .entry((target.clone(), actor.clone()))
@@ -1298,5 +1301,45 @@ impl World {
         Some(
             (base + i128::from(self.diplomacy.subject(subject)?.liberty_delta)).clamp(0, 100) as u8,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Command, Country, Simulation, world::trade::test_fixtures::military_rules};
+
+    #[test]
+    fn zero_improvement_skips_opinion_and_diplomacy_changes_until_growth_resumes() {
+        let mut world = World::new(
+            ["AAA", "BBB"].map(Country::new),
+            BTreeMap::new(),
+            [],
+            [],
+            military_rules(),
+            [],
+        )
+        .unwrap();
+        let start = GameDate::new(1500, 1, 31).unwrap();
+        let mut sim = Simulation::new(start);
+        world
+            .execute(
+                Command::SendImproveRelations {
+                    actor: "AAA".into(),
+                    target: "BBB".into(),
+                },
+                start,
+            )
+            .unwrap();
+        world.set_improve_relation_bonus("AAA", "BBB", -1000);
+        world.take_change_log();
+        sim.advance_days(&mut world, 1, None);
+        assert!(world.diplomacy().opinion_modifiers("BBB", "AAA").is_empty());
+        assert!(!world.take_change_log().domains.contains(D::DIPLOMACY));
+
+        world.set_improve_relation_bonus("AAA", "BBB", 0);
+        sim.advance_days(&mut world, 28, None);
+        assert_eq!(world.opinion_milli("BBB", "AAA"), Some(3000));
+        assert!(world.change_log().domains.contains(D::DIPLOMACY));
     }
 }

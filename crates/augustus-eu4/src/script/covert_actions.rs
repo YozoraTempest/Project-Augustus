@@ -166,20 +166,23 @@ pub fn compile_covert_actions(stack: &ContentStack) -> CovertCatalog {
                 }
                 let mut require_acceptance = None;
                 for field in &root.fields {
-                    match field.key.as_str() {
-                        "require_acceptance" if field.op == Operator::Equal => {
-                            require_acceptance = match field.value.as_deref() {
-                                Some("yes") => Some(true),
-                                Some("no") => Some(false),
-                                _ => {
-                                    diagnostics.push(field.invalid(file.virtual_path.clone()));
-                                    None
-                                }
-                            };
+                    if field.op != Operator::Equal {
+                        diagnostics.push(field.invalid(file.virtual_path.clone()));
+                        continue;
+                    }
+                    // Retain alert metadata and response logic even for unilateral actions.
+                    match (field.key.as_str(), field.value.as_deref()) {
+                        ("category", Some("covert")) | ("is_alert", Some("yes" | "no")) => {}
+                        ("require_acceptance", Some(value @ ("yes" | "no"))) => {
+                            require_acceptance = Some(value == "yes");
                         }
-                        "category" if field.op == Operator::Equal => {}
-                        "is_visible" | "is_allowed" | "on_accept" | "ai_will_do"
-                            if field.op == Operator::Equal && !field.non_object => {}
+                        ("alert_index", Some(index)) if index.parse::<u32>().is_ok() => {}
+                        ("alert_tooltip", Some(key)) if !key.is_empty() => {}
+                        (
+                            "is_visible" | "is_allowed" | "on_accept" | "on_decline" | "ai_will_do"
+                            | "ai_acceptance",
+                            _,
+                        ) if !field.non_object => {}
                         _ => diagnostics.push(field.invalid(file.virtual_path.clone())),
                     }
                 }
@@ -208,6 +211,71 @@ pub fn compile_covert_actions(stack: &ContentStack) -> CovertCatalog {
 mod tests {
     use super::*;
     use crate::script::trade_investments::trade_overlay;
+
+    #[test]
+    fn covert_actions_keep_standard_fields_and_diagnose_malformed_values() {
+        let path = "common/new_diplomatic_actions/actions.txt";
+        let (_dir, stack) = trade_overlay(
+            &ContentStack::from_layers(vec![]),
+            &[
+                ("common/technologies/adm.txt", ""),
+                ("common/technologies/dip.txt", ""),
+                (
+                    path,
+                    "offer = { category = covert require_acceptance = yes
+                is_alert = no alert_index = 17 alert_tooltip = RIVER_NOTICE
+                on_decline = { flag = refused } ai_acceptance = { base = 2 } }
+                notice = { category = covert require_acceptance = no on_decline = {} }",
+                ),
+            ],
+        );
+        let catalog = compile_covert_actions(&stack);
+        assert!(catalog.diagnostics.is_empty(), "{:?}", catalog.diagnostics);
+        let offer = &catalog.actions[0];
+        assert_eq!(offer.require_acceptance, Some(true));
+        assert_eq!(
+            offer.blocks("on_decline").next().unwrap()[0]
+                .value
+                .as_deref(),
+            Some("refused")
+        );
+        assert_eq!(offer.blocks("ai_acceptance").next().unwrap()[0].key, "base");
+        assert!(
+            offer
+                .clauses
+                .iter()
+                .any(|c| c.key == "alert_tooltip" && c.value.as_deref() == Some("RIVER_NOTICE"))
+        );
+
+        let (_patch, patched) = trade_overlay(
+            &stack,
+            &[(
+                path,
+                "bad = { category = covert is_alert = maybe alert_index = many alert_tooltip = {}
+                on_decline = no ai_acceptance > {} bogus = yes }",
+            )],
+        );
+        let result = compile_covert_actions(&patched);
+        let invalid = result
+            .diagnostics
+            .iter()
+            .map(|d| match d {
+                ScriptDiagnostic::InvalidValue { key, .. } => key.as_str(),
+                other => panic!("{other:?}"),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            invalid,
+            [
+                "is_alert",
+                "alert_index",
+                "alert_tooltip",
+                "on_decline",
+                "ai_acceptance",
+                "bogus"
+            ]
+        );
+    }
 
     #[test]
     fn covert_catalog_preserves_scopes_and_separates_technology_branches() {
