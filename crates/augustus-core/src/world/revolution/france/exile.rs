@@ -4,7 +4,9 @@ use crate::{GameDate, script::ScriptState};
 
 use super::people::{Court, Departure, Person, PersonRef};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord,
+)]
 pub enum ExileRole {
     RulerOfFrance,
     HeirOfFrance,
@@ -12,14 +14,14 @@ pub enum ExileRole {
 
 use ExileRole::{HeirOfFrance, RulerOfFrance};
 
-#[derive(Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Debug)]
 pub struct ExileSlot {
     pub person: Person,
     pub exiled_on: GameDate,
     pub source_instance: u64,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq, Eq)]
 pub(super) enum Phase {
     BeforeExile,
     InExile,

@@ -331,6 +331,25 @@ impl Compiler<'_> {
             }
             "set_country_flag" => E::SetCountryFlag(v?.into()),
             "clr_country_flag" => E::ClrCountryFlag(v?.into()),
+            "spawn_center_of_revolution" if matches!(v, Some("root" | "ROOT")) => E::Scope(
+                augustus_core::script::ScopeRef::Root,
+                vec![E::SpawnCenterOfRevolution],
+            ),
+            "spawn_center_of_revolution" if v == Some("yes") => E::SpawnCenterOfRevolution,
+            "remove_center_of_revolution" if v == Some("yes") => E::RemoveCenterOfRevolution,
+            "set_revolution_in_province" if matches!(v, Some("yes" | "no")) => {
+                E::SetRevolutionInProvince(v == Some("yes"))
+            }
+            "set_revolution_target" if matches!(v, Some("ROOT" | "root")) => E::Scope(
+                augustus_core::script::ScopeRef::Root,
+                vec![E::SetRevolutionTarget(true)],
+            ),
+            "set_revolution_target" if matches!(v, Some("yes" | "no" | "---")) => {
+                E::SetRevolutionTarget(v == Some("yes"))
+            }
+            "add_revolutionary_zeal" => E::AddRevolutionaryZeal(f.number(1000)?),
+            "kill_ruler" if v == Some("yes") => E::KillRuler,
+            "kill_heir" if v == Some("yes") => E::KillHeir,
             "set_global_flag" => E::SetGlobalFlag(v?.into()),
             "clr_global_flag" => E::ClrGlobalFlag(v?.into()),
             "set_province_flag" => E::SetProvinceFlag(v?.into()),

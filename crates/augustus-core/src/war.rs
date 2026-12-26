@@ -103,7 +103,9 @@ pub enum CasusBelli {
     },
     Coalition,
     Insult,
+    ForcedBreakAlliance,
     Covert(crate::espionage::CovertWarGoal),
+    Revolution(crate::revolution::war::RevolutionCb),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -353,15 +353,36 @@ impl World {
         };
         self.spawn_stack(id, p, scale, date);
         if self.rebels.has_army(id) {
+            let mut sponsors = std::collections::BTreeSet::new();
             for op in self.espionage.operations.values_mut() {
                 if let crate::espionage::CovertEffect::Support {
                     faction, uprising, ..
                 } = &mut op.effect
                     && *faction == id
+                    && !*uprising
+                    && op.started_on <= date
                     && date < op.expires_on
                 {
+                    sponsors.insert(op.actor.clone());
                     *uprising = true;
                     self.change_log.country(D::DIPLOMACY, &op.actor);
+                }
+            }
+            if self.revolution_enabled() && !sponsors.is_empty() {
+                let faction = &self.rebels.factions[&id];
+                let development = self.development(faction);
+                let owner = faction.owner_country.clone();
+                for actor in sponsors {
+                    if self.uses_revolutionary_zeal(&actor) {
+                        let at_war = self.at_war(&actor, &owner);
+                        self.apply_zeal(
+                            &actor,
+                            crate::revolution::zeal::ZealChange::RebelSupport {
+                                development,
+                                at_war,
+                            },
+                        );
+                    }
                 }
             }
         }

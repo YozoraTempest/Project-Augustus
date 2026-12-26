@@ -204,7 +204,9 @@ impl World {
         for war in self.war_state.active.values_mut() {
             if matches!(
                 war.casus_belli(),
-                CasusBelli::Covert(Goal::SpyDiscovered | Goal::SpreadFaith)
+                CasusBelli::ForcedBreakAlliance
+                    | CasusBelli::Revolution(crate::revolution::war::RevolutionCb::Spread)
+                    | CasusBelli::Covert(Goal::SpyDiscovered | Goal::SpreadFaith)
             ) {
                 let balance = crate::peace::clamp_battle_milli(
                     war.battles().iter().map(|b| b.attacker_milli()).sum(),
@@ -231,7 +233,9 @@ impl World {
             }
             let owner = match war.casus_belli() {
                 CasusBelli::ColonialIndependence => war.attacker(),
-                CasusBelli::TakeMandate { .. } | CasusBelli::Covert(_) => war.defender(),
+                CasusBelli::Revolution(crate::revolution::war::RevolutionCb::Crush)
+                | CasusBelli::TakeMandate { .. }
+                | CasusBelli::Covert(_) => war.defender(),
                 _ => continue,
             };
             let Some(controller) = self.countries[owner]
@@ -311,6 +315,20 @@ impl World {
         {
             result.push(CasusBelli::Coalition);
         }
+        if self.diplomacy.subject(attacker).is_none()
+            && !self.great_powers.influences.forced_break.is_empty()
+            && self
+                .great_powers
+                .influences
+                .forced_break
+                .get(&(
+                    self.revolution_instance(attacker),
+                    self.revolution_instance(defender),
+                ))
+                .is_some_and(|until| date < *until)
+        {
+            result.push(CasusBelli::ForcedBreakAlliance);
+        }
         if self.diplomacy.insult_cb_until(attacker, defender).is_some() {
             result.push(CasusBelli::Insult);
         }
@@ -338,6 +356,58 @@ impl World {
                 .into_iter()
                 .map(CasusBelli::Covert),
         );
+        if self.revolution_enabled()
+            && self.is_revolutionary(attacker) != self.is_revolutionary(defender)
+        {
+            use crate::revolution::war::*;
+            let a = self.belligerent(attacker);
+            let d = self.belligerent(defender);
+            let cb = if a.revolutionary {
+                RevolutionCb::Spread
+            } else {
+                RevolutionCb::Crush
+            };
+            let adjacent = self.owned_land_provinces(attacker).any(|id| {
+                self.land_neighbors(id).is_some_and(|n| {
+                    n.keys()
+                        .any(|other| self.provinces[other].owner.as_deref() == Some(defender))
+                })
+            });
+            let facts = Declaration {
+                attacker_is_subject: self.diplomacy.subject(attacker).is_some(),
+                attacker_is_player: humans.is_none_or(|h| h.contains(&attacker)),
+                capital_in_europe: self.european_capital(attacker),
+                revolution_target: self.revolution_target(),
+                defender_is_own_subject: self
+                    .diplomacy
+                    .subject(defender)
+                    .is_some_and(|s| s.overlord == attacker),
+                independent_diplomacy: self.diplomacy.subject(defender).is_none(),
+                truce: self
+                    .truce_between(attacker, defender)
+                    .is_some_and(|t| t.active_on(date)),
+                adjacent,
+                border_distance: if !adjacent && cb == RevolutionCb::Crush {
+                    self.border_distance(attacker, defender)
+                } else {
+                    None
+                },
+            };
+            if RevolutionWar::declare(
+                0,
+                cb,
+                Leaders {
+                    attacker: &a,
+                    defender: &d,
+                },
+                facts,
+                WarRules::default(),
+            )
+            .is_some()
+            {
+                result.push(CasusBelli::Revolution(cb));
+            }
+        }
         result.push(CasusBelli::NoCb);
         // 夺位必须显式指定，不能改变未指定理由时的默认选择。
         if self.celestial_emperor() == Some(defender) {

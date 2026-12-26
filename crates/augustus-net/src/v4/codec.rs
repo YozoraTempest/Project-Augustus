@@ -1591,7 +1591,8 @@ fields!(ProvinceSyncPatch,
     19 => autonomy_changed_until,
     20 => autonomy_action,
     21 => hre,
-    22 => trade_company_member
+    22 => trade_company_member,
+    23 => revolution
 );
 
 fields!(CountryPublicPatch,

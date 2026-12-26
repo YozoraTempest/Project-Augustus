@@ -137,7 +137,13 @@ impl<'de> Visitor<'de> for Check<'_> {
         Ok(())
     }
     fn visit_unit<E: de::Error>(self) -> Result<(), E> {
-        if matches!(self.path, "game.administration" | "game.traditions") {
+        if matches!(
+            self.path,
+            "game.administration"
+                | "game.traditions"
+                | "game.revolution"
+                | "game.revolutionary_guard"
+        ) {
             return Err(E::custom(format!("null {}", self.path)));
         }
         Ok(())
@@ -162,6 +168,26 @@ impl<'de> Visitor<'de> for Check<'_> {
                 "data" => "data".to_owned(),
                 _ => format!("{parent}.{key}"),
             };
+            if self.version < REVOLUTIONARY_GUARD_SCHEMA_VERSION
+                && (parent.starts_with("game.naval")
+                    || parent.starts_with("game.military")
+                    || parent == "game.countries"
+                    || parent == "game")
+                && matches!(
+                    field,
+                    "class"
+                        | "regiment_class"
+                        | "drill"
+                        | "drilling"
+                        | "drill_milli"
+                        | "drill_remainder"
+                        | "army_professionalism"
+                        | "professionalism"
+                        | "revolutionary_guard"
+                )
+            {
+                return Err(de::Error::custom(format!("unexpected field {path}")));
+            }
             if self.version < ESPIONAGE_SCHEMA_VERSION
                 && parent == "game.wars.truces"
                 && field == "trade"
@@ -219,8 +245,16 @@ impl<'de> Visitor<'de> for Check<'_> {
                     "state_maintenance" => {
                         current && parent == "game.countries.finances.last_settlement"
                     }
-                    "great_powers"
-                    | "core_grades"
+                    "global_flag_dates" => {
+                        parent == "game.script" && self.version >= REVOLUTION_SCHEMA_VERSION
+                    }
+                    "great_powers" => {
+                        parent == "game" && self.version >= GREAT_POWERS_SCHEMA_VERSION
+                    }
+                    "revolution" | "revolutionary_guard" => {
+                        parent == "game" && self.version >= REVOLUTION_SCHEMA_VERSION
+                    }
+                    "core_grades"
                     | "core_grade"
                     | "core_level"
                     | "administration_revision"
@@ -286,6 +320,14 @@ impl<'de> Visitor<'de> for Check<'_> {
         }
         if current {
             let required: &[&str] = match parent {
+                "game" if self.version >= REVOLUTION_SCHEMA_VERSION => &[
+                    "administration",
+                    "trade_companies",
+                    "traditions",
+                    "great_powers",
+                    "revolution",
+                    "revolutionary_guard",
+                ],
                 "game" => &["administration", "trade_companies", "traditions"],
                 "game.countries.finances" => &["state_maintenance_remainder"],
                 "game.countries.finances.last_settlement" => &["state_maintenance"],

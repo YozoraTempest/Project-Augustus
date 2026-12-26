@@ -9,14 +9,18 @@ use crate::{
 };
 use std::collections::BTreeMap;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Roster {
     pub leader: CountryInstance,
+    #[serde(
+        serialize_with = "crate::diplomacy::pair_entries::serialize",
+        deserialize_with = "crate::diplomacy::pair_entries::deserialize_unique"
+    )]
     pub participants: BTreeMap<CountryInstance, WarParticipant>,
     pub great_powers: usize,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct InterventionQuote {
     pub mission: Mission,
     pub war_id: u32,
@@ -25,6 +29,10 @@ pub struct InterventionQuote {
     pub side: WarSide,
     pub joining: Roster,
     pub opposing: Roster,
+    #[serde(
+        serialize_with = "crate::diplomacy::pair_entries::serialize",
+        deserialize_with = "crate::diplomacy::pair_entries::deserialize_unique"
+    )]
     pub reinforcements: BTreeMap<CountryInstance, WarParticipant>,
 }
 

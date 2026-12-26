@@ -6,7 +6,7 @@ use crate::{
 };
 
 /// 省事件进入选项前保存的引用。脚本层重验接收者和省实例后再确认。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct CenterSite {
     pub province: u32,
     pub generation: u64,
@@ -14,13 +14,13 @@ pub struct CenterSite {
 }
 
 /// instance_id 沿用脚本待决事件的实例号，同一省重排期也须使用新编号。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct PendingCenter {
     pub instance_id: u64,
     pub site: CenterSite,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Center {
     pub province: u32,
     pub spawned_on: GameDate,
@@ -29,7 +29,7 @@ pub struct Center {
 }
 
 /// 由生效事件与场景规则提供，后备窗口从首次选项实际提交日开始。
-#[derive(Clone, Copy, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug)]
 pub struct CenterTiming {
     pub successor_days: u32,
     pub target_successor_days: u32,
@@ -38,7 +38,7 @@ pub struct CenterTiming {
     pub without_dismantle_days: u32,
 }
 
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct CenterChain {
     timing: CenterTiming,
     pending: Option<PendingCenter>,

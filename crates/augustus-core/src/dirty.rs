@@ -43,6 +43,7 @@ impl DirtyDomains {
     pub const PARLIAMENT: Self = Self(DirtyBits::from_bits(1 << 26));
     pub const TRADE_COMPANIES: Self = Self(DirtyBits::from_bits(1 << 29));
     pub const CELESTIAL: Self = Self(DirtyBits::from_bits(1 << 27));
+    pub const REVOLUTION: Self = Self(DirtyBits::from_bits(1 << 28));
     pub const GREAT_POWERS: Self = Self(DirtyBits::from_bits(1 << 30));
     pub const ALL: Self = Self(DirtyBits::from_bits(
         Self::CLOCK.bits()
@@ -73,6 +74,7 @@ impl DirtyDomains {
             | Self::PARLIAMENT.bits()
             | Self::CELESTIAL.bits()
             | Self::TRADE_COMPANIES.bits()
+            | Self::REVOLUTION.bits()
             | Self::GREAT_POWERS.bits()
             | Self::DISASTERS.bits(),
     ));

@@ -233,6 +233,8 @@ impl AugustusSession {
     #[constant]
     const DIRTY_TRADE_COMPANIES: i64 = DirtyDomains::TRADE_COMPANIES.bits() as i64;
     #[constant]
+    const DIRTY_REVOLUTION: i64 = DirtyDomains::REVOLUTION.bits() as i64;
+    #[constant]
     const DIRTY_GREAT_POWERS: i64 = DirtyDomains::GREAT_POWERS.bits() as i64;
     #[constant]
     const DIRTY_CELESTIAL: i64 = DirtyDomains::CELESTIAL.bits() as i64;
@@ -1401,6 +1403,14 @@ impl AugustusSession {
                 | "remove_trade_company_province"
                 | "add_trade_company_area"
                 | "conclude_covert_peace"
+                | "conclude_revolution_peace"
+                | "embrace_revolution"
+                | "claim_revolution_target"
+                | "strengthen_revolutionary_zeal"
+                | "great_power_take_on_debt"
+                | "great_power_influence_nation"
+                | "great_power_break_alliance"
+                | "great_power_intervene_in_war"
                 | "buy_trade_company_investment"
                 | "set_trading_policy"
                 | "claim_defender_of_faith"
@@ -1957,6 +1967,83 @@ impl AugustusSession {
         celestial::overview(self, details).unwrap_or_default()
     }
 
+    #[func]
+    fn get_province_revolution(&self, id: u32) -> VarDictionary {
+        let Some(QueryResponse::ProvinceRevolution(row)) =
+            query_cache::read(self, QueryRequest::ProvinceRevolution { province: id })
+                .as_deref()
+                .cloned()
+        else {
+            return VarDictionary::new();
+        };
+        crate::revolution::province_dictionary(&row, |p| {
+            self.world
+                .as_ref()
+                .map(|w| w.province_name(p))
+                .unwrap_or_default()
+        })
+    }
+    #[func]
+    fn get_revolution_overview(&self) -> VarDictionary {
+        use augustus_core::query::great_powers::Field;
+        let Some(tag) = self.player_country.as_ref() else {
+            return VarDictionary::new();
+        };
+        let Some(result) = query_cache::read(self, QueryRequest::RevolutionOverview) else {
+            return VarDictionary::new();
+        };
+        let QueryResponse::RevolutionOverview(row) = result.as_ref() else {
+            return VarDictionary::new();
+        };
+        let actor = augustus_core::revolution_types::CountryInstance {
+            tag: tag.clone(),
+            generation: match &row.target {
+                Field::Known(Some(t)) if t.tag == *tag => t.generation,
+                _ => 1,
+            },
+        };
+        let mut data =
+            crate::revolution::overview_dictionary(row, &actor, row.zeal, row.maximum_zeal);
+        for (action, claim) in [("embrace", false), ("claim", true)] {
+            if let Some(QueryResponse::RevolutionQuote(q)) =
+                query_cache::read(self, QueryRequest::RevolutionQuote { claim }).as_deref()
+            {
+                let version = q.expected.as_ref().map_or(0, |e| e.action_sequence);
+                let mut dict = crate::revolution::quote_dictionary((action, version, *q.clone()));
+                if let Some(expected) = &q.expected
+                    && let Some(stamped) = query_cache::stamped(self, expected, json!({}))
+                {
+                    dict.set("order", &json_dict(&stamped));
+                }
+                data.set(action, &dict);
+            }
+        }
+        data
+    }
+    #[func]
+    fn get_great_power_actions(&self, target: GString) -> Array<VarDictionary> {
+        let Some(result) = query_cache::read(
+            self,
+            QueryRequest::GreatPowerActions {
+                target: target.to_string(),
+            },
+        ) else {
+            return Array::new();
+        };
+        let QueryResponse::GreatPowerActions(commands) = result.as_ref() else {
+            return Array::new();
+        };
+        commands
+            .iter()
+            .filter_map(|cmd| {
+                let data = json!(cmd);
+                let (kind, args) = data.as_object()?.iter().next()?;
+                let q = &args["expected"];
+                let order = query_cache::stamped(self, q, json!({}))?;
+                Some(json_dict(&json!({"kind":kind,"order":order,"quote":q})))
+            })
+            .collect()
+    }
     #[func]
     fn get_great_power_status(&self) -> VarDictionary {
         let Some(world) = &self.world else {
@@ -3221,6 +3308,8 @@ impl AugustusSession {
             return bridge_argument_message(world, "regiment_kind");
         };
         let command = Command::StartRecruitment {
+            class: Default::default(),
+            expected: None,
             country: country.clone(),
             province,
             kind,
@@ -3520,6 +3609,7 @@ impl AugustusSession {
             return bridge_argument_message(world, "recruitment_order");
         };
         let command = Command::CancelRecruitment {
+            class: Default::default(),
             country: country.clone(),
             province,
             order_id,
@@ -4152,6 +4242,7 @@ impl AugustusSession {
                     war_id,
                     target,
                     terms: OwnedPeaceTerms {
+                        revolution: None,
                         covert: Vec::new(),
                         independence: false,
                         take_mandate: false,
@@ -4169,6 +4260,7 @@ impl AugustusSession {
             &proposer,
             &target,
             augustus_core::PeaceTerms {
+                revolution: None,
                 covert: &[],
                 independence: false,
                 take_mandate: false,
@@ -4231,6 +4323,7 @@ impl AugustusSession {
                     war_id: 0,
                     target: tag,
                     terms: OwnedPeaceTerms {
+                        revolution: None,
                         covert: Vec::new(),
                         independence: false,
                         take_mandate: false,
@@ -4317,6 +4410,7 @@ impl AugustusSession {
                     war_id: 0,
                     target,
                     terms: OwnedPeaceTerms {
+                        revolution: None,
                         covert: Vec::new(),
                         independence: false,
                         take_mandate: false,
@@ -6349,6 +6443,28 @@ impl AugustusSession {
         self.content_view.as_ref().map(|view| view.stack.as_ref())
     }
 
+    pub(crate) fn remote_guard(
+        &self,
+        province: Option<u32>,
+        army: Option<u32>,
+        kind: Option<augustus_core::UnitKind>,
+    ) -> Option<augustus_core::query::revolution::GuardDetails> {
+        let result = query_cache::read(
+            self,
+            QueryRequest::GuardDetails {
+                province,
+                army,
+                kind,
+            },
+        )?;
+        match result.as_ref() {
+            QueryResponse::GuardDetails(details) => Some(*details.clone()),
+            _ => None,
+        }
+    }
+    pub(crate) fn remote_session(&self) -> bool {
+        self.room.is_some()
+    }
     pub(crate) fn map_context(&self) -> Option<(&OpeningWorld, Option<&str>)> {
         Some((self.world.as_ref()?, self.player_country.as_deref()))
     }
@@ -7640,7 +7756,30 @@ fn parse_player_command(
                     .map_err(|_| InvalidArgument("refund"))?,
             },
         },
-        "start_recruitment" => Command::StartRecruitment {
+        "set_army_drill" => Command::SetArmyDrill {
+            country,
+            army_id: army()?,
+            enabled: match get("enabled") {
+                Some(DispatchArg::Bool(v)) => v,
+                _ => return Err(InvalidArgument("enabled")),
+            },
+            expected: serde_json::from_str(&text("expected")?)
+                .map_err(|_| InvalidArgument("expected"))?,
+        },
+        "start_guard_recruitment" | "start_recruitment" => Command::StartRecruitment {
+            class: if kind == "start_guard_recruitment" {
+                augustus_core::revolution::guard::RegimentClass::RevolutionaryGuard
+            } else {
+                Default::default()
+            },
+            expected: if kind == "start_guard_recruitment" {
+                Some(
+                    serde_json::from_str(&text("expected")?)
+                        .map_err(|_| InvalidArgument("expected"))?,
+                )
+            } else {
+                None
+            },
             country,
             province: province()?,
             kind: text("kind")
@@ -7649,6 +7788,11 @@ fn parse_player_command(
                 .ok_or(InvalidArgument("regiment_kind"))?,
         },
         "cancel_recruitment" => Command::CancelRecruitment {
+            class: if matches!(text("class").as_deref(), Ok("revolutionary_guard")) {
+                augustus_core::revolution::guard::RegimentClass::RevolutionaryGuard
+            } else {
+                Default::default()
+            },
             country,
             province: province()?,
             order_id: integer("order_id")

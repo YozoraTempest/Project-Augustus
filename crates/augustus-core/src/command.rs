@@ -12,6 +12,40 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Command {
+    GreatPowerTakeOnDebt {
+        country: String,
+        expected: Box<crate::great_powers::influence_debt::DebtQuote>,
+    },
+    GreatPowerInfluenceNation {
+        country: String,
+        expected: Box<crate::great_powers::influence_debt::InfluenceQuote>,
+    },
+    GreatPowerBreakAlliance {
+        country: String,
+        expected: Box<crate::great_powers::break_alliance::BreakQuote>,
+    },
+    GreatPowerInterveneInWar {
+        country: String,
+        expected: Box<crate::great_powers::intervene::InterventionQuote>,
+    },
+    EmbraceRevolution {
+        country: String,
+        expected: crate::revolution_types::RevolutionExpectation,
+    },
+    ClaimRevolutionTarget {
+        country: String,
+        expected: crate::revolution_types::RevolutionExpectation,
+    },
+    StrengthenRevolutionaryZeal {
+        country: String,
+        expected: crate::StrengthenGovernmentQuote,
+    },
+    SetArmyDrill {
+        country: String,
+        army_id: u32,
+        enabled: bool,
+        expected: crate::revolution::guard::drill::ArmyDrill,
+    },
     BuyTradeCompanyInvestment {
         country: String,
         expected: crate::InvestmentQuote,
@@ -338,11 +372,17 @@ pub enum Command {
     },
     StartRecruitment {
         country: String,
+        #[serde(default)]
+        class: crate::revolution::guard::RegimentClass,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected: Option<Box<crate::RecruitmentQuote>>,
         province: u32,
         kind: UnitKind,
     },
     CancelRecruitment {
         country: String,
+        #[serde(default)]
+        class: crate::revolution::guard::RegimentClass,
         province: u32,
         order_id: u64,
     },
@@ -515,6 +555,14 @@ pub enum Command {
     LeaveCoalition {
         country: String,
         target: String,
+    },
+    ConcludeRevolutionPeace {
+        proposer: String,
+        target: String,
+        war_id: u32,
+        terms: Box<crate::query::OwnedPeaceTerms>,
+        date: GameDate,
+        cost_milli: i64,
     },
     ConcludeCovertPeace {
         proposer: String,
@@ -784,6 +832,14 @@ impl Command {
             | Self::MergeFleets { country, .. }
             | Self::SplitFleet { country, .. }
             | Self::CancelConstruction { country, .. }
+            | Self::GreatPowerTakeOnDebt { country, .. }
+            | Self::GreatPowerInfluenceNation { country, .. }
+            | Self::GreatPowerBreakAlliance { country, .. }
+            | Self::GreatPowerInterveneInWar { country, .. }
+            | Self::EmbraceRevolution { country, .. }
+            | Self::ClaimRevolutionTarget { country, .. }
+            | Self::StrengthenRevolutionaryZeal { country, .. }
+            | Self::SetArmyDrill { country, .. }
             | Self::StartRecruitment { country, .. }
             | Self::CancelRecruitment { country, .. }
             | Self::MoveArmy { country, .. }
@@ -826,7 +882,8 @@ impl Command {
             | Self::DeclareWarWithOptions { attacker, .. }
             | Self::DeclareWarQuoted { attacker, .. } => attacker,
             Self::CallToArms { caller, .. } => caller,
-            Self::ConcludeCovertPeace { proposer, .. }
+            Self::ConcludeRevolutionPeace { proposer, .. }
+            | Self::ConcludeCovertPeace { proposer, .. }
             | Self::DemandMandate { proposer, .. }
             | Self::DemandIndependence { proposer, .. }
             | Self::NegotiatePeace { proposer, .. }
@@ -879,8 +936,17 @@ pub enum CommandOutcome {
     },
 }
 
+impl From<crate::great_powers::influence_debt::ActionError> for CommandError {
+    fn from(error: crate::great_powers::influence_debt::ActionError) -> Self {
+        Self::GreatPower(error)
+    }
+}
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum CommandError {
+    #[error("great_power.{0:?}")]
+    GreatPower(crate::great_powers::influence_debt::ActionError),
+    #[error(transparent)]
+    Revolution(#[from] crate::revolution_types::RevolutionBlock),
     #[error(transparent)]
     Age(#[from] crate::AgeError),
     #[error(transparent)]
@@ -997,6 +1063,8 @@ impl CommandError {
             Self::Defender(_) => "faith.defender",
             Self::TradeCompany(_) => "trade.company",
             Self::Construction(error) => error.error_code(),
+            Self::GreatPower(_) => "great_power.unavailable",
+            Self::Revolution(_) => "revolution.unavailable",
             Self::Recruitment(error) => error.error_code(),
             Self::Leader(error) => error.error_code(),
             Self::Movement(error) => error.error_code(),
@@ -1124,6 +1192,67 @@ impl World {
             }
             Command::EnactCelestialDecree { country, expected } => {
                 self.enact_celestial_decree(&country, expected, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::GreatPowerTakeOnDebt { country, expected } => {
+                if country != expected.mission.actor.tag {
+                    return Err(
+                        crate::great_powers::influence_debt::ActionError::InvalidCountry.into(),
+                    );
+                }
+                self.pay_power_debt(&expected, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::GreatPowerInfluenceNation { country, expected } => {
+                if country != expected.mission.actor.tag {
+                    return Err(
+                        crate::great_powers::influence_debt::ActionError::InvalidCountry.into(),
+                    );
+                }
+                self.pay_power_influence(&expected, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::GreatPowerBreakAlliance { country, expected } => {
+                if country != expected.mission.actor.tag {
+                    return Err(
+                        crate::great_powers::influence_debt::ActionError::InvalidCountry.into(),
+                    );
+                }
+                self.demand_break(&expected, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::GreatPowerInterveneInWar { country, expected } => {
+                if country != expected.mission.actor.tag {
+                    return Err(
+                        crate::great_powers::influence_debt::ActionError::InvalidCountry.into(),
+                    );
+                }
+                self.intervene_in_war(&expected, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+
+            Command::SetArmyDrill {
+                country,
+                army_id,
+                enabled,
+                expected,
+            } => {
+                self.set_army_drill(&country, army_id, enabled, expected, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::EmbraceRevolution { country, expected } => {
+                self.apply_revolution_action(&country, date, expected, false)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::ClaimRevolutionTarget { country, expected } => {
+                self.apply_revolution_action(&country, date, expected, true)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::StrengthenRevolutionaryZeal { country, expected } => {
+                if !self.uses_revolutionary_zeal(&country) {
+                    return Err(crate::revolution_types::RevolutionBlock::Unavailable.into());
+                }
+                self.strengthen_government(&country, expected, date)?;
                 Ok(CommandOutcome::Applied)
             }
             Command::StrengthenGovernment { country, expected } => {
@@ -1575,10 +1704,18 @@ impl World {
             }
             Command::StartRecruitment {
                 country,
+                class,
+                expected,
                 province,
                 kind,
             } => {
-                self.start_recruitment(&country, province, kind, date)?;
+                let q = self.quote_regiment(&country, province, kind, class, date)?;
+                if expected.as_deref().is_some_and(|e| e != &q)
+                    || (class != Default::default() && expected.is_none())
+                {
+                    return Err(RecruitmentError::StaleQuote.into());
+                }
+                self.start_quoted_regiment(&country, &q, date)?;
                 self.change_log.province(
                     D::MILITARY | D::TREASURY | D::MANPOWER,
                     province,
@@ -1588,11 +1725,19 @@ impl World {
             }
             Command::CancelRecruitment {
                 country,
+                class,
                 province,
                 order_id,
             } => {
                 let order_id = u32::try_from(order_id)
                     .map_err(|_| CommandError::Recruitment(RecruitmentError::UnknownOrder))?;
+                if !self
+                    .recruitment_queue(province)
+                    .iter()
+                    .any(|o| o.id() == order_id && o.class == class)
+                {
+                    return Err(RecruitmentError::UnknownOrder.into());
+                }
                 self.cancel_recruitment(&country, province, order_id, date)?;
                 self.change_log.province(
                     D::MILITARY | D::TREASURY | D::MANPOWER,
@@ -1990,6 +2135,40 @@ impl World {
                 self.leave_coalition(country, target, date, sink)?;
                 Ok(CommandOutcome::Applied)
             }
+            Command::ConcludeRevolutionPeace {
+                proposer,
+                target,
+                war_id,
+                terms,
+                date: expected,
+                cost_milli,
+            } => {
+                if expected != date
+                    || terms.revolution.is_none()
+                    || self
+                        .quote_treaty_for_seats(
+                            war_id,
+                            &proposer,
+                            &target,
+                            terms.as_terms(),
+                            date,
+                            humans,
+                        )?
+                        .cost_milli
+                        != cost_milli
+                {
+                    return Err(PeaceError::InvalidRevolutionTreaty.into());
+                }
+                self.make_peace_observed(
+                    Some(war_id),
+                    &proposer,
+                    &target,
+                    terms.as_terms(),
+                    (date, humans),
+                    sink,
+                )?;
+                Ok(CommandOutcome::Applied)
+            }
             Command::ConcludeCovertPeace { proposer, expected } => {
                 self.sign_covert_peace(&proposer, &expected, date, humans, sink)?;
                 Ok(CommandOutcome::Applied)
@@ -2043,6 +2222,7 @@ impl World {
                     &proposer,
                     &target,
                     crate::PeaceTerms {
+                        revolution: None,
                         covert: &[],
                         independence: false,
                         take_mandate: false,
@@ -2070,6 +2250,7 @@ impl World {
                     &proposer,
                     &target,
                     crate::PeaceTerms {
+                        revolution: None,
                         covert: &[],
                         independence: false,
                         take_mandate: false,

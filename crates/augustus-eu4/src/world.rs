@@ -1122,6 +1122,20 @@ impl OpeningWorld {
                 &dlcs,
             );
         }
+        if scripts
+            && opening
+                .state
+                .script_catalog()
+                .enabled_dlcs
+                .contains("Emperor")
+        {
+            let declarations = crate::script::revolution::compile(stack);
+            if declarations.target_province_weights.is_some() {
+                opening.state = declarations
+                    .attach_domestic_revolution(opening.state, stack, 1)
+                    .map_err(|reason| Error::invalid("common/revolution", reason))?;
+            }
+        }
         trade::seed_opening(&mut opening.state, &landed);
         if scripts {
             let covert = crate::script::covert_actions::compile_covert_actions(stack);

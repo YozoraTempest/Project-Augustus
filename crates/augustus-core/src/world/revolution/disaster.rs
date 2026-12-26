@@ -27,7 +27,7 @@ impl World {
         self.revolution_flag(tag, flag)
             .then(|| i64::from(since.days_until(date)))
     }
-    fn european_capital(&self, tag: &str) -> bool {
+    pub(crate) fn european_capital(&self, tag: &str) -> bool {
         self.country(tag)
             .and_then(|c| c.capital)
             .and_then(|id| self.script_geography.get(&id))
@@ -70,6 +70,19 @@ impl World {
         def: &DisasterDef,
         date: GameDate,
     ) -> Option<RevolutionDisaster> {
+        if self.legacy_revolution_enabled()
+            && matches!(def.id.as_str(), "revolution" | "french_revolution")
+        {
+            let old =
+                self.legacy_disaster(tag, def, date, true, self.strongest_european_power(tag))?;
+            return Some(RevolutionDisaster {
+                potential: old.potential,
+                can_start: old.can_start,
+                can_stop: old.can_stop,
+                can_end: old.ending.is_some(),
+                contributions: vec![(0, old.monthly_milli)],
+            });
+        }
         if !self.revolution_enabled()
             || !matches!(def.id.as_str(), "revolution" | "french_revolution")
         {

@@ -52,7 +52,7 @@ fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
 }
 
 macro_rules! fields {
-    ($patch:ident, $entity:ty, $($key:ident: $ty:ty),+ $(,)? $(; $marker:ident)?) => {
+    ($patch:ident, $entity:ty, $($key:ident: $ty:ty),+ $(,)? $(; $marker:ident, $color:ident)?) => {
         #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
         pub struct $patch {
             $(
@@ -63,6 +63,8 @@ macro_rules! fields {
                 /// Seat-projected map marker only. None retains, false clears, true sets.
                 #[serde(default, skip_serializing_if = "Option::is_none")]
                 pub $marker: Option<bool>,
+                #[serde(default,skip_serializing_if="Option::is_none")]
+                pub $color:Option<RevolutionMarker>,
             )?
         }
 
@@ -70,7 +72,7 @@ macro_rules! fields {
             fn between(old: Option<&$entity>, new: &$entity) -> Option<Self> {
                 let patch = Self {
                     $($key: old.is_none_or(|v| v.$key != new.$key).then(|| new.$key.clone()),)+
-                    $($marker: None,)?
+                    $($marker: None,$color:None,)?
                 };
                 ($(patch.$key.is_some())||+).then_some(patch)
             }
@@ -107,7 +109,7 @@ fields!(
     autonomy_changed_until: Option<GameDate>,
     autonomy_action: Option<AutonomyAction>,
     hre: bool,
-    ; trade_company_member
+    ; trade_company_member, revolution
 );
 
 fields!(
@@ -520,6 +522,14 @@ pub enum VisibleCoreLevel {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DeltaExtensions {
+    pub revolution_version: Option<u64>,
+    pub revolution_target: Rows<String, u64>,
+    pub authority: Rows<String, AuthorityView>,
+    pub revolution_progress: Rows<u32, u32>,
+    pub guard_capacity: Rows<String, GuardCapacity>,
+    pub army_training: Rows<u64, ArmyTraining>,
+    pub french_events: Rows<u64, bool>,
+
     pub great_powers: Rows<String, GreatPowerBadge>,
     pub own_great_power: Rows<String, GreatPowerDetail>,
     pub great_powers_version: Option<u64>,
@@ -570,6 +580,7 @@ pub struct AuthoritativeBaseline {
 
 /// Private authority cursor. Never serialize or send this cache.
 pub struct SeatSnapshot {
+    revolution: SeatRevolution,
     great_powers: SeatGreatPowers,
     administration: SeatAdministration,
     limited: bool,
@@ -587,9 +598,12 @@ pub struct SeatSnapshot {
 
 mod administration;
 mod great_powers;
+mod revolution;
 pub(crate) use administration::SeatAdministration;
 pub(crate) use great_powers::SeatGreatPowers;
 pub use great_powers::{GreatPowerBadge, GreatPowerDetail};
+pub(crate) use revolution::SeatRevolution;
+pub use revolution::{ArmyTraining, AuthorityView, GuardCapacity, RevolutionMarker};
 impl SeatSnapshot {
     pub fn retain_visible_events(&self, w: &World, events: &mut Vec<SyncEvent>) {
         let own = self.target.own().filter(|_| !self.target.observer());
@@ -778,6 +792,22 @@ impl View<'_> {
     fn tables(&self, w: &World, controls: bool) -> Tables {
         let mut t = Tables::default();
         self.forces(w, &mut t);
+        if !controls {
+            t.recruitments.clear();
+        }
+        // Class and drill are private even when troop strength and paths are shared.
+        for army in t
+            .armies
+            .values_mut()
+            .chain(t.cargo.values_mut().flat_map(Map::values_mut))
+        {
+            if !controls || !self.own(&army.country) {
+                for regiment in &mut army.regiments {
+                    regiment.class = Default::default();
+                    regiment.restore_drill((0, 0)).expect("zero drill");
+                }
+            }
+        }
         self.diplomacy(w, &mut t);
         for (tag, state) in &w.ages.countries {
             if self.known(tag) {
@@ -1288,6 +1318,7 @@ impl World {
         limited: bool,
     ) -> (AuthoritativeBaseline, SeatSnapshot) {
         let mut snapshot = SeatSnapshot {
+            revolution: Default::default(),
             great_powers: Default::default(),
             administration: Default::default(),
             limited,
@@ -1516,6 +1547,7 @@ impl World {
         };
         s.administration
             .project(self, &view, frame.humans, s.limited, &mut patch);
+        s.revolution.project(self, &view, frame.humans, &mut patch);
         s.great_powers
             .project(self, &view, frame.humans, s.limited, &mut patch);
         s.tables = tables;
@@ -1711,6 +1743,23 @@ impl AuthoritativeDelta {
             states[id as usize] = v;
         }
         self.validate_administration(w, &states)?;
+        if observer && self.tables.recruitments.values().any(Option::is_some) {
+            return Err(InvalidPatch);
+        }
+        if self.provinces.iter().any(|(&id, p)| {
+            p.revolution.is_some_and(|m| {
+                m != RevolutionMarker::default() && states.get(id as usize) != Some(&2)
+            })
+        }) {
+            return Err(InvalidPatch);
+        }
+        if let Some(e) = self.extensions()
+            && (e.revolution_progress.iter().any(|(&id, row)| {
+                row.is_some_and(|progress| progress > 100000 || states.get(id as usize) != Some(&2))
+            }) || e.revolution_target.keys().any(|t| !registered(t)))
+        {
+            return Err(InvalidPatch);
+        }
         if let Some(e) = self.extensions()
             && (!e.permits_target(&self.target)
                 || e.great_powers.iter().any(|(tag, row)| {
@@ -2290,6 +2339,8 @@ impl World {
         };
         fresh.change_log.armies.extend(self.military.armies.keys());
         fresh.shadow_administration = Default::default();
+        fresh.shadow_revolution = Default::default();
+        fresh.revolution.history = Default::default();
         fresh.shadow_great_powers = Default::default();
         fresh.great_powers.standings = Default::default();
         fresh.companies = Default::default();
@@ -2652,6 +2703,7 @@ impl World {
             self.reindex_owned_land();
         }
         self.apply_administration(p);
+        self.apply_revolution(p);
         self.apply_great_powers(p);
     }
 

@@ -69,7 +69,7 @@ impl ZealChange {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ZealBalance {
     pub points: MilliPoints,
     /// 单位为千分点的 1/12，正负年率均保留有符号余量。
@@ -90,7 +90,7 @@ impl ZealBalance {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug)]
 pub struct Authority {
     mode: EffectiveAuthority,
     zeal: ZealBalance,

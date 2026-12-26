@@ -153,6 +153,22 @@ impl World {
                 let Some(def) = rules.definitions.iter().find(|d| d.id == active.id) else {
                     continue;
                 };
+                if let Some(legacy) = self.legacy_disaster(tag, def, date, true, false) {
+                    if let Some(end) = legacy.ending {
+                        if self.finish_legacy_revolution(tag, def, date, end).is_ok() {
+                            self.change_log.country(D::DISASTERS | D::REVOLUTION, tag);
+                        }
+                    } else if self.country(tag).and_then(|c| c.capital).is_some_and(|id| {
+                        self.provinces[&id].controller.as_deref() == Some(crate::REBEL_TAG)
+                    }) && self.revolution_target().is_none()
+                    {
+                        let id = self.script_state.next_event_instance_id;
+                        if self.enact_legacy_revolution(tag, date, id).is_ok() {
+                            self.script_state.next_event_instance_id += 1;
+                        }
+                    }
+                    continue;
+                }
                 if self.revolution_disaster(tag, def, date).map_or_else(
                     || Evaluator::new(self, date, humans).eval_bool(&scope, &def.can_end),
                     |r| r.can_end,
@@ -249,6 +265,26 @@ impl World {
                     0
                 };
                 if next == 100_000 {
+                    if self.legacy_revolution_enabled()
+                        && matches!(def.id.as_str(), "revolution" | "french_revolution")
+                    {
+                        let mut candidate = self.clone();
+                        candidate.disasters.progress.remove(tag);
+                        candidate.disasters.active.insert(
+                            tag.clone(),
+                            ActiveDisaster {
+                                id: def.id.clone(),
+                                started_on: date,
+                            },
+                        );
+                        if candidate.start_legacy_revolution(tag, date).is_ok() {
+                            candidate
+                                .change_log
+                                .country(D::DISASTERS | D::REVOLUTION, tag);
+                            *self = candidate;
+                        }
+                        break;
+                    }
                     if self.revolution_enabled()
                         && matches!(def.id.as_str(), "revolution" | "french_revolution")
                     {

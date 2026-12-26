@@ -10,7 +10,7 @@ use crate::{
     revolution_types::{Progress, RevolutionError, RevolutionRules},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Slot {
     pub source: u32,
     pub destination: u32,
@@ -25,11 +25,12 @@ pub struct SpreadDay {
 }
 
 /// 目的省唯一占槽，进度独立保留，换主或失去来源时可以重选。
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct Spread {
     slots: BTreeMap<u32, Slot>,
     progress: BTreeMap<u32, Progress>,
     last_tick: Option<GameDate>,
+    #[serde(deserialize_with = "RandomStream::deserialize_complete")]
     stream: RandomStream,
 }
 
@@ -43,6 +44,14 @@ impl Spread {
         }
     }
 
+    pub(crate) fn occupied(&self) -> impl Iterator<Item = (u32, Progress)> + '_ {
+        self.progress.iter().map(|(&id, &v)| (id, v)).chain(
+            self.slots
+                .keys()
+                .filter(|id| !self.progress.contains_key(id))
+                .map(|&id| (id, Progress::ZERO)),
+        )
+    }
     pub fn slots(&self) -> impl Iterator<Item = &Slot> {
         self.slots.values()
     }

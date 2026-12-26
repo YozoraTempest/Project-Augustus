@@ -6,7 +6,8 @@ use super::treaty::RevolutionTerm;
 use crate::{WarSide, revolution_types::CountryInstance};
 
 /// 内容层仅将传播、粉碎两种宣战理由映射到这里。革命国间的兼并有独立目标。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
 pub enum RevolutionCb {
     Spread,
     Crush,
@@ -20,6 +21,12 @@ pub enum RevolutionGoal {
 
 impl RevolutionCb {
     /// 夺都由战争域读取实际首都，优势战读取战斗分。
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Spread => "cb_spread_the_revolution",
+            Self::Crush => "cb_crush_the_revolution",
+        }
+    }
     pub fn goal(self) -> RevolutionGoal {
         match self {
             Self::Spread => RevolutionGoal::Superiority,

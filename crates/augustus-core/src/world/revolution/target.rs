@@ -28,7 +28,7 @@ pub struct TargetChange {
     pub date: GameDate,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default)]
 pub struct RevolutionTarget {
     holder: Option<CountryInstance>,
     last_change: Option<GameDate>,

@@ -10,7 +10,7 @@ pub mod costs;
 pub mod drill;
 pub mod orders;
 pub mod quota;
-pub mod strikes;
+pub(crate) mod strikes;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -68,7 +68,7 @@ impl RegimentClass {
 
 pub type RaisedHook = fn(&mut World, u32, &Recruitment, GameDate) -> bool;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct GuardRules {
     pub emperor: bool,
     pub cradle: bool,
@@ -95,6 +95,7 @@ pub struct GuardRules {
     pub drill_budget: Money,
     pub debt_threshold: Money,
     pub stop_months: u32,
+    #[serde(skip)]
     pub raised: Option<RaisedHook>,
 }
 
@@ -146,7 +147,9 @@ impl World {
             .guard_countries
             .get(tag)
             .cloned()
-            .unwrap_or_else(|| self.guard_government(tag, 0))
+            .unwrap_or_else(|| {
+                self.guard_government(tag, self.revolutionary_zeal(tag).map_or(0, |z| z.0))
+            })
     }
 
     /// F28 在事务终点用最终热忱生成基础份额，再叠加已生效的决议与任务来源。
@@ -563,6 +566,19 @@ impl World {
 
     pub fn restore_guard(&mut self, mut saved: GuardSave, date: GameDate) -> Result<(), SaveError> {
         let mut candidate = self.clone();
+        if !self.military.guard_rules.emperor
+            && (saved
+                .orders
+                .values()
+                .any(|class| *class != RegimentClass::Regular)
+                || saved
+                    .regiments
+                    .values()
+                    .flatten()
+                    .any(|row| row.class != RegimentClass::Regular))
+        {
+            return Err(SaveError::InvalidDomain("game.revolutionary_guard".into()));
+        }
         for (tag, balance) in &saved.professionalism {
             if self.country(tag).is_none()
                 || balance

@@ -13,7 +13,8 @@ use crate::{
     revolution_types::{CountryInstance, Progress},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
 pub enum RevolutionTerm {
     Spread,
     Dismantle,

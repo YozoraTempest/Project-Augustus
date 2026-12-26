@@ -103,9 +103,20 @@ impl SeatGreatPowers {
 impl DeltaExtensions {
     pub fn permits_target(&self, target: &SeatSyncTarget) -> bool {
         match target {
-            SeatSyncTarget::Country(tag) => self.own_great_power.keys().all(|k| k == tag),
+            SeatSyncTarget::Country(tag) => {
+                self.authority
+                    .keys()
+                    .chain(self.guard_capacity.keys())
+                    .all(|k| k == tag)
+                    && self.own_great_power.keys().all(|k| k == tag)
+            }
             SeatSyncTarget::Observer { .. } => {
-                self.own_great_power.is_empty()
+                self.authority.is_empty()
+                    && self.guard_capacity.is_empty()
+                    && self.revolution_progress.is_empty()
+                    && self.army_training.is_empty()
+                    && self.french_events.is_empty()
+                    && self.own_great_power.is_empty()
                     && self.company_regions.is_empty()
                     && self.investments.is_empty()
                     && self.node_policies.is_empty()

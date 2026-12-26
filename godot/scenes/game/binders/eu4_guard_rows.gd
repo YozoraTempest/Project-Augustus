@@ -9,8 +9,8 @@ static func day() -> String:
 	return str(GameSession.get_clock_state().get("date", ""))
 
 
-static func local_seat() -> bool:
-	return GameSession.session != null and not GameSession.session.is_network_game() and not GameSession.is_observer()
+static func controlled_seat() -> bool:
+	return GameSession.session != null and not GameSession.is_observer()
 
 
 static func key(item: Dictionary) -> String:
@@ -27,7 +27,7 @@ static func caption(item: Dictionary) -> String:
 
 static func recruitment(id: int) -> Dictionary:
 	var info: Dictionary = GameSession.backend.get_recruitment_info(id).duplicate(true)
-	if local_seat():
+	if controlled_seat():
 		var extra := AugustusGuardView.recruitment(GameSession.session, id, day())
 		if not info.has("offers"):
 			return info
@@ -41,7 +41,7 @@ static func recruitment(id: int) -> Dictionary:
 
 static func army(id: int) -> Dictionary:
 	var info: Dictionary = GameSession.backend.get_army_info(id).duplicate(true)
-	if not info.get("can_command", false) or not local_seat():
+	if not info.get("can_command", false) or not controlled_seat():
 		return info
 	var data := AugustusGuardView.army(GameSession.session, id, day())
 	var units: Array = data.get("units", [])

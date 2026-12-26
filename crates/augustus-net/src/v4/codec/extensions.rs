@@ -50,6 +50,53 @@ trait Value: Sized {
     fn get(r: &mut Reader) -> Result<Self>;
 }
 
+impl Value for AuthorityView {
+    fn put(&self, w: &mut Writer) -> Result<()> {
+        self.zeal.put(w)?;
+        self.value.put(w)?;
+        self.maximum.put(w)?;
+        self.professionalism.put(w)?;
+        Ok(())
+    }
+    fn get(r: &mut Reader) -> Result<Self> {
+        Ok(Self {
+            zeal: Value::get(r)?,
+            value: Value::get(r)?,
+            maximum: Value::get(r)?,
+            professionalism: Value::get(r)?,
+        })
+    }
+}
+impl Value for GuardCapacity {
+    fn put(&self, w: &mut Writer) -> Result<()> {
+        self.cap.put(w)?;
+        self.serving.put(w)?;
+        self.queued.put(w)?;
+        Ok(())
+    }
+    fn get(r: &mut Reader) -> Result<Self> {
+        Ok(Self {
+            cap: Value::get(r)?,
+            serving: Value::get(r)?,
+            queued: Value::get(r)?,
+        })
+    }
+}
+impl Value for ArmyTraining {
+    fn put(&self, w: &mut Writer) -> Result<()> {
+        self.drilling.put(w)?;
+        self.average.put(w)?;
+        self.can_toggle.put(w)?;
+        Ok(())
+    }
+    fn get(r: &mut Reader) -> Result<Self> {
+        Ok(Self {
+            drilling: Value::get(r)?,
+            average: Value::get(r)?,
+            can_toggle: Value::get(r)?,
+        })
+    }
+}
 impl Value for u64 {
     fn put(&self, w: &mut Writer) -> Result<()> {
         w.var(*self);
@@ -494,6 +541,15 @@ registry! {
         3 => propagation: Rows<String, bool>, nodes;
         4 => military_intel: Rows<u32,u32>, provinces;
         5 => covert_effects: Rows<u64,GameDate>, operation_ids;
+    }
+    4 {
+        0 => revolution_target: Rows<String,u64>, countries;
+        1 => authority: Rows<String,AuthorityView>, countries;
+        2 => revolution_progress: Rows<u32,u32>, provinces;
+        4 => guard_capacity: Rows<String,GuardCapacity>, countries;
+        5 => army_training: Rows<u64,ArmyTraining>, operation_ids;
+        6 => french_events: Rows<u64,bool>, operation_ids;
+        3 => revolution_version: Option<u64>;
     }
     5 {
         0 => great_powers: Rows<String, GreatPowerBadge>, countries;

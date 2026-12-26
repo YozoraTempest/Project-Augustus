@@ -182,8 +182,10 @@ impl AuthorityRoom {
                 | QueryRequest::MacroDiplomacy { .. }
         );
         let mandate = matches!(req, QueryRequest::MandateDeclaration { .. })
-            || matches!(req, QueryRequest::PeaceQuote { terms, .. } if terms.take_mandate || !terms.covert.is_empty());
-        let private = matches!(req, QueryRequest::OwnGreatPower) || (req.is_administration() || matches!(req, QueryRequest::Commerce(_)))
+            || matches!(req, QueryRequest::PeaceQuote { terms, .. } if terms.take_mandate || terms.revolution.is_some() || !terms.covert.is_empty());
+        let private = req.is_revolution()
+            || matches!(req, QueryRequest::OwnGreatPower)
+            || (req.is_administration() || matches!(req, QueryRequest::Commerce(_)))
             || mandate
             || matches!(req, QueryRequest::TributaryInbox)
             || (matches!(t, SeatSyncTarget::Country(_))
@@ -213,7 +215,10 @@ impl AuthorityRoom {
         };
         let date = self.simulation.clock().date();
         if diplomacy
-            || (req.is_great_powers() || req.is_administration() || matches!(req, QueryRequest::Commerce(_)))
+            || (req.is_revolution()
+                || req.is_great_powers()
+                || req.is_administration()
+                || matches!(req, QueryRequest::Commerce(_)))
             || mandate
             || matches!(
                 req,
@@ -886,7 +891,10 @@ impl AuthorityRoom {
                 let t = &self.peers[&id].stream.as_ref().ok_or("not_started")?.target;
                 let parsed = serde_json::from_slice::<QueryRequest>(&q.payload);
                 let bytes = if let Ok(req) = &parsed
-                    && ((req.is_great_powers() || req.is_administration() || matches!(req, QueryRequest::Commerce(_)))
+                    && ((req.is_revolution()
+                        || req.is_great_powers()
+                        || req.is_administration()
+                        || matches!(req, QueryRequest::Commerce(_)))
                         || matches!(
                             req,
                             QueryRequest::TradeOverview | QueryRequest::LedgerPage { .. }

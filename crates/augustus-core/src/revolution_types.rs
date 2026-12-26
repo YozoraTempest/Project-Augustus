@@ -11,7 +11,7 @@ pub struct CountryInstance {
     pub generation: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct RevolutionExpectation {
     pub actor: CountryInstance,
     pub seat_generation: u64,
@@ -42,7 +42,9 @@ impl RevolutionExpectation {
 }
 
 /// 绝对点数的千分之一，允许热忱等来源为负。比例另以 permille 表示。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord,
+)]
 pub struct MilliPoints(pub i32);
 
 impl MilliPoints {
@@ -50,7 +52,10 @@ impl MilliPoints {
 }
 
 /// 省传播和操练等 0 到 100 点的进度。读入越界值时拒绝，推进到终点时封顶。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord,
+)]
+#[serde(try_from = "MilliPoints")]
 pub struct Progress(MilliPoints);
 
 impl Progress {
@@ -82,7 +87,7 @@ impl TryFrom<MilliPoints> for Progress {
 }
 
 /// 全球生命周期。目标空缺、中心暂时熄灭都不代表永久终局。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RevolutionPhase {
     Dormant,
     Active,
@@ -90,7 +95,7 @@ pub enum RevolutionPhase {
     Ended,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EffectiveAuthority {
     None,
     Absolutism,
@@ -109,7 +114,9 @@ pub enum TargetChangeCause {
     Dismantled,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, thiserror::Error,
+)]
 pub enum RevolutionBlock {
     #[error("revolution.unavailable")]
     Unavailable,
@@ -167,7 +174,7 @@ pub enum RevolutionError {
     DateOutOfRange,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RevolutionRules {
     pub spread_slots: u32,
     pub daily_spread: MilliPoints,

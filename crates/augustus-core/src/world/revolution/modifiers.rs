@@ -110,7 +110,11 @@ impl World {
             self.adjust_absolutism(tag, 0);
         }
     }
-    pub(super) fn apply_zeal(&mut self, tag: &str, change: ZealChange) -> Option<MilliPoints> {
+    pub(in crate::world) fn apply_zeal(
+        &mut self,
+        tag: &str,
+        change: ZealChange,
+    ) -> Option<MilliPoints> {
         let rules = self.revolution.rules?;
         self.refresh_revolution_authority(tag);
         let id = self.revolution_instance(tag);
@@ -120,7 +124,8 @@ impl World {
             .authorities
             .get_mut(&id)?
             .apply(change, &rules)?;
-        self.change_log.country(D::AGES | D::MODIFIERS, tag);
+        self.change_log
+            .country(D::REVOLUTION | D::AGES | D::MODIFIERS, tag);
         Some(result.points)
     }
     pub fn add_revolutionary_zeal(
@@ -173,7 +178,8 @@ impl World {
                 && a.settle_month(date, rate).is_some()
                 && rate.0 != 0
             {
-                self.change_log.country(D::AGES | D::MODIFIERS, &id.tag);
+                self.change_log
+                    .country(D::REVOLUTION | D::AGES | D::MODIFIERS, &id.tag);
             }
         }
     }

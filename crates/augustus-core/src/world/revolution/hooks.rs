@@ -8,6 +8,120 @@ use crate::{
 };
 
 impl World {
+    pub(super) fn record_global_revolution_flag(&mut self, key: &str, date: GameDate) {
+        self.script_state.global_flags.insert(key.into());
+        self.script_state
+            .global_flag_dates
+            .entry(key.into())
+            .or_insert(date);
+        self.change_log
+            .mark(crate::DirtyDomains::SCRIPT | crate::DirtyDomains::REVOLUTION);
+    }
+    pub(crate) fn script_revolution_province(
+        &mut self,
+        id: u32,
+        e: &E,
+        date: GameDate,
+    ) -> Result<(), crate::revolution_types::RevolutionBlock> {
+        use crate::revolution_types::{Progress, RevolutionBlock as B};
+        if !self.revolution_enabled() {
+            return Err(B::Unavailable);
+        }
+        let site = self.center_site(id).ok_or(B::Unavailable)?;
+        match e {
+            E::SpawnCenterOfRevolution => {
+                let mut chain = self.revolution.history.center.clone();
+                chain.immediate(
+                    0,
+                    site.clone(),
+                    date,
+                    self.revolution_progress(id) == Progress::COMPLETE,
+                    self.is_revolution_target(&site.recipient.tag),
+                )?;
+                chain.confirm(0, Some(&site), date)?;
+                self.revolution.history.center = chain;
+                self.set_revolution_in_province(id, true, None);
+                self.record_global_revolution_flag("first_revolution_center_spawned", date);
+            }
+            E::RemoveCenterOfRevolution => {
+                self.revolution
+                    .history
+                    .center
+                    .extinguish(id)
+                    .ok_or(B::Unavailable)?;
+            }
+            E::SetRevolutionInProvince(on) => {
+                self.set_revolution_in_province(id, *on, None);
+            }
+            _ => return Err(B::Unavailable),
+        }
+        self.change_log.mark(crate::DirtyDomains::REVOLUTION);
+        Ok(())
+    }
+    pub(crate) fn script_revolution_country(
+        &mut self,
+        tag: &str,
+        e: &E,
+        date: GameDate,
+    ) -> Result<(), crate::revolution_types::RevolutionBlock> {
+        use crate::revolution_types::{MilliPoints, RevolutionBlock as B, TargetChangeCause};
+        if self.country(tag).is_none() {
+            return Err(B::StaleCountry);
+        }
+        match e {
+            E::KillHeir | E::KillRuler => {
+                let id = self.revolution_instance(tag);
+                let ruler = matches!(e, E::KillRuler);
+                if let Some(court) = self.revolution.history.courts.get_mut(&id) {
+                    use super::france::{exile::ExileRole, people::Departure};
+                    court.remove(
+                        if ruler {
+                            ExileRole::RulerOfFrance
+                        } else {
+                            ExileRole::HeirOfFrance
+                        },
+                        Departure::Death,
+                    );
+                }
+                let country = self.countries.get_mut(tag).unwrap();
+                if ruler {
+                    country.monarch = None;
+                } else {
+                    country.heir = None;
+                }
+            }
+            E::AddRevolutionaryZeal(amount) => {
+                self.add_revolutionary_zeal(tag, MilliPoints(*amount))
+                    .ok_or(B::Unavailable)?;
+            }
+            E::SetRevolutionTarget(on) => {
+                let old = self.revolution_target().cloned();
+                if !on && !self.is_revolution_target(tag) {
+                    return Err(B::StaleTarget);
+                }
+                let facts = self
+                    .target_facts(std::iter::once(tag).chain(old.iter().map(|t| t.tag.as_str())));
+                let id = self.revolution_instance(tag);
+                let change = self.revolution.history.target.change(
+                    old.as_ref(),
+                    on.then_some(&id),
+                    TargetChangeCause::Script,
+                    date,
+                    &facts,
+                )?;
+                self.target_changed(change);
+            }
+            _ => return Err(B::Unavailable),
+        }
+        self.change_log.country(
+            crate::DirtyDomains::REVOLUTION
+                | crate::DirtyDomains::GOVERNMENT
+                | crate::DirtyDomains::MODIFIERS,
+            tag,
+        );
+        Ok(())
+    }
+
     pub(super) fn set_revolution_flag(
         &mut self,
         tag: &str,
@@ -321,9 +435,7 @@ impl World {
                 self.set_revolution_flag(tag, "the_chouan_revolt", true, date);
             }
             "french_revolution.7" => {
-                self.script_state
-                    .global_flags
-                    .insert("napoleon_happened_flag".into());
+                self.record_global_revolution_flag("napoleon_happened_flag", date);
             }
             "french_revolution.8" => {
                 self.set_revolution_flag(tag, "infernal_machine_flag", true, date);
@@ -436,9 +548,7 @@ impl World {
                         .confirm(p.instance_id, site.as_ref(), date)?;
                 self.set_revolution_in_province(center.province, true, None);
                 if d.id.ends_with("1000") {
-                    self.script_state
-                        .global_flags
-                        .insert("first_revolution_center_spawned".into());
+                    self.record_global_revolution_flag("first_revolution_center_spawned", date);
                     self.script_state
                         .province_flags
                         .entry(center.province)

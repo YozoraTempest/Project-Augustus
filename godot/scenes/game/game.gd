@@ -1054,7 +1054,9 @@ func _conclude_covert_peace(war_id: int, order: Dictionary) -> void:
 	if _peace_pending.has(key) or int(order.get("epoch", -1)) != epoch:
 		return
 	_peace_pending[key] = true
-	var result: Dictionary = await GameSession.dispatch_command("conclude_covert_peace", order)
+	var kind: String = "conclude_revolution_peace" if order.get("revolution", false) else "conclude_covert_peace"
+	order.erase("revolution")
+	var result: Dictionary = await GameSession.dispatch_command(kind, order)
 	_peace_pending.erase(key)
 	if epoch == int(backend.get_ui_read_version().epoch) and not bool(result.ok):
 		_show_notice("PEACETITLE", str(result.message))

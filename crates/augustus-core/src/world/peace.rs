@@ -20,6 +20,7 @@ use crate::{
 
 use super::World;
 mod covert;
+mod revolution;
 
 const ANNUL_ALLIANCE_COST_MILLI: i64 = 10_000;
 const RETURN_CORE_COST_PER_DEVELOPMENT_MILLI: i64 = 600;
@@ -444,6 +445,7 @@ impl World {
         date: GameDate,
     ) -> Result<PeaceQuote, PeaceError> {
         let PeaceTerms {
+            revolution,
             covert,
             take_mandate,
             independence,
@@ -512,7 +514,10 @@ impl World {
             } else {
                 0
             };
-        let white_peace = covert.is_empty()
+        let revolutionary = self.price_revolution(war, offerer, target, terms, cost_milli)?;
+        let cost_milli = cost_milli + revolutionary.as_ref().map_or(0, |q| q.cost_milli);
+        let white_peace = revolution.is_none()
+            && covert.is_empty()
             && !take_mandate
             && !independence
             && provinces.is_empty()
@@ -596,8 +601,9 @@ impl World {
             |rules| rules.prestige_milli,
         );
         Ok(PeaceQuote {
+            revolution: revolutionary.as_ref().map(|q| (q.term, q.cost_milli)),
             covert: special.rows,
-            prestige_milli,
+            prestige_milli: revolutionary.map_or(prestige_milli, |q| q.prestige_milli),
             offer,
             white_peace,
             ducats_loans,
@@ -785,7 +791,7 @@ impl World {
         context: (GameDate, Option<&[&str]>),
         sink: Option<&mut EventSink>,
     ) -> Result<GameDate, TreatyError> {
-        if terms.covert.is_empty() {
+        if terms.covert.is_empty() && terms.revolution.is_none() {
             return self.settle_peace(war_id, offerer, target, terms, context, sink);
         }
         let mut candidate = self.clone();
@@ -814,6 +820,13 @@ impl World {
             None => self.peace_scope(offerer, target)?,
         };
         let quote = self.price_treaty(scope, (offerer, target), terms, date)?;
+        let revolution = self.price_revolution(
+            &self.war_state.active[&scope.war_id],
+            offerer,
+            target,
+            terms,
+            quote.cost_milli - quote.revolution.map_or(0, |(_, c)| c),
+        )?;
         if !quote.accepted {
             if terms.offer {
                 return Err(PeaceError::InsufficientTribute {
@@ -899,12 +912,17 @@ impl World {
                 sink.as_deref_mut(),
             )?;
         }
+        if let Some(term) = revolution {
+            self.apply_revolution_term(recipient, payer, term, date)?;
+        }
+        if !quote.white_peace && self.uses_revolutionary_zeal(payer) {
+            self.apply_zeal(payer, crate::revolution::zeal::ZealChange::LostWar);
+        }
         self.reward_victory(recipient, quote.prestige_milli);
         if let Some(until) = quote.alliance_cooldown_until {
             for ally in terms.annul_alliances.iter().collect::<BTreeSet<_>>() {
                 let key = alliance_key(payer, ally);
-                self.diplomacy.alliances.remove(&key);
-                self.sync_shared_sight(payer, ally);
+                self.annul_power_alliance(payer, ally);
                 self.diplomacy.alliance_cooldowns.insert(key, until);
                 self.settle_armies_after_passage_loss([payer, ally], date);
                 for tag in [payer, ally] {
@@ -1209,6 +1227,7 @@ impl World {
             let claimed = self.diplomacy.has_claim(offerer, id) || province.cores.contains(offerer);
             let demand_percent = if separate || !claimed { 150 } else { 100 };
             let cb_percent = match war.casus_belli() {
+                CasusBelli::Revolution(_) => 50,
                 CasusBelli::Covert(crate::espionage::CovertWarGoal::SpreadFaith)
                     if war.side_of(offerer) == Some(WarSide::Defender) =>
                 {

@@ -7,6 +7,18 @@ use serde_json::{Value, json};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CommerceQuery {
+    RevolutionPeace {
+        target: String,
+        war_id: u32,
+        #[serde(default)]
+        offer: bool,
+        #[serde(default)]
+        selected: Option<crate::revolution::treaty::RevolutionTerm>,
+        #[serde(default)]
+        provinces: Vec<u32>,
+        #[serde(default)]
+        ducats_loans: u32,
+    },
     CovertPeace {
         target: String,
         #[serde(default)]
@@ -105,6 +117,84 @@ impl View<'_> {
         let mut actions = Vec::new();
         let date = self.date;
         let summary = match q {
+            RevolutionPeace {
+                target,
+                war_id,
+                offer,
+                selected,
+                provinces,
+                ducats_loans,
+            } => {
+                let id = self.resolve_war(*war_id, actor, target)?;
+                let war = w
+                    .war(id)
+                    .filter(|war| war.binds(actor, target))
+                    .ok_or(err.clone())?;
+                let crate::CasusBelli::Revolution(cb) = war.casus_belli() else {
+                    return Err(err);
+                };
+                if provinces.iter().any(|p| !self.explored(*p)) {
+                    return Err(err);
+                }
+                let side = war
+                    .side_of(if *offer { target } else { actor })
+                    .ok_or(err.clone())?;
+                let mut quote = json!({"ok":false,"can_send":false});
+                let dispatch = w.check_peace_dispatch_in_war(id, actor, target, date).err();
+                for choice in cb.terms(side).iter().copied().map(Some).chain([None]) {
+                    let terms = OwnedPeaceTerms {
+                        revolution: choice,
+                        offer: *offer,
+                        provinces: provinces.clone(),
+                        ducats_loans: *ducats_loans,
+                        ..Default::default()
+                    };
+                    let active = choice == *selected;
+                    let mut row = json!({"kind":"conclude_revolution_peace","term":{"id":choice},"id":choice,"active":active,"available":false});
+                    match w.quote_treaty_for_seats(
+                        id,
+                        actor,
+                        target,
+                        terms.as_terms(),
+                        date,
+                        self.humans,
+                    ) {
+                        Ok(q) => {
+                            let can_send = q.accepted && dispatch.is_none();
+                            row["available"] = json!(can_send);
+                            row["selectable"] = json!(true);
+                            row["cost_milli"] = json!(q.revolution.map(|r| r.1));
+                            row["reason"] = json!(q.reason);
+                            row["expected"] = json!(crate::Command::ConcludeRevolutionPeace {
+                                proposer: actor.into(),
+                                target: target.clone(),
+                                war_id: id,
+                                date,
+                                cost_milli: q.cost_milli,
+                                terms: Box::new(terms)
+                            });
+                            if active {
+                                quote = json!({"ok":true,"score_milli":q.score_milli,"cost_milli":q.cost_milli,"prestige_milli":q.prestige_milli,"ducats":q.ducats,"until":q.truce_until,"accepted":q.accepted,"reason":q.reason,"can_send":can_send,"send_error":dispatch.as_ref().map(ToString::to_string).unwrap_or_default()});
+                                if choice.is_some() {
+                                    let mut submit = row.clone();
+                                    submit["id"] = json!("submit");
+                                    actions.push(submit);
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            row["reason"] = json!(error.to_string());
+                            if active {
+                                quote["reason"] = row["reason"].clone();
+                            }
+                        }
+                    }
+                    if choice.is_some() {
+                        actions.push(row)
+                    }
+                }
+                json!({"target":target,"gold":true,"land":true,"quote":quote})
+            }
             CovertPeace {
                 target,
                 war_id,
@@ -489,6 +579,38 @@ impl World {
     ) -> bool {
         use crate::Command::*;
         let q = match command {
+            ConcludeRevolutionPeace {
+                proposer,
+                target,
+                war_id,
+                terms,
+                ..
+            } => {
+                if actor != proposer || terms.revolution.is_none() {
+                    return false;
+                }
+                CommerceQuery::RevolutionPeace {
+                    target: target.clone(),
+                    war_id: *war_id,
+                    selected: terms.revolution,
+                    offer: terms.offer,
+                    provinces: terms.provinces.clone(),
+                    ducats_loans: terms.ducats_loans,
+                }
+            }
+            GreatPowerTakeOnDebt { .. }
+            | GreatPowerInfluenceNation { .. }
+            | GreatPowerInterveneInWar { .. }
+            | GreatPowerBreakAlliance { .. } => {
+                let target = match command {
+                    GreatPowerTakeOnDebt { expected, .. } => &expected.mission.target.tag,
+                    GreatPowerInfluenceNation { expected, .. } => &expected.mission.target.tag,
+                    GreatPowerBreakAlliance { expected, .. } => &expected.mission.target.tag,
+                    GreatPowerInterveneInWar { expected, .. } => &expected.mission.target.tag,
+                    _ => unreachable!(),
+                };
+                return matches!(self.execute_query(&SeatSyncTarget::Country(actor.into()),visibility,LedgerPolicy::Limited,date,&QueryRequest::GreatPowerActions{target:target.clone()}),QueryResponse::GreatPowerActions(rows) if rows.contains(command));
+            }
             ConcludeCovertPeace { proposer, expected } => {
                 if actor != proposer || actor != expected.proposer {
                     return false;

@@ -85,6 +85,7 @@ fn metric(f: &Field) -> Option<(Metric, i64)> {
         "num_of_age_rewards" => (NumOfAgeRewards, 1),
         "has_opinion" => (Opinion(scope(f.text("who")?)?), 1000),
         "government_reform_progress" => (GovernmentReformProgress, 1000),
+        "revolution_spread" => (RevolutionSpread, 100000),
         "great_power_rank" => (GreatPowerRank, 1),
         "num_of_great_powers" => (NumOfGreatPowers, 1),
         "government_rank" => (GovernmentRank, 1),
@@ -740,6 +741,14 @@ impl Compiler<'_> {
                     T::Unsupported
                 }
             },
+            "had_global_flag" => {
+                T::HadGlobalFlag(f.text("flag")?.into(), f.get("days")?.number(1)?)
+            }
+            "is_center_of_revolution" => boolean(T::IsCenterOfRevolution)?,
+            "has_revolution_in_province" => boolean(T::HasRevolutionInProvince)?,
+            "is_revolution_target" => boolean(T::IsRevolutionTarget)?,
+            "revolution_target_exists" => boolean(T::RevolutionTargetExists)?,
+            "uses_revolutionary_zeal" => boolean(T::UsesRevolutionaryZeal)?,
             "is_revolutionary" => boolean(T::IsRevolutionary)?,
             "has_parliament" => boolean(T::HasParliament)?,
             "has_active_debate" if f.op == Operator::Equal => boolean(T::HasActiveDebate)?,

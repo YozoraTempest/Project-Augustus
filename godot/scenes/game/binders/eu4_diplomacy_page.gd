@@ -9,6 +9,13 @@ signal shield_hover_changed(tag: String)
 
 const Commerce := preload("res://scenes/game/binders/commerce_window.gd")
 var _covert: Commerce
+var _power_dialog: UiRuntime
+const POWER_TITLES := {
+	"great_power_take_on_debt": "TAKEONDEBTTITLE",
+	"great_power_influence_nation": "INFLUENCENATIONTITLE",
+	"great_power_break_alliance": "BREAKALLIANCETITLE",
+	"great_power_intervene_in_war": "INTERVENE_IN_WAR_TITLE",
+}
 const GUI := "interface/countrydiplomacyview.gui"
 const FRAME := "countrydiplomacyview"
 const Layout := preload("res://scenes/game/binders/eu4_diplomatic_layout.gd")
@@ -331,6 +338,8 @@ func _update_page_size() -> void:
 
 ## 空标签或玩家国家打开好感列表，外国打开互动页；分类展开状态跟随本局面板。
 func present(country_tag: String) -> void:
+	if country_tag != tag:
+		_dismiss_power()
 	if not available:
 		return
 	var next := GameSession.get_player_country() if country_tag.is_empty() else country_tag
@@ -498,6 +507,8 @@ func _update_shield_glow(enabled: bool) -> void:
 
 
 func _on_page_visibility() -> void:
+	if not is_visible_in_tree():
+		_dismiss_power()
 	if not is_visible_in_tree():
 		_set_shield_hovered(false)
 		close_action_sheet()
@@ -693,9 +704,12 @@ func _render_right() -> void:
 			view.set_tooltip(key, Commerce.overview(summary))
 	if not summary.is_empty() and view.has_control("spy_value"):
 		view.set_text("spy_value", "%.1f" % (float(summary.balance_milli) / 1000.0))
+	var powers: Array[Dictionary] = []
+	if foreign and _subtab == 0:
+		powers = GameSession.session.get_great_power_actions(tag)
 	var details := _detail_lines()
 	var state: Array = [tag, _subtab, _expanded.duplicate(), foreign, peace, can_offer,
-		declaration, reason, actions, details, covert, shown, _peace_hint()]
+		declaration, reason, actions, details, covert, powers, shown, _peace_hint()]
 	if state == _last_rows:
 		return
 	_last_rows = state
@@ -711,6 +725,17 @@ func _render_right() -> void:
 		_action_row(ACTION, "PEACETITLE" if peace else "WARTITLE",
 			"requestpeace" if peace else "declarewar", _war_or_peace.bind(peace),
 			can_offer if peace else declaration, _peace_hint() if peace else reason)
+	for power: Dictionary in powers:
+		var title: String = POWER_TITLES.get(power.kind, power.kind)
+		var label: String = _text(title)
+		if label.is_empty() or label == title:
+			label = str(power.kind).trim_prefix("great_power_").capitalize()
+		var q: Dictionary = power.quote
+		if q.has("war_id"):
+			label += " #%d" % int(q.war_id)
+		elif q.has("ally"):
+			label += " · " + _name(str(q.ally.tag))
+		_action_row(ACTION, title, "", _open_power.bind(power, label), true, label, 0, {"title": label})
 	for group: String in shown:
 		var group_row := _action_row(CATEGORY, "DIPLOMACYACTION_CATEGORY_" + group, group,
 			_toggle_group.bind(group), foreign, "")
@@ -736,6 +761,77 @@ func _render_right() -> void:
 					_action_reason(str(action[3])), action[4], action[5])
 			else:
 				_action_row(ACTION, key, "", Callable(), false, "", 1 if key in DISABLED_ACCEPTANCE_ROWS else 0)
+
+
+func _dismiss_power() -> void:
+	if is_instance_valid(_power_dialog):
+		_power_dialog.hide()
+		_power_dialog.queue_free()
+	_power_dialog = null
+
+
+func _open_power(power: Dictionary, label: String) -> void:
+	_dismiss_power()
+	var q: Dictionary = power.quote
+	var details: String = _name(tag)
+	var side_names: Dictionary = {}
+	if q.has("war_id"):
+		for side: String in ["joining", "opposing"]:
+			var names: PackedStringArray = []
+			for participant: Array in q[side].participants:
+				names.append(_name(str(participant[0].tag)))
+			side_names[side] = "%d · %s" % [int(q[side].great_powers), ", ".join(names)]
+		details += " · " + str(q.side)
+	elif q.has("ally"):
+		details += " · %s · %+d" % [_name(str(q.ally.tag)), int(q.acceptance)]
+	else:
+		details += " · %s ¤" % str(q.get("total", q.get("price", "")))
+		if q.has("power"):
+			details += " · %s · %s" % [str(q.power).to_upper(), str(q.expires_on)]
+	_power_dialog = UiRuntime.new()
+	add_child(_power_dialog)
+	var document: Dictionary = {}
+	if q.has("war_id") and not _directory.is_empty():
+		var loaded: Dictionary = GameSession.assets.load_ui_document(_directory, GUI)
+		if loaded.ok and loaded.document.templates.has("InterveneDiplomacyDialogue"):
+			document = loaded.document.duplicate()
+			var root: Dictionary = document.templates.InterveneDiplomacyDialogue.duplicate(true)
+			root.children = root.children.filter(func(child: Dictionary) -> bool:
+				return child.name in ["Background", "Title", "Description", "warslist", "allieslist", "enemieslist", "AgreeButton", "DeclineButton"])
+			document.roots = [root]
+			document.templates = {}
+	if document.is_empty():
+		document = UiSpec.document("power_action", [UiSpec.panel("dialog", {"gap": 6}, [
+			UiSpec.text("Title"), UiSpec.text("Description"), UiSpec.text("warslist"),
+			UiSpec.text("allieslist"), UiSpec.text("enemieslist"),
+			UiSpec.button("AgreeButton", {"text": _text("CONFIRM")}),
+			UiSpec.button("DeclineButton", {"text": _text("CANCEL")})])])
+	_power_dialog.open_spec(document, GameSession.ui_font_cache)
+	var dialog: UiView = _power_dialog.view
+	dialog.set_text("Title", label)
+	dialog.set_text("Description", details)
+	for key: String in ["warslist", "allieslist", "enemieslist"]:
+		var text: String = str(side_names.get("joining" if key == "allieslist" else "opposing", ""))
+		if key == "warslist":
+			text = label if q.has("war_id") else ""
+		var slot: Control = dialog.get_control(key)
+		if slot is ScrollContainer:
+			var row := Label.new()
+			row.text = text
+			slot.get_node("Items").add_child(row)
+		elif slot != null:
+			dialog.set_text(key, text)
+	dialog.bind_button("DeclineButton", _dismiss_power)
+	dialog.bind_button("AgreeButton", _confirm_power.bind(power))
+	dialog.get_control("DeclineButton").grab_focus()
+
+
+func _confirm_power(power: Dictionary) -> void:
+	_dismiss_power()
+	var result: Dictionary = await GameSession.dispatch_command(power.kind, power.order)
+	if not result.ok:
+		show_action_error(result.message)
+	_render_right()
 
 
 func _open_covert(action: Variant) -> void:

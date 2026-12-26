@@ -15,7 +15,7 @@ pub enum Demand {
     Favors,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct BreakQuote {
     pub mission: Mission,
     pub ally: CountryInstance,
@@ -36,7 +36,7 @@ pub enum BreakOutcome {
         /// 撤销两国间条约并以同一对国家调用 break_alliance 钩子。
         annul_treaties: [CountryInstance; 2],
         alliance_version: u64,
-        truce: Truce,
+        truce: Box<Truce>,
         /// 两个原盟国对发起国的意见，以及被要求国对发起国的信任。
         opinion_each: i32,
         target_trust: i32,
@@ -114,7 +114,7 @@ impl World {
             annul_treaties: [mission.target.clone(), current.ally.clone()],
             forced_break_cb: [current.ally, mission.actor.clone()],
             alliance_version: current.alliance_version,
-            truce: current.truce,
+            truce: Box::new(current.truce),
             opinion_each: -50,
             target_trust: -5,
             mission,

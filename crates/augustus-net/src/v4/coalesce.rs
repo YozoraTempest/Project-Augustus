@@ -34,6 +34,11 @@ impl CoalescedDelta {
             let mut states: BTreeMap<_, _> = d.visibility.drain(..).collect();
             // 慢客户端尚未收到的省份资料不能越过撤销探索的更新。
             for &(id, sight) in &n.visibility {
+                if sight < 2
+                    && let Some(p) = d.provinces.get_mut(&id)
+                {
+                    p.revolution = None;
+                }
                 if sight == 0 {
                     d.provinces.remove(&id);
                     d.province_progress.remove(&id);
@@ -101,6 +106,7 @@ fn merge_private(
         }
         if let Some(p) = next.provinces.get_mut(&id) {
             p.trade_company_member = None;
+            p.revolution = None;
         }
         // A revocation also cancels earlier invalidations. Do not materialize
         // the ID of a province the receiver has never seen.

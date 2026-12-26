@@ -23,6 +23,7 @@ impl World {
         {
             return Err(Block::IneligibleGovernment);
         }
+        candidate.change_log.mark(D::REVOLUTION);
         *self = candidate;
         Ok(result)
     }

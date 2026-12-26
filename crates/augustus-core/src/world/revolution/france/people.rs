@@ -10,7 +10,7 @@ use super::exile::{ExileRole, ExileSlot, Phase};
 
 pub type PersonRef = (CountryInstance, u64);
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Default, PartialEq, Eq)]
 pub struct PersonalEffects {
     pub flags: BTreeSet<String>,
     pub traits: BTreeSet<String>,
@@ -25,21 +25,21 @@ impl PersonalEffects {
 }
 
 /// 领将与事件只保存引用。人物本体在活动槽、流亡槽和历史记录之间移动。
-#[derive(Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Debug)]
 pub struct Person {
     pub id: PersonRef,
     pub court: CourtPerson,
     pub effects: PersonalEffects,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Departure {
     Death,
     Execution,
     Deposition,
 }
 
-#[derive(Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Debug)]
 pub struct Court {
     pub(super) country: CountryInstance,
     last_number: u64,
@@ -47,7 +47,9 @@ pub struct Court {
     pub(super) exiles: BTreeMap<ExileRole, ExileSlot>,
     pub(super) phase: Phase,
     ruler_leader: Option<(u32, PersonRef)>,
+    #[serde(serialize_with="crate::diplomacy::pair_entries::serialize", deserialize_with="crate::diplomacy::pair_entries::deserialize_unique")]
     events: BTreeMap<PersonRef, BTreeSet<u64>>,
+    #[serde(serialize_with="crate::diplomacy::pair_entries::serialize", deserialize_with="crate::diplomacy::pair_entries::deserialize_unique")]
     history: BTreeMap<PersonRef, (Person, Departure)>,
 }
 

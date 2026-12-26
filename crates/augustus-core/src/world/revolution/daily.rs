@@ -34,7 +34,7 @@ impl World {
             return false;
         }
         let edge = self.revolution.history.spread.set_progress(id, next);
-        self.change_log.mark(D::MODIFIERS);
+        self.change_log.mark(D::MODIFIERS | D::REVOLUTION);
         if edge && let Some(source) = source {
             self.reward_spread(id, source);
         }
@@ -68,6 +68,9 @@ impl World {
             .spread
             .advance(date, &centers, &revoked, &rules)?;
         self.revolution.history.last_day = Some(date);
+        if !day.progressed.is_empty() {
+            self.change_log.mark(D::REVOLUTION);
+        }
         let had_center = self.revolution.history.center.current().is_some();
         if let Some(c) = centers.first() {
             self.revolution.history.center.update(
@@ -79,13 +82,11 @@ impl World {
             self.revolution.history.center.extinguish(c.province);
         }
         if had_center && self.revolution.history.center.current().is_none() {
-            self.script_state
-                .global_flags
-                .insert("first_revolutionary_center_snuffed_out".into());
+            self.record_global_revolution_flag("first_revolutionary_center_snuffed_out", date);
             self.change_log.mark(D::SCRIPT);
         }
         if !day.completed.is_empty() {
-            self.change_log.mark(D::MODIFIERS);
+            self.change_log.mark(D::MODIFIERS | D::REVOLUTION);
             for s in day.completed {
                 self.reward_spread(s.destination, s.source);
             }

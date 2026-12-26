@@ -1185,6 +1185,8 @@ fn recruit_army_at_full_morale(world: &mut World, simulation: &mut augustus_core
     world
         .execute(
             Command::StartRecruitment {
+                class: Default::default(),
+                expected: None,
                 country: "AAA".into(),
                 province: 1,
                 kind: UnitKind::Infantry,
@@ -2397,9 +2399,14 @@ mod government_persistence {
                     (previous_schema_without_government(progressed_save), None)
                 } else {
                     let mut old = progressed_save;
+                    if version < 21 {
+                        for k in ["great_powers", "revolution", "revolutionary_guard"] {
+                            old["game"].as_object_mut().unwrap().remove(k);
+                        }
+                    }
                     if version < augustus_core::ADMINISTRATION_SCHEMA_VERSION {
                         v18::remove_release_fields(&mut old);
-                    } else {
+                    } else if version < 20 {
                         for k in [
                             "company_investments",
                             "trading_policies",
@@ -4015,6 +4022,9 @@ fn release_boundary_rejects_presence_in_mirrors_even_when_null_or_empty() {
         "trade_propagation",
         "espionage",
         "defender_of_faith",
+        "great_powers",
+        "revolution",
+        "revolutionary_guard",
     ];
     for k in new_fields {
         v19["game"].as_object_mut().unwrap().remove(k);
@@ -4065,4 +4075,48 @@ fn release_boundary_rejects_presence_in_mirrors_even_when_null_or_empty() {
         1,
     );
     assert!(SaveCodec::decode_json(duplicate.as_bytes()).is_err());
+}
+
+#[test]
+fn f15_save_and_f42_migration_reject_old_private_state_including_cargo() {
+    let w = template();
+    let mut old = json!(augustus_core::SaveEnvelope {
+        schema_version: 20,
+        rules_selection: Default::default(),
+        module_id: "eu4".into(),
+        content_root: "mini".into(),
+        opening_date: opening(),
+        debug_tainted: false,
+        game: augustus_core::SavedGame::capture(
+            &w,
+            &augustus_core::Simulation::new(opening()),
+            "AAA"
+        )
+    });
+    for key in ["great_powers", "revolution", "revolutionary_guard"] {
+        old["game"].as_object_mut().unwrap().remove(key);
+    }
+    let decode = |v: &Value| SaveCodec::decode_json(&serde_json::to_vec(v).unwrap());
+    let decoded = decode(&old).unwrap();
+    assert_eq!(decoded.schema_version, 21);
+    let restored = decoded.game.restore(&w).unwrap().world;
+    assert_eq!(restored.capture_guard(), w.capture_guard());
+    for value in [Value::Null, json!({}), json!([])] {
+        for key in [
+            "great_powers",
+            "revolution",
+            "revolutionary_guard",
+            "army_professionalism",
+        ] {
+            let mut bad = old.clone();
+            bad["game"][key] = value.clone();
+            assert!(decode(&bad).is_err(), "{key}");
+        }
+        for key in ["class", "drill_milli", "drill_remainder", "drilling"] {
+            let mut bad = old.clone();
+            bad["game"]["naval"]["cargo"] = json!({"1":{"2":{"regiments":[{(key):value}]}}});
+            let error = decode(&bad).unwrap_err().to_string();
+            assert!(error.contains(key), "{error}");
+        }
+    }
 }

@@ -15,6 +15,8 @@ pub struct GreatPowersState {
     pub(in crate::world) rules: Option<GreatPowerRules>,
     pub(in crate::world) modifiers: Vec<(ModifierKey, ModifierValue)>,
     pub(crate) standings: GreatPowers,
+    pub(crate) alliance_version: u64,
+    pub(crate) influences: super::influence_debt::Influences,
     generations: BTreeMap<String, u64>,
     development: BTreeMap<String, u64>,
     subjects: BTreeMap<String, Vec<String>>,
@@ -22,6 +24,8 @@ pub struct GreatPowersState {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct GreatPowerHistory {
+    pub(crate) alliance_version: u64,
+    pub(crate) influences: super::influence_debt::Influences,
     generations: BTreeMap<String, u64>,
     grace: Vec<(CountryInstance, GameDate, GameDate)>,
 }
@@ -343,6 +347,8 @@ impl World {
 
     pub fn capture_great_powers(&self) -> GreatPowerHistory {
         GreatPowerHistory {
+            alliance_version: self.great_powers.alliance_version,
+            influences: self.great_powers.influences.clone(),
             generations: self.great_powers.generations.clone(),
             grace: self
                 .great_powers
@@ -384,6 +390,8 @@ impl World {
             rules: Some(rules),
             modifiers: self.great_powers.modifiers.clone(),
             standings: GreatPowers::new(rules),
+            alliance_version: history.alliance_version,
+            influences: history.influences,
             generations: history.generations,
             ..Default::default()
         }

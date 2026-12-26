@@ -1342,6 +1342,8 @@ fn colonial_nation_forms_on_fifth_city_and_absorbs_subsequent_colonies() {
     world
         .execute(
             Command::StartRecruitment {
+                class: Default::default(),
+                expected: None,
                 country: "AAA".into(),
                 province: 10,
                 kind: augustus_core::UnitKind::Infantry,
@@ -1417,6 +1419,8 @@ fn colonial_nation_forms_on_fifth_city_and_absorbs_subsequent_colonies() {
         world
             .execute(
                 Command::StartRecruitment {
+                    class: Default::default(),
+                    expected: None,
                     country: "AAA".into(),
                     province: 12,
                     kind: UnitKind::Infantry,
@@ -1681,6 +1685,8 @@ fn colonial_nation_forms_on_fifth_city_and_absorbs_subsequent_colonies() {
     for _ in 0..2 {
         due.execute(
             Command::StartRecruitment {
+                class: Default::default(),
+                expected: None,
                 country: "AAA".into(),
                 province: 11,
                 kind: UnitKind::Infantry,
@@ -1740,6 +1746,8 @@ fn colonial_nation_forms_on_fifth_city_and_absorbs_subsequent_colonies() {
     control
         .execute(
             Command::StartRecruitment {
+                class: Default::default(),
+                expected: None,
                 country: "AAA".into(),
                 province: 11,
                 kind: UnitKind::Infantry,
@@ -1853,6 +1861,8 @@ fn colonial_independence_preserves_the_country_and_ends_tribute_only_on_victory(
     world
         .execute(
             Command::StartRecruitment {
+                class: Default::default(),
+                expected: None,
                 country: "AAA".into(),
                 province: 11,
                 kind: UnitKind::Infantry,
@@ -2073,6 +2083,8 @@ fn form_colony_with_government_rules(rules: GovernmentRules) -> World {
     world
         .execute(
             Command::StartRecruitment {
+                class: Default::default(),
+                expected: None,
                 country: "AAA".into(),
                 province: 10,
                 kind: UnitKind::Infantry,
@@ -2125,6 +2137,8 @@ fn form_colony_with_government_rules(rules: GovernmentRules) -> World {
         world
             .execute(
                 Command::StartRecruitment {
+                    class: Default::default(),
+                    expected: None,
                     country: "AAA".into(),
                     province: 12,
                     kind: UnitKind::Infantry,

@@ -377,7 +377,22 @@ impl World {
                 state.update_variable(&c.current, name, *op, value);
                 self.change_log.mark(D::SCRIPT);
             }
+            SpawnCenterOfRevolution | RemoveCenterOfRevolution | SetRevolutionInProvince(_) => {
+                let id = c.current.province().ok_or(ScriptError::InvalidScope)?;
+                self.script_revolution_province(id, e, date)
+                    .map_err(|_| ScriptError::Unavailable)?;
+            }
+            KillRuler | KillHeir | SetRevolutionTarget(_) | AddRevolutionaryZeal(_) => {
+                let t = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                self.script_revolution_country(t, e, date)
+                    .map_err(|_| ScriptError::Unavailable)?;
+            }
             SetGlobalFlag(f) | ClrGlobalFlag(f) => {
+                if matches!(e, SetGlobalFlag(_)) {
+                    state.global_flag_dates.entry(f.clone()).or_insert(date);
+                } else {
+                    state.global_flag_dates.remove(f);
+                }
                 flag(&mut state.global_flags, f, matches!(e, SetGlobalFlag(_)));
                 self.prune_celestial();
                 self.change_log.mark(D::SCRIPT)

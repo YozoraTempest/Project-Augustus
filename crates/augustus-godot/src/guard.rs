@@ -43,6 +43,24 @@ fn macro_offer(
     province_offer(world, tag, id, kind, date)
 }
 
+fn remote_offer(
+    row: &mut VarDictionary,
+    data: &augustus_core::query::revolution::GuardDetails,
+    id: u32,
+    kind: UnitKind,
+) {
+    row.set("free", data.quota.free() as i64);
+    row.set("cap", data.quota.cap as i64);
+    if let Some((_, number, _)) = data
+        .orders
+        .iter()
+        .rev()
+        .find(|(p, _, k)| *p == id && *k == kind)
+    {
+        row.set("order_id", *number);
+        row.set("state", 3_i64);
+    }
+}
 fn guard_row(
     opening: &augustus_eu4::world::OpeningWorld,
     tag: &str,
@@ -140,6 +158,40 @@ impl AugustusGuardView {
         if world.province(province).and_then(|p| p.owner.as_deref()) != Some(tag) {
             return VarDictionary::new();
         }
+        if session.remote_session() {
+            let Some(data) = session.remote_guard(Some(province), None, None) else {
+                return VarDictionary::new();
+            };
+            let rows = data
+                .kinds
+                .iter()
+                .map(|&kind| {
+                    let quote = data
+                        .offers
+                        .iter()
+                        .find(|q| q.kind == kind)
+                        .cloned()
+                        .ok_or(RecruitmentError::GuardUnavailable);
+                    let mut row = guard_row(
+                        opening,
+                        tag,
+                        province,
+                        kind,
+                        "revolutionary_guard",
+                        day,
+                        quote,
+                    );
+                    remote_offer(&mut row, &data, province, kind);
+                    row
+                })
+                .collect::<Array<VarDictionary>>();
+            let orders = data
+                .orders
+                .iter()
+                .map(|(_, id, _)| i64::from(*id))
+                .collect::<PackedInt64Array>();
+            return vdict! {"offers"=>&rows,"orders"=>&orders};
+        }
         let rows = world
             .guard_kinds(tag)
             .iter()
@@ -171,9 +223,20 @@ impl AugustusGuardView {
             return Array::new();
         };
         let world = opening.state();
-        let quota = world.guard_quota(tag);
-        world
-            .guard_kinds(tag)
+        let remote = if session.remote_session() {
+            let Some(data) = session.remote_guard(None, None, None) else {
+                return Array::new();
+            };
+            Some(data)
+        } else {
+            None
+        };
+        let quota = remote
+            .as_ref()
+            .map_or_else(|| world.guard_quota(tag), |d| d.quota);
+        remote
+            .as_ref()
+            .map_or_else(|| world.guard_kinds(tag), |d| d.kinds.as_slice())
             .iter()
             .map(|&kind| {
                 let queued = world
@@ -184,6 +247,9 @@ impl AugustusGuardView {
                         o.country == tag && o.kind == kind && o.class.id() == "revolutionary_guard"
                     })
                     .count();
+                let queued = remote.as_ref().map_or(queued, |d| {
+                    d.orders.iter().filter(|(_, _, k)| *k == kind).count()
+                });
                 let (price, men) = world.guard_recruitment_terms(tag, 0, kind);
                 vdict! {
                     "id" => format!("{}:revolutionary_guard", kind.id()).as_str(),
@@ -214,7 +280,16 @@ impl AugustusGuardView {
         let Some(kind) = crate::military::parse_unit_kind(kind) else {
             return empty();
         };
-        if class != "regular"
+        let remote = if class == "revolutionary_guard" && session.remote_session() {
+            let Some(data) = session.remote_guard(None, None, Some(kind)) else {
+                return empty();
+            };
+            Some(data)
+        } else {
+            None
+        };
+        if remote.is_none()
+            && class != "regular"
             && (class != "revolutionary_guard" || !world.guard_kinds(tag).contains(&kind))
         {
             return empty();
@@ -229,8 +304,20 @@ impl AugustusGuardView {
                 kind,
                 class,
                 day,
-                macro_offer(world, tag, id, &key, day),
+                remote.as_ref().map_or_else(
+                    || macro_offer(world, tag, id, &key, day),
+                    |d| {
+                        d.offers
+                            .iter()
+                            .find(|q| q.province == id)
+                            .cloned()
+                            .ok_or(RecruitmentError::GuardUnavailable)
+                    },
+                ),
             );
+            if let Some(data) = &remote {
+                remote_offer(&mut row, data, id, kind);
+            }
             row.set("name", opening.province_name(id).as_str());
             states.push(i64::from(id));
             states.push(row.at("state").to::<i64>());
@@ -249,6 +336,27 @@ impl AugustusGuardView {
         let Some(army) = world.army_rows().get(&id).filter(|a| a.country == tag) else {
             return VarDictionary::new();
         };
+        if session.remote_session() {
+            let Some(data) = session.remote_guard(None, Some(id), None) else {
+                return VarDictionary::new();
+            };
+            let Some(state) = data.training else {
+                return VarDictionary::new();
+            };
+            let units = data
+                .units
+                .iter()
+                .map(|(class, value)| vdict! {"class"=>class.id(),"drill_milli"=>*value})
+                .collect::<Array<VarDictionary>>();
+            let average = data
+                .units
+                .iter()
+                .map(|(_, value)| i64::from(*value))
+                .sum::<i64>()
+                .checked_div(data.units.len() as i64)
+                .unwrap_or_default();
+            return vdict! {"drilling"=>state.drilling(),"can_toggle"=>data.can_toggle,"average"=>average,"expected"=>serde_json::to_string(&state).expect("drill").as_str(),"units"=>&units};
+        }
         let state = world.army_drill(id);
         let expected = world.quote_army_drill(tag, id, !state.drilling(), day);
         let units = army

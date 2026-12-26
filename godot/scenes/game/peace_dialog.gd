@@ -720,6 +720,7 @@ func _catalog_buttons() -> Array[Button]:
 
 func _ask_quote() -> Dictionary:
 	if _covert():
+		_special.revolutionary = str(_war.get("cb_kind", "")) in CovertPeace.REVOLUTION
 		return _special.read(_backend, _tag, _war_id, _offer, _terms)
 	if _mandate:
 		var proposal := _mandate_quote()

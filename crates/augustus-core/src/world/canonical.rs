@@ -843,6 +843,8 @@ impl World {
         target.field("company_investments", self.capture_company_investments())?;
         target.field("trading_policies", self.capture_trading_policies())?;
         target.field("trade_propagation", self.capture_trade_propagation())?;
+        target.field("revolution", self.capture_revolution())?;
+        target.field("revolutionary_guard", self.capture_guard())?;
         target.field("espionage", self.capture_espionage())?;
         target.field("defender_of_faith", self.capture_defender_of_faith())?;
         target.field("traditions", self.capture_traditions())?;
@@ -889,6 +891,8 @@ impl World {
                 ),
             )?;
         }
+        target.field("revolution_rules", &*self.revolution)?;
+        target.field("guard_rules", &*self.military.guard_rules)?;
         target.field("age_rules", &self.age_rules)?;
         target.field("disaster_rules", &self.disaster_rules)?;
         target.field("government_progress_rules", self.government_progress_rules)?;

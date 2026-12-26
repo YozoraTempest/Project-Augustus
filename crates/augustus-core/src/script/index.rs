@@ -352,6 +352,8 @@ fn scope_free(e: &TriggerExpr) -> bool {
         Unsupported
             | Always(_)
             | HasDlc(_)
+            | HadGlobalFlag(..)
+            | RevolutionTargetExists
             | HasGlobalFlag(_)
             | HasSavedGlobalEventTarget(_)
             | IsInstitutionEnabled(_)

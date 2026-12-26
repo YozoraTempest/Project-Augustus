@@ -303,7 +303,7 @@ func _refresh(_change: Dictionary) -> void:
 			for item: Dictionary in _catalog.land_units:
 				item["id"] = str(item.kind) + ":regular"
 				ids.append(item.id)
-			if Guard.local_seat():
+			if Guard.controlled_seat():
 				for item: Dictionary in AugustusGuardView.catalog(GameSession.session):
 					_has_guard = true
 					item["name"] = Guard.caption(item)
@@ -325,7 +325,7 @@ func _refresh(_change: Dictionary) -> void:
 		rows = _state_rows()
 	elif not grid and (not units or not _subject.is_empty()):
 		var result: Dictionary
-		if _tab == "land" and _has_guard and Guard.local_seat():
+		if _tab == "land" and _has_guard and Guard.controlled_seat():
 			result = AugustusGuardView.provinces(GameSession.session, _subject, Guard.day())
 		else:
 			var subject := _subject.trim_suffix(":regular") if _tab == "land" else _subject
@@ -674,7 +674,9 @@ func _order(item: Dictionary, action: String, cancel: bool) -> void:
 		"land":
 			command = "cancel_recruitment" if cancel else "start_recruitment"
 			if cancel and not item.has("order_id"): return
-			if cancel: args.order_id = item.order_id
+			if cancel:
+				args.order_id = item.order_id
+				args["class"] = item.get("class", "regular")
 			elif item.get("class") == Guard.CLASS:
 				if not item.get("can_queue", false): return
 				command = "start_guard_recruitment"

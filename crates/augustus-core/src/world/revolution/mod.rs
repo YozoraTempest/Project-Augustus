@@ -2,11 +2,6 @@
 
 //! 革命领域的纯状态转移。调用方提供同一结算批次的有效事实。
 
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Pure transitions precede World integration")
-)]
-
 mod ai;
 mod claim;
 mod daily;
@@ -39,19 +34,41 @@ use center::{CenterChain, CenterTiming};
 use france::people::Court;
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct RevolutionHistory {
     pub center: CenterChain,
     pub spread: spread::Spread,
     pub target: target::RevolutionTarget,
+    #[serde(
+        serialize_with = "crate::diplomacy::pair_entries::serialize",
+        deserialize_with = "crate::diplomacy::pair_entries::deserialize_unique"
+    )]
     pub authorities: BTreeMap<CountryInstance, zeal::Authority>,
+    #[serde(
+        serialize_with = "crate::diplomacy::pair_entries::serialize",
+        deserialize_with = "crate::diplomacy::pair_entries::deserialize_unique"
+    )]
     pub dormant_absolutism: BTreeMap<CountryInstance, u32>,
+    #[serde(
+        serialize_with = "crate::diplomacy::pair_entries::serialize",
+        deserialize_with = "crate::diplomacy::pair_entries::deserialize_unique"
+    )]
     pub courts: BTreeMap<CountryInstance, Court>,
     pub ideas: BTreeSet<CountryInstance>,
+    #[serde(
+        serialize_with = "crate::diplomacy::pair_entries::serialize",
+        deserialize_with = "crate::diplomacy::pair_entries::deserialize_unique"
+    )]
     pub pulses: BTreeMap<(CountryInstance, String), (i16, u8)>,
+    pub action_sequences: BTreeMap<String, u64>,
     pub last_day: Option<GameDate>,
     pub recipients: BTreeMap<u64, CountryInstance>,
     pub delayed: BTreeMap<u64, CountryInstance>,
+}
+impl Default for RevolutionHistory {
+    fn default() -> Self {
+        Self::new(0)
+    }
 }
 impl RevolutionHistory {
     fn new(seed: u64) -> Self {
@@ -70,6 +87,7 @@ impl RevolutionHistory {
             courts: Default::default(),
             ideas: Default::default(),
             pulses: Default::default(),
+            action_sequences: Default::default(),
             last_day: None,
             recipients: Default::default(),
             delayed: Default::default(),
@@ -77,12 +95,15 @@ impl RevolutionHistory {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub(crate) struct RevolutionState {
-    rules: Option<RevolutionRules>,
+    pub(crate) rules: Option<RevolutionRules>,
     weights: WeightSpec,
+    #[serde(skip)]
     weight_facts: BTreeMap<usize, weights::ProvinceCondition>,
-    history: RevolutionHistory,
+    #[serde(skip)]
+    pub(crate) history: RevolutionHistory,
+    #[serde(skip)]
     in_transition: bool,
     pub(crate) biennial: Vec<Vec<(u64, String)>>,
     pub(crate) four_year: Vec<Vec<(u64, String)>>,
@@ -170,6 +191,49 @@ impl World {
     pub fn capture_revolution(&self) -> RevolutionHistory {
         self.revolution.history.clone()
     }
+    pub(crate) fn validate_revolution_history(
+        &self,
+        h: &RevolutionHistory,
+        date: GameDate,
+    ) -> Result<(), crate::SaveError> {
+        let valid = |c: &CountryInstance| {
+            self.country(&c.tag).is_some() && self.revolution_instance(&c.tag) == *c
+        };
+        let future = |day: Option<GameDate>| day.is_some_and(|d| d > date);
+        if future(h.last_day)
+            || future(h.center.first_revolution_date())
+            || future(h.target.last_change())
+            || future(h.target.weak_since())
+            || future(h.target.last_dismantled())
+            || h.center.current().is_some_and(|c| {
+                c.spawned_on > date
+                    || future(c.last_spread)
+                    || self.province_owner(c.province).is_none()
+            })
+            || h.target.holder().is_some_and(|t| !valid(t))
+            || h.authorities
+                .keys()
+                .chain(h.courts.keys())
+                .chain(h.dormant_absolutism.keys())
+                .any(|id| !valid(id))
+            || h.spread.slots().any(|slot| {
+                slot.started > date
+                    || slot.source == slot.destination
+                    || self.province_owner(slot.destination).is_none()
+                    || h.center.current().is_none_or(|c| c.province != slot.source)
+            })
+            || h.spread
+                .occupied()
+                .any(|(id, _)| self.province(id).is_none())
+            || (!self.revolution_enabled()
+                && (h.center.current().is_some()
+                    || h.spread.occupied().next().is_some()
+                    || !h.authorities.is_empty()))
+        {
+            return Err(crate::SaveError::InvalidDomain("game.revolution".into()));
+        }
+        Ok(())
+    }
     pub fn restore_revolution(&mut self, history: RevolutionHistory) {
         self.revolution.history = history;
         self.modifier_keys.sources.take();
@@ -179,7 +243,7 @@ impl World {
             && self.script_catalog.enabled_dlcs.contains("Emperor")
             && self.shadow_target.is_none()
     }
-    fn revolution_instance(&self, tag: &str) -> CountryInstance {
+    pub(crate) fn revolution_instance(&self, tag: &str) -> CountryInstance {
         self.great_powers.standings.score(tag).map_or_else(
             || CountryInstance {
                 tag: tag.into(),
@@ -190,6 +254,8 @@ impl World {
     }
 }
 
+#[cfg(test)]
+mod integration;
 #[cfg(test)]
 mod examples {
     use crate::revolution_types::{CountryInstance, MilliPoints, Progress, RevolutionRules};

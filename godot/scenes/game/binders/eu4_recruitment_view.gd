@@ -144,7 +144,7 @@ func _refresh() -> void:
 			var title: String = Guard.caption(entry) if entry.get("class") == Guard.CLASS else entry.kind
 			Guard.action(_fallback, "%s · %s¤ · %s · %s" % [title, entry.cost, entry.manpower_cost, entry.reason], entry.can_recruit, _recruit.bind(key))
 		for order: Dictionary in info.get("orders", []):
-			Guard.action(_fallback, "%s · %s · %s" % [GameText.label("CANCEL"), Guard.describe(order), order.completes_on], order.can_cancel, _cancel.bind(order.id))
+			Guard.action(_fallback, "%s · %s · %s" % [GameText.label("CANCEL"), Guard.describe(order), order.completes_on], order.can_cancel, _cancel.bind(order.id, order.get("class", "regular")))
 		return
 	for old: Control in _offers.values():
 		old.hide()
@@ -193,7 +193,7 @@ func _fill_queue(items: Array) -> void:
 			if row == null:
 				continue
 			_set_unit(row, order.kind_id)
-			_ui.find_named("qband_regiment", row).pressed.connect(_cancel.bind(id))
+			_ui.find_named("qband_regiment", row).pressed.connect(_cancel.bind(id, order.get("class", "regular")))
 			var date := _ui.find_named("subunit_date", row)
 			var band := _ui.find_named("qband_regiment", row)
 			# 原版整行按钮负责点击；角标仅提示这条队列可以取消。
@@ -241,7 +241,12 @@ func _recruit(key: String) -> void:
 	_show_failure(result.message)
 
 
-func _cancel(id: int) -> void:
+func _cancel(id: int, regiment_class: String) -> void:
+	if regiment_class == Guard.CLASS:
+		var result: Dictionary = await GameSession.dispatch_command("cancel_recruitment", {"province_id": _province_id, "order_id": id, "class": regiment_class})
+		_show_failure(result.message)
+		_schedule_refresh()
+		return
 	_show_failure(await GameSession.cancel_recruitment(_province_id, id))
 
 

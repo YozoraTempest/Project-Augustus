@@ -56,6 +56,8 @@ pub struct ScriptState {
     pub global_event_targets: BTreeMap<String, ScopeTarget>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub global_flags: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub global_flag_dates: BTreeMap<String, GameDate>,
     #[serde(default, skip_serializing_if = "CountryRows::is_empty")]
     pub country_flag_dates: CountryRows<BTreeMap<String, GameDate>>,
     #[serde(default, skip_serializing_if = "CountryRows::is_empty")]
@@ -172,6 +174,7 @@ impl Default for ScriptState {
             province_variables: Default::default(),
             global_event_targets: Default::default(),
             global_flags: Default::default(),
+            global_flag_dates: Default::default(),
             country_flags: Default::default(),
             country_flag_dates: Default::default(),
             province_flags: Default::default(),

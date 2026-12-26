@@ -416,9 +416,13 @@ impl World {
                 continue;
             }
             if let Some(war) = self.war_between(country, &enemy)
-                && matches!(war.casus_belli(), crate::CasusBelli::Covert(_))
+                && matches!(
+                    war.casus_belli(),
+                    crate::CasusBelli::Covert(_) | crate::CasusBelli::Revolution(_)
+                )
             {
-                if let Some(order) = self.covert_peace_choice(country, &enemy, war.id(), date) {
+                let revolution = matches!(war.casus_belli(), crate::CasusBelli::Revolution(_));
+                if let Some(order) = self.special_peace_choice(country, &enemy, war.id(), date) {
                     let result = self.execute_ai_peace(
                         order,
                         date,
@@ -429,7 +433,11 @@ impl World {
                     choices.push(PeaceChoice {
                         enemy,
                         action: if result.is_ok() {
-                            "covert_treaty"
+                            if revolution {
+                                "revolution_treaty"
+                            } else {
+                                "covert_treaty"
+                            }
                         } else {
                             "failed"
                         }
@@ -883,6 +891,8 @@ impl World {
             let committed = if quote.class == super::revolution::guard::RegimentClass::Regular {
                 self.execute(
                     Command::StartRecruitment {
+                        class: Default::default(),
+                        expected: None,
                         country: country.into(),
                         province,
                         kind: quote.kind,

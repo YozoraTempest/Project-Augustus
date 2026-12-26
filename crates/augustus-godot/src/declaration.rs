@@ -7,6 +7,13 @@ use godot::prelude::*;
 pub(crate) fn parse_goal(kind: &str, province: i64) -> Option<CasusBelli> {
     use augustus_core::espionage::CovertWarGoal as Goal;
     match (kind, province) {
+        ("cb_forced_break_alliance", 0) => Some(CasusBelli::ForcedBreakAlliance),
+        ("cb_spread_the_revolution", 0) => Some(CasusBelli::Revolution(
+            augustus_core::revolution::war::RevolutionCb::Spread,
+        )),
+        ("cb_crush_the_revolution", 0) => Some(CasusBelli::Revolution(
+            augustus_core::revolution::war::RevolutionCb::Crush,
+        )),
         ("cb_spy_discovered", 0) => Some(CasusBelli::Covert(Goal::SpyDiscovered)),
         ("cb_trade_conflict", 0) => Some(CasusBelli::Covert(Goal::BlockadePorts)),
         ("cb_support_rebels", 1..) => Some(CasusBelli::Covert(Goal::EnforceRebelDemands {
@@ -159,6 +166,7 @@ fn header(
             CasusBelli::Conquest { province } => ("conquest", province),
             CasusBelli::Reconquest { province } => ("reconquest", province),
             CasusBelli::Coalition => ("coalition", 0),
+            CasusBelli::Revolution(cb) => (cb.id(), 0),
             CasusBelli::Covert(goal) => (
                 goal.reason(),
                 match goal {
@@ -168,6 +176,7 @@ fn header(
                     _ => 0,
                 },
             ),
+            CasusBelli::ForcedBreakAlliance => ("cb_forced_break_alliance", 0),
             CasusBelli::Insult => ("insult", 0),
         };
         let mut row = VarDictionary::new();

@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends RefCounted
 
+const Revolution := preload("res://scenes/game/binders/eu4_revolution.gd")
+var _revolution: Revolution
 const SOURCE := "interface/provinceview.gui"
 const COMPACT_BACKGROUNDS := ["provinceview_bg", "provinceview_foreign_bg"]
 const LARGE_BACKGROUNDS := ["provinceview_bg_large", "provinceview_foreign_bg_large"]
@@ -33,7 +35,7 @@ const CONTENT := {
 	"select_building": "background back_button window_title list1",
 	"select_building_large": "background back_button window_title list1",
 	"general_buildings_window": "provinceview_building_bg province_improvements_label",
-	"province_values_window": "province_values_label naval_forcelimit_icon naval_forcelimit_value land_forcelimit_icon land_forcelimit_value province_governing_cost_icon capacity_value build_allowed_icon build_allowed_value build_cost_modifier_icon build_cost_modifier build_time_modifier_icon build_time_modifier",
+	"province_values_window": "center_of_revolution center_of_revolution_label spreading_to_provinces_label spreading_revolution_label spreaded_revolution_label revolution_spread revolution_progress revolution_progress_frame revolution_progress_label province_values_label naval_forcelimit_icon naval_forcelimit_value land_forcelimit_icon land_forcelimit_value province_governing_cost_icon capacity_value build_allowed_icon build_allowed_value build_cost_modifier_icon build_cost_modifier build_time_modifier_icon build_time_modifier",
 	"great_projects_window": "great_projects_window_bg header_label great_projects_list",
 	"great_project_entry": "great_project_pic name_label tier_0_icon tier_1_icon tier_2_icon tier_3_icon",
 }
@@ -123,6 +125,9 @@ func open(root: String, runtime: UiRuntime, supplied: Dictionary = {}) -> bool:
 	ui.open_spec(document, GameSession.ui_font_cache)
 	ui.show_window("provinceview")
 	view = ui.view
+	_revolution = Revolution.new()
+	ui.add_child(_revolution)
+	_revolution.setup_province(view)
 	ui.layout_resolution_changed.connect(_apply_resolution)
 	_apply_resolution(ui.layout_resolution)
 	chronicle.setup(ui, not history_row.is_empty())
@@ -381,6 +386,8 @@ func province_id() -> int:
 
 
 func present(p: Dictionary, military_level: Variant, reset: bool) -> void:
+	if _revolution != null:
+		_revolution.present_province(GameSession.session.get_province_revolution(int(p.id)))
 	if not reset and _current == p and _military_level == military_level:
 		_seat.present(p, _state_open)
 		return
@@ -826,6 +833,8 @@ func _select_area_province(id: int) -> void:
 	province_requested.emit(id)
 
 func clear_selection() -> void:
+	if _revolution != null:
+		_revolution.clear()
 	_admin.dismiss()
 	_admin_rows.clear()
 	_close_institutions()

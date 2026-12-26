@@ -13,7 +13,7 @@ impl World {
     pub fn is_revolution_target(&self, tag: &str) -> bool {
         self.revolution_target() == Some(&self.revolution_instance(tag))
     }
-    fn target_facts<'a>(&self, tags: impl IntoIterator<Item = &'a str>) -> Countries {
+    pub(super) fn target_facts<'a>(&self, tags: impl IntoIterator<Item = &'a str>) -> Countries {
         tags.into_iter()
             .filter(|t| self.owned_land.contains_key(*t))
             .map(|t| {
@@ -28,10 +28,12 @@ impl World {
             })
             .collect()
     }
-    fn target_changed(&mut self, change: TargetChange) {
+    pub(super) fn target_changed(&mut self, change: TargetChange) {
         for id in change.old.iter().chain(&change.new) {
-            self.change_log
-                .country(D::MODIFIERS | D::DIPLOMACY | D::MISSIONS, &id.tag);
+            self.change_log.country(
+                D::REVOLUTION | D::MODIFIERS | D::DIPLOMACY | D::MISSIONS,
+                &id.tag,
+            );
         }
         self.modifier_keys.sources.take();
     }
@@ -112,7 +114,7 @@ impl World {
         })
     }
     pub fn dismantle_revolution(&mut self, tag: &str, date: GameDate) -> Result<(), Block> {
-        if !self.revolution_enabled() || !self.is_revolution_target(tag) {
+        if !self.revolution_enabled() || self.is_revolutionary(tag) != Some(true) {
             return Err(Block::StaleTarget);
         }
         self.revolution_transaction(|next| {
@@ -147,23 +149,23 @@ impl World {
                     super::france::people::Departure::Execution,
                 );
             next.countries.get_mut(tag).unwrap().heir = None;
-            let change = next.revolution.history.target.change(
-                old.as_ref(),
-                None,
-                TargetChangeCause::Dismantled,
-                date,
-                &facts,
-            )?;
-            next.target_changed(change);
+            if next.is_revolution_target(tag) {
+                let change = next.revolution.history.target.change(
+                    old.as_ref(),
+                    None,
+                    TargetChangeCause::Dismantled,
+                    date,
+                    &facts,
+                )?;
+                next.target_changed(change);
+            }
             if let Some(center) = next.revolution.history.center.current()
                 && next
                     .province_owner(center.province)
                     .is_some_and(|o| o.tag() == tag)
             {
                 next.revolution.history.center.extinguish(center.province);
-                next.script_state
-                    .global_flags
-                    .insert("first_revolutionary_center_snuffed_out".into());
+                next.record_global_revolution_flag("first_revolutionary_center_snuffed_out", date);
             }
             next.restore_french_exile(tag, false, date);
             next.restore_french_exile(tag, true, date);

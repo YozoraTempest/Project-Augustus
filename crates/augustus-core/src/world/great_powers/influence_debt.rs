@@ -31,7 +31,7 @@ pub enum ActionError {
 }
 
 /// 报价和提交都从当前世界解析双方实例和外交官槽。日期由结算方传入。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Mission {
     pub actor: CountryInstance,
     pub target: CountryInstance,
@@ -126,7 +126,7 @@ impl World {
 }
 
 /// 对发起国的定向关系变动，观察国为受益国。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RelationGain {
     pub opinion: i32,
     pub trust: i32,
@@ -139,7 +139,7 @@ pub struct DebtTerms {
     pub trust: i32,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct DebtQuote {
     pub mission: Mission,
     next_loan_id: u32,
@@ -218,7 +218,7 @@ impl World {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InfluenceRules {
     pub minimum_monthly_cost: Money,
     pub cost_months: u32,
@@ -242,7 +242,7 @@ impl Default for InfluenceRules {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct InfluenceQuote {
     pub mission: Mission,
     pub price: Money,
@@ -251,8 +251,22 @@ pub struct InfluenceQuote {
     pub rules: InfluenceRules,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Influences {
+    #[serde(
+        serialize_with = "crate::diplomacy::pair_entries::serialize",
+        deserialize_with = "crate::diplomacy::pair_entries::deserialize_unique"
+    )]
+    pub(super) trust: BTreeMap<(CountryInstance, CountryInstance), i32>,
+    #[serde(
+        serialize_with = "crate::diplomacy::pair_entries::serialize",
+        deserialize_with = "crate::diplomacy::pair_entries::deserialize_unique"
+    )]
+    pub(in crate::world) forced_break: BTreeMap<(CountryInstance, CountryInstance), GameDate>,
+    #[serde(
+        serialize_with = "crate::diplomacy::pair_entries::serialize",
+        deserialize_with = "crate::diplomacy::pair_entries::deserialize_unique"
+    )]
     active: BTreeMap<(CountryInstance, CountryInstance), InfluenceQuote>,
     last_month: Option<(i16, u8)>,
 }
@@ -337,6 +351,11 @@ impl Influences {
             return;
         }
         self.last_month = Some(month);
+        self.forced_break.retain(|(actor, target), until| {
+            date < *until
+                && world.revolution_instance(&actor.tag) == *actor
+                && world.revolution_instance(&target.tag) == *target
+        });
         self.active.retain(|(actor, target), effect| {
             if world.diplomatic_instance(&target.tag).as_ref() != Ok(target)
                 || world.diplomatic_instance(&actor.tag).as_ref() != Ok(actor)
