@@ -10,11 +10,10 @@ use crate::{
 
 use super::World;
 
-mod forecast;
+pub(super) mod forecast;
 use forecast::TradeForecast;
 
 type MerchantPowers<'a> = BTreeMap<&'a str, BTreeMap<&'a str, i128>>;
-type MerchantChange<'a> = (&'a str, Option<&'a MerchantAssignment>);
 type TradePatrols = BTreeMap<String, Vec<u32>>;
 type TradeShares<K> = Vec<(Option<K>, i128)>;
 type TradeTransfers<K> = Vec<(K, i128)>;
@@ -39,6 +38,18 @@ impl<K> TradeWeights<K> {
 struct TradeInput<'a> {
     local: i128,
     power: BTreeMap<&'a str, i128>,
+}
+
+/// 单省贡献。自治是省上的原始来源，现行省贸易力不额外套用税收的自治倍率。
+/// 两列贸易力均未截断，只有分账权重使用双倍千分单位。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProvincePowerInputs {
+    pub flat: Money,
+    pub local_permille: i64,
+    pub stored_autonomy_milli: u32,
+    pub before_mercantilism: Money,
+    pub after_mercantilism: Money,
+    pub weight: i128,
 }
 
 mod ledger;
@@ -582,6 +593,42 @@ impl World {
         }
     }
 
+    /// 省份明细与地区统计只读取省贡献，不含护航、商人、节点倍率和殖民转移。
+    pub fn province_trade_power(&self, id: u32) -> Option<ProvincePowerInputs> {
+        let province = self.province(id)?;
+        if province.kind != ProvinceKind::Land || !self.active_provinces.contains(&id) {
+            return None;
+        }
+        Some(
+            self.province_power_inputs(province, province.owner.as_deref()?, |key| {
+                self.province_modifiers(id, province, key)
+            }),
+        )
+    }
+
+    fn province_power_inputs(
+        &self,
+        province: &crate::Province,
+        owner: &str,
+        mut modifiers: impl FnMut(ModifierKey) -> ModifierAccumulator,
+    ) -> ProvincePowerInputs {
+        let flat = modifiers(ModifierKey::ProvinceTradePowerValue)
+            .finish()
+            .flat_total;
+        let rate = modifiers(ModifierKey::ProvinceTradePowerModifier).finish();
+        let before_mercantilism = rate.apply((Money::ONE + flat).max(Money::ZERO), Money::ZERO);
+        let mercantilism = Money::new(i64::from(self.countries[owner].mercantilism_milli) * 2, 5);
+        let after_mercantilism = before_mercantilism * (Money::ONE + mercantilism);
+        ProvincePowerInputs {
+            flat,
+            local_permille: rate.permille_total,
+            stored_autonomy_milli: province.local_autonomy_milli,
+            before_mercantilism,
+            after_mercantilism,
+            weight: units(after_mercantilism) * 2,
+        }
+    }
+
     /// 计算贸易节点的本地货物价值与各国未折算的省份贸易权重。
     pub(crate) fn trade_node_province_inputs<'a>(
         &'a self,
@@ -629,20 +676,8 @@ impl World {
                 local += value.max(Money::ZERO);
             }
             if let Some(owner) = province.owner.as_deref() {
-                let flat = modifiers(ModifierKey::ProvinceTradePowerValue)
-                    .finish()
-                    .flat_total;
-                let local = modifiers(ModifierKey::ProvinceTradePowerModifier)
-                    .finish()
-                    .apply((Money::ONE + flat).max(Money::ZERO), Money::ZERO);
-                *power.entry(owner).or_default() += units(
-                    local
-                        * (Money::ONE
-                            + Money::new(
-                                i64::from(self.countries[owner].mercantilism_milli) * 2,
-                                5,
-                            )),
-                ) * 2;
+                let input = self.province_power_inputs(province, owner, modifiers);
+                *power.entry(owner).or_default() += input.weight;
             }
         }
         (local, power)
@@ -738,7 +773,7 @@ impl World {
         &'a self,
         id: &str,
         power: &BTreeMap<&'a str, i128>,
-        change: Option<MerchantChange<'a>>,
+        assignment: impl Fn(&'a str) -> Option<&'a MerchantAssignment>,
         mut steering_factor: impl FnMut(&'a str) -> i64,
     ) -> TradeWeights<&'a str> {
         let node = &self.trade_graph.nodes()[id];
@@ -751,11 +786,7 @@ impl World {
                 collection.push((Some(tag), power));
                 continue;
             }
-            let assignment = match change {
-                Some((actor, proposed)) if actor == tag => proposed,
-                _ => self.countries[tag].merchants.get(id),
-            };
-            match assignment {
+            match assignment(tag) {
                 Some(MerchantAssignment::Collect) => {
                     collection.push((Some(tag), power / 2));
                     transfer += power / 2;
@@ -833,11 +864,16 @@ impl World {
                 );
             }
             let (shares, outgoing) = self
-                .trade_weights(id, powers, None, |tag| {
-                    *steering
-                        .entry(tag)
-                        .or_insert_with(|| self.country_factor(tag, ModifierKey::TradeSteering))
-                })
+                .trade_weights(
+                    id,
+                    powers,
+                    |tag| self.countries[tag].merchants.get(id),
+                    |tag| {
+                        *steering
+                            .entry(tag)
+                            .or_insert_with(|| self.country_factor(tag, ModifierKey::TradeSteering))
+                    },
+                )
                 .distribute(available);
             for (tag, amount) in shares {
                 if let Some(tag) = tag {
@@ -975,14 +1011,20 @@ impl World {
 #[cfg(test)]
 #[allow(dead_code)]
 pub(super) mod test_fixtures {
+    use super::test_fixtures as common;
     use crate as augustus_core;
 
     include!("../../tests/common/mod.rs");
+
+    pub mod coast {
+        use crate as augustus_core;
+        include!("../../tests/common/coast.rs");
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::test_fixtures::military_rules;
+    use super::test_fixtures::{coast, military_rules};
     use super::*;
     use crate::TradeNode;
 
@@ -1093,6 +1135,254 @@ mod tests {
                 home_merchant_income_bonus: Money::new(1, 1),
                 ..Default::default()
             })
+    }
+
+    fn confluence() -> World {
+        use crate::{BuildingDefinition, Country, ModifierValue, Province, ShipKind};
+        let mut a = Country::new("AAA");
+        a.capital = Some(6);
+        a.mercantilism_milli = 12_500;
+        let mut b = Country::new("BBB");
+        b.capital = Some(3);
+        b.mercantilism_milli = 0;
+        let mut c = Country::new("CCC");
+        c.capital = Some(1);
+        c.mercantilism_milli = 0;
+        c.dip_tech = Some(1);
+        let mut provinces = BTreeMap::from([(4, Province::new(ProvinceKind::Sea))]);
+        for (id, owner) in [
+            (1, "CCC"),
+            (2, "AAA"),
+            (3, "BBB"),
+            (5, "AAA"),
+            (6, "AAA"),
+            (7, "BBB"),
+        ] {
+            let mut p = Province::new(ProvinceKind::Land);
+            p.owner = Some(owner.into());
+            p.controller = p.owner.clone();
+            p.cores.insert(owner.into());
+            p.development.tax = Some(1);
+            p.development.production = Some(id);
+            p.development.manpower = Some(1);
+            p.local_autonomy_milli = if id == 2 { 80_000 } else { 0 };
+            provinces.insert(id, p);
+        }
+        let market = BuildingDefinition {
+            id: "market".into(),
+            cost: Money::ZERO,
+            months: 1,
+            modifiers: [
+                (
+                    ModifierKey::ProvinceTradePowerValue,
+                    ModifierValue::Flat(Money::new(123, 3)),
+                ),
+                (
+                    ModifierKey::ProvinceTradePowerModifier,
+                    ModifierValue::Permille(250),
+                ),
+                (
+                    ModifierKey::GoodsProducedFlat,
+                    ModifierValue::Flat(Money::ONE),
+                ),
+            ]
+            .into(),
+            local_regiment_cost: Money::ZERO,
+            regiment_recruit_speed: Money::ZERO,
+            fort_level: 0,
+            replaces: None,
+            constructible: true,
+        };
+        let graph = TradeGraph::new(
+            [
+                (
+                    "west".into(),
+                    TradeNode {
+                        members: [2, 3, 4].into(),
+                        outgoing: ["home".into()].into(),
+                    },
+                ),
+                (
+                    "east".into(),
+                    TradeNode {
+                        members: [1, 5].into(),
+                        outgoing: ["home".into()].into(),
+                    },
+                ),
+                (
+                    "home".into(),
+                    TradeNode {
+                        members: [6, 7].into(),
+                        ..Default::default()
+                    },
+                ),
+            ]
+            .into(),
+        )
+        .unwrap();
+        let world =
+            World::new([a, b, c], provinces, 1..=7, [market], military_rules(), []).unwrap();
+        let mut world = coast::maritime(world)
+            .with_trade_graph(graph)
+            .with_economy_rules(crate::EconomyRules {
+                base_merchants: 2,
+                merchant_power: Money::ONE,
+                home_merchant_income_bonus: Money::new(1, 1),
+                goods_produced_per_dev: Money::ONE,
+                default_trade_good_price: Money::from(12),
+                ..Default::default()
+            });
+        let date = coast::date();
+        world.start_ship("CCC", 1, ShipKind::Light, date).unwrap();
+        let next = date.checked_add_days(1).unwrap();
+        world.advance_navy(next);
+        let fleet = *world.fleets().keys().next().unwrap();
+        world
+            .set_protection("CCC", fleet, Some("west"), next)
+            .unwrap();
+        world.advance_navy(next.checked_add_days(30).unwrap());
+        for id in ["home", "west"] {
+            world
+                .set_merchant("AAA", id.into(), Some(MerchantAssignment::Collect))
+                .unwrap();
+        }
+        world
+    }
+
+    fn open_markets(world: &mut World, provinces: &[u32]) {
+        let date = coast::date().checked_add_days(32).unwrap();
+        for &id in provinces {
+            world.start_construction("AAA", id, "market", date).unwrap();
+        }
+        world.complete_constructions(date.checked_add_days(60).unwrap(), None);
+    }
+
+    #[test]
+    fn province_power_excludes_merchants_and_foreign_patrols() {
+        let mut world = confluence();
+        open_markets(&mut world, &[2]);
+        let input = world.province_trade_power(2).unwrap();
+        assert_eq!(input.flat, Money::new(123, 3));
+        assert_eq!(input.local_permille, 250);
+        assert_eq!(input.stored_autonomy_milli, 80_000);
+        assert_eq!(input.before_mercantilism, Money::new(140375, 5));
+        assert_eq!(input.after_mercantilism, Money::new(17546875, 7));
+        assert_eq!(input.weight, 3508);
+        assert_eq!(world.province_trade_power(5).unwrap().weight, 2500);
+        assert!(world.province_trade_power(4).is_none());
+        let (goods, power) = world.trade_node_province_inputs("west");
+        assert_eq!(goods, Money::from(72));
+        assert_eq!(power, [("AAA", 3508), ("BBB", 2000)].into());
+        assert_eq!(world.node_power(2, "AAA"), Some((368, false)));
+        let projection = world.trade_projection();
+        let west = &projection.nodes["west"];
+        assert_eq!(west.powers["AAA"], Money::new(2754, 3));
+        assert_eq!(west.powers["CCC"], Money::TWO);
+        assert_eq!(west.local, Money::from(6));
+        assert_eq!(west.collected["AAA"], Money::new(1436, 3));
+        assert_eq!(projection.nodes["home"].incoming, Money::new(6856, 3));
+        let budget = world
+            .forecast_country_monthly_budget("AAA", coast::date())
+            .unwrap();
+        assert_eq!(budget.trade, Money::new(16556, 3));
+        assert_eq!(budget.trade, projection.income["AAA"]);
+        assert_eq!(TradeLedger::default().income(&world, "AAA"), budget.trade);
+    }
+
+    #[test]
+    fn simultaneous_markets_and_merchant_orders_match_each_countrys_income() {
+        use MerchantAssignment::Collect;
+        use forecast::NodeChange;
+        let world = confluence();
+        let original = world.trade_projection();
+        let mut ledger = TradeLedger::default();
+        for (build, move_merchant) in [(true, true), (false, true), (true, false), (true, true)] {
+            let mut committed = world.clone();
+            if !move_merchant {
+                open_markets(&mut committed, &[2, 5, 6]);
+            } else if build {
+                open_markets(&mut committed, &[2, 5]);
+            }
+            let market = || NodeChange {
+                local: 1000,
+                power: [("AAA", 1008)].into(),
+                ..Default::default()
+            };
+            let mut west = build.then(market).unwrap_or_default();
+            let mut east = build.then(market).unwrap_or_default();
+            if move_merchant {
+                committed
+                    .reassign_merchant("AAA", "west", "east".into(), Collect)
+                    .unwrap();
+                west.assignments.insert("AAA", None);
+                east.assignments.insert("AAA", Some(&Collect));
+            }
+            let mut changes = BTreeMap::from([("west", west), ("east", east)]);
+            if !move_merchant {
+                // 汇合点同时有本地变化，且成为另一国的新收集点。
+                committed
+                    .set_merchant("BBB", "home".into(), Some(Collect))
+                    .unwrap();
+                committed.set_merchant("AAA", "home".into(), None).unwrap();
+                changes.insert(
+                    "home",
+                    NodeChange {
+                        assignments: [("AAA", None), ("BBB", Some(&Collect))].into(),
+                        ..market()
+                    },
+                );
+            }
+            let full = committed.trade_projection();
+            for source in ["west", "east"] {
+                assert_ne!(full.nodes[source].outgoing, original.nodes[source].outgoing);
+            }
+            for tag in ["AAA", "BBB", "CCC"] {
+                assert_eq!(
+                    ledger.quote_income(&world, tag, &changes),
+                    full.income[tag],
+                    "{tag}"
+                );
+                assert_eq!(ledger.income(&world, tag), original.income[tag]);
+            }
+        }
+    }
+
+    #[test]
+    fn regional_commits_refresh_dependents_and_preserve_the_other_branch() {
+        let mut world = confluence();
+        let mut ledger = TradeLedger::default();
+        let original = world.trade_projection();
+        for tag in ["AAA", "BBB", "CCC"] {
+            assert_eq!(ledger.income(&world, tag), original.income[tag]);
+        }
+        let previous = world.change_log().revision;
+        open_markets(&mut world, &[5]);
+        ledger.local_committed(&world, previous, &[], &[5], &[]);
+        let updated = world.trade_projection();
+        assert_eq!(original.nodes["west"], updated.nodes["west"]);
+        assert_ne!(
+            original.nodes["home"].incoming,
+            updated.nodes["home"].incoming
+        );
+        for tag in ["AAA", "BBB", "CCC"] {
+            assert_eq!(ledger.income(&world, tag), updated.income[tag], "{tag}");
+        }
+        let previous = world.change_log().revision;
+        world.set_merchant("AAA", "west".into(), None).unwrap();
+        open_markets(&mut world, &[6]);
+        ledger.local_committed(&world, previous, &["home"], &[], &[("AAA", "west")]);
+        let final_income = world.trade_projection().income;
+        assert_ne!(updated.income["AAA"], final_income["AAA"]);
+        assert_eq!(ledger.income(&world, "AAA"), final_income["AAA"]);
+
+        // 漏登记的上一步写入不能被本次局部更新掩盖。
+        world.set_merchant("AAA", "home".into(), None).unwrap();
+        let previous = world.change_log().revision;
+        open_markets(&mut world, &[2]);
+        ledger.local_committed(&world, previous, &[], &[2], &[]);
+        let rebuilt = world.trade_projection().income;
+        assert_ne!(rebuilt["AAA"], final_income["AAA"]);
+        assert_eq!(ledger.income(&world, "AAA"), rebuilt["AAA"]);
     }
 
     #[test]
