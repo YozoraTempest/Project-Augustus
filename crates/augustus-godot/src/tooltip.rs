@@ -128,6 +128,7 @@ impl<'a> Text<'a> {
                     "absolutism".into(),
                     format!(" {}%", Money::new(i64::from(permille), 1)),
                 ),
+                ModifierSource::GreatPower => ("is_great_power".into(), String::new()),
                 ModifierSource::CuriaController => ("curia_controller".into(), String::new()),
                 ModifierSource::BoughtIndulgence => ("bought_indulgence".into(), String::new()),
                 ModifierSource::Excommunicated => ("excommunication".into(), String::new()),
@@ -600,6 +601,7 @@ fn diplomacy_tooltip(
                     OpinionModifierKind::ScornfullyInsulted => "scornfully_insulted",
                     OpinionModifierKind::TributaryBrokeFree => "tributary_state_broke_free",
                     OpinionModifierKind::TributaryAbandoned => "tributary_state_abandoned",
+                    OpinionModifierKind::GreatPower => "great_power",
                     OpinionModifierKind::AggressiveExpansion => "aggressive_expansion",
                 };
                 text.score(key, Money::new(i64::from(modifier.value_milli), 3));

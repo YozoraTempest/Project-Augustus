@@ -189,6 +189,7 @@ impl SessionRead<'_> {
                 | "core_grades"
                 | "trade_companies"
                 | "covert_peace"
+                | "revolution_peace"
                 | "traditions"
                 | "company_investments"
                 | "trading_policies"
@@ -218,6 +219,95 @@ impl SessionRead<'_> {
                     json!({"expected":row["expected"]}),
                     result,
                 ));
+            }
+        } else if scope == "great_power_actions" {
+            let response = self.query(scope, values)?;
+            for row in response["actions"].as_array().into_iter().flatten() {
+                if let Some((kind, fields)) = row.as_object().and_then(|m| m.iter().next()) {
+                    actions.push(action(
+                        kind,
+                        json!({"expected":fields["expected"]}),
+                        Ok(fields["expected"].clone()),
+                    ));
+                }
+            }
+        } else if scope == "revolution" {
+            for (kind, claim) in [
+                ("embrace_revolution", false),
+                ("claim_revolution_target", true),
+            ] {
+                let q = self.query(
+                    "revolution_quote",
+                    json!({"claim":claim}).as_object().unwrap(),
+                )?;
+                let result = if q["executable"] == true {
+                    Ok(q.clone())
+                } else {
+                    Err(Failure::new("revolution.unavailable", &q["blocked_by"]))
+                };
+                actions.push(action(kind, json!({"expected":q["expected"]}), result));
+            }
+            if world.uses_revolutionary_zeal(country)
+                && let Ok(q) = world.quote_strengthen_government(country, date)
+            {
+                actions.push(action(
+                    "strengthen_revolutionary_zeal",
+                    json!({"expected":q}),
+                    Ok(json!(q)),
+                ));
+            }
+        } else if scope == "revolutionary_guard" {
+            if let Some(id) = args.optional::<u32>("province_id")?
+                && world.province_owner(id).is_some_and(|c| c.tag() == country)
+            {
+                for &kind in world.guard_kinds(country) {
+                    if let Ok(q) = world.quote_guard_recruitment(country, id, kind, date) {
+                        actions.push(action(
+                            "start_guard_recruitment",
+                            json!({"province_id":id,"kind":kind.id(),"class":q.class,"expected":q}),
+                            Ok(json!(q)),
+                        ));
+                    }
+                }
+                for o in world
+                    .recruitment_queue(id)
+                    .iter()
+                    .filter(|o| o.country == country)
+                {
+                    if let Ok(refund) = world.quote_cancel_recruitment(country, id, o.id(), date) {
+                        actions.push(action(
+                            "cancel_recruitment",
+                            json!({"province_id":id,"order_id":o.id(),"class":o.class}),
+                            Ok(json!({"cost":refund.cost,"manpower":refund.manpower})),
+                        ));
+                    }
+                }
+            }
+            for a in world.armies().values().filter(|a| a.country == country) {
+                let enabled = !world.army_drill(a.id()).drilling();
+                if let Some(q) = world.quote_army_drill(country, a.id(), enabled, date) {
+                    actions.push(action(
+                        "set_army_drill",
+                        json!({"army_id":a.id(),"enabled":enabled,"expected":q}),
+                        Ok(json!(q)),
+                    ));
+                }
+            }
+        } else if scope == "french_revolution" {
+            let ev = crate::script::Evaluator::new(world, date, Some(self.player.as_slice()));
+            for p in world
+                .script_state()
+                .pending_events
+                .iter()
+                .filter(|p| p.target_country == country && world.revolution_event(&p.event_id))
+            {
+                for i in ev.legal_options(p) {
+                    actions.push(action(
+                        "resolve_event_option",
+                        json!({"instance_id":p.instance_id,"option_index":i}),
+                        Ok(json!({"event_id":p.event_id})),
+                    ));
+                }
             }
         } else if scope == "country" {
             for def in &world.institution_rules().definitions {
@@ -426,6 +516,30 @@ impl SessionRead<'_> {
                 let options =
                     self.legal("covert_peace", json!({"target":enemy}).as_object().unwrap())?;
                 actions.extend(options["actions"].as_array().into_iter().flatten().cloned());
+            }
+            if let Some(war) = world
+                .war_between(country, enemy)
+                .filter(|w| matches!(w.casus_belli(), crate::CasusBelli::Revolution(_)))
+            {
+                let options = self.legal(
+                    "revolution_peace",
+                    json!({"war_id":war.id(),"target":enemy})
+                        .as_object()
+                        .unwrap(),
+                )?;
+                actions.extend(options["actions"].as_array().into_iter().flatten().cloned());
+            }
+            for cb in world.available_casus_belli(country, enemy) {
+                if let crate::CasusBelli::Revolution(cb) = cb {
+                    actions.push(action(
+                        "declare_war",
+                        json!({"defender":enemy,"cb":cb.id()}),
+                        world
+                            .declaration_error(country, enemy, date)
+                            .map(|()| json!(cb))
+                            .map_err(|e| Failure::new(e.error_code(), e)),
+                    ));
+                }
             }
             let declare = world
                 .declaration_error(country, enemy, date)

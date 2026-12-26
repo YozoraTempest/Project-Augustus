@@ -133,6 +133,12 @@ impl World {
         out: &mut ModifierAccumulator,
     ) {
         self.collect_timed(
+            self.revolutionary_ruler_modifiers(t),
+            ModifierScope::Country,
+            k,
+            out,
+        );
+        self.collect_timed(
             self.script_state.country_modifiers.get(t),
             ModifierScope::Country,
             k,
@@ -146,6 +152,21 @@ impl World {
         k: ModifierKey,
         out: &mut ModifierAccumulator,
     ) {
+        if k == ModifierKey::LocalUnrest
+            && self.revolution_enabled()
+            && self.revolution_progress(id) == crate::revolution_types::Progress::COMPLETE
+            && let Some(owner) = self.province_owner(id)
+            && let (crate::revolution_types::EffectiveAuthority::Absolutism, points) =
+                self.effective_authority(owner.tag())
+        {
+            out.push(ModifierEntry {
+                scope: ModifierScope::Province,
+                source: ModifierSource::Absolutism {
+                    permille: points.0 as u32 / 100,
+                },
+                value: crate::ModifierValue::Flat(Money::new(i64::from(points.0) * 25, 7)),
+            });
+        }
         self.collect_timed(
             self.script_state.province_modifiers.get(&id),
             ModifierScope::Province,
@@ -356,7 +377,22 @@ impl World {
                 state.update_variable(&c.current, name, *op, value);
                 self.change_log.mark(D::SCRIPT);
             }
+            SpawnCenterOfRevolution | RemoveCenterOfRevolution | SetRevolutionInProvince(_) => {
+                let id = c.current.province().ok_or(ScriptError::InvalidScope)?;
+                self.script_revolution_province(id, e, date)
+                    .map_err(|_| ScriptError::Unavailable)?;
+            }
+            KillRuler | KillHeir | SetRevolutionTarget(_) | AddRevolutionaryZeal(_) => {
+                let t = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                self.script_revolution_country(t, e, date)
+                    .map_err(|_| ScriptError::Unavailable)?;
+            }
             SetGlobalFlag(f) | ClrGlobalFlag(f) => {
+                if matches!(e, SetGlobalFlag(_)) {
+                    state.global_flag_dates.entry(f.clone()).or_insert(date);
+                } else {
+                    state.global_flag_dates.remove(f);
+                }
                 flag(&mut state.global_flags, f, matches!(e, SetGlobalFlag(_)));
                 self.prune_celestial();
                 self.change_log.mark(D::SCRIPT)
@@ -548,7 +584,7 @@ impl World {
             InvalidFaithEffect(_) => return Err(ScriptError::Faith(FaithBlock::InvalidValue)),
             _ => match &c.current {
                 ScopeTarget::Country(t) => self.script_country_change(t, e, date),
-                ScopeTarget::Province(p) => self.script_province_change(*p, e),
+                ScopeTarget::Province(p) => self.script_province_change(*p, e, date),
             },
         }
         Ok(())
@@ -753,6 +789,7 @@ impl World {
                 }
                 self.diplomacy.alliances.remove(&key);
                 self.diplomacy.add_subject_since(t, other, kind, Some(date));
+                self.refresh_great_powers(date);
                 self.reconcile_defender_of_faith_for_country(other, date);
             }
             AddTruce(_) => {
@@ -791,7 +828,7 @@ impl World {
         self.change_log.country(D::TREASURY | D::SCRIPT, t);
     }
 
-    fn script_country_change(&mut self, t: &str, e: &EffectStmt, date: GameDate) {
+    pub(super) fn script_country_change(&mut self, t: &str, e: &EffectStmt, date: GameDate) {
         use EffectStmt::*;
         if let AddYearsOfIncome(n) = e {
             return self.script_years_of_income(t, *n, None);
@@ -892,7 +929,7 @@ impl World {
         self.change_log.country(d | D::SCRIPT, t);
     }
 
-    fn script_province_change(&mut self, id: u32, e: &EffectStmt) {
+    fn script_province_change(&mut self, id: u32, e: &EffectStmt, date: GameDate) {
         use EffectStmt::*;
         let mut domains = D::SCRIPT | D::PROVINCE_ECO | D::MODIFIERS | D::TREASURY | D::MANPOWER;
         let p = self.provinces.get_mut(&id).unwrap();
@@ -928,6 +965,9 @@ impl World {
                 };
                 *x = Some(x.unwrap_or_default().saturating_add_signed(*n).max(1));
                 self.reindex_owned_land();
+                if let Some(tag) = self.provinces[&id].owner.clone() {
+                    self.rescore_great_power(&tag, date);
+                }
                 domains.insert(D::TRADE | D::MILITARY)
             }
             AddLocalAutonomy(n) => {

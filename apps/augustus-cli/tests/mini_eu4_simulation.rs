@@ -106,6 +106,8 @@ fn orders(day: u32, world: &mut World, date: GameDate) -> usize {
             decision_id: "ratify_charter".into(),
         },
         2 => Command::StartRecruitment {
+            class: Default::default(),
+            expected: None,
             country,
             province: 1,
             kind: UnitKind::Infantry,
@@ -10245,4 +10247,30 @@ fn administration_mcp_quotes_are_seat_scoped_and_single_use() {
     let receipt = client.call("execute_command", command.clone());
     assert_eq!(receipt["ok"], true, "{receipt}");
     assert_eq!(client.call("execute_command", command)["ok"], false);
+}
+
+#[test]
+fn f28_france_guard_mcp_shares_thirteen_tools_and_rejects_unauthorized_actions() {
+    let mut client = McpClient::spawn();
+    initialize_mcp_client(&mut client, "m6f");
+    let tools = client.request("tools/list", json!({}));
+    assert_eq!(tools["tools"].as_array().unwrap().len(), 13);
+    let start = client.call(
+        "session_start",
+        json!({"mode":"headless","game_dir":ROOT,"country":"FRA"}),
+    );
+    assert_eq!(start["ok"], true, "{start}");
+    for kind in ["revolution", "revolutionary_guard", "french_revolution"] {
+        let read = client.call("query_state", json!({"kind":kind,"args":{}}));
+        assert_eq!(read["ok"], true, "{read}");
+        let rows = client.call("legal_actions", json!({"scope":kind,"args":{}}));
+        assert_eq!(rows["ok"], true, "{rows}");
+        if kind == "revolution" {
+            let list = rows["data"]["actions"].as_array().unwrap();
+            assert_eq!(list.len(), 2);
+            assert!(list.iter().all(|row| row["available"] == false));
+        }
+    }
+    let rejected=client.call("execute_command",json!({"kind":"set_army_drill","args":{"army_id":999999,"enabled":true,"expected":{"started_on":null}}}));
+    assert_eq!(rejected["ok"], false, "{rejected}");
 }

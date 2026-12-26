@@ -548,7 +548,62 @@ impl SessionRead<'_> {
         };
         let eval = crate::script::Evaluator::new(world, date, Some(self.player.as_slice()));
         match kind {
-            "covert_peace"
+            "great_powers"
+            | "own_great_power"
+            | "great_power_actions"
+            | "province_revolution"
+            | "revolution"
+            | "revolution_quote"
+            | "revolutionary_guard"
+            | "french_revolution" => {
+                use crate::{QueryRequest as Q, QueryResponse as R};
+                let actor = self.player()?;
+                let target = crate::sync::SeatSyncTarget::Country(actor.into());
+                let visibility = world.visibility_for(Some(actor));
+                let request = match kind {
+                    "great_powers" => Q::GreatPowersPage {
+                        offset: args.optional("offset")?.unwrap_or(0),
+                        limit: args.optional("limit")?.unwrap_or(50),
+                    },
+                    "own_great_power" => Q::OwnGreatPower,
+                    "great_power_actions" => Q::GreatPowerActions {
+                        target: args.identifier("target")?,
+                    },
+                    "province_revolution" => Q::ProvinceRevolution {
+                        province: args.required("province_id")?,
+                    },
+                    "revolution_quote" => Q::RevolutionQuote {
+                        claim: args.optional("claim")?.unwrap_or(false),
+                    },
+                    "french_revolution" => return Ok(report::pending_events(eval, actor)),
+                    "revolutionary_guard" => {
+                        return Ok(
+                            json!({"quota":world.guard_quota(actor),"professionalism":world.army_professionalism(actor),"armies":world.armies().values().filter(|a|a.country==actor).map(|a|json!({"army_id":a.id(),"drilling":world.army_drill(a.id()).drilling(),"regiments":a.regiments.iter().map(|r|json!({"class":r.class,"drill_milli":r.drill_milli()})).collect::<Vec<_>>()})).collect::<Vec<_>>()}),
+                        );
+                    }
+                    _ => Q::RevolutionOverview,
+                };
+                match world.execute_query(
+                    &target,
+                    &visibility,
+                    crate::LedgerPolicy::Limited,
+                    date,
+                    &request,
+                ) {
+                    R::GreatPowersPage(p) => Ok(json!(p)),
+                    R::OwnGreatPower(p) => Ok(json!(p)),
+                    R::GreatPowerActions(rows) => Ok(json!({"actions":rows})),
+                    R::ProvinceRevolution(p) => Ok(json!(p)),
+                    R::RevolutionOverview(p) => Ok(json!(p)),
+                    R::RevolutionQuote(p) => Ok(json!(p)),
+                    _ => Err(Failure::new(
+                        "query.unavailable_target",
+                        "Unavailable target",
+                    )),
+                }
+            }
+            "revolution_peace"
+            | "covert_peace"
             | "traditions"
             | "company_investments"
             | "trading_policies"

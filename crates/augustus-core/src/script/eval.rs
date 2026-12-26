@@ -795,6 +795,26 @@ impl<'a> Evaluator<'a> {
                 .is_some_and(|a| x.as_ref().is_none_or(|id| a.agenda_id == *id)),
             HasEstateAgendaAutoCompletion => flag("auto_complete_estate_agenda_all")?,
             HasDisabledEstate(x) => w.has_disabled_estate(tag?, x)?,
+            IsCenterOfRevolution => w
+                .revolution
+                .history
+                .center
+                .current()
+                .is_some_and(|c| Some(c.province) == id),
+            HasRevolutionInProvince => {
+                w.revolution_progress(id?) == crate::revolution_types::Progress::COMPLETE
+            }
+            IsRevolutionTarget => w.is_revolution_target(tag?),
+            RevolutionTargetExists => w.revolution_target().is_some(),
+            UsesRevolutionaryZeal => w.uses_revolutionary_zeal(tag?),
+            HadGlobalFlag(x, days) => {
+                s.global_flags.contains(x)
+                    && s.global_flag_dates.get(x).is_some_and(|since| {
+                        since
+                            .checked_add_days(*days)
+                            .is_some_and(|d| d <= self.date)
+                    })
+            }
             IsRevolutionary => w.is_revolutionary(tag?)?,
             HasParliament => w.has_parliament(tag?)?,
             HasActiveDebate => matches!(
@@ -941,6 +961,7 @@ impl<'a> Evaluator<'a> {
             UsesMeritocracy => w.uses_meritocracy(tag?),
             HasOwnerCulture => w.culture_status(id?)? == crate::CultureStatus::Primary,
             HasOwnerAcceptedCulture => w.culture_status(id?)? == crate::CultureStatus::Accepted,
+            IsGreatPower => w.is_great_power(tag?)?,
             IsEmperor => w.hre.emperor.as_deref() == Some(tag?),
             IsElector => w.hre.electors.contains(tag?),
             IsPartOfHre => {
@@ -1590,6 +1611,16 @@ impl<'a> Evaluator<'a> {
                 }
                 a()?.reform_progress_milli
             }
+            RevolutionSpread => {
+                if let Some(id) = p {
+                    i64::from(w.revolution_progress(id).points().0)
+                } else {
+                    let c = w.revolution_coverage(t?).states;
+                    (c.completed * 100000 / c.eligible.max(1)) as i64
+                }
+            }
+            GreatPowerRank => w.great_power_rank(t?)? as i64,
+            NumOfGreatPowers => w.num_of_great_powers()? as i64,
             GovernmentRank => w.effective_rank(t?)?.into(),
             ReformLevel => i64::try_from(w.reform_level(t?)?).ok()?,
             GlobalModifierValue(key @ crate::ModifierKey::StabilityCostToDeclareWar) => {

@@ -12,6 +12,17 @@ impl World {
         order_id: u32,
         date: GameDate,
     ) -> Result<RecruitmentRefund, RecruitmentError> {
+        self.refund_for_order(country, province, order_id, date, false)
+    }
+
+    fn refund_for_order(
+        &self,
+        country: &str,
+        province: u32,
+        order_id: u32,
+        date: GameDate,
+        forced: bool,
+    ) -> Result<RecruitmentRefund, RecruitmentError> {
         self.country(country)
             .ok_or(RecruitmentError::UnknownCountry)?;
         let queue = self.recruitment_queue(province);
@@ -25,7 +36,7 @@ impl World {
         if project.country != country {
             return Err(RecruitmentError::NotPlayerRecruitment);
         }
-        if date >= project.completes_on {
+        if !forced && date >= project.completes_on {
             return Err(RecruitmentError::RecruitmentNotActive);
         }
         let total = Money::from(project.started_on.days_until(project.completes_on));
@@ -38,13 +49,7 @@ impl World {
                 cost = (cost / Money::TWO).trunc_with_scale(3);
             }
         }
-        let manpower = if project.paid_manpower == Some(0) {
-            // 人力系统启用前的旧项目没有扣过人力，仍不补发退款。
-            0
-        } else {
-            // 人力按兵种全额返还，独立于金币比例。
-            self.military_rules.manpower_cost(project.kind)
-        };
+        let manpower = project.paid_manpower.expect("paid manpower restored");
         Ok(RecruitmentRefund { cost, manpower })
     }
 
@@ -56,6 +61,37 @@ impl World {
         date: GameDate,
     ) -> Result<RecruitmentRefund, RecruitmentError> {
         let refund = self.quote_cancel_recruitment(country, province, order_id, date)?;
+        self.refund_order(country, province, order_id, date, &refund);
+        Ok(refund)
+    }
+
+    pub(super) fn cancel_unfinished_recruitment(
+        &mut self,
+        country: &str,
+        province: u32,
+        order_id: u32,
+        date: GameDate,
+    ) {
+        let refund = self
+            .refund_for_order(country, province, order_id, date, true)
+            .expect("pending recruitment");
+        self.refund_order(country, province, order_id, date, &refund);
+    }
+
+    fn refund_order(
+        &mut self,
+        country: &str,
+        province: u32,
+        order_id: u32,
+        date: GameDate,
+        refund: &RecruitmentRefund,
+    ) {
+        use crate::DirtyDomains as D;
+        self.change_log.province(
+            D::MILITARY | D::TREASURY | D::MANPOWER,
+            province,
+            Some(country),
+        );
         let queue = self
             .military
             .recruitments
@@ -78,7 +114,6 @@ impl World {
             .as_mut()
             .expect("core_text")
             .refund(refund.manpower);
-        Ok(refund)
     }
 }
 

@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends Control
 
+const Guard := preload("res://scenes/game/binders/eu4_guard_rows.gd")
+
 signal draft_changed
 signal commit_requested(right_indices: PackedInt32Array, select_right: bool)
 
@@ -64,7 +66,7 @@ func _mount(main: Dictionary, sub: Dictionary) -> bool:
 		var row: Dictionary = sub.templates[TEMPLATES[side]].duplicate(true)
 		ARMY_ROWS.park_at_slot(row)
 		row.children = row.children.filter(func(child: Dictionary) -> bool:
-			return child.name in ["band_reorg_regiment", "unit_type", "subunit_drill_frame",
+			return child.name in ["band_reorg_regiment", "band_reorg_regiment_revolutionary_guard", "unit_type", "subunit_drill", "subunit_drill_frame",
 				"subunit_name", "subunit_type", "subunit_strength", "transferbutton"])
 		document.templates[row.name] = row
 	_ui = UiRuntime.new()
@@ -164,6 +166,10 @@ func refresh(army: Dictionary, target: Dictionary = {}) -> bool:
 
 func dismiss() -> void:
 	hide()
+	for side in 2:
+		for row: Control in _rows[side].values():
+			Guard.regiment(_ui, row, {}, true)
+			row.tooltip_text = ""
 	_armies = [{}, {}]
 	_regiments = []
 	_right.clear()
@@ -210,11 +216,14 @@ func _render() -> void:
 		var strengths := [0, 0, 0]
 		var count := 0
 		var strength := 0
+		var drill := 0
+		var known := true
 		var host := _lists[side].get_node("Items")
 		for index in _right.size():
 			var row: Control = _rows[side].get(index)
 			if _right[index] != side:
 				if row != null:
+					Guard.regiment(_ui, row, {}, true)
 					row.get_parent().hide()
 				continue
 			var regiment: Dictionary = _regiments[index]
@@ -223,16 +232,19 @@ func _render() -> void:
 				counts[kind] += 1
 				strengths[kind] += regiment.strength
 			strength += regiment.strength
+			known = known and regiment.has("drill_milli")
+			drill += int(regiment.get("drill_milli", 0))
 			if row == null:
 				row = ARMY_ROWS.mount_template(_ui, TEMPLATES[side], _lists[side])
 				_rows[side][index] = row
 				_setup_row(row, index)
-				_bind_regiment(row, regiment)
+			_bind_regiment(row, regiment)
+			Guard.regiment(_ui, row, regiment, true)
 			row.get_parent().show()
 			host.move_child(row.get_parent(), count)
 			count += 1
 			view.set_text_in_any(row, ["subunit_strength"], number(regiment.strength))
-		summaries[side] = {"name": names[side], "count": count, "strength": strength, "strengths": strengths}
+		summaries[side] = {"name": names[side], "count": count, "strength": strength, "strengths": strengths, "average": floori(float(drill) / count) if known and count > 0 else -1}
 		view.set_text("unitname_%d" % (side + 1), names[side])
 		for kind in KINDS.size():
 			view.set_text("lu_unit_type_%d_count_%s" % [kind + 1, suffix], number(counts[kind]))
@@ -260,7 +272,7 @@ func _bind_regiment(row: Control, regiment: Dictionary) -> void:
 	var unit := str(regiment.kind) if regiment.unit == null else GameSession.assets.localise_eu4(str(regiment.unit))
 	view.set_text_in_any(row, ["subunit_name"], regiment.name)
 	view.set_text_in_any(row, ["subunit_type"], unit)
-	row.tooltip_text = "%s\n%s" % [regiment.name, unit]
+	row.tooltip_text = "%s\n%s" % [regiment.name, unit + " · " + Guard.describe(regiment)]
 
 
 func _bind(key: String, action: Callable) -> Button:

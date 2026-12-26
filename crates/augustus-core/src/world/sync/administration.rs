@@ -235,7 +235,11 @@ impl AuthoritativeDelta {
             return Ok(());
         };
         let SeatSyncTarget::Country(tag) = &self.target else {
-            return Err(InvalidPatch);
+            return if e.permits_target(&self.target) {
+                Ok(())
+            } else {
+                Err(InvalidPatch)
+            };
         };
         if e.company_regions.iter().any(|(key, n)| {
             w.trade_company_rules()

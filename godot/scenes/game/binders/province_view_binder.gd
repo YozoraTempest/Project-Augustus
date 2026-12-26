@@ -10,7 +10,9 @@ signal recruitment_requested(id: int)
 signal area_highlight_changed(members: PackedInt64Array)
 
 const HudChanges := preload("res://scenes/game/hud_changes.gd")
-const DOMAINS := AugustusSession.DIRTY_TRADE_COMPANIES | HudChanges.ECONOMY | HudChanges.COUNTRY | HudChanges.POLITICS | HudChanges.ARMIES | AugustusSession.DIRTY_COLONIES \
+const Revolution := preload("res://scenes/game/binders/eu4_revolution.gd")
+var _fallback_revolution: Revolution
+const DOMAINS := AugustusSession.DIRTY_REVOLUTION | AugustusSession.DIRTY_TRADE_COMPANIES | HudChanges.ECONOMY | HudChanges.COUNTRY | HudChanges.POLITICS | HudChanges.ARMIES | AugustusSession.DIRTY_COLONIES \
 	| AugustusSession.DIRTY_PARLIAMENT | AugustusSession.DIRTY_GOVERNMENT | AugustusSession.DIRTY_ESTATES
 const ProvinceWindow := preload("res://scenes/game/binders/eu4_province_window.gd")
 const Chronicle := preload("res://scenes/game/binders/province_chronicle.gd")
@@ -206,6 +208,8 @@ func show_info(province: Dictionary, military_level: Variant = null, reset := fa
 	if changed:
 		_admin.dismiss()
 		runtime.refresh_dynamic_overlay("province_window")
+	if _fallback_revolution != null:
+		_fallback_revolution.present_province(GameSession.session.get_province_revolution(id) if id > 0 else {})
 	if view.has_control("fallback_shipyard"):
 		view.set_visible("fallback_shipyard", province.get("port", false) and province.get("owner") == GameSession.get_player_country())
 	if _fallback_chronicle != null:
@@ -444,10 +448,14 @@ func _open_fallback() -> void:
 			UiSpec.button("set_area_status", {"text": tr("AUG_ADMIN_SET_AREA_STATUS")}),
 			UiSpec.button("core_all", {"text": tr("AUG_ADMIN_CORE_ALL")}),
 		]), UiSpec.text("administration_summary"),
+		Revolution.province_fallback(),
 		UiSpec.button("fallback_shipyard", {"text": GameText.label("PW_BUILDSHIPS")}),
 		UiSpec.button("fallback_history", {"text": Chronicle.caption()}), UiSpec.text("province_command_error"),
 	])
 	runtime.open_spec(UiSpec.document("m1.province", [panel]))
+	_fallback_revolution = Revolution.new()
+	add_child(_fallback_revolution)
+	_fallback_revolution.setup_province(runtime.view)
 	_fallback_chronicle = Chronicle.new()
 	_fallback_chronicle.setup(runtime, false)
 	runtime.view.bind_button("fallback_history", func() -> void: _fallback_chronicle.open(_province_id))

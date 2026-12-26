@@ -659,3 +659,12 @@ msgstr "Offer tribute"
 
 msgid "AUG_TREATY_CLEAR"
 msgstr "Clear terms"
+
+msgid "AUG_SPREAD"
+msgstr "Spread the Revolution"
+
+msgid "AUG_EXTINGUISH"
+msgstr "Extinguish the Revolution"
+
+msgid "AUG_DISMANTLE"
+msgstr "Dismantle the Revolution"

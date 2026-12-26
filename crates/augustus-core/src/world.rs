@@ -18,6 +18,7 @@ mod espionage;
 mod estates;
 mod faith;
 mod government;
+pub mod great_powers;
 mod hre;
 mod ideas;
 mod papacy;
@@ -54,6 +55,7 @@ pub(crate) mod prosperity;
 mod recruitment_cancellation;
 mod reinforcement;
 pub(crate) mod religion;
+pub mod revolution;
 pub(crate) mod rows;
 pub use culture::{CultureConversion, CultureError, CultureStatus};
 mod rebels;
@@ -256,6 +258,8 @@ pub struct World {
     pub(crate) land_conditions: Shared<prosperity::LandConditions>,
     pub(crate) hre: crate::HreState,
     pub(crate) hre_rules: Shared<crate::HreRules>,
+    pub(crate) great_powers: Shared<great_powers::GreatPowersState>,
+    pub(crate) revolution: Shared<revolution::RevolutionState>,
     pub(crate) papacy: Shared<crate::PapacyState>,
     pub(crate) papacy_rules: Shared<crate::PapacyRules>,
     pub(crate) monarch_rng: augustus_engine::rng::RandomStream,
@@ -302,6 +306,8 @@ pub struct World {
     visibility: visibility::FogOfWar,
     // Texture refreshes and change-log readers consume the same change independently.
     control_changed: bool,
+    pub(crate) shadow_revolution: sync::SeatRevolution,
+    pub(crate) shadow_great_powers: sync::SeatGreatPowers,
     pub(crate) shadow_administration: sync::SeatAdministration,
     pub(crate) shadow_target: Option<crate::sync::SeatSyncTarget>,
 }
@@ -566,6 +572,8 @@ impl World {
             celestial: Default::default(),
             land_conditions: Shared::default(),
             hre: Default::default(),
+            great_powers: Default::default(),
+            revolution: Default::default(),
             papacy: Default::default(),
             hre_rules: Default::default(),
             papacy_rules: Default::default(),
@@ -608,6 +616,8 @@ impl World {
             history_requires_seat: BTreeSet::new(),
             visibility: visibility::FogOfWar::default(),
             control_changed: false,
+            shadow_revolution: Default::default(),
+            shadow_great_powers: Default::default(),
             shadow_administration: Default::default(),
             shadow_target: None,
         };
@@ -1084,11 +1094,12 @@ impl World {
         self.collect_capacity_penalty(tag, key, modifiers);
         self.collect_imperial_modifiers(tag, key, modifiers);
         self.collect_papal_modifiers(tag, key, modifiers);
+        self.collect_great_power_modifiers(tag, key, modifiers);
         self.collect_estate_modifiers(tag, key, modifiers);
         self.collect_government_modifiers(tag, key, modifiers);
         self.collect_mechanic_modifiers(tag, key, modifiers);
         let sources = self.modifier_sources(key);
-        if sources.age {
+        if sources.age || self.revolution_enabled() {
             self.collect_age_modifiers(tag, key, modifiers);
         }
         self.collect_timed_country_modifiers(tag, key, modifiers);

@@ -3714,6 +3714,8 @@ fn run_policy_battle(
         world
             .execute(
                 Command::StartRecruitment {
+                    class: Default::default(),
+                    expected: None,
                     country: "AAA".into(),
                     province: 1,
                     kind: attacker_kind,
@@ -3724,6 +3726,8 @@ fn run_policy_battle(
         world
             .execute(
                 Command::StartRecruitment {
+                    class: Default::default(),
+                    expected: None,
                     country: "BBB".into(),
                     province: 2,
                     kind: UnitKind::Infantry,

@@ -3,6 +3,7 @@ class_name TopbarBinder
 extends Control
 
 signal macrobuilder_requested
+signal great_powers_requested
 signal ages_requested
 signal reforms_requested
 
@@ -61,6 +62,9 @@ var _alert_banners: Dictionary = {}
 var _alert_origin: Vector2
 var _alert_step: Vector2
 var _stock := false
+var _power_button: BaseButton
+var _power_base: Control
+var _power_glow: Control
 var _reforms_button: BaseButton
 var _reforms_bar: TextureProgressBar
 var _reforms_disabled_art: TextureRect
@@ -104,6 +108,7 @@ func setup(directory: String, toggle_economy: Callable = Callable(), toggle_cour
 		for slot: String in BUTTON_CAPTIONS:
 			view.set_button_text(slot, GameSession.assets.localise_eu4(BUTTON_CAPTIONS[slot]))
 		view.bind_button("open_economy", _open_economy)
+	_bind_great_powers()
 	_bind_age_button()
 	_setup_reforms_controls()
 	view.bind_button("open_build_interface_button", macrobuilder_requested.emit)
@@ -136,8 +141,8 @@ func _set_tip(slot: String, id: String) -> void:
 
 
 func _matches_commit(change: Dictionary) -> bool:
-	const DOMAINS := AugustusSession.DIRTY_CELESTIAL | HudChanges.ECONOMY | HudChanges.COUNTRY | HudChanges.POLITICS | HudChanges.ARMIES | AugustusSession.DIRTY_COLONIES | HudChanges.AGES | HudChanges.DISASTERS | AugustusSession.DIRTY_GOVERNMENT
-	return change.get("date_changed", false) or HudChanges.has_domain(change, DOMAINS)
+	const DOMAINS := AugustusSession.DIRTY_GREAT_POWERS | AugustusSession.DIRTY_CELESTIAL | HudChanges.ECONOMY | HudChanges.COUNTRY | HudChanges.POLITICS | HudChanges.ARMIES | AugustusSession.DIRTY_COLONIES | HudChanges.AGES | HudChanges.DISASTERS | AugustusSession.DIRTY_GOVERNMENT
+	return change.get("reset", false) or change.get("date_changed", false) or HudChanges.has_domain(change, DOMAINS)
 
 
 func _refresh(change: Dictionary) -> void:
@@ -185,6 +190,7 @@ func _refresh(change: Dictionary) -> void:
 		if view.has_control("text_stability"):
 			_update_stability(data.get("stability"))
 		_update_alerts(data)
+	_update_great_powers()
 
 
 static func _compact(value: Variant) -> String:
@@ -311,6 +317,7 @@ func _setup_fallback(mounted: bool) -> void:
 	if not mounted or not runtime.view.has_control("government_reforms_button"):
 		buttons.append(UiSpec.button("government_reforms_button", {"text": GameText.label("CATEGORY_GOVERNMENT")}))
 	if not mounted:
+		buttons.append(UiSpec.button("great_power_button", {"text": GameText.label("GREATPOWERWIN_TITLE")}))
 		_open_slots(runtime, rows, buttons)
 	elif not rows.is_empty() or not buttons.is_empty():
 		var supplement := UiRuntime.new()
@@ -337,13 +344,13 @@ func _setup_original_art(toggle_court: Callable) -> void:
 	for suffix in ["sailors", "corruption", "merchants", "diplomats", "missionaries"]:
 		if view.has_control("text_" + suffix):
 			view.set_text("text_" + suffix, "")
-	for name in ["great_power_button", "icon_merchant", "icon_settler", "icon_diplomat",
+	for name in ["icon_merchant", "icon_settler", "icon_diplomat",
 			"icon_missionary"]:
 		var button := view.get_control(name) as BaseButton
 		if button != null:
 			button.disabled = true
 			button.focus_mode = Control.FOCUS_NONE
-			button.mouse_filter = Control.MOUSE_FILTER_STOP if name == "great_power_button" else Control.MOUSE_FILTER_IGNORE
+			button.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var shield := view.get_control("player_shield") as Button
 	if shield != null:
 		shield.disabled = not toggle_court.is_valid()
@@ -358,10 +365,49 @@ func _setup_original_art(toggle_court: Callable) -> void:
 				shield.shortcut = Shortcut.new()
 				shield.shortcut.events = [event]
 	_place_action("boost_stability", "icon_stability", "text_stability", GameSession.assets.localise_eu4("BOOST"))
-	var glow := view.get_control("player_shield_glow")
-	if glow != null:
-		glow.hide()
-		STOCK_GLOW.shield(glow, GameSession.assets.load_eu4_shield_glow_range(_directory))
+
+
+func _bind_great_powers() -> void:
+	if _stock:
+		for child in view.root.get_children():
+			match child.get_meta("eu4_name", ""):
+				"great_power_button":
+					_power_button = child as BaseButton
+				"great_power_button_base":
+					_power_base = child as Control
+				"player_shield_glow":
+					_power_glow = child as Control
+	else:
+		_power_button = view.get_control("great_power_button") as BaseButton
+	if _power_base != null:
+		_power_base.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	if _power_glow != null:
+		_power_glow.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		STOCK_GLOW.shield(_power_glow, GameSession.assets.load_eu4_shield_glow_range(_directory))
+	if _power_button != null:
+		_power_button.mouse_filter = Control.MOUSE_FILTER_STOP
+		_power_button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+		_power_button.pressed.connect(great_powers_requested.emit)
+		_power_button.shortcut = _shortcut_from(str(_power_button.get_meta("eu4_shortcut", "Shift+G")))
+	_update_great_powers()
+
+
+func _update_great_powers() -> void:
+	var status: Dictionary = GameSession.session.get_great_power_status()
+	var enabled := bool(status.get("enabled", false))
+	if _power_base != null:
+		_power_base.visible = enabled
+	if _power_glow != null:
+		_power_glow.visible = bool(status.get("member", false))
+	if _power_button != null:
+		_power_button.visible = enabled
+		_power_button.disabled = not enabled
+		var tip := GameSession.assets.localise_eu4("GREATPOWERWIN_TITLE")
+		if not str(status.get("rank", "")).is_empty():
+			tip += "  #" + str(status.rank)
+		if not str(status.get("expires", "")).is_empty():
+			tip += "  → " + str(status.expires)
+		GameSession.ui_tooltip_manager.set_text_tooltip(_power_button, tip)
 
 
 func _bind_envoy(name: String, action: Callable, title: String) -> void:
@@ -483,7 +529,6 @@ func _update_country(value: Variant) -> void:
 		if shield.size == Vector2.ZERO:
 			shield.size = texture.get_size()
 	shield.visible = texture != null
-	runtime.set_named_visible("player_shield_glow", shield.visible and GameSession.is_recommended_opening_country(tag))
 
 
 func _update_age(data: Dictionary) -> void:

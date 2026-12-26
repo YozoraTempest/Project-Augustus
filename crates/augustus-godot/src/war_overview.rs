@@ -259,11 +259,19 @@ fn war_labels<'a>(
             "CORE_WAR_NAME",
             Some(province),
         ),
+        CasusBelli::Revolution(cb) => (cb.id(), cb.id(), cb.id(), "NORMAL_WAR_NAME", None),
         CasusBelli::Covert(goal) => (
             goal.reason(),
             goal.reason(),
             goal.war_goal(),
             "NORMAL_WAR_NAME",
+            None,
+        ),
+        CasusBelli::ForcedBreakAlliance => (
+            "cb_forced_break_alliance",
+            "cb_forced_break_alliance",
+            "superiority_insult",
+            "INSULT_WAR_NAME",
             None,
         ),
         CasusBelli::Insult => (

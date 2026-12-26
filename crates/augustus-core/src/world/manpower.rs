@@ -9,6 +9,20 @@ use crate::{ManpowerPool, ManpowerSummary, Money, ProvinceKind, WorldError};
 use super::World;
 
 impl World {
+    pub(super) fn regiment_manpower(
+        &self,
+        tag: &str,
+        kind: crate::UnitKind,
+        class: super::revolution::guard::RegimentClass,
+    ) -> u64 {
+        let base = self.military_rules.manpower_cost(kind);
+        if class == super::revolution::guard::RegimentClass::Regular {
+            return base;
+        }
+        let factor = (Money::ONE + self.guard_country(tag).manpower).max(Money::ZERO);
+        u64::try_from((Money::from(base) * factor).ceil()).unwrap_or(u64::MAX)
+    }
+
     pub fn country_manpower(&self, tag: &str) -> Option<ManpowerSummary> {
         let pool = self.country(tag)?.manpower.as_ref()?;
         let capacity = self.manpower_capacity(tag);

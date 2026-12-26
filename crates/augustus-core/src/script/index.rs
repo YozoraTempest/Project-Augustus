@@ -352,11 +352,17 @@ fn scope_free(e: &TriggerExpr) -> bool {
         Unsupported
             | Always(_)
             | HasDlc(_)
+            | HadGlobalFlag(..)
+            | RevolutionTargetExists
             | HasGlobalFlag(_)
             | HasSavedGlobalEventTarget(_)
             | IsInstitutionEnabled(_)
             | Exists(ScopeRef::CountryTag(_) | ScopeRef::ProvinceId(_))
-            | Compare(Metric::Year | Metric::Month, _, _)
+            | Compare(
+                Metric::Year | Metric::Month | Metric::NumOfGreatPowers,
+                _,
+                _
+            )
     )
 }
 
@@ -369,6 +375,7 @@ fn owner_local(e: &TriggerExpr) -> bool {
                 | Ai
                 | HasCountryFlag(_)
                 | HasCountryModifier(_)
+                | IsGreatPower
                 | IsSubject
                 | SubjectType(_)
                 | IsSubjectOfType(_)
@@ -418,6 +425,7 @@ fn owner_local(e: &TriggerExpr) -> bool {
                     | Metric::DipTech
                     | Metric::MilTech
                     | Metric::GovernmentReformProgress
+                    | Metric::GreatPowerRank
                     | Metric::GovernmentRank
                     | Metric::ReformLevel
                     | Metric::FaithResource(_),
@@ -469,6 +477,7 @@ fn cheap_local(e: &TriggerExpr) -> bool {
                 | PrimaryCulture(_)
                 | Culture(_)
                 | CultureGroup(_)
+                | IsGreatPower
                 | IsSubject
                 | SubjectType(_)
                 | TradeGoods(_)
@@ -489,6 +498,7 @@ fn cheap_local(e: &TriggerExpr) -> bool {
                         | Metric::BaseManpower
                         | Metric::Development
                         | Metric::GovernmentReformProgress
+                        | Metric::GreatPowerRank
                         | Metric::GovernmentRank
                         | Metric::ReformLevel
                         | Metric::FaithResource(_),

@@ -369,12 +369,49 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
             fleet: id("fleet_id")?,
             ships: list("ships")?,
         },
-        "start_recruitment" => Command::StartRecruitment {
+        "great_power_take_on_debt" => Command::GreatPowerTakeOnDebt {
+            country,
+            expected: args.required("expected")?,
+        },
+        "great_power_influence_nation" => Command::GreatPowerInfluenceNation {
+            country,
+            expected: args.required("expected")?,
+        },
+        "great_power_break_alliance" => Command::GreatPowerBreakAlliance {
+            country,
+            expected: args.required("expected")?,
+        },
+        "great_power_intervene_in_war" => Command::GreatPowerInterveneInWar {
+            country,
+            expected: args.required("expected")?,
+        },
+        "embrace_revolution" => Command::EmbraceRevolution {
+            country,
+            expected: args.required("expected")?,
+        },
+        "claim_revolution_target" => Command::ClaimRevolutionTarget {
+            country,
+            expected: args.required("expected")?,
+        },
+        "strengthen_revolutionary_zeal" => Command::StrengthenRevolutionaryZeal {
+            country,
+            expected: args.required("expected")?,
+        },
+        "set_army_drill" => Command::SetArmyDrill {
+            country,
+            expected: args.required("expected")?,
+            army_id: army()?,
+            enabled: args.boolean("enabled")?,
+        },
+        "start_guard_recruitment" | "start_recruitment" => Command::StartRecruitment {
+            class: args.optional("class")?.unwrap_or_default(),
+            expected: args.optional("expected")?,
             country,
             province: province()?,
             kind: unit_kind(&text("kind")?).ok_or_else(|| invalid("kind"))?,
         },
         "cancel_recruitment" => Command::CancelRecruitment {
+            class: args.optional("class")?.unwrap_or_default(),
             country,
             province: province()?,
             order_id: u64::try_from(integer("order_id")?).map_err(|_| invalid("order_id"))?,
@@ -496,6 +533,28 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
         "leave_coalition" => Command::LeaveCoalition {
             country,
             target: text("target")?,
+        },
+        "conclude_revolution_peace" => {
+            let cmd: Command = args.quoted_expected(&["expected"])?;
+            if !matches!(&cmd,Command::ConcludeRevolutionPeace{proposer,..} if proposer==&country) {
+                return Err(invalid("expected"));
+            }
+            cmd
+        }
+        "declare_war" if args.has("cb") => Command::DeclareWarWithOptions {
+            attacker: country,
+            defender: text("defender")?,
+            cb: Some(match text("cb")?.as_str() {
+                "cb_forced_break_alliance" => crate::CasusBelli::ForcedBreakAlliance,
+                "cb_spread_the_revolution" => {
+                    crate::CasusBelli::Revolution(crate::revolution::war::RevolutionCb::Spread)
+                }
+                "cb_crush_the_revolution" => {
+                    crate::CasusBelli::Revolution(crate::revolution::war::RevolutionCb::Crush)
+                }
+                _ => return Err(invalid("cb")),
+            }),
+            call_allies: vec![],
         },
         "declare_war" => Command::DeclareWar {
             attacker: country,

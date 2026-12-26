@@ -13,11 +13,13 @@ mod disasters;
 mod estates;
 mod faith;
 mod government;
+pub mod great_powers;
 mod hre;
 mod naval;
 mod papacy;
 mod parliament;
 mod policies;
+pub mod revolution;
 pub use ages::*;
 pub use celestial::*;
 pub use disasters::*;
@@ -53,6 +55,26 @@ pub enum LedgerPolicy {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum QueryRequest {
+    GreatPowersPage {
+        offset: usize,
+        limit: usize,
+    },
+    OwnGreatPower,
+    GreatPowerActions {
+        target: String,
+    },
+    GuardDetails {
+        province: Option<u32>,
+        army: Option<u32>,
+        kind: Option<crate::UnitKind>,
+    },
+    ProvinceRevolution {
+        province: u32,
+    },
+    RevolutionOverview,
+    RevolutionQuote {
+        claim: bool,
+    },
     Commerce(CommerceQuery),
     Administration {
         province: Option<u32>,
@@ -118,6 +140,8 @@ pub enum QueryRequest {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OwnedPeaceTerms {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revolution: Option<crate::revolution::treaty::RevolutionTerm>,
     #[serde(default)]
     pub covert: Vec<crate::CovertTerm>,
     #[serde(default)]
@@ -136,6 +160,7 @@ impl OwnedPeaceTerms {
         PeaceTerms {
             offer: self.offer,
             independence: self.independence,
+            revolution: self.revolution,
             covert: &self.covert,
             take_mandate: self.take_mandate,
             provinces: &self.provinces,
@@ -148,6 +173,13 @@ impl OwnedPeaceTerms {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum QueryResponse {
+    GreatPowersPage(great_powers::GreatPowersPage),
+    OwnGreatPower(Box<great_powers::OwnGreatPower>),
+    GreatPowerActions(Vec<crate::Command>),
+    GuardDetails(Box<revolution::GuardDetails>),
+    ProvinceRevolution(revolution::ProvinceRevolution),
+    RevolutionOverview(Box<revolution::RevolutionOverview>),
+    RevolutionQuote(Box<revolution::RevolutionQuote>),
     Commerce(Box<CommerceView>),
     Administration(Box<AdministrationView>),
     CoreQuote(crate::politics::CoreQuote),
@@ -353,6 +385,15 @@ impl View<'_> {
     ) -> Result<QueryResponse, QueryError> {
         let world = self.world;
         Ok(match request {
+            QueryRequest::GreatPowersPage { offset, limit } => {
+                self.great_power_page(policy, *offset, *limit)?
+            }
+            QueryRequest::GreatPowerActions { .. }
+            | QueryRequest::GuardDetails { .. }
+            | QueryRequest::ProvinceRevolution { .. }
+            | QueryRequest::RevolutionOverview
+            | QueryRequest::RevolutionQuote { .. } => self.revolution_view(request)?,
+            QueryRequest::OwnGreatPower => self.own_great_power()?,
             QueryRequest::Commerce(q) => QueryResponse::Commerce(Box::new(self.commerce(q)?)),
             QueryRequest::Administration { province, area } => QueryResponse::Administration(
                 Box::new(self.administration(*province, area.as_deref())?),
@@ -606,7 +647,7 @@ impl View<'_> {
                 terms,
             } => {
                 let actor = self.actor()?;
-                if !terms.covert.is_empty() {
+                if terms.revolution.is_some() || !terms.covert.is_empty() {
                     self.controller()?;
                 }
                 if terms.take_mandate && (*war_id == 0 || !self.controls_celestial_diplomacy(actor))

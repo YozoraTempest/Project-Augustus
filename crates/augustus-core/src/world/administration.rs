@@ -379,6 +379,11 @@ impl World {
             .values()
             .flat_map(|(old, new)| old.iter().chain(new))
             .collect();
+        if !tags.is_empty()
+            && let Some(date) = self.modifier_date
+        {
+            self.refresh_great_power_tags(tags.iter().copied().cloned().collect(), date, true);
+        }
         for tag in &tags {
             self.index_company_country(tag);
             // 外交吞并后，第三国外交官仍从属国旧都返程。失地州由下方按实际领土清除。

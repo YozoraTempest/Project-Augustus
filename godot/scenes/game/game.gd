@@ -67,6 +67,7 @@ var _recruiting_province := 0
 var _shipyard_province := 0
 var _macrobuilder := preload("res://scenes/game/binders/eu4_macrobuilder.gd").new()
 var _ledger := preload("res://scenes/game/binders/eu4_ledger.gd").new()
+var _great_powers := preload("res://scenes/game/binders/eu4_great_powers.gd").new()
 var _ages := preload("res://scenes/game/binders/eu4_ages_view.gd").new()
 var _government_reforms := preload("res://scenes/game/binders/eu4_government_reforms_view.gd").new()
 var _hre := preload("res://scenes/game/binders/eu4_hre_view.gd").new()
@@ -247,6 +248,10 @@ func _ready() -> void:
 	_macrobuilder.setup(directory, map_view, _court)
 	_topbar_binder.macrobuilder_requested.connect(_macrobuilder.toggle)
 	_ledger.setup(directory, self, map_view.pan_to_province, _open_diplomacy)
+	add_child(_great_powers)
+	move_child(_great_powers, menu_layer.get_index())
+	_great_powers.hide()
+	_topbar_binder.great_powers_requested.connect(_great_powers.toggle.bind(directory))
 	add_child(_ages)
 	move_child(_ages, menu_layer.get_index())
 	_ages.setup(directory)
@@ -514,6 +519,10 @@ func _set_recruitment(province_id: int) -> void:
 
 
 func _input(event: InputEvent) -> void:
+	if _great_powers.is_visible_in_tree() and event.is_action_pressed("ui_cancel") and not menu_layer.visible:
+		_great_powers.close()
+		get_viewport().set_input_as_handled()
+		return
 	if _celestial.handle_key(event) or _parliament.handle_key(event):
 		get_viewport().set_input_as_handled()
 		return
@@ -1045,7 +1054,9 @@ func _conclude_covert_peace(war_id: int, order: Dictionary) -> void:
 	if _peace_pending.has(key) or int(order.get("epoch", -1)) != epoch:
 		return
 	_peace_pending[key] = true
-	var result: Dictionary = await GameSession.dispatch_command("conclude_covert_peace", order)
+	var kind: String = "conclude_revolution_peace" if order.get("revolution", false) else "conclude_covert_peace"
+	order.erase("revolution")
+	var result: Dictionary = await GameSession.dispatch_command(kind, order)
 	_peace_pending.erase(key)
 	if epoch == int(backend.get_ui_read_version().epoch) and not bool(result.ok):
 		_show_notice("PEACETITLE", str(result.message))

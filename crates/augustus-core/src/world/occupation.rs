@@ -315,6 +315,19 @@ impl World {
         controller: &str,
         date: GameDate,
     ) {
+        let stopped: Vec<_> = self
+            .army_rows()
+            .values()
+            .filter(|a| {
+                a.province == province
+                    && a.country != controller
+                    && self.army_drill(a.id()).drilling()
+            })
+            .map(Army::id)
+            .collect();
+        for id in stopped {
+            self.stop_drilling(id);
+        }
         let orders: Vec<(String, u32)> = self
             .recruitment_queue(province)
             .iter()
@@ -322,13 +335,7 @@ impl World {
             .map(|order| (order.country.clone(), order.id()))
             .collect();
         for (country, order_id) in orders.into_iter().rev() {
-            self.cancel_recruitment(&country, province, order_id, date)
-                .expect("core_text");
-            self.change_log.province(
-                D::MILITARY | D::TREASURY | D::MANPOWER,
-                province,
-                Some(&country),
-            );
+            self.cancel_unfinished_recruitment(&country, province, order_id, date);
         }
     }
 }

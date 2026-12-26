@@ -337,6 +337,10 @@ pub(super) fn run_day(
         AiControl::Enabled(humans) => Some(humans),
     };
     world.modifier_date = Some(date);
+    world.tick_great_powers(date);
+    if date.day() == 1 {
+        world.settle_influences(date);
+    }
     world.expire_advisors(date);
     world.expire_celestial_decree(date);
     let monthly = date.day() == 1;

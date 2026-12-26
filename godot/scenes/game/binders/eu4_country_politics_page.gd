@@ -8,6 +8,9 @@ const Disasters := preload("res://scenes/game/binders/eu4_disasters_subview.gd")
 const Culture := preload("res://scenes/game/binders/eu4_culture_subview.gd")
 const Layout := preload("res://scenes/game/binders/eu4_diplomatic_layout.gd")
 const StockDialog := preload("res://scenes/save/stock_dialog.gd")
+const Revolution := preload("res://scenes/game/binders/eu4_revolution.gd")
+var _revolution: Revolution
+var _revolution_data: Dictionary = {}
 const ABSOLUTISM := ["absolutism_icon", "absolutism_value", "max_absolutism_icon", "max_absolutism_value"]
 const SOURCE := {
 	"government": "interface/countrygovernmentview.gui",
@@ -68,6 +71,10 @@ func setup(directory: String, origin: Vector2, source: Dictionary = {}) -> void:
 	view.bind_button("close_button", close_requested.emit)
 	view.set_tooltip("close_button", _loc("CLOSE"))
 	if _page == "government":
+		_revolution = Revolution.new()
+		add_child(_revolution)
+		_revolution.setup_government(view)
+		_revolution.confirmed.connect(_confirm_revolution)
 		if view.has_control("strengthen_government"):
 			view.bind_button("strengthen_government", _confirm_strengthen)
 			visibility_changed.connect(_order.dismiss)
@@ -134,7 +141,7 @@ func _mount_original(directory: String, source: Dictionary, root_name: String, o
 				keep.append(child.name)
 	else:
 		if _page == "government":
-			keep.append_array(ABSOLUTISM + ["cultures_window", "strengthen_government"])
+			keep.append_array(Revolution.GOVERNMENT_SLOTS + ["cultures_window", "strengthen_government"])
 		window.children = window.children.filter(func(child: Dictionary) -> bool: return child.name in keep or UiBuilder.contains_scripted(child))
 	_markers = UiBuilder.direct_markers(source.roots)
 	var mounted := source.duplicate()
@@ -175,8 +182,8 @@ func _mount_fallback() -> void:
 		rows.append(UiSpec.button("core_all", {"text": tr("AUG_ADMIN_CORE_ALL")}))
 		rows.append(UiSpec.text("disaster_summary"))
 	elif _page == "government":
-		for slot: String in ["absolutism_value", "max_absolutism_value"]:
-			rows.append(UiSpec.text(slot))
+		rows.append(Revolution.government_fallback())
+		rows.append(UiSpec.button("strengthen_government", {"text": _loc("STRENGTHEN_GOVERNMENT")}))
 	var templates := {}
 	if _page == "government":
 		rows.append_array(Culture.fallback_rows())
@@ -225,7 +232,10 @@ func _refresh(change: Dictionary) -> void:
 		_pending = false
 	_politics = GameSession.session.get_country_politics_info(GameSession.get_player_country())
 	if _page == "government":
-		_present_absolutism(_politics)
+		_revolution_data = GameSession.session.get_revolution_overview()
+		_revolution.present_government(_revolution_data, _revolution_data.get("embrace", {}), _revolution_data.get("claim", {}))
+		if _revolution_data.get("authority") == "absolutism":
+			_present_absolutism(_politics)
 		if view.has_control("strengthen_government"):
 			var data: Dictionary = GameSession.session.get_celestial_overview(false)
 			var next: Dictionary = data.get("strengthen", {})
@@ -295,6 +305,17 @@ func _present_politics(data: Variant) -> void:
 	if _meters[1] != null:
 		_meters[1].value = maxi(number, 0)
 	view.set_disabled("stability_boost", _pending or not politics.get("can_boost_stability", false))
+
+
+func _confirm_revolution(action: String, expected: Dictionary) -> void:
+	var offer: Dictionary = _revolution_data.get(action, {})
+	if offer.get("expected", {}) != expected or not offer.has("order"):
+		return
+	var command: String = "embrace_revolution" if action == "embrace" else "claim_revolution_target"
+	var result: Dictionary = await GameSession.dispatch_command(command, offer.order)
+	if not result.ok:
+		GameSession.ui_feedback.play_cue("cancel")
+	_refresh({})
 
 
 func _present_absolutism(data: Variant) -> void:

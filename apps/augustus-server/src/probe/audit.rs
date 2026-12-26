@@ -8246,6 +8246,8 @@ fn policy_battle_setup(base: &World, date: GameDate) -> Result<(World, GameDate)
     world
         .execute(
             Command::StartRecruitment {
+                class: Default::default(),
+                expected: None,
                 country: attacker.into(),
                 province: 989,
                 kind: UnitKind::Artillery,

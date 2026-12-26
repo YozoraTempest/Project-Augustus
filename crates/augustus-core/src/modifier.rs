@@ -259,6 +259,7 @@ pub enum ModifierSource {
     HreReform {
         reform_id: String,
     },
+    GreatPower,
     CuriaController,
     GoldenBull {
         bull_id: String,

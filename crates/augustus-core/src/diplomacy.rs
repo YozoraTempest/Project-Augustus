@@ -23,6 +23,7 @@ pub(crate) const IMPROVE_DECAY_MILLI: i32 = 3_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OpinionModifierKind {
+    GreatPower,
     ImprovedRelations,
     DishonoredCall,
     AggressiveExpansion,
@@ -672,20 +673,25 @@ pub(crate) mod pair_entries {
     use super::*;
     use serde::{Deserializer, Serializer};
 
-    pub(crate) fn serialize<S: Serializer, T: Serialize>(
-        entries: &BTreeMap<Pair, T>,
+    pub(crate) fn serialize<S: Serializer, T: Serialize, K: Serialize>(
+        entries: &BTreeMap<K, T>,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
         serializer.collect_seq(entries)
     }
 
-    pub(crate) fn deserialize_unique<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    pub(crate) fn deserialize_unique<
+        'de,
+        D: Deserializer<'de>,
+        T: Deserialize<'de>,
+        K: Deserialize<'de> + Ord,
+    >(
         deserializer: D,
-    ) -> Result<BTreeMap<Pair, T>, D::Error> {
+    ) -> Result<BTreeMap<K, T>, D::Error> {
         let mut values = BTreeMap::new();
-        for (key, value) in Vec::<(Pair, T)>::deserialize(deserializer)? {
+        for (key, value) in Vec::<(K, T)>::deserialize(deserializer)? {
             if values.insert(key, value).is_some() {
-                return Err(serde::de::Error::custom("duplicate diplomatic pair"));
+                return Err(serde::de::Error::custom("duplicate composite key"));
             }
         }
         Ok(values)

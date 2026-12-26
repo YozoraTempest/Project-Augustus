@@ -252,16 +252,25 @@ impl World {
         tag: &str,
         date: GameDate,
     ) -> Result<StrengthenGovernmentQuote, Block> {
-        let meritocracy = self.action_meritocracy(tag)?;
         let params = &self.script_catalog.celestial_rules.parameters;
+        // The v19 quote carries the balance and gain. The server derives the
+        // resource from the effective government on both quote and commit.
+        let (meritocracy, gain) = if let Some(zeal) = self.zeal_strengthening_quote(tag) {
+            zeal
+        } else {
+            let current = self.action_meritocracy(tag)?;
+            (
+                current,
+                params
+                    .strengthen_government_meritocracy
+                    .filter(|v| *v > Money::ZERO)
+                    .ok_or(Block::MissingParameters)?
+                    .min(Money::from(100) - current),
+            )
+        };
         let cost = params
             .strengthen_government_cost
             .ok_or(Block::MissingParameters)?;
-        let gain = params
-            .strengthen_government_meritocracy
-            .filter(|v| *v > Money::ZERO)
-            .ok_or(Block::MissingParameters)?
-            .min(Money::from(100) - meritocracy);
         if gain <= Money::ZERO {
             return Err(Block::FullMeritocracy);
         }
@@ -302,8 +311,12 @@ impl World {
         power
             .spend(MonarchPowerKind::Mil, quote.cost)
             .map_err(|_| Block::InsufficientMilitaryPower)?;
-        self.change_meritocracy(tag, quote.gain)
-            .ok_or(Block::NoMeritocracy)?;
+        if self.uses_revolutionary_zeal(tag) {
+            self.strengthen_zeal(tag).ok_or(Block::StaleQuote)?;
+        } else {
+            self.change_meritocracy(tag, quote.gain)
+                .ok_or(Block::NoMeritocracy)?;
+        }
         self.country_mut(tag).expect("quoted country").monarch_power = power;
         self.change_log.country(D::CELESTIAL | D::MONARCH_PWR, tag);
         Ok(())

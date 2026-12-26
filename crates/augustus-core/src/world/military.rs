@@ -12,7 +12,7 @@ use crate::{
 
 use crate::events::{EventKind, EventSink, emit};
 
-use super::World;
+use super::{World, revolution::guard::RegimentClass};
 
 impl World {
     pub fn military_rules(&self) -> &MilitaryRules {
@@ -63,6 +63,7 @@ impl World {
             .map(|(&id, _)| id)
             .collect();
         for id in changed {
+            let max = self.drilling_morale(id, max);
             let army = self.military.armies.get_mut(&id).unwrap();
             for regiment in &mut army.regiments {
                 regiment.morale = regiment.effective_morale(max).min(max);
@@ -93,11 +94,9 @@ impl World {
             kind,
             strength,
             morale,
-            strength_pending: 0,
-            morale_pending: 0,
             unit,
             pips,
-            refit_pending: false,
+            ..Regiment::fresh(kind, strength)
         }
     }
 
@@ -164,7 +163,66 @@ impl World {
         kind: UnitKind,
         date: GameDate,
     ) -> Result<RecruitmentQuote, RecruitmentError> {
-        let (cost, days) = self.recruitment_terms(province, kind);
+        self.quote_regiment(country, province, kind, RegimentClass::Regular, date)
+    }
+
+    pub fn guard_recruitment_terms(
+        &self,
+        tag: &str,
+        province: u32,
+        kind: UnitKind,
+    ) -> (Money, u64) {
+        let class = RegimentClass::RevolutionaryGuard;
+        let manpower = self.regiment_manpower(tag, kind, class);
+        let cost = self
+            .regiment_cost(kind, class)
+            .recruitment(self.recruitment_modifiers(province).0, manpower);
+        (cost.gold, cost.manpower)
+    }
+
+    pub fn quote_guard_recruitment(
+        &self,
+        country: &str,
+        province: u32,
+        kind: UnitKind,
+        date: GameDate,
+    ) -> Result<RecruitmentQuote, RecruitmentError> {
+        self.quote_regiment(
+            country,
+            province,
+            kind,
+            RegimentClass::RevolutionaryGuard,
+            date,
+        )
+    }
+
+    pub fn quote_regiment(
+        &self,
+        country: &str,
+        province: u32,
+        kind: UnitKind,
+        class: RegimentClass,
+        date: GameDate,
+    ) -> Result<RecruitmentQuote, RecruitmentError> {
+        let quota = if class == RegimentClass::RevolutionaryGuard {
+            if !self.guard_kinds(country).contains(&kind) {
+                return Err(RecruitmentError::GuardUnavailable);
+            }
+            let quota = self.guard_quota(country);
+            if quota.free() == 0 {
+                return Err(RecruitmentError::GuardFull);
+            }
+            Some(quota)
+        } else {
+            None
+        };
+        let (modifier, time) = self.recruitment_modifiers(province);
+        let days = self.military_rules.modified_days(kind, time);
+        let manpower = self.regiment_manpower(country, kind, class);
+        let cost = self
+            .regiment_cost(kind, class)
+            .recruitment(modifier, manpower)
+            .gold;
         let country = self
             .country(country)
             .ok_or(RecruitmentError::UnknownCountry)?;
@@ -204,7 +262,7 @@ impl World {
         if available < cost {
             return Err(RecruitmentError::InsufficientFunds { cost, available });
         }
-        let manpower = self.military_rules.manpower_cost(kind);
+
         let available = country.manpower.as_ref().map_or(0, |pool| pool.available);
         if available < manpower {
             return Err(RecruitmentError::InsufficientManpower {
@@ -220,6 +278,17 @@ impl World {
         let task =
             crate::TimedTask::append(date, tail, days).ok_or(RecruitmentError::DateOutOfRange)?;
         Ok(RecruitmentQuote {
+            country: country.tag().into(),
+            province,
+            kind,
+            class,
+            quota,
+            eligibility_version: if quota.is_some() {
+                self.guard_country(country.tag()).version
+            } else {
+                0
+            },
+            queue_tail: self.recruitment_queue(province).last().map(Recruitment::id),
             cost,
             manpower,
             unit: military.map_or_else(String::new, |m| m.unit_name(kind).to_owned()),
@@ -237,6 +306,36 @@ impl World {
         date: GameDate,
     ) -> Result<(), RecruitmentError> {
         let quote = self.quote_recruitment(country, province, kind, date)?;
+        self.enqueue_regiment(quote)
+    }
+
+    pub fn start_quoted_regiment(
+        &mut self,
+        country: &str,
+        expected: &RecruitmentQuote,
+        date: GameDate,
+    ) -> Result<(), RecruitmentError> {
+        let current = self.quote_regiment(
+            country,
+            expected.province,
+            expected.kind,
+            expected.class,
+            date,
+        )?;
+        if &current != expected {
+            return Err(RecruitmentError::StaleQuote);
+        }
+        self.enqueue_regiment(current)
+    }
+
+    fn enqueue_regiment(&mut self, quote: RecruitmentQuote) -> Result<(), RecruitmentError> {
+        let country = quote.country.as_str();
+        let province = quote.province;
+        self.change_log.province(
+            D::MILITARY | D::TREASURY | D::MANPOWER,
+            province,
+            Some(country),
+        );
         let country_state = self.countries.get_mut(country).expect("core_text");
         // 金币、人力和军队编号都检查通过后，一次性扣款并创建招募项目。
         country_state.finances.spend(quote.cost);
@@ -254,7 +353,8 @@ impl World {
             .push(Recruitment {
                 army_id,
                 country: country.to_owned(),
-                kind,
+                kind: quote.kind,
+                class: quote.class,
                 started_on: quote.started_on,
                 completes_on: quote.completes_on,
                 paid_cost: Some(quote.cost),
@@ -269,6 +369,7 @@ impl World {
         date: GameDate,
         mut sink: Option<&mut EventSink>,
     ) {
+        self.reconcile_guard_orders(date);
         let provinces: Vec<_> = self.military.recruitments.keys().copied().collect();
         for province in provinces {
             self.complete_province_recruitments(province, date, sink.as_deref_mut());
@@ -288,31 +389,38 @@ impl World {
             .first()
             .is_some_and(|order| order.completes_on <= date)
         {
-            let order = self
-                .military
-                .recruitments
-                .get_mut(&province)
-                .expect("core_text")
-                .remove(0);
-            if self
-                .military
-                .recruitments
-                .get(&province)
-                .is_some_and(Vec::is_empty)
+            let order = self.recruitment_queue(province)[0].clone();
+            if order.class == RegimentClass::RevolutionaryGuard
+                && let Some(hook) = self.military.guard_rules.raised
             {
-                self.military.recruitments.remove(&province);
+                let mut candidate = self.clone();
+                candidate.deliver_front(province);
+                if !hook(&mut candidate, province, &order, date) {
+                    break;
+                }
+                *self = candidate;
+            } else {
+                self.deliver_front(province);
             }
             emit(sink.as_deref_mut(), date, || {
                 EventKind::RecruitmentCompleted {
-                    country: order.country.clone(),
+                    country: order.country,
                     province,
                     kind: order.kind,
                 }
             });
-            self.change_log
-                .province(D::MILITARY | D::TREASURY, province, Some(&order.country));
-            self.add_recruited_regiment(province, order);
         }
+    }
+
+    fn deliver_front(&mut self, province: u32) {
+        let queue = self.military.recruitments.get_mut(&province).unwrap();
+        let order = queue.remove(0);
+        if queue.is_empty() {
+            self.military.recruitments.remove(&province);
+        }
+        self.change_log
+            .province(D::MILITARY | D::TREASURY, province, Some(&order.country));
+        self.add_recruited_regiment(province, order);
     }
 
     fn add_recruited_regiment(&mut self, province: u32, recruitment: Recruitment) {
@@ -320,9 +428,14 @@ impl World {
         let mut regiment = self.fresh_regiment(
             &recruitment.country,
             recruitment.kind,
-            REGIMENT_STRENGTH,
+            if recruitment.class == RegimentClass::RevolutionaryGuard {
+                self.military.guard_rules.initial_strength
+            } else {
+                REGIMENT_STRENGTH
+            },
             morale,
         );
+        regiment.class = recruitment.class;
         if let Some((unit, pips)) = recruitment.unit {
             regiment.unit = unit;
             regiment.pips = pips;
@@ -340,6 +453,7 @@ impl World {
             })
             .map(|army| army.id);
         if let Some(id) = existing {
+            regiment.morale = self.drilling_morale(id, morale);
             let army = self.military.armies.get_mut(&id).unwrap();
             self.change_log
                 .army(D::MILITARY | D::TREASURY, army.id, &army.country);
@@ -482,6 +596,7 @@ impl World {
             return Err(SaveError::InvalidMilitary);
         }
         self.validate_rebels(&military, date)?;
+        military.guard_rules = self.military.guard_rules.clone();
         self.military = military;
         self.fill_unset_morale();
         self.validate_battles(date)?;

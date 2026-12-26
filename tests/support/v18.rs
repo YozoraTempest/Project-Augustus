@@ -13,6 +13,9 @@ pub fn remove_release_fields(save: &mut serde_json::Value) {
         "trade_propagation",
         "espionage",
         "defender_of_faith",
+        "great_powers",
+        "revolution",
+        "revolutionary_guard",
     ] {
         game.remove(key);
     }

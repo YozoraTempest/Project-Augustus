@@ -359,7 +359,7 @@ impl World {
             .map_or(date, |movement| movement.current_leg().arrives_on);
         // 先计算完整报价，失败时不改变已经下达的命令。
         // 整支军队使用当前最慢兵种的速度；途中不会更换兵种。
-        let speed = army.march_speed(&self.military_rules);
+        let speed = self.army_march_speed(army);
         self.land_route_with_transit(
             country,
             destination,
@@ -562,7 +562,7 @@ impl World {
         let extension = self.land_route_with_transit(
             country,
             destination,
-            army.march_speed(&self.military_rules),
+            self.army_march_speed(army),
             movement.arrives_on(),
             RouteRequest {
                 kept: None,
@@ -595,6 +595,7 @@ impl World {
         blocked: &BTreeSet<u32>,
     ) -> Result<(), MovementError> {
         let movement = self.quote_movement_avoiding(country, id, destination, date, blocked)?;
+        self.stop_drilling(id);
         self.military
             .armies
             .get_mut(&id)
@@ -824,6 +825,7 @@ impl World {
 
     /// 无法进入当前土地时返回最近的本国省份。没有陆地或没有陆路时移除军队，避免永远停在境外。
     pub(super) fn send_army_home(&mut self, id: u32, date: GameDate) {
+        self.stop_drilling(id);
         let Some(army) = self.military.armies.get(&id) else {
             return;
         };
@@ -834,7 +836,7 @@ impl World {
         }
         let country = army.country.clone();
         let from = army.province;
-        let speed = army.march_speed(&self.military_rules);
+        let speed = self.army_march_speed(army);
         self.change_log.army(D::MILITARY, id, &country);
         let Some(home) = self.nearest_owned_land(&country, from) else {
             self.change_log.country(D::TREASURY, &country);

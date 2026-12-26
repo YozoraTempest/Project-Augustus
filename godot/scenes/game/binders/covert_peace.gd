@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends RefCounted
 
-const CAUSES := ["cb_trade_conflict", "cb_spy_discovered", "cb_support_rebels",
+const REVOLUTION := ["cb_spread_the_revolution", "cb_crush_the_revolution"]
+var revolutionary: bool = false
+const CAUSES := REVOLUTION + ["cb_trade_conflict", "cb_spy_discovered", "cb_support_rebels",
 	"cb_force_tributary_mission", "cb_ottoman_subjugation_war", "cb_spread_the_true_faith"]
 
 var selected: Array[Dictionary] = []
@@ -26,6 +28,8 @@ func toggle(term: Dictionary) -> void:
 	if term in selected:
 		selected.erase(term)
 	else:
+		if revolutionary:
+			selected.clear()
 		selected.append(term)
 	_reset_reply()
 
@@ -33,6 +37,9 @@ func read(backend: AugustusSession, target: String, war_id: int, offer: bool, te
 	_reset_reply()
 	var request: Dictionary = {"kind": "covert_peace", "target": target, "war_id": war_id,
 		"offer": offer, "selected": selected, "provinces": Array(terms.provinces), "ducats_loans": int(terms.ducats_loans)}
+	if revolutionary:
+		request.kind = "revolution_peace"
+		request.selected = null if selected.is_empty() else selected[0].id
 	var data: Dictionary = backend.get_commerce_view(JSON.stringify(request))
 	var summary: Dictionary = data.get("summary", {})
 	if summary.is_empty() or str(summary.get("target", "")) != target:
@@ -45,6 +52,8 @@ func read(backend: AugustusSession, target: String, war_id: int, offer: bool, te
 	for row: Dictionary in data.actions:
 		if row.id == "submit":
 			order = row.get("order", {})
+			if revolutionary and not order.is_empty():
+				order["revolution"] = true
 			continue
 		var term: Dictionary = row.term
 		row.key = JSON.stringify(term)

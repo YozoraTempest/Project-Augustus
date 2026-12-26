@@ -226,6 +226,7 @@ impl ProvinceCost {
 /// Treaty selections. `offer` makes the proposer, rather than their opponent, give tribute.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PeaceTerms<'a> {
+    pub revolution: Option<crate::revolution::treaty::RevolutionTerm>,
     pub covert: &'a [CovertTerm],
     pub independence: bool,
     pub take_mandate: bool,
@@ -239,6 +240,8 @@ pub struct PeaceTerms<'a> {
 /// 条款是否合法、能否接受，以及接受后的停战到期日。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PeaceQuote {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revolution: Option<(crate::revolution::treaty::RevolutionTerm, i64)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub covert: Vec<(CovertTerm, i64)>,
     /// 成交时受领国获得的威望，按千分点计，尚未按国家上限裁剪。
@@ -319,6 +322,8 @@ impl TreatyError {
 
 #[derive(Debug, Clone, thiserror::Error, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PeaceError {
+    #[error("Invalid revolution treaty")]
+    InvalidRevolutionTreaty,
     #[error("This war goal does not allow the requested treaty")]
     InvalidCovertTreaty,
     #[error("The selected treaty no longer matches its quote")]
@@ -356,6 +361,7 @@ pub enum PeaceError {
 impl PeaceError {
     pub fn error_code(&self) -> &'static str {
         match self {
+            Self::InvalidRevolutionTreaty => "peace.invalid_revolution_treaty",
             Self::InvalidCovertTreaty => "peace.invalid_covert_treaty",
             Self::StaleTreaty => "peace.stale_treaty",
             Self::InvalidUprising => "peace.invalid_uprising",

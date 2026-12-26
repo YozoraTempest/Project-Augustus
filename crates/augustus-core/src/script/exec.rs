@@ -479,6 +479,9 @@ impl Evaluator<'_> {
         let Some(def) = catalog.events.get(&p.event_id) else {
             return vec![];
         };
+        if let Some(legal) = self.world.revolution_options(p, def, self.date) {
+            return legal;
+        }
         let c = p.context();
         let faith_relevant = def.references_faith_lexeme();
         let policy_relevant = def.references_domestic_lexeme::<true>();
@@ -2575,6 +2578,11 @@ impl Runner<'_> {
                 InvalidFaithEffect(_) => {
                     return Err(crate::FaithBlock::InvalidValue.into());
                 }
+                UnsupportedNamed(key) if key == "swap_non_generic_missions" => {
+                    let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                    self.world.swap_non_generic_missions(tag);
+                    self.clear_script_caches();
+                }
                 UnsupportedNamed(_) => {
                     if strict_faith {
                         return Err(crate::FaithBlock::UnsupportedEffect.into());
@@ -2701,7 +2709,10 @@ impl Runner<'_> {
             return Err(error);
         }
         if !force
-            && (!self.eval().eval_bool(&c, &d.trigger)
+            && (!self
+                .world
+                .revolution_event_trigger(tag, &d.id, province, self.date)
+                .unwrap_or_else(|| self.eval().eval_bool(&c, &d.trigger))
                 || self.world.script_state.fired_unique_events.contains(&d.id))
         {
             return Ok(());
@@ -2777,7 +2788,27 @@ impl Runner<'_> {
             instance_id,
             province,
         });
-        self.run(&mut c, &d.immediate, 0)?;
+        if !self
+            .world
+            .revolution_immediate(tag, &d.id, province, self.date, instance_id)?
+        {
+            self.run(&mut c, &d.immediate, 0)?;
+        }
+        if d.id == "french_revolution.5"
+            && self.world.revolution_enabled()
+            && let Some(host) = self.world.exile_host(tag)
+        {
+            c.event_targets.insert("flee_to_country".into(), host);
+        }
+        if d.id == "french_revolution.6"
+            && self.world.revolution_enabled()
+            && let Some((first, second)) = self.world.trial_provinces(tag)
+        {
+            c.event_targets
+                .insert("first_province".into(), ScopeTarget::Province(first));
+            c.event_targets
+                .insert("second_province".into(), ScopeTarget::Province(second));
+        }
         let p = PendingEvent {
             instance_id,
             event_id: d.id.clone(),
@@ -2789,6 +2820,7 @@ impl Runner<'_> {
             auto_resolve_on,
         };
         if d.options.is_empty() {
+            self.world.release_revolution_event(instance_id);
             return self.run(&mut c, &d.after, 0);
         }
         let legal = self.eval().legal_options(&p);
@@ -2882,7 +2914,13 @@ impl Runner<'_> {
         if policy_relevant {
             self.policy_strict = true;
         }
-        self.run(&mut c, &d.options[index].effect, 0)?;
+        if !self
+            .world
+            .revolution_choice(p, d, index, self.date)
+            .map_err(|_| ScriptError::Unavailable)?
+        {
+            self.run(&mut c, &d.options[index].effect, 0)?;
+        }
         self.run(&mut c, &d.after, 0)?;
         self.world.change_log.country(D::SCRIPT, &p.target_country);
         self.emit(EventKind::EventOptionResolved {
@@ -2914,6 +2952,7 @@ impl Runner<'_> {
             }
             i
         } else if legal.is_empty() {
+            self.world.release_revolution_event(p.instance_id);
             self.world.script_state.pending_events.remove(pos);
             self.world.change_log.country(D::SCRIPT, t);
             if policy_relevant {
@@ -2937,8 +2976,12 @@ impl Runner<'_> {
             let weights: Vec<_> = legal
                 .iter()
                 .map(|&i| {
-                    self.eval()
-                        .eval_weight_milli(&p.context(), &d.options[i].ai_chance)
+                    self.world
+                        .revolution_ai_weight(t, &d.id, i, d.options.len())
+                        .unwrap_or_else(|| {
+                            self.eval()
+                                .eval_weight_milli(&p.context(), &d.options[i].ai_chance)
+                        })
                 })
                 .collect();
             legal[self.weighted(&weights).unwrap_or(0)]
@@ -3125,8 +3168,8 @@ impl Runner<'_> {
         }
     }
 
-    // 四年脉冲目前只执行带独立倾向或关税条件、且触发器完整的属国事件。
-    fn subject_pulse(&mut self) {
+    // All eligible audiences of a table share one draw, including the empty outcome.
+    fn named_pulse(&mut self, name: &str, table: &[(u64, String)]) {
         fn supported(trigger: &TriggerExpr) -> bool {
             match trigger {
                 TriggerExpr::And(xs) => xs.iter().any(supported),
@@ -3136,28 +3179,34 @@ impl Runner<'_> {
             }
         }
         let catalog = self.world.script_catalog.clone();
-        let events: Vec<_> = catalog
-            .four_year_events
+        let events: Vec<_> = table
             .iter()
             .filter_map(|(weight, id)| {
                 let d = catalog.events.get(id)?;
                 (d.kind == ScopeKind::Country
                     && d.is_triggered_only
-                    && supported(&d.trigger)
-                    && d.trigger.support_status() == TriggerSupport::Clean)
-                    .then_some((*weight, d))
+                    && ((supported(&d.trigger)
+                        && d.trigger.support_status() == TriggerSupport::Clean)
+                        || (self.world.revolution_enabled()
+                            && matches!(
+                                d.id.as_str(),
+                                "napoleon.1"
+                                    | "napoleon.2"
+                                    | "french_revolution.302"
+                                    | "french_revolution.303"
+                            ))))
+                .then_some((*weight, d))
             })
             .collect();
         if events.is_empty() {
             return;
         }
-        let empty = catalog
-            .four_year_events
+        let empty = table
             .iter()
             .filter(|(_, id)| id == "0")
             .map(|(w, _)| *w)
             .fold(0u64, u64::saturating_add);
-        let tags = self
+        let colonial = self
             .world
             .diplomacy()
             .subjects
@@ -3165,11 +3214,19 @@ impl Runner<'_> {
             .filter(|(_, tie)| tie.kind == crate::SubjectKind::Colony)
             .flat_map(|(tag, tie)| [tag.clone(), tie.overlord.clone()])
             .collect::<std::collections::BTreeSet<_>>();
+        let mut tags = colonial.clone();
+        if self.world.revolution_enabled() {
+            tags.extend(self.world.landed_country_tags().cloned());
+        }
         for tag in tags {
             let c = ScopeContext::country(&tag);
             let mut weights = Vec::new();
             for &(weight, d) in &events {
-                let valid = self.eval().eval_bool(&c, &d.trigger)
+                let valid = (colonial.contains(&tag) || self.world.revolution_event(&d.id))
+                    && self
+                        .world
+                        .revolution_event_trigger(&tag, &d.id, None, self.date)
+                        .unwrap_or_else(|| self.eval().eval_bool(&c, &d.trigger))
                     && !self.world.script_state.fired_unique_events.contains(&d.id);
                 let days = if valid {
                     d.mtth
@@ -3186,6 +3243,11 @@ impl Runner<'_> {
                 );
             }
             if weights.iter().all(|w| *w == 0) {
+                continue;
+            }
+            if self.world.revolution_enabled()
+                && !self.world.take_revolution_pulse(&tag, name, self.date)
+            {
                 continue;
             }
             weights.push(empty.saturating_mul(1000));
@@ -3309,6 +3371,57 @@ impl Runner<'_> {
         true
     }
 
+    fn center_pulse(&mut self, catalog: &ScriptCatalog, plans: &[PulsePlan]) {
+        // The common index omits a declaration if a required trigger is outside
+        // its AST. The center chain supplies those predicates for the backup.
+        for id in ["center_of_revolution.1000", "center_of_revolution.1001"] {
+            if plans.iter().any(|p| p.id == id)
+                || self.world.script_state.fired_unique_events.contains(id)
+            {
+                continue;
+            }
+            let Some(d) = catalog.events.get(id).filter(|d| !d.is_triggered_only) else {
+                continue;
+            };
+            let Some(mtth) = d.mtth.as_ref() else {
+                continue;
+            };
+            let sites = self
+                .world
+                .active_land()
+                .filter_map(|p| {
+                    let tag = self.world.province_owner(p)?.tag();
+                    if self
+                        .world
+                        .revolution_event_trigger(tag, id, Some(p), self.date)
+                        != Some(true)
+                    {
+                        return None;
+                    }
+                    let days = self
+                        .eval()
+                        .eval_mtth_days(&ScopeContext::new(ScopeTarget::Province(p)), mtth);
+                    Some((
+                        p,
+                        tag.to_owned(),
+                        (PULSE_DAYS as u64 * LN2_MILLIONTHS).checked_div(days)?,
+                    ))
+                })
+                .collect::<Vec<_>>();
+            for (p, tag, threshold) in sites {
+                if self.roll() % SCALE < threshold
+                    && self
+                        .attempt_daily(|r| {
+                            r.fire(d, &tag, Some(p), None, Default::default(), false)
+                        })
+                        .is_ok()
+                {
+                    break;
+                }
+            }
+        }
+    }
+
     fn day(&mut self, decision_tags: &[String]) -> TradeLedger {
         let catalog = self.world.script_catalog.clone();
         // Detach the due batch so zero-delay chains cannot recurse within a day.
@@ -3329,15 +3442,37 @@ impl Runner<'_> {
         };
         for e in due {
             let result = self.attempt_daily(|r| {
+                if !r.world.revolution_due(&e) {
+                    return Ok(());
+                }
                 r.fire(
-                    &catalog.events[&e.event_id],
+                    catalog
+                        .events
+                        .get(&e.event_id)
+                        .ok_or(ScriptError::UnknownEvent)?,
                     &e.target_country,
                     e.target_province,
                     e.from_country.as_deref(),
-                    e.event_targets,
+                    e.event_targets.clone(),
                     false,
                 )
             });
+            if let Err(error) = result
+                && self.world.revolution_event(&e.event_id)
+            {
+                self.world.push_government_diagnostic(
+                    &e.target_country,
+                    self.date,
+                    error.error_code(),
+                    format!("delayed event {} failed: {error}", e.event_id),
+                );
+                let queue = &mut self.world.script_state.scheduled_events;
+                let pos = queue.partition_point(|other| {
+                    (other.fire_on, other.sequence) < (e.fire_on, e.sequence)
+                });
+                queue.insert(pos, e);
+                continue;
+            }
             if let Err(ScriptError::Policy(block)) = result {
                 self.world.push_policy_diagnostic(
                     &e.target_country,
@@ -3351,25 +3486,58 @@ impl Runner<'_> {
             }
         }
         if self.date.day() == 1 && self.date.month() == 1 && self.date.year() % 4 == 0 {
-            self.subject_pulse();
+            let tables = self.world.revolution.four_year.clone();
+            if !self.world.revolution_enabled() || tables.is_empty() {
+                self.named_pulse("on_four_year_pulse", &catalog.four_year_events);
+            } else {
+                for (index, table) in tables.iter().enumerate() {
+                    self.named_pulse(&format!("on_four_year_pulse.{index}"), table);
+                }
+            }
+        }
+        if self.world.revolution_enabled()
+            && self.date.day() == 1
+            && self.date.month() == 1
+            && self.date.year() % 2 == 0
+        {
+            let tables = self.world.revolution.biennial.clone();
+            for (i, table) in tables.iter().enumerate() {
+                self.named_pulse(&format!("on_bi_yearly_pulse_4.{i}"), table);
+            }
         }
         let index = self.world.script_index.clone();
         let epoch = GameDate::new(1, 1, 1).unwrap();
         let mut ledger = TradeLedger::default();
-        if !index.pulses.is_empty() && epoch.days_until(self.date) % PULSE_DAYS == 0 {
-            self.run_pulses(&catalog, &index.pulses, &mut ledger);
+        if epoch.days_until(self.date) % PULSE_DAYS == 0 {
+            if self.world.revolution_enabled() {
+                self.center_pulse(&catalog, &index.pulses);
+            }
+            if !index.pulses.is_empty() {
+                self.run_pulses(&catalog, &index.pulses, &mut ledger);
+            }
         }
         let auto: Vec<_> = self
             .world
             .script_state
             .pending_events
             .iter()
-            .filter(|p| self.eval().is_ai(&p.target_country) || p.auto_resolve_on <= self.date)
+            .filter(|p| {
+                if self.world.revolution_event(&p.event_id)
+                    || self.world.french_idea_event(&p.target_country, &p.event_id)
+                {
+                    self.world
+                        .can_auto_revolution_event(&p.target_country, self.humans)
+                } else {
+                    self.eval().is_ai(&p.target_country) || p.auto_resolve_on <= self.date
+                }
+            })
             .map(|p| (p.target_country.clone(), p.instance_id))
             .collect();
         for (t, id) in auto {
             let _ = self.attempt_daily(|r| r.resolve(&t, id, None));
         }
+        self.world
+            .revolutionary_ai(decision_tags, self.date, self.humans);
         ledger.sync(self.world);
         if !decision_tags.is_empty() && self.humans.is_some() && !catalog.decisions.is_empty() {
             self.ai_decisions(&catalog, &index, decision_tags, &mut ledger);
@@ -3400,6 +3568,7 @@ impl World {
         humans: Option<&[&str]>,
         sink: Option<&mut EventSink>,
     ) -> TradeLedger {
+        let _ = self.advance_revolution_day(date);
         Runner {
             world: self,
             date,
@@ -3553,6 +3722,21 @@ impl World {
             prepare(r.world);
             r.run(&mut ScopeContext::country(tag), effects, 0)
         })
+    }
+
+    pub(crate) fn fire_revolution_event(
+        &mut self,
+        tag: &str,
+        id: &str,
+        province: Option<u32>,
+        date: GameDate,
+        humans: Option<&[&str]>,
+        sink: Option<&mut EventSink>,
+    ) -> Result {
+        let catalog = self.script_catalog.clone();
+        let def = catalog.events.get(id).ok_or(ScriptError::UnknownEvent)?;
+        self.country_runner(date, humans, sink)
+            .attempt_daily(|r| r.fire(def, tag, province, None, Default::default(), false))
     }
 
     pub(crate) fn trigger_country_event(

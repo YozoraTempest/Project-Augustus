@@ -19,7 +19,10 @@ use crate::{
 };
 
 /// Save schema version used by every core save envelope.
-pub const SAVE_SCHEMA_VERSION: u32 = 20;
+pub const SAVE_SCHEMA_VERSION: u32 = 21;
+pub const GREAT_POWERS_SCHEMA_VERSION: u32 = 21;
+pub const REVOLUTION_SCHEMA_VERSION: u32 = 21;
+pub const REVOLUTIONARY_GUARD_SCHEMA_VERSION: u32 = 21;
 pub const COMPANY_INVESTMENTS_SCHEMA_VERSION: u32 = 20;
 pub const TRADING_POLICIES_SCHEMA_VERSION: u32 = 20;
 pub const TRADE_PROPAGATION_SCHEMA_VERSION: u32 = 20;
@@ -112,6 +115,8 @@ pub(crate) struct ParliamentRestore {
 }
 
 pub(crate) struct WorldRestore {
+    pub great_powers: crate::world::great_powers::GreatPowerHistory,
+    pub revolution: Option<crate::world::revolution::RevolutionHistory>,
     pub wars: WarState,
     pub exploration: BTreeMap<String, BTreeSet<u32>>,
     pub rebels: crate::RebelState,
@@ -137,6 +142,9 @@ pub(crate) struct WorldRestore {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SavedGame {
+    great_powers: crate::world::great_powers::GreatPowerHistory,
+    revolution: Option<crate::world::revolution::RevolutionHistory>,
+    revolutionary_guard: Option<crate::world::revolution::guard::GuardSave>,
     #[serde(skip)]
     rules_selection: RulesSelection,
     administration: Option<Administration>,
@@ -299,6 +307,9 @@ impl SavedGame {
             company_investments: world.capture_company_investments(),
             trading_policies: world.capture_trading_policies(),
             trade_propagation: world.capture_trade_propagation(),
+            great_powers: world.capture_great_powers(),
+            revolution: Some(world.capture_revolution()),
+            revolutionary_guard: Some(world.capture_guard()),
             espionage: world.capture_espionage(),
             defender_of_faith: world.capture_defender_of_faith(),
 
@@ -407,6 +418,8 @@ impl SavedGame {
                 company_investments: self.company_investments,
                 trading_policies: self.trading_policies,
                 trade_propagation: self.trade_propagation,
+                great_powers: self.great_powers,
+                revolution: self.revolution,
                 espionage: self.espionage,
                 defender_of_faith: self.defender_of_faith,
                 wars: self.wars,
@@ -474,6 +487,9 @@ impl SavedGame {
             }
         }
         world.restore_military(military, self.clock.date)?;
+        if let Some(guard) = self.revolutionary_guard {
+            world.restore_guard(guard, self.clock.date)?;
+        }
         if !(allow_observer && self.player_country.is_empty())
             && world.country(&self.player_country).is_none()
         {
@@ -640,6 +656,12 @@ impl SaveCodec {
                         17 => migrate_v17_to_v18(value),
                         18 => release::migrate(value),
                         19 => release::migrate_trade(value),
+                        20 => {
+                            value["schema_version"] = json!(REVOLUTION_SCHEMA_VERSION);
+                            value["game"]["great_powers"] =
+                                json!(crate::world::great_powers::GreatPowerHistory::default());
+                            value
+                        }
                         _ => unreachable!(),
                     };
                 }

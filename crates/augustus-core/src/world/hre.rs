@@ -425,6 +425,7 @@ impl World {
                     }
                 }
             }
+            self.refresh_great_powers(date);
             self.prune_offices();
         }
         if def.unifies_empire {

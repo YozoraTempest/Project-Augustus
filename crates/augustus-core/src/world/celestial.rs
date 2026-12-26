@@ -146,6 +146,13 @@ impl World {
         Some(after - before)
     }
 
+    pub(super) fn dismantle_revolution_celestial(&mut self, tag: &str) {
+        if self.celestial_emperor() == Some(tag) {
+            self.script_state.global_flags.insert(DISMANTLED.into());
+            self.prune_celestial();
+        }
+    }
+
     pub(super) fn prune_celestial(&mut self) {
         // 裁剪视野后的领土缺行不表示灭国。
         if self.shadow_target.is_some() {

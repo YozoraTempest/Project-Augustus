@@ -35,9 +35,24 @@ pub(super) struct DiplomatTravel {
 }
 
 impl World {
+    pub(super) fn annul_power_alliance(&mut self, actor: &str, target: &str) {
+        if self.great_powers_enabled() {
+            self.great_powers.alliance_version += 1;
+        }
+        self.diplomacy
+            .alliances
+            .remove(&alliance_key(actor, target));
+        self.sync_shared_sight(actor, target);
+        self.change_log.country(D::DIPLOMACY, actor);
+        self.change_log.country(D::DIPLOMACY, target);
+    }
+
     pub fn with_diplomacy(mut self, diplomacy: DiplomacyState) -> Self {
         self.diplomacy = diplomacy.into();
         self.prune_landless_tributaries();
+        if let Some(date) = self.modifier_date {
+            self.refresh_great_powers(date);
+        }
         self
     }
 
@@ -736,10 +751,7 @@ impl World {
                 D::MONARCH_PWR
             }
             A::BreakAlliance => {
-                self.diplomacy
-                    .alliances
-                    .remove(&alliance_key(actor, target));
-                self.sync_shared_sight(actor, target);
+                self.annul_power_alliance(actor, target);
                 emit(sink, date, || EventKind::AllianceBroken {
                     actor: actor.to_owned(),
                     target: target.to_owned(),
@@ -779,6 +791,7 @@ impl World {
                     self.diplomacy.subjects.remove(target);
                     None
                 };
+                self.refresh_great_powers(date);
                 self.sync_shared_sight(actor, target);
                 emit(sink, date, || EventKind::SubjectChanged {
                     overlord: actor.to_owned(),

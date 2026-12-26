@@ -107,9 +107,18 @@ impl World {
         &self.idea_rules
     }
 
+    pub fn effective_national_ideas(&self, tag: &str) -> Option<&NationalIdeaRules> {
+        self.idea_rules
+            .national
+            .get(if self.has_revolutionary_ideas(tag) {
+                "FRA_ideas_2"
+            } else {
+                tag
+            })
+    }
     pub fn national_idea_progress(&self, tag: &str) -> Option<(usize, bool)> {
         let country = self.country(tag)?;
-        let national = self.idea_rules.national.get(tag)?;
+        let national = self.effective_national_ideas(tag)?;
         Some(national.progress(country.idea_groups()))
     }
 
@@ -225,7 +234,7 @@ impl World {
             }
         };
         let groups = self.countries[tag].idea_groups();
-        if let Some(national) = self.idea_rules.national.get(tag) {
+        if let Some(national) = self.effective_national_ideas(tag) {
             add(&national.traditions, &|| {
                 ModifierSource::NationalTraditions {
                     id: national.id.clone(),

@@ -155,6 +155,17 @@ impl MaintenanceMap {
 }
 
 impl World {
+    /// Minimum center-to-center distance on the wrapped map. No route or movement modifiers.
+    pub(in crate::world) fn border_distance(&self, a: &str, b: &str) -> Option<u32> {
+        let map = self.state_maintenance.as_ref()?;
+        self.owned_land_provinces(a)
+            .flat_map(|x| {
+                self.owned_land_provinces(b)
+                    .map(move |y| map.distance(x, y))
+            })
+            .min()
+            .and_then(|d| u32::try_from(d).ok())
+    }
     /// Install opening geography independently of travel speed or colonial range.
     /// Returns the first active land province without a valid position.
     pub fn with_state_maintenance(

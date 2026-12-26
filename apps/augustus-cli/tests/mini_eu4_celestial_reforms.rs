@@ -427,6 +427,9 @@ fn emperor_benefits_survive_reload_with_busy_diplomats_and_end_on_extinction() {
         game: SavedGame::capture(&w, &sim, "FRA"),
     });
     for key in [
+        "great_powers",
+        "revolution",
+        "revolutionary_guard",
         "company_investments",
         "trading_policies",
         "trade_propagation",

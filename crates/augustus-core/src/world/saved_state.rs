@@ -31,15 +31,19 @@ impl World {
         };
         let mut instances = BTreeSet::new();
         let mut sequences = BTreeSet::new();
-        if s.country_flag_dates.iter().any(|(tag, dates)| {
-            dates.iter().any(|(flag, since)| {
-                *since > date
-                    || !s
-                        .country_flags
-                        .get(tag)
-                        .is_some_and(|flags| flags.contains(flag))
+        if s.global_flag_dates
+            .iter()
+            .any(|(key, d)| *d > date || !s.global_flags.contains(key))
+            || s.country_flag_dates.iter().any(|(tag, dates)| {
+                dates.iter().any(|(flag, since)| {
+                    *since > date
+                        || !s
+                            .country_flags
+                            .get(tag)
+                            .is_some_and(|flags| flags.contains(flag))
+                })
             })
-        }) {
+        {
             return Err(SaveError::InvalidScript);
         }
         if !s
@@ -690,6 +694,8 @@ impl World {
             company_investments,
             trading_policies,
             trade_propagation,
+            great_powers,
+            revolution,
             espionage,
             defender_of_faith,
             wars,
@@ -1011,8 +1017,16 @@ impl World {
         restored
             .restore_espionage(espionage, date)
             .map_err(|e| SaveError::InvalidDomain(format!("game.espionage: {e}")))?;
-        restored.validate_era_state(date)?;
         restored.restore_institutions(institutions, date)?;
+        restored.great_powers = self.great_powers.clone();
+        restored.restore_great_powers(date, great_powers)?;
+        restored.revolution = self.revolution.clone();
+        restored.military.guard_rules = self.military.guard_rules.clone();
+        if let Some(history) = revolution {
+            restored.validate_revolution_history(&history, date)?;
+            restored.restore_revolution(history);
+        }
+        restored.validate_era_state(date)?;
         restored.restore_policies(policies, date)?;
         for (tag, country) in restored.country_entries() {
             let state = country.parliament();

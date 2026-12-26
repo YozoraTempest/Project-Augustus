@@ -3719,6 +3719,11 @@ impl World {
 
     /// 在最终状态收敛一次专制上限并复核结构不变量。
     pub(crate) fn converge_government_absolutism(&mut self, tag: &str) {
+        if self.revolution_transition_active() {
+            return;
+        }
+        self.refresh_revolution_authority(tag);
+        self.reconcile_revolution_target(self.government_eval_date());
         if self.country(tag).is_some() {
             self.adjust_absolutism(tag, 0);
         }

@@ -220,6 +220,9 @@ pub enum Metric {
     /// 当前政府改革余额，单位千分点（1 点 = 1000）。
     GovernmentReformProgress,
     /// 有效政府等级（正整数）。
+    RevolutionSpread,
+    GreatPowerRank,
+    NumOfGreatPowers,
     GovernmentRank,
     /// 从第一层起连续有项的层数（正整数）。
     ReformLevel,
@@ -246,6 +249,7 @@ pub enum TriggerExpr {
     UsesMeritocracy,
     HasOwnerCulture,
     HasOwnerAcceptedCulture,
+    IsGreatPower,
     IsEmperor,
     IsElector,
     IsPartOfHre,
@@ -428,6 +432,12 @@ pub enum TriggerExpr {
     /// 省份有效自治减去非核心下限后至少达到阈值（毫点），仅省份作用域有效。
     LocalAutonomyAboveMin(i64),
     IsRevolutionary,
+    IsCenterOfRevolution,
+    HasRevolutionInProvince,
+    IsRevolutionTarget,
+    RevolutionTargetExists,
+    UsesRevolutionaryZeal,
+    HadGlobalFlag(String, u32),
     HasParliament,
     HasActiveDebate,
     CurrentDebate(String),
@@ -630,6 +640,13 @@ pub enum EffectStmt {
     UnlockDiplomaticAction(String),
     ClrCountryFlag(String),
     SetGlobalFlag(String),
+    SpawnCenterOfRevolution,
+    RemoveCenterOfRevolution,
+    SetRevolutionInProvince(bool),
+    SetRevolutionTarget(bool),
+    AddRevolutionaryZeal(i32),
+    KillRuler,
+    KillHeir,
     ClrGlobalFlag(String),
     SetProvinceFlag(String),
     ClrProvinceFlag(String),
@@ -997,6 +1014,13 @@ impl EffectStmt {
             SetCountryFlag(_) => push(out, "set_country_flag"),
             UnlockDiplomaticAction(_) => push(out, "unlock_diplomatic_action"),
             ClrCountryFlag(_) => push(out, "clr_country_flag"),
+            SpawnCenterOfRevolution => push(out, "spawn_center_of_revolution"),
+            RemoveCenterOfRevolution => push(out, "remove_center_of_revolution"),
+            SetRevolutionInProvince(_) => push(out, "set_revolution_in_province"),
+            SetRevolutionTarget(_) => push(out, "set_revolution_target"),
+            AddRevolutionaryZeal(_) => push(out, "add_revolutionary_zeal"),
+            KillRuler => push(out, "kill_ruler"),
+            KillHeir => push(out, "kill_heir"),
             SetGlobalFlag(_) => push(out, "set_global_flag"),
             ClrGlobalFlag(_) => push(out, "clr_global_flag"),
             SetProvinceFlag(_) => push(out, "set_province_flag"),
@@ -1688,6 +1712,10 @@ pub struct ScriptCatalog {
     pub tributary_rules: TributaryRules,
     #[serde(default)]
     pub four_year_events: Vec<(u64, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gain_great_power: Vec<EffectStmt>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lose_great_power: Vec<EffectStmt>,
     pub enabled_dlcs: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub known_dlcs: BTreeSet<String>,

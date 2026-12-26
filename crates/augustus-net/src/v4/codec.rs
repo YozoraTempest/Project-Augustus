@@ -30,6 +30,7 @@ pub const MAX_FRAME: usize = 64 << 20;
 struct DictionaryDomains {
     operation_ids: BTreeSet<u64>,
     extensions: ExtensionCatalog,
+    countries: BTreeSet<String>,
     nodes: BTreeSet<String>,
     provinces: BTreeSet<u32>,
     issues: BTreeSet<String>,
@@ -169,6 +170,7 @@ impl WireDictionary {
         let parliament = DictionaryDomains {
             operation_ids: BTreeSet::new(),
             extensions,
+            countries: w.country_tags().chain(&reserved).cloned().collect(),
             nodes: w.trade_graph().nodes().keys().cloned().collect(),
             provinces: w.provinces().keys().copied().collect(),
             issues: script.parliament_rules.issues.keys().cloned().collect(),
@@ -1589,7 +1591,8 @@ fields!(ProvinceSyncPatch,
     19 => autonomy_changed_until,
     20 => autonomy_action,
     21 => hre,
-    22 => trade_company_member
+    22 => trade_company_member,
+    23 => revolution
 );
 
 fields!(CountryPublicPatch,
@@ -1834,7 +1837,7 @@ const EXTENSIONS: u8 = 1 << 6;
 impl Record for AuthoritativeDelta {
     fn encode(&self, w: &mut Writer) -> Result<()> {
         let extensions = self.extensions().filter(|e| !extensions::is_empty(e));
-        if extensions.is_some() && matches!(self.target, SeatSyncTarget::Observer { .. }) {
+        if extensions.is_some_and(|e| !e.permits_target(&self.target)) {
             return Err(invalid());
         }
         match &self.target {
@@ -1931,9 +1934,7 @@ impl Record for AuthoritativeDelta {
         let date = GameDate::new(i16::from_le_bytes(r.array()?), r.byte()?, r.byte()?)
             .ok_or_else(invalid)?;
         let flags = r.byte()?;
-        if flags & !(7 | EARLY_LISTS | MONTHLY_POWER | CLEAR_POWER | EXTENSIONS) != 0
-            || (flags & EXTENSIONS != 0 && matches!(target, SeatSyncTarget::Observer { .. }))
-        {
+        if flags & !(7 | EARLY_LISTS | MONTHLY_POWER | CLEAR_POWER | EXTENSIONS) != 0 {
             return Err(invalid());
         }
         let mut visibility = vec![];
@@ -1996,7 +1997,11 @@ impl Record for AuthoritativeDelta {
             events: Vec::new(),
         };
         if flags & EXTENSIONS != 0 {
-            *delta.extensions_mut() = DeltaExtensions::decode(r)?;
+            let e = DeltaExtensions::decode(r)?;
+            if !e.permits_target(&delta.target) {
+                return Err(invalid());
+            }
+            *delta.extensions_mut() = e;
         }
         delta.events = (0..r.count()?)
             .map(|_| {
