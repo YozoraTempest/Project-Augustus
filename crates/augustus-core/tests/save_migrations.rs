@@ -192,6 +192,7 @@ fn v6_replays_empty_history_but_keeps_saved_origins_and_progress() {
             id: "writing".into(),
             historical_start_year: 1400,
             historical_start_province: Some(1),
+            trade_company_efficiency: None,
             bonus: vec![],
             history_trigger: TriggerExpr::And(vec![
                 TriggerExpr::CurrentAge("dawn".into()),
