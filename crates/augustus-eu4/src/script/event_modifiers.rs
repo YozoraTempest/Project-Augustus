@@ -78,6 +78,9 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "naval_forcelimit" => NavalForcelimitFlat,
         "global_trade_power" => GlobalTradePower,
         "trade_steering" => TradeSteering,
+        "trade_value_modifier" => TradeValueModifier,
+        "min_local_autonomy" => MinLocalAutonomy,
+        "trade_company_investment_cost" => TradeCompanyInvestmentCost,
         "trade_range" => TradeRange,
         "privateer_efficiency" => PrivateerEfficiency,
         "embargo_efficiency" => EmbargoEfficiency,
@@ -206,6 +209,7 @@ pub(crate) fn parse_modifier_value(key: &str, raw: &str) -> Option<(ModifierKey,
     }
     let value = match kind {
         GoverningCapacity
+        | MinLocalAutonomy
         | LocalGoverningCostIncrease
         | Colonists
         | ImperialAuthorityValue

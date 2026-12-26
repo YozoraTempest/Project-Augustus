@@ -828,3 +828,505 @@ fn foreign_company_requires_whole_region_and_live_standard_sight() {
         assert_eq!(shadow.is_in_trade_company(2), level == 2);
     }
 }
+
+const SPECIALS: [&str; 5] = ["mess", "dock", "appraiser", "town", "mansion"];
+
+fn investment_world() -> World {
+    use ModifierKey::*;
+    use augustus_engine::modifier::ModifierValue::{Flat, Permille};
+    let mut world = islands(&[], rules());
+    let mut rules = world.trade_company_rules().clone();
+    rules.investment_cost_per_inflation = 10;
+    for id in [4, 5] {
+        world.script_geography.get_mut(&id).unwrap().area = Some("reef".into());
+    }
+    rules.regions.remove("e");
+    rules.regions.get_mut("w").unwrap().extend([4, 5]);
+    rules.investment_areas = [("isles".into(), vec![3, 2]), ("reef".into(), vec![5, 4])].into();
+    for (low, high) in [
+        ("post", "fort"),
+        ("store", "depot"),
+        ("broker", "exchange"),
+        ("camp", "district"),
+        ("staff", "military"),
+    ] {
+        for (id, n) in [(low, 1), (high, 2)] {
+            let mut rule = InvestmentRule {
+                cost: Money::from(200 * n),
+                upgrades_to: (n == 1).then(|| high.into()),
+                area_worth: Money::ONE,
+                ..Default::default()
+            };
+            match low {
+                "post" => {
+                    rule.member = [
+                        (Defensiveness, Permille(150 * n)),
+                        (SupplyLimitModifier, Permille(250 * n)),
+                    ]
+                    .into()
+                }
+                "store" => {
+                    rule.member
+                        .insert(ProvinceTradePowerValue, Flat(Money::from(2 * n)));
+                    rule.area
+                        .insert(LocalProductionEfficiency, Permille(250 * n));
+                }
+                "broker" => {
+                    rule.member
+                        .insert(LocalProductionEfficiency, Permille(250 * n));
+                    rule.area
+                        .insert(GoodsProducedFlat, Flat(Money::new(15 * n, 2)));
+                    rule.area_worth = Money::TWO;
+                }
+                "camp" => {
+                    rule.member.insert(LocalTaxModifier, Permille(250 * n));
+                    rule.area.insert(LocalDevelopmentCost, Permille(-75 * n));
+                }
+                _ => {
+                    rule.member = [
+                        (LocalManpowerModifier, Permille(500 * n)),
+                        (LocalSailorsModifier, Permille(500 * n)),
+                    ]
+                    .into()
+                }
+            }
+            rules.investments.insert(id.into(), rule);
+        }
+    }
+    for id in SPECIALS {
+        let mut rule = InvestmentRule {
+            cost: Money::from(1000),
+            exclusions: SPECIALS.map(|id| (id.into(), 1)).into(),
+            global_worth: Money::TWO,
+            ..Default::default()
+        };
+        match id {
+            "mess" => rule.owner = [(LandForcelimitFlat, Flat(Money::from(5)))].into(),
+            "dock" => rule.owner = [(NavalForcelimitFlat, Flat(Money::from(5)))].into(),
+            "appraiser" => {
+                rule.steering_permille = 500;
+                rule.region_worth = Money::ONE;
+            }
+            "town" => {
+                rule.region.insert(TradeValueModifier, Permille(100));
+                rule.owner.insert(ArmyTradition, Flat(Money::new(25, 3)));
+            }
+            _ => {
+                rule.region.insert(MinLocalAutonomy, Flat(Money::from(-5)));
+                rule.owner = [
+                    (GlobalManpower, Flat(Money::TWO)),
+                    (GlobalSailors, Flat(Money::from(400))),
+                ]
+                .into();
+            }
+        }
+        rules.investments.insert(id.into(), rule);
+    }
+    world.military_rules.supply_base = 4;
+    world.military_rules.manpower.per_development = 100;
+    world
+        .provinces
+        .get_mut(&3)
+        .unwrap()
+        .set_core_grade("BBB", Some(crate::politics::CoreGrade::Territorial));
+    world.institution_rules.development_cost = 50;
+    let mut world = world
+        .with_trade_company_rules(rules)
+        .with_naval_rules(NavalRules {
+            ports: [(2, 9)].into(),
+            sailors_per_development: 10,
+            recovery_months: 10,
+            ..Default::default()
+        });
+    for tag in ["AAA", "BBB"] {
+        world
+            .countries
+            .get_mut(tag)
+            .unwrap()
+            .finances
+            .refund(Money::from(6000));
+    }
+    join(&mut world, "AAA", 2);
+    join(&mut world, "AAA", 4);
+    world
+}
+
+fn buy(w: &mut World, id: &str) {
+    let q = w.quote_company_investment("AAA", "isles", id).unwrap();
+    assert_eq!(q.first_province, 3);
+    w.buy_company_investment("AAA", &q, day()).unwrap();
+}
+
+#[test]
+fn investment_chains_replace_modifiers_and_change_real_attrition() {
+    use ModifierKey::*;
+    let mut w = investment_world();
+    // Isolate the flat area bonus while the warehouse changes the regional share.
+    w.company_directory.rules.bonus_permille = 0;
+    let limit = w.province_supply_limit(2).unwrap();
+    w.military.armies.insert(
+        1,
+        Army {
+            id: 1,
+            country: "AAA".into(),
+            province: 2,
+            regiments: vec![Regiment::fresh(UnitKind::Infantry, 1000); limit as usize + 1],
+            movement: None,
+            battle_id: None,
+            retreating: false,
+            retreat_shattered: Some(false),
+            exiled: false,
+            retreat_previous: None,
+            retreat_return: None,
+            general: None,
+        },
+    );
+    let mut bare = w.clone();
+    let expected = bare.supply_forecast(1, day()).unwrap().loss;
+    assert!(expected > 0);
+    let rate = |w: &World, id, k| w.province_modifier_breakdown(id, k).unwrap().permille_total;
+    let before = w.sailors("AAA");
+    let dev = w
+        .quote_develop_province("BBB", 3, DevelopmentKind::Tax)
+        .unwrap();
+    let power = w.province_trade_power(3);
+    let mut restored = w.clone();
+    let mut previous_dev = dev;
+    for (n, ids) in [
+        (1, ["post", "store", "broker", "camp", "staff"]),
+        (2, ["fort", "depot", "exchange", "district", "military"]),
+    ] {
+        for id in ids {
+            buy(&mut w, id);
+        }
+        assert_eq!(w.capture_company_investments().len(), 5);
+        assert_eq!(rate(&w, 2, Defensiveness), 150 * n);
+        assert_eq!(w.province_supply_limit(2), Some(limit + n as u32));
+        assert_eq!(w.province_supply_limit(3), Some(limit));
+        assert_eq!(w.province_trade_power(2).unwrap().flat, Money::from(2 * n));
+        assert_eq!(w.province_trade_power(3), power);
+        assert_eq!(
+            w.goods_output(3).unwrap().quantity,
+            Money::TEN + Money::new(15 * n, 2)
+        );
+        assert_eq!(w.goods_output(4).unwrap().quantity, Money::TEN);
+        assert_eq!(rate(&w, 2, LocalProductionEfficiency), 500 * n);
+        assert_eq!(rate(&w, 3, LocalProductionEfficiency), 250 * n);
+        assert_eq!(
+            w.province_annual_tax(2),
+            Some(Money::TWO + Money::new(5 * n, 1))
+        );
+        assert_eq!(w.province_annual_tax(3), Some(Money::TWO));
+        let cost = w
+            .quote_develop_province("BBB", 3, DevelopmentKind::Tax)
+            .unwrap();
+        assert!(cost < previous_dev);
+        previous_dev = cost;
+        assert_eq!(w.province_manpower(2), Some(40 + n as u64 * 20));
+        assert_eq!(w.sailors("AAA"), (before.0, before.1 + n as u32 * 22));
+    }
+    restored
+        .restore_companies_with_investments(
+            w.capture_trade_companies(),
+            w.capture_company_investments(),
+            day(),
+        )
+        .unwrap();
+    assert_eq!(restored.province_trade_power(2), w.province_trade_power(2));
+    assert_eq!(w.supply_forecast(1, day()).unwrap().loss, 0);
+    w.settle_attrition(day());
+    bare.settle_attrition(day());
+    assert_eq!(
+        w.armies()[&1].strength() - bare.armies()[&1].strength(),
+        u64::from(expected)
+    );
+    assert_eq!(
+        w.quote_company_investment("AAA", "isles", "post"),
+        Err(CompanyError::Unchanged)
+    );
+    w.transfer_debug_province(2, "BBB", false, day(), None);
+    assert!(w.capture_company_investments().is_empty());
+    assert_eq!(w.goods_output(3).unwrap().quantity, Money::TEN);
+    assert_eq!(w.province_supply_limit(2), Some(limit));
+}
+
+#[test]
+fn investment_region_limits_script_and_restore_share_identity() {
+    use crate::script::{Evaluator, ScopeContext, ScopeTarget};
+    let mut w = investment_world();
+    join(&mut w, "BBB", 3);
+    buy(&mut w, "post");
+    for id in SPECIALS {
+        let mut next = w.clone();
+        assert_eq!(
+            next.quote_company_investments("AAA", &[("isles", id), ("reef", id)], day()),
+            Err(CompanyError::RegionLimit)
+        );
+        let land = w.country_land_force_limit("AAA").unwrap();
+        let navy = w.country_naval_force_limit("AAA").unwrap();
+        buy(&mut next, id);
+        assert_eq!(
+            next.country_land_force_limit("AAA"),
+            Some(land + if id == "mess" { 5 } else { 0 })
+        );
+        assert_eq!(
+            next.country_naval_force_limit("AAA"),
+            Some(navy + if id == "dock" { 5 } else { 0 })
+        );
+        for other in SPECIALS {
+            assert_eq!(
+                next.quote_company_investment("AAA", "reef", other),
+                Err(CompanyError::RegionLimit)
+            );
+        }
+        assert!(next.quote_company_investment("BBB", "isles", id).is_ok());
+        let eval = Evaluator::new(&next, day(), None);
+        let area = TriggerExpr::HasTradeCompanyInvestmentInArea(ScopeRef::Root, id.into());
+        let region = TriggerExpr::NumInvestmentsInTradeCompanyRegion(id.into(), 1);
+        let scope = |tag, id| {
+            ScopeContext::country(tag)
+                .enter(ScopeTarget::Province(id))
+                .unwrap()
+        };
+        assert!(eval.eval_bool(&scope("AAA", 3), &area));
+        assert!(!eval.eval_bool(&scope("AAA", 4), &area));
+        assert!(eval.eval_bool(&scope("AAA", 4), &region));
+        assert!(!eval.eval_bool(&scope("AAA", 6), &region));
+        assert!(!eval.eval_bool(&scope("BBB", 3), &area));
+        assert_eq!(
+            next.quote_company_investment("AAA", "isles", id),
+            Err(CompanyError::Unchanged)
+        );
+        let saved = next.capture_company_investments();
+        let mut restored = w.clone();
+        restored.restore_company_investments(saved.clone()).unwrap();
+        assert_eq!(restored.capture_company_investments(), saved);
+        let mut bad = saved.clone();
+        bad.push(saved[0].clone());
+        assert!(restored.restore_company_investments(bad).is_err());
+        assert_eq!(restored.capture_company_investments(), saved);
+    }
+}
+
+#[test]
+fn investment_value_changes_trade_and_production_without_changing_quantity_or_power() {
+    let mut w = investment_world();
+    let before = w.trade_projection();
+    let original = w.clone();
+    let power = w.province_trade_power(3);
+    let budget = w.forecast_country_monthly_budget("AAA", day()).unwrap();
+    let q = w
+        .quote_company_investments("AAA", &[("isles", "town")], day())
+        .unwrap();
+    let mut ledger = TradeLedger::default();
+    assert_eq!(ledger.income(&w, "AAA"), q.trade_before);
+    w.commit_investments("AAA", &q, day(), &mut ledger).unwrap();
+    assert_eq!(w.province_trade_power(3), power);
+    for id in [2, 3, 4, 5] {
+        let output = w.goods_output(id).unwrap();
+        let prior = original.goods_output(id).unwrap();
+        assert_eq!(
+            (output.quantity, output.base_value),
+            (prior.quantity, prior.base_value)
+        );
+        let value = prior.node_value * Money::new(11, 1);
+        assert_eq!((output.node_value, output.production_base), (value, value));
+    }
+    assert_eq!(w.goods_output(6).unwrap().node_value, Money::TEN);
+    assert_eq!(
+        w.province_annual_production(3),
+        original
+            .province_annual_production(3)
+            .map(|v| v * Money::new(11, 1))
+    );
+    let after = w.trade_projection();
+    for node in ["west", "east"] {
+        assert!(after.nodes[node].local > before.nodes[node].local);
+    }
+    assert_eq!(ledger.income(&w, "AAA"), q.trade_after);
+    assert_eq!(
+        w.forecast_country_monthly_budget("AAA", day())
+            .unwrap()
+            .balance()
+            - budget.balance(),
+        q.monthly_balance_delta
+    );
+    w.settle_traditions(day());
+    assert_eq!(
+        w.traditions("AAA")
+            .unwrap()
+            .army
+            .last_month
+            .unwrap()
+            .annual_income_micro,
+        25000
+    );
+    assert_eq!(w.traditions("BBB").unwrap().army.balance_micro, 0);
+    w.transfer_debug_province(2, "BBB", false, day(), None);
+    let reverted = w.goods_output(5).unwrap();
+    assert_eq!(reverted.node_value, reverted.base_value);
+}
+
+#[test]
+fn investment_steering_stays_on_intersecting_nodes_and_investor() {
+    let mut w = investment_world();
+    let mut nodes = w.trade_graph().nodes().clone();
+    nodes
+        .get_mut("west")
+        .unwrap()
+        .outgoing
+        .insert("z_port".into());
+    nodes.get_mut("z_port").unwrap().outgoing.clear();
+    w = w.with_trade_graph(TradeGraph::new(nodes).unwrap());
+    for (country, target) in [("AAA", "home"), ("BBB", "z_port")] {
+        w.execute(
+            Command::SetMerchant {
+                country: country.into(),
+                node: "west".into(),
+                assignment: Some(MerchantAssignment::Steer {
+                    target: target.into(),
+                }),
+            },
+            day(),
+        )
+        .unwrap();
+    }
+    let before = w.trade_projection();
+    let quote = w
+        .quote_company_investments("AAA", &[("isles", "appraiser")], day())
+        .unwrap();
+    w.buy_company_investments("AAA", &quote, day()).unwrap();
+    let after = w.trade_projection();
+    assert!(after.nodes["west"].outgoing["home"] > before.nodes["west"].outgoing["home"]);
+    assert_eq!(after.income["AAA"], quote.trade_after);
+    assert!(quote.trade_after > quote.trade_before);
+    for node in ["west", "east"] {
+        assert_eq!(w.steering_for("AAA", node), 1500);
+    }
+    assert_eq!(w.steering_for("AAA", "home"), 1000);
+    assert_eq!(w.steering_for("BBB", "west"), 1000);
+    assert_eq!(
+        w.country_modifier_breakdown("AAA", ModifierKey::TradeSteering)
+            .unwrap()
+            .permille_total,
+        0
+    );
+    w.transfer_debug_province(2, "BBB", false, day(), None);
+    assert_eq!(w.steering_for("AAA", "east"), 1000);
+}
+
+#[test]
+fn investment_capacity_preserves_full_ports_and_landlocked_inventory() {
+    let mut w = investment_world();
+    let old = w.sailors("AAA");
+    assert_eq!(old, (44, 44));
+    let manpower = w.manpower_capacity("AAA");
+    w.provinces.get_mut(&5).unwrap().local_autonomy_milli = 82700;
+    buy(&mut w, "mansion");
+    assert_eq!(w.province_effective_autonomy_milli(3), Some(75000));
+    assert_eq!(w.province(3).unwrap().local_autonomy_milli, 0);
+    assert_eq!(w.province_effective_autonomy_milli(5), Some(82700));
+    assert_eq!(w.province_effective_autonomy_milli(6), Some(80000));
+    assert_eq!(w.sailors("AAA"), (44, 455));
+    assert_eq!(w.manpower_capacity("AAA"), manpower + 2000 + 20);
+    w.recover_sailors();
+    assert!(w.sailors("AAA").0 > old.0);
+    let q = w
+        .quote_trade_company_province("AAA", 2, false, day())
+        .unwrap();
+    w.execute(
+        Command::RemoveTradeCompanyProvince {
+            country: "AAA".into(),
+            expected: q,
+        },
+        day(),
+    )
+    .unwrap();
+    assert_eq!(w.sailors("AAA"), old);
+    assert_eq!(w.province_effective_autonomy_milli(3), Some(80000));
+    assert_eq!(w.manpower_capacity("AAA"), manpower);
+    join(&mut w, "BBB", 3);
+    let q = w
+        .quote_company_investment("BBB", "isles", "mansion")
+        .unwrap();
+    w.buy_company_investment("BBB", &q, day()).unwrap();
+    assert_eq!(w.sailors("BBB"), (0, 400));
+    w.recover_sailors();
+    assert_eq!(w.sailors("BBB"), (40, 400));
+}
+
+#[test]
+fn investment_batch_prices_once_and_ai_respects_seats_and_reserves() {
+    let w = investment_world();
+    let orders = [("isles", "broker"), ("isles", "exchange")];
+    assert_eq!(
+        w.quote_company_investment("AAA", "isles", "exchange"),
+        Err(CompanyError::UpgradeRequired)
+    );
+    assert_eq!(
+        w.quote_company_investments("AAA", &orders, day())
+            .unwrap()
+            .total,
+        Money::from(600)
+    );
+    let mut economy = w.economy_rules().clone();
+    economy.base_modifiers.insert(
+        ModifierKey::TradeCompanyInvestmentCost,
+        ModifierValue::Permille(100),
+    );
+    let costly = w.clone().with_economy_rules(economy.clone());
+    assert_eq!(
+        costly
+            .quote_company_investment("AAA", "isles", "post")
+            .unwrap()
+            .price,
+        Money::from(220)
+    );
+    economy.advisor_cost_per_inflation = 777;
+    economy.base_modifiers.insert(
+        ModifierKey::TradeCompanyInvestmentCost,
+        ModifierValue::Permille(-100),
+    );
+    let mut w = w.with_economy_rules(economy);
+    let finances = &mut w.countries.get_mut("AAA").unwrap().finances;
+    finances.inflation = Money::from(5);
+    finances.spend(Money::new(5430001, 3));
+    assert_eq!(
+        w.quote_company_investments("AAA", &orders, day()),
+        Err(CompanyError::InsufficientFunds)
+    );
+    assert!(w.capture_company_investments().is_empty());
+    assert!(
+        w.best_company_investment("AAA", &["AAA"], Money::ZERO, day())
+            .is_none()
+    );
+    assert!(
+        w.best_company_investment("AAA", &[], Money::from(380), day())
+            .is_none()
+    );
+    let ai = w
+        .best_company_investment("AAA", &[], Money::ZERO, day())
+        .unwrap();
+    assert_eq!(ai.purchases[0].row.investment, "broker");
+    assert_eq!(ai.total, Money::from(190));
+    w.countries
+        .get_mut("AAA")
+        .unwrap()
+        .finances
+        .refund(Money::new(1, 3));
+    let q = w.quote_company_investments("AAA", &orders, day()).unwrap();
+    assert_eq!(q.total, Money::from(570));
+    let mut stale = q.clone();
+    stale.purchases[1].price = Money::ZERO;
+    assert_eq!(
+        w.buy_company_investments("AAA", &stale, day()),
+        Err(CompanyError::Stale)
+    );
+    assert_eq!(w.country("AAA").unwrap().finances.treasury(), q.total);
+    assert!(w.capture_company_investments().is_empty());
+    assert_eq!(q.purchases[1].replaces.as_deref(), Some("broker"));
+    w.buy_company_investments("AAA", &q, day()).unwrap();
+    assert_eq!(w.country("AAA").unwrap().finances.treasury(), Money::ZERO);
+    assert_eq!(w.capture_company_investments().len(), 1);
+    assert_eq!(w.goods_output(2).unwrap().quantity, Money::new(103, 1));
+}

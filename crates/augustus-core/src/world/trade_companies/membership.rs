@@ -7,7 +7,7 @@ use crate::{
 };
 
 impl Companies {
-    fn replace(&mut self, id: u32, row: Option<CompanyProvince>) {
+    pub(super) fn replace(&mut self, id: u32, row: Option<CompanyProvince>) {
         if let Some(old) = self.rows.remove(&id) {
             if old.member {
                 let owners = self.members.get_mut(&old.region).unwrap();
@@ -100,6 +100,16 @@ impl World {
         state: TradeCompanyState,
         date: GameDate,
     ) -> Result<(), E> {
+        self.restore_companies_with_investments(state, Vec::new(), date)
+    }
+
+    /// Control validation must see power from restored warehouses and depots.
+    pub fn restore_companies_with_investments(
+        &mut self,
+        state: TradeCompanyState,
+        investments: Vec<crate::CompanyInvestment>,
+        date: GameDate,
+    ) -> Result<(), E> {
         if !self.trade_company_rules().enabled
             && (!state.provinces.is_empty() || !state.controls.is_empty())
         {
@@ -129,6 +139,9 @@ impl World {
         }
         let mut next = self.clone();
         next.companies = restored.into();
+        if !investments.is_empty() {
+            next.restore_company_investments(investments)?;
+        }
         if !next.valid_company_controls(date) {
             return Err(E::InvalidState);
         }
@@ -249,7 +262,7 @@ impl World {
                 .is_some_and(|m| m.contains_key(tag))
         };
         let before = exists(&self.companies);
-        self.companies.replace(id, next);
+        self.update_investment_membership(id, tag, region, next);
         let boundary = before != exists(&self.companies);
         self.companies.revision += 1;
         self.provinces.get_mut(&id).unwrap().administration_revision += 1;

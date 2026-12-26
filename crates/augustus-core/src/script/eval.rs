@@ -995,6 +995,13 @@ impl<'a> Evaluator<'a> {
                 .country_modifiers
                 .get(tag?)
                 .is_some_and(|v| v.iter().any(|m| m.id == *x)),
+            HasTradeCompanyInvestmentInArea(investor, investment) => {
+                w.has_trade_company_investment_in_area(other(investor)?, id?, investment)
+            }
+            NumInvestmentsInTradeCompanyRegion(investment, value) => {
+                w.num_investments_in_trade_company_region(other(&ScopeRef::Root)?, id?, investment)
+                    >= *value as usize
+            }
             HasProvinceModifier(x) if x == "in_trade_company" => w.is_in_trade_company(id?),
             HasProvinceModifier(x) => s
                 .province_modifiers

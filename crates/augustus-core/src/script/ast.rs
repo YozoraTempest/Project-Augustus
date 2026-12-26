@@ -363,6 +363,8 @@ pub enum TriggerExpr {
     HasGlobalFlag(String),
     HasCountryModifier(String),
     HasProvinceModifier(String),
+    HasTradeCompanyInvestmentInArea(ScopeRef, String),
+    NumInvestmentsInTradeCompanyRegion(String, u32),
     IsSubject,
     IsSubjectOfType(String),
     IsColonialNation,

@@ -695,8 +695,8 @@ impl World {
                     Some(regions),
                 )
             };
-            if LOCAL && let Some((_, value)) = self.goods_with_modifiers(province, &mut modifiers) {
-                local += value.max(Money::ZERO);
+            if LOCAL && let Some(output) = self.goods_with_modifiers(province, &mut modifiers) {
+                local += output.node_value.max(Money::ZERO);
             }
             if let Some(owner) = province.owner.as_deref() {
                 let weight = self
@@ -799,6 +799,13 @@ impl World {
         merchants
     }
 
+    pub fn steering_for(&self, tag: &str, node: &str) -> i64 {
+        (1000
+            + self.country_rate(tag, ModifierKey::TradeSteering)
+            + self.investment_steering(tag, node))
+        .max(0)
+    }
+
     fn trade_weights<'a>(
         &'a self,
         id: &str,
@@ -872,7 +879,6 @@ impl World {
             |id| subset.as_ref().is_none_or(|ids| ids.contains(id)),
             |tag| self.trade_merchant_bonus(tag),
         );
-        let mut steering = BTreeMap::new();
         let efficiency = income_for.map(|tag| {
             self.country_modifier_breakdown(tag, ModifierKey::TradeEfficiency)
                 .unwrap()
@@ -898,11 +904,7 @@ impl World {
                     id,
                     powers,
                     |tag| self.countries[tag].merchants.get(id),
-                    |tag| {
-                        *steering
-                            .entry(tag)
-                            .or_insert_with(|| self.country_factor(tag, ModifierKey::TradeSteering))
-                    },
+                    |tag| self.steering_for(tag, id),
                 )
                 .distribute(available);
             for (tag, amount) in shares {
