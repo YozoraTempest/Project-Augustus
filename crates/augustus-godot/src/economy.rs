@@ -51,11 +51,34 @@ pub(crate) fn country_economy_with_budget(
         ("army_reinforcement", budget.army_reinforcement),
         ("naval_maintenance", budget.naval_maintenance),
         ("fort_maintenance", budget.fort_maintenance),
+        ("state_maintenance", budget.state_maintenance),
         ("advisor_salaries", budget.advisor_salaries),
         ("loan_interest", budget.loan_interest),
         ("total_expense", budget.total_expense()),
     ] {
         money(&mut info, key, Some(amount));
+    }
+    crate::info::last_state_maintenance(&mut info, finances.last_settlement());
+    info.set(
+        "maintenance_month",
+        format!("{}.{}", date.year(), date.month()).as_str(),
+    );
+    if let Some(bill) = world.state_maintenance_breakdown(tag) {
+        let mut breakdown = VarDictionary::new();
+        for (key, amount) in [
+            ("BASE", bill.base),
+            ("AGGRESSIVE_EXPANSION_DISTANCE_MODIFIER", bill.distance),
+            ("CONTINENT", bill.continent),
+            ("CULTURE", bill.culture),
+            ("in_capital_state", bill.capital_state),
+            ("STATE_MAINTENANCE_MODIFIER", bill.modifiers),
+            ("inflation", bill.inflation),
+        ] {
+            if !amount.is_zero() {
+                breakdown.set(key, format!("{:+}", amount.normalize()).as_str());
+            }
+        }
+        info.set("state_maintenance_parts", &breakdown);
     }
     for (key, percentage) in income_percentages(world, tag) {
         info.set(key, percentage.as_str());

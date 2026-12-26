@@ -1037,6 +1037,24 @@ fn country_armies(world: &OpeningWorld, tag: &str, player: Option<&str>) -> Arra
     armies
 }
 
+pub(crate) fn last_state_maintenance(
+    info: &mut VarDictionary,
+    settlement: Option<&augustus_core::MonthlySettlement>,
+) {
+    text(
+        info,
+        "last_settlement_month",
+        settlement
+            .map(|record| format!("{}.{}", record.month.year(), record.month.month()))
+            .as_deref(),
+    );
+    money(
+        info,
+        "last_state_maintenance",
+        settlement.map(|s| s.state_maintenance),
+    );
+}
+
 pub(crate) fn country_finances(world: &OpeningWorld, tag: &str, date: GameDate) -> VarDictionary {
     let mut info = crate::economy::country_economy_info(world.state(), tag, date);
     let Some(country) = world.state().country(tag) else {
@@ -1047,13 +1065,6 @@ pub(crate) fn country_finances(world: &OpeningWorld, tag: &str, date: GameDate) 
         true,
     );
     let settlement = country.finances.last_settlement();
-    text(
-        &mut info,
-        "last_settlement_month",
-        settlement
-            .map(|record| format!("{}.{}", record.month.year(), record.month.month()))
-            .as_deref(),
-    );
     text(
         &mut info,
         "last_settlement_date",

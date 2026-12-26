@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+#[path = "administration/maintenance.rs"]
+pub(crate) mod maintenance;
 use crate::politics::{CoreGrade, CoreTransition};
 use crate::{DirtyDomains as D, GameDate, Money, PoliticsError, ProvinceKind, World};
 use serde::{Deserialize, Serialize};

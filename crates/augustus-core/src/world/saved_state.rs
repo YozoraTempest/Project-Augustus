@@ -849,6 +849,7 @@ impl World {
         restored.culture_groups = self.culture_groups.clone();
         restored.trade_graph = self.trade_graph.clone();
         restored.economy_rules = self.economy_rules.clone();
+        restored.state_maintenance = self.state_maintenance.clone();
         restored.technology_rules = self.technology_rules.clone();
         restored.buildings = self.buildings.clone();
         restored.idea_rules = self.idea_rules.clone();

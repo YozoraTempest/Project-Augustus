@@ -530,6 +530,7 @@ fn economy(r: &mut LedgerRow, s: &World, p: &ProvinceRollup, f: &Forces, trade: 
             f.navy * (Money::ONE + excess)
         };
         let cost = p.fort
+            + s.monthly_state_maintenance(tag).unwrap_or_default()
             + s.colony_maintenance(tag)
             + ((f.army + extra) * ratio + naval_upkeep + interest) / Money::from(12);
         (

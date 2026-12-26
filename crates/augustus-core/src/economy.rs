@@ -21,6 +21,8 @@ pub struct MonthlySettlement {
     pub advisor_salaries: Money,
     #[serde(default)]
     pub fort_maintenance: Money,
+    #[serde(default, skip_serializing_if = "Money::is_zero")]
+    pub state_maintenance: Money,
     #[serde(default)]
     pub naval_maintenance: Money,
     #[serde(default)]
@@ -49,6 +51,7 @@ impl MonthlySettlement {
             - self.colony_maintenance
             - self.advisor_salaries
             - self.fort_maintenance
+            - self.state_maintenance
             - self.loan_interest
     }
 
@@ -68,6 +71,8 @@ pub struct MonthlyBudget {
     #[serde(default)]
     pub advisor_salaries: Money,
     pub fort_maintenance: Money,
+    #[serde(default, skip_serializing_if = "Money::is_zero")]
+    pub state_maintenance: Money,
     pub loan_interest: Money,
     /// 基础军费与超额维护的月度合计，与结算使用的年费一致。
     pub army_maintenance: Money,
@@ -91,6 +96,7 @@ impl MonthlyBudget {
             + self.colony_maintenance
             + self.advisor_salaries
             + self.fort_maintenance
+            + self.state_maintenance
             + self.loan_interest
     }
 
@@ -106,6 +112,8 @@ pub(crate) struct AnnualBudget {
     pub tax: Money,
     pub production: Money,
     pub monthly_trade: Money,
+    pub state_maintenance: Money,
+    pub state_maintenance_remainder: Money,
     pub base_maintenance: Money,
     pub excess_maintenance: Money,
     pub colony_maintenance: Money,
@@ -124,6 +132,10 @@ impl AnnualBudget {
             colony_maintenance: self.colony_maintenance / months,
             advisor_salaries: self.advisor_salaries / months,
             fort_maintenance: self.fort_maintenance / months,
+            state_maintenance: monthly_amount(
+                self.state_maintenance,
+                self.state_maintenance_remainder,
+            ),
             loan_interest: self.loan_interest / months,
             army_maintenance: (self.base_maintenance + self.excess_maintenance) / months,
             base_army_maintenance: self.base_maintenance / months,
@@ -161,6 +173,8 @@ pub struct CountryFinances {
     production_remainder: Money,
     #[serde(default)]
     fort_remainder: Money,
+    #[serde(default, skip_serializing_if = "Money::is_zero")]
+    state_maintenance_remainder: Money,
     #[serde(default)]
     interest_remainder: Money,
     #[serde(default = "full_maintenance")]
@@ -185,6 +199,7 @@ impl Default for CountryFinances {
             excess_remainder: Money::ZERO,
             production_remainder: Money::ZERO,
             fort_remainder: Money::ZERO,
+            state_maintenance_remainder: Money::ZERO,
             interest_remainder: Money::ZERO,
             army_maintenance_permille: full_maintenance(),
             loans: Vec::new(),
@@ -195,6 +210,29 @@ impl Default for CountryFinances {
 }
 
 impl CountryFinances {
+    /// 年化余数与上次实际入账的月费。无历史月结与实付为零分别表示。
+    pub fn capture_state_maintenance(&self) -> (Money, Option<Money>) {
+        (
+            self.state_maintenance_remainder,
+            self.last_settlement().map(|s| s.state_maintenance),
+        )
+    }
+
+    pub fn restore_state_maintenance(&mut self, remainder: Money, paid: Option<Money>) {
+        self.state_maintenance_remainder = remainder;
+        if let Some(last) = self.last_settlement.as_mut() {
+            last.state_maintenance = paid.unwrap_or_default();
+        }
+    }
+
+    pub fn state_maintenance_remainder(&self) -> Money {
+        self.state_maintenance_remainder
+    }
+
+    pub(crate) fn preview_state_maintenance(&self, annual: Money) -> Money {
+        monthly_amount(annual, self.state_maintenance_remainder)
+    }
+
     pub fn army_maintenance_permille(&self) -> u32 {
         self.army_maintenance_permille
     }
@@ -265,6 +303,7 @@ impl CountryFinances {
             colony_maintenance: annual.colony_maintenance / Money::from(12),
             advisor_salaries: annual.advisor_salaries / Money::from(12),
             fort_maintenance: monthly_amount(annual.fort_maintenance, self.fort_remainder),
+            state_maintenance: self.preview_state_maintenance(annual.state_maintenance),
             loan_interest: monthly_amount(annual.loan_interest, self.interest_remainder),
             army_maintenance: base_army_maintenance + excess_army_maintenance,
             base_army_maintenance,
@@ -280,6 +319,8 @@ impl CountryFinances {
         let months = Money::from(12);
         self.tax_remainder += annual.tax - budget.tax * months;
         self.production_remainder += annual.production - budget.production * months;
+        self.state_maintenance_remainder +=
+            annual.state_maintenance - budget.state_maintenance * months;
         self.fort_remainder += annual.fort_maintenance - budget.fort_maintenance * months;
         self.interest_remainder += annual.loan_interest - budget.loan_interest * months;
         self.maintenance_remainder +=
@@ -297,6 +338,7 @@ impl CountryFinances {
             colony_maintenance: budget.colony_maintenance,
             advisor_salaries: budget.advisor_salaries,
             fort_maintenance: budget.fort_maintenance,
+            state_maintenance: budget.state_maintenance,
             loan_interest: budget.loan_interest,
             army_maintenance: budget.army_maintenance,
             excess_maintenance: budget.excess_army_maintenance,

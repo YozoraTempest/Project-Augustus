@@ -828,16 +828,39 @@ impl OpeningWorld {
                 .diplomacy
                 .retain(|tie| tie.label != "alliance" || state.diplomacy().allied(tag, &tie.other));
         }
-        if let Some(speed) = diplomacy::diplomat_speed(defines)? {
-            state = state.with_diplomat_travel(
-                map.summary().width,
-                map.mapped_province_ids()
-                    .iter()
-                    .filter_map(|&id| map.province_anchor(id).map(|position| (id, position)))
-                    .collect(),
-                speed,
-            );
+        let mut maintenance = augustus_core::StateMaintenanceRules::default();
+        for (key, value) in [
+            ("STATE_MAINTENANCE_DEV_FACTOR", &mut maintenance.development),
+            (
+                "STATE_MAINTENANCE_DISTANCE_FACTOR",
+                &mut maintenance.distance,
+            ),
+            (
+                "STATE_MAINTENANCE_CONTINENT_FACTOR",
+                &mut maintenance.continent,
+            ),
+            ("STATE_MAINTENANCE_CULTURE_FACTOR", &mut maintenance.culture),
+        ] {
+            if let Some(factor) = defines.money("NCountry", key)? {
+                *value = factor;
+            }
         }
+        let anchors: BTreeMap<_, _> = map
+            .mapped_province_ids()
+            .iter()
+            .filter_map(|&id| map.province_anchor(id).map(|position| (id, position)))
+            .collect();
+        if let Some(speed) = diplomacy::diplomat_speed(defines)? {
+            state = state.with_diplomat_travel(map.summary().width, anchors.clone(), speed);
+        }
+        state = state
+            .with_state_maintenance(maintenance, map.summary().width, anchors)
+            .map_err(|id| {
+                Error::invalid(
+                    content.path(),
+                    format!("invalid maintenance coordinates for province {id}"),
+                )
+            })?;
         if let Some(cap) = diplomacy::peace_cost_cap(defines)? {
             state = state.with_peace_cost_cap(cap);
         }
