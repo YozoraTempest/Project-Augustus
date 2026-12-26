@@ -50,25 +50,46 @@ impl View<'_> {
                 id: a.id.clone(),
                 started_on: a.started_on,
                 modifiers: def.map(|d| d.modifiers.clone()).unwrap_or_default(),
-                can_end: def.is_some_and(|d| eval.eval_bool(&scope, &d.can_end)),
+                can_end: def.is_some_and(|d| {
+                    w.revolution_disaster(tag, d, self.date)
+                        .map_or_else(|| eval.eval_bool(&scope, &d.can_end), |r| r.can_end)
+                }),
             }
         });
         let progress = state.progress.get(tag);
         let candidates = rules
             .iter()
-            .filter(|d| eval.eval_bool(&scope, &d.potential))
-            .map(|d| {
+            .map(|d| (d, w.revolution_disaster(tag, d, self.date)))
+            .filter(|(d, route)| {
+                route
+                    .as_ref()
+                    .map_or_else(|| eval.eval_bool(&scope, &d.potential), |r| r.potential)
+            })
+            .map(|(d, route)| {
                 let progress_milli = progress
                     .and_then(|p| p.get(&d.id))
                     .copied()
                     .unwrap_or_default()
                     .min(100_000);
-                let can_start = eval.eval_bool(&scope, &d.can_start);
-                let can_stop = eval.eval_bool(&scope, &d.can_stop);
+                let can_start = route
+                    .as_ref()
+                    .map_or_else(|| eval.eval_bool(&scope, &d.can_start), |r| r.can_start);
+                let can_stop = route
+                    .as_ref()
+                    .map_or_else(|| eval.eval_bool(&scope, &d.can_stop), |r| r.can_stop);
                 let mut contributions = Vec::new();
                 let monthly_milli =
                     if active.is_some() || can_stop || (!can_start && progress_milli == 0) {
                         0
+                    } else if can_start && let Some(r) = route {
+                        let delta = r.monthly();
+                        contributions.extend(r.contributions.into_iter().map(
+                            |(index, monthly_milli)| DisasterContribution {
+                                rule_index: Some(index),
+                                monthly_milli,
+                            },
+                        ));
+                        delta
                     } else if !can_start && d.down_progress.is_empty() {
                         contributions.push(DisasterContribution {
                             rule_index: None,

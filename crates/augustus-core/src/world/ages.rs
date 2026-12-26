@@ -293,6 +293,9 @@ impl World {
     /// 预览当前时代一次行动后的专制余额（千分点）。未声明的行动保持原值。
     pub fn absolutism_after_action(&self, tag: &str, action: AbsolutismAction) -> Option<u32> {
         let current = self.country(tag)?.absolutism_milli;
+        if self.uses_revolutionary_zeal(tag) {
+            return Some(self.dormant_absolutism(tag).unwrap_or(current));
+        }
         let delta = self
             .current_age_def()
             .and_then(|age| age.absolutism_actions.get(&action));
@@ -319,7 +322,7 @@ impl World {
     }
 
     fn set_absolutism(&mut self, tag: &str, next: u32) {
-        if next != self.countries[tag].absolutism_milli {
+        if !self.uses_revolutionary_zeal(tag) && next != self.countries[tag].absolutism_milli {
             self.countries.get_mut(tag).unwrap().absolutism_milli = next;
             self.change_log.country(D::AGES | D::MODIFIERS, tag);
         }
@@ -375,7 +378,13 @@ impl World {
                 }
             }
         }
-        if let Some(country) = self.country(tag)
+        if let Some(points) = self.revolutionary_zeal(tag) {
+            add(&self.revolution.zeal_modifiers, points.0 as u32, &|| {
+                ModifierSource::TimedModifier {
+                    id: "revolutionary_zeal".into(),
+                }
+            });
+        } else if let Some(country) = self.country(tag)
             && country.absolutism_milli > 0
             && self.is_absolutism_active()
         {
@@ -383,6 +392,13 @@ impl World {
             add(&self.age_rules.absolutism_modifiers, scale, &|| {
                 ModifierSource::Absolutism {
                     permille: scale / 100,
+                }
+            });
+        }
+        if self.revolution_enabled() && self.is_revolution_target(tag) {
+            add(&self.revolution.target_modifiers, 100000, &|| {
+                ModifierSource::TimedModifier {
+                    id: "revolution_target".into(),
                 }
             });
         }

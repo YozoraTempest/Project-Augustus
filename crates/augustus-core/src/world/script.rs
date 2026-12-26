@@ -133,6 +133,12 @@ impl World {
         out: &mut ModifierAccumulator,
     ) {
         self.collect_timed(
+            self.revolutionary_ruler_modifiers(t),
+            ModifierScope::Country,
+            k,
+            out,
+        );
+        self.collect_timed(
             self.script_state.country_modifiers.get(t),
             ModifierScope::Country,
             k,
@@ -146,6 +152,21 @@ impl World {
         k: ModifierKey,
         out: &mut ModifierAccumulator,
     ) {
+        if k == ModifierKey::LocalUnrest
+            && self.revolution_enabled()
+            && self.revolution_progress(id) == crate::revolution_types::Progress::COMPLETE
+            && let Some(owner) = self.province_owner(id)
+            && let (crate::revolution_types::EffectiveAuthority::Absolutism, points) =
+                self.effective_authority(owner.tag())
+        {
+            out.push(ModifierEntry {
+                scope: ModifierScope::Province,
+                source: ModifierSource::Absolutism {
+                    permille: points.0 as u32 / 100,
+                },
+                value: crate::ModifierValue::Flat(Money::new(i64::from(points.0) * 25, 7)),
+            });
+        }
         self.collect_timed(
             self.script_state.province_modifiers.get(&id),
             ModifierScope::Province,
@@ -648,7 +669,7 @@ impl World {
         self.change_log.country(D::TREASURY | D::SCRIPT, t);
     }
 
-    fn script_country_change(&mut self, t: &str, e: &EffectStmt, date: GameDate) {
+    pub(super) fn script_country_change(&mut self, t: &str, e: &EffectStmt, date: GameDate) {
         use EffectStmt::*;
         if let AddYearsOfIncome(n) = e {
             return self.script_years_of_income(t, *n, None);
