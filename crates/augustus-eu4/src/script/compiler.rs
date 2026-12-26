@@ -125,6 +125,7 @@ impl Field {
                         | "legacy_government"
                         | "factions"
                         | "disallowed_trade_goods"
+                        | "bonus_manufactory"
                 );
                 Ok(Self {
                     key,

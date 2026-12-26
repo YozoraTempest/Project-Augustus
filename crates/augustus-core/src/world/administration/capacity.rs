@@ -153,7 +153,10 @@ impl World {
         if self.script_catalog.ambiguous_modifiers.contains(id) {
             return None;
         }
-        self.script_catalog.modifiers.get(id)
+        self.script_catalog
+            .modifiers
+            .get(id)
+            .filter(|def| def.invalid_keys.is_empty())
     }
 
     pub(in crate::world) fn expansion_gain(&self, tag: &str) -> Option<Money> {
@@ -456,7 +459,7 @@ mod tests {
                 estate_id: "council".into(),
                 benefits: bundle(100),
                 conditional_modifiers: vec![ConditionalModifier {
-                    trigger: trigger,
+                    trigger,
                     scale: ConditionalScale::None,
                     bundle: bundle(20),
                     is_bad: false,
@@ -782,6 +785,74 @@ mod tests {
             }],
             vec![],
         )
+    }
+
+    #[test]
+    fn expansion_requires_a_loaded_and_known_government_even_on_submission() {
+        let w = penalty_world(100).with_administration_rules(AdministrationRules {
+            expand_cost: Some(20.into()),
+            expand_capacity: 20.into(),
+            ..Default::default()
+        });
+        let expected = w.quote_expand_administration("AAA", date()).unwrap();
+        let mut foreign = GovernmentRules::default();
+        foreign.governments.insert(
+            "other".into(),
+            GovernmentDef {
+                id: "other".into(),
+                ..Default::default()
+            },
+        );
+        for (rules, block) in [
+            (
+                GovernmentRules::default(),
+                GovernmentReformBlock::NoGovernment,
+            ),
+            (foreign, GovernmentReformBlock::UnknownGovernment),
+        ] {
+            let mut invalid = w.clone().with_government_rules(rules);
+            assert_eq!(
+                invalid.quote_expand_administration("AAA", date()),
+                Err(block.into())
+            );
+            let command = Command::ExpandAdministration {
+                country: "AAA".into(),
+                expected: expected.clone(),
+            };
+            assert!(invalid.execute(command, date()).is_err());
+            assert_eq!(
+                invalid.country("AAA").unwrap().reform_progress_milli,
+                expected.balance_milli
+            );
+            assert!(invalid.capture_administration_expansions().is_empty());
+        }
+    }
+
+    #[test]
+    fn invalid_penalty_blocks_both_country_and_monthly_power_effects() {
+        let w = penalty_world(200);
+        let monthly = |world: &World| {
+            world
+                .power_monthly_breakdown("AAA", "assembly", "mandate_of_port", date(), None)
+                .unwrap()
+                .monthly_micro
+        };
+        assert_eq!(
+            (w.quote_stability("AAA").unwrap(), monthly(&w)),
+            (230, 2_000_000)
+        );
+        let mut catalog = w.script_catalog().clone();
+        catalog
+            .modifiers
+            .get_mut("strain")
+            .unwrap()
+            .invalid_keys
+            .push("broken_rate".into());
+        let w = w.with_script_catalog(catalog);
+        assert_eq!((w.quote_stability("AAA").unwrap(), monthly(&w)), (120, 0));
+        let report = w.administration_assessment("AAA").unwrap();
+        assert!(report.penalties.is_empty());
+        assert_eq!(report.unresolved_penalties, ["strain"]);
     }
 
     #[test]

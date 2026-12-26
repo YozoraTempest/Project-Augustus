@@ -3862,8 +3862,16 @@ impl World {
     ) -> Result<ExpandAdministrationQuote, GovernmentError> {
         use GovernmentReformBlock as Block;
         let country = self.country(tag).ok_or(Block::UnknownCountry)?;
-        if country.government.is_none() {
+        let government = country.government.as_ref().ok_or(Block::NoGovernment)?;
+        if !self.has_government_content() {
             return Err(Block::NoGovernment.into());
+        }
+        if self
+            .government_rules()
+            .government(&government.kind)
+            .is_none()
+        {
+            return Err(Block::UnknownGovernment.into());
         }
         if self.owned_land_provinces(tag).next().is_none() {
             return Err(Block::NoLand.into());

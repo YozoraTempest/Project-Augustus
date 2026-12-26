@@ -819,6 +819,31 @@ fn hre_and_papacy_script_triggers_evaluate_and_mutate_empire_state() {
 }
 
 #[test]
+fn administration_building_reads_bonus_goods_from_a_bare_list() {
+    let world = opening(
+        &[(
+            "common/buildings/council.txt",
+            r#"
+            council_hall = {
+                cost = 120 time = 4
+                bonus_manufactory = { paper glass gems }
+                modifier = { statewide_governing_cost = -0.12 }
+                bonus_modifier = { statewide_governing_cost = -0.08 }
+            }
+        "#,
+        )],
+        "1444.11.11",
+    )
+    .into_world();
+    let rule = &world.administration_rules().buildings["council_hall"];
+    assert_eq!(
+        rule.bonus_goods,
+        ["paper".into(), "glass".into(), "gems".into()].into()
+    );
+    assert_eq!((rule.area_permille, rule.bonus_area_permille), (-120, -80));
+}
+
+#[test]
 fn province_cost_modifiers_discount_only_the_target_province() {
     use augustus_core::{Command, DevelopmentKind, Money};
     let opening = opening(
