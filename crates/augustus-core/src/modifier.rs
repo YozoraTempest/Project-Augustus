@@ -152,6 +152,9 @@ pub enum ModifierKey {
     StateGoverningCost,
     TradeCompanyGoverningCost,
     ExpandAdministrationCost,
+    TradeValueModifier,
+    MinLocalAutonomy,
+    TradeCompanyInvestmentCost,
 }
 impl ModifierKey {
     pub(crate) fn is_political_rate(self) -> bool {
@@ -205,6 +208,8 @@ impl ModifierKey {
                 | StateGoverningCost
                 | TradeCompanyGoverningCost
                 | ExpandAdministrationCost
+                | MinLocalAutonomy
+                | TradeCompanyInvestmentCost
         )
     }
 }
@@ -381,6 +386,12 @@ pub enum ModifierSource {
     },
     LeftTradeCompany {
         until: crate::GameDate,
+    },
+    TradeCompanyInvestment {
+        investor: String,
+        region: String,
+        area: String,
+        investment: String,
     },
 }
 

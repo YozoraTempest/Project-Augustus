@@ -27,6 +27,9 @@ pub struct CompanyHooks {
 #[derive(Debug, Clone, Serialize)]
 pub struct TradeCompanyRules {
     pub enabled: bool,
+    pub investment_areas: BTreeMap<String, Vec<u32>>,
+    pub investments: BTreeMap<String, InvestmentRule>,
+    pub investment_cost_per_inflation: i64,
     /// Only unambiguous active provinces from the declared company regions.
     pub regions: BTreeMap<String, BTreeSet<u32>>,
     pub cooldown_months: u32,
@@ -60,6 +63,9 @@ impl Default for TradeCompanyRules {
         };
         Self {
             enabled: false,
+            investment_areas: BTreeMap::new(),
+            investments: BTreeMap::new(),
+            investment_cost_per_inflation: 0,
             regions: BTreeMap::new(),
             cooldown_months: 60,
             penalty_months: 60,
@@ -152,6 +158,10 @@ pub enum CompanyError {
     Date,
     Hook,
     InvalidState,
+    UnknownInvestment,
+    UpgradeRequired,
+    RegionLimit,
+    InsufficientFunds,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -168,6 +178,50 @@ pub struct TradeCompanyQuote {
     pub capacity_before: usize,
     pub capacity_after: usize,
     pub recalled: Vec<(String, String)>,
+    pub trade_before: Money,
+    pub trade_after: Money,
+    pub monthly_balance_delta: Money,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct InvestmentRule {
+    pub cost: Money,
+    pub upgrades_to: Option<String>,
+    /// Ordered NOT conditions. Each pair forbids at least this many copies.
+    pub exclusions: Vec<(String, u32)>,
+    pub member: BTreeMap<ModifierKey, ModifierValue>,
+    pub area: BTreeMap<ModifierKey, ModifierValue>,
+    pub region: BTreeMap<ModifierKey, ModifierValue>,
+    pub owner: BTreeMap<ModifierKey, ModifierValue>,
+    pub steering_permille: i64,
+    pub global_worth: Money,
+    pub area_worth: Money,
+    pub region_worth: Money,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct CompanyInvestment {
+    pub investor: String,
+    pub region: String,
+    pub area: String,
+    pub investment: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvestmentQuote {
+    pub row: CompanyInvestment,
+    pub first_province: u32,
+    pub replaces: Option<String>,
+    pub base: Money,
+    pub cost_permille: i64,
+    pub inflation_permille: i64,
+    pub price: Money,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvestmentBatchQuote {
+    pub purchases: Vec<InvestmentQuote>,
+    pub total: Money,
     pub trade_before: Money,
     pub trade_after: Money,
     pub monthly_balance_delta: Money,

@@ -614,7 +614,17 @@ impl World {
         let Some(owner) = province.owner.as_deref() else {
             return 0;
         };
-        self.administrative_floor(self.land_status(owner, id), province.core_grade(owner))
+        let floor =
+            self.administrative_floor(self.land_status(owner, id), province.core_grade(owner));
+        let delta = self
+            .province_modifiers(id, province, ModifierKey::MinLocalAutonomy)
+            .finish()
+            .flat_total;
+        (Money::from(floor) + delta * Money::from(1000))
+            .round()
+            .clamp(Money::ZERO, Money::from(MAX_AUTONOMY_MILLI))
+            .try_into()
+            .unwrap()
     }
 
     pub(in crate::world) fn administrative_floor(

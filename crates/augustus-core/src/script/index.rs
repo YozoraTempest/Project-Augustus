@@ -90,6 +90,8 @@ fn possible(expr: &TriggerExpr, want: bool, depth: u8, dlcs: &BTreeSet<String>) 
         | HighestValueTradeNode
         | StrongestInHighestNode
         | ProvinceHasCenterOfTradeOfLevel(_)
+        | HasTradeCompanyInvestmentInArea(..)
+        | NumInvestmentsInTradeCompanyRegion(..)
         | IsState
         | IsStateCore(_)
         | IsTerritorialCore(_)

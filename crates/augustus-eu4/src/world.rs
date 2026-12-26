@@ -113,6 +113,7 @@ fn company_rules(
             != 0,
         ..Default::default()
     };
+    trade_companies::load_investments(stack, index, &mut rules)?;
     for &id in index.provinces.keys() {
         if let Some(region) = index.company_for_land(id) {
             rules.regions.entry(region.into()).or_default().insert(id);

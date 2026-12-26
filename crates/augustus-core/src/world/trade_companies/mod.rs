@@ -2,6 +2,7 @@
 
 mod ai;
 mod goods;
+mod investments;
 mod membership;
 mod merchant;
 mod orders;
@@ -36,6 +37,7 @@ pub(super) struct Directory {
 #[derive(Debug, Clone, Default)]
 pub(super) struct Companies {
     pub revision: u64,
+    investments: super::Shared<investments::Investments>,
     pub controls: BTreeMap<String, crate::CompanyControl>,
     pub rows: super::rows::PagedRows<u32, CompanyProvince>,
     pub members: BTreeMap<String, BTreeMap<String, BTreeSet<u32>>>,
