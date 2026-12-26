@@ -12,6 +12,10 @@ use serde::de::{self, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::events::{EventKind, EventSink, FervorFocusChangeReason, emit};
+use crate::religion::resources::{
+    DefenderOfFaithError as DefenderError, DefenderOfFaithRules, DefenderOfFaithState,
+    DefenderOfFaithTerm, DefenderOfFaithTier,
+};
 use crate::script::{Evaluator, ScopeContext, TriBool};
 use crate::{
     DirtyDomains, FaithFeatures, FaithIncomeCondition, FaithResourceKind, FaithResourceRules,
@@ -100,12 +104,14 @@ impl FaithBalance {
     }
 }
 
-/// 国家私有信仰状态；三个字段均为持久事实，当前版本缺一不可。
+/// 余额与焦点沿用原存档格式。任期随持有人存放，独立按教派导出。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct FaithResourceState {
     revision: u64,
     balance: Option<FaithBalance>,
     active_foci: BTreeSet<String>,
+    #[serde(skip)]
+    defender_terms: Vec<DefenderOfFaithTerm>,
 }
 
 impl FaithResourceState {
@@ -118,7 +124,20 @@ impl FaithResourceState {
             revision,
             balance,
             active_foci,
+            defender_terms: Vec::new(),
         }
+    }
+
+    fn current_defender_term(&self) -> Option<&DefenderOfFaithTerm> {
+        self.defender_terms
+            .iter()
+            .rev()
+            .find(|term| term.lost_on.is_none())
+    }
+
+    fn reset_resources(&mut self, mut next: Self) -> Self {
+        next.defender_terms = std::mem::take(&mut self.defender_terms);
+        std::mem::replace(self, next)
     }
 
     pub fn revision(&self) -> u64 {
@@ -213,6 +232,7 @@ impl<'de> Deserialize<'de> for FaithResourceState {
                     }
                 }
                 Ok(FaithResourceState {
+                    defender_terms: Vec::new(),
                     revision: revision.ok_or_else(|| de::Error::missing_field("revision"))?,
                     balance: balance.ok_or_else(|| de::Error::missing_field("balance"))?,
                     active_foci: active_foci
@@ -815,7 +835,7 @@ impl World {
             }
         }
         if let Some(country) = self.country_mut(tag) {
-            country.faith_resources = state;
+            country.faith_resources.reset_resources(state);
         }
         Ok(issues)
     }
@@ -851,6 +871,8 @@ impl World {
         for (segment, income) in &self.script_catalog.faith_rules.static_income {
             if !income.values.contains_key(&kind)
                 || income.support.status == FaithSupportStatus::Supported
+                || (income.condition == Some(FaithIncomeCondition::DefenderOfFaith)
+                    && self.script_catalog.faith_rules.defender_of_faith.is_some())
             {
                 continue;
             }
@@ -1069,20 +1091,17 @@ impl World {
         humans: Option<&[&str]>,
         mut sink: Option<&mut EventSink>,
     ) {
-        let landless: Vec<String> = self
+        let ineligible: Vec<String> = self
             .country_entries()
             .filter(|(tag, country)| {
                 country.faith_resources().has_content() && !self.is_playable_country(tag)
+                    || country.faith_resources().current_defender_term().is_some()
+                        && self.is_defender_of_faith(tag) != Ok(true)
             })
             .map(|(tag, _)| tag.clone())
             .collect();
-        for tag in landless {
-            self.clear_ineligible_faith_state(
-                &tag,
-                date,
-                FervorFocusChangeReason::EligibilityLost,
-                sink.as_deref_mut(),
-            );
+        for tag in ineligible {
+            self.reconcile_faith_eligibility(&tag, date, sink.as_deref_mut());
         }
         let rules = &self.script_catalog.faith_rules;
         if rules.features.is_empty() && rules.foci.is_empty() {
@@ -1221,10 +1240,22 @@ impl World {
         date: GameDate,
         sink: Option<&mut EventSink>,
     ) -> bool {
-        if self.country(tag).is_none() || self.is_playable_country(tag) {
-            return false;
+        let lost = self
+            .faith_resources(tag)
+            .and_then(FaithResourceState::current_defender_term)
+            .is_some()
+            && self.is_defender_of_faith(tag) != Ok(true);
+        if lost {
+            self.end_defender_term(tag, date);
+        }
+        if let Some(religion) = self.country(tag).and_then(|c| c.religion.clone()) {
+            self.refresh_defender_modifiers(&religion);
+        }
+        if self.is_playable_country(tag) {
+            return lost;
         }
         self.clear_ineligible_faith_state(tag, date, FervorFocusChangeReason::EligibilityLost, sink)
+            || lost
     }
 
     /// 脚本事务写完旗或条件后复核本国活跃焦点；国门失效者按 ID 顺序停止并记原因。
@@ -1403,11 +1434,14 @@ impl World {
             .ok_or(FaithBlock::Overflow)?;
         let new_state = FaithResourceState::new(revision, None, BTreeSet::new());
         let domains = self.faith_change_domains(&old_state, &new_state);
-        {
-            let country = self.country_mut(tag).expect("checked country");
-            country.religion = Some(target.to_owned());
-            country.faith_resources = new_state;
+        self.end_defender_term(tag, date);
+        let country = self.country_mut(tag).expect("checked country");
+        country.religion = Some(target.to_owned());
+        country.faith_resources.reset_resources(new_state);
+        if let Some(religion) = old_religion {
+            self.refresh_defender_modifiers(&religion);
         }
+        self.refresh_defender_modifiers(target);
         self.invalidate_government_mechanic_scope(tag);
         self.country_religion_changed(tag);
         self.change_log.country(domains, tag);
@@ -1739,12 +1773,13 @@ impl World {
         out: &mut ModifierAccumulator,
     ) {
         let rules = &self.script_catalog.faith_rules;
-        if rules.passive.is_empty() && rules.foci.is_empty() {
+        if rules.passive.is_empty() && rules.foci.is_empty() && rules.defender_of_faith.is_none() {
             return;
         }
         if !self.faith_modifier_key_relevant(key) {
             return;
         }
+        self.collect_defender_modifiers(tag, key, out);
         let Ok((kind, resolved)) = self.resolve_active_faith_ref(tag) else {
             return;
         };
@@ -1890,10 +1925,14 @@ impl World {
             let Some(country) = self.country_mut(tag) else {
                 return false;
             };
-            if country.faith_resources == new_state {
+            let state = &mut country.faith_resources;
+            if state.revision == new_state.revision
+                && state.balance == new_state.balance
+                && state.active_foci == new_state.active_foci
+            {
                 return false;
             }
-            std::mem::replace(&mut country.faith_resources, new_state.clone())
+            state.reset_resources(new_state.clone())
         };
         let domains = self.faith_change_domains(&old_state, &new_state);
         self.change_log.country(domains, tag);
@@ -2161,8 +2200,352 @@ impl World {
                 },
                 1,
             ),
-            DefenderOfFaith | Devotion => return None,
+            DefenderOfFaith => (i128::from(self.is_defender_of_faith(tag).ok()?), 1),
+            Devotion => return None,
         })
+    }
+}
+
+impl World {
+    fn defender_rules(&self, religion: &str) -> Result<&DefenderOfFaithRules, DefenderError> {
+        let rules = &self.script_catalog.faith_rules;
+        let defender = rules
+            .defender_of_faith
+            .as_ref()
+            .ok_or(DefenderError::MissingRules)?;
+        let feature = rules
+            .feature(religion)
+            .ok_or(DefenderError::UnknownReligion)?;
+        let group = rules
+            .group(&feature.group)
+            .ok_or(DefenderError::MissingRules)?;
+        if group.defender_of_faith != Some(true) {
+            return Err(DefenderError::NotAllowed);
+        }
+        Ok(defender)
+    }
+
+    fn defender_religion(&self, tag: &str) -> Result<&str, DefenderError> {
+        self.country(tag)
+            .ok_or(DefenderError::UnknownCountry)?
+            .religion
+            .as_deref()
+            .ok_or(DefenderError::UnknownReligion)
+    }
+
+    fn check_defender_country(&self, tag: &str) -> Result<(), DefenderError> {
+        if !self.is_playable_country(tag) {
+            return Err(DefenderError::Landless);
+        }
+        if self.diplomacy.subject(tag).is_some() {
+            return Err(DefenderError::Subject);
+        }
+        Ok(())
+    }
+
+    /// 脚本应传 FROM 国家。资格不等于持有，无法判断也不能折叠成 false。
+    pub fn is_defender_of_faith(&self, tag: &str) -> Result<bool, DefenderError> {
+        let religion = self.defender_religion(tag)?;
+        self.defender_rules(religion)?;
+        Ok(self
+            .faith_resources(tag)
+            .and_then(FaithResourceState::current_defender_term)
+            .is_some_and(|term| term.religion == religion && term.holder == tag)
+            && self.check_defender_country(tag).is_ok())
+    }
+
+    pub fn defender_of_faith_holder(
+        &self,
+        religion: &str,
+    ) -> Result<Option<&DefenderOfFaithTerm>, DefenderError> {
+        self.defender_rules(religion)?;
+        Ok(self.country_entries().find_map(|(tag, country)| {
+            let term = country.faith_resources().current_defender_term()?;
+            (term.religion == religion && self.is_defender_of_faith(tag) == Ok(true))
+                .then_some(term)
+        }))
+    }
+
+    fn current_defender_tier<'a>(
+        &self,
+        rules: &'a DefenderOfFaithRules,
+        religion: &str,
+    ) -> Option<&'a DefenderOfFaithTier> {
+        let countries = self
+            .landed_country_tags()
+            .filter(|tag| {
+                self.defender_religion(tag) == Ok(religion)
+                    && self.check_defender_country(tag).is_ok()
+            })
+            .count();
+        rules.tier(countries)
+    }
+
+    /// 只有现任持有人有档位。同教共享修正不授予头衔。
+    pub fn defender_of_faith_tier(&self, tag: &str) -> Result<Option<u8>, DefenderError> {
+        if !self.is_defender_of_faith(tag)? {
+            return Ok(None);
+        }
+        let religion = self.defender_religion(tag)?;
+        self.current_defender_tier(self.defender_rules(religion)?, religion)
+            .map(|tier| Some(tier.level))
+            .ok_or(DefenderError::MissingRules)
+    }
+
+    pub fn claim_defender_of_faith(
+        &mut self,
+        tag: &str,
+        date: GameDate,
+    ) -> Result<(), DefenderError> {
+        let religion = self.defender_religion(tag)?;
+        let rules = self.defender_rules(religion)?;
+        self.check_defender_country(tag)?;
+        let country = self.country(tag).expect("known claimant");
+        let cost = rules.cost;
+        let protected_until = date
+            .checked_add_months(rules.protection_months)
+            .ok_or(DefenderError::InvalidDate)?;
+        let last = self
+            .country_entries()
+            .flat_map(|(_, c)| &c.faith_resources().defender_terms)
+            .filter(|term| term.religion == religion)
+            .max_by_key(|term| term.generation);
+        let mut generation = 1;
+        let mut previous = None;
+        if let Some(term) = last {
+            if date < term.lost_on.unwrap_or(term.acquired_on) {
+                return Err(DefenderError::InvalidDate);
+            }
+            generation = term.generation + 1;
+            if term.lost_on.is_none() {
+                if self.is_defender_of_faith(&term.holder)? {
+                    if term.holder == tag {
+                        return Err(DefenderError::AlreadyHolder);
+                    }
+                    if date < term.protected_until {
+                        return Err(DefenderError::Protected);
+                    }
+                    let incumbent = self.country(&term.holder).expect("current defender");
+                    if country.prestige_milli <= incumbent.prestige_milli {
+                        return Err(DefenderError::InsufficientPrestige);
+                    }
+                }
+                previous = Some(term.holder.clone());
+            }
+        }
+        if country.finances.treasury() < cost {
+            return Err(DefenderError::InsufficientFunds);
+        }
+        let religion = religion.to_owned();
+        let country = self.country_mut(tag).expect("known claimant");
+        country.finances.spend(cost);
+        country
+            .faith_resources
+            .defender_terms
+            .push(DefenderOfFaithTerm {
+                religion: religion.clone(),
+                holder: tag.to_owned(),
+                acquired_on: date,
+                generation,
+                protected_until,
+                lost_on: None,
+            });
+        self.change_log.country(DirtyDomains::TREASURY, tag);
+        // 新任先就位，再刷新旧任士气，避免共享修正在交接中短暂消失。
+        if let Some(previous) = previous {
+            self.end_defender_term(&previous, date);
+        }
+        self.refresh_defender_modifiers(&religion);
+        Ok(())
+    }
+
+    fn end_defender_term(&mut self, tag: &str, date: GameDate) {
+        if let Some(term) = self.country_mut(tag).and_then(|country| {
+            country
+                .faith_resources
+                .defender_terms
+                .iter_mut()
+                .rev()
+                .find(|term| term.lost_on.is_none())
+        }) {
+            term.lost_on = Some(date);
+            self.invalidate_defender_country(tag);
+        }
+    }
+
+    fn invalidate_defender_country(&mut self, tag: &str) {
+        let mut domains = DirtyDomains::FAITH | DirtyDomains::SCRIPT | DirtyDomains::MODIFIERS;
+        if let Some(rules) = &self.script_catalog.faith_rules.defender_of_faith {
+            for tier in &rules.tiers {
+                for (key, _) in tier.modifiers.iter().chain(&tier.same_faith_modifiers) {
+                    domains.insert(modifier_key_domains(*key));
+                }
+            }
+        }
+        self.change_log.country(domains, tag);
+        self.clamp_country_army_morale(tag);
+    }
+
+    fn refresh_defender_modifiers(&mut self, religion: &str) {
+        let Ok(rules) = self.defender_rules(religion) else {
+            return;
+        };
+        let shared = rules
+            .tiers
+            .iter()
+            .any(|tier| !tier.same_faith_modifiers.is_empty());
+        let tags: Vec<_> = self
+            .country_entries()
+            .filter(|(_, c)| {
+                c.religion.as_deref() == Some(religion)
+                    && (shared || c.faith_resources().current_defender_term().is_some())
+            })
+            .map(|(tag, _)| tag.clone())
+            .collect();
+        for tag in tags {
+            self.invalidate_defender_country(&tag);
+        }
+    }
+
+    fn collect_defender_modifiers(
+        &self,
+        tag: &str,
+        key: ModifierKey,
+        out: &mut ModifierAccumulator,
+    ) {
+        let Some(rules) = &self.script_catalog.faith_rules.defender_of_faith else {
+            return;
+        };
+        let Ok(religion) = self.defender_religion(tag) else {
+            return;
+        };
+        let own = self
+            .faith_resources(tag)
+            .and_then(FaithResourceState::current_defender_term);
+        let term = if let Some(term) = own {
+            if self.is_defender_of_faith(tag) != Ok(true) {
+                return;
+            }
+            term
+        } else {
+            if !rules
+                .tiers
+                .iter()
+                .any(|tier| tier.same_faith_modifiers.iter().any(|(k, _)| *k == key))
+                || !self.is_playable_country(tag)
+            {
+                return;
+            }
+            let Ok(Some(term)) = self.defender_of_faith_holder(religion) else {
+                return;
+            };
+            term
+        };
+        let Some(tier) = self.current_defender_tier(rules, religion) else {
+            return;
+        };
+        for (scope, modifiers) in [
+            ("modifier", &tier.modifiers),
+            ("same_faith_modifier", &tier.same_faith_modifiers),
+        ] {
+            if scope == "modifier" && term.holder != tag {
+                continue;
+            }
+            for &(declared, value) in modifiers {
+                if declared == key && !modifier_value_is_zero(value) {
+                    out.push(ModifierEntry {
+                        scope: ModifierScope::Country,
+                        source: ModifierSource::Religion {
+                            id: format!(
+                                "{religion}/{}/{}/{}/{scope}",
+                                tier.id, term.holder, term.generation
+                            ),
+                        },
+                        value,
+                    });
+                }
+            }
+        }
+    }
+
+    pub fn capture_defender_of_faith(&self) -> DefenderOfFaithState {
+        let mut terms: Vec<_> = self
+            .country_entries()
+            .flat_map(|(_, c)| c.faith_resources().defender_terms.iter().cloned())
+            .collect();
+        terms.sort_by(|a, b| (&a.religion, a.generation).cmp(&(&b.religion, b.generation)));
+        DefenderOfFaithState { terms }
+    }
+
+    /// 在归属、外交、国教与规则均已就绪后恢复。空表不补历史，也不再次扣款。
+    pub fn restore_defender_of_faith(
+        &mut self,
+        state: DefenderOfFaithState,
+        date: GameDate,
+    ) -> Result<(), DefenderError> {
+        let mut previous: Option<&DefenderOfFaithTerm> = None;
+        for (i, term) in state.terms.iter().enumerate() {
+            let invalid = |reason| DefenderError::InvalidTerm(i, reason);
+            let rules = self
+                .defender_rules(&term.religion)
+                .map_err(|_| invalid("religion"))?;
+            if self.country(&term.holder).is_none() {
+                return Err(invalid("holder"));
+            }
+            if term.acquired_on > date
+                || term
+                    .lost_on
+                    .is_some_and(|end| end < term.acquired_on || end > date)
+                || term.acquired_on.checked_add_months(rules.protection_months)
+                    != Some(term.protected_until)
+            {
+                return Err(invalid("dates"));
+            }
+            if term.lost_on.is_none()
+                && (self.defender_religion(&term.holder) != Ok(&term.religion)
+                    || self.check_defender_country(&term.holder).is_err())
+            {
+                return Err(invalid("ineligible holder"));
+            }
+            if previous.is_some_and(|prev| prev.religion > term.religion) {
+                return Err(invalid("religion order"));
+            }
+            match previous.filter(|prev| prev.religion == term.religion) {
+                Some(prev)
+                    if prev.generation + 1 == term.generation
+                        && prev.lost_on.is_some_and(|end| end <= term.acquired_on) => {}
+                None if term.generation == 1 => {}
+                _ => return Err(invalid("generation or overlapping terms")),
+            }
+            previous = Some(term);
+        }
+        let mut religions = BTreeSet::new();
+        let old: Vec<_> = self
+            .country_entries()
+            .filter(|(_, c)| !c.faith_resources().defender_terms.is_empty())
+            .map(|(tag, _)| tag.clone())
+            .collect();
+        for tag in &old {
+            let country = self.country_mut(tag).expect("known holder");
+            for term in country.faith_resources.defender_terms.drain(..) {
+                religions.insert(term.religion);
+            }
+        }
+        for term in state.terms {
+            religions.insert(term.religion.clone());
+            self.country_mut(&term.holder)
+                .expect("validated holder")
+                .faith_resources
+                .defender_terms
+                .push(term);
+        }
+        for tag in old {
+            self.invalidate_defender_country(&tag);
+        }
+        for religion in religions {
+            self.refresh_defender_modifiers(&religion);
+        }
+        Ok(())
     }
 }
 
@@ -2402,6 +2785,16 @@ fn scale_faith_modifier(
 
 fn faith_modifier_keys_for(rules: &FaithResourceRules) -> BTreeSet<ModifierKey> {
     let mut keys = BTreeSet::new();
+    if let Some(defender) = &rules.defender_of_faith {
+        for tier in &defender.tiers {
+            keys.extend(
+                tier.modifiers
+                    .iter()
+                    .chain(&tier.same_faith_modifiers)
+                    .map(|(key, _)| *key),
+            );
+        }
+    }
     for segment in [
         "positive_piety",
         "negative_piety",
@@ -2678,5 +3071,264 @@ impl fmt::Display for FaithHistoryIssue {
                 formatter.write_str("faith state not installed because country is not eligible")
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod defender_tests {
+    use super::*;
+    use crate::world::trade::test_fixtures::military_rules;
+    use crate::{
+        Country, DiplomacyState, FaithGroupDef, Province, ProvinceKind, SubjectKind,
+        script::ScriptCatalog,
+    };
+
+    fn opening() -> GameDate {
+        GameDate::new(1500, 1, 31).unwrap()
+    }
+
+    fn world() -> World {
+        let mut catalog = ScriptCatalog::default();
+        let rules = &mut catalog.faith_rules;
+        for religion in ["sun", "moon", "stars"] {
+            let group = if religion == "stars" { "closed" } else { "sky" };
+            rules.groups.insert(
+                group.into(),
+                FaithGroupDef {
+                    id: group.into(),
+                    defender_of_faith: Some(group == "sky"),
+                    ..Default::default()
+                },
+            );
+            rules.features.insert(
+                religion.into(),
+                FaithFeatures {
+                    religion: religion.into(),
+                    group: group.into(),
+                    ..Default::default()
+                },
+            );
+        }
+        rules
+            .features
+            .get_mut("sun")
+            .unwrap()
+            .switches
+            .insert(FaithResourceKind::Fervor, FaithSwitchState::Yes);
+        rules.params.fervor.max_micro = Some(100_000_000);
+        let defender = rules.defender_of_faith.get_or_insert_default();
+        defender.cost = Money::from(23);
+        defender.protection_months = 1;
+        for (index, tier) in defender.tiers.iter_mut().enumerate() {
+            tier.level = index as u8 + 1;
+            tier.id = format!("rank_{}", tier.level);
+            tier.range_from = [0, 5, 10, 20, 50][index];
+            tier.range_to = [5, 10, 20, 50].get(index).copied();
+            tier.modifiers.push((
+                ModifierKey::YearlyPrestige,
+                ModifierValue::Flat(Money::from(tier.level)),
+            ));
+        }
+        defender.tiers[0].modifiers.push((
+            ModifierKey::MonthlyFervorIncrease,
+            ModifierValue::Flat(Money::ONE),
+        ));
+        defender.tiers[4]
+            .same_faith_modifiers
+            .push((ModifierKey::LandMoraleModifier, ModifierValue::Permille(20)));
+        let mut provinces = std::collections::BTreeMap::new();
+        let mut countries = Vec::new();
+        for i in 1..=53 {
+            let tag = format!("A{i:02}");
+            let mut country = Country::new(&tag);
+            country.religion = Some(
+                match i {
+                    5..=50 => "moon",
+                    52 => "stars",
+                    _ => "sun",
+                }
+                .into(),
+            );
+            country
+                .finances
+                .refund(Money::from(if i == 4 { 22 } else { 46 }));
+            country.prestige_milli = if i == 2 { 1001 } else { 1000 };
+            if i <= 52 {
+                country.capital = Some(i);
+                let mut province = Province::new(ProvinceKind::Land);
+                province.owner = Some(tag);
+                province.development.tax = Some(1);
+                province.development.production = Some(1);
+                province.development.manpower = Some(1);
+                provinces.insert(i, province);
+            }
+            countries.push(country);
+        }
+        let mut diplomacy = DiplomacyState::default();
+        diplomacy.add_subject("A01", "A51", SubjectKind::Vassal);
+        let mut world = World::new(countries, provinces, 1..=52, [], military_rules(), [])
+            .unwrap()
+            .with_diplomacy(diplomacy)
+            .with_script_catalog(catalog);
+        world.initialize_religions(opening());
+        world
+    }
+
+    fn prestige(world: &World, tag: &str) -> Money {
+        world
+            .country_modifier_breakdown(tag, ModifierKey::YearlyPrestige)
+            .unwrap()
+            .flat_total
+    }
+
+    #[test]
+    fn defender_tiers_follow_state_religion_land_and_independence() {
+        let mut w = world();
+        let date = opening();
+        w.claim_defender_of_faith("A01", date).unwrap();
+        w.claim_defender_of_faith("A05", date).unwrap();
+        assert_eq!(w.defender_of_faith_tier("A05"), Ok(Some(4)));
+        assert_eq!(w.defender_of_faith_tier("A01"), Ok(Some(1)));
+        let mut previous = 4;
+        for (count, expected) in [(5, 2), (10, 3), (20, 4), (50, 5)] {
+            for i in previous + 1..=count {
+                w.change_state_religion(
+                    &format!("A{i:02}"),
+                    "sun",
+                    date,
+                    FaithChangeOrigin::Manual,
+                    None,
+                )
+                .unwrap();
+            }
+            previous = count;
+            assert_eq!(w.defender_of_faith_tier("A01"), Ok(Some(expected)));
+            assert_eq!(prestige(&w, "A01"), Money::from(expected));
+        }
+        let morale = |world: &World, tag| {
+            world
+                .country_modifier_breakdown(tag, ModifierKey::LandMoraleModifier)
+                .unwrap()
+                .permille_total
+        };
+        assert_eq!(morale(&w, "A01"), 20);
+        assert_eq!(morale(&w, "A03"), 20);
+        assert_eq!(prestige(&w, "A03"), Money::ZERO);
+        w.transfer_debug_province(50, "A02", true, date, None);
+        assert_eq!(w.defender_of_faith_tier("A01"), Ok(Some(4)));
+        assert_eq!(morale(&w, "A03"), 0);
+    }
+
+    #[test]
+    fn defender_claim_respects_protection_and_removes_replaced_converted_and_landless_holders() {
+        let mut w = world();
+        let date = opening();
+        let until = GameDate::new(1500, 2, 28).unwrap();
+        let treasury = |world: &World, tag| world.country(tag).unwrap().finances.treasury();
+        assert_eq!(w.is_defender_of_faith("A01"), Ok(false));
+        assert_eq!(
+            w.is_defender_of_faith("A52"),
+            Err(DefenderError::NotAllowed)
+        );
+        assert_eq!(
+            w.clone()
+                .with_script_catalog(ScriptCatalog::default())
+                .is_defender_of_faith("A01"),
+            Err(DefenderError::MissingRules)
+        );
+        assert_eq!(
+            w.claim_defender_of_faith("A51", date),
+            Err(DefenderError::Subject)
+        );
+        assert_eq!(
+            w.claim_defender_of_faith("A53", date),
+            Err(DefenderError::Landless)
+        );
+        assert_eq!(
+            w.claim_defender_of_faith("A04", date),
+            Err(DefenderError::InsufficientFunds)
+        );
+        w.claim_defender_of_faith("A01", date).unwrap();
+        assert_eq!(treasury(&w, "A01"), Money::from(23));
+        assert_eq!(w.is_defender_of_faith("A01"), Ok(true));
+        assert_eq!(w.is_defender_of_faith("A02"), Ok(false));
+        assert_eq!(w.defender_of_faith_tier("A02"), Ok(None));
+        assert_eq!(
+            w.claim_defender_of_faith("A02", GameDate::new(1500, 2, 27).unwrap()),
+            Err(DefenderError::Protected)
+        );
+        assert_eq!(
+            w.claim_defender_of_faith("A03", until),
+            Err(DefenderError::InsufficientPrestige)
+        );
+        assert_eq!(treasury(&w, "A02"), Money::from(46));
+        w.claim_defender_of_faith("A02", until).unwrap();
+        assert_eq!(w.is_defender_of_faith("A01"), Ok(false));
+        assert_eq!(prestige(&w, "A01"), Money::ZERO);
+        assert_eq!(prestige(&w, "A02"), Money::ONE);
+        assert_eq!(
+            w.defender_of_faith_holder("sun")
+                .unwrap()
+                .unwrap()
+                .generation,
+            2
+        );
+        w.change_state_religion("A02", "moon", until, FaithChangeOrigin::Manual, None)
+            .unwrap();
+        assert_eq!(w.defender_of_faith_holder("sun"), Ok(None));
+        assert_eq!(w.is_defender_of_faith("A02"), Ok(false));
+        assert_eq!(prestige(&w, "A02"), Money::ZERO);
+        w.claim_defender_of_faith("A01", until).unwrap();
+        w.transfer_debug_province(1, "A03", true, until, None);
+        assert_eq!(w.defender_of_faith_holder("sun"), Ok(None));
+        w.transfer_debug_province(1, "A01", true, until, None);
+        assert_eq!(w.is_defender_of_faith("A01"), Ok(false));
+        assert_eq!(
+            w.capture_defender_of_faith()
+                .terms
+                .iter()
+                .map(|t| t.lost_on)
+                .collect::<Vec<_>>(),
+            [Some(until); 3]
+        );
+    }
+
+    #[test]
+    fn defender_history_restores_without_charging_and_rejects_conflicts_atomically() {
+        let mut w = world();
+        let date = opening();
+        w.claim_defender_of_faith("A01", date).unwrap();
+        let state = w.capture_defender_of_faith();
+        let mut restored = world();
+        restored
+            .restore_defender_of_faith(state.clone(), date)
+            .unwrap();
+        assert_eq!(
+            restored.country("A01").unwrap().finances.treasury(),
+            Money::from(46)
+        );
+        assert_eq!(prestige(&restored, "A01"), Money::ONE);
+        restored.settle_monthly_faith(date, None, None);
+        let fervor = |tag| {
+            restored
+                .faith_resource(tag, FaithResourceKind::Fervor)
+                .unwrap()
+                .value_micro
+        };
+        assert_eq!((fervor("A01"), fervor("A02")), (1_000_000, 0));
+        let mut conflict = state.clone();
+        let mut other = conflict.terms[0].clone();
+        other.generation = 2;
+        other.holder = "A02".into();
+        conflict.terms.push(other);
+        assert!(restored.restore_defender_of_faith(conflict, date).is_err());
+        let mut invalid = state.clone();
+        invalid.terms[0].protected_until = date;
+        assert!(restored.restore_defender_of_faith(invalid, date).is_err());
+        assert_eq!(restored.capture_defender_of_faith(), state);
+        restored
+            .restore_defender_of_faith(Default::default(), date)
+            .unwrap();
+        assert_eq!(prestige(&restored, "A01"), Money::ZERO);
     }
 }

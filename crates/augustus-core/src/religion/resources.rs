@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! 信仰资源声明层：四类资源（虔诚、业力、和谐度、热忱）的声明、宗教组与特征、
-//! 静态参数、静态收入、被动分量、热忱焦点与支持性分类。这里只保存内容声明与
-//! 编译结果，不包含任何国家运行状态。
+//! 静态参数、静态收入、被动分量、热忱焦点与支持性分类，以及独立的守护者任期记录。
 
 use crate::script::{EffectStmt, TriggerExpr, WeightSpec};
-use crate::{ModifierKey, ModifierValue};
+use crate::{GameDate, ModifierKey, ModifierValue, Money};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -504,7 +503,7 @@ pub enum FaithIncomeCondition {
 impl FaithIncomeCondition {
     /// 对应权威状态尚未出现，收入只披露缺口而不计入。
     pub fn is_deferred(self) -> bool {
-        matches!(self, Self::DefenderOfFaith | Self::Devotion)
+        matches!(self, Self::Devotion)
     }
 
     pub fn from_segment(segment: &str) -> Option<Self> {
@@ -748,9 +747,85 @@ impl Default for FaithSupport {
     }
 }
 
+/// 同教独立有地国家数的左闭右开区间。最后一档无上界。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DefenderOfFaithTier {
+    pub id: String,
+    pub level: u8,
+    pub range_from: u32,
+    pub range_to: Option<u32>,
+    pub modifiers: Vec<(ModifierKey, ModifierValue)>,
+    pub same_faith_modifiers: Vec<(ModifierKey, ModifierValue)>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DefenderOfFaithRules {
+    pub cost: Money,
+    pub protection_months: u32,
+    pub tiers: [DefenderOfFaithTier; 5],
+}
+
+impl DefenderOfFaithRules {
+    pub fn tier(&self, countries: usize) -> Option<&DefenderOfFaithTier> {
+        self.tiers.iter().find(|tier| {
+            countries >= tier.range_from as usize
+                && tier.range_to.is_none_or(|end| countries < end as usize)
+        })
+    }
+}
+
+/// 已结束的任期保留失去日。来源由教派、世代和当下档位派生，无需保存修正副本。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DefenderOfFaithTerm {
+    pub religion: String,
+    pub holder: String,
+    pub generation: u64,
+    pub acquired_on: GameDate,
+    pub protected_until: GameDate,
+    pub lost_on: Option<GameDate>,
+}
+
+/// 存档与显式开局历史共用的按教派、世代排序的任期表。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DefenderOfFaithState {
+    pub terms: Vec<DefenderOfFaithTerm>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum DefenderOfFaithError {
+    #[error("unknown country")]
+    UnknownCountry,
+    #[error("missing or invalid defender rules")]
+    MissingRules,
+    #[error("unknown state religion")]
+    UnknownReligion,
+    #[error("religion does not allow a defender")]
+    NotAllowed,
+    #[error("country has no land")]
+    Landless,
+    #[error("subject cannot claim the title")]
+    Subject,
+    #[error("insufficient treasury")]
+    InsufficientFunds,
+    #[error("country already holds the title")]
+    AlreadyHolder,
+    #[error("the current term is protected")]
+    Protected,
+    #[error("prestige must exceed the current holder's")]
+    InsufficientPrestige,
+    #[error("invalid term date")]
+    InvalidDate,
+    #[error("game.defender_of_faith.terms[{0}]: {1}")]
+    InvalidTerm(usize, &'static str),
+}
+
 /// 归一化后的全部信仰资源声明。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FaithResourceRules {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub defender_of_faith: Option<DefenderOfFaithRules>,
     #[serde(default)]
     pub groups: BTreeMap<String, FaithGroupDef>,
     #[serde(default)]
