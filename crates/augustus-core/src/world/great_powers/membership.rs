@@ -77,6 +77,28 @@ impl GreatPowers {
         self.members.get(country).copied()
     }
 
+    pub fn members(&self) -> impl Iterator<Item = (&CountryInstance, Membership)> {
+        self.members.iter().map(|(k, v)| (k, *v))
+    }
+    pub fn score(&self, tag: &str) -> Option<&ScoreBreakdown> {
+        self.by_tag.get(tag).map(|r| &r.0)
+    }
+    pub(super) fn restore_grace(
+        &mut self,
+        country: CountryInstance,
+        fell_on: GameDate,
+        expires_on: GameDate,
+    ) {
+        self.transition(
+            country,
+            Some(Membership::Grace {
+                fell_on,
+                expires_on,
+            }),
+            &mut Vec::new(),
+        );
+    }
+
     pub fn next_expiry(&self) -> Option<GameDate> {
         self.deadlines.first().map(|(date, _)| *date)
     }

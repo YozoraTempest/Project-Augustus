@@ -843,6 +843,7 @@ impl<'a> Evaluator<'a> {
             UsesMeritocracy => w.uses_meritocracy(tag?),
             HasOwnerCulture => w.culture_status(id?)? == crate::CultureStatus::Primary,
             HasOwnerAcceptedCulture => w.culture_status(id?)? == crate::CultureStatus::Accepted,
+            IsGreatPower => w.is_great_power(tag?)?,
             IsEmperor => w.hre.emperor.as_deref() == Some(tag?),
             IsElector => w.hre.electors.contains(tag?),
             IsPartOfHre => {
@@ -1437,6 +1438,8 @@ impl<'a> Evaluator<'a> {
                 }
                 a()?.reform_progress_milli
             }
+            GreatPowerRank => w.great_power_rank(t?)? as i64,
+            NumOfGreatPowers => w.num_of_great_powers()? as i64,
             GovernmentRank => w.effective_rank(t?)?.into(),
             ReformLevel => i64::try_from(w.reform_level(t?)?).ok()?,
             GlobalModifierValue(key @ crate::ModifierKey::StabilityCostToDeclareWar) => {

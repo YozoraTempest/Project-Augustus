@@ -981,8 +981,10 @@ impl World {
         restored.restore_government_mechanics(mechanics, date)?;
         restored.restore_faith_resources(faith, date)?;
         restored.restore_estates(script.estates, script.legacy_estates)?;
-        restored.validate_era_state(date)?;
         restored.restore_institutions(institutions, date)?;
+        restored.great_powers = self.great_powers.clone();
+        restored.restore_great_powers(date, Default::default())?;
+        restored.validate_era_state(date)?;
         restored.restore_policies(policies, date)?;
         for (tag, country) in restored.country_entries() {
             let state = country.parliament();

@@ -3,7 +3,12 @@
 use super::compiler::{Compiler, Field};
 use augustus_core::script::{EventDef, EventOptionDef, MtthSpec, ScopeKind, ScriptCatalog};
 
-pub(super) fn on_action(_: &mut Compiler<'_>, f: &Field, out: &mut ScriptCatalog) {
+pub(super) fn on_action(c: &mut Compiler<'_>, f: &Field, out: &mut ScriptCatalog) {
+    match f.key.as_str() {
+        "on_gain_great_power_status" => out.gain_great_power.extend(c.effects(f, &[])),
+        "on_lose_great_power_status" => out.lose_great_power.extend(c.effects(f, &[])),
+        _ => {}
+    }
     if f.key != "on_four_year_pulse" {
         return;
     }

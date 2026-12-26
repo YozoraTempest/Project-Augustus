@@ -220,6 +220,8 @@ pub enum Metric {
     /// 当前政府改革余额，单位千分点（1 点 = 1000）。
     GovernmentReformProgress,
     /// 有效政府等级（正整数）。
+    GreatPowerRank,
+    NumOfGreatPowers,
     GovernmentRank,
     /// 从第一层起连续有项的层数（正整数）。
     ReformLevel,
@@ -246,6 +248,7 @@ pub enum TriggerExpr {
     UsesMeritocracy,
     HasOwnerCulture,
     HasOwnerAcceptedCulture,
+    IsGreatPower,
     IsEmperor,
     IsElector,
     IsPartOfHre,
@@ -1630,6 +1633,10 @@ pub struct ScriptCatalog {
     pub tributary_rules: TributaryRules,
     #[serde(default)]
     pub four_year_events: Vec<(u64, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gain_great_power: Vec<EffectStmt>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lose_great_power: Vec<EffectStmt>,
     pub enabled_dlcs: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub known_dlcs: BTreeSet<String>,

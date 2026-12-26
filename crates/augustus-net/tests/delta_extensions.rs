@@ -398,3 +398,109 @@ fn protocol_19_preserves_nonzero_state_bills_and_company_only_changes() {
         d
     );
 }
+
+#[test]
+fn f12_groups_send_five_alone_merge_remove_and_forget_previous_seat() {
+    use augustus_core::sync::{GreatPowerBadge, GreatPowerDetail, SeatFrame};
+    let dict = dictionary();
+    let mut d = delta();
+    let date = d.date;
+    let e = d.extensions_mut();
+    e.great_powers.insert(
+        "FRA".into(),
+        Some(GreatPowerBadge {
+            generation: 2,
+            rank: Some(1),
+            grace: false,
+        }),
+    );
+    e.own_great_power.insert(
+        "FRA".into(),
+        Some(GreatPowerDetail {
+            generation: 2,
+            rank: Some(1),
+            score: u128::from(u64::MAX) + 1,
+            expires_on: None,
+        }),
+    );
+    e.great_powers_version = Some(3);
+    let raw_bytes = raw(&dict, &d);
+    let offset = raw(&dict, &delta()).len() - 1;
+    assert_eq!(&raw_bytes[offset..offset + 6], &[1, 5, 7, 0, 0, 0]);
+    let roundtrip =
+        |d: &AuthoritativeDelta| decode_delta(&dict, &encode_delta(&dict, d).unwrap()).unwrap();
+    assert_eq!(roundtrip(&d), d);
+    let mut other = d.clone();
+    other.target = SeatSyncTarget::Country("ENG".into());
+    assert!(encode_delta(&dict, &other).is_err());
+    let mut pending = CoalescedDelta {
+        server_tick: 1,
+        clock: ClockState {
+            paused: true,
+            speed: 1,
+        },
+        delta: d,
+    };
+    let mut remove = delta();
+    let e = remove.extensions_mut();
+    e.great_powers.insert("FRA".into(), None);
+    e.own_great_power.insert("FRA".into(), None);
+    e.great_powers_version = Some(4);
+    e.administration_version = Some(17);
+    assert_eq!(roundtrip(&remove), remove);
+    pending.merge(remove);
+    let e = pending.delta.extensions().unwrap();
+    assert!(e.great_powers.is_empty() && e.own_great_power.is_empty());
+    assert_eq!(
+        (e.great_powers_version, e.administration_version),
+        (Some(4), Some(17))
+    );
+
+    let stack = ContentStack::single_base(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/mini_eu4"
+    ));
+    let world = OpeningWorld::load_requested(&stack, Some("1444.11.11"), None, None)
+        .unwrap()
+        .0
+        .into_world()
+        .with_great_powers(Default::default(), vec![], date);
+    let visible = vec![2; world.provinces().keys().next_back().copied().unwrap() as usize + 1];
+    let frame = |humans| SeatFrame {
+        date,
+        humans,
+        events: &[],
+    };
+    let (first, mut cursor) =
+        world.extract_seat_baseline(delta().target, &visible, frame(&["FRA"]));
+    let mut shadow = world.clone();
+    shadow.apply_authoritative_baseline(&world, &first).unwrap();
+    assert!(shadow.projected_great_power("FRA").is_some());
+    let revoke = world.extract_seat_delta(&mut cursor, frame(&[]), &Default::default(), None);
+    assert_eq!(revoke.extensions().unwrap().own_great_power["FRA"], None);
+    shadow
+        .apply_authoritative_patch(&world, &roundtrip(&revoke))
+        .unwrap();
+    assert!(shadow.projected_great_power("FRA").is_none());
+    shadow.apply_authoritative_baseline(&world, &first).unwrap();
+    let (observer, _) = world.extract_seat_baseline(
+        SeatSyncTarget::Observer {
+            focus: Some("FRA".into()),
+        },
+        &visible,
+        frame(&["FRA"]),
+    );
+    assert!(
+        observer
+            .initial
+            .extensions()
+            .unwrap()
+            .own_great_power
+            .is_empty()
+    );
+    shadow
+        .apply_authoritative_baseline(&world, &observer)
+        .unwrap();
+    assert!(shadow.projected_great_power("FRA").is_none());
+    assert_eq!(shadow.is_great_power("FRA"), Some(true));
+}

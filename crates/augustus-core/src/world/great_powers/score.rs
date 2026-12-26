@@ -7,7 +7,7 @@ use std::{cmp::Ordering, collections::BTreeMap};
 
 const PERMILLE: u128 = 1_000;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct ScoreBreakdown {
     pub country: CountryInstance,
     pub own_development: u64,

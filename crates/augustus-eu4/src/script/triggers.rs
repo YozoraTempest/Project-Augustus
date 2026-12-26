@@ -85,6 +85,8 @@ fn metric(f: &Field) -> Option<(Metric, i64)> {
         "num_of_age_rewards" => (NumOfAgeRewards, 1),
         "has_opinion" => (Opinion(scope(f.text("who")?)?), 1000),
         "government_reform_progress" => (GovernmentReformProgress, 1000),
+        "great_power_rank" => (GreatPowerRank, 1),
+        "num_of_great_powers" => (NumOfGreatPowers, 1),
         "government_rank" => (GovernmentRank, 1),
         "reform_level" => (ReformLevel, 1),
         _ => return None,
@@ -408,6 +410,8 @@ impl Compiler<'_> {
             if matches!(
                 m,
                 Metric::CelestialReformCount
+                    | Metric::GreatPowerRank
+                    | Metric::NumOfGreatPowers
                     | Metric::GovernmentRank
                     | Metric::ReformLevel
                     | Metric::CurrentSizeOfParliament
@@ -420,6 +424,15 @@ impl Compiler<'_> {
                     self.invalid(f);
                     return Some(T::Unsupported);
                 };
+                // The first-place shorthand selects the leader. Other EU4 thresholds
+                // keep numeric >=, so NOT { great_power_rank = 2 } also selects the leader.
+                let op =
+                    if m == Metric::GreatPowerRank && value == 1 && matches!(f.op, Operator::Equal)
+                    {
+                        CompareOp::Eq
+                    } else {
+                        op
+                    };
                 return Some(T::Compare(m, op, value));
             }
             return compare(
@@ -533,6 +546,7 @@ impl Compiler<'_> {
             "uses_meritocracy" => boolean(T::UsesMeritocracy)?,
             "has_owner_culture" => boolean(T::HasOwnerCulture)?,
             "has_owner_accepted_culture" => boolean(T::HasOwnerAcceptedCulture)?,
+            "is_great_power" => boolean(T::IsGreatPower)?,
             "is_emperor" => boolean(T::IsEmperor)?,
             "is_elector" => boolean(T::IsElector)?,
             "is_part_of_hre" => boolean(T::IsPartOfHre)?,

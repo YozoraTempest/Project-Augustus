@@ -233,6 +233,8 @@ impl AugustusSession {
     #[constant]
     const DIRTY_TRADE_COMPANIES: i64 = DirtyDomains::TRADE_COMPANIES.bits() as i64;
     #[constant]
+    const DIRTY_GREAT_POWERS: i64 = DirtyDomains::GREAT_POWERS.bits() as i64;
+    #[constant]
     const DIRTY_CELESTIAL: i64 = DirtyDomains::CELESTIAL.bits() as i64;
     #[constant]
     const DIRTY_PARLIAMENT: i64 = DirtyDomains::PARLIAMENT.bits() as i64;
@@ -1943,6 +1945,66 @@ impl AugustusSession {
     #[func]
     fn get_celestial_overview(&self, details: bool) -> VarDictionary {
         celestial::overview(self, details).unwrap_or_default()
+    }
+
+    #[func]
+    fn get_great_power_status(&self) -> VarDictionary {
+        let Some(world) = &self.world else {
+            return VarDictionary::new();
+        };
+        let tag = self.player_country.as_deref().unwrap_or_default();
+        let w = world.state();
+        if !w.great_powers_enabled() {
+            return VarDictionary::new();
+        }
+        let rank = w
+            .great_power_rank(tag)
+            .map_or(String::new(), |r| r.to_string());
+        let expires = w
+            .great_power_expiry(tag)
+            .map_or(String::new(), |d| d.to_string());
+        vdict! {"enabled"=>true,"member"=>w.is_great_power(tag)==Some(true),"rank"=>rank.as_str(),"expires"=>expires.as_str()}
+    }
+
+    #[func]
+    fn get_great_powers_page(&self) -> VarDictionary {
+        let Some(world) = &self.world else {
+            return VarDictionary::new();
+        };
+        let request = QueryRequest::GreatPowersPage {
+            offset: 0,
+            limit: u16::MAX as usize,
+        };
+        let page = if self.room.is_some() {
+            self.query(request)
+        } else if self.player_country.is_none() {
+            Some(Arc::new(world.state().execute_query(
+                &augustus_core::sync::SeatSyncTarget::Observer { focus: None },
+                &[],
+                augustus_core::LedgerPolicy::Standard,
+                self.world_date(world),
+                &request,
+            )))
+        } else {
+            query_cache::read(self, request)
+        };
+        let own = if self.room.as_ref().is_some_and(|room| room.observer) {
+            None
+        } else {
+            query_cache::read(self, QueryRequest::OwnGreatPower)
+        };
+        let Some(QueryResponse::GreatPowersPage(page)) = page.as_deref() else {
+            return VarDictionary::new();
+        };
+        let own = match own.as_deref() {
+            Some(QueryResponse::OwnGreatPower(detail))
+                if Some(&detail.row.country.tag) == self.player_country.as_ref() =>
+            {
+                Some(detail.as_ref())
+            }
+            _ => None,
+        };
+        crate::great_powers::page_dictionary(page, own, |tag| world.display_name(tag))
     }
 
     #[func]

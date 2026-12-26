@@ -2,6 +2,10 @@
 
 //! 列强评分、普通顺位与身份变迁。由调用方汇总同批最终变化后提交。
 
+#[cfg(test)]
+mod f14_status;
+mod inputs;
+pub use inputs::{GreatPowerHistory, GreatPowersState};
 mod membership;
 mod score;
 

@@ -70,6 +70,67 @@ impl Value for u32 {
     }
 }
 
+fn write_place(w: &mut Writer, generation: u64, rank: Option<u32>, grace: bool) -> Result<()> {
+    if generation == 0 || rank == Some(0) || (rank.is_some() && grace) {
+        return Err(invalid());
+    }
+    w.var(generation);
+    w.var(u64::from(rank.unwrap_or_default()));
+    Ok(())
+}
+
+fn read_place(r: &mut Reader) -> Result<(u64, Option<u32>)> {
+    let generation = var(r)?;
+    if generation == 0 {
+        return Err(invalid());
+    }
+    let rank = u32::get(r)?;
+    Ok((generation, (rank != 0).then_some(rank)))
+}
+
+impl Value for GreatPowerBadge {
+    fn put(&self, w: &mut Writer) -> Result<()> {
+        write_place(w, self.generation, self.rank, self.grace)?;
+        write_bool(w, self.grace);
+        Ok(())
+    }
+    fn get(r: &mut Reader) -> Result<Self> {
+        let (generation, rank) = read_place(r)?;
+        let grace = read_bool(r)?;
+        if grace && rank.is_some() {
+            return Err(invalid());
+        }
+        Ok(Self {
+            generation,
+            rank,
+            grace,
+        })
+    }
+}
+
+impl Value for GreatPowerDetail {
+    fn put(&self, w: &mut Writer) -> Result<()> {
+        write_place(w, self.generation, self.rank, self.expires_on.is_some())?;
+        w.bytes.extend(self.score.to_le_bytes());
+        write_optional_date(w, self.expires_on);
+        Ok(())
+    }
+    fn get(r: &mut Reader) -> Result<Self> {
+        let (generation, rank) = read_place(r)?;
+        let score = u128::from_le_bytes(r.array()?);
+        let expires_on = read_optional_date(r)?;
+        if expires_on.is_some() && rank.is_some() {
+            return Err(invalid());
+        }
+        Ok(Self {
+            generation,
+            rank,
+            score,
+            expires_on,
+        })
+    }
+}
+
 impl Value for AdministrationSummary {
     fn put(&self, w: &mut Writer) -> Result<()> {
         w.var(self.capacity_milli);
@@ -400,6 +461,11 @@ registry! {
         1 => navy_tradition_milli: Option<u32>;
         2 => action_version: Option<u64>;
         3 => propagation: Rows<String, bool>, nodes;
+    }
+    5 {
+        0 => great_powers: Rows<String, GreatPowerBadge>, countries;
+        1 => own_great_power: Rows<String, GreatPowerDetail>, countries;
+        2 => great_powers_version: Option<u64>;
     }
 }
 

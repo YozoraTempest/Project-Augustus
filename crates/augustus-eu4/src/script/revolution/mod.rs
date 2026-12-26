@@ -6,6 +6,7 @@
 mod defines;
 mod events;
 mod france;
+pub(crate) mod great_powers;
 mod guard;
 mod static_sources;
 mod war_terms;

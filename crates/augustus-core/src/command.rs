@@ -1145,7 +1145,7 @@ impl World {
                 province,
                 kind,
             } => {
-                self.develop_province(&country, province, kind)?;
+                self.develop_province(&country, province, kind, date)?;
                 Ok(CommandOutcome::Applied)
             }
             Command::AdvanceTechnology {

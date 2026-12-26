@@ -5,14 +5,16 @@
 use crate::{GameDate, great_powers::ScoreBreakdown, revolution_types::CountryInstance};
 
 /// Known(None) 表示已知不存在，Unknown 表示无数据，Hidden 表示未获授权。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord,
+)]
 pub enum Field<T> {
     Known(T),
     Unknown,
     Hidden,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct VisiblePage<T> {
     pub visible_count: usize,
     pub rows: Vec<T>,
@@ -33,7 +35,7 @@ impl<T> VisiblePage<T> {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct GreatPowerRow {
     pub country: CountryInstance,
     pub rank: Field<Option<usize>>,
@@ -41,7 +43,7 @@ pub struct GreatPowerRow {
     pub grace_expires: Field<Option<GameDate>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct OwnGreatPower {
     pub row: GreatPowerRow,
     pub breakdown: Field<ScoreBreakdown>,
@@ -60,6 +62,89 @@ impl GreatPowersPage {
         Self::sorted(rows, offset, limit, |a, b| {
             key(a).cmp(&key(b)).then_with(|| a.country.cmp(&b.country))
         })
+    }
+}
+
+use super::{LedgerPolicy, QueryError, QueryRequest, QueryResponse, View};
+use crate::great_powers::Membership;
+
+impl QueryRequest {
+    pub fn is_great_powers(&self) -> bool {
+        matches!(self, Self::GreatPowersPage { .. } | Self::OwnGreatPower)
+    }
+}
+
+impl GreatPowerRow {
+    pub(crate) fn project(
+        score: &ScoreBreakdown,
+        membership: Option<Membership>,
+        details: bool,
+    ) -> Self {
+        let (rank, expires) = match membership {
+            Some(Membership::Ordinary { rank }) => (Some(rank), None),
+            Some(Membership::Grace { expires_on, .. }) => (None, Some(expires_on)),
+            None => (None, None),
+        };
+        Self {
+            country: score.country.clone(),
+            rank: if details {
+                Field::Known(rank)
+            } else {
+                Field::Hidden
+            },
+            score: if details {
+                Field::Known(score.rounded_score())
+            } else {
+                Field::Hidden
+            },
+            grace_expires: if details {
+                Field::Known(expires)
+            } else {
+                Field::Hidden
+            },
+        }
+    }
+}
+
+impl View<'_> {
+    pub(super) fn great_power_page(
+        &self,
+        policy: LedgerPolicy,
+        offset: usize,
+        limit: usize,
+    ) -> Result<QueryResponse, QueryError> {
+        if !self.world.great_powers_enabled() {
+            return Err(QueryError::UnavailableTarget);
+        }
+        let board = &self.world.great_powers.standings;
+        let rows = board
+            .members()
+            .filter(|(country, _)| self.known(&country.tag))
+            .filter_map(|(country, m)| {
+                Some(GreatPowerRow::project(
+                    board.score(&country.tag)?,
+                    Some(m),
+                    policy == LedgerPolicy::Standard,
+                ))
+            })
+            .collect();
+        Ok(QueryResponse::GreatPowersPage(
+            GreatPowersPage::from_visible(rows, offset, limit),
+        ))
+    }
+
+    pub(super) fn own_great_power(&self) -> Result<QueryResponse, QueryError> {
+        let tag = self.actor()?;
+        if self.viewer.observer() || self.humans.is_some_and(|h| !h.contains(&tag)) {
+            return Err(QueryError::NoCountry);
+        }
+        let board = &self.world.great_powers.standings;
+        let score = board.score(tag).ok_or(QueryError::UnavailableTarget)?;
+        Ok(QueryResponse::OwnGreatPower(Box::new(OwnGreatPower {
+            row: GreatPowerRow::project(score, board.membership(&score.country), true),
+            breakdown: Field::Known(score.clone()),
+            threshold: Field::Hidden,
+        })))
     }
 }
 

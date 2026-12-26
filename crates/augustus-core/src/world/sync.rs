@@ -520,6 +520,9 @@ pub enum VisibleCoreLevel {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DeltaExtensions {
+    pub great_powers: Rows<String, GreatPowerBadge>,
+    pub own_great_power: Rows<String, GreatPowerDetail>,
+    pub great_powers_version: Option<u64>,
     /// Region -> visible member count, area -> purchased investments, node -> policy.
     pub company_regions: Rows<String, u32>,
     pub investments: Rows<String, Set<String>>,
@@ -563,6 +566,7 @@ pub struct AuthoritativeBaseline {
 
 /// Private authority cursor. Never serialize or send this cache.
 pub struct SeatSnapshot {
+    great_powers: SeatGreatPowers,
     administration: SeatAdministration,
     limited: bool,
     target: SeatSyncTarget,
@@ -578,7 +582,10 @@ pub struct SeatSnapshot {
 }
 
 mod administration;
+mod great_powers;
 pub(crate) use administration::SeatAdministration;
+pub(crate) use great_powers::SeatGreatPowers;
+pub use great_powers::{GreatPowerBadge, GreatPowerDetail};
 impl SeatSnapshot {
     pub fn retain_visible_events(&self, w: &World, events: &mut Vec<SyncEvent>) {
         let own = self.target.own().filter(|_| !self.target.observer());
@@ -1264,6 +1271,7 @@ impl World {
         limited: bool,
     ) -> (AuthoritativeBaseline, SeatSnapshot) {
         let mut snapshot = SeatSnapshot {
+            great_powers: Default::default(),
             administration: Default::default(),
             limited,
             target,
@@ -1488,6 +1496,8 @@ impl World {
         };
         s.administration
             .project(self, &view, frame.humans, s.limited, &mut patch);
+        s.great_powers
+            .project(self, &view, frame.humans, s.limited, &mut patch);
         s.tables = tables;
         patch.lists.write(&mut s.lists);
         s.budget = budget;
@@ -1681,6 +1691,18 @@ impl AuthoritativeDelta {
             states[id as usize] = v;
         }
         self.validate_administration(w, &states)?;
+        if let Some(e) = self.extensions()
+            && (!e.permits_target(&self.target)
+                || e.great_powers.iter().any(|(tag, row)| {
+                    !registered(tag) || row.is_some() && self.forgotten.contains(tag)
+                })
+                || e.own_great_power
+                    .values()
+                    .flatten()
+                    .any(|row| row.expires_on.is_some_and(|d| d <= self.date)))
+        {
+            return Err(InvalidPatch);
+        }
         if own.is_some_and(|tag| !registered(tag))
             || self.bankrupt_until.keys().any(|tag| !registered(tag))
             || self.forgotten.iter().any(|tag| {
@@ -1752,6 +1774,13 @@ impl AuthoritativeDelta {
             }
         }
         let known = |tag: &str| observer || known.contains(tag);
+        if self.extensions().is_some_and(|e| {
+            e.great_powers
+                .iter()
+                .any(|(tag, row)| row.is_some() && !known(tag))
+        }) {
+            return Err(InvalidPatch);
+        }
         for (tag, owner) in &self.tables.tributary_overlords {
             if let Some(owner) = owner
                 && (tag == owner
@@ -2241,6 +2270,8 @@ impl World {
         };
         fresh.change_log.armies.extend(self.military.armies.keys());
         fresh.shadow_administration = Default::default();
+        fresh.shadow_great_powers = Default::default();
+        fresh.great_powers.standings = Default::default();
         fresh.companies = Default::default();
         fresh.traditions = Default::default();
         fresh.administration_expansions = Default::default();
@@ -2596,6 +2627,7 @@ impl World {
             self.reindex_owned_land();
         }
         self.apply_administration(p);
+        self.apply_great_powers(p);
     }
 
     fn commit_lists(&mut self, tag: Option<&str>, lists: &ListPatch) {

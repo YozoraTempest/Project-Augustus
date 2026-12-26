@@ -1103,6 +1103,14 @@ impl OpeningWorld {
             &content,
             opening.geography.defines.as_ref(),
         )?;
+        if scripts {
+            opening.state = crate::script::revolution::great_powers::attach(
+                opening.state,
+                stack,
+                opening_date,
+                &dlcs,
+            );
+        }
         trade::seed_opening(&mut opening.state, &landed);
         Ok(opening)
     }

@@ -183,7 +183,8 @@ impl AuthorityRoom {
         );
         let mandate = matches!(req, QueryRequest::MandateDeclaration { .. })
             || matches!(req, QueryRequest::PeaceQuote { terms, .. } if terms.take_mandate);
-        let private = req.is_administration()
+        let private = matches!(req, QueryRequest::OwnGreatPower)
+            || req.is_administration()
             || mandate
             || matches!(req, QueryRequest::TributaryInbox)
             || (matches!(t, SeatSyncTarget::Country(_))
@@ -214,6 +215,7 @@ impl AuthorityRoom {
         let date = self.simulation.clock().date();
         if diplomacy
             || req.is_administration()
+            || req.is_great_powers()
             || mandate
             || matches!(
                 req,
@@ -882,7 +884,8 @@ impl AuthorityRoom {
                 let t = &self.peers[&id].stream.as_ref().ok_or("not_started")?.target;
                 let parsed = serde_json::from_slice::<QueryRequest>(&q.payload);
                 let bytes = if let Ok(req) = &parsed
-                    && (req.is_administration()
+                    && (req.is_great_powers()
+                        || req.is_administration()
                         || matches!(
                             req,
                             QueryRequest::TradeOverview | QueryRequest::LedgerPage { .. }

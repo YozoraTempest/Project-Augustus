@@ -848,6 +848,9 @@ impl World {
         target.field("papacy", &self.papacy)?;
         target.field("monarch_rng", &self.monarch_rng)?;
         target.field("enabled_religions", &self.enabled_religions)?;
+        if self.great_powers_enabled() {
+            target.field("great_powers", self.capture_great_powers())?;
+        }
         target.field("institutions", &self.institutions)?;
         target.field("script", &self.script_state)?;
         target.field("military", &self.military)?;
@@ -870,6 +873,17 @@ impl World {
         target.field("rebel_rules", &self.rebel_rules)?;
         target.field("colony_rules", &*self.colony_rules)?;
         target.field("mission_catalog", &*self.mission_catalog)?;
+        if let Some(rules) = self.great_powers.rules {
+            target.field(
+                "great_power_rules",
+                (
+                    rules,
+                    &self.great_powers.modifiers,
+                    &self.script_catalog.gain_great_power,
+                    &self.script_catalog.lose_great_power,
+                ),
+            )?;
+        }
         target.field("age_rules", &self.age_rules)?;
         target.field("disaster_rules", &self.disaster_rules)?;
         target.field("government_progress_rules", self.government_progress_rules)?;

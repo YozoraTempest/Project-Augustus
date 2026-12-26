@@ -82,6 +82,19 @@ fn merge_private(
     sent: Option<&codec::SentExtensions>,
 ) {
     let mut incoming = next.tables.extensions.take();
+    // A pending public badge must disappear with the country. The registry
+    // cancels deletes for rows that never reached this seat.
+    for tag in &next.forgotten {
+        if current
+            .as_ref()
+            .is_some_and(|e| e.great_powers.contains_key(tag))
+        {
+            incoming
+                .get_or_insert_default()
+                .great_powers
+                .insert(tag.clone(), None);
+        }
+    }
     for &(id, sight) in &next.visibility {
         if sight != 0 {
             continue;

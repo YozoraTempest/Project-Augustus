@@ -53,6 +53,11 @@ pub enum LedgerPolicy {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum QueryRequest {
+    GreatPowersPage {
+        offset: usize,
+        limit: usize,
+    },
+    OwnGreatPower,
     Administration {
         province: Option<u32>,
         area: Option<String>,
@@ -143,6 +148,8 @@ impl OwnedPeaceTerms {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum QueryResponse {
+    GreatPowersPage(great_powers::GreatPowersPage),
+    OwnGreatPower(Box<great_powers::OwnGreatPower>),
     Administration(Box<AdministrationView>),
     CoreQuote(crate::politics::CoreQuote),
     CompanyProvince(Box<CompanyProvinceView>),
@@ -347,6 +354,10 @@ impl View<'_> {
     ) -> Result<QueryResponse, QueryError> {
         let world = self.world;
         Ok(match request {
+            QueryRequest::GreatPowersPage { offset, limit } => {
+                self.great_power_page(policy, *offset, *limit)?
+            }
+            QueryRequest::OwnGreatPower => self.own_great_power()?,
             QueryRequest::Administration { province, area } => QueryResponse::Administration(
                 Box::new(self.administration(*province, area.as_deref())?),
             ),

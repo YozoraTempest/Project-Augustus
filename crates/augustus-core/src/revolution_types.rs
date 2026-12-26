@@ -5,7 +5,7 @@
 use crate::GameDate;
 
 /// 标签按世界索引的规范形式传入。灭国复归或重用动态标签时由分配方递增世代。
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct CountryInstance {
     pub tag: String,
     pub generation: u64,
@@ -182,7 +182,7 @@ pub struct RevolutionRules {
     pub claim_cooldown_months: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct GreatPowerRules {
     pub seats: usize,
     pub grace_years: u16,

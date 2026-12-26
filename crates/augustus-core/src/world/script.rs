@@ -531,7 +531,7 @@ impl World {
             InvalidFaithEffect(_) => return Err(ScriptError::Faith(FaithBlock::InvalidValue)),
             _ => match &c.current {
                 ScopeTarget::Country(t) => self.script_country_change(t, e, date),
-                ScopeTarget::Province(p) => self.script_province_change(*p, e),
+                ScopeTarget::Province(p) => self.script_province_change(*p, e, date),
             },
         }
         Ok(())
@@ -610,6 +610,7 @@ impl World {
                 }
                 self.diplomacy.alliances.remove(&key);
                 self.diplomacy.add_subject_since(t, other, kind, Some(date));
+                self.refresh_great_powers(date);
             }
             AddTruce(_) => {
                 if let Some(until) = crate::peace::truce_expiry(date, 0)
@@ -748,7 +749,7 @@ impl World {
         self.change_log.country(d | D::SCRIPT, t);
     }
 
-    fn script_province_change(&mut self, id: u32, e: &EffectStmt) {
+    fn script_province_change(&mut self, id: u32, e: &EffectStmt, date: GameDate) {
         use EffectStmt::*;
         let mut domains = D::SCRIPT | D::PROVINCE_ECO | D::MODIFIERS | D::TREASURY | D::MANPOWER;
         let p = self.provinces.get_mut(&id).unwrap();
@@ -784,6 +785,9 @@ impl World {
                 };
                 *x = Some(x.unwrap_or_default().saturating_add_signed(*n).max(1));
                 self.reindex_owned_land();
+                if let Some(tag) = self.provinces[&id].owner.clone() {
+                    self.rescore_great_power(&tag, date);
+                }
                 domains.insert(D::TRADE | D::MILITARY)
             }
             AddLocalAutonomy(n) => {

@@ -193,7 +193,8 @@ impl<'de> Visitor<'de> for Check<'_> {
                     "state_maintenance" => {
                         current && parent == "game.countries.finances.last_settlement"
                     }
-                    "core_grades"
+                    "great_powers"
+                    | "core_grades"
                     | "core_grade"
                     | "core_level"
                     | "administration_revision"
