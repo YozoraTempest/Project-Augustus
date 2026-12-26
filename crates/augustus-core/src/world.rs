@@ -51,6 +51,7 @@ pub(crate) mod prosperity;
 mod recruitment_cancellation;
 mod reinforcement;
 mod religion;
+pub mod revolution;
 pub(crate) mod rows;
 pub use culture::{CultureConversion, CultureError, CultureStatus};
 mod rebels;
