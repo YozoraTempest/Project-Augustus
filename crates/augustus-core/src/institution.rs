@@ -41,6 +41,8 @@ pub struct InstitutionDef {
     pub id: String,
     pub historical_start_year: u16,
     pub historical_start_province: Option<u32>,
+    /// Declared coefficient only. Absence is distinct from an explicit zero.
+    pub trade_company_efficiency: Option<Money>,
     pub bonus: Vec<(ModifierKey, ModifierValue)>,
     pub history_trigger: TriggerExpr,
     pub can_start: TriggerExpr,
