@@ -135,7 +135,7 @@ impl World {
             NavalMoraleModifier => (Branch::Navy, 250),
             _ => return,
         };
-        let Some(state) = self.traditions.get(tag) else {
+        let Some(state) = self.traditions(tag) else {
             return;
         };
         let account = match branch {
@@ -303,9 +303,7 @@ mod tests {
             ModifierValue::Flat(Money::from(400)),
         );
         let change = |w: &mut World, tag: &str, enabled| {
-            w.change_sailor_capacity(tag, |w| {
-                toggle(w, ScopeTarget::Country(tag.into()), enabled)
-            });
+            toggle(w, ScopeTarget::Country(tag.into()), enabled);
         };
         let (old, cap) = w.sailors("AAA");
         assert!(cap > 0 && old == cap);
@@ -323,6 +321,91 @@ mod tests {
         w.start_ship("AAA", 1, ShipKind::Light, date()).unwrap();
         change(&mut w, "AAA", false);
         assert_eq!(w.sailors("AAA"), (old - 50, cap));
+        w.change_sailor_capacity("AAA", |w| change(w, "AAA", true));
+        assert_eq!(w.sailors("AAA"), (old - 50, cap + 400));
+    }
+
+    #[test]
+    fn sailors_reach_capacity_without_reissuing_expired_or_stacked_bonuses() {
+        let mut w = source(
+            world().with_naval_rules(NavalRules {
+                ports: BTreeMap::from([(1, 5)]),
+                sailors_per_development: 100,
+                recovery_months: 2,
+                ..Default::default()
+            }),
+            ModifierKey::GlobalSailors,
+            ModifierValue::Flat(Money::from(400)),
+        );
+        let mut rules = EconomyRules::default();
+        rules.base_modifiers.insert(
+            ModifierKey::GlobalSailors,
+            ModifierValue::Flat(Money::from(100)),
+        );
+        w = w.with_economy_rules(rules.clone());
+        assert_eq!(w.sailors("AAA"), (300, 400));
+        assert_eq!(w.sailors("BBB"), (0, 100));
+        w.recover_sailors();
+        assert_eq!(w.sailors("AAA"), (400, 400));
+        assert_eq!(w.sailors("BBB"), (50, 100));
+        let scope = ScopeContext::country("AAA");
+        let bonus = EffectStmt::AddModifier {
+            id: "benefit".into(),
+            duration: Some(1),
+            hidden: false,
+        };
+        w.script_change(&scope, &bonus, date(), None).unwrap();
+        assert_eq!(w.sailors("AAA"), (400, 800));
+        w.script_change(&scope, &EffectStmt::AddSailors(400), date(), None)
+            .unwrap();
+        assert_eq!(w.sailors("AAA"), (800, 800));
+        let tomorrow = date().checked_add_days(1).unwrap();
+        w.expire_script_modifiers(tomorrow, None);
+        assert_eq!(w.sailors("AAA"), (400, 400));
+        w.script_change(&scope, &bonus, tomorrow, None).unwrap();
+        assert_eq!(w.sailors("AAA"), (400, 800));
+
+        w.expire_script_modifiers(tomorrow.checked_add_days(1).unwrap(), None);
+        w = w.with_economy_rules(EconomyRules::default());
+        assert_eq!(w.sailors("AAA"), (300, 300));
+        w = w.with_economy_rules(rules);
+        assert_eq!(w.sailors("AAA"), (300, 400));
+    }
+
+    #[test]
+    fn shadow_world_does_not_inherit_opening_tradition_modifiers() {
+        use crate::sync::{SeatFrame, SeatSyncTarget};
+        let mut opening = world();
+        for branch in [Branch::Army, Branch::Navy] {
+            opening.change_tradition(
+                "AAA",
+                branch,
+                100 * MICRO_PER_POINT,
+                TraditionSource::Script,
+                date(),
+            );
+        }
+        let (base, _) = opening.extract_seat_baseline(
+            SeatSyncTarget::Country("BBB".into()),
+            &[0, 2, 2, 2, 2],
+            SeatFrame {
+                date: date(),
+                humans: &["BBB"],
+                events: &[],
+            },
+        );
+        let mut shadow = opening.clone();
+        shadow
+            .apply_authoritative_baseline(&opening, &base)
+            .unwrap();
+        assert!(shadow.traditions("AAA").is_none());
+        for key in [
+            ModifierKey::LandMoraleModifier,
+            ModifierKey::NavalMoraleModifier,
+        ] {
+            assert_eq!(opening.country_rate("AAA", key), 250);
+            assert_eq!(shadow.country_rate("AAA", key), 0);
+        }
     }
 
     #[test]
@@ -509,6 +592,28 @@ mod tests {
     }
 
     #[test]
+    fn peace_and_disengagement_pay_recorded_battle_losses_once() {
+        let mut w = war();
+        for id in [1, 2] {
+            w.military.armies.get_mut(&id).unwrap().province = 4;
+        }
+        w.resolve_battles(date(), None);
+        let battle = w.battle_in_province(4).unwrap();
+        let id = battle.id();
+        assert!(battle.strength_lost(0) + battle.strength_lost(1) > 0);
+        let mut peaceful = w.clone();
+        peaceful.make_peace("AAA", "BBB", &[], date()).unwrap();
+        assert!(peaceful.battle_in_province(4).is_none());
+        for tag in ["AAA", "BBB"] {
+            assert_eq!(w.traditions(tag).unwrap().army.balance_micro, 0);
+            assert!(peaceful.traditions(tag).unwrap().army.balance_micro > 0);
+        }
+        w.disengage_observed(id, date(), None);
+        w.disengage_observed(id, date(), None);
+        assert_eq!(w.capture_traditions(), peaceful.capture_traditions());
+    }
+
+    #[test]
     fn siege_cap_and_phase_use_the_leading_attacker_and_current_node_only() {
         let mut economy = EconomyRules::default();
         let key = ModifierKey::ArtilleryLevelsAvailableVsFort;
@@ -528,6 +633,11 @@ mod tests {
             key,
             ModifierValue::Flat(Money::ONE),
         );
+        toggle(&mut w, ScopeTarget::Country("AAA".into()), true);
+        assert_eq!(w.artillery_bonus_at_siege_for(2, 12000, Some("AAA")), 6);
+        assert_eq!(w.artillery_bonus_at_siege_for(2, 12000, Some("BBB")), 5);
+        assert_eq!(w.artillery_bonus_at_siege(2, 12000), 5);
+        toggle(&mut w, ScopeTarget::Country("AAA".into()), false);
         w.military.armies.get_mut(&1).unwrap().province = 2;
         w.military.armies.get_mut(&2).unwrap().province = 4;
         w.tick_sieges(date(), None);
@@ -537,6 +647,7 @@ mod tests {
         assert_eq!(tiers(&w), [4, 5, 5]);
         toggle(&mut w, ScopeTarget::Country("BBB".into()), true);
         assert_eq!(tiers(&w), [4, 5, 5]);
+        assert_eq!(w.artillery_bonus_at_siege_for(2, 12000, Some("BBB")), 5);
         toggle(&mut w, ScopeTarget::Country("AAA".into()), true);
         assert_eq!(tiers(&w), [4, 5, 6]);
         toggle(&mut w, ScopeTarget::Country("AAA".into()), false);

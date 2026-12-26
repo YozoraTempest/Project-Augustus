@@ -803,8 +803,12 @@ impl World {
     }
 
     pub fn with_economy_rules(mut self, rules: EconomyRules) -> Self {
+        let sailors = self.sailors_before_rule_change(&rules);
         self.economy_rules = rules.into();
         self.modifier_keys.sources.take();
+        for (tag, available) in sailors {
+            self.preserve_sailors(&tag, available);
+        }
         self
     }
 

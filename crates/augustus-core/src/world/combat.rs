@@ -2366,6 +2366,12 @@ impl World {
             return;
         }
         self.record_battle_change(battle_id);
+        // 和平与其他脱离没有胜负或追击损失，只结算移除战斗前已经发生的战损。
+        {
+            let battles = self.military.battles.clone();
+            let report = self.snapshot(battle_id);
+            self.award_battle_tradition(battle_id, &battles[&battle_id], &report, date);
+        }
         let battle = self.military.battles.remove(&battle_id).expect("core_text");
         emit(sink, date, || {
             battle_ended(

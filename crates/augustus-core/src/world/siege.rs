@@ -494,7 +494,20 @@ impl World {
     }
 
     pub fn artillery_bonus_at_siege(&self, id: u32, strength: u64) -> i32 {
-        let attacker = self.province_siege(id).map(|siege| siege.besieger.as_str());
+        self.artillery_bonus_at_siege_for(id, strength, None)
+    }
+
+    /// 开围前按计划主攻国预览。已有围城时，增援沿用当前主攻国的修正。
+    pub fn artillery_bonus_at_siege_for(
+        &self,
+        id: u32,
+        strength: u64,
+        prospective: Option<&str>,
+    ) -> i32 {
+        let attacker = self
+            .province_siege(id)
+            .map(|siege| siege.besieger.as_str())
+            .or(prospective);
         self.siege_context(attacker, id, strength).artillery_bonus()
     }
 
