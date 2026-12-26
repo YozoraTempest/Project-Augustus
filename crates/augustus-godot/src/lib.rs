@@ -12,6 +12,7 @@ mod economy;
 mod error_text;
 mod exploration_fog;
 mod fx;
+pub mod great_powers;
 mod info;
 mod ink_fit;
 mod institutions;
