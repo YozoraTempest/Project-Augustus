@@ -1031,12 +1031,23 @@ impl World {
         self.change_log.country(D::DIPLOMACY, target);
     }
 
+    /// Effective policy contribution for this posting, in permille. Zero removes it.
+    pub fn set_improve_relation_bonus(&mut self, actor: &str, target: &str, permille: i32) {
+        let pair = (actor.to_owned(), target.to_owned());
+        if permille == 0 {
+            self.improve_relation_bonuses.remove(&pair);
+        } else {
+            self.improve_relation_bonuses.insert(pair, permille);
+        }
+    }
+
     pub(crate) fn settle_monthly_diplomacy(
         &mut self,
         date: GameDate,
         mut sink: Option<&mut EventSink>,
     ) {
         self.tick_capital_goals();
+        self.settle_monthly_espionage(date);
         if date.month() == 1 {
             self.diplomacy
                 .opinions
@@ -1060,9 +1071,7 @@ impl World {
             .map(|t| {
                 (
                     t.clone(),
-                    (i64::from(IMPROVE_MONTHLY_MILLI)
-                        * self.country_factor(t, crate::ModifierKey::ImproveRelationModifier)
-                        / 1000) as i32,
+                    self.country_factor(t, crate::ModifierKey::ImproveRelationModifier),
                 )
             })
             .collect();
@@ -1073,6 +1082,15 @@ impl World {
             }
             for task in pool.tasks() {
                 if let DiplomatTask::ImprovingRelations { target } = task {
+                    let bonus = self
+                        .improve_relation_bonuses
+                        .get(&(actor.clone(), target.clone()))
+                        .copied()
+                        .unwrap_or_default();
+                    let factor = (rates[actor] + i64::from(bonus)).max(0);
+                    let increment = (i64::from(IMPROVE_MONTHLY_MILLI) * factor / 1000)
+                        .min(i64::from(IMPROVE_LIMIT_MILLI))
+                        as i32;
                     let modifiers = diplomacy
                         .opinions
                         .entry((target.clone(), actor.clone()))
@@ -1084,7 +1102,7 @@ impl World {
                         let prior = modifier.value_milli;
                         modifier.value_milli = modifier
                             .value_milli
-                            .saturating_add(rates[actor])
+                            .saturating_add(increment)
                             .min(IMPROVE_LIMIT_MILLI);
                         if modifier.value_milli == prior {
                             continue;
@@ -1092,7 +1110,7 @@ impl World {
                     } else {
                         modifiers.push(OpinionModifier {
                             kind: OpinionModifierKind::ImprovedRelations,
-                            value_milli: rates[actor].min(IMPROVE_LIMIT_MILLI),
+                            value_milli: increment,
                             yearly_decay_milli: IMPROVE_DECAY_MILLI as u32,
                             max_abs_milli: IMPROVE_LIMIT_MILLI as u32,
                         });

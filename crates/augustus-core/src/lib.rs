@@ -11,6 +11,8 @@ pub mod debug;
 mod diplomacy;
 mod dirty;
 mod economy;
+pub mod espionage;
+pub use diplomacy::{SpyAssignment, SpyMission};
 mod trade;
 pub use trade::{
     MerchantAssignment, TradeError, TradeFlow, TradeGraph, TradeNode, TradeProjection,
