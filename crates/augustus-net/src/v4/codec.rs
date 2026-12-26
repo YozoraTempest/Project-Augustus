@@ -4,6 +4,7 @@
 //! records are little endian. Outer frame lengths and cursors are big endian.
 mod binary;
 mod events;
+mod extensions;
 use super::invalid;
 use augustus_core::{
     ActiveEstateAgenda, ActivePolicy, AnnexationProgress, CountryEstateSlot, CountryEstateState,
@@ -14,6 +15,8 @@ use augustus_core::{
     TimedEstateModifier, TimedTask, UnitKind, Voyage, World, sync::*,
 };
 use binary::{Reader, Writer};
+pub use extensions::ExtensionCatalog;
+pub(super) use extensions::{SentExtensions, merge as merge_extensions};
 use flate2::{Compression, Decompress, FlushDecompress, Status, write::DeflateEncoder};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -24,19 +27,29 @@ pub const MAX_BASELINE: usize = 256 << 20;
 pub const MAX_FRAME: usize = 64 << 20;
 
 #[derive(Default)]
-struct ParliamentDictionary {
+struct DictionaryDomains {
+    extensions: ExtensionCatalog,
+    nodes: BTreeSet<String>,
     provinces: BTreeSet<u32>,
     issues: BTreeSet<String>,
     bribes: BTreeSet<String>,
 }
 
 pub struct WireDictionary {
-    parliament: ParliamentDictionary,
+    parliament: DictionaryDomains,
     names: Vec<String>,
     index: HashMap<String, u16>,
 }
 impl WireDictionary {
+    fn domains(&self) -> &DictionaryDomains {
+        &self.parliament
+    }
+
     pub fn new(w: &World) -> Result<Self> {
+        Self::with_extensions(w, ExtensionCatalog::default())
+    }
+
+    pub fn with_extensions(w: &World, extensions: ExtensionCatalog) -> Result<Self> {
         let mut names: Vec<_> = w.country_tags().cloned().collect();
         let mut extra = BTreeSet::new();
         let script = w.script_catalog();
@@ -63,6 +76,10 @@ impl WireDictionary {
         extra.extend(estates.crown_land.bonuses.iter().map(|b| &b.key));
         extra.extend(estates.crown_land.interactions.iter().map(|i| &i.id));
         extra.extend(w.trade_graph().nodes().keys());
+        extra.extend(&extensions.regions);
+        extra.extend(&extensions.areas);
+        extra.extend(&extensions.investments);
+        extra.extend(&extensions.policies);
         extra.extend(script.modifiers.keys());
         extra.extend(script.events.keys());
         extra.extend(script.decisions.keys());
@@ -132,7 +149,9 @@ impl WireDictionary {
             .enumerate()
             .map(|(i, s)| (s.clone(), i as u16))
             .collect();
-        let parliament = ParliamentDictionary {
+        let parliament = DictionaryDomains {
+            extensions,
+            nodes: w.trade_graph().nodes().keys().cloned().collect(),
             provinces: w.provinces().keys().copied().collect(),
             issues: script.parliament_rules.issues.keys().cloned().collect(),
             bribes: script.parliament_rules.bribes.keys().cloned().collect(),
@@ -1551,7 +1570,8 @@ fields!(ProvinceSyncPatch,
     18 => local_autonomy_milli,
     19 => autonomy_changed_until,
     20 => autonomy_action,
-    21 => hre
+    21 => hre,
+    22 => trade_company_member
 );
 
 fields!(CountryPublicPatch,
@@ -1790,9 +1810,14 @@ fn shared_record<K: Eq + std::hash::Hash + Clone, P: Record + Clone + Eq>(
 const EARLY_LISTS: u8 = 1 << 3;
 const MONTHLY_POWER: u8 = 1 << 4;
 const CLEAR_POWER: u8 = 1 << 5;
+const EXTENSIONS: u8 = 1 << 6;
 
 impl Record for AuthoritativeDelta {
     fn encode(&self, w: &mut Writer) -> Result<()> {
+        let extensions = self.extensions().filter(|e| !extensions::is_empty(e));
+        if extensions.is_some() && matches!(self.target, SeatSyncTarget::Observer { .. }) {
+            return Err(invalid());
+        }
         match &self.target {
             SeatSyncTarget::Country(s) => {
                 w.bytes.push(0);
@@ -1809,6 +1834,7 @@ impl Record for AuthoritativeDelta {
             self.date.month(),
             self.date.day(),
             self.month_ticked as u8
+                | if extensions.is_some() { EXTENSIONS } else { 0 }
                 | ((self.own.is_some() as u8) << 1)
                 | ((self.budget.is_some() as u8) << 2)
                 | match self.monthly_power {
@@ -1862,6 +1888,9 @@ impl Record for AuthoritativeDelta {
         if self.lists.dynamic_countries.is_none() {
             self.lists.encode(w)?;
         }
+        if let Some(extensions) = extensions {
+            extensions.encode(w)?;
+        }
         w.var(self.events.len() as u64);
         for event in &self.events {
             w.var(event.seq);
@@ -1883,6 +1912,11 @@ impl Record for AuthoritativeDelta {
         let date = GameDate::new(i16::from_le_bytes(r.array()?), r.byte()?, r.byte()?)
             .ok_or_else(invalid)?;
         let flags = r.byte()?;
+        if flags & !(7 | EARLY_LISTS | MONTHLY_POWER | CLEAR_POWER | EXTENSIONS) != 0
+            || (flags & EXTENSIONS != 0 && matches!(target, SeatSyncTarget::Observer { .. }))
+        {
+            return Err(invalid());
+        }
         let mut visibility = vec![];
         for _ in 0..r.short()? {
             visibility.push((r.short()?.into(), r.byte()?));
@@ -1902,7 +1936,7 @@ impl Record for AuthoritativeDelta {
         for _ in 0..r.short()? {
             countries.insert(r.name()?, CountryPublicPatch::decode(r)?);
         }
-        let delta = Self {
+        let mut delta = Self {
             target,
             date,
             month_ticked: flags & 1 != 0,
@@ -1940,18 +1974,22 @@ impl Record for AuthoritativeDelta {
                     lists
                 }
             },
-            events: (0..r.count()?)
-                .map(|_| {
-                    Ok(SyncEvent {
-                        seq: r.var()?,
-                        date: GameDate::new(i16::from_le_bytes(r.array()?), r.byte()?, r.byte()?)
-                            .ok_or_else(invalid)?,
-                        kind: augustus_core::EventKind::decode(r)?,
-                    })
-                })
-                .collect::<Result<_>>()?,
+            events: Vec::new(),
         };
-        if !r.bytes.is_empty() || flags & !(7 | EARLY_LISTS | MONTHLY_POWER | CLEAR_POWER) != 0 {
+        if flags & EXTENSIONS != 0 {
+            *delta.extensions_mut() = DeltaExtensions::decode(r)?;
+        }
+        delta.events = (0..r.count()?)
+            .map(|_| {
+                Ok(SyncEvent {
+                    seq: r.var()?,
+                    date: GameDate::new(i16::from_le_bytes(r.array()?), r.byte()?, r.byte()?)
+                        .ok_or_else(invalid)?,
+                    kind: augustus_core::EventKind::decode(r)?,
+                })
+            })
+            .collect::<Result<_>>()?;
+        if !r.bytes.is_empty() {
             return Err(invalid());
         }
         Ok(delta)
@@ -2600,10 +2638,11 @@ mod tests {
     #[test]
     fn parliament_own_row_preserves_order_and_rejects_noncanonical_seats_and_wrong_domains() {
         let mut dict = policy_dict();
-        dict.parliament = ParliamentDictionary {
+        dict.parliament = DictionaryDomains {
             provinces: [1, 3, 7].into(),
             issues: ["adm_a".into(), "adm_b".into()].into(),
             bribes: ["adm_b".into(), "dip_a".into()].into(),
+            ..Default::default()
         };
         let day = GameDate::new(1450, 1, 1).unwrap();
         let mut last = CountryOwnPatch::default();
