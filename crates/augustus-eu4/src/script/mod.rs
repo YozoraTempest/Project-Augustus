@@ -5,6 +5,7 @@ use crate::encoding::{Eu4Tape, Utf8OrWindows1252};
 pub(crate) mod ages;
 pub(crate) mod celestial;
 mod compiler;
+pub mod covert_actions;
 mod custom_gui;
 mod decisions;
 mod diplomatic_actions;

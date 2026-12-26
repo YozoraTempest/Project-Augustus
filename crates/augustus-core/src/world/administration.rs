@@ -2,6 +2,8 @@
 
 #[path = "administration/capacity.rs"]
 pub(crate) mod capacity;
+#[path = "administration/maintenance.rs"]
+pub(crate) mod maintenance;
 
 use crate::politics::{CoreGrade, CoreTransition};
 use crate::{DirtyDomains as D, GameDate, Money, PoliticsError, ProvinceKind, World};

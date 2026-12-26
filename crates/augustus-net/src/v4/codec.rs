@@ -1746,7 +1746,7 @@ macro_rules! budget {
             }
 
             fn decode(r: &mut Reader) -> Result<Self> {
-                Ok(Self { $($key: read_amount(r)?,)* })
+                Ok(Self { $($key: read_amount(r)?,)* state_maintenance: Money::ZERO })
             }
         }
     }

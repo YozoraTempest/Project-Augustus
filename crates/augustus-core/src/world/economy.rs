@@ -471,8 +471,10 @@ impl World {
             )
     }
 
-    fn initial_annual_budget(&self, tag: &str) -> AnnualBudget {
+    fn initial_annual_budget(&self, tag: &str, state_maintenance: Money) -> AnnualBudget {
         AnnualBudget {
+            state_maintenance,
+            state_maintenance_remainder: self.countries[tag].finances.state_maintenance_remainder(),
             advisor_salaries: self.advisor_salary(tag) * Money::from(12),
             tax: self.country_flat(tag, ModifierKey::GlobalTaxIncome),
             ..Default::default()
@@ -485,7 +487,7 @@ impl World {
 
     fn country_budget<const EXPENSES: bool>(&self, tag: &str) -> AnnualBudget {
         let mut budget = if EXPENSES {
-            self.initial_annual_budget(tag)
+            self.initial_annual_budget(tag, self.annual_state_maintenance(tag))
         } else {
             AnnualBudget {
                 tax: self.country_flat(tag, ModifierKey::GlobalTaxIncome),
@@ -519,6 +521,32 @@ impl World {
         &self,
         limits: &BTreeMap<String, u64>,
     ) -> BTreeMap<String, AnnualBudget> {
+        self.annual_budgets_with_maintenance(limits, &self.freeze_state_maintenance())
+    }
+
+    // State bills belong to owners, including occupied provinces. Freeze them once
+    // for the whole batch, independently of the tax and trade beneficiary lists.
+    fn freeze_state_maintenance(&self) -> BTreeMap<&str, Money> {
+        if self.state_maintenance.is_none() {
+            return BTreeMap::new();
+        }
+        let owners: Vec<_> = self.landed_country_tags().collect();
+        per_owner(
+            &owners,
+            32,
+            BatchSize::Ordinary,
+            |tag| 1 + self.owned_land.get(*tag).map_or(0, |ids| ids.len()),
+            |tag| (tag.as_str(), self.annual_state_maintenance(tag)),
+        )
+        .into_iter()
+        .collect()
+    }
+
+    fn annual_budgets_with_maintenance(
+        &self,
+        limits: &BTreeMap<String, u64>,
+        maintenance: &BTreeMap<&str, Money>,
+    ) -> BTreeMap<String, AnnualBudget> {
         let inputs: Vec<_> = self
             .budget_inputs(self.countries.keys().map(String::as_str))
             .into_iter()
@@ -534,7 +562,8 @@ impl World {
             size,
             |(_, sources)| sources.estimated_cost(),
             |(tag, sources)| {
-                let mut budget = self.initial_annual_budget(tag);
+                let mut budget = self
+                    .initial_annual_budget(tag, maintenance.get(*tag).copied().unwrap_or_default());
                 let revenue = Revenue::new(self, Some(tag));
                 for &id in &sources.income_provinces {
                     revenue.add(id, &mut budget);
@@ -653,11 +682,17 @@ impl World {
         RecruitBudget::Available {
             monthly_tax: (annual_tax + self.country_flat(tag, ModifierKey::GlobalTaxIncome))
                 / monthly,
-            monthly_maintenance: upkeep.total_annual() / monthly,
+            monthly_maintenance: upkeep.total_annual() / monthly
+                + self
+                    .monthly_state_maintenance(tag)
+                    .expect("registered owner"),
         }
     }
 
     pub(super) fn refresh_operating_costs(&self, tag: &str, limit: u64, budget: &mut AnnualBudget) {
+        budget.state_maintenance = self.annual_state_maintenance(tag);
+        budget.state_maintenance_remainder =
+            self.countries[tag].finances.state_maintenance_remainder();
         self.add_army_and_interest(tag, self.army_cost_at_limit(tag, None, limit), budget);
         budget.fort_maintenance = self
             .owned_land
@@ -670,7 +705,9 @@ impl World {
 
     /// 读取同一月初快照的省份、军队和贷款，为各国准备全年收支。
     pub(crate) fn prepare_monthly_budgets(&self) -> BTreeMap<String, AnnualBudget> {
-        let domestic = || self.annual_budgets(&self.land_force_limits());
+        let maintenance = self.freeze_state_maintenance();
+        let domestic =
+            || self.annual_budgets_with_maintenance(&self.land_force_limits(), &maintenance);
         let trade = || self.trade_incomes();
         // The preparation stage already runs in the shared pool for large worlds.
         let (mut budgets, income) = if rayon::current_thread_index().is_some() {

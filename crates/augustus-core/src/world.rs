@@ -14,6 +14,7 @@ mod decrees;
 mod diplomacy;
 mod disasters;
 mod economy;
+mod espionage;
 mod estates;
 mod faith;
 mod government;
@@ -231,6 +232,8 @@ pub struct World {
     economy_rules: Shared<EconomyRules>,
     administration_rules: Shared<AdministrationRules>,
     administration_expansions: Shared<BTreeMap<String, u32>>,
+    state_maintenance:
+        Option<std::sync::Arc<prosperity::administration::maintenance::MaintenanceMap>>,
     trade_graph: Shared<crate::TradeGraph>,
     node_siege: Shared<siege::NodeSiegeIndex>,
     pub(crate) mission_catalog: std::sync::Arc<crate::MissionCatalog>,
@@ -272,6 +275,8 @@ pub struct World {
     naval_rules: Shared<crate::NavalRules>,
     war_state: WarState,
     pub(crate) diplomacy: Shared<crate::DiplomacyState>,
+    espionage: Shared<crate::espionage::EspionageState>,
+    improve_relation_bonuses: Shared<BTreeMap<(String, String), i32>>,
     diplomat_travel: Option<Shared<diplomacy::DiplomatTravel>>,
     // Debug-only runtime toggle. It is intentionally outside SavedGame so saves stay compatible.
     yesman: bool,
@@ -533,6 +538,7 @@ impl World {
             economy_rules: Default::default(),
             administration_rules: Default::default(),
             administration_expansions: Default::default(),
+            state_maintenance: None,
             trade_graph: Default::default(),
             node_siege: Default::default(),
             colonies: Default::default(),
@@ -574,6 +580,8 @@ impl World {
             naval_rules: Default::default(),
             war_state: WarState::default(),
             diplomacy: Shared::default(),
+            espionage: Shared::default(),
+            improve_relation_bonuses: Shared::default(),
             diplomat_travel: None,
             yesman: false,
             ai_trace_enabled: false,

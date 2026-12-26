@@ -1832,6 +1832,7 @@ fn expenses(budget: &MonthlyBudget) -> Money {
     budget.army_maintenance
         + budget.advisor_salaries
         + budget.fort_maintenance
+        + budget.state_maintenance
         + budget.loan_interest
         + budget.colony_maintenance
 }

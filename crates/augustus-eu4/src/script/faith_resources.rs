@@ -1103,7 +1103,15 @@ fn read_params(
     ];
     let mut values: BTreeMap<&str, Option<i64>> = BTreeMap::new();
     let mut states: BTreeMap<&str, FaithParamState> = BTreeMap::new();
-    for (section, key) in specs {
+    let defender_specs = [
+        ("NDiplomacy", "DEFENDER_OF_FAITH_COST"),
+        ("NDiplomacy", "DEFENDER_OF_FAITH_MONTHS"),
+    ];
+    let defender = rules.defender_of_faith.is_some();
+    for (section, key) in specs
+        .into_iter()
+        .chain(defender_specs.into_iter().filter(|_| defender))
+    {
         if values.contains_key(key) {
             continue;
         }
@@ -1163,6 +1171,18 @@ fn read_params(
         });
     }
     let get = |key: &str| values.get(key).copied().flatten();
+    if let Some(ruleset) = &mut rules.defender_of_faith {
+        match (
+            get("DEFENDER_OF_FAITH_COST"),
+            get("DEFENDER_OF_FAITH_MONTHS"),
+        ) {
+            (Some(cost), Some(months)) => {
+                ruleset.cost = Money::new(cost, 6);
+                ruleset.protection_months = (months / FAITH_MICRO_PER_UNIT) as u32;
+            }
+            _ => rules.defender_of_faith = None,
+        }
+    }
     rules.params.piety.ruler_keep_ratio_micro = get("PIETY_PERCENTAGE_AT_NEW_RULER");
     rules.params.piety.good_war_micro = get("PIETY_INCREASE_AT_GOOD_WAR");
     rules.params.piety.bad_war_micro = get("PIETY_DECREASE_AT_BAD_WAR");
@@ -1196,7 +1216,10 @@ fn read_params(
 fn parameter_in_range(key: &str, micro: i64) -> bool {
     match key {
         "PIETY_PERCENTAGE_AT_NEW_RULER" => (0..=FAITH_MICRO_PER_UNIT).contains(&micro),
-        "PIETY_COST" => micro >= 0,
+        "PIETY_COST" | "DEFENDER_OF_FAITH_COST" => micro >= 0,
+        "DEFENDER_OF_FAITH_MONTHS" => {
+            micro % FAITH_MICRO_PER_UNIT == 0 && u32::try_from(micro / FAITH_MICRO_PER_UNIT).is_ok()
+        }
         "PIETY_ABS_THRESHOLD" => micro > 0 && micro <= FAITH_MICRO_PER_UNIT,
         "PIETY_ACTION_COOLDOWN" => micro >= 0,
         "STARTING_HARMONY" => (0..=100 * FAITH_MICRO_PER_UNIT).contains(&micro),
@@ -1953,7 +1976,10 @@ fn compile_static_segments(
                         }
                     }
                 }
-                if condition.is_none_or(FaithIncomeCondition::is_deferred) {
+                // 旧静态段保留审计结果。守护者实际收入随档位收集，不能再计一次。
+                if condition.is_none_or(FaithIncomeCondition::is_deferred)
+                    || condition == Some(FaithIncomeCondition::DefenderOfFaith)
+                {
                     support.add(
                         FaithSupportStatus::Deferred,
                         FaithSupportGapCode::DeferredSource,
@@ -2087,6 +2113,7 @@ fn is_reference_key(key: &str) -> bool {
 fn parse_raw_catalog_file(
     file: &ContentFile,
     diagnostics: &mut Vec<ScriptDiagnostic>,
+    defender_fields: Option<&mut Vec<(String, Field)>>,
 ) -> Option<Vec<(String, RawAudit)>> {
     let tape = match parse(file) {
         Ok(tape) => tape,
@@ -2098,6 +2125,15 @@ fn parse_raw_catalog_file(
             return None;
         }
     };
+    if let Some(fields) = defender_fields {
+        match Field::read(tape.eu4_reader(), 0) {
+            Ok(items) => fields.extend(items.into_iter().map(|field| (rel_path(file), field))),
+            Err(message) => diagnostics.push(ScriptDiagnostic::File {
+                path: file.virtual_path.clone(),
+                message,
+            }),
+        }
+    }
     let mut out = Vec::new();
     for (key, op, value) in tape.eu4_reader().fields() {
         if op.is_some_and(|op| op != Operator::Equal) {
@@ -2126,7 +2162,7 @@ fn parse_raw_catalog_file(
 
 fn audit_deferred(
     stack: &ContentStack,
-    rules: &FaithResourceRules,
+    rules: &mut FaithResourceRules,
     report: &mut FaithAssemblyReport,
     diagnostics: &mut Vec<ScriptDiagnostic>,
 ) {
@@ -2135,6 +2171,7 @@ fn audit_deferred(
         let mut entries = Vec::new();
         let mut pending_fields = BTreeSet::new();
         let mut catalog_gaps = Vec::new();
+        let mut defender_fields = Vec::new();
         for file in ordered_files(stack, directory, "txt", false) {
             let file = match file {
                 Ok(file) => file,
@@ -2148,7 +2185,11 @@ fn audit_deferred(
             };
             let rel = rel_path(&file);
             files.push(rel.clone());
-            let Some(raw_entries) = parse_raw_catalog_file(&file, diagnostics) else {
+            let Some(raw_entries) = parse_raw_catalog_file(
+                &file,
+                diagnostics,
+                (title == "defender_of_faith").then_some(&mut defender_fields),
+            ) else {
                 continue;
             };
             for (id, audit) in raw_entries {
@@ -2196,6 +2237,9 @@ fn audit_deferred(
         }
         if title == "defender_of_faith" {
             validate_defender_intervals(&entries, &files, &mut catalog_gaps);
+            if catalog_gaps.is_empty() {
+                compile_defender_tiers(defender_fields, rules, report, &files[0]);
+            }
         }
         let mut catalog = FaithDeferredCatalog {
             title: title.to_owned(),
@@ -2276,6 +2320,111 @@ fn audit_deferred(
     }
     report.counts.deferred_catalogs = report.deferred.len();
     report.counts.deferred_entries = report.deferred.iter().map(|c| c.entry_count).sum();
+}
+
+/// 保留目录审计中的区间诊断，运行规则只接受连续、完整的五档。
+fn compile_defender_tiers(
+    mut fields: Vec<(String, Field)>,
+    rules: &mut FaithResourceRules,
+    report: &mut FaithAssemblyReport,
+    path: &str,
+) {
+    let level = |field: &Field| field.text("level").and_then(|s| s.parse::<u8>().ok());
+    fields.sort_by_key(|(_, field)| level(field));
+    let ruleset = rules.defender_of_faith.get_or_insert_default();
+    if fields.len() != ruleset.tiers.len() {
+        report.gaps.push(gap(
+            FaithSupportGapCode::InvalidStructure,
+            "defender_of_faith",
+            path,
+            Some("levels"),
+        ));
+        rules.defender_of_faith = None;
+        return;
+    }
+    let mut ids = BTreeSet::new();
+    let mut valid = true;
+    for (index, ((path, field), tier)) in fields.iter().zip(&mut ruleset.tiers).enumerate() {
+        let expected = (index + 1) as u8;
+        let mut seen = BTreeSet::new();
+        let bounds = |key: &str| field.text(key).and_then(|value| value.parse::<u32>().ok());
+        let from = bounds("range_from");
+        let to = bounds("range_to");
+        if field.non_object
+            || field.op != Operator::Equal
+            || !ids.insert(&field.key)
+            || level(field) != Some(expected)
+            || (field.get("range_from").is_some() && from.is_none())
+            || (index == 0 && from.unwrap_or_default() != 0)
+            || (field.get("range_to").is_some() && to.is_none())
+            || to.is_some_and(|end| end <= from.unwrap_or_default())
+            || field.get("modifier").is_none()
+            || field
+                .fields
+                .iter()
+                .any(|f| f.op != Operator::Equal || !seen.insert(&f.key))
+        {
+            report.gaps.push(gap(
+                FaithSupportGapCode::InvalidStructure,
+                &field.key,
+                path,
+                Some("tier"),
+            ));
+            valid = false;
+            continue;
+        }
+        tier.level = expected;
+        tier.id.clone_from(&field.key);
+        tier.range_from = from.unwrap_or_default();
+        tier.range_to = to;
+        for (name, target) in [
+            ("modifier", &mut tier.modifiers),
+            ("same_faith_modifier", &mut tier.same_faith_modifiers),
+        ] {
+            let Some(block) = field.get(name) else {
+                continue;
+            };
+            if block.non_object {
+                report.gaps.push(gap(
+                    FaithSupportGapCode::InvalidStructure,
+                    &field.key,
+                    path,
+                    Some(name),
+                ));
+                valid = false;
+                continue;
+            }
+            let mut keys = BTreeSet::new();
+            for child in &block.fields {
+                let code = if !keys.insert(&child.key) {
+                    FaithSupportGapCode::DuplicateKey
+                } else if child.op != Operator::Equal {
+                    FaithSupportGapCode::InvalidValue
+                } else if let Some(pair) = child
+                    .value
+                    .as_deref()
+                    .and_then(|v| parse_modifier_value(&child.key, v))
+                {
+                    target.push(pair);
+                    continue;
+                } else if parse_modifier_key(&child.key).is_none() {
+                    FaithSupportGapCode::UnsupportedModifier
+                } else {
+                    FaithSupportGapCode::InvalidValue
+                };
+                valid &= code == FaithSupportGapCode::UnsupportedModifier;
+                report.gaps.push(gap(
+                    code,
+                    &field.key,
+                    path,
+                    Some(&diag_key(name, &child.key)),
+                ));
+            }
+        }
+    }
+    if !valid {
+        rules.defender_of_faith = None;
+    }
 }
 
 fn validate_defender_intervals(
@@ -2441,10 +2590,10 @@ pub(crate) fn compile(
     let mut rules = FaithResourceRules::default();
     let mut report = FaithAssemblyReport::default();
     compile_religions(stack, macros, diagnostics, &mut rules, &mut report);
+    audit_deferred(stack, &mut rules, &mut report, diagnostics);
     read_params(defines, &mut rules, &mut report, diagnostics);
     compile_foci(stack, macros, diagnostics, &mut rules, &mut report);
     compile_static_segments(stack, macros, diagnostics, &mut rules, &mut report);
-    audit_deferred(stack, &rules, &mut report, diagnostics);
     (rules, report)
 }
 
@@ -3122,5 +3271,73 @@ fn finalize_static(rules: &mut FaithResourceRules) {
     }
     for support in rules.params.support.values_mut() {
         support.finalize();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use augustus_core::{ModifierKey, ModifierValue};
+    use std::fs;
+
+    #[test]
+    fn defender_rules_compile_fixed_cost_both_scopes_and_reject_overlap() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("common/defender_of_faith");
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("levels.txt");
+        let levels = r#"
+            dawn = { level = 1 range_to = 5 modifier = { monthly_fervor_increase = 1 } }
+            brook = { level = 2 range_from = 5 range_to = 10 modifier = { prestige = 0.5 } }
+            stream = { level = 3 range_from = 10 range_to = 20 modifier = { land_morale = 0.05 } }
+            river = { level = 4 range_from = 20 range_to = 50 modifier = { naval_morale = 0.1 } }
+            sea = { level = 5 range_from = 50 modifier = { prestige = 1 unmapped_bonus = 3 }
+                same_faith_modifier = { land_morale = 0.02 } }
+        "#;
+        fs::write(&file, levels).unwrap();
+        let stack = ContentStack::single_base(dir.path());
+        let load = |months: &str| {
+            let input = format!(
+                "NDefines = {{ NDiplomacy = {{ DEFENDER_OF_FAITH_COST = 17.25, DEFENDER_OF_FAITH_MONTHS = {months} }} }}"
+            );
+            let defines = Defines::parse_base_and_patches(
+                (std::path::Path::new("defines.lua"), input.as_bytes()),
+                &[],
+            )
+            .unwrap();
+            compile(&stack, &Macros::default(), &defines, &mut vec![])
+        };
+        let (rules, report) = load("7");
+        let rules = rules.defender_of_faith.unwrap();
+        assert_eq!(
+            (rules.cost, rules.protection_months),
+            (Money::new(1725, 2), 7)
+        );
+        assert_eq!(
+            [4, 5, 10, 20, 50].map(|n| rules.tier(n).unwrap().level),
+            [1, 2, 3, 4, 5]
+        );
+        assert_eq!(
+            rules.tier(4).unwrap().modifiers,
+            [(
+                ModifierKey::MonthlyFervorIncrease,
+                ModifierValue::Flat(Money::ONE)
+            )]
+        );
+        let last = rules.tier(100).unwrap();
+        assert_eq!(
+            last.modifiers,
+            [(ModifierKey::YearlyPrestige, ModifierValue::Flat(Money::ONE))]
+        );
+        assert_eq!(
+            last.same_faith_modifiers,
+            [(ModifierKey::LandMoraleModifier, ModifierValue::Permille(20))]
+        );
+        assert!(report.gaps.iter().any(|gap| gap.id == "sea"
+            && gap.code == FaithSupportGapCode::UnsupportedModifier
+            && gap.key.as_deref() == Some("modifier.unmapped_bonus")));
+        assert!(load("7.5").0.defender_of_faith.is_none());
+        fs::write(file, levels.replace("range_from = 50", "range_from = 49")).unwrap();
+        assert!(load("7").0.defender_of_faith.is_none());
     }
 }

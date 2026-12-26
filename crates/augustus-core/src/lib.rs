@@ -11,6 +11,8 @@ pub mod debug;
 mod diplomacy;
 mod dirty;
 mod economy;
+pub mod espionage;
+pub use diplomacy::{SpyAssignment, SpyMission};
 mod trade;
 pub use trade::{
     MerchantAssignment, TradeError, TradeFlow, TradeGraph, TradeNode, TradeProjection,
@@ -162,6 +164,9 @@ pub use war::{
     WarConclusion, WarError, WarLosses, WarParticipant, WarRole, WarSide, WarStatus,
 };
 pub use world::advisors::{AdvisorQuote, AdvisorRules, AdvisorType, HistoricalAdvisor};
+pub use world::prosperity::administration::maintenance::{
+    AreaMaintenance, ProvinceMaintenance, StateMaintenanceBreakdown, StateMaintenanceRules,
+};
 pub use world::{
     AdministrationAssessment, AdministrationRules, ExpandAdministrationQuote,
     GoverningBuildingRule, ProvinceGoverningCost,
