@@ -17,6 +17,13 @@ pub struct Slot {
     pub started: GameDate,
 }
 
+/// 当日有实际进度的来源（含完工）用于刷新中心时钟，只有完工槽参与结算。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SpreadDay {
+    pub progressed: BTreeSet<u32>,
+    pub completed: Vec<Slot>,
+}
+
 /// 目的省唯一占槽，进度独立保留，换主或失去来源时可以重选。
 #[derive(Clone, Debug)]
 pub struct Spread {
@@ -63,16 +70,16 @@ impl Spread {
     }
 
     /// 日初先撤失效源和经换主重验不再合格的目的。暂停源保留原槽但不推进。
-    /// 返回同日完成的来源和目的，调用方统一结算后再求补槽权重。
+    /// 按来源汇报活动，并返回同日完工槽，调用方统一结算后再求补槽权重。
     pub fn advance(
         &mut self,
         date: GameDate,
         centers: &[Center],
         revoked: &BTreeSet<u32>,
         rules: &RevolutionRules,
-    ) -> Result<Vec<Slot>, RevolutionError> {
+    ) -> Result<SpreadDay, RevolutionError> {
         if self.last_tick.is_some_and(|last| date <= last) {
-            return Ok(Vec::new());
+            return Ok(SpreadDay::default());
         }
         Progress::ZERO.advance(rules.daily_spread)?;
         self.last_tick = Some(date);
@@ -90,15 +97,20 @@ impl Spread {
             true
         });
         active.sort_by_key(|s| (s.source, s.destination));
-        let mut completed = Vec::new();
+        let mut day = SpreadDay::default();
         for slot in active {
             let id = slot.destination;
-            let progress = self.progress(id).advance(rules.daily_spread)?;
-            if progress != Progress::ZERO && self.set_progress(id, progress) {
-                completed.push(slot);
+            let previous = self.progress(id);
+            let progress = previous.advance(rules.daily_spread)?;
+            if progress == previous {
+                continue;
+            }
+            day.progressed.insert(slot.source);
+            if self.set_progress(id, progress) {
+                day.completed.push(slot);
             }
         }
-        Ok(completed)
+        Ok(day)
     }
 
     /// 原创规则按全局并发限制，按源、目的省序抽签。仅有空槽时求值。
@@ -166,9 +178,64 @@ fn below(stream: &mut RandomStream, bound: u128) -> u128 {
 
 #[cfg(test)]
 mod f04_spread {
-    use super::super::examples::rules;
+    use super::super::{
+        center::{CenterChain, CenterSite, CenterTiming},
+        examples::{country, rules},
+    };
     use super::*;
     use crate::revolution_types::MilliPoints;
+
+    #[test]
+    fn partial_daily_progress_keeps_center_alive_until_spread_stalls() {
+        let mut chain = CenterChain::new(CenterTiming {
+            idle_days: 2,
+            successor_days: 10,
+            target_successor_days: 20,
+            after_dismantle_days: 30,
+            without_dismantle_days: 40,
+        });
+        let site = CenterSite {
+            province: 7,
+            generation: 1,
+            recipient: country("AAA"),
+        };
+        let day = |n| GameDate::new(1750, 1, n).unwrap();
+        chain
+            .immediate(1, site.clone(), day(1), false, false)
+            .unwrap();
+        let center = chain.confirm(1, Some(&site), day(1)).unwrap();
+        let mut spread = Spread::new(RandomStream::seeded(7));
+        let mut rules = rules();
+        spread.refill(day(2), &[center], &rules, |_| BTreeMap::from([(8, 1)]));
+        for n in 3..=6 {
+            let result = spread
+                .advance(
+                    day(n),
+                    &[chain.current().unwrap()],
+                    &BTreeSet::new(),
+                    &rules,
+                )
+                .unwrap();
+            assert!(result.completed.is_empty());
+            chain.update(day(n), false, result.progressed.contains(&site.province));
+            assert_eq!(chain.current().unwrap().last_spread, Some(day(n)));
+        }
+        assert_eq!(spread.progress(8).points(), MilliPoints(4000));
+        rules.daily_spread = MilliPoints(0);
+        for n in 7..=8 {
+            let result = spread
+                .advance(
+                    day(n),
+                    &[chain.current().unwrap()],
+                    &BTreeSet::new(),
+                    &rules,
+                )
+                .unwrap();
+            assert!(result.progressed.is_empty());
+            chain.update(day(n), false, result.progressed.contains(&site.province));
+        }
+        assert!(chain.current().is_none());
+    }
 
     #[test]
     fn sources_share_destinations_and_completed_slots_refill_without_extra_tick() {
@@ -208,9 +275,13 @@ mod f04_spread {
             .advance(day(3), &sources, &BTreeSet::new(), &rules)
             .unwrap();
         assert_eq!(
-            done.iter().map(|s| s.destination).collect::<Vec<_>>(),
+            done.completed
+                .iter()
+                .map(|s| s.destination)
+                .collect::<Vec<_>>(),
             [3, 4]
         );
+        assert_eq!(done.progressed, BTreeSet::from([1]));
         assert!(!spread.set_progress(3, Progress::COMPLETE));
         let new = spread.refill(day(3), &sources, &rules, |_| {
             BTreeMap::from([(3, 1), (5, 0), (6, 1)])

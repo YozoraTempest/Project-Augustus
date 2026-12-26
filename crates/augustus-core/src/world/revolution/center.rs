@@ -13,6 +13,13 @@ pub struct CenterSite {
     pub recipient: CountryInstance,
 }
 
+/// instance_id 沿用脚本待决事件的实例号，同一省重排期也须使用新编号。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingCenter {
+    pub instance_id: u64,
+    pub site: CenterSite,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Center {
     pub province: u32,
@@ -34,7 +41,7 @@ pub struct CenterTiming {
 #[derive(Clone, Debug)]
 pub struct CenterChain {
     timing: CenterTiming,
-    pending: Option<CenterSite>,
+    pending: Option<PendingCenter>,
     current: Option<Center>,
     first: Option<(u32, GameDate)>,
     last_reference: Option<u32>,
@@ -83,13 +90,14 @@ impl CenterChain {
         self.current
     }
 
-    pub fn pending(&self) -> Option<&CenterSite> {
+    pub fn pending(&self) -> Option<&PendingCenter> {
         self.pending.as_ref()
     }
 
     /// 其余省、业主、时代等脚本条件已求值。后备事件不重套首事件的时代条件。
     pub fn immediate(
         &mut self,
+        instance_id: u64,
         site: CenterSite,
         date: GameDate,
         has_revolution: bool,
@@ -118,22 +126,32 @@ impl CenterChain {
             }
         }
         self.last_reference = Some(site.province);
-        self.pending = Some(site);
+        self.pending = Some(PendingCenter { instance_id, site });
         Ok(())
     }
 
-    /// 旧选项不能取消其他事件。已失效的当前事件释放一次性资格供重新排期。
+    fn take_pending(&mut self, instance_id: u64) -> Result<CenterSite, RevolutionBlock> {
+        self.pending
+            .take_if(|event| event.instance_id == instance_id)
+            .map(|event| event.site)
+            .ok_or(RevolutionBlock::StaleQuote)
+    }
+
+    /// 脚本拒绝、取消或判定过期时释放该次预备，保留历史引用和生成资格。
+    pub fn cancel(&mut self, instance_id: u64) -> Result<(), RevolutionBlock> {
+        self.take_pending(instance_id)?;
+        Ok(())
+    }
+
+    /// 失效的当前事件释放一次性资格，迟到的旧选项不能消耗新事件。
     pub fn confirm(
         &mut self,
-        expected: &CenterSite,
+        instance_id: u64,
         live: Option<&CenterSite>,
         date: GameDate,
     ) -> Result<Center, RevolutionBlock> {
-        if self.pending.as_ref() != Some(expected) {
-            return Err(RevolutionBlock::StaleQuote);
-        }
-        self.pending = None;
-        if live != Some(expected) {
+        let expected = self.take_pending(instance_id)?;
+        if live != Some(&expected) {
             return Err(RevolutionBlock::StaleCountry);
         }
         let province = expected.province;
@@ -219,25 +237,28 @@ mod f03_center {
         };
         let event = GameDate::new(1710, 1, 1).unwrap();
         let start = event.checked_add_days(1).unwrap();
-        chain.immediate(site.clone(), event, false, false).unwrap();
-        assert_eq!(chain.pending(), Some(&site));
+        chain
+            .immediate(1, site.clone(), event, false, false)
+            .unwrap();
+        assert_eq!(chain.pending().map(|event| &event.site), Some(&site));
         assert_eq!(
             (chain.current(), chain.first_revolution_date()),
             (None, None)
         );
-        let old = site.clone();
         site.recipient.generation += 1;
         assert_eq!(
-            chain.confirm(&old, Some(&site), start),
+            chain.confirm(1, Some(&site), start),
             Err(RevolutionBlock::StaleCountry)
         );
-        chain.immediate(site.clone(), event, false, false).unwrap();
-        assert_eq!(chain.pending(), Some(&site));
-        chain.confirm(&site, Some(&site), start).unwrap();
+        chain
+            .immediate(2, site.clone(), event, false, false)
+            .unwrap();
+        assert_eq!(chain.pending().map(|event| &event.site), Some(&site));
+        chain.confirm(2, Some(&site), start).unwrap();
         assert!(chain.extinguish(9).is_none());
         assert!(chain.extinguish(8).is_some());
         assert_eq!(chain.last_reference(), Some(8));
-        assert!(chain.immediate(site.clone(), start, true, true).is_err());
+        assert!(chain.immediate(3, site.clone(), start, true, true).is_err());
         site.province = 9;
         for (elapsed, target, allowed) in [
             (9124, false, true),
@@ -248,20 +269,61 @@ mod f03_center {
             let mut branch = chain.clone();
             let date = start.checked_add_days(elapsed).unwrap();
             assert_eq!(
-                branch.immediate(site.clone(), date, true, target).is_ok(),
+                branch
+                    .immediate(3, site.clone(), date, true, target)
+                    .is_ok(),
                 allowed
             );
             if allowed {
-                branch.confirm(&site, Some(&site), date).unwrap();
+                branch.confirm(3, Some(&site), date).unwrap();
                 assert_eq!(branch.first_revolution_date(), Some(start));
                 assert_eq!(
                     (branch.first_province(), branch.last_reference()),
                     (Some(8), Some(9))
                 );
                 branch.extinguish(9);
-                assert!(branch.immediate(site.clone(), date, true, true).is_err());
+                assert!(branch.immediate(4, site.clone(), date, true, true).is_err());
             }
         }
+    }
+
+    #[test]
+    fn cancelled_events_allow_retry_without_consuming_first_or_successor_spawn() {
+        let mut chain = CenterChain::new(TIMING);
+        let mut site = CenterSite {
+            province: 7,
+            generation: 1,
+            recipient: country("AAA"),
+        };
+        let start = GameDate::new(1710, 1, 1).unwrap();
+        let later = start.checked_add_days(120).unwrap();
+        chain
+            .immediate(1, site.clone(), start, false, false)
+            .unwrap();
+        chain.cancel(1).unwrap();
+        assert_eq!(chain.first_revolution_date(), None);
+        chain
+            .immediate(2, site.clone(), later, false, false)
+            .unwrap();
+        assert_eq!(chain.cancel(1), Err(RevolutionBlock::StaleQuote));
+        assert_eq!(
+            chain.confirm(1, Some(&site), later),
+            Err(RevolutionBlock::StaleQuote)
+        );
+        chain.confirm(2, Some(&site), later).unwrap();
+        assert_eq!(chain.first_revolution_date(), Some(later));
+        chain.extinguish(site.province);
+        site.province = 8;
+        chain
+            .immediate(3, site.clone(), later, true, false)
+            .unwrap();
+        chain.cancel(3).unwrap();
+        let retry = later.checked_add_days(1).unwrap();
+        chain
+            .immediate(4, site.clone(), retry, true, false)
+            .unwrap();
+        assert_eq!(chain.confirm(4, Some(&site), retry).unwrap().province, 8);
+        assert_eq!(chain.first_revolution_date(), Some(later));
     }
 
     #[test]
@@ -273,8 +335,10 @@ mod f03_center {
             recipient: country("AAA"),
         };
         let start = GameDate::new(1710, 1, 1).unwrap();
-        chain.immediate(site.clone(), start, false, false).unwrap();
-        chain.confirm(&site, Some(&site), start).unwrap();
+        chain
+            .immediate(2, site.clone(), start, false, false)
+            .unwrap();
+        chain.confirm(2, Some(&site), start).unwrap();
         chain.update(start.checked_add_days(1).unwrap(), false, true);
         chain.update(start.checked_add_days(7300).unwrap(), true, false);
         assert!(chain.current().unwrap().paused);
@@ -294,7 +358,7 @@ mod f03_center {
         assert!(chain.end_if_due(end, false, None));
         assert_eq!(chain.phase(), RevolutionPhase::Ended);
         assert_eq!(
-            chain.immediate(site, end, true, true),
+            chain.immediate(3, site, end, true, true),
             Err(RevolutionBlock::Ended)
         );
     }
