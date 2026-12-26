@@ -739,6 +739,30 @@ impl World {
         fog.publish_view(next);
     }
 
+    /// Only bookmark discoveries and committed memory can be a source of stolen maps.
+    pub(super) fn permanent_exploration(&self, tag: &str) -> BTreeSet<u32> {
+        let group = self
+            .country(tag)
+            .and_then(|c| c.military.as_ref())
+            .map(|m| m.technology_group.as_str());
+        let fog = &self.visibility;
+        let mut known = fog.memory.get(tag).cloned().unwrap_or_default();
+        known.extend(fog.map.discoveries_for(tag, group));
+        known
+    }
+
+    pub(super) fn remember_stolen_maps(&mut self, actor: &str, ids: &[u32]) {
+        self.visibility
+            .memory
+            .entry(actor.into())
+            .or_default()
+            .extend(ids.iter().copied());
+        self.visibility.discoveries_changed = true;
+        self.refresh_player_visibility();
+        self.change_log
+            .country(crate::DirtyDomains::MAP_CONTROL, actor);
+    }
+
     pub(crate) fn exploration_memory(&self) -> &BTreeMap<String, BTreeSet<u32>> {
         &self.visibility.memory
     }
@@ -780,6 +804,9 @@ pub struct SeatVisibility {
     pub states: Arc<[u8]>,
     pub revision: u64,
     pub sight_providers: BTreeSet<String>,
+    /// Separate from states, even during synchronization and discovery.
+    pub military_overlay: BTreeSet<u32>,
+    pub military_changes: Vec<(u32, bool)>,
     territory: BTreeSet<u32>,
     units: BTreeSet<u32>,
     remembered: usize,
@@ -836,6 +863,7 @@ impl MultiSeatFog {
                     .collect();
                 seat.refresh_sources(world);
                 seat.project(&mut world.visibility, tag, &mut states);
+                seat.military_overlay = world.current_infiltration(tag, &states);
             }
         }
         seat.states = states.into();
@@ -923,12 +951,26 @@ impl MultiSeatFog {
             let current = seat.source_provinces(&units);
             let units_dirty = current != seat.units;
             let discovery_dirty = world.visibility.memory[tag].len() != seat.remembered;
-            if !(units_dirty || territory_dirty || discovery_dirty) {
+            seat.military_changes.clear();
+            let refresh = units_dirty || territory_dirty || discovery_dirty;
+            let mut next = Vec::new();
+            if refresh {
+                seat.units = current;
+                next.resize(seat.states.len(), 0);
+                seat.project(&mut world.visibility, tag, &mut next);
+            }
+            // War participation, operation expiry and ownership may change without unit movement.
+            let overlay =
+                world.current_infiltration(tag, if refresh { &next } else { &seat.states });
+            seat.military_changes.extend(
+                seat.military_overlay
+                    .symmetric_difference(&overlay)
+                    .map(|&p| (p, overlay.contains(&p))),
+            );
+            seat.military_overlay = overlay;
+            if !refresh && seat.military_changes.is_empty() {
                 continue;
             }
-            seat.units = current;
-            let mut next = vec![0; seat.states.len()];
-            seat.project(&mut world.visibility, tag, &mut next);
             let mut changes = Vec::new();
             let mut discovered = Vec::new();
             for (i, (&old, &new)) in seat.states.iter().zip(&next).enumerate() {
@@ -939,8 +981,10 @@ impl MultiSeatFog {
                     }
                 }
             }
-            if !changes.is_empty() {
+            if !changes.is_empty() || !seat.military_changes.is_empty() {
                 seat.revision += 1;
+            }
+            if !changes.is_empty() {
                 seat.states = next.into();
             }
             result.insert(
@@ -960,6 +1004,10 @@ impl MultiSeatFog {
 }
 
 impl SeatVisibility {
+    pub fn military_visible(&self, id: u32) -> bool {
+        self.states.get(id as usize) == Some(&2) || self.military_overlay.contains(&id)
+    }
+
     fn refresh_sources(&mut self, world: &World) {
         let land = world.territory_by_country();
         self.territory = self.source_provinces(&land);
@@ -993,6 +1041,19 @@ impl SeatVisibility {
 }
 
 impl World {
+    fn current_infiltration(&self, tag: &str, base: &[u8]) -> BTreeSet<u32> {
+        self.modifier_date
+            .or_else(|| {
+                self.espionage
+                    .operations
+                    .values()
+                    .map(|o| o.started_on)
+                    .max()
+            })
+            .map(|date| self.infiltration_sight(tag, base, date))
+            .unwrap_or_default()
+    }
+
     pub(super) fn replace_shadow_sight(&mut self, states: Vec<u8>, previous: u64) {
         let revision = previous + 1;
         self.visibility = self.visibility.opening_data();

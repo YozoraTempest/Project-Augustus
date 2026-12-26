@@ -1148,3 +1148,54 @@ impl World {
         Ok(())
     }
 }
+
+impl World {
+    /// Private reasons are independent of the public v19 declaration enum.
+    pub fn covert_casus_belli(
+        &self,
+        actor: &str,
+        target: &str,
+        date: GameDate,
+    ) -> Vec<&'static str> {
+        self.covert_war_goals(actor, target, date)
+            .into_iter()
+            .map(|g| g.reason())
+            .collect()
+    }
+    pub fn covert_war_goals(
+        &self,
+        actor: &str,
+        target: &str,
+        date: GameDate,
+    ) -> Vec<crate::espionage::CovertWarGoal> {
+        use crate::espionage::{CovertEffect, CovertWarGoal as Goal};
+        self.espionage
+            .operations
+            .values()
+            .filter(|op| {
+                op.actor == actor
+                    && op.target == target
+                    && op.started_on <= date
+                    && date < op.expires_on
+                    && self.valid_covert_operation(op)
+            })
+            .filter_map(|op| match &op.effect {
+                CovertEffect::CasusBelli(id) => match id.as_str() {
+                    "cb_trade_conflict" => Some(Goal::BlockadePorts),
+                    "cb_ottoman_subjugation_war" => Some(Goal::EstablishEyalet),
+                    "cb_force_tributary_mission" => Some(Goal::ForceTributary),
+                    "cb_spread_the_true_faith" => Some(Goal::SpreadFaith),
+                    _ => None,
+                },
+                CovertEffect::Support {
+                    uprising: true,
+                    faction,
+                    ..
+                } if self.script_catalog.enabled_dlcs.contains("Art of War") => {
+                    Some(Goal::EnforceRebelDemands { faction: *faction })
+                }
+                _ => None,
+            })
+            .collect()
+    }
+}
