@@ -227,6 +227,8 @@ pub struct World {
     culture_conversions: Shared<BTreeSet<u32>>,
     conversions: Shared<BTreeSet<u32>>,
     economy_rules: Shared<EconomyRules>,
+    state_maintenance:
+        Option<std::sync::Arc<prosperity::administration::maintenance::MaintenanceMap>>,
     trade_graph: Shared<crate::TradeGraph>,
     node_siege: Shared<siege::NodeSiegeIndex>,
     pub(crate) mission_catalog: std::sync::Arc<crate::MissionCatalog>,
@@ -529,6 +531,7 @@ impl World {
             culture_groups: Shared::default(),
             culture_conversions: culture_conversions.into(),
             economy_rules: Default::default(),
+            state_maintenance: None,
             trade_graph: Default::default(),
             node_siege: Default::default(),
             colonies: Default::default(),

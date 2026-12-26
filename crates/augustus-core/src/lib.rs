@@ -164,6 +164,9 @@ pub use war::{
     WarConclusion, WarError, WarLosses, WarParticipant, WarRole, WarSide, WarStatus,
 };
 pub use world::advisors::{AdvisorQuote, AdvisorRules, AdvisorType, HistoricalAdvisor};
+pub use world::prosperity::administration::maintenance::{
+    AreaMaintenance, ProvinceMaintenance, StateMaintenanceBreakdown, StateMaintenanceRules,
+};
 pub use world::{
     ArmyChoice, GovernmentAiCandidateTrace, GovernmentAiTrace, NodeSiegeModifiers, PeaceAiAction,
     PeaceAiDecision, PeaceAiTrace, PeaceChoice, RecruitChoice, SiegeContext, SupplyForecast,
