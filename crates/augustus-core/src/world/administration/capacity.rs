@@ -392,6 +392,7 @@ impl World {
         key: K,
         out: &mut ModifierAccumulator,
     ) {
+        self.collect_investment_owner(tag, key, out);
         // 仅消费键可以读取超限比例，容量与治理成本的输入键绝不反查自身。
         if CONSUMERS.contains(&key)
             && let Some(def) = self.capacity_penalty_definition()

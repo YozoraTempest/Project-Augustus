@@ -237,6 +237,146 @@ pub fn compile_trade_companies_for_map(
     })
 }
 
+fn investment_rule(
+    data: &script::trade_investments::TradeInvestment,
+) -> Option<augustus_core::InvestmentRule> {
+    use augustus_core::{InvestmentRule, ModifierKey::*, ModifierValue, Money};
+    use jomini::text::Operator;
+    let modifiers = |items: &[script::TradeModifier], keys: &[_]| {
+        let mut result = BTreeMap::new();
+        for item in items {
+            let (key, value) = script::parse_modifier_value(&item.key, &item.amount.to_string())?;
+            if !keys.contains(&key) || result.insert(key, value).is_some() {
+                return None;
+            }
+        }
+        Some(result)
+    };
+    let worth = |items: Option<&[TradeClause]>| {
+        let Some(items) = items else {
+            return Some(Money::ZERO);
+        };
+        let [factor] = items else { return None };
+        if factor.key != "factor" || factor.operator != Operator::Equal {
+            return None;
+        }
+        factor.value.as_deref()?.parse().ok()
+    };
+    let mut exclusions = Vec::new();
+    for condition in data.allow.iter().flatten() {
+        let [test] = condition.children.as_slice() else {
+            return None;
+        };
+        if condition.key != "NOT"
+            || test.key != "num_investments_in_trade_company_region"
+            || condition.operator != Operator::Equal
+            || test.operator != Operator::Equal
+            || test.children.len() != 2
+            || test.children.iter().any(|f| f.operator != Operator::Equal)
+        {
+            return None;
+        }
+        let field = |key| {
+            test.children
+                .iter()
+                .find(|f| f.key == key)?
+                .value
+                .as_deref()
+        };
+        exclusions.push((field("investment")?.into(), field("value")?.parse().ok()?));
+    }
+    let rates = modifiers(&data.owner_company_region_modifier, &[TradeSteering])?;
+    let steering_permille = match rates.get(&TradeSteering) {
+        Some(ModifierValue::Permille(rate)) => *rate,
+        None => 0,
+        _ => return None,
+    };
+    let rule = InvestmentRule {
+        category: data.category.clone()?,
+        cost: data.cost.filter(|v| *v >= Money::ZERO)?,
+        upgrades_to: data.upgrades_to.clone(),
+        exclusions,
+        member: modifiers(
+            &data.company_province_area_modifier,
+            &[
+                Defensiveness,
+                SupplyLimitModifier,
+                ProvinceTradePowerValue,
+                LocalProductionEfficiency,
+                LocalTaxModifier,
+                LocalManpowerModifier,
+                LocalSailorsModifier,
+            ],
+        )?,
+        area: modifiers(
+            &data.area_modifier,
+            &[
+                LocalProductionEfficiency,
+                GoodsProducedFlat,
+                LocalDevelopmentCost,
+            ],
+        )?,
+        region: modifiers(
+            &data.company_region_modifier,
+            &[TradeValueModifier, MinLocalAutonomy],
+        )?,
+        owner: modifiers(
+            &data.owner_modifier,
+            &[
+                LandForcelimitFlat,
+                NavalForcelimitFlat,
+                ArmyTradition,
+                GlobalManpower,
+                GlobalSailors,
+            ],
+        )?,
+        steering_permille,
+        global_worth: worth(data.ai_global_worth.as_deref())?,
+        area_worth: worth(data.ai_area_worth.as_deref())?,
+        region_worth: worth(data.ai_region_worth.as_deref())?,
+    };
+    (!rule.member.is_empty()
+        || !rule.area.is_empty()
+        || !rule.region.is_empty()
+        || !rule.owner.is_empty()
+        || !rates.is_empty())
+    .then_some(rule)
+}
+
+pub(super) fn load_investments(
+    stack: &ContentStack,
+    index: &CompanyIndex,
+    rules: &mut augustus_core::TradeCompanyRules,
+) -> Result<(), Error> {
+    rules.investment_cost_per_inflation = super::economy::investment_inflation(stack)?;
+    rules.investment_areas = index
+        .areas
+        .iter()
+        .map(|(id, area)| (id.clone(), area.provinces.clone()))
+        .collect();
+    let catalog = script::compile_trade_investments(stack)?;
+    let mut blocked = BTreeSet::new();
+    for row in &catalog.declarations {
+        if !row.report.blocked()
+            && let Some(rule) = investment_rule(&row.data)
+        {
+            rules.investments.insert(row.id.clone(), rule);
+        } else {
+            blocked.insert(row.id.clone());
+        }
+    }
+    // A partially bound upgrade chain must not turn a target into a standalone purchase.
+    for row in &catalog.declarations {
+        if let Some(upgrade) = &row.data.upgrades_to
+            && (blocked.contains(&row.id) || blocked.contains(upgrade))
+        {
+            rules.investments.remove(&row.id);
+            rules.investments.remove(upgrade);
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -378,6 +518,26 @@ mod tests {
         assert_eq!(unequal, 25);
         let investments = script::compile_trade_investments(&stack).unwrap();
         assert_eq!(investments.declarations.len(), 15);
+        let mut rules = augustus_core::TradeCompanyRules::default();
+        load_investments(&stack, &index, &mut rules).unwrap();
+        assert_eq!(rules.investments.len(), 15);
+        assert_eq!(rules.investment_cost_per_inflation, 10);
+        assert_eq!(
+            rules
+                .investments
+                .values()
+                .filter(|r| r.upgrades_to.is_some())
+                .count(),
+            5
+        );
+        assert_eq!(
+            rules
+                .investments
+                .values()
+                .filter(|r| r.exclusions.len() == 5)
+                .count(),
+            5
+        );
         assert!(investments.declarations.iter().all(|d| !d.report.blocked()));
         let policies = script::compile_trading_policies(&stack).unwrap();
         assert_eq!(policies.declarations.len(), 9);

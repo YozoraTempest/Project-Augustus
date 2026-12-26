@@ -533,6 +533,10 @@ pub struct DeltaExtensions {
     pub action_version: Option<u64>,
     /// Authorized origin node -> active. No target, progress or random state.
     pub propagation: Rows<String, bool>,
+    /// Base-1 province -> number of armies. No paths, owners or sight providers.
+    pub military_intel: Rows<u32, u32>,
+    /// Private operation ID -> expiry. Details are served only by authorized queries.
+    pub covert_effects: Rows<u64, GameDate>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -764,7 +768,7 @@ impl View<'_> {
         });
     }
 
-    fn tables(&self, w: &World) -> Tables {
+    fn tables(&self, w: &World, controls: bool) -> Tables {
         let mut t = Tables::default();
         self.forces(w, &mut t);
         self.diplomacy(w, &mut t);
@@ -804,7 +808,10 @@ impl View<'_> {
         }
         t.native_populations = select(&w.colonies.native_populations, |id, _| self.explored(*id));
         let r = &w.rebels;
-        t.factions = select(&r.factions, |_, f| self.own(&f.owner_country));
+        t.factions = select(&r.factions, |_, f| controls && self.own(&f.owner_country));
+        for faction in t.factions.values_mut() {
+            faction.friend = None;
+        }
         t.army_factions = select(&r.army_factions, |id, _| {
             t.armies.get(id).is_some_and(|a| self.visible(a.province))
         });
@@ -827,7 +834,7 @@ impl View<'_> {
                     religion: f.religion.clone(),
                     culture: f.culture.clone(),
                     leader: f.leader.clone(),
-                    friend: f.friend.clone(),
+                    friend: None,
                     ..RebelFaction::default()
                 });
             }
@@ -840,7 +847,9 @@ impl View<'_> {
         });
         t.completed = select(&w.missions.completed, |tag, _| self.known(tag));
         let s = &w.script_state;
-        t.country_modifiers = filtered(&s.country_modifiers, |tag, m| !m.hidden && self.known(tag));
+        t.country_modifiers = filtered(&s.country_modifiers, |tag, m| {
+            !m.hidden && self.known(tag) && !w.espionage.operations.values().any(|op|&op.target==tag && matches!(&op.effect,crate::espionage::CovertEffect::Modifier(id) if id==&m.id))
+        });
         t.province_modifiers = filtered(&s.province_modifiers, |id, m| {
             !m.hidden && self.explored(*id)
         });
@@ -927,7 +936,15 @@ impl View<'_> {
                 .collect(),
             global_flags: s.global_flags.clone(),
             pending_events,
-            diplomats: self.private(&d.diplomats),
+            diplomats: self
+                .own
+                .filter(|tag| !self.observer && humans.contains(tag))
+                .and_then(|tag| d.diplomats.get(tag))
+                .cloned()
+                .map(|mut pool| {
+                    pool.spy_tasks.clear();
+                    pool
+                }),
             sailors: self.private(&w.naval.sailors),
             expedition: self.private(&w.naval.expeditions),
             colonists: self.private(&w.colonies.colonists),
@@ -1429,7 +1446,10 @@ impl World {
                 countries.insert(tag.clone(), fields);
             }
         }
-        let tables = view.tables(self);
+        let tables = view.tables(
+            self,
+            !view.observer && own.is_some_and(|tag| frame.humans.contains(&tag)),
+        );
         let lists = view.lists(self, frame.date, frame.humans);
         let budget = own
             .filter(|tag| !view.observer && frame.humans.contains(tag))
@@ -2243,6 +2263,9 @@ impl World {
         fresh.shadow_administration = Default::default();
         fresh.companies = Default::default();
         fresh.traditions = Default::default();
+        fresh.espionage = Default::default();
+        fresh.trading_policies = Default::default();
+        fresh.node_siege.clear();
         fresh.administration_expansions = Default::default();
         fresh.military = MilitaryState::default();
         fresh.naval = Default::default();
@@ -2284,8 +2307,10 @@ impl World {
         fresh.conversions.clear();
         fresh.culture_conversions.clear();
         fresh.replace_shadow_sight(base.states.clone(), self.player_visibility_revision());
-        fresh.commit_patch(opening, &base.initial, true);
+        // The first ownership index rebuild must already obey shadow-world rules.
+        // Otherwise a difference from the bookmark is replayed as a fresh annexation.
         fresh.shadow_target = Some(base.initial.target.clone());
+        fresh.commit_patch(opening, &base.initial, true);
         fresh.land_conditions = Default::default();
         fresh.control_changed = true;
         *self = fresh;

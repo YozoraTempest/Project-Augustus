@@ -341,6 +341,25 @@ impl Compiler<'_> {
                         c.invalid(x);
                         return T::Unsupported;
                     }
+                    // Keep long sibling chains flat. Lowering each arm into nested AND/OR
+                    // otherwise consumes the scope budget before the fallback is reached.
+                    if branches.len() > usize::from(augustus_core::script::MAX_SCOPE_DEPTH / 2) {
+                        let mut arms = Vec::new();
+                        for branch in branches {
+                            let Some(limit) = branch.get("limit") else {
+                                c.invalid(branch);
+                                return T::Unsupported;
+                            };
+                            arms.push((
+                                c.conditions(limit, &[], false),
+                                c.conditions(branch, &["limit", "else"], false),
+                            ));
+                        }
+                        if let Some(other) = fallback {
+                            arms.push((T::Always(true), c.conditions(other, &[], false)));
+                        }
+                        return T::FirstMatch(arms);
+                    }
                     let mut tail = fallback.map(|b| c.conditions(b, &[], false));
                     // Each arm gates the remaining chain with the inverse limit.
                     for branch in branches.into_iter().rev() {
@@ -576,6 +595,26 @@ impl Compiler<'_> {
             "OR" | "or" => self.conditions(f, &[], true),
             // Each child is excluded (e.g. mutually exclusive technology groups).
             "NOT" | "not" => T::Not(Box::new(self.conditions(f, &[], true))),
+            "has_trader" => T::HasTrader(scope(v?)?),
+            "is_node_in_trade_company_region" => boolean(T::IsNodeInTradeCompanyRegion)?,
+            "dominant_religion" => T::DominantReligion(scope(v?)?),
+            "trading_policy_in_node" | "trading_policy_or_upgraded_policy_in_node" => {
+                T::TradingPolicyInNode {
+                    node: scope(f.text("node")?)?,
+                    policy: scalar_id(f.get("policy")?)?.into(),
+                    include_upgrade: k == "trading_policy_or_upgraded_policy_in_node",
+                }
+            }
+            "all_trade_node" => T::AllTradeNode(Box::new(self.conditions(f, &[], false))),
+            "any_country_active_in_node" => {
+                T::AnyCountryActiveInNode(Box::new(self.conditions(f, &[], false)))
+            }
+            "any_trade_node_member_province" => {
+                T::AnyTradeNodeMemberProvince(Box::new(self.conditions(f, &[], false)))
+            }
+            "all_trade_node_member_province" => {
+                T::AllTradeNodeMemberProvince(Box::new(self.conditions(f, &[], false)))
+            }
             "any_country" => T::AnyCountry(Box::new(self.conditions(f, &[], false))),
             "all_country" => T::AllCountry(Box::new(self.conditions(f, &[], false))),
             "any_neighbor_country" => {
@@ -693,6 +732,18 @@ impl Compiler<'_> {
             "current_debate" if f.op == Operator::Equal => T::CurrentDebate(scalar_id(f)?.into()),
             "has_seat_in_parliament" if f.op == Operator::Equal => boolean(T::HasSeatInParliament)?,
             "is_island" => boolean(T::IsIsland)?,
+            "has_trade_company_investment_in_area" | "num_investments_in_trade_company_region"
+                if f.op == Operator::Equal
+                    && f.fields.len() == 2
+                    && f.fields.iter().all(|x| x.op == Operator::Equal) =>
+            {
+                let id = scalar_id(f.get("investment")?)?.into();
+                if k == "has_trade_company_investment_in_area" {
+                    T::HasTradeCompanyInvestmentInArea(scope(f.text("investor")?)?, id)
+                } else {
+                    T::NumInvestmentsInTradeCompanyRegion(id, f.text("value")?.parse().ok()?)
+                }
+            }
             "is_owned_by_trade_company" => {
                 boolean(T::HasProvinceModifier("in_trade_company".into()))?
             }
@@ -713,6 +764,9 @@ impl Compiler<'_> {
                     && f.yes("highest_value_trade_node") =>
             {
                 T::StrongestInHighestNode
+            }
+            "any_active_trade_node" => {
+                T::AnyActiveTradeNode(Box::new(self.conditions(f, &[], false)))
             }
             "province_has_center_of_trade_of_level" => {
                 T::ProvinceHasCenterOfTradeOfLevel(f.number(1)?)
@@ -928,6 +982,8 @@ mod tests {
     fn is_state_and_core_predicates_keep_owner_and_explicit_scope_distinct() {
         let tape = jomini::TextTape::from_slice(
             br#"trigger = {
+                has_trade_company_investment_in_area = { investor = ROOT investment = hall }
+                num_investments_in_trade_company_region = { value = 1 investment = tower }
                 is_state = no is_state_core = yes is_territorial_core = BBB is_core = ROOT
                 is_state_core = false is_territorial_core = true is_core = false
             }"#,
@@ -946,6 +1002,8 @@ mod tests {
         assert_eq!(
             compiler.conditions(&fields[0], &[], false),
             T::And(vec![
+                T::HasTradeCompanyInvestmentInArea(ScopeRef::Root, "hall".into()),
+                T::NumInvestmentsInTradeCompanyRegion("tower".into(), 1),
                 T::Not(Box::new(T::IsState)),
                 T::IsStateCore(ScopeRef::Owner),
                 T::IsTerritorialCore(ScopeRef::CountryTag("BBB".into())),

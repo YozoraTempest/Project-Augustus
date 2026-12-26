@@ -95,6 +95,10 @@ pub enum ModifierKey {
     AdvisorPool,
     YearlyCorruption,
     YearlyLegitimacy,
+    YearlyRepublicanTradition,
+    YearlyDevotion,
+    YearlyHordeUnity,
+    SailorsRecoverySpeed,
     DiplomaticAnnexationCost,
     DiplomaticReputation,
     DiplomaticUpkeep,
@@ -152,12 +156,20 @@ pub enum ModifierKey {
     StateGoverningCost,
     TradeCompanyGoverningCost,
     ExpandAdministrationCost,
+    TradeValueModifier,
+    MinLocalAutonomy,
+    TradeCompanyInvestmentCost,
 }
 impl ModifierKey {
     pub(crate) fn is_political_rate(self) -> bool {
         matches!(
             self,
-            Self::YearlyPrestige | Self::PrestigeDecay | Self::YearlyLegitimacy
+            Self::YearlyPrestige
+                | Self::PrestigeDecay
+                | Self::YearlyLegitimacy
+                | Self::YearlyRepublicanTradition
+                | Self::YearlyDevotion
+                | Self::YearlyHordeUnity
         )
     }
     pub fn lower_is_better(self) -> bool {
@@ -205,6 +217,8 @@ impl ModifierKey {
                 | StateGoverningCost
                 | TradeCompanyGoverningCost
                 | ExpandAdministrationCost
+                | MinLocalAutonomy
+                | TradeCompanyInvestmentCost
         )
     }
 }
@@ -381,6 +395,12 @@ pub enum ModifierSource {
     },
     LeftTradeCompany {
         until: crate::GameDate,
+    },
+    TradeCompanyInvestment {
+        investor: String,
+        region: String,
+        area: String,
+        investment: String,
     },
 }
 

@@ -4,7 +4,16 @@
 pub fn remove_release_fields(save: &mut serde_json::Value) {
     save.as_object_mut().unwrap().remove("rules_selection");
     let game = save["game"].as_object_mut().unwrap();
-    for key in ["administration", "trade_companies", "traditions"] {
+    for key in [
+        "administration",
+        "trade_companies",
+        "traditions",
+        "company_investments",
+        "trading_policies",
+        "trade_propagation",
+        "espionage",
+        "defender_of_faith",
+    ] {
         game.remove(key);
     }
     for country in game["countries"].as_array_mut().unwrap() {

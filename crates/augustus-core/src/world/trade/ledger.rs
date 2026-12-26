@@ -30,7 +30,7 @@ struct Account {
     power_flat: OnceLock<ModifierAccumulator>,
     power_rate: OnceLock<ModifierAccumulator>,
     global: OnceLock<i64>,
-    steering: OnceLock<i64>,
+    goods_value: OnceLock<ModifierAccumulator>,
     scripted: OnceLock<bool>,
 }
 
@@ -93,6 +93,7 @@ impl Batch {
     ) -> &ModifierAccumulator {
         let account = self.account(world, tag);
         match key {
+            ModifierKey::TradeValueModifier => &account.goods_value,
             ModifierKey::GoodsProducedFlat => &account.goods_flat,
             ModifierKey::GoodsProducedModifier => &account.goods_rate,
             ModifierKey::ProvinceTradePowerValue => &account.power_flat,
@@ -107,13 +108,6 @@ impl Batch {
             .account(world, tag)
             .global
             .get_or_init(|| world.country_factor(tag, ModifierKey::GlobalTradePower))
-    }
-
-    pub(super) fn steering(&self, world: &World, tag: &str) -> i64 {
-        *self
-            .account(world, tag)
-            .steering
-            .get_or_init(|| world.country_factor(tag, ModifierKey::TradeSteering))
     }
 
     /// 尚未进入并行评估时，把独立节点分给常驻工作线程。汇流仍按上游顺序执行。
@@ -142,7 +136,8 @@ impl Batch {
         powers: &BTreeMap<&'a str, i128>,
         assignment: impl Fn(&'a str) -> Option<&'a crate::MerchantAssignment>,
     ) -> TradeWeights<usize> {
-        let weights = world.trade_weights(id, powers, assignment, |tag| self.steering(world, tag));
+        let weights =
+            world.trade_weights(id, powers, assignment, |tag| world.steering_for(tag, id));
         let offset = |tag: &str| world.countries.offset(tag).expect("trade participant");
         TradeWeights {
             collection: weights
@@ -172,7 +167,9 @@ impl Batch {
             Some((fleet, &world.fleets()[&fleet])),
             &mut power,
         );
-        world.apply_node_trade_power_factors_with(&mut power, |tag| self.global_power(world, tag));
+        world.apply_node_trade_power_factors_with(&mut power, |tag| {
+            self.global_power(world, tag) + world.policy_power(tag, id)
+        });
         power
     }
 
@@ -196,7 +193,9 @@ impl Batch {
             let mut merchants = BTreeMap::new();
             for &actor in &node.merchants {
                 let tag = world.countries.at(actor).tag();
-                let bonus = world.merchant_bonus_with(|| self.global_power(world, tag));
+                let bonus = world.merchant_bonus_with(|| {
+                    self.global_power(world, tag) + world.policy_power(tag, id)
+                });
                 if bonus > 0 {
                     merchants.insert(tag, bonus);
                 }
@@ -598,6 +597,7 @@ fn trade_key(key: ModifierKey) -> bool {
         key,
         GoodsProducedFlat
             | GoodsProducedModifier
+            | TradeValueModifier
             | ProvinceTradePowerValue
             | ProvinceTradePowerModifier
             | GlobalTradePower

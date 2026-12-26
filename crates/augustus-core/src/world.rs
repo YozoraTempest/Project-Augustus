@@ -53,7 +53,7 @@ mod politics;
 pub(crate) mod prosperity;
 mod recruitment_cancellation;
 mod reinforcement;
-mod religion;
+pub(crate) mod religion;
 pub(crate) mod rows;
 pub use culture::{CultureConversion, CultureError, CultureStatus};
 mod rebels;
@@ -240,6 +240,8 @@ pub struct World {
     company_directory: Shared<trade_companies::Directory>,
     companies: Shared<trade_companies::Companies>,
     trade_graph: Shared<crate::TradeGraph>,
+    trading_policy_rules: Shared<crate::TradingPolicyRules>,
+    trading_policies: Shared<crate::trading_policies::TradingPolicies>,
     node_siege: Shared<siege::NodeSiegeIndex>,
     pub(crate) mission_catalog: std::sync::Arc<crate::MissionCatalog>,
     pub(crate) colonies: crate::ColonyState,
@@ -280,7 +282,7 @@ pub struct World {
     naval_rules: Shared<crate::NavalRules>,
     war_state: WarState,
     pub(crate) diplomacy: Shared<crate::DiplomacyState>,
-    espionage: Shared<crate::espionage::EspionageState>,
+    pub(crate) espionage: Shared<crate::espionage::EspionageState>,
     improve_relation_bonuses: Shared<BTreeMap<(String, String), i32>>,
     diplomat_travel: Option<Shared<diplomacy::DiplomatTravel>>,
     // Debug-only runtime toggle. It is intentionally outside SavedGame so saves stay compatible.
@@ -549,6 +551,8 @@ impl World {
             company_directory: Default::default(),
             companies: Default::default(),
             trade_graph: Default::default(),
+            trading_policy_rules: Default::default(),
+            trading_policies: Default::default(),
             node_siege: Default::default(),
             colonies: Default::default(),
             diplomacy_rules: Default::default(),
@@ -1256,6 +1260,9 @@ impl World {
     /// Merge the current transaction's writes into the earlier day log. Both
     /// logs use the same revision sequence started by `take_change_log`.
     pub(crate) fn commit_change_log(&mut self, mut earlier: WorldChangeLog) {
+        if let Some(date) = self.modifier_date.max(self.trading_policies.date) {
+            self.reconcile_trading_policies(date);
+        }
         let delta = self.take_change_log();
         earlier.revision = delta.revision;
         earlier.domains.insert(delta.domains);

@@ -16,6 +16,7 @@ const ProvinceWindow := preload("res://scenes/game/binders/eu4_province_window.g
 const Chronicle := preload("res://scenes/game/binders/province_chronicle.gd")
 const ColonialWindow := preload("res://scenes/game/binders/eu4_colonial_window.gd")
 const STOCK_DIALOG := preload("res://scenes/save/stock_dialog.gd")
+var _directory := ""
 var _admin := preload("res://scenes/game/binders/administration_actions.gd").new()
 var _original: ProvinceWindow
 var _colonial: ColonialWindow
@@ -41,6 +42,7 @@ func is_panel_open() -> bool:
 func setup(directory: String, document: Dictionary = {}) -> void:
 	if view != null:
 		return
+	_directory = directory
 	runtime = UiRuntime.new()
 	add_child(runtime)
 	_original = ProvinceWindow.new()
@@ -235,8 +237,9 @@ func refresh_related(commits: Array[Dictionary], date_stamp: int, player: String
 
 
 func _claim_province(id: int, tag: String) -> void:
-	var result := await _dispatch("fabricate_claim", {"province_id": id, "target": tag})
-	if not result.ok: _show_error(str(result.code), str(result.message))
+	var dialog := preload("res://scenes/game/binders/commerce_window.gd").new()
+	dialog.open_for(self, _directory, {"kind": "covert_quote", "target": tag, "action": "FabricateClaim",
+		"selection": {"Province": {"province": id, "beneficiary": GameSession.get_player_country()}}})
 
 
 func _update_display(p: Dictionary) -> void:

@@ -84,6 +84,9 @@ pub struct Country {
     #[serde(default)]
     pub prestige_milli: i32,
     pub legitimacy_milli: u32,
+    /// Republic, theocracy and horde balances retain their own fractional months.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) government_balances: Option<[(u32, i32); 3]>,
     /// 当前厌战度，单位为千分之一点。
     #[serde(default)]
     pub war_exhaustion_milli: u16,
@@ -159,6 +162,7 @@ impl Country {
             stability: 0,
             prestige_milli: 0,
             legitimacy_milli: 100_000,
+            government_balances: None,
             war_exhaustion_milli: 0,
             manpower: None,
             military: None,

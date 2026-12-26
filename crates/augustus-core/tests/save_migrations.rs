@@ -2397,7 +2397,19 @@ mod government_persistence {
                     (previous_schema_without_government(progressed_save), None)
                 } else {
                     let mut old = progressed_save;
-                    v18::remove_release_fields(&mut old);
+                    if version < augustus_core::ADMINISTRATION_SCHEMA_VERSION {
+                        v18::remove_release_fields(&mut old);
+                    } else {
+                        for k in [
+                            "company_investments",
+                            "trading_policies",
+                            "trade_propagation",
+                            "espionage",
+                            "defender_of_faith",
+                        ] {
+                            old["game"].as_object_mut().unwrap().remove(k);
+                        }
+                    }
                     if version < augustus_core::CELESTIAL_SCHEMA_VERSION {
                         strip_celestial_fields(&mut old);
                     } else if version < augustus_core::LAND_CONDITIONS_SCHEMA_VERSION {
@@ -3995,6 +4007,43 @@ fn release_boundary_rejects_presence_in_mirrors_even_when_null_or_empty() {
             }
         }
     }
+    let mut v19 = current.clone();
+    v19["schema_version"] = json!(19);
+    let new_fields = [
+        "company_investments",
+        "trading_policies",
+        "trade_propagation",
+        "espionage",
+        "defender_of_faith",
+    ];
+    for k in new_fields {
+        v19["game"].as_object_mut().unwrap().remove(k);
+    }
+    let restored = decode(&v19).unwrap().game.restore(&w).unwrap().world;
+    assert!(restored.capture_company_investments().is_empty());
+    assert!(restored.capture_trading_policies().is_empty());
+    assert!(restored.capture_espionage().networks.is_empty());
+    for key in new_fields.into_iter().chain([
+        "counterespionage",
+        "spy_tasks",
+        "temporary_vision",
+        "covert_effects",
+        "secret_effects",
+    ]) {
+        for path in [
+            "/game",
+            "/game/countries/0",
+            "/game/provinces/1",
+            "/game/land_conditions",
+            "/game/diplomacy",
+        ] {
+            for value in [Value::Null, json!({}), json!([])] {
+                let mut bad = v19.clone();
+                bad.pointer_mut(path).unwrap()[key] = value;
+                assert!(decode(&bad).is_err(), "{path}/{key}");
+            }
+        }
+    }
     for key in [
         "company_investments",
         "trading_policies",
@@ -4002,7 +4051,7 @@ fn release_boundary_rejects_presence_in_mirrors_even_when_null_or_empty() {
         "espionage",
     ] {
         let mut bad = current.clone();
-        bad["game"][key] = json!({});
+        bad["game"].as_object_mut().unwrap().remove(key);
         assert!(decode(&bad).is_err());
     }
     for key in ["administration", "trade_companies", "traditions"] {

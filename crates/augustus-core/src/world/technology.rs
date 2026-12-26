@@ -54,7 +54,7 @@ pub struct TechnologyRules {
     pub military: BTreeMap<String, Arc<[Option<CountryMilitary>]>>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct TechnologyQuote {
     pub current_level: u32,
     pub next_level: u32,
@@ -224,8 +224,11 @@ impl World {
         let institution_penalty_permille = self
             .institution_tech_penalty(tag, branch, next_level, date)
             .permille_total;
+        let study = self
+            .study_technology(tag, branch)
+            .map_or(0, |(_, discount)| discount);
         let adjustment = Money::new(
-            institution_penalty_permille
+            institution_penalty_permille - study
                 + self.country_rate(tag, ModifierKey::AllPowerCost)
                 + Self::technology_cost_keys(branch)
                     .into_iter()
@@ -330,6 +333,13 @@ impl World {
             MonarchPowerKind::Mil => {
                 country.mil_tech = Some(level);
                 country.military = military;
+            }
+        }
+        // Only actors studying this host need a new price, even during an unpaid grant.
+        for key in self.espionage.networks.keys().filter(|key| key.host == tag) {
+            if self.covert_unlocked(&key.actor, "may_study_technology") {
+                self.change_log
+                    .country(crate::DirtyDomains::MONARCH_PWR, &key.actor);
             }
         }
     }

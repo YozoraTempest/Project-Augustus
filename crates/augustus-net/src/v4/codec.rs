@@ -28,6 +28,7 @@ pub const MAX_FRAME: usize = 64 << 20;
 
 #[derive(Default)]
 struct DictionaryDomains {
+    operation_ids: BTreeSet<u64>,
     extensions: ExtensionCatalog,
     nodes: BTreeSet<String>,
     provinces: BTreeSet<u32>,
@@ -54,7 +55,13 @@ impl WireDictionary {
                     .province_entries()
                     .filter_map(|(&id, _)| w.area_of(id).map(str::to_owned))
                     .collect(),
-                ..Default::default()
+                investments: w
+                    .trade_company_rules()
+                    .investments
+                    .keys()
+                    .cloned()
+                    .collect(),
+                policies: w.trading_policy_rules().policies.keys().cloned().collect(),
             },
         )
     }
@@ -160,6 +167,7 @@ impl WireDictionary {
             .map(|(i, s)| (s.clone(), i as u16))
             .collect();
         let parliament = DictionaryDomains {
+            operation_ids: BTreeSet::new(),
             extensions,
             nodes: w.trade_graph().nodes().keys().cloned().collect(),
             provinces: w.provinces().keys().copied().collect(),
@@ -2007,6 +2015,18 @@ impl Record for AuthoritativeDelta {
     }
 }
 fn validate_policy_dictionary(dict: &WireDictionary, d: &AuthoritativeDelta) -> Result<()> {
+    // Truces use the existing bit 4 serde field. Validate both directions before applying.
+    if let Some(truces) = &d.lists.truces
+        && truces.iter().any(|truce| {
+            truce.trade_obligation().is_some_and(|t| {
+                !truce.countries().contains(&t.recipient)
+                    || t.share_permille > 1000
+                    || (!t.steer && t.share_permille == 0)
+            })
+        })
+    {
+        return Err(invalid());
+    }
     if let Some(state) = d.own.as_ref().and_then(|own| own.policies.as_ref())
         && state.active().keys().any(|id| !dict.index.contains_key(id))
     {

@@ -822,9 +822,97 @@ pub enum DefenderOfFaithError {
     InvalidTerm(usize, &'static str),
 }
 
+/// Trade conversion weights keep exact factors until the final draw.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PropagateReligionRules {
+    pub base_conversion_speed: Money,
+    pub factor: Money,
+    pub modifiers: Vec<PropagationWeight>,
+    pub on_convert: Vec<PropagationBranch>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PropagationWeight {
+    pub factor: Money,
+    pub condition: TriggerExpr,
+    pub owner_religion: Option<bool>,
+    pub missionary: Option<bool>,
+}
+
+/// Extra predicates are scoped to THIS province and FROM country respectively.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PropagationBranch {
+    pub limit: TriggerExpr,
+    pub company_region: Option<String>,
+    pub defender: Option<bool>,
+    pub actions: Vec<PropagationAction>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PropagationAction {
+    Script(EffectStmt),
+    FromNavyTradition(i64),
+}
+
+impl PropagateReligionRules {
+    pub fn add_weight(
+        &mut self,
+        factor: Money,
+        condition: TriggerExpr,
+        owner_religion: Option<bool>,
+        missionary: Option<bool>,
+    ) {
+        self.modifiers.push(PropagationWeight {
+            factor,
+            condition,
+            owner_religion,
+            missionary,
+        });
+    }
+
+    pub fn add_branch(
+        &mut self,
+        limit: TriggerExpr,
+        company_region: Option<String>,
+        defender: Option<bool>,
+    ) -> &mut PropagationBranch {
+        self.on_convert.push(PropagationBranch {
+            limit,
+            company_region,
+            defender,
+            actions: vec![],
+        });
+        self.on_convert.last_mut().unwrap()
+    }
+
+    pub fn script_effects(&self) -> impl Iterator<Item = &EffectStmt> {
+        self.on_convert
+            .iter()
+            .flat_map(|branch| branch.actions.iter())
+            .filter_map(|action| match action {
+                PropagationAction::Script(effect) => Some(effect),
+                _ => None,
+            })
+    }
+}
+
+impl PropagationBranch {
+    pub fn add_effects(&mut self, effects: Vec<EffectStmt>) {
+        self.actions
+            .extend(effects.into_iter().map(PropagationAction::Script));
+    }
+
+    pub fn add_navy_tradition(&mut self, micro: i64) {
+        self.actions
+            .push(PropagationAction::FromNavyTradition(micro));
+    }
+}
+
 /// 归一化后的全部信仰资源声明。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FaithResourceRules {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub propagate_religion: Option<PropagateReligionRules>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub defender_of_faith: Option<DefenderOfFaithRules>,
     #[serde(default)]
@@ -910,6 +998,8 @@ pub enum FaithDeclarationKind {
     Religion,
     Focus,
     StaticSegment,
+    TradeConversion,
+    TradeConversionHook,
 }
 
 /// 一处声明的来源定位：层、相对路径、对象 ID 与子路径。

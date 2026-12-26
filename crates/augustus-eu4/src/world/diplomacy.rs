@@ -2,6 +2,7 @@
 
 //! 开局当天仍有效的外交关系，以及大厅展示用的标签与图标。
 
+mod covert;
 use crate::encoding::{Eu4Tape, Utf8OrWindows1252};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -36,7 +37,10 @@ pub(super) fn rules(
     diagnostics: &mut Vec<crate::ScriptDiagnostic>,
 ) -> Result<augustus_core::DiplomacyRules, Error> {
     use script::scaled_define_or;
-    let mut rules = augustus_core::DiplomacyRules::default();
+    let mut rules = augustus_core::DiplomacyRules {
+        covert: covert::load(defines, stack, diagnostics)?,
+        ..Default::default()
+    };
     rules.diploannex_liberty_threshold = scaled_define_or(
         defines,
         "NDiplomacy",

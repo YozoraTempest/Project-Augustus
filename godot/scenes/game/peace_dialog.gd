@@ -2,6 +2,7 @@
 extends Control
 
 signal close_requested
+signal confirmed_covert(war_id: int, order: Dictionary)
 signal confirmed_mandate(war_id: int, order: Dictionary)
 signal confirmed_peace(tag: String, provinces: PackedInt64Array, ducats_loans: int,
 	war_id: int, offer: bool, annul_alliances: PackedStringArray, return_cores: Dictionary)
@@ -42,6 +43,9 @@ var _info := {}
 var _war := {}
 var _terms := {}
 var _quote := {}
+const CovertPeace := preload("res://scenes/game/binders/covert_peace.gd")
+var _special := CovertPeace.new()
+var _fallback := false
 var _mandate := false
 var _sort_key := "name"
 var _sort_descending := false
@@ -50,10 +54,28 @@ var _map_view: ProvinceMapView
 var _selected_transfer_costs := {}
 
 
+func _covert() -> bool:
+	return str(_war.get("cb_kind", "")) in CovertPeace.CAUSES
+
+func _setup_fallback() -> void:
+	if _runtime != null:
+		_runtime.hide()
+	_runtime = UiRuntime.new()
+	add_child(_runtime)
+	_fallback = true
+	_special.fallback(_runtime, _send, cancel, _set_direction, _change_cash, _reset)
+	_view = _runtime.view
+	available = true
+	GameSession.ui_refresh.register(self, [self], _matches_commit, _refresh_status)
+
 func setup(directory: String) -> void:
+	if directory.is_empty():
+		_setup_fallback()
+		return
 	var loaded := GameSession.assets.load_ui_document(directory, GUI)
 	if not loaded.ok or not loaded.document.templates.has_all([SHEET, ENTRY,
 			"affected_allies_shield_item", "affected_enemies_shield_item"]):
+		_setup_fallback()
 		return
 	_directory = directory
 	GameSession.ui_font_cache.use_directory(directory)
@@ -81,7 +103,8 @@ func setup(directory: String) -> void:
 	_view = _runtime.view
 	var demand := _view.get_control("peace_view_demand_bg") as TextureRect
 	var offer := _view.get_control("peace_view_offer_bg") as TextureRect
-	if demand.texture == null or offer.texture == null:
+	if demand == null or offer == null or demand.texture == null or offer.texture == null:
+		_setup_fallback()
 		return
 	_runtime.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
 	for bg: TextureRect in [demand, offer]:
@@ -157,12 +180,13 @@ func _wait_sheet(tag: String, war_id: int, offer: bool) -> void:
 	_suggestion += 1
 	_quote = {}
 	_pending_sheet = {"tag": tag, "war_id": war_id, "offer": offer}
-	_view.set_text("desc", "…")
+	_view.set_text("summary" if _fallback else "desc", "…")
 	_view.set_disabled("send", true)
 	_view.root.process_mode = PROCESS_MODE_DISABLED
 
 
 func dismiss() -> void:
+	_special.clear()
 	_quote = {}
 	_mandate = false
 	_pending_sheet.clear()
@@ -197,7 +221,7 @@ func _on_map_province_picked(id: int) -> void:
 			if adding and not _can_add_term("provinces", option):
 				return
 			_set_term(adding, "provinces", option)
-			if _category != 0:
+			if _category != 0 and not _fallback:
 				_choose_category(0)
 			_refresh_quote()
 			return
@@ -234,10 +258,13 @@ func _apply_view(info: Dictionary, offer: bool) -> void:
 	_war_id = war_id
 	_tag = str(info.target)
 	_offer = offer
-	_category = 0
+	_category = CATEGORIES.size() - 1 if _covert() else 0
 	_sort_key = "name"
 	_sort_descending = false
 	_clear_terms()
+	if _fallback:
+		_refresh_quote()
+		return
 	_view.set_visible("peace_view_demand_bg", not _offer)
 	_view.set_visible("peace_view_offer_bg", _offer)
 	_view.set_visible("suggest_peace_button", not _offer)
@@ -250,6 +277,8 @@ func _apply_view(info: Dictionary, offer: bool) -> void:
 
 
 func _present_war() -> void:
+	if _fallback:
+		return
 	_view.set_text("war_name", str(_war.get("title", _loc("PEACETITLE"))))
 	_view.set_text("warscore", _percent(int(_info.score_milli), true))
 	var score := _view.get_control("warscore") as RichTextLabel
@@ -259,7 +288,7 @@ func _present_war() -> void:
 
 
 func _matches_commit(change: Dictionary) -> bool:
-	return _mandate or change.get("reset", false) or change.get("date_changed", false) or (int(change.get("domains", 0)) & ~AugustusSession.DIRTY_CLOCK) != 0
+	return _mandate or _covert() or change.get("reset", false) or change.get("date_changed", false) or (int(change.get("domains", 0)) & ~AugustusSession.DIRTY_CLOCK) != 0
 
 
 func _same_session() -> bool:
@@ -282,14 +311,14 @@ func _refresh_status(_change: Dictionary) -> void:
 		if sheet.get("ok", false):
 			_apply_view(sheet, pending.offer)
 		else:
-			_view.set_text("desc", str(sheet.reason))
+			_view.set_text("summary" if _fallback else "desc", str(sheet.reason))
 			cancel()
 		return
 	var status: Dictionary = _backend.get_peace_status(_tag, _war_id, _offer)
 	var latest: Dictionary = _backend.get_peace_view(_tag, _war_id, _offer)
 	if not latest.get("ok", false) or status.war_id != _war_id:
 		_quote.clear()
-		_view.set_text("desc", str(latest.get("reason", status.error_code)))
+		_view.set_text("summary" if _fallback else "desc", str(latest.get("reason", status.error_code)))
 		_view.set_disabled("send", true)
 		return
 	var category: String = CATEGORIES[_category][3]
@@ -397,6 +426,8 @@ func _sort(key: String) -> void:
 
 
 func _refresh_catalog() -> void:
+	if _fallback:
+		return
 	for index in CATEGORIES.size():
 		var item: Array = CATEGORIES[index]
 		_view.set_visible("peace_icon_%s_glow" % item[1], index == _category)
@@ -415,6 +446,8 @@ func _refresh_catalog() -> void:
 		_row_frame(button)
 		button.pressed.connect(_prepare_white_peace)
 		_render_mandate(list)
+		if _covert():
+			_render_covert(list)
 		return
 	var options: Array = _info.get(kind, []).duplicate()
 	if options.is_empty():
@@ -457,6 +490,17 @@ func _mandate_quote() -> Dictionary:
 		return {}
 	return _backend.get_mandate_peace_quote(_tag, _war_id)
 
+
+func _render_covert(list: ScrollContainer) -> void:
+	for item: Dictionary in _special.rows:
+		var row: Control = _runtime.instance_template(ENTRY, list)
+		var button: Button = _view.get_control_in(row, "select") as Button
+		_row_text(row, "text", str(item.title))
+		_row_text(row, "score", _percent(int(item.cost_milli)) if item.has("cost_milli") else "—")
+		for slot: String in ["overex", "dip_cost", "prestige"]:
+			_row_text(row, slot, "")
+		_special.configure(button, item, _refresh_quote)
+		_row_frame(button)
 
 func _render_mandate(list: ScrollContainer) -> void:
 	var proposal := _quote if _mandate else _mandate_quote()
@@ -553,6 +597,7 @@ func _set_term(on: bool, kind: String, item: Dictionary) -> void:
 
 
 func _clear_terms() -> void:
+	_special.clear()
 	_mandate = false
 	_terms = {"provinces": PackedInt64Array(), "ducats_loans": 0,
 		"annul_alliances": PackedStringArray(), "return_cores": {}}
@@ -645,6 +690,8 @@ func _suggest() -> void:
 
 
 func _can_add_term(kind: String, item: Dictionary) -> bool:
+	if _covert() and (kind != "provinces" or not _special.land):
+		return false
 	if _mandate:
 		return false
 	var replace_cost := 0 if kind == "annul_alliances" else int(_selected_transfer_costs.get(item.id, 0))
@@ -672,6 +719,8 @@ func _catalog_buttons() -> Array[Button]:
 
 
 func _ask_quote() -> Dictionary:
+	if _covert():
+		return _special.read(_backend, _tag, _war_id, _offer, _terms)
 	if _mandate:
 		var proposal := _mandate_quote()
 		return proposal if not proposal.is_empty() else {"ok": false, "reason": _loc("PEACETITLE")}
@@ -683,7 +732,11 @@ func _refresh_quote(quote: Dictionary = {}) -> void:
 		_quote.clear()
 		_view.set_disabled("send", true)
 		return
-	_quote = _ask_quote() if _mandate or quote.is_empty() else quote
+	_quote = _ask_quote() if _mandate or _covert() or quote.is_empty() else quote
+	if _fallback:
+		_special.quote = _quote
+		_special.render_fallback(_view, _info, _terms, _refresh_quote)
+		return
 	if _category == CATEGORIES.size() - 1:
 		_refresh_catalog()
 	_selected_transfer_costs.clear()
@@ -695,6 +748,8 @@ func _refresh_quote(quote: Dictionary = {}) -> void:
 	_refresh_map_colors()
 	var accepted: bool = _quote.get("accepted", false)
 	var summary: Array[String] = []
+	for term: Dictionary in _special.selected:
+		summary.append(_special.title(term))
 	var cessions: Array[String] = []
 	for item: Dictionary in _info.provinces:
 		if item.id in _terms.provinces:
@@ -727,12 +782,15 @@ func _refresh_quote(quote: Dictionary = {}) -> void:
 	if _mandate:
 		_view.set_text("offer_score", str(_quote.get("cost", "—")))
 	_view.set_text("prestige_value", str(_quote.get("prestige", "—")) if _mandate else "—")
-	_view.set_disabled("suggest_peace_button", _mandate)
+	if _covert():
+		_view.set_text("prestige_value", "%.2f" % (float(_quote.get("prestige_milli", 0)) / 1000.0))
+	_view.set_disabled("suggest_peace_button", _mandate or _covert())
 	_view.set_disabled("deccash", _terms.ducats_loans == 0)
-	_view.set_disabled("inccash", _mandate or _terms.ducats_loans == 5 \
-		or int(_quote.get("cost_milli", 0)) + 5000 > int(_info.cost_cap_milli))
+	var loan_cost: int = int(_quote.get("loan_cost_milli", 5000))
+	_view.set_disabled("inccash", (_covert() and not _special.gold) or _mandate or _terms.ducats_loans == 5 \
+		or int(_quote.get("cost_milli", 0)) + loan_cost > int(_info.cost_cap_milli))
 	var cash_help := _loc("PEACE_VIEW_GOLD_ADD_REMOVE")
-	cash_help = cash_help.replace("$GOLD|+$", str(_info.loan_ducats)).replace("$WS|+1$", _percent(5000))
+	cash_help = cash_help.replace("$GOLD|+$", str(_info.loan_ducats)).replace("$WS|+1$", _percent(loan_cost))
 	for key: String in ["inccash", "deccash"]:
 		GameSession.ui_tooltip_manager.set_text_tooltip(_view.get_control(key), cash_help, "")
 	_view.set_disabled("send", not _quote.get("can_send", false))
@@ -770,6 +828,14 @@ func _refresh_map_colors() -> void:
 
 func _send() -> void:
 	if not visible or not _same_session() or not _pending_sheet.is_empty():
+		return
+	if _covert() and not _special.selected.is_empty():
+		var confirmed: Dictionary = _special.order.duplicate(true)
+		_refresh_quote()
+		if confirmed.is_empty() or confirmed != _special.order or not bool(_quote.get("can_send", false)):
+			return
+		confirmed_covert.emit(_war_id, confirmed)
+		dismiss()
 		return
 	if _mandate:
 		var order: Dictionary = _quote.get("order", {})

@@ -65,6 +65,9 @@ var _catalog := {}
 var _content := ""
 var _units := {}
 var _grid: Control
+const Commerce := preload("res://scenes/game/binders/commerce_window.gd")
+var _investments: Commerce
+var _directory := ""
 var _admin := preload("res://scenes/game/binders/administration_actions.gd").new()
 var _fallback: VBoxContainer
 var _papal_button: Button
@@ -72,6 +75,7 @@ var _papal_fallback: Button
 
 
 func setup(directory: String, map: ProvinceMapView, court: Control) -> void:
+	_directory = directory
 	_map = map
 	_court = court
 	_ui = UiRuntime.new()
@@ -101,7 +105,44 @@ func setup(directory: String, map: ProvinceMapView, court: Control) -> void:
 	_court.visibility_changed.connect(_court_changed)
 
 
+func _toggle_investments(area := "") -> void:
+	if is_instance_valid(_investments):
+		_investments.dismiss()
+		_investments = null
+		if _view != null:
+			_view.set_visible("states_tab_states", _tab == "states")
+			_view.set_visible("states_tab_trade_companies", false)
+		return
+	var host := _window
+	if _view != null:
+		var panel := _view.get_control("states_tab_trade_companies")
+		var slot := _view.get_control_in(panel, "investments_listbox") if panel != null else null
+		if slot != null:
+			_view.set_visible("states_tab_states", false)
+			panel.show()
+			host = slot.get_node_or_null("Items") as Control
+			if host == null:
+				host = panel
+	_investments = Commerce.new()
+	var request := {"kind": "company_investments"}
+	if not area.is_empty():
+		request.area = area
+	_investments.custom_minimum_size = Vector2(458, 460)
+	_investments.open_for(host, _directory, request)
+	_investments.tree_exiting.connect(_close_investments.bind(_investments))
+
+func _close_investments(window: Commerce) -> void:
+	if _investments == window:
+		_investments = null
+		if _view != null and is_instance_valid(_window):
+			_view.set_visible("states_tab_states", _tab == "states")
+			_view.set_visible("states_tab_trade_companies", false)
+
 func _bind_window() -> void:
+	var states := _view.get_control("states_header")
+	if states != null:
+		var investments := _add_button(states, GameText.label("TRADE_COMPANY_INVESTMENTS"), _toggle_investments)
+		investments.position = Vector2(8, 1)
 	_view.get_control("background").mouse_filter = Control.MOUSE_FILTER_STOP
 	for key in ["exploit_button", "recruit_mercs_button", "land_templates_button",
 			"hire_mercenary_company_window", "land_template_header", "navy_template_header",
@@ -195,6 +236,8 @@ func handle_key(event: InputEvent) -> bool:
 
 
 func _switch(tab: String) -> void:
+	if is_instance_valid(_investments):
+		_toggle_investments()
 	_admin.dismiss()
 	_tab = tab
 	_filters = 0
@@ -287,7 +330,7 @@ func _refresh(_change: Dictionary) -> void:
 		_mark(_view.get_control("can_increase_button"), (_filters & 2) != 0)
 		_mark(_view.get_control("can_decrease_button"), (_filters & 4) != 0)
 	_view.set_visible("content_list", _tab not in ["diplomacy", "states"])
-	_view.set_visible("states_tab_states", _tab == "states")
+	_view.set_visible("states_tab_states", _tab == "states" and not is_instance_valid(_investments))
 	_view.set_visible("states_header", _tab == "states")
 	_view.set_visible("land_units_header", _tab == "land")
 	for key in ["force_limit", "units_in_production"]: _view.set_visible(key, units)
@@ -679,6 +722,8 @@ func _fallback_rows(rows: Array) -> void:
 		for key: String in ACTIONS: _add_button(_fallback, GameText.label(ACTIONS[key]), _choose.bind(key))
 	for item: Dictionary in rows:
 		if _tab == "states":
+			if item.company:
+				_add_button(_fallback, item.name + " · " + GameText.label("TRADE_COMPANY_INVESTMENTS"), _toggle_investments.bind(item.id))
 			for kind in ["set_area_status", "core_all"]:
 				var button := _add_button(_fallback, item.name + " · " + tr("AUG_ADMIN_" + kind.to_upper()), func() -> void: pass)
 				_admin.bind(_window, button, item.data, [kind], _refresh.bind({}))

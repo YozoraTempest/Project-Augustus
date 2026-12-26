@@ -115,6 +115,8 @@ impl Field {
                         | "events"
                         | "monthly_events"
                         | "peace_options"
+                        | "attacker_disabled_po"
+                        | "required_treaty_to_take_provinces"
                         | "privileges"
                         | "mechanics"
                         | "agendas"

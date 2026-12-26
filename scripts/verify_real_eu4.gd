@@ -37,6 +37,8 @@ func _run() -> void:
 			await _hud()
 			if failure.is_empty() and args[1] == "administration":
 				await _administration()
+				if failure.is_empty():
+					await _commerce(directory)
 		else:
 			await _sample()
 	if not failure.is_empty():
@@ -124,6 +126,57 @@ func _administration() -> void:
 				failure = "Demotion retained a full core"
 			return
 	failure = "No non-capital state available to demote"
+
+
+func _commerce(directory: String) -> void:
+	var scene := current_scene
+	var overview: Array = game.session.get_trade_overview()
+	if overview.is_empty():
+		failure = "Missing trade overview"
+		return
+	var node: String = overview[0].id
+	var session: Object = game.session
+	for request in [{"kind": "traditions"}, {"kind": "technology_quote"}, {"kind": "trade_propagation"},
+			{"kind": "trading_policies", "node": node}, {"kind": "company_investments"},
+			{"kind": "espionage_overview", "target": "ENG"}]:
+		var read: Dictionary = session.get_commerce_view(JSON.stringify(request))
+		if read.get("country") != "FRA":
+			failure = "Missing FRA query " + str(request)
+			return
+	scene._macrobuilder.toggle()
+	scene._macrobuilder._switch("states")
+	scene._macrobuilder._toggle_investments()
+	await process_frame
+	var investments: Control = scene._macrobuilder._investments
+	if not investments._native or not investments._ui.view.has_control("investment_category_pair_list"):
+		failure = "Investment window did not mount in the trade company tab"
+		return
+	investments.dismiss()
+	scene._macrobuilder.close()
+	await process_frame
+	var commerce: Script = load("res://scenes/game/binders/commerce_window.gd")
+	for path: String in [directory, ""]:
+		for request in [{"kind": "trading_policies", "node": node},
+				{"kind": "covert_targets", "target": "ENG", "action": "StartNetwork"}]:
+			var window: Control = commerce.new()
+			window.open_for(scene, path, request)
+			await process_frame
+			if window._native != (not path.is_empty()) or window._current.is_empty():
+				failure = "Missing stock or fallback view " + str(request)
+				return
+			window.dismiss()
+			await process_frame
+	var intel: Dictionary = session.get_commerce_view(JSON.stringify({"kind":"espionage_overview", "target":"ENG"}))
+	for item: Dictionary in intel.actions:
+		if item.kind == "start_spy_network" and item.available:
+			var result: Dictionary = await game.dispatch_command(item.kind, item.order)
+			var duplicate: Dictionary = await game.dispatch_command(item.kind, item.order)
+			if not result.ok or duplicate.ok:
+				failure = "Spy network posting/replay failed " + str(result)
+			else:
+				print("FRA to ENG spy network posted, duplicate rejected")
+			return
+	failure = "FRA cannot quote its opening spy network"
 
 
 func _sample() -> void:

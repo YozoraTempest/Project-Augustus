@@ -19,7 +19,12 @@ use crate::{
 };
 
 /// Save schema version used by every core save envelope.
-pub const SAVE_SCHEMA_VERSION: u32 = 19;
+pub const SAVE_SCHEMA_VERSION: u32 = 20;
+pub const COMPANY_INVESTMENTS_SCHEMA_VERSION: u32 = 20;
+pub const TRADING_POLICIES_SCHEMA_VERSION: u32 = 20;
+pub const TRADE_PROPAGATION_SCHEMA_VERSION: u32 = 20;
+pub const ESPIONAGE_SCHEMA_VERSION: u32 = 20;
+
 pub const ADMINISTRATION_SCHEMA_VERSION: u32 = 19;
 pub const TRADE_COMPANY_SCHEMA_VERSION: u32 = 19;
 pub const TRADITION_SCHEMA_VERSION: u32 = 19;
@@ -107,6 +112,16 @@ pub(crate) struct ParliamentRestore {
 }
 
 pub(crate) struct WorldRestore {
+    pub wars: WarState,
+    pub exploration: BTreeMap<String, BTreeSet<u32>>,
+    pub rebels: crate::RebelState,
+    pub legacy_trade: bool,
+    pub company_investments: Vec<crate::CompanyInvestment>,
+    pub trading_policies: crate::TradingPolicySnapshot,
+    pub trade_propagation: BTreeMap<String, crate::world::religion::TradePropagationState>,
+    pub espionage: crate::espionage::EspionageSnapshot,
+    pub defender_of_faith: crate::religion::resources::DefenderOfFaithState,
+
     pub administration: Option<Administration>,
     pub companies: crate::TradeCompanyState,
     pub traditions: Option<crate::tradition::SavedTraditions>,
@@ -126,6 +141,14 @@ pub struct SavedGame {
     rules_selection: RulesSelection,
     administration: Option<Administration>,
     trade_companies: crate::TradeCompanyState,
+    #[serde(skip)]
+    legacy_trade: bool,
+    company_investments: Vec<crate::CompanyInvestment>,
+    trading_policies: crate::TradingPolicySnapshot,
+    trade_propagation: BTreeMap<String, crate::world::religion::TradePropagationState>,
+    espionage: crate::espionage::EspionageSnapshot,
+    defender_of_faith: crate::religion::resources::DefenderOfFaithState,
+
     traditions: Option<crate::tradition::SavedTraditions>,
     #[serde(skip)]
     legacy_hre_papacy: bool,
@@ -272,6 +295,13 @@ impl SavedGame {
             administration: Some(world.capture_administration()),
             trade_companies: world.capture_trade_companies(),
             traditions: world.capture_traditions(),
+            legacy_trade: false,
+            company_investments: world.capture_company_investments(),
+            trading_policies: world.capture_trading_policies(),
+            trade_propagation: world.capture_trade_propagation(),
+            espionage: world.capture_espionage(),
+            defender_of_faith: world.capture_defender_of_faith(),
+
             legacy_hre_papacy: false,
             legacy_morale: false,
             legacy_institutions: false,
@@ -366,6 +396,7 @@ impl SavedGame {
         {
             return Err(SaveError::InvalidScript);
         }
+        let tracked = self.exploration.contains_key(&self.player_country);
         let mut world = content.restore_state(
             self.countries,
             self.provinces,
@@ -373,6 +404,16 @@ impl SavedGame {
             WorldRestore {
                 administration: self.administration,
                 companies: self.trade_companies,
+                company_investments: self.company_investments,
+                trading_policies: self.trading_policies,
+                trade_propagation: self.trade_propagation,
+                espionage: self.espionage,
+                defender_of_faith: self.defender_of_faith,
+                wars: self.wars,
+                rebels: self.rebels,
+                exploration: self.exploration,
+                legacy_trade: self.legacy_trade,
+
                 traditions: self.traditions,
                 government: GovernmentRestore {
                     history: self.government_history,
@@ -421,9 +462,7 @@ impl SavedGame {
             world.monarch_rng = rng;
         }
         world.restore_colonies(self.colonies, self.clock.date)?;
-        world.rebels = self.rebels.into();
         // 军队路线校验依赖已恢复的战争关系和通行权。
-        world.restore_wars(self.wars, self.clock.date)?;
         world.restore_navy(self.naval, self.clock.date)?;
         let mut military = self.military;
         if self.legacy_morale {
@@ -440,8 +479,7 @@ impl SavedGame {
         {
             return Err(SaveError::UnknownPlayer);
         }
-        let tracked = self.exploration.contains_key(&self.player_country);
-        world.restore_exploration(self.exploration)?;
+
         if tracked {
             world.track_player_visibility(Some(&self.player_country));
         }
@@ -459,7 +497,8 @@ impl SavedGame {
 impl SaveCodec {
     pub fn encode_json(envelope: &SaveEnvelope) -> Result<Vec<u8>, SaveCodecError> {
         ensure_schema_version(envelope.schema_version)?;
-        if envelope.game.administration.is_none()
+        if envelope.game.legacy_trade
+            || envelope.game.administration.is_none()
             || envelope.game.traditions.is_none()
             || envelope.game.rules_selection != envelope.rules_selection
             || envelope.game.legacy_government
@@ -600,6 +639,7 @@ impl SaveCodec {
                         }
                         17 => migrate_v17_to_v18(value),
                         18 => release::migrate(value),
+                        19 => release::migrate_trade(value),
                         _ => unreachable!(),
                     };
                 }
@@ -612,6 +652,7 @@ impl SaveCodec {
             )));
         }
         envelope.game.rules_selection = envelope.rules_selection.clone();
+        envelope.game.legacy_trade = source_version < TRADING_POLICIES_SCHEMA_VERSION;
         envelope.game.legacy_land = source_version < LAND_CONDITIONS_SCHEMA_VERSION;
         if envelope.game.legacy_land
             && envelope
