@@ -1886,6 +1886,26 @@ impl World {
                     Some(humans),
                     Some(&mut ledger),
                 );
+                continue;
+            } else if !self.companies.members.is_empty()
+                && !self.trade_company_rules().investments.is_empty()
+                && self
+                    .companies
+                    .members
+                    .values()
+                    .any(|owners| owners.contains_key(tag))
+                && let Some(budget) = self.country_monthly_budget(tag)
+                && let Some(order) = self.best_company_investment(
+                    tag,
+                    humans,
+                    expenses(&budget) * Money::from(6),
+                    date,
+                )
+                && self
+                    .commit_investments(tag, &order, date, &mut ledger)
+                    .is_ok()
+            {
+                continue;
             } else if let Some((node, id)) = self.best_trading_policy(tag, date) {
                 let previous = self.change_log.revision;
                 if self

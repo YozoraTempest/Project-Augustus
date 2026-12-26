@@ -840,6 +840,11 @@ impl World {
         target.field("celestial", &self.celestial)?;
         target.field("administration", self.capture_administration())?;
         target.field("trade_companies", self.capture_trade_companies())?;
+        target.field("company_investments", self.capture_company_investments())?;
+        target.field("trading_policies", self.capture_trading_policies())?;
+        target.field("trade_propagation", self.capture_trade_propagation())?;
+        target.field("espionage", self.capture_espionage())?;
+        target.field("defender_of_faith", self.capture_defender_of_faith())?;
         target.field("traditions", self.capture_traditions())?;
         target.field("land_conditions", &self.land_conditions)?;
         target.field("advisors", &*self.advisors.accounts)?;
@@ -928,6 +933,13 @@ impl World {
         target.field("rules_selection", self.rules_selection())?;
         target.field("administration_rules", &*self.administration_rules)?;
         target.field("maintenance_rules", self.state_maintenance.as_deref())?;
+        target.field("trading_policy_rules", self.trading_policy_rules())?;
+        target.field("propagation_rules", &catalog.faith_rules.propagate_religion)?;
+        target.field("defender_rules", &catalog.faith_rules.defender_of_faith)?;
+        target.field("spy_rules", self.espionage.rules)?;
+        target.field("covert_capabilities", &self.espionage.capabilities.0)?;
+        target.field("covert_scripts", self.espionage.scripts.as_ref())?;
+        target.field("covert_ideas", self.espionage.idea_privileges.as_ref())?;
         target.field("company_rules", self.trade_company_rules())?;
         target.field("economy_rules", &self.economy_rules)?;
         let tech = &self.technology_rules;

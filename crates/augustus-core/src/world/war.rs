@@ -181,10 +181,38 @@ impl World {
 
     pub(super) fn tick_capital_goals(&mut self) {
         let cap = i64::from(self.diplomacy_rules.goal_cap_milli);
+        use crate::espionage::CovertWarGoal as Goal;
+        let blockades: BTreeMap<_, _> = self
+            .war_state
+            .active
+            .values()
+            .filter(|war| war.casus_belli() == CasusBelli::Covert(Goal::BlockadePorts))
+            .map(|war| {
+                let seas: BTreeSet<_> = self
+                    .owned_land_provinces(war.defender())
+                    .filter_map(|p| self.port_sea(p))
+                    .collect();
+                let active = self.fleets().values().any(|fleet| {
+                    war.side_of(&fleet.country) == Some(WarSide::Attacker)
+                        && seas.contains(&fleet.province)
+                        && !fleet.retreating
+                        && !self.naval_battle_at(fleet.province)
+                });
+                (war.id(), active)
+            })
+            .collect();
         for war in self.war_state.active.values_mut() {
+            if let Some(&blocked) = blockades.get(&war.id()) {
+                let tick = i64::from(self.diplomacy_rules.goal_tick_milli);
+                war.capital_score_milli =
+                    (war.capital_score_milli + if blocked { tick } else { -tick }).clamp(-cap, cap);
+                self.change_log.country(D::DIPLOMACY, war.attacker());
+                self.change_log.country(D::DIPLOMACY, war.defender());
+                continue;
+            }
             let owner = match war.casus_belli() {
                 CasusBelli::ColonialIndependence => war.attacker(),
-                CasusBelli::TakeMandate { .. } => war.defender(),
+                CasusBelli::TakeMandate { .. } | CasusBelli::Covert(_) => war.defender(),
                 _ => continue,
             };
             let Some(controller) = self.countries[owner]
@@ -286,6 +314,11 @@ impl World {
                 result.push(CasusBelli::Crusade);
             }
         }
+        result.extend(
+            self.covert_war_goals(attacker, defender, date)
+                .into_iter()
+                .map(CasusBelli::Covert),
+        );
         result.push(CasusBelli::NoCb);
         // 夺位必须显式指定，不能改变未指定理由时的默认选择。
         if self.celestial_emperor() == Some(defender) {
@@ -1063,6 +1096,16 @@ impl World {
                             .is_some_and(|tag| tag != war.defender()))
                     || war.capital_score_milli.unsigned_abs()
                         > u64::from(self.diplomacy_rules.goal_cap_milli)
+                {
+                    return Err(SaveError::InvalidWar);
+                }
+            } else if let CasusBelli::Covert(goal) = war.casus_belli() {
+                if war.capital_score_milli.unsigned_abs()
+                    > u64::from(self.diplomacy_rules.goal_cap_milli)
+                    || matches!(
+                        goal,
+                        crate::espionage::CovertWarGoal::EnforceRebelDemands { faction: 0 }
+                    )
                 {
                     return Err(SaveError::InvalidWar);
                 }

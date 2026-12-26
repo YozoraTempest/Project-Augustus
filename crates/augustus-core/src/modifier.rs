@@ -95,6 +95,10 @@ pub enum ModifierKey {
     AdvisorPool,
     YearlyCorruption,
     YearlyLegitimacy,
+    YearlyRepublicanTradition,
+    YearlyDevotion,
+    YearlyHordeUnity,
+    SailorsRecoverySpeed,
     DiplomaticAnnexationCost,
     DiplomaticReputation,
     DiplomaticUpkeep,
@@ -160,7 +164,12 @@ impl ModifierKey {
     pub(crate) fn is_political_rate(self) -> bool {
         matches!(
             self,
-            Self::YearlyPrestige | Self::PrestigeDecay | Self::YearlyLegitimacy
+            Self::YearlyPrestige
+                | Self::PrestigeDecay
+                | Self::YearlyLegitimacy
+                | Self::YearlyRepublicanTradition
+                | Self::YearlyDevotion
+                | Self::YearlyHordeUnity
         )
     }
     pub fn lower_is_better(self) -> bool {

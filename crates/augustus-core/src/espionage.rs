@@ -59,7 +59,7 @@ impl SpyNetwork {
 }
 
 /// Simulation inputs. Defaults are an original monthly model, pending runtime calibration.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize)]
 pub struct SpyRules {
     pub share_wartime_infiltration: bool,
     pub siege_permille: u16,
@@ -281,7 +281,8 @@ pub struct AssignmentRow {
     pub assignment: SpyAssignment,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 pub struct EspionageSnapshot {
     pub serial: u64,
     pub revisions: BTreeMap<String, u64>,
@@ -354,7 +355,8 @@ pub enum CovertSelection {
 }
 
 /// Only this summary is suitable for a seat. The authoritative order never leaves the server.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CovertQuote {
     pub network_milli: u32,
     pub treasury: crate::Money,
@@ -371,7 +373,35 @@ pub struct CovertOrder {
     pub(crate) expected: ExpectedCovert,
 }
 
+/// Public confirmation. Never serialize the authoritative order or its map difference.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CovertConfirmation {
+    pub target: String,
+    pub kind: CovertKind,
+    pub selection: CovertSelection,
+    pub date: GameDate,
+    pub revision: u64,
+    pub founded: [Option<GameDate>; 4],
+    pub balance_milli: u32,
+    pub treasury: crate::Money,
+    pub quote: CovertQuote,
+}
 impl CovertOrder {
+    pub fn confirmation(&self) -> CovertConfirmation {
+        let e = &self.expected;
+        CovertConfirmation {
+            target: self.target.clone(),
+            kind: self.kind.clone(),
+            selection: self.selection.clone(),
+            date: e.date,
+            revision: e.revision,
+            founded: e.founded,
+            balance_milli: e.network.balance_milli,
+            treasury: e.treasury,
+            quote: e.quote.clone(),
+        }
+    }
     pub fn quote(&self) -> &CovertQuote {
         &self.expected.quote
     }
@@ -452,14 +482,14 @@ pub struct CovertOperation {
 }
 
 /// The content layer strips unsupported operators and parameterized clauses by rejecting the action.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct CovertClause {
     pub key: String,
     pub value: Option<String>,
     pub children: Vec<CovertClause>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct CovertScript {
     pub visible: Vec<CovertClause>,
     pub allowed: Vec<CovertClause>,
@@ -479,7 +509,8 @@ pub struct CovertPrivileges {
 pub type CovertIdeas = BTreeMap<String, BTreeMap<String, CovertPrivileges>>;
 
 /// Declaration and treaty constraints for the next protocol's typed war command.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CovertWarGoal {
     BlockadePorts,
     EnforceRebelDemands { faction: u32 },

@@ -881,43 +881,6 @@ impl World {
         Ok((slot, completes_on))
     }
 
-    pub(crate) fn fabricate_claim(
-        &mut self,
-        country: String,
-        target: String,
-        province: u32,
-        date: GameDate,
-        sink: Option<&mut EventSink>,
-        humans: Option<&[&str]>,
-    ) -> Result<(), DiplomacyError> {
-        let (slot, completes_on) =
-            self.quote_claim_with_seats(&country, &target, province, date, humans)?;
-        self.run_diplomatic_action_script(
-            [&country, &target],
-            Some("fabricate_claim"),
-            (date, humans),
-            sink,
-            |world, _| {
-                world
-                    .diplomacy
-                    .diplomats
-                    .entry(country.clone())
-                    .or_default()
-                    .assign(
-                        slot,
-                        DiplomatTask::FabricatingClaim {
-                            target_country: target.clone(),
-                            province,
-                            started_on: date,
-                            completes_on,
-                        },
-                    );
-                world.change_log.country(D::DIPLOMACY, &country);
-                Ok(())
-            },
-        )
-    }
-
     fn is_claim_target(&self, country: &str, target: &str, province: u32) -> bool {
         country != target
             && self.is_active_land(province)

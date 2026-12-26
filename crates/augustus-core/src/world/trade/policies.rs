@@ -135,6 +135,22 @@ impl World {
             .ok_or(Error::InvalidState)
     }
 
+    pub fn trading_policy_quote(
+        &self,
+        actor: &str,
+        node: &str,
+        id: &str,
+        date: GameDate,
+    ) -> Result<crate::TradingPolicyQuote, Error> {
+        Ok(crate::TradingPolicyQuote {
+            node: node.into(),
+            policy: id.into(),
+            date,
+            previous: self.trading_policy_slot(actor, node).cloned(),
+            cooldown_until: self.quote_trading_policy(actor, node, id, date)?,
+        })
+    }
+
     pub fn set_trading_policy(
         &mut self,
         actor: &str,
@@ -835,7 +851,28 @@ mod tests {
     fn trade_propagation_reserves_one_node_and_converts_only_for_the_new_holder() {
         let mut w = market(50, rules());
         let id = "propagate_religion";
-        w.set_trading_policy("AAA", "bay", id, day(), true).unwrap();
+        let opening = w.clone();
+        let expected = w.trading_policy_quote("AAA", "bay", id, day()).unwrap();
+        w.execute(
+            Command::SetTradingPolicy {
+                country: "AAA".into(),
+                expected,
+            },
+            day(),
+        )
+        .unwrap();
+        let restored = SavedGame::capture(&w, &Simulation::new(day()), "AAA")
+            .restore(&opening)
+            .unwrap()
+            .world;
+        assert_eq!(
+            restored.capture_trading_policies(),
+            w.capture_trading_policies()
+        );
+        assert_eq!(
+            restored.capture_trade_propagation(),
+            w.capture_trade_propagation()
+        );
         assert_eq!(
             w.set_trading_policy("BBB", "bay", id, day(), true),
             Err(Error::Occupied)

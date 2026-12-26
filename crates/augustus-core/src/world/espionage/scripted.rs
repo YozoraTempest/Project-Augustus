@@ -328,6 +328,18 @@ impl World {
         })
     }
 
+    pub(crate) fn covert_script_visible(
+        &self,
+        id: &str,
+        key: &NetworkKey,
+        target: &str,
+        date: GameDate,
+    ) -> bool {
+        self.espionage.scripts.get(id).is_some_and(|script| {
+            Scope { key, target, date }.check(self, &key.actor, &script.visible) == Ok(true)
+        })
+    }
+
     pub(super) fn apply_covert_script(
         &mut self,
         id: &str,

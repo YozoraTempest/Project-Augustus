@@ -44,12 +44,16 @@ impl CovertKind {
         use augustus_engine::modifier::ModifierValue::{Flat, Permille};
         match self {
             K::SlanderMerchants => BTreeMap::from([(Key::GlobalTradePower, Permille(-100))]),
-            K::SabotageRecruitment => {
-                BTreeMap::from([(Key::ManpowerRecoverySpeed, Permille(-200))])
-            }
+            K::SabotageRecruitment => BTreeMap::from([
+                (Key::ManpowerRecoverySpeed, Permille(-200)),
+                (Key::SailorsRecoverySpeed, Permille(-200)),
+            ]),
             K::SowDiscontent => BTreeMap::from([
                 (Key::GlobalUnrest, Flat(Money::from(2))),
                 (Key::YearlyLegitimacy, Flat(-Money::ONE)),
+                (Key::YearlyDevotion, Flat(-Money::ONE)),
+                (Key::YearlyRepublicanTradition, Flat(Money::new(-2, 1))),
+                (Key::YearlyHordeUnity, Flat(-Money::ONE)),
                 (Key::YearlyMeritocracy, Flat(Money::new(-5, 1))),
             ]),
             K::SabotageReputation => {
@@ -125,13 +129,13 @@ impl World {
         Ok(())
     }
 
-    pub(super) fn spy_host<'a>(&'a self, target: &'a str) -> &'a str {
+    pub(crate) fn spy_host<'a>(&'a self, target: &'a str) -> &'a str {
         self.diplomacy
             .subject(target)
             .map_or(target, |s| s.overlord.as_str())
     }
 
-    pub(super) fn claimable(&self, beneficiary: &str, target: &str, id: u32, sight: &[u8]) -> bool {
+    pub(crate) fn claimable(&self, beneficiary: &str, target: &str, id: u32, sight: &[u8]) -> bool {
         let Some(p) = self.province(id) else {
             return false;
         };

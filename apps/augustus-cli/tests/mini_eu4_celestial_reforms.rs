@@ -404,18 +404,55 @@ fn emperor_benefits_survive_reload_with_busy_diplomats_and_end_on_extinction() {
     let province = (4..=6)
         .find(|&p| w.quote_claim("FRA", "ENG", p, date).is_ok())
         .unwrap();
-    w.execute(
-        Command::FabricateClaim {
-            country: "FRA".into(),
-            target: "ENG".into(),
-            province,
-        },
-        date,
-    )
-    .unwrap();
+    // Only pre-v20 saves may introduce a timed claim. New claims require a paid covert order.
+    assert!(
+        w.execute(
+            Command::FabricateClaim {
+                country: "FRA".into(),
+                target: "ENG".into(),
+                province
+            },
+            date
+        )
+        .is_err()
+    );
+    let (slot, completes_on) = w.quote_claim("FRA", "ENG", province, date).unwrap();
+    let mut save = serde_json::json!(SaveEnvelope {
+        rules_selection: Default::default(),
+        schema_version: 19,
+        module_id: "eu4".into(),
+        content_root: "mini".into(),
+        debug_tainted: false,
+        opening_date: date,
+        game: SavedGame::capture(&w, &sim, "FRA"),
+    });
+    for key in [
+        "company_investments",
+        "trading_policies",
+        "trade_propagation",
+        "defender_of_faith",
+        "espionage",
+    ] {
+        save["game"].as_object_mut().unwrap().remove(key);
+    }
+    let task = augustus_core::DiplomatTask::FabricatingClaim {
+        target_country: "ENG".into(),
+        province,
+        started_on: date,
+        completes_on,
+    };
+    let tasks = save["game"]["diplomacy"]["diplomats"]["FRA"]["tasks"]
+        .as_array_mut()
+        .unwrap();
+    tasks.resize(slot + 1, serde_json::json!("idle"));
+    tasks[slot] = serde_json::json!(task);
+    let restored = SaveCodec::decode_json(&serde_json::to_vec(&save).unwrap()).unwrap();
+    w = restored.game.restore(first.state()).unwrap().world;
     let assigned = w.diplomacy().diplomat_pool("FRA");
     assert_ne!(assigned, busy);
-    let save = SaveEnvelope {
+    assert_eq!(assigned.tasks()[slot], task);
+    assert!(w.capture_espionage().networks.is_empty());
+    let current = SaveEnvelope {
         rules_selection: Default::default(),
         schema_version: SAVE_SCHEMA_VERSION,
         module_id: "eu4".into(),
@@ -424,8 +461,12 @@ fn emperor_benefits_survive_reload_with_busy_diplomats_and_end_on_extinction() {
         opening_date: date,
         game: SavedGame::capture(&w, &sim, "FRA"),
     };
-    let restored = SaveCodec::decode_json(&SaveCodec::encode_json(&save).unwrap()).unwrap();
-    w = restored.game.restore(first.state()).unwrap().world;
+    w = SaveCodec::decode_current_json(&SaveCodec::encode_json(&current).unwrap())
+        .unwrap()
+        .game
+        .restore(first.state())
+        .unwrap()
+        .world;
     assert_eq!(w.diplomat_capacity("FRA"), base + 1);
     assert_eq!(w.diplomacy().diplomat_pool("FRA"), assigned);
     assert_eq!(income(&w), after);

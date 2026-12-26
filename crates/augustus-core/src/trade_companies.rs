@@ -185,6 +185,7 @@ pub struct TradeCompanyQuote {
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct InvestmentRule {
+    pub category: String,
     pub cost: Money,
     pub upgrades_to: Option<String>,
     /// Ordered NOT conditions. Each pair forbids at least this many copies.
@@ -208,7 +209,9 @@ pub struct CompanyInvestment {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct InvestmentQuote {
+    pub revision: u64,
     pub row: CompanyInvestment,
     pub first_province: u32,
     pub replaces: Option<String>,

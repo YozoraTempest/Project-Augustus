@@ -548,3 +548,69 @@ msgstr "Monthly state maintenance"
 
 msgid "AUG_ADMIN_STATES"
 msgstr "States and territories"
+
+msgid "AUG_RECALL_NETWORK"
+msgstr "Recall spy"
+
+msgid "AUG_RECALL_COUNTER"
+msgstr "End counterespionage"
+
+msgid "AUG_CLAIM_STATE"
+msgstr "Claim area"
+
+msgid "AUG_CANCEL_COVERT"
+msgstr "Cancel operation"
+
+msgid "AUG_BLOCKED_UNTIL"
+msgstr "Available from"
+
+msgid "AUG_SPY_SIEGE"
+msgstr "Siege ability"
+
+msgid "AUG_MONTH"
+msgstr "month"
+
+msgid "AUG_ORDER_UNAVAILABLE"
+msgstr "Order unavailable"
+
+msgid "AUG_NO_COMPANY"
+msgstr "A trade company province is required."
+
+msgid "AUG_POST_MERCHANT"
+msgstr "Send a merchant to this node first."
+
+msgid "AUG_INV_MEMBER"
+msgstr "Company provinces"
+
+msgid "AUG_INV_AREA"
+msgstr "Area"
+
+msgid "AUG_INV_REGION"
+msgstr "Company region"
+
+msgid "AUG_INV_OWNER"
+msgstr "Investor"
+
+msgid "AUG_INV_STEERING"
+msgstr "Trade steering in this company region"
+
+msgid "AUG_NODE_POLICIES"
+msgstr "Trading policies"
+
+msgid "AUG_INV_EXCLUSIVE"
+msgstr "Only one top-tier investment is allowed per company region."
+
+msgid "AUG_INV_FUNDS"
+msgstr "Insufficient treasury."
+
+msgid "AUG_INV_PREREQUISITE"
+msgstr "Build the previous investment first."
+
+msgid "AUG_INV_BUILT"
+msgstr "Already built or upgraded."
+
+msgid "AUG_ADMIN_ADD_TRADE_COMPANY_AREA"
+msgstr "Add eligible provinces in this area to the trade company"
+
+msgid "AUG_ADMIN_REMOVE_TRADE_COMPANY_AREA"
+msgstr "Remove this area from the trade company"

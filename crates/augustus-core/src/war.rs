@@ -103,6 +103,7 @@ pub enum CasusBelli {
     },
     Coalition,
     Insult,
+    Covert(crate::espionage::CovertWarGoal),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

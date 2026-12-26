@@ -48,14 +48,6 @@ fn split<K: Ord>(amount: i128, weights: BTreeMap<K, i128>) -> Vec<(K, i128)> {
     shares
 }
 
-fn factor_permille(world: &World, tag: &str, key: ModifierKey) -> i64 {
-    (1000
-        + world
-            .country_modifier_breakdown(tag, key)
-            .map_or(0, |b| b.permille_total))
-    .max(0)
-}
-
 fn trade_inputs<'a>(world: &'a World, exclude_fleet: Option<u32>) -> Vec<NodeInput<'a>> {
     let graph = world.trade_graph();
     graph
@@ -106,7 +98,7 @@ fn trade_input<'a>(
             *power.entry(fleet.country.as_str()).or_default() += trunc_units(added) * 2;
         }
     }
-    world.apply_node_trade_power_factors(&mut power);
+    world.apply_node_trade_power_factors(id, &mut power);
     NodeInput {
         local: trunc_units(local / Money::from(12)),
         power,
@@ -139,9 +131,7 @@ fn project_actor_income(world: &World, inputs: &[NodeInput<'_>], actor: &str) ->
                     transfer += power / 2;
                 }
                 Some(MerchantAssignment::Steer { target }) if node.outgoing.contains(target) => {
-                    let weight = power
-                        * i128::from(factor_permille(world, tag, ModifierKey::TradeSteering))
-                        / 1000;
+                    let weight = power * i128::from(world.steering_for(tag, id)) / 1000;
                     if weight > 0 {
                         *steering.entry(target.as_str()).or_default() += weight;
                     }
@@ -199,10 +189,6 @@ impl View<'_> {
             .get(&fleet_id)
             .filter(|fleet| fleet.country == actor)
             .ok_or(QueryError::UnavailableTarget)?;
-        let added_base = world.protection_power(fleet);
-        let gtp = factor_permille(world, actor, ModifierKey::GlobalTradePower);
-        let added_raw = trunc_units(added_base) * 2 * i128::from(gtp) / 1000;
-        let display_added = raw_power_to_money(added_raw);
         let inputs = trade_inputs(world, None);
         let base_inputs = trade_inputs(world, Some(fleet_id));
         let current_income = project_actor_income(world, &inputs, actor);
@@ -241,7 +227,14 @@ impl View<'_> {
                 node_id: node_id.clone(),
                 has_merchant: merchant,
                 current_node_power: raw_power_to_money(actor_power),
-                fleet_added_power: display_added,
+                fleet_added_power: raw_power_to_money(
+                    projected_actor
+                        - base_inputs[index]
+                            .power
+                            .get(actor)
+                            .copied()
+                            .unwrap_or_default(),
+                ),
                 current_share_permille,
                 projected_share_permille,
                 projected_monthly_income_delta: projected_income - current_income,

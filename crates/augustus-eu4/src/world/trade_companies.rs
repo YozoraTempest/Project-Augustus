@@ -292,6 +292,7 @@ fn investment_rule(
         _ => return None,
     };
     let rule = InvestmentRule {
+        category: data.category.clone()?,
         cost: data.cost.filter(|v| *v >= Money::ZERO)?,
         upgrades_to: data.upgrades_to.clone(),
         exclusions,

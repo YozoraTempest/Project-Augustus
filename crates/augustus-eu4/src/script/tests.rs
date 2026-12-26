@@ -12740,9 +12740,9 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         assert!(!def.effect_declared && !def.removed_effect_declared);
     }
     assert_eq!(report.counts.modifier_entries, 387);
-    assert_eq!(report.counts.mapped_modifiers, 232);
-    assert_eq!(report.counts.unmapped_modifiers, 155);
-    assert_eq!(report.counts.distinct_unmapped_modifier_keys, 106);
+    assert_eq!(report.counts.mapped_modifiers, 239);
+    assert_eq!(report.counts.unmapped_modifiers, 148);
+    assert_eq!(report.counts.distinct_unmapped_modifier_keys, 102);
     assert_eq!(report.counts.has_idea_group_references, 406);
     assert_eq!(report.counts.full_idea_group_references, 406);
     assert_eq!(report.counts.unresolved_gate_references, 812);
@@ -12762,8 +12762,8 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         .filter(|modifier| modifier.state == PolicyModifierState::UnmappedKey)
         .map(|modifier| modifier.key.as_str())
         .collect();
-    assert_eq!(unmapped_occurrences, 155);
-    assert_eq!(unmapped_keys.len(), 106);
+    assert_eq!(unmapped_occurrences, 148);
+    assert_eq!(unmapped_keys.len(), 102);
     let first_batch_modifiers: BTreeSet<ModifierKey> = rules
         .definitions
         .values()
@@ -13108,7 +13108,7 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         );
     }
     assert_eq!(consumed_occurrences, 41);
-    assert_eq!(report.counts.missing_consumer_modifiers, 191);
+    assert_eq!(report.counts.missing_consumer_modifiers, 198);
     let press = rules.definition("the_licensing_of_the_press_act").unwrap();
     assert_eq!(press.class, PolicyClass::MissingIdeaGroup);
     assert_eq!(press.support.status, PolicySupportStatus::Blocked);
@@ -13138,11 +13138,40 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         PolicySupportGapCode::UnsupportedModifier,
         Some("meritocracy")
     ));
-    assert!(
-        press
-            .support
-            .has_gap(PolicySupportGapCode::UnsupportedModifier, Some("devotion"))
-    );
+    // The government resource now has a typed declaration. Ordinary policies
+    // still require their own consumer, independent of timed covert modifiers.
+    for (id, key, amount) in [
+        (
+            "devotion",
+            ModifierKey::YearlyDevotion,
+            augustus_core::Money::ONE,
+        ),
+        (
+            "republican_tradition",
+            ModifierKey::YearlyRepublicanTradition,
+            augustus_core::Money::new(25, 2),
+        ),
+        (
+            "horde_unity",
+            ModifierKey::YearlyHordeUnity,
+            augustus_core::Money::ONE,
+        ),
+    ] {
+        let row = press.modifiers.iter().find(|m| m.key == id).unwrap();
+        assert_eq!(row.target, Some(key));
+        assert_eq!(row.value, Some(ModifierValue::Flat(amount)));
+        assert_eq!(row.state, PolicyModifierState::MissingConsumer);
+        assert!(
+            press
+                .support
+                .has_gap(PolicySupportGapCode::MissingConsumer, Some(id))
+        );
+        assert!(
+            !press
+                .support
+                .has_gap(PolicySupportGapCode::UnsupportedModifier, Some(id))
+        );
+    }
     let dissolved = rules.definition("the_dissolution_act").unwrap();
     assert_eq!(
         dissolved

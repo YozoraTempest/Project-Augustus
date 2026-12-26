@@ -734,10 +734,11 @@ impl World {
     /// 先按 GlobalTradePower 折算各国有效贸易权重，再把殖民领的有效权重按配置比例转给宗主。
     pub(crate) fn apply_node_trade_power_factors<'a>(
         &'a self,
+        node: &str,
         power: &mut BTreeMap<&'a str, i128>,
     ) {
         self.apply_node_trade_power_factors_with(power, |tag| {
-            self.country_factor(tag, ModifierKey::GlobalTradePower)
+            self.country_factor(tag, ModifierKey::GlobalTradePower) + self.policy_power(tag, node)
         });
     }
 

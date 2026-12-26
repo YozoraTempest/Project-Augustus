@@ -105,6 +105,10 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "war_exhaustion" => WarExhaustion,
         "prestige" => YearlyPrestige,
         "legitimacy" => YearlyLegitimacy,
+        "devotion" => YearlyDevotion,
+        "republican_tradition" => YearlyRepublicanTradition,
+        "horde_unity" => YearlyHordeUnity,
+        "sailors_recovery_speed" => SailorsRecoverySpeed,
         "meritocracy" => YearlyMeritocracy,
         "advisor_cost" => AdvisorCost,
         "advisor_pool" => AdvisorPool,
@@ -236,6 +240,9 @@ pub(crate) fn parse_modifier_value(key: &str, raw: &str) -> Option<(ModifierKey,
         | WarExhaustion
         | YearlyPrestige
         | YearlyLegitimacy
+        | YearlyDevotion
+        | YearlyRepublicanTradition
+        | YearlyHordeUnity
         | AdvisorPool
         | YearlyCorruption
         | YearlyMeritocracy

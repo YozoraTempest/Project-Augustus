@@ -104,6 +104,42 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
     let province = || id("province_id");
     let army = || id("army_id");
     Ok(match kind {
+        "buy_trade_company_investment" => Command::BuyTradeCompanyInvestment {
+            country,
+            expected: args.quoted_expected(&["expected"])?,
+        },
+        "set_trading_policy" => Command::SetTradingPolicy {
+            country,
+            expected: args.quoted_expected(&["expected"])?,
+        },
+        "claim_defender_of_faith" => Command::ClaimDefenderOfFaith {
+            country,
+            expected: args.quoted_expected(&["expected"])?,
+        },
+        "start_spy_network" => Command::StartSpyNetwork {
+            country,
+            expected: args.quoted_expected(&["expected"])?,
+        },
+        "recall_spy_network" => Command::RecallSpyNetwork {
+            country,
+            expected: args.quoted_expected(&["expected"])?,
+        },
+        "start_counterespionage" => Command::StartCounterespionage {
+            country,
+            expected: args.quoted_expected(&["expected"])?,
+        },
+        "recall_counterespionage" => Command::RecallCounterespionage {
+            country,
+            expected: args.quoted_expected(&["expected"])?,
+        },
+        "cancel_covert_operation" => Command::CancelCovertOperation {
+            country,
+            expected: args.quoted_expected(&["expected"])?,
+        },
+        "covert_order" => Command::CovertOrder {
+            country,
+            expected: args.quoted_expected(&["expected"])?,
+        },
         "set_area_status" => Command::SetAreaStatus {
             country,
             expected: args.quoted_expected(&["expected"])?,

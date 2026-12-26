@@ -1115,6 +1115,11 @@ impl OpeningWorld {
             opening.geography.defines.as_ref(),
         )?;
         trade::seed_opening(&mut opening.state, &landed);
+        if scripts {
+            let covert = crate::script::covert_actions::compile_covert_actions(stack);
+            opening.state = covert.install(opening.state);
+            opening.script_diagnostics.extend(covert.diagnostics);
+        }
         if let Some(rules) = trading_policies {
             opening.state = opening.state.with_trading_policy_rules(rules, opening_date);
         }

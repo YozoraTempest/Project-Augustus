@@ -33,13 +33,13 @@ impl World {
         )
     }
 
-    pub(in crate::world) fn spy_siege_bonus(&self, actor: &str, host: &str) -> i64 {
+    pub(crate) fn spy_siege_bonus(&self, actor: &str, host: &str) -> i64 {
         self.directed_balance(actor, host) * i64::from(self.espionage.rules.siege_permille)
             / i64::from(MAX_NETWORK_MILLI)
     }
 
     /// Keep the full numerator until the final per-province AE division.
-    pub(in crate::world) fn spy_ae_factor(&self, actor: &str, observer: &str) -> i128 {
+    pub(crate) fn spy_ae_factor(&self, actor: &str, observer: &str) -> i128 {
         100_000_000
             - i128::from(self.directed_balance(actor, observer))
                 * i128::from(self.espionage.rules.ae_discount_permille.min(1000))

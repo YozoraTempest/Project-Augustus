@@ -10,7 +10,7 @@ use crate::{
 use std::collections::BTreeMap;
 
 impl World {
-    fn covert_revision(&self, actor: &str) -> u64 {
+    pub(crate) fn covert_revision(&self, actor: &str) -> u64 {
         self.espionage
             .revisions
             .get(actor)

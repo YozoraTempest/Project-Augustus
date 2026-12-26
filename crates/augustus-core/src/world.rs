@@ -53,7 +53,7 @@ mod politics;
 pub(crate) mod prosperity;
 mod recruitment_cancellation;
 mod reinforcement;
-mod religion;
+pub(crate) mod religion;
 pub(crate) mod rows;
 pub use culture::{CultureConversion, CultureError, CultureStatus};
 mod rebels;
@@ -282,7 +282,7 @@ pub struct World {
     naval_rules: Shared<crate::NavalRules>,
     war_state: WarState,
     pub(crate) diplomacy: Shared<crate::DiplomacyState>,
-    espionage: Shared<crate::espionage::EspionageState>,
+    pub(crate) espionage: Shared<crate::espionage::EspionageState>,
     improve_relation_bonuses: Shared<BTreeMap<(String, String), i32>>,
     diplomat_travel: Option<Shared<diplomacy::DiplomatTravel>>,
     // Debug-only runtime toggle. It is intentionally outside SavedGame so saves stay compatible.

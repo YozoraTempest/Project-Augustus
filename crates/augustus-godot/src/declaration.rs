@@ -5,7 +5,15 @@ use augustus_eu4::world::OpeningWorld;
 use godot::prelude::*;
 
 pub(crate) fn parse_goal(kind: &str, province: i64) -> Option<CasusBelli> {
+    use augustus_core::espionage::CovertWarGoal as Goal;
     match (kind, province) {
+        ("cb_trade_conflict", 0) => Some(CasusBelli::Covert(Goal::BlockadePorts)),
+        ("cb_support_rebels", 1..) => Some(CasusBelli::Covert(Goal::EnforceRebelDemands {
+            faction: u32::try_from(province).ok()?,
+        })),
+        ("cb_ottoman_subjugation_war", 0) => Some(CasusBelli::Covert(Goal::EstablishEyalet)),
+        ("cb_force_tributary_mission", 0) => Some(CasusBelli::Covert(Goal::ForceTributary)),
+        ("cb_spread_the_true_faith", 0) => Some(CasusBelli::Covert(Goal::SpreadFaith)),
         ("colonial_independence", 0) => Some(CasusBelli::ColonialIndependence),
         ("no_cb", 0) => Some(CasusBelli::NoCb),
         ("coalition", 0) => Some(CasusBelli::Coalition),
@@ -150,12 +158,21 @@ fn header(
             CasusBelli::Conquest { province } => ("conquest", province),
             CasusBelli::Reconquest { province } => ("reconquest", province),
             CasusBelli::Coalition => ("coalition", 0),
+            CasusBelli::Covert(goal) => (
+                goal.reason(),
+                match goal {
+                    augustus_core::espionage::CovertWarGoal::EnforceRebelDemands { faction } => {
+                        faction
+                    }
+                    _ => 0,
+                },
+            ),
             CasusBelli::Insult => ("insult", 0),
         };
         let mut row = VarDictionary::new();
         row.set("kind", kind);
         row.set("province", i64::from(province));
-        if province != 0 {
+        if province != 0 && kind != "cb_support_rebels" {
             row.set("province_name", world.province_name(province).as_str());
         }
         if candidate == selected {

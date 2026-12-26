@@ -7,7 +7,7 @@ use crate::{GameDate, NodeSiegeModifiers, espionage::NetworkKey, script::Trigger
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct TradingPolicyRules {
     pub policies: BTreeMap<String, TradingPolicyDef>,
     pub upgrades: BTreeMap<String, String>,
@@ -17,7 +17,7 @@ pub struct TradingPolicyRules {
     pub scores: TradingPolicyScores,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, Serialize)]
 pub struct TradingPolicyScores {
     pub profit: i64,
     pub spy: i64,
@@ -27,7 +27,7 @@ pub struct TradingPolicyScores {
     pub propagation: i64,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct TradingPolicyDef {
     pub potential: Option<TriggerExpr>,
     pub can_select: Option<TriggerExpr>,
@@ -65,6 +65,16 @@ pub enum TradingPolicyError {
 #[serde(deny_unknown_fields)]
 pub struct TradingPolicySlot {
     pub policy: Option<String>,
+    pub cooldown_until: Option<GameDate>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TradingPolicyQuote {
+    pub node: String,
+    pub policy: String,
+    pub date: GameDate,
+    pub previous: Option<TradingPolicySlot>,
     pub cooldown_until: Option<GameDate>,
 }
 

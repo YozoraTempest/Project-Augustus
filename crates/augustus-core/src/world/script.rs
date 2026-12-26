@@ -275,6 +275,23 @@ impl World {
         use EffectStmt::*;
         let state = &mut self.script_state;
         match e {
+            UnlockDiplomaticAction(id) => {
+                let actor = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                if !self.espionage.scripts.contains_key(id) {
+                    return Err(ScriptError::Unavailable);
+                }
+                let mut privileges = self
+                    .espionage
+                    .privileges
+                    .get(actor)
+                    .cloned()
+                    .unwrap_or_default();
+                if privileges.actions.insert(id.clone()) {
+                    self.set_covert_privileges(actor, privileges)
+                        .map_err(|_| ScriptError::Unavailable)?;
+                    self.change_log.country(D::SCRIPT | D::DIPLOMACY, actor);
+                }
+            }
             CreateGeneral(tradition) => {
                 if let Some(t) = c.current.country() {
                     self.create_general(t, *tradition);
@@ -317,7 +334,7 @@ impl World {
                     let delta = match e {
                         AddSailors(n) => i128::from(*n),
                         AddYearlySailors(n) => {
-                            i128::from(*n) * 12 * i128::from(self.monthly_sailors(cap)) / 1000
+                            i128::from(*n) * 12 * i128::from(self.monthly_sailors(tag, cap)) / 1000
                         }
                         _ => unreachable!(),
                     };

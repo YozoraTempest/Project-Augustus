@@ -93,6 +93,16 @@ pub(super) fn migrate(mut v: Value) -> Value {
     v
 }
 
+pub(super) fn migrate_trade(mut v: Value) -> Value {
+    v["schema_version"] = json!(TRADING_POLICIES_SCHEMA_VERSION);
+    v["game"]["company_investments"] = json!([]);
+    v["game"]["trading_policies"] = json!({});
+    v["game"]["trade_propagation"] = json!({});
+    v["game"]["espionage"] = json!(crate::espionage::EspionageSnapshot::default());
+    v["game"]["defender_of_faith"] = json!({"terms":[]});
+    v
+}
+
 // Walk the original stream before serde defaults or a migration can erase a
 // duplicate or an explicit null. Map keys (tags, areas, script IDs) are data.
 #[derive(Clone, Copy)]
@@ -148,12 +158,18 @@ impl<'de> Visitor<'de> for Check<'_> {
             let path = match parent {
                 "" => key.clone(),
                 "game.provinces" | "game.land_conditions.states" => "province".to_owned(),
+                "game.diplomacy.diplomats" => "diplomat".to_owned(),
                 "data" => "data".to_owned(),
                 _ => format!("{parent}.{key}"),
             };
             if matches!(
                 parent,
                 "" | "game"
+                    | "diplomat"
+                    | "diplomat.tasks"
+                    | "game.countries.government_resources"
+                    | "game.visibility"
+                    | "game.rebels"
                     | "game.countries"
                     | "province"
                     | "game.land_conditions"
@@ -185,6 +201,10 @@ impl<'de> Visitor<'de> for Check<'_> {
                     | "game.land_conditions.devastation"
             ) {
                 let valid = match field {
+                    "government_balances" => {
+                        self.version >= ESPIONAGE_SCHEMA_VERSION && parent == "game.countries"
+                    }
+                    "devotion_milli" | "republican_tradition_milli" | "horde_unity_milli" => false,
                     "rules_selection" => current && parent.is_empty(),
                     "administration" | "trade_companies" | "traditions" => {
                         current && parent == "game"
@@ -203,12 +223,25 @@ impl<'de> Visitor<'de> for Check<'_> {
                     | "army_tradition"
                     | "navy_tradition"
                     | "naval_tradition"
-                    | "company_investments"
+                    | "spy_tasks"
+                    | "spy_assignments"
+                    | "BuildSpyNetwork"
+                    | "Counterespionage"
+                    | "temporary_vision"
+                    | "temporary_visibility"
+                    | "military_visibility"
+                    | "temporary_intel"
+                    | "infiltration"
+                    | "covert_effects"
+                    | "secret_effects"
+                    | "covert_operations"
+                    | "defender_terms"
+                    | "propagation"
+                    | "counterespionage_tasks"
+                    | "spy_missions"
+                    | "spy_streams"
                     | "trade_company_investments"
                     | "investments"
-                    | "trading_policies"
-                    | "trade_propagation"
-                    | "espionage"
                     | "spy_networks"
                     | "spy_network"
                     | "espionage_rng"
@@ -219,8 +252,14 @@ impl<'de> Visitor<'de> for Check<'_> {
                     | "trading_policy"
                     | "trade_propagations"
                     | "defenders_of_faith"
-                    | "defender_of_faith_since"
-                    | "defender_of_faith" => false,
+                    | "defender_of_faith_since" => false,
+                    "company_investments"
+                    | "trading_policies"
+                    | "trade_propagation"
+                    | "espionage"
+                    | "defender_of_faith" => {
+                        parent == "game" && self.version >= ESPIONAGE_SCHEMA_VERSION
+                    }
                     "transition" => parent != "province.coring",
                     _ => true,
                 };

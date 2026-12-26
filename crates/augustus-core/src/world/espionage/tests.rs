@@ -733,3 +733,138 @@ fn trade_conflict_requires_a_merchant_and_excludes_conquest_terms() {
         90_000
     );
 }
+
+#[test]
+fn release_20_covert_commands_save_and_revoke_only_the_authorized_overlay() {
+    use crate::{
+        SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope, SavedGame,
+        debug::protocol::{SessionEvents, SessionRead},
+        sync::{SeatFrame, SeatSyncTarget as Target},
+    };
+    use serde_json::json;
+    let opening = frontier();
+    let mut w = opening.clone();
+    let date = day(1);
+    let simulation = Simulation::new(date);
+    let query = json!({"target":"BBB"});
+    let args = query.as_object().unwrap();
+    let player = Some("AAA");
+    let session = SessionRead {
+        world: &w,
+        simulation: &simulation,
+        player,
+        events: None,
+        status: json!({}),
+        country_name: &str::to_owned,
+        province_name: &|p| p.to_string(),
+    };
+    let overview = session.query("espionage_overview", args).unwrap();
+    assert_eq!(overview["summary"]["balance_milli"], 100000);
+    assert!(!overview.to_string().contains("streams"));
+    assert!(
+        session
+            .query(
+                "espionage_overview",
+                json!({"target":"BBB","actor":"CCC"}).as_object().unwrap()
+            )
+            .is_err()
+    );
+    let legal = session.legal("espionage_overview", args).unwrap();
+    let row = legal["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["args"]["expected"]["kind"] == "InfiltrateAdministration")
+        .unwrap();
+    let order = row["args"].as_object().unwrap();
+    let mut events = SessionEvents::default();
+    let mut fake = order.clone();
+    fake.insert("country".into(), json!("BBB"));
+    assert!(
+        events
+            .execute(&mut w, &simulation, player, "covert_order", &fake)
+            .is_err()
+    );
+    events
+        .execute(&mut w, &simulation, player, "covert_order", order)
+        .unwrap();
+    assert!(
+        events
+            .execute(&mut w, &simulation, player, "covert_order", order)
+            .is_err()
+    );
+    let id = w.capture_espionage().operations[0].id;
+    w.start_spy_mission("AAA", "BBB", Counterespionage, date)
+        .unwrap();
+    let save = SaveEnvelope {
+        schema_version: SAVE_SCHEMA_VERSION,
+        rules_selection: Default::default(),
+        module_id: "eu4".into(),
+        content_root: "mini".into(),
+        opening_date: date,
+        debug_tainted: false,
+        game: SavedGame::capture(&w, &simulation, "AAA"),
+    };
+    let bytes = SaveCodec::encode_json(&save).unwrap();
+    let restored = SaveCodec::decode_json(&bytes)
+        .unwrap()
+        .game
+        .restore(&opening)
+        .unwrap()
+        .world;
+    assert_eq!(
+        json!(w.capture_espionage()),
+        json!(restored.capture_espionage())
+    );
+    let mut bad = json!(save);
+    bad["game"]["espionage"]["streams"]["loss"]
+        .as_object_mut()
+        .unwrap()
+        .remove("count");
+    assert!(SaveCodec::decode_json(&serde_json::to_vec(&bad).unwrap()).is_err());
+    let frame = || SeatFrame {
+        date,
+        humans: &["AAA"],
+        events: &[],
+    };
+    let vis = w.visibility_for(player);
+    let (base, mut cursor) = w.extract_seat_baseline(Target::Country("AAA".into()), &vis, frame());
+    let mut shadow = opening.clone();
+    shadow
+        .apply_authoritative_baseline(&opening, &base)
+        .unwrap();
+    assert_eq!(shadow.projected_military_intel().get(&4), Some(&0));
+    assert!(!shadow.projected_military_intel().contains_key(&5));
+    assert!(shadow.projected_covert_effects().contains_key(&id));
+    assert_eq!(shadow.player_visibility()[4], 1);
+    let observer = Target::Observer {
+        focus: Some("AAA".into()),
+    };
+    let (focus, _) = w.extract_seat_baseline(observer.clone(), &vis, frame());
+    assert!(focus.initial.extensions().is_none());
+    assert!(matches!(
+        w.execute_query(
+            &observer,
+            &vis,
+            crate::LedgerPolicy::Limited,
+            date,
+            &crate::QueryRequest::Commerce(crate::query::CommerceQuery::EspionageOverview {
+                target: "BBB".into()
+            })
+        ),
+        crate::QueryResponse::Error(_)
+    ));
+    act(&mut w, K::Cancel, S::Operation(id));
+    let delta = w.extract_seat_delta(&mut cursor, frame(), &w.change_log().clone(), None);
+    assert_eq!(delta.extensions().unwrap().military_intel[&4], None);
+    shadow.apply_authoritative_patch(&opening, &delta).unwrap();
+    assert!(shadow.projected_military_intel().is_empty());
+    shadow
+        .apply_authoritative_baseline(&opening, &base)
+        .unwrap();
+    shadow
+        .apply_authoritative_baseline(&opening, &focus)
+        .unwrap();
+    assert!(shadow.projected_military_intel().is_empty());
+    assert!(shadow.projected_covert_effects().is_empty());
+}

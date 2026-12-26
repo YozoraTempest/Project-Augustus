@@ -183,7 +183,7 @@ impl AuthorityRoom {
         );
         let mandate = matches!(req, QueryRequest::MandateDeclaration { .. })
             || matches!(req, QueryRequest::PeaceQuote { terms, .. } if terms.take_mandate);
-        let private = req.is_administration()
+        let private = (req.is_administration() || matches!(req, QueryRequest::Commerce(_)))
             || mandate
             || matches!(req, QueryRequest::TributaryInbox)
             || (matches!(t, SeatSyncTarget::Country(_))
@@ -213,7 +213,7 @@ impl AuthorityRoom {
         };
         let date = self.simulation.clock().date();
         if diplomacy
-            || req.is_administration()
+            || (req.is_administration() || matches!(req, QueryRequest::Commerce(_)))
             || mandate
             || matches!(
                 req,
@@ -849,6 +849,10 @@ impl AuthorityRoom {
             Message::SubmitCommand(p) if human => {
                 let t = &self.peers[&id].stream.as_ref().ok_or("not_started")?.target;
                 let vis = &self.fog.seats().get(&view(t)).ok_or("missing_view")?.states;
+                if !matches!(t,SeatSyncTarget::Country(tag) if self.world.commerce_order_visible(tag,vis,self.simulation.clock().date(),&p.command))
+                {
+                    return Err("forbidden".into());
+                }
                 if !p.command.administration_targets_visible(|province|vis.get(province as usize).is_some_and(|&v|v>0) && matches!(t,SeatSyncTarget::Country(tag) if self.world.province(province).is_some_and(|p|p.owner.as_ref()==Some(tag)))){
                     return Err("forbidden".into())
                 }
@@ -882,7 +886,7 @@ impl AuthorityRoom {
                 let t = &self.peers[&id].stream.as_ref().ok_or("not_started")?.target;
                 let parsed = serde_json::from_slice::<QueryRequest>(&q.payload);
                 let bytes = if let Ok(req) = &parsed
-                    && (req.is_administration()
+                    && ((req.is_administration() || matches!(req, QueryRequest::Commerce(_)))
                         || matches!(
                             req,
                             QueryRequest::TradeOverview | QueryRequest::LedgerPage { .. }

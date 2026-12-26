@@ -687,6 +687,15 @@ impl World {
         let crate::save::WorldRestore {
             administration,
             companies,
+            company_investments,
+            trading_policies,
+            trade_propagation,
+            espionage,
+            defender_of_faith,
+            wars,
+            rebels,
+            exploration,
+            legacy_trade,
             traditions,
             government,
             mechanics,
@@ -732,7 +741,12 @@ impl World {
             } else if country.dynamic_meta.is_some() {
                 return Err(SaveError::IncompatibleContent);
             }
-            if country.prestige_milli.unsigned_abs() > 100_000 || country.legitimacy_milli > 100_000
+            if country.prestige_milli.unsigned_abs() > 100_000
+                || country.legitimacy_milli > 100_000
+                || country.government_balances.is_some_and(|rows| {
+                    rows.iter()
+                        .any(|(balance, carry)| *balance > 100_000 || carry.unsigned_abs() >= 12)
+                })
             {
                 return Err(SaveError::IncompatibleContent);
             }
@@ -910,6 +924,11 @@ impl World {
         restored.economy_rules = self.economy_rules.clone();
         restored.rules_selection = self.rules_selection.clone();
         restored.administration_rules = self.administration_rules.clone();
+        restored.trading_policy_rules = self.trading_policy_rules.clone();
+        restored.espionage.rules = self.espionage.rules;
+        restored.espionage.scripts = self.espionage.scripts.clone();
+        restored.espionage.capabilities = self.espionage.capabilities.clone();
+        restored.espionage.idea_privileges = self.espionage.idea_privileges.clone();
         restored.company_directory = self.company_directory.clone();
         restored.state_maintenance = self.state_maintenance.clone();
         restored.technology_rules = self.technology_rules.clone();
@@ -968,8 +987,12 @@ impl World {
             restored.restore_administration(saved)?;
         }
         restored
-            .restore_trade_companies(companies, date)
-            .map_err(|_| SaveError::InvalidDomain("game.trade_companies".into()))?;
+            .restore_companies_with_investments(companies, company_investments, date)
+            .map_err(|e| {
+                SaveError::InvalidDomain(format!(
+                    "game.trade_companies / game.company_investments: {e}"
+                ))
+            })?;
         restored
             .restore_traditions(traditions, date)
             .map_err(SaveError::InvalidDomain)?;
@@ -981,6 +1004,12 @@ impl World {
         restored.restore_government_mechanics(mechanics, date)?;
         restored.restore_faith_resources(faith, date)?;
         restored.restore_estates(script.estates, script.legacy_estates)?;
+        restored.rebels = rebels.into();
+        restored.restore_wars(wars, date)?;
+        restored.restore_exploration(exploration)?;
+        restored
+            .restore_espionage(espionage, date)
+            .map_err(|e| SaveError::InvalidDomain(format!("game.espionage: {e}")))?;
         restored.validate_era_state(date)?;
         restored.restore_institutions(institutions, date)?;
         restored.restore_policies(policies, date)?;
@@ -1006,6 +1035,19 @@ impl World {
             }
         }
 
+        restored
+            .restore_defender_of_faith(defender_of_faith, date)
+            .map_err(|e| SaveError::InvalidDomain(format!("game.defender_of_faith: {e}")))?;
+        restored
+            .restore_trade_propagation(trade_propagation, date)
+            .map_err(SaveError::InvalidDomain)?;
+        if legacy_trade {
+            restored.reconcile_trading_policies(date);
+        } else {
+            restored
+                .restore_trading_policies(trading_policies, date)
+                .map_err(|e| SaveError::InvalidDomain(format!("game.trading_policies: {e}")))?;
+        }
         for (&id, province) in restored.provinces.iter() {
             if let Some(project) = &province.construction {
                 // 项目已扣过费用，只恢复状态，不能重新执行建造命令。

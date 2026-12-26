@@ -10,6 +10,19 @@ use std::collections::BTreeSet;
 impl World {
     /// Military overlay only. Base 0 has no authorized province identity, base 2 already has live sight.
     pub fn military_visibility_for(&self, viewer: &str, date: GameDate) -> BTreeSet<u32> {
+        if self.shadow_target.is_some() {
+            let mut visible: BTreeSet<_> = self
+                .player_visibility()
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &s)| (s == 2).then_some(i as u32))
+                .collect();
+            if matches!(&self.shadow_target,Some(crate::sync::SeatSyncTarget::Country(t)) if t==viewer)
+            {
+                visible.extend(self.projected_military_intel().keys())
+            }
+            return visible;
+        }
         let base = self.visibility_for(Some(viewer));
         let mut visible = self.infiltration_sight(viewer, &base, date);
         visible.extend(

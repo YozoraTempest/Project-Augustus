@@ -567,12 +567,14 @@ impl World {
             * (Money::ONE + self.naval_rules.tech_maintenance * Money::from(tech))
     }
 
-    pub(super) fn monthly_sailors(&self, cap: u32) -> u32 {
+    pub(super) fn monthly_sailors(&self, tag: &str, cap: u32) -> u32 {
         if cap == 0 {
             0
         } else {
-            (cap / self.naval_rules.recovery_months.max(1))
-                .max(self.naval_rules.min_monthly_sailors)
+            let base = (cap / self.naval_rules.recovery_months.max(1))
+                .max(self.naval_rules.min_monthly_sailors);
+            let speed = self.country_factor(tag, crate::ModifierKey::SailorsRecoverySpeed);
+            u32::try_from(i128::from(base) * i128::from(speed) / 1000).unwrap_or(u32::MAX)
         }
     }
     pub(crate) fn recover_sailors(&mut self) {
@@ -607,7 +609,7 @@ impl World {
             .collect();
         for tag in tags {
             let (old, cap) = self.sailors(&tag);
-            let recovery = self.monthly_sailors(cap);
+            let recovery = self.monthly_sailors(&tag, cap);
             let upkeep: u32 = at_sea
                 .get(&tag)
                 .copied()

@@ -1330,3 +1330,69 @@ fn investment_batch_prices_once_and_ai_respects_seats_and_reserves() {
     assert_eq!(w.capture_company_investments().len(), 1);
     assert_eq!(w.goods_output(2).unwrap().quantity, Money::new(103, 1));
 }
+
+#[test]
+fn release_20_purchase_has_a_single_payment_and_restores_with_control() {
+    let opening = investment_world();
+    let mut w = opening.clone();
+    let expected = w.quote_company_investment("AAA", "isles", "store").unwrap();
+    let command = crate::Command::BuyTradeCompanyInvestment {
+        country: "AAA".into(),
+        expected,
+    };
+    w.execute(command.clone(), day()).unwrap();
+    assert!(w.execute(command, day()).is_err());
+    let simulation = Simulation::new(day());
+    let game = SavedGame::capture(&w, &simulation, "AAA");
+    let restored = game.restore(&opening).unwrap().world;
+    assert_eq!(
+        restored.capture_company_investments(),
+        w.capture_company_investments()
+    );
+    assert_eq!(
+        restored.capture_trade_companies(),
+        w.capture_trade_companies()
+    );
+    assert_eq!(
+        restored.country("AAA").unwrap().finances.treasury(),
+        w.country("AAA").unwrap().finances.treasury()
+    );
+}
+
+#[test]
+fn hot_rejoin_reindexes_without_replaying_annexations() {
+    use crate::sync::{SeatFrame, SeatSyncTarget};
+    let opening = islands(&[], rules());
+    let mut w = opening.clone();
+    let vis = vec![2; 10];
+    let frame = || SeatFrame {
+        date: day(),
+        humans: &["AAA"],
+        events: &[],
+    };
+    let target = SeatSyncTarget::Country("AAA".into());
+    let (first, mut cursor) = w.extract_seat_baseline(target.clone(), &vis, frame());
+    let mut live = opening.clone();
+    live.apply_authoritative_baseline(&opening, &first).unwrap();
+    w.take_change_log();
+    let p = w.provinces.get_mut(&2).unwrap();
+    p.owner = Some("BBB".into());
+    p.controller = p.owner.clone();
+    w.reindex_owned_land();
+    w.change_log
+        .province(DirtyDomains::MAP_CONTROL, 2, Some("BBB"));
+    let log = w.take_change_log();
+    let delta = w.extract_seat_delta(&mut cursor, frame(), &log, None);
+    live.apply_authoritative_patch(&opening, &delta).unwrap();
+    let (resync, _) = w.extract_seat_baseline(target, &vis, frame());
+    let mut rejoined = opening.clone();
+    rejoined
+        .apply_authoritative_baseline(&opening, &resync)
+        .unwrap();
+    assert_eq!(rejoined.province(2).unwrap().owner.as_deref(), Some("BBB"));
+    assert_eq!(
+        rejoined.capture_administration().revisions,
+        live.capture_administration().revisions
+    );
+    assert!(rejoined.capture_administration().revisions.is_empty());
+}

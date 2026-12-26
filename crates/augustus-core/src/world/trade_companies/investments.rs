@@ -262,6 +262,7 @@ impl World {
             return Err(E::InsufficientFunds);
         }
         Ok(InvestmentQuote {
+            revision: self.provinces[&first].administration_revision,
             row: Row {
                 investor: tag.into(),
                 region: region.into(),

@@ -54,7 +54,7 @@ pub struct TechnologyRules {
     pub military: BTreeMap<String, Arc<[Option<CountryMilitary>]>>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct TechnologyQuote {
     pub current_level: u32,
     pub next_level: u32,
