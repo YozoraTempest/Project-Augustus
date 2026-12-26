@@ -120,6 +120,7 @@ impl SaveFile {
     /// Write a JSON or gzip save at `path`, keeping the previous file until the replacement is ready.
     pub fn write(&self, path: &Path, compress: bool) -> Result<(), String> {
         let envelope = SaveEnvelope {
+            rules_selection: self.game.rules_selection().clone(),
             debug_tainted: self.debug_tainted,
             schema_version: SAVE_SCHEMA_VERSION,
             module_id: "eu4".to_owned(),

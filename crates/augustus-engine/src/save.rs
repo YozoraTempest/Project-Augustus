@@ -56,9 +56,7 @@ impl SaveCodecError {
     }
 }
 
-pub fn encode_json_pretty<T: Serialize>(
-    envelope: &SaveEnvelope<T>,
-) -> Result<Vec<u8>, SaveCodecError> {
+pub fn encode_json_pretty<T: Serialize>(envelope: &T) -> Result<Vec<u8>, SaveCodecError> {
     serde_json::to_vec_pretty(envelope).map_err(SaveCodecError::Encode)
 }
 
@@ -69,6 +67,16 @@ pub fn decode_envelope_with_migration<T: DeserializeOwned>(
     min_supported_version: u32,
     migrate: impl FnOnce(u32, Value) -> Value,
 ) -> Result<SaveEnvelope<T>, SaveCodecError> {
+    decode_with_migration(bytes, current_version, min_supported_version, migrate)
+}
+
+/// Modules may extend the envelope with mandatory versioned header fields.
+pub fn decode_with_migration<T: DeserializeOwned>(
+    bytes: &[u8],
+    current_version: u32,
+    min_supported_version: u32,
+    migrate: impl FnOnce(u32, Value) -> Value,
+) -> Result<T, SaveCodecError> {
     #[derive(Deserialize)]
     struct Header {
         schema_version: u32,

@@ -1270,16 +1270,17 @@ impl World {
         sink: Option<&mut EventSink>,
     ) {
         let previous = self.provinces[&id].owner.clone();
-        if with_core {
+        if with_core && !self.provinces[&id].cores.contains(recipient) {
+            let grade = self.owner_core_target(recipient, id);
             self.provinces
                 .get_mut(&id)
                 .unwrap()
-                .cores
-                .insert(recipient.to_owned());
+                .set_core_grade(recipient, Some(grade));
         }
         self.transfer_province(id, recipient, date);
         self.cancel_uncontrolled_recruitment(id, recipient, date);
         self.finish_territorial_transfer(
+            super::prosperity::administration::LandChangeReason::Script(id),
             std::iter::once(recipient).chain(previous.as_deref()),
             BTreeSet::from([id]),
             date,
@@ -1300,11 +1301,23 @@ impl World {
                 self.diplomacy.subjects.remove(&old);
                 countries.insert(old);
             }
-            self.set_province_core(id, tag, true);
+            if !self.provinces[&id].cores.contains(tag) {
+                self.provinces
+                    .get_mut(&id)
+                    .unwrap()
+                    .set_core_grade(tag, Some(crate::politics::CoreGrade::LegacyUnclassified));
+                self.change_log.province(D::SCRIPT, id, Some(tag));
+            }
             self.transfer_province(id, tag, date);
             self.cancel_uncontrolled_recruitment(id, tag, date);
         }
-        self.finish_territorial_transfer(countries.iter().map(String::as_str), ids, date, sink);
+        self.finish_territorial_transfer(
+            super::prosperity::administration::LandChangeReason::Annexation,
+            countries.iter().map(String::as_str),
+            ids,
+            date,
+            sink,
+        );
     }
     fn transfer_province(&mut self, id: u32, recipient: &str, date: GameDate) {
         if let Some(colony) = self.colonies.active_colonies.get_mut(&id)
@@ -1354,17 +1367,17 @@ impl World {
 
     fn finish_territorial_transfer<'a>(
         &mut self,
+        reason: super::prosperity::administration::LandChangeReason,
         countries: impl Iterator<Item = &'a str> + Clone,
-        mut changed_forts: BTreeSet<u32>,
+        changed_forts: BTreeSet<u32>,
         date: GameDate,
         mut sink: Option<&mut EventSink>,
     ) {
         if !changed_forts.is_empty() {
-            self.reindex_owned_land();
+            self.reindex_land_changes(reason);
             self.maintain_cardinals(false);
         }
         for tag in countries.clone() {
-            changed_forts.extend(self.ensure_owned_capital(tag));
             self.reconcile_faith_eligibility(tag, date, sink.as_deref_mut());
             self.reconcile_parliament(tag, date, None, sink.as_deref_mut());
             let _ = self.reconcile_policies_with_events(
@@ -1515,6 +1528,7 @@ impl World {
             .collect();
         let changed = !transferred.is_empty();
         self.finish_territorial_transfer(
+            super::prosperity::administration::LandChangeReason::Peace,
             new_owners.iter().copied(),
             transferred.into_keys().collect(),
             date,
@@ -1570,31 +1584,6 @@ impl World {
         for id in affected {
             self.reconcile_battle_after_peace(id, date, sink.as_deref_mut());
         }
-    }
-
-    fn ensure_owned_capital(&mut self, tag: &str) -> Option<u32> {
-        let still_owned = self
-            .countries
-            .get(tag)
-            .and_then(|country| country.capital)
-            .is_some_and(|id| {
-                self.provinces
-                    .get(&id)
-                    .and_then(|province| province.owner.as_deref())
-                    == Some(tag)
-            });
-        if still_owned {
-            return None;
-        }
-        let replacement = self.provinces.iter().find_map(|(id, province)| {
-            (self.active_provinces.contains(id)
-                && province.kind == ProvinceKind::Land
-                && province.owner.as_deref() == Some(tag))
-            .then_some(*id)
-        });
-        self.countries.get_mut(tag).unwrap().capital = replacement;
-        self.ensure_capital_states();
-        replacement
     }
 
     fn settle_armies_after_peace(&mut self, ids: Vec<u32>, date: GameDate) {

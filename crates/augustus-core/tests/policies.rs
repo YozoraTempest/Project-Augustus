@@ -202,6 +202,7 @@ fn state(revision: u64, active: &[(&str, GameDate)]) -> PolicyState {
 
 fn save_value(world: &World, simulation: &Simulation) -> Value {
     let envelope = SaveEnvelope {
+        rules_selection: Default::default(),
         schema_version: SAVE_SCHEMA_VERSION,
         module_id: "test".into(),
         content_root: "test".into(),

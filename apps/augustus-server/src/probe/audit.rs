@@ -1002,6 +1002,7 @@ fn territory(o: &Opening) -> Result<Territory> {
         .0;
     let make_save = |game: Value| -> Result<SaveEnvelope> {
         Ok(SaveEnvelope {
+            rules_selection: Default::default(),
             schema_version: SAVE_SCHEMA_VERSION,
             module_id: "eu4".into(),
             content_root: String::new(),
@@ -1304,6 +1305,7 @@ fn query_rpc(s: &mut Session, request_id: u64, request: &QueryRequest) -> Result
 
 fn probe_envelope(game: Value, date: GameDate) -> Result<SaveEnvelope> {
     Ok(SaveEnvelope {
+        rules_selection: Default::default(),
         schema_version: SAVE_SCHEMA_VERSION,
         module_id: "eu4".into(),
         content_root: String::new(),
@@ -7341,6 +7343,7 @@ fn policy_migration_probe(late_world: &World, date: GameDate) -> Result<Value> {
     let capture = |world: &World, date: GameDate| -> Result<SaveEnvelope> {
         let simulation = Simulation::new(date);
         Ok(SaveEnvelope {
+            rules_selection: Default::default(),
             schema_version: SAVE_SCHEMA_VERSION,
             module_id: "eu4".into(),
             content_root: String::new(),
@@ -7352,6 +7355,13 @@ fn policy_migration_probe(late_world: &World, date: GameDate) -> Result<Value> {
     let envelope = capture(late_world, date)?;
     let mut legacy_value = serde_json::to_value(&envelope)?;
     legacy_value["schema_version"] = json!(14);
+    mod v18 {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/support/v18.rs"
+        ));
+    }
+    v18::remove_release_fields(&mut legacy_value);
     // 此版本早于天朝与直属朝贡存档，不能携带新字段。
     let game = legacy_value["game"]
         .as_object_mut()

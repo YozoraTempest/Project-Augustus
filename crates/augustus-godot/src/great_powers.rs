@@ -120,9 +120,8 @@ mod f13_rows {
     use super::*;
     use augustus_core::{
         GameDate,
-        revolution_types::{
-            CountryInstance, CountryStatus, ScoreInput, great_powers::ScoreBreakdown,
-        },
+        great_powers::ScoreBreakdown,
+        revolution_types::{CountryInstance, CountryStatus, ScoreInput},
     };
 
     fn leader() -> GreatPowerRow {

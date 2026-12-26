@@ -393,7 +393,10 @@ impl World {
             }
             let province = self.provinces.get_mut(&id).expect("known province");
             province.owner = Some(colony.to_owned());
-            province.cores.insert(colony.to_owned());
+            if !province.cores.contains(colony) {
+                province
+                    .set_core_grade(colony, Some(crate::politics::CoreGrade::LegacyUnclassified));
+            }
             province.coring = None;
             self.change_log.province(domains, id, Some(overlord));
             self.change_log.province(domains, id, Some(colony));
@@ -405,7 +408,9 @@ impl World {
         if moved.is_empty() {
             return;
         }
-        self.reindex_owned_land();
+        self.reindex_land_changes(
+            crate::world::prosperity::administration::LandChangeReason::ColonialNation,
+        );
         self.reconcile_faith_eligibility(overlord, date, sink.as_deref_mut());
         self.reconcile_parliament(overlord, date, None, sink.as_deref_mut());
         self.reconcile_faith_eligibility(colony, date, sink.as_deref_mut());

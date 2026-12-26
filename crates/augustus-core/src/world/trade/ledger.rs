@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use super::{
-    MerchantChange, TradeForecast, TradeModifiers, TradePatrols, TradeWeights, World, money, units,
+    TradeForecast, TradeModifiers, TradePatrols, TradeWeights, World, money, units,
     with_trade_merchants,
 };
 use crate::{DirtyDomains as D, ModifierAccumulator, ModifierKey, Money, script::EffectStmt};
@@ -19,6 +19,7 @@ pub(super) struct Batch {
     patrols: TradePatrols,
     nodes: Vec<Node>,
     accounts: Vec<Account>,
+    pub(super) regions: crate::world::trade_companies::RegionCache,
 }
 
 /// 同国在多个节点的共同输入。省份、舰队和商人仍各自在所在节点结算。
@@ -42,9 +43,9 @@ struct Node {
 
 /// 行号均来自同一份按标签排序的国家表。换国家、换内容或换日时整批丢弃。
 pub(super) struct Price {
-    participants: Vec<usize>,
-    dynamic: bool,
-    local: i128,
+    pub(super) participants: Vec<usize>,
+    pub(super) dynamic: bool,
+    pub(super) local: i128,
     pub(super) power: Vec<(usize, i128)>,
     pub(super) bonuses: Vec<(usize, i128)>,
     pub(super) weights: TradeWeights<usize>,
@@ -57,7 +58,7 @@ pub(super) struct Flow {
 }
 
 impl Batch {
-    fn new(world: &World) -> Self {
+    pub(super) fn new(world: &World) -> Self {
         let graph = world.trade_graph();
         let mut nodes: Vec<Node> = graph.order.iter().map(|_| Node::default()).collect();
         for (i, country) in world.countries.values().enumerate() {
@@ -69,6 +70,7 @@ impl Batch {
         }
         Self {
             revision: world.change_log.revision,
+            regions: crate::world::trade_companies::RegionCache::new(world),
             patrols: world.trade_patrols_by_node(),
             nodes,
             accounts: (0..world.countries.keys().len())
@@ -138,9 +140,9 @@ impl Batch {
         world: &'a World,
         id: &str,
         powers: &BTreeMap<&'a str, i128>,
-        change: Option<MerchantChange<'a>>,
+        assignment: impl Fn(&'a str) -> Option<&'a crate::MerchantAssignment>,
     ) -> TradeWeights<usize> {
-        let weights = world.trade_weights(id, powers, change, |tag| self.steering(world, tag));
+        let weights = world.trade_weights(id, powers, assignment, |tag| self.steering(world, tag));
         let offset = |tag: &str| world.countries.offset(tag).expect("trade participant");
         TradeWeights {
             collection: weights
@@ -210,7 +212,9 @@ impl Batch {
                     world.has_scripted_trade_inputs(world.countries.at(actor).tag())
                 })
             });
-            let weights = self.weights(world, id, powers, None);
+            let weights = self.weights(world, id, powers, |tag| {
+                world.countries[tag].merchants.get(id)
+            });
             Price {
                 participants,
                 dynamic,
@@ -246,28 +250,65 @@ impl Batch {
         })
     }
 
-    fn invalidate(&mut self, world: &World, actor: usize, order: Option<usize>) {
-        let graph = world.trade_graph();
+    fn clear_price(&mut self, i: usize) {
+        let node = &mut self.nodes[i];
+        if let Some(old) = node.price.take()
+            && old.dynamic
+        {
+            // 动态条件能跨国取值；同一节点其余未检查的参与国也一并重读。
+            for tag in old.participants {
+                self.accounts[tag] = Account::default();
+            }
+        }
+        node.flow.take();
+    }
+
+    fn update_merchant(&mut self, world: &World, tag: &str, id: &str) {
+        let actor = world.countries.offset(tag).expect("merchant country");
+        let i = world.trade_graph().position[id];
+        let merchants = &mut self.nodes[i].merchants;
+        match (
+            merchants.binary_search(&actor),
+            world.countries.at(actor).merchants.contains_key(id),
+        ) {
+            (Ok(pos), false) => {
+                merchants.remove(pos);
+            }
+            (Err(pos), true) => merchants.insert(pos, actor),
+            _ => {}
+        }
         self.accounts[actor] = Account::default();
-        for i in 0..self.nodes.len() {
-            let changed = order == Some(i)
-                || self.nodes[i].price.get().is_some_and(|price| {
-                    price.dynamic
-                        || (order.is_none() && price.participants.binary_search(&actor).is_ok())
-                });
-            if changed
-                && let Some(old) = self.nodes[i].price.take()
-                && old.dynamic
-            {
-                // 动态条件能跨国取值；同一节点其余未检查的参与国也一并重读。
-                for tag in old.participants {
-                    self.accounts[tag] = Account::default();
+        self.clear_price(i);
+    }
+
+    /// 直接变化点已清除，按拓扑顺序从每条边的下游检查上游是否仍已结算。
+    /// 一个已结算节点的全部上游必已就绪，因此不会清掉旁支已有的流量。
+    fn invalidate(&mut self, world: &World, country: Option<usize>) {
+        let graph = world.trade_graph();
+        if let Some(actor) = country {
+            self.accounts[actor] = Account::default();
+            for id in world.owned_land_provinces(world.countries.at(actor).tag()) {
+                if let Some(region) = world.trade_company_region(id) {
+                    self.regions.invalidate(world, region);
                 }
             }
-            if changed
-                || graph.incoming[i]
-                    .iter()
-                    .any(|&p| self.nodes[p].flow.get().is_none())
+        }
+        for i in 0..self.nodes.len() {
+            if self.nodes[i].price.get().is_some_and(|price| {
+                price.dynamic
+                    || country.is_some_and(|actor| price.participants.binary_search(&actor).is_ok())
+            }) {
+                if self.nodes[i].price.get().is_some_and(|price| price.dynamic) {
+                    for &id in &graph.nodes()[&graph.order[i]].members {
+                        if let Some(region) = world.trade_company_region(id) {
+                            self.regions.invalidate(world, region);
+                        }
+                    }
+                }
+                self.clear_price(i);
+            } else if graph.incoming[i]
+                .iter()
+                .any(|&p| self.nodes[p].flow.get().is_none())
             {
                 self.nodes[i].flow.take();
             }
@@ -304,7 +345,7 @@ impl TradeLedger {
             return;
         }
         let actor = world.countries.offset(tag).expect("committed country");
-        batch.invalidate(world, actor, None);
+        batch.invalidate(world, Some(actor));
     }
 
     /// 事务已完成政策、信仰和议会复核，尚未把本次变更合并进当天记录。
@@ -324,6 +365,28 @@ impl TradeLedger {
             | D::DIPLOMACY
             | D::ESTATES
             | D::MANPOWER;
+        if !delta.provinces.is_empty()
+            && effects.iter().all(|effect| {
+                matches!(
+                    effect,
+                    EffectStmt::CedeProvince(_)
+                        | EffectStmt::AddBaseProduction(_)
+                        | EffectStmt::AddBaseTax(_)
+                        | EffectStmt::AddBaseManpower(_)
+                        | EffectStmt::AddLocalAutonomy(_)
+                        | EffectStmt::AddLocalAutonomyNoAuthorityEffect(_)
+                )
+            })
+        {
+            let mut affected = delta.provinces.clone();
+            if delta.map_ownership_changed {
+                for country in &delta.countries {
+                    affected.extend(world.owned_land_provinces(country));
+                }
+            }
+            self.land_committed(world, previous, &affected.into_iter().collect::<Vec<_>>());
+            return;
+        }
         if delta.countries.len() != 1
             || !delta.countries.contains(tag)
             || !delta.provinces.is_empty()
@@ -335,12 +398,69 @@ impl TradeLedger {
         }
     }
 
+    /// State, development and transfer writes also affect competitors. Compare
+    /// the batch roster with final assignments so a recall at another node
+    /// invalidates that price even when its provinces are unchanged.
+    pub(crate) fn land_committed(&mut self, world: &World, previous: u64, ids: &[u32]) {
+        let Some(batch) = self.data.get_mut() else {
+            return;
+        };
+        if batch.revision != previous || batch.accounts.len() != world.countries.keys().len() {
+            self.data.take();
+            return;
+        }
+        let graph = world.trade_graph();
+        for (i, id) in graph.order.iter().enumerate() {
+            let removed: Vec<_> = batch.nodes[i]
+                .merchants
+                .iter()
+                .copied()
+                .filter(|&actor| !world.countries.at(actor).merchants.contains_key(id))
+                .collect();
+            for actor in removed {
+                batch.update_merchant(world, world.countries.at(actor).tag(), id);
+            }
+        }
+        for &id in ids {
+            if let Some(tag) = world.provinces[&id].owner.as_deref() {
+                batch.accounts[world.countries.offset(tag).unwrap()] = Account::default();
+            }
+        }
+        self.local_committed(world, previous, &[], ids, &[]);
+    }
+
     pub(in crate::world) fn merchant_committed(
         &mut self,
         world: &World,
         previous: u64,
         tag: &str,
         id: &str,
+    ) {
+        self.local_committed(world, previous, &[], &[], &[(tag, id)]);
+    }
+
+    /// 仅用于已知完整影响范围的提交。地区传旧新成员及受益省的并集，按省反查节点，
+    /// 不依赖旧参与国。只影响商品或节点政策时只传节点，派驻传所有变动的 (国, 节点)。
+    /// 全国修正、舰队索引或未知跨国写入仍走原事务路径或 sync。
+    pub(in crate::world) fn local_committed(
+        &mut self,
+        world: &World,
+        previous: u64,
+        nodes: &[&str],
+        region_provinces: &[u32],
+        merchants: &[(&str, &str)],
+    ) {
+        self.regional_committed(world, previous, nodes, region_provinces, merchants, None);
+    }
+
+    pub(in crate::world) fn regional_committed(
+        &mut self,
+        world: &World,
+        previous: u64,
+        nodes: &[&str],
+        region_provinces: &[u32],
+        merchants: &[(&str, &str)],
+        country: Option<&str>,
     ) {
         let Some(batch) = self.data.get_mut() else {
             return;
@@ -349,20 +469,22 @@ impl TradeLedger {
             self.data.take();
             return;
         }
-        let actor = world.countries.offset(tag).expect("merchant country");
-        let i = world.trade_graph().position[id];
-        let merchants = &mut batch.nodes[i].merchants;
-        match (
-            merchants.binary_search(&actor),
-            world.countries.at(actor).merchants.contains_key(id),
-        ) {
-            (Ok(pos), false) => {
-                merchants.remove(pos);
-            }
-            (Err(pos), true) => merchants.insert(pos, actor),
-            _ => {}
+        let graph = world.trade_graph();
+        for &id in nodes {
+            batch.clear_price(graph.position[id]);
         }
-        batch.invalidate(world, actor, Some(i));
+        for &province in region_provinces {
+            if let Some(region) = world.trade_company_region(province) {
+                batch.regions.invalidate(world, region);
+            }
+            if let Some(id) = graph.province_node(province) {
+                batch.clear_price(graph.position[id]);
+            }
+        }
+        for &(tag, id) in merchants {
+            batch.update_merchant(world, tag, id);
+        }
+        batch.invalidate(world, country.and_then(|tag| world.countries.offset(tag)));
     }
 
     /// 从已结算的节点读取本国分账。效率、主埠加成和最后一次截断均沿用实际入账规则。

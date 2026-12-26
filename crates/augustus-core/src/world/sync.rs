@@ -52,19 +52,25 @@ fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
 }
 
 macro_rules! fields {
-    ($patch:ident, $entity:ty, $($key:ident: $ty:ty),+ $(,)?) => {
+    ($patch:ident, $entity:ty, $($key:ident: $ty:ty),+ $(,)? $(; $marker:ident)?) => {
         #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
         pub struct $patch {
             $(
                 #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
                 pub $key: Option<$ty>,
             )+
+            $(
+                /// Seat-projected map marker only. None retains, false clears, true sets.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                pub $marker: Option<bool>,
+            )?
         }
 
         impl $patch {
             fn between(old: Option<&$entity>, new: &$entity) -> Option<Self> {
                 let patch = Self {
                     $($key: old.is_none_or(|v| v.$key != new.$key).then(|| new.$key.clone()),)+
+                    $($marker: None,)?
                 };
                 ($(patch.$key.is_some())||+).then_some(patch)
             }
@@ -101,6 +107,7 @@ fields!(
     autonomy_changed_until: Option<GameDate>,
     autonomy_action: Option<AutonomyAction>,
     hre: bool,
+    ; trade_company_member
 );
 
 fields!(
@@ -249,12 +256,16 @@ macro_rules! tables {
         #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
         pub struct TablePatch {
             $($(#[$attr])* pub $name: Rows<$k, $v>,)+
+            // Storage only. Extensions have their own wire section after the legacy tables/lists.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub extensions: Option<Box<DeltaExtensions>>,
         }
 
         impl Tables {
             fn changes(&self, old: &Self) -> TablePatch {
                 TablePatch {
                     $($name: diff(&old.$name, &self.$name),)+
+                    extensions: None,
                 }
             }
         }
@@ -492,6 +503,39 @@ pub enum MonthlyPowerChange {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdministrationSummary {
+    pub capacity_milli: u64,
+    pub used_milli: u64,
+    pub state_maintenance: Money,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VisibleCoreLevel {
+    Territorial,
+    Full,
+}
+
+/// Only projected, authorized rows. Rows use None for removal, including loss of access.
+/// Names refer to public definitions, never to a runtime purchase or undiscovered target.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DeltaExtensions {
+    /// Region -> visible member count, area -> purchased investments, node -> policy.
+    pub company_regions: Rows<String, u32>,
+    pub investments: Rows<String, Set<String>>,
+    pub node_policies: Rows<String, String>,
+    pub invalidated_provinces: Set<u32>,
+    pub administration: Option<AdministrationSummary>,
+    pub core_levels: Rows<u32, VisibleCoreLevel>,
+    pub administration_version: Option<u64>,
+    pub army_tradition_milli: Option<u32>,
+    pub navy_tradition_milli: Option<u32>,
+    pub action_version: Option<u64>,
+    /// Authorized origin node -> active. No target, progress or random state.
+    pub propagation: Rows<String, bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthoritativeDelta {
     pub target: SeatSyncTarget,
     pub date: GameDate,
@@ -519,6 +563,8 @@ pub struct AuthoritativeBaseline {
 
 /// Private authority cursor. Never serialize or send this cache.
 pub struct SeatSnapshot {
+    administration: SeatAdministration,
+    limited: bool,
     target: SeatSyncTarget,
     states: Vec<u8>,
     provinces: Map<u32, Province>,
@@ -531,6 +577,28 @@ pub struct SeatSnapshot {
     monthly_power: Option<[i64; 3]>,
 }
 
+mod administration;
+pub(crate) use administration::SeatAdministration;
+impl SeatSnapshot {
+    pub fn retain_visible_events(&self, w: &World, events: &mut Vec<SyncEvent>) {
+        let own = self.target.own().filter(|_| !self.target.observer());
+        let view = View {
+            own,
+            states: &self.states,
+            observer: self.target.observer(),
+            known: self
+                .ownership
+                .keys()
+                .map(String::as_str)
+                .chain(own)
+                .collect(),
+            providers: own
+                .map(|tag| super::visibility::sight_providers(&w.diplomacy, &w.war_state, tag))
+                .unwrap_or_default(),
+        };
+        events.retain(|e| view.event(e));
+    }
+}
 struct View<'a> {
     own: Option<&'a str>,
     observer: bool,
@@ -1185,7 +1253,19 @@ impl World {
         states: &[u8],
         frame: SeatFrame<'_>,
     ) -> (AuthoritativeBaseline, SeatSnapshot) {
+        self.extract_seat_baseline_with_policy(target, states, frame, false)
+    }
+
+    pub fn extract_seat_baseline_with_policy(
+        &self,
+        target: SeatSyncTarget,
+        states: &[u8],
+        frame: SeatFrame<'_>,
+        limited: bool,
+    ) -> (AuthoritativeBaseline, SeatSnapshot) {
         let mut snapshot = SeatSnapshot {
+            administration: Default::default(),
+            limited,
             target,
             states: states.to_vec(),
             provinces: Map::new(),
@@ -1262,6 +1342,12 @@ impl World {
             if !own.is_some_and(|tag| p.owner.as_deref() == Some(tag)) {
                 prune_province(&mut p, v == 2);
             }
+            if target.observer() {
+                p.coring = None;
+            }
+            if let Some(project) = &mut p.coring {
+                project.transition = None;
+            }
             let old = s.provinces.get(&id);
             let Some(patch) = ProvinceSyncPatch::between(old, &p) else {
                 return;
@@ -1321,6 +1407,11 @@ impl World {
             let public = CountryPublicPatch::between(old, c);
             if view.own(tag) {
                 private = CountryOwnPatch::between(old, c);
+                if (view.observer || !frame.humans.contains(&tag.as_str()))
+                    && let Some(row) = &mut private
+                {
+                    row.finances = None;
+                }
             }
             let bankruptcy =
                 old.is_none_or(|o| o.finances.bankrupt_until != c.finances.bankrupt_until);
@@ -1340,7 +1431,9 @@ impl World {
         }
         let tables = view.tables(self);
         let lists = view.lists(self, frame.date, frame.humans);
-        let budget = own.and_then(|tag| self.forecast_country_monthly_budget(tag, frame.date));
+        let budget = own
+            .filter(|tag| !view.observer && frame.humans.contains(tag))
+            .and_then(|tag| self.forecast_country_monthly_budget(tag, frame.date));
         let mut list_patch = ListPatch::between(Some(&s.lists), &lists).unwrap_or_default();
         if log.is_none() {
             list_patch.current_age = Some(lists.current_age.clone());
@@ -1366,7 +1459,7 @@ impl World {
             }
             _ => None,
         };
-        let patch = AuthoritativeDelta {
+        let mut patch = AuthoritativeDelta {
             target: target.clone(),
             date: frame.date,
             month_ticked: log.is_some_and(|l| l.month_ticked),
@@ -1393,6 +1486,8 @@ impl World {
                 .cloned()
                 .collect(),
         };
+        s.administration
+            .project(self, &view, frame.humans, s.limited, &mut patch);
         s.tables = tables;
         patch.lists.write(&mut s.lists);
         s.budget = budget;
@@ -1514,6 +1609,16 @@ fn policy_candidate_world(patch: &AuthoritativeDelta, w: &World, tag: &str) -> W
 }
 
 impl AuthoritativeDelta {
+    /// The optional section shares storage with sparse patches so existing
+    /// callers constructing a delta with default tables remain source-compatible.
+    pub fn extensions(&self) -> Option<&DeltaExtensions> {
+        self.tables.extensions.as_deref()
+    }
+
+    pub fn extensions_mut(&mut self) -> &mut DeltaExtensions {
+        self.tables.extensions.get_or_insert_default()
+    }
+
     /// A new baseline always discards the previous seat's private read model.
     pub fn updated_monthly_power(
         &self,
@@ -1575,6 +1680,7 @@ impl AuthoritativeDelta {
             }
             states[id as usize] = v;
         }
+        self.validate_administration(w, &states)?;
         if own.is_some_and(|tag| !registered(tag))
             || self.bankrupt_until.keys().any(|tag| !registered(tag))
             || self.forgotten.iter().any(|tag| {
@@ -2134,6 +2240,10 @@ impl World {
             ..Default::default()
         };
         fresh.change_log.armies.extend(self.military.armies.keys());
+        fresh.shadow_administration = Default::default();
+        fresh.companies = Default::default();
+        fresh.traditions = Default::default();
+        fresh.administration_expansions = Default::default();
         fresh.military = MilitaryState::default();
         fresh.naval = Default::default();
         fresh.war_state = WarState {
@@ -2169,6 +2279,7 @@ impl World {
         fresh.government_diagnostics.clear();
         for p in fresh.provinces.values_mut() {
             prune_province(p, false);
+            p.clear_private_grades();
         }
         fresh.conversions.clear();
         fresh.culture_conversions.clear();
@@ -2484,6 +2595,7 @@ impl World {
         if reindex {
             self.reindex_owned_land();
         }
+        self.apply_administration(p);
     }
 
     fn commit_lists(&mut self, tag: Option<&str>, lists: &ListPatch) {

@@ -50,7 +50,7 @@ impl<'a> Args<'a> {
     }
 
     // 报价由服务端原样回填。禁止结构体按位置解码或集合静默合并重复项。
-    fn debate_expected<T: DeserializeOwned + serde::Serialize>(
+    fn quoted_expected<T: DeserializeOwned + serde::Serialize>(
         &self,
         allowed: &[&str],
     ) -> Result<T, Failure> {
@@ -104,6 +104,38 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
     let province = || id("province_id");
     let army = || id("army_id");
     Ok(match kind {
+        "set_area_status" => Command::SetAreaStatus {
+            country,
+            expected: args.quoted_expected(&["expected"])?,
+        },
+        "expand_administration" => Command::ExpandAdministration {
+            country,
+            expected: args.quoted_expected(&["expected"])?,
+        },
+        "upgrade_core" => Command::UpgradeCore {
+            country,
+            expected: args.quoted_expected(&["expected"])?,
+        },
+        "core_all" => Command::CoreAll {
+            country,
+            expected: args.quoted_expected(&["expected"])?,
+        },
+        "add_trade_company_province" => Command::AddTradeCompanyProvince {
+            country,
+            expected: args.quoted_expected(&["expected"])?,
+        },
+        "remove_trade_company_province" => Command::RemoveTradeCompanyProvince {
+            country,
+            expected: args.quoted_expected(&["expected"])?,
+        },
+        "add_trade_company_area" => Command::AddTradeCompanyArea {
+            country,
+            expected: args.quoted_expected(&["expected"])?,
+        },
+        "remove_trade_company_area" => Command::RemoveTradeCompanyArea {
+            country,
+            expected: args.quoted_expected(&["expected"])?,
+        },
         "send_colonist" => Command::SendColonist {
             country,
             province: province()?,
@@ -490,7 +522,7 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
         "start_parliament_debate" => {
             let issue_id = args.identifier("issue_id")?;
             let expected: crate::ParliamentIssueQuote =
-                args.debate_expected(&["issue_id", "expected"])?;
+                args.quoted_expected(&["issue_id", "expected"])?;
             if expected.country != country {
                 return Err(Failure::new(
                     "parliament.invalid_scope",
@@ -516,7 +548,7 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
                 return Err(invalid("province"));
             }
             let expected: crate::ParliamentBribeQuote =
-                args.debate_expected(&["province", "bribe_id", "expected"])?;
+                args.quoted_expected(&["province", "bribe_id", "expected"])?;
             if expected.country != country {
                 return Err(Failure::new(
                     "parliament.invalid_scope",

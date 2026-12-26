@@ -838,6 +838,9 @@ impl World {
         target.field("estates", self.estates())?;
         target.field("government_history", &self.government_history)?;
         target.field("celestial", &self.celestial)?;
+        target.field("administration", self.capture_administration())?;
+        target.field("trade_companies", self.capture_trade_companies())?;
+        target.field("traditions", self.capture_traditions())?;
         target.field("land_conditions", &self.land_conditions)?;
         target.field("advisors", &*self.advisors.accounts)?;
         target.field("corruption", &*self.corruption)?;
@@ -922,6 +925,10 @@ impl World {
         target.field("religion_rules", &self.religion_rules)?;
         target.field("culture_groups", &self.culture_groups)?;
         target.field("trade_graph", &self.trade_graph)?;
+        target.field("rules_selection", self.rules_selection())?;
+        target.field("administration_rules", &*self.administration_rules)?;
+        target.field("maintenance_rules", self.state_maintenance.as_deref())?;
+        target.field("company_rules", self.trade_company_rules())?;
         target.field("economy_rules", &self.economy_rules)?;
         let tech = &self.technology_rules;
         target.field(

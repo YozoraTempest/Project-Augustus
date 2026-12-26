@@ -2,10 +2,7 @@
 
 //! 仅接收当前席位已授权的行与字段。真实名次也须单独授权。
 
-use crate::{
-    GameDate,
-    revolution_types::{CountryInstance, great_powers::ScoreBreakdown},
-};
+use crate::{GameDate, great_powers::ScoreBreakdown, revolution_types::CountryInstance};
 
 /// Known(None) 表示已知不存在，Unknown 表示无数据，Hidden 表示未获授权。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

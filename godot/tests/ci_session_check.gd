@@ -37,6 +37,16 @@ func _exercise(directory: String, path: String) -> String:
 		return "Starting FRA failed: " + error
 	if game.session.get_opening_bookmark() != "MINI_OPENING" or game.get_clock_state().date != "1444.11.11":
 		return "Runtime did not start at the default bookmark"
+	var administration: Dictionary = game.session.get_administration(2, "")
+	if administration.get("country") != "FRA" or administration.provinces.size() != 1 or administration.provinces[0].id != 2:
+		return "Expected one administrative row for the selected French province"
+	if not game.session.get_administration(4, "").is_empty() or not game.session.get_company_province(4).is_empty():
+		return "Foreign province exposed private orders"
+	if not game.session.get_company_regions(0).get("regions", []).is_empty():
+		return "Unexpected company membership at opening"
+	var stale_admin: Dictionary = await game.dispatch_command("expand_administration", {})
+	if stale_admin.ok:
+		return "An administrative command without a current quote succeeded"
 	var parliament: Dictionary = game.session.get_parliament_overview()
 	if parliament.get("country") != "FRA" or parliament.get("read_only", true) \
 			or parliament.get("eligible", true) or parliament.has("seats"):

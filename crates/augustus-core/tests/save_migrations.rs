@@ -3,6 +3,8 @@
 mod common;
 #[path = "common/crisis.rs"]
 mod crisis;
+#[path = "../../../tests/support/v18.rs"]
+mod v18;
 use augustus_core::{
     Country, FAITH_SCHEMA_VERSION, FULL_PROGRESS, GOVERNMENT_SCHEMA_VERSION, GameDate, GameSpeed,
     InstitutionDef, InstitutionOrigin, InstitutionRules, InstitutionState,
@@ -36,6 +38,10 @@ fn realm(mut country: Country) -> World {
 // Only reuse the unchanged entity fields. Build the historical envelope and clock directly.
 fn historical(world: &World, version: u32) -> Value {
     let mut country = json!(world.country("AAA").unwrap());
+    country["finances"]
+        .as_object_mut()
+        .unwrap()
+        .remove("state_maintenance_remainder");
     if version < augustus_core::PARLIAMENT_SCHEMA_VERSION {
         country.as_object_mut().unwrap().remove("parliament");
     }
@@ -91,6 +97,7 @@ fn strip_faith_fields(save: &mut Value) {
 }
 
 fn strip_land_and_court_fields(save: &mut Value) {
+    v18::remove_release_fields(save);
     let game = save["game"].as_object_mut().unwrap();
     game.remove("land_conditions");
     game.remove("corruption");
@@ -192,6 +199,7 @@ fn v6_replays_empty_history_but_keeps_saved_origins_and_progress() {
             id: "writing".into(),
             historical_start_year: 1400,
             historical_start_province: Some(1),
+            trade_company_efficiency: None,
             bonus: vec![],
             history_trigger: TriggerExpr::And(vec![
                 TriggerExpr::CurrentAge("dawn".into()),
@@ -552,6 +560,7 @@ fn coastal_save(content: &World) -> (World, augustus_core::Simulation, Value) {
         )
         .unwrap();
     let envelope = SaveEnvelope {
+        rules_selection: Default::default(),
         schema_version: SAVE_SCHEMA_VERSION,
         module_id: "test".into(),
         content_root: "test".into(),
@@ -755,6 +764,7 @@ fn imperial_save(content: &World) -> (World, augustus_core::Simulation, Value) {
         .with_papacy(content.papacy_rules().clone(), papacy);
     assert!(world.papacy().cardinal_provinces.contains(&1));
     let envelope = SaveEnvelope {
+        rules_selection: Default::default(),
         schema_version: SAVE_SCHEMA_VERSION,
         module_id: "test".into(),
         content_root: "test".into(),
@@ -807,6 +817,8 @@ fn v9_save_migrates_to_v10_and_restores_hre_and_papacy_deterministically() {
             GameDate::new(1517, 10, 31)
         );
     }
+    // Pre-v19 worlds have no historical military accounts.
+    world.restore_traditions(None, sim.clock().date()).unwrap();
     let mut continuations = [("v9", transitional), ("v10", restore(&content, save))];
     let host = Host::local(&mut world, 1, Some("AAA")).unwrap();
     for days in [0, 365] {
@@ -925,6 +937,7 @@ fn colonial_realm(founded: bool) -> World {
 fn campaign_save(world: &World, sim: &augustus_core::Simulation) -> Value {
     use augustus_core::{SaveEnvelope, SavedGame};
     let envelope = SaveEnvelope {
+        rules_selection: Default::default(),
         schema_version: SAVE_SCHEMA_VERSION,
         module_id: "test".into(),
         content_root: "test".into(),
@@ -1218,6 +1231,7 @@ fn stale_morale_save() -> (Vec<u8>, World) {
         2_600
     );
     let envelope = SaveEnvelope {
+        rules_selection: Default::default(),
         schema_version: SAVE_SCHEMA_VERSION,
         module_id: "test".into(),
         content_root: "test".into(),
@@ -1247,6 +1261,7 @@ fn stale_regiment_morale_above_dropped_cap_restores_and_roundtrips() {
 
     // A restored save that keeps the live stale morale must re-encode unchanged.
     let recaptured = SaveEnvelope {
+        rules_selection: Default::default(),
         schema_version: SAVE_SCHEMA_VERSION,
         module_id: "test".into(),
         content_root: "test".into(),
@@ -1271,6 +1286,7 @@ fn stale_regiment_morale_above_dropped_cap_restores_and_roundtrips() {
         .advance_days(&mut companion.world, 40, None);
     assert_eq!(restored.world.armies()[&1].regiments[0].morale, 2_000);
     let snapshot = |game: &augustus_core::RestoredGame| SaveEnvelope {
+        rules_selection: Default::default(),
         schema_version: SAVE_SCHEMA_VERSION,
         module_id: "test".into(),
         content_root: "test".into(),
@@ -1783,6 +1799,7 @@ mod government_persistence {
             |tag| SavedGame::capture(world, simulation, tag),
         );
         let bytes = SaveCodec::encode_json(&SaveEnvelope {
+            rules_selection: Default::default(),
             schema_version: SAVE_SCHEMA_VERSION,
             module_id: "test".into(),
             content_root: "test".into(),
@@ -2380,6 +2397,7 @@ mod government_persistence {
                     (previous_schema_without_government(progressed_save), None)
                 } else {
                     let mut old = progressed_save;
+                    v18::remove_release_fields(&mut old);
                     if version < augustus_core::CELESTIAL_SCHEMA_VERSION {
                         strip_celestial_fields(&mut old);
                     } else if version < augustus_core::LAND_CONDITIONS_SCHEMA_VERSION {
@@ -3343,13 +3361,17 @@ mod government_persistence {
         }
 
         // 直接由当前版本恢复得到同一状态与指纹。
-        let current = decode_save(&v14)
+        let mut current = decode_save(&v14)
             .unwrap()
             .game
             .restore(&opening_world)
             .unwrap();
         let mut host_world = restored.world.clone();
         let host = Host::local(&mut host_world, 1, Some("AAA")).unwrap();
+        current
+            .world
+            .restore_traditions(None, current.simulation.clock().date())
+            .unwrap();
         let fp_v13 = host
             .fingerprint(&restored.world, &restored.simulation)
             .unwrap();
@@ -3416,6 +3438,7 @@ mod government_persistence {
         let simulation = Simulation::new(opening());
         let game = SavedGame::capture(&world, &simulation, "AAA");
         let bytes = SaveCodec::encode_json(&SaveEnvelope {
+            rules_selection: Default::default(),
             schema_version: SAVE_SCHEMA_VERSION,
             module_id: "test".into(),
             content_root: "test".into(),
@@ -3540,6 +3563,7 @@ mod policy_schema {
 
     fn save_of(world: &World, simulation: &Simulation) -> Value {
         serde_json::to_value(&SaveEnvelope {
+            rules_selection: Default::default(),
             schema_version: SAVE_SCHEMA_VERSION,
             module_id: "test".into(),
             content_root: "test".into(),
@@ -3617,6 +3641,17 @@ mod policy_schema {
             .as_object_mut()
             .unwrap()
             .remove("parliament");
+        let finances = resaved_country["finances"].as_object_mut().unwrap();
+        assert_eq!(
+            finances.remove("state_maintenance_remainder"),
+            Some(json!(augustus_core::Money::ZERO))
+        );
+        if let Some(bill) = finances["last_settlement"].as_object_mut() {
+            assert_eq!(
+                bill.remove("state_maintenance"),
+                Some(json!(augustus_core::Money::ZERO))
+            );
+        }
         assert_eq!(v14_country, resaved_country);
         assert_eq!(
             restored
@@ -3916,4 +3951,69 @@ mod policy_schema {
             current_world.country("AAA").unwrap().monarch_power
         );
     }
+}
+
+#[test]
+fn release_boundary_rejects_presence_in_mirrors_even_when_null_or_empty() {
+    use augustus_core::{SaveEnvelope, SavedGame, Simulation};
+    let w = template();
+    let current = json!(SaveEnvelope {
+        schema_version: SAVE_SCHEMA_VERSION,
+        rules_selection: Default::default(),
+        module_id: "eu4".into(),
+        content_root: "mini".into(),
+        opening_date: opening(),
+        debug_tainted: false,
+        game: SavedGame::capture(&w, &Simulation::new(opening()), "AAA")
+    });
+    let decode = |v: &Value| SaveCodec::decode_json(&serde_json::to_vec(v).unwrap());
+    let mut old = current.clone();
+    v18::remove_release_fields(&mut old);
+    old["schema_version"] = json!(18);
+    assert!(decode(&old).unwrap().game.restore(&w).is_ok());
+    for key in [
+        "rules_selection",
+        "administration",
+        "trade_companies",
+        "traditions",
+        "company_investments",
+        "trading_policies",
+        "trade_propagation",
+        "espionage",
+    ] {
+        for path in [
+            "",
+            "/game",
+            "/game/countries/0",
+            "/game/provinces/1",
+            "/game/land_conditions",
+        ] {
+            for empty in [Value::Null, json!({})] {
+                let mut bad = old.clone();
+                bad.pointer_mut(path).unwrap()[key] = empty;
+                assert!(decode(&bad).is_err(), "{path}/{key}");
+            }
+        }
+    }
+    for key in [
+        "company_investments",
+        "trading_policies",
+        "trade_propagation",
+        "espionage",
+    ] {
+        let mut bad = current.clone();
+        bad["game"][key] = json!({});
+        assert!(decode(&bad).is_err());
+    }
+    for key in ["administration", "trade_companies", "traditions"] {
+        let mut bad = current.clone();
+        bad["game"].as_object_mut().unwrap().remove(key);
+        assert!(decode(&bad).is_err());
+    }
+    let duplicate = current.to_string().replacen(
+        "\"expansions\":{}",
+        "\"expansions\":{},\"expansions\":{}",
+        1,
+    );
+    assert!(SaveCodec::decode_json(duplicate.as_bytes()).is_err());
 }

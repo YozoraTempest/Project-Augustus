@@ -416,6 +416,7 @@ fn emperor_benefits_survive_reload_with_busy_diplomats_and_end_on_extinction() {
     let assigned = w.diplomacy().diplomat_pool("FRA");
     assert_ne!(assigned, busy);
     let save = SaveEnvelope {
+        rules_selection: Default::default(),
         schema_version: SAVE_SCHEMA_VERSION,
         module_id: "eu4".into(),
         content_root: "mini".into(),

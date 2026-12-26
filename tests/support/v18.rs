@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+/// Construct an authentic pre-administration document before injecting legacy faults.
+pub fn remove_release_fields(save: &mut serde_json::Value) {
+    save.as_object_mut().unwrap().remove("rules_selection");
+    let game = save["game"].as_object_mut().unwrap();
+    for key in ["administration", "trade_companies", "traditions"] {
+        game.remove(key);
+    }
+    for country in game["countries"].as_array_mut().unwrap() {
+        let finances = country["finances"].as_object_mut().unwrap();
+        finances.remove("state_maintenance_remainder");
+        if let Some(bill) = finances
+            .get_mut("last_settlement")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            bill.remove("state_maintenance");
+        }
+    }
+}

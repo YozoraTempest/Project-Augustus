@@ -4313,6 +4313,7 @@ fn embracement_cost_uses_calibrated_scaled_mechanic_modifier() {
         id: "feudalism".into(),
         historical_start_year: 1400,
         historical_start_province: Some(1),
+        trade_company_efficiency: None,
         bonus: Vec::new(),
         history_trigger: T::Always(true),
         can_start: T::ProvinceId(1),
@@ -6596,6 +6597,7 @@ fn interaction_serial_survives_save_restore_and_blocks_replayed_quotes() {
 
     let simulation = Simulation::new(start);
     let envelope = SaveEnvelope {
+        rules_selection: Default::default(),
         schema_version: SAVE_SCHEMA_VERSION,
         module_id: "test".into(),
         content_root: "test".into(),

@@ -3,6 +3,8 @@
 //! Seat-scoped reads from the authority. The caller supplies the seat, fog and
 //! date from the same revision. None of these is chosen by the requesting peer.
 
+pub mod administration;
+pub use administration::{AdministrationView, CompanyProvinceView, CompanyRegionPage};
 mod ages;
 mod celestial;
 mod disasters;
@@ -51,6 +53,20 @@ pub enum LedgerPolicy {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum QueryRequest {
+    Administration {
+        province: Option<u32>,
+        area: Option<String>,
+    },
+    CoreQuote {
+        provinces: Vec<u32>,
+    },
+    CompanyProvince {
+        province: u32,
+    },
+    CompanyRegionPage {
+        region: Option<String>,
+        offset: u32,
+    },
     LedgerPage {
         page: LedgerPageKind,
     },
@@ -127,6 +143,10 @@ impl OwnedPeaceTerms {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum QueryResponse {
+    Administration(Box<AdministrationView>),
+    CoreQuote(crate::politics::CoreQuote),
+    CompanyProvince(Box<CompanyProvinceView>),
+    CompanyRegionPage(CompanyRegionPage),
     LedgerPage(LedgerPage),
     MandateDeclaration(MandateDeclaration),
     TributaryInbox(Vec<TributaryNotice>),
@@ -327,6 +347,26 @@ impl View<'_> {
     ) -> Result<QueryResponse, QueryError> {
         let world = self.world;
         Ok(match request {
+            QueryRequest::Administration { province, area } => QueryResponse::Administration(
+                Box::new(self.administration(*province, area.as_deref())?),
+            ),
+            QueryRequest::CompanyProvince { province } => {
+                QueryResponse::CompanyProvince(Box::new(self.company_province(*province)?))
+            }
+            QueryRequest::CompanyRegionPage { region, offset } => QueryResponse::CompanyRegionPage(
+                self.company_regions(region.as_deref(), *offset, policy)?,
+            ),
+            QueryRequest::CoreQuote { provinces } => {
+                let tag = self.controller()?;
+                if provinces.iter().any(|&id| !self.manages(tag, id)) {
+                    return Err(QueryError::UnavailableTarget);
+                }
+                QueryResponse::CoreQuote(
+                    world
+                        .quote_core_all(tag, provinces, self.date)
+                        .map_err(|_| QueryError::UnavailableTarget)?,
+                )
+            }
             QueryRequest::LedgerPage { page } => {
                 QueryResponse::LedgerPage(self.ledger(*page, policy))
             }
@@ -378,7 +418,9 @@ impl View<'_> {
             QueryRequest::FleetTradeMissionQuote { fleet_id } => {
                 QueryResponse::FleetTradeMissionQuote(self.fleet_trade_mission_quote(*fleet_id)?)
             }
-            QueryRequest::TradeOverview => QueryResponse::TradeOverview(self.trade_overview()),
+            QueryRequest::TradeOverview => {
+                QueryResponse::TradeOverview(self.trade_overview(policy))
+            }
             QueryRequest::MandateDeclaration {
                 target,
                 reign,

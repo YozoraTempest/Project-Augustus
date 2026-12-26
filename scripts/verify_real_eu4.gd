@@ -33,8 +33,10 @@ func _run() -> void:
 	if failure.is_empty() and game.session.get_start_date() != OPENING:
 		failure = "Expected opening date " + OPENING
 	if failure.is_empty():
-		if args[1] == "hud":
+		if args[1] in ["hud", "administration"]:
 			await _hud()
+			if failure.is_empty() and args[1] == "administration":
+				await _administration()
 		else:
 			await _sample()
 	if not failure.is_empty():
@@ -63,6 +65,65 @@ func _hud() -> void:
 	await process_frame
 	if not scene.opening_hud_built or game.get_player_country() != "FRA":
 		failure = "Expected FRA opening HUD"
+
+
+func _administration() -> void:
+	var scene := current_scene
+	var data: Dictionary = game.session.get_administration(0, "")
+	if data.get("provinces", []).is_empty() or float(data.limit) <= 0.0:
+		failure = "Missing governing capacity or province rows"
+		return
+	for tab in ["stability", "subjects"]:
+		scene._toggle_country_page(tab)
+		if not await _wait_for(tab, func(): return scene._court.active_page == tab, 5000):
+			return
+		await process_frame
+		if tab == "stability":
+			var page: Control = scene._court._pages[tab]
+			if not page.view.has_control("govcap_progress_value") or not page.view.has_control("core_all"):
+				failure = "Missing governing capacity or core-all slot"
+				return
+		scene._toggle_country_page(tab)
+	scene._government_reforms.open()
+	if scene._government_reforms._expand_button == null:
+		failure = "Missing expand administration button"
+		return
+	scene._government_reforms.close()
+	var id: int = data.provinces[0].id
+	scene.map_view.select_province(id)
+	var panel: Control = scene.province_view
+	if not await _wait_for("stock province view", func(): return panel.uses_eu4_window() and panel._original.province_id() == id, 5000):
+		return
+	panel._original._show_state(true)
+	if not await _wait_for("state rows", func(): return panel._original._admin_rows.has(id), 5000):
+		return
+	panel._original._show_state(false)
+	scene.map_view.clear_selection()
+	scene._macrobuilder.toggle()
+	scene._macrobuilder._switch("states")
+	await process_frame
+	var rows: Array = scene._macrobuilder._state_rows()
+	if rows.is_empty():
+		failure = "Missing administrative macrobuilder rows"
+		return
+	print("FRA governing capacity ", data.used, "/", data.limit, ", areas ", rows.size())
+	scene._macrobuilder.close()
+	for province: Dictionary in data.provinces:
+		if province.area == null or not province.state:
+			continue
+		var area: Dictionary = game.session.get_administration(0, province.area)
+		for quote: Dictionary in area.actions:
+			if quote.kind != "set_area_status" or not quote.available:
+				continue
+			var applied: Dictionary = await game.dispatch_command(quote.kind, quote.order)
+			var duplicate: Dictionary = await game.dispatch_command(quote.kind, quote.order)
+			var updated: Dictionary = game.session.get_administration(province.id, "")
+			if not applied.ok or duplicate.ok or updated.provinces[0].state:
+				failure = "Unexpected demotion or replay result " + str(applied)
+			elif province.grade == "full" and updated.provinces[0].grade != "territorial":
+				failure = "Demotion retained a full core"
+			return
+	failure = "No non-capital state available to demote"
 
 
 func _sample() -> void:

@@ -399,6 +399,7 @@ fn occupation_costs_mandate_only_in_the_owners_states() {
 
     w = w.with_diplomacy(Default::default());
     let save = SaveEnvelope {
+        rules_selection: Default::default(),
         schema_version: SAVE_SCHEMA_VERSION,
         module_id: "eu4".into(),
         content_root: "mini".into(),
@@ -672,6 +673,7 @@ fn corruption_without_mandate_respects_expiry_caps_and_save_carry() {
         assert_eq!(shadow.next_corruption_month(tag), None);
     }
     let bytes = SaveCodec::encode_json(&SaveEnvelope {
+        rules_selection: Default::default(),
         schema_version: SAVE_SCHEMA_VERSION,
         module_id: "eu4".into(),
         content_root: "mini".into(),
@@ -855,6 +857,7 @@ fn advisors_charge_once_and_only_employees_affect_monthly_accounts() {
             QueryResponse::Error(_)
         ));
         let bytes = SaveCodec::encode_json(&SaveEnvelope {
+            rules_selection: Default::default(),
             schema_version: SAVE_SCHEMA_VERSION,
             module_id: "eu4".into(),
             content_root: "mini".into(),

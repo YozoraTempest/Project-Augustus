@@ -26,12 +26,18 @@ pub(crate) fn attach(
     diagnostics: &mut Vec<ScriptDiagnostic>,
 ) -> Result<World, Error> {
     let (mut rules, mut culture) = read_defines(defines)?;
+    let mut administration = augustus_core::AdministrationRules {
+        expand_cost: defines.money("NGovernment", "EXPAND_ADMIN_COST")?,
+        ..Default::default()
+    };
+    super::governments::administration_buildings(&mut administration, stack, macros, diagnostics);
     declarations(
         stack,
         "common/static_modifiers",
         macros,
         diagnostics,
         |_, f| {
+            super::governments::administration_static(&mut administration, f);
             if f.key == "accepted_culture_demoted"
                 && let Some(n) = f.text("local_unrest").and_then(|v| v.parse().ok())
             {
@@ -170,6 +176,7 @@ pub(crate) fn attach(
         },
     );
     Ok(world
+        .with_administration_rules(administration)
         .with_culture_rules(culture)
         .with_estate_access(attributes, disabled)
         .with_estates(rules, Default::default()))

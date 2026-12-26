@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     identity::Reject,
-    lobby::{Action, ChatLine, HostKind, LobbyState, Role},
+    lobby::{Action, ChatLine, HostKind, LobbyState, Role, RoomRules},
 };
 use augustus_core::{
     CommandOutcome, MonarchPowerKind, SAVE_SCHEMA_VERSION,
@@ -51,6 +51,7 @@ pub struct Hello {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct RoomState {
     pub lobby: LobbyState,
+    pub admitted_dlcs: Vec<String>,
     pub host_kind: HostKind,
     pub operator: Option<PeerId>,
     pub limited_ledger: bool,
@@ -118,7 +119,26 @@ pub enum Control {
     LimitedLedger(bool),
 }
 #[derive(Serialize, Deserialize)]
+pub enum RulesAccess {
+    Join {
+        password: Option<String>,
+        role: Role,
+    },
+    Resume(Token),
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct RulesManifest {
+    pub scenario_rev: u64,
+    pub rules: RoomRules,
+}
+#[derive(Serialize, Deserialize)]
 pub enum Message {
+    RulesRequest {
+        versions: Versions,
+        access: RulesAccess,
+    },
+    RulesManifest(RulesManifest),
+    RulesReady(RulesManifest),
     Hello(Hello),
     Welcome {
         peer: PeerId,

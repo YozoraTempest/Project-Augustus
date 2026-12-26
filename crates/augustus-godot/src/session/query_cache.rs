@@ -154,8 +154,36 @@ pub(super) fn invalidation_domain(req: &QueryRequest) -> DirtyDomains {
         QueryRequest::HreOverview => DirtyDomains::HRE | DirtyDomains::DIPLOMACY,
         QueryRequest::PapacyOverview => DirtyDomains::PAPACY | DirtyDomains::AGES,
         QueryRequest::FleetTradeMissionQuote { .. } => DirtyDomains::TRADE | DirtyDomains::MILITARY,
+        req if req.is_administration() => {
+            DirtyDomains::TRADE_COMPANIES
+                | DirtyDomains::TRADE
+                | DirtyDomains::PROVINCE_ECO
+                | DirtyDomains::MAP_CONTROL
+                | DirtyDomains::MODIFIERS
+                | DirtyDomains::GOVERNMENT
+                | DirtyDomains::GOVERNMENT_MECHANICS
+                | DirtyDomains::ESTATES
+                | DirtyDomains::INSTITUTIONS
+                | DirtyDomains::CONSTRUCTION
+                | DirtyDomains::TREASURY
+                | DirtyDomains::MONARCH_PWR
+                | DirtyDomains::COLONIES
+                | DirtyDomains::SCRIPT
+                | DirtyDomains::DYNAMIC_COUNTRIES
+                | DirtyDomains::CELESTIAL
+                | DirtyDomains::MILITARY
+                | DirtyDomains::DIPLOMACY
+                | DirtyDomains::CLOCK
+        }
         QueryRequest::TradeOverview => {
             DirtyDomains::TRADE
+                | DirtyDomains::TRADE_COMPANIES
+                | DirtyDomains::COLONIES
+                | DirtyDomains::INSTITUTIONS
+                | DirtyDomains::GOVERNMENT
+                | DirtyDomains::GOVERNMENT_MECHANICS
+                | DirtyDomains::SCRIPT
+                | DirtyDomains::DYNAMIC_COUNTRIES
                 | DirtyDomains::PROVINCE_ECO
                 | DirtyDomains::MAP_CONTROL
                 | DirtyDomains::MODIFIERS
@@ -231,7 +259,7 @@ impl QueryCache {
         seat_tick: u64,
         now: Instant,
     ) -> (Option<Arc<QueryResponse>>, Option<(u64, QueryRequest)>) {
-        let mandate = is_mandate(&req);
+        let mandate = is_mandate(&req) || req.is_administration();
         self.flight.retain(|_, flight| {
             now.saturating_duration_since(flight.sent_at).as_secs() < 8
                 && !(mandate && flight.request == req && flight.sent_tick < seat_tick)

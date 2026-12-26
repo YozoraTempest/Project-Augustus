@@ -558,7 +558,10 @@ impl World {
         {
             rate += thousandths(rules.recovery_own_territory);
         }
-        rate
+        trunc_mul(
+            rate,
+            self.country_factor(country, crate::ModifierKey::RecoverArmyMoraleSpeed),
+        )
     }
 
     fn recover_army(&mut self, id: u32, max: u32, rate: i64) {
@@ -1708,6 +1711,7 @@ impl World {
             },
         );
         self.record_finished_battle(province, date, &snapshot, outcome.loser());
+        self.award_battle_tradition(battle_id, &battle, &snapshot, date);
         emit(sink.as_deref_mut(), date, || {
             battle_ended(
                 &battle,
@@ -1719,6 +1723,58 @@ impl World {
             self.apply_battle_refits(*army_id);
         }
         self.reengage_after(&battle, date, sink);
+    }
+
+    // 项目规则：双方总损失占投入兵力的比例决定每方的奖励池（最高一点）。
+    // 半数按参战国分，半数按可归属战损分。退出者仍在参战名册中，不按军团数发奖。
+    fn award_battle_tradition(
+        &mut self,
+        id: u32,
+        battle: &Battle,
+        report: &[ReportedSide; 2],
+        date: GameDate,
+    ) {
+        use crate::tradition::{Branch, MICRO_PER_POINT, TraditionSource};
+        let joined =
+            u128::from(battle.side(0).joined_strength) + u128::from(battle.side(1).joined_strength);
+        let lost = u128::from(report[0].lost) + u128::from(report[1].lost);
+        if joined == 0 || lost == 0 {
+            return;
+        }
+        let pool = lost.min(joined) * MICRO_PER_POINT as u128 / joined;
+        for (index, side) in report.iter().enumerate() {
+            let participants: BTreeSet<_> = battle
+                .side(index)
+                .participants
+                .iter()
+                .chain(&side.countries)
+                .collect();
+            let attributed: u128 = side
+                .losses_by_country
+                .values()
+                .copied()
+                .map(u128::from)
+                .sum();
+            for tag in &participants {
+                let share = pool / participants.len() as u128;
+                let losses = side
+                    .losses_by_country
+                    .get(*tag)
+                    .copied()
+                    .unwrap_or_default();
+                let weighted = (pool * u128::from(losses))
+                    .checked_div(attributed)
+                    .unwrap_or(share);
+                let amount = (share + weighted) / 2;
+                self.change_tradition(
+                    tag,
+                    Branch::Army,
+                    amount as i64,
+                    TraditionSource::Battle(id),
+                    date,
+                );
+            }
+        }
     }
 
     fn apply_winner_floor(&mut self, battle_id: u32, winner: usize) {
@@ -2310,6 +2366,12 @@ impl World {
             return;
         }
         self.record_battle_change(battle_id);
+        // 和平与其他脱离没有胜负或追击损失，只结算移除战斗前已经发生的战损。
+        {
+            let battle = self.military.battles[&battle_id].clone();
+            let report = self.snapshot(battle_id);
+            self.award_battle_tradition(battle_id, &battle, &report, date);
+        }
         let battle = self.military.battles.remove(&battle_id).expect("core_text");
         emit(sink, date, || {
             battle_ended(

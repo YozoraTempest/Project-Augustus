@@ -205,6 +205,24 @@ impl<'a> Text<'a> {
                     ("seat_in_parliament".into(), String::new())
                 }
                 ModifierSource::Policy { policy_id } => (policy_id, String::new()),
+                ModifierSource::TradeCompany { region } => (
+                    "in_trade_company".into(),
+                    format!(" {}", (self.loc)(&region).unwrap_or(&region)),
+                ),
+                ModifierSource::TradeCompanyStrong { region } => (
+                    "trade_company_strong".into(),
+                    format!(" {}", (self.loc)(&region).unwrap_or(&region)),
+                ),
+                ModifierSource::TradeCompanyBonus { owner, .. } => {
+                    let name = (self.loc)(&owner).unwrap_or(&owner);
+                    ("trade_company_bonus".into(), format!(" {name}"))
+                }
+                ModifierSource::LeftTradeCompany { until } => {
+                    ("left_trade_company".into(), format!(" {until}"))
+                }
+                ModifierSource::OverGoverningCapacity => {
+                    ("over_governing_capacity_modifier".into(), String::new())
+                }
             };
             let source = (self.loc)(&source)
                 .or_else(|| PROJECT_ENGLISH.raw(&source))
@@ -791,10 +809,14 @@ fn finance_tooltip(
             for (key, value) in [
                 ("INCOMETAX", last.tax),
                 ("INCOMEPROD", last.production),
+                ("INCOMETRADE", last.trade),
                 ("INCOMEVASSAL", last.vassal_income),
                 ("COLONIESMAINTENANCE", -last.colony_maintenance),
+                ("EXPENSECOURT", -last.advisor_salaries),
+                ("EXPENSE_STATE_MAINTENANCE", -last.state_maintenance),
                 ("EXPENSEAM", -last.army_maintenance),
                 ("MODIFIER_REINFORCE_COST", -last.army_reinforcement),
+                ("EXPENSEFM", -last.naval_maintenance),
                 ("EXPENSEFORTM", -last.fort_maintenance),
                 ("EXPENSEINTEREST", -last.loan_interest),
                 ("EXPENSEDIPLOMATIC", -last.vassal_fee),
@@ -831,11 +853,14 @@ fn finance_tooltip(
             for (key, value) in [
                 ("INCOMETAX", budget.tax),
                 ("INCOMEPROD", budget.production),
+                ("INCOMETRADE", budget.trade),
                 ("INCOMEVASSAL", budget.vassal_income),
                 ("COLONIESMAINTENANCE", -budget.colony_maintenance),
                 ("EXPENSECOURT", -budget.advisor_salaries),
+                ("EXPENSE_STATE_MAINTENANCE", -budget.state_maintenance),
                 ("EXPENSEAM", -budget.army_maintenance),
                 ("MODIFIER_REINFORCE_COST", -budget.army_reinforcement),
+                ("EXPENSEFM", -budget.naval_maintenance),
                 ("EXPENSEFORTM", -budget.fort_maintenance),
                 ("EXPENSEINTEREST", -budget.loan_interest),
                 ("EXPENSEDIPLOMATIC", -budget.vassal_fee),

@@ -5,6 +5,7 @@ use crate::encoding::{Eu4Tape, Utf8OrWindows1252};
 pub(crate) mod ages;
 pub(crate) mod celestial;
 mod compiler;
+pub mod covert_actions;
 mod custom_gui;
 mod decisions;
 mod diplomatic_actions;
@@ -26,6 +27,8 @@ pub(crate) mod policies;
 pub mod revolution;
 #[cfg(test)]
 mod tests;
+pub mod trade_investments;
+pub mod trading_policies;
 mod tributaries;
 mod triggers;
 use crate::{
@@ -42,6 +45,20 @@ use jomini::{
     text::{ObjectReader, Operator, ValueReader},
 };
 use std::path::PathBuf;
+pub use trade_investments::{
+    TradeCatalog, TradeClause, TradeDeclaration, TradeFile, TradeIssue, TradeModifier,
+    TradeSupport, compile_trade_investments,
+};
+pub use trading_policies::{compile_policy_conversions, compile_trading_policies};
+
+/// Read institution definitions independently of an opening or live world.
+pub fn compile_institutions(
+    stack: &ContentStack,
+) -> (Vec<augustus_core::InstitutionDef>, Vec<ScriptDiagnostic>) {
+    let mut diagnostics = vec![];
+    let (_, definitions) = load_macros_and_institutions(stack, &mut diagnostics);
+    (definitions, diagnostics)
+}
 
 pub fn compile_script_catalog(stack: &ContentStack) -> (ScriptCatalog, Vec<ScriptDiagnostic>) {
     let mut diagnostics = vec![];
@@ -100,6 +117,7 @@ pub(crate) fn compile_with_macros(
     let (mut faith_rules, mut faith_report) =
         faith_resources::compile(stack, macros, defines, diagnostics);
     let mut referenced_static = referenced_static_modifiers(&government_rules);
+    referenced_static.insert("over_governing_capacity_modifier".into());
     declarations(
         stack,
         "common/diplomatic_actions",

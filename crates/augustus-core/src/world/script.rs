@@ -244,6 +244,7 @@ impl World {
                         orders.pop_last();
                     }
                 }
+                self.reconcile_sailors(tag);
                 self.clamp_country_army_morale(tag);
                 for p in self.owned_land_provinces(tag).collect::<Vec<_>>() {
                     if self.province_garrison(p).is_some() {
@@ -254,6 +255,9 @@ impl World {
             ScopeTarget::Province(id) => {
                 self.change_log
                     .province(domains, *id, self.provinces[id].owner.as_deref());
+                if let Some(tag) = self.provinces[id].owner.clone() {
+                    self.reconcile_sailors(&tag);
+                }
                 if self.province_garrison(*id).is_some() {
                     self.sync_province_fort(*id)
                 }
@@ -318,11 +322,7 @@ impl World {
                         _ => unreachable!(),
                     };
                     let new = (i128::from(old) + delta).clamp(0, cap.into()) as u32;
-                    if new == cap {
-                        self.naval.sailors.remove(tag);
-                    } else {
-                        self.naval.sailors.insert(tag.into(), new);
-                    }
+                    self.store_sailors(tag, new, cap);
                     self.change_log.country(D::SCRIPT | D::MILITARY, tag);
                 }
             }
@@ -357,9 +357,23 @@ impl World {
                     .transpose()?;
                 let list = match &c.current {
                     ScopeTarget::Country(t) => {
-                        state.country_modifiers.entry(t.clone()).or_default()
+                        // 同一来源也可能改变港口本地乘率，必须在生效前展开旧的省略行。
+                        if self.script_catalog.modifiers[id]
+                            .values
+                            .contains_key(&ModifierKey::GlobalSailors)
+                            && !self.naval.sailors.contains_key(t)
+                        {
+                            let available = self.sailors(t).0;
+                            self.naval.sailors.insert(t.clone(), available);
+                        }
+                        self.script_state
+                            .country_modifiers
+                            .entry(t.clone())
+                            .or_default()
                     }
-                    ScopeTarget::Province(p) => state.province_modifiers.entry(*p).or_default(),
+                    ScopeTarget::Province(p) => {
+                        self.script_state.province_modifiers.entry(*p).or_default()
+                    }
                 };
                 list.retain(|m| m.id != *id);
                 list.push(TimedModifier {

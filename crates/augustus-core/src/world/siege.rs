@@ -91,6 +91,43 @@ const MANPOWER_GARRISON_GROWTH_PERMILLE: u64 = 10;
 /// 围城骰面数。对 14 取余后加 1。
 const SIEGE_DICE_SIDES: u32 = 14;
 
+/// 由贸易政策投影按国家和节点整体刷新，不在围城进度中固化。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NodeSiegeModifiers {
+    pub artillery_levels: i32,
+    pub siege_ability_permille: i32,
+}
+
+pub(super) type NodeSiegeIndex = BTreeMap<String, BTreeMap<String, NodeSiegeModifiers>>;
+
+#[derive(Clone, Copy, Debug)]
+pub struct SiegeContext<'a> {
+    pub attacker: Option<&'a str>,
+    pub province: u32,
+    pub node: Option<&'a str>,
+    pub fort: u32,
+    pub artillery_strength: u64,
+    pub artillery_cap: i64,
+    pub siege_ability_permille: i64,
+}
+
+impl SiegeContext<'_> {
+    pub fn artillery_bonus(&self) -> i32 {
+        if self.artillery_cap <= 0 {
+            return 0;
+        }
+        let fort = i32::try_from(self.fort).unwrap_or(i32::MAX);
+        let bonus = artillery_bonus(
+            fort,
+            self.artillery_strength
+                .min((i64::MAX / ARTILLERY_LEVEL_FACTOR) as u64) as i64,
+            self.artillery_cap,
+            ARTILLERY_LEVEL_FACTOR,
+        );
+        i32::try_from(bonus).unwrap_or(i32::MAX)
+    }
+}
+
 struct SiegeSide<'a> {
     lead: &'a str,
     members: &'a [&'a str],
@@ -238,18 +275,6 @@ fn artillery_bonus(fort_level: i32, strength: i64, cap: i64, factor: i64) -> i64
         bonus = 1;
     }
     bonus
-}
-
-/// Shared by phase resolution, AI and the siege readout.
-fn siege_artillery_bonus(fort_level: u32, strength: u64) -> i32 {
-    let fort = i32::try_from(fort_level).unwrap_or(i32::MAX);
-    let bonus = artillery_bonus(
-        fort,
-        i64::try_from(strength).unwrap(),
-        ARTILLERY_LEVEL_CAP,
-        ARTILLERY_LEVEL_FACTOR,
-    );
-    i32::try_from(bonus).unwrap_or(0)
 }
 
 /// 战术差。(攻方 − 守方) × 250 / 1000，再钳到 [-500, 500]。
@@ -412,12 +437,82 @@ impl World {
         )
     }
 
-    /// 推进围城所需的人数。没有要塞时为空。
-    /// 驻军为 0 时是 1 个满员团。否则按要塞等级换算团数，不按当前人数的三倍。
-    pub fn artillery_bonus_at_siege(&self, id: u32, strength: u64) -> i32 {
-        siege_artillery_bonus(self.province_fort_level(id), strength)
+    pub fn set_node_siege_modifiers(
+        &mut self,
+        attacker: &str,
+        nodes: BTreeMap<String, NodeSiegeModifiers>,
+    ) {
+        if nodes.is_empty() {
+            self.node_siege.remove(attacker);
+        } else {
+            self.node_siege.insert(attacker.to_owned(), nodes);
+        }
+        self.change_log.country(D::MILITARY, attacker);
     }
 
+    /// 未指定主攻国时只使用全局基础值，不能用省主或控制者代替。
+    pub fn siege_context<'a>(
+        &'a self,
+        attacker: Option<&'a str>,
+        province: u32,
+        artillery_strength: u64,
+    ) -> SiegeContext<'a> {
+        let node = self.trade_graph.province_node(province);
+        let policy = attacker
+            .and_then(|tag| self.node_siege.get(tag)?.get(node?))
+            .copied()
+            .unwrap_or_default();
+        let key = ModifierKey::ArtilleryLevelsAvailableVsFort;
+        // 已加载的 base_values 已包含在国家汇总中，只在缺声明时补默认值。
+        let base = self.economy_rules.base_modifiers.get(&key);
+        let levels = match attacker.filter(|tag| self.country(tag).is_some()) {
+            Some(tag) => {
+                self.country_flat(tag, key)
+                    + if base.is_none() {
+                        Money::from(ARTILLERY_LEVEL_CAP)
+                    } else {
+                        Money::ZERO
+                    }
+            }
+            None => match base {
+                Some(ModifierValue::Flat(value)) => *value,
+                _ => Money::from(ARTILLERY_LEVEL_CAP),
+            },
+        };
+        SiegeContext {
+            attacker,
+            province,
+            node,
+            fort: self.province_fort_level(province),
+            artillery_strength,
+            artillery_cap: i64::try_from(levels.trunc()).unwrap_or_default()
+                + i64::from(policy.artillery_levels),
+            siege_ability_permille: attacker
+                .map_or(0, |tag| self.country_rate(tag, ModifierKey::SiegeAbility))
+                + i64::from(policy.siege_ability_permille),
+        }
+    }
+
+    pub fn artillery_bonus_at_siege(&self, id: u32, strength: u64) -> i32 {
+        self.artillery_bonus_at_siege_for(id, strength, None)
+    }
+
+    /// 开围前按计划主攻国预览。已有围城时，增援沿用当前主攻国的修正。
+    pub fn artillery_bonus_at_siege_for(
+        &self,
+        id: u32,
+        strength: u64,
+        prospective: Option<&str>,
+    ) -> i32 {
+        let attacker = self
+            .province_siege(id)
+            .map(|siege| siege.besieger.as_str())
+            .or(prospective);
+        self.siege_context(attacker, id, strength).artillery_bonus()
+    }
+
+    /// 推进围城所需的人数。没有要塞时为空。
+    /// 驻军为 0 时是 1 个满员团。否则按要塞等级换算团数，不按当前人数的三倍。
     pub fn siege_required_men(&self, id: u32) -> Option<u64> {
         let level = self.province_fort_level(id);
         if level == 0 {
@@ -459,7 +554,9 @@ impl World {
             .province_modifier_breakdown(id, crate::ModifierKey::Defensiveness)
             .unwrap()
             .permille_total;
-        let ability = self.country_rate(attacker, crate::ModifierKey::SiegeAbility);
+        let ability = self
+            .siege_context(Some(attacker), id, 0)
+            .siege_ability_permille;
         phase_length_days(defense as i32, 0, ability as i32, tactics)
     }
 
@@ -529,11 +626,10 @@ impl World {
                     let leader = self.siege_general_pips(id, controller, side.members);
                     let artillery = self.siege_artillery_strength(id, controller, side.members);
                     let outcome = self.siege_phase_outcomes(
-                        id,
+                        self.siege_context(Some(side.lead), id, artillery),
                         siege.status,
                         siege.breaches,
                         leader,
-                        artillery,
                     );
                     let wins = (1..=SIEGE_DICE_SIDES)
                         .filter(|&roll| outcome(roll).surrender)
@@ -827,20 +923,20 @@ impl World {
 
     fn siege_phase_outcomes(
         &self,
-        id: u32,
+        context: SiegeContext<'_>,
         status: u32,
         breaches: u32,
         leader: i32,
-        artillery_strength: u64,
     ) -> impl Fn(u32) -> PhaseOutcome + use<> {
-        let fort_level = self.province_fort_level(id);
+        let id = context.province;
+        let fort_level = context.fort;
         let mothballed = self
             .province(id)
             .is_some_and(|province| province.fort_mothballed);
         let province_fort = i32::try_from(fort_level).unwrap_or(i32::MAX);
         // 能进结算说明攻方侧非空。国家 fort_level 仍传 0。
         let obsolete = obsolete_fort_term(true, mothballed, 0, province_fort);
-        let artillery = siege_artillery_bonus(fort_level, artillery_strength);
+        let artillery = context.artillery_bonus();
         move |roll| {
             phase_outcome(
                 roll, status, fort_level, breaches, obsolete, artillery, leader,
@@ -861,7 +957,8 @@ impl World {
         let controller = self.provinces[&id].controller.as_deref().unwrap();
         let leader = self.siege_general_pips(id, controller, side.members);
         let artillery = self.siege_artillery_strength(id, controller, side.members);
-        let outcome = self.siege_phase_outcomes(id, status, breaches, leader, artillery)(roll);
+        let context = self.siege_context(Some(side.lead), id, artillery);
+        let outcome = self.siege_phase_outcomes(context, status, breaches, leader)(roll);
         if outcome.surrender {
             return self.finish_siege(id, side, date, sink);
         }
@@ -1023,7 +1120,19 @@ impl World {
             occupier: next.clone(),
             previous_controller: self.provinces[&id].controller.clone().unwrap(),
         });
+        // 仅实际攻陷后给主攻国一次奖励，按攻陷前等级每级四分之一点。
+        let level = self.province_fort_level(id);
         self.finish_control(id, &next, date);
+        if level > 0 && self.provinces[&id].controller.as_deref() == Some(next.as_str()) {
+            use crate::tradition::{Branch, MICRO_PER_POINT, TraditionSource};
+            self.change_tradition(
+                side.lead,
+                Branch::Army,
+                i64::from(level) * MICRO_PER_POINT / 4,
+                TraditionSource::Fort(id),
+                date,
+            );
+        }
         next == crate::REBEL_TAG
     }
 

@@ -6,9 +6,10 @@ const Progress := preload("res://ui/runtime/ui_progress.gd")
 const Dialog := preload("res://scenes/save/stock_dialog.gd")
 const UNSUPPORTED := [
 	"select_minority_culture_window", "migrate_tribe_button", "settle_tribe_button",
-	"add_tribal_land_button", "trade_company_button", "trade_company_icon", "siberian_frontier",
+	"add_tribal_land_button", "siberian_frontier",
 ]
 
+var _administration := preload("res://scenes/game/binders/administration_actions.gd").new()
 var _city: TextureProgressBar
 var _journey: TextureProgressBar
 var _action: Callable
@@ -83,6 +84,10 @@ func _confirm_abandon() -> void:
 		dialog.popup_centered()
 
 
+func _company() -> void:
+	_administration.company(ui.focus, view, ui.focus, _province_id, _company)
+
+
 func _present_envoy(colony: Dictionary) -> void:
 	_recall = colony.can_recall
 	_warning = colony.abandon_tooltip
@@ -120,6 +125,7 @@ func present(province: Dictionary, colony: Dictionary) -> void:
 	if _province_id != province.id:
 		dismiss_tooltip()
 		_province_id = province.id
+	_company()
 	view.set_text("province_name", province.name)
 	for pair in [["tax_base_value", "base_tax"], ["prod_base_value", "base_production"],
 			["mp_base_value", "base_manpower"], ["development_value", "development"]]:
@@ -175,6 +181,7 @@ func present(province: Dictionary, colony: Dictionary) -> void:
 
 
 func dismiss_tooltip() -> void:
+	_administration.dismiss()
 	if is_instance_valid(_confirmation): _confirmation.hide()
 	GameSession.ui_tooltip_manager.end_hover(view.get_control("resource_icon"))
 

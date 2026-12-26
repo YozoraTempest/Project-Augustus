@@ -40,6 +40,8 @@ var _pending := false
 var _background: TextureRect
 var _background_spec: Dictionary
 var _markers: Dictionary
+var _administration := preload("res://scenes/game/binders/administration_actions.gd").new()
+var _capacity: TextureProgressBar
 var _meters: Array[TextureProgressBar] = []
 var _culture: Node
 var _strengthen := {}
@@ -101,6 +103,15 @@ func setup(directory: String, origin: Vector2, source: Dictionary = {}) -> void:
 			_meters.append(_make_meter(slot))
 		view.set_tooltip_ref("stability_boost", "country.boost_stability", player)
 		view.bind_button("stability_boost", _boost_stability)
+		visibility_changed.connect(_administration.dismiss)
+		if view.has_control("govcap_progress"):
+			_capacity = preload("res://ui/runtime/ui_progress.gd").attach(view.get_control("govcap_progress") as TextureRect, _runtime.font_cache)
+		if view.has_control("manage_overext_window"):
+			var panel := view.get_control("manage_overext_window")
+			panel.hide()
+			view.bind_button_in_any(panel, ["back"], panel.hide)
+			if view.has_control("overex_manage"):
+				view.bind_button("overex_manage", panel.show)
 	GameSession.ui_refresh.register(self, [self, view.root], _matches_commit, _refresh)
 
 
@@ -117,7 +128,7 @@ func _mount_original(directory: String, source: Dictionary, root_name: String, o
 		return false
 	var keep: Array = FIELDS[_page] + ART[_page] + ["window_title", "close_button"]
 	if _page == "stability":
-		keep.append_array([Rebels.LIST, Rebels.DETAIL, "sub_title", Disasters.BOX, "disasters", "disaster_icon"])
+		keep.append_array(["governing_capacity_icon", "Governing Capacity_label", "govcap_progress", "govcap_progress_frame", "govcap_progress_value", "manage_overext_window", "overex_manage", Rebels.LIST, Rebels.DETAIL, "sub_title", Disasters.BOX, "disasters", "disaster_icon"])
 		for child: Dictionary in window.children:
 			if UiBuilder.contains_scripted(child):
 				keep.append(child.name)
@@ -160,6 +171,8 @@ func _mount_fallback() -> void:
 			rows.append(UiSpec.text(slot))
 	if _page == "stability":
 		rows.append(UiSpec.button("stability_boost", {"text": _loc("BOOST")}))
+		rows.append(UiSpec.text("govcap_progress_value"))
+		rows.append(UiSpec.button("core_all", {"text": tr("AUG_ADMIN_CORE_ALL")}))
 		rows.append(UiSpec.text("disaster_summary"))
 	elif _page == "government":
 		for slot: String in ["absolutism_value", "max_absolutism_value"]:
@@ -224,6 +237,8 @@ func _refresh(change: Dictionary) -> void:
 			GameSession.ui_tooltip_manager.set_text_tooltip(view.get_control("strengthen_government"), next.get("tip", ""))
 	else:
 		_present_politics(_politics)
+		if _page == "stability":
+			_present_capacity()
 	if _page == "stability":
 		_present_disaster_summary()
 	if _page != "stability":
@@ -401,3 +416,21 @@ static func _join_lines(lines: Array) -> String:
 
 static func _loc(key: String) -> String:
 	return GameSession.assets.localise_eu4(key)
+
+
+func _present_capacity() -> void:
+	var data: Dictionary = GameSession.session.get_administration(0, "")
+	var used := str(data.get("used", "—"))
+	var limit := str(data.get("limit", "—"))
+	var caption := used + " / " + limit
+	var lines := PackedStringArray([tr("AUG_ADMIN_CAPACITY") + " " + caption, tr("AUG_ADMIN_BILL") + " " + str(data.get("maintenance", "—"))])
+	for key: String in data.get("penalties", {}):
+		lines.append(key.capitalize() + " " + str(data.penalties[key].value))
+	if _capacity != null:
+		_capacity.max_value = maxf(1.0, limit.to_float())
+		_capacity.value = used.to_float()
+	if view.has_control("govcap_progress_value"):
+		view.set_text("govcap_progress_value", caption)
+		view.set_tooltip("govcap_progress_value", "\n".join(lines))
+	var panel := view.get_control("manage_overext_window") if view.has_control("manage_overext_window") else view.root
+	_administration.bind(self, view.get_control_in(panel, "core_all") as BaseButton, data, ["core_all"], _present_capacity)

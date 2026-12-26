@@ -1,0 +1,400 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use augustus_core::{
+    DynamicCountryKind, DynamicCountryMeta, EventKind, GameDate, Money, TradeGraph, TradeNode,
+    sync::{
+        AdministrationSummary, AuthoritativeDelta, CelestialSyncSeat, CelestialSyncState,
+        ProvinceSyncPatch, SeatSyncTarget, SyncEvent, VisibleCoreLevel,
+    },
+};
+use augustus_eu4::{content::ContentStack, world::OpeningWorld};
+use augustus_net::v4::{
+    V4Link,
+    coalesce::{ClientSyncQueue, CoalescedDelta},
+    codec::{self, ExtensionCatalog, WireDictionary, decode_delta, encode_delta},
+    wire::{ClockState, Frame},
+};
+use std::{
+    net::{TcpListener, TcpStream},
+    time::Duration,
+};
+
+fn dictionary() -> WireDictionary {
+    let stack = ContentStack::single_base(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/mini_eu4"
+    ));
+    let game = OpeningWorld::load_requested(&stack, Some("1444.11.11"), None, None)
+        .unwrap()
+        .0;
+    let graph = TradeGraph::new(
+        [(
+            "port".into(),
+            TradeNode {
+                members: [2].into(),
+                ..Default::default()
+            },
+        )]
+        .into(),
+    )
+    .unwrap();
+    WireDictionary::with_extensions(
+        &game.state().clone().with_trade_graph(graph),
+        ExtensionCatalog {
+            regions: ["coast".into(), "isles".into()].into(),
+            areas: ["bay".into()].into(),
+            investments: ["dock".into(), "wharf".into()].into(),
+            policies: ["harbour".into()].into(),
+        },
+    )
+    .unwrap()
+}
+
+fn delta() -> AuthoritativeDelta {
+    AuthoritativeDelta {
+        target: SeatSyncTarget::Country("FRA".into()),
+        date: GameDate::new(1444, 11, 11).unwrap(),
+        month_ticked: false,
+        visibility: vec![],
+        provinces: Default::default(),
+        province_progress: Default::default(),
+        countries: Default::default(),
+        forgotten: Default::default(),
+        bankrupt_until: Default::default(),
+        own: None,
+        budget: None,
+        monthly_power: None,
+        tables: Default::default(),
+        lists: Default::default(),
+        events: vec![],
+    }
+}
+
+fn raw(dict: &WireDictionary, d: &AuthoritativeDelta) -> Vec<u8> {
+    codec::expand(&encode_delta(dict, d).unwrap(), codec::MAX_FRAME).unwrap()
+}
+
+const FLAGS: usize = 7; // country target, dictionary index, year, month, day
+
+#[test]
+fn optional_groups_preserve_legacy_lists_events_and_province_markers() {
+    let dict = dictionary();
+    let mut d = delta();
+    let legacy = raw(&dict, &d);
+    d.extensions_mut();
+    assert_eq!(raw(&dict, &d), legacy);
+    assert_eq!(legacy[FLAGS], 0);
+    assert_eq!(&legacy[legacy.len() - 5..], &[0; 5]);
+
+    for marker in [None, Some(false), Some(true)] {
+        d.provinces.insert(
+            2,
+            ProvinceSyncPatch {
+                trade_company_member: marker,
+                ..Default::default()
+            },
+        );
+        let bytes = raw(&dict, &d);
+        let mask = u32::from_le_bytes(bytes[14..18].try_into().unwrap());
+        assert_eq!(mask, if marker.is_some() { 1 << 22 } else { 0 });
+        assert_eq!(
+            decode_delta(&dict, &encode_delta(&dict, &d).unwrap())
+                .unwrap()
+                .provinces,
+            d.provinces
+        );
+    }
+    d.lists.celestial_state = Some(CelestialSyncState {
+        seat: CelestialSyncSeat::Vacant,
+        ..Default::default()
+    });
+    let late = raw(&dict, &d);
+    let offset = late.len() - 1;
+    let e = d.extensions_mut();
+    e.company_regions.insert("coast".into(), Some(2));
+    e.investments
+        .insert("bay".into(), Some(["dock".into(), "wharf".into()].into()));
+    e.node_policies
+        .insert("port".into(), Some("harbour".into()));
+    e.invalidated_provinces.extend([1, 2]);
+    e.administration = Some(AdministrationSummary {
+        capacity_milli: 100_000,
+        used_milli: 82_500,
+        state_maintenance: Money::new(125, 2),
+    });
+    e.core_levels
+        .extend([(1, None), (2, Some(VisibleCoreLevel::Full))]);
+    e.administration_version = Some(128);
+    e.army_tradition_milli = Some(0);
+    e.navy_tradition_milli = Some(50_000);
+    e.action_version = Some(u64::MAX);
+    e.propagation.insert("port".into(), Some(true));
+    d.events.push(SyncEvent {
+        seq: 1,
+        date: d.date,
+        kind: EventKind::CoreCompleted {
+            country: "FRA".into(),
+            province: 2,
+        },
+    });
+    let bytes = raw(&dict, &d);
+    assert_eq!(bytes[FLAGS], 1 << 6);
+    assert_eq!(&bytes[FLAGS + 1..offset], &late[FLAGS + 1..offset]);
+    assert_eq!(&bytes[offset..offset + 6], &[3, 1, 15, 0, 0, 0]);
+    assert_eq!(
+        decode_delta(&dict, &encode_delta(&dict, &d).unwrap()).unwrap(),
+        d
+    );
+
+    d.lists.dynamic_countries = Some(
+        [(
+            "C00".into(),
+            DynamicCountryMeta {
+                kind: DynamicCountryKind::ColonialNation,
+                parent_tag: "FRA".into(),
+                colonial_region: "coast".into(),
+                color_rgb: [2, 3, 4],
+                name_key: "new_port".into(),
+                founded_on: d.date,
+            },
+        )]
+        .into(),
+    );
+    d.provinces.get_mut(&2).unwrap().owner = Some(Some("C00".into()));
+    let early = raw(&dict, &d);
+    assert_eq!(early[FLAGS], (1 << 6) | (1 << 3));
+    assert_eq!(&early[10..14], &((1u32 << 31) | (1 << 27)).to_le_bytes());
+    assert!(early.ends_with(&bytes[offset..]));
+    assert_eq!(
+        decode_delta(&dict, &encode_delta(&dict, &d).unwrap()).unwrap(),
+        d
+    );
+    d.target = SeatSyncTarget::Observer {
+        focus: Some("FRA".into()),
+    };
+    assert!(encode_delta(&dict, &d).is_err());
+}
+
+#[test]
+fn extension_decoder_accepts_canonical_groups_only() {
+    let dict = dictionary();
+    let mut prefix = raw(&dict, &delta());
+    prefix.pop(); // replace just the event count with extensions and the event count
+    prefix[FLAGS] = 1 << 6;
+    let decode = |suffix: &[u8]| {
+        let bytes = [prefix.as_slice(), suffix].concat();
+        decode_delta(&dict, &codec::compress(&bytes, codec::MAX_FRAME).unwrap())
+    };
+    let admin = [2, 4, 0, 0, 0, 1, 42];
+    let action = [3, 4, 0, 0, 0, 1, 43];
+    let pair = |a: &[u8], b: &[u8]| [&[2], a, b, &[0]].concat();
+    let valid = pair(&admin, &action);
+    let d = decode(&valid).unwrap();
+    assert_eq!(d.extensions().unwrap().administration_version, Some(42));
+    assert_eq!(d.extensions().unwrap().action_version, Some(43));
+    assert!(decode(&pair(&action, &admin)).is_err(), "descending groups");
+    assert!(decode(&pair(&admin, &admin)).is_err(), "duplicate group");
+    for end in 0..valid.len() {
+        assert!(decode(&valid[..end]).is_err(), "truncated at {end}");
+    }
+    let bad: &[(&str, &[u8])] = &[
+        ("empty section", &[0, 0]),
+        ("unknown group", &[1, 4, 4, 0, 0, 0, 1, 42, 0]),
+        ("zero mask", &[1, 2, 0, 0, 0, 0, 0]),
+        ("unassigned bit", &[1, 2, 8, 0, 0, 0, 1, 42, 0]),
+        ("oversized payload", &[1, 2, 4, 0, 0, 0, 127, 42, 0]),
+        ("empty payload", &[1, 2, 4, 0, 0, 0, 0, 0]),
+        ("payload suffix", &[1, 2, 4, 0, 0, 0, 2, 42, 0, 0]),
+        ("frame suffix", &[1, 2, 4, 0, 0, 0, 1, 42, 0, 0]),
+        ("overlong count", &[129, 0, 2, 4, 0, 0, 0, 1, 42, 0]),
+        ("overlong group", &[1, 130, 0, 4, 0, 0, 0, 1, 42, 0]),
+        ("overlong length", &[1, 2, 4, 0, 0, 0, 129, 0, 42, 0]),
+        ("overlong value", &[1, 2, 4, 0, 0, 0, 2, 170, 0, 0]),
+        ("empty rows", &[1, 2, 2, 0, 0, 0, 1, 0, 0]),
+        ("unordered keys", &[1, 2, 2, 0, 0, 0, 5, 2, 2, 0, 1, 0, 0]),
+        ("duplicate key", &[1, 2, 2, 0, 0, 0, 5, 2, 1, 0, 1, 0, 0]),
+        ("unknown operation", &[1, 2, 2, 0, 0, 0, 3, 1, 1, 2, 0]),
+        ("unknown province", &[1, 2, 2, 0, 0, 0, 3, 1, 99, 0, 0]),
+    ];
+    for (reason, suffix) in bad {
+        assert!(decode(suffix).is_err(), "{reason}");
+    }
+    let mut bytes = raw(&dict, &d);
+    bytes[FLAGS] |= 1 << 7;
+    assert!(decode_delta(&dict, &codec::compress(&bytes, codec::MAX_FRAME).unwrap()).is_err());
+
+    let mut trade = delta();
+    trade
+        .extensions_mut()
+        .node_policies
+        .insert("port".into(), Some("harbour".into()));
+    let mut bytes = raw(&dict, &trade);
+    let end = bytes.len() - 1;
+    let node = [bytes[end - 5], bytes[end - 4]];
+    bytes[end - 2..end].copy_from_slice(&node);
+    assert!(decode_delta(&dict, &codec::compress(&bytes, codec::MAX_FRAME).unwrap()).is_err());
+    trade
+        .extensions_mut()
+        .node_policies
+        .insert("port".into(), Some("dock".into()));
+    assert!(encode_delta(&dict, &trade).is_err());
+}
+
+#[test]
+fn slow_seat_sends_only_known_removals_and_discards_revoked_details() {
+    let dict = dictionary();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let link = V4Link::new(listener.accept().unwrap().0, true).unwrap();
+    let clock = ClockState {
+        paused: false,
+        speed: 1,
+    };
+    let receive = |tick| {
+        let Frame::StateDelta {
+            server_tick, data, ..
+        } = Frame::read(&client).unwrap()
+        else {
+            panic!("expected a state delta");
+        };
+        assert_eq!(server_tick, tick);
+        decode_delta(&dict, &data).unwrap()
+    };
+    let send =
+        |q: &mut ClientSyncQueue, tick, d| q.push(tick, clock, d, &dict, &link, None).unwrap();
+    let mut q = ClientSyncQueue::default();
+    let mut known = delta();
+    known.provinces.entry(1).or_default().trade_company_member = Some(true);
+    known
+        .extensions_mut()
+        .company_regions
+        .insert("coast".into(), Some(1));
+    known
+        .extensions_mut()
+        .core_levels
+        .insert(1, Some(VisibleCoreLevel::Full));
+    assert!(!send(&mut q, 1, known.clone()));
+    assert_eq!(receive(1), known);
+    let mut dim = delta();
+    dim.visibility.push((1, 1));
+    assert!(!send(&mut q, 2, dim));
+    assert_eq!(receive(2).provinces[&1].trade_company_member, Some(false));
+
+    // Both slots occupied. Only coast and core 1 have been sent before this batch.
+    let mut a = delta();
+    a.extensions_mut()
+        .company_regions
+        .extend([("coast".into(), Some(2)), ("isles".into(), Some(1))]);
+    a.extensions_mut().invalidated_provinces.extend([1, 2]);
+    a.extensions_mut()
+        .core_levels
+        .insert(2, Some(VisibleCoreLevel::Territorial));
+    a.provinces.entry(2).or_default().trade_company_member = Some(true);
+    let mut b = delta();
+    b.extensions_mut()
+        .company_regions
+        .extend([("coast".into(), Some(3)), ("isles".into(), Some(2))]);
+    b.extensions_mut().invalidated_provinces.extend([2, 3]);
+    b.extensions_mut()
+        .core_levels
+        .insert(2, Some(VisibleCoreLevel::Full));
+    b.visibility.push((2, 1));
+    let mut clear = delta();
+    clear
+        .extensions_mut()
+        .company_regions
+        .extend([("coast".into(), None), ("isles".into(), None)]);
+    clear.visibility.extend([(1, 0), (2, 0)]);
+
+    let mut standalone = CoalescedDelta {
+        server_tick: 3,
+        clock,
+        delta: a.clone(),
+    };
+    standalone.merge(b.clone());
+    assert_eq!(
+        standalone.delta.provinces[&2].trade_company_member,
+        Some(false)
+    );
+    assert_eq!(
+        standalone.delta.extensions().unwrap().invalidated_provinces,
+        [1, 2, 3].into()
+    );
+    assert_eq!(
+        standalone.delta.extensions().unwrap().company_regions["isles"],
+        Some(2)
+    );
+    standalone.merge(clear.clone());
+    assert!(
+        standalone
+            .delta
+            .extensions()
+            .unwrap()
+            .company_regions
+            .is_empty()
+    );
+
+    assert!(!send(&mut q, 3, a.clone()));
+    assert!(!send(&mut q, 4, b));
+    assert!(!send(&mut q, 5, clear));
+    assert!(q.ack(1, false, &dict, &link).unwrap());
+    let final_delta = receive(5);
+    let mut expected = delta();
+    expected.visibility.extend([(1, 0), (2, 0)]);
+    expected
+        .extensions_mut()
+        .company_regions
+        .insert("coast".into(), None);
+    expected.extensions_mut().core_levels.insert(1, None);
+    expected.extensions_mut().invalidated_provinces.insert(3);
+    assert_eq!(
+        final_delta, expected,
+        "hidden keys and superseded values must not reach TCP"
+    );
+
+    assert!(!send(&mut q, 6, a));
+    let mut other = delta();
+    other.target = SeatSyncTarget::Country("ENG".into());
+    assert!(send(&mut q, 7, other));
+    assert!(q.ack(2, false, &dict, &link).unwrap());
+    assert_eq!(
+        q.in_flight(),
+        1,
+        "late ACK must not release the old seat's pending rows"
+    );
+    q.begin(8, None);
+    assert!(q.ack(8, true, &dict, &link).unwrap());
+    assert!(!send(&mut q, 9, expected));
+    assert!(receive(9).extensions().unwrap().company_regions.is_empty());
+}
+
+#[test]
+fn protocol_19_preserves_nonzero_state_bills_and_company_only_changes() {
+    assert_eq!(augustus_core::lockstep::PROTOCOL_VERSION, 19);
+    let stack = ContentStack::single_base(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/mini_eu4"
+    ));
+    let (game, _) = OpeningWorld::load_requested(&stack, Some("1444.11.11"), None, None).unwrap();
+    let mut d = delta();
+    let mut budget = game.state().country_monthly_budget("FRA").unwrap();
+    budget.state_maintenance = Money::new(12345, 3);
+    d.budget = Some(budget);
+    d.provinces.entry(2).or_default().trade_company_member = Some(true);
+    d.extensions_mut()
+        .company_regions
+        .insert("isles".into(), Some(1));
+    d.extensions_mut().invalidated_provinces.insert(2);
+    d.extensions_mut().administration_version = Some(1);
+    d.extensions_mut()
+        .core_levels
+        .insert(2, Some(VisibleCoreLevel::Territorial));
+    let dict = dictionary();
+    assert_eq!(
+        decode_delta(&dict, &encode_delta(&dict, &d).unwrap()).unwrap(),
+        d
+    );
+}

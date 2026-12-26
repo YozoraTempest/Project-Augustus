@@ -343,7 +343,9 @@ impl World {
         }
     }
     fn colony_changed(&mut self, tag: &str, id: u32) {
-        self.reindex_owned_land();
+        self.reindex_land_changes(super::prosperity::administration::LandChangeReason::Colony(
+            id,
+        ));
         self.change_log.map_control_provinces.insert(id);
         self.change_log.map_ownership_changed = true;
         self.change_log.province(

@@ -84,11 +84,66 @@ impl MonarchPowerPool {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoreGrade {
+    Territorial,
+    Full,
+    LegacyUnclassified,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoreOrder {
+    LegacyPaid,
+    First,
+    Upgrade,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoreTransition {
+    pub order: CoreOrder,
+    pub to: CoreGrade,
+}
+
+impl CoreTransition {
+    pub(crate) fn legacy(to: CoreGrade) -> Self {
+        Self {
+            order: CoreOrder::LegacyPaid,
+            to,
+        }
+    }
+
+    pub fn from_grade(self) -> Option<CoreGrade> {
+        (self.order == CoreOrder::Upgrade).then_some(CoreGrade::Territorial)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoreQuote {
+    pub country: String,
+    pub date: GameDate,
+    pub targets: Vec<CoreTarget>,
+    pub total_adm: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoreTarget {
+    pub province: u32,
+    pub transition: CoreTransition,
+    pub paid_adm: u32,
+    pub completes_on: GameDate,
+    pub revision: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Coring {
     pub country: String,
     pub task: TimedTask,
     pub paid_adm: u32,
+    // v18 仅保存日期与实付，恢复州籍后再确定历史工程目标。
+    #[serde(skip)]
+    pub transition: Option<CoreTransition>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -135,6 +190,20 @@ impl Default for PoliticsRules {
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum PoliticsError {
+    #[error("missing area geography")]
+    UnknownArea,
+    #[error("area is unowned or already has the requested status")]
+    InvalidAreaChange,
+    #[error("cannot demote the capital state")]
+    CapitalState,
+    #[error("cancel the pending core order before changing area status")]
+    PendingCore,
+    #[error("requires a territorial core in a state")]
+    InvalidUpgrade,
+    #[error("core targets must be nonempty and unique with a representable cost")]
+    InvalidCoreTargets,
+    #[error("administration quote has changed")]
+    StaleAdministrationQuote,
     #[error("unknown country")]
     UnknownCountry,
     #[error("invalid land province")]
@@ -173,6 +242,13 @@ impl PoliticsError {
             Self::NotOwnedAndControlled => "politics.not_owned_and_controlled",
             Self::AlreadyMaxStability => "politics.already_max_stability",
             Self::InsufficientMonarchPower { .. } => "politics.insufficient_monarch_power",
+            Self::UnknownArea => "politics.unknown_area",
+            Self::InvalidAreaChange => "politics.invalid_area_change",
+            Self::CapitalState => "politics.capital_state",
+            Self::PendingCore => "politics.pending_core",
+            Self::InvalidUpgrade => "politics.invalid_upgrade",
+            Self::InvalidCoreTargets => "politics.invalid_core_targets",
+            Self::StaleAdministrationQuote => "politics.stale_administration_quote",
             Self::AlreadyCore => "politics.already_core",
             Self::AlreadyCoring => "politics.already_coring",
             Self::NotCoring => "politics.not_coring",

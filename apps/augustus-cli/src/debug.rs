@@ -137,6 +137,7 @@ impl RunningGame {
 
     pub fn save(&self, path: &Path) -> Result {
         let envelope = SaveEnvelope {
+            rules_selection: self.world.rules_selection().clone(),
             schema_version: SAVE_SCHEMA_VERSION,
             module_id: "eu4".into(),
             opening_date: self.opening_date,

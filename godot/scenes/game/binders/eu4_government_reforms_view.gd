@@ -38,6 +38,7 @@ var _epoch := -1
 var _data: Dictionary = {}
 var _refresh_id := 0
 var _reform_bar: TextureProgressBar
+var _administration := preload("res://scenes/game/binders/administration_actions.gd").new()
 var _expand_button: BaseButton
 var _tier_rows: Array[Dictionary] = []
 var _layout_key: Array = []
@@ -64,6 +65,7 @@ func setup(directory: String) -> void:
 		_mount_fallback()
 	_view = _runtime.view
 	_window = _runtime.focus if _original else _view.get_control("government_reforms_fallback")
+	_expand_button = _view.get_control(EXPAND) as BaseButton
 	if _view.has_control(BACK):
 		_view.bind_button(BACK, close_requested.emit)
 		_view.set_tooltip(BACK, _loc("BACK", _t("AUG_GOV_FALLBACK_BACK")))
@@ -129,6 +131,7 @@ func _mount_fallback() -> void:
 			UiSpec.text("fallback_rank"),
 			UiSpec.text("fallback_progress"),
 			UiSpec.text("fallback_next"),
+			UiSpec.button(EXPAND, {"text": tr("AUG_ADMIN_EXPAND_ADMINISTRATION")}),
 			UiSpec.text("fallback_candidates_label", {"text": _t("AUG_GOV_FALLBACK_CANDIDATES")}),
 			UiSpec.list("fallback_candidates", {
 				"min_size": Vector2(560, 260), "item_template": candidate,
@@ -164,6 +167,7 @@ func open() -> void:
 
 
 func close() -> void:
+	_administration.dismiss()
 	if _window == null or not UiRuntime.is_window_shown(_window):
 		return
 	if _dialog != null and is_instance_valid(_dialog) and _dialog.visible:
@@ -224,6 +228,7 @@ func _refresh(change: Dictionary) -> void:
 
 
 func _present(data: Dictionary) -> void:
+	_administration.bind(self, _expand_button, GameSession.session.get_administration(0, ""), ["expand_administration"], _refresh.bind({}))
 	if _original:
 		_present_original(data)
 	else:
@@ -260,14 +265,6 @@ func _present_original(data: Dictionary) -> void:
 	for slot: String in ["reform_progress", "reform_progress_overlay", "reform_progress_label"]:
 		_set_tip(slot, progress_tip)
 	_update_progress_bar(data)
-	if _expand_button != null:
-		_expand_button.disabled = true
-		_expand_button.mouse_default_cursor_shape = Control.CURSOR_ARROW
-		var expand_tip := str(data.get("expand_admin_tooltip", ""))
-		if expand_tip.is_empty():
-			expand_tip = _t("AUG_GOV_EXPAND_ADMIN_DISABLED")
-		GameSession.ui_tooltip_manager.set_text_tooltip(_expand_button, expand_tip)
-		_expand_button.accessibility_name = expand_tip
 	var tiers: Array = []
 	for tier: Variant in _list(data.get("tiers")):
 		if tier is Dictionary:

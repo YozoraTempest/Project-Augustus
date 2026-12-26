@@ -819,6 +819,31 @@ fn hre_and_papacy_script_triggers_evaluate_and_mutate_empire_state() {
 }
 
 #[test]
+fn administration_building_reads_bonus_goods_from_a_bare_list() {
+    let world = opening(
+        &[(
+            "common/buildings/council.txt",
+            r#"
+            council_hall = {
+                cost = 120 time = 4
+                bonus_manufactory = { paper glass gems }
+                modifier = { statewide_governing_cost = -0.12 }
+                bonus_modifier = { statewide_governing_cost = -0.08 }
+            }
+        "#,
+        )],
+        "1444.11.11",
+    )
+    .into_world();
+    let rule = &world.administration_rules().buildings["council_hall"];
+    assert_eq!(
+        rule.bonus_goods,
+        ["paper".into(), "glass".into(), "gems".into()].into()
+    );
+    assert_eq!((rule.area_permille, rule.bonus_area_permille), (-120, -80));
+}
+
+#[test]
 fn province_cost_modifiers_discount_only_the_target_province() {
     use augustus_core::{Command, DevelopmentKind, Money};
     let opening = opening(
@@ -1552,16 +1577,23 @@ fn government_declarations_preserve_arrays_groups_and_dlc_overrides() {
 
     assert_eq!(
         rules.rank_modifiers(2),
-        [(ModifierKey::Diplomats, ModifierValue::Flat(Money::from(2))),]
+        [
+            (ModifierKey::Diplomats, ModifierValue::Flat(Money::from(2))),
+            (
+                ModifierKey::GoverningCapacity,
+                ModifierValue::Flat(Money::from(123))
+            ),
+        ]
     );
-    assert_eq!(
-        rules.rank(3).unwrap().unsupported_modifiers,
-        ["governing_capacity"]
-    );
+    assert!(rules.rank(3).unwrap().unsupported_modifiers.is_empty());
     assert_eq!(
         rules.rank_modifiers(3),
         [
             (ModifierKey::Diplomats, ModifierValue::Flat(Money::from(2))),
+            (
+                ModifierKey::GoverningCapacity,
+                ModifierValue::Flat(Money::from(456))
+            ),
             (
                 ModifierKey::MaxAbsolutism,
                 ModifierValue::Flat(Money::from(5))
@@ -12708,9 +12740,9 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         assert!(!def.effect_declared && !def.removed_effect_declared);
     }
     assert_eq!(report.counts.modifier_entries, 387);
-    assert_eq!(report.counts.mapped_modifiers, 219);
-    assert_eq!(report.counts.unmapped_modifiers, 168);
-    assert_eq!(report.counts.distinct_unmapped_modifier_keys, 112);
+    assert_eq!(report.counts.mapped_modifiers, 232);
+    assert_eq!(report.counts.unmapped_modifiers, 155);
+    assert_eq!(report.counts.distinct_unmapped_modifier_keys, 106);
     assert_eq!(report.counts.has_idea_group_references, 406);
     assert_eq!(report.counts.full_idea_group_references, 406);
     assert_eq!(report.counts.unresolved_gate_references, 812);
@@ -12730,8 +12762,8 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         .filter(|modifier| modifier.state == PolicyModifierState::UnmappedKey)
         .map(|modifier| modifier.key.as_str())
         .collect();
-    assert_eq!(unmapped_occurrences, 168);
-    assert_eq!(unmapped_keys.len(), 112);
+    assert_eq!(unmapped_occurrences, 155);
+    assert_eq!(unmapped_keys.len(), 106);
     let first_batch_modifiers: BTreeSet<ModifierKey> = rules
         .definitions
         .values()
@@ -12973,8 +13005,8 @@ fn real_eu4_policy_declarations_and_idea_classification() {
     assert_eq!(report.class_counts.dip.p, 2);
     assert_eq!(report.class_counts.dip.total(), 71);
     assert_eq!(report.class_counts.mil.g, 28);
-    assert_eq!(report.class_counts.mil.u, 27);
-    assert_eq!(report.class_counts.mil.c, 7);
+    assert_eq!(report.class_counts.mil.u, 26);
+    assert_eq!(report.class_counts.mil.c, 8);
     assert_eq!(report.class_counts.mil.p, 3);
     assert_eq!(report.class_counts.mil.total(), 65);
     let first_batch: BTreeSet<&str> = rules
@@ -13076,7 +13108,7 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         );
     }
     assert_eq!(consumed_occurrences, 41);
-    assert_eq!(report.counts.missing_consumer_modifiers, 178);
+    assert_eq!(report.counts.missing_consumer_modifiers, 191);
     let press = rules.definition("the_licensing_of_the_press_act").unwrap();
     assert_eq!(press.class, PolicyClass::MissingIdeaGroup);
     assert_eq!(press.support.status, PolicySupportStatus::Blocked);
@@ -13589,6 +13621,7 @@ fn policy_script_restore_policies(
     };
     let simulation = Simulation::new(date);
     let envelope = SaveEnvelope {
+        rules_selection: Default::default(),
         schema_version: SAVE_SCHEMA_VERSION,
         module_id: "test".into(),
         content_root: "test".into(),

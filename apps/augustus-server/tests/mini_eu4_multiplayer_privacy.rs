@@ -3362,6 +3362,7 @@ fn government_sync_world_with(
     let date = opening.start_date();
     let simulation = Simulation::new(date);
     let bytes = SaveCodec::encode_json(&SaveEnvelope {
+        rules_selection: Default::default(),
         schema_version: SAVE_SCHEMA_VERSION,
         module_id: "test".into(),
         content_root: "test".into(),
@@ -8116,6 +8117,7 @@ fn contest(opening: &OpeningWorld) -> World {
 
 fn contest_save(opening: &OpeningWorld, world: &World, sim: &Simulation) -> Value {
     let envelope = augustus_core::SaveEnvelope {
+        rules_selection: Default::default(),
         schema_version: augustus_core::SAVE_SCHEMA_VERSION,
         module_id: "eu4".into(),
         content_root: "mini".into(),
@@ -8186,6 +8188,13 @@ fn mandate_war_save_rejects_future_and_legacy_claims_but_allows_expired_white_pe
 
     let mut old = current.clone();
     old["schema_version"] = json!(CELESTIAL_SCHEMA_VERSION);
+    mod v18 {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/support/v18.rs"
+        ));
+    }
+    v18::remove_release_fields(&mut old);
     for key in ["land_conditions", "corruption", "advisors"] {
         old["game"].as_object_mut().unwrap().remove(key).unwrap();
     }

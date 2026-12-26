@@ -14,6 +14,7 @@ mod decrees;
 mod diplomacy;
 mod disasters;
 mod economy;
+mod espionage;
 mod estates;
 mod faith;
 mod government;
@@ -22,6 +23,9 @@ mod hre;
 mod ideas;
 mod papacy;
 mod trade;
+mod trade_companies;
+pub use trade::ProvincePowerInputs;
+mod tradition;
 pub use ideas::{
     Idea, IdeaEffect, IdeaError, IdeaGroup, IdeaGroupProgress, IdeaQuote, IdeaRules,
     NationalIdeaRules,
@@ -88,14 +92,14 @@ pub use faith::{
     FaithMonthlySource, FaithResourceState, FervorFocusQuote, FervorFocusStop,
 };
 pub use government::{
-    GovernmentDiagnostic, GovernmentError, GovernmentHistory, GovernmentHistoryOp,
-    GovernmentInvariantViolation, GovernmentModifierLine, GovernmentNextTierQuote,
-    GovernmentProgressBreakdown, GovernmentProgressError, GovernmentProgressPolicy,
-    GovernmentProgressRules, GovernmentProgressSource, GovernmentPublic, GovernmentReformAction,
-    GovernmentReformBlock, GovernmentReformQuote, GovernmentReplay, GovernmentReplayIssue,
-    GovernmentReplayIssueKind, GovernmentSourceSummary, REFORM_PROGRESS_MILLI_PER_POINT,
-    REFORM_PROGRESS_REMAINDER_DENOMINATOR, default_base_rank, default_government_history,
-    effective_rank_for, replay_government_history,
+    ExpandAdministrationQuote, GovernmentDiagnostic, GovernmentError, GovernmentHistory,
+    GovernmentHistoryOp, GovernmentInvariantViolation, GovernmentModifierLine,
+    GovernmentNextTierQuote, GovernmentProgressBreakdown, GovernmentProgressError,
+    GovernmentProgressPolicy, GovernmentProgressRules, GovernmentProgressSource, GovernmentPublic,
+    GovernmentReformAction, GovernmentReformBlock, GovernmentReformQuote, GovernmentReplay,
+    GovernmentReplayIssue, GovernmentReplayIssueKind, GovernmentSourceSummary,
+    REFORM_PROGRESS_MILLI_PER_POINT, REFORM_PROGRESS_REMAINDER_DENOMINATOR, default_base_rank,
+    default_government_history, effective_rank_for, replay_government_history,
 };
 pub(crate) use mechanics::PlannedPowerWrite;
 pub use mechanics::{
@@ -113,6 +117,10 @@ pub use policies::{
     PolicyExpectation, PolicyFreeBaseSource, PolicyKindBudget, PolicyKindCapacity,
     PolicyModifierEvidence, PolicyPlannedStop, PolicyQuote, PolicySettlement,
 };
+pub use prosperity::administration::capacity::{
+    AdministrationAssessment, AdministrationRules, GoverningBuildingRule, ProvinceGoverningCost,
+};
+pub use siege::{NodeSiegeModifiers, SiegeContext};
 pub use supply::SupplyForecast;
 pub use technology::{
     TECHNOLOGY_BRANCHES, TechnologyError, TechnologyLevel, TechnologyQuote, TechnologyRules,
@@ -203,6 +211,7 @@ struct ModifierKeys {
 
 #[derive(Debug, Clone)]
 pub struct World {
+    pub(crate) rules_selection: crate::RulesSelection,
     pub(crate) rebels: Shared<crate::RebelState>,
     rebel_rules: Shared<crate::RebelRules>,
     pub(crate) script_catalog: std::sync::Arc<crate::script::ScriptCatalog>,
@@ -219,13 +228,21 @@ pub struct World {
     non_core_development: Shared<BTreeMap<String, u64>>,
     buildings: Shared<BuildingCatalog>,
     military_rules: Shared<MilitaryRules>,
+    traditions: Shared<BTreeMap<String, crate::tradition::TraditionState>>,
     politics_rules: PoliticsRules,
     religion_rules: Shared<crate::ReligionRules>,
     culture_groups: Shared<BTreeMap<String, String>>,
     culture_conversions: Shared<BTreeSet<u32>>,
     conversions: Shared<BTreeSet<u32>>,
     economy_rules: Shared<EconomyRules>,
+    administration_rules: Shared<AdministrationRules>,
+    administration_expansions: Shared<BTreeMap<String, u32>>,
+    state_maintenance:
+        Option<std::sync::Arc<prosperity::administration::maintenance::MaintenanceMap>>,
+    company_directory: Shared<trade_companies::Directory>,
+    companies: Shared<trade_companies::Companies>,
     trade_graph: Shared<crate::TradeGraph>,
+    node_siege: Shared<siege::NodeSiegeIndex>,
     pub(crate) mission_catalog: std::sync::Arc<crate::MissionCatalog>,
     pub(crate) colonies: crate::ColonyState,
     diplomacy_rules: Shared<crate::DiplomacyRules>,
@@ -265,6 +282,8 @@ pub struct World {
     naval_rules: Shared<crate::NavalRules>,
     war_state: WarState,
     pub(crate) diplomacy: Shared<crate::DiplomacyState>,
+    espionage: Shared<crate::espionage::EspionageState>,
+    improve_relation_bonuses: Shared<BTreeMap<(String, String), i32>>,
     diplomat_travel: Option<Shared<diplomacy::DiplomatTravel>>,
     // Debug-only runtime toggle. It is intentionally outside SavedGame so saves stay compatible.
     yesman: bool,
@@ -283,6 +302,7 @@ pub struct World {
     visibility: visibility::FogOfWar,
     // Texture refreshes and change-log readers consume the same change independently.
     control_changed: bool,
+    pub(crate) shadow_administration: sync::SeatAdministration,
     pub(crate) shadow_target: Option<crate::sync::SeatSyncTarget>,
 }
 
@@ -517,13 +537,21 @@ impl World {
             }
             .into(),
             military_rules: military_rules.into(),
+            rules_selection: Default::default(),
+            traditions: Default::default(),
             politics_rules: PoliticsRules::default(),
             religion_rules: Shared::default(),
             conversions: conversions.into(),
             culture_groups: Shared::default(),
             culture_conversions: culture_conversions.into(),
             economy_rules: Default::default(),
+            administration_rules: Default::default(),
+            administration_expansions: Default::default(),
+            state_maintenance: None,
+            company_directory: Default::default(),
+            companies: Default::default(),
             trade_graph: Default::default(),
+            node_siege: Default::default(),
             colonies: Default::default(),
             diplomacy_rules: Default::default(),
             colony_rules: Default::default(),
@@ -563,6 +591,8 @@ impl World {
             naval_rules: Default::default(),
             war_state: WarState::default(),
             diplomacy: Shared::default(),
+            espionage: Shared::default(),
+            improve_relation_bonuses: Shared::default(),
             diplomat_travel: None,
             yesman: false,
             ai_trace_enabled: false,
@@ -576,6 +606,7 @@ impl World {
             history_requires_seat: BTreeSet::new(),
             visibility: visibility::FogOfWar::default(),
             control_changed: false,
+            shadow_administration: Default::default(),
             shadow_target: None,
         };
         world.reindex_owned_land();
@@ -799,8 +830,16 @@ impl World {
     }
 
     pub fn with_economy_rules(mut self, rules: EconomyRules) -> Self {
+        let sailors = self.sailors_before_rule_change(&rules);
         self.economy_rules = rules.into();
         self.modifier_keys.sources.take();
+        for (tag, available) in sailors {
+            if available > self.sailors(&tag).1 {
+                self.reconcile_sailors(&tag);
+            } else {
+                self.preserve_sailors(&tag, available);
+            }
+        }
         self
     }
 
@@ -926,7 +965,7 @@ impl World {
             key,
             ModifierKey::LocalAutonomyEffect | ModifierKey::LocalManpowerModifier
         ) {
-            self.collect_autonomy_modifiers(id, province, &mut modifiers);
+            self.collect_autonomy_modifiers(id, province, key, &mut modifiers);
         }
         Some(modifiers.finish())
     }
@@ -953,9 +992,22 @@ impl World {
         id: u32,
         province: &Province,
         key: ModifierKey,
-        mut modifiers: ModifierAccumulator,
+        modifiers: ModifierAccumulator,
         intolerance: impl FnOnce() -> i64,
     ) -> ModifierAccumulator {
+        self.add_local_modifiers(id, province, key, modifiers, intolerance, None)
+    }
+
+    fn add_local_modifiers(
+        &self,
+        id: u32,
+        province: &Province,
+        key: ModifierKey,
+        mut modifiers: ModifierAccumulator,
+        intolerance: impl FnOnce() -> i64,
+        regions: Option<&trade_companies::RegionCache>,
+    ) -> ModifierAccumulator {
+        self.collect_company_modifiers(id, key, &mut modifiers, regions);
         if province.hre && !self.hre.dissolved {
             for r in self.enacted() {
                 for &(k, value) in &r.province_modifiers {
@@ -1023,6 +1075,11 @@ impl World {
                 self.collect_building_modifiers(&self.provinces[&id], key, modifiers);
             }
         }
+        if key == ModifierKey::Merchants {
+            self.collect_company_merchants(tag, modifiers);
+        }
+        self.collect_tradition_modifiers(tag, key, modifiers);
+        self.collect_capacity_penalty(tag, key, modifiers);
         self.collect_imperial_modifiers(tag, key, modifiers);
         self.collect_papal_modifiers(tag, key, modifiers);
         self.collect_estate_modifiers(tag, key, modifiers);

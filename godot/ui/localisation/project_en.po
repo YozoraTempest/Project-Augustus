@@ -497,3 +497,54 @@ msgstr "No"
 
 msgid "START_DEBATE"
 msgstr "Start debate"
+
+msgid "AUG_ADMIN_EXPAND_ADMINISTRATION"
+msgstr "Expand administration"
+
+msgid "AUG_ADMIN_SET_AREA_STATUS"
+msgstr "Change state status"
+
+msgid "AUG_ADMIN_CORE_ALL"
+msgstr "Core all eligible provinces"
+
+msgid "AUG_ADMIN_UPGRADE_CORE"
+msgstr "Upgrade to a full core"
+
+msgid "AUG_ADMIN_ADD_TRADE_COMPANY_PROVINCE"
+msgstr "Add province to trade company"
+
+msgid "AUG_ADMIN_REMOVE_TRADE_COMPANY_PROVINCE"
+msgstr "Remove province from trade company"
+
+msgid "AUG_ADMIN_EXPENSE"
+msgstr "Spend {cost} reform progress for {gain} governing capacity."
+
+msgid "AUG_ADMIN_BALANCE"
+msgstr "Monthly balance change {income} ¤ · Merchants {before} → {after}"
+
+msgid "AUG_ADMIN_REENTRY_ON"
+msgstr "May rejoin on"
+
+msgid "AUG_ADMIN_PENALTY_UNTIL"
+msgstr "Penalty ends"
+
+msgid "AUG_ADMIN_RECALL"
+msgstr "Recall merchant from"
+
+msgid "AUG_ADMIN_FULL"
+msgstr "Full core"
+
+msgid "AUG_ADMIN_TERRITORIAL"
+msgstr "Territorial core"
+
+msgid "AUG_ADMIN_LEGACY_UNCLASSIFIED"
+msgstr "Historical core"
+
+msgid "AUG_ADMIN_CAPACITY"
+msgstr "Governing capacity"
+
+msgid "AUG_ADMIN_BILL"
+msgstr "Monthly state maintenance"
+
+msgid "AUG_ADMIN_STATES"
+msgstr "States and territories"
