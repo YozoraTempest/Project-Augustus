@@ -135,6 +135,18 @@ impl ClientSyncQueue {
     pub fn queued_ticks(&self) -> u32 {
         self.queued_ticks
     }
+    pub(super) fn restrict_events(
+        &mut self,
+        snapshot: &augustus_core::sync::SeatSnapshot,
+        world: &augustus_core::World,
+    ) {
+        let mut recent = std::mem::take(&mut self.recent).into();
+        snapshot.retain_visible_events(world, &mut recent);
+        self.recent = recent.into();
+        if let Some(pending) = &mut self.pending {
+            snapshot.retain_visible_events(world, &mut pending.delta.events);
+        }
+    }
     pub fn remember(&mut self, events: &mut [SyncEvent]) {
         for e in events {
             self.last_event_seq += 1;

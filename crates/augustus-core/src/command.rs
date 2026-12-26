@@ -636,6 +636,33 @@ pub struct FervorExpectation {
 }
 
 impl Command {
+    /// The authority still re-quotes the entire order after this seat check.
+    pub fn administration_targets_visible(&self, mut visible: impl FnMut(u32) -> bool) -> bool {
+        match self {
+            Self::CoreAll { expected, .. } | Self::UpgradeCore { expected, .. } => {
+                expected.targets.iter().all(|p| visible(p.province))
+            }
+            Self::SetAreaStatus { expected, .. } => {
+                expected.provinces.iter().all(|p| visible(p.id))
+            }
+            Self::AddTradeCompanyProvince { expected, .. }
+            | Self::RemoveTradeCompanyProvince { expected, .. }
+            | Self::AddTradeCompanyArea { expected, .. }
+            | Self::RemoveTradeCompanyArea { expected, .. } => {
+                expected
+                    .provinces
+                    .iter()
+                    .chain(expected.excluded.keys())
+                    .all(|&id| visible(id))
+                    && match expected.target {
+                        crate::CompanyTarget::Province(id) => visible(id),
+                        crate::CompanyTarget::Area(_) => true,
+                    }
+            }
+            _ => true,
+        }
+    }
+
     /// 返回实际发令国；命令目标和受益方不授予控制权。
     pub fn actor_country(&self) -> &str {
         match self {

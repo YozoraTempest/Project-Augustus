@@ -13,12 +13,7 @@ use crate::{
 };
 use std::{collections::BTreeSet, fs, path::Path, sync::Arc};
 
-#[derive(Clone, Debug)]
-pub struct RulesSelection {
-    pub dlcs: Vec<String>,
-    pub mods: Vec<String>,
-    pub scripts: bool,
-}
+pub use augustus_core::RulesSelection;
 
 pub struct AssembledRules {
     pub stack: ContentStack,
@@ -34,7 +29,7 @@ impl AssembledRules {
         bookmark: Option<&str>,
         cache: Option<&Path>,
     ) -> Result<OpeningWorld, Error> {
-        let (opening, _) = OpeningWorld::load_requested_with_scripts(
+        let (mut opening, _) = OpeningWorld::load_requested_with_scripts(
             &self.stack,
             date,
             bookmark,
@@ -50,6 +45,9 @@ impl AssembledRules {
                 ));
             }
         }
+        opening
+            .state_mut()
+            .set_rules_selection(self.selection.clone());
         Ok(opening)
     }
 }

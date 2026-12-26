@@ -238,6 +238,9 @@ func _updated(batch: Dictionary) -> void:
 func _offer_rules_retry(event: Dictionary) -> void:
 	var rules: Dictionary = event.rules
 	var local: Dictionary = GameSession.session.lobby_rules(false)
+	if not str(local.get("error", "")).is_empty():
+		_status.set("text", local.error)
+		return
 	var missing := PackedStringArray()
 	var installed := {}
 	for pack: Dictionary in local.get("packs", []):

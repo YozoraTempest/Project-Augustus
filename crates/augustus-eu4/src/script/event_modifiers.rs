@@ -47,6 +47,8 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "local_unrest" => LocalUnrest,
         "global_unrest" => GlobalUnrest,
         "interest" | "interest_rate" => InterestRate,
+        "state_maintenance_modifier" => StateMaintenanceModifier,
+        "local_state_maintenance_modifier" => LocalStateMaintenanceModifier,
         "fort_maintenance_modifier" => FortMaintenanceModifier,
         "local_autonomy" | "monthly_autonomy_change" => MonthlyAutonomyChange,
         "local_autonomy_effect" => LocalAutonomyEffect,

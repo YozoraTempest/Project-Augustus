@@ -255,6 +255,7 @@ fn private_row_requires_an_object_and_unique_seats_and_votes() {
 fn private_phases_roundtrip_and_reject_invalid_votes_and_dates() {
     let world = realm();
     let save = SaveEnvelope {
+        rules_selection: Default::default(),
         schema_version: SAVE_SCHEMA_VERSION,
         module_id: "game".into(),
         content_root: "game".into(),
@@ -472,6 +473,7 @@ fn manual_seat_locks_cost_preserves_sailors_and_projects_only_to_owner() {
     w.execute(grant(&w, 6), day()).unwrap();
     assert_eq!(w.sailors("AAA"), (110, 125));
     let save = SaveEnvelope {
+        rules_selection: Default::default(),
         schema_version: SAVE_SCHEMA_VERSION,
         module_id: "game".into(),
         content_root: "game".into(),
@@ -790,6 +792,7 @@ fn passed(w: &World) -> i64 {
 
 fn reload(w: &World, sim: &Simulation, opening: &World) -> RestoredGame {
     let save = SaveEnvelope {
+        rules_selection: Default::default(),
         schema_version: SAVE_SCHEMA_VERSION,
         module_id: "game".into(),
         content_root: "game".into(),

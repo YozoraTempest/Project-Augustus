@@ -226,7 +226,7 @@ impl Assets {
             // SaveCodec::decode_json migrates old versions, which multiplayer disallows.
             let bytes = fs::read(path)?;
             // Deserialize integer-keyed province maps directly, without serde flatten.
-            let e: SaveEnvelope = serde_json::from_slice(&bytes)?;
+            let e = augustus_core::SaveCodec::decode_current_json(&bytes)?;
             let selection: RoomSelection = serde_json::from_slice(&bytes)?;
             if e.schema_version != SAVE_SCHEMA_VERSION
                 || e.debug_tainted
@@ -294,6 +294,7 @@ impl Assets {
                 manual_opening_date: scenario.bookmark.is_none(),
             },
             envelope: SaveEnvelope {
+                rules_selection: room.world().rules_selection().clone(),
                 schema_version: SAVE_SCHEMA_VERSION,
                 module_id: "eu4".into(),
                 content_root: self.args.game_dir.to_string_lossy().into_owned(),

@@ -322,3 +322,114 @@ fn admission_rejects_wrong_version_password_and_layer_order() {
     let client = join(&mut room, opening.state());
     assert!(room.lobby.state.members[&client.peer.unwrap()].loaded);
 }
+
+#[test]
+#[ignore = "requires EU4_GAME_DIR with installed expansion archives"]
+fn real_release_administration_rules_room_and_clean_save() {
+    use augustus_core::{SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope, SavedGame, Simulation};
+    let root = std::path::PathBuf::from(std::env::var_os("EU4_GAME_DIR").unwrap());
+    let installed = augustus_eu4::assets::dlc::rule_packs(&root).unwrap();
+    let dlcs: Vec<_> = installed
+        .iter()
+        .filter(|p| {
+            p.installed
+                && ["dlc039_", "dlc066_", "dlc084_", "dlc090_"]
+                    .iter()
+                    .any(|prefix| p.id.contains(prefix))
+        })
+        .map(|p| p.id.clone())
+        .collect();
+    assert_eq!(dlcs.len(), 4, "{dlcs:?}");
+    for explicit in [false, true] {
+        let assembled = assemble_rules(
+            &root,
+            &discover_mods(&root, None),
+            RulesSelection {
+                dlcs: if explicit { dlcs.clone() } else { vec![] },
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let opening = assembled.opening(Some("1444.11.11"), None, None).unwrap();
+        let w = opening.state();
+        let date = opening.start_date();
+        let mut scenario = Scenario {
+            source: Source::History,
+            date,
+            bookmark: None,
+            ai: false,
+            content_hint: String::new(),
+            scenario_rev: 1,
+            content: content_fingerprint(w).unwrap(),
+            countries: ["MNG", "TUR", "ENG", "FRA"].map(str::to_owned).into(),
+        };
+        scenario
+            .set_rules(&RoomRules {
+                dlcs: assembled.selection.dlcs.clone(),
+                ..Default::default()
+            })
+            .unwrap();
+        let room = |s, save| {
+            AuthorityRoom::new(
+                Lobby::new(s, Default::default(), "Host".into(), "Release".into()).unwrap(),
+                w,
+                save,
+                RoomOptions::default(),
+            )
+            .unwrap()
+        };
+        let mut host = room(scenario.clone(), None);
+        let seat = if explicit { "MNG" } else { "TUR" };
+        for action in [Action::SelectCountry(seat.into()), Action::Ready(true)] {
+            host.local(Message::LobbyAction {
+                rev: host.lobby.state.rev,
+                action,
+            })
+            .unwrap();
+        }
+        host.start().unwrap();
+        assert!(matches!(
+            host.query_local(&QueryRequest::Administration {
+                province: None,
+                area: None
+            }),
+            Some(QueryResponse::Administration(_))
+        ));
+        for tag in ["MNG", "TUR", "ENG", "FRA"] {
+            let assessment = w.administration_assessment(tag).unwrap();
+            assert!(assessment.used > augustus_core::Money::ZERO, "{tag}");
+            eprintln!(
+                "explicit={explicit} {tag} used={} limit={}",
+                assessment.used, assessment.limit
+            );
+        }
+        if explicit {
+            assert_eq!(w.celestial_emperor(), Some("MNG"));
+            assert_eq!(
+                w.government_flag_at("ENG", "has_parliament", date),
+                Some(true)
+            );
+            assert_eq!(w.ordinary_parliament_status("ENG", date, None), Ok(()));
+        }
+        let envelope = SaveEnvelope {
+            schema_version: SAVE_SCHEMA_VERSION,
+            module_id: "eu4".into(),
+            content_root: String::new(),
+            opening_date: date,
+            debug_tainted: false,
+            rules_selection: w.rules_selection().clone(),
+            game: SavedGame::capture(w, &Simulation::new(date), seat),
+        };
+        let bytes = SaveCodec::encode_json(&envelope).unwrap();
+        let decoded = SaveCodec::decode_current_json(&bytes).unwrap();
+        scenario.source = Source::CleanSave;
+        let resumed = room(scenario, Some(decoded));
+        assert_eq!(resumed.world().rules_selection(), w.rules_selection());
+        assert_eq!(resumed.world().celestial_emperor(), w.celestial_emperor());
+        assert_eq!(
+            resumed.world().capture_trade_companies(),
+            w.capture_trade_companies()
+        );
+        assert_eq!(resumed.world().capture_traditions(), w.capture_traditions());
+    }
+}

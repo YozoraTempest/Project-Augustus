@@ -229,6 +229,7 @@ fn play() -> Vec<u8> {
         }
     }
     SaveCodec::encode_json(&SaveEnvelope {
+        rules_selection: Default::default(),
         debug_tainted: false,
         schema_version: SAVE_SCHEMA_VERSION,
         module_id: "eu4".into(),
@@ -1806,6 +1807,7 @@ fn parliament_seat_quotes_lock_the_offer_and_follow_territorial_changes() {
         .unwrap();
     assert!(overview(&world).national_bribes_required);
     let save = SaveEnvelope {
+        rules_selection: Default::default(),
         schema_version: SAVE_SCHEMA_VERSION,
         module_id: "eu4".into(),
         content_root: "mini".into(),
@@ -10183,4 +10185,64 @@ fn real_mcp_process_runs_policy_query_and_monthly_settlement_chain() {
         reloaded_country["data"]["monarch_power"],
         stopped_country["data"]["monarch_power"]
     );
+}
+
+#[test]
+fn administration_mcp_quotes_are_seat_scoped_and_single_use() {
+    let directory = tempdir().unwrap();
+    let root = directory.path();
+    fs::create_dir_all(root.join("mod/map")).unwrap();
+    fs::write(
+        root.join("mod/map/area.txt"),
+        "capital_area = { 2 } coast_area = { 1 3 } foreign_area = { 4 5 6 }",
+    )
+    .unwrap();
+    let manifest = root.join("overlays.json");
+    fs::write(
+        &manifest,
+        json!([{"id":"mod:administration","kind":"mod","root":"mod","replace_paths":[]}])
+            .to_string(),
+    )
+    .unwrap();
+    let mut client = McpClient::spawn();
+    initialize_mcp_client(&mut client, "administration");
+    assert_eq!(
+        client.request("tools/list", json!({}))["tools"]
+            .as_array()
+            .unwrap()
+            .len(),
+        13
+    );
+    let start = client.call(
+        "session_start",
+        json!({"mode":"headless","game_dir":ROOT,"country":"FRA","overlays":manifest}),
+    );
+    assert_eq!(start["ok"], true, "{start}");
+    for kind in ["administration", "core_grades", "trade_companies"] {
+        let read = client.call("query_state", json!({"kind":kind,"args":{"province_id":2}}));
+        assert_eq!(read["ok"], true, "{read}");
+        for args in [
+            json!({"province_id":4}),
+            json!({"tag":"ENG"}),
+            json!({"province_id":99999}),
+        ] {
+            let denied = client.call("query_state", json!({"kind":kind,"args":args}));
+            assert_eq!(denied["ok"], false, "{denied}");
+        }
+    }
+    let read = client.call(
+        "legal_actions",
+        json!({"scope":"administration","args":{"area":"coast_area"}}),
+    );
+    assert_eq!(read["ok"], true, "{read}");
+    let row = &read["data"]["actions"][0];
+    assert_eq!(row["kind"], "set_area_status", "{read}");
+    assert_eq!(row["available"], true, "{read}");
+    let command = json!({"kind":row["kind"],"args":row["args"]});
+    let mut forged = command.clone();
+    forged["args"]["country"] = json!("ENG");
+    assert_eq!(client.call("execute_command", forged)["ok"], false);
+    let receipt = client.call("execute_command", command.clone());
+    assert_eq!(receipt["ok"], true, "{receipt}");
+    assert_eq!(client.call("execute_command", command)["ok"], false);
 }

@@ -703,3 +703,128 @@ fn regional_control_requires_continuous_threshold_across_restore_and_challenges(
     leader(&w, "BBB");
     assert!(w.trade_company_control("w").unwrap().challenge.is_none());
 }
+
+#[test]
+fn release_company_roundtrip_visibility_and_private_queries() {
+    use crate::sync::{SeatFrame, SeatSyncTarget as Target};
+    let opening = islands(&[], rules());
+    let mut w = opening.clone();
+    let mut vis = vec![2; 10];
+    vis[3] = 0;
+    let frame = || SeatFrame {
+        date: day(),
+        humans: &["AAA", "BBB"],
+        events: &[],
+    };
+    let target = Target::Country("AAA".into());
+    let (base, mut cursor) = w.extract_seat_baseline(target.clone(), &vis, frame());
+    assert!(base.initial.extensions().unwrap().administration.is_some());
+    let mut shadow = opening.clone();
+    shadow
+        .apply_authoritative_baseline(&opening, &base)
+        .unwrap();
+    w.take_change_log();
+    join(&mut w, "AAA", 2);
+    let log = w.take_change_log();
+    let d = w.extract_seat_delta(&mut cursor, frame(), &log, None);
+    assert_eq!(d.provinces[&2].trade_company_member, Some(true));
+    assert_eq!(d.extensions().unwrap().company_regions.len(), 1);
+    assert!(!d.extensions().unwrap().invalidated_provinces.contains(&3));
+    shadow.apply_authoritative_patch(&opening, &d).unwrap();
+    assert!(shadow.is_in_trade_company(2));
+    let observer = Target::Observer {
+        focus: Some("AAA".into()),
+    };
+    let (fresh, _) = w.extract_seat_baseline(observer.clone(), &vis, frame());
+    assert!(fresh.initial.extensions().is_none());
+    shadow
+        .apply_authoritative_baseline(&opening, &fresh)
+        .unwrap();
+    assert!(!shadow.is_in_trade_company(2));
+    assert!(shadow.projected_administration().is_none());
+    assert!(matches!(
+        w.execute_query(
+            &observer,
+            &vis,
+            LedgerPolicy::Standard,
+            day(),
+            &QueryRequest::CompanyProvince { province: 2 }
+        ),
+        QueryResponse::Error(_)
+    ));
+    let env = SaveEnvelope {
+        schema_version: SAVE_SCHEMA_VERSION,
+        rules_selection: Default::default(),
+        module_id: "eu4".into(),
+        content_root: "mini".into(),
+        opening_date: day(),
+        debug_tainted: false,
+        game: SavedGame::capture(&w, &Simulation::new(day()), "AAA"),
+    };
+    let bytes = SaveCodec::encode_json(&env).unwrap();
+    let restored = SaveCodec::decode_json(&bytes)
+        .unwrap()
+        .game
+        .restore(&opening)
+        .unwrap();
+    assert_eq!(
+        restored.world.capture_trade_companies(),
+        w.capture_trade_companies()
+    );
+    assert_eq!(restored.world.capture_traditions(), w.capture_traditions());
+    let mut v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    v["game"]["trade_companies"]
+        .as_object_mut()
+        .unwrap()
+        .remove("controls");
+    assert!(SaveCodec::decode_json(&serde_json::to_vec(&v).unwrap()).is_err());
+}
+
+#[test]
+fn foreign_company_requires_whole_region_and_live_standard_sight() {
+    use crate::sync::{SeatFrame, SeatSyncTarget as Target};
+    let opening = islands(&[], rules());
+    let mut w = opening.clone();
+    join(&mut w, "AAA", 2);
+    let frame = || SeatFrame {
+        date: day(),
+        humans: &["BBB"],
+        events: &[],
+    };
+    let target = Target::Country("BBB".into());
+    let visibility = [2; 10];
+    let (base, mut cursor) = w.extract_seat_baseline(target.clone(), &visibility, frame());
+    assert_eq!(base.initial.provinces[&2].trade_company_member, Some(true));
+    assert!(
+        base.initial
+            .extensions()
+            .unwrap()
+            .company_regions
+            .is_empty()
+    );
+    let (limited, _) = w.extract_seat_baseline_with_policy(target, &visibility, frame(), true);
+    assert!(limited.initial.provinces[&2].trade_company_member.is_none());
+    let mut shadow = opening.clone();
+    shadow
+        .apply_authoritative_baseline(&opening, &base)
+        .unwrap();
+    for (revision, level) in [(1, 1), (2, 2), (3, 0)] {
+        let delta = w.extract_seat_delta(
+            &mut cursor,
+            frame(),
+            &Default::default(),
+            Some(&SightDelta {
+                revision,
+                changes: vec![(2, level)],
+                discovered: vec![],
+            }),
+        );
+        if level == 0 {
+            assert!(!delta.provinces.contains_key(&2));
+        } else {
+            assert_eq!(delta.provinces[&2].trade_company_member, Some(level == 2));
+        }
+        shadow.apply_authoritative_patch(&opening, &delta).unwrap();
+        assert_eq!(shadow.is_in_trade_company(2), level == 2);
+    }
+}

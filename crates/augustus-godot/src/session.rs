@@ -47,6 +47,7 @@ use crate::map_renderer::political_map::{
 use crate::{mod_stack, tooltip};
 use read_models::COUNTRY_DIPLOMATIC_ACTIONS;
 
+mod administration;
 mod advisors;
 mod ages;
 mod celestial;
@@ -82,6 +83,7 @@ pub(crate) struct AugustusSession {
     ui_read_version: ui_version::ReadVersion,
     ui_budget: RefCell<UiBudgetCache>,
     ui_trade: RefCell<Option<trade::CachedTrade>>,
+    ui_administration: RefCell<administration::Cache>,
     ledger: RefCell<Option<crate::ledger::LedgerCache>>,
     inflation_history: RefCell<InflationHistory>,
     opening_state: Option<augustus_core::World>,
@@ -228,6 +230,8 @@ impl AugustusSession {
     const DIRTY_DYNAMIC_COUNTRIES: i64 = DirtyDomains::DYNAMIC_COUNTRIES.bits() as i64;
     #[constant]
     const DIRTY_HRE: i64 = DirtyDomains::HRE.bits() as i64;
+    #[constant]
+    const DIRTY_TRADE_COMPANIES: i64 = DirtyDomains::TRADE_COMPANIES.bits() as i64;
     #[constant]
     const DIRTY_CELESTIAL: i64 = DirtyDomains::CELESTIAL.bits() as i64;
     #[constant]
@@ -1385,7 +1389,26 @@ impl AugustusSession {
                 BridgeCommandError::NotStarted,
             );
         };
-        let command = if kind == "respond_tributary"
+        let command = if matches!(
+            kind.as_str(),
+            "set_area_status"
+                | "expand_administration"
+                | "upgrade_core"
+                | "core_all"
+                | "add_trade_company_province"
+                | "remove_trade_company_province"
+                | "add_trade_company_area"
+                | "remove_trade_company_area"
+        ) {
+            let Some(command) = administration::command(self, &kind, &args, &country) else {
+                return player_bridge_failure(
+                    &kind,
+                    self.world.as_ref(),
+                    BridgeCommandError::InvalidArgument("expected"),
+                );
+            };
+            command
+        } else if kind == "respond_tributary"
             || tributaries::ACTIONS.iter().any(|(name, _)| *name == kind)
         {
             let Some(command) = tributaries::command(self, &kind, &args) else {
@@ -1922,7 +1945,18 @@ impl AugustusSession {
         celestial::overview(self, details).unwrap_or_default()
     }
 
-    /// 只读本国或当前观战焦点的议会，未获授权时返回空字典。
+    #[func]
+    fn get_administration(&self, province: i64, area: GString) -> VarDictionary {
+        administration::overview(self, province, area.to_string())
+    }
+    #[func]
+    fn get_company_province(&self, province: i64) -> VarDictionary {
+        administration::company(self, province)
+    }
+    #[func]
+    fn get_company_regions(&self, offset: i64) -> VarDictionary {
+        administration::regions(self, offset)
+    }
     #[func]
     fn get_parliament_overview(&self) -> VarDictionary {
         parliament::overview(self)
@@ -6517,6 +6551,7 @@ impl AugustusSession {
         self.bookmark_ink = bookmark_ink;
         self.trade_node_centers = trade_node_centers;
         *self.ui_trade.get_mut() = None;
+        *self.ui_administration.get_mut() = Default::default();
         self.trade_sites = Some(trade_sites::TradeSites::new(&world, &view.stack));
         self.world = Some(world);
         self.ui_read_version.reset();

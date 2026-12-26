@@ -134,7 +134,7 @@ impl World {
         let recalled = next.settle_company_regions(regions, BTreeSet::from([tag.to_owned()]), date);
         for &id in &affected {
             next.change_log.province(
-                D::TRADE | D::PROVINCE_ECO | D::TREASURY | D::MODIFIERS,
+                D::TRADE | D::TRADE_COMPANIES | D::PROVINCE_ECO | D::TREASURY | D::MODIFIERS,
                 id,
                 self.provinces[&id].owner.as_deref(),
             );
@@ -153,20 +153,31 @@ impl World {
             target,
             add,
             date,
-            revision: self.companies.revision,
+            // Confirmation must not reveal activity in another seat's regions.
+            revision: provinces
+                .iter()
+                .chain(excluded.keys())
+                .fold(0u64, |sum, id| {
+                    sum.wrapping_add(self.provinces[id].administration_revision)
+                }),
             provinces,
             excluded,
             reentry_on,
             penalty_until,
             capacity_before: self.merchant_capacity(tag).unwrap(),
             capacity_after: next.merchant_capacity(tag).unwrap(),
-            recalled,
+            recalled: recalled
+                .iter()
+                .filter(|(owner, _)| owner == tag)
+                .cloned()
+                .collect(),
             trade_before,
             trade_after,
             monthly_balance_delta,
         };
         Ok(CompanyPlan {
             next,
+            recalled,
             events,
             quote,
             affected: affected.into_iter().collect(),
@@ -187,7 +198,6 @@ impl World {
             || area != matches!(expected.target, CompanyTarget::Area(_))
             || expected.country != tag
             || expected.date != date
-            || expected.revision != self.companies.revision
         {
             return Err(E::Stale);
         }
@@ -199,7 +209,7 @@ impl World {
         }
         let previous = self.change_log.revision;
         *self = plan.next;
-        let orders: Vec<_> = expected
+        let orders: Vec<_> = plan
             .recalled
             .iter()
             .map(|(t, n)| (t.as_str(), n.as_str()))
@@ -222,6 +232,7 @@ impl World {
 }
 
 struct CompanyPlan {
+    recalled: Vec<(String, String)>,
     next: World,
     events: EventSink,
     quote: TradeCompanyQuote,

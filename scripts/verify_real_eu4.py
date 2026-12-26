@@ -203,6 +203,8 @@ def main():
         driver = [*command, "--script", DRIVER, "--", game.as_posix()]
         with step("vanilla FRA HUD immediate quit"):
             godot([*driver, "hud"], env, True)
+        with step("vanilla administration pages, state order and replay"):
+            godot([*driver, "administration"], env, True)
         with step("vanilla bookmarks and audio sample"):
             godot([*driver, "sample"], env, True)
         if args.mods:

@@ -4,7 +4,7 @@ use crate::{CultureStatus, Money, World};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, RwLock};
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize)]
 pub struct StateMaintenanceRules {
     /// Monthly cost per development point, before modifiers.
     pub development: Money,
@@ -70,11 +70,12 @@ pub struct StateMaintenanceBreakdown {
     pub last_payment: Option<Money>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 pub(crate) struct MaintenanceMap {
     rules: StateMaintenanceRules,
     width: u32,
     positions: BTreeMap<u32, [u32; 2]>,
+    #[serde(skip)]
     by_owner: RwLock<BTreeMap<String, Arc<Mutex<OwnerCache>>>>,
 }
 
@@ -177,8 +178,13 @@ impl World {
     }
 
     /// National and province-specific adjustments, excluding the capital and inflation.
-    fn state_maintenance_modifier_permille(&self, _tag: &str, _province: u32) -> (i64, i64) {
-        (0, 0)
+    fn state_maintenance_modifier_permille(&self, tag: &str, province: u32) -> (i64, i64) {
+        use crate::ModifierKey::*;
+        (
+            self.country_rate(tag, StateMaintenanceModifier),
+            self.province_modifier_breakdown(province, LocalStateMaintenanceModifier)
+                .map_or(0, |b| b.permille_total),
+        )
     }
 
     pub fn state_maintenance_breakdown(&self, tag: &str) -> Option<StateMaintenanceBreakdown> {
@@ -438,6 +444,37 @@ mod tests {
                 [(1, [99, 0]), (2, [99, 12]), (3, [2, 4]), (4, [5, 4])].into(),
             )
             .unwrap()
+    }
+
+    #[test]
+    fn national_and_local_maintenance_apply_once_and_with_opposite_signs() {
+        use crate::ModifierKey::*;
+        use augustus_engine::modifier::ModifierValue::Permille;
+        let w = opening(false, StateMaintenanceRules::default());
+        let before = w.state_maintenance_breakdown("AAA").unwrap();
+        let mut rules = w.economy_rules().clone();
+        rules
+            .base_modifiers
+            .insert(StateMaintenanceModifier, Permille(200));
+        let mut w = w.with_economy_rules(rules);
+        w.buildings
+            .definitions
+            .get_mut("hall")
+            .unwrap()
+            .modifiers
+            .insert(LocalStateMaintenanceModifier, Permille(-300));
+        w.provinces
+            .get_mut(&2)
+            .unwrap()
+            .buildings
+            .insert("hall".into());
+        let now = w.state_maintenance_breakdown("AAA").unwrap();
+        let home = &now.areas["home"].provinces;
+        assert_eq!(home[0].national_rate, Money::new(2, 1));
+        assert_eq!(home[0].local_rate, Money::ZERO);
+        assert_eq!(home[1].local_rate, Money::new(-3, 1));
+        assert!(home[0].monthly > before.areas["home"].provinces[0].monthly);
+        assert!(home[1].monthly < before.areas["home"].provinces[1].monthly);
     }
 
     #[test]

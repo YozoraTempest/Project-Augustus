@@ -255,6 +255,9 @@ impl World {
             ScopeTarget::Province(id) => {
                 self.change_log
                     .province(domains, *id, self.provinces[id].owner.as_deref());
+                if let Some(tag) = self.provinces[id].owner.clone() {
+                    self.reconcile_sailors(&tag);
+                }
                 if self.province_garrison(*id).is_some() {
                     self.sync_province_fort(*id)
                 }

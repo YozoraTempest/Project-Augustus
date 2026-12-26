@@ -13621,6 +13621,7 @@ fn policy_script_restore_policies(
     };
     let simulation = Simulation::new(date);
     let envelope = SaveEnvelope {
+        rules_selection: Default::default(),
         schema_version: SAVE_SCHEMA_VERSION,
         module_id: "test".into(),
         content_root: "test".into(),

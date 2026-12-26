@@ -46,7 +46,17 @@ impl WireDictionary {
     }
 
     pub fn new(w: &World) -> Result<Self> {
-        Self::with_extensions(w, ExtensionCatalog::default())
+        Self::with_extensions(
+            w,
+            ExtensionCatalog {
+                regions: w.trade_company_rules().regions.keys().cloned().collect(),
+                areas: w
+                    .province_entries()
+                    .filter_map(|(&id, _)| w.area_of(id).map(str::to_owned))
+                    .collect(),
+                ..Default::default()
+            },
+        )
     }
 
     pub fn with_extensions(w: &World, extensions: ExtensionCatalog) -> Result<Self> {
@@ -1746,7 +1756,7 @@ macro_rules! budget {
             }
 
             fn decode(r: &mut Reader) -> Result<Self> {
-                Ok(Self { $($key: read_amount(r)?,)* state_maintenance: Money::ZERO })
+                Ok(Self { $($key: read_amount(r)?,)* })
             }
         }
     }
@@ -1765,7 +1775,8 @@ budget!(
     army_reinforcement,
     vassal_income,
     vassal_fee,
-    advisor_salaries
+    advisor_salaries,
+    state_maintenance
 );
 
 /// Share common public changes across already-pruned seats. A record is

@@ -140,7 +140,7 @@ impl World {
             self.companies.controls.remove(region);
         }
         self.companies.revision += 1;
-        self.change_log.mark(D::TRADE);
+        self.change_log.mark(D::TRADE | D::TRADE_COMPANIES);
     }
 
     pub fn trade_company_share(&self, region: &str, tag: &str) -> Option<CompanyShare> {

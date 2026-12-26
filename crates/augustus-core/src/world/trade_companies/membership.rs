@@ -100,6 +100,11 @@ impl World {
         state: TradeCompanyState,
         date: GameDate,
     ) -> Result<(), E> {
+        if !self.trade_company_rules().enabled
+            && (!state.provinces.is_empty() || !state.controls.is_empty())
+        {
+            return Err(E::Disabled);
+        }
         let mut restored = Companies {
             revision: state.revision,
             controls: state.controls,
@@ -214,11 +219,12 @@ impl World {
                 row.reentry_on = row.reentry_on.filter(|&end| end > date);
                 row.penalty_until = row.penalty_until.filter(|&end| end > date);
                 self.change_log.province(
-                    D::PROVINCE_ECO | D::TRADE | D::MODIFIERS | D::TREASURY,
+                    D::PROVINCE_ECO | D::TRADE | D::TRADE_COMPANIES | D::MODIFIERS | D::TREASURY,
                     id,
                     Some(&row.owner),
                 );
                 let keep = row.member || row.reentry_on.is_some() || row.penalty_until.is_some();
+                self.provinces.get_mut(&id).unwrap().administration_revision += 1;
                 self.companies.replace(id, keep.then_some(row));
                 self.companies.revision += 1;
             }
@@ -250,6 +256,7 @@ impl World {
         self.change_log.province(
             D::PROVINCE_ECO
                 | D::TRADE
+                | D::TRADE_COMPANIES
                 | D::MODIFIERS
                 | D::MANPOWER
                 | D::MILITARY

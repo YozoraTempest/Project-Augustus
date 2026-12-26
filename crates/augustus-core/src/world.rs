@@ -209,6 +209,7 @@ struct ModifierKeys {
 
 #[derive(Debug, Clone)]
 pub struct World {
+    pub(crate) rules_selection: crate::RulesSelection,
     pub(crate) rebels: Shared<crate::RebelState>,
     rebel_rules: Shared<crate::RebelRules>,
     pub(crate) script_catalog: std::sync::Arc<crate::script::ScriptCatalog>,
@@ -299,6 +300,7 @@ pub struct World {
     visibility: visibility::FogOfWar,
     // Texture refreshes and change-log readers consume the same change independently.
     control_changed: bool,
+    pub(crate) shadow_administration: sync::SeatAdministration,
     pub(crate) shadow_target: Option<crate::sync::SeatSyncTarget>,
 }
 
@@ -533,6 +535,7 @@ impl World {
             }
             .into(),
             military_rules: military_rules.into(),
+            rules_selection: Default::default(),
             traditions: Default::default(),
             politics_rules: PoliticsRules::default(),
             religion_rules: Shared::default(),
@@ -601,6 +604,7 @@ impl World {
             history_requires_seat: BTreeSet::new(),
             visibility: visibility::FogOfWar::default(),
             control_changed: false,
+            shadow_administration: Default::default(),
             shadow_target: None,
         };
         world.reindex_owned_land();
@@ -828,7 +832,11 @@ impl World {
         self.economy_rules = rules.into();
         self.modifier_keys.sources.take();
         for (tag, available) in sailors {
-            self.preserve_sailors(&tag, available);
+            if available > self.sailors(&tag).1 {
+                self.reconcile_sailors(&tag);
+            } else {
+                self.preserve_sailors(&tag, available);
+            }
         }
         self
     }

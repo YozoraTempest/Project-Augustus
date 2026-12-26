@@ -4263,6 +4263,7 @@ fn policy_script_world(
     .with_script_catalog(catalog);
     let simulation = Simulation::new(opening());
     let envelope = SaveEnvelope {
+        rules_selection: Default::default(),
         schema_version: SAVE_SCHEMA_VERSION,
         module_id: "test".into(),
         content_root: "test".into(),
@@ -4298,6 +4299,7 @@ fn policy_restore_world(world: &World, date: GameDate) -> World {
     use augustus_core::{SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope, SavedGame, Simulation};
     let simulation = Simulation::new(date);
     let envelope = SaveEnvelope {
+        rules_selection: Default::default(),
         schema_version: SAVE_SCHEMA_VERSION,
         module_id: "test".into(),
         content_root: "test".into(),

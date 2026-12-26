@@ -205,12 +205,14 @@ impl<'a> Text<'a> {
                     ("seat_in_parliament".into(), String::new())
                 }
                 ModifierSource::Policy { policy_id } => (policy_id, String::new()),
-                ModifierSource::TradeCompany { region } => {
-                    ("in_trade_company".into(), format!(" {region}"))
-                }
-                ModifierSource::TradeCompanyStrong { region } => {
-                    ("trade_company_strong".into(), format!(" {region}"))
-                }
+                ModifierSource::TradeCompany { region } => (
+                    "in_trade_company".into(),
+                    format!(" {}", (self.loc)(&region).unwrap_or(&region)),
+                ),
+                ModifierSource::TradeCompanyStrong { region } => (
+                    "trade_company_strong".into(),
+                    format!(" {}", (self.loc)(&region).unwrap_or(&region)),
+                ),
                 ModifierSource::TradeCompanyBonus { owner, .. } => {
                     let name = (self.loc)(&owner).unwrap_or(&owner);
                     ("trade_company_bonus".into(), format!(" {name}"))

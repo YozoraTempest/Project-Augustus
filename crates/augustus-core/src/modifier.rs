@@ -49,6 +49,8 @@ pub enum ModifierKey {
     InterestRate,
     LandMoraleModifier,
     FortMaintenanceModifier,
+    StateMaintenanceModifier,
+    LocalStateMaintenanceModifier,
     GarrisonSizeModifier,
     MonthlyAutonomyChange,
     LocalAutonomyEffect,
@@ -178,6 +180,8 @@ impl ModifierKey {
                 | InterestRate
                 | CoreCreationCost
                 | FortMaintenanceModifier
+                | StateMaintenanceModifier
+                | LocalStateMaintenanceModifier
                 | MonthlyAutonomyChange
                 | BuildCost
                 | BuildTime

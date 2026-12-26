@@ -134,7 +134,7 @@ impl World {
         }
     }
 
-    pub(in crate::world) fn area_of(&self, id: u32) -> Option<&str> {
+    pub fn area_of(&self, id: u32) -> Option<&str> {
         self.script_geography
             .get(&id)?
             .area
@@ -152,6 +152,9 @@ impl World {
     }
 
     pub fn core_grade(&self, tag: &str, id: u32) -> Option<CoreGrade> {
+        if self.shadow_target.is_some() {
+            return self.projected_core_grade(tag, id);
+        }
         self.province(id)?.core_grade(tag)
     }
 

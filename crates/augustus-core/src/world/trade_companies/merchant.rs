@@ -46,7 +46,8 @@ impl World {
             while country.merchants.len() > capacity {
                 let (node, _) = country.merchants.pop_last().unwrap();
                 recalled.push((tag.clone(), node));
-                self.change_log.country(D::TRADE | D::TREASURY, &tag);
+                self.change_log
+                    .country(D::TRADE | D::TRADE_COMPANIES | D::TREASURY, &tag);
             }
         }
         recalled
@@ -105,7 +106,7 @@ impl World {
             .collect();
         if delta
             .domains
-            .intersects(D::MODIFIERS | D::TRADE | D::SCRIPT | D::PROVINCE_ECO)
+            .intersects(D::MODIFIERS | D::TRADE | D::TRADE_COMPANIES | D::SCRIPT | D::PROVINCE_ECO)
         {
             let local = delta
                 .provinces

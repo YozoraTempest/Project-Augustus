@@ -191,10 +191,30 @@ fn light_ship_protect_trade_boosts_node_power_and_clears_on_loss() {
     let (light, heavy) = (id(ShipKind::Light), id(ShipKind::Heavy));
     let income = |w: &World| w.trade_projection().income["AAA"];
     let power = |w: &World, at| {
-        let viewer = sync::SeatSyncTarget::Observer {
+        let focus = sync::SeatSyncTarget::Observer {
             focus: Some("AAA".into()),
         };
-        let read = |request| w.execute_query(&viewer, &[], LedgerPolicy::Standard, at, &request);
+        let viewer = sync::SeatSyncTarget::Country("AAA".into());
+        for (seat, policy, visibility) in [
+            (&focus, LedgerPolicy::Standard, [2; 4]),
+            (&viewer, LedgerPolicy::Limited, [2; 4]),
+            (&viewer, LedgerPolicy::Standard, [0, 0, 0, 2]),
+        ] {
+            let QueryResponse::TradeOverview(rows) =
+                w.execute_query(seat, &visibility, policy, at, &QueryRequest::TradeOverview)
+            else {
+                panic!("missing restricted overview")
+            };
+            let row = &rows[0];
+            assert!(!row.summary.complete);
+            assert!(row.summary.leader.is_none() && row.countries.is_empty());
+            assert_eq!(
+                row.summary.fallback_province,
+                if visibility[1] == 0 { 3 } else { 1 }
+            );
+        }
+        let read =
+            |request| w.execute_query(&viewer, &[2; 4], LedgerPolicy::Standard, at, &request);
         let QueryResponse::TradeOverview(rows) = read(QueryRequest::TradeOverview) else {
             panic!("missing trade overview")
         };

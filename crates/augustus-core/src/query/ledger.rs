@@ -132,7 +132,7 @@ pub struct RelationStats {
 impl View<'_> {
     pub(super) fn neighbors(&self) -> HashSet<&str> {
         let s = self.world;
-        let own = self.viewer.own();
+        let own = self.controller().ok();
         let mut neighbors = HashSet::new();
         if let Some(actor) = own {
             neighbors.insert(actor);
@@ -152,7 +152,7 @@ impl View<'_> {
     pub(super) fn ledger(&self, page: LedgerPageKind, policy: LedgerPolicy) -> LedgerPage {
         use LedgerPageKind::*;
         let s = self.world;
-        let own = self.viewer.own();
+        let own = self.controller().ok();
         let dip = s.diplomacy();
         let permitted = |tag: &str| {
             policy == LedgerPolicy::Standard
@@ -167,7 +167,7 @@ impl View<'_> {
             at_war: s.wars_of(tag).next().is_some(),
         };
         if page == Trade {
-            return LedgerPage::Trade(self.trade_ledger(&neighbors));
+            return LedgerPage::Trade(self.trade_ledger(&neighbors, policy));
         }
         let forecast = page == Economy
             && s.country_entries().any(|(tag, c)| {

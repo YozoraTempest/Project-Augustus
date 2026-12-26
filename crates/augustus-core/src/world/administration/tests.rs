@@ -465,8 +465,25 @@ fn v18_restore_uses_saved_states_and_keeps_paid_orders_and_foreign_cores() {
     change(&mut w, "bay", false, day(1));
     w.start_coring("AAA", 4, day(1)).unwrap();
     let sim = Simulation::new(day(1));
-    let bytes = serde_json::to_vec(&SavedGame::capture(&w, &sim, "AAA")).unwrap();
-    let saved: SavedGame = serde_json::from_slice(&bytes).unwrap();
+    let mut legacy = serde_json::json!(crate::SaveEnvelope {
+        schema_version: 18,
+        rules_selection: Default::default(),
+        module_id: "eu4".into(),
+        content_root: "mini".into(),
+        opening_date: day(1),
+        debug_tainted: false,
+        game: SavedGame::capture(&w, &sim, "AAA")
+    });
+    mod v18 {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/support/v18.rs"
+        ));
+    }
+    v18::remove_release_fields(&mut legacy);
+    let saved = crate::SaveCodec::decode_json(&serde_json::to_vec(&legacy).unwrap())
+        .unwrap()
+        .game;
     let mut restored = saved.restore(&opening).unwrap();
     let world = &mut restored.world;
     assert_eq!(world.core_grade("AAA", 1), Some(Full));
@@ -548,4 +565,67 @@ fn cession_and_colonial_takeover_reconcile_both_owners_and_new_capitals() {
         assert_eq!(w.core_grade("C00", id), Some(Full));
         assert_eq!(w.core_grade("AAA", id), Some(Full));
     }
+}
+
+#[test]
+fn release_restores_partial_core_paid_upgrade_expansions_and_both_traditions() {
+    use crate::{
+        SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope,
+        tradition::{Branch, TraditionSource},
+    };
+    let opening = map(false, 500);
+    let mut w = opening.clone();
+    change(&mut w, "bay", false, day(1));
+    change(&mut w, "bay", true, day(1));
+    let expected = w.quote_upgrade_core("AAA", 3, day(1)).unwrap();
+    w.execute(
+        Command::UpgradeCore {
+            country: "AAA".into(),
+            expected,
+        },
+        day(1),
+    )
+    .unwrap();
+    w.restore_administration_expansions([("AAA".into(), 2)].into())
+        .unwrap();
+    for (branch, amount) in [(Branch::Army, 1_123_457), (Branch::Navy, 3_456_789)] {
+        assert_eq!(
+            w.change_tradition("AAA", branch, amount, TraditionSource::Script, day(1)),
+            Some(amount)
+        );
+    }
+    let sim = Simulation::new(day(1));
+    let save = SaveEnvelope {
+        schema_version: SAVE_SCHEMA_VERSION,
+        rules_selection: Default::default(),
+        module_id: "eu4".into(),
+        content_root: "mini".into(),
+        opening_date: day(1),
+        debug_tainted: false,
+        game: SavedGame::capture(&w, &sim, "AAA"),
+    };
+    let bytes = SaveCodec::encode_json(&save).unwrap();
+    let mut restored = SaveCodec::decode_current_json(&bytes)
+        .unwrap()
+        .game
+        .restore(&opening)
+        .unwrap();
+    assert_eq!(
+        w.capture_administration_expansions(),
+        restored.world.capture_administration_expansions()
+    );
+    assert_eq!(w.capture_traditions(), restored.world.capture_traditions());
+    assert_eq!(restored.world.province(3), w.province(3));
+    assert_eq!(restored.world.core_grade("AAA", 3), Some(Territorial));
+    assert_eq!(restored.world.cancel_coring("AAA", 3, day(1)), Ok(50));
+    assert!(restored.world.cancel_coring("AAA", 3, day(1)).is_err());
+    let mut broken: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    broken["game"]["administration"]["projects"]["3"]["order"] = "first".into();
+    assert!(
+        SaveCodec::decode_current_json(&serde_json::to_vec(&broken).unwrap())
+            .unwrap()
+            .game
+            .restore(&opening)
+            .is_err()
+    );
 }

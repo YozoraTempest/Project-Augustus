@@ -183,8 +183,14 @@ impl AuthorityRoom {
         );
         let mandate = matches!(req, QueryRequest::MandateDeclaration { .. })
             || matches!(req, QueryRequest::PeaceQuote { terms, .. } if terms.take_mandate);
-        let private = mandate
+        let private = req.is_administration()
+            || mandate
             || matches!(req, QueryRequest::TributaryInbox)
+            || (matches!(t, SeatSyncTarget::Country(_))
+                && matches!(
+                    req,
+                    QueryRequest::LedgerPage { .. } | QueryRequest::TradeOverview
+                ))
             || (matches!(t, SeatSyncTarget::Country(_))
                 && matches!(req, QueryRequest::Celestial | QueryRequest::Advisors));
         // 保留视野不表示仍控制该国。旁观聚焦也不能借用该国其他玩家的资格。
@@ -207,6 +213,7 @@ impl AuthorityRoom {
         };
         let date = self.simulation.clock().date();
         if diplomacy
+            || req.is_administration()
             || mandate
             || matches!(
                 req,
@@ -529,7 +536,7 @@ impl AuthorityRoom {
         let key = view(&target);
         self.fog.add_seat(&mut self.world, key.clone());
         let humans = self.humans();
-        let (mut b, snapshot) = self.world.extract_seat_baseline(
+        let (mut b, snapshot) = self.world.extract_seat_baseline_with_policy(
             target.clone(),
             &self.fog.seats()[&key].states,
             SeatFrame {
@@ -537,12 +544,14 @@ impl AuthorityRoom {
                 humans: &humans.iter().map(String::as_str).collect::<Vec<_>>(),
                 events: &[],
             },
+            self.lobby.limited_ledger,
         );
         let tick = self.tick();
         let c = self.clock();
         let p = self.peers.get_mut(&id).ok_or("unknown_peer")?;
-        p.stream = Some(Stream { target, snapshot });
         p.queue.begin_baseline(tick, resume, &mut b.initial);
+        snapshot.retain_visible_events(&self.world, &mut b.initial.events);
+        p.stream = Some(Stream { target, snapshot });
         if id == HOST {
             self.local.push_back(LocalUpdate::Baseline(Box::new(b)))
         } else if let Some(link) = &p.link {
@@ -653,6 +662,10 @@ impl AuthorityRoom {
         });
         for (id, mut d) in deltas {
             let p = self.peers.get_mut(&id).unwrap();
+            if !d.visibility.is_empty() || !d.forgotten.is_empty() {
+                p.queue
+                    .restrict_events(&p.stream.as_ref().unwrap().snapshot, world);
+            }
             p.queue.remember(&mut d.events);
             if id == HOST {
                 self.local.push_back(LocalUpdate::Delta(Box::new(d)));
@@ -834,6 +847,11 @@ impl AuthorityRoom {
             }
             Message::Control(c) => self.control(id, c)?,
             Message::SubmitCommand(p) if human => {
+                let t = &self.peers[&id].stream.as_ref().ok_or("not_started")?.target;
+                let vis = &self.fog.seats().get(&view(t)).ok_or("missing_view")?.states;
+                if !p.command.administration_targets_visible(|province|vis.get(province as usize).is_some_and(|&v|v>0) && matches!(t,SeatSyncTarget::Country(tag) if self.world.province(province).is_some_and(|p|p.owner.as_ref()==Some(tag)))){
+                    return Err("forbidden".into())
+                }
                 // 客户端可以不经预览直接提交。迷雾限制沿用发令席的视野，
                 // 身份与费用、邀约、任期仍由锁步主机和执行路径复核。
                 if let Command::DeclareWarQuoted {
@@ -848,24 +866,29 @@ impl AuthorityRoom {
                     call_allies,
                     ..
                 } = &p.command
-                {
-                    let t = &self.peers[&id].stream.as_ref().ok_or("not_started")?.target;
-                    let vis = &self.fog.seats().get(&view(t)).ok_or("missing_view")?.states;
-                    if std::iter::once(defender).chain(call_allies).any(|tag| {
+                    && std::iter::once(defender).chain(call_allies).any(|tag| {
                         !self
                             .world
                             .owned_land_provinces(tag)
                             .any(|province| vis.get(province as usize).is_some_and(|&v| v > 0))
-                    }) {
-                        return Err("forbidden".into());
-                    }
+                    })
+                {
+                    return Err("forbidden".into());
                 }
                 self.host.as_mut().ok_or("not_started")?.submit(id, p)?;
                 self.commit(vec![], false)?;
             }
             Message::QueryRequest(q) => {
                 let t = &self.peers[&id].stream.as_ref().ok_or("not_started")?.target;
-                let bytes = if let Some(f) = self.options.on_query.as_mut() {
+                let parsed = serde_json::from_slice::<QueryRequest>(&q.payload);
+                let bytes = if let Ok(req) = &parsed
+                    && (req.is_administration()
+                        || matches!(
+                            req,
+                            QueryRequest::TradeOverview | QueryRequest::LedgerPage { .. }
+                        )) {
+                    serde_json::to_vec(&self.query(id, req).ok_or("missing_view")?)?
+                } else if let Some(f) = self.options.on_query.as_mut() {
                     f(
                         &self.world,
                         t,
@@ -874,7 +897,7 @@ impl AuthorityRoom {
                         &q.payload,
                     )
                 } else {
-                    let req = serde_json::from_slice(&q.payload)?;
+                    let req = parsed?;
                     serde_json::to_vec(&self.query(id, &req).ok_or("missing_view")?)?
                 };
                 let data = codec::compress(&bytes, codec::MAX_FRAME)?;

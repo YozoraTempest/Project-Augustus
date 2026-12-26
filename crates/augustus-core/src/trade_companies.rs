@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Coefficients applied to effective autonomy. An omitted channel is neutral.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, Serialize)]
 pub struct AutonomyCurve {
     pub tax: i64,
     pub production: i64,
@@ -16,7 +16,7 @@ pub struct AutonomyCurve {
     pub naval_limit: i64,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct CompanyHooks {
     pub added: Vec<EffectStmt>,
     pub removed: Vec<EffectStmt>,
@@ -24,7 +24,7 @@ pub struct CompanyHooks {
     pub dissolved: Vec<EffectStmt>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct TradeCompanyRules {
     pub enabled: bool,
     /// Only unambiguous active provinces from the declared company regions.
@@ -105,7 +105,6 @@ pub struct CompanyProvince {
 pub struct TradeCompanyState {
     pub revision: u64,
     pub provinces: Vec<CompanyProvince>,
-    #[serde(default)]
     pub controls: BTreeMap<String, CompanyControl>,
 }
 

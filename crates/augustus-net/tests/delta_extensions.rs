@@ -370,3 +370,31 @@ fn slow_seat_sends_only_known_removals_and_discards_revoked_details() {
     assert!(!send(&mut q, 9, expected));
     assert!(receive(9).extensions().unwrap().company_regions.is_empty());
 }
+
+#[test]
+fn protocol_19_preserves_nonzero_state_bills_and_company_only_changes() {
+    assert_eq!(augustus_core::lockstep::PROTOCOL_VERSION, 19);
+    let stack = ContentStack::single_base(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/mini_eu4"
+    ));
+    let (game, _) = OpeningWorld::load_requested(&stack, Some("1444.11.11"), None, None).unwrap();
+    let mut d = delta();
+    let mut budget = game.state().country_monthly_budget("FRA").unwrap();
+    budget.state_maintenance = Money::new(12345, 3);
+    d.budget = Some(budget);
+    d.provinces.entry(2).or_default().trade_company_member = Some(true);
+    d.extensions_mut()
+        .company_regions
+        .insert("isles".into(), Some(1));
+    d.extensions_mut().invalidated_provinces.insert(2);
+    d.extensions_mut().administration_version = Some(1);
+    d.extensions_mut()
+        .core_levels
+        .insert(2, Some(VisibleCoreLevel::Territorial));
+    let dict = dictionary();
+    assert_eq!(
+        decode_delta(&dict, &encode_delta(&dict, &d).unwrap()).unwrap(),
+        d
+    );
+}

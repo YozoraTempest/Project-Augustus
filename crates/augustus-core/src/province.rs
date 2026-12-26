@@ -142,6 +142,12 @@ impl Province {
         self.core_grades.keys().eq(self.cores.iter())
     }
 
+    pub(crate) fn clear_private_grades(&mut self) {
+        self.core_grades.clear();
+        self.administration_revision = 0;
+        self.import_core_keys();
+    }
+
     pub(crate) fn import_core_keys(&mut self) {
         self.core_grades.retain(|tag, _| self.cores.contains(tag));
         for tag in &self.cores {

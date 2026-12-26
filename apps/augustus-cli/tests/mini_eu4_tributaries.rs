@@ -147,6 +147,7 @@ fn tributary_development_tracks_ownership_and_extinction_across_saves() {
     };
     let reload = |world: &augustus_core::World| {
         let save = SaveEnvelope {
+            rules_selection: Default::default(),
             schema_version: SAVE_SCHEMA_VERSION,
             module_id: "eu4".into(),
             content_root: "mini".into(),
@@ -313,6 +314,7 @@ fn voluntary_offers_require_current_recipient_and_survive_save() {
         let pending = w.diplomacy().tributary_offers()[0].clone();
         assert_eq!(pending.target, recipient);
         let save = SaveEnvelope {
+            rules_selection: Default::default(),
             schema_version: SAVE_SCHEMA_VERSION,
             module_id: "eu4".into(),
             content_root: "mini".into(),

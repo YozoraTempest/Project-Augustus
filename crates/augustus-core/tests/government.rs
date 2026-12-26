@@ -6597,6 +6597,7 @@ fn interaction_serial_survives_save_restore_and_blocks_replayed_quotes() {
 
     let simulation = Simulation::new(start);
     let envelope = SaveEnvelope {
+        rules_selection: Default::default(),
         schema_version: SAVE_SCHEMA_VERSION,
         module_id: "test".into(),
         content_root: "test".into(),

@@ -371,6 +371,11 @@ impl AugustusSession {
                 let rules = rules.map_err(|e| e.to_string())?;
                 let file = RoomSave {
                     envelope: augustus_core::SaveEnvelope {
+                        rules_selection: augustus_core::RulesSelection {
+                            dlcs: rules.dlcs.clone(),
+                            mods: rules.mods.clone(),
+                            scripts: rules.scripts,
+                        },
                         game,
                         schema_version: augustus_core::SAVE_SCHEMA_VERSION,
                         module_id: "eu4".into(),
@@ -520,7 +525,7 @@ pub(super) fn restore(
         data = decoded;
     }
     let header: RoomSelection = serde_json::from_slice(&data)?;
-    let save: augustus_core::SaveEnvelope = serde_json::from_slice(&data)?;
+    let save = augustus_core::SaveCodec::decode_current_json(&data)?;
     if save.schema_version != augustus_core::SAVE_SCHEMA_VERSION
         || save.module_id != "eu4"
         || save.debug_tainted

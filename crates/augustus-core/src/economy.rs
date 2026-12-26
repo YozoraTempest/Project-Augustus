@@ -21,7 +21,7 @@ pub struct MonthlySettlement {
     pub advisor_salaries: Money,
     #[serde(default)]
     pub fort_maintenance: Money,
-    #[serde(default, skip_serializing_if = "Money::is_zero")]
+    #[serde(default)]
     pub state_maintenance: Money,
     #[serde(default)]
     pub naval_maintenance: Money,
@@ -71,7 +71,7 @@ pub struct MonthlyBudget {
     #[serde(default)]
     pub advisor_salaries: Money,
     pub fort_maintenance: Money,
-    #[serde(default, skip_serializing_if = "Money::is_zero")]
+    #[serde(default)]
     pub state_maintenance: Money,
     pub loan_interest: Money,
     /// 基础军费与超额维护的月度合计，与结算使用的年费一致。
@@ -173,7 +173,7 @@ pub struct CountryFinances {
     production_remainder: Money,
     #[serde(default)]
     fort_remainder: Money,
-    #[serde(default, skip_serializing_if = "Money::is_zero")]
+    #[serde(default)]
     state_maintenance_remainder: Money,
     #[serde(default)]
     interest_remainder: Money,

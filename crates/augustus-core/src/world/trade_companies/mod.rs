@@ -104,6 +104,9 @@ impl World {
     }
 
     pub fn is_in_trade_company(&self, id: u32) -> bool {
+        if self.shadow_target.is_some() {
+            return self.shadow_administration.members.contains(&id);
+        }
         self.trade_company_province(id)
             .is_some_and(|row| row.member)
     }

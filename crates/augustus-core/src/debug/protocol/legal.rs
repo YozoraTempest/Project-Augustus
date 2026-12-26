@@ -183,7 +183,28 @@ impl SessionRead<'_> {
         let date = self.simulation.clock().date();
         let args = Args::new(values, "legal.invalid_argument");
         let mut actions = Vec::new();
-        if scope == "country" {
+        if matches!(scope, "administration" | "core_grades" | "trade_companies") {
+            let view = self.administration_read(
+                if scope == "core_grades" {
+                    "administration"
+                } else {
+                    scope
+                },
+                values,
+            )?;
+            for row in view["actions"].as_array().into_iter().flatten() {
+                let result = if row["available"] == true {
+                    Ok(row["expected"].clone())
+                } else {
+                    Err(Failure::new("command.unavailable", &row["reason"]))
+                };
+                actions.push(action(
+                    row["kind"].as_str().unwrap(),
+                    json!({"expected":row["expected"]}),
+                    result,
+                ));
+            }
+        } else if scope == "country" {
             for def in &world.institution_rules().definitions {
                 actions.push(action(
                     "embrace_institution",

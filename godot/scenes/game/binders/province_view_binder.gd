@@ -10,12 +10,13 @@ signal recruitment_requested(id: int)
 signal area_highlight_changed(members: PackedInt64Array)
 
 const HudChanges := preload("res://scenes/game/hud_changes.gd")
-const DOMAINS := HudChanges.ECONOMY | HudChanges.COUNTRY | HudChanges.POLITICS | HudChanges.ARMIES | AugustusSession.DIRTY_COLONIES \
+const DOMAINS := AugustusSession.DIRTY_TRADE_COMPANIES | HudChanges.ECONOMY | HudChanges.COUNTRY | HudChanges.POLITICS | HudChanges.ARMIES | AugustusSession.DIRTY_COLONIES \
 	| AugustusSession.DIRTY_PARLIAMENT | AugustusSession.DIRTY_GOVERNMENT | AugustusSession.DIRTY_ESTATES
 const ProvinceWindow := preload("res://scenes/game/binders/eu4_province_window.gd")
 const Chronicle := preload("res://scenes/game/binders/province_chronicle.gd")
 const ColonialWindow := preload("res://scenes/game/binders/eu4_colonial_window.gd")
 const STOCK_DIALOG := preload("res://scenes/save/stock_dialog.gd")
+var _admin := preload("res://scenes/game/binders/administration_actions.gd").new()
 var _original: ProvinceWindow
 var _colonial: ColonialWindow
 var _fallback_chronicle: Chronicle
@@ -84,7 +85,7 @@ func setup(directory: String, document: Dictionary = {}) -> void:
 		progress.focus_mode = Control.FOCUS_NONE
 		if progress is Slider:
 			progress.editable = false
-	view.bind_button_any(["start_coring", "add_core_button"], _province_action.bind("start_coring", {}))
+	visibility_changed.connect(_admin.dismiss)
 	var cancel_slots: Array[String] = ["mutually_cancel" if uses_eu4_window() else "cancel_coring"]
 	view.bind_button_any(cancel_slots, _province_action.bind("cancel_coring", {}))
 	view.bind_button_any(["raise_autonomy", "inc_autonomy_button"], _province_action.bind("change_autonomy", {"action": "raise"}))
@@ -201,6 +202,7 @@ func show_info(province: Dictionary, military_level: Variant = null, reset := fa
 	_province_id = id
 	_province = province
 	if changed:
+		_admin.dismiss()
 		runtime.refresh_dynamic_overlay("province_window")
 	if view.has_control("fallback_shipyard"):
 		view.set_visible("fallback_shipyard", province.get("port", false) and province.get("owner") == GameSession.get_player_country())
@@ -254,7 +256,7 @@ func _update_display(p: Dictionary) -> void:
 	var raise_slots: Array[String] = ["raise_autonomy", "inc_autonomy_button"]
 	var lower_slots: Array[String] = ["lower_autonomy", "dec_autonomy_button"]
 	var fort_slots: Array[String] = ["toggle_fort_mothball", "fort_maintenance_checkbox"]
-	_button_state(start_slots, owned and not p.get("is_core", false) and not coring, p.get("can_core", false), "province.coring", scope)
+	_present_administration(start_slots, owned, coring)
 	_button_state(cancel_slots, owned and coring, controlled, "province.coring", scope)
 	_button_state(raise_slots, owned, p.get("can_raise_autonomy", false), "province.autonomy", scope)
 	_button_state(lower_slots, owned, p.get("can_lower_autonomy", false), "province.autonomy", scope)
@@ -435,7 +437,11 @@ func _open_fallback() -> void:
 			UiSpec.button("start_coring", {"text": _loc("CV_BUILD_CORE")}), UiSpec.button("cancel_coring", {"text": _loc("CANCEL_CORE_PROGRESS")}),
 			UiSpec.button("raise_autonomy", {"text": _loc("can_increase_autonomy")}), UiSpec.button("lower_autonomy", {"text": _loc("can_decrease_autonomy")}),
 			UiSpec.button("toggle_fort_mothball"),
-		]), UiSpec.button("fallback_shipyard", {"text": GameText.label("PW_BUILDSHIPS")}),
+			UiSpec.button("trade_company_button", {"text": tr("AUG_ADMIN_ADD_TRADE_COMPANY_PROVINCE")}),
+			UiSpec.button("set_area_status", {"text": tr("AUG_ADMIN_SET_AREA_STATUS")}),
+			UiSpec.button("core_all", {"text": tr("AUG_ADMIN_CORE_ALL")}),
+		]), UiSpec.text("administration_summary"),
+		UiSpec.button("fallback_shipyard", {"text": GameText.label("PW_BUILDSHIPS")}),
 		UiSpec.button("fallback_history", {"text": Chronicle.caption()}), UiSpec.text("province_command_error"),
 	])
 	runtime.open_spec(UiSpec.document("m1.province", [panel]))
@@ -466,3 +472,33 @@ static func _caption(key: String, value: Variant) -> String:
 
 static func _loc(key: String) -> String:
 	return GameSession.assets.localisation_source(key)
+
+
+func _refresh_administration() -> void:
+	_update_display(_province)
+
+func _present_administration(slots: Array[String], owned: bool, coring: bool) -> void:
+	var data: Dictionary = GameSession.session.get_administration(_province_id, "") if owned and GameSession.is_started() else {}
+	var rows: Array = data.get("provinces", [])
+	var row: Dictionary = rows.front() if not rows.is_empty() else {}
+	var upgrade: bool = row.get("grade") == "territorial" and row.get("state", false)
+	var start := view.get_control_any(slots) as BaseButton
+	if start != null:
+		start.visible = owned and not coring and (upgrade or not _province.get("is_core", false))
+		_admin.bind(self, start, data, ["core_all", "upgrade_core"], _refresh_administration)
+		if not uses_eu4_window():
+			view.set_button_text_any(slots, tr("AUG_ADMIN_UPGRADE_CORE") if upgrade else _loc("CV_BUILD_CORE"))
+	if not view.has_control("administration_summary"):
+		return
+	var area := ""
+	var summary := ""
+	if not row.is_empty():
+		area = str(row.area) if row.area != null else ""
+		summary = "%s · %s %s · %s %s" % [_admin.grade(row.grade), tr("AUG_ADMIN_CAPACITY"), row.used, tr("AUG_ADMIN_BILL"), row.maintenance]
+	var state: Dictionary = GameSession.session.get_administration(0, area) if not area.is_empty() else {}
+	view.set_text("administration_summary", summary)
+	view.set_button_text("trade_company_button", tr("AUG_ADMIN_REMOVE_TRADE_COMPANY_PROVINCE") if row.get("member", false) else tr("AUG_ADMIN_ADD_TRADE_COMPANY_PROVINCE"))
+	_admin.company(self, view, view.root, _province_id if not row.is_empty() else 0, _refresh_administration)
+	for key: String in ["set_area_status", "core_all"]:
+		view.set_visible(key, not area.is_empty())
+		_admin.bind(self, view.get_control(key) as BaseButton, state, [key], _refresh_administration)

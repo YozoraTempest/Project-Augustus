@@ -871,6 +871,9 @@ fn remote(world: &OpeningWorld, page: &LedgerPage, revision: u64) -> Page {
                     a.fallback_province,
                     flags(a.flags),
                 );
+                if !a.complete {
+                    return r;
+                }
                 r.text = vec![("leader", world.display_name(tag))];
                 r.numbers = vec![
                     ("value", value(a.value)),

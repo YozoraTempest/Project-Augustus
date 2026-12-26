@@ -18,6 +18,7 @@ const TABS := {
 	"culture": ["culture", "PW_CULTURE", "change_culture_entry"],
 	"building": ["buildings", "PW_BUILDINGS", "building_province_list_entry"],
 	"development": ["development", "LEDGER_DEVELOPMENT", "development_entry"],
+	"states": ["states", "AUG_ADMIN_STATES", "states_tab_administration_entry"],
 	"diplomacy": ["diplomacy", "PW_DIPLOMACY", "macro_diplo_action_item"],
 }
 const HEADERS := {
@@ -64,6 +65,7 @@ var _catalog := {}
 var _content := ""
 var _units := {}
 var _grid: Control
+var _admin := preload("res://scenes/game/binders/administration_actions.gd").new()
 var _fallback: VBoxContainer
 var _papal_button: Button
 var _papal_fallback: Button
@@ -101,12 +103,14 @@ func setup(directory: String, map: ProvinceMapView, court: Control) -> void:
 
 func _bind_window() -> void:
 	_view.get_control("background").mouse_filter = Control.MOUSE_FILTER_STOP
-	for key in ["states_button", "exploit_button", "recruit_mercs_button", "land_templates_button",
+	for key in ["exploit_button", "recruit_mercs_button", "land_templates_button",
 			"hire_mercenary_company_window", "land_template_header", "navy_template_header",
 			"states_tab_states", "states_tab_edicts", "states_tab_trade_companies",
 			"states_header", "exploit_header", "great_power_button",
 			"dynastic_button", "improve_relations_window", "select_culture_window"]:
 		_view.set_visible(key, false)
+	if _view.has_control("states_button"):
+		_view.set_disabled("states_button", false)
 	if _view.has_control("hre_button"):
 		_view.set_disabled("hre_button", false)
 		_view.bind_button("hre_button", func() -> void: hre_requested.emit())
@@ -164,6 +168,7 @@ func toggle() -> void:
 
 func close() -> void:
 	if not UiRuntime.is_window_shown(_window): return
+	_admin.dismiss()
 	_map.set_macrobuilder_overlay(PackedInt64Array())
 	UiRuntime.set_window_shown(_window, false)
 	GameSession.ui_feedback.play_cue("close_window")
@@ -190,6 +195,7 @@ func handle_key(event: InputEvent) -> bool:
 
 
 func _switch(tab: String) -> void:
+	_admin.dismiss()
 	_tab = tab
 	_filters = 0
 	_sort = "name"
@@ -232,6 +238,7 @@ func _matches(change: Dictionary) -> bool:
 		return true
 	var mask := ECONOMY | AugustusSession.DIRTY_MONARCH_PWR | AugustusSession.DIRTY_REBELS
 	match _tab:
+		"states": return true
 		"land", "navy": mask = MILITARY
 		"building": mask = ECONOMY | AugustusSession.DIRTY_CONSTRUCTION | AugustusSession.DIRTY_TREASURY
 		"missionary": mask = ECONOMY | AugustusSession.DIRTY_TREASURY
@@ -249,7 +256,9 @@ func _refresh(_change: Dictionary) -> void:
 	var states := PackedInt64Array()
 	var tips := {}
 	_by_id.clear()
-	if not grid and (not units or not _subject.is_empty()):
+	if _tab == "states":
+		rows = _state_rows()
+	elif not grid and (not units or not _subject.is_empty()):
 		var result := GameSession.backend.get_macrobuilder_rows(_tab, _subject, _sort, _descending, _filters)
 		rows = result.get("rows", [])
 		states = result.map_states
@@ -277,13 +286,18 @@ func _refresh(_change: Dictionary) -> void:
 	if _tab == "autonomy":
 		_mark(_view.get_control("can_increase_button"), (_filters & 2) != 0)
 		_mark(_view.get_control("can_decrease_button"), (_filters & 4) != 0)
-	_view.set_visible("content_list", _tab != "diplomacy")
+	_view.set_visible("content_list", _tab not in ["diplomacy", "states"])
+	_view.set_visible("states_tab_states", _tab == "states")
+	_view.set_visible("states_header", _tab == "states")
 	_view.set_visible("land_units_header", _tab == "land")
 	for key in ["force_limit", "units_in_production"]: _view.set_visible(key, units)
 	for key in ["diplomacy_header", "select_diplo_action_type_window", "diplomacy_target_list_window"]:
 		_view.set_visible(key, _tab == "diplomacy")
 	if _tab == "diplomacy":
 		_diplomacy(rows)
+	elif _tab == "states":
+		var panel := _view.get_control("states_tab_states")
+		_virtual("listbox", "states_tab_administration_entry", rows, _state_row, panel)
 	elif units or grid:
 		_short_list()
 	else:
@@ -664,9 +678,42 @@ func _fallback_rows(rows: Array) -> void:
 	if _tab == "diplomacy":
 		for key: String in ACTIONS: _add_button(_fallback, GameText.label(ACTIONS[key]), _choose.bind(key))
 	for item: Dictionary in rows:
-		if _tab == "autonomy" or _tab == "development":
+		if _tab == "states":
+			for kind in ["set_area_status", "core_all"]:
+				var button := _add_button(_fallback, item.name + " · " + tr("AUG_ADMIN_" + kind.to_upper()), func() -> void: pass)
+				_admin.bind(_window, button, item.data, [kind], _refresh.bind({}))
+		elif _tab == "autonomy" or _tab == "development":
 			for key in ["raise", "lower"] if _tab == "autonomy" else ["tax", "production", "manpower"]:
 				if item.get(key + "_reason", "").is_empty():
 					_add_button(_fallback, item.name + " · " + key, _order.bind(item, key, false))
 		elif (item.get("allowed", false) and item.accepted) or item.get("state") in [1, 3]:
 			_add_button(_fallback, _tip(item), _order.bind(item, "", item.get("state") == 3))
+
+
+func _state_rows() -> Array:
+	var data: Dictionary = GameSession.session.get_administration(0, "")
+	var rows := {}
+	for province: Dictionary in data.get("provinces", []):
+		if province.area == null:
+			continue
+		var key: String = province.area
+		if not rows.has(key):
+			rows[key] = {"id": key, "name": GameText.label(key), "state": province.state, "count": 0, "company": false}
+		rows[key].count += 1
+		rows[key].company = rows[key].company or province.member
+		if _fallback != null and not rows[key].has("data"):
+			rows[key].data = GameSession.session.get_administration(0, key)
+	return rows.values()
+
+func _state_row(row: Control, item: Dictionary) -> void:
+	var data: Dictionary = GameSession.session.get_administration(0, item.id)
+	_text(row, "state_name", item.name)
+	_text(row, "provinces", item.count)
+	for key in ["development", "income", "prosperity"]:
+		_text(row, key, "—")
+	for key in ["is_state_status", "is_territory_status", "is_trade_company_status", "abandon_state", "make_state", "concentrate_development", "centralize_state"]:
+		var control := _view.get_control_in(row, key)
+		if control != null:
+			control.visible = (item.state and key in ["is_state_status", "abandon_state"]) or (not item.state and key in ["is_territory_status", "make_state"]) or (key == "is_trade_company_status" and item.company)
+	_admin.bind(_window, _view.get_control_in(row, "abandon_state" if item.state else "make_state") as BaseButton, data, ["set_area_status"], _refresh.bind({}))
+	_admin.bind(_window, _view.get_control_in(row, "core_all") as BaseButton, data, ["core_all"], _refresh.bind({}))

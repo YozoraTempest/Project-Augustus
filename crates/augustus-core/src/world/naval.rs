@@ -105,14 +105,20 @@ impl World {
         &self,
         next: &crate::EconomyRules,
     ) -> Vec<(String, u32)> {
-        let key = crate::ModifierKey::GlobalSailors;
+        let keys = [
+            crate::ModifierKey::GlobalSailors,
+            crate::ModifierKey::LocalSailorsModifier,
+        ];
         let mut affected = BTreeSet::new();
         for rules in [self.economy_rules(), next] {
-            if rules.base_modifiers.contains_key(&key) {
+            if keys
+                .iter()
+                .any(|key| rules.base_modifiers.contains_key(key))
+            {
                 affected.extend(self.landed_country_tags());
             }
             for (tag, entries) in &rules.opening_modifiers {
-                if entries.iter().any(|entry| entry.0 == key) {
+                if entries.iter().any(|entry| keys.contains(&entry.0)) {
                     affected.insert(tag);
                 }
             }
