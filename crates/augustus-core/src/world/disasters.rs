@@ -39,6 +39,79 @@ impl World {
         }
     }
 
+    fn settle_revolution_boundary(
+        &mut self,
+        tag: &str,
+        def: &DisasterDef,
+        start: bool,
+        date: GameDate,
+        humans: Option<&[&str]>,
+        sink: Option<&mut EventSink>,
+    ) {
+        let mut next = self.clone();
+        let mut staged = EventSink::for_commit();
+        let event = if start {
+            next.disasters.progress.remove(tag);
+            next.disasters.active.insert(
+                tag.into(),
+                ActiveDisaster {
+                    id: def.id.clone(),
+                    started_on: date,
+                },
+            );
+            if next
+                .country_effects(
+                    tag,
+                    &def.on_start_effect,
+                    date,
+                    humans,
+                    Some(&mut staged),
+                    |_| {},
+                )
+                .is_err()
+            {
+                return;
+            }
+            &def.on_start_event
+        } else {
+            next.disasters.active.remove(tag);
+            next.clear_disaster_progress(tag, &def.id);
+            &def.on_end_event
+        };
+        if let Some(id) = event
+            && let Err(err) =
+                next.fire_revolution_event(tag, id, None, date, humans, Some(&mut staged))
+        {
+            self.push_government_diagnostic(
+                tag,
+                date,
+                err.error_code(),
+                format!("{} boundary event {id} failed: {err}", def.id),
+            );
+            return;
+        }
+        next.change_log.country(D::DISASTERS | D::MODIFIERS, tag);
+        *self = next;
+        if let Some(sink) = sink {
+            for e in staged.drain() {
+                emit(Some(sink), date, || e.kind);
+            }
+            emit(Some(sink), date, || {
+                if start {
+                    EventKind::DisasterStarted {
+                        country: tag.into(),
+                        disaster_id: def.id.clone(),
+                    }
+                } else {
+                    EventKind::DisasterEnded {
+                        country: tag.into(),
+                        disaster_id: def.id.clone(),
+                    }
+                }
+            });
+        }
+    }
+
     fn end_disaster(
         &mut self,
         tag: &str,
@@ -80,8 +153,30 @@ impl World {
                 let Some(def) = rules.definitions.iter().find(|d| d.id == active.id) else {
                     continue;
                 };
-                if Evaluator::new(self, date, humans).eval_bool(&scope, &def.can_end) {
-                    self.end_disaster(tag, date, humans, sink.as_deref_mut());
+                if self.revolution_disaster(tag, def, date).map_or_else(
+                    || Evaluator::new(self, date, humans).eval_bool(&scope, &def.can_end),
+                    |r| r.can_end,
+                ) {
+                    if self.revolution_enabled()
+                        && matches!(def.id.as_str(), "revolution" | "french_revolution")
+                    {
+                        self.settle_revolution_boundary(
+                            tag,
+                            def,
+                            false,
+                            date,
+                            humans,
+                            sink.as_deref_mut(),
+                        );
+                    } else {
+                        self.end_disaster(tag, date, humans, sink.as_deref_mut());
+                    }
+                    continue;
+                }
+                if self.revolution_enabled()
+                    && matches!(def.id.as_str(), "revolution" | "french_revolution")
+                {
+                    self.revolution_month(tag, def, date, humans, sink.as_deref_mut());
                     continue;
                 }
                 for id in &def.monthly_events {
@@ -121,12 +216,23 @@ impl World {
                     .and_then(|m| m.get(&def.id))
                     .copied();
                 let old = stored.unwrap_or(0);
-                let next = if !eval.eval_bool(&scope, &def.potential)
-                    || eval.eval_bool(&scope, &def.can_stop)
-                {
+                let route = self.revolution_disaster(tag, def, date);
+                let next = if route.as_ref().map_or_else(
+                    || {
+                        !eval.eval_bool(&scope, &def.potential)
+                            || eval.eval_bool(&scope, &def.can_stop)
+                    },
+                    |r| !r.potential || r.can_stop,
+                ) {
                     0
-                } else if eval.eval_bool(&scope, &def.can_start) {
-                    let delta = eval.eval_disaster_progress_milli(&scope, &def.progress);
+                } else if route
+                    .as_ref()
+                    .map_or_else(|| eval.eval_bool(&scope, &def.can_start), |r| r.can_start)
+                {
+                    let delta = route.map_or_else(
+                        || eval.eval_disaster_progress_milli(&scope, &def.progress),
+                        |r| r.monthly(),
+                    );
                     if delta <= 0 && old > 0 {
                         continue;
                     }
@@ -143,6 +249,19 @@ impl World {
                     0
                 };
                 if next == 100_000 {
+                    if self.revolution_enabled()
+                        && matches!(def.id.as_str(), "revolution" | "french_revolution")
+                    {
+                        self.settle_revolution_boundary(
+                            tag,
+                            def,
+                            true,
+                            date,
+                            humans,
+                            sink.as_deref_mut(),
+                        );
+                        break;
+                    }
                     self.disasters.progress.remove(tag);
                     self.disasters.active.insert(
                         tag.clone(),

@@ -257,6 +257,7 @@ pub struct World {
     pub(crate) hre: crate::HreState,
     pub(crate) hre_rules: Shared<crate::HreRules>,
     pub(crate) great_powers: Shared<great_powers::GreatPowersState>,
+    pub(crate) revolution: Shared<revolution::RevolutionState>,
     pub(crate) papacy: Shared<crate::PapacyState>,
     pub(crate) papacy_rules: Shared<crate::PapacyRules>,
     pub(crate) monarch_rng: augustus_engine::rng::RandomStream,
@@ -567,6 +568,7 @@ impl World {
             land_conditions: Shared::default(),
             hre: Default::default(),
             great_powers: Default::default(),
+            revolution: Default::default(),
             papacy: Default::default(),
             hre_rules: Default::default(),
             papacy_rules: Default::default(),
@@ -1091,7 +1093,7 @@ impl World {
         self.collect_government_modifiers(tag, key, modifiers);
         self.collect_mechanic_modifiers(tag, key, modifiers);
         let sources = self.modifier_sources(key);
-        if sources.age {
+        if sources.age || self.revolution_enabled() {
             self.collect_age_modifiers(tag, key, modifiers);
         }
         self.collect_timed_country_modifiers(tag, key, modifiers);

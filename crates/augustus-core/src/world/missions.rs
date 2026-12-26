@@ -66,7 +66,11 @@ impl<'a> Evaluator<'a> {
         let catalog = self.world.mission_catalog();
         let root = ScopeContext::country(tag);
         for series in &catalog.series {
-            if self.evaluate(&root, &series.potential, depth) != TriBool::True {
+            if !self
+                .world
+                .revolution_mission_series(tag, &series.id)
+                .unwrap_or_else(|| self.evaluate(&root, &series.potential, depth) == TriBool::True)
+            {
                 continue;
             }
             for id in &series.mission_ids {
@@ -93,7 +97,12 @@ impl<'a> Evaluator<'a> {
         for group in candidates.chunk_by(|a, b| a.0 == b.0) {
             let series = &catalog.series[group[0].0];
             if (winner.is_none() || !series.generic)
-                && self.evaluate(&root, &series.potential, depth) == TriBool::True
+                && self
+                    .world
+                    .revolution_mission_series(tag, &series.id)
+                    .unwrap_or_else(|| {
+                        self.evaluate(&root, &series.potential, depth) == TriBool::True
+                    })
             {
                 winner = Some(if series.generic {
                     group[0]
