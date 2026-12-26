@@ -10,6 +10,15 @@ const STOCK_DIALOG := preload("res://scenes/save/stock_dialog.gd")
 const INCOME := {"monthly_tax": "INCOMETAX", "monthly_production": "INCOMEPROD", "monthly_trade": "INCOMETRADE", "vassal_income": "INCOMEVASSAL"}
 const EXPENSES := {"advisor_salaries": "EXPENSECOURT", "state_maintenance": "EXPENSE_STATE_MAINTENANCE", "base_army_maintenance": "BASE_MAINTENANCE", "excess_army_maintenance": "ARMY_MAINTENANCE_OVERFORCE",
 	"army_reinforcement": "MODIFIER_REINFORCE_COST", "naval_maintenance": "EXPENSEFM", "fort_maintenance": "EXPENSEFORTM", "colony_maintenance": "COLONIESMAINTENANCE", "loan_interest": "EXPENSEINTEREST", "vassal_fee": "EXPENSEDIPLOMATIC"}
+const MAINTENANCE_LABELS := {
+	"base": ["BASE", "AUG_CELESTIAL_BASE"],
+	"distance": ["AGGRESSIVE_EXPANSION_DISTANCE_MODIFIER", "AUG_STATE_DISTANCE"],
+	"continent": ["CONTINENT", "AUG_STATE_CONTINENT"],
+	"culture": ["CULTURE", "AUG_STATE_CULTURE"],
+	"capital_state": ["in_capital_state", "AUG_STATE_CAPITAL"],
+	"modifiers": ["STATE_MAINTENANCE_MODIFIER", "AUG_STATE_MODIFIERS"],
+	"inflation": ["inflation", "AUG_STATE_INFLATION"],
+}
 const LOAN_PANEL := "countryeconomyview_repayloan"
 
 var runtime: UiRuntime
@@ -199,10 +208,17 @@ func _expense_rows(data: Dictionary) -> Array:
 		var lines := PackedStringArray()
 		if last != null:
 			lines.append("%s   %s" % [data.last_settlement_month, item.previous])
-		lines.append("%s   ≈ %s" % [data.get("maintenance_month", ""), item.value])
+		if data.has("maintenance_month"):
+			lines.append("%s   ≈ %s" % [data.maintenance_month, item.value])
 		var parts: Dictionary = data.get("state_maintenance_parts", {})
-		for key: String in parts:
-			lines.append("%s   %s" % [_loc(key), parts[key]])
+		for key: String in MAINTENANCE_LABELS:
+			if not parts.has(key):
+				continue
+			var labels: Array = MAINTENANCE_LABELS[key]
+			var label := _loc(labels[0]).strip_edges()
+			if label.is_empty() or label == labels[0]:
+				label = GameSession.session.lobby_text(labels[1])
+			lines.append("%s   %s" % [label, parts[key]])
 		item.tip = "\n".join(lines)
 		item._ver = [item.value, item.previous, item.tip]
 		break

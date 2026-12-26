@@ -218,11 +218,20 @@ impl CountryFinances {
         )
     }
 
-    pub fn restore_state_maintenance(&mut self, remainder: Money, paid: Option<Money>) {
+    /// Restore after the settlement history. A payment requires an existing month.
+    pub fn restore_state_maintenance(
+        &mut self,
+        remainder: Money,
+        paid: Option<Money>,
+    ) -> Result<(), &'static str> {
+        if paid.is_some() && self.last_settlement.is_none() {
+            return Err("state maintenance payment requires a previous settlement");
+        }
         self.state_maintenance_remainder = remainder;
         if let Some(last) = self.last_settlement.as_mut() {
             last.state_maintenance = paid.unwrap_or_default();
         }
+        Ok(())
     }
 
     pub fn state_maintenance_remainder(&self) -> Money {
@@ -355,4 +364,29 @@ impl CountryFinances {
 fn monthly_amount(annual: Money, remainder: Money) -> Money {
     // 国库精确到千分之一金币，保留余量使十二个月的累计金额等于全年金额。
     ((annual + remainder) / Money::from(12)).round_dp_with_strategy(3, RoundingStrategy::ToZero)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn state_maintenance_restore_rejects_orphan_payments_without_changing_remainder() {
+        let mut finances = CountryFinances::default();
+        let carry = Money::new(7, 3);
+        finances.restore_state_maintenance(carry, None).unwrap();
+        let payment = Some(Money::new(42, 3));
+        assert!(
+            finances
+                .restore_state_maintenance(Money::ZERO, payment)
+                .is_err()
+        );
+        assert_eq!(finances.capture_state_maintenance(), (carry, None));
+
+        finances.settle(AnnualBudget::default(), GameDate::new(1500, 2, 1).unwrap());
+        finances
+            .restore_state_maintenance(Money::ZERO, payment)
+            .unwrap();
+        assert_eq!(finances.capture_state_maintenance(), (Money::ZERO, payment));
+    }
 }

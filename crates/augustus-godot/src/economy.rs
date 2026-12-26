@@ -59,19 +59,21 @@ pub(crate) fn country_economy_with_budget(
         money(&mut info, key, Some(amount));
     }
     crate::info::last_state_maintenance(&mut info, finances.last_settlement());
-    info.set(
-        "maintenance_month",
-        format!("{}.{}", date.year(), date.month()).as_str(),
-    );
+    if let Some(next) = date.checked_add_months(1) {
+        info.set(
+            "maintenance_month",
+            format!("{}.{}", next.year(), next.month()).as_str(),
+        );
+    }
     if let Some(bill) = world.state_maintenance_breakdown(tag) {
         let mut breakdown = VarDictionary::new();
         for (key, amount) in [
-            ("BASE", bill.base),
-            ("AGGRESSIVE_EXPANSION_DISTANCE_MODIFIER", bill.distance),
-            ("CONTINENT", bill.continent),
-            ("CULTURE", bill.culture),
-            ("in_capital_state", bill.capital_state),
-            ("STATE_MAINTENANCE_MODIFIER", bill.modifiers),
+            ("base", bill.base),
+            ("distance", bill.distance),
+            ("continent", bill.continent),
+            ("culture", bill.culture),
+            ("capital_state", bill.capital_state),
+            ("modifiers", bill.modifiers),
             ("inflation", bill.inflation),
         ] {
             if !amount.is_zero() {
