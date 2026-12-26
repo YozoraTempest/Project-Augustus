@@ -11,7 +11,10 @@ use std::{
 
 use jomini::{TextTape, text::Operator};
 
-use crate::{Error, content::ContentStack};
+use crate::{
+    Error,
+    content::{ContentStack, validate_virtual_path},
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DlcCatalog {
@@ -56,7 +59,12 @@ pub fn parse_dlc_bytes(path: &Path, bytes: &[u8]) -> Result<DlcEntry, Error> {
         }
         match key_name.as_str() {
             "name" => name = Some(read_text(path, &value, "name")?),
-            "archive" => archive = Some(read_text(path, &value, "archive")?),
+            "archive" => {
+                // Keep the original case for filesystem lookup. Every consumer,
+                // including script feature matching, sees the same virtual path.
+                let raw = read_text(path, &value, "archive")?;
+                archive = Some(validate_virtual_path(Path::new(raw.trim()))?);
+            }
             "category" => category = Some(read_text(path, &value, "category")?),
             "pops_id" => playset_id = Some(read_text(path, &value, "pops_id")?),
             _ => {}

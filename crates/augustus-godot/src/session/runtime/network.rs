@@ -10,7 +10,7 @@ use augustus_core::{
 };
 use augustus_net::{
     Result as NetResult,
-    lobby::{Action, Capacity, HOST, HostKind, Lobby, Role, RoomRules, Scenario, Source, Status},
+    lobby::{Action, Capacity, HOST, Lobby, Role, RoomRules, Scenario, Source, Status},
     relay::{ConnectEndpoint, RelayHost},
     v4::{
         AuthorityRoom, ShadowClient, V4Link,
@@ -512,35 +512,67 @@ impl Worker<'_> {
         Ok(work)
     }
 
+    /// No lobby member exists until Hello. Release the pending connection while
+    /// the player repairs the installation, then request the current rules again.
+    fn await_rules_retry(
+        &self,
+        config: &Config,
+        manifest: wire::RulesManifest,
+        message: String,
+    ) -> NetResult<()> {
+        self.publish(|n| {
+            n.events.push(json!({
+                "code": "rules_retry", "message": message, "terminal": false,
+                "scenario_rev": manifest.scenario_rev, "rules": manifest.rules,
+            }))
+        });
+        while !self.stop.load(Ordering::Acquire) {
+            match config.inputs.recv_timeout(Duration::from_millis(50)) {
+                Ok((_, Input::RetryRules)) => return Ok(()),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                _ => {}
+            }
+        }
+        Err("closed".into())
+    }
+
     fn connect(
         &self,
         config: &Config,
         opening: &mut OpeningWorld,
         resume: Option<(wire::Token, u64)>,
     ) -> NetResult<ShadowClient> {
-        let stream = config.endpoint.connect(config.tls_ca.as_deref())?;
-        let link = V4Link::with_wake(stream, false, self.wake.clone())?;
         let role = if config.spectator {
             Role::Observer
         } else {
             Role::Human
         };
-        let access = match resume {
-            Some((token, _)) => RulesAccess::Resume(token),
-            None => RulesAccess::Join {
-                password: config.password.clone(),
-                role,
-            },
-        };
-        let manifest = ShadowClient::fetch_rules(&link, access, || {
-            if self.stop.load(Ordering::Acquire) {
-                return Err("closed".into());
+        let (link, manifest, local) = loop {
+            let stream = config.endpoint.connect(config.tls_ca.as_deref())?;
+            let link = V4Link::with_wake(stream, false, self.wake.clone())?;
+            let access = match resume {
+                Some((token, _)) => RulesAccess::Resume(token),
+                None => RulesAccess::Join {
+                    password: config.password.clone(),
+                    role,
+                },
+            };
+            let manifest = ShadowClient::fetch_rules(&link, access, || {
+                if self.stop.load(Ordering::Acquire) {
+                    return Err("closed".into());
+                }
+                Ok(())
+            })?;
+            match prepare(config, &manifest.rules, opening.start_date()) {
+                Ok(local) => break (link, manifest, local),
+                Err(error) if config.interactive && resume.is_none() => {
+                    drop(link);
+                    self.await_rules_retry(config, manifest, error.to_string())?;
+                }
+                Err(error) => return Err(format!("rules: {error}").into()),
             }
-            Ok(())
-        })?;
+        };
         let rules = manifest.rules.clone();
-        let local =
-            prepare(config, &rules, opening.start_date()).map_err(|e| format!("rules: {e}"))?;
         let mut remote = ShadowClient::with_rules(local.state().clone(), link, manifest, &rules)?;
         if let Some((token, seq)) = resume {
             remote.resume(token, seq)?;
@@ -1140,14 +1172,7 @@ impl Server {
     }
 
     fn state(&self) -> RoomState {
-        let l = &self.room.lobby;
-        RoomState {
-            lobby: l.state.clone(),
-            admitted_dlcs: vec![],
-            host_kind: HostKind::Listen,
-            operator: l.operator,
-            limited_ledger: l.limited_ledger,
-        }
+        self.room.state()
     }
     fn relay_info(&self) -> Option<&(String, String)> {
         self.relay_info.as_ref()
@@ -1459,5 +1484,116 @@ impl RuntimeDriver {
             }
             _ => Err("invalid_driver".into()),
         }
+    }
+}
+
+#[cfg(test)]
+#[path = "../../../../augustus-net/tests/support/rules_installation.rs"]
+mod rules_installation;
+
+#[cfg(test)]
+mod tests {
+    use super::{rules_installation::*, *};
+    use std::fs;
+
+    #[test]
+    fn listen_rules_prejoin_retries_without_reserving_a_seat() {
+        let host = installation();
+        let guest = installation();
+        let mod_id = "mod/island.mod";
+        let install_mod = |game: &Path| {
+            fs::create_dir_all(game.join("mod/island")).unwrap();
+            fs::write(game.join(mod_id), r#"name="Island" path="mod/island""#).unwrap();
+        };
+        install_mod(host.path());
+        fs::remove_file(guest.path().join(COURT)).unwrap();
+        let (actions, inputs) = mpsc::channel();
+        let config = Config {
+            inputs,
+            interactive: true,
+            name: "Island".into(),
+            game: host.path().into(),
+            profile: None,
+            cache: host.path().join("cache"),
+            endpoint: ConnectEndpoint::Direct {
+                host: "127.0.0.1".into(),
+                port: 0,
+            },
+            tls_ca: None,
+            host: true,
+            nick: "Host".into(),
+            admin_password: String::new(),
+            password: Some("orchid".into()),
+            country: String::new(),
+            seats: vec![],
+            spectator: false,
+            save: String::new(),
+            rules: RoomRules {
+                dlcs: vec![COURT.into()],
+                mods: vec![mod_id.into()],
+                scripts: true,
+            },
+            bookmark: String::new(),
+            manual: false,
+        };
+        let initial = OpeningWorld::load(guest.path()).unwrap();
+        let world = prepare(&config, &config.rules, initial.start_date()).unwrap();
+        let mut server = Server::new(&config, &world, None).unwrap();
+        let initial_admission = server.state().admitted_dlcs;
+        let listener = server.listener.as_ref().unwrap();
+        let guest_config = Config {
+            game: guest.path().into(),
+            cache: guest.path().join("cache"),
+            endpoint: ConnectEndpoint::Direct {
+                host: "127.0.0.1".into(),
+                port: listener.local_addr().unwrap().port(),
+            },
+            host: false,
+            nick: "Guest".into(),
+            rules: RoomRules::default(),
+            ..config
+        };
+        let client = Runtime::room(guest_config, initial).unwrap();
+        let mut wait = |loaded: bool| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                if let Ok((socket, _)) = listener.accept() {
+                    server.room.attach(V4Link::new(socket, true).unwrap());
+                }
+                server.room.poll().unwrap();
+                if let Some(batch) = client.poll() {
+                    for event in batch.notices.events {
+                        assert_ne!(event["terminal"], true, "{event}");
+                        if event["code"] == "rules_retry" {
+                            assert!(!loaded && batch.notices.room.is_none());
+                            assert_eq!(server.room.lobby.state.members.len(), 1);
+                            return event;
+                        }
+                    }
+                    if let Some(room) = batch.notices.room {
+                        assert!(loaded);
+                        if room["members"][room["peer"].to_string()]["loaded"] == true {
+                            return room;
+                        }
+                    }
+                }
+                assert!(Instant::now() < deadline, "waiting for loaded={loaded}");
+                thread::yield_now();
+            }
+        };
+        let missing_dlc = wait(false);
+        assert_eq!(missing_dlc["rules"]["dlcs"], json!([COURT]));
+        assert!(missing_dlc["message"].as_str().unwrap().contains(COURT));
+        fs::copy(host.path().join(COURT), guest.path().join(COURT)).unwrap();
+        actions.send((0, Input::RetryRules)).unwrap();
+        let missing_mod = wait(false);
+        assert_eq!(missing_mod["rules"]["mods"], json!([mod_id]));
+        assert!(missing_mod["message"].as_str().unwrap().contains(mod_id));
+        install_mod(guest.path());
+        actions.send((0, Input::RetryRules)).unwrap();
+        let loaded = wait(true);
+        assert_eq!(loaded["admitted_dlcs"], json!([COURT]));
+        assert_eq!(initial_admission, [COURT]);
+        assert_eq!(server.room.lobby.state.members.len(), 2);
     }
 }

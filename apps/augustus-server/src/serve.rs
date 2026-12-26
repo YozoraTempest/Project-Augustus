@@ -81,11 +81,11 @@ enum Incoming {
 }
 
 pub fn run(opts: Options) -> Result<()> {
+    if opts.content.list_rules_dlc {
+        return opts.content.list(io::stdout().lock());
+    }
     if opts.min_humans == 0 || opts.min_humans > opts.max_humans {
         return Err("invalid human capacity".into());
-    }
-    if opts.content.list_rules_dlc {
-        return opts.content.list();
     }
     let assets = opts.content.mount()?;
     let opening = assets.initial(!opts.no_ai)?;

@@ -73,20 +73,12 @@ impl Content {
         &self.game_dir
     }
 
-    pub fn list(&self) -> Result<()> {
-        let packs = rule_packs(&self.game_dir)?;
-        let dlcs = packs.iter().map(|pack| pack.id.clone()).collect();
-        let available = assemble_rules(
-            &self.game_dir,
-            &ModCatalog::default(),
-            RulesSelection {
-                dlcs,
-                mods: vec![],
-                scripts: true,
-            },
-        )?;
-        for (id, pack) in available.selection.dlcs.iter().zip(packs) {
-            println!("{}  {}", id, pack.name);
+    pub fn list(&self, mut output: impl std::io::Write) -> Result<()> {
+        for pack in rule_packs(&self.game_dir)?
+            .into_iter()
+            .filter(|pack| pack.installed)
+        {
+            writeln!(output, "{}  {}", pack.id, pack.name)?;
         }
         Ok(())
     }
@@ -331,6 +323,63 @@ mod tests {
     struct Args {
         #[command(flatten)]
         content: Content,
+    }
+
+    #[test]
+    fn rules_listing_ignores_missing_archives_and_room_capacity() {
+        let dir = installation();
+        fs::remove_file(dir.path().join(SPECIAL)).unwrap();
+        let args = Args::try_parse_from([
+            "server",
+            "--game-dir",
+            dir.path().to_str().unwrap(),
+            "--list-rules-dlc",
+        ])
+        .unwrap();
+        let mut output = Vec::new();
+        args.content.list(&mut output).unwrap();
+        let output = String::from_utf8(output).unwrap();
+        assert!(output.contains(COURT) && output.contains("Mandate of Heaven"));
+        assert!(!output.contains(SPECIAL));
+        let list = |capacity: &str| {
+            let cli = crate::Cli::try_parse_from([
+                "server",
+                "serve",
+                "--game-dir",
+                dir.path().to_str().unwrap(),
+                "--list-rules-dlc",
+                "--max-humans",
+                capacity,
+            ])
+            .unwrap();
+            let crate::Mode::Serve(opts) = cli.command else {
+                unreachable!()
+            };
+            crate::serve::run(*opts)
+        };
+        list("2").unwrap();
+        list("0").unwrap();
+    }
+
+    #[test]
+    fn rules_descriptor_matches_script_gate_after_path_normalization() {
+        let dir = installation();
+        fs::write(
+            dir.path().join("dlc/a/court.dlc"),
+            r#"name = "Expansion - Mandate of Heaven" archive = "./dlc//a/./court.zip""#,
+        )
+        .unwrap();
+        let args = Args::try_parse_from([
+            "server",
+            "--game-dir",
+            dir.path().to_str().unwrap(),
+            "--rules-dlc",
+            COURT,
+        ])
+        .unwrap();
+        let opening = args.content.mount().unwrap().initial(false).unwrap();
+        assert_eq!(opening.scenario.rules().unwrap().dlcs, [COURT]);
+        assert_eq!(opening.world.celestial_emperor(), Some("ENG"));
     }
 
     #[test]

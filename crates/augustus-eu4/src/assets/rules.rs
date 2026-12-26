@@ -8,9 +8,7 @@ use crate::{
         mods::{ModCatalog, build_mod_layers, resolve_selected_mods},
         playset::read_active_playset_dlcs,
     },
-    content::{
-        ContentLayer, ContentStack, LayerKind, MountSource, ZipLayer, validate_virtual_path,
-    },
+    content::{ContentLayer, ContentStack, LayerKind, MountSource, ZipLayer},
     world::OpeningWorld,
 };
 use std::{collections::BTreeSet, fs, path::Path, sync::Arc};
@@ -96,7 +94,7 @@ pub fn rule_packs(game: &Path) -> Result<Vec<RulePack>, Error> {
             let Some(archive) = entry.archive else {
                 continue;
             };
-            let id = key_for(&validate_virtual_path(Path::new(&archive))?);
+            let id = key_for(&archive);
             if !id.ends_with(".zip") {
                 continue;
             }

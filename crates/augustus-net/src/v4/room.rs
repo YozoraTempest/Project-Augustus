@@ -305,14 +305,18 @@ impl AuthorityRoom {
             self.send(id, Message::Reject(Reject::new(code, vec![])));
         }
     }
-    fn states(&mut self) {
-        let state = RoomState {
+    /// The listen host and remote members observe the same admission policy.
+    pub fn state(&self) -> RoomState {
+        RoomState {
             lobby: self.lobby.state.clone(),
             admitted_dlcs: self.admitted_dlcs.clone(),
             host_kind: self.lobby.host_kind,
             operator: self.lobby.operator,
             limited_ledger: self.lobby.limited_ledger,
-        };
+        }
+    }
+    fn states(&mut self) {
+        let state = self.state();
         for id in self.peers.keys().copied().collect::<Vec<_>>() {
             self.send(id, Message::LobbyState(Box::new(state.clone())))
         }
