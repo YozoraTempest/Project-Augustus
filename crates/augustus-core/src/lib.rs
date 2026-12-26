@@ -15,10 +15,12 @@ pub mod espionage;
 pub use diplomacy::{SpyAssignment, SpyMission};
 mod trade;
 pub mod trade_companies;
+pub mod trading_policies;
 pub use trade::{
     MerchantAssignment, TradeError, TradeFlow, TradeGraph, TradeNode, TradeProjection,
 };
 pub use trade_companies::*;
+pub use trading_policies::*;
 pub use world::ProvincePowerInputs;
 pub mod colony;
 pub mod events;

@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Immutable content and authoritative node orders. Derived diplomacy, siege
+//! and power are rebuilt, never serialized as permanent country modifiers.
+
+use crate::{GameDate, NodeSiegeModifiers, espionage::NetworkKey, script::TriggerExpr};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Debug, Default)]
+pub struct TradingPolicyRules {
+    pub policies: BTreeMap<String, TradingPolicyDef>,
+    pub upgrades: BTreeMap<String, String>,
+    pub default_policy: Option<String>,
+    pub cooldown_months: u32,
+    pub propagation_unit_days: u32,
+    pub scores: TradingPolicyScores,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TradingPolicyScores {
+    pub profit: i64,
+    pub spy: i64,
+    pub relations: i64,
+    pub at_war: i64,
+    pub preparing: i64,
+    pub propagation: i64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct TradingPolicyDef {
+    pub potential: Option<TriggerExpr>,
+    pub can_select: Option<TriggerExpr>,
+    pub can_maintain: Option<TriggerExpr>,
+    pub unique: bool,
+    pub no_cooldown: bool,
+    pub power_permille: i64,
+    pub spy_permille: i32,
+    pub relations_permille: i32,
+    pub siege: NodeSiegeModifiers,
+    pub propagation: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum TradingPolicyError {
+    #[error("Unknown trading policy or node")]
+    Unknown,
+    #[error("No posted merchant")]
+    NoMerchant,
+    #[error("Trading policy is unavailable")]
+    Unavailable,
+    #[error("Selection conditions not met")]
+    CannotSelect,
+    #[error("Trading policy already in effect")]
+    Unchanged,
+    #[error("Trading policy occupied")]
+    Occupied,
+    #[error("Trading policy on cooldown until {0:?}")]
+    Cooldown(GameDate),
+    #[error("Invalid trading policy continuation")]
+    InvalidState,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TradingPolicySlot {
+    pub policy: Option<String>,
+    pub cooldown_until: Option<GameDate>,
+}
+
+/// Node -> country -> order. Cooldowns survive a recall and a default switch.
+pub type TradingPolicySnapshot = BTreeMap<String, BTreeMap<String, TradingPolicySlot>>;
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TradingPolicies {
+    pub slots: TradingPolicySnapshot,
+    pub pairs: BTreeMap<NetworkKey, (i32, i32)>,
+    pub date: Option<GameDate>,
+}

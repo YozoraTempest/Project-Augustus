@@ -55,6 +55,7 @@ pub struct ProvincePowerInputs {
 }
 
 mod ledger;
+mod policies;
 pub(crate) use ledger::TradeLedger;
 
 #[derive(Default)]
@@ -220,11 +221,15 @@ impl World {
             }
         }
         if !accepted.is_empty() {
+            let nodes: Vec<_> = accepted.keys().cloned().collect();
             self.countries
                 .get_mut(tag)
                 .unwrap()
                 .merchants
                 .extend(accepted);
+            if !self.trading_policy_rules.policies.is_empty() {
+                self.merchants_changed(tag, &nodes.iter().map(String::as_str).collect::<Vec<_>>());
+            }
             self.change_log.country(DirtyDomains::TRADE, tag);
         }
     }
@@ -294,10 +299,11 @@ impl World {
         self.quote_merchant(tag, &node, assignment.as_ref())?;
         let merchants = &mut self.countries.get_mut(tag).unwrap().merchants;
         if let Some(assignment) = assignment {
-            merchants.insert(node, assignment);
+            merchants.insert(node.clone(), assignment);
         } else {
             merchants.remove(&node);
         }
+        self.merchants_changed(tag, &[&node]);
         self.change_log.country(DirtyDomains::TRADE, tag);
         Ok(())
     }
@@ -314,7 +320,8 @@ impl World {
         self.quote_merchant_order(tag, &node, Some(&assignment), Some(source))?;
         let merchants = &mut self.countries.get_mut(tag).unwrap().merchants;
         merchants.remove(source);
-        merchants.insert(node, assignment);
+        merchants.insert(node.clone(), assignment);
+        self.merchants_changed(tag, &[source, &node]);
         self.change_log.country(DirtyDomains::TRADE, tag);
         Ok(())
     }
@@ -478,7 +485,9 @@ impl World {
     pub(crate) fn trade_node_power(&self, node: &str) -> TradeNodePower {
         let (_, mut power) = self.trade_province_inputs::<false>(node, &mut BTreeMap::new(), None);
         self.add_trade_patrol_power(node, self.protecting_fleets(node), None, &mut power);
-        self.apply_node_trade_power_factors(&mut power);
+        self.apply_node_trade_power_factors_with(&mut power, |tag| {
+            self.country_factor(tag, ModifierKey::GlobalTradePower) + self.policy_power(tag, node)
+        });
         TradeNodePower::new(power)
     }
     fn trade_inputs(&self) -> Vec<(&str, TradeInput<'_>)> {
@@ -558,13 +567,14 @@ impl World {
             self.trade_province_inputs::<true>(id, &mut modifiers.province_bases, batch);
         self.add_trade_patrol_power(id, fleets, None, &mut power);
         self.apply_node_trade_power_factors_with(&mut power, |tag| {
-            *modifiers
-                .global_power
-                .entry(tag)
-                .or_insert_with(|| match batch {
-                    Some(batch) => batch.global_power(self, tag),
-                    None => self.country_factor(tag, ModifierKey::GlobalTradePower),
-                })
+            self.policy_power(tag, id)
+                + *modifiers
+                    .global_power
+                    .entry(tag)
+                    .or_insert_with(|| match batch {
+                        Some(batch) => batch.global_power(self, tag),
+                        None => self.country_factor(tag, ModifierKey::GlobalTradePower),
+                    })
         });
         TradeInput {
             local: units(local / Money::from(12)),
@@ -759,8 +769,10 @@ impl World {
         power.retain(|_, value| *value > 0);
     }
 
-    fn trade_merchant_bonus(&self, tag: &str) -> i128 {
-        self.merchant_bonus_with(|| self.country_factor(tag, ModifierKey::GlobalTradePower))
+    fn trade_merchant_bonus(&self, tag: &str, node: &str) -> i128 {
+        self.merchant_bonus_with(|| {
+            self.country_factor(tag, ModifierKey::GlobalTradePower) + self.policy_power(tag, node)
+        })
     }
 
     fn merchant_bonus_with(&self, factor: impl FnOnce() -> i64) -> i128 {
@@ -775,7 +787,7 @@ impl World {
     fn trade_merchants<'a>(
         &'a self,
         mut includes: impl FnMut(&str) -> bool,
-        mut bonus: impl FnMut(&str) -> i128,
+        mut bonus: impl FnMut(&str, &str) -> i128,
     ) -> MerchantPowers<'a> {
         let mut merchants = MerchantPowers::new();
         if self.economy_rules.merchant_power > Money::ZERO {
@@ -788,9 +800,9 @@ impl World {
                 if nodes.peek().is_none() {
                     continue;
                 }
-                let bonus = bonus(tag);
-                if bonus > 0 {
-                    for id in nodes {
+                for id in nodes {
+                    let bonus = bonus(tag, id);
+                    if bonus > 0 {
                         merchants.entry(id).or_default().insert(tag, bonus);
                     }
                 }
@@ -877,7 +889,7 @@ impl World {
             .then(|| inputs.iter().map(|(id, _)| *id).collect::<BTreeSet<_>>());
         let merchants = self.trade_merchants(
             |id| subset.as_ref().is_none_or(|ids| ids.contains(id)),
-            |tag| self.trade_merchant_bonus(tag),
+            |tag, id| self.trade_merchant_bonus(tag, id),
         );
         let efficiency = income_for.map(|tag| {
             self.country_modifier_breakdown(tag, ModifierKey::TradeEfficiency)

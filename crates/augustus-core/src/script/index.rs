@@ -31,6 +31,12 @@ fn possible(expr: &TriggerExpr, want: bool, depth: u8, dlcs: &BTreeSet<String>) 
         | ScriptDescription(_, body)
         | HiddenTrigger(body) => child(body, want),
         CalcTrueIf { amount, terms } => {
+            if matches!(
+                terms.as_slice(),
+                [AllTradeNode(_) | AllTradeNodeMemberProvince(_)]
+            ) {
+                return true;
+            }
             let n = terms.iter().filter(|x| child(x, want)).count();
             if want {
                 n >= *amount
@@ -42,7 +48,10 @@ fn possible(expr: &TriggerExpr, want: bool, depth: u8, dlcs: &BTreeSet<String>) 
         NumOfOwnedProvincesWith { value, body } | CountOwned { value, body, .. } if want => {
             *value == 0 || child(body, true)
         }
-        AnyOwnedProvince(body)
+        AnyActiveTradeNode(body)
+        | AnyCountryActiveInNode(body)
+        | AnyTradeNodeMemberProvince(body)
+        | AnyOwnedProvince(body)
         | AnyCountry(body)
         | AnyNeighborCountry(body)
         | AnyFriendlyCoastBorderProvince(body)
@@ -54,6 +63,8 @@ fn possible(expr: &TriggerExpr, want: bool, depth: u8, dlcs: &BTreeSet<String>) 
         }
         AllStateProvince(body)
         | AllSubjectCountry(body)
+        | AllTradeNode(body)
+        | AllTradeNodeMemberProvince(body)
         | AllOwnedProvince(body)
         | AllCountry(body)
         | AllNeighborCountry(body)

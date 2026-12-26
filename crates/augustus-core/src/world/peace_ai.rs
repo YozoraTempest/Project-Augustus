@@ -1886,6 +1886,15 @@ impl World {
                     Some(humans),
                     Some(&mut ledger),
                 );
+            } else if let Some((node, id)) = self.best_trading_policy(tag, date) {
+                let previous = self.change_log.revision;
+                if self
+                    .set_trading_policy(tag, &node, &id, date, false)
+                    .is_ok()
+                {
+                    ledger.local_committed(self, previous, &[&node], &[], &[]);
+                    continue;
+                }
             }
             if reassess_merchants
                 && let Some((node, assignment)) = self.best_merchant_order(tag, &mut ledger)
@@ -1904,6 +1913,90 @@ impl World {
             }
         }
         decisions
+    }
+
+    /// Compare the marginal value of a change with keeping the current order.
+    /// The BTree iteration order breaks ties only between strict improvements.
+    fn best_trading_policy(&self, actor: &str, date: GameDate) -> Option<(String, String)> {
+        let rules = self.trading_policy_rules();
+        if rules.policies.is_empty() {
+            return None;
+        }
+        let scores = rules.scores;
+        let country = self.country(actor)?;
+        let can_spread = country
+            .religion
+            .as_deref()
+            .and_then(|faith| self.script_faith_group(faith))
+            .and_then(|group| self.script_catalog.faith_rules.group(group))
+            .and_then(|g| g.ai_will_propagate_through_trade)
+            == Some(true);
+        let mut best = None;
+        let mut gain = (0, 0);
+        for node in country.merchants.keys() {
+            let Some(slots) = self.trading_policies.slots.get(node) else {
+                continue;
+            };
+            let targets = slots
+                .keys()
+                .filter(|&other| {
+                    other != actor
+                        && self.is_playable_country(other)
+                        && self.countries[other].merchants.contains_key(node)
+                })
+                .count() as i64;
+            let preparing = self.diplomacy.diplomat_pool(actor);
+            let siege=self.trade_graph.nodes()[node].members.iter()
+                .filter_map(|&id| self.province(id)?.owner.as_deref())
+                .map(|owner| {
+                    if self.at_war(actor,owner) {
+                        scores.at_war
+                    } else if preparing.tasks().iter().any(|task| {
+                        matches!(task,crate::DiplomatTask::FabricatingClaim{target_country,..} if target_country==owner)
+                    }) {
+                        scores.preparing
+                    } else {0}
+                }).sum::<i64>();
+            let propagation = OnceCell::new();
+            let score = |p: &crate::TradingPolicyDef| {
+                if p.propagation {
+                    if can_spread
+                        && *propagation.get_or_init(|| {
+                            !self.quote_trade_propagation(actor, node, date).is_empty()
+                        })
+                    {
+                        (scores.propagation, 0)
+                    } else {
+                        (0, 0)
+                    }
+                } else if p.spy_permille > 0 {
+                    (scores.spy * targets, i64::from(p.spy_permille))
+                } else if p.relations_permille > 0 {
+                    (scores.relations * targets, i64::from(p.relations_permille))
+                } else if p.siege.siege_ability_permille > 0 {
+                    (siege, i64::from(p.siege.siege_ability_permille))
+                } else {
+                    (scores.profit, p.power_permille)
+                }
+            };
+            let current = self.trading_policy(actor, node);
+            let (base, strength) = current
+                .and_then(|id| rules.policies.get(id))
+                .map_or((0, 0), score);
+            for (id, def) in &rules.policies {
+                let (value, bonus) = score(def);
+                let upgrade = current.and_then(|old| rules.upgrades.get(old)) == Some(id);
+                let delta = (value - base, if upgrade { bonus - strength } else { 0 });
+                if value > 0
+                    && delta > gain
+                    && self.quote_trading_policy(actor, node, id, date).is_ok()
+                {
+                    best = Some((node.clone(), id.clone()));
+                    gain = delta;
+                }
+            }
+        }
+        best
     }
 
     fn manage_estates(

@@ -167,7 +167,9 @@ impl Batch {
             Some((fleet, &world.fleets()[&fleet])),
             &mut power,
         );
-        world.apply_node_trade_power_factors_with(&mut power, |tag| self.global_power(world, tag));
+        world.apply_node_trade_power_factors_with(&mut power, |tag| {
+            self.global_power(world, tag) + world.policy_power(tag, id)
+        });
         power
     }
 
@@ -191,7 +193,9 @@ impl Batch {
             let mut merchants = BTreeMap::new();
             for &actor in &node.merchants {
                 let tag = world.countries.at(actor).tag();
-                let bonus = world.merchant_bonus_with(|| self.global_power(world, tag));
+                let bonus = world.merchant_bonus_with(|| {
+                    self.global_power(world, tag) + world.policy_power(tag, id)
+                });
                 if bonus > 0 {
                     merchants.insert(tag, bonus);
                 }
