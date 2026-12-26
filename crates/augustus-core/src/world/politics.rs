@@ -12,6 +12,8 @@ use crate::{
 use crate::events::{EventKind, EventSink, emit};
 
 use super::World;
+use crate::politics::{CoreGrade, CoreOrder, CoreQuote, CoreTarget, CoreTransition};
+use crate::script::LandStatus;
 
 impl World {
     pub(crate) fn settle_monthly_monarch_mortality(
@@ -263,7 +265,7 @@ impl World {
                 province.local_autonomy_milli = province
                     .local_autonomy_milli
                     .saturating_add_signed(delta)
-                    .clamp(autonomy_floor(province), crate::MAX_AUTONOMY_MILLI);
+                    .min(crate::MAX_AUTONOMY_MILLI);
             }
             if before != province.local_autonomy_milli {
                 self.change_log.province(
@@ -276,11 +278,29 @@ impl World {
     }
 
     pub(super) fn reindex_owned_land(&mut self) {
+        use super::prosperity::administration::LandChangeReason;
+        self.reindex_land_changes(LandChangeReason::DiplomaticAnnexation);
+    }
+
+    pub(in crate::world) fn reindex_land_changes(
+        &mut self,
+        reason: super::prosperity::administration::LandChangeReason,
+    ) {
+        let changes = self.land_changes(reason);
         self.owned_land.clear();
         self.extra_territory = Default::default();
         self.non_core_development.clear();
+        let mut legacy_orders = Vec::new();
         for &id in &self.active_provinces {
+            if !self.provinces[&id].core_keys_match() {
+                self.provinces.get_mut(&id).unwrap().import_core_keys();
+            }
             let province = &self.provinces[&id];
+            if let Some(project) = &province.coring
+                && project.transition.is_none()
+            {
+                legacy_orders.push((id, project.country.clone()));
+            }
             if province.controller != province.owner
                 && let Some(tag) = &province.controller
             {
@@ -312,7 +332,13 @@ impl World {
             }
         }
         self.prune_landless_tributaries();
-        self.reconcile_states();
+        self.apply_land_changes(changes);
+        for (id, country) in legacy_orders {
+            let target = self.owner_core_target(&country, id);
+            if let Some(order) = &mut self.provinces.get_mut(&id).unwrap().coring {
+                order.transition = Some(CoreTransition::legacy(target));
+            }
+        }
         self.prune_celestial();
     }
 
@@ -390,9 +416,29 @@ impl World {
         id: u32,
         date: GameDate,
     ) -> Result<Coring, PoliticsError> {
+        self.quote_core_order(tag, id, date, CoreOrder::First)
+    }
+
+    fn quote_core_order(
+        &self,
+        tag: &str,
+        id: u32,
+        date: GameDate,
+        order: CoreOrder,
+    ) -> Result<Coring, PoliticsError> {
         let province = self.owned_controlled_land(tag, id)?;
-        if province.cores.contains(tag) {
+        if order == CoreOrder::First && province.cores.contains(tag) {
             return Err(PoliticsError::AlreadyCore);
+        }
+        let to = self.owner_core_target(tag, id);
+        // 旧场景可以只有地形而没有地区。仅整张地图缺少地区时沿用原价造未分级核。
+        if to == CoreGrade::LegacyUnclassified && self.has_administrative_areas() {
+            return Err(PoliticsError::UnknownArea);
+        }
+        if order == CoreOrder::Upgrade
+            && (to != CoreGrade::Full || province.core_grade(tag) != Some(CoreGrade::Territorial))
+        {
+            return Err(PoliticsError::InvalidUpgrade);
         }
         if province.coring.is_some() {
             return Err(PoliticsError::AlreadyCoring);
@@ -417,10 +463,18 @@ impl World {
             * Money::new(self.admin_cost_factor(tag), 3))
         .floor()
         .clamp(Money::ONE, Money::from(u32::MAX));
+        // 先算完整价格再拆分，奇数余点归首次。最低价只应用一次。
+        let full = u32::try_from(cost).expect("bounded whole ADM cost");
+        let paid_adm = match (order, to) {
+            (CoreOrder::Upgrade, _) => full / 2,
+            (_, CoreGrade::Territorial) => full.div_ceil(2),
+            _ => full,
+        };
         Ok(Coring {
             country: tag.to_owned(),
             task,
-            paid_adm: u32::try_from(cost).expect("bounded whole ADM cost"),
+            paid_adm,
+            transition: Some(CoreTransition { order, to }),
         })
     }
 
@@ -436,7 +490,9 @@ impl World {
             .expect("known country")
             .monarch_power
             .spend(MonarchPowerKind::Adm, project.paid_adm)?;
-        self.provinces.get_mut(&id).expect("known province").coring = Some(project);
+        let province = self.provinces.get_mut(&id).expect("known province");
+        province.coring = Some(project);
+        province.administration_revision += 1;
         Ok(())
     }
 
@@ -462,39 +518,38 @@ impl World {
             .monarch_power;
         let before = pool.adm;
         pool.gain(MonarchPowerKind::Adm, refund);
-        self.provinces.get_mut(&id).expect("known province").coring = None;
+        let province = self.provinces.get_mut(&id).expect("known province");
+        province.coring = None;
+        province.administration_revision += 1;
         Ok(pool.adm - before)
     }
 
     pub(crate) fn set_province_core(&mut self, id: u32, tag: &str, has_core: bool) {
+        let grade = self.owner_core_target(tag, id);
         let province = self.provinces.get_mut(&id).unwrap();
-        let had_project = province.coring.is_some();
-        let changed = if has_core {
-            if province
-                .coring
-                .as_ref()
-                .is_some_and(|project| project.country == tag)
-            {
-                province.coring = None;
-            }
-            province.cores.insert(tag.to_owned())
-        } else {
-            province.cores.remove(tag)
-        };
-        let owner_core_changed = changed && province.owner.as_deref() == Some(tag);
-        if changed || had_project != province.coring.is_some() {
-            let mut domains = D::PROVINCE_ECO | D::MODIFIERS;
-            if owner_core_changed {
-                domains.insert(D::MANPOWER | D::TREASURY);
-            }
-            self.change_log
-                .province(domains, id, province.owner.as_deref());
-            if province.owner.as_deref() != Some(tag) {
-                self.change_log.country(domains, tag);
-            }
+        if has_core == province.cores.contains(tag) {
+            return;
         }
+        if province
+            .coring
+            .as_ref()
+            .is_some_and(|project| project.country == tag)
+        {
+            province.coring = None;
+        }
+        province.set_core_grade(tag, has_core.then_some(grade));
+        province.administration_revision += 1;
+        let owner_core_changed = province.owner.as_deref() == Some(tag);
+        let mut domains = D::PROVINCE_ECO | D::MODIFIERS | D::SCRIPT;
+        if owner_core_changed {
+            domains.insert(D::MANPOWER | D::TREASURY | D::TRADE);
+        }
+        self.change_log
+            .province(domains, id, province.owner.as_deref());
         if owner_core_changed {
             self.reindex_owned_land();
+        } else {
+            self.change_log.country(domains, tag);
         }
     }
 
@@ -503,38 +558,48 @@ impl World {
             .active_provinces
             .iter()
             .copied()
-            .filter(|id| {
-                let province = &self.provinces[id];
-                province.coring.as_ref().is_some_and(|project| {
-                    project.task.is_complete(date)
-                        && province.controller.as_deref() == Some(&project.country)
-                        && !self.coring_blocked_by_war(&project.country, province)
+            .filter_map(|id| {
+                let province = &self.provinces[&id];
+                let project = province.coring.as_ref()?;
+                (project.task.is_complete(date)
+                    && province.controller.as_deref() == Some(&project.country)
+                    && !self.coring_blocked_by_war(&project.country, province))
+                .then(|| {
+                    // 仅下发造核字段的旧同步增量不会触发领土索引重建。
+                    let target = project.transition.map_or_else(
+                        || self.owner_core_target(&project.country, id),
+                        |transition| transition.to,
+                    );
+                    (id, target)
                 })
             })
             .collect();
         let mut completed_countries = std::collections::BTreeSet::new();
-        for id in completed {
+        for (id, target) in completed {
             let province = self.provinces.get_mut(&id).expect("known province");
             let project = province.coring.take().expect("completed project");
-            completed_countries.insert(project.country.clone());
-            let development = province
-                .development
-                .total()
-                .expect("owned land has development");
-            *self
-                .non_core_development
-                .entry(project.country.clone())
-                .or_default() -= development;
-            emit(sink.as_deref_mut(), date, || EventKind::CoreCompleted {
-                country: project.country.clone(),
-                province: id,
-            });
+            if !province.cores.contains(&project.country) {
+                completed_countries.insert(project.country.clone());
+                let development = province
+                    .development
+                    .total()
+                    .expect("owned land has development");
+                *self
+                    .non_core_development
+                    .entry(project.country.clone())
+                    .or_default() -= development;
+                emit(sink.as_deref_mut(), date, || EventKind::CoreCompleted {
+                    country: project.country.clone(),
+                    province: id,
+                });
+            }
+            province.set_core_grade(&project.country, Some(target));
+            province.administration_revision += 1;
             self.change_log.province(
-                D::PROVINCE_ECO | D::MODIFIERS | D::MANPOWER | D::TREASURY,
+                D::PROVINCE_ECO | D::MODIFIERS | D::MANPOWER | D::TREASURY | D::TRADE | D::SCRIPT,
                 id,
                 Some(&project.country),
             );
-            province.cores.insert(project.country);
         }
         for tag in completed_countries {
             self.check_and_form_colonial_nation(&tag, date, sink.as_deref_mut());
@@ -545,13 +610,34 @@ impl World {
         province.cores.iter().any(|holder| self.at_war(tag, holder))
     }
 
+    fn autonomy_floor(&self, id: u32, province: &Province) -> u32 {
+        let Some(owner) = province.owner.as_deref() else {
+            return 0;
+        };
+        Self::administrative_floor(self.land_status(owner, id), province.core_grade(owner))
+    }
+
+    pub(in crate::world) fn administrative_floor(
+        status: LandStatus,
+        grade: Option<CoreGrade>,
+    ) -> u32 {
+        match (status, grade) {
+            (LandStatus::Territory, _) => 90_000,
+            (LandStatus::State, Some(CoreGrade::Territorial)) => 50_000,
+            (_, None) => NON_CORE_AUTONOMY_MILLI,
+            _ => 0,
+        }
+    }
+
     pub fn province_effective_autonomy_milli(&self, id: u32) -> Option<u32> {
         let province = self.province(id)?;
         (province.kind == ProvinceKind::Land).then(|| {
             if self.is_capital(id) {
                 0
             } else {
-                province.local_autonomy_milli.max(autonomy_floor(province))
+                province
+                    .local_autonomy_milli
+                    .max(self.autonomy_floor(id, province))
             }
         })
     }
@@ -566,7 +652,7 @@ impl World {
         let floor = if self.is_capital(id) {
             0
         } else {
-            autonomy_floor(province)
+            self.autonomy_floor(id, province)
         };
         Some(i64::from(effective) - i64::from(floor))
     }
@@ -613,11 +699,15 @@ impl World {
         {
             return Err(PoliticsError::AutonomyOnCooldown { until });
         }
-        let autonomy = province.local_autonomy_milli.max(autonomy_floor(province));
+        let autonomy = province
+            .local_autonomy_milli
+            .max(self.autonomy_floor(id, province));
         let step = self.politics_rules.autonomy_step_milli;
         let autonomy_after = match action {
             AutonomyAction::Raise => autonomy.saturating_add(step).min(MAX_AUTONOMY_MILLI),
-            AutonomyAction::Lower => autonomy.saturating_sub(step).max(autonomy_floor(province)),
+            AutonomyAction::Lower => autonomy
+                .saturating_sub(step)
+                .max(self.autonomy_floor(id, province)),
         };
         if autonomy_after == autonomy {
             return Err(PoliticsError::AutonomyAtLimit);
@@ -899,14 +989,93 @@ fn reset_capital_autonomy(provinces: &mut super::ProvinceTable, country: &crate:
     }
 }
 
-fn autonomy_floor(province: &Province) -> u32 {
-    if province
-        .owner
-        .as_ref()
-        .is_some_and(|owner| !province.cores.contains(owner))
-    {
-        NON_CORE_AUTONOMY_MILLI
-    } else {
-        0
+impl World {
+    pub fn quote_upgrade_core(
+        &self,
+        tag: &str,
+        id: u32,
+        date: GameDate,
+    ) -> Result<CoreQuote, PoliticsError> {
+        let quote = self.quote_core_all(tag, &[id], date)?;
+        if quote.targets[0].transition.order != CoreOrder::Upgrade {
+            return Err(PoliticsError::InvalidUpgrade);
+        }
+        Ok(quote)
+    }
+
+    pub fn quote_core_all(
+        &self,
+        tag: &str,
+        ids: &[u32],
+        date: GameDate,
+    ) -> Result<CoreQuote, PoliticsError> {
+        let mut ids = ids.to_vec();
+        ids.sort_unstable();
+        if ids.is_empty() || ids.windows(2).any(|w| w[0] == w[1]) {
+            return Err(PoliticsError::InvalidCoreTargets);
+        }
+        let mut total_adm = 0u32;
+        let mut targets = Vec::with_capacity(ids.len());
+        for id in ids {
+            let project = match self.core_grade(tag, id) {
+                Some(CoreGrade::Territorial) => {
+                    self.quote_core_order(tag, id, date, CoreOrder::Upgrade)?
+                }
+                _ => self.quote_coring(tag, id, date)?,
+            };
+            total_adm = total_adm
+                .checked_add(project.paid_adm)
+                .ok_or(PoliticsError::InvalidCoreTargets)?;
+            targets.push(CoreTarget {
+                province: id,
+                transition: project.transition.unwrap(),
+                paid_adm: project.paid_adm,
+                completes_on: project.task.completes_on,
+                revision: self.provinces[&id].administration_revision,
+            });
+        }
+        Ok(CoreQuote {
+            country: tag.into(),
+            date,
+            targets,
+            total_adm,
+        })
+    }
+
+    pub(crate) fn confirm_cores(
+        &mut self,
+        tag: &str,
+        expected: CoreQuote,
+        date: GameDate,
+        upgrade: bool,
+    ) -> Result<(), PoliticsError> {
+        let ids: Vec<_> = expected.targets.iter().map(|t| t.province).collect();
+        if upgrade
+            && !matches!(expected.targets.as_slice(),[t] if t.transition.order==CoreOrder::Upgrade)
+        {
+            return Err(PoliticsError::InvalidUpgrade);
+        }
+        let quote = self.quote_core_all(tag, &ids, date)?;
+        if quote != expected {
+            return Err(PoliticsError::StaleAdministrationQuote);
+        }
+        self.countries
+            .get_mut(tag)
+            .unwrap()
+            .monarch_power
+            .spend(MonarchPowerKind::Adm, quote.total_adm)?;
+        for target in quote.targets {
+            let province = self.provinces.get_mut(&target.province).unwrap();
+            province.coring = Some(Coring {
+                country: tag.into(),
+                task: TimedTask::new(date, target.completes_on).unwrap(),
+                paid_adm: target.paid_adm,
+                transition: Some(target.transition),
+            });
+            province.administration_revision += 1;
+            self.change_log
+                .province(D::MONARCH_PWR | D::PROVINCE_ECO, target.province, Some(tag));
+        }
+        Ok(())
     }
 }

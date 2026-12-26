@@ -91,6 +91,9 @@ fn possible(expr: &TriggerExpr, want: bool, depth: u8, dlcs: &BTreeSet<String>) 
         | StrongestInHighestNode
         | ProvinceHasCenterOfTradeOfLevel(_)
         | IsState
+        | IsStateCore(_)
+        | IsTerritorialCore(_)
+        | IsCore(_)
         | IsIsland
         | IsSea => true,
         // 政策启用状态随命令、月结与资格清理变化，不能视为静态常量。
@@ -418,6 +421,10 @@ fn cheap_local(e: &TriggerExpr) -> bool {
             e,
             Tag(_)
                 | ProvinceId(_)
+                | IsState
+                | IsCore(ScopeRef::Owner | ScopeRef::CountryTag(_))
+                | IsStateCore(ScopeRef::Owner | ScopeRef::CountryTag(_))
+                | IsTerritorialCore(ScopeRef::Owner | ScopeRef::CountryTag(_))
                 | FullIdeaGroup(_)
                 | OwnedBy(_)
                 | IsAtWar

@@ -179,6 +179,18 @@ pub enum Command {
         country: String,
         province: u32,
     },
+    SetAreaStatus {
+        country: String,
+        expected: crate::script::AreaQuote,
+    },
+    UpgradeCore {
+        country: String,
+        expected: crate::politics::CoreQuote,
+    },
+    CoreAll {
+        country: String,
+        expected: crate::politics::CoreQuote,
+    },
     StartCoring {
         country: String,
         province: u32,
@@ -630,6 +642,9 @@ impl Command {
             | Self::CancelCultureConversion { country, .. }
             | Self::StartConversion { country, .. }
             | Self::CancelConversion { country, .. }
+            | Self::SetAreaStatus { country, .. }
+            | Self::UpgradeCore { country, .. }
+            | Self::CoreAll { country, .. }
             | Self::StartCoring { country, .. }
             | Self::CancelCoring { country, .. }
             | Self::ChangeAutonomy { country, .. }
@@ -1117,6 +1132,18 @@ impl World {
             }
             Command::CancelConversion { country, province } => {
                 self.cancel_conversion(&country, province, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::SetAreaStatus { country, expected } => {
+                self.set_area_status(&country, expected, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::UpgradeCore { country, expected } => {
+                self.confirm_cores(&country, expected, date, true)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::CoreAll { country, expected } => {
+                self.confirm_cores(&country, expected, date, false)?;
                 Ok(CommandOutcome::Applied)
             }
             Command::StartCoring { country, province } => {

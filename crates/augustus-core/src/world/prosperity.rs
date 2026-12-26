@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+#[path = "administration.rs"]
+pub(crate) mod administration;
+
 use super::World;
 use crate::{
     CelestialSeat, CelestialSource, Money, ProvinceKind, SaveError, unique_map::UniqueMap,
@@ -52,76 +55,11 @@ impl World {
         })
     }
 
-    /// 直属州以国家和地区共同标识，与繁荣功能的开关无关。
-    pub fn is_state(&self, tag: &str, area: &str) -> bool {
-        self.land_conditions
-            .states
-            .get(tag)
-            .is_some_and(|states| states.contains_key(area))
-    }
-
     pub fn state_prosperity(&self, tag: &str, area: &str) -> Option<Money> {
         if !self.script_catalog.celestial_rules.enabled {
             return None;
         }
         self.land_conditions.states.get(tag)?.get(area).copied()
-    }
-
-    /// 开局以本国核心所在地区建州。此后获得新地区不自动建州，首都除外。
-    pub fn with_opening_states(mut self) -> Self {
-        if self.shadow_target.is_some() {
-            return self;
-        }
-        let states = &mut self.land_conditions.states;
-        for (tag, ids) in self.owned_land.iter() {
-            for id in ids {
-                if self.provinces[id].cores.contains(tag)
-                    && let Some(area) = self.script_geography.get(id).and_then(|g| g.area.as_ref())
-                {
-                    states
-                        .entry(tag.clone())
-                        .or_default()
-                        .entry(area.clone())
-                        .or_default();
-                }
-            }
-        }
-        self.ensure_capital_states();
-        self
-    }
-
-    pub(super) fn ensure_capital_states(&mut self) {
-        for (tag, ids) in self.owned_land.iter() {
-            if let Some(id) = self.countries[tag].capital
-                && ids.contains(&id)
-                && let Some(area) = self.script_geography.get(&id).and_then(|g| g.area.as_ref())
-                && !self.is_state(tag, area)
-            {
-                self.land_conditions
-                    .states
-                    .entry(tag.clone())
-                    .or_default()
-                    .insert(area.clone(), Money::ZERO);
-            }
-        }
-    }
-
-    pub(super) fn reconcile_states(&mut self) {
-        if self.shadow_target.is_some() || self.script_geography.is_empty() {
-            return;
-        }
-        self.land_conditions.states.retain(|tag, states| {
-            let Some(ids) = self.owned_land.get(tag) else {
-                return false;
-            };
-            states.retain(|area, _| {
-                self.script_regions
-                    .get(area)
-                    .is_some_and(|(_, members)| members.iter().any(|id| ids.contains(id)))
-            });
-            !states.is_empty()
-        });
-        self.ensure_capital_states();
     }
 
     pub(super) fn restore_land_conditions(
@@ -147,6 +85,7 @@ impl World {
             }
             self.land_conditions = opening.land_conditions.clone();
             self.reconcile_states();
+            self.classify_legacy_cores();
             return Ok(());
         };
         // 旧账可能来自易主前的领土。不能用现任领土覆盖，也不能让空表绕过探索检查。
@@ -192,6 +131,7 @@ impl World {
             return Err(SaveError::InvalidScript);
         }
         self.land_conditions = saved.into();
+        self.classify_legacy_cores();
         Ok(())
     }
 

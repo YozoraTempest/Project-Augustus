@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use crate::politics::CoreGrade;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{AutonomyAction, Construction, Coring, GameDate, Money};
 
@@ -33,8 +34,13 @@ pub struct Province {
     /// 本省最后一次开工的编号。工程完工或取消时保留，避免旧确认指向新工程。
     #[serde(default)]
     pub construction_order_id: u32,
+    /// v18 历史输入和同步接口。进入世界后只投影等级表的键。
     #[serde(default)]
     pub cores: BTreeSet<String>,
+    #[serde(skip)]
+    core_grades: BTreeMap<String, CoreGrade>,
+    #[serde(skip)]
+    pub(crate) administration_revision: u64,
     #[serde(default)]
     pub coring: Option<Coring>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -127,6 +133,35 @@ impl SiegeRoll {
 }
 
 impl Province {
+    pub fn core_grade(&self, tag: &str) -> Option<CoreGrade> {
+        self.core_grades.get(tag).copied()
+    }
+
+    /// 历史、旧同步补丁和旧归属入口只携带键，保留已有的显式分级。
+    pub(crate) fn core_keys_match(&self) -> bool {
+        self.core_grades.keys().eq(self.cores.iter())
+    }
+
+    pub(crate) fn import_core_keys(&mut self) {
+        self.core_grades.retain(|tag, _| self.cores.contains(tag));
+        for tag in &self.cores {
+            self.core_grades
+                .entry(tag.clone())
+                .or_insert(CoreGrade::LegacyUnclassified);
+        }
+    }
+
+    pub fn set_core_grade(&mut self, tag: &str, grade: Option<CoreGrade>) {
+        if self.core_grades.is_empty() && !self.cores.is_empty() {
+            self.import_core_keys();
+        }
+        match grade {
+            Some(value) => self.core_grades.insert(tag.into(), value),
+            None => self.core_grades.remove(tag),
+        };
+        self.cores = self.core_grades.keys().cloned().collect();
+    }
+
     pub fn new(kind: ProvinceKind) -> Self {
         Self {
             hre: false,
@@ -142,6 +177,8 @@ impl Province {
             construction: None,
             construction_order_id: 0,
             cores: BTreeSet::new(),
+            core_grades: BTreeMap::new(),
+            administration_revision: 0,
             coring: None,
             conversion: None,
             culture_conversion: None,
