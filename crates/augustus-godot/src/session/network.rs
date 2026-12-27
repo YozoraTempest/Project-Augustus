@@ -184,7 +184,7 @@ impl AugustusSession {
             spectator,
             save,
             rules: RoomRules {
-                dlcs: self.rules_preset.selection().dlcs,
+                dlcs: world.state().rules_selection().dlcs.clone(),
                 mods: self.active_mods().to_vec(),
                 ..Default::default()
             },

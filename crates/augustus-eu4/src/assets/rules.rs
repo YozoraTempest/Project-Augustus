@@ -15,9 +15,8 @@ use std::{collections::BTreeSet, fs, path::Path, sync::Arc};
 
 pub use augustus_core::RulesSelection;
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub enum RulesPreset {
-    #[default]
     Base1375Free,
     PureFiles,
 }
@@ -33,6 +32,16 @@ const FREE_ARCHIVES: [&str; 7] = [
 ];
 
 impl RulesPreset {
+    /// Only implicit new games infer a preset. Once builtin_dlc exists,
+    /// assemble_rules must report any missing descriptor or archive.
+    pub fn for_installation(game: &Path) -> Self {
+        if game.join("builtin_dlc").is_dir() {
+            Self::Base1375Free
+        } else {
+            Self::PureFiles
+        }
+    }
+
     /// assemble_rules resolves these IDs in descriptor order and reports missing packs.
     pub fn selection(self) -> RulesSelection {
         match self {
@@ -277,6 +286,24 @@ mod integration {
     use super::*;
 
     #[test]
+    fn implicit_mini_opening_is_pure_but_explicit_free_preset_is_strict() {
+        let game = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/mini_eu4");
+        let mount =
+            |preset: RulesPreset| assemble_rules(&game, &ModCatalog::default(), preset.selection());
+        let rules = mount(RulesPreset::for_installation(&game)).unwrap();
+        let opening = rules.opening(None, None, None).unwrap();
+        assert_eq!(
+            opening.state().rules_selection(),
+            &RulesSelection::default()
+        );
+        let error = mount(RulesPreset::Base1375Free).err().unwrap().to_string();
+        assert!(
+            error.contains("dlc004") && error.contains("missing DLC descriptor"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn free_1375_mounts_only_builtin_rules() {
         let dir = tempfile::tempdir().unwrap();
         let game = dir.path();
@@ -306,19 +333,19 @@ mod integration {
         }
         let mount =
             |preset: RulesPreset| assemble_rules(game, &ModCatalog::default(), preset.selection());
-        let rules = mount(RulesPreset::default()).unwrap();
+        let rules = mount(RulesPreset::for_installation(game)).unwrap();
         assert_eq!(rules.selection.dlcs, FREE_ARCHIVES);
         let enabled = crate::script::enabled_dlcs(&rules.stack, &mut vec![]);
         assert!(names.into_iter().all(|name| enabled.contains(name)));
         assert!(paid.into_iter().all(|name| !enabled.contains(name)));
         fs::remove_file(game.join(FREE_ARCHIVES[0])).unwrap();
-        assert!(
-            mount(RulesPreset::Base1375Free)
-                .err()
-                .unwrap()
-                .to_string()
-                .contains("dlc004")
-        );
+        for preset in [
+            RulesPreset::for_installation(game),
+            RulesPreset::Base1375Free,
+        ] {
+            let error = mount(preset).err().unwrap().to_string();
+            assert!(error.contains("dlc004"), "{error}");
+        }
         let pure = mount(RulesPreset::PureFiles).unwrap();
         assert_eq!(pure.selection, RulesSelection::default());
         assert!(crate::script::enabled_dlcs(&pure.stack, &mut vec![]).is_empty());
@@ -331,7 +358,7 @@ mod integration {
         let rules = assemble_rules(
             &game,
             &ModCatalog::default(),
-            RulesPreset::default().selection(),
+            RulesPreset::for_installation(&game).selection(),
         )
         .unwrap();
         assert_eq!(rules.selection.dlcs, FREE_ARCHIVES);

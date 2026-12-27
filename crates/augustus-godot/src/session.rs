@@ -79,7 +79,7 @@ type InflationHistory = BTreeMap<String, Vec<(i16, u8, f64)>>;
 #[derive(GodotClass)]
 #[class(init, base = RefCounted)]
 pub(crate) struct AugustusSession {
-    rules_preset: RulesPreset,
+    rules_preset: Option<RulesPreset>,
     requested_opening: (Option<String>, Option<String>),
     world: Option<OpeningWorld>,
     ui_read_version: ui_version::ReadVersion,
@@ -653,11 +653,7 @@ impl AugustusSession {
 
     #[func]
     fn set_pure_files(&mut self, enabled: bool) {
-        self.rules_preset = if enabled {
-            RulesPreset::PureFiles
-        } else {
-            RulesPreset::Base1375Free
-        };
+        self.rules_preset = enabled.then_some(RulesPreset::PureFiles);
     }
 
     #[func]
@@ -8195,13 +8191,15 @@ fn map_cache_dir() -> PathBuf {
 impl PreparedOpening {
     fn read(
         view: ContentView,
-        preset: RulesPreset,
+        preset: Option<RulesPreset>,
         requested: (Option<String>, Option<String>),
         cache_dir: &Path,
         world_ready: impl FnOnce(),
     ) -> Result<Self, String> {
         let game_directory = &view.directory;
-        let mut selection = preset.selection();
+        let mut selection = preset
+            .unwrap_or_else(|| RulesPreset::for_installation(Path::new(game_directory)))
+            .selection();
         selection.mods = view.active_mods.clone();
         let rules = view.rules(selection)?;
         let (world, layers) = rules

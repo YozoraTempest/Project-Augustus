@@ -58,7 +58,7 @@ impl ContentArgs {
                     ..Default::default()
                 }
             } else {
-                RulesPreset::Base1375Free.selection()
+                RulesPreset::for_installation(game).selection()
             }
         });
         // An explicit overlay manifest supplies its own ordered DLC and mod stack.

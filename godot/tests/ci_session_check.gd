@@ -31,7 +31,6 @@ func _exercise(directory: String, path: String) -> String:
 		return "Dirty domains lost high bits"
 	if not load("res://scenes/game/hud_changes.gd").has_domain(merged, 1 << 62):
 		return "HUD lost bit 62"
-	game.session.set_pure_files(true)
 	var error: String = game.load_game(directory)
 	if not error.is_empty():
 		return "Opening failed: " + error

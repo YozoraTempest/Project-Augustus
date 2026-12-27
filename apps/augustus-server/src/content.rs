@@ -131,7 +131,7 @@ impl Content {
             && !self.playset
             && self.save.is_none()
         {
-            RulesPreset::Base1375Free.selection().dlcs
+            RulesPreset::for_installation(game).selection().dlcs
         } else {
             self.rules_dlc.clone()
         };
