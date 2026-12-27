@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends Control
 
+const FORCE_DOMAINS := AugustusSession.DIRTY_LEADERS | AugustusSession.DIRTY_BLOCKADES
+
 signal close_requested
 signal fleet_requested(id: int)
 signal command_failed(message: String)
@@ -27,6 +29,8 @@ var _cycle_button: BaseButton
 var _land_button: BaseButton
 var _embark_button: BaseButton
 var _landing := 0
+var _admiral_menu: PopupMenu
+var _admiral_button: BaseButton
 var _fleet: Dictionary
 var _others: Array[int] = []
 var _reorg: REORG
@@ -56,6 +60,16 @@ func setup(directory: String) -> void:
 	set_process(false)
 	if not _open_original(directory):
 		_open_fallback()
+	_admiral_menu = PopupMenu.new()
+	add_child(_admiral_menu)
+	_admiral_menu.index_pressed.connect(_choose_admiral)
+	if _fallback != null:
+		_admiral_button = _fallback_button(GameText.label("ADMIRAL"), _show_admirals)
+		_fallback.move_child(_admiral_button, 1)
+	elif _card != null:
+		_admiral_button = _ui.view.get_control_in(_card, "leader_button") as BaseButton
+		if _admiral_button != null:
+			_admiral_button.pressed.connect(_show_admirals)
 	if _mission_view != null:
 		_mission_view.mission_changed.connect(_present_latest)
 	_reorg = REORG.new()
@@ -207,7 +221,7 @@ func _naval_card(directory: String) -> Dictionary:
 	for part: String in parts:
 		if _child(actual, part).is_empty():
 			return {}
-	actual.children = actual.children.filter(func(child: Dictionary) -> bool: return child.name in parts)
+	actual.children = actual.children.filter(func(child: Dictionary) -> bool: return child.name in parts or child.name in ["leader_button", "unitleader"])
 	card.children = [actual]
 	return card
 
@@ -236,6 +250,7 @@ func present(id: int, fleets: Dictionary) -> void:
 	if _fleet.get("id", 0) != id: _landing = 0
 	if _presented_id != id:
 		_presented_id = id
+		_admiral_menu.hide()
 		if _mission_view != null and _mission_view.is_open():
 			_mission_view.close()
 	_fleet = fleets.get(id, {})
@@ -249,6 +264,7 @@ func present(id: int, fleets: Dictionary) -> void:
 			_mission_view.close()
 		return
 	show()
+	_present_admiral()
 	for key: int in fleets:
 		if key != id and fleets[key].province == _fleet.province:
 			_others.append(key)
@@ -654,3 +670,55 @@ func _merge() -> void:
 	for fleet in GameSession.backend.get_fleets(): fleets[fleet.id] = fleet
 	var result := await GameSession.dispatch_command("merge_fleets", {"fleet_id": _fleet.id, "other": _merge_target(fleets)})
 	if not result.ok: command_failed.emit(result.message)
+
+
+func _present_admiral() -> void:
+	if _admiral_button == null or not GameSession.is_started():
+		return
+	var data: Dictionary = GameSession.session.get_leader_roster(_presented_id)
+	_admiral_button.disabled = data.is_empty()
+	var caption: String = GameText.label("NO_LEADER")
+	var effects: String = ""
+	for row: Dictionary in data.get("leaders", []):
+		if row.id == data.current:
+			caption = str(row.label)
+			effects = str(row.effects)
+			break
+	_admiral_button.tooltip_text = caption + "\n" + effects
+	if _fallback != null:
+		(_admiral_button as Button).text = caption
+	else:
+		_ui.view.set_text_in_any(_card, ["unitleader"], caption)
+
+
+func _show_admirals() -> void:
+	var data: Dictionary = GameSession.session.get_leader_roster(_presented_id)
+	if data.is_empty():
+		return
+	_admiral_menu.clear()
+	_admiral_menu.add_item(GameText.label("RECRUIT_ADMIRAL") + "  (%d DIP)" % int(data.cost))
+	_admiral_menu.set_item_disabled(0, not data.can_recruit)
+	_admiral_menu.add_item(GameText.label("NO_LEADER"))
+	_admiral_menu.set_item_disabled(1, not data.can_detach or data.current == 0)
+	_admiral_menu.add_item(GameText.label("DISMISS_LEADER"))
+	_admiral_menu.set_item_disabled(2, not data.can_detach or data.current == 0)
+	_admiral_menu.set_item_metadata(2, data.current)
+	for row: Dictionary in data.leaders:
+		var index: int = _admiral_menu.item_count
+		_admiral_menu.add_item("%s  %s" % [row.label, row.effects])
+		_admiral_menu.set_item_metadata(index, row.id)
+		_admiral_menu.set_item_disabled(index, not row.available or row.id == data.current)
+	_admiral_menu.position = Vector2i(_admiral_button.get_screen_position())
+	_admiral_menu.popup()
+
+
+func _choose_admiral(index: int) -> void:
+	var args: Dictionary = {"fleet_id": _presented_id}
+	if index >= 2:
+		args["admiral_id"] = _admiral_menu.get_item_metadata(index)
+	if index == 0:
+		await _fallback_mission_command("recruit_admiral", {})
+	elif index == 2:
+		await _fallback_mission_command("dismiss_admiral", {"admiral_id": args.admiral_id})
+	else:
+		await _fallback_mission_command("assign_admiral", args)

@@ -540,6 +540,13 @@ pub struct DeltaExtensions {
     pub rivalry_quote_version: Rows<String, u64>,
     pub projection_version: Rows<String, u64>,
     pub trade_centers: Rows<u32, u32>,
+    pub mercenary_units: Rows<u64, u32>,
+    pub commanders: Rows<u64, (u32, u32)>,
+    pub blockade_coverage: Rows<u32, u32>,
+    pub mercenary_reserves: Rows<u64, u64>,
+    pub mercenary_quote_version: Rows<String, u64>,
+    pub assignment_version: Rows<String, u64>,
+    pub port_devastation: Rows<u32, u32>,
     pub independent_ports: Rows<String, u32>,
     /// Region -> visible member count, area -> purchased investments, node -> policy.
     pub company_regions: Rows<String, u32>,
@@ -588,7 +595,9 @@ pub struct AuthoritativeBaseline {
 
 /// Private authority cursor. Never serialize or send this cache.
 pub struct SeatSnapshot {
+    human: bool,
     revolution: SeatRevolution,
+    forces: forces::SeatForces,
     competition: competition::SeatCompetition,
     great_powers: SeatGreatPowers,
     administration: SeatAdministration,
@@ -606,6 +615,8 @@ pub struct SeatSnapshot {
 }
 
 mod administration;
+mod forces;
+pub(crate) use forces::ForceView;
 mod competition;
 pub use competition::ProjectionBadge;
 pub(crate) use competition::PublicCompetition;
@@ -620,6 +631,7 @@ impl SeatSnapshot {
     pub fn retain_visible_events(&self, w: &World, events: &mut Vec<SyncEvent>) {
         let own = self.target.own().filter(|_| !self.target.observer());
         let view = View {
+            human: self.human,
             own,
             states: &self.states,
             observer: self.target.observer(),
@@ -637,6 +649,7 @@ impl SeatSnapshot {
     }
 }
 struct View<'a> {
+    human: bool,
     own: Option<&'a str>,
     observer: bool,
     states: &'a [u8],
@@ -720,6 +733,7 @@ impl View<'_> {
                 continue;
             }
             let mut fleet = f.clone();
+            fleet.admiral = None; // G7.1 carries the binding independently of ship changes.
             if shared {
                 if let Some(cargo) = w.naval.cargo.get(&id) {
                     t.cargo.insert(id, cargo.clone());
@@ -734,10 +748,16 @@ impl View<'_> {
             .values()
             .chain(t.cargo.values().flat_map(Map::values))
             .filter_map(Army::general_id)
+            .chain(t.fleets.keys().filter_map(|id| w.fleets()[id].admiral))
             .collect();
         t.generals = select(&m.generals, |id, g| {
-            self.own(&g.country) || assigned.contains(id)
+            (self.human && self.own(&g.country)) || assigned.contains(id)
         });
+        for leader in t.generals.values_mut() {
+            if !self.human || !self.own(&leader.country) {
+                leader.commissioned = None;
+            }
+        }
         t.battles = select(&m.battles, |_, b| {
             self.visible(b.province())
                 || (0..2)
@@ -1149,6 +1169,7 @@ impl View<'_> {
     fn event(&self, e: &SimulationEvent) -> bool {
         use EventKind::*;
         match &e.kind {
+            ForcesChanged { country } => self.human && self.own(country),
             RivalryChanged { actor, target } => self.known(actor) && self.known(target),
             AllianceFormed { actor, target } | AllianceBroken { actor, target } => {
                 self.pair(actor, target)
@@ -1331,7 +1352,9 @@ impl World {
         limited: bool,
     ) -> (AuthoritativeBaseline, SeatSnapshot) {
         let mut snapshot = SeatSnapshot {
+            human: false,
             revolution: Default::default(),
+            forces: Default::default(),
             competition: Default::default(),
             great_powers: Default::default(),
             administration: Default::default(),
@@ -1450,7 +1473,9 @@ impl World {
         let providers = own
             .map(|tag| super::visibility::sight_providers(&self.diplomacy, &self.war_state, tag))
             .unwrap_or_default();
+        s.human = !target.observer() && own.is_some_and(|t| frame.humans.contains(&t));
         let view = View {
+            human: s.human,
             own,
             providers,
             states: &s.states,
@@ -1565,6 +1590,8 @@ impl World {
         s.great_powers
             .project(self, &view, frame.humans, s.limited, &mut patch);
         s.competition.project(self, &view, frame.humans, &mut patch);
+        s.forces
+            .project(self, &view, frame.humans, &tables, &mut patch);
         s.tables = tables;
         patch.lists.write(&mut s.lists);
         s.budget = budget;
@@ -1580,7 +1607,8 @@ pub struct InvalidPatch;
 fn own_scoped_event_country(kind: &EventKind) -> Option<&str> {
     use EventKind::*;
     match kind {
-        PapalActionUsed { country, .. }
+        ForcesChanged { country }
+        | PapalActionUsed { country, .. }
         | CrownLandInteractionUsed { country, .. }
         | EstateAgendaStarted { country, .. }
         | EstateAgendaResolved { country, .. }
@@ -1777,6 +1805,7 @@ impl AuthoritativeDelta {
         }
         if let Some(e) = self.extensions()
             && (!e.permits_target(&self.target)
+                || !self.valid_forces(w, &states, e)
                 || e.great_powers.iter().any(|(tag, row)| {
                     !registered(tag) || row.is_some() && self.forgotten.contains(tag)
                 })
@@ -2140,6 +2169,9 @@ impl AuthoritativeDelta {
             }
         }
         for event in &self.events {
+            if observer && matches!(event.kind, EventKind::ForcesChanged { .. }) {
+                return Err(InvalidPatch);
+            }
             if let EventKind::RivalryChanged { actor, target } = &event.kind
                 && (!known(actor)
                     || !known(target)
@@ -2368,6 +2400,7 @@ impl World {
         fresh.shadow_administration = Default::default();
         fresh.shadow_revolution = Default::default();
         fresh.revolution.history = Default::default();
+        fresh.shadow_forces = Default::default();
         fresh.shadow_competition = Default::default();
         fresh.rivalry.accounts.clear();
         fresh.trade_sites = Default::default();
@@ -2736,6 +2769,7 @@ impl World {
         self.apply_revolution(p);
         self.apply_great_powers(p);
         self.apply_competition(p);
+        self.apply_forces(p);
     }
 
     fn commit_lists(&mut self, tag: Option<&str>, lists: &ListPatch) {

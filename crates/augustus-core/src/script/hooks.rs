@@ -78,7 +78,11 @@ impl Runner<'_> {
         let eligible = !self.world.script_state.fired_unique_events.contains(&d.id)
             && self
                 .world
-                .revolution_event_trigger(&tag, &d.id, province, self.date)
+                .company_event_trigger(&tag, &d.id, self.date)
+                .or_else(|| {
+                    self.world
+                        .revolution_event_trigger(&tag, &d.id, province, self.date)
+                })
                 .unwrap_or_else(|| self.eval().eval_bool(&target, &d.trigger));
         eligible.then_some((tag, province))
     }
@@ -95,7 +99,7 @@ impl Runner<'_> {
         )
     }
 
-    fn dispatch(&mut self, hook: OnAction, mut c: ScopeContext, depth: u8) -> Result {
+    pub(super) fn dispatch(&mut self, hook: OnAction, mut c: ScopeContext, depth: u8) -> Result {
         if depth > MAX_SCOPE_DEPTH {
             return Err(ScriptError::StepLimit);
         }
@@ -175,6 +179,32 @@ impl Runner<'_> {
 }
 
 impl World {
+    pub(crate) fn military_hook(
+        &mut self,
+        hook: OnAction,
+        country: &str,
+        from: Option<&str>,
+        date: GameDate,
+    ) {
+        if !self.has_hook(hook) {
+            return;
+        }
+        let mut candidate = self.clone();
+        if candidate
+            .dispatch_hook(
+                hook,
+                ScopeTarget::Country(country.into()),
+                from,
+                date,
+                None,
+                None,
+            )
+            .is_ok()
+        {
+            *self = candidate;
+        }
+    }
+
     pub(crate) fn has_hook(&self, hook: OnAction) -> bool {
         self.script_catalog
             .on_actions
@@ -193,6 +223,9 @@ impl World {
         sink: Option<&mut EventSink>,
     ) -> Result {
         let mut c = ScopeContext::new(root);
+        if hook == OnAction::BattleWonUnit {
+            c.event_targets.insert("unit_owner".into(), c.root.clone());
+        }
         if let Some(tag) = from {
             c.from = ScopeTarget::Country(tag.into());
         }

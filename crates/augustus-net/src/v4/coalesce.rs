@@ -126,6 +126,21 @@ fn merge_private(
             .into_iter()
             .flatten()
         {
+            // Keep explicit tombstones for rows already delivered to the seat.
+            if fields
+                .blockade_coverage
+                .get(&id)
+                .is_some_and(Option::is_some)
+            {
+                fields.blockade_coverage.remove(&id);
+            }
+            if fields
+                .port_devastation
+                .get(&id)
+                .is_some_and(Option::is_some)
+            {
+                fields.port_devastation.remove(&id);
+            }
             fields.trade_centers.remove(&id);
             fields.invalidated_provinces.remove(&id);
             fields.core_levels.remove(&id);

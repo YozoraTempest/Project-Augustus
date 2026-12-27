@@ -4617,6 +4617,16 @@ fn real_mcp_process_runs_government_mechanics_end_to_end_chain() {
     assert_eq!(start["ok"], true, "{start}");
     assert_eq!(start["data"]["country"], "FRA");
 
+    for scope in ["mercenaries", "admirals"] {
+        let view = client.call("query_state", json!({"kind":scope}));
+        let legal = client.call("legal_actions", json!({"scope":scope}));
+        assert_eq!(view["ok"], true, "{view}");
+        assert_eq!(legal["ok"], true, "{legal}");
+        assert_eq!(view["data"]["actions"], legal["data"]["actions"]);
+        if scope == "admirals" {
+            assert_eq!(legal["data"]["actions"][0]["kind"], "recruit_admiral");
+        }
+    }
     let initial = client.call(
         "query_state",
         json!({"kind": "government_mechanics", "args": {}}),

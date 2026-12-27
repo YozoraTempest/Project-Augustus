@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends Control
 
+const FORCE_DOMAINS := AugustusSession.DIRTY_LEADERS | AugustusSession.DIRTY_MERCENARIES
+
 signal fleet_requested(id: int)
 signal close_requested
 signal focus_requested(army_id: int)
@@ -255,12 +257,12 @@ func present(id: int, selected_ids: PackedInt64Array = PackedInt64Array()) -> vo
 	var multiple := _selected.size() > 1
 	_org_data = GameSession.backend.get_army_organization_info(id)
 	_merge_reason = _selection_merge_reason(armies)
-	_can_reorganize = _reorg_ready and (_can_merge if multiple else _stationary(army))
+	_can_reorganize = _reorg_ready and not _is_company(army) and (_can_merge if multiple else _stationary(army))
 	if multiple:
 		_can_reorganize = _can_reorganize and _selected.size() == 2
 	_set_panel_mode(multiple)
 	if _leader_panel != null and _leader_panel.visible:
-		if multiple or _reorg.visible:
+		if multiple or _reorg.visible or _is_company(army):
 			_leader_panel.hide()
 		else:
 			_refresh_leaders()
@@ -296,6 +298,8 @@ func _selection_merge_reason(armies: Dictionary) -> String:
 	if _selected.size() < 2:
 		return _loc("NO_REORGANISE_SINGLE_UNIT")
 	for army: Dictionary in armies.values():
+		if _is_company(army):
+			return _loc("CANT_SPLIT_MERCENARY_COMPANY")
 		if army.province != _army.province:
 			return _loc("NO_REORGANISE_UNITS_DIFFERENT_LOCATION")
 		if not _stationary(army):
@@ -303,6 +307,10 @@ func _selection_merge_reason(armies: Dictionary) -> String:
 			return reason if not reason.is_empty() else _loc("ARMY_NONE")
 	_can_merge = true
 	return ""
+
+
+static func _is_company(army: Dictionary) -> bool:
+	return not str(army.get("training", {}).get("reserve", "")).is_empty()
 
 
 static func _stationary_reason(army: Dictionary) -> String:
@@ -378,7 +386,7 @@ func _bind_leader_button(name: String, action: Callable) -> void:
 
 
 func _toggle_leaders() -> void:
-	if _army_id == 0 or _selected.size() != 1 or _reorg.visible:
+	if _is_company(_army) or _army_id == 0 or _selected.size() != 1 or _reorg.visible:
 		return
 	if _leader_panel.visible:
 		_leader_panel.hide()
@@ -529,6 +537,8 @@ func _present_summary(army: Dictionary) -> void:
 		_view.set_text("lu_unit_type_%d_count" % index, _number(count))
 		_view.set_text("lu_unit_type_%d_value" % index, _number(total))
 	_set_action("disbandbutton", _stationary(army), _stationary_reason(army))
+	if _leader_panel != null:
+		_set_action("leader_button", not _is_company(army))
 	_retreat.visible = _retreat.texture_normal != null and army.get("in_battle", false)
 	GameSession.ui_tooltip_manager.set_text_tooltip(_retreat, str(army.get("retreat_tooltip", "")),
 		str(army.get("retreat_delayed_tooltip", "")))
@@ -560,6 +570,15 @@ func _embark(army: int) -> void:
 
 
 func _paint_card(card: Control, army: Dictionary, morale: Array[TextureProgressBar]) -> void:
+	var training: Dictionary = army.get("training", {})
+	var reserve: String = training.get("reserve", "")
+	var manpower: Control = _ui.view.get_control_in(card, "mercenary_manpower")
+	if manpower != null:
+		_ui.view.set_control_text(manpower, reserve)
+		manpower.visible = not reserve.is_empty()
+		manpower.modulate = Color.SALMON if training.get("low_reserve", false) else Color.WHITE
+	var reserve_icon: Control = _ui.view.get_control_in(card, "mercenary_manpower_icon")
+	if reserve_icon != null: reserve_icon.visible = not reserve.is_empty()
 	Guard.paint(_ui, card, "unit_drill", army.get("training", {}).get("average", -1))
 	var movement: Variant = army.get("movement")
 	var supply: Variant = army.get("supply")
@@ -954,9 +973,13 @@ func _present_fallback(army: Dictionary) -> void:
 	_army_id = _army.get("id", 0)
 	if not visible: return
 	var data: Dictionary = army.get("training", {})
+	if not str(data.get("reserve", "")).is_empty():
+		Guard.action(_fallback, "%s · %s" % [GameText.label("PW_MANPOWER"), data.reserve], false, Callable())
 	var title := GameText.label("DISABLE_ARMY_DRILL" if data.get("drilling", false) else "ENABLE_ARMY_DRILL")
 	Guard.action(_fallback, title, data.get("can_toggle", false), _toggle_drill)
-	var can_split: bool = _stationary(army) and army.regiments.size() > 1
+	var can_split: bool = not _is_company(army) and _stationary(army) and army.regiments.size() > 1
+	if _is_company(army):
+		Guard.action(_fallback, GameText.label("DISBAND_UNIT"), _stationary(army), disband_requested.emit.bind(_army_id))
 	for index in army.regiments.size():
 		var regiment: Dictionary = army.regiments[index]
 		var side := "→" if index in _fallback_right else "←"

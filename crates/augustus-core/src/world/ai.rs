@@ -222,6 +222,7 @@ impl World {
         mut sink: Option<&mut EventSink>,
     ) -> Vec<WarAiDecision> {
         let uprisings = self.rebel_threats();
+        self.release_peacetime_companies(humans);
         let tags: Vec<_> = self
             .war_state
             .by_country
@@ -839,13 +840,35 @@ impl World {
             return skip_recruit("maintenance_exceeds_tax");
         }
         // 先取得合法报价再查贸易与补员，炮兵和步兵共同读取本次决策的预算。
-        let forecast = std::cell::LazyCell::new(|| {
-            self.forecast_with_trade(country, date, self.trade_income(country))
-        });
+        let forecast = std::cell::OnceCell::new();
         let Some(state) = self.country(country) else {
             return skip_recruit("no_eligible_recruitment");
         };
         let manpower = state.manpower.as_ref().map_or(0, |pool| pool.available);
+        if manpower < 1000
+            && !self.script_catalog.mercenaries.is_empty()
+            && self.wars_of(country).next().is_some()
+            && let Some(province) = self.ai_company(
+                country,
+                date,
+                forecast
+                    .get_or_init(|| {
+                        self.forecast_with_trade(country, date, self.trade_income(country))
+                    })
+                    .balance(),
+            )
+        {
+            return RecruitChoice {
+                action: "hire_mercenary".into(),
+                province: Some(province),
+                reason: "low_manpower".into(),
+            };
+        }
+        let forecast = || {
+            forecast
+                .get_or_init(|| self.forecast_with_trade(country, date, self.trade_income(country)))
+        };
+        let state = self.country(country).unwrap();
         let military = state.military.as_ref();
         let provinces = || {
             self.owned_land
@@ -879,12 +902,12 @@ impl World {
             artillery = provinces()
                 .filter(|id| screened.get(id) == Some(&true))
                 .find_map(|id| {
-                    self.ai_regiment(country, id, UnitKind::Artillery, date, || &forecast, true)
+                    self.ai_regiment(country, id, UnitKind::Artillery, date, forecast, true)
                 });
         }
         let order = artillery.or_else(|| {
             provinces().find_map(|id| {
-                self.ai_regiment(country, id, UnitKind::Infantry, date, || &forecast, true)
+                self.ai_regiment(country, id, UnitKind::Infantry, date, forecast, true)
             })
         });
         if let Some(quote) = order {

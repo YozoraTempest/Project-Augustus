@@ -12,6 +12,10 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Command {
+    HireMercenary {
+        country: String,
+        expected: Box<crate::mercenaries::Quote>,
+    },
     Rivalry {
         country: String,
         expected: crate::rivalry::Quote,
@@ -405,6 +409,18 @@ pub enum Command {
         country: String,
         army_id: u32,
         destination: u32,
+    },
+    RecruitAdmiral {
+        country: String,
+    },
+    AssignAdmiral {
+        country: String,
+        fleet_id: u32,
+        admiral: Option<u32>,
+    },
+    DismissAdmiral {
+        country: String,
+        admiral: u32,
     },
     RecruitGeneral {
         country: String,
@@ -862,8 +878,12 @@ impl Command {
             | Self::CancelRecruitment { country, .. }
             | Self::MoveArmy { country, .. }
             | Self::AppendArmyWaypoint { country, .. }
+            | Self::RecruitAdmiral { country, .. }
+            | Self::AssignAdmiral { country, .. }
+            | Self::DismissAdmiral { country, .. }
             | Self::RecruitGeneral { country, .. }
             | Self::AssignGeneral { country, .. }
+            | Self::HireMercenary { country, .. }
             | Self::StopArmy { country, .. }
             | Self::RetreatArmy { country, .. }
             | Self::MergeArmies { country, .. }
@@ -1804,8 +1824,32 @@ impl World {
                 self.change_log.army(D::MILITARY, army_id, &country);
                 Ok(CommandOutcome::Applied)
             }
+            Command::RecruitAdmiral { country } => {
+                self.recruit_leader(&country, true, date)?;
+                emit(sink, date, || EventKind::ForcesChanged { country });
+                Ok(CommandOutcome::Applied)
+            }
+            Command::AssignAdmiral {
+                country,
+                fleet_id,
+                admiral,
+            } => {
+                self.assign_admiral(&country, fleet_id, admiral)?;
+                emit(sink, date, || EventKind::ForcesChanged { country });
+                Ok(CommandOutcome::Applied)
+            }
+            Command::DismissAdmiral { country, admiral } => {
+                self.dismiss_admiral(&country, admiral)?;
+                emit(sink, date, || EventKind::ForcesChanged { country });
+                Ok(CommandOutcome::Applied)
+            }
             Command::RecruitGeneral { country } => {
-                self.recruit_general(&country)?;
+                self.recruit_leader(&country, false, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::HireMercenary { country, expected } => {
+                self.hire_mercenary(&country, &expected, date)?;
+                emit(sink, date, || EventKind::ForcesChanged { country });
                 Ok(CommandOutcome::Applied)
             }
             Command::AssignGeneral {
@@ -1813,7 +1857,13 @@ impl World {
                 army_id,
                 general,
             } => {
+                if self.is_mercenary_army(army_id)
+                    || general.is_some_and(|g| self.is_mercenary_general(g))
+                {
+                    return Err(crate::LeaderError::Unavailable.into());
+                }
                 self.assign_general(&country, army_id, general)?;
+                emit(sink, date, || EventKind::ForcesChanged { country });
                 Ok(CommandOutcome::Applied)
             }
             Command::StopArmy { country, army_id } => {
@@ -1867,7 +1917,13 @@ impl World {
                 })
             }
             Command::DisbandArmy { country, army_id } => {
+                let company = self.is_mercenary_army(army_id);
                 self.disband_army(&country, army_id)?;
+                if company {
+                    emit(sink, date, || EventKind::ForcesChanged {
+                        country: country.clone(),
+                    });
+                }
                 self.change_log
                     .army(D::MILITARY | D::TREASURY, army_id, &country);
                 Ok(CommandOutcome::Applied)

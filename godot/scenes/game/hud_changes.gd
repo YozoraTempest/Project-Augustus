@@ -15,7 +15,9 @@ const DISASTERS := AugustusSession.DIRTY_DISASTERS
 const ECONOMY := TREASURY | PROVINCE_ECO | CONSTRUCTION | AugustusSession.DIRTY_TRADE
 const COUNTRY := MODIFIERS | DIPLOMACY | AugustusSession.DIRTY_MONARCH_PWR | AugustusSession.DIRTY_MANPOWER
 const POLITICS := AugustusSession.DIRTY_INSTITUTIONS | AugustusSession.DIRTY_SCRIPT | AugustusSession.DIRTY_MISSIONS | AGES | DISASTERS
-const ARMIES := REBELS | MILITARY | DIPLOMACY | MODIFIERS | MAP_CONTROL
+const UNITS := REBELS | MILITARY | DIPLOMACY | MODIFIERS | MAP_CONTROL
+const ARMIES := UNITS | preload("res://scenes/game/binders/eu4_army_view.gd").FORCE_DOMAINS
+const FLEETS := UNITS | preload("res://scenes/game/binders/eu4_fleet_view.gd").FORCE_DOMAINS
 
 static func has_domain(change: Dictionary, domains: int) -> bool:
 	return (int(change.domains) & domains) != 0

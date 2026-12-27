@@ -629,7 +629,9 @@ impl World {
         let flat = modifiers(ModifierKey::ProvinceTradePowerValue)
             .finish()
             .flat_total;
-        let rate = modifiers(ModifierKey::ProvinceTradePowerModifier).finish();
+        let mut rate = modifiers(ModifierKey::ProvinceTradePowerModifier).finish();
+        rate.permille_total -=
+            i64::try_from((self.blockade_coverage(id) * Money::from(1000)).round()).unwrap();
         let autonomy_factor = self.autonomy_factor(id, self.autonomy_curve(id).trade_power);
         let before_mercantilism =
             rate.apply((Money::ONE + flat).max(Money::ZERO), Money::ZERO) * autonomy_factor;

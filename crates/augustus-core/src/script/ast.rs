@@ -1719,6 +1719,8 @@ pub struct LandRules {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScriptCatalog {
+    #[serde(default, skip_serializing_if = "crate::mercenaries::Catalog::is_empty")]
+    pub mercenaries: crate::mercenaries::Catalog,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub on_actions: BTreeMap<String, Vec<super::HookAction>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -1731,6 +1733,8 @@ pub struct ScriptCatalog {
     pub gain_great_power: Vec<EffectStmt>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lose_great_power: Vec<EffectStmt>,
+    #[serde(default)]
+    pub leader_traits: crate::leaders::LeaderTraits,
     pub enabled_dlcs: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub known_dlcs: BTreeSet<String>,

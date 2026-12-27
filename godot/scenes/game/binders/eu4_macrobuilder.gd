@@ -46,7 +46,7 @@ const ACTIONS := {
 }
 const COMMON := AugustusSession.DIRTY_MODIFIERS | AugustusSession.DIRTY_MAP_CONTROL
 const ECONOMY := COMMON | AugustusSession.DIRTY_PROVINCE_ECO
-const MILITARY := COMMON | AugustusSession.DIRTY_TREASURY | AugustusSession.DIRTY_MANPOWER | AugustusSession.DIRTY_MILITARY
+const MILITARY := COMMON | AugustusSession.DIRTY_TREASURY | AugustusSession.DIRTY_MANPOWER | (AugustusSession.DIRTY_MILITARY | AugustusSession.DIRTY_MERCENARIES | AugustusSession.DIRTY_LEADERS | AugustusSession.DIRTY_BLOCKADES)
 
 var _ui: UiRuntime
 var _view: UiView
@@ -72,6 +72,7 @@ var _investments: Commerce
 var _directory := ""
 var _admin := preload("res://scenes/game/binders/administration_actions.gd").new()
 var _fallback: VBoxContainer
+var _companies_open: bool = false
 var _papal_button: Button
 var _papal_fallback: Button
 
@@ -152,6 +153,9 @@ func _bind_window() -> void:
 			"states_header", "exploit_header", "great_power_button",
 			"dynastic_button", "improve_relations_window", "select_culture_window"]:
 		_view.set_visible(key, false)
+	if _view.has_control("recruit_mercs_button"):
+		_view.set_disabled("recruit_mercs_button", false)
+		_view.bind_button("recruit_mercs_button", _toggle_companies)
 	if _view.has_control("states_button"):
 		_view.set_disabled("states_button", false)
 	if _view.has_control("hre_button"):
@@ -252,6 +256,7 @@ func _switch(tab: String) -> void:
 
 
 func _choose(subject: String) -> void:
+	_companies_open = false
 	_subject = subject
 	if _view != null:
 		_view.set_visible("select_culture_window", false)
@@ -356,7 +361,9 @@ func _refresh(_change: Dictionary) -> void:
 	if _tab == "autonomy":
 		_mark(_view.get_control("can_increase_button"), (_filters & 2) != 0)
 		_mark(_view.get_control("can_decrease_button"), (_filters & 4) != 0)
-	_view.set_visible("content_list", _tab not in ["diplomacy", "states"])
+	_view.set_visible("recruit_mercs_button", _tab == "land" and Guard.controlled_seat())
+	_view.set_visible("hire_mercenary_company_window", _companies_open)
+	_view.set_visible("content_list", not _companies_open and _tab not in ["diplomacy", "states"])
 	_view.set_visible("states_tab_states", _tab == "states" and not is_instance_valid(_investments))
 	_view.set_visible("states_header", _tab == "states")
 	_view.set_visible("land_units_header", _tab == "land")
@@ -368,6 +375,8 @@ func _refresh(_change: Dictionary) -> void:
 	elif _tab == "states":
 		var panel := _view.get_control("states_tab_states")
 		_virtual("listbox", "states_tab_administration_entry", rows, _state_row, panel)
+	elif _companies_open:
+		_virtual("mercenary_company_list", "mercenary_company_entry", _company_offers(), _company_row, _view.get_control("hire_mercenary_company_window"))
 	elif units or grid:
 		_short_list()
 	else:
@@ -765,6 +774,9 @@ func _sync_papal_buttons() -> void:
 
 func _fallback_rows(rows: Array) -> void:
 	UiListController.replace_contents(_fallback)
+	if _tab == "land":
+		for offer: Dictionary in _company_offers():
+			Guard.action(_fallback, _company_label(offer), offer.enabled, _hire_company.bind(offer))
 	if _tab in ["land", "navy", "building"]:
 		var key: String = {"land": "land_units", "navy": "naval_units", "building": "buildings"}[_tab]
 		for item: Dictionary in _catalog[key]: _add_button(_fallback, item.name, _choose.bind(item.id))
@@ -812,3 +824,46 @@ func _state_row(row: Control, item: Dictionary) -> void:
 			control.visible = (item.state and key in ["is_state_status", "abandon_state"]) or (not item.state and key in ["is_territory_status", "make_state"]) or (key == "is_trade_company_status" and item.company)
 	_admin.bind(_window, _view.get_control_in(row, "abandon_state" if item.state else "make_state") as BaseButton, data, ["set_area_status"], _refresh.bind({}))
 	_admin.bind(_window, _view.get_control_in(row, "core_all") as BaseButton, data, ["core_all"], _refresh.bind({}))
+
+
+func _toggle_companies() -> void:
+	_companies_open = not _companies_open
+	_refresh({})
+
+
+func _company_offers() -> Array:
+	if not Guard.controlled_seat(): return []
+	return AugustusGuardView.companies(GameSession.session, 0, Guard.day())
+
+
+func _company_label(item: Dictionary) -> String:
+	return "%s · %s · %s · %s/%s/%s · %s · %s¤ · %s¤ · %s" % [item.name, item.location, item.ready, item.infantry, item.cavalry, item.artillery, item.leader, item.cost, item.monthly, item.reason]
+
+
+func _company_row(row: Control, item: Dictionary) -> void:
+	_text(row, "list_item_label", item.name)
+	_text(row, "origin", item.home)
+	_text(row, "company_leader", item.leader)
+	_text(row, "hiring_cost", item.cost)
+	_text(row, "maintenance_cost", item.monthly)
+	_text(row, "manpower", item.manpower)
+	_text(row, "modifier_1_text", item.ready)
+	for kind: String in ["infantry", "cavalry", "artillery"]:
+		_text(row, kind + "_count", item[kind])
+	_view.get_control_in(row, "list_button2").hide()
+	var button: BaseButton = _view.get_control_in(row, "list_button1") as BaseButton
+	button.disabled = not item.enabled
+	button.set_meta("company", item)
+	GameSession.ui_tooltip_manager.set_text_tooltip(button, _company_label(item))
+	_view.bind_button_in_any(row, ["list_button1"], _hire_selected.bind(button))
+
+
+func _hire_selected(button: BaseButton) -> void:
+	await _hire_company(button.get_meta("company"))
+
+
+func _hire_company(item: Dictionary) -> void:
+	var result: Dictionary = await GameSession.dispatch_command("hire_mercenary", {"expected": item.expected})
+	GameSession.ui_refresh.request(_refresh_id)
+	if result.ok: GameSession.ui_feedback.play_cue("build_army")
+	elif _view != null: _view.set_text("macro_title", result.message)

@@ -97,6 +97,15 @@ impl Value for ArmyTraining {
         })
     }
 }
+impl Value for (u32, u32) {
+    fn put(&self, w: &mut Writer) -> Result<()> {
+        self.0.put(w)?;
+        self.1.put(w)
+    }
+    fn get(r: &mut Reader) -> Result<Self> {
+        Ok((u32::get(r)?, u32::get(r)?))
+    }
+}
 impl Value for u64 {
     fn put(&self, w: &mut Writer) -> Result<()> {
         w.var(*self);
@@ -606,6 +615,16 @@ registry! {
         4 => projection_version: Rows<String,u64>, countries;
         5 => trade_centers: Rows<u32,u32>, provinces;
         6 => independent_ports: Rows<String,u32>, countries;
+    }
+    7 {
+        0 => mercenary_units: Rows<u64,u32>, operation_ids;
+        1 => commanders: Rows<u64,(u32,u32)>, operation_ids;
+        2 => blockade_coverage: Rows<u32,u32>, provinces;
+        3 => mercenary_reserves: Rows<u64,u64>, operation_ids;
+        4 => mercenary_quote_version: Rows<String,u64>, countries;
+        5 => assignment_version: Rows<String,u64>, countries;
+        6 => port_devastation: Rows<u32,u32>, provinces;
+
     }
 }
 

@@ -31,6 +31,7 @@ impl World {
         id: u32,
     ) -> Result<ArmyDisbandQuote, ArmyOrganizationError> {
         let quote = self.quote_disband_army(country, id)?;
+        self.end_mercenary(id);
         // 只移除选定军队；已支付的费用和人力、独立的招募项目均保持原状态。
         self.military.armies.remove(&id).expect("core_text");
         Ok(quote)
@@ -43,6 +44,9 @@ impl World {
         target: u32,
         sources: &[u32],
     ) -> Result<(), ArmyOrganizationError> {
+        if self.is_mercenary_army(target) || sources.iter().any(|&id| self.is_mercenary_army(id)) {
+            return Err(ArmyOrganizationError::Mercenary);
+        }
         let province = self.stationary_army(country, target)?.province;
         if sources.is_empty() {
             return Err(ArmyOrganizationError::NothingToMerge);
@@ -73,6 +77,9 @@ impl World {
         count: usize,
     ) -> Result<(), ArmyOrganizationError> {
         let army = self.stationary_army(country, id)?;
+        if self.is_mercenary_army(id) {
+            return Err(ArmyOrganizationError::Mercenary);
+        }
         if count == 0 || count >= army.regiments.len() {
             return Err(ArmyOrganizationError::InvalidRegimentCount);
         }
@@ -150,6 +157,9 @@ impl World {
         target_id: u32,
         right_indices: &[u32],
     ) -> Result<(u32, u32, bool), ArmyOrganizationError> {
+        if self.is_mercenary_army(source_id) || self.is_mercenary_army(target_id) {
+            return Err(ArmyOrganizationError::Mercenary);
+        }
         let source = self.stationary_army(country, source_id)?;
         let source_len = source.regiments.len();
         let target_len = if target_id == 0 {

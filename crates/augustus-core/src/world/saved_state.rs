@@ -11,6 +11,12 @@ use crate::{
 use super::{World, government::REFORM_PROGRESS_REMAINDER_DENOMINATOR};
 
 impl World {
+    pub(crate) fn restore_force_bindings(&mut self) -> Result<(), SaveError> {
+        self.restore_leader_traits_and_admirals(self.capture_leader_traits_and_admirals())?;
+        let contributions = std::mem::take(&mut self.naval.blockade_participation);
+        self.restore_blockades(contributions);
+        Ok(())
+    }
     pub(crate) fn restore_script_state(
         &mut self,
         s: crate::script::ScriptState,

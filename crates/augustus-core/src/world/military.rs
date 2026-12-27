@@ -63,7 +63,7 @@ impl World {
             .map(|(&id, _)| id)
             .collect();
         for id in changed {
-            let max = self.drilling_morale(id, max);
+            let max = self.drilling_morale(id, self.army_morale_milli(id));
             let army = self.military.armies.get_mut(&id).unwrap();
             for regiment in &mut army.regiments {
                 regiment.morale = regiment.effective_morale(max).min(max);
@@ -140,6 +140,7 @@ impl World {
     }
 
     fn recruitment_modifiers(&self, province: u32) -> (Money, Money) {
+        let delay = self.blockade_recruit_time(province);
         let Some(province) = self.province(province) else {
             return (Money::ZERO, Money::ZERO);
         };
@@ -153,7 +154,7 @@ impl World {
         if let Some(tax) = province.development.tax {
             time += self.military_rules.tax_recruitment_time * Money::from(tax);
         }
-        (cost, time)
+        (cost, time + delay)
     }
 
     pub fn quote_recruitment(
@@ -369,6 +370,7 @@ impl World {
         date: GameDate,
         mut sink: Option<&mut EventSink>,
     ) {
+        self.settle_mercenaries(date);
         self.reconcile_guard_orders(date);
         let provinces: Vec<_> = self.military.recruitments.keys().copied().collect();
         for province in provinces {
@@ -447,6 +449,7 @@ impl World {
             .values()
             .find(|army| {
                 army.country == recruitment.country
+                    && !self.is_mercenary_army(army.id)
                     && army.province == province
                     && army.movement.is_none()
                     && !army.retreating
@@ -509,6 +512,17 @@ impl World {
         {
             return Err(SaveError::InvalidMilitary);
         }
+        for fleet in self.fleets().values() {
+            if let Some(id) = fleet.admiral
+                && (!assigned.insert(id)
+                    || !military
+                        .generals
+                        .get(&id)
+                        .is_some_and(|l| l.is_admiral && l.country == fleet.country))
+            {
+                return Err(SaveError::InvalidMilitary);
+            }
+        }
         let land = military.armies.iter().map(|(id, army)| (id, army, false));
         let at_sea = self
             .naval
@@ -521,7 +535,7 @@ impl World {
                     || !military
                         .generals
                         .get(&general)
-                        .is_some_and(|leader| leader.country == army.country))
+                        .is_some_and(|leader| !leader.is_admiral && leader.country == army.country))
             {
                 return Err(SaveError::InvalidMilitary);
             }
@@ -597,7 +611,9 @@ impl World {
         }
         self.validate_rebels(&military, date)?;
         military.guard_rules = self.military.guard_rules.clone();
+        let companies = std::mem::take(&mut military.mercenaries);
         self.military = military;
+        self.restore_mercenaries(companies)?;
         self.fill_unset_morale();
         self.validate_battles(date)?;
         Ok(())

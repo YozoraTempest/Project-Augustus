@@ -15,6 +15,8 @@ var _ui: UiRuntime
 var _province_id := 0
 var _offers: Dictionary[String, Control] = {}
 var _orders: Dictionary[int, Control] = {}
+var _companies: MenuButton
+var _company_rows: Array = []
 var _queue: VBoxContainer
 var _failure: Label
 var _cancel_mark: Texture2D
@@ -78,6 +80,11 @@ func _mount(directory: String, source: Dictionary, province_host: Control = null
 	background.mouse_filter = Control.MOUSE_FILTER_STOP
 	var back := _ui.view.get_control("back_button") as Button
 	back.pressed.connect(_close)
+	_companies = MenuButton.new()
+	_companies.text = _loc("MACRO_HIRE_MERCENARY_COMPANY")
+	_companies.position = Vector2(8, 4)
+	_companies.get_popup().id_pressed.connect(_hire_company)
+	_ui.focus.add_child(_companies)
 	# 原版按钮和队列末端相交，返回按钮的可见面积也必须能点击。
 	back.get_parent().move_child(back, -1)
 	_cancel_mark = _ui.font_cache.texture_for("GFX_alerticon_dismiss_always")
@@ -98,7 +105,7 @@ func _mount(directory: String, source: Dictionary, province_host: Control = null
 
 
 func _matches(change: Dictionary) -> bool:
-	return change.get("reset", false) or change.get("date_changed", false) or _province_id in change.get("provinces", []) or GameSession.get_player_country() in change.get("countries", []) or (int(change.get("domains", 0)) & AugustusSession.DIRTY_MILITARY) != 0
+	return change.get("reset", false) or change.get("date_changed", false) or _province_id in change.get("provinces", []) or GameSession.get_player_country() in change.get("countries", []) or (int(change.get("domains", 0)) & (AugustusSession.DIRTY_MILITARY | AugustusSession.DIRTY_MERCENARIES | AugustusSession.DIRTY_LEADERS | AugustusSession.DIRTY_BLOCKADES)) != 0
 
 
 func _fit_window() -> void:
@@ -136,8 +143,20 @@ func _refresh() -> void:
 		return
 	var info := Guard.recruitment(_province_id)
 	_quotes.clear()
+	_company_rows = AugustusGuardView.companies(GameSession.session, _province_id, Guard.day()) if Guard.controlled_seat() else []
+	if _companies != null:
+		var menu: PopupMenu = _companies.get_popup()
+		menu.clear()
+		_companies.visible = not _company_rows.is_empty()
+		for index: int in _company_rows.size():
+			var company: Dictionary = _company_rows[index]
+			menu.add_item(_company_title(company), index)
+			menu.set_item_disabled(index, not company.enabled)
 	if _fallback != null:
 		UiListController.replace_contents(_fallback)
+		for index: int in _company_rows.size():
+			var company: Dictionary = _company_rows[index]
+			Guard.action(_fallback, _company_title(company), company.enabled, _hire_company.bind(index))
 		for entry: Dictionary in info.get("offers", []):
 			var key := Guard.key(entry)
 			_quotes[key] = entry
@@ -292,3 +311,14 @@ static func _child(parent: Dictionary, wanted: String) -> Dictionary:
 		if item.name == wanted:
 			return item
 	return {}
+
+
+func _company_title(item: Dictionary) -> String:
+	return "%s · %s → %s · %s · %s/%s/%s · %s · %s¤ · %s %s¤ · %s" % [item.name, item.home, item.location, item.ready, item.infantry, item.cavalry, item.artillery, item.leader, item.cost, GameText.label("MONTHLY_COST"), item.monthly, item.reason]
+
+
+func _hire_company(index: int) -> void:
+	var offer: Dictionary = _company_rows[index]
+	var result: Dictionary = await GameSession.dispatch_command("hire_mercenary", {"expected": offer.expected})
+	_schedule_refresh()
+	_show_failure(result.message)

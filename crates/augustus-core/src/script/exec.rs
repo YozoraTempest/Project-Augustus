@@ -482,6 +482,9 @@ impl Evaluator<'_> {
         let Some(def) = catalog.events.get(&p.event_id) else {
             return vec![];
         };
+        if let Some(legal) = self.world.company_event_options(p, self.date) {
+            return legal;
+        }
         if let Some(legal) = self.world.revolution_options(p, def, self.date) {
             return legal;
         }
@@ -2757,7 +2760,11 @@ impl Runner<'_> {
         if !force
             && (!self
                 .world
-                .revolution_event_trigger(tag, &d.id, province, self.date)
+                .company_event_trigger(tag, &d.id, self.date)
+                .or_else(|| {
+                    self.world
+                        .revolution_event_trigger(tag, &d.id, province, self.date)
+                })
                 .unwrap_or_else(|| self.eval().eval_bool(&c, &d.trigger))
                 || self.world.script_state.fired_unique_events.contains(&d.id))
         {
@@ -2834,7 +2841,12 @@ impl Runner<'_> {
             instance_id,
             province,
         });
-        if !self
+        if d.id == "mercs.1" && self.world.script_catalog.mercenaries.discontent.is_some() {
+            let roll = self.roll();
+            self.world
+                .select_company_target(tag, self.date, instance_id, roll, &mut c)
+                .ok_or(ScriptError::Unavailable)?;
+        } else if !self
             .world
             .revolution_immediate(tag, &d.id, province, self.date, instance_id)?
         {
@@ -2960,10 +2972,11 @@ impl Runner<'_> {
         if policy_relevant {
             self.policy_strict = true;
         }
-        if !self
-            .world
-            .revolution_choice(p, d, index, self.date)
-            .map_err(|_| ScriptError::Unavailable)?
+        if !self.world.company_event_choice(p, index)
+            && !self
+                .world
+                .revolution_choice(p, d, index, self.date)
+                .map_err(|_| ScriptError::Unavailable)?
         {
             self.run(&mut c, &d.options[index].effect, 0)?;
         }
@@ -3541,14 +3554,25 @@ impl Runner<'_> {
                 }
             }
         }
-        if self.world.revolution_enabled()
-            && self.date.day() == 1
-            && self.date.month() == 1
-            && self.date.year() % 2 == 0
-        {
-            let tables = self.world.revolution.biennial.clone();
-            for (i, table) in tables.iter().enumerate() {
-                self.named_pulse(&format!("on_bi_yearly_pulse_4.{i}"), table);
+        if self.date.day() == 1 && self.date.month() == 1 && self.date.year() % 2 == 0 {
+            let hook = OnAction::BiYearlyPulse4;
+            if self.world.has_hook(hook) {
+                let tags: Vec<_> = self.world.landed_country_tags().cloned().collect();
+                for tag in tags {
+                    if let Err(e) = self.dispatch(hook, ScopeContext::country(&tag), 0) {
+                        self.world.push_policy_diagnostic(
+                            &tag,
+                            self.date,
+                            e.error_code(),
+                            format!("{}: {e}", hook.key()),
+                        );
+                    }
+                }
+            } else if self.world.revolution_enabled() {
+                let tables = self.world.revolution.biennial.clone();
+                for (i, table) in tables.iter().enumerate() {
+                    self.named_pulse(&format!("on_bi_yearly_pulse_4.{i}"), table);
+                }
             }
         }
         let index = self.world.script_index.clone();

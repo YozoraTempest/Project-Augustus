@@ -182,25 +182,25 @@ impl World {
     pub(super) fn tick_capital_goals(&mut self) {
         let cap = i64::from(self.diplomacy_rules.goal_cap_milli);
         use crate::espionage::CovertWarGoal as Goal;
-        let blockades: BTreeMap<_, _> = self
-            .war_state
-            .active
-            .values()
-            .filter(|war| war.casus_belli() == CasusBelli::Covert(Goal::BlockadePorts))
-            .map(|war| {
-                let seas: BTreeSet<_> = self
-                    .owned_land_provinces(war.defender())
-                    .filter_map(|p| self.port_sea(p))
-                    .collect();
-                let active = self.fleets().values().any(|fleet| {
-                    war.side_of(&fleet.country) == Some(WarSide::Attacker)
-                        && seas.contains(&fleet.province)
-                        && !fleet.retreating
-                        && !self.naval_battle_at(fleet.province)
-                });
-                (war.id(), active)
-            })
-            .collect();
+        let blockades = self.monthly_blockades();
+        self.naval
+            .blockade_participation
+            .retain(|id, _| self.war_state.active.contains_key(id));
+        for (id, contributions) in blockades.participation {
+            let totals = self.naval.blockade_participation.entry(id).or_default();
+            for (tag, score) in contributions {
+                *totals.entry(tag).or_default() += score;
+            }
+        }
+        for (tag, delta) in blockades.exhaustion {
+            let country = self.countries.get_mut(&tag).unwrap();
+            country.war_exhaustion_milli =
+                (country.war_exhaustion_milli + delta).min(MAX_WAR_EXHAUSTION_MILLI);
+            self.change_log.country(
+                D::MODIFIERS | D::SCRIPT | D::BLOCKADES | D::PROVINCE_ECO,
+                &tag,
+            );
+        }
         for war in self.war_state.active.values_mut() {
             if matches!(
                 war.casus_belli(),
@@ -224,7 +224,8 @@ impl World {
                 self.change_log.country(D::DIPLOMACY, war.defender());
                 continue;
             }
-            if let Some(&blocked) = blockades.get(&war.id()) {
+            if war.casus_belli() == CasusBelli::Covert(Goal::BlockadePorts) {
+                let blocked = blockades.goals.contains(&war.id());
                 let tick = i64::from(self.diplomacy_rules.goal_tick_milli);
                 war.capital_score_milli =
                     (war.capital_score_milli + if blocked { tick } else { -tick }).clamp(-cap, cap);

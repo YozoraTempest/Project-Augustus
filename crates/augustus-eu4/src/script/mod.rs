@@ -20,9 +20,11 @@ pub(crate) mod governments;
 pub(crate) mod hre;
 mod institutions;
 pub mod lua_defines;
+mod mercenaries;
 pub(crate) mod missions;
 pub(crate) mod papacy;
 pub(crate) mod parliament;
+pub(crate) mod personalities;
 pub(crate) mod policies;
 pub mod revolution;
 pub(crate) mod rivalry;
@@ -87,7 +89,11 @@ pub(crate) fn compile_with_macros(
     defines: &crate::Defines,
     diagnostics: &mut Vec<ScriptDiagnostic>,
 ) -> ScriptCatalog {
-    let mut catalog = ScriptCatalog::default();
+    let mut catalog = ScriptCatalog {
+        leader_traits: personalities::compile(stack, macros, defines, diagnostics),
+        mercenaries: mercenaries::compile(stack, macros, defines, diagnostics),
+        ..Default::default()
+    };
     let dlcs = load_dlcs(stack, diagnostics, Some(&mut catalog.known_dlcs));
     let (government_rules, government_report) =
         governments::compile(stack, macros, &dlcs, diagnostics);

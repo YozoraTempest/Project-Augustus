@@ -168,6 +168,31 @@ impl<'de> Visitor<'de> for Check<'_> {
                 "data" => "data".to_owned(),
                 _ => format!("{parent}.{key}"),
             };
+            if self.version < 23
+                && (parent == "game"
+                    || parent.starts_with("game.military")
+                    || parent.starts_with("game.naval"))
+                && matches!(
+                    field,
+                    "mercenaries"
+                        | "mercenary_contracts"
+                        | "mercenary_pools"
+                        | "admirals"
+                        | "leader_traits"
+                        | "commissioned"
+                        | "personality"
+                        | "is_admiral"
+                        | "admiral"
+                        | "earned_traits"
+                        | "commanders"
+                        | "pending_ship_losses"
+                        | "blockade_participation"
+                        | "blockades"
+                        | "captured"
+                )
+            {
+                return Err(de::Error::custom(format!("legacy save contains {path}")));
+            }
             if self.version < REVOLUTIONARY_GUARD_SCHEMA_VERSION
                 && (parent.starts_with("game.naval")
                     || parent.starts_with("game.military")

@@ -186,7 +186,9 @@ impl AuthorityRoom {
         let private = req.is_revolution()
             || matches!(
                 req,
-                QueryRequest::OwnGreatPower | QueryRequest::Rivalry { .. }
+                QueryRequest::OwnGreatPower
+                    | QueryRequest::Rivalry { .. }
+                    | QueryRequest::MercenaryOffers { .. }
             )
             || (req.is_administration() || matches!(req, QueryRequest::Commerce(_)))
             || mandate
@@ -219,7 +221,10 @@ impl AuthorityRoom {
         let date = self.simulation.clock().date();
         if diplomacy
             || (req.is_revolution()
-                || matches!(req, QueryRequest::Rivalry { .. })
+                || matches!(
+                    req,
+                    QueryRequest::Rivalry { .. } | QueryRequest::MercenaryOffers { .. }
+                )
                 || req.is_great_powers()
                 || req.is_administration()
                 || matches!(req, QueryRequest::Commerce(_)))
@@ -862,6 +867,52 @@ impl AuthorityRoom {
                 {
                     return Err("forbidden".into());
                 }
+                let SeatSyncTarget::Country(actor) = t else {
+                    return Err("forbidden".into());
+                };
+                let allowed = match &p.command {
+                    Command::HireMercenary { country, expected } => {
+                        country == actor
+                            && expected.employer == self.world.country_instance(actor)
+                            && vis.get(expected.province as usize) == Some(&2)
+                            && self
+                                .world
+                                .province(expected.province)
+                                .and_then(|p| p.owner.as_ref())
+                                == Some(actor)
+                    }
+                    Command::AssignAdmiral {
+                        country,
+                        fleet_id,
+                        admiral,
+                    } => {
+                        country == actor
+                            && self
+                                .world
+                                .fleets()
+                                .get(fleet_id)
+                                .is_some_and(|f| f.country == *actor)
+                            && admiral.is_none_or(|id| {
+                                self.world
+                                    .generals()
+                                    .get(&id)
+                                    .is_some_and(|g| g.is_admiral && g.country == *actor)
+                            })
+                    }
+                    Command::DismissAdmiral { country, admiral } => {
+                        country == actor
+                            && self
+                                .world
+                                .generals()
+                                .get(admiral)
+                                .is_some_and(|g| g.is_admiral && g.country == *actor)
+                    }
+                    Command::RecruitAdmiral { country } => country == actor,
+                    _ => true,
+                };
+                if !allowed {
+                    return Err("forbidden".into());
+                }
                 if !p.command.rivalry_targets_visible(|tag| {
                     self.world
                         .owned_land_provinces(tag)
@@ -904,7 +955,10 @@ impl AuthorityRoom {
                 let bytes = if let Ok(req) = &parsed
                     && (matches!(req,QueryRequest::PeaceQuote{terms,..} if terms.rivalry.is_some())
                         || (req.is_revolution()
-                            || matches!(req, QueryRequest::Rivalry { .. })
+                            || matches!(
+                                req,
+                                QueryRequest::Rivalry { .. } | QueryRequest::MercenaryOffers { .. }
+                            )
                             || req.is_great_powers()
                             || req.is_administration()
                             || matches!(req, QueryRequest::Commerce(_)))

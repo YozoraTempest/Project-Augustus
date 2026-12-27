@@ -376,7 +376,7 @@ fn slow_seat_sends_only_known_removals_and_discards_revoked_details() {
 
 #[test]
 fn protocol_20_preserves_nonzero_state_bills_and_company_only_changes() {
-    assert_eq!(augustus_core::lockstep::PROTOCOL_VERSION, 22);
+    assert_eq!(augustus_core::lockstep::PROTOCOL_VERSION, 23);
     let stack = ContentStack::single_base(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../tests/fixtures/mini_eu4"
@@ -852,4 +852,54 @@ fn m7_g6_wire_and_slow_seat_revoke_hidden_rows() {
         decode_delta(&dict, &encode_delta(&dict, &pending.delta).unwrap()).unwrap(),
         pending.delta
     );
+}
+
+#[test]
+fn m7_g7_wire_private_rows_and_slow_revocation() {
+    let dict = dictionary();
+    let mut d = delta();
+    let e = d.extensions_mut();
+    e.mercenary_units.insert(5, Some(1));
+    e.commanders.insert(10, Some((3, 1)));
+    e.blockade_coverage.insert(2, Some(50));
+    e.mercenary_reserves.insert(5, Some(1500));
+    e.mercenary_quote_version.insert("FRA".into(), Some(1));
+    e.assignment_version.insert("FRA".into(), Some(1));
+    e.port_devastation.insert(2, Some(25));
+    let offset = raw(&dict, &delta()).len() - 1;
+    assert_eq!(&raw(&dict, &d)[offset..offset + 6], &[1, 7, 127, 0, 0, 0]);
+    assert_eq!(
+        decode_delta(&dict, &encode_delta(&dict, &d).unwrap()).unwrap(),
+        d
+    );
+    let mut obs = d.clone();
+    obs.target = SeatSyncTarget::Observer {
+        focus: Some("FRA".into()),
+    };
+    assert!(encode_delta(&dict, &obs).is_err());
+    let mut pending = CoalescedDelta {
+        server_tick: 1,
+        clock: ClockState {
+            paused: true,
+            speed: 1,
+        },
+        delta: d,
+    };
+    let mut revoke = delta();
+    revoke.visibility.push((2, 0));
+    let e = revoke.extensions_mut();
+    e.mercenary_units.insert(5, None);
+    e.commanders.insert(10, None);
+    e.mercenary_reserves.insert(5, None);
+    e.assignment_version.insert("FRA".into(), Some(2));
+    pending.merge(revoke);
+    let e = pending.delta.extensions().unwrap();
+    assert!(
+        e.mercenary_units.is_empty()
+            && e.commanders.is_empty()
+            && e.mercenary_reserves.is_empty()
+            && e.blockade_coverage.is_empty()
+            && e.port_devastation.is_empty()
+    );
+    assert_eq!(e.assignment_version["FRA"], Some(2));
 }

@@ -1049,8 +1049,17 @@ impl World {
         let losers = &sides[loser_index].countries;
         let winners = &sides[winner_index].countries;
         // Once per resolved battle, even when several wars share participants.
+        let commander = self
+            .battle_report(province)
+            .and_then(|r| r.commanders)
+            .and_then(|ids| ids[winner_index]);
         for tag in winners.iter().filter(|t| *t != crate::REBEL_TAG) {
-            self.reward_victory(tag, 100);
+            let leader =
+                commander.filter(|id| self.generals().get(id).is_some_and(|l| l.country == *tag));
+            self.reward_victory(
+                tag,
+                100 + (self.leader_rate(leader, "prestige_from_land") / 10) as i32,
+            );
         }
         let wars: BTreeSet<_> = losers
             .iter()
@@ -1608,10 +1617,12 @@ impl World {
                 .remove_participants(scope.war_id, side, withdrawn);
         } else {
             self.war_state.remove(scope.war_id);
+            self.naval.blockade_participation.remove(&scope.war_id);
         }
         if self.colonial_pair(offerer, target) || self.colonial_pair(target, offerer) {
             self.sync_shared_sight(offerer, target);
         }
+        self.change_log.mark(D::BLOCKADES);
         self.reconcile_peace_battles(bound, date, sink.as_deref_mut());
         let mut controllers = Vec::new();
         let participants: BTreeSet<_> = attackers
