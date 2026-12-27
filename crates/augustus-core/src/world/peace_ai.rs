@@ -1855,7 +1855,11 @@ impl World {
                         allies: willing_allies,
                     }
                 };
-                Some((defensive_power, enemy, action))
+                Some((
+                    self.personality_war_score(tag, enemy, date, offensive_power, defensive_power),
+                    enemy,
+                    action,
+                ))
             })
             .min_by_key(|(power, enemy, _)| (*power, *enemy))
             .map(|(_, _, action)| action)

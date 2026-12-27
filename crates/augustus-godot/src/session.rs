@@ -52,6 +52,7 @@ mod administration;
 mod advisors;
 mod ages;
 mod celestial;
+mod court;
 mod disasters;
 mod estates;
 mod government;
@@ -2549,10 +2550,12 @@ impl AugustusSession {
         crate::info::political_values(&mut view, country);
         view.set("country", tag.as_str());
         view.set("date", date.to_string().as_str());
-        for (key, person) in [
-            ("ruler", &country.monarch),
-            ("heir", &country.heir),
-            ("consort", &country.consort),
+        use augustus_core::court::Role;
+        view.set("regency", state.has_regency(&tag));
+        for (key, person, role) in [
+            ("ruler", &country.monarch, Role::Ruler),
+            ("heir", &country.heir, Role::Heir),
+            ("consort", &country.consort, Role::Consort),
         ] {
             let mut row = VarDictionary::new();
             if let Some(person) = person {
@@ -2563,6 +2566,7 @@ impl AugustusSession {
                 row.set("mil", i64::from(person.mil));
                 row.set("age", person.age_at(date).map_or(-1, i64::from));
                 row.set("female", person.female);
+                row.set("personalities", &court::public_traits(state, &tag, role));
             }
             view.set(key, &row);
         }

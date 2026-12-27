@@ -45,6 +45,22 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "years_of_nationalism" => YearsOfNationalism,
         "harsh_treatment_cost" => HarshTreatmentCost,
         "local_unrest" => LocalUnrest,
+        "army_tradition_decay" => ArmyTraditionDecay,
+        "army_tradition_from_battle" => ArmyTraditionFromBattle,
+        "available_province_loot" => AvailableProvinceLoot,
+        "global_spy_defence" => GlobalSpyDefence,
+        "leader_land_manuever" => LeaderLandManeuver,
+        "leader_land_shock" => LeaderLandShock,
+        "leader_naval_shock" => LeaderNavalShock,
+        "merc_maintenance_modifier" => MercMaintenanceModifier,
+        "monthly_blood" => MonthlyBlood,
+        "morale_damage" => MoraleDamage,
+        "raze_power_gain" => RazePowerGain,
+        "ship_durability" => ShipDurability,
+        "shock_damage" => ShockDamage,
+        "spy_offence" => SpyOffence,
+        "unrest_catholic_provinces" => UnrestCatholicProvinces,
+        "heir_chance" => HeirChance,
         "global_unrest" => GlobalUnrest,
         "interest" | "interest_rate" => InterestRate,
         "state_maintenance_modifier" => StateMaintenanceModifier,
@@ -237,6 +253,11 @@ pub(crate) fn parse_modifier_value(key: &str, raw: &str) -> Option<(ModifierKey,
         | FreeLeaderPool
         | Merchants
         | LocalUnrest
+        | LeaderLandManeuver
+        | LeaderLandShock
+        | LeaderNavalShock
+        | MonthlyBlood
+        | UnrestCatholicProvinces
         | GlobalUnrest
         | MonthlyAutonomyChange
         | LandForcelimitFlat

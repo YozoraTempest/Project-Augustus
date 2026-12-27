@@ -49,6 +49,7 @@ impl World {
 
     pub fn with_diplomacy(mut self, diplomacy: DiplomacyState) -> Self {
         self.diplomacy = diplomacy.into();
+        self.unite_courts();
         self.prune_landless_tributaries();
         if let Some(date) = self.modifier_date {
             self.refresh_great_powers(date);

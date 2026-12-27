@@ -179,6 +179,28 @@ impl Runner<'_> {
 }
 
 impl World {
+    pub(crate) fn court_hook(&mut self, hook: OnAction, tag: &str, date: GameDate) {
+        if !self.has_hook(hook) {
+            return;
+        }
+        let mut next = self.clone();
+        match next.dispatch_hook(
+            hook,
+            ScopeTarget::Country(tag.into()),
+            None,
+            date,
+            None,
+            None,
+        ) {
+            Ok(()) => *self = next,
+            Err(e) => self.push_policy_diagnostic(
+                tag,
+                date,
+                e.error_code(),
+                format!("{}: {e}", hook.key()),
+            ),
+        }
+    }
     pub(crate) fn military_hook(
         &mut self,
         hook: OnAction,

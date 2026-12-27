@@ -99,8 +99,9 @@ pub mod tradition;
 mod unique_map;
 mod war;
 mod world;
+pub use court::{CourtSyncSnapshot, MonarchDeathOutcome, PersonId};
 pub use world::capital::{CapitalAction, CapitalRules, TradeCenter, TradeCentersAndPorts};
-pub use world::leaders;
+pub use world::{court, leaders};
 
 pub use building::{
     BuildingDefinition, Construction, ConstructionError, ConstructionQuote, ConstructionRefund,

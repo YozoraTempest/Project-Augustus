@@ -1152,6 +1152,13 @@ impl OpeningWorld {
         if let Some(rules) = trading_policies {
             opening.state = opening.state.with_trading_policy_rules(rules, opening_date);
         }
+        if scripts {
+            for tag in &landed {
+                for role in augustus_core::court::Role::ALL {
+                    opening.state.award_personalities(tag, role, opening_date);
+                }
+            }
+        }
         Ok(opening)
     }
 
