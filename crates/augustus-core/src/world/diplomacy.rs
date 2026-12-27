@@ -243,6 +243,7 @@ impl World {
                 )
             - 200_000 * i64::from(self.at_war(observer, target))
             + 25_000 * i64::from(self.diplomacy.historical_friend(observer, target))
+            + self.rival_opinion(observer, target)
             - 25_000 * i64::from(self.diplomacy.historical_rival(observer, target));
         let modifiers: i64 = self
             .diplomacy
@@ -801,6 +802,9 @@ impl World {
                 D::MONARCH_PWR | D::TREASURY
             }
             A::SendInsult | A::SendScornfulInsult => {
+                if self.is_rival(actor, target) {
+                    self.rival_event(actor, "insulted_rival")
+                }
                 let scornful = action == A::SendScornfulInsult;
                 let value_milli = if scornful { -100_000 } else { -50_000 };
                 let kind = if scornful {

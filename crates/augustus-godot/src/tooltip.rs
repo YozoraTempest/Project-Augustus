@@ -128,6 +128,8 @@ impl<'a> Text<'a> {
                     "absolutism".into(),
                     format!(" {}%", Money::new(i64::from(permille), 1)),
                 ),
+                ModifierSource::Embargo => ("embargo".into(), String::new()),
+                ModifierSource::PowerProjection => ("power_projection".into(), String::new()),
                 ModifierSource::GreatPower => ("is_great_power".into(), String::new()),
                 ModifierSource::CuriaController => ("curia_controller".into(), String::new()),
                 ModifierSource::BoughtIndulgence => ("bought_indulgence".into(), String::new()),

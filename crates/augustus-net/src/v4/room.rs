@@ -184,7 +184,10 @@ impl AuthorityRoom {
         let mandate = matches!(req, QueryRequest::MandateDeclaration { .. })
             || matches!(req, QueryRequest::PeaceQuote { terms, .. } if terms.take_mandate || terms.revolution.is_some() || !terms.covert.is_empty());
         let private = req.is_revolution()
-            || matches!(req, QueryRequest::OwnGreatPower)
+            || matches!(
+                req,
+                QueryRequest::OwnGreatPower | QueryRequest::Rivalry { .. }
+            )
             || (req.is_administration() || matches!(req, QueryRequest::Commerce(_)))
             || mandate
             || matches!(req, QueryRequest::TributaryInbox)
@@ -216,6 +219,7 @@ impl AuthorityRoom {
         let date = self.simulation.clock().date();
         if diplomacy
             || (req.is_revolution()
+                || matches!(req, QueryRequest::Rivalry { .. })
                 || req.is_great_powers()
                 || req.is_administration()
                 || matches!(req, QueryRequest::Commerce(_)))
@@ -858,6 +862,13 @@ impl AuthorityRoom {
                 {
                     return Err("forbidden".into());
                 }
+                if !p.command.rivalry_targets_visible(|tag| {
+                    self.world
+                        .owned_land_provinces(tag)
+                        .any(|id| vis.get(id as usize).is_some_and(|v| *v > 0))
+                }) {
+                    return Err("forbidden".into());
+                }
                 if !p.command.administration_targets_visible(|province|vis.get(province as usize).is_some_and(|&v|v>0) && matches!(t,SeatSyncTarget::Country(tag) if self.world.province(province).is_some_and(|p|p.owner.as_ref()==Some(tag)))){
                     return Err("forbidden".into())
                 }
@@ -892,6 +903,7 @@ impl AuthorityRoom {
                 let parsed = serde_json::from_slice::<QueryRequest>(&q.payload);
                 let bytes = if let Ok(req) = &parsed
                     && ((req.is_revolution()
+                        || matches!(req, QueryRequest::Rivalry { .. })
                         || req.is_great_powers()
                         || req.is_administration()
                         || matches!(req, QueryRequest::Commerce(_)))

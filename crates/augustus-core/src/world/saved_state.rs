@@ -694,6 +694,7 @@ impl World {
             company_investments,
             trading_policies,
             trade_propagation,
+            rivalry,
             great_powers,
             revolution,
             espionage,
@@ -1020,6 +1021,8 @@ impl World {
         restored.restore_institutions(institutions, date)?;
         restored.great_powers = self.great_powers.clone();
         restored.restore_great_powers(date, great_powers)?;
+        restored.rivalry.rules = self.rivalry.rules.clone();
+        restored.restore_rivalry(rivalry)?;
         restored.revolution = self.revolution.clone();
         restored.military.guard_rules = self.military.guard_rules.clone();
         if let Some(history) = revolution {

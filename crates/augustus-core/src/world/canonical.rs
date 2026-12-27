@@ -855,6 +855,9 @@ impl World {
         target.field("papacy", &self.papacy)?;
         target.field("monarch_rng", &self.monarch_rng)?;
         target.field("enabled_religions", &self.enabled_religions)?;
+        if !self.rivalry.accounts.is_empty() {
+            target.field("rivalry", self.capture_rivalry())?;
+        }
         if self.great_powers_enabled() {
             target.field("great_powers", self.capture_great_powers())?;
         }
@@ -880,6 +883,9 @@ impl World {
         target.field("rebel_rules", &self.rebel_rules)?;
         target.field("colony_rules", &*self.colony_rules)?;
         target.field("mission_catalog", &*self.mission_catalog)?;
+        if self.rivalry.rules.slots > 0 {
+            target.field("rivalry_rules", self.rivalry.rules.as_ref())?;
+        }
         if let Some(rules) = self.great_powers.rules {
             target.field(
                 "great_power_rules",

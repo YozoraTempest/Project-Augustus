@@ -1121,6 +1121,11 @@ impl OpeningWorld {
                 opening_date,
                 &dlcs,
             );
+            opening.state = opening.state.with_rivalry(crate::script::rivalry::compile(
+                stack,
+                opening.geography.defines.as_ref(),
+                &mut opening.script_diagnostics,
+            )?);
         }
         if scripts
             && opening

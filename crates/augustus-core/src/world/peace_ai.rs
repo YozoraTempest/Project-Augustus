@@ -2644,6 +2644,12 @@ impl World {
                         })
                 });
         }
+        if self.war(war_id)?.casus_belli() == CasusBelli::HumiliateRival {
+            return self
+                .rivalry_peace_actions(war_id, actor, target, date)
+                .into_iter()
+                .next();
+        }
         self.covert_peace_choice(actor, target, war_id, date)
     }
     pub(super) fn covert_peace_choice(

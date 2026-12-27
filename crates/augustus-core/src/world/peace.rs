@@ -445,6 +445,7 @@ impl World {
         date: GameDate,
     ) -> Result<PeaceQuote, PeaceError> {
         let PeaceTerms {
+            rivalry,
             revolution,
             covert,
             take_mandate,
@@ -458,6 +459,7 @@ impl World {
         let score = self.treaty_score(scope, offerer, target);
         let war = &self.war_state.active[&scope.war_id];
         let (recipient, payer) = tribute_parties(offerer, target, offer);
+        let rival_cost = self.rival_price(war, recipient, payer, terms, date)?;
         let special = self.special_price(
             war,
             (recipient, payer),
@@ -503,6 +505,7 @@ impl World {
         let cost_milli = demands.iter().map(|demand| demand.cost_milli).sum::<i64>()
             + special.gold
             + special.rows.iter().map(|r| r.1).sum::<i64>()
+            + rival_cost
             + extensions.cost_milli
             + mandate.map_or(0, |rules| rules.cost_milli)
             + if independence {
@@ -516,7 +519,8 @@ impl World {
             };
         let revolutionary = self.price_revolution(war, offerer, target, terms, cost_milli)?;
         let cost_milli = cost_milli + revolutionary.as_ref().map_or(0, |q| q.cost_milli);
-        let white_peace = revolution.is_none()
+        let white_peace = rivalry.is_none()
+            && revolution.is_none()
             && covert.is_empty()
             && !take_mandate
             && !independence
@@ -917,6 +921,9 @@ impl World {
         }
         if !quote.white_peace && self.uses_revolutionary_zeal(payer) {
             self.apply_zeal(payer, crate::revolution::zeal::ZealChange::LostWar);
+        }
+        if let Some(term) = terms.rivalry {
+            self.apply_rival_treaty(term, date)
         }
         self.reward_victory(recipient, quote.prestige_milli);
         if let Some(until) = quote.alliance_cooldown_until {

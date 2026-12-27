@@ -12,6 +12,10 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Command {
+    Rivalry {
+        country: String,
+        expected: crate::rivalry::Quote,
+    },
     GreatPowerTakeOnDebt {
         country: String,
         expected: Box<crate::great_powers::influence_debt::DebtQuote>,
@@ -556,6 +560,12 @@ pub enum Command {
         country: String,
         target: String,
     },
+    ConcludeRivalryPeace {
+        proposer: String,
+        war_id: u32,
+        treaty: crate::rivalry::Treaty,
+        date: GameDate,
+    },
     ConcludeRevolutionPeace {
         proposer: String,
         target: String,
@@ -832,6 +842,7 @@ impl Command {
             | Self::MergeFleets { country, .. }
             | Self::SplitFleet { country, .. }
             | Self::CancelConstruction { country, .. }
+            | Self::Rivalry { country, .. }
             | Self::GreatPowerTakeOnDebt { country, .. }
             | Self::GreatPowerInfluenceNation { country, .. }
             | Self::GreatPowerBreakAlliance { country, .. }
@@ -882,7 +893,8 @@ impl Command {
             | Self::DeclareWarWithOptions { attacker, .. }
             | Self::DeclareWarQuoted { attacker, .. } => attacker,
             Self::CallToArms { caller, .. } => caller,
-            Self::ConcludeRevolutionPeace { proposer, .. }
+            Self::ConcludeRivalryPeace { proposer, .. }
+            | Self::ConcludeRevolutionPeace { proposer, .. }
             | Self::ConcludeCovertPeace { proposer, .. }
             | Self::DemandMandate { proposer, .. }
             | Self::DemandIndependence { proposer, .. }
@@ -943,6 +955,8 @@ impl From<crate::great_powers::influence_debt::ActionError> for CommandError {
 }
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum CommandError {
+    #[error("rivalry.unavailable")]
+    Rivalry,
     #[error("great_power.{0:?}")]
     GreatPower(crate::great_powers::influence_debt::ActionError),
     #[error(transparent)]
@@ -1063,6 +1077,7 @@ impl CommandError {
             Self::Defender(_) => "faith.defender",
             Self::TradeCompany(_) => "trade.company",
             Self::Construction(error) => error.error_code(),
+            Self::Rivalry => "rivalry.unavailable",
             Self::GreatPower(_) => "great_power.unavailable",
             Self::Revolution(_) => "revolution.unavailable",
             Self::Recruitment(error) => error.error_code(),
@@ -1192,6 +1207,10 @@ impl World {
             }
             Command::EnactCelestialDecree { country, expected } => {
                 self.enact_celestial_decree(&country, expected, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::Rivalry { country, expected } => {
+                self.apply_rivalry(&country, expected, date)?;
                 Ok(CommandOutcome::Applied)
             }
             Command::GreatPowerTakeOnDebt { country, expected } => {
@@ -2135,6 +2154,28 @@ impl World {
                 self.leave_coalition(country, target, date, sink)?;
                 Ok(CommandOutcome::Applied)
             }
+            Command::ConcludeRivalryPeace {
+                proposer,
+                war_id,
+                treaty,
+                date: expected,
+            } => {
+                if expected != date || proposer != treaty.winner.tag {
+                    return Err(PeaceError::StaleTreaty.into());
+                }
+                self.make_peace_observed(
+                    Some(war_id),
+                    &proposer,
+                    &treaty.loser.tag,
+                    crate::PeaceTerms {
+                        rivalry: Some(&treaty),
+                        ..Default::default()
+                    },
+                    (date, humans),
+                    sink,
+                )?;
+                Ok(CommandOutcome::Applied)
+            }
             Command::ConcludeRevolutionPeace {
                 proposer,
                 target,
@@ -2222,6 +2263,7 @@ impl World {
                     &proposer,
                     &target,
                     crate::PeaceTerms {
+                        rivalry: None,
                         revolution: None,
                         covert: &[],
                         independence: false,
@@ -2250,6 +2292,7 @@ impl World {
                     &proposer,
                     &target,
                     crate::PeaceTerms {
+                        rivalry: None,
                         revolution: None,
                         covert: &[],
                         independence: false,

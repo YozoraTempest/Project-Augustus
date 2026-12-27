@@ -115,6 +115,7 @@ pub(crate) struct ParliamentRestore {
 }
 
 pub(crate) struct WorldRestore {
+    pub rivalry: crate::rivalry::History,
     pub great_powers: crate::world::great_powers::GreatPowerHistory,
     pub revolution: Option<crate::world::revolution::RevolutionHistory>,
     pub wars: WarState,
@@ -142,6 +143,8 @@ pub(crate) struct WorldRestore {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SavedGame {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    rivalry: crate::rivalry::History,
     great_powers: crate::world::great_powers::GreatPowerHistory,
     revolution: Option<crate::world::revolution::RevolutionHistory>,
     revolutionary_guard: Option<crate::world::revolution::guard::GuardSave>,
@@ -307,6 +310,7 @@ impl SavedGame {
             company_investments: world.capture_company_investments(),
             trading_policies: world.capture_trading_policies(),
             trade_propagation: world.capture_trade_propagation(),
+            rivalry: world.capture_rivalry(),
             great_powers: world.capture_great_powers(),
             revolution: Some(world.capture_revolution()),
             revolutionary_guard: Some(world.capture_guard()),
@@ -418,6 +422,7 @@ impl SavedGame {
                 company_investments: self.company_investments,
                 trading_policies: self.trading_policies,
                 trade_propagation: self.trade_propagation,
+                rivalry: self.rivalry,
                 great_powers: self.great_powers,
                 revolution: self.revolution,
                 espionage: self.espionage,

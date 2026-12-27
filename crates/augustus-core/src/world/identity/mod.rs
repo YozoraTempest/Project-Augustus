@@ -28,6 +28,7 @@ impl World {
     // Called once per former owner after the entire ownership batch is indexed.
     pub(super) fn retire_landless_country(&mut self, tag: &str) {
         if !self.owned_land.contains_key(tag) {
+            self.retire_rivalries(tag);
             *self.identity.generations.entry(tag.to_owned()).or_insert(1) += 1;
             self.change_log.country(DirtyDomains::IDENTITY, tag);
         }

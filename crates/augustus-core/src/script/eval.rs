@@ -1331,6 +1331,10 @@ impl<'a> Evaluator<'a> {
             }
             Controls(r) => w.province(pid(r)?)?.controller.as_deref() == Some(tag?),
             Capital(r) => country()?.capital == Some(pid(r)?),
+            IsRival(r) => w.is_rival(tag?, other(r)?),
+            IsEnemy(r) => w.is_enemy(tag?, other(r)?),
+            TradeEmbargoBy(r) => w.embargoes(other(r)?, tag?),
+            TradeEmbargoing(r) => w.embargoes(tag?, other(r)?),
             AllianceWith(r) => match r {
                 ScopeRef::CountryTag(target) => w.diplomacy().allied(tag?, target),
                 _ => w.diplomacy().allied(tag?, other(r)?),
@@ -1619,6 +1623,7 @@ impl<'a> Evaluator<'a> {
                     (c.completed * 100000 / c.eligible.max(1)) as i64
                 }
             }
+            PowerProjection => i64::from(w.power_projection(t?)),
             GreatPowerRank => w.great_power_rank(t?)? as i64,
             NumOfGreatPowers => w.num_of_great_powers()? as i64,
             GovernmentRank => w.effective_rank(t?)?.into(),

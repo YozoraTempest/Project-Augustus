@@ -1432,6 +1432,8 @@ impl AugustusSession {
                 | "embrace_revolution"
                 | "claim_revolution_target"
                 | "strengthen_revolutionary_zeal"
+                | "rivalry"
+                | "conclude_rivalry_peace"
                 | "great_power_take_on_debt"
                 | "great_power_influence_nation"
                 | "great_power_break_alliance"
@@ -2046,6 +2048,29 @@ impl AugustusSession {
         data
     }
     #[func]
+    fn get_rivalry(&self, target: GString) -> VarDictionary {
+        let target = (!target.is_empty()).then(|| target.to_string());
+        let Some(reply) = query_cache::read(self, QueryRequest::Rivalry { target }) else {
+            return VarDictionary::new();
+        };
+        let QueryResponse::Rivalry(view) = reply.as_ref() else {
+            return VarDictionary::new();
+        };
+        let actions: Vec<_> = view
+            .orders
+            .iter()
+            .filter_map(|cmd| {
+                let data = json!(cmd);
+                let (kind, args) = data.as_object()?.iter().next()?;
+                let order = query_cache::stamped(self, cmd, json!({}))?;
+                Some(json!({"kind":kind,"order":order,"quote":args}))
+            })
+            .collect();
+        json_dict(
+            &json!({"own":view.own,"incoming":view.incoming,"ledger":view.ledger,"actions":actions}),
+        )
+    }
+    #[func]
     fn get_great_power_actions(&self, target: GString) -> Array<VarDictionary> {
         let Some(result) = query_cache::read(
             self,
@@ -2591,7 +2616,7 @@ impl AugustusSession {
             let overlord = own_relation.filter(|tie| tie.overlord == *other);
             let ties = [
                 relations.allied(&tag, other),
-                relations.historical_rival(other, &tag),
+                known(other) && state.is_enemy(&tag, other),
                 state.at_war(&tag, other),
                 state
                     .truce_between(&tag, other)
@@ -2600,7 +2625,7 @@ impl AugustusSession {
                 overlord.is_some(),
                 relations.has_military_access(other, &tag),
                 relations.has_military_access(&tag, other),
-                relations.historical_rival(&tag, other),
+                known(other) && state.is_rival(&tag, other),
                 relations.tributary_overlord(other) == Some(tag.as_str()) && known(other),
                 relations.tributary_overlord(&tag) == Some(other.as_str()) && known(other),
             ];
@@ -4267,6 +4292,7 @@ impl AugustusSession {
                     war_id,
                     target,
                     terms: OwnedPeaceTerms {
+                        rivalry: None,
                         revolution: None,
                         covert: Vec::new(),
                         independence: false,
@@ -4285,6 +4311,7 @@ impl AugustusSession {
             &proposer,
             &target,
             augustus_core::PeaceTerms {
+                rivalry: None,
                 revolution: None,
                 covert: &[],
                 independence: false,
@@ -4348,6 +4375,7 @@ impl AugustusSession {
                     war_id: 0,
                     target: tag,
                     terms: OwnedPeaceTerms {
+                        rivalry: None,
                         revolution: None,
                         covert: Vec::new(),
                         independence: false,
@@ -4435,6 +4463,7 @@ impl AugustusSession {
                     war_id: 0,
                     target,
                     terms: OwnedPeaceTerms {
+                        rivalry: None,
                         revolution: None,
                         covert: Vec::new(),
                         independence: false,
