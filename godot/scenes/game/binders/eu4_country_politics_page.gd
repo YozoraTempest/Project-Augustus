@@ -9,6 +9,8 @@ const Culture := preload("res://scenes/game/binders/eu4_culture_subview.gd")
 const Layout := preload("res://scenes/game/binders/eu4_diplomatic_layout.gd")
 const StockDialog := preload("res://scenes/save/stock_dialog.gd")
 const Revolution := preload("res://scenes/game/binders/eu4_revolution.gd")
+const Interactions := preload("res://scenes/game/binders/eu4_interactions.gd")
+var _interactions: Interactions
 var _revolution: Revolution
 var _revolution_data: Dictionary = {}
 const ABSOLUTISM := ["absolutism_icon", "absolutism_value", "max_absolutism_icon", "max_absolutism_value"]
@@ -119,6 +121,10 @@ func setup(directory: String, origin: Vector2, source: Dictionary = {}) -> void:
 			view.bind_button_in_any(panel, ["back"], panel.hide)
 			if view.has_control("overex_manage"):
 				view.bind_button("overex_manage", panel.show)
+	if _page != "stability":
+		_interactions = Interactions.new()
+		add_child(_interactions)
+		_interactions.setup(view, _page == "government")
 	GameSession.ui_refresh.register(self, [self, view.root], _matches_commit, _refresh)
 
 
@@ -142,12 +148,23 @@ func _mount_original(directory: String, source: Dictionary, root_name: String, o
 	else:
 		if _page == "government":
 			keep.append_array(Revolution.GOVERNMENT_SLOTS + ["cultures_window", "strengthen_government"])
+		elif _page == "religion":
+			if source.templates.has(Interactions.TEMPLATE):
+				keep.append(Interactions.LIST)
+			var specific := Layout.child(window, "protestant_specific_window")
+			if not specific.is_empty():
+				var label := Layout.child(specific, "church_power_label")
+				if not label.is_empty():
+					specific.children = [label]
+					keep.append("protestant_specific_window")
 		window.children = window.children.filter(func(child: Dictionary) -> bool: return child.name in keep or UiBuilder.contains_scripted(child))
 	_markers = UiBuilder.direct_markers(source.roots)
 	var mounted := source.duplicate()
 	mounted.roots = _markers.values() + [window]
 	if _page == "stability":
 		mounted.templates = source.templates
+	elif _page == "religion" and source.templates.has(Interactions.TEMPLATE):
+		mounted.templates = {Interactions.TEMPLATE: source.templates[Interactions.TEMPLATE]}
 	elif _page == "government" and source.templates.has("gov_view_cultureviewitem"):
 		mounted.templates = {"gov_view_cultureviewitem": source.templates.gov_view_cultureviewitem}
 	else:
@@ -253,6 +270,7 @@ func _refresh(change: Dictionary) -> void:
 		_present_disaster_summary()
 	if _page != "stability":
 		_refresh_country()
+		_interactions.present()
 
 
 func _confirm_strengthen() -> void:

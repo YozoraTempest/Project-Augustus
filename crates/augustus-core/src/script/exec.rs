@@ -680,7 +680,9 @@ fn preflight_effect(catalog: &ScriptCatalog, effect: &EffectStmt) -> Result {
         UnsupportedGovernment(_) => Err(crate::GovernmentReformBlock::CompanionUnsupported.into()),
         InvalidGovernmentEffect(_) => Err(crate::GovernmentReformBlock::InvalidEffect.into()),
         InvalidFaithEffect(_) => Err(crate::FaithBlock::InvalidValue.into()),
-        AddFaithResource { .. } | ChangeReligion(_) | ChangeReligionScoped(_) => Ok(()),
+        ChurchAspect(_) | AddFaithResource { .. } | ChangeReligion(_) | ChangeReligionScoped(_) => {
+            Ok(())
+        }
         Unsupported => Err(crate::GovernmentReformBlock::CompanionUnsupported.into()),
         UnsupportedNamed(_) => Err(crate::GovernmentReformBlock::CompanionUnsupported.into()),
         Scope(_, body) => {
@@ -2145,7 +2147,18 @@ impl Runner<'_> {
                     self.world.change_log.mark(D::PAPACY);
                 }
                 AddReformCenter(religion) => {
-                    if let Some(id) = c.current.geographic_province(self.world) {
+                    if let Some(id) = c.current.geographic_province(self.world)
+                        && !self.world.reformation_over()
+                        && !self.world.papacy.reformation_centers.contains_key(&id)
+                        && self
+                            .world
+                            .papacy
+                            .reformation_centers
+                            .values()
+                            .filter(|r| *r == religion)
+                            .count()
+                            < self.world.papacy_rules.max_christian_reform_centers
+                    {
                         self.world
                             .papacy
                             .reformation_centers
@@ -4103,6 +4116,13 @@ impl World {
             } => {
                 r.use_government_interaction(&country, &mechanic_id, &interaction_id, &expected)?
             }
+            Command::ChangeChurchAspect {
+                country,
+                action,
+                revision,
+            } => r
+                .world
+                .change_church_aspect(&country, action, revision, date)?,
             Command::SetFervorFocus {
                 country,
                 focus_id,

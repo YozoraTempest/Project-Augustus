@@ -22,8 +22,6 @@ pub fn policy_definition_executable(def: &crate::PolicyDef) -> bool {
 pub const KNOWN_UNSUPPORTED_FAITH_EFFECTS: &[&str] = &[
     "add_active_fervor",
     "add_cardinal",
-    "add_church_aspect",
-    "add_church_power",
     "add_devotion",
     "add_harmonization_progress",
     "add_harmonized_religion",
@@ -37,13 +35,11 @@ pub const KNOWN_UNSUPPORTED_FAITH_EFFECTS: &[&str] = &[
     "clear_previous_primary_cults",
     "remove_active_fervor",
     "remove_cardinal",
-    "remove_church_aspect",
     "select_primary_cult",
     "set_hre_heretic_religion",
     "set_hre_religion",
     "set_personal_deity",
     "set_religious_school",
-    "unlock_church_aspect",
     "update_fervor_effects",
 ];
 
@@ -59,6 +55,7 @@ pub const fn faith_effect_key(kind: FaithResourceKind) -> &'static str {
         FaithResourceKind::Karma => "add_karma",
         FaithResourceKind::Harmony => "add_harmony",
         FaithResourceKind::Fervor => "add_fervor",
+        FaithResourceKind::ChurchPower => "add_church_power",
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -301,6 +298,8 @@ pub enum TriggerExpr {
     UsesFaithResource(FaithResourceKind),
     /// 当前国家活跃热忱焦点集合的成员判断。
     HasActiveFervor(FervorSelector),
+    HasAspect(String, bool),
+    AspectCount(usize),
     /// 当前省份是否存在于教廷宗教改革中心表。
     IsReformationCenter,
     AllStateProvince(Box<Self>),
@@ -692,6 +691,7 @@ pub enum EffectStmt {
     AddCore(ScopeRef),
     RemoveCore(ScopeRef),
     /// 按 Adjust 顺序增减当前国家的信仰资源，单位百万分之一。
+    ChurchAspect(crate::world::AspectChange),
     AddFaithResource {
         kind: FaithResourceKind,
         delta_micro: i64,
@@ -1065,6 +1065,7 @@ impl EffectStmt {
             RemoveCore(_) => push(out, "remove_core"),
             ChangeReligion(_) => push(out, "change_religion"),
             ChangeReligionScoped(_) => push(out, "change_religion"),
+            ChurchAspect(action) => push(out, action.key()),
             AddFaithResource { kind, .. } => push(out, faith_effect_key(*kind)),
             ChangePrimaryCulture(_) => push(out, "change_primary_culture"),
             AddAcceptedCulture(_) => push(out, "add_accepted_culture"),
@@ -1237,7 +1238,8 @@ impl EffectStmt {
     pub fn references_faith_lexeme(&self) -> bool {
         use EffectStmt::*;
         match self {
-            AddFaithResource { .. }
+            ChurchAspect(_)
+            | AddFaithResource { .. }
             | ChangeReligion(_)
             | ChangeReligionScoped(_)
             | InvalidFaithEffect(_) => true,
@@ -1279,7 +1281,8 @@ impl TriggerExpr {
     pub fn references_faith_lexeme(&self) -> bool {
         use TriggerExpr::*;
         match self {
-            UsesFaithResource(_) | HasActiveFervor(_) | IsReformationCenter => true,
+            HasAspect(..) | AspectCount(_) | UsesFaithResource(_) | HasActiveFervor(_)
+            | IsReformationCenter => true,
             Compare(Metric::FaithResource(_), ..) => true,
             And(terms) | Or(terms) => terms.iter().any(Self::references_faith_lexeme),
             FirstMatch(arms) => arms
@@ -1853,6 +1856,7 @@ pub struct ScriptSupportGap {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FaithWriteRef {
+    Aspect(crate::AspectChange),
     Adjust {
         kind: FaithResourceKind,
         delta_micro: i64,
@@ -2535,6 +2539,9 @@ impl<'a> ScriptAuditor<'a> {
                 self.faith_writes.push(FaithWriteRef::Invalid(key.clone()));
                 self.push_unsupported_effect(key);
             }
+            ChurchAspect(action) => self
+                .faith_writes
+                .push(FaithWriteRef::Aspect(action.clone())),
             AddFaithResource { kind, delta_micro } => {
                 self.faith_writes.push(FaithWriteRef::Adjust {
                     kind: *kind,

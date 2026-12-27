@@ -176,6 +176,7 @@ fn faith_metric(k: &str) -> Option<FaithResourceKind> {
         "karma" => FaithResourceKind::Karma,
         "harmony" => FaithResourceKind::Harmony,
         "fervor" => FaithResourceKind::Fervor,
+        "church_power" => FaithResourceKind::ChurchPower,
         _ => return None,
     })
 }
@@ -395,7 +396,9 @@ impl Compiler<'_> {
     }
     fn trigger(&mut self, f: &Field) -> Option<T> {
         let k = f.key.as_str();
-        if let Some(def) = self.macros.triggers.get(k) {
+        if k != "has_unlocked_church_aspect"
+            && let Some(def) = self.macros.triggers.get(k)
+        {
             let positive = f.positive_call_for_negation();
             let gate = self.expand(positive.as_ref().unwrap_or(f), def, |c, b| {
                 c.conditions(b, &[], false)
@@ -587,6 +590,12 @@ impl Compiler<'_> {
             "is_religion_enabled" => T::IsReligionEnabled(v?.into()),
             "uses_piety" => boolean(T::UsesFaithResource(FaithResourceKind::Piety))?,
             "uses_karma" => boolean(T::UsesFaithResource(FaithResourceKind::Karma))?,
+            "uses_church_aspects" => boolean(T::UsesFaithResource(FaithResourceKind::ChurchPower))?,
+            "num_of_aspects" => T::AspectCount(f.number(1)?),
+            "has_church_aspect" | "has_unlocked_church_aspect" => T::HasAspect(
+                v.or_else(|| f.text("church_aspect"))?.into(),
+                k == "has_unlocked_church_aspect",
+            ),
             "uses_fervor" => boolean(T::UsesFaithResource(FaithResourceKind::Fervor))?,
             "uses_harmony" => boolean(T::UsesFaithResource(FaithResourceKind::Harmony))?,
             "has_active_fervor" => match scalar_id(f)? {

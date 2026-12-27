@@ -1012,6 +1012,16 @@ impl<'a> Evaluator<'a> {
                 .is_some_and(|state| state.has_had_golden_age),
             IsReligionEnabled(id) => w.enabled_religions.contains(id),
             UsesFaithResource(kind) => faith_uses_authorized(w, tag?, *kind)?,
+            HasAspect(id, unlock) => w.church_account(tag?).is_some_and(|a| {
+                if *unlock {
+                    a.unlocked.contains(id)
+                } else {
+                    a.selected.contains(id)
+                }
+            }),
+            AspectCount(n) => w
+                .church_account(tag?)
+                .is_some_and(|a| a.selected.len() >= *n),
             HasActiveFervor(selector) => has_active_fervor_value(w, tag?, selector)?,
             IsReformationCenter => {
                 province()?;

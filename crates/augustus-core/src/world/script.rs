@@ -530,6 +530,11 @@ impl World {
                     )
                 }
             }
+            ChurchAspect(action) => self.apply_script_aspect(
+                c.current.country().ok_or(ScriptError::InvalidScope)?,
+                action.clone(),
+                date,
+            )?,
             AddFaithResource { kind, delta_micro } => {
                 let Some(tag) = c.current.country() else {
                     return Err(ScriptError::Faith(FaithBlock::InvalidScope));

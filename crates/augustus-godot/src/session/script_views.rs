@@ -626,6 +626,12 @@ impl Scripts<'_> {
                     | UnsupportedGovernment(_)
                     | InvalidGovernmentEffect(_)
                     | InvalidFaithEffect(_) => self.local("AUG_UNSUPPORTED_EFFECT"),
+                    ChurchAspect(action) => self.label(action),
+                    AddFaithResource { kind, delta_micro } => format!(
+                        "{} {:+}",
+                        self.local(kind.as_str()),
+                        Money::new(*delta_micro, 6)
+                    ),
                     SetCountryFlag(_) | ClrCountryFlag(_) | SetGlobalFlag(_) | ClrGlobalFlag(_)
                     | SetProvinceFlag(_) | ClrProvinceFlag(_) => return None,
                     ScriptDescription(key) => self.script_text(scope_context, key),

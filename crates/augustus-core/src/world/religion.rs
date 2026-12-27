@@ -164,7 +164,12 @@ impl super::World {
         Some(if kind == 0 {
             tolerance
         } else {
-            tolerance.min(Money::from(3))
+            let cap = if kind == 1 {
+                self.country_flat(owner, ToleranceOfHereticsCapacity)
+            } else {
+                Money::ZERO
+            };
+            tolerance.min(Money::from(3) + cap)
         })
     }
 
@@ -224,7 +229,10 @@ impl super::World {
         if province.controller.as_deref() != Some(tag) {
             return Err(E::Occupied);
         }
-        if province.conversion.is_some() || self.propagation_reserved(id) {
+        if province.conversion.is_some()
+            || self.propagation_reserved(id)
+            || self.center_reserved(id)
+        {
             return Err(E::AlreadyAssigned);
         }
         let (faith, local, kind) = self.faith_pair(tag, id).ok_or(E::UnknownFaith)?;
@@ -339,20 +347,27 @@ impl super::World {
                 let Conversion {
                     country, target, ..
                 } = project.clone();
-                self.finish_conversion(id, &country, &target, date);
+                self.finish_conversion(id, Some(&country), &target, date);
                 self.clear_conversion(id, &country);
             }
         }
         self.advance_trade_propagation(date);
     }
 
-    fn finish_conversion(&mut self, id: u32, actor: &str, target: &str, date: GameDate) {
+    pub(super) fn finish_conversion(
+        &mut self,
+        id: u32,
+        actor: Option<&str>,
+        target: &str,
+        date: GameDate,
+    ) {
         let province = self.provinces.get_mut(&id).unwrap();
         let owner = province.owner.clone();
         let changed = province.religion.as_deref() != Some(target);
         let development = province.development.total().unwrap_or(0);
         province.religion = Some(target.into());
         if changed
+            && let Some(actor) = actor
             && owner.as_deref() == Some(actor)
             && self.countries[actor].religion.as_deref() == Some(target)
         {
@@ -414,7 +429,7 @@ impl super::World {
             .get(node)
     }
 
-    fn propagation_reserved(&self, id: u32) -> bool {
+    pub(super) fn propagation_reserved(&self, id: u32) -> bool {
         self.script_catalog.faith_rules.propagate_religion.is_some()
             && self.trade_graph.province_node(id).is_some_and(|node| {
                 self.propagation_states().any(|(_, state)| {
@@ -496,6 +511,7 @@ impl super::World {
                 || local == faith
                 || !self.religion_rules.faiths.contains_key(local)
                 || p.conversion.is_some()
+                || self.center_reserved(id)
             {
                 return None;
             }
@@ -751,7 +767,7 @@ impl super::World {
                 continue;
             }
             next.release_propagation_target(&tag, &node);
-            next.finish_conversion(id, &tag, &order.religion, date);
+            next.finish_conversion(id, Some(&tag), &order.religion, date);
             *self = next;
         }
     }
@@ -881,6 +897,47 @@ mod tests {
                 ..Default::default()
             })
             .with_script_catalog(catalog)
+    }
+
+    #[test]
+    fn church_center_and_trade_policy_reserve_independent_targets() {
+        let date = GameDate::new(1500, 1, 6).unwrap();
+        let mut w = market()
+            .with_state_maintenance(
+                Default::default(),
+                500,
+                (1..=5).map(|id| (id, [id, 1])).collect(),
+            )
+            .unwrap();
+        let mut catalog = w.script_catalog().clone();
+        catalog.faith_rules.centers.insert(
+            "sky".into(),
+            crate::CenterRule {
+                distance: 2,
+                speed_micro: 50_000_000,
+                base: 2_000_000,
+                weights: vec![],
+            },
+        );
+        w = w.with_script_catalog(catalog);
+        w.papacy.reformation_centers.insert(1, "sky".into());
+        w.activate_trade_propagation("AAA", "bay", date, 0, 8, true)
+            .unwrap();
+        let saved = w.capture_trade_propagation();
+        let funds = w.country("AAA").unwrap().finances.treasury();
+        let trade = saved["AAA"].tasks["bay"].target.as_ref().unwrap().province;
+        w.spread_reformation(date);
+        let target = w.church.centers[&1].target.unwrap();
+        assert_ne!(target, trade);
+        assert!(
+            !w.quote_trade_propagation("AAA", "bay", date)
+                .iter()
+                .any(|(p, _)| *p == target)
+        );
+        w.spread_reformation(date.checked_add_months(1).unwrap());
+        assert_eq!(w.provinces[&target].religion.as_deref(), Some("sky"));
+        assert_eq!(w.capture_trade_propagation(), saved);
+        assert_eq!(w.country("AAA").unwrap().finances.treasury(), funds);
     }
 
     #[test]

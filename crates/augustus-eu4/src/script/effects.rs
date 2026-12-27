@@ -64,6 +64,7 @@ fn faith_kind(key: &str) -> Option<FaithResourceKind> {
         "add_karma" => FaithResourceKind::Karma,
         "add_harmony" => FaithResourceKind::Harmony,
         "add_fervor" => FaithResourceKind::Fervor,
+        "add_church_power" => FaithResourceKind::ChurchPower,
         _ => return None,
     })
 }
@@ -137,6 +138,7 @@ impl Compiler<'_> {
                     }];
                 }
                 if let Some(def) = c.macros.effects.get(&x.key)
+                    && x.key != "unlock_church_aspect"
                     && !(x.key == "add_stability_or_adm_power" && x.number::<i32>(1).is_some())
                 {
                     return c
@@ -361,7 +363,16 @@ impl Compiler<'_> {
             "clr_global_flag" => E::ClrGlobalFlag(v?.into()),
             "set_province_flag" => E::SetProvinceFlag(v?.into()),
             "clr_province_flag" => E::ClrProvinceFlag(v?.into()),
-            "add_piety" | "add_karma" | "add_harmony" | "add_fervor" => {
+            "add_church_aspect" | "remove_church_aspect" | "unlock_church_aspect" => {
+                use augustus_core::AspectChange::*;
+                let id = v.or_else(|| f.text("church_aspect"))?.to_owned();
+                E::ChurchAspect(match k {
+                    "unlock_church_aspect" => Unlock(id),
+                    "remove_church_aspect" => Remove(id),
+                    _ => Add(id),
+                })
+            }
+            "add_church_power" | "add_piety" | "add_karma" | "add_harmony" | "add_fervor" => {
                 let kind = faith_kind(k)?;
                 match faith_micro(f) {
                     Some(delta_micro) => E::AddFaithResource { kind, delta_micro },

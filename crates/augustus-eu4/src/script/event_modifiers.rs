@@ -147,6 +147,16 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "monthly_karma" => MonthlyKarma,
         "yearly_harmony" => YearlyHarmony,
         "monthly_fervor_increase" => MonthlyFervorIncrease,
+        "church_power_modifier" => ChurchPowerModifier,
+        "same_religion_advisor_cost" => SameReligionAdvisorCost,
+        "same_culture_advisor_cost" => SameCultureAdvisorCost,
+        "tolerance_of_heretics_capacity" => ToleranceOfHereticsCapacity,
+        "manpower_in_true_faith_provinces" => ManpowerInTrueFaithProvinces,
+        "morale_damage" => MoraleDamage,
+        "army_tradition_from_battle" => ArmyTraditionFromBattle,
+        "institution_spread_from_true_faith" => InstitutionSpreadFromTrueFaith,
+        "warscore_cost_vs_other_religion" => WarscoreCostVsOtherReligion,
+        "war_taxes_cost_modifier" => WarTaxesCostModifier,
         "possible_policy" => PossiblePolicy,
         "possible_adm_policy" => PossibleAdmPolicy,
         "possible_dip_policy" => PossibleDipPolicy,
@@ -270,6 +280,7 @@ pub(crate) fn parse_modifier_value(key: &str, raw: &str) -> Option<(ModifierKey,
         | MonthlyReformProgress
         | MonthlyReformProgressBuilding
         | ToleranceHeathen
+        | ToleranceOfHereticsCapacity
         | MonthlyPiety
         | MonthlyKarma
         | YearlyHarmony

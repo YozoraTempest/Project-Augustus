@@ -56,6 +56,7 @@ mod disasters;
 mod estates;
 mod government;
 mod hre_papacy;
+mod interactions;
 mod land_combat;
 mod mandate;
 #[path = "missions.rs"]
@@ -1424,7 +1425,13 @@ impl AugustusSession {
                 BridgeCommandError::NotStarted,
             );
         };
-        let command = if matches!(
+        let command = if kind == "country_interaction" {
+            let Some(command) = interactions::command(self, &args) else {
+                let code = augustus_core::FaithBlock::StaleQuote.error_code();
+                return command_response(false, code, &project(code, &[]), VarDictionary::new());
+            };
+            command
+        } else if matches!(
             kind.as_str(),
             "set_area_status"
                 | "expand_administration"
@@ -1996,6 +2003,10 @@ impl AugustusSession {
         hre_papacy::overview_hre(self)
     }
 
+    #[func]
+    fn get_country_interactions(&self, government: bool) -> VarDictionary {
+        interactions::overview(self, government)
+    }
     #[func]
     fn get_celestial_overview(&self, details: bool) -> VarDictionary {
         celestial::overview(self, details).unwrap_or_default()
