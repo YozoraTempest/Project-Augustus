@@ -72,8 +72,14 @@ impl World {
                         },
                     )
                 };
-                state.army.settle(date, income(ModifierKey::ArmyTradition));
-                state.navy.settle(date, income(ModifierKey::NavyTradition));
+                state
+                    .army
+                    .settle(date, income(ModifierKey::ArmyTradition), 0);
+                state.navy.settle(
+                    date,
+                    income(ModifierKey::NavyTradition),
+                    self.country_rate(tag, ModifierKey::NavyTraditionDecay),
+                );
                 Some((tag.clone(), state))
             })
             .collect();

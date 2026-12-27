@@ -162,6 +162,12 @@ pub enum Command {
         country: String,
         institution: String,
     },
+    CapitalAction {
+        country: String,
+        province: u32,
+        action: crate::CapitalAction,
+        quoted_cost: u32,
+    },
     DevelopProvince {
         country: String,
         province: u32,
@@ -768,6 +774,7 @@ impl Command {
             | Self::UnlockAgeAbility { country, .. }
             | Self::StartGoldenAge { country }
             | Self::EmbraceInstitution { country, .. }
+            | Self::CapitalAction { country, .. }
             | Self::DevelopProvince { country, .. }
             | Self::AdvanceTechnology { country, .. }
             | Self::HarshTreatment { country, .. }
@@ -1348,6 +1355,15 @@ impl World {
                 institution,
             } => {
                 self.embrace_institution(&country, institution, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::CapitalAction {
+                country,
+                province,
+                action,
+                quoted_cost,
+            } => {
+                self.apply_capital_action(&country, province, action, quoted_cost)?;
                 Ok(CommandOutcome::Applied)
             }
             Command::DevelopProvince {

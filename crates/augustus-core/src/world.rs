@@ -6,6 +6,7 @@ pub(crate) mod advisors;
 mod ages;
 mod ai;
 mod canonical;
+pub mod capital;
 mod celestial;
 mod combat;
 mod construction;
@@ -242,6 +243,8 @@ pub struct World {
         Option<std::sync::Arc<prosperity::administration::maintenance::MaintenanceMap>>,
     company_directory: Shared<trade_companies::Directory>,
     companies: Shared<trade_companies::Companies>,
+    capital_rules: Shared<capital::CapitalRules>,
+    trade_sites: capital::TradeCentersAndPorts,
     trade_graph: Shared<crate::TradeGraph>,
     trading_policy_rules: Shared<crate::TradingPolicyRules>,
     trading_policies: Shared<crate::trading_policies::TradingPolicies>,
@@ -558,6 +561,8 @@ impl World {
             state_maintenance: None,
             company_directory: Default::default(),
             companies: Default::default(),
+            capital_rules: Default::default(),
+            trade_sites: Default::default(),
             trade_graph: Default::default(),
             trading_policy_rules: Default::default(),
             trading_policies: Default::default(),
@@ -1022,6 +1027,7 @@ impl World {
         intolerance: impl FnOnce() -> i64,
         regions: Option<&trade_companies::RegionCache>,
     ) -> ModifierAccumulator {
+        self.collect_center_modifiers(id, key, &mut modifiers);
         self.collect_company_modifiers(id, key, &mut modifiers, regions);
         if province.hre && !self.hre.dissolved {
             for r in self.enacted() {
@@ -1093,6 +1099,7 @@ impl World {
         if key == ModifierKey::Merchants {
             self.collect_company_merchants(tag, modifiers);
         }
+        self.collect_center_global(tag, key, modifiers);
         self.collect_tradition_modifiers(tag, key, modifiers);
         self.collect_capacity_penalty(tag, key, modifiers);
         self.collect_imperial_modifiers(tag, key, modifiers);

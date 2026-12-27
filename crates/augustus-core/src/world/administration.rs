@@ -408,7 +408,20 @@ impl World {
             }
         }
         self.reconcile_states();
+        for tag in tags {
+            if let Some(&port) = self.trade_sites.independent_trade_ports.get(tag)
+                && self.countries[tag].capital == Some(port)
+            {
+                self.trade_sites.independent_trade_ports.remove(tag);
+            }
+            self.reconcile_home_merchant(tag);
+        }
         for (id, (old, new)) in changes.owners {
+            if old != new
+                && let Some(tag) = old.as_deref()
+            {
+                self.lose_trade_site(tag, id);
+            }
             let target = new.as_deref().map(|tag| self.owner_core_target(tag, id));
             let p = self.provinces.get_mut(&id).unwrap();
             p.administration_revision += 1;
