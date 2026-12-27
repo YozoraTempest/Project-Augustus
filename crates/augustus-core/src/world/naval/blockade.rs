@@ -193,6 +193,7 @@ mod tests {
 
     fn fleet(tag: &str, ship: u32) -> Fleet {
         Fleet {
+            admiral: None,
             country: tag.into(),
             province: 4,
             ships: [(ship, "light".into())].into(),
