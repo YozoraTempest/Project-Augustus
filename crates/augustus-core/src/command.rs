@@ -410,6 +410,18 @@ pub enum Command {
         army_id: u32,
         destination: u32,
     },
+    RecruitAdmiral {
+        country: String,
+    },
+    AssignAdmiral {
+        country: String,
+        fleet_id: u32,
+        admiral: Option<u32>,
+    },
+    DismissAdmiral {
+        country: String,
+        admiral: u32,
+    },
     RecruitGeneral {
         country: String,
     },
@@ -866,6 +878,9 @@ impl Command {
             | Self::CancelRecruitment { country, .. }
             | Self::MoveArmy { country, .. }
             | Self::AppendArmyWaypoint { country, .. }
+            | Self::RecruitAdmiral { country, .. }
+            | Self::AssignAdmiral { country, .. }
+            | Self::DismissAdmiral { country, .. }
             | Self::RecruitGeneral { country, .. }
             | Self::AssignGeneral { country, .. }
             | Self::HireMercenary { country, .. }
@@ -1809,8 +1824,24 @@ impl World {
                 self.change_log.army(D::MILITARY, army_id, &country);
                 Ok(CommandOutcome::Applied)
             }
+            Command::RecruitAdmiral { country } => {
+                self.recruit_leader(&country, true, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::AssignAdmiral {
+                country,
+                fleet_id,
+                admiral,
+            } => {
+                self.assign_admiral(&country, fleet_id, admiral)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::DismissAdmiral { country, admiral } => {
+                self.dismiss_admiral(&country, admiral)?;
+                Ok(CommandOutcome::Applied)
+            }
             Command::RecruitGeneral { country } => {
-                self.recruit_general(&country)?;
+                self.recruit_leader(&country, false, date)?;
                 Ok(CommandOutcome::Applied)
             }
             Command::HireMercenary { country, expected } => {

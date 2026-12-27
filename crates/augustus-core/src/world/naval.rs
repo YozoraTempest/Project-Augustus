@@ -360,6 +360,22 @@ impl World {
             .map(|ship| self.naval_rules.ships[ship].speed)
             .min()
             .unwrap();
+        let speed = (speed
+            + Money::new(
+                self.leader_rate(fleet.admiral, "movement_speed_in_fleet_modifier"),
+                3,
+            ))
+            * Money::new(
+                1000 + self.leader_rate(fleet.admiral, "movement_speed")
+                    + i64::from(
+                        fleet
+                            .admiral
+                            .and_then(|a| self.generals().get(&a))
+                            .map_or(0, |l| l.maneuver),
+                    ) * 50,
+                3,
+            )
+            .max(Money::new(1, 3));
         let days = if self.port_sea(fleet.province) == Some(target)
             || self.port_sea(target) == Some(fleet.province)
         {
@@ -447,6 +463,7 @@ impl World {
         let other = self.naval.fleets.remove(&other).unwrap();
         let fleet = self.naval.fleets.get_mut(&id).unwrap();
         fleet.ships.extend(other.ships);
+        fleet.admiral = fleet.admiral.or(other.admiral);
         fleet.condition.extend(other.condition);
         if self.naval.cargo.contains_key(&id) || !self.has_light(id) {
             self.clear_protection(id);
@@ -488,6 +505,7 @@ impl World {
         self.naval.last_id = new_id;
         let fleet = self.naval.fleets.get_mut(&id).unwrap();
         let split = Fleet {
+            admiral: None,
             mission: None,
             country: tag.to_owned(),
             province: fleet.province,
@@ -700,6 +718,7 @@ impl World {
                 self.naval.fleets.insert(
                     order.id,
                     Fleet {
+                        admiral: None,
                         mission: None,
                         country: order.country,
                         province: port,
@@ -733,6 +752,7 @@ impl World {
         for id in recalled {
             self.clear_protection(id);
         }
+        self.direct_admirals(humans, date);
         self.direct_expeditions(humans, date);
         let mut sail = Vec::new();
         // 命令提交前位置与敌情不变；目的地仍按舰队编号逐一预留。

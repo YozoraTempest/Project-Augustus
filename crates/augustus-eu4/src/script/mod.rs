@@ -24,6 +24,7 @@ mod mercenaries;
 pub(crate) mod missions;
 pub(crate) mod papacy;
 pub(crate) mod parliament;
+pub(crate) mod personalities;
 pub(crate) mod policies;
 pub mod revolution;
 pub(crate) mod rivalry;
@@ -89,6 +90,7 @@ pub(crate) fn compile_with_macros(
     diagnostics: &mut Vec<ScriptDiagnostic>,
 ) -> ScriptCatalog {
     let mut catalog = ScriptCatalog {
+        leader_traits: personalities::compile(stack, macros, defines, diagnostics),
         mercenaries: mercenaries::compile(stack, macros, defines, diagnostics),
         ..Default::default()
     };

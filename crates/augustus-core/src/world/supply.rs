@@ -45,6 +45,7 @@ impl World {
                 regiment_count,
                 supply_limit,
                 self.guard_modifiers(&army.country).attrition,
+                self.leader_rate(army.general, "land_attrition"),
             ),
         })
     }
@@ -73,10 +74,11 @@ impl World {
                 let modifier = self
                     .guard_modifiers(&self.army_rows()[&id].country)
                     .attrition;
+                let local = self.army_leader_rate(id, "land_attrition");
                 let army = self.military.armies.get_mut(&id).expect("core_text");
                 let mut losses = [0_u64; 3];
                 army.regiments.retain_mut(|regiment| {
-                    let loss = regiment_loss(regiment, occupation, limit, modifier);
+                    let loss = scoped_regiment_loss(regiment, occupation, limit, modifier, local);
                     losses[regiment.kind as usize] += u64::from(loss);
                     regiment.strength = regiment.strength.saturating_sub(loss);
                     regiment.strength > 0
@@ -213,10 +215,23 @@ fn regiment_count_of(army: &Army) -> u32 {
     u32::try_from(army.regiments.len()).unwrap_or(u32::MAX)
 }
 
-fn army_loss(army: &Army, occupation: u32, limit: u32, modifier: crate::Money) -> u32 {
+fn army_loss(army: &Army, occupation: u32, limit: u32, modifier: crate::Money, local: i64) -> u32 {
     army.regiments.iter().fold(0u32, |total, regiment| {
-        total.saturating_add(regiment_loss(regiment, occupation, limit, modifier))
+        total.saturating_add(scoped_regiment_loss(
+            regiment, occupation, limit, modifier, local,
+        ))
     })
+}
+
+pub(super) fn scoped_regiment_loss(
+    regiment: &crate::Regiment,
+    occupation: u32,
+    limit: u32,
+    guard: crate::Money,
+    local: i64,
+) -> u32 {
+    let base = regiment_loss(regiment, occupation, limit, guard);
+    (i64::from(base) * (1000 + local) / 1000).clamp(0, i64::from(regiment.strength)) as u32
 }
 
 /// 超出上限时百分比为 min(5, 超出团数 × 10 / 上限)，每人损失按这个比例向下取整。

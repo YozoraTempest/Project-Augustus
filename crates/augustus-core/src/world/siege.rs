@@ -489,6 +489,24 @@ impl World {
                 + i64::from(policy.artillery_levels),
             siege_ability_permille: attacker
                 .map_or(0, |tag| self.country_rate(tag, ModifierKey::SiegeAbility))
+                + attacker
+                    .and_then(|tag| {
+                        let controller = self.province(province)?.controller.as_deref()?;
+                        self.army_rows()
+                            .values()
+                            .filter(|a| {
+                                a.country == tag && self.can_besiege(a, province, controller)
+                            })
+                            .filter_map(|a| {
+                                Some((
+                                    self.army_general(a.id())?.siege,
+                                    self.leader_rate(a.general, "siege_ability"),
+                                ))
+                            })
+                            .max()
+                            .map(|(_, bonus)| bonus)
+                    })
+                    .unwrap_or_default()
                 + i64::from(policy.siege_ability_permille)
                 + attacker
                     .zip(self.province(province).and_then(|p| p.owner.as_deref()))

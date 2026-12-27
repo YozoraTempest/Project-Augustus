@@ -61,6 +61,8 @@ pub struct NavalRules {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Fleet {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admiral: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mission: Option<FleetMission>,
 
     pub country: String,

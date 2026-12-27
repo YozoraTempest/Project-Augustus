@@ -58,6 +58,7 @@ impl World {
         if self.shadow_target.is_some() || date.day() != 1 {
             return;
         }
+        self.retire_admirals(date);
         let updates: Vec<_> = self
             .landed_country_tags()
             .filter_map(|tag| {
@@ -175,6 +176,9 @@ mod tests {
         include!("../../tests/common/mod.rs");
     }
 
+    mod leader_contracts {
+        include!("leaders/contracts.rs");
+    }
     fn date() -> GameDate {
         GameDate::new(1450, 12, 31).unwrap()
     }
@@ -494,11 +498,11 @@ mod tests {
             .unwrap()
         };
         w.quote_general("AAA").unwrap();
-        w.recruit_general("AAA").unwrap();
+        w.recruit_leader("AAA", false, date()).unwrap();
         script(&mut control, 100);
         assert_eq!(w.generals(), control.generals());
         script(&mut w, 0);
-        control.recruit_general("AAA").unwrap();
+        control.recruit_leader("AAA", false, date()).unwrap();
         assert_eq!(w.generals(), control.generals());
         w.settle_traditions(GameDate::new(1451, 1, 1).unwrap());
         assert!(w.country_morale_milli("AAA") < max);
@@ -526,6 +530,7 @@ mod tests {
             w.naval.fleets.insert(
                 id,
                 Fleet {
+                    admiral: None,
                     country: tag.into(),
                     mission: None,
                     province: 5,

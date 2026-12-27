@@ -185,6 +185,9 @@ impl World {
         c.monarch = Some(ruler);
         if napoleon {
             let leader = Leader {
+                is_admiral: false,
+                personality: None,
+                commissioned: None,
                 country: tag.into(),
                 fire: 6,
                 shock: 6,

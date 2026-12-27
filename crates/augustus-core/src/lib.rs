@@ -100,6 +100,7 @@ mod unique_map;
 mod war;
 mod world;
 pub use world::capital::{CapitalAction, CapitalRules, TradeCenter, TradeCentersAndPorts};
+pub use world::leaders;
 
 pub use building::{
     BuildingDefinition, Construction, ConstructionError, ConstructionQuote, ConstructionRefund,

@@ -111,7 +111,9 @@ impl World {
             let province = army.province;
             let country = army.country.clone();
             let max = self.drilling_morale(id, self.army_morale_milli(id));
-            let rate = self.recovery_rate(&country, province);
+            let rate = self.recovery_rate(&country, province)
+                * (1000 + self.army_leader_rate(id, "recover_army_morale_speed"))
+                / 1000;
             self.recover_army(id, max, rate);
         }
     }
@@ -127,7 +129,9 @@ impl World {
         let province = army.province;
         let country = army.country.clone();
         let max = self.army_morale_milli(id);
-        let rate = self.recovery_rate(&country, province);
+        let rate = self.recovery_rate(&country, province)
+            * (1000 + self.army_leader_rate(id, "recover_army_morale_speed"))
+            / 1000;
         self.recover_army(id, max, rate);
     }
 
@@ -1320,11 +1324,8 @@ impl World {
         let rears = [0, 1].map(|side| self.rear_artillery(&fronts[side], &reserves[side]));
         let battle = &self.military.battles[&battle_id];
         let generals = [0, 1].map(|side| {
-            battle
-                .side_armies(side)
-                .iter()
-                .filter_map(|&army| self.army_general(army))
-                .max_by_key(|leader| (leader.fire + leader.shock, leader.maneuver, leader.siege))
+            self.commanding_army(battle, side)
+                .and_then(|id| self.army_general(id))
                 .map(|leader| {
                     (
                         match phase {
@@ -1443,8 +1444,12 @@ impl World {
                 &self.army_rows()[&defender.army_id].regiments[defender.index],
             ),
         };
-        let discipline = strikes.attacker.discipline();
-        let ability = self.country_factor(
+        let attack = |key| self.army_leader_rate(attacker.army_id, key);
+        let defend = |key| self.army_leader_rate(defender.army_id, key);
+        let discipline = (strikes.attacker.discipline() + attack("discipline")).max(0);
+        let ability = attack(
+            ["infantry_power", "cavalry_power", "artillery_power"][attacker_regiment.kind as usize],
+        ) + self.country_factor(
             tag,
             match attacker_regiment.kind {
                 UnitKind::Infantry => crate::ModifierKey::InfantryPower,
@@ -1452,11 +1457,15 @@ impl World {
                 UnitKind::Artillery => crate::ModifierKey::ArtilleryPower,
             },
         );
-        let defense = strikes.defender.discipline();
+        let defense = (strikes.defender.discipline() + defend("discipline")).max(0);
         let tactics = effective_tactics(
             self.combatant_tactics(defender) * defense / 1000,
             defender_regiment.kind == UnitKind::Cavalry,
-            defender_penalty,
+            if defend("cav_to_inf_ratio") >= 1000 {
+                0
+            } else {
+                defender_penalty
+            },
         );
         let men = strength_damage(strikes.strength(
             StrengthStrike {
@@ -1468,8 +1477,14 @@ impl World {
                 defender_tactics: tactics,
                 tech_multiplier: tech,
                 ability,
-                defender_received: 0,
-                attacker_dealt: 0,
+                defender_received: defend(match phase {
+                    PhaseKind::Fire => "fire_damage_received",
+                    PhaseKind::Shock => "shock_damage_received",
+                }),
+                attacker_dealt: attack(match phase {
+                    PhaseKind::Fire => "fire_damage",
+                    PhaseKind::Shock => "shock_damage",
+                }),
                 elapsed_days: elapsed,
                 same_column_empty,
                 quarter: strength_quarter(attacker_regiment.strength, REGIMENT_STRENGTH),
@@ -1488,8 +1503,8 @@ impl World {
             ability,
             tech_multiplier: tech,
             elapsed_days: elapsed,
-            defender_received: 0,
-            attacker_dealt: 0,
+            defender_received: defend("morale_damage_received"),
+            attacker_dealt: attack("morale_damage"),
         }));
         self.add_pending(defender, men * exposure, morale * exposure);
     }
@@ -1662,6 +1677,21 @@ impl World {
         count == 0 || total / count <= 10
     }
 
+    fn commanding_army(&self, battle: &Battle, side: usize) -> Option<u32> {
+        battle
+            .side_armies(side)
+            .iter()
+            .filter_map(|&id| Some((id, self.army_general(id)?)))
+            .max_by_key(|(_, l)| (l.fire + l.shock, l.maneuver, l.siege))
+            .map(|(id, _)| id)
+    }
+    fn battle_commanders(&self, battle: &Battle) -> [Option<crate::leaders::LeaderContext>; 2] {
+        [0, 1].map(|side| {
+            self.commanding_army(battle, side)
+                .and_then(|id| self.army_context(id))
+        })
+    }
+
     fn finish(
         &mut self,
         battle_id: u32,
@@ -1678,6 +1708,7 @@ impl World {
             self.apply_winner_floor(battle_id, usize::from(1 - loser));
         }
         let mut snapshot = self.snapshot(battle_id);
+        let commanders = self.battle_commanders(&self.military.battles[&battle_id]);
         let battle = self.military.battles.remove(&battle_id).expect("core_text");
         for side in 0..2 {
             for army_id in battle.side_armies(side) {
@@ -1716,6 +1747,12 @@ impl World {
         self.military.battle_reports.insert(
             province,
             BattleReport {
+                commanders: commanders.iter().any(Option::is_some).then(|| {
+                    commanders
+                        .each_ref()
+                        .map(|ctx| ctx.as_ref().map(|c| c.leader_id))
+                }),
+                earned_traits: BTreeMap::new(),
                 battle_id,
                 province,
                 on: date,
@@ -1724,7 +1761,29 @@ impl World {
             },
         );
         self.record_finished_battle(province, date, &snapshot, outcome.loser());
-        self.award_battle_tradition(battle_id, &battle, &snapshot, date);
+        self.award_battle_tradition(battle_id, &battle, &snapshot, date, &commanders);
+        if let Some(loser) = outcome.loser() {
+            use crate::script::OnAction;
+            let loser = usize::from(loser);
+            let winner = 1 - loser;
+            let principal = |index: usize| {
+                commanders[index]
+                    .as_ref()
+                    .and_then(|ctx| self.generals().get(&ctx.leader_id))
+                    .map(|l| l.country.clone())
+                    .or_else(|| snapshot[index].countries.first().cloned())
+            };
+            let countries = [principal(0), principal(1)];
+            for (side, hook) in [
+                (winner, OnAction::BattleWonCountry),
+                (loser, OnAction::BattleLostCountry),
+                (winner, OnAction::BattleWonUnit),
+            ] {
+                if let Some(tag) = &countries[side] {
+                    self.military_hook(hook, tag, countries[1 - side].as_deref(), date);
+                }
+            }
+        }
         emit(sink.as_deref_mut(), date, || {
             battle_ended(
                 &battle,
@@ -1746,6 +1805,7 @@ impl World {
         battle: &Battle,
         report: &[ReportedSide; 2],
         date: GameDate,
+        commanders: &[Option<crate::leaders::LeaderContext>; 2],
     ) {
         use crate::tradition::{Branch, MICRO_PER_POINT, TraditionSource};
         let joined =
@@ -1778,14 +1838,31 @@ impl World {
                 let weighted = (pool * u128::from(losses))
                     .checked_div(attributed)
                     .unwrap_or(share);
-                let amount = (share + weighted) / 2;
-                self.change_tradition(
+                let commander = commanders[index].as_ref().filter(|ctx| {
+                    self.generals()
+                        .get(&ctx.leader_id)
+                        .is_some_and(|l| l.country == **tag)
+                });
+                let bonus =
+                    self.leader_rate(commander.map(|c| c.leader_id), "army_tradition_from_battle");
+                let amount = (share + weighted) / 2 * (1000 + bonus).max(0) as u128 / 1000;
+                let gained = self.change_tradition(
                     tag,
                     Branch::Army,
                     amount as i64,
                     TraditionSource::Battle(id),
                     date,
                 );
+                if let Some(ctx) = commander
+                    && let Some(name) = self.grant_battle_trait(ctx, gained.unwrap_or_default())
+                    && let Some(report) = self
+                        .military
+                        .battle_reports
+                        .get_mut(&battle.province())
+                        .filter(|r| r.battle_id == id)
+                {
+                    report.earned_traits.insert(ctx.leader_id, name);
+                }
             }
         }
     }
@@ -2379,7 +2456,8 @@ impl World {
         {
             let battle = self.military.battles[&battle_id].clone();
             let report = self.snapshot(battle_id);
-            self.award_battle_tradition(battle_id, &battle, &report, date);
+            let commanders = self.battle_commanders(&battle);
+            self.award_battle_tradition(battle_id, &battle, &report, date, &commanders);
         }
         let battle = self.military.battles.remove(&battle_id).expect("core_text");
         emit(sink, date, || {
@@ -2659,6 +2737,14 @@ impl World {
         let seen = self.regiment_snapshot(attacker)?;
         let maneuver = self.combatant_unit(attacker).maneuver;
         let range = flank_distance(maneuver, seen.strength, REGIMENT_STRENGTH);
+        let range = if seen.kind == UnitKind::Cavalry {
+            (range as u64
+                * (1000 + self.army_leader_rate(attacker.army_id, "cavalry_flanking")).max(0)
+                    as u64)
+                .div_ceil(1000) as usize
+        } else {
+            range
+        };
         // Opposing troops can remain deployed against other enemies in this battle after peace.
         let hostile_at = |index: usize| {
             enemy

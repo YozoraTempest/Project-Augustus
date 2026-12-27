@@ -166,6 +166,7 @@ fn mercenary_transport_and_retreat() {
     w.naval.fleets.insert(
         1,
         crate::Fleet {
+            admiral: None,
             country: "AAA".into(),
             province: 1,
             ships: (1..=4).map(|i| (i, "boat".into())).collect(),

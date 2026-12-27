@@ -36,7 +36,7 @@ pub use ideas::{
 pub(crate) use trade::TradeLedger;
 mod colonies;
 mod institutions;
-mod leaders;
+pub mod leaders;
 mod loans;
 mod manpower;
 mod mechanics;
