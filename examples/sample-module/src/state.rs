@@ -35,10 +35,10 @@ pub struct SampleDirty {
 }
 
 impl SampleDirty {
-    pub const CLOCK: DirtyBits = DirtyBits::from_bits(1);
-    pub const ECONOMY: DirtyBits = DirtyBits::from_bits(1 << 1);
-    pub const TERRITORY: DirtyBits = DirtyBits::from_bits(1 << 2);
-    pub const UI: DirtyBits = DirtyBits::from_bits(1 << 3);
+    pub const CLOCK: DirtyBits = DirtyBits::from_bits(1u64);
+    pub const ECONOMY: DirtyBits = DirtyBits::from_bits(1u64 << 1);
+    pub const TERRITORY: DirtyBits = DirtyBits::from_bits(1u64 << 2);
+    pub const UI: DirtyBits = DirtyBits::from_bits(1u64 << 3);
 
     fn mark(&mut self, flags: DirtyBits) {
         self.flags |= flags | Self::UI;

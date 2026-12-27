@@ -15,6 +15,45 @@ use std::{collections::BTreeSet, fs, path::Path, sync::Arc};
 
 pub use augustus_core::RulesSelection;
 
+#[derive(Debug, Clone, Copy)]
+pub enum RulesPreset {
+    Base1375Free,
+    PureFiles,
+}
+
+const FREE_ARCHIVES: [&str; 7] = [
+    "builtin_dlc/dlc004_star_and_crescent/dlc004.zip",
+    "builtin_dlc/dlc005_american_dream/dlc005.zip",
+    "builtin_dlc/dlc006_purple_phoenix/dlc006.zip",
+    "builtin_dlc/dlc027_art_of_war/dlc027.zip",
+    "builtin_dlc/dlc038_women_in_history/dlc038.zip",
+    "builtin_dlc/dlc039_common_sense/dlc039.zip",
+    "builtin_dlc/dlc060_rights_of_man/dlc060.zip",
+];
+
+impl RulesPreset {
+    /// Only implicit new games infer a preset. Once builtin_dlc exists,
+    /// assemble_rules must report any missing descriptor or archive.
+    pub fn for_installation(game: &Path) -> Self {
+        if game.join("builtin_dlc").is_dir() {
+            Self::Base1375Free
+        } else {
+            Self::PureFiles
+        }
+    }
+
+    /// assemble_rules resolves these IDs in descriptor order and reports missing packs.
+    pub fn selection(self) -> RulesSelection {
+        match self {
+            Self::PureFiles => RulesSelection::default(),
+            Self::Base1375Free => RulesSelection {
+                dlcs: FREE_ARCHIVES.map(str::to_owned).into(),
+                ..Default::default()
+            },
+        }
+    }
+}
+
 pub struct AssembledRules {
     pub stack: ContentStack,
     pub selection: RulesSelection,
@@ -29,7 +68,16 @@ impl AssembledRules {
         bookmark: Option<&str>,
         cache: Option<&Path>,
     ) -> Result<OpeningWorld, Error> {
-        let (mut opening, _) = OpeningWorld::load_requested_with_scripts(
+        Ok(self.opening_with_terrain(date, bookmark, cache)?.0)
+    }
+
+    pub fn opening_with_terrain(
+        &self,
+        date: Option<&str>,
+        bookmark: Option<&str>,
+        cache: Option<&Path>,
+    ) -> Result<(OpeningWorld, crate::world::TerrainLayers), Error> {
+        let (mut opening, terrain) = OpeningWorld::load_requested_with_scripts(
             &self.stack,
             date,
             bookmark,
@@ -48,7 +96,7 @@ impl AssembledRules {
         opening
             .state_mut()
             .set_rules_selection(self.selection.clone());
-        Ok(opening)
+        Ok((opening, terrain))
     }
 }
 
@@ -236,6 +284,103 @@ pub fn assemble_rules(
 #[cfg(test)]
 mod integration {
     use super::*;
+
+    #[test]
+    fn implicit_mini_opening_is_pure_but_explicit_free_preset_is_strict() {
+        let game = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/mini_eu4");
+        let mount =
+            |preset: RulesPreset| assemble_rules(&game, &ModCatalog::default(), preset.selection());
+        let rules = mount(RulesPreset::for_installation(&game)).unwrap();
+        let opening = rules.opening(None, None, None).unwrap();
+        assert_eq!(
+            opening.state().rules_selection(),
+            &RulesSelection::default()
+        );
+        let error = mount(RulesPreset::Base1375Free).err().unwrap().to_string();
+        assert!(
+            error.contains("dlc004") && error.contains("missing DLC descriptor"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn free_1375_mounts_only_builtin_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let game = dir.path();
+        let names = [
+            "Star and Crescent",
+            "American Dream",
+            "Purple Phoenix",
+            "Art of War",
+            "Women in History",
+            "Common Sense",
+            "Rights of Man",
+        ];
+        let paid = ["Dharma", "Wealth of Nations", "Emperor", "Domination"];
+        for (id, name) in FREE_ARCHIVES.into_iter().zip(names).chain(
+            ["dlc/a.zip", "dlc/b.zip", "dlc/c.zip", "dlc/d.zip"]
+                .into_iter()
+                .zip(paid),
+        ) {
+            let path = game.join(id);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(
+                path.with_extension("dlc"),
+                format!(r#"name = "{name}" archive = "{id}""#),
+            )
+            .unwrap();
+            fs::write(path, b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0").unwrap();
+        }
+        let mount =
+            |preset: RulesPreset| assemble_rules(game, &ModCatalog::default(), preset.selection());
+        let rules = mount(RulesPreset::for_installation(game)).unwrap();
+        assert_eq!(rules.selection.dlcs, FREE_ARCHIVES);
+        let enabled = crate::script::enabled_dlcs(&rules.stack, &mut vec![]);
+        assert!(names.into_iter().all(|name| enabled.contains(name)));
+        assert!(paid.into_iter().all(|name| !enabled.contains(name)));
+        fs::remove_file(game.join(FREE_ARCHIVES[0])).unwrap();
+        for preset in [
+            RulesPreset::for_installation(game),
+            RulesPreset::Base1375Free,
+        ] {
+            let error = mount(preset).err().unwrap().to_string();
+            assert!(error.contains("dlc004"), "{error}");
+        }
+        let pure = mount(RulesPreset::PureFiles).unwrap();
+        assert_eq!(pure.selection, RulesSelection::default());
+        assert!(crate::script::enabled_dlcs(&pure.stack, &mut vec![]).is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires EU4_GAME_DIR with 1.37.5 builtin DLC"]
+    fn free_1375_real_opening() {
+        let game = std::path::PathBuf::from(std::env::var_os("EU4_GAME_DIR").unwrap());
+        let rules = assemble_rules(
+            &game,
+            &ModCatalog::default(),
+            RulesPreset::for_installation(&game).selection(),
+        )
+        .unwrap();
+        assert_eq!(rules.selection.dlcs, FREE_ARCHIVES);
+        let opening = rules.opening(None, None, None).unwrap();
+        let enabled = &opening.state().script_catalog().enabled_dlcs;
+        for name in [
+            "Star and Crescent",
+            "American Dream",
+            "Purple Phoenix",
+            "Art of War",
+            "Women in History",
+            "Common Sense",
+            "Rights of Man",
+        ] {
+            assert!(enabled.contains(name), "{name}");
+        }
+        for name in ["Dharma", "Wealth of Nations", "Emperor", "Domination"] {
+            assert!(!enabled.contains(name), "{name}");
+        }
+        assert!(opening.state().great_powers_enabled());
+        assert!(!opening.state().revolution_enabled());
+    }
 
     #[test]
     #[ignore = "requires EU4_GAME_DIR with installed expansions"]

@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use augustus_eu4::assets::{
+    dlc::{AssembledRules, RulesPreset, RulesSelection, assemble_rules},
+    mods::discover_mods,
+};
 use augustus_eu4::{
     assets::mods::{ModCatalog, build_mod_layers, load_explicit_mod, resolve_selected_mods},
     content::{ContentLayer, ContentStack, LayerKind, MountSource, ZipLayer},
@@ -13,6 +17,9 @@ use std::{
 
 #[derive(Args, Clone, Debug, Default)]
 pub struct ContentArgs {
+    /// 新开局仅使用本体文件，不挂载规则 DLC
+    #[arg(long)]
+    pub pure_files: bool,
     /// 可重复指定 .mod 描述符，按传入顺序加载并满足依赖关系
     #[arg(long = "mod", value_name = "MOD_FILE")]
     pub mods: Vec<PathBuf>,
@@ -38,6 +45,55 @@ enum OverlayKind {
 }
 
 impl ContentArgs {
+    pub fn rules(
+        &self,
+        game: &Path,
+        no_scripts: bool,
+        saved: Option<&RulesSelection>,
+    ) -> Result<AssembledRules, Box<dyn Error>> {
+        let mut selection = saved.cloned().unwrap_or_else(|| {
+            if self.pure_files || no_scripts || self.overlays.is_some() {
+                RulesSelection {
+                    scripts: !no_scripts,
+                    ..Default::default()
+                }
+            } else {
+                RulesPreset::for_installation(game).selection()
+            }
+        });
+        // An explicit overlay manifest supplies its own ordered DLC and mod stack.
+        if self.overlays.is_some() {
+            if !selection.dlcs.is_empty() || !selection.mods.is_empty() {
+                return Err("explicit overlays conflict with saved rules".into());
+            }
+            return Ok(AssembledRules {
+                stack: self.build_stack(game)?,
+                selection,
+                features: vec![],
+            });
+        }
+        let mut catalog = discover_mods(game, None);
+        for path in &self.mods {
+            let mut warnings = vec![];
+            let mut descriptor = load_explicit_mod(game, path, &mut warnings)?;
+            if !warnings.is_empty() {
+                return Err(format!("invalid mod: {warnings:?}").into());
+            }
+            let file = path
+                .file_name()
+                .ok_or("missing mod filename")?
+                .to_string_lossy()
+                .to_ascii_lowercase();
+            descriptor.id = format!("mod/{file}");
+            if saved.is_none() {
+                selection.mods.push(descriptor.id.clone());
+            }
+            catalog.entries.retain(|m| m.id != descriptor.id);
+            catalog.entries.push(descriptor);
+        }
+        Ok(assemble_rules(game, &catalog, selection)?)
+    }
+
     pub fn build_stack(&self, game_dir: &Path) -> Result<ContentStack, Box<dyn Error>> {
         self.build_with_overlays(game_dir, self.overlays.iter())
     }

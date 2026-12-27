@@ -44,7 +44,8 @@ pub fn encode(world: World) -> Result<Vec<u8>> {
             sectors: world.sectors,
             factions: world.factions,
             revision: world.dirty.revision.0,
-            flags: world.dirty.flags.bits(),
+            flags: u32::try_from(world.dirty.flags.bits())
+                .map_err(|_| "sample save flags exceed u32")?,
         },
     };
     let bytes = encode_json_pretty(&save)?;
@@ -83,7 +84,7 @@ pub fn round_trip(path: &Path, world: World) -> Result<World> {
         sectors: game.sectors,
         dirty: SampleDirty {
             revision: ChangeRevision(game.revision),
-            flags: DirtyBits::from_bits(game.flags),
+            flags: DirtyBits::from_bits(u64::from(game.flags)),
         },
     })
 }
@@ -108,5 +109,17 @@ pub fn verify_migration(current: &[u8]) -> Result<()> {
         encode_json_pretty(&migrated)? == current,
         "migration changed state"
     );
+    Ok(())
+}
+
+#[test]
+fn wide_dirty_save_refuses_truncation() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut world = World::load(&crate::content::mount(dir.path())?)?;
+    world.dirty.flags = DirtyBits::from_bits(u64::from(u32::MAX));
+    let mut loaded = round_trip(&dir.path().join("flags.json"), world)?;
+    assert_eq!(loaded.dirty.flags.bits(), u64::from(u32::MAX));
+    loaded.dirty.flags |= DirtyBits::from_bits(1 << 32);
+    assert!(encode(loaded).is_err());
     Ok(())
 }

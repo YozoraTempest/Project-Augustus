@@ -219,6 +219,7 @@ impl AugustusMcp {
         }
         self.play(move |session| {
             let content = ContentArgs {
+                pure_files: self.content.pure_files,
                 mods: if args.mods.is_empty() {
                     self.content.mods.clone()
                 } else {
@@ -226,11 +227,8 @@ impl AugustusMcp {
                 },
                 overlays: args.overlays.or_else(|| self.content.overlays.clone()),
             };
-            let stack = content
-                .build_stack(&game_dir)
-                .map_err(|e| Failure::new("session.open_failed", e))?;
-            let game = RunningGame::open_with_stack(
-                stack,
+            let game = RunningGame::open(
+                content,
                 args.start_date.as_deref(),
                 args.bookmark.as_deref(),
                 game_dir,

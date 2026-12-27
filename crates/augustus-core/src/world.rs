@@ -21,6 +21,7 @@ mod government;
 pub mod great_powers;
 mod hre;
 mod ideas;
+pub mod identity;
 mod papacy;
 mod trade;
 mod trade_companies;
@@ -258,6 +259,7 @@ pub struct World {
     pub(crate) land_conditions: Shared<prosperity::LandConditions>,
     pub(crate) hre: crate::HreState,
     pub(crate) hre_rules: Shared<crate::HreRules>,
+    identity: Shared<identity::IdentityHistory>,
     pub(crate) great_powers: Shared<great_powers::GreatPowersState>,
     pub(crate) revolution: Shared<revolution::RevolutionState>,
     pub(crate) papacy: Shared<crate::PapacyState>,
@@ -572,6 +574,7 @@ impl World {
             celestial: Default::default(),
             land_conditions: Shared::default(),
             hre: Default::default(),
+            identity: Default::default(),
             great_powers: Default::default(),
             revolution: Default::default(),
             papacy: Default::default(),
