@@ -1374,6 +1374,7 @@ impl Record for Fleet {
             _ => return Err(invalid()),
         };
         Ok(Self {
+            admiral: None,
             mission,
             country,
             province,

@@ -214,6 +214,7 @@ impl World {
             self.naval.fleets.insert(
                 last + 1,
                 Fleet {
+                    admiral: None,
                     mission: None,
                     country: tag,
                     province: port,

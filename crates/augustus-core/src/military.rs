@@ -456,6 +456,12 @@ fn first_general_id() -> u32 {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Leader {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_admiral: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub personality: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commissioned: Option<crate::GameDate>,
     pub country: String,
     pub fire: u8,
     pub shock: u8,

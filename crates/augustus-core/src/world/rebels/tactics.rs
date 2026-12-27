@@ -104,7 +104,12 @@ impl World {
         }
         self.army_rows().get(&id).map_or_else(
             || self.military_rules.combat.morale_milli().unwrap(),
-            |a| self.country_morale_milli(&a.country),
+            |a| {
+                (i64::from(self.country_morale_milli(&a.country))
+                    * (1000 + self.leader_rate(a.general, "land_morale"))
+                    / 1000)
+                    .clamp(1, i64::from(u32::MAX)) as u32
+            },
         )
     }
     pub fn rebel_regiments(&self, id: u32, scale: u32) -> Option<u32> {
@@ -154,6 +159,9 @@ impl World {
             self.military.generals.insert(
                 gid,
                 Leader {
+                    is_admiral: false,
+                    personality: None,
+                    commissioned: None,
                     country: REBEL_TAG.into(),
                     fire: pip(),
                     shock: pip(),

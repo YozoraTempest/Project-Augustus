@@ -63,7 +63,7 @@ impl World {
             .map(|(&id, _)| id)
             .collect();
         for id in changed {
-            let max = self.drilling_morale(id, max);
+            let max = self.drilling_morale(id, self.army_morale_milli(id));
             let army = self.military.armies.get_mut(&id).unwrap();
             for regiment in &mut army.regiments {
                 regiment.morale = regiment.effective_morale(max).min(max);
@@ -509,6 +509,17 @@ impl World {
         {
             return Err(SaveError::InvalidMilitary);
         }
+        for fleet in self.fleets().values() {
+            if let Some(id) = fleet.admiral
+                && (!assigned.insert(id)
+                    || !military
+                        .generals
+                        .get(&id)
+                        .is_some_and(|l| l.is_admiral && l.country == fleet.country))
+            {
+                return Err(SaveError::InvalidMilitary);
+            }
+        }
         let land = military.armies.iter().map(|(id, army)| (id, army, false));
         let at_sea = self
             .naval
@@ -521,7 +532,7 @@ impl World {
                     || !military
                         .generals
                         .get(&general)
-                        .is_some_and(|leader| leader.country == army.country))
+                        .is_some_and(|leader| !leader.is_admiral && leader.country == army.country))
             {
                 return Err(SaveError::InvalidMilitary);
             }

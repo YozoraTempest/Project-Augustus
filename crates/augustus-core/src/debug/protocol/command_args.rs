@@ -426,6 +426,20 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
             army_id: army()?,
             destination: id("destination")?,
         },
+        "recruit_admiral" => Command::RecruitAdmiral { country },
+        "assign_admiral" => Command::AssignAdmiral {
+            country,
+            fleet_id: id("fleet_id")?,
+            admiral: if args.values.contains_key("admiral_id") {
+                Some(id("admiral_id")?)
+            } else {
+                None
+            },
+        },
+        "dismiss_admiral" => Command::DismissAdmiral {
+            country,
+            admiral: id("admiral_id")?,
+        },
         "recruit_general" => Command::RecruitGeneral { country },
         "assign_general" => Command::AssignGeneral {
             country,

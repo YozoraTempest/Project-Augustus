@@ -1731,6 +1731,8 @@ pub struct ScriptCatalog {
     pub gain_great_power: Vec<EffectStmt>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lose_great_power: Vec<EffectStmt>,
+    #[serde(default)]
+    pub leader_traits: crate::leaders::LeaderTraits,
     pub enabled_dlcs: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub known_dlcs: BTreeSet<String>,

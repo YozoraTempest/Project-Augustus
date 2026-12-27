@@ -23,6 +23,10 @@ impl World {
         self.country_modifier_breakdown(&f.country, ModifierKey::GlobalShipTradePower)
             .unwrap()
             .apply(ships, Money::new(1, 1))
+            * Money::new(
+                1000 + self.leader_rate(f.admiral, "global_ship_trade_power"),
+                3,
+            )
     }
     pub(crate) fn trade_seas(&self, node: &str) -> BTreeSet<u32> {
         self.trade_graph.nodes()[node]

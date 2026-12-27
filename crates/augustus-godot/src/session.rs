@@ -3573,6 +3573,80 @@ impl AugustusSession {
     }
 
     #[func]
+    fn get_leader_roster(&self, fleet_id: i64) -> VarDictionary {
+        let mut data = VarDictionary::new();
+        let (Some(world), Some(country), Ok(fleet)) =
+            (&self.world, &self.player_country, u32::try_from(fleet_id))
+        else {
+            return data;
+        };
+        let state = world.state();
+        if fleet != 0
+            && state
+                .fleets()
+                .get(&fleet)
+                .is_none_or(|f| f.country != *country)
+        {
+            return data;
+        }
+        let current = state.fleets().get(&fleet).and_then(|f| f.admiral);
+        data.set("current", i64::from(current.unwrap_or_default()));
+        data.set("can_recruit", state.quote_admiral(country).is_ok());
+        data.set("cost", i64::from(augustus_core::leaders::LEADER_COST));
+        data.set(
+            "can_detach",
+            state.quote_admiral_assignment(country, fleet, None).is_ok(),
+        );
+        let mut rows = Array::<VarDictionary>::new();
+        for (&id, l) in state
+            .generals()
+            .iter()
+            .filter(|(_, l)| l.country == *country && (fleet == 0 || l.is_admiral))
+        {
+            let mut row = VarDictionary::new();
+            row.set("id", i64::from(id));
+            row.set("admiral", l.is_admiral);
+            row.set(
+                "available",
+                state
+                    .quote_admiral_assignment(country, fleet, Some(id))
+                    .is_ok(),
+            );
+            let role = if l.is_admiral { "ADMIRAL" } else { "GENERAL" };
+            let mut label = format!(
+                "{} {id}   {}/{}/{}/{}",
+                world.loaded_text(role).unwrap_or(role),
+                l.fire,
+                l.shock,
+                l.maneuver,
+                l.siege
+            );
+            if let Some(key) = &l.personality {
+                label.push_str(&format!("   {}", world.loaded_text(key).unwrap_or(key)));
+            }
+            row.set("label", label.as_str());
+            let mut effects = Vec::new();
+            if let Some(t) = state.leader_trait(l) {
+                for (key, value) in &t.effects {
+                    let localized = world
+                        .loaded_text(&format!("MODIFIER_{}", key.to_ascii_uppercase()))
+                        .unwrap_or(key);
+                    let amount = if key == "movement_speed_in_fleet_modifier" {
+                        format!("{:+}", *value as f64 / 1000.)
+                    } else {
+                        format!("{:+.1}%", *value as f64 / 10.)
+                    };
+                    effects.push(format!("{localized} {amount}"));
+                }
+            }
+            row.set("effects", effects.join(", ").as_str());
+            rows.push(&row);
+        }
+        data.set("leaders", &rows);
+        data
+    }
+
+    #[func]
     fn get_general_options(&self, id: i64) -> VarDictionary {
         let mut options = VarDictionary::new();
         let (Some(world), Some(country), Ok(id)) =
@@ -3602,7 +3676,7 @@ impl AugustusSession {
         for (&general, leader) in state
             .generals()
             .iter()
-            .filter(|(_, leader)| leader.country == *country)
+            .filter(|(_, leader)| !leader.is_admiral && leader.country == *country)
         {
             let mut row = VarDictionary::new();
             row.set("id", i64::from(general));
@@ -7864,6 +7938,20 @@ fn parse_player_command(
             country,
             army_id: army()?,
             destination: id("destination")?,
+        },
+        "recruit_admiral" => Command::RecruitAdmiral { country },
+        "assign_admiral" => Command::AssignAdmiral {
+            country,
+            fleet_id: id("fleet_id")?,
+            admiral: if get("admiral_id").is_some() {
+                Some(id("admiral_id")?)
+            } else {
+                None
+            },
+        },
+        "dismiss_admiral" => Command::DismissAdmiral {
+            country,
+            admiral: id("admiral_id")?,
         },
         "recruit_general" => Command::RecruitGeneral { country },
         "assign_general" => Command::AssignGeneral {
