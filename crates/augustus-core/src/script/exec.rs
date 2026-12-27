@@ -2032,6 +2032,33 @@ impl Runner<'_> {
                     h.authority_milli = h.authority_milli.saturating_add(*delta).clamp(0, 100_000);
                     self.world.change_log.mark(D::HRE);
                 }
+                SetTradeCenter(level) => {
+                    let id = c.current.province().ok_or(ScriptError::InvalidScope)?;
+                    self.world
+                        .set_trade_center_level(id, *level)
+                        .map_err(|_| ScriptError::Unavailable)?;
+                }
+                AddTradeCenterLevel(delta) => {
+                    let id = c.current.province().ok_or(ScriptError::InvalidScope)?;
+                    let level = self
+                        .world
+                        .trade_center_level(id)
+                        .saturating_add_signed(*delta)
+                        .min(3);
+                    self.world
+                        .set_trade_center_level(id, level)
+                        .map_err(|_| ScriptError::Unavailable)?;
+                }
+                SetCapital(reference) => {
+                    let id = c
+                        .resolve(self.world, reference)
+                        .and_then(|s| s.province())
+                        .ok_or(ScriptError::InvalidScope)?;
+                    let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                    self.world
+                        .set_capital(tag, id)
+                        .map_err(|_| ScriptError::Unavailable)?;
+                }
                 SetInEmpire(join) => {
                     if let Some(id) = c.current.geographic_province(self.world) {
                         self.world.set_in_empire(id, *join);

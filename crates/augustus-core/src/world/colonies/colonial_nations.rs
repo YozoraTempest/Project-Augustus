@@ -149,7 +149,7 @@ impl World {
         true
     }
 
-    fn colonial_region_of(&self, id: u32) -> Option<&str> {
+    pub(in crate::world) fn colonial_region_of(&self, id: u32) -> Option<&str> {
         if let Some(region) = self.colony_rules.regions.get(&id)
             && self.colony_rules.region_defs.contains_key(region)
         {

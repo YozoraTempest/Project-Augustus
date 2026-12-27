@@ -1227,14 +1227,7 @@ impl<'a> Evaluator<'a> {
                     w.institution_rules().reforms.get(tag?)?.contains(x)
                 }
             }
-            ProvinceHasCenterOfTradeOfLevel(level) => {
-                w.institution_rules()
-                    .trade_centers
-                    .get(&id?)
-                    .copied()
-                    .unwrap_or_default()
-                    >= *level
-            }
+            ProvinceHasCenterOfTradeOfLevel(level) => w.trade_center_level(id?) >= *level,
             IsState => match w.land_status(province()?.owner.as_deref()?, id?) {
                 LandStatus::State => true,
                 LandStatus::Territory => false,

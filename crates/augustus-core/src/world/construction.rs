@@ -65,7 +65,13 @@ impl World {
         } else {
             Money::ZERO
         };
-        city + terrain + climate + buildings
+        city + terrain
+            + climate
+            + buildings
+            + self
+                .province_modifiers(id, province, crate::ModifierKey::AllowedNumOfBuildings)
+                .finish()
+                .flat_total
     }
 
     fn building_slot_capacity(&self, id: u32, province: &Province) -> usize {

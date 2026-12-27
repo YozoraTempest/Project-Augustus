@@ -146,6 +146,9 @@ pub enum ModifierKey {
     GlobalSailors,
     ArmyTradition,
     NavyTradition,
+    MoveCapitalCostModifier,
+    NavyTraditionDecay,
+    AllowedNumOfBuildings,
     RecoverArmyMoraleSpeed,
     ArtilleryLevelsAvailableVsFort,
 
@@ -211,6 +214,8 @@ impl ModifierKey {
                 | StabilityCostToDeclareWar
                 | WarExhaustion
                 | PrestigeDecay
+                | MoveCapitalCostModifier
+                | NavyTraditionDecay
                 | AeImpact
                 | LocalGoverningCost
                 | LocalGoverningCostIncrease
@@ -234,6 +239,10 @@ pub enum ModifierScope {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModifierSource {
+    TradeCenter {
+        province: u32,
+        level: u8,
+    },
     CelestialReform {
         reform_id: String,
     },

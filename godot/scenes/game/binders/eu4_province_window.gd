@@ -22,7 +22,7 @@ signal area_highlight_changed(members: PackedInt64Array)
 # 只组装省份页使用的原版分支。
 const CONTENT := {
 	"provinceview": "provinceview_bg provinceview_foreign_bg provinceview_bg_large provinceview_foreign_bg_large trade_icon military_icon province_terrain top_section_window province_window state_window buildings_window history_window institution_icon institutions_window",
-	"top_section_window": "province_tab_button states_tab_button province_banner_foreign province_banner provincename capitalname area_name region_name move_capital move_trade_port add_parliament have_parliament have_capital history close_button",
+	"top_section_window": "province_tab_button states_tab_button province_banner_foreign province_banner provincename capitalname area_name region_name move_capital move_trade_port add_parliament have_parliament have_capital have_trade_port history close_button",
 	"province_window": "trade_company_icon trade_company_button tax_base_increase_button tax_base_exploit_button tax_base_value prod_base_increase_button prod_base_exploit_button prod_base_value mp_base_increase_button mp_base_exploit_button mp_base_value development_icon development_value tax tax_value production production_value total total_value religion_title religion bad_religion_icon religion_button religion_icon claims_title add_core_button abandon_core_button claim_province_button cores_box progress_bar_window unrest_title unrest_value local_autonomy_title local_autonomy_value inc_autonomy_button dec_autonomy_button culture_title change_culture_button culture build_landunit_button build_merc_button build_navy_button occupied_by transfer_occupation_button occupied_by_shield sailor sailor_value manpower manpower_value supply supply_value warscore_icon warscore_value no_building_fort maintenance_icon fort_maintenance_checkbox defensiveness_icon garrison_value building_fort fort_number tradepower tradepower_value tradevalue tradevalue_value goodsproduced goodsproduced_value resource_icon resource_price_value resource_price_gold queue_window foreign_province_window buildings_button tradegoods_province_window hre_button",
 	"progress_bar_window": "mutually_progress_frame mutually_progress mutually_progress_icon mutually_cancel",
 	"state_window": "make_state is_territory states_view_bg state_name income_label income_value governing_capacity_label governing_capacity_value prosperity_progress_frame prosperity edict_overlay edict_icon current_edict view_edicts_button is_state concentrate_development centralize_state abandon_state core_all stateviews_listbox sort_state_core sort_state_devastation sort_state_province_name sort_state_shield sort_state_development sort_state_religion sort_state_province_culture sort_state_unrest sort_state_fort provinces_listbox",
@@ -34,7 +34,7 @@ const CONTENT := {
 	"buildings_window": "natives_buildings_window natives_buildings_window_large great_projects_window general_buildings_window province_values_window building_close_button select_building select_building_large",
 	"select_building": "background back_button window_title list1",
 	"select_building_large": "background back_button window_title list1",
-	"general_buildings_window": "provinceview_building_bg province_improvements_label",
+	"general_buildings_window": "provinceview_building_bg province_improvements_label center_of_trade_button center_of_trade_icon",
 	"province_values_window": "center_of_revolution center_of_revolution_label spreading_to_provinces_label spreading_revolution_label spreaded_revolution_label revolution_spread revolution_progress revolution_progress_frame revolution_progress_label province_values_label naval_forcelimit_icon naval_forcelimit_value land_forcelimit_icon land_forcelimit_value province_governing_cost_icon capacity_value build_allowed_icon build_allowed_value build_cost_modifier_icon build_cost_modifier build_time_modifier_icon build_time_modifier",
 	"great_projects_window": "great_projects_window_bg header_label great_projects_list",
 	"great_project_entry": "great_project_pic name_label tier_0_icon tier_1_icon tier_2_icon tier_3_icon",
@@ -60,6 +60,7 @@ var _war_hover: Control
 var _core_progress: TextureProgressBar
 var _coring_active := false
 var _occupation_caption := ""
+var _capital_actions := preload("res://scenes/game/binders/capital_actions.gd").new()
 var _current: Dictionary
 var _military_level: Variant
 var _state_open := false
@@ -328,6 +329,7 @@ func _close_institutions() -> void:
 		_toggle_institutions()
 
 func begin_slide_out() -> void:
+	_capital_actions.dismiss()
 	_admin.dismiss()
 	_seat.clear()
 	_close_institutions()
@@ -392,6 +394,7 @@ func present(p: Dictionary, military_level: Variant, reset: bool) -> void:
 		_seat.present(p, _state_open)
 		return
 	var changed: bool = _current.get("id") != p.id
+	if changed or reset: _capital_actions.dismiss()
 	_current = p
 	_refresh_administration()
 	_military_level = military_level
@@ -710,6 +713,27 @@ func _show_state(opened: bool) -> void:
 func close_state() -> void:
 	if _state_open: _show_state(false)
 
+func _present_sites(foreign: bool) -> void:
+	var port: bool = _current.get("have_trade_port", false)
+	var level: int = int(_current.get("center_level", 0))
+	var upgrade: bool = level > 0 and level < 3 and _current.has("upgrade_trade_center") and not foreign
+	if view.has_control("have_trade_port"):
+		view.set_visible("have_trade_port", not _state_open and port)
+	var sprite: String = "GFX_center_of_trade_%s_%d" % ["coastal" if _current.get("center_coastal", false) else "inland", level]
+	var texture: Texture2D = ui.font_cache.texture_for(sprite) if level > 0 else null
+	if view.has_control("center_of_trade_icon"):
+		_picture("center_of_trade_icon", texture if not upgrade else null)
+	var button: Button = view.get_control("center_of_trade_button") as Button
+	if button != null and upgrade:
+		var style: StyleBoxTexture = StyleBoxTexture.new()
+		style.texture = texture
+		if texture != null: Buildings.apply_dynamic_sprite_size(button, texture)
+		for state: String in ["normal", "hover", "pressed", "disabled", "focus"]:
+			button.add_theme_stylebox_override(state, style)
+		button.text = str(level) if texture == null else ""
+	_capital_actions.present(ui.focus, view, _current, _refresh_administration, _state_open, false)
+	view.set_text("tradepower_value", str(_current.get("trade_power", "—")))
+
 func _apply_tabs() -> void:
 	_seat.present(_current, _state_open)
 	if _state_open: _close_institutions()
@@ -726,8 +750,7 @@ func _apply_tabs() -> void:
 		view.set_visible(key, not _state_open)
 	var capital: bool = _current.get("is_country_capital", false)
 	view.set_visible("have_capital", not _state_open and capital)
-	view.set_visible("move_capital", not _state_open and not foreign and not capital)
-	view.set_visible("move_trade_port", not _state_open and not foreign)
+	_present_sites(foreign)
 	if view.has_control("history"):
 		view.set_visible("history", not _state_open and _current.get("kind") == "land")
 
@@ -833,6 +856,7 @@ func _select_area_province(id: int) -> void:
 	province_requested.emit(id)
 
 func clear_selection() -> void:
+	_capital_actions.dismiss()
 	if _revolution != null:
 		_revolution.clear()
 	_admin.dismiss()

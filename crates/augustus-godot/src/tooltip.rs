@@ -115,6 +115,9 @@ impl<'a> Text<'a> {
         }
         for entry in breakdown.entries {
             let (source, level) = match entry.source {
+                ModifierSource::TradeCenter { level, .. } => {
+                    ("center_of_trade".into(), format!(" {level}"))
+                }
                 ModifierSource::AnnexedSubjects => ("annexers_legacy".into(), String::new()),
                 ModifierSource::LargeColonialNation { .. } => {
                     ("large_colonial_nation".into(), String::new())

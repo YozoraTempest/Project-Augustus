@@ -904,7 +904,7 @@ impl AugustusSession {
         self.trade_sites = self
             .content_view
             .as_ref()
-            .map(|view| trade_sites::TradeSites::new(&data.world, &view.stack));
+            .map(|_| trade_sites::TradeSites::new(&data.world));
         if let Some(old) = self.world.replace(data.world)
             && cache_old
         {
@@ -5562,7 +5562,7 @@ impl AugustusSession {
             };
             if group == 5 {
                 // 与 main_trade_node 共用本埠判定，节点本身可以位于海上。
-                if country.capital == Some(s.province)
+                if state.main_trade_port(country.tag()) == Some(s.province)
                     && state.main_trade_node(country.tag()).is_some()
                 {
                     let mut row = VarDictionary::new();
@@ -6767,7 +6767,7 @@ impl AugustusSession {
         self.trade_node_centers = trade_node_centers;
         *self.ui_trade.get_mut() = None;
         *self.ui_administration.get_mut() = Default::default();
-        self.trade_sites = Some(trade_sites::TradeSites::new(&world, &view.stack));
+        self.trade_sites = Some(trade_sites::TradeSites::new(&world));
         self.world = Some(world);
         self.ui_read_version.reset();
         self.opening_state = None;
@@ -7596,6 +7596,16 @@ fn parse_player_command(
         "abandon_colony" => Command::AbandonColony {
             country,
             province: province()?,
+        },
+        "move_capital" | "move_trade_port" | "upgrade_trade_center" => Command::CapitalAction {
+            country,
+            province: province()?,
+            quoted_cost: id("quoted_cost")?,
+            action: match kind {
+                "move_capital" => augustus_core::CapitalAction::MoveCapital,
+                "move_trade_port" => augustus_core::CapitalAction::MoveTradePort,
+                _ => augustus_core::CapitalAction::UpgradeTradeCenter,
+            },
         },
         "develop_province" => Command::DevelopProvince {
             country,

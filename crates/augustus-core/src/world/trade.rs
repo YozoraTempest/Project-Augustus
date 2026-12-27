@@ -75,7 +75,7 @@ impl World {
     }
 
     pub fn main_trade_node(&self, tag: &str) -> Option<&str> {
-        self.trade_graph.province_node(self.country(tag)?.capital?)
+        self.home_node(tag)
     }
 
     pub fn merchant_capacity(&self, tag: &str) -> Option<usize> {
