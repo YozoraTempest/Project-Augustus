@@ -678,6 +678,10 @@ fn real_1444_marriages_and_unions() {
         ("BUR", "HOL"),
     ] {
         assert!(d.senior_union_with(a, b));
+        assert_eq!(w.monarch_identity(a), w.monarch_identity(b), "{a}–{b}");
+        if a == "DAN" {
+            assert!(w.monarch_identity(a).is_some());
+        }
     }
     let r = &w.diplomacy_rules().succession;
     assert_eq!(

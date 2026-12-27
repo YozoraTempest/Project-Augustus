@@ -95,6 +95,9 @@ impl World {
     }
 
     pub(super) fn spread_reformation(&mut self, date: GameDate) {
+        self.update_reformation(date, true);
+    }
+    pub(super) fn update_reformation(&mut self, date: GameDate, advance: bool) {
         if self.reformation_over() {
             self.papacy.reformation_centers.clear();
             self.church.centers.clear();
@@ -139,7 +142,7 @@ impl World {
                 task.target = self.papal_draw(candidates);
                 task.next_selection = date.checked_add_months(1).unwrap_or(date);
             }
-            if let Some(id) = task.target {
+            if advance && let Some(id) = task.target {
                 task.progress_micro += speed;
                 if task.progress_micro >= 100_000_000 {
                     // A center has no paying missionary or trade-policy actor.

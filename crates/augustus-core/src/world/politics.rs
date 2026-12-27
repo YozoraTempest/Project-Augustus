@@ -18,10 +18,11 @@ use crate::script::LandStatus;
 impl World {
     pub(crate) fn settle_monthly_monarch_mortality(
         &mut self,
+        humans: &[&str],
         date: GameDate,
         sink: Option<&mut EventSink>,
     ) {
-        self.monthly_court(date, sink);
+        self.monthly_court(humans, date, sink);
     }
 
     pub fn politics_rules(&self) -> &PoliticsRules {

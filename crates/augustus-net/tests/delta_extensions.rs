@@ -202,7 +202,9 @@ fn extension_decoder_accepts_canonical_groups_only() {
     }
     let bad: &[(&str, &[u8])] = &[
         ("empty section", &[0, 0]),
-        ("unknown group", &[1, 4, 4, 0, 0, 0, 1, 42, 0]),
+        ("unknown G8 bit", &[1, 8, 32, 0, 0, 0, 1, 42, 0]),
+        ("unknown G9 bit", &[1, 9, 8, 0, 0, 0, 1, 42, 0]),
+        ("unknown group", &[1, 10, 4, 0, 0, 0, 1, 42, 0]),
         ("zero mask", &[1, 2, 0, 0, 0, 0, 0]),
         ("unassigned bit", &[1, 2, 8, 0, 0, 0, 1, 42, 0]),
         ("oversized payload", &[1, 2, 4, 0, 0, 0, 127, 42, 0]),
@@ -376,7 +378,7 @@ fn slow_seat_sends_only_known_removals_and_discards_revoked_details() {
 
 #[test]
 fn protocol_20_preserves_nonzero_state_bills_and_company_only_changes() {
-    assert_eq!(augustus_core::lockstep::PROTOCOL_VERSION, 23);
+    assert_eq!(augustus_core::lockstep::PROTOCOL_VERSION, 24);
     let stack = ContentStack::single_base(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../tests/fixtures/mini_eu4"
@@ -902,4 +904,127 @@ fn m7_g7_wire_private_rows_and_slow_revocation() {
             && e.port_devastation.is_empty()
     );
     assert_eq!(e.assignment_version["FRA"], Some(2));
+}
+
+#[test]
+fn m7c_g8_g9_masks_privacy_and_coalescing() {
+    let dict = dictionary();
+    let mut d = delta();
+    let e = d.extensions_mut();
+    e.marriages.insert("ENG".into(), Some(vec!["FRA".into()]));
+    e.throne_claims = e.marriages.clone();
+    e.public_courts.insert(
+        "FRA".into(),
+        Some(augustus_core::sync::PublicCourt {
+            ruler: 1,
+            heir: 2,
+            regency: false,
+            traits: Default::default(),
+        }),
+    );
+    e.court_version.insert("FRA".into(), Some(1));
+    e.succession_version = e.court_version.clone();
+    e.church_version = e.court_version.clone();
+    e.interaction_version = e.court_version.clone();
+    e.reformation_progress.insert(1, Some((2, 3)));
+    let offset = raw(&dict, &delta()).len() - 1;
+    let bytes = raw(&dict, &d);
+    assert_eq!(&bytes[offset..offset + 6], &[2, 8, 31, 0, 0, 0]);
+    assert!(bytes[offset + 6..].windows(5).any(|x| x == [9, 7, 0, 0, 0]));
+    assert_eq!(
+        decode_delta(&dict, &encode_delta(&dict, &d).unwrap()).unwrap(),
+        d
+    );
+    let mut obs = d.clone();
+    obs.target = SeatSyncTarget::Observer {
+        focus: Some("FRA".into()),
+    };
+    assert!(encode_delta(&dict, &obs).is_err());
+    let mut pending = CoalescedDelta {
+        server_tick: 1,
+        clock: ClockState {
+            paused: true,
+            speed: 1,
+        },
+        delta: d,
+    };
+    let mut revoke = delta();
+    let e = revoke.extensions_mut();
+    e.marriages.insert("ENG".into(), None);
+    e.throne_claims = e.marriages.clone();
+    e.reformation_progress.insert(1, None);
+    e.church_version.insert("FRA".into(), Some(3));
+    pending.merge(revoke);
+    let e = pending.delta.extensions().unwrap();
+    assert!(
+        e.marriages.is_empty() && e.throne_claims.is_empty() && e.reformation_progress.is_empty()
+    );
+    assert_eq!(e.church_version["FRA"], Some(3));
+}
+
+#[test]
+fn m7c_both_marriage_endpoints_must_be_known() {
+    use augustus_core::{CourtPerson, court::Role, sync::SeatFrame};
+    let stack = ContentStack::single_base(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/mini_eu4"
+    ));
+    let (game, _) = OpeningWorld::load_requested(&stack, Some("1444.11.11"), None, None).unwrap();
+    let date = game.start_date();
+    let mut ties = game.state().diplomacy().clone();
+    ties.add_historical_marriage("FRA", "ENG", date);
+    let mut w = game.state().clone().with_diplomacy(ties);
+    w.appoint(
+        "ENG",
+        Role::Ruler,
+        CourtPerson {
+            name: "Rex".into(),
+            dynasty: None,
+            birth_date: None,
+            female: false,
+            adm: 3,
+            dip: 2,
+            mil: 1,
+        },
+        Default::default(),
+    );
+    let project = |known: bool| {
+        let mut vis = vec![0; *w.provinces().keys().next_back().unwrap() as usize + 1];
+        vis[2] = 2;
+        if known {
+            vis[4] = 1;
+        }
+        w.extract_seat_baseline(
+            SeatSyncTarget::Country("FRA".into()),
+            &vis,
+            SeatFrame {
+                date,
+                humans: &["FRA"],
+                events: &[],
+            },
+        )
+        .0
+    };
+    let mut hidden = project(false);
+    let e = hidden.initial.extensions().unwrap();
+    assert!(e.marriages.is_empty() && !e.public_courts.contains_key("ENG"));
+    let visible = project(true);
+    let e = visible.initial.extensions().unwrap();
+    assert_eq!(e.marriages["ENG"], Some(vec!["FRA".into()]));
+    assert!(e.public_courts.contains_key("ENG"));
+    let mut client = game.state().clone();
+    client
+        .apply_authoritative_baseline(game.state(), &visible)
+        .unwrap();
+    assert!(client.projected_marriage("FRA", "ENG"));
+    client
+        .apply_authoritative_baseline(game.state(), &hidden)
+        .unwrap();
+    assert!(!client.projected_marriage("FRA", "ENG"));
+    hidden.initial.extensions_mut().marriages = e.marriages.clone();
+    assert!(
+        client
+            .apply_authoritative_baseline(game.state(), &hidden)
+            .is_err()
+    );
 }

@@ -428,7 +428,11 @@ pub(super) fn run_day(
             Politics => {
                 world.settle_rivalry(date, humans);
                 world.settle_monthly_politics();
-                world.settle_monthly_monarch_mortality(date, sink.as_deref_mut());
+                world.settle_monthly_monarch_mortality(
+                    humans.unwrap_or_default(),
+                    date,
+                    sink.as_deref_mut(),
+                );
             }
             Government => {
                 world.settle_court_accounts(date);

@@ -239,6 +239,8 @@ func _fit_art() -> void:
 
 
 func _matches_commit(change: Dictionary) -> bool:
+	if _interactions != null:
+		return _interactions.matches_commit(change)
 	return change.get("date_changed", false) or (int(change.get("domains", 0)) & ~AugustusSession.DIRTY_CLOCK) != 0
 
 

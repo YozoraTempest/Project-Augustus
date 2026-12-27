@@ -28,6 +28,7 @@ pub const MAX_FRAME: usize = 64 << 20;
 
 #[derive(Default)]
 struct DictionaryDomains {
+    personalities: BTreeSet<String>,
     operation_ids: BTreeSet<u64>,
     extensions: ExtensionCatalog,
     countries: BTreeSet<String>,
@@ -72,6 +73,7 @@ impl WireDictionary {
         let mut extra = BTreeSet::new();
         let script = w.script_catalog();
         extra.extend(script.leader_traits.entries.keys());
+        extra.extend(script.ruler_personalities.entries.keys());
         extra.extend(script.mercenaries.templates.keys());
         extra.extend(w.building_definitions().keys());
         extra.extend(w.idea_rules().groups.keys());
@@ -170,6 +172,7 @@ impl WireDictionary {
             .map(|(i, s)| (s.clone(), i as u16))
             .collect();
         let parliament = DictionaryDomains {
+            personalities: script.ruler_personalities.entries.keys().cloned().collect(),
             operation_ids: BTreeSet::new(),
             extensions,
             countries: w.country_tags().chain(&reserved).cloned().collect(),

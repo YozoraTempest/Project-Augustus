@@ -267,7 +267,12 @@ fn existing_union_and_death_snapshot() {
     w.form_union("AAA", "CCC", day(1440));
     let mut h = w.country("AAA").unwrap().monarch.clone().unwrap();
     h.name = "Next".into();
-    w.country_mut("AAA").unwrap().heir = Some(h.clone());
+    w.appoint(
+        "AAA",
+        crate::court::Role::Heir,
+        h.clone(),
+        Default::default(),
+    );
     let input = w.succession_actor("AAA", &["CCC"]);
     let before = w.capture_marriages_and_succession();
     let plan = w.succession_plan(&input, day(1500));
@@ -303,4 +308,64 @@ fn expiry_and_claim_invalidation() {
     assert!(w.diplomacy.senior_union_with("AAA", "BBB"));
     assert!(w.diplomacy.succession.pending.is_empty());
     assert!(!w.throne_claim("AAA", "BBB"));
+}
+
+#[test]
+fn m7c_monthly_contest_and_rebinding() {
+    use crate::court::Role;
+    let mut w = realm();
+    for t in ["AAA", "CCC"] {
+        let mut young = w.country(t).unwrap().monarch.clone().unwrap();
+        young.birth_date = Some(day(1490));
+        w.appoint(t, Role::Ruler, young, Default::default());
+    }
+    let old = w.monarch_identity("BBB");
+    w.monthly_court(&["CCC"], day(1510), None);
+    assert_ne!(w.monarch_identity("BBB"), old);
+    assert_eq!(w.monarch_identity("BBB"), w.monarch_identity("AAA"));
+    assert!(w.pending_succession("CCC", "BBB", day(1510)).is_some());
+    act(&mut w, "CCC", "BBB", A::AcceptSuccession);
+    win(&mut w, "CCC", "AAA");
+    assert_eq!(w.monarch_identity("BBB"), w.monarch_identity("CCC"));
+}
+#[test]
+fn m7c_weak_heir_and_regency() {
+    use crate::court::{Appointment, Role};
+    let mut w = realm();
+    for t in ["AAA", "CCC"] {
+        let mut young = w.country(t).unwrap().monarch.clone().unwrap();
+        young.birth_date = Some(day(1490));
+        w.appoint(t, Role::Ruler, young, Default::default());
+    }
+    let mut heir = w.country("BBB").unwrap().monarch.clone().unwrap();
+    heir.birth_date = Some(day(1505));
+    let id = w.appoint(
+        "BBB",
+        Role::Heir,
+        heir,
+        Appointment {
+            claim: Some(20),
+            ..Default::default()
+        },
+    );
+    assert!(
+        w.capture_marriages_and_succession()
+            .weak_heirs
+            .contains("BBB")
+    );
+    assert!(w.set_heir_claim("BBB", 75));
+    assert!(
+        !w.capture_marriages_and_succession()
+            .weak_heirs
+            .contains("BBB")
+    );
+    assert!(w.set_heir_claim("BBB", 20));
+    w.monthly_court(&["BBB"], day(1510), None);
+    assert_eq!(w.person_id("BBB", Role::Ruler), Some(id));
+    assert!(w.has_regency("BBB"));
+    assert!(
+        !w.capture_marriages_and_succession()
+            .weak_heirs
+            .contains("BBB")
+    );
 }

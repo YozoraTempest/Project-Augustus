@@ -372,7 +372,7 @@ func _matches_commit(change: Dictionary) -> bool:
 
 func _on_world_committed(change: Dictionary) -> void:
 	var domains := int(change.get("domains", 0))
-	if change.get("reset", false) or change.get("month_ticked", false) or domains & (DIPLOMACY | MAP_CONTROL | DYNAMIC_COUNTRIES):
+	if change.get("reset", false) or change.get("month_ticked", false) or domains & (AugustusSession.DIRTY_COURT | AugustusSession.DIRTY_SUCCESSION | DIPLOMACY | MAP_CONTROL | DYNAMIC_COUNTRIES):
 		_opinions.invalidate()
 	_refresh(REFRESH_ALL)
 

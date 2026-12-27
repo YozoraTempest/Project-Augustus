@@ -177,13 +177,17 @@ impl AuthorityRoom {
         let t = &self.peers.get(&id)?.stream.as_ref()?.target;
         let diplomacy = matches!(
             req,
-            QueryRequest::TributaryInbox
+            QueryRequest::Succession { .. }
+                | QueryRequest::TributaryInbox
                 | QueryRequest::DiplomacyTarget { .. }
                 | QueryRequest::MacroDiplomacy { .. }
         );
         let mandate = matches!(req, QueryRequest::MandateDeclaration { .. })
             || matches!(req, QueryRequest::PeaceQuote { terms, .. } if terms.take_mandate || terms.rivalry.is_some() || terms.revolution.is_some() || !terms.covert.is_empty());
-        let private = req.is_revolution()
+        let private = matches!(
+            req,
+            QueryRequest::FaithResources | QueryRequest::GovernmentMechanics
+        ) || req.is_revolution()
             || matches!(
                 req,
                 QueryRequest::OwnGreatPower
@@ -192,7 +196,10 @@ impl AuthorityRoom {
             )
             || (req.is_administration() || matches!(req, QueryRequest::Commerce(_)))
             || mandate
-            || matches!(req, QueryRequest::TributaryInbox)
+            || matches!(
+                req,
+                QueryRequest::Succession { .. } | QueryRequest::TributaryInbox
+            )
             || (matches!(t, SeatSyncTarget::Country(_))
                 && matches!(
                     req,
@@ -871,6 +878,16 @@ impl AuthorityRoom {
                     return Err("forbidden".into());
                 };
                 let allowed = match &p.command {
+                    Command::DynasticAction {
+                        actor: a, target, ..
+                    } => {
+                        a == actor
+                            && self
+                                .world
+                                .owned_land_provinces(target)
+                                .any(|id| vis.get(id as usize).is_some_and(|v| *v > 0))
+                    }
+                    Command::ChangeChurchAspect { country, .. } => country == actor,
                     Command::HireMercenary { country, expected } => {
                         country == actor
                             && expected.employer == self.world.country_instance(actor)
@@ -964,7 +981,13 @@ impl AuthorityRoom {
                             || matches!(req, QueryRequest::Commerce(_)))
                         || matches!(
                             req,
-                            QueryRequest::TradeOverview | QueryRequest::LedgerPage { .. }
+                            QueryRequest::Succession { .. }
+                                | QueryRequest::FaithResources
+                                | QueryRequest::GovernmentMechanics
+                                | QueryRequest::DiplomacyTarget { .. }
+                                | QueryRequest::MacroDiplomacy { .. }
+                                | QueryRequest::TradeOverview
+                                | QueryRequest::LedgerPage { .. }
                         )) {
                     serde_json::to_vec(&self.query(id, req).ok_or("missing_view")?)?
                 } else if let Some(f) = self.options.on_query.as_mut() {

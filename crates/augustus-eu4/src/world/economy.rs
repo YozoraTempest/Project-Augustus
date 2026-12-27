@@ -61,6 +61,10 @@ pub(super) fn load_country_modifiers(
 
 pub(super) fn load(content: &ContentRoot, defines: &crate::Defines) -> Result<EconomyRules, Error> {
     let mut rules = EconomyRules {
+        war_taxes_monthly_mil: defines.u32("NCountry", "PS_RAISE_WAR_TAXES")?.unwrap_or(2),
+        war_taxes_min_mil: defines
+            .u32("NCountry", "PS_WAR_TAXES_LIMIT_MIN")?
+            .unwrap_or(0),
         inflation_per_loan: defines
             .money("NEconomy", "INFLATION_FROM_LOAN")?
             .unwrap_or_default(),

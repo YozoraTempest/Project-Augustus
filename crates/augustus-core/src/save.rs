@@ -19,7 +19,7 @@ use crate::{
 };
 
 /// Save schema version used by every core save envelope.
-pub const SAVE_SCHEMA_VERSION: u32 = 23;
+pub const SAVE_SCHEMA_VERSION: u32 = 24;
 pub const GREAT_POWERS_SCHEMA_VERSION: u32 = 21;
 pub const REVOLUTION_SCHEMA_VERSION: u32 = 21;
 pub const REVOLUTIONARY_GUARD_SCHEMA_VERSION: u32 = 21;
@@ -115,6 +115,9 @@ pub(crate) struct ParliamentRestore {
 }
 
 pub(crate) struct WorldRestore {
+    pub court: crate::CourtSyncSnapshot,
+    pub church: crate::ChurchState,
+    pub legacy_court: bool,
     pub identity: crate::identity::IdentityHistory,
     pub trade_centers: crate::TradeCentersAndPorts,
     pub rivalry: crate::rivalry::History,
@@ -145,6 +148,10 @@ pub(crate) struct WorldRestore {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SavedGame {
+    court: crate::CourtSyncSnapshot,
+    church: crate::ChurchState,
+    #[serde(skip)]
+    legacy_court: bool,
     identity: crate::identity::IdentityHistory,
     trade_centers: crate::TradeCentersAndPorts,
     rivalry: crate::rivalry::History,
@@ -305,6 +312,9 @@ impl SavedGame {
         let clock = simulation.clock();
         let (countries, provinces) = world.capture_entities();
         Self {
+            court: world.capture_court(),
+            church: world.capture_church_power_and_reformation(),
+            legacy_court: false,
             rules_selection: world.rules_selection().clone(),
             administration: Some(world.capture_administration()),
             trade_companies: world.capture_trade_companies(),
@@ -430,6 +440,9 @@ impl SavedGame {
             self.provinces,
             self.clock.date,
             WorldRestore {
+                court: self.court,
+                church: self.church,
+                legacy_court: self.legacy_court,
                 administration: self.administration,
                 companies: self.trade_companies,
                 company_investments: self.company_investments,
@@ -534,7 +547,8 @@ impl SavedGame {
 impl SaveCodec {
     pub fn encode_json(envelope: &SaveEnvelope) -> Result<Vec<u8>, SaveCodecError> {
         ensure_schema_version(envelope.schema_version)?;
-        if envelope.game.legacy_trade
+        if envelope.game.legacy_court
+            || envelope.game.legacy_trade
             || envelope.game.administration.is_none()
             || envelope.game.traditions.is_none()
             || envelope.game.rules_selection != envelope.rules_selection
@@ -581,6 +595,16 @@ impl SaveCodec {
         if (MIN_SUPPORTED_SAVE_SCHEMA_VERSION..SAVE_SCHEMA_VERSION).contains(&header.schema_version)
         {
             let value: Value = serde_json::from_slice(bytes).map_err(SaveCodecError::Decode)?;
+            if header.schema_version < 24
+                && value["game"]["countries"].as_array().is_some_and(|rows| {
+                    rows.iter()
+                        .any(|c| c["faith_resources"]["balance"]["kind"] == "church_power")
+                })
+            {
+                return Err(SaveCodecError::Decode(serde::de::Error::custom(
+                    "legacy church power balance",
+                )));
+            }
             if header.schema_version < LAND_CONDITIONS_SCHEMA_VERSION
                 && (value["game"].get("land_conditions").is_some()
                     || value["game"].get("corruption").is_some()
@@ -704,6 +728,12 @@ impl SaveCodec {
                             value["game"]["naval"]["pending_ship_losses"] = json!({});
                             value
                         }
+                        23 => {
+                            value["schema_version"] = json!(24);
+                            value["game"]["court"] = json!(crate::CourtSyncSnapshot::default());
+                            value["game"]["church"] = json!(crate::ChurchState::default());
+                            value
+                        }
                         _ => unreachable!(),
                     };
                 }
@@ -716,6 +746,7 @@ impl SaveCodec {
             )));
         }
         envelope.game.rules_selection = envelope.rules_selection.clone();
+        envelope.game.legacy_court = source_version < 24;
         envelope.game.legacy_trade = source_version < TRADING_POLICIES_SCHEMA_VERSION;
         envelope.game.legacy_land = source_version < LAND_CONDITIONS_SCHEMA_VERSION;
         if envelope.game.legacy_land

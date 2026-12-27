@@ -10,11 +10,6 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MonarchIdentityKey {
     Person(u64),
-    Historical {
-        name: String,
-        birth: Option<GameDate>,
-        dynasty: Option<String>,
-    },
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Marriage {
@@ -151,12 +146,8 @@ impl World {
     }
 
     pub fn monarch_identity(&self, t: &str) -> Option<MonarchIdentityKey> {
-        let m = self.country(t)?.monarch.as_ref()?;
-        Some(MonarchIdentityKey::Historical {
-            name: m.name.clone(),
-            birth: m.birth_date,
-            dynasty: m.dynasty.clone(),
-        })
+        self.person_id(t, crate::court::Role::Ruler)
+            .map(|id| MonarchIdentityKey::Person(id.0))
     }
     pub(super) fn initialize_marriages(&mut self) {
         for (a, b) in self
@@ -253,7 +244,7 @@ impl World {
             state.claims.remove(&(b.into(), a.into()));
             for t in [a, b] {
                 self.change_log
-                    .country(D::DIPLOMACY | D::MODIFIERS | D::HRE, t);
+                    .country(D::SUCCESSION | D::DIPLOMACY | D::MODIFIERS | D::HRE, t);
             }
         }
     }
@@ -353,6 +344,6 @@ impl World {
             }
             _ => unreachable!(),
         }
-        Ok(D::DIPLOMACY | D::HRE | D::MODIFIERS)
+        Ok(D::SUCCESSION | D::DIPLOMACY | D::HRE | D::MODIFIERS)
     }
 }

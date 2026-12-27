@@ -906,17 +906,20 @@ pub(super) const COUNTRY_DIPLOMATIC_ACTIONS: [(&str, &str, DiplomaticAction); 17
 pub(super) fn succession_text(
     opening: &OpeningWorld,
     tag: &str,
-    plan: &augustus_core::SuccessionPlan,
+    plan: &augustus_core::query::SuccessionView,
 ) -> String {
     use augustus_core::SuccessionOutcome::*;
     let w = opening.state();
     let text = |key, fields: &[(&str, &str)]| {
         crate::tooltip::eu4_text(opening, key, fields).unwrap_or_default()
     };
-    match &plan.outcome {
+    let Some(outcome) = &plan.outcome else {
+        return String::new();
+    };
+    match outcome {
         Election => String::new(),
         Heir | Regency => text(
-            if plan.outcome == Heir {
+            if *outcome == Heir {
                 "MDEATH_HEIR_SUCCEEDS"
             } else {
                 "MDEATH_REGENCY_RULE"
@@ -966,7 +969,7 @@ pub(super) fn succession_text(
             .subject(tag)
             .map(|s| {
                 text(
-                    if plan.outcome == Continue {
+                    if *outcome == Continue {
                         "MDEATH_PU_CONTINUES"
                     } else {
                         "MDEATH_PU_BREAKS"

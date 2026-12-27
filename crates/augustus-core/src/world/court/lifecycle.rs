@@ -20,7 +20,7 @@ pub trait SuccessionHooks {
     fn before_death(&mut self, _world: &World, _tag: &str, _old: PersonId, _date: GameDate) {}
     fn select_successor(
         &mut self,
-        _world: &World,
+        _world: &mut World,
         _tag: &str,
         _old: PersonId,
         _date: GameDate,
@@ -99,9 +99,16 @@ impl World {
         mut sink: Option<&mut EventSink>,
         hooks: &mut impl SuccessionHooks,
     ) -> Option<MonarchDeathOutcome> {
+        if self
+            .diplomacy
+            .subject(tag)
+            .is_some_and(|s| s.kind == SubjectKind::PersonalUnion)
+        {
+            return None;
+        }
         let deceased = self.person_id(tag, Role::Ruler)?;
         let old = self.person(deceased)?.clone();
-        let countries = self.holders(deceased);
+        let mut countries = self.holders(deceased);
         hooks.before_death(self, tag, deceased, date);
         self.court.transition = Some(tag.into());
         self.court_hook(OnAction::MonarchDeath, tag, date);
@@ -109,6 +116,10 @@ impl World {
         let selected = hooks
             .select_successor(self, tag, deceased, date)
             .filter(|id| *id != deceased && self.person(*id).is_some_and(|p| p.died.is_none()));
+        countries.retain(|t| {
+            self.person_id(t, Role::Ruler)
+                .is_some_and(|i| i == deceased || Some(i) == selected || t == tag)
+        });
         let successor = self
             .person_id(tag, Role::Ruler)
             .filter(|id| *id != deceased)
@@ -122,9 +133,16 @@ impl World {
             self.bind_person(tag, Role::Heir, None);
         }
         self.retire(deceased, date);
+        let existing = !countries.iter().any(|t| t == tag)
+            || self
+                .diplomacy
+                .subject(tag)
+                .is_some_and(|s| s.kind == SubjectKind::PersonalUnion);
         let next = self.court.people.get_mut(&successor).unwrap();
-        next.office.since = Some(date);
-        next.office.regent = next.profile.age_at(date).is_some_and(|a| a < 15);
+        if !existing {
+            next.office.since = Some(date);
+            next.office.regent = next.profile.age_at(date).is_some_and(|a| a < 15);
+        }
         let new_name = next.profile.name.clone();
         for t in &countries {
             self.court
@@ -135,7 +153,9 @@ impl World {
                 .extend(old.office.traits.keys().cloned());
             self.bind_person(t, Role::Ruler, Some(successor));
         }
-        self.award_personalities(tag, Role::Ruler, date);
+        if !existing {
+            self.award_personalities(tag, Role::Ruler, date);
+        }
         for t in &countries {
             emit(sink.as_deref_mut(), date, || EventKind::MonarchDied {
                 country: t.clone(),
@@ -188,7 +208,11 @@ impl World {
             for (&role, &id) in &house.roles {
                 let p = &self.court.people[&id];
                 if (p.profile.birth_date.is_some_and(today) && p.profile.age_at(date) == Some(15))
-                    || (role == Role::Ruler && p.office.since.is_some_and(today))
+                    || (role == Role::Ruler
+                        && p.office
+                            .since
+                            .or(self.court.legacy_since)
+                            .is_some_and(today))
                 {
                     if role == Role::Ruler
                         && self
@@ -209,7 +233,12 @@ impl World {
         }
     }
 
-    pub(crate) fn monthly_court(&mut self, date: GameDate, mut sink: Option<&mut EventSink>) {
+    pub(crate) fn monthly_court(
+        &mut self,
+        humans: &[&str],
+        date: GameDate,
+        mut sink: Option<&mut EventSink>,
+    ) {
         self.unite_courts();
         let tags: Vec<_> = self.landed_country_tags().cloned().collect();
         let mut seen = Set::new();
@@ -257,7 +286,12 @@ impl World {
                 continue;
             }
             if role == Role::Ruler {
-                self.resolve_monarch_death(tag, date, sink.as_deref_mut());
+                self.resolve_monarch_death_with(
+                    tag,
+                    date,
+                    sink.as_deref_mut(),
+                    &mut DynasticSuccession::new(humans),
+                );
             } else {
                 self.court_hook(
                     if role == Role::Heir {

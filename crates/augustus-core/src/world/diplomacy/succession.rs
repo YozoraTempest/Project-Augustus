@@ -116,8 +116,10 @@ pub struct SuccessionActorInput {
     pub country: String,
     pub monarch: Option<MonarchIdentityKey>,
     pub protected: BTreeSet<String>,
+    pub dynasty: Option<String>,
+    marriages: BTreeMap<Pair, Marriage>,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SuccessionOutcome {
     Election,
     Heir,
@@ -139,7 +141,6 @@ pub struct SuccessionPlan {
 impl World {
     /// Refresh the public ruler after C1 installs a generated ruler.
     pub fn share_union_monarch(&mut self, senior: &str) {
-        let monarch = self.country(senior).and_then(|c| c.monarch.clone());
         let juniors = self
             .diplomacy
             .subjects
@@ -148,10 +149,9 @@ impl World {
             .cloned()
             .collect::<Vec<_>>();
         for tag in juniors {
-            if let Some(c) = self.country_mut(&tag) {
-                c.monarch = monarch.clone();
-            }
-            self.change_log.country(D::DIPLOMACY | D::MODIFIERS, &tag);
+            self.bind_shared_monarch(senior, &tag);
+            self.change_log
+                .country(D::SUCCESSION | D::DIPLOMACY | D::MODIFIERS, &tag);
         }
     }
     /// C1 calls this on heir creation, replacement and claim-strength changes.
@@ -167,24 +167,40 @@ impl World {
                     .retain(|(_, b), _| b != tag);
             }
         }
-        self.change_log.country(D::DIPLOMACY, tag);
+        self.change_log.country(D::SUCCESSION | D::DIPLOMACY, tag);
     }
     pub fn capture_marriages_and_succession(&self) -> SuccessionSyncSnapshot {
         self.diplomacy.succession.clone()
     }
     pub fn restore_marriages_and_succession(&mut self, s: SuccessionSyncSnapshot) -> Result<(), E> {
-        if s.marriages.iter().any(|((a, b), m)| {
-            a >= b
-                || self.country(a).is_none()
-                || self.country(b).is_none()
-                || (&m.proposer != a && &m.proposer != b)
-        }) || s.wars.iter().any(|(id, x)| {
-            !self.war(*id).is_some_and(|w| {
-                w.attacker() == x.claimant
-                    && w.defender() == x.defender
-                    && w.casus_belli() == crate::CasusBelli::Succession
+        let known = |t: &str| self.country(t).is_some();
+        let valid = |id: &MonarchIdentityKey| match id {
+            MonarchIdentityKey::Person(i) => self.person(crate::PersonId(*i)).is_some(),
+        };
+        if s.claims
+            .iter()
+            .any(|((a, b), claim)| a == b || !known(a) || !known(b) || !valid(&claim.monarch))
+            || s.weak_heirs
+                .iter()
+                .any(|t| self.person_id(t, crate::court::Role::Heir).is_none())
+            || s.pending.iter().any(|(tag, x)| {
+                tag != &x.junior || !known(tag) || !known(&x.claimant) || !known(&x.defender)
             })
-        }) {
+            || s.marriages.iter().any(|((a, b), m)| {
+                m.monarchs.iter().flatten().any(|id| !valid(id))
+                    || a >= b
+                    || self.country(a).is_none()
+                    || self.country(b).is_none()
+                    || (&m.proposer != a && &m.proposer != b)
+            })
+            || s.wars.iter().any(|(id, x)| {
+                !self.war(*id).is_some_and(|w| {
+                    w.attacker() == x.claimant
+                        && w.defender() == x.defender
+                        && w.casus_belli() == crate::CasusBelli::Succession
+                })
+            })
+        {
             return Err(E::InvalidDynasticAction);
         }
         self.diplomacy.succession = s;
@@ -194,6 +210,21 @@ impl World {
         SuccessionActorInput {
             country: t.into(),
             monarch: self.monarch_identity(t),
+            dynasty: self
+                .country(t)
+                .and_then(|c| c.monarch.as_ref()?.dynasty.clone()),
+            marriages: self
+                .diplomacy
+                .succession
+                .marriages
+                .iter()
+                .filter(|((a, b), _)| {
+                    [a, b]
+                        .iter()
+                        .any(|x| *x == t || self.diplomacy.senior_union_with(t, x))
+                })
+                .map(|(k, m)| (k.clone(), m.clone()))
+                .collect(),
             protected: humans.iter().map(|t| t.to_string()).collect(),
         }
     }
@@ -236,7 +267,7 @@ impl World {
             self.release_annexing_diplomat(&t, b, date);
             self.diplomacy.subjects.remove(b);
             self.sync_shared_sight(&t, b);
-            self.change_log.country(D::DIPLOMACY, &t);
+            self.change_log.country(D::SUCCESSION | D::DIPLOMACY, &t);
         }
         let children: Vec<_> = self
             .diplomacy
@@ -249,17 +280,14 @@ impl World {
             self.diplomacy.subjects.get_mut(&child).unwrap().overlord = a.into();
             self.sync_shared_sight(b, &child);
             self.sync_shared_sight(a, &child);
-            self.change_log.country(D::DIPLOMACY, &child);
+            self.change_log
+                .country(D::SUCCESSION | D::DIPLOMACY, &child);
         }
         self.diplomacy.alliances.retain(|(x, y)| x != b && y != b);
         self.diplomacy
             .add_subject_since(a, b, SubjectKind::PersonalUnion, Some(date));
-        let m = self.country(a).and_then(|c| c.monarch.clone());
-        if self.diplomacy_rules.succession.share_ruler
-            && let Some(c) = self.country_mut(b)
-        {
-            c.monarch = m;
-            c.heir = None;
+        if self.diplomacy_rules.succession.share_ruler {
+            self.bind_person(b, crate::court::Role::Heir, None);
         }
         self.diplomacy
             .succession
@@ -274,7 +302,8 @@ impl World {
             self.share_union_monarch(a);
         }
         for t in [a, b] {
-            self.change_log.country(D::DIPLOMACY | D::MODIFIERS, t);
+            self.change_log
+                .country(D::SUCCESSION | D::DIPLOMACY | D::MODIFIERS, t);
         }
     }
     pub(crate) fn union_treaty_target(&self, id: u32, a: &str, b: &str) -> Option<String> {
@@ -332,6 +361,7 @@ impl World {
                 country: s.overlord.clone(),
                 monarch: self.monarch_identity(&s.overlord),
                 protected: input.protected.clone(),
+                ..self.succession_actor(&s.overlord, &[])
             };
             let shared = self.succession_plan(&senior, date);
             p.outcome = shared.juniors.get(t).cloned().unwrap_or(Continue);
@@ -466,11 +496,11 @@ impl World {
             .map(|(b, w)| (b.clone(), w.claimant.clone()))
             .collect();
         for (a, b) in invalid {
-            self.change_log.country(D::DIPLOMACY, &a);
+            self.change_log.country(D::SUCCESSION | D::DIPLOMACY, &a);
             self.diplomacy.succession.claims.remove(&(a, b));
         }
         for (b, a) in expired {
-            self.change_log.country(D::DIPLOMACY, &a);
+            self.change_log.country(D::SUCCESSION | D::DIPLOMACY, &a);
             self.diplomacy.succession.pending.remove(&b);
         }
         self.diplomacy
@@ -505,7 +535,15 @@ pub fn resolve_monarch_death_succession(
         .filter(|((a, b), _)| b == t && w.throne_claim(a, b))
         .map(|((a, _), c)| (a.clone(), c.clone()))
         .collect();
-    for (a, b) in w.diplomacy.succession.marriages.keys() {
+    for ((a, b), marriage) in &input.marriages {
+        if w.diplomacy
+            .succession
+            .marriages
+            .get(&(a.clone(), b.clone()))
+            != Some(marriage)
+        {
+            continue;
+        }
         if a == t || b == t || p.juniors.contains_key(a) || p.juniors.contains_key(b) {
             next.end_marriage(a, b, MarriageEnd::Death, date);
         }
@@ -532,7 +570,7 @@ pub fn resolve_monarch_death_succession(
             }
             _ => {}
         }
-        next.change_log.country(D::DIPLOMACY, b);
+        next.change_log.country(D::SUCCESSION | D::DIPLOMACY, b);
     }
     match &p.outcome {
         Union(a) => {
@@ -550,7 +588,7 @@ pub fn resolve_monarch_death_succession(
                     generations: [b, a, t].map(|tag| w.country_instance(tag).generation),
                 };
                 next.diplomacy.succession.pending.insert(t.clone(), pending);
-                next.change_log.country(D::DIPLOMACY, b);
+                next.change_log.country(D::SUCCESSION | D::DIPLOMACY, b);
             }
         }
         Inherited(a) => next.absorb_country_provinces(a, t, AbsorptionCause::Inheritance, date)?,
@@ -559,12 +597,17 @@ pub fn resolve_monarch_death_succession(
     // C1 owns generation, election and the regency role. Existing heirs retain their
     // identity and abilities. Newly generated rulers are supplied by the caller.
     if matches!(p.outcome, Heir | Regency) {
-        let c = next.country_mut(t).unwrap();
-        c.monarch = c.heir.take();
+        use crate::court::Role;
+        let heir = next
+            .person_id(t, Role::Heir)
+            .ok_or(E::InvalidDynasticAction)?;
+        next.bind_person(t, Role::Heir, None);
+        next.bind_person(t, Role::Ruler, Some(heir));
         next.share_union_monarch(t);
     }
     next.diplomacy.succession.weak_heirs.remove(t);
-    next.change_log.country(D::DIPLOMACY | D::MODIFIERS, t);
+    next.change_log
+        .country(D::SUCCESSION | D::DIPLOMACY | D::MODIFIERS, t);
     *w = next;
     Ok(p)
 }

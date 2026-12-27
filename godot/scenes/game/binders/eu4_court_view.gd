@@ -227,7 +227,7 @@ func setup(directory: String, diplomacy_page: Control = null, war_sheet: Control
 
 
 func _matches_commit(change: Dictionary) -> bool:
-	return change.get("date_changed", false) or (int(change.get("domains", 0)) & ~AugustusSession.DIRTY_CLOCK) != 0
+	return change.get("date_changed", false) or (int(change.get("domains", 0)) & (AugustusSession.DIRTY_COURT | AugustusSession.DIRTY_SUCCESSION | AugustusSession.DIRTY_MODIFIERS | AugustusSession.DIRTY_TREASURY | AugustusSession.DIRTY_MONARCH_PWR | AugustusSession.DIRTY_FAITH | AugustusSession.DIRTY_GOVERNMENT_MECHANICS | AugustusSession.DIRTY_DIPLOMACY)) != 0
 
 
 func _notification(what: int) -> void:

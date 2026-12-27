@@ -4176,9 +4176,11 @@ impl World {
                 country,
                 action,
                 revision,
-            } => r
-                .world
-                .change_church_aspect(&country, action, revision, date)?,
+            } => {
+                r.world
+                    .change_church_aspect(&country, action, revision, date)?;
+                r.emit(EventKind::ChurchChanged { country });
+            }
             Command::SetFervorFocus {
                 country,
                 focus_id,

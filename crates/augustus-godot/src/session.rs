@@ -263,6 +263,10 @@ impl AugustusSession {
     #[constant]
     const DIRTY_BLOCKADES: i64 = DirtyDomains::BLOCKADES.as_i64();
     #[constant]
+    const DIRTY_COURT: i64 = DirtyDomains::COURT.as_i64();
+    #[constant]
+    const DIRTY_SUCCESSION: i64 = DirtyDomains::SUCCESSION.as_i64();
+    #[constant]
     const DIRTY_ALL: i64 = DirtyDomains::ALL.as_i64();
 
     #[func]
@@ -2650,7 +2654,9 @@ impl AugustusSession {
                 known(other) && state.is_rival(&tag, other),
                 relations.tributary_overlord(other) == Some(tag.as_str()) && known(other),
                 relations.tributary_overlord(&tag) == Some(other.as_str()) && known(other),
-                relations.married(&tag, other),
+                known(&tag)
+                    && known(other)
+                    && (relations.married(&tag, other) || state.projected_marriage(&tag, other)),
             ];
             for (list, present) in lists.iter_mut().zip(ties) {
                 if present {
@@ -2988,13 +2994,24 @@ impl AugustusSession {
                         "annex",
                         &read_models::subject_annexation(opening, player, &other, date),
                     );
-                    relation.set("married", world.diplomacy().married(player, &other));
-                    let plan =
-                        world.succession_plan(&world.succession_actor(&other, &[player]), date);
                     relation.set(
-                        "succession",
-                        read_models::succession_text(opening, &other, &plan).as_str(),
+                        "married",
+                        world.diplomacy().married(player, &other)
+                            || world.projected_marriage(player, &other),
                     );
+                    if let Some(QueryResponse::Succession(plan)) = query_cache::read(
+                        self,
+                        QueryRequest::Succession {
+                            target: other.clone(),
+                        },
+                    )
+                    .as_deref()
+                    {
+                        relation.set(
+                            "succession",
+                            read_models::succession_text(opening, &other, plan).as_str(),
+                        );
+                    }
                     relation.set(
                         "pu_eligible",
                         world.union_eligible(player) && world.union_eligible(&other),
@@ -3042,7 +3059,9 @@ impl AugustusSession {
                     for group in expanded.as_slice().iter().collect::<BTreeSet<_>>() {
                         let actions: Vec<&str> = match group.to_string().as_str() {
                             "dynasty" => vec![
-                                if diplomacy.married(player, &other) {
+                                if diplomacy.married(player, &other)
+                                    || world.projected_marriage(player, &other)
+                                {
                                     "break_marriage"
                                 } else {
                                     "royal_marriage"
@@ -3156,9 +3175,23 @@ impl AugustusSession {
         let (Some(opening), Some(player)) = (&self.world, self.player_country.as_deref()) else {
             return VarDictionary::new();
         };
-        let w = opening.state();
-        let date = self.world_date(opening);
-        let Some(p) = w.succession_challenge(player, date) else {
+        if self
+            .room
+            .as_ref()
+            .is_some_and(|r| r.observer || r.controlled_country.as_deref() != Some(player))
+        {
+            return VarDictionary::new();
+        }
+        let reply = query_cache::read(
+            self,
+            QueryRequest::Succession {
+                target: player.into(),
+            },
+        );
+        let Some(QueryResponse::Succession(plan)) = reply.as_deref() else {
+            return VarDictionary::new();
+        };
+        let Some(p) = plan.challenge.as_ref() else {
             return VarDictionary::new();
         };
         let title = crate::tooltip::eu4_text(
@@ -3170,14 +3203,7 @@ impl AugustusSession {
             ],
         )
         .unwrap_or_default();
-        let allowed = w
-            .quote_diplomatic_action(
-                player,
-                &p.junior,
-                augustus_core::DiplomaticAction::AcceptSuccession,
-                date,
-            )
-            .allowed;
+        let allowed = p.allowed;
         vdict! {"junior"=>p.junior.as_str(),"name"=>opening.display_name(&p.junior).as_str(),"title"=>title.as_str(),"until"=>p.expires.to_string().as_str(),"allowed"=>allowed}
     }
     #[func]

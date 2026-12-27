@@ -99,7 +99,7 @@ fn union_rolls_once() {
         assert_eq!(w.person_id(tag, Role::Ruler), Some(id));
     }
     let before = w.monarch_rng_count();
-    w.monthly_court(day(1444), None);
+    w.monthly_court(&[], day(1444), None);
     assert_eq!(w.monarch_rng_count() - before, 1);
 }
 #[test]
@@ -206,7 +206,7 @@ fn death_hook_reselects_and_regency_ends() {
     assert_ne!(old, next);
     assert_eq!(w.person(next).unwrap().office.claim, Some(30));
     assert!(w.has_regency("NOR"));
-    w.monthly_court(day(1445), None);
+    w.monthly_court(&[], day(1445), None);
     assert!(!w.has_regency("NOR"));
 }
 
@@ -305,7 +305,7 @@ fn natural_heir_reads_ruler_bonus_and_can_die_before_accession() {
         .insert("heir".into());
     let date = day(1444);
     assert!(w.change_personality("DAN", Role::Ruler, "just_personality", true, date));
-    w.monthly_court(date, None);
+    w.monthly_court(&[], date, None);
     let baby = w.officeholder("DAN", Role::Heir).unwrap();
     assert_eq!(baby.profile().birth_date, Some(date));
     assert!(baby.office.traits.is_empty());
@@ -314,7 +314,7 @@ fn natural_heir_reads_ruler_bonus_and_can_die_before_accession() {
     for role in [Role::Heir, Role::Consort] {
         w.appoint("DAN", role, profile(1340, 3), Appointment::default());
     }
-    w.monthly_court(day(1445), None);
+    w.monthly_court(&[], day(1445), None);
     assert!(w.person_id("DAN", Role::Heir).is_none());
     assert!(w.person_id("DAN", Role::Consort).is_none());
     for key in ["born", "died", "widowed"] {
@@ -325,5 +325,73 @@ fn natural_heir_reads_ruler_bonus_and_can_die_before_accession() {
                 .flags
                 .contains(key)
         );
+    }
+}
+
+#[test]
+fn m7c_shared_mortality_and_regency() {
+    let mut w = world();
+    w.diplomacy_rules.succession.breakable = false;
+    let old = w.appoint("DAN", Role::Ruler, profile(1300, 3), Default::default());
+    w.unite_courts();
+    let mut sink = crate::EventSink::default();
+    let before = w.monarch_rng_count();
+    w.monthly_court(&["DAN"], day(1444), Some(&mut sink));
+    assert_eq!(w.monarch_rng_count() - before, 4);
+    assert_eq!(w.person(old).unwrap().died, Some(day(1444)));
+    let next = w.person_id("DAN", Role::Ruler).unwrap();
+    assert_ne!(old, next);
+    for t in ["SWE", "NOR"] {
+        assert_eq!(w.person_id(t, Role::Ruler), Some(next));
+        assert!(w.resolve_monarch_death(t, day(1444), None).is_none());
+    }
+    assert_eq!(
+        sink.drain()
+            .filter(|e| matches!(e.kind, crate::EventKind::MonarchDied { .. }))
+            .count(),
+        3
+    );
+}
+#[test]
+fn m7c_v23_migration_and_future_fields() {
+    use crate::{SaveCodec, SaveEnvelope, SavedGame, Simulation};
+    use serde_json::{Value, json};
+    let w = world();
+    let date = day(1444);
+    let mut legacy = json!(SaveEnvelope {
+        schema_version: 23,
+        module_id: "eu4".into(),
+        content_root: "mini".into(),
+        opening_date: date,
+        rules_selection: Default::default(),
+        debug_tainted: false,
+        game: SavedGame::capture(&w, &Simulation::new(date), "DAN")
+    });
+    for key in ["court", "church"] {
+        legacy["game"].as_object_mut().unwrap().remove(key);
+    }
+    for key in ["diplomacy", "diplomacy_rules"] {
+        legacy["game"][key]
+            .as_object_mut()
+            .unwrap()
+            .remove("succession");
+    }
+    let decode = |v: &Value| SaveCodec::decode_json(&serde_json::to_vec(v).unwrap());
+    let restored = decode(&legacy).unwrap().game.restore(&w).unwrap().world;
+    let id = restored.person_id("DAN", Role::Ruler).unwrap();
+    assert_eq!(restored.person_id("SWE", Role::Ruler), Some(id));
+    assert_eq!(restored.person_id("NOR", Role::Ruler), Some(id));
+    assert_eq!(restored.person(id).unwrap().office.since, None);
+    assert_eq!(restored.person(id).unwrap().profile(), &profile(1420, 1));
+    for (parent, key) in [
+        ("/game", "court"),
+        ("/game", "church"),
+        ("/game/diplomacy", "succession"),
+        ("/game/countries/0", "person_id"),
+        ("/game/papacy", "center_progress"),
+    ] {
+        let mut bad = legacy.clone();
+        bad.pointer_mut(parent).unwrap()[key] = json!({});
+        assert!(decode(&bad).is_err(), "{key}");
     }
 }

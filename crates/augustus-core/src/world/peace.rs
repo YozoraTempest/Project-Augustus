@@ -1256,6 +1256,24 @@ impl World {
         }
     }
 
+    pub fn war_taxes_monthly_cost(&self, tag: &str) -> Option<i64> {
+        self.country(tag)?;
+        let rules = self.economy_rules();
+        let amount = i64::from(rules.war_taxes_monthly_mil)
+            * self.country_factor(tag, crate::ModifierKey::WarTaxesCostModifier)
+            / 1000;
+        Some(amount.max(i64::from(rules.war_taxes_min_mil)))
+    }
+
+    pub(super) fn religious_warscore_factor(&self, offerer: &str, target: &str) -> i64 {
+        let religion = |tag: &str| self.country(tag).and_then(|c| c.religion.as_deref());
+        if matches!((religion(offerer),religion(target)),(Some(a),Some(b)) if a!=b) {
+            self.country_factor(offerer, crate::ModifierKey::WarscoreCostVsOtherReligion)
+        } else {
+            1000
+        }
+    }
+
     fn demand_costs(
         &self,
         war: &War,
@@ -1266,6 +1284,7 @@ impl World {
         let mut seen = BTreeSet::new();
         let mut demands = Vec::with_capacity(provinces.len());
         let capital = self.country(target).and_then(|country| country.capital);
+        let religious_factor = self.religious_warscore_factor(offerer, target);
         for &id in provinces {
             let province = self
                 .province(id)
@@ -1300,6 +1319,7 @@ impl World {
                 cost_milli = cost_milli * i64::from(factor) / 1000;
             }
             cost_milli = cost_milli * self.admin_cost_factor(offerer) / 1000;
+            cost_milli = cost_milli * religious_factor / 1000;
             demands.push(ProvinceCost {
                 province: id,
                 development,

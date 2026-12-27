@@ -1996,7 +1996,18 @@ impl World {
                 if !action.is_dynastic() {
                     return Err(DiplomacyError::InvalidDynasticAction.into());
                 }
-                self.apply_diplomatic_action_with_seats(actor, target, action, date, sink, humans)?;
+                let mut sink = sink;
+                self.apply_diplomatic_action_with_seats(
+                    actor.clone(),
+                    target.clone(),
+                    action,
+                    date,
+                    sink.as_deref_mut(),
+                    humans,
+                )?;
+                if !action.succession_response() {
+                    emit(sink, date, || EventKind::DynastyChanged { actor, target });
+                }
                 Ok(CommandOutcome::Applied)
             }
             Command::OfferAlliance { actor, target } => {

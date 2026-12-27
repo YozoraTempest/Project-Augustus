@@ -88,6 +88,9 @@ pub(super) fn invalidation_domain(req: &QueryRequest) -> DirtyDomains {
                 | DirtyDomains::CLOCK
         }
         QueryRequest::Celestial => DirtyDomains::CELESTIAL,
+        QueryRequest::Succession { .. } => {
+            DirtyDomains::COURT | DirtyDomains::SUCCESSION | DirtyDomains::DIPLOMACY
+        }
         QueryRequest::TributaryInbox => DirtyDomains::DIPLOMACY,
         QueryRequest::Parliament | QueryRequest::ParliamentSeatQuote { .. } => {
             DirtyDomains::PARLIAMENT
@@ -124,7 +127,8 @@ pub(super) fn invalidation_domain(req: &QueryRequest) -> DirtyDomains {
                 | DirtyDomains::SCRIPT
         }
         QueryRequest::FaithResources => {
-            DirtyDomains::PAPACY
+            DirtyDomains::COURT
+                | DirtyDomains::PAPACY
                 | DirtyDomains::FAITH
                 | DirtyDomains::MODIFIERS
                 | DirtyDomains::SCRIPT
@@ -223,7 +227,7 @@ pub(super) fn invalidation_domain(req: &QueryRequest) -> DirtyDomains {
                 | DirtyDomains::MILITARY
                 | DirtyDomains::DIPLOMACY
         }
-        _ => DirtyDomains::DIPLOMACY,
+        _ => DirtyDomains::DIPLOMACY | DirtyDomains::SUCCESSION | DirtyDomains::COURT,
     }
 }
 
@@ -318,6 +322,7 @@ impl QueryCache {
                             req,
                             QueryRequest::Celestial
                                 | QueryRequest::Advisors
+                                | QueryRequest::Succession { .. }
                                 | QueryRequest::TributaryInbox
                                 | QueryRequest::DiplomacyTarget { .. }
                                 | QueryRequest::MacroDiplomacy { .. }

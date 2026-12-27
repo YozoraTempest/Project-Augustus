@@ -260,6 +260,10 @@ pub(crate) fn build_faith_resources(
             return base;
         }
     };
+    if kind == FaithResourceKind::ChurchPower && observer {
+        base.revision = 0;
+        return base;
+    }
     if kind == FaithResourceKind::ChurchPower {
         use crate::AspectChange::*;
         let account = world.church_account(tag).cloned().unwrap_or_default();

@@ -145,10 +145,15 @@ impl World {
         if p.profile.age_at(date).is_none_or(|age| age < 15) || p.office.regent {
             return;
         }
-        let years = p.office.since.filter(|s| *s <= date).map_or(0, |s| {
-            (date.year() - s.year()) as u16
-                - u16::from((date.month(), date.day()) < (s.month(), s.day()))
-        });
+        let years = p
+            .office
+            .since
+            .or(self.court.legacy_since)
+            .filter(|s| *s <= date)
+            .map_or(0, |s| {
+                (date.year() - s.year()) as u16
+                    - u16::from((date.month(), date.day()) < (s.month(), s.day()))
+            });
         let extra = if role == Role::Ruler && years >= rules.first {
             rules
                 .extra

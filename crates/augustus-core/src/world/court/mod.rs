@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Court identities survive role changes. The old country fields are projections for
-//! public readers and the v23 seat protocol. Only this module publishes changes.
+//! public readers and the seat protocol. Only this module publishes changes.
 mod lifecycle;
+mod succession;
+use succession::DynasticSuccession;
 mod personalities;
 use crate::{CourtPerson, DirtyDomains as D, GameDate, SubjectKind, World, script::TimedModifier};
 pub use lifecycle::*;
@@ -74,19 +76,61 @@ struct Household {
 pub struct CourtSyncSnapshot {
     #[serde(skip)]
     transition: Option<String>,
+    legacy_since: Option<GameDate>,
     serial: u64,
     people: Map<PersonId, Person>,
     households: Map<String, Household>,
 }
 
 impl World {
+    pub(super) fn migrate_court(&mut self, date: GameDate) {
+        if self
+            .country_tags()
+            .any(|t| self.person_id(t, Role::Ruler).is_some())
+        {
+            self.court.legacy_since = Some(date);
+        }
+        self.unite_courts();
+    }
     pub fn capture_court(&self) -> CourtSyncSnapshot {
         (*self.court).clone()
     }
+    pub(super) fn saved_court_consistent(&self, data: &CourtSyncSnapshot, date: GameDate) -> bool {
+        let id = |tag: &str, role: Role| data.households.get(tag)?.roles.get(&role).copied();
+        if data.legacy_since.is_some_and(|d| d > date) {
+            return false;
+        }
+        self.country_entries().all(|(t, c)| {
+            let same = |role, profile: Option<&CourtPerson>| {
+                id(t, role)
+                    .and_then(|i| data.people.get(&i))
+                    .map(Person::profile)
+                    == profile
+            };
+            same(Role::Ruler, c.monarch.as_ref())
+                && same(Role::Heir, c.heir.as_ref())
+                && same(Role::Consort, c.consort.as_ref())
+                && self.diplomacy.subject(t).is_none_or(|s| {
+                    s.kind != SubjectKind::PersonalUnion
+                        || id(&s.overlord, Role::Ruler).is_none()
+                        || id(t, Role::Ruler) == id(&s.overlord, Role::Ruler)
+                })
+        })
+    }
     pub fn restore_court(&mut self, data: CourtSyncSnapshot) -> bool {
         if data.households.iter().any(|(t, h)| {
-            self.country(t).is_none() || h.roles.values().any(|id| !data.people.contains_key(id))
-        }) || data.people.keys().any(|id| id.0 > data.serial)
+            self.country(t).is_none()
+                || h.roles
+                    .values()
+                    .chain(h.exiles.values())
+                    .any(|id| data.people.get(id).is_none_or(|p| p.died.is_some()))
+                || h.roles.values().collect::<Set<_>>().len() != h.roles.len()
+                || h.regency
+                    != h.roles
+                        .get(&Role::Ruler)
+                        .and_then(|id| data.people.get(id))
+                        .is_some_and(|p| p.office.regent)
+        }) || data.people.keys().any(|id| id.0 == 0 || id.0 > data.serial)
         {
             return false;
         }
@@ -120,7 +164,7 @@ impl World {
     }
     fn mark_court(&mut self, tag: &str) {
         self.change_log
-            .country(D::MONARCH_PWR | D::DIPLOMACY | D::MODIFIERS, tag);
+            .country(D::COURT | D::MONARCH_PWR | D::MODIFIERS, tag);
     }
     fn project(&mut self, tag: &str, role: Role) {
         let profile = self.officeholder(tag, role).map(|p| p.profile.clone());
@@ -146,6 +190,22 @@ impl World {
             h.roles.remove(&role);
         }
         self.project(tag, role);
+        if role == Role::Heir {
+            let weak = self
+                .officeholder(tag, role)
+                .and_then(|p| p.office.claim)
+                .is_some_and(|v| v < 33);
+            self.set_weak_heir_claim(tag, weak);
+        }
+        true
+    }
+    pub fn set_heir_claim(&mut self, tag: &str, claim: u32) -> bool {
+        let Some(id) = self.person_id(tag, Role::Heir) else {
+            return false;
+        };
+        self.court.people.get_mut(&id).unwrap().office.claim = Some(claim);
+        self.set_weak_heir_claim(tag, claim < 33);
+        self.mark_court(tag);
         true
     }
     pub fn bind_shared_monarch(&mut self, senior: &str, junior: &str) -> bool {

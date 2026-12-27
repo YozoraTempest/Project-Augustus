@@ -38,6 +38,12 @@ func setup(view: UiView, government: bool) -> void:
 		view.root.add_child(_scroll)
 
 
+func matches_commit(change: Dictionary) -> bool:
+	var mask := AugustusSession.DIRTY_COURT | AugustusSession.DIRTY_MODIFIERS | AugustusSession.DIRTY_SCRIPT | AugustusSession.DIRTY_GOVERNMENT | AugustusSession.DIRTY_TREASURY
+	mask |= AugustusSession.DIRTY_GOVERNMENT_MECHANICS if _government else AugustusSession.DIRTY_FAITH | AugustusSession.DIRTY_PAPACY | AugustusSession.DIRTY_PROVINCE_ECO
+	return change.get("reset", false) or change.get("date_changed", false) or (int(change.get("domains", 0)) & mask) != 0
+
+
 func present() -> void:
 	var model: Dictionary = GameSession.session.get_country_interactions(_government)
 	var rows: Array = model.get("rows", [])

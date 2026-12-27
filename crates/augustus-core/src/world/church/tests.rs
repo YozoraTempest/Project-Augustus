@@ -69,7 +69,19 @@ fn fixture(active: bool) -> World {
             buff.clone(),
             ModifierDef {
                 id: buff.clone(),
-                values: Default::default(),
+                values: match name {
+                    "a" => [(
+                        ModifierKey::WarscoreCostVsOtherReligion,
+                        ModifierValue::Permille(-100),
+                    )]
+                    .into(),
+                    "b" => [(
+                        ModifierKey::WarTaxesCostModifier,
+                        ModifierValue::Permille(-1000),
+                    )]
+                    .into(),
+                    _ => Default::default(),
+                },
                 power_values: vec![],
                 invalid_keys: vec![],
                 unsupported_keys: vec![],
@@ -309,4 +321,125 @@ fn church_invalidated_target_releases_progress() {
         Err(Block::InvalidState)
     );
     assert_eq!(previous, w.capture_church_power_and_reformation());
+}
+
+#[test]
+fn m7c_church_roundtrip() {
+    let mut w = fixture(true);
+    credit(&mut w);
+    apply(&mut w, AspectChange::Add("a".into()));
+    w.papacy.reformation_centers =
+        BTreeMap::from([(1, "protestant".into()), (2, "reformed".into())]);
+    w.spread_reformation(date());
+    let expected = w.capture_church_power_and_reformation();
+    assert_eq!(
+        expected
+            .centers
+            .values()
+            .filter_map(|p| p.target)
+            .collect::<BTreeSet<_>>()
+            .len(),
+        2
+    );
+    let saved = crate::SavedGame::capture(&w, &crate::Simulation::new(date()), "AAA");
+    let saved: crate::SavedGame =
+        serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+    let restored = saved.restore(&fixture(true)).unwrap().world;
+    assert_eq!(restored.capture_church_power_and_reformation(), expected);
+    assert_eq!(restored.faith_resources("AAA"), w.faith_resources("AAA"));
+}
+
+#[test]
+fn m7c_focused_observer_privacy() {
+    use crate::sync::{SeatFrame, SeatSyncTarget as Target};
+    let mut w = fixture(true);
+    credit(&mut w);
+    apply(&mut w, AspectChange::Add("a".into()));
+    w.papacy.reformation_centers.insert(1, "protestant".into());
+    w.spread_reformation(date());
+    let id = w.church.centers[&1].target.unwrap();
+    let project = |seat, level| {
+        let mut vis = vec![1; 119];
+        vis[id as usize] = level;
+        w.extract_seat_baseline(
+            seat,
+            &vis,
+            SeatFrame {
+                date: date(),
+                humans: &["AAA"],
+                events: &[],
+            },
+        )
+        .0
+        .initial
+    };
+    let player = project(Target::Country("AAA".into()), 2);
+    let e = player.extensions().unwrap();
+    assert!(
+        e.court_version.contains_key("AAA")
+            && e.succession_version.contains_key("AAA")
+            && e.church_version.contains_key("AAA")
+            && e.interaction_version.contains_key("AAA")
+    );
+    assert_eq!(e.reformation_progress[&1], Some((id, 0)));
+    let obs = project(
+        Target::Observer {
+            focus: Some("AAA".into()),
+        },
+        1,
+    );
+    let e = obs.extensions().cloned().unwrap_or_default();
+    assert!(
+        e.court_version.is_empty()
+            && e.succession_version.is_empty()
+            && e.church_version.is_empty()
+            && e.interaction_version.is_empty()
+            && e.reformation_progress.is_empty()
+    );
+}
+
+#[test]
+fn m7c_mcp_church_war_modifiers() {
+    use crate::debug::protocol::{SessionEvents, SessionRead};
+    use serde_json::json;
+    let mut w = fixture(true);
+    let sim = crate::Simulation::new(date());
+    credit(&mut w);
+    assert_eq!(w.war_taxes_monthly_cost("AAA"), Some(2));
+    let mut session = SessionEvents::default();
+    for key in ["a", "b"] {
+        let read = SessionRead {
+            world: &w,
+            simulation: &sim,
+            player: Some("AAA"),
+            events: None,
+            status: json!({}),
+            country_name: &str::to_owned,
+            province_name: &|id| id.to_string(),
+        };
+        let rows = read.legal("faith_resources", &Default::default()).unwrap();
+        let row = rows["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["args"]["action"]["Add"] == key)
+            .unwrap();
+        assert_eq!(row["available"], true);
+        session
+            .execute(
+                &mut w,
+                &sim,
+                Some("AAA"),
+                "change_church_aspect",
+                row["args"].as_object().unwrap(),
+            )
+            .unwrap();
+    }
+    assert_eq!(w.war_taxes_monthly_cost("AAA"), Some(0));
+    assert_eq!(w.religious_warscore_factor("AAA", "CCC"), 900);
+    assert_eq!(w.religious_warscore_factor("AAA", "AAA"), 1000);
+    apply(&mut w, AspectChange::Remove("a".into()));
+    assert_eq!(w.religious_warscore_factor("AAA", "CCC"), 1000);
+    w.expire_script_modifiers(date().checked_add_days(3650).unwrap(), None);
+    assert_eq!(w.war_taxes_monthly_cost("AAA"), Some(2));
 }

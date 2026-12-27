@@ -93,7 +93,9 @@ events!(
     61 => ParliamentSeatChanged { country, province, seated, reason },
     62 => ParliamentDebateChanged { country, issue_id, reason, province },
     63 => RivalryChanged {actor,target},
-    64 => ForcesChanged {country}
+    64 => ForcesChanged {country},
+    65 => DynastyChanged {actor,target},
+    66 => ChurchChanged {country}
 );
 
 #[cfg(test)]

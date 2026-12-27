@@ -206,7 +206,9 @@ impl ModifierKey {
         use ModifierKey::*;
         matches!(
             self,
-            YearlyCorruption
+            WarTaxesCostModifier
+                | WarscoreCostVsOtherReligion
+                | YearlyCorruption
                 | AdvisorCost
                 | SameReligionAdvisorCost
                 | SameCultureAdvisorCost

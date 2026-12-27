@@ -49,6 +49,8 @@ impl DirtyDomains {
     pub const IDENTITY: Self = Self(DirtyBits::from_bits(1u64 << 32));
     pub const MERCENARIES: Self = Self(DirtyBits::from_bits(1u64 << 33));
     pub const LEADERS: Self = Self(DirtyBits::from_bits(1u64 << 34));
+    pub const COURT: Self = Self(DirtyBits::from_bits(1u64 << 36));
+    pub const SUCCESSION: Self = Self(DirtyBits::from_bits(1u64 << 37));
     pub const BLOCKADES: Self = Self(DirtyBits::from_bits(1u64 << 35));
     pub const ALL: Self = Self(DirtyBits::from_bits(
         Self::CLOCK.bits()
@@ -85,6 +87,8 @@ impl DirtyDomains {
             | Self::MERCENARIES.bits()
             | Self::LEADERS.bits()
             | Self::BLOCKADES.bits()
+            | Self::COURT.bits()
+            | Self::SUCCESSION.bits()
             | Self::IDENTITY.bits()
             | Self::DISASTERS.bits(),
     ));
@@ -184,10 +188,10 @@ fn wide_dirty_frames() {
     let mut log = WorldChangeLog::default();
     log.mark(D::GREAT_POWERS | D::RIVALRY);
     log.mark(D::IDENTITY | D::from_bits(1 << 62));
-    log.mark(D::MERCENARIES | D::LEADERS | D::BLOCKADES);
+    log.mark(D::MERCENARIES | D::LEADERS | D::BLOCKADES | D::COURT | D::SUCCESSION);
     assert_eq!(
         std::mem::take(&mut log.domains).as_i64(),
-        (63i64 << 30) | (1 << 62)
+        (255i64 << 30) | (1 << 62)
     );
     assert_eq!(log.domains.as_i64(), 0);
     assert!(D::ALL.contains(D::IDENTITY | D::RIVALRY));
