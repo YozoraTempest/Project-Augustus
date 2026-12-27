@@ -1715,7 +1715,7 @@ impl World {
         };
         let best = self.owned_land[tag]
             .iter()
-            .filter_map(|&id| self.ai_regiment(tag, id, kind, decision.date, &forecast, false))
+            .filter_map(|&id| self.ai_regiment(tag, id, kind, decision.date, || &forecast, false))
             .min_by_key(|q| {
                 (
                     q.class == super::revolution::guard::RegimentClass::Regular,
