@@ -4,6 +4,7 @@ extends Control
 signal close_requested
 signal province_requested(province_id: int)
 
+const UiValue := preload("res://ui/runtime/ui_value.gd")
 const SOURCE := "interface/countryestatesview.gui"
 const PRIVILEGES_SOURCE := "interface/estate_privileges.gui"
 const ROOT := "countryestatesview"
@@ -67,6 +68,8 @@ var _window: Control
 var _original := false
 var _directory := ""
 var _data: Dictionary = {}
+var _data_version: Dictionary = {}
+var _presented: Dictionary = {}
 var _pending := false
 var _modal_overlay: ColorRect
 var _modal_panel: PanelContainer
@@ -74,9 +77,12 @@ var _modal_title: Label
 var _modal_entries: VBoxContainer
 var _modal_visible := false
 var _privileges_overlay: Control
-var _privileges_ui: UiRuntime
 var _privileges_window: Control
 var _privileges_estate := ""
+var _privileges_document: Dictionary = {}
+var _privileges_pages: Dictionary = {}
+var _privileges_epoch := -1
+var _privileges_position := Vector2.INF
 var _pie: PieChart
 var _fallback_buttons: Dictionary = {}
 var _marker_cache: Dictionary = {}
@@ -141,6 +147,11 @@ func _mount_original(source: Dictionary, origin: Vector2) -> bool:
 		var proxy := _runtime.top_level_template("estate_gridbox_proxy")
 		var grid := view.get_control_in(proxy, "estate_items_gridbox") as GridContainer
 		if grid != null:
+			if grid.has_meta("ui_declared_layout"):
+				var origins: Dictionary = list.get_meta("ui_position_markers", {}).duplicate()
+				origins["estate_items_gridbox"] = grid.get_meta("ui_declared_layout")
+				list.set_meta("ui_position_markers", origins)
+				list.set_meta("ui_list_row_origin_marker", "estate_items_gridbox")
 			var slot: Vector2 = grid.get_meta("ui_grid_slot_size", Vector2.ZERO)
 			if slot.y > 0.0:
 				items.set_meta("ui_list_cell_extent", slot.y)
@@ -216,6 +227,7 @@ func _enable_autowrap(control: Control) -> void:
 func _fit_art(resolution: Vector2) -> void:
 	if not _original:
 		return
+	_presented.clear()
 	var background := _view.get_control("background") as TextureRect
 	if background == null:
 		return
@@ -292,30 +304,55 @@ func _matches_commit(change: Dictionary) -> bool:
 func _refresh(change: Dictionary) -> void:
 	if change.get("reset", false):
 		_pending = false
+		_data = {}
+		_data_version = {}
+		_presented.clear()
+		_close_modal()
+		if _privileges_epoch >= 0:
+			_invalidate_privileges()
 	if not GameSession.is_started():
 		return
-	var data: Variant = GameSession.session.get_estates_overview()
-	if not data is Dictionary or data.is_empty():
+	var version := GameSession.session.get_ui_read_version()
+	var data := _read_panel(version)
+	if data.is_empty():
+		if _privileges_window != null:
+			_load_privileges(_privileges_estate, data, version)
 		return
-	if bool(data.get("loading", false)):
-		return
-	_data = data
 	if _original:
 		_present_original(_data)
+		_prepare_privileges()
 		if _privileges_window != null and UiRuntime.is_window_shown(_privileges_window):
-			_load_privileges(_privileges_estate)
+			_load_privileges(_privileges_estate, _data, version)
 	else:
 		_present_fallback(_data)
 
 
+func _read_panel(version: Dictionary) -> Dictionary:
+	if _data_version == version:
+		return _data
+	var data: Dictionary = GameSession.session.get_estates_panel("")
+	if data.is_empty() or data.get("loading", false):
+		return {}
+	_data = data
+	_data_version = version
+	return data
+
+
 func _present_original(data: Dictionary) -> void:
+	# 日期变化会替换特权读取器。保留最新读取器，主面板只在显示内容或按钮可用性改变时重绑。
+	var display := data.duplicate()
+	display.erase("read_privileges")
+	display.pending = _pending
+	if display == _presented: return
+	_presented = display
 	_present_crown_land(data)
 	_present_interactions(data)
 	_present_agenda(data)
 	var list := _view.get_control("estates_listbox") as ScrollContainer
 	if list != null:
-		_view.bind_keyed_list("estates_listbox", ESTATE_ITEM, _list(data.get("estates")), "estate_id", _bind_estate)
-		UiBuilder.STOCK_LIST.fit_row_extent(list.get_node("Items"))
+		var fit := UiBuilder.STOCK_LIST.fit_row_extent.bind(list.get_node("Items"))
+		_view.bind_keyed_list("estates_listbox", ESTATE_ITEM, _list(data.get("estates")),
+			"estate_id", _bind_estate, null, fit)
 
 
 func _present_crown_land(data: Dictionary) -> void:
@@ -557,6 +594,9 @@ func _bind_estate(row: Control, item: Dictionary) -> void:
 			var texture: Texture2D = null
 			if shown:
 				texture = _texture_for(str(modifiers[slot].get("icon", "")))
+				if texture == null and _original:
+					var file := "gfx/interface/ideas_EU4/%s.dds" % modifiers[slot].key
+					texture = _runtime.font_cache.texture_from_path(_directory.path_join(file))
 			icon_control.visible = texture != null
 			icon_control.texture = texture
 		if desc != null:
@@ -591,26 +631,31 @@ func _bind_privilege_slot(row: Control, item: Dictionary) -> void:
 	var box: Vector2 = row.get_meta("eu4_box", row.size)
 	row.custom_minimum_size = Vector2(box.x if box.x > 0.0 else row.size.x, box.y if box.y > 0.0 else row.size.y)
 	var granted := bool(item.get("granted", false))
+	var locked := granted and not bool(item.get("can_revoke", false))
+	var grey := GameSession.ui_feedback.disabled_material() if locked else null
 	var button := _view.get_control_in(row, "privilege_button") as BaseButton
 	var frame := _view.get_control_in(row, "privilege_frame_button") as BaseButton
 	if frame != null:
 		frame.mouse_filter = Control.MOUSE_FILTER_IGNORE if granted else Control.MOUSE_FILTER_STOP
-		frame.disabled = granted or _pending
+		frame.disabled = locked or _pending
+		frame.material = grey
 	if button != null:
 		button.visible = granted
+		button.material = grey
 		if granted:
 			_apply_button_art(button, str(item.get("icon_sprite", "")))
 	var target := button if granted else frame
 	if target == null:
 		return
 	var estate_id := str(item.get("estate_id", ""))
-	var handler := _revoke_confirm.bind(estate_id, item) if granted else _open_privileges.bind(estate_id)
+	var handler := _confirm_privilege.bind(estate_id, item, false) if granted else _open_privileges.bind(estate_id)
 	_bind_press(target, handler)
-	target.disabled = _pending
+	target.disabled = locked or _pending
 	target.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if not target.disabled else Control.CURSOR_ARROW
 	var tip := str(item.get("tooltip", ""))
-	GameSession.ui_tooltip_manager.set_text_tooltip(target, tip)
-	GameSession.ui_tooltip_manager.set_text_tooltip(row, tip)
+	var details := str(item.get("desc", ""))
+	GameSession.ui_tooltip_manager.set_text_tooltip(target, tip, details)
+	GameSession.ui_tooltip_manager.set_text_tooltip(row, tip, details)
 
 
 func _bind_press(button: BaseButton, handler: Callable) -> void:
@@ -664,51 +709,48 @@ func _select_agenda(estate_id: String, agenda_id: String) -> void:
 	await _dispatch("select_estate_agenda", {"estate_id": estate_id, "agenda_id": agenda_id}, "")
 
 
-func _revoke_confirm(estate_id: String, item: Dictionary) -> void:
-	if _pending:
+func _confirm_privilege(estate_id: String, item: Dictionary, grant: bool) -> void:
+	var privilege_id := str(item.get("id", ""))
+	if _pending or estate_id.is_empty() or privilege_id.is_empty() or not GameSession.is_started() \
+			or not item.get("can_select" if grant else "can_revoke", false):
 		return
-	if not bool(item.get("can_revoke", false)):
-		_show_notice(str(item.get("name", "")), str(item.get("error_text", item.get("tooltip", ""))))
+	var epoch: int = GameSession.session.get_ui_read_version().epoch
+	var title := str(item.get("confirm_title", item.get("name", privilege_id)))
+	var body := str(item.get("confirm_body", item.get("name", privilege_id)))
+	var kind := "grant_estate_privilege" if grant else "revoke_estate_privilege"
+	var confirm := func() -> void:
+		if not GameSession.is_started() or int(GameSession.session.get_ui_read_version().epoch) != epoch:
+			return
+		_close_modal()
+		_dispatch(kind, {"estate_id": estate_id, "privilege_id": privilege_id}, "")
+	if StockDialog.open(self, title, body, confirm) != null:
 		return
-	var title := str(item.get("name", ""))
-	var body := str(item.get("tooltip", ""))
-	var confirm := _revoke_privilege.bind(estate_id, str(item.get("id", "")))
-	if StockDialog.open(self, title, body, confirm) == null:
-		confirm.call()
-
-
-func _revoke_privilege(estate_id: String, privilege_id: String) -> void:
-	if _pending or estate_id.is_empty() or privilege_id.is_empty():
-		return
-	await _dispatch("revoke_estate_privilege", {"estate_id": estate_id, "privilege_id": privilege_id}, "")
-
-
-func _grant_privilege(estate_id: String, privilege_id: String) -> void:
-	if _pending or estate_id.is_empty() or privilege_id.is_empty():
-		return
-	await _dispatch("grant_estate_privilege", {"estate_id": estate_id, "privilege_id": privilege_id}, "")
+	var dialog := ConfirmationDialog.new()
+	dialog.title = title
+	dialog.dialog_text = body
+	dialog.confirmed.connect(confirm)
+	dialog.visibility_changed.connect(func() -> void:
+		if not dialog.visible:
+			dialog.queue_free())
+	add_child(dialog)
+	dialog.popup_centered()
 
 
 func _dispatch(kind: String, args: Dictionary, interaction_id: String) -> void:
 	if _pending:
 		return
 	_pending = true
+	var epoch: int = GameSession.session.get_ui_read_version().epoch
 	_refresh({})
-	var result: Dictionary = await GameSession.dispatch_command(kind, args)
+	await GameSession.dispatch_command(kind, args)
+	if not GameSession.is_started() or int(GameSession.session.get_ui_read_version().epoch) != epoch:
+		return
 	_pending = false
-	if not bool(result.get("ok", false)):
-		_show_notice(_loc("ESTATES_TITLE"), str(result.get("message", "")))
 	_refresh({})
 	if interaction_id == "summon_the_diet":
 		var pending: Array = _list(_data.get("pending_diet_offers"))
 		if not pending.is_empty():
 			_open_diet_modal(pending)
-
-
-func _show_notice(title: String, message: String) -> void:
-	if message.is_empty():
-		return
-	StockDialog.open_notice(self, title, message)
 
 
 func _texture_for(sprite: String) -> Texture2D:
@@ -717,12 +759,11 @@ func _texture_for(sprite: String) -> Texture2D:
 	return _runtime.font_cache.texture_for(sprite)
 
 
-func _apply_button_art(button: BaseButton, sprite: String, frame := 1) -> Texture2D:
-	var texture := _runtime.font_cache.inline_icon(sprite, frame) if frame > 1 else _texture_for(sprite)
+func _apply_button_art(button: BaseButton, sprite: String) -> Texture2D:
+	var texture := _texture_for(sprite)
 	if texture == null:
 		return null
-	var style := StyleBoxTexture.new()
-	style.texture = texture
+	var style := _runtime.font_cache.frame_style(texture, 1, 0)
 	for state in ["normal", "hover", "pressed", "disabled", "focus"]:
 		button.add_theme_stylebox_override(state, style)
 	button.flat = false
@@ -791,7 +832,7 @@ func _build_modal() -> void:
 	_modal_panel.add_child(body)
 	_modal_title = Label.new()
 	_modal_title.add_theme_font_size_override("font_size", 22)
-	_modal_title.add_theme_color_override("font_color", Color("f4e7c8"))
+	_modal_title.add_theme_color_override("font_color", UiSpec.THEME_TOKENS["text.heading"].color)
 	_modal_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	body.add_child(_modal_title)
 	_modal_entries = VBoxContainer.new()
@@ -805,8 +846,6 @@ func _build_modal() -> void:
 	close.text = _loc("CLOSE")
 	close.custom_minimum_size = Vector2(140, 36)
 	close.add_theme_font_size_override("font_size", 18)
-	close.add_theme_color_override("font_color", Color("e8ddc4"))
-	close.add_theme_color_override("font_hover_color", Color("fff4d8"))
 	close.add_theme_stylebox_override("normal", _modal_button_style(Color("252c35"), Color("4b5663")))
 	close.add_theme_stylebox_override("hover", _modal_button_style(Color("343e4a"), Color("8f7a4f")))
 	close.add_theme_stylebox_override("pressed", _modal_button_style(Color("1e252d"), Color("8f7a4f")))
@@ -839,9 +878,6 @@ func _show_modal(title: String, entries: Array) -> void:
 		button.disabled = not bool(slot.get("enabled", true))
 		button.custom_minimum_size = Vector2(540, 42)
 		button.add_theme_font_size_override("font_size", 18)
-		button.add_theme_color_override("font_color", Color("e8ddc4"))
-		button.add_theme_color_override("font_hover_color", Color("fff4d8"))
-		button.add_theme_color_override("font_disabled_color", Color("8a8578"))
 		button.add_theme_stylebox_override("normal", _modal_button_style(Color("252c35"), Color("4b5663")))
 		button.add_theme_stylebox_override("hover", _modal_button_style(Color("343e4a"), Color("8f7a4f")))
 		button.add_theme_stylebox_override("pressed", _modal_button_style(Color("1e252d"), Color("8f7a4f")))
@@ -871,10 +907,9 @@ func _build_privileges_overlay() -> void:
 	if not loaded.ok or not loaded.document.templates.has_all([PRIVILEGES_WINDOW, PRIVILEGE_ENTRY]):
 		return
 	var window: Dictionary = loaded.document.templates[PRIVILEGES_WINDOW].duplicate(true)
-	var document: Dictionary = loaded.document.duplicate()
-	document.roots = UiBuilder.direct_markers(loaded.document.roots).values() + [window]
-	document.coordinate_space = "baseline_1080"
-	document.templates = loaded.document.templates
+	_privileges_document = loaded.document.duplicate()
+	_privileges_document.roots = UiBuilder.direct_markers(loaded.document.roots).values() + [window]
+	_privileges_document.coordinate_space = "baseline_1080"
 	var host: Node = get_tree().current_scene
 	if host == null:
 		host = get_tree().root
@@ -884,20 +919,26 @@ func _build_privileges_overlay() -> void:
 	_privileges_overlay.visible = false
 	host.add_child(_privileges_overlay)
 	_privileges_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	_privileges_ui = UiRuntime.new()
-	_privileges_ui.responsive = true
-	_privileges_ui.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_privileges_overlay.add_child(_privileges_ui)
-	_privileges_ui.open_spec(document, GameSession.ui_font_cache)
-	_privileges_ui.show_window(PRIVILEGES_WINDOW)
-	_privileges_window = _privileges_ui.focus
-	_privileges_window.mouse_filter = Control.MOUSE_FILTER_STOP
-	_privileges_ui.view.bind_button("close_button", _close_privileges)
-	UiRuntime.set_window_shown(_privileges_window, false)
-	var list := _privileges_ui.view.get_control("privileges_listbox") as ScrollContainer
+	_privileges_pages[""] = _make_privileges_page()
+	get_viewport().size_changed.connect(_fit_privileges)
+
+
+func _make_privileges_page() -> Dictionary:
+	var ui := UiRuntime.new()
+	ui.responsive = true
+	ui.repeated_templates = PackedStringArray([PRIVILEGE_ENTRY])
+	ui.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_privileges_overlay.add_child(ui)
+	ui.open_spec(_privileges_document, GameSession.ui_font_cache)
+	ui.show_window(PRIVILEGES_WINDOW)
+	var window := ui.focus
+	window.mouse_filter = Control.MOUSE_FILTER_STOP
+	ui.view.bind_button("close_button", _close_privileges)
+	UiRuntime.set_window_shown(window, false)
+	var list := ui.view.get_control("privileges_listbox") as ScrollContainer
 	if list != null:
 		var top_needed := 0.0
-		var template := _privileges_ui.top_level_template(PRIVILEGE_ENTRY)
+		var template := ui.top_level_template(PRIVILEGE_ENTRY)
 		if template != null:
 			top_needed = template.position.y
 			for child in template.get_children():
@@ -908,97 +949,160 @@ func _build_privileges_overlay() -> void:
 			var copy := panel.duplicate() as StyleBox
 			copy.set_content_margin(SIDE_TOP, maxf(copy.get_content_margin(SIDE_TOP), -top_needed + 4.0))
 			list.add_theme_stylebox_override("panel", copy)
-	var header := _privileges_ui.view.get_control("header_label")
-	var drag_surface := _privileges_ui.view.get_control("copts_bg")
+	var header := ui.view.get_control("header_label")
+	var drag_surface := ui.view.get_control("copts_bg")
 	if header != null:
-		Drag.attach(_privileges_window, header)
+		Drag.attach(window, header)
 	elif drag_surface != null:
-		Drag.attach(_privileges_window, drag_surface)
-	_fit_privileges()
-	get_viewport().size_changed.connect(_fit_privileges)
+		Drag.attach(window, drag_surface)
+	_fit_privileges_page(ui)
+	return {"ui": ui}
 
 
 func _fit_privileges() -> void:
-	if _privileges_ui == null or not is_instance_valid(_privileges_window):
-		return
+	_privileges_position = Vector2.INF
+	for page: Dictionary in _privileges_pages.values():
+		_fit_privileges_page(page.ui)
+
+
+func _fit_privileges_page(ui: UiRuntime) -> void:
 	var screen := get_viewport_rect().size
 	if screen.x <= 0.0 or screen.y <= 0.0:
 		return
-	var extent := _privileges_window.size.max(Vector2.ONE)
+	var extent := ui.focus.size.max(Vector2.ONE)
 	var factor := minf(AppSettings.gui_scale, minf(screen.x / extent.x, screen.y / extent.y))
-	_privileges_ui.fit_window(screen, factor)
+	ui.fit_window(screen, factor)
+
+
+## 只预备下一次打开会用到的一屏空控件。已有阶层页独立保留滚动位置和数据。
+func _prepare_privileges() -> void:
+	if _privileges_overlay == null or not is_visible_in_tree():
+		return
+	if not _privileges_pages.has(""):
+		if _privileges_pages.size() >= _list(_data.get("estates")).size():
+			return
+		GameSession.ui_refresh.reads.prepare(_privileges_overlay, self, 1, _reserve_next_page)
+		return
+	var count: int = _privileges_pages[""].ui.view.reserve_keyed_list(self, "privileges_listbox", PRIVILEGE_ENTRY, "id")
+	if count > 0:
+		var icons := PackedStringArray(["GFX_estate_loyalty_L", "GFX_estate_influence_L"])
+		for estate: Dictionary in _list(_data.get("estates")):
+			var sprites: PackedStringArray = estate.get("privilege_icons", PackedStringArray())
+			icons.append_array(sprites.slice(0, count))
+		_runtime.font_cache.prepare_icons(GameSession.ui_refresh.reads, self, icons)
+
+
+func _reserve_next_page() -> void:
+	if _privileges_pages.size() < _list(_data.get("estates")).size() and not _privileges_pages.has(""):
+		_privileges_pages[""] = _make_privileges_page()
+		_prepare_privileges()
 
 
 func _open_privileges(estate_id: String) -> void:
-	if _pending:
+	if _pending or estate_id.is_empty() or not GameSession.is_started():
 		return
-	if _privileges_ui == null or _privileges_window == null:
+	if _privileges_overlay == null:
 		_open_privilege_modal(estate_id)
 		return
+	var version := GameSession.session.get_ui_read_version()
+	if _privileges_epoch != int(version.epoch):
+		if _privileges_epoch >= 0:
+			_invalidate_privileges()
+		_privileges_epoch = int(version.epoch)
+	if _privileges_estate != estate_id:
+		_close_privileges()
+	if not _privileges_pages.has(estate_id):
+		var idle: Dictionary = _privileges_pages.get("", {})
+		_privileges_pages.erase("")
+		_privileges_pages[estate_id] = _make_privileges_page() if idle.is_empty() else idle
+		_prepare_privileges.call_deferred()
 	_privileges_estate = estate_id
-	_load_privileges(estate_id)
+	var page: Dictionary = _privileges_pages[estate_id]
+	var ui: UiRuntime = page.ui
+	_privileges_window = ui.focus
+	if _privileges_position.is_finite():
+		_privileges_window.position = _privileges_position
+	if page.get("version") != version:
+		_load_privileges(estate_id, _read_panel(version), version)
 	_privileges_overlay.show()
 	_privileges_overlay.move_to_front()
 	UiRuntime.set_window_shown(_privileges_window, true)
 
 
-func _load_privileges(estate_id: String) -> void:
-	if _privileges_ui == null or _view == null:
-		return
+func _load_privileges(estate_id: String, data: Dictionary, version: Dictionary) -> void:
+	var page: Dictionary = _privileges_pages[estate_id]
 	var estate: Dictionary = {}
-	for item: Dictionary in _list(_data.get("estates")):
+	for item: Dictionary in _list(data.get("estates")):
 		if str(item.get("estate_id", "")) == estate_id:
 			estate = item
 			break
-	var view := _privileges_ui.view
+	var ui: UiRuntime = page.ui
+	var view := ui.view
+	var read: Callable = data.get("read_privileges", Callable())
+	var disabled := _pending or not read.is_valid()
+	if page.get("version") == version and page.disabled == disabled:
+		return
+	page.version = version if read.is_valid() else null
+	page.disabled = disabled
+	var name := str(estate.get("name", page.get("estate_name", "")))
+	page.estate_name = name
+	var source := []
+	page.source = source
 	var title := tr("AUG_ESTATES_PRIVILEGES")
 	var subtitle := _template(
 		"PRIVILEGE_PICKER_SUB_TITLE",
-		[["$ESTATE|Y$", str(estate.get("name", ""))]],
+		[["$ESTATE|Y$", UiValue.highlight(name)]],
 	)
 	view.set_text("header_label", title)
 	if view.has_control("label"):
 		view.set_text("label", subtitle)
-	var privileges: Array = _list(estate.get("available_privileges"))
-	view.bind_keyed_list("privileges_listbox", PRIVILEGE_ENTRY, privileges, "id", _bind_privilege_entry)
+	var icons: PackedStringArray = estate.get("privilege_icons", PackedStringArray())
+	var fetch := func(first: int, count: int) -> Array:
+		if count <= 0:
+			return []
+		source.assign(_list(read.call(estate_id, first, count)))
+		var rows := []
+		for privilege: Dictionary in source:
+			var row := privilege.duplicate()
+			row.estate_id = estate_id
+			row.selectable = bool(privilege.get("can_select", false)) and not disabled
+			row._ver = [row.selectable, privilege]
+			rows.append(row)
+		return rows
+	var binder := func(row: Control, item: Dictionary) -> void: _bind_privilege_entry(row, item, view)
+	view.bind_window("privileges_listbox", PRIVILEGE_ENTRY, icons.size(), fetch, binder)
 
 
-func _bind_privilege_entry(row: Control, item: Dictionary) -> void:
+func _bind_privilege_entry(row: Control, item: Dictionary, view: UiView) -> void:
 	if row == null:
 		return
-	var view := _privileges_ui.view
-	var list := view.get_control("privileges_listbox") as ScrollContainer
-	var host := list.find_child("Items", true, false) if list != null else null
-	var wrapper := row.get_parent() as Control
-	if list != null and wrapper != null and (host == null or wrapper != host):
+	if not row.get_parent() is Container:
 		var box: Vector2 = row.get_meta("eu4_box", row.size)
 		var height := box.y if box.y > 0.0 else row.size.y
 		row.custom_minimum_size = Vector2(row.custom_minimum_size.x, height)
-	var estate_id := _privileges_estate
-	view.set_text_in_any(row, ["title"], str(item.get("name", item.get("id", ""))))
-	view.set_text_in_any(row, ["modifiers"], str(item.get("modifiers_text", "")))
-	view.set_text_in_any(row, ["effects"], str(item.get("effects_text", "")))
-	view.set_text_in_any(row, ["cooldown"], str(item.get("cooldown_text", "")))
-	for field: String in ["modifiers", "effects"]:
-		var text_control := view.get_control_in(row, field)
+	var title := view.get_control_in(row, "title")
+	var modifiers := view.get_control_in(row, "modifiers")
+	var effects := view.get_control_in(row, "effects")
+	view.set_control_text(title, UiValue.highlight(str(item.get("name", item.get("id", "")))))
+	view.set_control_text(modifiers, str(item.get("modifiers_text", "")))
+	view.set_control_text(effects, str(item.get("effects_text", "")))
+	view.set_control_text(view.get_control_in(row, "cooldown"), str(item.cooldown_text) if item.get("cooldown_text") else "")
+	for text_control: Control in [modifiers, effects]:
 		if text_control is RichTextLabel:
 			(text_control as RichTextLabel).add_theme_constant_override("line_separation", 0)
-			(text_control as RichTextLabel).clip_contents = false
+			(text_control as RichTextLabel).clip_contents = true
+			UiRichText.fit_summary(text_control, view.runtime.font_cache)
 		elif text_control is Label:
 			(text_control as Label).add_theme_constant_override("line_spacing", 0)
 	for entry: Array in [
-		["loyalty_entry", "loyalty", "loyalty_badge", "loyalty_milli"],
-		["influence_entry", "influence", "influence_badge", "influence_milli"],
-		["landshare_entry", "landshare", "land_share_badge", "land_share_milli"],
-		["max_absolutism_entry", "max_absolutism", "max_absolutism_badge", "max_absolutism"],
+		["loyalty", "loyalty_badge"],
+		["influence", "influence_badge"],
+		["landshare", "land_share_badge"],
+		["max_absolutism", "max_absolutism_badge"],
 	]:
-		var container := view.get_control_in(row, entry[0])
-		var label := view.get_control_in(row, entry[1])
-		var value := int(item.get(entry[3], 0))
-		if container != null:
-			container.visible = value != 0
+		var label := view.get_control_in(row, entry[0])
 		if label != null:
-			view.set_control_text(label, str(item.get(entry[2], "")))
+			view.set_control_text(label, str(item.get(entry[1], "")))
 	for entry: Array in [["loyalty_icon", "GFX_estate_loyalty_L"], ["influence_icon", "GFX_estate_influence_L"]]:
 		var badge := view.get_control_in(row, entry[0]) as TextureRect
 		if badge != null:
@@ -1007,24 +1111,46 @@ func _bind_privilege_entry(row: Control, item: Dictionary) -> void:
 				badge.texture = badge_texture
 	var button := view.get_control_in(row, "privilege_button") as BaseButton
 	var frame := view.get_control_in(row, "privilege_frame_button") as BaseButton
+	var available := bool(item.get("selectable", false))
+	var grey := GameSession.ui_feedback.disabled_material() if not available else null
 	if frame != null:
 		frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		frame.focus_mode = Control.FOCUS_NONE
+		frame.disabled = not available
+		frame.material = grey
 	if button != null:
-		var texture := _texture_for(str(item.get("icon_sprite", "")))
-		if texture != null:
-			var style := StyleBoxTexture.new()
-			style.texture = texture
-			for state in ["normal", "hover", "pressed", "disabled", "focus"]:
-				button.add_theme_stylebox_override(state, style)
-			button.flat = false
-		var available := bool(item.get("can_select", false)) and not _pending
+		var sprite := str(item.get("icon_sprite", ""))
+		if _apply_button_art(button, sprite) == null:
+			_apply_button_art(button, str(button.get_meta("eu4_sprite", "")))
 		button.disabled = not available
+		button.material = grey
 		button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if available else Control.CURSOR_ARROW
-		_bind_press(button, _grant_privilege.bind(estate_id, str(item.get("id", ""))))
+		_bind_press(button, _pick_privilege.bind(str(item.estate_id), str(item.get("id", ""))))
 	var tip := str(item.get("tooltip", ""))
-	for control: Variant in [row, button, view.get_control_in(row, "title"), view.get_control_in(row, "modifiers"), view.get_control_in(row, "effects")]:
+	for control: Control in [row, button, title, effects]:
 		if control != null:
-			GameSession.ui_tooltip_manager.set_text_tooltip(control, tip)
+			GameSession.ui_tooltip_manager.set_text_tooltip(control, tip, str(item.get("effects_text", "")))
+	if modifiers != null:
+		GameSession.ui_tooltip_manager.set_text_tooltip(modifiers, tip, str(item.get("modifiers_text", "")))
+
+
+func _pick_privilege(estate_id: String, privilege_id: String) -> void:
+	if _pending or estate_id != _privileges_estate or not GameSession.is_started() \
+			or not UiRuntime.is_window_shown(_privileges_window):
+		return
+	var version := GameSession.session.get_ui_read_version()
+	if int(version.epoch) != _privileges_epoch:
+		_invalidate_privileges()
+		return
+	var page: Dictionary = _privileges_pages[estate_id]
+	if page.get("version") != version:
+		_load_privileges(estate_id, _read_panel(version), version)
+	if page.disabled:
+		return
+	for privilege: Dictionary in page.get("source", []):
+		if str(privilege.get("id", "")) == privilege_id and privilege.get("can_select", false):
+			_confirm_privilege(estate_id, privilege, true)
+			return
 
 
 func _close_privileges() -> void:
@@ -1032,12 +1158,27 @@ func _close_privileges() -> void:
 		_privileges_overlay.hide()
 	if _privileges_window != null:
 		UiRuntime.set_window_shown(_privileges_window, false)
+		_privileges_position = _privileges_window.position
 	_privileges_estate = ""
+	_privileges_window = null
+
+
+func _invalidate_privileges() -> void:
+	GameSession.ui_refresh.reads.cancel(_privileges_overlay)
+	_close_privileges()
+	var pages: Array[Node] = []
+	for page: Dictionary in _privileges_pages.values():
+		pages.append(page.ui)
+	UiListController.retire_rows(pages, true)
+	_privileges_pages.clear()
+	_privileges_epoch = -1
+	_privileges_position = Vector2.INF
 
 
 func _open_privilege_modal(estate_id: String) -> void:
+	var data: Dictionary = GameSession.session.get_estates_panel(estate_id)
 	var estate: Dictionary = {}
-	for item: Dictionary in _list(_data.get("estates")):
+	for item: Dictionary in _list(data.get("estates")):
 		if str(item.get("estate_id", "")) == estate_id:
 			estate = item
 			break
@@ -1045,7 +1186,7 @@ func _open_privilege_modal(estate_id: String) -> void:
 	for privilege: Dictionary in _list(estate.get("available_privileges")):
 		var granted := str(privilege.get("error_code", "")) == "estate.privilege_already_granted"
 		var label := str(privilege.get("name", privilege.get("id", "")))
-		var callback := _grant_privilege.bind(estate_id, str(privilege.get("id", "")))
+		var callback := _confirm_privilege.bind(estate_id, privilege, true)
 		if granted:
 			label = "%s (%s)" % [label, tr("AUG_ESTATES_PRIVILEGES")]
 		entries.append({
@@ -1059,7 +1200,7 @@ func _open_privilege_modal(estate_id: String) -> void:
 			"text": "%s: %s" % [tr("AUG_ESTATES_PRIVILEGES"), str(slot.get("name", ""))],
 			"tooltip": str(slot.get("tooltip", "")),
 			"enabled": bool(slot.get("can_revoke", false)),
-			"callback": _revoke_privilege.bind(estate_id, str(slot.get("id", ""))),
+			"callback": _confirm_privilege.bind(estate_id, slot, false),
 		})
 	_show_modal(str(estate.get("name", estate_id)), entries)
 
@@ -1102,10 +1243,18 @@ func _bind_fallback_estate(row: Control, item: Dictionary) -> void:
 
 
 func _on_visibility_changed() -> void:
-	if visible:
-		return
-	_close_modal()
-	_close_privileges()
+	if not is_visible_in_tree():
+		_close_all()
+
+
+func close_picker() -> bool:
+	if _privileges_window != null:
+		_close_privileges()
+	elif _modal_visible:
+		_close_modal()
+	else:
+		return false
+	return true
 
 
 func _close_all() -> void:
@@ -1119,8 +1268,8 @@ func _exit_tree() -> void:
 	if is_instance_valid(_modal_overlay):
 		_modal_overlay.queue_free()
 	_privileges_overlay = null
-	_privileges_ui = null
 	_privileges_window = null
+	_privileges_pages.clear()
 
 
 static func _list(value: Variant) -> Array:

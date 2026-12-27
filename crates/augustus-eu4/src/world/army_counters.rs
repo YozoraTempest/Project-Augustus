@@ -63,12 +63,13 @@ pub fn country_stance(world: &OpeningWorld, player: Option<&str>, country: &str)
     }
 }
 
-/// 返回指定省份的标记像素中心，地图中没有该省时返回空。
+/// 返回省份声明的驻军坐标；缺少有效槽位时用省内像素中心，无该省则返回空。
 pub fn anchor(world: &OpeningWorld, province: u32) -> Option<[f32; 2]> {
-    world
-        .map()
-        .province_anchor(province)
-        .map(|point| point.map(|pixel| pixel as f32 + 0.5))
+    let map = world.map();
+    map.army_site(province).map(|site| site.point).or_else(|| {
+        map.province_anchor(province)
+            .map(|point| point.map(|pixel| pixel as f32 + 0.5))
+    })
 }
 
 /// 当前席位的近景查询。复用地图锚点的格号；只有同一提交被重复查询才建立驻军索引。
@@ -207,11 +208,7 @@ impl ArmyCounterView {
         if let Some(columns) = columns {
             let cells = self.occupied_cells.get_or_insert_with(|| {
                 let mut cells = BTreeMap::<_, Vec<_>>::new();
-                for (&id, army) in state
-                    .army_rows()
-                    .iter()
-                    .filter(|(_, a)| visible(a.province))
-                {
+                for (&id, army) in state.army_rows().iter().filter(|(_, a)| visible(a.province)) {
                     let (key, point) = *self.anchors.entry(army.province).or_insert_with(|| {
                         let point = anchor(world, army.province).expect("军队省份存在于地图");
                         ((cell(point[1]), cell(point[0])), point)

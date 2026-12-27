@@ -3,13 +3,15 @@
 //! 开局当天仍有效的外交关系，以及大厅展示用的标签与图标。
 
 mod covert;
+pub(super) mod espionage;
 use crate::encoding::{Eu4Tape, Utf8OrWindows1252};
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroU32,
+    path::PathBuf,
 };
 
-use augustus_core::{DiplomacyState, GameDate, Money, SubjectKind};
+use augustus_core::{DiplomacyState, GameDate, Money, SubjectKind, SubjectTypeRules};
 
 use super::{CountryPresentation, DiplomaticTie};
 use jomini::common::Date;
@@ -31,6 +33,17 @@ const NAMED_RELATIONS: &[&str] = &[
     "dependency",
 ];
 
+struct OpeningRelation {
+    path: PathBuf,
+    kind: String,
+    first: String,
+    second: String,
+    start: Date,
+    end: Option<Date>,
+    subject_type: Option<String>,
+    trade_league: bool,
+}
+
 pub(super) fn rules(
     defines: &crate::Defines,
     stack: &crate::content::ContentStack,
@@ -38,9 +51,31 @@ pub(super) fn rules(
 ) -> Result<augustus_core::DiplomacyRules, Error> {
     use script::scaled_define_or;
     let mut rules = augustus_core::DiplomacyRules {
+        peace: super::peace_rules::load(defines)?,
         covert: covert::load(defines, stack, diagnostics)?,
         ..Default::default()
     };
+    rules.normal_trust_equilibrium = scaled_define_or(
+        defines,
+        "NDiplomacy",
+        "NORMAL_TRUST_EQUILIBRIUM",
+        1,
+        rules.normal_trust_equilibrium,
+    )?;
+    rules.rival_trust_equilibrium = scaled_define_or(
+        defines,
+        "NDiplomacy",
+        "RIVAL_TRUST_EQUILIBRIUM",
+        1,
+        rules.rival_trust_equilibrium,
+    )?;
+    rules.subject_trust_equilibrium = scaled_define_or(
+        defines,
+        "NDiplomacy",
+        "SUBJECT_TRUST_EQUILIBRIUM",
+        1,
+        rules.subject_trust_equilibrium,
+    )?;
     rules.diploannex_liberty_threshold = scaled_define_or(
         defines,
         "NDiplomacy",
@@ -62,12 +97,33 @@ pub(super) fn rules(
         1,
         rules.min_subject_years,
     )?;
+    rules.min_union_years = scaled_define_or(
+        defines,
+        "NDiplomacy",
+        "INTEGRATE_UNION_MIN_YEARS",
+        1,
+        rules.min_union_years,
+    )?;
     rules.annex_prestige_milli = scaled_define_or(
         defines,
         "NCountry",
         "ANNEX_OR_INTEGRATE_PRESTIGE",
         1000,
         rules.annex_prestige_milli,
+    )?;
+    rules.break_marriage_prestige_milli = scaled_define_or(
+        defines,
+        "NCountry",
+        "BREAK_MARRIAGE_PRESTIGE_PENALTY",
+        1000,
+        rules.break_marriage_prestige_milli,
+    )?;
+    rules.break_marriage_stability = scaled_define_or(
+        defines,
+        "NCountry",
+        "BREAK_MARRIAGE_STABILITY_PENALTY",
+        1,
+        rules.break_marriage_stability,
     )?;
     rules.high_liberty_desire = scaled_define_or(
         defines,
@@ -139,9 +195,13 @@ pub(super) fn rules(
     Ok(rules)
 }
 
-pub(super) fn diplomat_speed(defines: &crate::Defines) -> Result<Option<NonZeroU32>, Error> {
+pub(super) fn envoy_speed(
+    defines: &crate::Defines,
+    section: &str,
+    name: &str,
+) -> Result<Option<NonZeroU32>, Error> {
     defines
-        .money("NDiplomacy", "DIPLOMAT_SPEED")?
+        .money(section, name)?
         .map(|value| {
             value
                 .checked_mul(Money::from(1000))
@@ -149,8 +209,8 @@ pub(super) fn diplomat_speed(defines: &crate::Defines) -> Result<Option<NonZeroU
                 .and_then(NonZeroU32::new)
                 .ok_or_else(|| {
                     Error::invalid(
-                        defines.source_path("NDiplomacy", "DIPLOMAT_SPEED"),
-                        "DIPLOMAT_SPEED must be positive",
+                        defines.source_path(section, name),
+                        format!("{name} must be positive"),
                     )
                 })
         })
@@ -171,84 +231,12 @@ pub(super) fn peace_cost_cap(defines: &crate::Defines) -> Result<Option<i64>, Er
         .transpose()
 }
 
-#[derive(Default)]
-pub(super) struct SubjectTypes {
-    pub sprites: BTreeMap<String, String>,
-    pub tributary_state: bool,
-}
-
-/// Read subject-type declarations in order, including inherited development ratios.
-pub(super) fn load_subject_types(
-    content: &ContentRoot,
-    economy: &mut augustus_core::EconomyRules,
-) -> Result<SubjectTypes, Error> {
-    let mut types = SubjectTypes::default();
-    let mut tribute = BTreeMap::<String, bool>::new();
-    let mut ratios = BTreeMap::<String, Money>::new();
-    let files = match content.text_files("common/subject_types") {
-        Ok(files) => files,
-        Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(types);
-        }
-        Err(error) => return Err(error),
-    };
-    for path in files {
-        let file = content.read(path)?;
-        let tape = script::parse(&file)?;
-        for (kind, _, definition) in tape.eu4_reader().fields() {
-            let Ok(definition) = definition.read_object() else {
-                continue;
-            };
-            for (key, _, value) in definition.fields() {
-                let name = kind.read_str();
-                match key.read_str().as_ref() {
-                    "sprite" => {
-                        types
-                            .sprites
-                            .insert(name.into_owned(), text(&file, &value)?);
-                    }
-                    "copy_from" => {
-                        let parent = text(&file, &value)?;
-                        let sends_tribute = tribute.get(&parent).copied().unwrap_or_default();
-                        tribute.insert(name.to_string(), sends_tribute);
-                        let ratio = ratios.get(&parent).copied().unwrap_or_default();
-                        ratios.insert(name.into_owned(), ratio);
-                    }
-                    "can_send_tribute" => {
-                        tribute.insert(name.into_owned(), text(&file, &value)? == "yes");
-                    }
-                    "liberty_desire_development_ratio" => {
-                        let ratio = super::economy::parse_money(
-                            &text(&file, &value)?,
-                            &file.path,
-                            "liberty_desire_development_ratio",
-                        )?;
-                        ratios.insert(name.into_owned(), ratio);
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-    for (key, kind) in [
-        ("vassal", SubjectKind::Vassal),
-        ("march", SubjectKind::March),
-        ("colony", SubjectKind::Colony),
-        ("personal_union", SubjectKind::PersonalUnion),
-    ] {
-        if let Some(&ratio) = ratios.get(key).or_else(|| ratios.get("default")) {
-            economy.liberty_desire_per_development.insert(kind, ratio);
-        }
-    }
-    // Other types can inherit tribute payments without being tributary_state.
-    types.tributary_state = tribute.get("tributary_state") == Some(&true);
-    Ok(types)
-}
-
+#[allow(clippy::too_many_arguments)]
 pub(super) fn apply(
     content: &ContentRoot,
     at: Date,
     landed: &BTreeSet<String>,
+    subject_types: &BTreeMap<String, SubjectTypeRules>,
     tributaries_enabled: bool,
     truces: &mut Vec<(String, String, GameDate)>,
     presentations: &mut BTreeMap<String, CountryPresentation>,
@@ -270,124 +258,147 @@ pub(super) fn apply(
             }
         }
     }
-    let files = match content.text_files("history/diplomacy") {
-        Ok(files) => files,
-        Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
-            return Ok((diplomacy, diagnostics));
-        }
-        Err(error) => return Err(error),
-    };
+    let mut relations = opening_relations(content, at, landed)?;
+    // For overlapping subject or league histories, keep the later declaration.
+    relations.sort_by_key(|relation| relation.start);
     let mut tributaries = BTreeMap::new();
+    let mut seen = BTreeSet::new();
     let mut from_files: BTreeMap<String, Vec<DiplomaticTie>> = BTreeMap::new();
-    for path in files {
-        let file = content.read(path)?;
-        let tape = script::parse(&file)?;
-        for (key, operator, value) in tape.eu4_reader().fields() {
-            let kind = key.read_str().into_owned();
-            let Ok(object) = value.read_object() else {
+    for OpeningRelation {
+        path,
+        kind,
+        first,
+        second,
+        start,
+        end,
+        subject_type,
+        trade_league,
+    } in relations.into_iter().rev()
+    {
+        if kind == "truce" {
+            if let Some(end) = end {
+                truces.push((first, second, super::game_date(end, &path)?));
+            }
+            continue;
+        }
+        if trade_league {
+            if !diplomacy.add_opening_trade_league_member(&first, &second) {
+                diagnostics.push(crate::ScriptDiagnostic::File {
+                    path,
+                    message: format!("conflicting trade league membership: {first} -> {second}"),
+                });
+            }
+            continue;
+        }
+        let (key_first, key_second) = if matches!(kind.as_str(), "alliance" | "royal_marriage")
+            && first > second
+        {
+            (&second, &first)
+        } else {
+            (&first, &second)
+        };
+        if !seen.insert((kind.clone(), subject_type.clone(), key_first.clone(), key_second.clone())) {
+            continue;
+        }
+        let tributary = tributaries_enabled
+            && kind == "dependency"
+            && subject_type.as_deref() == Some("tributary_state");
+        if tributary {
+            tributaries.insert((first.clone(), second.clone()), path.clone());
+        }
+        let daimyo = kind == "vassal"
+            && subject_types.contains_key("daimyo_vassal")
+            && japanese_government(presentations.get(&first)) == Some("shogunate")
+            && japanese_government(presentations.get(&second)) == Some("daimyo");
+        let subject_id = match kind.as_str() {
+            "vassal" if daimyo => Some("daimyo_vassal"),
+            "vassal" | "march" => Some(kind.as_str()),
+            "union" => Some("personal_union"),
+            "dependency" => subject_type.as_deref(),
+            direct if subject_types.contains_key(direct) => Some(direct),
+            _ => None,
+        }
+        .filter(|id| !matches!(*id, "default" | "tributary_state"));
+        let subject_rule = subject_id.and_then(|id| subject_types.get(id));
+        let fallback_kind = subject_id.and_then(SubjectKind::from_script_name);
+        if subject_rule.is_some() || fallback_kind.is_some() {
+            if diplomacy.subject(&second).is_some() {
                 continue;
-            };
-            script::equal(&file, operator, &kind)?;
-            let mut first = None;
-            let mut second = None;
-            let mut start = None;
-            let mut end = None;
-            let mut subject_type = None;
-            for (key, operator, value) in object.fields() {
-                let name = key.read_str();
-                script::equal(&file, operator, &name)?;
-                match name.as_ref() {
-                    "first" => first = Some(text(&file, &value)?),
-                    "second" => second = Some(text(&file, &value)?),
-                    "start_date" => start = Some(date(&file, &value, "start_date")?),
-                    "end_date" => end = Some(date(&file, &value, "end_date")?),
-                    "subject_type" => subject_type = Some(text(&file, &value)?),
-                    _ => {}
+            }
+            let established_on = Some(super::game_date(start, &path)?);
+            if let Some(rule) = subject_rule {
+                diplomacy.add_subject_type_since(&first, &second, rule, established_on);
+            } else if let Some((id, subject_kind)) = subject_id.zip(fallback_kind) {
+                if id == subject_kind.script_id() {
+                    diplomacy.add_subject_since(&first, &second, subject_kind, established_on);
+                } else {
+                    diplomacy.add_subject_type_since(
+                        &first,
+                        &second,
+                        &SubjectTypeRules {
+                            type_id: id.to_owned(),
+                            kind: subject_kind,
+                            takes_diplo_slot: subject_kind != SubjectKind::Colony,
+                            ..SubjectTypeRules::default()
+                        },
+                        established_on,
+                    );
                 }
             }
-            let (Some(first), Some(second)) = (first, second) else {
-                if NAMED_RELATIONS.contains(&kind.as_str()) {
-                    return Err(Error::invalid(
-                        &file.path,
-                        format!("{kind} is missing first or second"),
-                    ));
-                }
-                continue;
-            };
-            if !active(start, end, at) {
+            if diplomacy.subject(&second).is_none() {
                 continue;
             }
-            if first == second || !landed.contains(&first) || !landed.contains(&second) {
+        }
+        match kind.as_str() {
+            "military_access" => diplomacy.grant_military_access(&first, &second),
+            "alliance" => diplomacy.add_alliance(&first, &second),
+            "royal_marriage" => diplomacy.add_royal_marriage(&first, &second),
+            "guarantee" => diplomacy.add_guarantee(&first, &second),
+            "historical_friend" => diplomacy.add_historical_friend(&first, &second),
+            "historical_rival" => diplomacy.add_historical_rival(&first, &second),
+            _ => {}
+        }
+        let (label_kind, label_type) = if daimyo
+            || subject_rule.is_some()
+                && !matches!(kind.as_str(), "vassal" | "march" | "union" | "dependency")
+        {
+            ("dependency", subject_id)
+        } else {
+            (kind.as_str(), subject_type.as_deref())
+        };
+        let (first_label, second_label) = labels(label_kind, label_type);
+        let (mut first_icon, mut second_icon): (&str, &str) = icons(label_kind, label_type);
+        if let Some(rule) = subject_rule.or_else(|| {
+            tributary.then(|| subject_types.get("tributary_state")).flatten()
+        }) {
+            if !rule.diplomacy_overlord_sprite.is_empty() {
+                first_icon = &rule.diplomacy_overlord_sprite;
+            }
+            if !rule.diplomacy_subject_sprite.is_empty() {
+                second_icon = &rule.diplomacy_subject_sprite;
+            }
+        }
+        let presentation_only_subject =
+            kind == "dependency" && subject_rule.is_none() && fallback_kind.is_none() && !tributary;
+        let allied_or_subject = matches!(
+            label_kind,
+            "alliance" | "vassal" | "march" | "union" | "dependency"
+        );
+        for (tag, other, label, icon, forward) in [
+            (&first, &second, first_label, first_icon, true),
+            (&second, &first, second_label, second_icon, false),
+        ] {
+            if !forward && matches!(kind.as_str(), "historical_friend" | "historical_rival") {
                 continue;
             }
-            let tributary = tributaries_enabled
-                && kind == "dependency"
-                && subject_type.as_deref() == Some("tributary_state");
-            if tributary
-                && tributaries
-                    .insert((first.clone(), second.clone()), file.path.clone())
-                    .is_some()
-            {
-                continue;
-            }
-            let subject_kind = match kind.as_str() {
-                "vassal" => Some(SubjectKind::Vassal),
-                "march" => Some(SubjectKind::March),
-                "union" => Some(SubjectKind::PersonalUnion),
-                "dependency" => subject_type.as_deref().and_then(|name| match name {
-                    "appanage" | "daimyo_vassal" | "client_vassal" => Some(SubjectKind::Vassal),
-                    _ => SubjectKind::from_script_name(name),
-                }),
-                _ => None,
-            };
-            if let Some(subject) = subject_kind {
-                let established_on = start.map(|d| super::game_date(d, &file.path)).transpose()?;
-                diplomacy.add_subject_since(&first, &second, subject, established_on);
-            }
-            match kind.as_str() {
-                "military_access" => diplomacy.grant_military_access(&first, &second),
-                "truce" => {
-                    if let Some(end) = end {
-                        truces.push((first, second, super::game_date(end, &file.path)?));
-                    }
-                    continue;
-                }
-                "alliance" => diplomacy.add_alliance(&first, &second),
-                "historical_friend" => diplomacy.add_historical_friend(&first, &second),
-                "historical_rival" => diplomacy.add_historical_rival(&first, &second),
-                _ => {}
-            }
-            let (first_label, second_label) = labels(&kind, subject_type.as_deref());
-            let (first_icon, second_icon) = icons(&kind, subject_type.as_deref());
-            let presentation_only_subject =
-                kind == "dependency" && subject_kind.is_none() && !tributary;
-            let allied_or_subject = matches!(
-                kind.as_str(),
-                "alliance" | "vassal" | "march" | "union" | "dependency"
-            );
-            for (tag, other, label, icon, forward) in [
-                (&first, &second, first_label, first_icon, true),
-                (&second, &first, second_label, second_icon, false),
-            ] {
-                from_files
-                    .entry(tag.clone())
-                    .or_default()
-                    .push(DiplomaticTie {
-                        label,
-                        icon: icon.to_owned(),
-                        other: other.clone(),
-                        allied_or_subject,
-                        presentation_only_subject,
-                        tooltip: relation_tip(
-                            names,
-                            &kind,
-                            subject_type.as_deref(),
-                            &first,
-                            &second,
-                            forward,
-                        ),
-                    });
-            }
+            from_files.entry(tag.clone()).or_default().push(DiplomaticTie {
+                label,
+                icon: icon.to_owned(),
+                other: other.clone(),
+                allied_or_subject,
+                presentation_only_subject,
+                tooltip: relation_tip(names, label_kind, label_type, &first, &second, forward),
+            });
         }
     }
     // Resolve after ordinary subjects so file order cannot change precedence.
@@ -408,13 +419,127 @@ pub(super) fn apply(
             ));
         }
     }
-    for (tag, mut ties) in from_files {
-        if let Some(presentation) = presentations.get_mut(&tag) {
+    for (tag, presentation) in presentations.iter_mut() {
+        if let Some(mut ties) = from_files.remove(tag) {
             ties.append(&mut presentation.diplomacy);
             presentation.diplomacy = ties;
         }
+        if let Some(leader) = diplomacy.trade_league_leader(tag) {
+            let label = if tag == leader {
+                "LEADS_TRADE_LEAGUE"
+            } else {
+                "in_trade_league"
+            };
+            for other in diplomacy.trade_league_defenders(tag) {
+                presentation.diplomacy.push(DiplomaticTie {
+                    label: label.to_owned(),
+                    icon: "GFX_diplomacy_tradeleague".to_owned(),
+                    other: other.to_owned(),
+                    allied_or_subject: false,
+                    presentation_only_subject: false,
+                    tooltip: names.get("SAME_TRADELEAGUE_AS").map(|text| {
+                        let name = names.get(other).map_or(other, String::as_str);
+                        let leader = names.get(leader).map_or(leader, String::as_str);
+                        text.trim()
+                            .replace("$NAME$", name)
+                            .replace("$LEADER$", leader)
+                    }),
+                });
+            }
+        }
     }
     Ok((diplomacy, diagnostics))
+}
+
+fn opening_relations(
+    content: &ContentRoot,
+    at: Date,
+    landed: &BTreeSet<String>,
+) -> Result<Vec<OpeningRelation>, Error> {
+    let files = match content.text_files("history/diplomacy") {
+        Ok(files) => files,
+        Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Vec::new());
+        }
+        Err(error) => return Err(error),
+    };
+    let mut relations = Vec::new();
+    for path in files {
+        let file = content.read(path)?;
+        let tape = script::parse(&file)?;
+        for (key, operator, value) in tape.eu4_reader().fields() {
+            let kind = key.read_str().into_owned();
+            let Ok(object) = value.read_object() else {
+                continue;
+            };
+            script::equal(&file, operator, &kind)?;
+            let mut first = None;
+            let mut second = None;
+            let mut start = None;
+            let mut end = None;
+            let mut subject_type = None;
+            let mut trade_league = false;
+            for (key, operator, value) in object.fields() {
+                let name = key.read_str();
+                script::equal(&file, operator, &name)?;
+                match name.as_ref() {
+                    "first" => first = Some(text(&file, &value)?),
+                    "second" => second = Some(text(&file, &value)?),
+                    "start_date" => start = Some(date(&file, &value, "start_date")?),
+                    "end_date" => end = Some(date(&file, &value, "end_date")?),
+                    "subject_type" => subject_type = Some(text(&file, &value)?),
+                    "trade_league" if kind == "alliance" => {
+                        let value = text(&file, &value)?;
+                        trade_league = match value.as_str() {
+                            "1" | "yes" | "true" => true,
+                            "0" | "no" | "false" => false,
+                            _ => {
+                                return Err(Error::invalid(
+                                    &file.path,
+                                    format!("invalid trade_league: {value}"),
+                                ));
+                            }
+                        };
+                    }
+                    _ => {}
+                }
+            }
+            let (Some(first), Some(second)) = (first, second) else {
+                if NAMED_RELATIONS.contains(&kind.as_str()) {
+                    return Err(Error::invalid(
+                        &file.path,
+                        format!("{kind} is missing first or second"),
+                    ));
+                }
+                continue;
+            };
+            // The interval includes its first date and excludes its last date.
+            let Some(start) = start.filter(|start| *start <= at && end.is_none_or(|end| at < end))
+            else {
+                continue;
+            };
+            if first != second && landed.contains(&first) && landed.contains(&second) {
+                relations.push(OpeningRelation {
+                    path: file.path.clone(),
+                    kind,
+                    first,
+                    second,
+                    start,
+                    end,
+                    subject_type,
+                    trade_league,
+                });
+            }
+        }
+    }
+    Ok(relations)
+}
+
+fn japanese_government(presentation: Option<&CountryPresentation>) -> Option<&str> {
+    presentation?.government_reforms.iter().rev().find_map(|reform| {
+        let id = reform.strip_suffix("_legacy").unwrap_or(reform);
+        matches!(id, "shogunate" | "daimyo" | "indep_daimyo").then_some(id)
+    })
 }
 
 fn relation_tip(
@@ -489,14 +614,6 @@ fn labels(kind: &str, subject_type: Option<&str>) -> (String, String) {
         ),
         other => (other.to_owned(), other.to_owned()),
     }
-}
-
-/// `start_date` 当天算在内，`end_date` 当天已经结束。没写开始日期的不算生效。
-fn active(start: Option<Date>, end: Option<Date>, at: Date) -> bool {
-    let Some(start) = start else {
-        return false;
-    };
-    start <= at && end.is_none_or(|end| end > at)
 }
 
 fn text(

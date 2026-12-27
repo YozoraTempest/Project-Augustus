@@ -198,15 +198,20 @@ impl View<'_> {
                     }
                     let a = w.attacker();
                     let b = w.defender();
-                    let province = match w.casus_belli() {
-                        CasusBelli::Conquest { province } | CasusBelli::Reconquest { province } => {
-                            province
-                        }
-                        _ => w.battles().last().map_or_else(
-                            || s.country(b).and_then(|c| c.capital).unwrap_or_default(),
-                            |x| x.province(),
-                        ),
-                    };
+                    let province = s
+                        .historical_goal_province(w)
+                        .or_else(|| match w.casus_belli() {
+                            CasusBelli::Conquest { province }
+                            | CasusBelli::Reconquest { province }
+                            | CasusBelli::ImperialBan { province } => Some(province),
+                            _ => w
+                                .battles()
+                                .last()
+                                .map(|x| x.province())
+                                .or_else(|| s.country(b)?.capital),
+                        })
+                        .filter(|&id| self.explored(id))
+                        .unwrap_or_default();
                     rows.push(WarRow {
                         war_id: w.id(),
                         attacker: a.into(),
@@ -367,7 +372,7 @@ impl View<'_> {
                             {
                                 RelationStatus::Truce
                             }
-                            Some(p) if dip.historical_rival(p, tag) => RelationStatus::Rival,
+                            Some(p) if dip.rival(p, tag) => RelationStatus::Rival,
                             _ => RelationStatus::Neutral,
                         };
                         CountryRow {
@@ -520,6 +525,7 @@ fn economy(tag: &str, s: &World, p: &ProvinceRollup, f: &Forces, trade: Money) -
         };
         let cost = p.fort
             + s.colony_maintenance(tag)
+            + s.missionary_maintenance(tag)
             + ((f.army + extra) * ratio + naval_upkeep + interest) / Money::from(12);
         let tax = p.tax + s.country_flat(tag, ModifierKey::GlobalTaxIncome) / Money::from(12);
         (tax + p.production + trade, tax, p.production, trade, cost)

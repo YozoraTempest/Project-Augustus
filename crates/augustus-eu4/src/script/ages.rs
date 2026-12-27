@@ -2,7 +2,12 @@
 
 use super::{Compiler, Field, Macros, ScriptDiagnostic, declarations};
 use crate::{Defines, Error, content::ContentStack};
-use augustus_core::{AbsolutismAction, AgeAbilityDef, AgeDef, AgeObjectiveDef, AgeRules};
+use augustus_core::{
+    AbsolutismAction, AgeAbilityDef, AgeDef, AgeModifierHook, AgeObjectiveDef, AgeRules,
+    script::EffectStmt,
+};
+use jomini::text::Operator;
+use std::collections::BTreeSet;
 
 pub(crate) fn compile(
     stack: &ContentStack,
@@ -66,7 +71,104 @@ pub(crate) fn compile(
             rules.definitions.push(age);
         }
     });
+    declarations(stack, "common/on_actions", macros, diagnostics, |c, f| {
+        let hooks = match f.key.as_str() {
+            "on_startup" => &mut rules.startup_modifiers,
+            "on_new_age" => &mut rules.new_age_modifiers,
+            _ => return,
+        };
+        hooks.extend(modifier_hooks(c, f));
+    });
+    // 同一钩子也会清理事件、任务等来源的修正，只执行已识别的机制组。
+    let grants: BTreeSet<_> = rules
+        .startup_modifiers
+        .iter()
+        .chain(&rules.new_age_modifiers)
+        .flat_map(|hook| &hook.effects)
+        .filter_map(|effect| match effect {
+            EffectStmt::AddModifier { id, .. } => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
+    for hooks in [&mut rules.startup_modifiers, &mut rules.new_age_modifiers] {
+        hooks.retain(|hook| {
+            hook.effects.iter().all(|effect| match effect {
+                EffectStmt::RemoveModifier(id) => grants.contains(id),
+                EffectStmt::AddModifier { duration: None, .. } => true,
+                _ => false,
+            })
+        });
+    }
     Ok(rules)
+}
+
+fn modifier_hooks(c: &mut Compiler<'_>, block: &Field) -> Vec<AgeModifierHook> {
+    let mut hooks = Vec::new();
+    for (i, f) in block.fields.iter().enumerate() {
+        if f.op != Operator::Equal {
+            continue;
+        }
+        if f.value.as_deref() == Some("yes")
+            && let Some(def) = c.macros.effects.get(&f.key)
+        {
+            if let Some(expanded) = c.expand(f, def, modifier_hooks) {
+                hooks.extend(expanded);
+            }
+            continue;
+        }
+        if f.key != "if"
+            || f.non_object
+            || block.fields.get(i + 1).is_some_and(|next| {
+                matches!(next.key.as_str(), "else" | "else_if")
+            })
+        {
+            continue;
+        }
+        let Some((limit, body)) = f.fields.split_first() else {
+            continue;
+        };
+        if limit.key != "limit" || limit.non_object || limit.op != Operator::Equal || body.is_empty() {
+            continue;
+        }
+        let scalar = |x: &Field| {
+            x.op == Operator::Equal && x.value.as_deref().is_some_and(|v| !v.is_empty())
+        };
+        let grant = limit.fields.len() == 2
+            && limit.fields.iter().all(scalar)
+            && limit.get("has_government_mechanic").is_some()
+            && limit.get("current_age").is_some()
+            && body.iter().all(|x| {
+                x.key == "add_country_modifier"
+                    && x.op == Operator::Equal
+                    && !x.non_object
+                    && x.text("duration") == Some("-1")
+                    && x.named("name").count() == 1
+                    && x.named("duration").count() == 1
+                    && x.fields.iter().all(|p| {
+                        scalar(p) && matches!(p.key.as_str(), "name" | "duration" | "desc" | "hidden")
+                    })
+            });
+        if !grant {
+            let cleanup = match limit.fields.as_slice() {
+                [gate] if gate.key == "OR" && gate.op == Operator::Equal && !gate.non_object => {
+                    &gate.fields
+                }
+                [gate] if gate.key == "has_country_modifier" => &limit.fields,
+                _ => continue,
+            };
+            if cleanup.is_empty()
+                || !cleanup.iter().all(|x| x.key == "has_country_modifier" && scalar(x))
+                || !body.iter().all(|x| x.key == "remove_country_modifier" && scalar(x))
+            {
+                continue;
+            }
+        }
+        hooks.push(AgeModifierHook {
+            limit: c.condition(f, "limit"),
+            effects: c.effects_fields(body, &[]),
+        });
+    }
+    hooks
 }
 
 fn definition(c: &mut Compiler<'_>, f: &Field) -> Option<AgeDef> {

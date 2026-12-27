@@ -30,6 +30,8 @@ fn governor(overlord: &str, tag: &str, date: GameDate) -> CourtPerson {
         dynasty: Some(overlord.to_owned()),
         birth_date: GameDate::new(birth_year, date.month(), 1),
         female: false,
+        culture: None,
+        religion: None,
     }
 }
 
@@ -302,8 +304,17 @@ impl World {
                 .country_embraced
                 .insert(tag.to_owned(), embraced);
         }
-        self.diplomacy
-            .add_subject_since(overlord, tag, SubjectKind::Colony, Some(date));
+        if let Some(rules) = ["crown_colony", "colony"].into_iter().find_map(|id| {
+            self.diplomacy_rules
+                .subject_types
+                .get(id)
+                .filter(|rules| rules.kind == SubjectKind::Colony)
+        }) {
+            self.diplomacy
+                .add_subject_type_since(overlord, tag, rules, Some(date));
+        } else {
+            self.diplomacy.add_subject_since(overlord, tag, SubjectKind::Colony, Some(date));
+        }
         self.transfer_provinces_to_colony(overlord, tag, provinces, date, sink.as_deref_mut());
         self.initialize_colonial_government(tag, date);
         self.invalidate_government_mechanic_scope(tag);
@@ -443,11 +454,13 @@ impl World {
             })
             .map(|army| army.id())
             .collect();
+        let mut numbers = self.available_army_numbers(colony);
         for id in army_ids {
             let general = {
                 let military = &mut self.military;
                 let army = military.armies.get_mut(&id).expect("known army");
                 army.country = colony.to_owned();
+                army.country_number = numbers.next().unwrap();
                 army.general_id()
             };
             if let Some(general) = general {
@@ -483,6 +496,7 @@ impl World {
                 for army in cargo.values_mut() {
                     if army.country == overlord && army.battle_id().is_none() {
                         army.country = colony.to_owned();
+                        army.country_number = numbers.next().unwrap();
                         cargo_armies.push((army.id(), army.general_id()));
                     }
                 }

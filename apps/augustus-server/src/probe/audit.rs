@@ -2923,6 +2923,9 @@ fn dynamic_privacy(o: &Opening) -> Result<usize> {
             Some(SubjectRelation {
                 overlord: parent.into(),
                 kind: SubjectKind::Colony,
+                type_id: "colony".into(),
+                takes_diplo_slot: None,
+                upgrades: Default::default(),
                 established_on: Some(date),
                 tariff_delta_permille: 0,
                 liberty_delta: 0,
@@ -2935,6 +2938,9 @@ fn dynamic_privacy(o: &Opening) -> Result<usize> {
             Some(SubjectRelation {
                 overlord: overlord.into(),
                 kind: SubjectKind::Vassal,
+                type_id: "vassal".into(),
+                takes_diplo_slot: None,
+                upgrades: Default::default(),
                 established_on: Some(date),
                 tariff_delta_permille: 0,
                 liberty_delta: 0,
@@ -3029,12 +3035,7 @@ const FAITH_ALL_FOCI: [&str; 8] = [
     "fervor_diplomacy",
     "fervor_diplomacy_buffed",
 ];
-const FAITH_SUPPORTED_FOCI: [&str; 4] = [
-    "fervor_trade",
-    "fervor_trade_buffed",
-    "fervor_stability",
-    "fervor_stability_buffed",
-];
+const FAITH_BLOCKED_FOCI: [&str; 2] = ["fervor_war", "fervor_war_buffed"];
 
 fn faith_full_stack(
     game_dir: &std::path::Path,
@@ -3573,11 +3574,12 @@ fn faith_declaration_audit(
         let def = rules
             .focus(id)
             .ok_or_else(|| format!("missing real focus {id}"))?;
-        let expected_supported = FAITH_SUPPORTED_FOCI.contains(&id);
-        if def.is_action_supported() != expected_supported {
+        let expected_supported = !FAITH_BLOCKED_FOCI.contains(&id);
+        if def.is_action_supported() != expected_supported || def.cost() != Some(8_000_000) {
             return Err(format!(
-                "real focus {id} supported={} expected={expected_supported}",
-                def.is_action_supported()
+                "real focus {id} supported={} expected={expected_supported}, cost={:?} expected=8000000",
+                def.is_action_supported(),
+                def.cost()
             )
             .into());
         }
@@ -3587,18 +3589,30 @@ fn faith_declaration_audit(
                 .and_then(|gap| gap.key.clone())
                 .or_else(|| def.blocking.first().map(|gap| format!("{:?}", gap.code)))
         });
-        if !expected_supported {
-            let wanted = if id.starts_with("fervor_war") {
-                "morale_damage"
-            } else {
-                "spy_action_cost_modifier"
-            };
-            if first_missing.as_deref() != Some(wanted) {
-                return Err(format!(
-                    "real focus {id} first missing key {first_missing:?} != {wanted}"
-                )
-                .into());
-            }
+        let expected_missing = (!expected_supported).then_some("morale_damage");
+        if first_missing.as_deref() != expected_missing {
+            return Err(format!(
+                "real focus {id} first missing key {first_missing:?} != {expected_missing:?}"
+            )
+            .into());
+        }
+        let spy_cost = match id {
+            "fervor_diplomacy" => Some(-250),
+            "fervor_diplomacy_buffed" => Some(-375),
+            _ => None,
+        };
+        if let Some(rate) = spy_cost
+            && (def.effect_modifiers.len() != 3
+                || !def.effect_modifiers.contains(&(
+                    augustus_core::ModifierKey::SpyActionCostModifier,
+                    augustus_core::ModifierValue::Permille(rate),
+                )))
+        {
+            return Err(format!(
+                "real focus {id} expected three effects including spy_action_cost_modifier={rate}‰, got {:?}",
+                def.effect_modifiers
+            )
+            .into());
         }
         foci.insert(
             id.into(),
@@ -4105,6 +4119,12 @@ fn faith_transaction_probe(
     if already_error.error_code() != "faith.already_set" {
         return Err(format!("already-set rejection code {}", already_error.error_code()).into());
     }
+    let diplomacy_quote = world_b
+        .quote_fervor_focus(own, "fervor_diplomacy", true, date, Some(&humans))
+        .map_err(|error| format!("scenario B diplomacy quote: {error}"))?;
+    if !diplomacy_quote.available || diplomacy_quote.cost_micro != 8_000_000 {
+        return Err(format!("scenario B diplomacy quote mismatch: {diplomacy_quote:?}").into());
+    }
     let breakdown_b = world_b
         .faith_monthly_breakdown(own, next_month, Some(&humans))
         .map_err(|error| format!("scenario B breakdown: {error}"))?;
@@ -4137,21 +4157,13 @@ fn faith_transaction_probe(
         )
         .into());
     }
-    let blocked = |focus: &str| -> Result<String> {
-        match world_b.quote_fervor_focus(own, focus, true, date, Some(&humans)) {
-            Err(error) => Ok(error.error_code().to_owned()),
-            Ok(quote) => {
-                Err(format!("blocked focus {focus} unexpectedly quoted: {quote:?}").into())
-            }
-        }
-    };
-    let war_error = blocked("fervor_war")?;
-    let diplomacy_error = blocked("fervor_diplomacy")?;
-    if war_error != "faith.unsupported_effect" || diplomacy_error != "faith.unsupported_effect" {
-        return Err(format!(
-            "blocked focus errors mismatch: war={war_error} diplomacy={diplomacy_error}"
-        )
-        .into());
+    let war_error = world_b
+        .quote_fervor_focus(own, "fervor_war", true, next_month, Some(&humans))
+        .err()
+        .ok_or("blocked war focus unexpectedly quoted")?
+        .error_code();
+    if war_error != "faith.unsupported_effect" {
+        return Err(format!("blocked war focus error mismatch: {war_error}").into());
     }
 
     // Scenario C: buffed focus gate via country flag and declared effects.
@@ -4205,6 +4217,17 @@ fn faith_transaction_probe(
     {
         return Err("faith scenario C buffed focus mismatch".into());
     }
+    let diplomacy_id = "fervor_diplomacy_buffed";
+    let (_, after_diplomacy) = enable(&mut world_c, diplomacy_id, &mut sink_c)?;
+    let spy_cost = world_c
+        .country_modifier_breakdown(own, ModifierKey::SpyActionCostModifier)
+        .ok_or("scenario C missing SpyActionCostModifier breakdown")?;
+    if after_diplomacy != 4_000_000 || !has_focus(&spy_cost, diplomacy_id) {
+        return Err(format!(
+            "scenario C {diplomacy_id} mismatch: balance={after_diplomacy} spy cost={spy_cost:?}"
+        )
+        .into());
+    }
     Ok(json!({
         "pass": true,
         "own": own,
@@ -4240,7 +4263,8 @@ fn faith_transaction_probe(
             "stale_rejection": stale_error.error_code(),
             "already_set_rejection": already_error.error_code(),
             "war_rejection": war_error,
-            "diplomacy_rejection": diplomacy_error,
+            "diplomacy_available": diplomacy_quote.available,
+            "diplomacy_cost_micro": diplomacy_quote.cost_micro,
             "monthly_gross_income_micro": breakdown_b.gross_income_micro,
             "monthly_renewal_micro": breakdown_b.renewal_micro,
             "monthly_projected_micro": breakdown_b.projected_micro,
@@ -4257,6 +4281,8 @@ fn faith_transaction_probe(
             "buffed_balance_after_micro": after_c,
             "buffed_event": events_c[0].kind,
             "buffed_effect_observed": true,
+            "balance_after_diplomacy_micro": after_diplomacy,
+            "spy_action_cost_permille_total": spy_cost.permille_total,
         },
     }))
 }
@@ -5395,8 +5421,10 @@ fn faith_probe(o: &Opening, game_dir: &std::path::Path) -> Result<Value> {
     for (id, expected_block) in [
         ("fervor_trade", "insufficient"),
         ("fervor_stability", "insufficient"),
+        ("fervor_diplomacy", "insufficient"),
         ("fervor_trade_buffed", "condition_failed"),
         ("fervor_stability_buffed", "condition_failed"),
+        ("fervor_diplomacy_buffed", "condition_failed"),
     ] {
         if late_quotes[id]["block"].as_str() != Some(expected_block) {
             return Err(format!(
@@ -5406,12 +5434,7 @@ fn faith_probe(o: &Opening, game_dir: &std::path::Path) -> Result<Value> {
             .into());
         }
     }
-    for id in [
-        "fervor_war",
-        "fervor_war_buffed",
-        "fervor_diplomacy",
-        "fervor_diplomacy_buffed",
-    ] {
+    for id in FAITH_BLOCKED_FOCI {
         if late_quotes[id]["error_code"].as_str() != Some("faith.unsupported_effect") {
             return Err(format!("blocked focus {id} quote mismatch: {:?}", late_quotes[id]).into());
         }
@@ -6140,6 +6163,12 @@ fn policy_declaration_audit(
         PolicyParamField, PolicyParamState, PolicyReferenceKind, PolicySupportStatus,
     };
     let counts = &report.counts;
+    let consumed_modifiers = rules
+        .definitions
+        .values()
+        .flat_map(|def| &def.modifiers)
+        .filter(|modifier| modifier.is_consumed())
+        .count();
     let expected_counts = [
         ("declarations", counts.declarations, 203usize),
         ("unique_ids", counts.unique_ids, 203),
@@ -6159,17 +6188,18 @@ fn policy_declaration_audit(
             3,
         ),
         ("modifier_entries", counts.modifier_entries, 387),
-        ("mapped_modifiers", counts.mapped_modifiers, 239),
-        ("unmapped_modifiers", counts.unmapped_modifiers, 148),
+        ("mapped_modifiers", counts.mapped_modifiers, 249),
+        ("unmapped_modifiers", counts.unmapped_modifiers, 138),
+        ("consumed_modifiers", consumed_modifiers, 41),
         (
             "distinct_unmapped_modifier_keys",
             counts.distinct_unmapped_modifier_keys,
-            102,
+            95,
         ),
         (
             "missing_consumer_modifiers",
             counts.missing_consumer_modifiers,
-            198,
+            208,
         ),
         ("invalid_modifiers", counts.invalid_modifiers, 0),
         (
@@ -6227,21 +6257,21 @@ fn policy_declaration_audit(
         classes.adm.c,
         classes.adm.p,
         classes.adm.unresolved,
-    ) != (33, 17, 14, 3, 0)
+    ) != (33, 14, 17, 3, 0)
         || (
             classes.dip.g,
             classes.dip.u,
             classes.dip.c,
             classes.dip.p,
             classes.dip.unresolved,
-        ) != (35, 15, 19, 2, 0)
+        ) != (35, 11, 23, 2, 0)
         || (
             classes.mil.g,
             classes.mil.u,
             classes.mil.c,
             classes.mil.p,
             classes.mil.unresolved,
-        ) != (28, 26, 8, 3, 0)
+        ) != (28, 25, 9, 3, 0)
     {
         return Err(format!("real policy class counts mismatch: {classes:?}").into());
     }
@@ -6591,6 +6621,7 @@ fn policy_declaration_audit(
         .collect();
     Ok(json!({
         "counts": counts,
+        "consumed_modifiers": consumed_modifiers,
         "params": report.params.iter().map(|record| json!({
             "field": record.field,
             "key": record.key,

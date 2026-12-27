@@ -3,6 +3,7 @@ extends Control
 
 signal close_requested
 signal origin_requested(id: int)
+signal institution_map_requested(id: String)
 signal highlight_provinces_changed(ids: PackedInt64Array)
 signal mission_center_requested(province: int)
 signal diplomacy_visibility_changed(shown: bool)
@@ -38,7 +39,9 @@ const TAB_TITLES := {
 }
 const PRUNED_COURT := ["monarch_heir_claim",
 	"monarch_heir_crown_icon", "monarch_queen_crown_icon", "support_heir_button"]
-const ADVISOR_SLOTS := ["advisor_name", "advisor_button", "advisor_sack", "advisor_cost",
+const ADVISOR_SLOTS := ["advisor_name", "advisor_button", "advisor_sack", "advisor_cost", "advisor_promote",
+	"advisor_indicator_religion", "advisor_indicator_religion_icon", "advisor_indicator_culture",
+	"advisor_modifier_listbox",
 	"advisor_ability_skill", "advisor_skill_icon", "ability_skill", "power",
 	"power_progress", "progress_bar_frame"]
 
@@ -54,6 +57,7 @@ var _advisors := Advisors.new()
 var _focused := true
 var _meters: Dictionary[String, TextureProgressBar] = {}
 var _war_sheet: Control
+var _reforms: Control
 
 
 func setup(directory: String, diplomacy_page: Control = null, war_sheet: Control = null, staged := false) -> void:
@@ -100,12 +104,9 @@ func setup(directory: String, diplomacy_page: Control = null, war_sheet: Control
 		list_spec.children.append(row)
 	document.roots = [court, country]
 	var templates := {}
-	if document.templates.has(Advisors.ENTRY):
-		var entry: Dictionary = document.templates[Advisors.ENTRY].duplicate(true)
-		entry.children = entry.children.filter(func(item: Dictionary) -> bool:
-			return item.name not in ["advisor_indicator_religion", "advisor_indicator_religion_icon",
-				"advisor_indicator_culture", "effect_icon", "dismiss_button"])
-		templates[Advisors.ENTRY] = entry
+	for template: String in [Advisors.ENTRY, Advisors.MODIFIER]:
+		if document.templates.has(template):
+			templates[template] = document.templates[template]
 	document.templates = templates
 	document.coordinate_space = "baseline_1080"
 	_ui = UiRuntime.new()
@@ -152,6 +153,7 @@ func setup(directory: String, diplomacy_page: Control = null, war_sheet: Control
 	if _view.has_control("tab_technology"):
 		var technology := TechnologyView.new()
 		technology.origin_requested.connect(origin_requested.emit)
+		technology.institution_map_requested.connect(institution_map_requested.emit)
 		_install_page("technology", technology, directory)
 	if staged:
 		await get_tree().process_frame
@@ -171,7 +173,11 @@ func setup(directory: String, diplomacy_page: Control = null, war_sheet: Control
 		missions.mission_center_requested.connect(mission_center_requested.emit)
 		_install_page("missions", missions, directory)
 	if _view.has_control("tab_decisions"):
-		_install_page("decisions", DecisionsView.new(), directory)
+		var decisions := DecisionsView.new()
+		var tabs := _view.get_control("countryview_tabs")
+		if tabs != null:
+			decisions.policy_picker_visibility_changed.connect(func(shown: bool) -> void: tabs.visible = not shown)
+		_install_page("decisions", decisions, directory)
 	if _view.has_control("tab_subjects"):
 		_install_page("subjects", SubjectsView.new(), directory)
 	if staged:
@@ -208,7 +214,7 @@ func setup(directory: String, diplomacy_page: Control = null, war_sheet: Control
 	_view.set_tooltip("disinherit_button", _text("DISINHERITTITLE"))
 	for kind: String in POWERS:
 		_install_meter(kind)
-	_advisors.setup(_ui, _motion_source, _refresh)
+	_advisors.setup(_ui, _motion_source, _refresh, directory)
 	available = true
 	GameSession.ui_refresh.register(self, [_motion_source], _matches_commit, _refresh)
 
@@ -229,6 +235,38 @@ func _notification(what: int) -> void:
 
 func close_advisor_picker() -> bool:
 	return _advisors.close_picker()
+
+
+func install_reforms(panel: Control, directory: String) -> void:
+	_reforms = panel
+	_pages.government.add_child(panel)
+	panel.setup(directory, art_origin)
+	_pages.government.reforms_requested.connect(toggle_reforms)
+
+
+func toggle_reforms() -> void:
+	if _reforms == null:
+		return
+	open_page("government")
+	_pages.government.close_subview()
+	_reforms.toggle()
+
+
+func close_country_subview() -> bool:
+	if active_page == "government":
+		if _reforms != null and _reforms.is_shown():
+			_reforms.close()
+			return true
+		return _pages.government.close_subview()
+	return false
+
+
+func close_policy_picker() -> bool:
+	return active_page == "decisions" and _pages.decisions.close_policy_picker()
+
+
+func close_estate_picker() -> bool:
+	return active_page == "estates" and _pages.estates.close_picker()
 
 
 func install_fallback_decisions(actions: Control) -> void:
@@ -267,6 +305,8 @@ func open_page(page: String, tag: String = "") -> void:
 	close_war_sheet()
 	var changed := active_page != page
 	if changed:
+		close_country_subview()
+		close_policy_picker()
 		_pages[active_page].hide()
 		_view.set_sprite_frame(PAGE_TABS[active_page], 1)
 		active_page = page
@@ -297,7 +337,8 @@ func open_war_sheet(backend: AugustusSession, tag: String) -> String:
 
 func close_war_sheet() -> bool:
 	if _war_sheet == null or not _war_sheet.visible:
-		return active_page == "diplomacy" and _pages.diplomacy.call("close_action_sheet")
+		return active_page == "diplomacy" and (
+			_pages.diplomacy.call("close_rival_picker") or _pages.diplomacy.call("close_action_sheet"))
 	_war_sheet.call("dismiss")
 	_pages.diplomacy.call("set_declaration_visible", false)
 	_resize_to(_pages.diplomacy)
@@ -317,6 +358,9 @@ func _shortcut_input(event: InputEvent) -> void:
 	if not is_shown() or not event is InputEventKey or not event.is_pressed() or event.is_echo():
 		return
 	if event.ctrl_pressed or event.alt_pressed or event.meta_pressed or event.shift_pressed:
+		return
+	var tabs := _view.get_control("countryview_tabs")
+	if tabs != null and not tabs.visible:
 		return
 	var page: String = _tab_keys.get(event.keycode, "")
 	if not page.is_empty():
@@ -339,7 +383,12 @@ func set_shown(shown: bool) -> void:
 		GameSession.ui_feedback.play_cue(PAGE_TABS[active_page])
 	else:
 		_advisors.clear()
+		close_country_subview()
+		close_policy_picker()
+		close_estate_picker()
 		close_war_sheet()
+		if active_page == "technology":
+			_pages.technology.close_institutions()
 		if active_page == "missions":
 			_pages.missions.clear_highlight()
 		UiRuntime.set_window_shown(_ui, false, motion, hide)

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-use super::super::network::{prepare, restore};
+use super::super::network::{RoomPreview, prepare, prepare_history, restore, same_rules};
+use super::super::ContentView;
 use super::super::query_cache::Reply;
 use super::*;
 use augustus_core::lockstep::content_fingerprint;
@@ -45,6 +46,7 @@ pub(in crate::session) enum Input {
     Limited(bool),
 }
 pub(in crate::session) struct Config {
+    pub art_dlcs: Vec<augustus_eu4::content::ContentLayer>,
     pub inputs: Receiver<(u64, Input)>,
     pub interactive: bool,
     pub name: String,
@@ -69,7 +71,7 @@ pub(in crate::session) struct Config {
 pub(in crate::session) struct Notices {
     pub room: Option<Value>,
     pub relay: Option<Value>,
-    pub preview: Option<OpeningWorld>,
+    pub preview: Option<RoomPreview>,
     pub chat: Vec<Value>,
     pub events: Vec<Value>,
     pub progress: Option<(usize, usize)>,
@@ -125,6 +127,7 @@ struct SaveWriter {
     worker: JoinHandle<()>,
 }
 pub(super) struct Server {
+    view: ContentView,
     writer: Option<SaveWriter>,
     room: AuthorityRoom,
     listener: Option<TcpListener>,
@@ -144,6 +147,7 @@ impl Drop for Server {
     }
 }
 pub(super) struct Client {
+    view: ContentView,
     endpoint: ConnectEndpoint,
     remote: ShadowClient,
     scenario_rev: Option<u64>,
@@ -247,6 +251,7 @@ impl Pending {
         if self.flight == Some(r.sequence) {
             self.resolve(match r.result {
                 wire::CommandResult::Applied(v) => Ok((v, r.moved)),
+                wire::CommandResult::Rejected { code, .. } if code == "net.denied" => Err(denied()),
                 wire::CommandResult::Rejected { code, detail } => Err((code, detail)),
             })
         }
@@ -452,7 +457,7 @@ impl Worker<'_> {
         }
     }
 
-    fn room(&self, state: &RoomState, peer: u32, preview: Option<OpeningWorld>) {
+    fn room(&self, state: &RoomState, peer: u32, preview: Option<RoomPreview>) {
         let lobby = &state.lobby;
         let domains: BTreeMap<_, _> = lobby
             .scenario
@@ -541,7 +546,7 @@ impl Worker<'_> {
         config: &Config,
         opening: &mut OpeningWorld,
         resume: Option<(wire::Token, u64)>,
-    ) -> NetResult<ShadowClient> {
+    ) -> NetResult<(ShadowClient, ContentView)> {
         let role = if config.spectator {
             Role::Observer
         } else {
@@ -573,7 +578,7 @@ impl Worker<'_> {
             }
         };
         let rules = manifest.rules.clone();
-        let mut remote = ShadowClient::with_rules(local.state().clone(), link, manifest, &rules)?;
+        let mut remote = ShadowClient::with_rules(local.world.state().clone(), link, manifest, &rules)?;
         if let Some((token, seq)) = resume {
             remote.resume(token, seq)?;
         } else {
@@ -584,18 +589,18 @@ impl Worker<'_> {
                 password: config.password.clone(),
                 admin_password: (!config.admin_password.is_empty())
                     .then(|| config.admin_password.clone()),
-                content: content_fingerprint(local.state())?,
+                content: content_fingerprint(local.world.state())?,
             })?;
         }
-        *opening = local;
-        Ok(remote)
+        *opening = local.world;
+        Ok((remote, local.view))
     }
     fn run(&self, mut config: Config, mut world: OpeningWorld) -> NetResult<()> {
         let driver = if config.host {
-            let save = if config.save.is_empty() {
-                world = prepare(&config, &config.rules, world.start_date())
+            let (preview, save) = if config.save.is_empty() {
+                let next = prepare(&config, &config.rules, world.start_date())
                     .map_err(|e| format!("rules: {e}"))?;
-                let catalog = world.bookmark_catalog();
+                let catalog = next.world.bookmark_catalog();
                 let selected = if config.manual {
                     None
                 } else if config.bookmark.is_empty() {
@@ -604,25 +609,25 @@ impl Worker<'_> {
                     catalog.resolve_date(&config.bookmark)
                 };
                 config.bookmark = selected
-                    .filter(|b| b.date == world.start_date().to_string())
+                    .filter(|b| b.date == next.world.start_date().to_string())
                     .map(|b| b.name.clone())
                     .unwrap_or_default();
-                None
+                (next, None)
             } else {
                 let (next, header, save) = restore(&config, &config.save)
                     .map_err(|e| format!("rules: incompatible_save: {e}"))?;
-                world = next;
                 config.rules = header.rules()?;
                 config.bookmark = header.opening_bookmark;
                 config.manual = header.manual_opening_date;
-                Some(save)
+                (next, Some(save))
             };
-            let server = Server::new(&config, &world, save)?;
+            let server = Server::new(&config, &preview, save)?;
             if let Some((code, uri)) = server.relay_info() {
                 let value = json!({"code": code, "uri": uri});
                 self.publish(|n| n.relay = Some(value));
             }
-            self.room(&server.state(), HOST, Some(world.clone()));
+            world = preview.world.clone();
+            self.room(&server.state(), HOST, Some(preview));
             println!(
                 "host-ready {}",
                 server.relay_info().map_or_else(
@@ -632,8 +637,9 @@ impl Worker<'_> {
             );
             RuntimeDriver::NetHost(Box::new(server))
         } else {
-            let remote = self.connect(&config, &mut world, None)?;
+            let (remote, view) = self.connect(&config, &mut world, None)?;
             let client = Client {
+                view,
                 endpoint: config.endpoint.clone(),
                 remote,
                 resume: None,
@@ -898,7 +904,7 @@ impl Worker<'_> {
         };
         if let Some(r) = poll.rejected.first() {
             if c.remote.peer.is_none() && r.code == "stale_scenario" && !playing {
-                c.remote = self.connect(config, opening, None)?;
+                (c.remote, c.view) = self.connect(config, opening, None)?;
                 return Ok(None);
             }
             if c.remote.peer.is_none() {
@@ -1099,7 +1105,8 @@ fn scenario(
     Ok(scenario)
 }
 impl Server {
-    fn new(config: &Config, world: &OpeningWorld, save: Option<SaveEnvelope>) -> NetResult<Self> {
+    fn new(config: &Config, preview: &RoomPreview, save: Option<SaveEnvelope>) -> NetResult<Self> {
+        let world = &preview.world;
         if !config.interactive
             && (config.seats.first() != Some(&config.country)
                 || config.seats.len() > Capacity::default().humans
@@ -1159,6 +1166,7 @@ impl Server {
             }
         };
         Ok(Self {
+            view: preview.view.clone(),
             room,
             listener,
             relay,
@@ -1241,19 +1249,25 @@ impl Server {
             )
         } else {
             let rules = r.rules()?;
-            let next = prepare(config, &rules, r.date)?;
-            let bookmark = r.bookmark.unwrap_or_default();
+            let next = prepare_history(config, &rules, r.date, world, &self.view)?;
+            let catalog = next.world.bookmark_catalog();
+            let date = r.date.to_string();
+            let bookmark = r.bookmark.filter(|name| !name.is_empty()).and_then(|name| {
+                catalog.resolve_date(&name).filter(|b| b.date == date)
+                    .or_else(|| catalog.bookmarks.iter().find(|b| b.date == date))
+            }).map(|b| b.name.clone()).unwrap_or_default();
             (next, rules, bookmark.is_empty(), bookmark, None)
         };
-        let mut scenario = scenario(config, &rules, &bookmark, &next, save.as_ref())?;
+        let mut scenario = scenario(config, &rules, &bookmark, &next.world, save.as_ref())?;
         scenario.scenario_rev = r.scenario_rev;
-        self.room.install_scenario(scenario, next.state(), save)?;
+        self.room.install_scenario(scenario, next.world.state(), save)?;
         config.rules = rules;
         config.manual = manual;
         config.bookmark = bookmark;
-        *world = next;
+        *world = next.world.clone();
+        self.view = next.view.clone();
         self.shadow = world.state().clone();
-        io.room(&self.state(), HOST, Some(world.clone()));
+        io.room(&self.state(), HOST, Some(next));
         Ok(())
     }
     fn metadata(
@@ -1294,21 +1308,25 @@ impl Client {
             io.room(r, id, None);
             return Ok(());
         }
-        if changed && c.shadow().is_none() {
+        if changed {
+            let rules = scenario.rules()?;
             let local = if self.scenario_rev.is_none()
                 && c.negotiated_revision == Some(scenario.scenario_rev)
                 && world.start_date() == scenario.date
+                && same_rules(world, &rules)
                 && self.blocked.is_none()
                 && !m.loaded
             {
-                Ok(world.clone())
+                Ok(RoomPreview { world: world.clone(), view: self.view.clone() })
+            } else if self.scenario_rev == Some(0) {
+                prepare(config, &rules, scenario.date)
             } else {
-                prepare(config, &scenario.rules()?, scenario.date)
+                prepare_history(config, &rules, scenario.date, world, &self.view)
             };
             let result = local.and_then(|next| {
                 if !scenario
                     .content
-                    .diff_domains(&content_fingerprint(next.state())?)
+                    .diff_domains(&content_fingerprint(next.world.state())?)
                     .is_empty()
                 {
                     return Err("content_mismatch".into());
@@ -1316,7 +1334,10 @@ impl Client {
                 Ok(next)
             });
             match result {
-                Ok(next) => *world = next,
+                Ok(next) => {
+                    *world = next.world;
+                    self.view = next.view;
+                }
                 Err(e) if config.interactive && self.scenario_rev.is_some() => {
                     self.blocked = Some(scenario.scenario_rev);
                     io.room(r, id, None);
@@ -1328,7 +1349,6 @@ impl Client {
         }
         self.blocked = None;
         self.scenario_rev = Some(scenario.scenario_rev);
-        io.room(r, id, changed.then(|| world.clone()));
         if c.shadow().is_none() {
             if !m.loaded {
                 c.loaded(world.state().clone())?;
@@ -1340,6 +1360,10 @@ impl Client {
                 }
             }
         }
+        io.room(c.state.as_ref().ok_or("missing_room")?, id, changed.then(|| RoomPreview {
+            world: world.clone(),
+            view: self.view.clone(),
+        }));
         Ok(())
     }
     fn input(&self, input: Input) -> NetResult<()> {
@@ -1407,7 +1431,10 @@ impl Client {
             match io.connect(config, opening, Some((token, seq))) {
                 Err(e) if e.to_string().starts_with("rules:") => return Err(e),
                 Err(_) => continue,
-                Ok(client) => self.remote = client,
+                Ok((client, view)) => {
+                    self.remote = client;
+                    self.view = view;
+                }
             }
             io.publish(|n| n.phase("CatchingUp"));
             return Ok(());
@@ -1492,108 +1519,5 @@ impl RuntimeDriver {
 mod rules_installation;
 
 #[cfg(test)]
-mod tests {
-    use super::{rules_installation::*, *};
-    use std::fs;
-
-    #[test]
-    fn listen_rules_prejoin_retries_without_reserving_a_seat() {
-        let host = installation();
-        let guest = installation();
-        let mod_id = "mod/island.mod";
-        let install_mod = |game: &Path| {
-            fs::create_dir_all(game.join("mod/island")).unwrap();
-            fs::write(game.join(mod_id), r#"name="Island" path="mod/island""#).unwrap();
-        };
-        install_mod(host.path());
-        fs::remove_file(guest.path().join(COURT)).unwrap();
-        let (actions, inputs) = mpsc::channel();
-        let config = Config {
-            inputs,
-            interactive: true,
-            name: "Island".into(),
-            game: host.path().into(),
-            profile: None,
-            cache: host.path().join("cache"),
-            endpoint: ConnectEndpoint::Direct {
-                host: "127.0.0.1".into(),
-                port: 0,
-            },
-            tls_ca: None,
-            host: true,
-            nick: "Host".into(),
-            admin_password: String::new(),
-            password: Some("orchid".into()),
-            country: String::new(),
-            seats: vec![],
-            spectator: false,
-            save: String::new(),
-            rules: RoomRules {
-                dlcs: vec![COURT.into()],
-                mods: vec![mod_id.into()],
-                scripts: true,
-            },
-            bookmark: String::new(),
-            manual: false,
-        };
-        let initial = OpeningWorld::load(guest.path()).unwrap();
-        let world = prepare(&config, &config.rules, initial.start_date()).unwrap();
-        let mut server = Server::new(&config, &world, None).unwrap();
-        let initial_admission = server.state().admitted_dlcs;
-        let listener = server.listener.as_ref().unwrap();
-        let guest_config = Config {
-            game: guest.path().into(),
-            cache: guest.path().join("cache"),
-            endpoint: ConnectEndpoint::Direct {
-                host: "127.0.0.1".into(),
-                port: listener.local_addr().unwrap().port(),
-            },
-            host: false,
-            nick: "Guest".into(),
-            rules: RoomRules::default(),
-            ..config
-        };
-        let client = Runtime::room(guest_config, initial).unwrap();
-        let mut wait = |loaded: bool| {
-            let deadline = Instant::now() + Duration::from_secs(10);
-            loop {
-                if let Ok((socket, _)) = listener.accept() {
-                    server.room.attach(V4Link::new(socket, true).unwrap());
-                }
-                server.room.poll().unwrap();
-                if let Some(batch) = client.poll() {
-                    for event in batch.notices.events {
-                        assert_ne!(event["terminal"], true, "{event}");
-                        if event["code"] == "rules_retry" {
-                            assert!(!loaded && batch.notices.room.is_none());
-                            assert_eq!(server.room.lobby.state.members.len(), 1);
-                            return event;
-                        }
-                    }
-                    if let Some(room) = batch.notices.room {
-                        assert!(loaded);
-                        if room["members"][room["peer"].to_string()]["loaded"] == true {
-                            return room;
-                        }
-                    }
-                }
-                assert!(Instant::now() < deadline, "waiting for loaded={loaded}");
-                thread::yield_now();
-            }
-        };
-        let missing_dlc = wait(false);
-        assert_eq!(missing_dlc["rules"]["dlcs"], json!([COURT]));
-        assert!(missing_dlc["message"].as_str().unwrap().contains(COURT));
-        fs::copy(host.path().join(COURT), guest.path().join(COURT)).unwrap();
-        actions.send((0, Input::RetryRules)).unwrap();
-        let missing_mod = wait(false);
-        assert_eq!(missing_mod["rules"]["mods"], json!([mod_id]));
-        assert!(missing_mod["message"].as_str().unwrap().contains(mod_id));
-        install_mod(guest.path());
-        actions.send((0, Input::RetryRules)).unwrap();
-        let loaded = wait(true);
-        assert_eq!(loaded["admitted_dlcs"], json!([COURT]));
-        assert_eq!(initial_admission, [COURT]);
-        assert_eq!(server.room.lobby.state.members.len(), 2);
-    }
-}
+#[path = "../../../tests/unit/session/runtime/network.rs"]
+mod tests;

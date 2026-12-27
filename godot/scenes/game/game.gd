@@ -79,7 +79,10 @@ var _shipyard: Control
 var _fleet_view: Control
 var _land_combat: LandCombat
 var _peace_pending: Dictionary = {}
-var _army_split_queue: Array[PackedInt64Array] = []
+var _split_rounds := 0
+var _splitting := false
+var _selection_revision := 0
+var _last_fleet_selection := PackedInt64Array()
 
 
 ## 用已绘制的选国地图替换场景占位节点；存档载入仍使用场景自带地图。
@@ -108,18 +111,17 @@ func _ready() -> void:
 		for part in hud:
 			part.modulate.a = 0.0
 	map_view.movement_requested.connect(GameSession.move_armies)
-	map_view.fleet_movement_requested.connect(_move_fleet)
-	GameSession.army_move_failed.connect(func(message: String) -> void: _show_notice("ARMY", message))
+	map_view.fleet_movement_requested.connect(_move_fleets)
+	map_view.fleet_movement_cancel_requested.connect(_cancel_fleet_movement)
 	map_view.diplomacy_requested.connect(_open_diplomacy)
 	map_view.trade_requested.connect(_open_trade_map_icon)
-	_army.fleet_requested.connect(_select_transport)
+	_army.fleet_requested.connect(_select_fleet.bind(true))
 	_army.focus_requested.connect(map_view.focus_army)
 	_army.close_requested.connect(map_view.clear_selection)
 	_army.unit_selected.connect(map_view.select_army)
 	_army.unit_deselected.connect(_deselect_army)
-	_army.command_failed.connect(func(message: String) -> void: _show_notice("ARMY", message))
 	_army.merge_requested.connect(_merge_armies)
-	_army.split_requested.connect(_split_army)
+	_army.split_requested.connect(_split_selected_units)
 	_army.reorganize_requested.connect(_reorganize_army)
 	_army.disband_requested.connect(_open_disband_dialog)
 	_army.retreat_requested.connect(_retreat_army)
@@ -158,6 +160,7 @@ func _ready() -> void:
 		_diplomacy.capital_requested.connect(map_view.pan_to_province)
 		_diplomacy.shield_hover_changed.connect(map_view.set_diplomacy_hover)
 		_court.origin_requested.connect(map_view.pan_to_province)
+		_court.institution_map_requested.connect(map_view.show_institution_detail)
 		_court.mission_center_requested.connect(map_view.center_on_province)
 		_court.highlight_provinces_changed.connect(map_view.set_area_highlight)
 		_court.diplomacy_visibility_changed.connect(map_view.set_diplomacy_map_active)
@@ -194,6 +197,7 @@ func _ready() -> void:
 	_topbar_binder.setup(directory, _toggle_economy if _court.available else Callable(),
 		_toggle_court if _court.available else Callable(), toggle_diplomacy, toggle_stability,
 		toggle_trade, toggle_religion)
+	_topbar_binder.country_page_requested.connect(_open_country_page)
 	if staged:
 		await get_tree().process_frame
 	province_view.setup(directory)
@@ -213,8 +217,10 @@ func _ready() -> void:
 	if _fleet_view._fallback != null:
 		_fleet_view.set_anchors_and_offsets_preset(Control.PRESET_CENTER_LEFT)
 	_fleet_view.close_requested.connect(map_view.clear_selection)
-	_fleet_view.fleet_requested.connect(map_view.select_fleet)
-	_fleet_view.command_failed.connect(func(message: String) -> void: _show_notice("NAVY", message))
+	_fleet_view.fleet_requested.connect(_select_fleet)
+	_fleet_view.split_requested.connect(_split_selected_units)
+	_fleet_view.focus_requested.connect(map_view.focus_fleet)
+	_fleet_view.landing_changed.connect(func(active: bool) -> void: map_view.fleet_landing_target_active = active)
 	province_view.close_requested.connect(map_view.clear_selection)
 	_siege.setup(directory)
 	_siege.close_requested.connect(map_view.clear_selection)
@@ -243,7 +249,7 @@ func _ready() -> void:
 	_messages.bottom_log_opened_changed.connect(_war_overview.set_message_log_open)
 	_messages.delivery_settings_requested.connect(_open_message_settings)
 	if _court.available and _diplomacy.available:
-		_messages.tributary_requested.connect(_answer_tributary)
+		_messages.diplomatic_offer_requested.connect(_answer_offer)
 	_minimap.setup(directory, map_view)
 	_macrobuilder.setup(directory, map_view, _court)
 	_topbar_binder.macrobuilder_requested.connect(_macrobuilder.toggle)
@@ -256,10 +262,14 @@ func _ready() -> void:
 	move_child(_ages, menu_layer.get_index())
 	_ages.setup(directory)
 	_topbar_binder.ages_requested.connect(_ages.toggle)
-	add_child(_government_reforms)
-	move_child(_government_reforms, menu_layer.get_index())
-	_government_reforms.setup(directory)
-	_topbar_binder.reforms_requested.connect(_government_reforms.toggle)
+	if _court.has_page("government"):
+		_court.install_reforms(_government_reforms, directory)
+		_topbar_binder.reforms_requested.connect(_toggle_reforms)
+	else:
+		add_child(_government_reforms)
+		move_child(_government_reforms, menu_layer.get_index())
+		_government_reforms.setup(directory)
+		_topbar_binder.reforms_requested.connect(_government_reforms.toggle)
 	add_child(_hre)
 	move_child(_hre, menu_layer.get_index())
 	_hre.setup(directory)
@@ -328,6 +338,7 @@ func _ready() -> void:
 			part.modulate.a = 1.0
 	map_view.selection_changed.connect(_refresh_selection)
 	GameSession.world_committed.connect(_queue_world_refresh)
+	_topbar_binder.reveal_alerts()
 	opening_hud_built = true
 	opening_hud_ready.emit()
 
@@ -434,21 +445,34 @@ func _toggle_economy() -> void:
 func _toggle_country_page(page: String) -> void:
 	if _court.is_shown() and _court.active_page == page:
 		_court.set_shown(false)
-	elif _court.has_page(page):
+	else:
+		_open_country_page(page)
+
+
+func _open_country_page(page: String) -> void:
+	if _court.has_page(page):
 		_close_war_pages()
 		map_view.clear_selection()
 		_court.open_page(page)
 
 
-func _answer_tributary(offer: Dictionary) -> void:
+func _toggle_reforms() -> void:
+	_close_war_pages()
+	map_view.clear_selection()
+	_court.toggle_reforms()
+
+
+func _answer_offer(offer: Dictionary) -> void:
+	if not GameSession.is_started() or offer.target != GameSession.get_player_country():
+		return
 	_open_diplomacy(offer.actor)
-	_diplomacy.call("answer_tributary", offer)
+	_diplomacy.call("answer_offer", offer)
 
 
 func _open_diplomacy(tag: String) -> void:
 	if tag.is_empty():
 		return
-	if not _court.available or not _diplomacy.available:
+	if not _court.available or not is_instance_valid(_diplomacy) or not _diplomacy.available:
 		if tag != GameSession.get_player_country():
 			if is_instance_valid(_covert_fallback):
 				_covert_fallback.dismiss()
@@ -482,22 +506,45 @@ func _close_country_and_selection() -> void:
 	map_view.clear_selection()
 
 
-func _select_transport(fleet: int) -> void:
-	map_view.refresh_fleets()
+func _select_fleet(fleet: int, after_order: bool) -> void:
+	if after_order:
+		map_view.refresh_fleets()
+		_last_fleet_selection = PackedInt64Array([fleet])
 	map_view.select_fleet(fleet)
+	_last_fleet_selection = map_view.selected_fleets
 
 
-func _move_fleet(fleet: int, destination: int) -> void:
-	var army: int = _fleet_view.landing_army(fleet)
+func _select_fleets_after_order(fleets: PackedInt64Array) -> void:
+	_last_fleet_selection = fleets
+	map_view.select_fleets(fleets)
+	_last_fleet_selection = map_view.selected_fleets
+
+
+func _move_fleets(fleets: PackedInt64Array, destination: int) -> void:
+	var army: int = _fleet_view.landing_army(fleets[0]) if fleets.size() == 1 and backend.get_province_kind(destination) == "land" else 0
 	if army > 0:
+		var fleet := fleets[0]
 		var receipt := await GameSession.dispatch_command("land_army", {"fleet_id": fleet, "army_id": army, "destination": destination})
 		if receipt.ok:
+			GameSession.ui_feedback.play_cue("army_move")
 			_fleet_view.finish_landing(fleet)
 			if map_view.selected_fleet == fleet: map_view.select_army(army)
-		else: _show_notice("NAVY", receipt.message)
+		else:
+			GameSession.ui_feedback.play_cue("illegal_moveorder")
 		return
-	var result := await GameSession.dispatch_command("move_fleet", {"fleet_id": fleet, "destination": destination})
-	if not result.ok: _show_notice("NAVY", result.message)
+	var accepted := false
+	for fleet in fleets:
+		var receipt := await GameSession.dispatch_command("move_fleet", {"fleet_id": fleet, "destination": destination})
+		if receipt.ok and not accepted:
+			accepted = true
+			GameSession.ui_feedback.play_cue("navy_move")
+	if not accepted:
+		GameSession.ui_feedback.play_cue("illegal_moveorder")
+
+
+func _cancel_fleet_movement(fleets: PackedInt64Array, origin: int) -> void:
+	for fleet in fleets:
+		await GameSession.dispatch_command("cancel_fleet_movement", {"fleet_id": fleet, "origin": origin})
 
 
 func _set_shipyard(province_id: int) -> void:
@@ -518,9 +565,36 @@ func _set_recruitment(province_id: int) -> void:
 	_sync_province_refresh()
 
 
+func _close_front_window() -> bool:
+	if peace_dialog.visible:
+		peace_dialog.cancel()
+	elif is_instance_valid(_covert_fallback) and _covert_fallback.is_visible_in_tree():
+		_covert_fallback.dismiss()
+	elif _court.is_shown() and (_court.close_estate_picker() or _court.close_policy_picker() \
+			or _court.close_advisor_picker() or _court.close_country_subview() or _court.close_war_sheet()):
+		return true
+	elif _court.is_shown() and _court.active_page == "estates":
+		_court.set_shown(false)
+	elif _fleet_view != null and _fleet_view.is_visible_in_tree():
+		if _fleet_view.close_reorganization():
+			return true
+		var mission: Control = _fleet_view._mission_view
+		if mission == null or not mission.is_open():
+			return false
+		mission._on_close()
+	else:
+		return false
+	return true
+
+
 func _input(event: InputEvent) -> void:
-	if _great_powers.is_visible_in_tree() and event.is_action_pressed("ui_cancel") and not menu_layer.visible:
-		_great_powers.close()
+	if event.is_action_pressed("ui_cancel", true):
+		if _menu_modal_active() or menu_layer.visible or disband_dialog.visible:
+			return
+		if event.is_echo() or _close_front_window():
+			get_viewport().set_input_as_handled()
+			return
+	if _messages.handle_announcement_key(event):
 		get_viewport().set_input_as_handled()
 		return
 	if _celestial.handle_key(event) or _parliament.handle_key(event):
@@ -548,9 +622,6 @@ func _input(event: InputEvent) -> void:
 	if not _blocks_message_popup() and _macrobuilder.handle_key(event):
 		get_viewport().set_input_as_handled()
 		return
-	if event.is_action_pressed("ui_cancel") and not event.is_echo() and not _blocks_message_popup() and _messages.close_announcement():
-		get_viewport().set_input_as_handled()
-		return
 	if _land_combat != null and not _blocks_message_popup() and _land_combat.close_from_key(event):
 		get_viewport().set_input_as_handled()
 		return
@@ -559,15 +630,11 @@ func _input(event: InputEvent) -> void:
 		return
 	if not event.is_action_pressed("ui_cancel") or event.is_echo():
 		return
-	if _menu_modal_active() or menu_layer.visible or disband_dialog.visible:
-		return
-	if peace_dialog.visible:
-		peace_dialog.cancel()
+	if _great_powers.is_visible_in_tree():
+		_great_powers.close()
 	elif _war_overview.visible:
 		_war_overview.close()
 	elif _outliner.is_visible_in_tree() and _outliner.close_options():
-		pass
-	elif _court.close_advisor_picker() or _court.close_war_sheet():
 		pass
 	elif _army.close_reorganization():
 		pass
@@ -591,7 +658,8 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		var focus := get_viewport().gui_get_focus_owner()
 		if not (focus is LineEdit or focus is TextEdit or _menu_modal_active() or menu_layer.visible or disband_dialog.visible or peace_dialog.visible or _war_overview.visible):
 			var key: Key = event.get_keycode_with_modifiers()
-			if _army.try_split_shortcut(key) or (_siege.visible and _siege.try_shortcut(key)) \
+			if _army.try_split_shortcut(key) or (_fleet_view != null and _fleet_view.try_split_shortcut(key)) \
+					or (_siege.visible and _siege.try_shortcut(key)) \
 					or _minimap.try_mode_shortcut(key) or _hre.try_shortcut(key) or _papacy.try_shortcut(key):
 				get_viewport().set_input_as_handled()
 				return
@@ -856,7 +924,7 @@ func _flush_world_refresh() -> void:
 	map_view.refresh_armies(armies_changed)
 	if reset or date_changed or armies_changed:
 		map_view.refresh_fleets()
-		_fleet_view.present(map_view.selected_fleet, map_view.fleet_markers.fleets)
+		_fleet_view.present(map_view.selected_fleet, map_view.fleet_markers.fleets, map_view.selected_fleets)
 	if had_army and (date_changed or armies_changed):
 		_refresh_army_and_combat()
 	if id == 0:
@@ -901,6 +969,13 @@ func _refresh_selected_province(change: Dictionary) -> void:
 
 
 func _refresh_selection() -> void:
+	_selection_revision += 1
+	_split_rounds = 0
+	for fleet in map_view.selected_fleets:
+		if fleet not in _last_fleet_selection:
+			GameSession.ui_feedback.play_cue("boat_click")
+			break
+	_last_fleet_selection = map_view.selected_fleets
 	var id := map_view.selected_province
 	if id > 0 and GameSession.is_observer():
 		var owner: Variant = backend.get_province_info(id).get("owner")
@@ -911,7 +986,7 @@ func _refresh_selection() -> void:
 		_close_war_pages()
 		_court.set_shown(false)
 	_refresh_army_and_combat(true)
-	_fleet_view.present(map_view.selected_fleet, map_view.fleet_markers.fleets)
+	_fleet_view.present(map_view.selected_fleet, map_view.fleet_markers.fleets, map_view.selected_fleets)
 	if _shipyard_province > 0 and _shipyard_province != id:
 		_set_shipyard(0)
 	if _recruiting_province > 0 and _recruiting_province != id:
@@ -983,28 +1058,36 @@ func _merge_armies(target: int, sources: PackedInt64Array) -> void:
 		map_view.select_army(target)
 
 
-func _split_army(army_ids: PackedInt64Array) -> void:
-	_army_split_queue.append(army_ids)
-	if _army_split_queue.size() > 1:
+func _split_selected_units() -> void:
+	_split_rounds += 1
+	if _splitting:
 		return
-	# 每次按键只处理当时选中的部队；原编组仍选中，拆出的新编组不加入选择。
-	while not _army_split_queue.is_empty():
-		var error := ""
-		# 整组先检查，再下达命令。排队的下一次按键重新读取剩余团数。
-		var counts: Dictionary[int, int] = {}
-		for id: int in _army_split_queue.front():
-			var data := backend.get_army_organization_info(id)
-			if not data.get("can_split", false):
-				counts.clear()
-				break
-			counts[id] = (int(data.regiment_count) + 1) >> 1
-		for id: int in counts:
-			var result := await GameSession.split_army(id, counts[id])
-			if not result.error.is_empty():
-				error = result.error
-				break
-		_army_split_queue.pop_front()
-		_army.show_error(error)
+	_splitting = true
+	while _split_rounds > 0:
+		_split_rounds -= 1
+		_flush_world_refresh()
+		var naval := not map_view.selected_fleets.is_empty()
+		var was_multiple := (map_view.selected_fleets.size() if naval else map_view.selected_armies.size()) > 1
+		var revision := _selection_revision
+		var orders: Array[Dictionary] = _fleet_view.split_orders(map_view.fleet_markers.fleets) \
+			if naval else _army.split_orders()
+		if orders.is_empty():
+			continue
+		var children := await GameSession.split_units(orders, naval)
+		if children.is_empty() or revision != _selection_revision:
+			continue
+		_flush_world_refresh()
+		# 单选移交给新编组；批选保留两半以便继续分割整批。
+		var remaining_rounds := _split_rounds
+		var selected := children
+		if was_multiple:
+			selected.append_array(map_view.selected_fleets if naval else map_view.selected_armies)
+		if naval:
+			_select_fleets_after_order(selected)
+		else:
+			map_view.select_armies(selected)
+		_split_rounds = remaining_rounds
+	_splitting = false
 
 
 func _reorganize_army(army_id: int, right_indices: PackedInt32Array, select_right: bool, target_id: int) -> void:
@@ -1041,8 +1124,6 @@ func _open_peace_dialog(tag: String, war_id := 0) -> void:
 	if not error.is_empty():
 		if _court.is_shown() and _court.active_page == "diplomacy" and _diplomacy.tag == tag:
 			_diplomacy.show_action_error(error)
-		else:
-			_show_notice("PEACETITLE", error)
 		return
 	_war_overview.close()
 	_close_country_and_selection()
@@ -1068,21 +1149,18 @@ func _demand_mandate(war_id: int, order: Dictionary) -> void:
 	if _peace_pending.has(key) or order.get("war_id") != war_id or order.get("epoch") != epoch:
 		return
 	_peace_pending[key] = true
-	var result := await GameSession.dispatch_command("demand_mandate", order)
+	await GameSession.dispatch_command("demand_mandate", order)
 	_peace_pending.erase(key)
-	if epoch == int(backend.get_ui_read_version().epoch) and not result.ok:
-		_show_notice("PEACETITLE", result.message)
 
 
 func _make_peace(tag: String, provinces: PackedInt64Array, ducats_loans: int, war_id: int,
-		offer: bool, annul_alliances: PackedStringArray, return_cores: Dictionary) -> void:
+		offer: bool, annul_alliances: PackedStringArray, return_cores: Dictionary,
+		special_terms: PackedStringArray) -> void:
 	var epoch: int = backend.get_ui_read_version().epoch
 	var key := [epoch, war_id]
 	_peace_pending[key] = true
-	var error := await GameSession.make_peace(tag, provinces, ducats_loans, war_id, offer, annul_alliances, return_cores)
+	await GameSession.make_peace(tag, provinces, ducats_loans, war_id, offer, annul_alliances, return_cores, special_terms)
 	_peace_pending.erase(key)
-	if epoch == int(backend.get_ui_read_version().epoch) and not error.is_empty():
-		_show_notice("PEACETITLE", error)
 
 
 func _open_disband_dialog(army_id: int) -> void:

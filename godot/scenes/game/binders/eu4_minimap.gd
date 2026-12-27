@@ -466,10 +466,7 @@ func try_mode_shortcut(key: Key) -> bool:
 
 func _change_surface(mode: String) -> void:
 	if mode == "institutions":
-		if _map.surface_mode == MapMode.Surface.INSTITUTIONS:
-			_map.cycle_map_institution()
-		else:
-			_map.set_map_mode_institution()
+		_map.set_map_mode_institution()
 	elif mode == "trade":
 		_map.set_map_mode_trade()
 	else:

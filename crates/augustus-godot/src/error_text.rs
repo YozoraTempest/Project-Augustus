@@ -22,6 +22,8 @@ pub(crate) enum CommandSubject {
     Province(u32, Option<AutonomyAction>),
     Construction(u32, String),
     Country(String),
+    Rival(String, String),
+    SubjectUpgrade(String),
     Army(u32),
     GeneralAssignment(u32),
     CelestialReform,
@@ -33,6 +35,8 @@ pub(crate) enum CommandSubject {
 impl CommandSubject {
     pub(crate) fn from_command(world: &OpeningWorld, command: &Command) -> Self {
         match command {
+            Command::ChangeRival { current, next, .. } => Self::Rival(current.clone(), next.clone()),
+            Command::UpgradeSubject { id, .. } => Self::SubjectUpgrade(id.clone()),
             Command::EnactCelestialReform { .. } => Self::CelestialReform,
             Command::StartConstruction {
                 province, building, ..
@@ -125,6 +129,31 @@ pub(crate) fn player_command(
 ) -> String {
     let loc = |key: &str, fields: &[(&str, &str)]| render(world, key, fields);
     let text = match (error, subject) {
+        (CommandError::Rival(reason), _) => {
+            let (old, new) = match subject {
+                CommandSubject::Rival(old, new) => (old.as_str(), new.as_str()),
+                _ => ("", ""),
+            };
+            let state = world.state();
+            let (target, until) = match *reason {
+                "NOT_ADD_RIVAL_UNTIL" => (new, state.diplomacy().rival_banned_until(player, new)),
+                "NOT_REMOVE_RIVAL_UNTIL" | "NOT_REMOVE_RIVAL_AT_WAR" | "CANT_AFFORD_RIVAL_REMOVE" => {
+                    (old, state.rival_lock_until(player, old))
+                }
+                _ => (new, None),
+            };
+            Some(crate::session::diplomacy_choices::rival_reason(
+                world, player, target, reason, state.rival_change_cost(player), until,
+            ))
+        }
+        (CommandError::SubjectUpgrade(block), _) => {
+            let cost = match subject {
+                CommandSubject::SubjectUpgrade(id) => world.state().diplomacy_rules().subject_upgrades
+                    .get(id).map(|rule| rule.cost).unwrap_or_default(),
+                _ => Default::default(),
+            };
+            Some(crate::session::diplomacy_choices::subject_reason(world, block.error_code(), cost))
+        }
         (
             CommandError::Celestial(augustus_core::CelestialBlock::NotEmperor),
             CommandSubject::CelestialReform,
@@ -132,6 +161,9 @@ pub(crate) fn player_command(
             loc("CELESTIAL_DECISION_NOT_EMPEROR", &[])
                 .unwrap_or_else(|| project(error.error_code(), &[])),
         ),
+        (CommandError::Construction(ConstructionError::TradeCenter { reason }), _) => {
+            loc(reason, &[])
+        }
         (CommandError::Construction(error), CommandSubject::Construction(id, building)) => Some(
             crate::construction::error_reason(world, player, *id, building, error),
         ),
@@ -254,16 +286,8 @@ pub(crate) fn player_treaty(world: &OpeningWorld, target: &str, error: &TreatyEr
 }
 
 pub(crate) fn render(world: &OpeningWorld, key: &str, fields: &[(&str, &str)]) -> Option<String> {
-    let text = interpolate(world.loaded_text(key)?, fields);
+    let text = LocalisationCatalog::substitute(world.loaded_text(key)?, fields);
     (!text.trim().is_empty() && !text.contains('$')).then_some(text)
-}
-
-fn interpolate(text: &str, fields: &[(&str, &str)]) -> String {
-    let mut text = text.to_owned();
-    for (field, value) in fields {
-        text = text.replace(field, value);
-    }
-    text
 }
 
 pub(crate) fn plain(world: &OpeningWorld, text: &str) -> String {
@@ -422,7 +446,7 @@ fn economy_source(
         } => {
             let reason = loc(
                 "CV_ECONOMY_LOAN_REPAY_CANT_AFFORD_DESC",
-                &[("$VAL|2Y$", &required.to_string())],
+                &[("VAL", &required.to_string())],
             )?;
             let balance = loc("LEDGER_TREASURY_TIP", &[("$VAL$", &available.to_string())])?;
             Some(format!("{reason}\n{balance}"))
@@ -524,7 +548,8 @@ fn peace_source(world: &OpeningWorld, target: &str, error: &PeaceError) -> Optio
         }
         PeaceError::InvalidDucatsLoans { ducats_loans } => {
             let loans = loc("LEDGER_LOANS", &[])?;
-            Some(format!("{loans}: {ducats_loans} (0–5)"))
+            let max = world.state().diplomacy_rules().peace.max_ducats_loans;
+            Some(format!("{loans}: {ducats_loans} (0–{max})"))
         }
         _ => None,
     }
@@ -567,7 +592,7 @@ pub(crate) fn project(code: &str, fields: &[(&str, &str)]) -> String {
         "AUGUSTUS_ERROR_{}",
         code.replace('.', "_").to_ascii_uppercase()
     );
-    interpolate(
+    LocalisationCatalog::substitute(
         PROJECT_ENGLISH
             .raw(&key)
             .unwrap_or_else(|| panic!("missing English command message for {code}")),
@@ -618,6 +643,20 @@ fn command(world: &OpeningWorld, error: &CommandError) -> String {
                 CelestialBlock::ActiveDecree => render(world, "ENACT_DECREE_ONLY_ONE", &[]),
                 CelestialBlock::FullMeritocracy => {
                     render(world, "STR_GOV_ALREADY_MAX_MERITOCRACY", &[])
+                }
+                CelestialBlock::FullGovernmentResource(resource) => {
+                    use augustus_core::StrengthenResource::*;
+                    let key = match resource {
+                        Legitimacy => "STR_GOV_ALREADY_MAX_LEGITIMACY",
+                        RepublicanTradition => "STR_GOV_ALREADY_MAX_REP_TRAD",
+                        Devotion => "STR_GOV_ALREADY_MAX_DEVOTION",
+                        HordeUnity => "STR_GOV_ALREADY_MAX_HORDE_UNIT",
+                        Meritocracy => "STR_GOV_ALREADY_MAX_MERITOCRACY",
+                        RevolutionaryZeal => "MODIFIER_MAX_REVOLUTIONARY_ZEAL",
+                    };
+                    render(world, key, &[]).or_else(|| {
+                        crate::tooltip::eu4_text(world, "AUG_CELESTIAL_DISABLED", &[])
+                    })
                 }
                 _ => None,
             }
@@ -728,7 +767,8 @@ fn peace(world: &OpeningWorld, error: &PeaceError) -> String {
             project(code, &[("$LIMIT$", &cap.to_string())])
         }
         PeaceError::InvalidDucatsLoans { ducats_loans } => {
-            project(code, &[("$VALUE$", &ducats_loans.to_string())])
+            let max = world.state().diplomacy_rules().peace.max_ducats_loans;
+            project(code, &[("$VALUE$", &ducats_loans.to_string()), ("$LIMIT$", &max.to_string())])
         }
         _ => project(code, &[]),
     }
@@ -747,6 +787,7 @@ fn funds(code: &str, required: Money, available: Money) -> String {
 pub(crate) fn construction(error: &ConstructionError) -> String {
     let code = error.error_code();
     match error {
+        ConstructionError::TradeCenter { .. } => project("construction.trade_center", &[]),
         ConstructionError::Technology { branch, level } => {
             let name = [
                 "Administrative Technology",
@@ -986,46 +1027,5 @@ impl BridgeCommandError {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn room_save_rejection_reports_current_format() {
-        let message = room_error("net.save");
-        let versions: Vec<_> = message
-            .split(|c: char| !c.is_ascii_digit())
-            .filter(|part| !part.is_empty())
-            .collect();
-        assert_eq!(versions, [augustus_core::SAVE_SCHEMA_VERSION.to_string()]);
-        assert_eq!(room_error("net.connection"), project("net.connection", &[]));
-    }
-
-    #[test]
-    fn colonial_war_errors_render_player_messages_for_commands_and_treaties() {
-        let world = OpeningWorld::load(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/fixtures/mini_eu4"
-        ))
-        .unwrap();
-        let independence = PeaceError::InvalidIndependence;
-        let command = player_command(
-            &world,
-            "FRA",
-            &CommandSubject::None,
-            &CommandError::Peace(independence.clone()),
-        );
-        let treaty = player_treaty(&world, "ENG", &TreatyError::Peace(independence));
-        let diplomacy = player_command(
-            &world,
-            "FRA",
-            &CommandSubject::Country("ENG".into()),
-            &CommandError::Diplomacy(DiplomacyError::AtWar),
-        );
-        assert_eq!(command, treaty);
-        assert_ne!(command, diplomacy);
-        for message in [command, diplomacy] {
-            assert!(!message.trim().is_empty());
-            assert!(!message.contains("AUGUSTUS_ERROR"));
-        }
-    }
-}
+#[path = "../tests/unit/error_text.rs"]
+mod tests;

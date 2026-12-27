@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use crate::{
-    AbsolutismAction, AgeDef, AgeError as E, DirtyDomains as D, EventKind, EventSink, GameDate,
-    ModifierAccumulator, ModifierEntry, ModifierKey, ModifierScope, ModifierSource, ModifierValue,
-    Money, World,
+    AbsolutismAction, AgeDef, AgeError as E, AgeModifierHook, DirtyDomains as D, EventKind, EventSink,
+    GameDate, ModifierAccumulator, ModifierEntry, ModifierKey, ModifierScope, ModifierSource,
+    ModifierValue, Money, World,
     events::emit,
     script::{Evaluator, ScopeContext, TriggerExpr},
 };
@@ -53,6 +53,30 @@ impl World {
             .definitions
             .iter()
             .find(|a| a.id == self.ages.current_age)
+    }
+
+    pub(super) fn apply_age_modifiers(
+        &mut self,
+        hooks: &[AgeModifierHook],
+        date: GameDate,
+        humans: Option<&[&str]>,
+        mut sink: Option<&mut EventSink>,
+    ) {
+        if hooks.is_empty() {
+            return;
+        }
+        let land = self.owned_land.clone();
+        for tag in land.keys() {
+            let scope = ScopeContext::country(tag);
+            for hook in hooks {
+                if Evaluator::new(self, date, humans).eval_bool(&scope, &hook.limit) {
+                    for effect in &hook.effects {
+                        self.script_change(&scope, effect, date, sink.as_deref_mut())
+                            .expect("age hooks only add permanent or remove country modifiers");
+                    }
+                }
+            }
+        }
     }
 
     // Apply exact dates before any daily or monthly consumer reads modifiers.
@@ -140,6 +164,7 @@ impl World {
         if changed {
             self.ages.current_age.clone_from(&age.id);
             self.ages.transition_started_on = None;
+            self.apply_age_modifiers(&rules.new_age_modifiers, date, humans, sink.as_deref_mut());
             self.change_log.mark(D::AGES | D::MODIFIERS);
             emit(sink, date, || EventKind::AgeChanged {
                 age_id: age.id.clone(),

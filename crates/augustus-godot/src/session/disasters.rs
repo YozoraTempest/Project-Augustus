@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use super::*;
+use crate::text_role::Role;
 use augustus_core::query::{
     ActiveDisasterRow, DisasterCandidate, DisastersOverview, QueryRequest, QueryResponse,
 };
@@ -26,7 +27,8 @@ fn progress_percent(milli: u32) -> String {
 }
 
 fn monthly_percent(milli: i32) -> String {
-    format!("{:+}%", f64::from(milli) / 1000.0)
+    Role::compare(milli, 0, true, Role::Plain)
+        .paint(format_args!("{:+}%", f64::from(milli) / 1000.0))
 }
 
 fn condition_text(
@@ -94,7 +96,7 @@ fn candidate_tooltip(
     let name = disaster_name(opening, &candidate.id);
     let progress = progress_percent(candidate.progress_milli);
     let change = monthly_percent(candidate.monthly_milli);
-    let mut lines = vec![format!("§Y{name}§!")];
+    let mut lines = vec![Role::Highlight.paint(name)];
     if let Some(text) =
         crate::error_text::render(opening, "DISASTER_PROGRESS_WHERE", &[("$VAL$", &progress)])
     {
@@ -151,7 +153,11 @@ fn active_tooltip(
     let name = disaster_name(opening, &active.id);
     let desc = disaster_desc(opening, &active.id);
     let mut lines = Vec::new();
-    if let Some(text) = crate::error_text::render(opening, "HAS_DISASTER", &[("$NAME|Y$", &name)]) {
+    if let Some(text) = crate::error_text::render(
+        opening,
+        "HAS_DISASTER",
+        &[("$NAME|Y$", &Role::Highlight.paint(&name))],
+    ) {
         lines.push(text.trim_end().to_owned());
     } else {
         lines.push(name);
@@ -223,9 +229,11 @@ pub(super) fn alert_summary(opening: &OpeningWorld, tag: &str) -> (bool, Option<
     }
     if let Some(active) = active {
         let name = disaster_name(opening, &active.id);
-        if let Some(text) =
-            crate::error_text::render(opening, "HAS_DISASTER", &[("$NAME|Y$", &name)])
-        {
+        if let Some(text) = crate::error_text::render(
+            opening,
+            "HAS_DISASTER",
+            &[("$NAME|Y$", &Role::Highlight.paint(&name))],
+        ) {
             lines.push(text.trim_end().to_owned());
         } else {
             lines.push(name);
@@ -242,7 +250,15 @@ pub(super) fn alert_summary(opening: &OpeningWorld, tag: &str) -> (bool, Option<
     (true, Some(lines.join("\n")))
 }
 
-pub(super) fn overview(session: &AugustusSession) -> VarDictionary {
+#[derive(Clone, Copy)]
+pub(super) enum Read<'a> {
+    Full,
+    Progress,
+    Tooltip(&'a str),
+}
+
+/// 进度条只读取名称和数值；悬停时才展开对应灾难的条件和修正说明。
+pub(super) fn overview(session: &AugustusSession, read: Read<'_>) -> VarDictionary {
     let Some(opening) = session.world.as_ref() else {
         return VarDictionary::new();
     };
@@ -264,7 +280,16 @@ pub(super) fn overview(session: &AugustusSession) -> VarDictionary {
     let definitions = &opening.state().disaster_rules().definitions;
     let definition = |id: &str| definitions.iter().find(|definition| definition.id == id);
 
-    let active = data.active.as_ref().map(|active| {
+    let active = data.active.as_ref().filter(|a| {
+        !matches!(read, Read::Tooltip(id) if id != a.id)
+    }).map(|active| {
+        if matches!(read, Read::Progress) {
+            return vdict! {
+                "id" => active.id.as_str(),
+                "name" => disaster_name(opening, &active.id).as_str(),
+                "progress_milli" => 100_000i64,
+            };
+        }
         let definition = definition(&active.id);
         let modifiers = definition.map_or(&[][..], |definition| &definition.modifiers);
         let modifier_texts = super::ages::modifier_lines(opening, modifiers);
@@ -276,6 +301,9 @@ pub(super) fn overview(session: &AugustusSession) -> VarDictionary {
             scripts.as_ref(),
             &scope,
         );
+        if matches!(read, Read::Tooltip(_)) {
+            return vdict! {"text" => tooltip.as_str(), "read_scope" => tag};
+        }
         let mut row = vdict! {
             "id" => active.id.as_str(),
             "name" => disaster_name(opening, &active.id).as_str(),
@@ -289,9 +317,24 @@ pub(super) fn overview(session: &AugustusSession) -> VarDictionary {
         row.set("active", true);
         row
     });
+    if matches!(read, Read::Tooltip(_)) && let Some(document) = active {
+        return document;
+    }
 
     let mut candidates = Array::<VarDictionary>::new();
     for candidate in &data.candidates {
+        match read {
+            Read::Progress => {
+                candidates.push(&vdict! {
+                    "id" => candidate.id.as_str(),
+                    "name" => disaster_name(opening, &candidate.id).as_str(),
+                    "progress_milli" => i64::from(candidate.progress_milli),
+                });
+                continue;
+            }
+            Read::Tooltip(id) if id != candidate.id => continue,
+            _ => {}
+        }
         let definition = definition(&candidate.id);
         let modifiers = definition.map_or(&[][..], |definition| &definition.modifiers);
         let modifier_texts = super::ages::modifier_lines(opening, modifiers);
@@ -310,6 +353,9 @@ pub(super) fn overview(session: &AugustusSession) -> VarDictionary {
             scripts.as_ref(),
             &scope,
         );
+        if matches!(read, Read::Tooltip(_)) {
+            return vdict! {"text" => tooltip.as_str(), "read_scope" => tag};
+        }
         let mut row = vdict! {
             "id" => candidate.id.as_str(),
             "name" => disaster_name(opening, &candidate.id).as_str(),
@@ -334,6 +380,9 @@ pub(super) fn overview(session: &AugustusSession) -> VarDictionary {
         candidates.push(&row);
     }
 
+    if matches!(read, Read::Tooltip(_)) {
+        return VarDictionary::new();
+    }
     let mut result = vdict! {
         "loading" => false,
         "candidates" => &candidates,

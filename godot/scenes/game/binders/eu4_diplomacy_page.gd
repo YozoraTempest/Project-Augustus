@@ -14,21 +14,26 @@ const POWER_TITLES := {
 	"great_power_take_on_debt": "TAKEONDEBTTITLE",
 	"great_power_influence_nation": "INFLUENCENATIONTITLE",
 	"great_power_break_alliance": "BREAKALLIANCETITLE",
-	"great_power_intervene_in_war": "INTERVENE_IN_WAR_TITLE",
+	"great_power_intervene_in_war": "INTERVENEINWARTITLE",
 }
 const GUI := "interface/countrydiplomacyview.gui"
 const FRAME := "countrydiplomacyview"
 const Layout := preload("res://scenes/game/binders/eu4_diplomatic_layout.gd")
+const UiValue := preload("res://ui/runtime/ui_value.gd")
 const STOCK_GLOW := preload("res://ui/runtime/ui_stock_glow.gd")
 const BACKGROUND := "domesticpanel_bg_bottom"
 const RELATION_ROW := "countrydiplomacyview_diplistitem"
 const ENEMY_SHIELD := "countrydiplomacyview_shielditem"
+const TRUCE_SHIELD := "countrydiplomacyview_shieldprogressitem"
+const Progress := preload("res://ui/runtime/ui_progress.gd")
 const RIVAL_SHIELD := "countrydiplomacyview_shielditem_rival"
 const CATEGORY := "diploactionentry_category"
 const ACTION := "diploactionentry"
 const Opinions := preload("res://scenes/game/binders/diplomacy_opinions.gd")
 const ActionVisibility := preload("res://scenes/game/binders/eu4_action_visibility.gd")
 const ActionSheet := preload("res://scenes/game/binders/eu4_action_sheet.gd")
+const RivalPicker := preload("res://scenes/game/binders/eu4_rival_picker.gd")
+const StockDialog := preload("res://scenes/save/stock_dialog.gd")
 const POWERS := ["adm", "dip", "mil"]
 const MONTHS := ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
 const STATS := {
@@ -45,13 +50,14 @@ const ANNEX_ROW := "ANNEXVASSAL"
 const CANCEL_ANNEX_ROW := "CANCELANNEX"
 const ANNEX_TITLE := "ANNEXTITLE"
 const CANCEL_ANNEX_TITLE := "CANCEL_ANNEXTITLE"
+const RELEASE_TITLE := "PEACE_GRANT_INDEPENDENCE"
 const TRIBUTARY_ACTIONS := {
 	"TRIBUTARYTITLE": "offer_tributary", "ASKFORTRIBUTARYTITLE": "ask_for_tributary",
 	"CANCELTRIBUTARYTITLE": "break_tributary",
 }
 const GROUP_ROWS := {
 	"alliance": ["ALLIANCETITLE", "OFFERSUPPORTINDEPENDENCETITLE", "FORMJOINCOALITIONTITLE", "OFFERCONDOTTIERITITLE"],
-	"influence": ["ENFORCEPEACETITLE", "CONVERT_TRIBUTARY_TO_VASSAL_DIPLO_ACTION", "CURRYFAVORSTITLE", "TRIBUTARYTITLE", "ASKFORTRIBUTARYTITLE", "CANCELTRIBUTARYTITLE", "THREATENWARTITLE", ANNEX_ROW, CANCEL_ANNEX_ROW],
+	"influence": ["ENFORCEPEACETITLE", "VASSALTITLE", "CONVERT_TRIBUTARY_TO_VASSAL_DIPLO_ACTION", "CURRYFAVORSTITLE", "TRIBUTARYTITLE", "ASKFORTRIBUTARYTITLE", "CANCELTRIBUTARYTITLE", "GUARANTTITLE", "THREATENWARTITLE", ANNEX_ROW, CANCEL_ANNEX_ROW, RELEASE_TITLE],
 	"relation": ["IMPROVERELATIONTITLE", "INSULTTITLE"],
 	"dynasty": ["RMTITLE", "CLAIMTITLE"],
 	"covert": ["BUILDSPYNETWORKTITLE", "COUNTERESPIONAGETITLE", "FABRICATECLAIMTITLE", "JUSTIFY_TRADE_CONFLICTTITLE", "STEALMAPTITLE", "SUPPORTREBELSTITLE", "SABOTAGETITLE", "SOWDISCONTENTTITLE", "AGITATEFORLIBERTYTITLE", "INFILTRATETITLE", "CORRUPTOFFICIALSTITLE", "SLANDERMERCHANTSTITLE", "SABOTAGERECRUITMENTTITLE"],
@@ -60,19 +66,21 @@ const GROUP_ROWS := {
 	"favors": ["TRADE_FAVORS_FOR_TRUST_DIPLO_ACTION", "TRADE_FAVORS_FOR_GOLD_DIPLO_ACTION", "TRADE_FAVORS_FOR_MEN_DIPLO_ACTION", "TRADE_FAVORS_FOR_SAILORS_DIPLO_ACTION", "TRADE_FAVORS_FOR_HEIR_DIPLO_ACTION", "PREPARE_FOR_WAR", "BREAKALLIANCE_FAVORTITLE", "RETURN_CORETITLE", "REDUCE_OPINIONTITLE"],
 	"great_powers": ["TAKEONDEBTTITLE", "INFLUENCENATIONTITLE", "INTERVENEINWARTITLE", "BREAKALLIANCETITLE"],
 }
-const DIPLOMAT_ROWS := ["TRIBUTARYTITLE", "ASKFORTRIBUTARYTITLE", "CANCELTRIBUTARYTITLE", "CURRYFAVORSTITLE", "IMPROVERELATIONTITLE", "CANCEL_IMPROVERELATIONTITLE", "BUILDSPYNETWORKTITLE", "COUNTERESPIONAGETITLE", "FABRICATECLAIMTITLE"]
-const DISABLED_ACCEPTANCE_ROWS := ["OFFERSUPPORTINDEPENDENCETITLE", "RMTITLE", "TRANSFER_TRADE_POWERTITLE", "STEER_TRADETITLE", "OFFERLOANTITLE", "SELLPROVTITLE", "SELLSHIPSTITLE", "CHARTER_COMPANYTITLE", "OFFER_KNOWLEDGESHARETITLE", "ASK_KNOWLEDGESHARETITLE", "OFFERMILACCTITLE", "NAVALACCTITLE", "OFFER_NAVALACCTITLE", "SHAREMAPTITLE"]
+const DIPLOMAT_ROWS := ["VASSALTITLE", RELEASE_TITLE, "TRIBUTARYTITLE", "ASKFORTRIBUTARYTITLE", "CANCELTRIBUTARYTITLE", "CURRYFAVORSTITLE", "IMPROVERELATIONTITLE", "CANCEL_IMPROVERELATIONTITLE", "BUILDSPYNETWORKTITLE", "COUNTERESPIONAGETITLE", "RMTITLE", "BREAKRMTITLE", "GUARANTTITLE", "REVOKEGUARANTTITLE", "OFFERMILACCTITLE", "REVOKEMILACCTITLE"]
+const DISABLED_ACCEPTANCE_ROWS := ["OFFERSUPPORTINDEPENDENCETITLE", "TRANSFER_TRADE_POWERTITLE", "STEER_TRADETITLE", "OFFERLOANTITLE", "SELLPROVTITLE", "SELLSHIPSTITLE", "CHARTER_COMPANYTITLE", "OFFER_KNOWLEDGESHARETITLE", "ASK_KNOWLEDGESHARETITLE", "NAVALACCTITLE", "OFFER_NAVALACCTITLE", "SHAREMAPTITLE"]
 const ACTION_DESCRIPTIONS := {
 	"WARTITLE": "WARDESC", "PEACETITLE": "PEACE_ACTIVITY", "ALLIANCETITLE": "ALLIANCENEWDESC", "CANCELALIANCETITLE": "BREAKALLIANCENEWDESC",
 	"OFFERSUPPORTINDEPENDENCETITLE": "OFFERSUPPORTINDEPENDENCENEWDESC",
 	"FORMCOALITIONTITLE": "FORM_COALITION_AGAINST", "FORMJOINCOALITIONTITLE": "JOIN_COALITION_AGAINST",
 	"LEAVE_COALITIONTITLE": "LEAVE_COALITION_REQ_DESC", "OFFERCONDOTTIERITITLE": "OFFERCONDOTTIERI_DESC",
 	"ENFORCEPEACETITLE": "ENFORCEPEACEDESC", "CONVERT_TRIBUTARY_TO_VASSAL_DIPLO_ACTION": "WE_CONVERT_TRIBUTARY_TO_VASSAL_SETUP",
+	"VASSALTITLE": "VASSALNEWDESC", RELEASE_TITLE: "RELEASE_VASSAL_TOOLTIP",
 	"CURRYFAVORSTITLE": "CURRYFAVORSDESC",
 	"TRIBUTARYTITLE": "TRIBUTARYDESC", "CANCELTRIBUTARYTITLE": "CANCELTRIBUTARYDESC",
 	"ASKFORTRIBUTARYTITLE": "ASKFORTRIBUTARYDESC", "THREATENWARTITLE": "THREATENWARDESC",
+	"GUARANTTITLE": "GUARANTDESC", "REVOKEGUARANTTITLE": "REVOKEGUARANTDESC",
 	"IMPROVERELATIONTITLE": "IMPROVERELATIONDESC", "CANCEL_IMPROVERELATIONTITLE": "CANCEL_IMPROVERELATIONDESC",
-	"INSULTTITLE": "INSULTDESC", "RMTITLE": "RMDESCR", "CLAIMTITLE": "CLAIMDESC",
+	"INSULTTITLE": "INSULTDESC", "RMTITLE": "RMDESCR", "BREAKRMTITLE": "BREAKMARNEWDESC", "CLAIMTITLE": "CLAIMDESC",
 	"BUILDSPYNETWORKTITLE": "BUILDSPYNETWORK_DESC", "COUNTERESPIONAGETITLE": "COUNTERESPIONAGE_DESC",
 	"FABRICATECLAIMTITLE": "FABRICATECLAIMDESC", "JUSTIFY_TRADE_CONFLICTTITLE": "JUSTIFY_TRADE_CONFLICTDESC",
 	"STEALMAPTITLE": "STEALMAPDESC", "SUPPORTREBELSTITLE": "SUPPORTREBELSDESC",
@@ -86,6 +94,7 @@ const ACTION_DESCRIPTIONS := {
 	"SELLSHIPSTITLE": "WESELLSHIPS_SETUP", "CHARTER_COMPANYTITLE": "CHARTER_COMPANY_DESC",
 	"OFFER_KNOWLEDGESHARETITLE": "OFFER_KNOWLEDGESHAREDESC", "ASK_KNOWLEDGESHARETITLE": "ASK_KNOWLEDGESHAREDESC",
 	"MILACCTITLE": "MILACCDESC", "CANCELMILACCTITLE": "CANCELMILACCDESC", "OFFERMILACCTITLE": "OFFERMILACCDESC",
+	"REVOKEMILACCTITLE": "REVOKEMILACCDESC",
 	"NAVALACCTITLE": "NAVALACCDESC", "OFFER_NAVALACCTITLE": "OFFER_NAVALACCDESC", "SHAREMAPTITLE": "SHAREMAP_SETUP",
 	"TRADE_FAVORS_FOR_TRUST_DIPLO_ACTION": "WE_TRADE_FAVORS_FOR_TRUST_SETUP",
 	"TRADE_FAVORS_FOR_GOLD_DIPLO_ACTION": "WE_TRADE_FAVORS_FOR_GOLD_SETUP",
@@ -103,10 +112,11 @@ const RELATIONS := {
 	"wars": ["GFX_diplomacy_war", "ATWARWITH"],
 	"allies": ["GFX_diplomacy_alliances", "ALLIEDWITH"],
 	"truces": ["GFX_diplomacy_truce", "TRUCEWITH"],
+	"casus_belli": ["GFX_diplomacy_casusbellis", "CASUS_BELLIS"],
+	"guarantees": ["GFX_diplomacy_guaranting", "GUARANTING"],
+	"guaranteed_by": ["GFX_diplomacy_guaranteed", "GUARANTEED"],
 	"overlords": ["GFX_diplomacy_amvassal", "WEAKSUBJECTSLIST"],
 	"subjects": ["GFX_diplomacy_leadvassal", "LEADSUBJECTSLIST"],
-	"tributary_overlords": ["GFX_diplomacy_amtributary", "WEAKSUBJECTSLIST"],
-	"tributaries": ["GFX_diplomacy_leadtributary", "LEADSUBJECTSLIST"],
 	"access_received": ["GFX_diplomacy_hasaccess", "CD_HASACCESS"],
 	"access_granted": ["GFX_diplomacy_giveaccess", "CD_GIVESACCESS"],
 }
@@ -144,10 +154,16 @@ var _diplomacy: Dictionary
 var _refresh_id := 0
 var _actor: Dictionary = {}
 var _quotes: Dictionary = {}
+var _scripted_rows: Array = []
+var _scripted_loading := false
 var _relation: Dictionary
 var _right: Container
 var _notice: RichTextLabel
 var _action_sheet: Control
+var _rival_picker: RivalPicker
+var _rival_quote: Dictionary = {}
+var _rival_dialog: Window
+var _rival_pending := false
 var _page_body: Control
 var _page_size := Vector2.ZERO
 var _host_origin := Vector2.ZERO
@@ -159,7 +175,6 @@ var _subtab := 0
 var _last_rows: Array = []
 var _last_relations: Array = []
 var _pending_refresh := 0
-var _annex_pending := false
 var _has_heir_age := false
 
 
@@ -178,6 +193,7 @@ func setup(directory: String, host_origin := Vector2.ZERO) -> void:
 		"countryshield", "countryshield_glow", "religion_icon", "secondary_religion_icon", "label_nation", "label_fog",
 		"label_ruler", "monarch_gender", "monarch_heir_label", "heir_gender", "monarch_heir_name",
 		"monarch_heir_info", "label_enemies", "enemies_box", "label_rivals", "rivals_box",
+		"label_rivals_not_possible", RivalPicker.WINDOW,
 		"diplomatic_listbox", "diploaction_list", "button_view_player_country",
 		"relation_bg", "relation_bg_2", "relation_value", "relation_value_2", "techgroup_icon"]
 	keep.append_array(["spy_icon", "spy_value"])
@@ -191,7 +207,7 @@ func setup(directory: String, host_origin := Vector2.ZERO) -> void:
 	frame.children = frame.children.filter(func(item: Dictionary) -> bool: return item.name in keep or UiBuilder.contains_scripted(item))
 	_background_sprite = str(Layout.child(frame, BACKGROUND).style.sprite)
 	for item: Dictionary in frame.children:
-		if item.kind == "text" and UiBuilder.scripted_widget(item).is_empty() and item.name not in ["window_title", "monarch_heir_label", "label_enemies", "label_rivals"]:
+		if item.kind == "text" and UiBuilder.scripted_widget(item).is_empty() and item.name not in ["window_title", "monarch_heir_label", "label_enemies", "label_rivals", "label_rivals_not_possible"]:
 			item.style.text = ""
 	var relation: Dictionary = doc.templates[RELATION_ROW].duplicate(true)
 	doc.roots = [frame]
@@ -201,6 +217,12 @@ func setup(directory: String, host_origin := Vector2.ZERO) -> void:
 	doc.templates = {CATEGORY: _action_template(doc.templates[CATEGORY], "category_icon"),
 		ACTION: _action_template(doc.templates[ACTION], "action_icon"), Opinions.ENTRY: doc.templates[Opinions.ENTRY],
 		RELATION_ROW: relation, ENEMY_SHIELD: doc.templates[ENEMY_SHIELD], RIVAL_SHIELD: doc.templates[RIVAL_SHIELD]}
+	if loaded.document.templates.has(TRUCE_SHIELD):
+		doc.templates[TRUCE_SHIELD] = loaded.document.templates[TRUCE_SHIELD]
+	if loaded.document.templates.has(RivalPicker.ENTRY):
+		var candidate: Dictionary = loaded.document.templates[RivalPicker.ENTRY].duplicate()
+		UiRuntime.park_at_slot(candidate)
+		doc.templates[RivalPicker.ENTRY] = candidate
 	doc.coordinate_space = "baseline_1080"
 	runtime = UiRuntime.new()
 	add_child(runtime)
@@ -241,7 +263,6 @@ func setup(directory: String, host_origin := Vector2.ZERO) -> void:
 	_right = actions.get_node("Items")
 	_opinions.setup(runtime, directory, _flags, present)
 	_notice = _label("", 15)
-	_notice.add_theme_color_override("default_color", Color("#ffb49a"))
 	_notice.hide()
 	view.get_control(FRAME).add_child(_notice)
 	for index in SUBTABS.size():
@@ -267,8 +288,12 @@ func setup(directory: String, host_origin := Vector2.ZERO) -> void:
 	_page_body.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	panel.move_child(_page_body, background.get_index() + 1)
 	for child: Control in panel.get_children():
-		if child != _page_body and child.get_meta("eu4_name", "") not in ["domesticpanel_bg_top", BACKGROUND, "window_title", "close_button"]:
+		if child != _page_body and child.get_meta("eu4_name", "") not in ["domesticpanel_bg_top", BACKGROUND, "window_title", "close_button", RivalPicker.WINDOW]:
 			child.reparent(_page_body, false)
+	_rival_picker = RivalPicker.new()
+	panel.add_child(_rival_picker)
+	_rival_picker.setup(runtime, panel)
+	_rival_picker.closed.connect(_on_rival_picker_closed)
 	_action_sheet = ActionSheet.new()
 	_action_sheet.host_header = header
 	_action_sheet.hide()
@@ -281,7 +306,7 @@ func setup(directory: String, host_origin := Vector2.ZERO) -> void:
 	_action_sheet.resized.connect(_update_page_size)
 	get_viewport().size_changed.connect(_layout_page)
 	runtime.register_dynamic_overlay(panel, FRAME, func() -> Dictionary: return {"country": tag})
-	_refresh_id = runtime.watch_refresh(self, _page_body, _matches_commit, _on_world_committed)
+	_refresh_id = runtime.watch_refresh(self, panel, _matches_commit, _on_world_committed)
 
 
 func motion_definition() -> Control:
@@ -329,10 +354,11 @@ static func _has_conditional_sprite(control: Control) -> bool:
 
 func _update_page_size() -> void:
 	var extent := _page_size
-	if _action_sheet.visible:
+	if _action_sheet.visible or _rival_picker.is_open():
 		var panel := view.get_control(FRAME)
 		var header := view.get_control("domesticpanel_bg_top")
-		extent = panel.position - _host_origin + header.get_rect().end.max(_action_sheet.get_rect().end)
+		var edge := _action_sheet.get_rect().end if _action_sheet.visible else _rival_picker.panel_end()
+		extent = panel.position - _host_origin + header.get_rect().end.max(edge)
 	size = extent
 
 
@@ -344,12 +370,14 @@ func present(country_tag: String) -> void:
 		return
 	var next := GameSession.get_player_country() if country_tag.is_empty() else country_tag
 	if next != tag:
+		close_rival_picker()
 		if is_instance_valid(_covert):
 			_covert.dismiss()
 		close_action_sheet()
 		if _action_sheet.visible:
 			return
 		tag = next
+		_scripted_rows = []
 		runtime.refresh_dynamic_overlay(FRAME)
 		_notice.hide()
 		_pending_refresh |= REFRESH_ALL
@@ -361,19 +389,23 @@ func present(country_tag: String) -> void:
 
 func show_action_error(message: String) -> void:
 	if available:
-		UiRichText.set_source(_notice, message, GameSession.ui_font_cache)
+		UiRichText.set_source(_notice, UiValue.negative(message), GameSession.ui_font_cache)
 		_notice.visible = not message.is_empty()
 
 
 func _matches_commit(change: Dictionary) -> bool:
-	return change.get("date_changed", false) or (int(change.get("domains", 0)) & ~AugustusSession.DIRTY_CLOCK) != 0
+	return change.get("reset", false) or change.get("date_changed", false) \
+		or (int(change.get("domains", 0)) & ~AugustusSession.DIRTY_CLOCK) != 0
 
 
 func _on_world_committed(change: Dictionary) -> void:
 	var domains := int(change.get("domains", 0))
+	if change.get("reset", false):
+		_scripted_rows = []
 	if change.get("reset", false) or change.get("month_ticked", false) or domains & (DIPLOMACY | MAP_CONTROL | DYNAMIC_COUNTRIES):
 		_opinions.invalidate()
 	_refresh(REFRESH_ALL)
+	refresh_rival_picker()
 
 
 func _queue_refresh(parts: int) -> void:
@@ -404,7 +436,13 @@ func _refresh(parts: int) -> void:
 	if _subtab == 0 and tag != GameSession.get_player_country():
 		requested.append("player_target")
 		requested.append("quotes")
-	var data: Dictionary = GameSession.session.get_diplomacy_panel(tag, requested, PackedStringArray(_expanded.keys()))
+		var scripted := GameSession.get_scripted_diplomacy(tag)
+		_scripted_loading = scripted.get("loading", false)
+		if not _scripted_loading:
+			_scripted_rows = scripted.get("rows", [])
+	var groups := _expanded.keys()
+	groups.erase("covert") # 间谍行动由席位总览统一提供，避免重复试算宣称。
+	var data: Dictionary = GameSession.session.get_diplomacy_panel(tag, requested, PackedStringArray(groups))
 	_relation = data.get("player_target", {})
 	_actor = data.get("actor", {})
 	_quotes = data.get("quotes", {})
@@ -509,8 +547,10 @@ func _update_shield_glow(enabled: bool) -> void:
 func _on_page_visibility() -> void:
 	if not is_visible_in_tree():
 		_dismiss_power()
-	if not is_visible_in_tree():
+		if is_instance_valid(_covert):
+			_covert.dismiss()
 		_set_shield_hovered(false)
+		close_rival_picker()
 		close_action_sheet()
 
 
@@ -570,45 +610,113 @@ func _set_opinion(slot: String, opinion: Variant, holder: String, other: String)
 	if label.visible:
 		var number := int(opinion)
 		var label_name := "relation_value_2" if reverse else "relation_value"
-		view.set_text(label_name, "%+d" % number,
-			Color("#eca69e") if number < 0 else Color("#cbe5b1"))
+		view.set_text(label_name, UiValue.styled("%+d" % number, "threshold", number))
 		var subject := tag if reverse else GameSession.get_player_country()
 		view.set_tooltip_ref(label_name, "diplomacy.opinion", {"country": subject, "observer": holder})
 		_tooltip(label, _opinion_text(holder, other, number))
 
 
 func _present_relations() -> void:
-	var relations: Array = [tag, _diplomacy.get("enemies", []), _diplomacy.get("rivals", [])]
+	var editable := tag == GameSession.get_player_country()
+	var rival_slots := int(_diplomacy.get("rival_slots", 0)) if editable else 0
+	var rivals_possible := bool(_diplomacy.get("rivals_possible", true))
+	var rivals: Array = Array(_diplomacy.get("rivals", []))
+	var relations: Array = [tag, _diplomacy.get("enemies", []), rivals, editable, rival_slots, rivals_possible,
+		_diplomacy.get("war_relations", []),
+		_diplomacy.get("subject_relations", {}), _diplomacy.get("tributary_overlords", []), _diplomacy.get("tributaries", [])]
 	for key: String in RELATIONS:
 		relations.append(_diplomacy.get(key, []))
 	if _last_relations == relations:
 		return
 	_last_relations = relations
 	_fill_shields(view.get_control("enemies_box"), relations[1], ENEMY_SHIELD)
-	_fill_shields(view.get_control("rivals_box"), relations[2], RIVAL_SHIELD)
+	var slots := rivals.duplicate()
+	if editable and rivals_possible and rival_slots > slots.size():
+		slots.resize(rival_slots)
+		for index in range(rivals.size(), slots.size()):
+			slots[index] = ""
+	_fill_shields(view.get_control("rivals_box"), slots, RIVAL_SHIELD, editable)
+	var no_rivals := editable and rivals.is_empty() and not rivals_possible
+	view.set_visible("label_rivals", not no_rivals)
+	var unavailable := view.get_control("label_rivals_not_possible")
+	if unavailable != null:
+		unavailable.visible = no_rivals
 	var host := UiListController.replace_contents(view.get_control("diplomatic_listbox").get_node("Items"))
-	var index := 3
 	for key: String in RELATIONS:
-		var tags: Array = Array(relations[index])
-		index += 1
+		if key == "overlords" or key == "subjects":
+			_subject_rows(host, key == "overlords")
+			continue
+		var tags: Array = Array(_diplomacy.get(key, []))
+		var entries := {}
+		if key in ["truces", "casus_belli"] and _diplomacy.has("war_relations"):
+			tags = []
+			for entry: Dictionary in _diplomacy.war_relations:
+				if entry.icon == RELATIONS[key][0]:
+					tags.append(entry.tag)
+					entries[entry.tag] = entry
 		if tags.is_empty():
 			continue
-		var row := runtime.instance_template(RELATION_ROW, host)
-		row.custom_minimum_size.y = row.size.y
-		var icon := view.get_control_in(row, "icon") as TextureRect
-		icon.texture = GameSession.ui_font_cache.inline_icon(RELATIONS[key][0])
-		Layout.fit_intrinsic_art(icon, icon.texture)
-		var names := PackedStringArray()
-		for country: String in tags:
-			names.append(_name(country))
-		_tooltip(icon, _format(RELATIONS[key][1], {
-			"LIST": ", ".join(names), "SUBJECTTYPE": _text("tributary_state_title" if key == "tributary_overlords" else "LEDGER_SUBJECT").to_lower(),
-			"SUBJECTTYPES": _text("tributary_state_title_plural" if key == "tributaries" else "HEADER_SUBJECTS"),
-		}))
-		_fill_shields(view.get_control_in(row, "box"), tags, ENEMY_SHIELD)
+		_relation_row(host, tags, RELATIONS[key][0], _format(RELATIONS[key][1], {"LIST": _relation_names(tags)}), entries)
 
 
-func _fill_shields(host: Control, countries: Variant, template: String) -> void:
+func _subject_rows(host: Control, as_subject: bool) -> void:
+	var key := "overlords" if as_subject else "subjects"
+	var tribute_key := "tributary_overlords" if as_subject else "tributaries"
+	var details: Dictionary = _diplomacy.get("subject_relations", {})
+	var groups := {}
+	var tags: Array = Array(_diplomacy.get(key, []))
+	var tributaries: Array = Array(_diplomacy.get(tribute_key, []))
+	for country: String in tags + tributaries:
+		var relation: Dictionary = details.get(country, {})
+		var view_class := int(relation.get("diplomacy_view_class", 1))
+		if view_class == 0:
+			continue
+		var tribute := country in tributaries and country not in tags
+		var type_id := str(relation.get("type_id", "tributary_state" if tribute else ""))
+		var group_id: Variant = type_id if view_class == 1 else view_class
+		if not groups.has(group_id):
+			var fallback := ("GFX_diplomacy_amtributary" if as_subject else "GFX_diplomacy_leadtributary") if tribute else str(RELATIONS[key][0])
+			groups[group_id] = {"sprite": str(relation.get("sprite", fallback)), "types": {}, "tags": []}
+		var group: Dictionary = groups[group_id]
+		if country in group.tags:
+			continue
+		group.tags.append(country)
+		if not group.types.has(type_id):
+			group.types[type_id] = []
+		group.types[type_id].append(country)
+	for group: Dictionary in groups.values():
+		var lines := PackedStringArray()
+		for type_id: String in group.types:
+			lines.append(_format(RELATIONS[key][1], {
+				"LIST": _relation_names(group.types[type_id]),
+				"SUBJECTTYPE": _text_or(type_id + "_title", _text("LEDGER_SUBJECT")).to_lower(),
+				"SUBJECTTYPES": _text_or(type_id + "_title_plural", _text("HEADER_SUBJECTS")),
+			}))
+		_relation_row(host, group.tags, group.sprite, "\n".join(lines))
+
+
+func _relation_names(countries: Array) -> String:
+	var names := PackedStringArray()
+	for country: String in countries:
+		names.append(_name(country))
+	return ", ".join(names)
+
+
+func _relation_row(host: Control, tags: Array, sprite: String, tip: String, entries := {}) -> void:
+	var row := runtime.instance_template(RELATION_ROW, host)
+	row.custom_minimum_size.y = row.size.y
+	var icon := view.get_control_in(row, "icon") as TextureRect
+	icon.texture = GameSession.ui_font_cache.inline_icon(sprite)
+	Layout.fit_intrinsic_art(icon, icon.texture)
+	icon.mouse_filter = Control.MOUSE_FILTER_PASS
+	GameSession.ui_tooltip_manager.set_text_tooltip(icon, tip)
+	var template := ENEMY_SHIELD
+	if sprite == RELATIONS.truces[0] and runtime.top_level_template(TRUCE_SHIELD) != null:
+		template = TRUCE_SHIELD
+	_fill_shields(view.get_control_in(row, "box"), tags, template, false, entries)
+
+
+func _fill_shields(host: Control, countries: Variant, template: String, editable := false, entries := {}) -> void:
 	var old := host.get_node_or_null("GeneratedShields")
 	if old != null:
 		old.free()
@@ -623,15 +731,33 @@ func _fill_shields(host: Control, countries: Variant, template: String) -> void:
 	for index in countries.size():
 		var other := str(countries[index])
 		var item := runtime.instance_template(template, canvas)
+		var entry: Dictionary = entries.get(other, {})
+		if template == TRUCE_SHIELD:
+			var meter := view.get_control_in(item, "progress") as TextureRect
+			var frame := view.get_control_in(item, "progressframe")
+			var show_progress := meter != null and entry.has("truce_progress")
+			if frame != null:
+				frame.visible = show_progress
+			if meter != null:
+				meter.visible = show_progress
+				if show_progress:
+					Progress.attach(meter, runtime.font_cache).ratio = float(entry.truce_progress)
 		var mark := view.get_control_in(item, "shield") as Button
-		var flag := _flags.bind_button(mark, _directory, other, mark.get_meta("eu4_sprite"))
+		var flag_tag := "REB" if editable and other.is_empty() else other
+		var flag := _flags.bind_button(mark, _directory, flag_tag, mark.get_meta("eu4_sprite"))
 		if flag != null:
 			Layout.fit_intrinsic_art(mark, flag)
 		right = maxf(right, mark.position.x + mark.size.x * mark.scale.x)
 		mark.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 		mark.focus_mode = Control.FOCUS_NONE
-		mark.tooltip_text = _name(other)
-		mark.pressed.connect(present.bind(other))
+		var tip := str(entry.get("tooltip", entry.get("name", _name(other))))
+		if editable:
+			tip = (_text("CLICK_NO_RIVAL_SELECTED") + _text("CLICK_TO_SELECT_RIVAL")
+				if other.is_empty() else _name(other) + _text("CLICK_CHANGE_RIVAL"))
+			mark.pressed.connect(_open_rival_picker.bind(other))
+		else:
+			mark.pressed.connect(present.bind(other))
+		GameSession.ui_tooltip_manager.set_text_tooltip(mark, tip)
 	var gaps: int = countries.size() - 1
 	var free_width := maxf(0.0, host.size.x - right)
 	var pitch := minf(definition.size.x + float(host.get_meta("spacing")), free_width / maxi(1, gaps))
@@ -642,9 +768,102 @@ func _fill_shields(host: Control, countries: Variant, template: String) -> void:
 		(canvas.get_child(index) as Control).position.x += start + index * pitch
 
 
+func _open_rival_picker(current: String) -> void:
+	if _rival_pending or tag != GameSession.get_player_country() or not _page_body.is_visible_in_tree() or _rival_picker.is_open():
+		return
+	_notice.hide()
+	GameSession.ui_tooltip_manager.end_hover_within(_page_body)
+	_set_body_visible(false)
+	_rival_picker.open(_directory, _read_rival_quote(current), _confirm_rival)
+	_update_page_size()
+
+
+func _on_rival_picker_closed() -> void:
+	_set_body_visible(true)
+	_update_page_size()
+	_flush_refresh()
+
+
+## 联机候选报价返回后，只刷新仍打开的槽位。
+func refresh_rival_picker() -> void:
+	if _rival_picker != null and _rival_picker.is_open():
+		_rival_picker.refresh(_read_rival_quote(str(_rival_quote.get("current", ""))))
+
+
+func _read_rival_quote(current: String) -> Dictionary:
+	_rival_quote = GameSession.get_rival_picker(current).duplicate()
+	_rival_quote["current"] = current
+	return _rival_quote
+
+
+## 先关闭确认框，再关闭候选窗口；上层 Esc 以返回值决定是否继续关闭外交页。
+func close_rival_picker() -> bool:
+	if is_instance_valid(_rival_dialog) and _rival_dialog.visible:
+		_rival_dialog.hide()
+		return true
+	if _rival_picker == null or not _rival_picker.is_open():
+		return false
+	_rival_picker.close()
+	_rival_quote.clear()
+	return true
+
+
+func _confirm_rival(next: String) -> void:
+	var current := str(_rival_quote.get("current", ""))
+	var key := "CONFIRMADDRIVAL" if current.is_empty() else ("CONFIRMREMOVERIVAL" if next.is_empty() else "CONFIRMREPLACERIVAL")
+	var current_name := str(_rival_quote.get("current_name", _name(current)))
+	var next_name := _name(next)
+	var effect := str(_rival_quote.get("effect", ""))
+	for candidate: Dictionary in _rival_quote.get("rows", []):
+		if str(candidate.get("tag", "")) == next:
+			next_name = str(candidate.get("name", next_name))
+			effect = str(candidate.get("effect", effect))
+			break
+	var title := _text(key)
+	var message := _format(key + "_TEXT", {
+		"NAME": current_name if next.is_empty() else next_name,
+		"OLDRIVAL": current_name, "COST": int(_rival_quote.get("cost", 0)), "EFF": effect,
+	})
+	_rival_quote = {}
+	var commit := _submit_rival_change.bind(current, next)
+	_rival_dialog = StockDialog.open(self, title, message, commit)
+	if _rival_dialog == null:
+		var fallback := ConfirmationDialog.new()
+		fallback.title = title
+		fallback.dialog_text = _plain(message)
+		fallback.ok_button_text = _text("OK")
+		fallback.cancel_button_text = _text("CANCEL")
+		fallback.transient = true
+		fallback.exclusive = true
+		fallback.confirmed.connect(commit)
+		fallback.close_requested.connect(fallback.hide)
+		fallback.visibility_changed.connect(func() -> void:
+			if not fallback.visible:
+				fallback.queue_free())
+		add_child(fallback)
+		_rival_dialog = fallback
+		fallback.popup_centered()
+		fallback.get_cancel_button().grab_focus()
+
+
+func _submit_rival_change(current: String, next: String) -> void:
+	var player := GameSession.get_player_country()
+	if _rival_pending or tag != player:
+		return
+	_rival_pending = true
+	var result := await GameSession.change_rival(current, next)
+	_rival_pending = false
+	if tag != player or player != GameSession.get_player_country():
+		return
+	if not result.get("ok", false):
+		show_action_error(str(result.get("message", "")))
+	_refresh(READ_RELATIONS)
+
+
 func _open_subtab(index: int) -> void:
 	if index == 0 and not _foreign():
 		return
+	close_rival_picker()
 	_subtab = index
 	_notice.hide()
 	_refresh(READ_COUNTRY if index == 2 else DRAW_RIGHT)
@@ -671,11 +890,22 @@ func _render_right() -> void:
 	var declaration := bool(_country.get("can_declare_war", false))
 	var reason := _declaration_hint()
 	var visibility := ActionVisibility.snapshot(GameSession.get_player_country(), tag, _actor, _country, _diplomacy, _relation) if foreign and _subtab == 0 else {}
+	var powers: Array[Dictionary] = []
+	if foreign and _subtab == 0:
+		powers = GameSession.session.get_great_power_actions(tag)
 	var shown := {}
 	if foreign and _subtab == 0:
 		for group: String in GROUPS:
 			var keys: Array = GROUP_ROWS[group].filter(func(key: String) -> bool: return _row_shown(key, visibility))
-			if group == "covert" or not keys.is_empty():
+			for quote: Dictionary in _scripted_rows:
+				if quote.category == group:
+					if not _expanded.has(group):
+						keys.append(quote.id)
+					elif _scripted_loading:
+						keys.append({"id": quote.id, "title": quote.title, "loading": true})
+					else:
+						keys.append(quote)
+			if group == "covert" or (group == "great_powers" and not powers.is_empty()) or not keys.is_empty():
 				shown[group] = keys
 	var actions := {}
 	if foreign and _subtab == 0:
@@ -685,9 +915,17 @@ func _render_right() -> void:
 		if _expanded.has("relation"):
 			actions.IMPROVERELATIONTITLE = _choice("is_improving_relations", ["send_improve_relations", "IMPROVERELATIONTITLE"], ["recall_diplomat", "CANCEL_IMPROVERELATIONTITLE"])
 			actions.INSULTTITLE = _action_state("send_insult", "INSULTTITLE")
+		if _expanded.has("dynasty"):
+			actions.RMTITLE = _choice("is_married", ["royal_marriage", "RMTITLE"], ["break_royal_marriage", "BREAKRMTITLE"])
 		if _expanded.has("access"):
 			actions.MILACCTITLE = _choice("has_military_access", ["request_military_access", "MILACCTITLE"], ["cancel_military_access", "CANCELMILACCTITLE"])
+			actions.OFFERMILACCTITLE = _choice("grants_military_access", ["offer_military_access", "OFFERMILACCTITLE"], ["revoke_military_access", "REVOKEMILACCTITLE"])
 		if _expanded.has("influence"):
+			actions.GUARANTTITLE = _choice("is_guaranteeing", ["guarantee", "GUARANTTITLE"], ["revoke_guarantee", "REVOKEGUARANTTITLE"])
+			if _row_shown("VASSALTITLE", visibility):
+				actions.VASSALTITLE = _action_state("demand_vassalization", "VASSALTITLE")
+			if _row_shown(RELEASE_TITLE, visibility):
+				actions[RELEASE_TITLE] = _action_state("release_subject", RELEASE_TITLE)
 			for title: String in TRIBUTARY_ACTIONS:
 				var command: String = TRIBUTARY_ACTIONS[title]
 				if _quotes.has(command):
@@ -696,7 +934,7 @@ func _render_right() -> void:
 				actions[CANCEL_ANNEX_ROW] = _annex_state("cancel_annexation", CANCEL_ANNEX_TITLE)
 			elif _annex().get("vassal", false):
 				actions[ANNEX_ROW] = _annex_state("start_annexation", ANNEX_TITLE)
-	var covert := Commerce.read({"kind": "espionage_overview", "target": tag}) if foreign and _subtab == 0 else {}
+	var covert := Commerce.read({"kind": "espionage_overview", "target": tag}) if foreign and _subtab == 0 and not GameSession.is_observer() else {}
 	var summary: Dictionary = covert.get("summary", {})
 	for key in ["spy_icon", "spy_value"]:
 		if view.has_control(key):
@@ -704,12 +942,21 @@ func _render_right() -> void:
 			view.set_tooltip(key, Commerce.overview(summary))
 	if not summary.is_empty() and view.has_control("spy_value"):
 		view.set_text("spy_value", "%.1f" % (float(summary.balance_milli) / 1000.0))
-	var powers: Array[Dictionary] = []
-	if foreign and _subtab == 0:
-		powers = GameSession.session.get_great_power_actions(tag)
 	var details := _detail_lines()
+	var covert_rows: Array = []
+	if _expanded.has("covert"):
+		for item: Dictionary in covert.get("actions", []):
+			var count := int(item.get("count", 0))
+			var blocked := str(item.get("reason", ""))
+			if str(item.id) == "FabricateClaim" and not item.available:
+				if count == 0:
+					blocked = _text("FABRICATECLAIMDESC_NOPROV")
+				elif _relation.get("at_war", false):
+					blocked = _text("FABRICATECLAIMDESC_AT_WAR")
+			covert_rows.append([item.id, bool(item.available) or count > 1, blocked])
+	var power_rows := powers.map(func(action: Dictionary) -> Array: return [action.kind, action.quote])
 	var state: Array = [tag, _subtab, _expanded.duplicate(), foreign, peace, can_offer,
-		declaration, reason, actions, details, covert, powers, shown, _peace_hint()]
+		declaration, reason, actions, details, summary, covert_rows, power_rows, shown, _peace_hint()]
 	if state == _last_rows:
 		return
 	_last_rows = state
@@ -725,17 +972,6 @@ func _render_right() -> void:
 		_action_row(ACTION, "PEACETITLE" if peace else "WARTITLE",
 			"requestpeace" if peace else "declarewar", _war_or_peace.bind(peace),
 			can_offer if peace else declaration, _peace_hint() if peace else reason)
-	for power: Dictionary in powers:
-		var title: String = POWER_TITLES.get(power.kind, power.kind)
-		var label: String = _text(title)
-		if label.is_empty() or label == title:
-			label = str(power.kind).trim_prefix("great_power_").capitalize()
-		var q: Dictionary = power.quote
-		if q.has("war_id"):
-			label += " #%d" % int(q.war_id)
-		elif q.has("ally"):
-			label += " · " + _name(str(q.ally.tag))
-		_action_row(ACTION, title, "", _open_power.bind(power, label), true, label, 0, {"title": label})
 	for group: String in shown:
 		var group_row := _action_row(CATEGORY, "DIPLOMACYACTION_CATEGORY_" + group, group,
 			_toggle_group.bind(group), foreign, "")
@@ -744,21 +980,51 @@ func _render_right() -> void:
 		if not foreign or not _expanded.has(group):
 			continue
 		if group == "covert":
-			for item: Dictionary in covert.get("actions", []):
-				var label := Commerce.title(item.id)
-				var hint := Commerce.overview(summary)
-				var selectable := bool(item.available) or int(item.get("count", 0)) > 1
-				_action_row(ACTION, "FABRICATECLAIMTITLE", "", _open_covert.bind(item.id), selectable, str(item.get("reason", "")), 0, {"title": label, "description": hint})
-			continue
-		for key: String in shown[group]:
+			var hint := Commerce.overview(summary)
+			for item: Array in covert_rows:
+				var key := str(Commerce.TITLES.get(str(item[0]), ""))
+				_action_row(ACTION, key, "", _open_covert.bind(item[0]), item[1], item[2], 0,
+					{"title": Commerce.title(item[0]), "description": hint})
+		var rendered_titles := []
+		if group == "great_powers":
+			for power: Dictionary in powers:
+				var title: String = POWER_TITLES.get(power.kind, power.kind)
+				rendered_titles.append(title)
+				var label: String = _text(title)
+				if label.is_empty() or label == title:
+					label = str(power.kind).trim_prefix("great_power_").capitalize()
+				var q: Dictionary = power.quote
+				if q.has("war_id"):
+					label += " #%d" % int(q.war_id)
+				elif q.has("ally"):
+					label += " · " + _name(str(q.ally.tag))
+				_action_row(ACTION, title, "", _open_power.bind(power, label), true, label, 0, {"title": label})
+		for entry: Variant in shown[group]:
+			if entry is Dictionary:
+				var scripted: Dictionary = entry
+				var enabled: bool = not scripted.get("loading", false) and scripted.get("allowed", false)
+				var acceptance := 0
+				if scripted.get("needs_acceptance", false):
+					acceptance = 2 if scripted.get("accepted", false) else 1
+				_action_row(ACTION, "", "", _open_action.bind("send_scripted_action", "", [], {}, scripted.id),
+					enabled, "", acceptance, scripted)
+				continue
+			var key := str(entry)
+			if group == "covert":
+				if covert.is_empty():
+					_action_row(ACTION, key, "", Callable(), false, tr("AUG_ORDER_UNAVAILABLE"))
+				continue
+			if key in rendered_titles:
+				continue
 			if key == ANNEX_ROW or key == CANCEL_ANNEX_ROW:
 				var action: Array = actions[key]
-				_action_row(ACTION, action[1], "", _dispatch_annex.bind(action[0]), action[2],
+				_action_row(ACTION, action[1], "", _open_action.bind(action[0], action[1], []), action[2],
 					action[4] if not action[2] else _annex_hint(), 0, action[5])
 			elif actions.has(key):
 				var action: Array = actions[key]
+				var blocked := ActionSheet.bond_block_reason(str(action[0]), str(action[3]), tag)
 				_action_row(ACTION, action[1], "", _open_action.bind(action[0], action[1], []), action[2],
-					_action_reason(str(action[3])), action[4], action[5])
+					blocked if not blocked.is_empty() else _action_reason(str(action[3])), action[4], action[5])
 			else:
 				_action_row(ACTION, key, "", Callable(), false, "", 1 if key in DISABLED_ACCEPTANCE_ROWS else 0)
 
@@ -828,9 +1094,16 @@ func _open_power(power: Dictionary, label: String) -> void:
 
 func _confirm_power(power: Dictionary) -> void:
 	_dismiss_power()
-	var result: Dictionary = await GameSession.dispatch_command(power.kind, power.order)
-	if not result.ok:
-		show_action_error(result.message)
+	var target := tag
+	for latest: Dictionary in GameSession.session.get_great_power_actions(target):
+		if latest.kind == power.kind and latest.quote == power.quote:
+			var result: Dictionary = await GameSession.dispatch_command(latest.kind, latest.order)
+			if tag == target and is_visible_in_tree():
+				if not result.ok:
+					show_action_error(result.message)
+				_render_right()
+			return
+	show_action_error(tr("AUG_ORDER_UNAVAILABLE"))
 	_render_right()
 
 
@@ -842,8 +1115,12 @@ func _open_covert(action: Variant) -> void:
 
 
 func _action_description(title: String) -> String:
+	var key: String = ACTION_DESCRIPTIONS.get(title, "")
+	if key.is_empty():
+		return ""
 	var name := _name(tag)
-	var description := _format(ACTION_DESCRIPTIONS[title], {"COUNTRY": name, "TARGET": name, "WHO": name})
+	var description := _format(key, {"COUNTRY": name, "TARGET": name, "WHO": name,
+		"VASSAL": name, "OVERLORD": _name(GameSession.get_player_country())})
 	if title == "CHARTER_COMPANYTITLE":
 		# 原版第二行起展示选定省份的价格明细，当前列表只展示行动说明。
 		return description.get_slice("\n", 0)
@@ -882,12 +1159,18 @@ func _annex() -> Dictionary:
 
 
 func _row_shown(key: String, visibility: Dictionary) -> bool:
+	if key == "RMTITLE":
+		return true
 	if TRIBUTARY_ACTIONS.has(key):
 		return _quotes.has(TRIBUTARY_ACTIONS[key])
 	if key == ANNEX_ROW:
 		return _annex().get("vassal", false) and not _annex().get("active", false)
 	if key == CANCEL_ANNEX_ROW:
 		return _annex().get("vassal", false) and _annex().get("active", false)
+	if key == "VASSALTITLE":
+		return _diplomacy.get("overlords", []).is_empty() and _diplomacy.get("tributary_overlords", []).is_empty()
+	if key == RELEASE_TITLE:
+		return not _annex().is_empty()
 	return ActionVisibility.is_shown(key, visibility)
 
 
@@ -984,18 +1267,6 @@ func _annex_details(annex: Dictionary) -> String:
 	return "\n".join(lines)
 
 
-func _dispatch_annex(action: String) -> void:
-	if _annex_pending:
-		return
-	_annex_pending = true
-	_notice.hide()
-	var result: Dictionary = await GameSession.dispatch_command(action, {"target": tag})
-	_annex_pending = false
-	if not result.get("ok", false):
-		show_action_error(str(result.get("message", "")))
-	_refresh(REFRESH_ALL)
-
-
 func _action_details(quote: Dictionary) -> String:
 	if quote.get("loading", false): return "…"
 	if quote.has("annex"):
@@ -1005,14 +1276,7 @@ func _action_details(quote: Dictionary) -> String:
 			"TO": _name(tag), "VAL|+": "%+d" % -int(quote.aggressive_expansion)})
 	if not quote.get("needs_acceptance", false) or not quote.get("allowed", false):
 		return ""
-	var lines := PackedStringArray()
-	var assets := GameSession.assets
-	lines.append(_format("DIPLO_POSITIVE", {"VAL|G": assets.colorize_text(str(int(quote.get("positive", 0))), "positive")}))
-	lines.append(_format("DIPLO_NEGATIVE", {"VAL|R": assets.colorize_text(str(int(quote.get("negative", 0))), "negative")}))
-	for reason: Dictionary in quote.get("reasons", []):
-		var amount := int(reason.score)
-		lines.append("%s %s" % [reason.label, assets.colorize_text("%+d" % amount, "positive" if amount >= 0 else "negative")])
-	return "\n".join(lines)
+	return ActionSheet.acceptance_details(quote)
 
 
 func _choice(key: String, before: Array, after: Array) -> Array:
@@ -1022,9 +1286,13 @@ func _choice(key: String, before: Array, after: Array) -> Array:
 
 func _action_state(action: String, title: String) -> Array:
 	var quote: Dictionary = _quotes.get(action, {}).duplicate()
+	if quote.is_empty() and (action in ActionSheet.BOND_ACTIONS or action in ["demand_vassalization", "release_subject"]):
+		quote = GameSession.backend.get_diplomatic_quote(action, tag)
 	var allowed := bool(quote.get("allowed", _relation.get("can_" + action, false)))
 	var code: Variant = quote.get("error_code", _relation.get(action + "_code", ""))
 	var acceptance := 0
+	if quote.get("needs_acceptance", false) and ActionSheet.bond_human_recipient(action, tag):
+		quote["needs_acceptance"] = false
 	if quote.get("needs_acceptance", false):
 		acceptance = 2 if quote.get("accepted", false) else 1
 	if action in ["join_coalition", "leave_coalition"] and _relation.has("aggressive_expansion"):
@@ -1094,7 +1362,7 @@ func _action_row(template: String, title: String, sprite: String, press: Callabl
 	var row := view.mount_clipped_list_template(template, "diploaction_list", null, null, _right)
 	var button := view.get_control_in(row, "button_diploaction") as Button
 	var icon := view.get_control_in(row, "category_icon" if template == CATEGORY else "action_icon") as TextureRect
-	var caption := str(quote.get("title", _text(title)))
+	var caption := str(quote.title) if quote.has("title") else _text(title)
 	button.text = _plain(caption)
 	button.tooltip_text = ""
 	button.focus_mode = Control.FOCUS_NONE
@@ -1110,17 +1378,17 @@ func _action_row(template: String, title: String, sprite: String, press: Callabl
 		icon.texture = GameSession.ui_font_cache.inline_icon("GFX_diplomacy_action_" + sprite)
 	if template == ACTION:
 		var diplomat := view.get_control_in(row, "diplomat") as TextureRect
-		diplomat.visible = title in DIPLOMAT_ROWS
+		diplomat.visible = title in DIPLOMAT_ROWS or quote.has("id")
 		var ai_accept := view.get_control_in(row, "ai_accept") as TextureRect
 		ai_accept.visible = acceptance != 0
 		if ai_accept.visible:
 			ai_accept.texture = GameSession.ui_font_cache.inline_icon("GFX_diplomacy_arrowupdown", acceptance)
-		var description := str(quote.get("description", _action_description(title)))
+		var description := str(quote.get("tooltip", quote.get("description", _action_description(title))))
 		hint = str(quote.get("reason", hint))
-		if not enabled:
+		if not enabled and not quote.get("loading", false):
 			var requirements := str(quote.get("script_requirements", ""))
 			description += "\n\n" + (requirements if not requirements.is_empty() else
-				GameSession.assets.colorize_text(hint if not hint.is_empty() else _text("DISABLED"), "negative"))
+				UiValue.negative(hint if not hint.is_empty() else _text("DISABLED")))
 		elif quote.get("needs_acceptance", false):
 			description += "\n\n" + _text("DIPLOMACYACTION_ACCEPT" if quote.get("accepted", false) else "DIPLOMACYACTION_NOACCEPT")
 		GameSession.ui_tooltip_manager.set_text_tooltip(button, description, _action_details(quote))
@@ -1139,16 +1407,16 @@ func _war_or_peace(peace: bool) -> void:
 		war_requested.emit(tag)
 
 
-func answer_tributary(offer: Dictionary) -> void:
+func answer_offer(offer: Dictionary) -> void:
 	if tag != offer.actor or offer.target != GameSession.get_player_country():
 		return
 	close_action_sheet()
-	_open_action("respond_tributary", "", [], offer)
+	_open_action(offer.get("response", "respond_tributary"), "", [], offer)
 
 
-func _open_action(action: String, title: String, claims: Array, offer: Dictionary = {}) -> void:
+func _open_action(action: String, title: String, claims: Array, offer: Dictionary = {}, scripted_id := "") -> void:
 	_notice.hide()
-	_action_sheet.call("open_for", _directory, action, tag, title, claims, offer)
+	_action_sheet.call("open_for", _directory, action, tag, title, claims, offer, scripted_id)
 	if _action_sheet.visible:
 		_set_body_visible(false)
 		GameSession.ui_refresh.set_active(_refresh_id, false)
@@ -1179,6 +1447,7 @@ func set_declaration_visible(shown: bool) -> void:
 
 func _set_body_visible(shown: bool) -> void:
 	if not shown:
+		close_rival_picker()
 		_set_shield_hovered(false)
 	_page_body.visible = shown
 	view.set_visible(BACKGROUND, shown)
@@ -1236,6 +1505,7 @@ func _label(text: String, font_size: int) -> RichTextLabel:
 	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	var font := GameSession.ui_font_cache.font_for("vic_18", true)
 	if font != null:
+		label.set_meta("eu4_bitmap_font", font)
 		label.add_theme_font_override("normal_font", font)
 		UiType.paint_stock_effect(label, font)
 	label.add_theme_font_size_override("normal_font_size", font_size)

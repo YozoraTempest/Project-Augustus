@@ -24,21 +24,13 @@ impl<K: std::fmt::Debug, V: std::fmt::Debug> std::fmt::Debug for PagedRows<K, V>
 
 impl<K, V> Default for PagedRows<K, V> {
     fn default() -> Self {
-        Self {
-            pages: Shared::default(),
-            len: 0,
-            map: OnceLock::new(),
-        }
+        Self { pages: Shared::default(), len: 0, map: OnceLock::new() }
     }
 }
 
 impl<K: Clone, V: Clone> Clone for PagedRows<K, V> {
     fn clone(&self) -> Self {
-        Self {
-            pages: self.pages.clone(),
-            len: self.len,
-            map: OnceLock::new(),
-        }
+        Self { pages: self.pages.clone(), len: self.len, map: OnceLock::new() }
     }
 }
 
@@ -51,20 +43,14 @@ impl<K: Ord, V> From<BTreeMap<K, V>> for PagedRows<K, V> {
             let page: Vec<_> = rows.by_ref().take(PAGE_SIZE).collect();
             pages.push(page.into());
         }
-        Self {
-            pages: pages.into(),
-            len,
-            map: OnceLock::new(),
-        }
+        Self { pages: pages.into(), len, map: OnceLock::new() }
     }
 }
 
 impl<K, V> PagedRows<K, V> {
     /// 先找首个末键不小于目标的页，再在页内二分。空表的插入位置是第 0 页第 0 行。
     fn position<Q: Ord + ?Sized>(&self, key: &Q) -> (usize, Result<usize, usize>)
-    where
-        K: Borrow<Q>,
-    {
+    where K: Borrow<Q> {
         let earlier = &self.pages[..self.pages.len().saturating_sub(1)];
         let page = earlier.partition_point(|rows| rows.last().unwrap().0.borrow() < key);
         let row = self.pages.get(page).map_or(Err(0), |rows| {
@@ -74,64 +60,49 @@ impl<K, V> PagedRows<K, V> {
     }
 
     pub fn get<Q: Ord + ?Sized>(&self, key: &Q) -> Option<&V>
-    where
-        K: Borrow<Q>,
-    {
+    where K: Borrow<Q> {
         let (page, row) = self.position(key);
         let row = row.ok()?;
         Some(&self.pages[page][row].1)
     }
 
     pub fn contains_key<Q: Ord + ?Sized>(&self, key: &Q) -> bool
-    where
-        K: Borrow<Q>,
-    {
+    where K: Borrow<Q> {
         self.position(key).1.is_ok()
     }
 
-    pub fn len(&self) -> usize {
-        self.len
-    }
-    pub fn is_empty(&self) -> bool {
-        self.len == 0
-    }
+    pub fn len(&self) -> usize { self.len }
+    pub fn is_empty(&self) -> bool { self.len == 0 }
 
-    pub fn keys(&self) -> impl DoubleEndedIterator<Item = &K> + Clone {
+    pub fn keys(&self) -> impl DoubleEndedIterator<Item=&K> + Clone {
         self.iter().map(|(key, _)| key)
     }
 
-    pub fn values(&self) -> impl DoubleEndedIterator<Item = &V> + Clone {
+    pub fn values(&self) -> impl DoubleEndedIterator<Item=&V> + Clone {
         self.iter().map(|(_, value)| value)
     }
 
-    pub fn iter(&self) -> impl DoubleEndedIterator<Item = (&K, &V)> + Clone {
-        self.pages
-            .iter()
-            .flat_map(|page| page.iter().map(|(key, value)| (key, value)))
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item=(&K, &V)> + Clone {
+        self.pages.iter().flat_map(|page| page.iter().map(|(key, value)| (key, value)))
     }
 }
 
 impl<K: Clone + Ord, V: Clone> PagedRows<K, V> {
     pub(super) fn as_map(&self) -> &BTreeMap<K, V> {
-        self.map
-            .get_or_init(|| self.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+        self.map.get_or_init(|| self.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
     }
 
     pub(crate) fn get_mut<Q: Ord + ?Sized>(&mut self, key: &Q) -> Option<&mut V>
-    where
-        K: Borrow<Q>,
-    {
+    where K: Borrow<Q> {
         let (page, row) = self.position(key);
         let row = row.ok()?;
         self.map.take();
         Some(&mut self.pages[page][row].1)
     }
 
-    pub(crate) fn values_mut(&mut self) -> impl Iterator<Item = &mut V> {
+    pub(crate) fn values_mut(&mut self) -> impl Iterator<Item=&mut V> {
         self.map.take();
-        self.pages
-            .iter_mut()
-            .flat_map(|page| page.iter_mut().map(|(_, value)| value))
+        self.pages.iter_mut().flat_map(|page| page.iter_mut().map(|(_, value)| value))
     }
 
     pub(crate) fn insert(&mut self, key: K, value: V) {
@@ -139,16 +110,12 @@ impl<K: Clone + Ord, V: Clone> PagedRows<K, V> {
         self.map.take();
         match row {
             Ok(row) => self.pages[page][row].1 = value,
-            Err(row) => {
-                self.insert_at(page, row, key, value);
-            }
+            Err(row) => { self.insert_at(page, row, key, value); }
         }
     }
 
     pub(crate) fn remove<Q: Ord + ?Sized>(&mut self, key: &Q) -> Option<V>
-    where
-        K: Borrow<Q>,
-    {
+    where K: Borrow<Q> {
         let (page, row) = self.position(key);
         let row = row.ok()?;
         self.map.take();
@@ -220,35 +187,5 @@ impl<'de, K: Ord + Deserialize<'de>, V: Deserialize<'de>> Deserialize<'de> for P
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn army_rows_invalidate_views_and_keep_snapshot_order() {
-        let mut expected = BTreeMap::new();
-        let mut rows = PagedRows::default();
-        for id in (0u32..40).step_by(2) {
-            rows.insert(id, id);
-            expected.insert(id, id);
-        }
-        assert_eq!(rows.as_map(), &expected);
-        let snapshot = rows.clone();
-        rows.insert(7, 24);
-        rows.remove(&18);
-        assert_eq!(snapshot.as_map(), &expected);
-        expected.insert(7, 24);
-        expected.remove(&18);
-        assert_eq!(rows.as_map(), &expected);
-        *rows.get_mut(&7).unwrap() = 12;
-        assert_eq!(rows.as_map()[&7], 12);
-        for value in rows.values_mut() {
-            *value += 1;
-        }
-        assert_eq!(rows.as_map()[&7], 13);
-        assert_eq!(snapshot[&18], 18);
-        let bytes = serde_json::to_vec(&rows).unwrap();
-        assert_eq!(bytes, serde_json::to_vec(rows.as_map()).unwrap());
-        let restored: PagedRows<u32, u32> = serde_json::from_slice(&bytes).unwrap();
-        assert!(restored.iter().eq(rows.iter()));
-    }
-}
+#[path = "../../tests/unit/world/rows.rs"]
+mod tests;

@@ -14,7 +14,11 @@ pub struct TradeNode {
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct TradeGraph {
     nodes: BTreeMap<String, TradeNode>,
+    locations: BTreeMap<String, u32>,
+    inland: BTreeSet<String>,
     membership: BTreeMap<u32, String>,
+    #[serde(skip)]
+    pub(crate) declaration_order: BTreeMap<String, usize>,
     pub(crate) order: Vec<String>,
     /// 节点序号和上游入口由同一份内容生成，沿用结算顺序，不参与存档。
     #[serde(skip)]
@@ -81,7 +85,10 @@ impl TradeGraph {
         }
         Ok(Self {
             nodes,
+            locations: BTreeMap::new(),
+            inland: BTreeSet::new(),
             membership,
+            declaration_order: BTreeMap::new(),
             order,
             position,
             incoming,
@@ -95,6 +102,34 @@ impl TradeGraph {
     pub fn province_node(&self, province: u32) -> Option<&str> {
         self.membership.get(&province).map(String::as_str)
     }
+
+    /// 用脚本中的节点 ID 序列确定面板同分顺序。重复声明取最后一次，未声明的节点按 ID 排在末尾。
+    pub fn with_declaration_order(mut self, ids: Vec<String>) -> Self {
+        self.declaration_order = ids.into_iter().enumerate().map(|(i, id)| (id, i)).collect();
+        self
+    }
+
+    /// 绑定脚本中各节点的代表省份。缺少声明的节点使用首个成员省。
+    pub fn with_locations(mut self, locations: BTreeMap<String, u32>) -> Self {
+        self.locations = locations;
+        self
+    }
+
+    pub fn location(&self, node: &str) -> Option<u32> {
+        self.locations.get(node).or_else(|| self.nodes.get(node)?.members.first()).copied()
+    }
+
+    /// 用脚本声明的内陆节点 ID 集合更新贸易图，忽略图中不存在的 ID。
+    pub fn with_inland_nodes(mut self, mut inland: BTreeSet<String>) -> Self {
+        inland.retain(|id| self.nodes.contains_key(id));
+        self.inland = inland;
+        self
+    }
+
+    /// 按节点 ID 查询内陆属性。未知节点和未声明 `inland = yes` 的节点返回 `false`。
+    pub fn is_inland(&self, node: &str) -> bool {
+        self.inland.contains(node)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,10 +139,31 @@ pub enum MerchantAssignment {
     Steer { target: String },
 }
 
+/// 在途商人占用名额，到任后才参与节点结算。返程结束时释放名额。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MerchantJourney {
+    pub travel: crate::TimedTask,
+    pub route: MerchantRoute,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "direction", rename_all = "snake_case")]
+pub enum MerchantRoute {
+    Posting {
+        /// 首次外派从首都出发，改派从原节点出发。
+        from: Option<String>,
+        node: String,
+        assignment: MerchantAssignment,
+    },
+    Returning { from: String },
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TradeFlow {
     /// Effective node power before splitting collection and steering.
     pub powers: BTreeMap<String, Money>,
+    /// 各国由本节点省份向每个直接上游节点传播的贸易力。
+    pub propagating: BTreeMap<String, Money>,
     pub local: Money,
     pub incoming: Money,
     pub outgoing: BTreeMap<String, Money>,
@@ -173,6 +229,8 @@ pub enum TradeError {
     HomeNode,
     #[error("destination is not an outgoing trade edge")]
     InvalidEdge,
+    #[error("merchant arrival date exceeds the calendar")]
+    DateOverflow,
 }
 
 impl TradeError {
@@ -186,6 +244,7 @@ impl TradeError {
             Self::MerchantAlreadyAssigned => "trade.merchant_already_assigned",
             Self::HomeNode => "trade.home_node",
             Self::InvalidEdge => "trade.invalid_edge",
+            Self::DateOverflow => "trade.date_overflow",
         }
     }
 }

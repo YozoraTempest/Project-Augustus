@@ -7,8 +7,8 @@ use augustus_core::{
     ProvinceKind, REGIMENT_STRENGTH, SiegeProgress, SiegeRoll, UNSET_MORALE, UnitKind,
     format_warscore_milli,
 };
-use augustus_eu4::world::OpeningWorld;
-use godot::prelude::*;
+use augustus_eu4::world::{CountryCard, OpeningWorld};
+use godot::{builtin::vdict, prelude::*};
 
 pub(crate) fn province_info(
     world: &OpeningWorld,
@@ -60,15 +60,6 @@ pub(crate) fn province_info(
     );
     money(&mut info, "trade_value", output.map(|(_, value)| value));
     if let Some(owner) = world.state().province_owner(id) {
-        info.set(
-            "can_claim",
-            player.is_some_and(|tag| {
-                world
-                    .state()
-                    .quote_claim(tag, owner.tag(), id, date)
-                    .is_ok()
-            }),
-        );
         if let (Some(a), Some(b)) = (&province.religion, &owner.religion) {
             info.set("same_faith", a == b);
         }
@@ -109,9 +100,11 @@ pub(crate) fn province_info(
         site.set("key", key.as_str());
         site.set("name", world.display_name(key).as_str());
         site.set("tier", i64::from(*tier));
+        crate::monument::append(&mut site, world, id, key, player, date);
         sites.push(&site);
     }
     info.set("great_projects", &sites);
+    crate::trade_center::append(&mut info, world, id, player, date);
     let mut buildings = PackedStringArray::new();
     for key in &province.buildings {
         buildings.push(key.as_str());
@@ -431,16 +424,40 @@ fn government_type_frame(kind: Option<&str>) -> (u8, &'static str) {
     }
 }
 
-pub(crate) fn country_preview(world: &OpeningWorld, tag: &str) -> VarDictionary {
+pub(crate) fn country_preview(
+    world: &OpeningWorld,
+    tag: &str,
+    preview_date: &str,
+    lobby: bool,
+) -> VarDictionary {
     let mut info = VarDictionary::new();
-    let Some(country) = world.state().country(tag) else {
-        return info;
+    let card: Option<CountryCard<'_>> = if preview_date.is_empty() {
+        None
+    } else {
+        match world.country_card_at(tag, preview_date) {
+            Ok(Some(card)) => Some(card),
+            Ok(None) => return info,
+            Err(error) => {
+                godot_warn!("Country preview {tag} at {preview_date}: {error}");
+                return info;
+            }
+        }
+    };
+    let state = world.state();
+    let (country, presentation) = match &card {
+        Some(card) => (&card.country, Some(&card.presentation)),
+        None => {
+            let Some(country) = state.country(tag) else {
+                return info;
+            };
+            (country, world.country_presentation(tag))
+        }
     };
     info.set("tag", tag);
     info.set("name", world.display_name(tag).as_str());
     info.set(
         "history_conflicts",
-        world.country_history_has_conflicts(tag),
+        card.is_none() && world.country_history_has_conflicts(tag),
     );
     // 动态殖民领在内容表中没有颜色条目，使用地图默认底色而不是中断预览。
     let [r, g, b] = world.country_color(tag).unwrap_or([170, 164, 145]);
@@ -453,11 +470,14 @@ pub(crate) fn country_preview(world: &OpeningWorld, tag: &str) -> VarDictionary 
         ),
     );
     number(&mut info, "capital", country.capital.map(u64::from));
-    text(
-        &mut info,
-        "capital_name",
-        country.capital.map(|id| world.province_name(id)).as_deref(),
-    );
+    if card.is_none() {
+        text(
+            &mut info,
+            "capital_name",
+            country.capital.map(|id| world.province_name(id)).as_deref(),
+        );
+        text(&mut info, "country_rank_name", world.country_rank_name(tag));
+    }
     for (key, value) in [
         ("primary_culture", &country.primary_culture),
         ("religion", &country.religion),
@@ -487,20 +507,18 @@ pub(crate) fn country_preview(world: &OpeningWorld, tag: &str) -> VarDictionary 
     number(&mut info, "adm_tech", country.adm_tech.map(u64::from));
     number(&mut info, "dip_tech", country.dip_tech.map(u64::from));
     number(&mut info, "mil_tech", country.mil_tech.map(u64::from));
-    if let Some(group) = country
-        .military
-        .as_ref()
-        .map(|military| military.technology_group.as_str())
-    {
+    let tech_group = match &card {
+        Some(card) => Some(card.technology_group.as_str()),
+        None => country.military.as_ref().map(|m| m.technology_group.as_str()),
+    };
+    if let Some(group) = tech_group {
         info.set("technology_group", group);
         if let Some(frame) = world.technology_group_frame(group) {
             info.set("tech_group_icon", i64::from(frame));
         }
         text(&mut info, "tech_group_name", world.loaded_text(group));
     }
-    let state = world.state();
-    let presentation = world.country_presentation(tag);
-    if let Some(government) = state.government(tag) {
+    if card.is_none() && let Some(government) = state.government(tag) {
         text(&mut info, "government_key", Some(government.kind.as_str()));
         let reforms: Array<GString> = government
             .selected_reforms()
@@ -538,18 +556,17 @@ pub(crate) fn country_preview(world: &OpeningWorld, tag: &str) -> VarDictionary 
             "government_reform_level",
             Some(reform_level as u64),
         );
-        if let Some(country) = state.country(tag) {
-            number(
-                &mut info,
-                "government_reform_progress_milli",
-                u64::try_from(country.reform_progress_milli.max(0)).ok(),
-            );
-        }
+        number(
+            &mut info,
+            "government_reform_progress_milli",
+            u64::try_from(country.reform_progress_milli.max(0)).ok(),
+        );
         let (frame, source) = government_type_frame(Some(&government.kind));
         info.set("government_type_icon_frame", i64::from(frame));
         text(&mut info, "government_type_icon_frame_source", Some(source));
     } else {
         if let Some(presentation) = presentation {
+            number(&mut info, "government_rank", presentation.government_rank.map(u64::from));
             text(
                 &mut info,
                 "government_key",
@@ -577,19 +594,29 @@ pub(crate) fn country_preview(world: &OpeningWorld, tag: &str) -> VarDictionary 
             text(&mut info, "government_type_icon_frame_source", Some(source));
         }
     }
-    text(&mut info, "country_rank_name", world.country_rank_name(tag));
     if let Some(ruler) = &country.monarch {
         info.set("ruler_name", ruler.name.as_str());
         info.set("ruler_adm", i64::from(ruler.adm));
         info.set("ruler_dip", i64::from(ruler.dip));
         info.set("ruler_mil", i64::from(ruler.mil));
     }
-    if let Some(group) = world.national_idea_group(tag) {
+    let idea_group = match &card {
+        Some(card) => card.idea_group,
+        None => world.national_idea_group(tag),
+    };
+    if let Some(group) = idea_group {
         info.set("idea_group", world.display_name(group).as_str());
         let mut icons: Array<GString> = Array::new();
         let mut tips: Array<VarDictionary> = Array::new();
-        let effects = world.national_idea_effects(tag);
-        for (index, id) in world.national_idea_ids(tag).iter().enumerate() {
+        let (effects, ids, paths) = match &card {
+            Some(card) => (&card.effects, &card.ideas, &card.icons),
+            None => (
+                &world.national_idea_effects(tag),
+                &world.national_idea_ids(tag),
+                &world.national_idea_icons(tag),
+            ),
+        };
+        for (index, id) in ids.iter().enumerate() {
             let mut tip = VarDictionary::new();
             tip.set("name", world.display_name(id).as_str());
             let desc_key = format!("{id}_desc");
@@ -618,21 +645,23 @@ pub(crate) fn country_preview(world: &OpeningWorld, tag: &str) -> VarDictionary 
             }
             tips.push(&tip);
         }
-        for path in world.national_idea_icons(tag) {
+        for &path in paths {
             icons.push(&GString::from(path));
         }
         info.set("national_idea_icons", &icons);
         info.set("national_idea_tips", &tips);
     }
-    // 顾问池只存着，不开局雇人，右栏也不画。
-    let _advisor_pool = world.stored_advisors();
-    let summary = world
-        .country_summary(tag)
-        .expect("注册国家可以查询领土概况");
+    let summary = match &card {
+        Some(card) => &card.summary,
+        None => &world.country_summary(tag).expect("注册国家可以查询领土概况"),
+    };
     info.set("province_count", summary.provinces as i64);
     number(&mut info, "development", summary.development);
     info.set("fort_level", i64::from(summary.fort_level));
     let mut diplomacy: Array<VarDictionary> = Array::new();
+    if lobby && card.is_none() {
+        diplomacy = war_relations(world, tag, world.start_date());
+    }
     for tie in presentation.map_or([].as_slice(), |presentation| {
         presentation.diplomacy.as_slice()
     }) {
@@ -653,6 +682,64 @@ pub(crate) fn country_preview(world: &OpeningWorld, tag: &str) -> VarDictionary 
     info
 }
 
+/// 按国家声明顺序投影当前停战与领土宣战理由。同一对象的多个省份共用一个盾徽。
+pub(crate) fn war_relations(
+    world: &OpeningWorld,
+    tag: &str,
+    date: GameDate,
+) -> Array<VarDictionary> {
+    use augustus_core::CasusBelli;
+
+    let state = world.state();
+    let mut rows = Array::new();
+    let mut push = |other: &str, label: &str, icon: &str, tip: Option<String>| {
+        let mut row = vdict! {
+            "tag" => other,
+            "name" => world.display_name(other).as_str(),
+            "relation" => world.loaded_text(label).unwrap_or_default(),
+            "icon" => icon,
+        };
+        if let Some(tip) = tip.filter(|tip| !tip.is_empty()) {
+            row.set("tooltip", tip.as_str());
+        }
+        rows.push(&row);
+    };
+    let mut truces: Vec<_> = state.truces_of(tag)
+        .filter(|truce| truce.active_on(date))
+        .filter_map(|truce| {
+            let other = truce.countries().iter().find(|country| country.as_str() != tag)?;
+            Some((other, truce.until()))
+        })
+        .collect();
+    truces.sort_by_key(|(other, _)| world.country_order(other));
+    for (other, until) in truces {
+        push(other, "LEDGER_TRUCE", "GFX_diplomacy_truce", crate::tooltip::truce_tip(world, other, until));
+    }
+    let mut reasons: Vec<_> = state.territorial_casus_belli(tag).into_iter().collect();
+    reasons.sort_by_key(|(other, _)| world.country_order(other));
+    for (other, claims) in reasons {
+        let mut tips = Vec::new();
+        for reason in claims {
+            let (key, province) = match reason {
+                CasusBelli::Reconquest { province } => ("cb_core", province),
+                CasusBelli::Conquest { province } => ("cb_conquest", province),
+                CasusBelli::ImperialBan { province } => ("cb_imperial_ban", province),
+                _ => continue,
+            };
+            if let Some(template) = world.loaded_text("DIPIRO_CB_SHORT") {
+                tips.push(crate::tooltip::fill_eu4(template, &[
+                    ("$WHO$", &world.display_name(tag)),
+                    ("$NAME$", &world.display_name(&other)),
+                    ("$CB$", &world.display_name(key)),
+                    ("$DESC$", &world.province_name(province)),
+                ]));
+            }
+        }
+        push(&other, "CASUS_BELLIS", "GFX_diplomacy_casusbellis", Some(tips.join("\n")));
+    }
+    rows
+}
+
 pub(crate) fn political_values(view: &mut VarDictionary, country: &augustus_core::Country) {
     view.set("prestige", i64::from(country.prestige()));
     view.set("legitimacy", i64::from(country.legitimacy_milli / 1000));
@@ -666,7 +753,7 @@ pub(crate) fn country_info(
     player: Option<&str>,
     date: GameDate,
 ) -> VarDictionary {
-    let mut info = country_preview(world, tag);
+    let mut info = country_preview(world, tag, "", false);
     let Some(country) = world.state().country(tag) else {
         return info;
     };
@@ -915,6 +1002,8 @@ pub(crate) fn peace_negotiation_sheet(
     info.set("friendly", &tags(&view.friendly));
     info.set("hostile", &tags(&view.hostile));
     money(&mut info, "loan_ducats", Some(view.loan_ducats));
+    info.set("max_ducats_loans", view.max_ducats_loans);
+    info.set("ducats_loan_cost_milli", view.ducats_loan_cost_milli);
     let mut alliances: Array<VarDictionary> = Array::new();
     for (tag, cost_milli) in &view.annul_alliances {
         let mut entry = VarDictionary::new();
@@ -935,7 +1024,82 @@ pub(crate) fn peace_negotiation_sheet(
         cores.push(&entry);
     }
     info.set("return_cores", &cores);
+    let special: Array<VarDictionary> = view
+        .special_terms
+        .iter()
+        .map(|(id, cost_milli, diplomatic_power)| {
+            let (name, detail) = special_peace_text(world, id, payer, recipient);
+            let category = if id.starts_with("po_release_vassals:") {
+                "cancel_vassals"
+            } else {
+                "treaties"
+            };
+            vdict! {
+                "id" => id.as_str(),
+                "name" => name.as_str(),
+                "detail" => detail.as_str(),
+                "category" => category,
+                "cost_milli" => *cost_milli,
+                "diplomatic_power" => i64::from(*diplomatic_power),
+            }
+        })
+        .collect();
+    info.set("special_terms", &special);
     info
+}
+
+/// 返回条款的目录名称和完整描述，供谈判目录与私有收件箱使用。
+pub(crate) fn special_peace_text(
+    world: &OpeningWorld,
+    id: &str,
+    payer: &str,
+    recipient: &str,
+) -> (String, String) {
+    let (kind, tag) = id.split_once(':').unwrap_or((id, ""));
+    let payer = world.display_name(payer);
+    let recipient = world.display_name(recipient);
+    let target = if tag.is_empty() {
+        recipient.as_str().to_owned()
+    } else {
+        world.display_name(tag)
+    };
+    let (name_key, detail_key) = match kind {
+        "po_become_vassal" => ("VASSALIZE", "BECOME_VASSAL_2"),
+        "po_concede_defeat" => ("PEACE_CONCEDE_DEFEAT", "CONCEDE_DEFEAT"),
+        "po_humiliate_rival" => ("PEACE_HUMILIATE", "HUMILIATE_RIVAL_PEACE_DESC"),
+        "po_end_rivalry" => ("PEACE_END_RIVALRY", "END_RIVALRY_TOOLTIP"),
+        "po_give_up_claim" => ("CB_ALLOWED_GIVE_UP_CLAIMS", "GIVE_UP_CLAIMS_TOOLTIP"),
+        "po_release_vassals" => ("PEACETREATY_RELEASE_VASSAL", "RELEASE_VASSAL_TOOLTIP"),
+        _ => ("", ""),
+    };
+    let args = [
+        ("WHO", payer.as_str()),
+        ("FROM", payer.as_str()),
+        ("GIVER", payer.as_str()),
+        ("OVERLORD", payer.as_str()),
+        ("BOSS", recipient.as_str()),
+        ("TO", recipient.as_str()),
+        ("COUNTRY", target.as_str()),
+        ("TARGET", target.as_str()),
+        ("TAKER", target.as_str()),
+        ("VASSAL", target.as_str()),
+    ];
+    let mut name = world
+        .loaded_text(name_key)
+        .or_else(|| world.loaded_text(&format!("PEACE_{kind}")))
+        .or_else(|| world.loaded_text(kind))
+        .or_else(|| world.loaded_text("PEACE_TREATIES"))
+        .map(|text| crate::tooltip::fill_eu4(text, &args).trim().to_owned())
+        .unwrap_or_default();
+    if !tag.is_empty() {
+        name = format!("{name}: {target}");
+    }
+    let detail = world
+        .loaded_text(detail_key)
+        .or_else(|| world.loaded_text(&format!("CB_ALLOWED_{kind}")))
+        .map(|text| crate::tooltip::fill_eu4(text, &args).trim().to_owned())
+        .unwrap_or_else(|| name.clone());
+    (name, detail)
 }
 
 pub(crate) fn peace_quote(quote: &PeaceQuote, world: &OpeningWorld) -> VarDictionary {
@@ -950,6 +1114,7 @@ pub(crate) fn peace_quote(quote: &PeaceQuote, world: &OpeningWorld) -> VarDictio
     info.set("score_milli", quote.score_milli);
     info.set("acceptance_score_milli", quote.acceptance_score_milli);
     info.set("cost_milli", quote.cost_milli);
+    info.set("diplomatic_power", i64::from(quote.diplomatic_power));
     money(
         &mut info,
         "cost_text",

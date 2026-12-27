@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends RefCounted
 
+const UiValue := preload("res://ui/runtime/ui_value.gd")
 const CHAPTERS := ["Country", "Military", "Economy", "Trade", "Relations"]
 const FIRST := [0, 1, 3, 4, 5]
 const TITLES := ["Country Overview", "Army Comparison", "Navy Comparison", "Economy", "Trade Nodes", "Current Wars", "Diplomatic Relations"]
@@ -22,7 +23,6 @@ const LABELS := {"provinces": "Provs", "government": "Govt", "legitimacy": "Legi
 	"attack": "Atk. men", "defense": "Def. men", "reputation": "Dip. rep."}
 const FILTERS := ["Known", "Neighbors", "At war"]
 const BITS := [1, 2, 4]
-const WINDOW_ROWS := 20
 
 var _ui := UiRuntime.new()
 var _view: UiView
@@ -44,8 +44,6 @@ var _height: float
 var _shortcuts := {}
 var _headers: Array[Button] = []
 var _widths: Array[float] = []
-var _offset := 0
-var _slice: Array = []
 var _fallback: ItemList
 
 
@@ -58,7 +56,7 @@ func setup(directory: String, parent: Control, pan: Callable, diplomacy: Callabl
 	_ui.add_child(_delay)
 	_delay.one_shot = true
 	_delay.timeout.connect(_search_changed)
-	if _ui.open(directory, "interface/ledger.gui", GameSession.assets):
+	if _open_ledger(directory):
 		_ui.show_window("ledger")
 		_window = _ui.focus
 		# EU4 CENTER positions the origin relative to the parent, without subtracting the window extent.
@@ -69,7 +67,28 @@ func setup(directory: String, parent: Control, pan: Callable, diplomacy: Callabl
 	else:
 		_build_fallback()
 	_window.hide()
-	_watch = _ui.watch_refresh(_ui, _window, func(_change: Dictionary): return not _index, _refresh, 250)
+	_watch = _ui.watch_refresh(_ui, _window, func(_change: Dictionary): return not _index, _refresh)
+
+
+func _open_ledger(directory: String) -> bool:
+	if directory.is_empty() or GameSession.assets == null:
+		return false
+	var loaded := GameSession.assets.load_ui_document(directory, "interface/ledger.gui")
+	if not loaded.ok:
+		return false
+	_ui.repeated_templates = PackedStringArray([
+		"filter_list_item", "ledger_index_bookmark", "ledger_index_page",
+		"ledger_default_button", "ledger_default_button_text", "default_listbox_entry",
+		"ledger_item_background", "ledger_default_shield", "ledger_default_textbox", "ledger_default_textbox_right",
+	])
+	# 文档只索引窗口和容器，表头与单元格还要用到顶层按钮、图标和文本框。
+	var document: Dictionary = loaded.document.duplicate()
+	document.templates = document.templates.duplicate()
+	for spec: Dictionary in document.roots:
+		if spec.name is String and spec.name in _ui.repeated_templates and not document.templates.has(spec.name):
+			document.templates[spec.name] = spec
+	GameSession.ui_font_cache.use_directory(directory)
+	return _ui.open_spec(document, GameSession.ui_font_cache, "ledger")
 
 
 func _title(i: int) -> String:
@@ -207,6 +226,8 @@ func _step(delta: int) -> void:
 
 func _toggle_index() -> void:
 	_index = not _index
+	if _index:
+		GameSession.ui_refresh.reads.cancel(self)
 	_view.set_visible("ledger_index", _index)
 	for slot in ["ledger_sort_buttons", "default_listbox", "ledger_text_filter", "filter_edit_box_bg", "filter_edit_box_icon"]:
 		_view.set_visible(slot, not _index)
@@ -217,7 +238,11 @@ func _toggle_index() -> void:
 
 func _select(i: int) -> void:
 	if _list != null:
+		if i != _page:
+			_clear_rows()
 		_list.scroll_vertical = 0
+	elif _fallback != null:
+		_fallback.clear()
 	_page = i
 	_sort = "name"
 	_descending = false
@@ -279,28 +304,39 @@ func _layout_columns() -> void:
 		x += width
 
 
-func _query(start: int, count: int) -> Dictionary:
-	var page: String = PAGES[_page]
-	return GameSession.backend.get_ledger_page(page, _sort, _descending, _search, 0 if page == "trade" else _flags, start, count)
+func _clear_rows() -> void:
+	var list := _view.list_controller("default_listbox")
+	if list != null:
+		list.bind_virtual(0, _height, Callable(), Callable())
 
 
-func _refresh(_change: Dictionary) -> void:
+func _refresh(change: Dictionary) -> void:
 	if _index: return
+	if change.get("reset", false):
+		if _fallback != null:
+			_fallback.clear()
+		else:
+			_clear_rows()
+	var page: String = PAGES[_page]
+	var source := GameSession.backend.read_ledger_page.bind(
+		page, _sort, _descending, _search, 0 if page == "trade" else _flags)
+	GameSession.ui_refresh.reads.read_source(self, _window, source, _present)
+
+
+func _present(result: Dictionary) -> void:
+	var total: int = result.get("total", 0)
+	var fetch: Callable = result.get("range", Callable())
 	if _fallback != null:
-		_fill_fallback()
+		_fill_fallback(fetch.call(0, 0) if total > 0 else [])
 		return
 	_view.set_text("ledger_header", _title(_page))
 	_view.set_text("page_number", "%d / %d" % [_page + 1, PAGES.size()])
-	_offset = maxi(0, floori(_list.scroll_vertical / _height) - 2)
-	var result := _query(_offset, WINDOW_ROWS)
-	_slice = result.get("rows", [])
 	if result.get("loading", false):
 		_view.set_text("ledger_header", _title(_page) + " …")
-	var total: int = result.get("total", 0)
-	# Keep the viewport mounted across an empty result, especially a peacetime wars page.
+	_view.bind_virtual_list("default_listbox", "default_listbox_entry", total, _height, fetch,
+		_bind_row, 2, null, false, _read_row.bind(_page))
 	_view.set_visible("default_listbox", total > 0)
 	if total == 0: return
-	_view.bind_virtual_list("default_listbox", "default_listbox_entry", total, _height, _range, _bind_row, 2)
 	# The stock scrollbar is mounted outside the clipped list. Publish the virtual
 	# extent immediately so it is usable before Godot has drawn the new spacers.
 	var bar := _list.get_v_scroll_bar()
@@ -309,14 +345,15 @@ func _refresh(_change: Dictionary) -> void:
 	bar.visible = bar.max_value > bar.page
 
 
-func _range(start: int, count: int) -> Array:
-	if start < _offset or start + count > _offset + _slice.size():
-		_offset = start
-		_slice = _query(start, count).get("rows", [])
-	return _slice.slice(start - _offset, start - _offset + count)
+static func _read_row(data: Dictionary, page: int) -> Dictionary:
+	var fields := PackedStringArray()
+	for key: String in COLUMNS[page]:
+		fields.append(_format(key, data[key], page))
+	return {"source": data, "fields": fields}
 
 
-func _bind_row(row: Control, data: Dictionary, index: int) -> void:
+func _bind_row(row: Control, prepared: Dictionary, index: int) -> void:
+	var data: Dictionary = prepared.source
 	if not row.has_meta("cells"):
 		_create_cells(row)
 	row.set_meta("entry", data)
@@ -342,9 +379,9 @@ func _bind_row(row: Control, data: Dictionary, index: int) -> void:
 		var inset := shield.size.x if i == 0 and shield.visible else 0.0
 		cell.position.x = x + inset + float(cell.get_meta("origin"))
 		cell.size.x = _widths[i] - inset
-		var text := _format(key, data[key])
-		if key == "net" and data[key] < 0:
-			UiRichText.set_source(cell, GameSession.assets.colorize_text(text, "negative"), GameSession.ui_font_cache)
+		var text: String = prepared.fields[i]
+		if key == "net" and data[key] != null:
+			UiRichText.set_source(cell, UiValue.styled(text, "balance", data[key]), GameSession.ui_font_cache)
 		else:
 			cell.clear()
 			cell.add_text(text)
@@ -370,12 +407,12 @@ func _create_cells(row: Control) -> void:
 	UiView.capture_row_defaults(row)
 
 
-func _format(key: String, value: Variant) -> String:
+static func _format(key: String, value: Variant, page: int) -> String:
 	if value == null: return "?"
 	if not value is float: return str(value)
 	var text := String.num(value, 2)
 	if key == "net" and value > 0: text = "+" + text
-	if key in ["discipline", "share"] or (key == "score" and PAGES[_page] == "wars"): text += "%"
+	if key in ["discipline", "share"] or (key == "score" and PAGES[page] == "wars"): text += "%"
 	return text
 
 
@@ -417,13 +454,13 @@ func _build_fallback() -> void:
 	_window = center
 
 
-func _fill_fallback() -> void:
+func _fill_fallback(rows: Array) -> void:
 	_fallback.clear()
 	var columns: Array = COLUMNS[_page]
 	_fallback.add_item("   ".join(columns).capitalize())
 	_fallback.set_item_disabled(0, true)
-	for data: Dictionary in _query(0, 0).get("rows", []):
+	for data: Dictionary in rows:
 		var values := PackedStringArray()
 		for key: String in columns:
-			values.append(_format(key, data[key]))
+			values.append(_format(key, data[key], _page))
 		_fallback.set_item_metadata(_fallback.add_item("   ".join(values)), data)

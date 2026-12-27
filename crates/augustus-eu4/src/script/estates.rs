@@ -5,7 +5,8 @@ use crate::{Defines, Error, content::ContentStack};
 use augustus_core::{
     ConditionalModifier, ConditionalScale, CrownLandBonusDef, CrownLandInteractionDef,
     CrownLandRules, CultureRules, EstateAgendaDef, EstateDef, EstatePrivilegeDef, EstateRules,
-    EstateStaticModifierRule, World, script::TriggerExpr,
+    EstateStaticModifierRule, GameDate, World,
+    script::{EffectStmt, TriggerExpr},
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -23,6 +24,8 @@ pub(crate) fn attach(
     stack: &ContentStack,
     defines: &Defines,
     macros: &Macros,
+    opening: GameDate,
+    history: &BTreeMap<String, Vec<(GameDate, EffectStmt)>>,
     diagnostics: &mut Vec<ScriptDiagnostic>,
 ) -> Result<World, Error> {
     let (mut rules, mut culture) = read_defines(defines)?;
@@ -179,7 +182,12 @@ pub(crate) fn attach(
         .with_administration_rules(administration)
         .with_culture_rules(culture)
         .with_estate_access(attributes, disabled)
-        .with_estates(rules, Default::default()))
+        .with_opening_estates(rules, opening, history, |tag, date, error| {
+            diagnostics.push(ScriptDiagnostic::File {
+                path: "history/countries".into(),
+                message: format!("country {tag} estate history at {date}: {error}"),
+            });
+        }))
 }
 
 fn number<T: TryFrom<i64> + Default>(f: &Field, key: &str, scale: i64) -> T {
@@ -196,8 +204,15 @@ fn definition(c: &mut Compiler<'_>, f: &Field) -> EstateDef {
     }
     let mut influence_modifiers = vec![];
     let mut loyalty_modifiers = vec![];
+    let mut custom_names = Vec::new();
     for b in &f.fields {
         let (target, key) = match b.key.as_str() {
+            "custom_name" => {
+                if let Some(key) = b.text("desc") {
+                    custom_names.push((key.to_owned(), c.condition(b, "trigger")));
+                }
+                continue;
+            }
             "influence_modifier" => (&mut influence_modifiers, "influence"),
             "loyalty_modifier" => (&mut loyalty_modifiers, "loyalty"),
             _ => continue,
@@ -210,6 +225,7 @@ fn definition(c: &mut Compiler<'_>, f: &Field) -> EstateDef {
     }
     EstateDef {
         id: f.key.clone(),
+        custom_names,
         icon_index: number(f, "icon", 1),
         color_rgb,
         trigger: c.condition(f, "trigger"),
@@ -245,6 +261,17 @@ fn privilege(c: &mut Compiler<'_>, f: &Field, owner: Option<&EstateDef>) -> Esta
             is_bad: b.yes("is_bad"),
         });
     }
+    let hook = |c: &mut Compiler<'_>, country: &str, province: &str| {
+        let mut effects = c.effect_block(f, country);
+        let body = c.effect_block(f, province);
+        if !body.is_empty() {
+            effects.push(EffectStmt::EveryOwnedProvince {
+                limit: TriggerExpr::Always(true),
+                body,
+            });
+        }
+        effects
+    };
     EstatePrivilegeDef {
         id: f.key.clone(),
         estate_id: owner.map(|d| d.id.clone()).unwrap_or_default(),
@@ -262,9 +289,23 @@ fn privilege(c: &mut Compiler<'_>, f: &Field, owner: Option<&EstateDef>) -> Esta
         penalties: c.estate_bundle(f, "penalties"),
         modifier_by_land_ownership: c.estate_bundle(f, "modifier_by_land_ownership"),
         conditional_modifiers,
-        on_granted: c.effect_block(f, "on_granted"),
-        on_revoked: c.effect_block(f, "on_revoked"),
-        on_invalid: c.effect_block(f, "on_invalid"),
+        province_previews: f
+            .get("on_granted")
+            .into_iter()
+            .flat_map(|block| &block.fields)
+            .filter(|entry| entry.key == "tooltip")
+            .flat_map(|block| &block.fields)
+            .filter(|entry| {
+                matches!(
+                    entry.key.as_str(),
+                    "add_province_modifier" | "add_permanent_province_modifier"
+                )
+            })
+            .filter_map(|entry| entry.text("name").map(str::to_owned))
+            .collect(),
+        on_granted: hook(c, "on_granted", "on_granted_province"),
+        on_revoked: hook(c, "on_revoked", "on_revoked_province"),
+        on_invalid: hook(c, "on_invalid", "on_invalid_province"),
         on_cooldown_expires: c.effect_block(f, "on_cooldown_expires"),
         ai_will_do: c.weight(f.get("ai_will_do")),
     }

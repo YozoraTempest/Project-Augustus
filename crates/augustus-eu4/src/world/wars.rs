@@ -2,40 +2,55 @@
 
 use crate::encoding::Eu4Tape;
 use crate::{Defines, Error, content::ContentRoot, script};
-use augustus_core::{CasusBelli, GameDate, OpeningWarSpec, Province, ProvinceKind};
-use jomini::{TextTape, common::Date};
+use augustus_core::{
+    CasusBelli, GameDate, HistoricalWarGoal, OpeningWarSpec, Province, ProvinceKind,
+};
+use jomini::{TextTape, common::Date, text::Operator};
 use std::collections::{BTreeMap, BTreeSet};
 
-fn goal(tape: &TextTape<'_>, provinces: &BTreeMap<u32, Province>) -> CasusBelli {
-    for (key, _, value) in tape.eu4_reader().fields() {
-        if key.read_str() != "war_goal" {
+fn goal(
+    tape: &TextTape<'_>,
+    landed: &BTreeSet<String>,
+    provinces: &BTreeMap<u32, Province>,
+) -> Option<HistoricalWarGoal> {
+    let mut name = String::new();
+    let mut definition = None;
+    for (key, op, value) in tape.eu4_reader().fields() {
+        if op.is_some_and(|op| op != Operator::Equal) {
             continue;
         }
-        let Ok(goal) = value.read_object() else {
-            continue;
-        };
-        let mut kind = None;
-        let mut province = None;
-        for (key, _, value) in goal.fields() {
-            match key.read_str().as_ref() {
-                "type" => kind = value.read_string().ok(),
-                "province" => province = value.read_string().ok().and_then(|s| s.parse().ok()),
-                _ => {}
-            }
-        }
-        if let Some(province) = province.filter(|id| {
-            provinces
-                .get(id)
-                .is_some_and(|p| p.kind == ProvinceKind::Land)
-        }) {
-            return match kind.as_deref() {
-                Some("take_core") => CasusBelli::Reconquest { province },
-                Some("take_claim" | "take_province") => CasusBelli::Conquest { province },
-                _ => CasusBelli::NoCb,
-            };
+        match key.read_str().as_ref() {
+            "name" => name = value.read_string().unwrap_or_default(),
+            "war_goal" => definition = value.read_object().ok(),
+            _ => {}
         }
     }
-    CasusBelli::NoCb
+    let mut history = HistoricalWarGoal {
+        name,
+        goal: String::new(),
+        casus_belli: String::new(),
+        country: None,
+        province: None,
+    };
+    for (key, op, value) in definition?.fields() {
+        if op.is_some_and(|op| op != Operator::Equal) {
+            continue;
+        }
+        match key.read_str().as_ref() {
+            "type" => history.goal = value.read_string().unwrap_or_default(),
+            "casus_belli" => history.casus_belli = value.read_string().unwrap_or_default(),
+            "tag" => history.country = value.read_string().ok().filter(|tag| landed.contains(tag)),
+            "province" => {
+                history.province = value
+                    .read_string()
+                    .ok()
+                    .and_then(|s| s.parse().ok())
+                    .filter(|id| provinces.get(id).is_some_and(|p| p.kind == ProvinceKind::Land));
+            }
+            _ => {}
+        }
+    }
+    (!history.goal.is_empty()).then_some(history)
 }
 
 pub(super) fn apply(
@@ -45,7 +60,7 @@ pub(super) fn apply(
     landed: &BTreeSet<String>,
     provinces: &BTreeMap<u32, Province>,
     truces: &mut Vec<(String, String, GameDate)>,
-) -> Result<Vec<OpeningWarSpec>, Error> {
+) -> Result<Vec<(OpeningWarSpec, Option<HistoricalWarGoal>)>, Error> {
     let paths = match content.text_files("history/wars") {
         Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
             return Ok(Vec::new());
@@ -63,21 +78,27 @@ pub(super) fn apply(
         let tape = script::parse(&file)?;
         let mut sides: [Vec<(String, GameDate)>; 2] = Default::default();
         let mut start = None;
-        let mut leaders: [Option<String>; 2] = Default::default();
-        let mut last_day = None;
-        for (date, block) in script::dated_blocks(&file, &tape)? {
+        let blocks = script::dated_blocks(&file, &tape)?;
+        for entries in blocks.chunk_by(|a, b| a.0 == b.0) {
+            let date = entries[0].0;
             if date > at {
                 break;
             }
             let day = super::game_date(date, &file.path)?;
-            // All departures on the same day, even across blocks, face the pre-peace leaders.
-            if last_day != Some(day) {
-                leaders = sides
-                    .each_ref()
-                    .map(|side| side.first().map(|(tag, _)| tag.clone()));
-                last_day = Some(day);
-            }
-            for (key, _, value) in block.fields() {
+            let until = day.checked_add_months(months).filter(|end| *end > today);
+            let mut add_truce = |tag: &str, enemy: Option<&str>| {
+                if let (Some(until), Some(enemy)) = (until, enemy)
+                    && landed.contains(tag)
+                    && landed.contains(enemy)
+                {
+                    truces.push((tag.into(), enemy.into(), until));
+                }
+            };
+            // 同日的所有退战都以议和前的领战国为对手。
+            let mut leaders = sides
+                .each_ref()
+                .map(|side| side.first().map(|(tag, _)| tag.clone()));
+            for (key, _, value) in entries.iter().flat_map(|(_, block)| block.fields()) {
                 let (side, join) = match key.read_str().as_ref() {
                     "add_attacker" => (0, true),
                     "add_defender" => (1, true),
@@ -98,13 +119,14 @@ pub(super) fn apply(
                     }
                 } else if let Some(i) = sides[side].iter().position(|(other, _)| other == &tag) {
                     sides[side].remove(i);
-                    if let Some(until) = day.checked_add_months(months)
-                        && until > today
-                        && landed.contains(&tag)
-                        && let Some(enemy) = &leaders[1 - side]
-                        && landed.contains(enemy)
-                    {
-                        truces.push((tag, enemy.clone(), until));
+                    add_truce(&tag, leaders[1 - side].as_deref());
+                }
+            }
+            // 同日后续块可能补入参战国，日末才给未逐一列出退战的对方成员结算停战。
+            for side in 0..2 {
+                if sides[side].is_empty() {
+                    for (tag, _) in &sides[1 - side] {
+                        add_truce(tag, leaders[side].as_deref());
                     }
                 }
             }
@@ -116,12 +138,21 @@ pub(super) fn apply(
             && sides.iter().all(|s| !s.is_empty())
         {
             let [attackers, defenders] = sides;
-            wars.push(OpeningWarSpec {
+            let history = goal(&tape, landed, provinces);
+            let casus_belli = match history.as_ref().map(|g| (g.goal.as_str(), g.province)) {
+                Some(("take_core", Some(province))) => CasusBelli::Reconquest { province },
+                Some(("take_claim" | "take_province", Some(province))) => {
+                    CasusBelli::Conquest { province }
+                }
+                _ => CasusBelli::NoCb,
+            };
+            let spec = OpeningWarSpec {
                 started_on,
-                casus_belli: goal(&tape, provinces),
+                casus_belli,
                 attackers,
                 defenders,
-            });
+            };
+            wars.push((spec, history));
         }
     }
     Ok(wars)

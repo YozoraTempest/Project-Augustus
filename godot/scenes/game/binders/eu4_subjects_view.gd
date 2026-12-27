@@ -4,7 +4,7 @@ extends Control
 signal close_requested
 
 const Layout := preload("res://scenes/game/binders/eu4_diplomatic_layout.gd")
-const StockDialog := preload("res://scenes/save/stock_dialog.gd")
+const UpgradeDialog := preload("res://scenes/game/binders/eu4_subject_upgrade_dialog.gd")
 const SOURCE := "interface/countrysubjectsview.gui"
 const WINDOW := "countrysubjectview"
 const COMPANY := "subject_trade_company_item"
@@ -18,7 +18,7 @@ const INTERACTION_ENTRY := "subject_interaction_entry"
 const INTERACTION_ITEM := "subject_interaction_item"
 const ART := ["subjectspanel_bg_bottom", "subject_overlay_bg"]
 const SORT := {
-	"sort_subjects_button": ["kind", "SUBJECT_SORT_TYPE"],
+	"sort_subjects_button": ["type_id", "SUBJECT_SORT_TYPE"],
 	"sort_name_button": ["name", "SUBJECT_SORT_NAME"],
 	"sort_relation_button": ["opinion", "SUBJECT_SORT_OPINION"],
 	"sort_income_button": ["income", "SUBJECT_SORT_INCOME"],
@@ -29,12 +29,16 @@ const DIRTY := (
 	AugustusSession.DIRTY_PROVINCE_ECO | AugustusSession.DIRTY_MILITARY |
 	AugustusSession.DIRTY_DIPLOMACY | AugustusSession.DIRTY_MODIFIERS |
 	AugustusSession.DIRTY_MAP_CONTROL | AugustusSession.DIRTY_DYNAMIC_COUNTRIES |
-	AugustusSession.DIRTY_COLONIES | AugustusSession.DIRTY_TRADE_COMPANIES
+	AugustusSession.DIRTY_COLONIES | AugustusSession.DIRTY_TREASURY | AugustusSession.DIRTY_TRADE_COMPANIES
 )
 const FALLBACK_TEXT := {
 	"HEADER_SUBJECTS": "Subjects",
 	"ANNEXTITLE": "Annex Vassal",
 	"CANCEL_ANNEXTITLE": "Cancel Annexation",
+	"INTEGRATETITLE": "Integrate",
+	"CANCEL_INTEGRATETITLE": "Cancel Integration",
+	"INTEGRATEDESC": "Start integrating your union partner.",
+	"CANCEL_INTEGRATEDESC": "End integration and recall your diplomat.",
 	"SHOW_OVERLORD": "Show Overlord",
 	"SHOW_SUBJECTS": "Show Subjects",
 	"CLOSE": "Close",
@@ -64,7 +68,7 @@ const FALLBACK_TEXT := {
 	"SUBJECT_SORT_BREAK": "Sort by liberty desire",
 	"SUBJECT_SORT_ARMY": "Sort by army size",
 	"ANNEX_INPROGRESS3": "Annexation progress $PROGRESS|1$% ($VAL|G$/$COST|Y$), estimated to be done $DATE|Y$.\nUses $DRAIN$ DIP each month.",
-	"AUG_ANNEX_PROGRESS_NO_DATE": "Annexation progress $PROGRESS|1$% ($VAL|G$/$COST|Y$).\nUses $DRAIN$ DIP each month.",
+	"AUG_ANNEX_PROGRESS_NO_DATE": "Progress $PROGRESS|1$% ($VAL|G$/$COST|Y$).\nUses $DRAIN$ DIP each month.",
 	"NO_ANNEX_PROGRESS_AT_WAR": "Both countries need to be at peace for an annexation to progress.",
 	"NO_ANNEX_PROGRESS_WHILE_CAPITAL_TAKEN": "Annexation will not progress while they don't control their capital.",
 	"NO_ANNEX_PROGRESS_LIBERTY": "They must have less than $LIMIT$ Liberty desire for annexation to progress, but currently have $AMOUNT$.",
@@ -92,6 +96,9 @@ var _interaction_open := false
 var _interaction_tag := ""
 var _interaction_rows: Array = []
 var _annex_pending := false
+var _upgrade_dialog: UpgradeDialog
+var _upgrade_source: Dictionary
+var _upgrade_origin := Vector2.ZERO
 
 
 func setup(directory: String, origin: Vector2, source: Dictionary = {}) -> void:
@@ -105,7 +112,10 @@ func setup(directory: String, origin: Vector2, source: Dictionary = {}) -> void:
 		if loaded.ok:
 			source = loaded.document
 	_original = _mount_original(source, origin)
-	if not _original:
+	if _original:
+		_upgrade_source = source
+		_upgrade_origin = origin
+	else:
 		_mount_fallback()
 	view = _runtime.view
 	view.bind_button("close_button", close_requested.emit)
@@ -121,7 +131,10 @@ func setup(directory: String, origin: Vector2, source: Dictionary = {}) -> void:
 		_fit_art()
 	else:
 		size = view.get_control("fallback").get_combined_minimum_size()
-	visibility_changed.connect(_refresh)
+	visibility_changed.connect(func() -> void:
+		if not is_visible_in_tree():
+			_close_upgrades()
+		_refresh())
 	GameSession.world_committed.connect(_committed)
 	_refresh()
 
@@ -131,8 +144,12 @@ func motion_definition() -> Control:
 
 
 func _input(event: InputEvent) -> void:
-	if (is_visible_in_tree() and not _selected.is_empty() and event is InputEventKey
-			and event.pressed and not event.echo and event.get_keycode_with_modifiers() == _detail_shortcut):
+	if not is_visible_in_tree() or not event is InputEventKey or not event.pressed or event.echo:
+		return
+	if _upgrade_dialog != null and _upgrade_dialog.handle_key(event):
+		get_viewport().set_input_as_handled()
+		return
+	if not _selected.is_empty() and event.get_keycode_with_modifiers() == _detail_shortcut:
 		_select("")
 		get_viewport().set_input_as_handled()
 
@@ -186,10 +203,11 @@ func _mount_original(source: Dictionary, origin: Vector2) -> bool:
 		return false
 	background.set_script(Layout.ArtHit)
 	background.mouse_filter = Control.MOUSE_FILTER_STOP
-	var details_bg := _runtime.view.get_control("subject_actions_blank_bg") as TextureRect
-	if details_bg != null and details_bg.texture != null:
-		details_bg.set_script(Layout.ArtHit)
-		details_bg.mouse_filter = Control.MOUSE_FILTER_STOP
+	for slot: String in ["subjectspanel_bg_top", "subject_actions_blank_bg"]:
+		var panel := _runtime.view.get_control(slot) as TextureRect
+		if panel != null and panel.texture != null:
+			panel.set_script(Layout.ArtHit)
+			panel.mouse_filter = Control.MOUSE_FILTER_STOP
 	_runtime.view.set_visible(INTERACTION_WINDOW, false)
 	_runtime.view.bind_button_in_any(
 		_runtime.view.get_control(INTERACTION_WINDOW), ["back_button"], _close_interactions)
@@ -212,6 +230,7 @@ func _mount_fallback() -> void:
 		UiSpec.row("fallback_actions", {"gap": 6}, [
 			UiSpec.button("fallback_annex", {"text": _loc("ANNEXTITLE")}),
 			UiSpec.button("fallback_cancel", {"text": _loc("CANCEL_ANNEXTITLE")}),
+			UiSpec.button("fallback_upgrade", {"text": GameText.label(UpgradeDialog.TITLE)}),
 		]),
 		UiSpec.button("toggle_overlord", {"text": _loc("SHOW_OVERLORD")}),
 		UiSpec.button("close_button", {"text": _loc("CLOSE")}),
@@ -219,6 +238,7 @@ func _mount_fallback() -> void:
 	view = _runtime.view
 	view.bind_button("fallback_annex", _dispatch_annex.bind("start_annexation"))
 	view.bind_button("fallback_cancel", _dispatch_annex.bind("cancel_annexation"))
+	view.bind_button("fallback_upgrade", _open_upgrades)
 
 
 func _fit_art() -> void:
@@ -247,7 +267,11 @@ func _fit_art() -> void:
 		list.size.y = list.get_meta("eu4_box", list.size).y + extension
 	if Layout.child(_window, SUMMARY).layout.responsive_rules.is_empty():
 		view.get_control(SUMMARY).position.y = Layout.shown(Layout.child(_window, SUMMARY)).y + extension
-	var extent := view.get_control(ART[0]).get_rect().end
+	var background := view.get_control(ART[0]) as Layout.ArtHit
+	var header := view.get_control("subjectspanel_bg_top") as TextureRect
+	if is_visible_in_tree() and header != null and Layout.child(_window, "subjectspanel_bg_top").layout.visible:
+		header.visible = not _has_integrated_header(background, header)
+	var extent := background.get_rect().end
 	if not _selected.is_empty():
 		var detail := view.get_control(DETAIL)
 		var art := view.get_control("subject_actions_blank_bg")
@@ -256,8 +280,28 @@ func _fit_art() -> void:
 	size = _runtime.focus.position + extent
 
 
+func _has_integrated_header(background: Layout.ArtHit, header: TextureRect) -> bool:
+	if header.get_meta("eu4_sprite", "") != "GFX_country_diplomacy_view_bg_top" \
+			or background.get_meta("eu4_sprite", "") != "GFX_country_subject_bg" \
+			or not background.position.is_equal_approx(header.position) or background.texture == null:
+		return false
+	# 沿页眉中线检查顶框、页签和标题三行，分体底图留空时保留独立页眉。
+	var image := background.art_image()
+	for slot: Control in [view.get_control("close_button"), header, view.get_control("window_title")]:
+		if slot == null:
+			return false
+		var point := Vector2(header.get_rect().get_center().x, slot.get_rect().get_center().y)
+		if not background.get_rect().has_point(point):
+			return false
+		var local := point - background.position
+		if image.get_pixelv(Vector2i(local * Vector2(image.get_size()) / background.size)).a < 1.0:
+			return false
+	return true
+
+
 func _committed(change: Dictionary) -> void:
 	if change.reset:
+		_close_upgrades()
 		_overlord = false
 		_selected = ""
 		_interaction_tag = ""
@@ -299,6 +343,12 @@ func _render() -> void:
 				"text": GameText.label(company.region) + " · " + str(company.members.size()), "tooltip": GameText.label(company.region)})
 	if not _selected.is_empty() and not rows.any(func(row: Dictionary) -> bool: return row.tag == _selected):
 		_selected = ""
+	if _upgrade_dialog != null and not _upgrade_dialog.subject.is_empty():
+		var upgrades := _upgrades(details.get(_upgrade_dialog.subject, {}))
+		if _upgrade_dialog.subject != _selected or (upgrades.is_empty() and not _data.get("upgrades_loading", false)):
+			_close_upgrades()
+		elif not upgrades.is_empty():
+			_upgrade_dialog.update_rows(upgrades)
 	if not _original:
 		if _interaction_tag.is_empty() or not rows.any(func(row: Dictionary) -> bool: return row.tag == _interaction_tag):
 			_interaction_tag = _selected if not _selected.is_empty() else ""
@@ -321,6 +371,9 @@ func _render() -> void:
 		view.bind_keyed_list("fallback_subjects", "fallback_subject", fallback_rows, "key", _bind_fallback_row)
 		var item: Dictionary = _data.get("subject_details", {}).get(_interaction_tag, {})
 		var annex: Dictionary = item.get("annex", {})
+		view.set_visible("fallback_upgrade", not _upgrades(item).is_empty())
+		view.set_button_text("fallback_annex", _loc(_annex_title(annex, false)))
+		view.set_button_text("fallback_cancel", _loc(_annex_title(annex, true)))
 		if item.is_empty():
 			view.set_text("fallback_detail", "")
 			view.set_disabled("fallback_annex", true)
@@ -369,6 +422,7 @@ func _render() -> void:
 
 
 func _toggle_overlord() -> void:
+	_close_upgrades()
 	_interaction_tag = ""
 	if _interaction_open:
 		_close_interactions()
@@ -381,7 +435,7 @@ func _toggle_overlord() -> void:
 
 
 func _change_sort(by: String) -> void:
-	_ascending = not _ascending if _sort == by else by in ["name", "kind"]
+	_ascending = not _ascending if _sort == by else by in ["name", "type_id"]
 	_sort = by
 	_render()
 
@@ -403,11 +457,13 @@ func _bind_row(row: Control, item: Dictionary, _is_new: bool) -> void:
 	row.custom_minimum_size.y = row.get_meta("eu4_box", row.size).y
 	var is_company := bool(item.get("company", false))
 	var panel := row.get_node_or_null("CompanyRow") as Control
-	for child in row.get_children():
-		if child is Control:
-			child.visible = is_company if child == panel else not is_company
-	row.mouse_filter = Control.MOUSE_FILTER_IGNORE if is_company else Control.MOUSE_FILTER_STOP
+	if panel != null:
+		panel.visible = is_company
+	row.mouse_filter = Control.MOUSE_FILTER_STOP
 	if is_company:
+		for child in row.get_children():
+			if child is Control and child != panel:
+				child.hide()
 		row.set_meta("subject_tag", "")
 		row.tooltip_text = item.tooltip
 		if panel == null and _runtime.top_level_template(COMPANY) != null:
@@ -449,12 +505,14 @@ func _bind_row(row: Control, item: Dictionary, _is_new: bool) -> void:
 
 func _on_row_input(event: InputEvent, row: Control) -> void:
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
-		_select(str(row.get_meta("subject_tag", "")))
+		var tag := str(row.get_meta("subject_tag", ""))
+		if not tag.is_empty():
+			_select(tag)
 		get_viewport().set_input_as_handled()
 
 
 func _subject_tooltip(item: Dictionary) -> String:
-	var lines := PackedStringArray([item.name])
+	var lines := PackedStringArray([item.name, _kind_label(item)])
 	if item.has("colonial_region_name"):
 		lines.append(str(item.colonial_region_name))
 	if item.has("tariff"):
@@ -463,6 +521,7 @@ func _subject_tooltip(item: Dictionary) -> String:
 
 
 func _select(tag: String) -> void:
+	_close_upgrades()
 	_selected = "" if tag == _selected else tag
 	if _interaction_open:
 		_close_interactions()
@@ -523,23 +582,58 @@ func _bind_annex_detail(panel: Control, item: Dictionary) -> void:
 		for line: String in _annex_short_lines(annex):
 			lines.append({"id": index, "text": line, "tooltip": tooltip})
 			index += 1
+	if not _upgrades(item).is_empty() and UpgradeDialog.has_native_dialog(_upgrade_source):
+		lines.append({"id": "relationship_upgrade", "text": GameText.label(UpgradeDialog.TITLE),
+			"tooltip": GameText.label("UPGRADE_SUBJECT_TYPE_DESC"), "upgrade": true})
 	view.bind_keyed_list("list", INTERACTION_ITEM, lines, "id", _bind_detail_line, panel)
 
 
 func _bind_detail_line(row: Control, item: Dictionary, _is_new: bool) -> void:
 	view.set_text_in_any(row, ["name"], item.text)
 	row.tooltip_text = str(item.get("tooltip", ""))
+	var upgrade := bool(item.get("upgrade", false))
+	var button := view.get_control_in(row, "interact_button") as BaseButton
+	if button != null:
+		button.disabled = not upgrade
+		button.tooltip_text = row.tooltip_text
+		view.bind_button_in_any(row, ["interact_button"], _open_upgrades)
+	var icon := view.get_control_in(row, "interact_icon") as TextureRect
+	if icon != null:
+		icon.texture = _runtime.font_cache.texture_for(UpgradeDialog.ICON) if upgrade else null
+		icon.visible = icon.texture != null
+		Layout.fit_intrinsic_art(icon, icon.texture)
 	var declared: Vector2 = row.get_meta("eu4_box", Vector2.ZERO)
 	var minimum := row.custom_minimum_size
 	minimum.y = maxf(minimum.y, declared.y)
-	if minimum.y <= 0.0:
-		var button := view.get_control_in(row, "interact_button") as Control
-		if button != null:
-			minimum.y = button.get_combined_minimum_size().y
+	if minimum.y <= 0.0 and button != null:
+		minimum.y = button.get_combined_minimum_size().y
 	row.custom_minimum_size = minimum
 	var flag := view.get_control_in(row, "subject_flag")
 	if flag != null:
 		flag.visible = false
+
+
+func _upgrades(item: Dictionary) -> Array:
+	return [] if _overlord else item.get("upgrades", [])
+
+
+func _open_upgrades() -> void:
+	var item: Dictionary = _data.get("subject_details", {}).get(_selected, {})
+	var upgrades := _upgrades(item)
+	if upgrades.is_empty():
+		return
+	if _upgrade_dialog == null:
+		_upgrade_dialog = UpgradeDialog.new()
+		add_child(_upgrade_dialog)
+		_upgrade_dialog.setup(_upgrade_source, _upgrade_origin, _flags, _directory)
+	elif _upgrade_dialog.subject == _selected:
+		return
+	_upgrade_dialog.open(_selected, GameSession.get_player_country(), upgrades, GameSession.upgrade_subject)
+
+
+func _close_upgrades() -> void:
+	if _upgrade_dialog != null:
+		_upgrade_dialog.close()
 
 
 func _annex_short_lines(annex: Dictionary) -> PackedStringArray:
@@ -587,14 +681,14 @@ func _annex_lines(annex: Dictionary) -> PackedStringArray:
 		"DRAIN": "%.1f" % float(annex.get("monthly_dip", 0.0)),
 	}
 	var completes := str(annex.get("completes_on", "")).strip_edges()
-	var text := ""
-	if completes.is_empty():
-		text = _format("AUG_ANNEX_PROGRESS_NO_DATE", values)
-	else:
+	var key := "AUG_ANNEX_PROGRESS_NO_DATE"
+	if not completes.is_empty():
 		values["DATE|Y"] = completes
-		text = _format("ANNEX_INPROGRESS3", values)
+		key = "INTEGRATE_INPROGRESS3" if annex.get("integration", false) else "ANNEX_INPROGRESS3"
+		if _text(key) == key:
+			key = "AUG_ANNEX_PROGRESS_NO_DATE"
 	var lines := PackedStringArray()
-	for line in text.split("\n", false):
+	for line in _format(key, values).split("\n", false):
 		if not line.strip_edges().is_empty():
 			lines.append(line.strip_edges())
 	return lines
@@ -621,9 +715,10 @@ func _annex_pause_text(annex: Dictionary) -> String:
 
 
 func _open_interactions(tag: String) -> void:
+	_close_upgrades()
 	var detail: Dictionary = _data.get("subject_details", {}).get(tag, {})
 	var annex: Dictionary = detail.get("annex", {})
-	if annex.is_empty():
+	if not annex.get("annexable", false) and not annex.get("active", false):
 		_select(tag)
 		return
 	_selected = tag
@@ -651,12 +746,12 @@ func _show_interactions() -> void:
 	var rows: Array[Dictionary] = []
 	if annex.get("active", false):
 		rows.append({
-			"id": "cancel", "title": "CANCEL_ANNEXTITLE", "action": "cancel_annexation",
+			"id": "cancel", "title": _annex_title(annex, true), "action": "cancel_annexation",
 			"enabled": not _annex_pending and bool(annex.get("can_cancel", false)), "annex": annex,
 		})
-	elif annex.get("vassal", false):
+	elif annex.get("annexable", false):
 		rows.append({
-			"id": "start", "title": "ANNEXTITLE", "action": "start_annexation",
+			"id": "start", "title": _annex_title(annex, false), "action": "start_annexation",
 			"enabled": not _annex_pending and bool(annex.get("can_start", false)), "annex": annex,
 		})
 	if rows.is_empty():
@@ -668,6 +763,12 @@ func _show_interactions() -> void:
 	view.bind_keyed_list(INTERACTION_LIST, INTERACTION_ENTRY, rows, "id", _bind_interaction_row, window)
 
 
+static func _annex_title(annex: Dictionary, cancel: bool) -> String:
+	if annex.get("integration", false):
+		return "CANCEL_INTEGRATETITLE" if cancel else "INTEGRATETITLE"
+	return "CANCEL_ANNEXTITLE" if cancel else "ANNEXTITLE"
+
+
 func _bind_interaction_row(row: Control, item: Dictionary, _is_new: bool) -> void:
 	view.set_text_in_any(row, ["name"], _text(item.title))
 	var flag := view.get_control_in(row, "subject_flag") as TextureRect
@@ -675,9 +776,13 @@ func _bind_interaction_row(row: Control, item: Dictionary, _is_new: bool) -> voi
 		flag.texture = _flags.get_flag(_directory, _interaction_tag, flag.get_meta("eu4_sprite", ""))
 		Layout.fit_intrinsic_art(flag, flag.texture)
 		flag.visible = flag.texture != null
-	row.tooltip_text = _text(item.title) + "\n" + _format("ANNEXTOTALAMOUNT", {
-		"COST": "%.1f" % float(item.annex.get("total_dip", 0.0)),
-	})
+	var annex: Dictionary = item.annex
+	var tooltip: String
+	if annex.get("integration", false):
+		tooltip = _loc("CANCEL_INTEGRATEDESC" if annex.get("active", false) else "INTEGRATEDESC")
+	else:
+		tooltip = _format("ANNEXTOTALAMOUNT", {"COST": "%.1f" % float(annex.get("total_dip", 0.0))})
+	row.tooltip_text = _text(item.title) + "\n" + tooltip
 	if not row.has_meta("interaction_bound"):
 		row.mouse_filter = Control.MOUSE_FILTER_STOP
 		row.gui_input.connect(_on_interaction_input.bind(row))
@@ -696,6 +801,7 @@ func _bind_fallback_row(row: Control, item: Dictionary, _is_new: bool) -> void:
 	button.tooltip_text = str(item.tooltip)
 	if not button.has_meta("fallback_bound"):
 		button.pressed.connect(func() -> void:
+			_close_upgrades()
 			_interaction_tag = str(button.get_meta("fallback_tag", ""))
 			_selected = _interaction_tag
 			_render())
@@ -721,10 +827,8 @@ func _dispatch_annex(action: String) -> void:
 	if action.is_empty() or target.is_empty():
 		return
 	_set_annex_pending(true)
-	var result: Dictionary = await GameSession.dispatch_command(action, {"target": target})
+	await GameSession.dispatch_command(action, {"target": target})
 	_set_annex_pending(false)
-	if not result.get("ok", false):
-		StockDialog.open_notice(self, _text("ANNEXTITLE"), str(result.get("message", "")))
 	_interaction_tag = target
 	_refresh()
 
@@ -754,10 +858,16 @@ func _set_kind(host: Control, slot: String, item: Dictionary) -> void:
 
 
 func _kind_label(item: Dictionary) -> String:
-	var suffix := "_overlord_title" if _overlord else "_title"
-	var key: String = item.kind + suffix
+	var type_id: String = item.type_id
+	if _overlord:
+		for key: String in [type_id + "_overlord_title", type_id + "_overlord"]:
+			var label := _loc(key)
+			if label != key:
+				return label
+		return _loc("DEFAULT_OVERLORD")
+	var key := type_id + "_title"
 	var label := _loc(key)
-	return _loc("DEFAULT_OVERLORD") if _overlord and label == key else label
+	return _loc(str(item.kind) + "_title") if label == key else label
 
 
 static func _money(value: Variant) -> String:

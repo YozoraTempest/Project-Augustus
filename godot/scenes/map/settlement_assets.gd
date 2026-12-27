@@ -17,12 +17,14 @@ var surfaces: RefCounted
 var landmarks: Dictionary
 var routes: Array
 var graphics: Dictionary
+var detail_cutoff: float
 var urban := {}
 var layouts := {}
 var flag_materials := {}
 var flag_clip := {}
 var _environment := {}
 var _animated_materials: Array[ShaderMaterial] = []
+var _surface_uniforms := {}
 var _surface_shader: Shader
 var _flag_shader: Shader
 
@@ -33,6 +35,7 @@ func _init(directory: String, definitions: Dictionary) -> void:
 	surfaces = preload("res://scenes/map/model_materials.gd").new(root)
 	var surface := GameSession.renderer.get_surface_details()
 	var surface_graphics: Dictionary = surface.get("graphics", {})
+	detail_cutoff = float(surface_graphics.get("detailed_cutoff", 0.0))
 	_surface_shader = MAP_FX.with_war_fog(SETTLEMENT_SHADER, surface_graphics)
 	_flag_shader = MAP_FX.with_war_fog(FLAG_SHADER, surface_graphics)
 	var relief = GameSession.relief
@@ -63,6 +66,7 @@ func prepare_surfaces(camera: Camera3D) -> void:
 			basic.append(shader)
 		if tag == "PdxMeshStandard":
 			atlas.append(shader)
+			basic.append(MODEL_FX.with_mesh(_surface_shader, MODEL_FX.mesh_effect(surfaces.programs, tag, true)))
 	var paint := MODEL_FX.with_mesh(_surface_shader, MODEL_FX.mesh_effect(surfaces.programs, "PdxMeshTextureAtlas", false))
 	if paint not in atlas:
 		atlas.append(paint)
@@ -261,7 +265,7 @@ func model(name: String) -> ArrayMesh:
 				if name == "flag":
 					flag_clip = {"fps":clip.fps,"texture":motion}
 				else:
-					mat = mat.duplicate()
+					mat = _copy_surface(mat, mat.shader)
 					mat.set_shader_parameter("cloth_frames",motion)
 					mat.set_shader_parameter("clip_fps",clip.fps)
 					_animated_materials.append(mat)
@@ -280,18 +284,26 @@ func model(name: String) -> ArrayMesh:
 	return meshes[mesh_key]
 
 
+## 反射参数列表会等待渲染线程。每个程序只读一次，纹理与季节参数仍取当前材质。
+func _copy_surface(source: ShaderMaterial, shader: Shader) -> ShaderMaterial:
+	if not _surface_uniforms.has(source.shader):
+		_surface_uniforms[source.shader] = source.shader.get_shader_uniform_list()
+	var mat := ShaderMaterial.new()
+	mat.shader = shader
+	for property: Dictionary in _surface_uniforms[source.shader]:
+		var value: Variant = source.get_shader_parameter(property.name)
+		if value != null:
+			mat.set_shader_parameter(property.name, value)
+	return mat
+
+
 func flag_material(tag: String) -> Material:
 	if not flag_materials.has(tag):
 		var flag := model("flag")
 		if flag == null:
 			return null
 		var original: ShaderMaterial = flag.surface_get_material(0)
-		var mat := ShaderMaterial.new()
-		mat.shader = MODEL_FX.with_mesh(_flag_shader,original.get_meta("pdx_effect",{}))
-		for property: Dictionary in original.shader.get_shader_uniform_list():
-			var key: String = property.name
-			var value: Variant = original.get_shader_parameter(key)
-			if value != null: mat.set_shader_parameter(key,value)
+		var mat := _copy_surface(original, MODEL_FX.with_mesh(_flag_shader,original.get_meta("pdx_effect",{})))
 		mat.set_shader_parameter("national_flag",true)
 		mat.set_shader_parameter("banner",banners.get_banner(root,tag))
 		if flag_clip.fps > 0.0:
@@ -313,6 +325,29 @@ func _dry_plot(province: int, origin: Vector2, box: Rect2) -> bool:
 	return GameSession.session.settlement_plot_dry(province,Rect2i(start,end-start))
 
 
+## 包围矩形跨岸时，只检查与旋转地基实际相交的地图像素。
+func _dry_rotated_plot(province: int, origin: Vector2, bounds: Rect2, base: Rect2, yaw: float, outline := PackedVector2Array()) -> bool:
+	var start := Vector2i((origin+bounds.position).floor())
+	var end := Vector2i((origin+bounds.end).ceil())
+	var margin := (absf(cos(yaw))+absf(sin(yaw)))*.5
+	var half := base.size*.5+Vector2.ONE*margin
+	var center := base.get_center()
+	for y in range(start.y,end.y):
+		var first := end.x
+		var last := start.x
+		for x in range(start.x,end.x):
+			var cell := ((Vector2(x,y)+Vector2(.5,.5)-origin).rotated(yaw)-center).abs()
+			if cell.x < half.x and cell.y < half.y:
+				first = mini(first,x)
+				last = x+1
+		if first < last and not GameSession.session.settlement_plot_dry(province,Rect2i(first,y,last-first,1)):
+			if outline.is_empty(): return false
+			for x in range(first,last):
+				if not GameSession.session.settlement_plot_dry(province,Rect2i(x,y,1,1)) and _overlaps(outline,Rect2(Vector2(x,y)-origin,Vector2.ONE)):
+					return false
+	return true
+
+
 func _district_names(districts: Vector3i) -> Array[String]:
 	var names: Array[String] = []
 	for i in 3:
@@ -324,8 +359,10 @@ func _district_names(districts: Vector3i) -> Array[String]:
 func requirements(group: int, rows: Array) -> Dictionary:
 	var names := {}
 	for row: Dictionary in rows:
-		if group == 0 or group == 2:
+		if group == 0 or group == 2 or row.has("work"):
 			names["%s_city_%d" % [row.style,row.tier]] = true
+			if row.has("work"):
+				for name: String in row.work: names[name] = true
 			if group == 2:
 				for grade in range(1,5):
 					for variant in range(1,5):
@@ -355,65 +392,69 @@ static func _street_ring(distance: int) -> Array[Vector2i]:
 	return cells
 
 
-func _free(box: Rect2, plots: Array[Rect2]) -> bool:
-	for other: Rect2 in plots:
-		if box.intersects(other): return false
-	return true
+## 只取地面以上的城墙轮廓。倾斜的墙角、地下台基外沿不占满整个矩形。
+func _fort_outline(mesh: ArrayMesh) -> PackedVector2Array:
+	if not mesh.has_meta("fort_outline"):
+		var points := PackedVector2Array()
+		for i in mesh.get_surface_count():
+			for vertex: Vector3 in mesh.surface_get_arrays(i)[Mesh.ARRAY_VERTEX]:
+				if vertex.y >= 0.: points.append(Vector2(vertex.x,vertex.z))
+		mesh.set_meta("fort_outline",Geometry2D.convex_hull(points))
+	return mesh.get_meta("fort_outline")
 
 
-func _landmark(row: Dictionary, center: Vector2, yaw: float, plots: Array[Rect2]) -> Array:
+static func _overlaps(outline: PackedVector2Array, box: Rect2) -> bool:
+	var corners := PackedVector2Array([box.position,Vector2(box.end.x,box.position.y),
+		box.end,Vector2(box.position.x,box.end.y)])
+	return not Geometry2D.intersect_polygons(outline,corners).is_empty()
+
+
+func _reserve_landmark(row: Dictionary, center: Vector2, yaw: float, plots: Array[Rect2]) -> void:
 	var mesh := model(row.model)
-	if mesh == null: return []
+	if mesh == null: return
 	var width: float = _environment.dimensions.x
 	var source := Vector2(row.site.x,row.site.y)-center
 	source.x = wrapf(source.x,-width*.5,width*.5)
-	var reach := 3.5
-	var desired := source.limit_length(reach)
-	var phase := desired.posmod(.25)
-	var angle: float = row.site.w-yaw
-	var stock_scale: float = row.landmark_scale
-	if desired == source and _dry_plot(row.host,center+source,_footprint(mesh,stock_scale,row.site.w)):
-		var offset := source.rotated(yaw)
-		var box := _footprint(mesh,stock_scale,angle)
-		plots.append(Rect2(offset+box.position,box.size))
-		return [mesh,stock_scale,offset,angle,row.site.z]
-	for fraction: float in [1.,.9,.8,.7,.6,.5,.4,.3,.2,.12,.06]:
-		var factor := stock_scale*fraction
-		var local := _footprint(mesh,factor,angle)
-		var world := _footprint(mesh,factor,row.site.w)
-		var best := desired.rotated(yaw)
-		var cost := desired.distance_squared_to(source)
-		if _free(Rect2(best+local.position,local.size),plots) and _dry_plot(row.host,center+desired,world):
-			plots.append(Rect2(best+local.position,local.size))
-			return [mesh,factor,best,angle,row.site.z]
-		best = Vector2.INF
-		cost = INF
-		for z in range(-14,15):
-			for x in range(-14,15):
-				var at := phase+Vector2(x,z)*.25
-				if at.length_squared() > reach*reach+.0001: continue
-				var score := at.distance_squared_to(source)
-				if score >= cost: continue
-				var offset := at.rotated(yaw)
-				if not _free(Rect2(offset+local.position,local.size),plots): continue
-				if not _dry_plot(row.host,center+at,world): continue
-				best = offset
-				cost = score
-		if best.is_finite():
-			plots.append(Rect2(best+local.position,local.size))
-			return [mesh,factor,best,angle,row.site.z]
-	return []
+	var footprint := _footprint(mesh,row.landmark_scale,row.site.w-yaw)
+	footprint.position += source.rotated(yaw)
+	plots.append(footprint)
 
 
-## 原版城区以单位格排列；仅给城心、独立建筑和奇观保留实际占地。
-func _piece(name: String, at: Vector2, heading: float, plots: Array[Rect2], reserve := true) -> Array:
+## 城心需要校验完整占地；民居和发展建筑已经按旋转街格通过地形检查。
+func _piece(row: Dictionary, name: String, at: Vector2, heading: float, plots: Array[Rect2], hub := false) -> Array:
 	var mesh := model(name)
 	if mesh == null: return []
 	var factor: float = catalog[name].scale
-	var local := _footprint(mesh,factor,heading)
-	local.position += at
-	if not _free(local,plots): return []
-	if reserve: plots.append(local)
+	var local := Rect2(at-Vector2(.5,.5),Vector2.ONE)
+	for other: Rect2 in plots:
+		if local.intersects(other): return []
+	if hub:
+		var site: Vector4 = row.site
+		var point := Vector2(site.x,site.y)+at.rotated(-site.w)
+		var yaw := heading+site.w
+		var bounds := _footprint(mesh,factor,yaw)
+		if not _dry_plot(row.province,point,bounds) and not _dry_rotated_plot(row.province,point,bounds,_footprint(mesh,factor,0.),yaw):
+			return []
+		plots.append(local)
+	return [mesh,factor,at,heading]
+
+
+func _fort_at(row: Dictionary, at: Vector2, heading: float, plots: Array[Rect2]) -> Array:
+	var mesh := model(row.fort)
+	if mesh == null: return []
+	var factor: float = catalog[row.fort].scale
+	var site: Vector4 = row.site
+	var yaw := heading+site.w
+	var point := Vector2(site.x,site.y)+at.rotated(-site.w)
+	var bounds := _footprint(mesh,factor,yaw)
+	var outline := Transform2D(-heading,Vector2.ZERO).scaled(Vector2.ONE*factor) * _fort_outline(mesh)
+	if not _dry_plot(row.province,point,bounds):
+		var ground := Transform2D(-site.w,Vector2.ZERO) * outline
+		if not _dry_rotated_plot(row.province,point,bounds,_footprint(mesh,factor,0.),yaw,ground):
+			return []
+	var walls := Transform2D(0.,at) * outline
+	for plot: Rect2 in plots:
+		if _overlaps(walls,plot): return []
 	return [mesh,factor,at,heading]
 
 
@@ -435,125 +476,143 @@ func layout(row: Dictionary, full := true) -> Dictionary:
 	var province: int = row.province
 	var signature := [row.site,row.style,row.tier,row.budget,row.districts,row.fort]
 	var plan: Dictionary = layouts.get(province,{})
-	if plan.is_empty() or plan.key != signature:
+	if plan.is_empty() or plan.key != signature or (row.has("work") and plan.get("work") != row.work):
 		plan = _layout_core(row,signature)
 		layouts[province] = plan
-	if full and plan.has("plots"):
-		_fill_streets(row,plan)
+	if full and plan.has("pending"):
+		# 堡垒的城墙外沿会伸入相邻街格，不应把已排好的塔楼挤回居民区。
+		for lot: Array in plan.pending:
+			var piece := _piece(row,lot[0],lot[1],lot[2],plan.plots)
+			if not piece.is_empty(): plan.city.append(piece)
+		plan.erase("pending")
+		plan.erase("plots")
 	return plan
 
 
 func _layout_core(row: Dictionary, signature: Array) -> Dictionary:
-	var province: int = row.province
 	var site: Vector4 = row.site
-	var yaw := site.w
-	var center := Vector2(site.x,site.y)
-	var axis := Vector2(.5,0.).rotated(-yaw)
 	var city := []
 	var fort := []
-	var plots: Array[Rect2] = [FLAG_PLAZA]
+	var plots: Array[Rect2] = []
+	for landmark: Dictionary in urban.get(row.province,[]):
+		_reserve_landmark(landmark,Vector2(site.x,site.y),site.w,plots)
 	var center_name := "%s_city_%d" % [row.style,row.tier]
-	var mesh := model(center_name)
-	if mesh != null:
-		var factor: float = catalog[center_name].scale
-		plots.append(_footprint(mesh,factor,0.))
-		city.append([mesh,factor,Vector2.ZERO,0.])
-	for landmark: Dictionary in urban.get(province,[]):
-		var piece := _landmark(landmark,center,yaw,plots)
-		if not piece.is_empty(): city.append(piece)
 	var limit := _street_limit(row.budget)
-	var valid := {}
-	if not row.fort.is_empty():
-		var piece := _fort_yard(row,center,axis,limit,plots,valid)
-		if not piece.is_empty(): fort.append(piece)
-	return {"key":signature,"city":city,"fort":fort,"plots":plots,"valid":valid}
+	var origin := Vector2.ZERO
+	var hub := _piece(row,center_name,origin,0.,plots,true)
+	if hub.is_empty() and catalog.has(center_name):
+		hub = _nearby_piece(row,center_name,origin,0.,limit,plots)
+	if not hub.is_empty():
+		city.append(hub)
+	plots.append(FLAG_PLAZA)
+	var plan := {"key":signature,"city":city,"fort":fort,"plots":plots,"pending":[]}
+	_fill_streets(row,plan)
+	return plan
 
 
 func _street_limit(budget: int) -> int:
 	return clampi(ceili(sqrt(float(budget)*2.))+2,5,24)
 
 
-## 原版先消耗民居预算，再从街区队列末尾回找独立建筑的位置。
-func _fort_yard(row: Dictionary, center: Vector2, axis: Vector2, limit: int, plots: Array[Rect2], valid: Dictionary) -> Array:
-	var province: int = row.province
-	var yaw: float = row.site.w
-	var budget: int = row.budget
-	var state := province
-	var queue: Array[Vector2i] = [Vector2i.ZERO]
-	var seen := {Vector2i.ZERO:true}
-	var cursor := 0
-	while cursor < queue.size() and budget > 0:
-		var cell := queue[cursor]
-		cursor += 1
-		for step: Vector2i in [Vector2i.UP,Vector2i.DOWN,Vector2i.RIGHT,Vector2i.LEFT]:
-			var next := cell+step
-			if absi(next.x)+absi(next.y) > limit or seen.has(next): continue
-			seen[next] = true
-			queue.append(next)
-		if cell == Vector2i.ZERO: continue
-		var at := Vector2(cell)
-		var dry: bool = GameSession.session.settlement_cell_dry(province,center+at.rotated(-yaw),axis)
-		valid[cell] = dry
-		if dry:
-			budget -= _house_grade(budget,at)
-			state = _city_roll(_city_roll(state).x).x
-	var heading := -deg_to_rad(_city_roll(state).y % 360)
-	for i in range(queue.size()-1,maxi(cursor,1)-1,-4):
-		var cell := queue[i]
-		var at := Vector2(cell)
-		var dry: bool = GameSession.session.settlement_cell_dry(province,center+at.rotated(-yaw),axis)
-		valid[cell] = dry
-		if not dry: continue
-		var piece := _piece(row.fort,at,heading,plots)
-		if not piece.is_empty(): return piece
+## 只在锚点放不下时由近及远找城心地块。
+func _nearby_piece(row: Dictionary, name: String, origin: Vector2, heading: float, limit: int, plots: Array[Rect2]) -> Array:
 	for distance in range(1,limit+1):
 		for cell: Vector2i in _street_ring(distance):
-			var at := Vector2(cell)
-			var dry: bool = valid[cell] if valid.has(cell) else GameSession.session.settlement_cell_dry(province,center+at.rotated(-yaw),axis)
-			valid[cell] = dry
-			if not dry: continue
-			var piece := _piece(row.fort,at,heading,plots)
+			var piece := _piece(row,name,origin+Vector2(cell),heading,plots,true)
 			if not piece.is_empty(): return piece
 	return []
 
 
+## 先按四邻扩展住宅，再沿外圈倒取堡垒与发展建筑的地块。远景只记地块，不加载民房模型。
 func _fill_streets(row: Dictionary, plan: Dictionary) -> void:
 	var province: int = row.province
 	var site: Vector4 = row.site
-	var yaw := site.w
 	var center := Vector2(site.x,site.y)
-	var axis := Vector2(.5,0.).rotated(-yaw)
-	var plots: Array[Rect2] = plan.plots
-	var valid: Dictionary = plan.valid
-	var city: Array = plan.city
+	var axis := Vector2(.5,0.).rotated(-site.w)
 	var budget: int = row.budget
 	var state := province
-	var remaining := _district_names(row.districts)
-	var limit := _street_limit(budget)
-	for distance in range(1,limit+1):
-		if budget <= 0 and remaining.is_empty(): break
-		for cell: Vector2i in _street_ring(distance):
-			if budget <= 0 and remaining.is_empty(): break
-			var at := Vector2(cell)
-			var dry: bool = valid[cell] if valid.has(cell) else GameSession.session.settlement_cell_dry(province,center+at.rotated(-yaw),axis)
-			if not dry: continue
-			if not remaining.is_empty():
-				var piece := _piece(remaining[0],at,0.,plots)
-				if not piece.is_empty():
-					city.append(piece)
-					remaining.pop_front()
-					continue
-			if budget <= 0: continue
-			# 离城心越远越偏向小宅，每档房屋从剩余扩张预算扣除相应点数。
-			var grade := _house_grade(budget,at)
-			var choice := _city_roll(state)
+	var districts := _district_names(row.districts)
+	var need_fort := not str(row.fort).is_empty() and catalog.has(row.fort)
+	const STEPS := [Vector2i.UP,Vector2i.DOWN,Vector2i.RIGHT,Vector2i.LEFT]
+	var queue: Array[Vector2i] = []
+	queue.assign(STEPS)
+	var seen := {Vector2i.ZERO:true}
+	for step: Vector2i in STEPS: seen[step] = true
+	var sites_left: int = row.work.size() if row.has("work") else 0
+	var occupied: Array[Rect2] = []
+	var footprints: Array[Rect2] = []
+	var spare := PackedVector2Array()
+	if sites_left:
+		plan.work = row.work
+		plan.sites = PackedVector2Array()
+		for name: String in row.work:
+			var mesh := model(name)
+			footprints.append(_footprint(mesh,catalog[name].scale,0.) if mesh != null else Rect2())
+	var cursor := 0
+	var pick := -1
+	while cursor < queue.size() and (budget > 0 or need_fort or not districts.is_empty() or sites_left > 0):
+		if budget <= 0:
+			pick = queue.size()-1 if pick < 4 else maxi(pick-4,cursor)
+			var swap := queue[pick]
+			queue[pick] = queue[cursor]
+			queue[cursor] = swap
+		var cell := queue[cursor]
+		cursor += 1
+		var at := Vector2(cell)
+		var point := center+at.rotated(-site.w)
+		# 入列与建造是两步。沿海不可建的格子也参与排队，不能改变下一圈的取位顺序。
+		for step: Vector2i in STEPS:
+			var next := cell+step
+			if absi(next.x) > 25 or absi(next.y) > 25 or seen.has(next): continue
+			seen[next] = true
+			queue.append(next)
+		if not GameSession.session.settlement_cell_dry(province,point,axis,true):
+			continue
+		if budget <= 0 and not need_fort and districts.is_empty():
+			# EU4 0x1413253D3：沿街区队列倒取空格，朝城外再偏移半格。
+			var anchor := point + (point - center).normalized() * 0.5
+			var box := footprints[occupied.size()]
+			box.position += anchor
+			# 相邻街格放不下两座施工模型时继续取格，窄岛保留原候选。
+			if occupied.any(func(other: Rect2) -> bool: return box.intersects(other)):
+				if spare.size() < sites_left: spare.append(anchor)
+				continue
+			occupied.append(box)
+			plan.sites.append(anchor)
+			sites_left -= 1
+			continue
+		var choice := _city_roll(state)
+		if budget > 0:
+			var grade := _house_grade(budget,Vector2(cell))
 			var turn := _city_roll(choice.x)
 			state = turn.x
 			var name := "%s_house_%d_%d" % [row.style,grade,1+(choice.y&3)]
-			if not catalog.has(name): continue
+			plan.pending.append([name,at,float(turn.y&3)*PI*.5])
 			budget -= grade
-			var piece := _piece(name,at,float(turn.y&3)*PI*.5,plots,false)
-			if not piece.is_empty():
-				city.append(piece)
-	plan.erase("plots")
-	plan.erase("valid")
+			continue
+		var heading := -deg_to_rad(choice.y % 360)
+		if need_fort:
+			var fort := _fort_at(row,at,heading,plan.plots)
+			if fort.is_empty(): continue
+			plan.fort.append(fort)
+			need_fort = false
+		else:
+			plan.pending.append([districts.pop_front(),at,heading])
+		state = choice.x
+	for i in mini(sites_left,spare.size()):
+		plan.sites.append(spare[i])
+	# 小岛或窄海岸没有完整外圈时，先让出最外围的住宅用地。
+	if need_fort:
+		var heading := -deg_to_rad(_city_roll(state).y % 360)
+		for i in range(plan.pending.size()-1,-1,-1):
+			var fort := _fort_at(row,plan.pending[i][1],heading,plan.plots)
+			if not fort.is_empty():
+				plan.fort.append(fort)
+				plan.pending.remove_at(i)
+				break
+	for i in mini(districts.size(),plan.pending.size()):
+		var choice := _city_roll(state)
+		var lot: Array = plan.pending[-i-1]
+		lot[0] = districts[i]
+		lot[2] = -deg_to_rad(choice.y % 360)
+		state = choice.x

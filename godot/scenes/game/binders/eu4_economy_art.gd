@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends RefCounted
 
+const UiValue := preload("res://ui/runtime/ui_value.gd")
 const INCOME := [
 	["INCOMETAX", "monthly_tax"], ["INCOMEPROD", "monthly_production"],
 	["INCOMETRADE", "monthly_trade"], ["INCOMEGOLD"], ["INCOMETARRIFFS"], ["INCOMEVASSAL", "vassal_income"],
@@ -10,7 +11,7 @@ const INCOME := [
 const EXPENSES := [
 	["EXPENSECOURT", "advisor_salaries"], ["EXPENSE_STATE_MAINTENANCE"], ["EXPENSEINTEREST", "loan_interest"],
 	["EXPENSEDIPLOMATIC", "vassal_fee"], ["EXPENSEFORTM", "fort_maintenance"], ["COLONIESMAINTENANCE", "colony_maintenance", true],
-	["MISSIONARIESMAINTENANCE", "", true], ["EXPENSE_CORRUPTION", "", true],
+	["MISSIONARIESMAINTENANCE", "missionary_maintenance", true], ["EXPENSE_CORRUPTION", "", true],
 	["EXPENSEAM", "army_maintenance", true], ["EXPENSEFM", "naval_maintenance", true],
 ]
 const RATE_FIELDS := {
@@ -79,7 +80,7 @@ static func bind_budget_row(view: UiView, row: Control, item: Dictionary, is_new
 	var expenses := row.get_parent().get_parent() == view.get_control("expenses_listbox")
 	var amount := view.get_control_in(row, "value") as RichTextLabel
 	view.set_text_in_any(row, ["name"], _text(item.id))
-	_paint_money(view, amount, item.value, "negative" if expenses else "positive")
+	_paint_money(view, amount, item.value, expenses)
 	var rate_text := ""
 	if RATE_FIELDS.has(item.id):
 		rate_text = "(%s)" % item.rate if item.rate != null else "–"
@@ -118,12 +119,11 @@ static func _budget_clip_rect(list: ScrollContainer) -> Rect2:
 
 
 static func present_totals(view: UiView, economy: Dictionary) -> void:
-	_paint_money(view, view.get_control("incomes_total"), economy.get("total_income"), "positive")
-	_paint_money(view, view.get_control("expenses_total"), economy.get("total_expense"), "negative")
-	var balance: Variant = economy.get("monthly_balance")
-	_paint_money(view, view.get_control("balance"), balance, "negative" if economy.get("balance_negative", false) else "positive", true)
+	_paint_money(view, view.get_control("incomes_total"), economy.get("total_income"))
+	_paint_money(view, view.get_control("expenses_total"), economy.get("total_expense"), true)
+	_paint_money(view, view.get_control("balance"), economy.get("monthly_balance"), false, true)
 	var loan: Variant = economy.get("loan_size")
-	view.set_rich_text("take_loan_sum", "—" if loan == null else _template("TAKE_LOAN_SUM", "$SUM|Y$", GameSession.assets.colorize_text("%.0f" % float(loan), "highlight")))
+	view.set_rich_text("take_loan_sum", "—" if loan == null else _template("TAKE_LOAN_SUM", "$SUM|Y$", UiValue.highlight("%.0f" % float(loan))))
 	if view.has_control("title"):
 		view.set_rich_text("title", _template("CV_REPAY_LOAN_TITLE", "$VAL$", str(economy.get("loans_count", 0))))
 	present_inflation(view, economy)
@@ -174,7 +174,7 @@ static func prepare_loan_row(row: Control) -> void:
 
 
 static func present_loan(view: UiView, row: Control, loan: Dictionary) -> void:
-	view.set_text_in_any(row, ["loan_lender"], _template("CV_ECONOMY_LOAN_LENDER", "$LENDER|Y$", GameSession.assets.colorize_text(_text("BANK"), "highlight")))
+	view.set_text_in_any(row, ["loan_lender"], _template("CV_ECONOMY_LOAN_LENDER", "$LENDER|Y$", UiValue.highlight(GameSession.assets.localisation_source("BANK"))))
 	var amount := _template("CV_ECONOMY_LOAN_AMOUNT_INTEREST", "$AMOUNT$", str(loan.principal))
 	var interest := str(loan.interest_rate_text).trim_suffix("%")
 	view.set_text_in_any(row, ["loan_amount_interest", "principal"], amount.replace("$INTEREST$", interest))
@@ -182,7 +182,7 @@ static func present_loan(view: UiView, row: Control, loan: Dictionary) -> void:
 	var pay := view.get_control_in_any(row, ["pay_button", "repay"])
 	if pay != null:
 		var tooltip := GameSession.assets.localisation_source("CV_ECONOMY_LOAN_REPAY_DESC") if loan.can_repay else \
-			_template("CV_ECONOMY_LOAN_REPAY_CANT_AFFORD_DESC", "$VAL|2Y$", GameSession.assets.colorize_text("%.2f" % float(loan.principal), "highlight"))
+			_template("CV_ECONOMY_LOAN_REPAY_CANT_AFFORD_DESC", "$VAL|2Y$", UiValue.highlight("%.2f" % float(loan.principal)))
 		GameSession.ui_tooltip_manager.set_text_tooltip(pay, tooltip, "")
 
 
@@ -241,16 +241,14 @@ static func _background_rail_center(frame: Control, rail: Rect2, list: ScrollCon
 	return (frame_to_pixels.affine_inverse() * Vector2(bounds.get_center().x, center)).y
 
 
-static func _paint_money(view: UiView, label: RichTextLabel, value: Variant, nonzero_role: String, signed := false) -> void:
+static func _paint_money(view: UiView, label: RichTextLabel, value: Variant, expense := false, signed := false) -> void:
 	if value == null:
-		label.remove_theme_color_override("default_color")
-		UiRichText.set_source(label, "—", view.runtime.font_cache)
+		view.set_control_text(label, "—")
 		return
-	var amount := snappedf(float(value), 0.01)
-	var zero := is_zero_approx(amount)
-	var format := "%+.2f" if signed and not zero else "%.2f"
-	var role := "highlight" if zero else nonzero_role
-	UiRichText.set_source(label, GameSession.assets.colorize_text(format % amount, role), view.runtime.font_cache)
+	var amount := float(value)
+	var displayed := snappedf(amount, 0.01)
+	var format := "%+.2f" if signed and not is_zero_approx(displayed) else "%.2f"
+	view.set_control_text(label, UiValue.compare(format % displayed, amount, 0.0, expense))
 
 
 static func _text(key: String) -> String:

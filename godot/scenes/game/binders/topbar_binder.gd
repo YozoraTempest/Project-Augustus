@@ -6,11 +6,13 @@ signal macrobuilder_requested
 signal great_powers_requested
 signal ages_requested
 signal reforms_requested
+signal country_page_requested(page: String)
 
 const HudChanges := preload("res://scenes/game/hud_changes.gd")
-const STOCK_DIALOG := preload("res://scenes/save/stock_dialog.gd")
+const UiValue := preload("res://ui/runtime/ui_value.gd")
 const STOCK_GLOW := preload("res://ui/runtime/ui_stock_glow.gd")
 const Progress := preload("res://ui/runtime/ui_progress.gd")
+const WindowMotion := preload("res://ui/runtime/ui_window_motion.gd")
 const TOOLTIPS := {
 	"treasury": {"id": "finance.treasury", "scope": "player"},
 	"manpower": {"id": "country.manpower", "scope": "player"},
@@ -34,33 +36,46 @@ const CAPTIONS := {"merchants": "NUMBER_OF_MERCHANTS", "missionaries": "NUMBER_O
 const BUTTON_CAPTIONS := {"boost_stability": "BOOST", "open_economy": "HEADER_ECONOMY", "open_build_interface_button": "MACRO_ARMY_BUILDER"}
 const ICON_TOOLTIPS := {"icon_manpower": "manpower", "icon_ADM": "adm", "icon_DIP": "dip",
 	"icon_MIL": "mil", "icon_stability": "stability", "icon_prestige": "prestige", "icon_leg": "legitimacy"}
+const TEXT_FIELDS := {"prestige": "prestige", "legitimacy": "legitimacy", "monthly_balance": "monthly_balance", "monthly_tax": "monthly_tax",
+	"army_maintenance": "army_maintenance", "admin_power": "adm", "diplomatic_power": "dip",
+	"military_power": "mil"}
+const ENVOY_COUNTERS := ["text_merchants", "text_settlers", "text_diplomats", "text_missionaries"]
 const ALERTS := [
-	{"id": "low_stability", "path": "politics.stability", "threshold": 0, "below": true,
-		"frame": 59, "banner": "GFX_alerticon_banner", "tip": "alert_low_stability_instant"},
-	{"id": "high_overextension", "path": "politics.overextension_permille", "threshold": 1000,
-		"sprite": "GFX_alerticons", "frame": 57, "banner": "GFX_alerticon_banner", "tip": "alert_high_overextension_instant"},
-	{"id": "loans", "path": "finances.loans_count", "threshold": 0,
-		"sprite": "GFX_icon_gold", "banner": "GFX_alerticon_banner_low", "tip": "alert_loan_due_instant"},
-	{"id": "disaster", "path": "disaster_alert", "threshold": 0, "truthy": true,
-		"sprite": "GFX_alerticons", "frame": 46, "banner": "GFX_alerticon_banner",
+	{"id": "rivals", "frame": 43, "urgent": true, "page": "diplomacy",
+		"tip": "alert_too_few_rivals_instant"},
+	{"id": "low_stability", "frame": 59, "urgent": true, "page": "stability",
+		"tip": "alert_low_stability_instant"},
+	{"id": "high_overextension", "frame": 57, "urgent": true, "page": "stability",
+		"tip": "alert_high_overextension_instant"},
+	{"id": "disaster", "frame": 46, "urgent": true, "page": "stability",
 		"tip": "alert_incoming_disaster_instant"},
+	{"id": "advisors", "frame": 5, "page": "court", "tip": "alert_advisor_slot_instant"},
+	{"id": "truces", "frame": 9, "page": "diplomacy", "tip": "alert_truce_will_expire_instant"},
+	{"id": "decisions", "frame": 30, "page": "decisions", "tip": "alert_national_decisions_instant"},
+	{"id": "missions", "frame": 100, "page": "missions", "tip": "alert_mission_can_be_completed_instant"},
+	{"id": "loans", "frame": 1, "sprite": "GFX_icon_gold", "page": "economy",
+		"tip": "alert_loan_due_instant"},
 ]
 
 var runtime: UiRuntime
 var view: UiView
 var _toggle_economy: Callable
-var _toggle_stability: Callable
 var _country_key: Array = []
 var _directory: String
 var _flags: UiFlagCache
 var _age_key: Array = []
 var _envoy_counts: Dictionary = {}
 var _missionary_key: Array = []
+var _sailor_key: Array = []
+var _reforms_key: Array = []
+var _meritocracy_key: Array = []
+var _balance_frame := 0
 var _colonist_tip := ""
 var _alert_items: Dictionary = {}
-var _alert_banners: Dictionary = {}
-var _alert_origin: Vector2
-var _alert_step: Vector2
+var _alert_sources: Dictionary = {}
+var _alerts_parent: Control
+var _alerts_runtime: UiRuntime
+var _alerts_revealed := false
 var _stock := false
 var _power_button: BaseButton
 var _power_base: Control
@@ -71,12 +86,11 @@ var _reforms_disabled_art: TextureRect
 
 
 func setup(directory: String, toggle_economy: Callable = Callable(), toggle_court: Callable = Callable(),
-		toggle_diplomacy: Callable = Callable(), toggle_stability: Callable = Callable(),
+		toggle_diplomacy: Callable = Callable(), _toggle_stability: Callable = Callable(),
 		toggle_trade: Callable = Callable(), toggle_religion: Callable = Callable()) -> void:
 	if view != null:
 		return
 	_toggle_economy = toggle_economy
-	_toggle_stability = toggle_stability
 	_directory = directory
 	runtime = UiRuntime.new()
 	add_child(runtime)
@@ -93,6 +107,7 @@ func setup(directory: String, toggle_economy: Callable = Callable(), toggle_cour
 	if _stock:
 		view = runtime.view
 		_setup_original_art(toggle_court)
+		_center_envoy_counters()
 		_setup_alerts()
 		_bind_envoy("icon_merchant", toggle_trade, "HEADER_TRADE")
 		view.alias_control("open_diplomacy", ["open_diplomacy", "icon_diplomat"])
@@ -117,6 +132,10 @@ func setup(directory: String, toggle_economy: Callable = Callable(), toggle_cour
 	_set_tip("treasury", "finance.treasury")
 	_set_tip("treasury_icon", "finance.treasury")
 	_set_tip("monthly_balance", "finance.balance")
+	if view.has_control("icon_merchant"):
+		view.set_tooltip_ref("icon_merchant", "trade.merchants")
+	else:
+		_set_tip("merchants", "trade.merchants")
 	_set_tip("manpower", "country.manpower")
 	_set_tip("admin_power", "country.power.adm")
 	_set_tip("diplomatic_power", "country.power.dip")
@@ -141,35 +160,37 @@ func _set_tip(slot: String, id: String) -> void:
 
 
 func _matches_commit(change: Dictionary) -> bool:
-	const DOMAINS := AugustusSession.DIRTY_GREAT_POWERS | AugustusSession.DIRTY_CELESTIAL | HudChanges.ECONOMY | HudChanges.COUNTRY | HudChanges.POLITICS | HudChanges.ARMIES | AugustusSession.DIRTY_COLONIES | HudChanges.AGES | HudChanges.DISASTERS | AugustusSession.DIRTY_GOVERNMENT
+	const DOMAINS := AugustusSession.DIRTY_GREAT_POWERS | AugustusSession.DIRTY_CELESTIAL | HudChanges.ECONOMY | HudChanges.COUNTRY | HudChanges.POLITICS | HudChanges.ARMIES | AugustusSession.DIRTY_COLONIES | HudChanges.AGES | HudChanges.DISASTERS | AugustusSession.DIRTY_GOVERNMENT | AugustusSession.DIRTY_DYNAMIC_COUNTRIES
 	return change.get("reset", false) or change.get("date_changed", false) or HudChanges.has_domain(change, DOMAINS)
 
 
 func _refresh(change: Dictionary) -> void:
+	if change.get("date_changed", false) and not change.get("reset", false):
+		GameSession.ui_refresh.reads.read_source(self, self, GameSession.session.read_topbar_summary,
+			_present_summary.bind(change))
+	else:
+		_present_summary(GameSession.session.get_topbar_summary(), change)
+
+
+func _present_summary(data: Dictionary, change: Dictionary) -> void:
 	if _stock and view.has_control("text_meritocracy"):
-		var celestial: Dictionary = GameSession.session.get_celestial_overview(false)
-		var merit := celestial.has("meritocracy")
-		for prefix in ["icon_", "text_"]:
-			runtime.set_named_visible(prefix + "leg", not merit)
-			runtime.set_named_visible(prefix + "meritocracy", merit)
-			GameSession.ui_tooltip_manager.set_text_tooltip(view.get_control(prefix + "meritocracy"), celestial.get("merit_tip", ""))
-		view.set_text("text_meritocracy", celestial.get("meritocracy", ""))
-	var data: Dictionary = GameSession.session.get_topbar_summary()
-	var fields := {"prestige": "prestige", "legitimacy": "legitimacy", "monthly_balance": "monthly_balance", "monthly_tax": "monthly_tax",
-		"army_maintenance": "army_maintenance", "admin_power": "adm", "diplomatic_power": "dip",
-		"military_power": "mil"}
-	for name: String in fields:
-		if view.get_control_any(_names(name)) != null:
-			view.set_text_any(_names(name), str(data.get(fields[name], "")))
+		_update_meritocracy()
+	var deficit := bool(data.get("balance_negative", false))
+	for name: String in TEXT_FIELDS:
+		var label := view.get_control_any(_names(name))
+		if label != null:
+			var value := str(data.get(TEXT_FIELDS[name], ""))
+			view.set_control_text(label, UiValue.status(value, not deficit) if name == "monthly_balance" else value)
 	for name: String in ["treasury", "manpower", "sailors"]:
-		if view.get_control_any(_names(name)) != null:
-			view.set_text_any(_names(name), _compact(data.get("available" if name == "manpower" else name)))
-	var negative: bool = data.get("balance_negative", false)
-	if view.get_control_any(_names("monthly_balance")) != null:
-		view.set_color_token("monthly_balance", "debt" if negative else "positive")
-	for name: String in ["treasury_icon", "monthly_balance_icon"]:
-		if view.get_control_any(_names(name)) != null:
-			view.set_sprite_frame_any(_names(name), 2 if negative else 1)
+		var label := view.get_control_any(_names(name))
+		if label != null:
+			view.set_control_text(label, _compact(data.get("available" if name == "manpower" else name)))
+	var frame := 2 if deficit else 1
+	if frame != _balance_frame:
+		_balance_frame = frame
+		for name: String in ["treasury_icon", "monthly_balance_icon"]:
+			if view.get_control_any(_names(name)) != null:
+				view.set_sprite_frame_any(_names(name), frame)
 	view.set_disabled("boost_stability", not data.get("can_boost_stability", false))
 	if not _stock:
 		view.set_disabled("open_economy", not _toggle_economy.is_valid() or data.is_empty())
@@ -181,16 +202,33 @@ func _refresh(change: Dictionary) -> void:
 	_update_government(data.get("government", {}))
 	if _stock:
 		_update_colonists(data.get("colonists", {}))
-		var epoch := int(change.epoch) if change.has("epoch") else int(GameSession.session.get_ui_read_version().epoch)
-		var key := [epoch, data.get("tag", "")]
-		if key != _country_key:
-			_country_key = key
+	var epoch := int(change.epoch) if change.has("epoch") else int(GameSession.session.get_ui_read_version().epoch)
+	var key := [epoch, data.get("tag", "")]
+	var switched := key != _country_key
+	if switched:
+		_country_key = key
+	if _stock:
+		if switched:
 			_update_country(key[1])
 		_update_diplomats(data)
 		if view.has_control("text_stability"):
 			_update_stability(data.get("stability"))
-		_update_alerts(data)
-	_update_great_powers()
+		_update_alerts(data, change, switched)
+	if switched or change.get("reset", false) or (int(change.get("domains", 0)) & AugustusSession.DIRTY_GREAT_POWERS) != 0:
+		_update_great_powers()
+
+
+func _update_meritocracy() -> void:
+	var celestial: Dictionary = GameSession.session.get_topbar_meritocracy()
+	var key := [celestial.has("meritocracy"), celestial.get("meritocracy", ""), celestial.get("merit_tip", "")]
+	if key == _meritocracy_key:
+		return
+	_meritocracy_key = key
+	for prefix in ["icon_", "text_"]:
+		runtime.set_named_visible(prefix + "leg", not key[0])
+		runtime.set_named_visible(prefix + "meritocracy", key[0])
+		GameSession.ui_tooltip_manager.set_text_tooltip(view.get_control(prefix + "meritocracy"), key[2])
+	view.set_text("text_meritocracy", key[1])
 
 
 static func _compact(value: Variant) -> String:
@@ -209,10 +247,29 @@ func _set_envoy_count(name: String, free: int, total: int) -> void:
 	if total < 0:
 		view.set_text(name, "")
 	else:
-		var idle := str(free)
-		if free > 0:
-			idle = GameSession.assets.colorize_text(idle, "positive")
-		view.set_text(name, "%s/%d" % [idle, total])
+		view.set_text(name, UiValue.styled("%d/%d" % [free, total], "available", free))
+
+
+func _center_envoy_counters() -> void:
+	var band := view.get_control("topbar_upper_left_bg2") as TextureRect
+	if band == null or band.texture == null:
+		return
+	for name: String in ENVOY_COUNTERS:
+		var label := view.get_control(name) as RichTextLabel
+		if label == null:
+			continue
+		label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		var inset := StyleBoxEmpty.new()
+		label.add_theme_stylebox_override("normal", inset)
+		# 保留 .gui 文本框的横向对齐与坐标；竖向把字行放到计数底框中央。
+		var center_line := func() -> void:
+			var band_center := band.position.y + band.size.y * 0.5
+			var inset_delta := 2.0 * (band_center - label.position.y) - label.size.y
+			inset.content_margin_top = maxf(inset_delta, 0.0)
+			inset.content_margin_bottom = maxf(-inset_delta, 0.0)
+		band.item_rect_changed.connect(center_line)
+		label.item_rect_changed.connect(center_line)
+		center_line.call()
 
 
 func _update_merchants(free: Variant, total: Variant) -> void:
@@ -222,18 +279,10 @@ func _update_merchants(free: Variant, total: Variant) -> void:
 	if _envoy_counts.get(name) == Vector2i(available, capacity):
 		return
 	_set_envoy_count(name, available, capacity)
-	var tip := ""
-	if total != null:
-		tip = GameSession.assets.localisation_source("MERCHANT_IRO").replace(
-			"$CURRENT$", str(available)).replace("$TOTAL$", str(capacity))
-	# 计数文本与肖像下缘重叠；提示由按钮承载，让整个肖像均可点击。
-	var icon := view.get_control("icon_merchant")
 	for slot in [name, "icon_merchant"]:
 		var control := view.get_control(slot)
 		if control != null:
 			control.visible = total != null
-			if control == icon or icon == null:
-				GameSession.ui_tooltip_manager.set_text_tooltip(control, tip)
 
 
 func _update_colonists(data: Dictionary) -> void:
@@ -275,7 +324,11 @@ func _update_missionaries(value: Variant) -> void:
 
 func _update_sailor_tip(value: Variant) -> void:
 	if not value is Dictionary: return
-	var tip := "%s: %d / %d" % [GameText.label("sailors"), value.get("sailors", 0), value.get("sailor_capacity", 0)]
+	var key := [value.get("sailors", 0), value.get("sailor_capacity", 0)]
+	if key == _sailor_key:
+		return
+	_sailor_key = key
+	var tip := "%s: %d / %d" % [GameText.label("sailors"), key[0], key[1]]
 	for name in ["text_sailors", "icon_sailors", "sailors"]:
 		var item := view.get_control(name)
 		if item != null:
@@ -398,7 +451,9 @@ func _update_great_powers() -> void:
 	if _power_base != null:
 		_power_base.visible = enabled
 	if _power_glow != null:
-		_power_glow.visible = bool(status.get("member", false))
+		var shield := view.get_control("player_shield")
+		_power_glow.visible = shield != null and shield.visible and (bool(status.get("member", false)) \
+			or GameSession.is_recommended_opening_country(GameSession.get_player_country()))
 	if _power_button != null:
 		_power_button.visible = enabled
 		_power_button.disabled = not enabled
@@ -452,26 +507,31 @@ func _setup_reforms_controls() -> void:
 
 
 func _update_government(value: Variant) -> void:
+	if _reforms_button == null:
+		return
 	var government: Dictionary = value if value is Dictionary else {}
-	var enabled := bool(government.get("has_government_content", false)) and not government.is_empty()
-	if _reforms_button != null:
-		_reforms_button.disabled = not enabled
-		_reforms_button.focus_mode = Control.FOCUS_ALL if enabled else Control.FOCUS_NONE
-		_reforms_button.mouse_filter = Control.MOUSE_FILTER_STOP
-		_reforms_button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if enabled else Control.CURSOR_ARROW
-		var tip := str(government.get("tooltip", ""))
-		if tip.is_empty() and not enabled:
-			tip = GameSession.assets.localisation_source("GOTO_GOVERNMENT_REFORM_VIEW_DESC")
-		GameSession.ui_tooltip_manager.set_text_tooltip(_reforms_button, tip)
+	var enabled := bool(government.get("has_government_content", false))
+	var tip := str(government.get("tooltip", ""))
+	var permille: Variant = government.get("progress_ratio_permille")
+	var ratio := 0.0
+	if permille != null:
+		ratio = clampf(float(permille) / 1000.0, 0.0, 1.0)
+	elif bool(government.get("can_afford_next_tier", false)) or bool(government.get("is_last_tier", false)):
+		ratio = 1.0
+	var key := [enabled, tip, ratio]
+	if key == _reforms_key:
+		return
+	_reforms_key = key
+	_reforms_button.disabled = not enabled
+	_reforms_button.focus_mode = Control.FOCUS_ALL if enabled else Control.FOCUS_NONE
+	_reforms_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	_reforms_button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if enabled else Control.CURSOR_ARROW
+	if tip.is_empty() and not enabled:
+		tip = GameSession.assets.localisation_source("GOTO_GOVERNMENT_REFORM_VIEW_DESC")
+	GameSession.ui_tooltip_manager.set_text_tooltip(_reforms_button, tip)
 	if _reforms_disabled_art != null:
 		_reforms_disabled_art.visible = not enabled
 	if _reforms_bar != null:
-		var permille: Variant = government.get("progress_ratio_permille")
-		var ratio := 0.0
-		if permille != null:
-			ratio = clampf(float(permille) / 1000.0, 0.0, 1.0)
-		elif bool(government.get("can_afford_next_tier", false)) or bool(government.get("is_last_tier", false)):
-			ratio = 1.0
 		_reforms_bar.visible = enabled
 		_reforms_bar.max_value = 1000.0
 		_reforms_bar.value = ratio * 1000.0
@@ -634,102 +694,243 @@ func _update_diplomats(data: Dictionary) -> void:
 
 
 func _setup_alerts() -> void:
-	var alerts_parent := runtime.find_named("alerts_parent", runtime)
-	if alerts_parent == null:
+	_alerts_parent = runtime.find_named("alerts_parent", runtime)
+	if _alerts_parent == null:
 		return
-	alerts_parent.show()
-	var alerts := UiRuntime.new()
-	add_child(alerts)
 	var loaded := GameSession.assets.load_ui_document(_directory, "interface/alerts.gui")
 	if not loaded.ok:
-		alerts.free()
 		return
 	var document: Dictionary = loaded.document.duplicate()
 	document.coordinate_space = "baseline_1080"
-	alerts.open_spec(document, GameSession.ui_font_cache)
-	var template := alerts.top_level_template("alerticon_window")
-	if template == null:
-		alerts.free()
+	_alerts_runtime = UiRuntime.new()
+	add_child(_alerts_runtime)
+	_alerts_runtime.open_spec(document, GameSession.ui_font_cache)
+	if _alerts_runtime.top_level_template("alerticon_window") == null:
+		_alerts_runtime.free()
 		return
-	_alert_origin = alerts.positions.get("alerticon_startposition", Vector2.ZERO) + template.position
-	_alert_step = alerts.positions.get("alerticon_offset", Vector2.ZERO)
+	_alerts_parent.hide()
+	_alerts_runtime.hide()
 	for item: Dictionary in ALERTS:
-		_mount_alert(alerts, alerts_parent, item)
-	alerts.hide()
+		_mount_alert(item)
+	runtime.layout_resolution_changed.connect(func(resolution: Vector2) -> void:
+		_alerts_runtime.set_layout_resolution(resolution)
+		_layout_alerts())
 
 
-func _mount_alert(alerts: UiRuntime, alerts_parent: Control, item: Dictionary) -> void:
-	var flag := alerts.instance_template("alerticon_window", alerts_parent)
-	var banner := alerts.find_named("alerticon_banner", flag) as Button
-	var icon := alerts.find_named("alerticon", flag) as TextureRect
+## 等加载横幅退场后的首帧画出，再播放原版通知旗入场。
+func reveal_alerts() -> void:
+	if _alert_items.is_empty() or _alerts_revealed:
+		return
+	# 选国流程收到 HUD 就绪信号后，会在本帧绘制前移除加载横幅。
+	if DisplayServer.get_name() != "headless":
+		await RenderingServer.frame_post_draw
+		if not is_inside_tree():
+			return
+		# 让首个加载慢帧的 delta 落在回调上，位移从下一帧按原版时长推进。
+		create_tween().tween_callback(_play_opening_alerts)
+	else:
+		_play_opening_alerts()
+
+
+func _play_opening_alerts() -> void:
+	if _alerts_revealed:
+		return
+	_alerts_revealed = true
+	UiRuntime.set_window_shown(_alerts_parent, true)
+	for entry: Dictionary in _alert_items.values():
+		if entry.flag.visible:
+			_play_alert(entry)
+
+
+func _mount_alert(item: Dictionary) -> void:
+	var flag := _alerts_runtime.instance_template("alerticon_window", _alerts_parent)
+	var banner := _alerts_runtime.find_named("alerticon_banner", flag) as Button
+	var icon := _alerts_runtime.find_named("alerticon", flag) as TextureRect
 	if banner == null or icon == null:
 		flag.free()
 		return
-	var banner_texture := alerts.font_cache.inline_icon(item.banner)
-	var icon_texture := alerts.font_cache.inline_icon(item.get("sprite", icon.get_meta("eu4_sprite")), item.get("frame", 1))
+	var cache := _alerts_runtime.font_cache
+	var sprite := str(banner.get_meta("eu4_sprite")) if item.get("urgent", false) else "GFX_alerticon_banner_low"
+	var banner_texture := cache.inline_icon(sprite)
+	var icon_texture := cache.inline_icon(item.get("sprite", icon.get_meta("eu4_sprite")), item.frame)
 	if banner_texture == null or icon_texture == null:
 		flag.free()
 		return
 	flag.name = item.id
-	_button_picture(banner, banner_texture)
-	if item.id == "disaster":
-		GameSession.ui_tooltip_manager.set_text_tooltip(banner, GameSession.assets.localisation_source(item.tip))
-	else:
-		banner.tooltip_text = GameSession.assets.localisation_source(item.tip)
+	var art := cache.sprite_info(sprite)
+	banner.set_meta("eu4_sprite_sheet", banner_texture.atlas)
+	var frames: Variant = art.get("frames")
+	banner.set_meta("eu4_sprite_frames", 1 if frames == null else int(frames))
+	_apply_alert_frame(1.0, banner)
+	banner.flat = false
+	banner.disabled = false
+	banner.focus_mode = Control.FOCUS_ALL
+	banner.mouse_filter = Control.MOUSE_FILTER_STOP
+	banner.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	var declared: Variant = banner.get_meta("ui_declared_layout").layout.mode.size
+	if not declared is Dictionary or not declared.has("x"):
+		banner.size.x = banner_texture.get_width()
+	if not declared is Dictionary or not declared.has("y"):
+		banner.size.y = banner_texture.get_height()
 	banner.accessibility_name = GameSession.assets.localise_eu4(item.tip)
-	match item.id:
-		"loans":
-			banner.disabled = not _toggle_economy.is_valid()
-		"disaster":
-			banner.disabled = not _toggle_stability.is_valid()
-		_:
-			banner.disabled = true
-	if not banner.disabled:
-		banner.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-		if item.id == "loans":
-			banner.pressed.connect(_open_economy)
-		elif item.id == "disaster":
-			banner.pressed.connect(_open_stability)
+	banner.pressed.connect(country_page_requested.emit.bind(item.page))
+	banner.gui_input.connect(_on_alert_input.bind(item.id))
+	icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	if icon.texture == null or icon.size == icon.texture.get_size():
 		icon.size = icon_texture.get_size()
 	icon.texture = icon_texture
-	_alert_items[item.id] = flag
-	_alert_banners[item.id] = banner
+	flag.hide()
+	_alert_items[item.id] = {"flag": flag, "banner": banner, "art": art, "notices": {}, "ids": [], "dismissed": [], "tip": ""}
 
-func _update_alerts(data: Dictionary) -> void:
-	var position_in_row := _alert_origin
+
+func _on_alert_input(event: InputEvent, id: String) -> void:
+	if event is not InputEventMouseButton or event.button_index != MOUSE_BUTTON_RIGHT or not event.pressed:
+		return
+	var entry: Dictionary = _alert_items[id]
+	entry.banner.accept_event()
+	entry.dismissed = entry.ids
+	_set_alert_visible(entry, false)
+	_layout_alerts()
+
+
+func _update_alerts(data: Dictionary, change: Dictionary, switched: bool) -> void:
+	if _alert_items.is_empty():
+		return
+	if switched or change.get("reset", false):
+		_alert_sources.clear()
+		for entry: Dictionary in _alert_items.values():
+			entry.ids = []
+			entry.dismissed = []
+			entry.notices = {}
+			_set_alert_visible(entry, false)
+		switched = true
+	var tag := str(data.get("tag", ""))
+	if not tag.is_empty():
+		_update_alert_sources(tag, change, switched or change.is_empty())
+	var active := _alert_sources.duplicate()
+	for condition in [
+		["low_stability", int(data.get("stability", 0)) < 0],
+		["high_overextension", int(data.get("overextension_permille", 0)) > 1000],
+		["loans", int(data.get("loans_count", 0)) > 0],
+		["disaster", data.get("disaster_alert", false)],
+	]:
+		if condition[1]:
+			active[condition[0]] = {condition[0]: ""}
+	if active.has("disaster"):
+		active.disaster.disaster = str(data.get("disaster_alert_tooltip", ""))
+	var relayout := false
 	for item: Dictionary in ALERTS:
-		var flag := _alert_items.get(item.id) as Control
-		if flag == null:
+		var entry: Dictionary = _alert_items.get(item.id, {})
+		if entry.is_empty():
 			continue
-		var path_key: String = item.path.get_slice(".", 1) if item.path.contains(".") else item.path
-		var amount: Variant = data.get(path_key)
-		var shown := false
-		if item.get("truthy", false):
-			shown = amount != null and bool(amount)
+		var notices: Dictionary = active.get(item.id, {})
+		if entry.notices == notices:
+			continue
+		entry.notices = notices
+		entry.ids = notices.keys()
+		if entry.ids.is_empty():
+			entry.dismissed = []
 		else:
-			shown = amount != null and (amount < item.threshold if item.get("below", false) else amount > item.threshold)
-		flag.visible = shown
-		if flag.visible:
-			if item.id == "disaster":
-				var tip := str(data.get("disaster_alert_tooltip", ""))
-				if tip.is_empty():
-					tip = GameSession.assets.localisation_source(item.tip)
-				var banner := _alert_banners.get(item.id) as Control
-				if banner != null:
-					GameSession.ui_tooltip_manager.set_text_tooltip(banner, tip)
-			flag.position = position_in_row
-			position_in_row += _alert_step
+			entry.dismissed = entry.dismissed.filter(func(id: Variant) -> bool: return notices.has(id))
+			var lines := PackedStringArray([GameSession.assets.localisation_source(item.tip)])
+			for label: String in notices.values():
+				if not label.is_empty():
+					lines.append(label)
+			var tip := "\n".join(lines)
+			if tip != entry.tip:
+				entry.tip = tip
+				GameSession.ui_tooltip_manager.set_text_tooltip(entry.banner, tip)
+		var shown: bool = entry.ids.size() > entry.dismissed.size()
+		if entry.flag.visible != shown:
+			_set_alert_visible(entry, shown)
+			relayout = true
+	if relayout:
+		_layout_alerts()
 
 
-func _button_picture(button: Button, texture: Texture2D) -> void:
-	var style := StyleBoxTexture.new()
-	style.texture = texture
-	button.flat = false
-	if button.size == Vector2.ZERO:
-		button.size = texture.get_size()
-	for state in ["normal", "hover", "pressed", "disabled", "focus"]:
-		button.add_theme_stylebox_override(state, style)
+func _update_alert_sources(tag: String, change: Dictionary, switched: bool) -> void:
+	var domains := int(change.get("domains", 0))
+	var countries := PackedStringArray(change.get("countries", []))
+	var own := tag in countries
+	var day_tick := bool(change.get("date_changed", false))
+	var month_tick := bool(change.get("month_ticked", false))
+	var scripted := (domains & AugustusSession.DIRTY_SCRIPT) != 0
+	var local_script := scripted and (own or (countries.is_empty() and not day_tick))
+	var sections := PackedStringArray()
+	if switched or day_tick or (domains & HudChanges.DIPLOMACY) != 0:
+		sections.append("truces")
+	if switched or month_tick or (domains & AugustusSession.DIRTY_DYNAMIC_COUNTRIES) != 0 or (
+			(domains & HudChanges.DIPLOMACY) != 0 and (own or countries.is_empty())):
+		sections.append("rivals")
+	if switched or month_tick or (local_script and (domains & (HudChanges.MODIFIERS |
+			AugustusSession.DIRTY_MONARCH_PWR)) != 0):
+		sections.append("advisors")
+	# 每日时间推进本身不是决议或任务变更；日期条件在月初刷新。
+	if switched or month_tick or local_script or (own and not day_tick and (domains & (
+			AugustusSession.DIRTY_MONARCH_PWR | HudChanges.MODIFIERS | HudChanges.DIPLOMACY |
+			HudChanges.TREASURY | HudChanges.PROVINCE_ECO | AugustusSession.DIRTY_GOVERNMENT)) != 0):
+		sections.append("decisions")
+	if switched or month_tick or local_script or (own and
+			((domains & (AugustusSession.DIRTY_MISSIONS | HudChanges.MAP_CONTROL)) != 0
+			or (not day_tick and (domains & HudChanges.PROVINCE_ECO) != 0))):
+		sections.append("missions")
+	for index in range(sections.size() - 1, -1, -1):
+		if not _alert_items.has(sections[index]):
+			sections.remove_at(index)
+	if not sections.is_empty():
+		_alert_sources.merge(GameSession.session.call("get_topbar_alerts", sections), true)
+
+
+func _set_alert_visible(entry: Dictionary, shown: bool) -> void:
+	var flag: Control = entry.flag
+	if flag.visible == shown:
+		return
+	if not shown:
+		WindowMotion.set_immediate(flag, false)
+		if entry.has("animation"):
+			(entry.animation as Tween).kill()
+			entry.erase("animation")
+		return
+	# 开场由父容器移动整排旗帜，避免同一位移叠加到子旗帜。
+	if _alerts_revealed and WindowMotion.current_offset(_alerts_parent).is_zero_approx():
+		UiRuntime.set_window_shown(flag, true, _alerts_parent)
+	else:
+		flag.show()
+	if _alerts_revealed:
+		_play_alert(entry)
+
+
+func _play_alert(entry: Dictionary) -> void:
+	var flag: Control = entry.flag
+	var art: Dictionary = entry.art
+	_apply_alert_frame(1.0, entry.banner)
+	var fps := float(art.get("animation_rate_fps", 0.0))
+	var frames := int(entry.banner.get_meta("eu4_sprite_frames", 1))
+	if fps <= 0.0 or frames < 2 or not art.get("play_on_show", true):
+		return
+	var playback := flag.create_tween()
+	if art.get("looping", false):
+		playback.set_loops()
+	playback.tween_method(_apply_alert_frame.bind(entry.banner), 1.0, float(frames + 1), frames / fps)
+	var pause := float(art.get("pause_on_loop", 0.0))
+	if pause > 0.0:
+		playback.tween_interval(pause)
+	entry.animation = playback
+
+
+func _apply_alert_frame(frame: float, banner: Control) -> void:
+	_alerts_runtime.view.set_control_frame(banner, floori(frame))
+
+
+func _layout_alerts() -> void:
+	var template := _alerts_runtime.top_level_template("alerticon_window")
+	var location := _alerts_runtime.position_marker("alerticon_startposition", null, Vector2.ZERO) + template.position
+	var step := _alerts_runtime.position_marker("alerticon_offset", null, Vector2.ZERO)
+	for item: Dictionary in ALERTS:
+		var entry: Dictionary = _alert_items.get(item.id, {})
+		if not entry.is_empty() and entry.flag.visible:
+			entry.flag.position = location + WindowMotion.current_offset(entry.flag)
+			location += step
 
 
 func _open_original(directory: String) -> bool:
@@ -764,11 +965,6 @@ func _open_economy() -> void:
 		_toggle_economy.call()
 
 
-func _open_stability() -> void:
-	if _toggle_stability.is_valid():
-		_toggle_stability.call()
-
-
 func _boost_stability() -> void:
 	if view.has_control("topbar_error"):
 		view.set_text("topbar_error", "")
@@ -783,12 +979,3 @@ func _boost_stability() -> void:
 func _show_error(_code: String, message: String) -> void:
 	if view.has_control("topbar_error"):
 		view.set_text("topbar_error", message)
-		return
-	if STOCK_DIALOG.open(self, "", message) != null:
-		return
-	var dialog := AcceptDialog.new()
-	dialog.dialog_text = message
-	add_child(dialog)
-	dialog.confirmed.connect(dialog.queue_free)
-	dialog.canceled.connect(dialog.queue_free)
-	dialog.popup_centered()

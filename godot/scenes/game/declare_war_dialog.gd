@@ -3,6 +3,7 @@ extends Control
 
 signal close_requested
 
+const UiValue := preload("res://ui/runtime/ui_value.gd")
 const GUI := "interface/countrydiplomacyview.gui"
 const CONFIRM_GUI := "interface/eu3dialog.gui"
 const CONFIRM_SHEET := "DefaultConfirm"
@@ -119,7 +120,9 @@ func _setup_confirmation(directory: String) -> bool:
 		_confirmation = null
 		_confirm_runtime = null
 		return false
-	description.scroll_active = true
+	var builder := UiBuilder.new()
+	builder.assets = _confirm_runtime.font_cache
+	builder.enable_stock_text_scroll(description)
 	view.bind_button("DeclineButton", _cancel_confirmation)
 	view.bind_button("AgreeButton", _accept_confirmation)
 	_confirm_runtime.shortcuts = StockDialog.button_shortcuts(frame, agree, decline)
@@ -172,8 +175,9 @@ func _mount_sheet() -> void:
 	panel.add_child(_seam)
 	panel.move_child(_seam, background.get_index())
 	var description := _view.get_control("Description") as RichTextLabel
-	description.scroll_active = true
-	description.mouse_filter = Control.MOUSE_FILTER_PASS
+	var builder := UiBuilder.new()
+	builder.assets = _runtime.font_cache
+	builder.enable_stock_text_scroll(description)
 	for name: String in ["allies", "enemies", "war_goals"]:
 		_view.get_control(name).clip_contents = true
 	_view.bind_button("AgreeButton", _confirm)
@@ -321,9 +325,9 @@ func _render() -> void:
 	var label: String = GOAL_KEYS.get(_goal, _goal)
 	var name_text: String = _data.selected.title if _goal == "take_mandate" else _loc(label)
 	var detail: String = _data.selected.description if _goal == "take_mandate" else _loc(label + "_desc")
-	var description := "%s: %s\n%s" % [_loc("CASUS_BELLI"), GameSession.assets.colorize_text(name_text, "highlight"), detail]
+	var description := "%s: %s\n%s" % [_loc("CASUS_BELLI"), UiValue.highlight(name_text), detail]
 	if not _data.stability_reasons.is_empty() or _data.stability_delta != 0:
-		description += "\n\n%s\n%s" % [GameSession.assets.colorize_text(_loc("STABILITY_EFFECTS"), "highlight"), _stability_text(_data)]
+		description += "\n\n%s\n%s" % [UiValue.highlight(_loc("STABILITY_EFFECTS")), _stability_text(_data)]
 	description += "\n\n" + _exhaustion_text(_data)
 	for row: Dictionary in _data.enemies:
 		if row.subject:
@@ -468,7 +472,6 @@ func _show_confirmation(description: String) -> void:
 	var view := _confirm_runtime.view
 	view.set_text("Title", _loc("CONFIRM_DECLARE_WAR_TITLE"))
 	view.set_text("Description", description)
-	view.get_control("Description").mouse_filter = Control.MOUSE_FILTER_STOP
 	var screen := get_viewport_rect().size
 	_confirm_runtime.set_layout_resolution(screen)
 	var panel := view.get_control(CONFIRM_SHEET)
@@ -525,14 +528,14 @@ func _stability_text(quote: Dictionary) -> String:
 	var nominal := 0
 	for reason: Dictionary in quote.stability_reasons:
 		nominal += int(reason.delta)
-		lines.append("%s: %s" % [GameSession.assets.colorize_text(str(reason.delta), "negative"), _loc(reason.key)])
+		lines.append("%s: %s" % [UiValue.negative(str(reason.delta)), _loc(reason.key)])
 	if nominal != int(quote.stability_delta) or lines.is_empty():
-		lines.append("%s: %s" % [_loc("stability"), GameSession.assets.colorize_text(str(quote.stability_delta), "negative")])
+		lines.append("%s: %s" % [_loc("stability"), UiValue.negative(str(quote.stability_delta))])
 	return "\n".join(lines)
 
 
 func _exhaustion_text(quote: Dictionary) -> String:
-	return _loc("WAREX_FROM_STABHIT").replace("$VALUE|0R$", GameSession.assets.colorize_text(_milli(quote.war_exhaustion_milli), "negative"))
+	return _loc("WAREX_FROM_STABHIT").replace("$VALUE|0R$", UiValue.negative(_milli(quote.war_exhaustion_milli)))
 
 
 func _expansion_text(quote: Dictionary) -> String:

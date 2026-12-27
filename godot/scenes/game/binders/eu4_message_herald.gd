@@ -4,21 +4,23 @@ extends RefCounted
 const SOURCE := "interface/eu3dialog.gui"
 const TEMPLATE := "DefaultPopup"
 const DRAG := preload("res://ui/runtime/ui_window_drag.gd")
+const CONFIRM := &"herald_confirm"
+const CONFIRM_KEYS := &"herald_confirm_keys"
 
 
 ## 每条已提交事件使用独立的公告控件，与右侧列表共用游戏界面。
 static func open(host: Control, directory: String, flags: UiFlagCache, message: Dictionary,
-		content: Dictionary, settings_requested: Callable) -> Control:
+		content: Dictionary, settings_requested: Callable, stack_slot: int) -> Control:
 	var runtime := _mount(host, directory)
 	if runtime == null:
-		return _fallback(host, message, content, settings_requested)
+		return _fallback(host, message, content, settings_requested, stack_slot)
 	var view := runtime.view
 	var background := view.get_control("Background") as Button
 	var ok := view.get_control("CenterOK") as Button
 	var band := view.get_control("message_band") as TextureRect
 	if not _has_art(background) or not _has_art(ok) or band == null or band.texture == null:
 		runtime.free()
-		return _fallback(host, message, content, settings_requested)
+		return _fallback(host, message, content, settings_requested, stack_slot)
 	for name in ["DeclineButton", "AgreeButton", "header_decoration", "footer_decoration"]:
 		view.set_visible(name, false)
 	var settings := view.get_control("Settings") as Button
@@ -33,7 +35,7 @@ static func open(host: Control, directory: String, flags: UiFlagCache, message: 
 	elif settings != null:
 		settings.hide()
 		settings = null
-	_bind_lines(runtime, message, content)
+	var body := _bind_lines(runtime, message, content)
 	for entry in [["LeftShield", message.actor, message.actor_name],
 			["RightShield", message.target, message.target_name]]:
 		var shield := view.get_control(entry[0]) as TextureRect
@@ -53,13 +55,15 @@ static func open(host: Control, directory: String, flags: UiFlagCache, message: 
 		var screen := host.get_viewport_rect().size
 		var factor := minf(AppSettings.gui_scale, minf(screen.x / extent.size.x, screen.y / extent.size.y))
 		runtime.fit_window(screen, factor)
+		var bounds := Rect2((runtime.focus.position + extent.position) * factor, extent.size * factor)
+		runtime.position = _cascade_offset(bounds, screen, stack_slot, band.size.y * band.scale.y * factor)
 	host.get_viewport().size_changed.connect(fit)
 	AppSettings.gui_scale_changed.connect(fit)
 	runtime.tree_exiting.connect(func() -> void:
 		host.get_viewport().size_changed.disconnect(fit)
 		AppSettings.gui_scale_changed.disconnect(fit))
 	fit.call()
-	_bind_input(runtime, runtime.focus, background, ok, settings, settings_requested)
+	_bind_input(runtime, runtime.focus, background, ok, settings, settings_requested, body)
 	return runtime
 
 
@@ -83,14 +87,17 @@ static func _mount(host: Control, directory: String) -> UiRuntime:
 
 
 static func _bind_input(popup: Control, target: Control, surface: Control, ok: Button,
-		settings: Button, settings_requested: Callable) -> void:
+		settings: Button, settings_requested: Callable, body: RichTextLabel) -> void:
 	var activate := func() -> void:
 		popup.move_to_front()
 		ok.grab_focus()
 	target.mouse_filter = Control.MOUSE_FILTER_STOP
-	target.gui_input.connect(func(event: InputEvent) -> void:
+	var activate_on_click := func(event: InputEvent) -> void:
 		if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
-			activate.call())
+			activate.call()
+	target.gui_input.connect(activate_on_click)
+	if body != null:
+		body.gui_input.connect(activate_on_click)
 	DRAG.attach(target, surface, activate)
 	ok.pressed.connect(popup.hide)
 	ok.focus_entered.connect(popup.move_to_front)
@@ -99,18 +106,40 @@ static func _bind_input(popup: Control, target: Control, surface: Control, ok: B
 		settings.pressed.connect(func() -> void:
 			popup.hide()
 			settings_requested.call())
-	var key := OS.find_keycode_from_string(ok.get_meta("eu4_shortcut", ""))
-	if key != KEY_NONE:
-		var shortcut := InputEventKey.new()
-		shortcut.keycode = key
-		ok.shortcut = Shortcut.new()
-		ok.shortcut.events = [shortcut]
-		ok.shortcut_context = target
+	popup.set_meta(CONFIRM, ok)
+	popup.set_meta(CONFIRM_KEYS, _confirm_keys(ok))
 	ok.grab_focus()
 
 
+static func _confirm_keys(button: Button) -> PackedInt32Array:
+	var definition: Dictionary = button.get_meta("ui_declared_layout", {})
+	if definition.is_empty():
+		return PackedInt32Array([KEY_ENTER, KEY_KP_ENTER])
+	var shortcuts := [str(button.get_meta("eu4_shortcut", ""))]
+	for field: Dictionary in definition.get("extensions", []):
+		if str(field.key).to_lower() == "extra_shortcut":
+			shortcuts.append(str(field.value.get("value", "")))
+	var keys := PackedInt32Array()
+	for text: String in shortcuts:
+		var key := KEY_ENTER if text.nocasecmp_to("RETURN") == 0 else OS.find_keycode_from_string(text)
+		if key != KEY_NONE:
+			keys.append(key)
+		if key == KEY_ENTER:
+			keys.append(KEY_KP_ENTER)
+	return keys
+
+
+static func _cascade_offset(bounds: Rect2, screen: Vector2, slot: int, band_height: float) -> Vector2:
+	if slot == 0:
+		return Vector2.ZERO
+	var room := (screen - bounds.end).max(Vector2.ZERO)
+	var travel := maxf(band_height, 1.0) * slot
+	# 压缩剩余空间里的错位量，让后续窗口不会在屏幕边缘叠成同一位置。
+	return room * travel / (room + Vector2.ONE * travel)
+
+
 static func _fallback(host: Control, message: Dictionary, content: Dictionary,
-		settings_requested: Callable) -> Control:
+		settings_requested: Callable, stack_slot: int) -> Control:
 	var panel := PanelContainer.new()
 	var column := VBoxContainer.new()
 	var heading := Label.new()
@@ -118,7 +147,9 @@ static func _fallback(host: Control, message: Dictionary, content: Dictionary,
 	var detail := RichTextLabel.new()
 	detail.custom_minimum_size = Vector2(360, 96)
 	UiRichText.set_source(detail, "%s\n%s" % [message.date, content.detail], GameSession.ui_font_cache)
-	detail.mouse_filter = Control.MOUSE_FILTER_PASS
+	var builder := UiBuilder.new()
+	builder.assets = GameSession.ui_font_cache
+	builder.enable_stock_text_scroll(detail)
 	var buttons := HBoxContainer.new()
 	buttons.alignment = BoxContainer.ALIGNMENT_END
 	var settings := Button.new()
@@ -133,13 +164,15 @@ static func _fallback(host: Control, message: Dictionary, content: Dictionary,
 	buttons.add_child(settings)
 	buttons.add_child(ok)
 	panel.reset_size()
-	panel.position = (host.get_viewport_rect().size - panel.size) * 0.5
+	var screen := host.get_viewport_rect().size
+	panel.position = (screen - panel.size) * 0.5
+	panel.position += _cascade_offset(panel.get_rect(), screen, stack_slot, heading.get_combined_minimum_size().y)
 	panel.set_meta(DRAG.DECLARED, true)
-	_bind_input(panel, panel, heading, ok, settings, settings_requested)
+	_bind_input(panel, panel, heading, ok, settings, settings_requested, detail)
 	return panel
 
 
-static func _bind_lines(runtime: UiRuntime, message: Dictionary, content: Dictionary) -> void:
+static func _bind_lines(runtime: UiRuntime, message: Dictionary, content: Dictionary) -> RichTextLabel:
 	var view := runtime.view
 	var event: Dictionary = message.event
 	var actor: String = content.get("actor_name", message.actor_name)
@@ -188,9 +221,12 @@ static func _bind_lines(runtime: UiRuntime, message: Dictionary, content: Dictio
 		var last := view.get_control("Line6")
 		if body != null and last != null:
 			body.size = Vector2(body.size.x, last.get_end().y - body.position.y)
-			body.scroll_active = true
-			body.mouse_filter = Control.MOUSE_FILTER_PASS
+			var builder := UiBuilder.new()
+			builder.assets = runtime.font_cache
+			builder.enable_stock_text_scroll(body)
 			view.set_text("Line3", content.detail)
+			return body
+	return null
 
 
 static func _format(source: String, arguments: Dictionary) -> String:

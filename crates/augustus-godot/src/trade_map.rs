@@ -49,10 +49,7 @@ fn fields(value: &UiValue) -> Option<&[UiField]> {
 }
 
 fn property<'a>(fields: &'a [UiField], name: &str) -> Option<&'a UiValue> {
-    fields
-        .iter()
-        .find(|field| field.key.eq_ignore_ascii_case(name))
-        .map(|field| &field.value)
+    fields.iter().find(|field| field.key.eq_ignore_ascii_case(name)).map(|field| &field.value)
 }
 
 fn scalar(value: &UiValue) -> Option<&str> {
@@ -79,84 +76,42 @@ fn array(value: &UiValue) -> Option<&[UiValue]> {
 impl TradeSource {
     fn read(content: &ContentStack) -> Self {
         let mut source = Self::default();
-        for path in content
-            .list_files("common/tradenodes", "txt", false)
-            .unwrap_or_default()
-        {
-            let Ok(file) = content.read(path) else {
-                continue;
-            };
-            let Ok(doc) = parse_gui_bytes(&file.path, &file.bytes) else {
-                continue;
-            };
+        for path in content.list_files("common/tradenodes", "txt", false).unwrap_or_default() {
+            let Ok(file) = content.read(path) else { continue };
+            let Ok(doc) = parse_gui_bytes(&file.path, &file.bytes) else { continue };
             for entry in doc.properties {
-                let Some(node) = fields(&entry.value) else {
-                    continue;
-                };
-                let Some(UiValue::Integer(location)) = property(node, "location") else {
-                    continue;
-                };
-                let Ok(location) = u32::try_from(*location) else {
-                    continue;
-                };
+                let Some(node) = fields(&entry.value) else { continue };
+                let Some(UiValue::Integer(location)) = property(node, "location") else { continue };
+                let Ok(location) = u32::try_from(*location) else { continue };
                 let color = property(node, "color").and_then(array).and_then(|values| {
-                    let [
-                        UiValue::Integer(r),
-                        UiValue::Integer(g),
-                        UiValue::Integer(b),
-                    ] = values
-                    else {
+                    let [UiValue::Integer(r), UiValue::Integer(g), UiValue::Integer(b)] = values else {
                         return None;
                     };
-                    Some([
-                        u8::try_from(*r).ok()?,
-                        u8::try_from(*g).ok()?,
-                        u8::try_from(*b).ok()?,
-                    ])
+                    Some([u8::try_from(*r).ok()?, u8::try_from(*g).ok()?, u8::try_from(*b).ok()?])
                 });
                 let mut outgoing = BTreeMap::new();
                 for branch in node.iter().filter(|field| field.key == "outgoing") {
-                    let Some(branch) = fields(&branch.value) else {
-                        continue;
-                    };
-                    let Some(name) = property(branch, "name").and_then(scalar) else {
-                        continue;
-                    };
-                    let positions = property(branch, "control")
-                        .and_then(array)
-                        .unwrap_or_default();
-                    let control = positions
-                        .chunks_exact(2)
-                        .filter_map(|pair| Some(Vector2::new(number(&pair[0])?, number(&pair[1])?)))
-                        .collect();
+                    let Some(branch) = fields(&branch.value) else { continue };
+                    let Some(name) = property(branch, "name").and_then(scalar) else { continue };
+                    let positions = property(branch, "control").and_then(array).unwrap_or_default();
+                    let control = positions.chunks_exact(2).filter_map(|pair| {
+                        Some(Vector2::new(number(&pair[0])?, number(&pair[1])?))
+                    }).collect();
                     outgoing.insert(name.to_owned(), control);
                 }
-                source.nodes.insert(
-                    entry.key,
-                    NodeArt {
-                        location,
-                        color,
-                        outgoing,
-                    },
-                );
+                source.nodes.insert(entry.key, NodeArt { location, color, outgoing });
             }
         }
         for (index, node) in source.nodes.values_mut().enumerate() {
             // Some nodes omit a palette entry; separate them without tinting political ownership.
             node.color.get_or_insert_with(|| {
                 let color = Color::from_hsv((index as f64 * 0.618_033_989).fract(), 0.42, 0.76);
-                [
-                    (color.r * 255.0) as u8,
-                    (color.g * 255.0) as u8,
-                    (color.b * 255.0) as u8,
-                ]
+                [(color.r * 255.0) as u8, (color.g * 255.0) as u8, (color.b * 255.0) as u8]
             });
         }
         if let Ok(file) = content.read("interface/traderoutes.gfx")
             && let Ok(doc) = parse_gui_bytes(&file.path, &file.bytes)
-            && let Some(route) = doc
-                .roots
-                .iter()
+            && let Some(route) = doc.roots.iter()
                 .find(|node| node.type_key.eq_ignore_ascii_case("tradeRouteType"))
         {
             let value = |key| property(&route.properties, key).and_then(scalar);
@@ -176,26 +131,23 @@ impl TradeSource {
         let mut routes = Array::new();
         let map = world.map();
         let height = map.summary().height as f32;
-        let anchor = |id| {
-            map.province_anchor(id)
-                .map(|[x, y]| Vector2::new(x as f32 + 0.5, y as f32 + 0.5))
-        };
+        let width = map.summary().width as f32;
+        let anchor = |id: u32| map.trade_site(id).map(|[x, y]| Vector2::new(x, y));
         for (id, node) in &self.nodes {
-            let Some(from) = anchor(node.location) else {
-                continue;
-            };
+            let Some(from) = anchor(node.location) else { continue };
             for (to_id, control) in &node.outgoing {
-                let Some(to) = self.nodes.get(to_id).and_then(|node| anchor(node.location)) else {
-                    continue;
-                };
-                let points = std::iter::once(from)
-                    .chain(control.iter().map(|p| Vector2::new(p.x, height - p.y)))
+                let Some(to) = self.nodes.get(to_id).and_then(|node| anchor(node.location)) else { continue };
+                let mut points = std::iter::once(from)
+                    .chain(control.iter().filter(|p| p.is_finite()).map(|p| Vector2::new(p.x.rem_euclid(width), height - p.y)))
                     .chain(std::iter::once(to))
                     .collect::<Vec<_>>();
+                points.dedup();
+                if points.len() < 2 { continue; }
                 let mut row = VarDictionary::new();
                 row.set("source", id.as_str());
                 row.set("target", to_id.as_str());
                 row.set("points", &PackedVector2Array::from(points.as_slice()));
+                row.set("path", &PackedVector2Array::from(bake_route(&mut points, width).as_slice()));
                 routes.push(&row);
             }
         }
@@ -203,14 +155,30 @@ impl TradeSource {
     }
 }
 
+/// 按地图宽度展开跨缝控制点，生成贸易线与船车共用的连续中心线；输入至少两个点。
+fn bake_route(points: &mut [Vector2], width: f32) -> Vec<Vector2> {
+    // EU4 1.37.5 的路线网格在 0x13F9F33 每段等分 20 次，与材质宽度无关。
+    const STEPS: usize = 20;
+    for i in 1..points.len() {
+        let dx = points[i - 1].x - points[i].x;
+        points[i].x += (dx / width).round() * width;
+    }
+    let last = points.len() - 1;
+    let mut path = Vec::with_capacity(last * STEPS + 1);
+    for i in 0..last {
+        let before = points[i.saturating_sub(1)];
+        let after = points[(i + 2).min(last)];
+        for step in 0..STEPS {
+            let t = step as f32 / STEPS as f32;
+            path.push(points[i].cubic_interpolate(points[i + 1], before, after, t));
+        }
+    }
+    path.push(points[last]);
+    path
+}
+
 impl TradeMap {
-    pub(super) fn snapshot(
-        &mut self,
-        world: &OpeningWorld,
-        player: &str,
-        content: &ContentStack,
-        refresh: bool,
-    ) -> VarDictionary {
+    pub(super) fn snapshot(&mut self, world: &OpeningWorld, player: &str, content: &ContentStack, refresh: bool) -> VarDictionary {
         let mut result = VarDictionary::new();
         let first = self.source.is_none();
         if first {
@@ -224,22 +192,11 @@ impl TradeMap {
                     source.route_effect.set(key, value);
                 }
             }
-            let light_axis = |name| {
-                world
-                    .defines()
-                    .f64("NGraphics", name)
-                    .ok()
-                    .flatten()
-                    .map(|v| v as f32)
-            };
-            if let (Some(x), Some(y), Some(z)) = (
-                light_axis("LIGHT_DIRECTION_X"),
-                light_axis("LIGHT_DIRECTION_Y"),
-                light_axis("LIGHT_DIRECTION_Z"),
-            ) {
-                source
-                    .route_effect
-                    .set("light_direction", Vector3::new(x, y, z).normalized());
+            let light_axis = |name| world.defines().f64("NGraphics", name).ok().flatten().map(|v| v as f32);
+            if let (Some(x), Some(y), Some(z)) = (light_axis("LIGHT_DIRECTION_X"),
+                light_axis("LIGHT_DIRECTION_Y"), light_axis("LIGHT_DIRECTION_Z"))
+            {
+                source.route_effect.set("light_direction", Vector3::new(x, y, z).normalized());
             }
             self.source = Some(source);
         }
@@ -249,15 +206,7 @@ impl TradeMap {
         result.set("route_normal", source.route_normal.as_str());
         result.set("terrain_route", source.terrain_route.as_str());
         result.set("route_effect", &source.route_effect);
-        result.set(
-            "flags",
-            world
-                .defines()
-                .i64("NGraphics", "MAX_TRADE_NODE_FLAGS_SHOWN")
-                .ok()
-                .flatten()
-                .unwrap_or(-1),
-        );
+        result.set("flags", world.defines().i64("NGraphics", "MAX_TRADE_NODE_FLAGS_SHOWN").ok().flatten().unwrap_or(-1));
         if !refresh {
             return result;
         }
@@ -265,26 +214,14 @@ impl TradeMap {
             let state = world.state();
             let map = world.map();
             let range = state.merchant_range(player) as f32;
-            let cores: Vec<_> = state
-                .province_entries()
-                .filter_map(|(&id, province)| {
-                    (province.owner.as_deref() == Some(player) && province.cores.contains(player))
-                        .then_some(id)
-                })
-                .collect();
-            if self.palette.is_none()
-                || self.player != player
-                || cores != self.cores
-                || range != self.range
-            {
+            let cores: Vec<_> = state.province_entries().filter_map(|(&id, province)| {
+                (province.owner.as_deref() == Some(player) && province.cores.contains(player)).then_some(id)
+            }).collect();
+            if self.palette.is_none() || self.player != player || cores != self.cores || range != self.range {
                 self.player = player.to_owned();
                 self.cores = cores;
                 self.range = range;
-                let anchors: Vec<_> = self
-                    .cores
-                    .iter()
-                    .filter_map(|&id| map.province_anchor(id))
-                    .collect();
+                let anchors: Vec<_> = self.cores.iter().filter_map(|&id| map.province_anchor(id)).collect();
                 let size = (map.defined_province_ids().last().copied().unwrap_or(0) as usize + 1)
                     .next_multiple_of(PALETTE_WIDTH);
                 let mut colors = vec![[0u8; 4]; size];
@@ -300,22 +237,11 @@ impl TradeMap {
                     if province.kind != ProvinceKind::Land {
                         continue;
                     }
-                    let Some(node) = state
-                        .trade_graph()
-                        .province_node(id)
-                        .and_then(|key| source.nodes.get(key))
-                    else {
-                        continue;
-                    };
-                    let Some([r, g, b]) = node.color else {
-                        continue;
-                    };
-                    let out = !player.is_empty()
-                        && map.province_anchor(id).is_some_and(|point| {
-                            !anchors
-                                .iter()
-                                .any(|&anchor| in_range(point, anchor, map.summary().width, range))
-                        });
+                    let Some(node) = state.trade_graph().province_node(id).and_then(|key| source.nodes.get(key)) else { continue };
+                    let Some([r, g, b]) = node.color else { continue };
+                    let out = !player.is_empty() && map.province_anchor(id).is_some_and(|point| {
+                        !anchors.iter().any(|&anchor| in_range(point, anchor, map.summary().width, range))
+                    });
                     colors[id as usize] = [r, g, b, if out { 254 } else { 255 }];
                 }
                 if let Some(image) = Image::create_from_data(
@@ -338,9 +264,7 @@ impl TradeMap {
 
 fn parse_fx_number(code: &str, prefix: &str) -> Option<f32> {
     let code = code.split_once(prefix)?.1.trim_start();
-    let end = code
-        .find(|c: char| !c.is_ascii_digit() && c != '.' && c != '-')
-        .unwrap_or(code.len());
+    let end = code.find(|c: char| !c.is_ascii_digit() && c != '.' && c != '-').unwrap_or(code.len());
     code[..end].parse().ok()
 }
 
@@ -348,10 +272,7 @@ fn parse_fx_number(code: &str, prefix: &str) -> Option<f32> {
 fn route_effect_parameters(source: &FxSource) -> VarDictionary {
     let mut parameters = VarDictionary::new();
     for code in source.shared_code() {
-        for (key, marker) in [
-            ("fade_in", "TRADEROUTE_FADE_START"),
-            ("fade_out", "TRADEROUTE_FADE_END"),
-        ] {
+        for (key, marker) in [("fade_in", "TRADEROUTE_FADE_START"), ("fade_out", "TRADEROUTE_FADE_END")] {
             if let Some((_, tail)) = code.split_once(marker)
                 && let Some(value) = parse_fx_number(tail, "=")
             {
@@ -384,17 +305,13 @@ fn route_strip_parameters(source: &FxSource) -> [(&'static str, Option<f32>); 4]
     });
     let pixel = arrows.and_then(|effect| effect.pixel).map(compact);
     let scroll = pixel.as_deref().and_then(|code| {
-        code.split_once("v.vTexCoord.x-vFoWOpacity_Time.y*")
-            .map(|(_, tail)| tail)
+        code.split_once("v.vTexCoord.x-vFoWOpacity_Time.y*").map(|(_, tail)| tail)
     });
     [
         ("half_width", half_width),
         ("terrain_repeat", terrain_repeat),
         ("speed", scroll.and_then(|code| parse_fx_number(code, ""))),
-        (
-            "arrow_repeat",
-            scroll.and_then(|code| parse_fx_number(code, ")*(")),
-        ),
+        ("arrow_repeat", scroll.and_then(|code| parse_fx_number(code, ")*("))),
     ]
 }
 
@@ -406,47 +323,5 @@ fn in_range(point: [u32; 2], core: [u32; 2], width: u32, range: f32) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{FxSource, in_range, route_strip_parameters};
-    use augustus_eu4::interface::fx::FxUnit;
-
-    #[test]
-    fn closest_core_range_wraps_across_the_map_seam() {
-        assert!(in_range([1, 20], [98, 24], 100, 5.0));
-        assert!(!in_range([1, 20], [98, 25], 100, 5.0));
-    }
-
-    #[test]
-    fn route_effect_scalars_follow_the_source() {
-        let source = FxSource {
-            path: "route.shader".into(),
-            units: vec![FxUnit {
-                path: "route.shader".into(),
-                text: r#"
-                    VertexShader = {
-                        MainCode Ribbon [[ Out.vScale = vInfo.y * 3.0f; ]]
-                    }
-                    PixelShader = {
-                        MainCode Terrain [[ (v.vTexCoord.x) * (0.75f / vInfo.y) ]]
-                        MainCode Arrows [[
-                            (1.0f) * (0.95f);
-                            (v.vTexCoord.x - vFoWOpacity_Time.y * 7.0f) * (0.25f / v.vScale)
-                        ]]
-                    }
-                    Effect TradeRoute { VertexShader = "Ribbon" PixelShader = "Terrain" }
-                    Effect TradeRouteTrade { VertexShader = "Ribbon" PixelShader = "Arrows" }
-                "#
-                .into(),
-            }],
-        };
-        assert_eq!(
-            route_strip_parameters(&source),
-            [
-                ("half_width", Some(4.5)),
-                ("terrain_repeat", Some(0.5)),
-                ("speed", Some(7.0)),
-                ("arrow_repeat", Some(0.25)),
-            ]
-        );
-    }
-}
+#[path = "../tests/unit/trade_map.rs"]
+mod tests;

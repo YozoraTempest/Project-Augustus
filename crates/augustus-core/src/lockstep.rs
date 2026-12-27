@@ -15,8 +15,8 @@ use crate::{
 pub(crate) mod fingerprint;
 pub use fingerprint::{StateFingerprint, content_fingerprint};
 
-pub const PROTOCOL_VERSION: u32 = 21;
-pub const RULES_VERSION: u32 = 20;
+pub const PROTOCOL_VERSION: u32 = 22;
+pub const RULES_VERSION: u32 = 21;
 pub const RANDOM_VERSION: u32 = 1;
 pub type SeatId = u32;
 pub type PeerId = u32;
@@ -270,11 +270,14 @@ impl FrameState {
             }
             let before = moving.and_then(|id| movement(world, id)).cloned();
             let result = world
-                .execute_with_seats(
+                .execute_order(
                     input.command.clone(),
                     date,
                     sink.as_deref_mut(),
                     self.ai_enabled.then_some(&command_humans),
+                    None,
+                    // 禁用 AI 只改变脚本判定，和约仍由实际在席的对手确认。
+                    &command_humans,
                 )
                 .map(|outcome| {
                     let moved = moving.is_some_and(|id| before.as_ref() != movement(world, id));
@@ -420,6 +423,13 @@ impl Host {
 
     /// 验证独立认证的 `peer` 和连续输入号，返回该提案将进入的帧号。
     pub fn submit(&mut self, peer: PeerId, proposal: Proposal) -> Result<u64, FrameError> {
+        let number = self.check_submission(peer, &proposal)?;
+        self.pending.push(proposal);
+        Ok(number)
+    }
+
+    /// 用已认证的 `PeerId` 核对 `Proposal` 的席位、世代与连续序号，返回候选帧号，不入队。
+    pub fn check_submission(&self, peer: PeerId, proposal: &Proposal) -> Result<u64, FrameError> {
         self.state.generation_is(proposal.generation)?;
         let seat = self
             .state
@@ -435,10 +445,8 @@ impl Host {
             .rev()
             .find(|input| input.seat == proposal.seat)
             .map_or(self.state.water[&proposal.seat], |input| input.sequence);
-        self.state.check_input(&proposal, seen)?;
-        let number = next_number(self.state.last_frame)?;
-        self.pending.push(proposal);
-        Ok(number)
+        self.state.check_input(proposal, seen)?;
+        next_number(self.state.last_frame)
     }
 
     /// 封好并执行一帧；规则失败写入回执，整帧结构错误时保留待封提案。

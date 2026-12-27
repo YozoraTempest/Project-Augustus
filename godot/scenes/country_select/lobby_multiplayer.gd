@@ -4,7 +4,7 @@ extends Node
 
 signal launch_requested
 signal started
-signal aborted
+signal aborted(return_to_lobby: bool)
 
 const StockDialog := preload("res://scenes/save/stock_dialog.gd")
 
@@ -23,6 +23,7 @@ var _progress := ""
 var _room: Dictionary
 var _me: Dictionary
 var _fallback: VBoxContainer
+var _fallback_bookmarks: OptionButton
 var _summary: Label
 var _feed: Label
 var _play: Button
@@ -257,6 +258,13 @@ func _updated(batch: Dictionary) -> void:
 		_room = batch.room
 		_me = _room.members[str(_room.peer)]
 		var operator: bool = _room.operator == _room.peer
+		if batch.get("bookmarks_changed", false):
+			if _fallback == null:
+				_screen._fill_bookmarks()
+				if not operator:
+					_disable_inputs(_left.get_control("bookmarks"))
+			elif _fallback_bookmarks != null:
+				_refresh_bookmarks()
 		if operator != _host:
 			_host = operator
 			if _fallback == null:
@@ -290,21 +298,24 @@ func _updated(batch: Dictionary) -> void:
 	if _fallback != null:
 		_refresh_fallback()
 	elif batch.has("chat"):
-		_bottom.bind_keyed_list("chatlog", _prefix + "lobby_chat_text", _chat_lines(), "chat_id", _chat_row)
 		var log_box := _bottom.get_control("chatlog") as ScrollContainer
-		log_box.set_deferred("scroll_vertical", int(log_box.get_v_scroll_bar().max_value))
+		var follow := func() -> void:
+			log_box.scroll_vertical = int(log_box.get_v_scroll_bar().max_value)
+		var after_bind := func() -> void: follow.call_deferred()
+		_bottom.bind_keyed_list("chatlog", _prefix + "lobby_chat_text", _chat_lines(),
+			"chat_id", _chat_row, null, after_bind)
 	for event: Dictionary in batch.get("network_events", []):
+		if event.get("terminal", false):
+			aborted.emit(false)
+			_screen._return_to_menu.call_deferred()
+			return
 		match event.get("phase"):
 			"Playing":
 				started.emit()
 			"Lobby":
-				aborted.emit()
+				aborted.emit(true)
 		if event.has("message"):
-			if event.get("terminal", false):
-				aborted.emit()
-				_screen._return_to_menu.call_deferred()
-			else:
-				StockDialog.open_notice(_screen, _text("AUG_MP_SESSION"), event.message)
+			StockDialog.open_notice(_screen, _text("AUG_MP_SESSION"), event.message)
 
 
 func _rows() -> void:
@@ -398,13 +409,12 @@ func _build_fallback() -> void:
 	_limited.toggled.connect(func(on: bool): _request("limited_ledger", str(on)))
 	_fallback_button("CHECKSUM", action.bind("checksum_click_button"))
 	if _host:
-		var bookmarks := OptionButton.new()
-		for item: Dictionary in GameSession.bookmarks:
-			bookmarks.add_item(item.date)
-		bookmarks.item_selected.connect(func(idx: int) -> void:
+		_fallback_bookmarks = OptionButton.new()
+		_refresh_bookmarks()
+		_fallback_bookmarks.item_selected.connect(func(idx: int) -> void:
 			var bookmark: Dictionary = GameSession.bookmarks[idx]
 			GameSession.session.lobby_action("history", bookmark.date, bookmark.name))
-		_fallback.add_child(bookmarks)
+		_fallback.add_child(_fallback_bookmarks)
 		var picker := FileDialog.new()
 		picker.access = FileDialog.ACCESS_USERDATA
 		picker.file_mode = FileDialog.FILE_MODE_OPEN_FILE
@@ -421,6 +431,12 @@ func _build_fallback() -> void:
 	_fallback_button("SEND", action.bind("lobby_chat_button"))
 	_play = _fallback_button("PLAY", action.bind("play_button"))
 	_fallback_button("FE_BACK", _screen._return_to_menu)
+
+
+func _refresh_bookmarks() -> void:
+	_fallback_bookmarks.clear()
+	for item: Dictionary in GameSession.bookmarks:
+		_fallback_bookmarks.add_item(item.date)
 
 
 func _refresh_fallback() -> void:
@@ -466,9 +482,8 @@ func _open_rules() -> void:
 	_screen.add_child(dialog)
 	var panel := VBoxContainer.new()
 	dialog.add_child(panel)
-	var scroll := ScrollContainer.new()
+	var scroll := UiBuilder.stock_scroll(GameSession.ui_font_cache, false)
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	panel.add_child(scroll)
 	var list := VBoxContainer.new()
 	list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -539,8 +554,7 @@ func _preview_rules(parent: ConfirmationDialog, draft: Dictionary, checks: Dicti
 	preview.canceled.connect(preview.queue_free)
 	preview.confirmed.connect(preview.queue_free)
 	parent.add_child(preview)
-	var scroll := ScrollContainer.new()
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	var scroll := UiBuilder.stock_scroll(GameSession.ui_font_cache, false)
 	preview.add_child(scroll)
 	var box := VBoxContainer.new()
 	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL

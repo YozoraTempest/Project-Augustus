@@ -120,6 +120,28 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
             country,
             expected: args.quoted_expected(&["expected"])?,
         },
+        "piety_action" => Command::PietyAction {
+            country,
+            legalism: args.boolean("legalism")?,
+            revision: args.required("revision")?,
+            expected: args.quoted_expected(&["expected", "legalism", "revision"])?,
+        },
+        "hire_advisor" => Command::HireAdvisor {
+            country,
+            expected: args.quoted_expected(&["expected"])?,
+        },
+        "dismiss_advisor" => Command::DismissAdvisor {
+            country,
+            expected: args.quoted_expected(&["expected"])?,
+        },
+        "promote_advisor" => Command::PromoteAdvisor {
+            country,
+            expected: args.quoted_expected(&["expected"])?,
+        },
+        "remove_advisor_candidate" => Command::RemoveAdvisorCandidate {
+            country,
+            expected: args.quoted_expected(&["expected"])?,
+        },
         "start_spy_network" => Command::StartSpyNetwork {
             country,
             expected: args.quoted_expected(&["expected"])?,
@@ -323,6 +345,16 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
             loan_id: id("loan_id")?,
         },
         "declare_bankruptcy" => Command::DeclareBankruptcy { country },
+        "change_trade_center" => Command::ChangeTradeCenter {
+            country,
+            province: province()?,
+            upgrade: args.boolean("upgrade")?,
+        },
+        "upgrade_great_project" => Command::UpgradeGreatProject {
+            country,
+            province: province()?,
+            project: text("project")?,
+        },
         "start_construction" => Command::StartConstruction {
             country,
             province: province()?,
@@ -347,6 +379,15 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
             country,
             fleet: id("fleet_id")?,
             destination: id("destination")?,
+        },
+        "cancel_fleet_movement" => Command::CancelFleetMovement {
+            country,
+            fleet: id("fleet_id")?,
+            origin: id("origin")?,
+        },
+        "recruit_fleet_explorer" => Command::RecruitFleetExplorer {
+            country,
+            fleet: id("fleet_id")?,
         },
         "embark_army" => Command::EmbarkArmy {
             country,
@@ -427,6 +468,23 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
             destination: id("destination")?,
         },
         "recruit_general" => Command::RecruitGeneral { country },
+        "recruit_officer" => Command::RecruitOfficer {
+            country,
+            kind: args.required("leader_kind")?,
+        },
+        "appoint_court_general" => Command::AppointCourtGeneral {
+            country,
+            heir: args.boolean("heir")?,
+        },
+        "dismiss_officer" => Command::DismissOfficer {
+            country,
+            id: id("leader_id")?,
+        },
+        "assign_admiral" => Command::AssignAdmiral {
+            country,
+            fleet: id("fleet_id")?,
+            admiral: args.has("admiral_id").then(|| id("admiral_id")).transpose()?,
+        },
         "assign_general" => Command::AssignGeneral {
             country,
             army_id: army()?,
@@ -588,6 +646,16 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
                     provinces,
                 },
             }
+        }
+        "upgrade_government_rank" => {
+            let expected: crate::GovernmentRankQuote = args.quoted_expected(&["expected"])?;
+            if expected.country != country {
+                return Err(Failure::new(
+                    crate::GovernmentReformBlock::NoPermission.error_code(),
+                    "Only the active player country can upgrade its own government rank",
+                ));
+            }
+            Command::UpgradeGovernmentRank { country, expected }
         }
         "enact_government_reform" => {
             if let Some(explicit) = args.optional::<String>("country")?

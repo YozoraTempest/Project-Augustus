@@ -7,14 +7,19 @@
 
 pub mod ast;
 mod cache;
+pub(crate) use cache::IndexedMissions;
 mod diplomatic_actions;
 pub use diplomatic_actions::{
-    DiplomaticActionScript, DiplomaticCondition, DiplomaticConditionFailure,
+    DiplomaticActionAlert, DiplomaticActionScript, DiplomaticAiEntry, DiplomaticCondition,
+    DiplomaticConditionFailure, DiplomaticScore, DiplomaticScoreArithmetic, DiplomaticScoreOp,
+    DiplomaticScoreValue, ScriptedDiplomaticAction,
 };
 pub mod eval;
 pub mod exec;
 mod index;
 pub(crate) use index::ScriptIndex;
+mod peace_treaties;
+pub use peace_treaties::{ScriptedPeaceTreaty, ScriptedWarscoreCost};
 pub mod state;
 pub use ast::*;
 pub use eval::*;

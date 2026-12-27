@@ -20,6 +20,7 @@ uniform sampler2D banner : hint_default_white, filter_linear, repeat_disable;
 uniform sampler2D banner : source_color, hint_default_white, filter_linear, repeat_disable;
 #endif
 uniform bool national_flag = false;
+uniform vec2 trade_banner_grid = vec2(0.0);
 uniform sampler2D cloth_frames : filter_nearest, repeat_disable;
 uniform float clip_fps = 0.;
 uniform bool use_exploration = false;
@@ -31,6 +32,7 @@ uniform sampler2D light_field : filter_linear_mipmap, repeat_disable;
 uniform sampler2D footing_field : filter_nearest, repeat_disable;
 uniform vec2 dimensions;
 varying flat float ground_snow;
+varying flat float trade_banner_slot;
 #ifdef PDX_ALPHA_SHADOW
 varying flat float pdx_shadow_pass;
 #endif
@@ -57,6 +59,7 @@ vec3 footing_rotate(vec3 value, vec3 up) {
 }
 
 void vertex() {
+	trade_banner_slot = INSTANCE_CUSTOM.z;
 #ifdef PDX_ALPHA_SHADOW
 	pdx_shadow_pass = IN_SHADOW_PASS ? 1.0 : 0.0;
 #endif
@@ -143,6 +146,19 @@ vec3 grade_rim(vec3 lit) {
 #endif
 
 void fragment() {
+#ifndef PDX_ALPHA_BLEND
+	// 地图投影相机只复制深度；不透明模型无需再次计算颜色和战争迷雾。
+	if (CAMERA_VISIBLE_LAYERS == (1u << 17u)) {
+		ALBEDO = vec3(0.);
+	} else
+#endif
+	{
+	vec2 flag_uv = UV2;
+	if (trade_banner_grid.x > 0.0) {
+		vec2 tile = vec2(mod(trade_banner_slot, trade_banner_grid.x), floor(trade_banner_slot / trade_banner_grid.x));
+		vec2 inset = 0.5 * trade_banner_grid / vec2(textureSize(banner, 0));
+		flag_uv = (tile + clamp(UV2, inset, 1.0 - inset)) / trade_banner_grid;
+	}
 #ifdef SOURCE_PDX_MESH
 	vec4 paint = texture(building_diffuse_map, UV);
 	vec4 spec = has_spec ? texture(surface_spec, UV) : vec4(0.0);
@@ -169,7 +185,7 @@ void fragment() {
 		fog_position,
 #endif
 		vec4(0.0, ground_snow, ground_snow, 1.0), transmission, fog_weight, pdx_light_direction,
-		vec4(1.0), vec4(1.0), vec4(1.0), banner, UV2);
+		vec4(1.0), vec4(1.0), vec4(1.0), banner, flag_uv);
 #ifdef PDX_ALPHA_BLEND
 	ALPHA = pixel.a;
 #ifdef PDX_ALPHA_SHADOW
@@ -215,7 +231,7 @@ void fragment() {
 		vec4 texel = texture(diffuse_map, UV);
 		vec3 color = texel.rgb;
 		if (national_flag) {
-			color *= mix(vec3(1.), texture(banner, UV2).rgb, texel.a);
+			color *= mix(vec3(1.), texture(banner, flag_uv).rgb, texel.a);
 		}
 		facing = clamp(dot(n,key)*.5+.5,0.,1.);
 		float nh = max(dot(n,normalize(VIEW+key)),0.);
@@ -250,4 +266,5 @@ void fragment() {
 #endif
 	ALBEDO = lit;
 #endif
+	}
 }

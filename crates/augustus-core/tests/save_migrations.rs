@@ -670,6 +670,8 @@ fn imperial_content() -> World {
         dynasty: None,
         birth_date: GameDate::new(1420, 1, 1),
         female: false,
+        culture: None,
+        religion: None,
     });
     let mut province = template().province(1).unwrap().clone();
     province.hre = true;

@@ -86,6 +86,16 @@ static func _decode_model(bytes: PackedByteArray, output: Array) -> void:
 				else:
 					current.merge(f)
 	var bones: Dictionary = result.bones
+	var ids := bones.keys()
+	ids.sort()
+	result.bone_ids = ids
+	result.bone_names = ids.map(func(id): return bones[id].name)
+	result.bone_bindings = _bone_bindings(result.bone_names)
+	for id: int in ids:
+		var bone: Dictionary = bones[id]
+		var inverse: Transform3D = bone.inverse
+		var rest := inverse.affine_inverse()
+		bone.rest = bones[bone.parent].inverse * rest if bone.parent >= 0 else rest
 	var geometry := []
 	# 材质索引对应原版网格表面，空表面不进入 Godot 网格。
 	result.surfaces = result.surfaces.filter(func(s): return s.has("p") and s.has("n") and s.has("u0") and s.has("tri"))
@@ -133,13 +143,10 @@ func _store_model(path: String, decoded: Array) -> void:
 		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,arrays)
 	var skin := Skin.new()
 	var bones: Dictionary = result.bones
-	var ids := bones.keys()
-	ids.sort()
-	for id: int in ids:
+	for id: int in result.bone_ids:
 		skin.add_bind(id,bones[id].inverse)
 	result.mesh = mesh
 	result.skin = skin
-	result.bone_names = ids.map(func(id): return bones[id].name)
 	_models[path] = result
 
 
@@ -235,9 +242,16 @@ func prepare(spec: Dictionary, flag: String, deadline: int, state := "") -> bool
 	if not _prepare_model(path,deadline): return false
 	var data: Dictionary = _models[path]
 	if data.surfaces.is_empty(): return true
+	var ready := true
+	if not state.is_empty() and not data.bone_names.is_empty():
+		var animations: Dictionary = spec.get("animations", {})
+		var clip: String = animations.get(_state_name(animations, state), "")
+		if not clip.is_empty() and not _prepare_clip(clip, data.bone_names, data.bone_bindings, deadline):
+			ready = false
+	for child: Dictionary in spec.get("attachments",[]):
+		if not prepare(child,flag,deadline,state): ready = false
 	var folder := path.get_base_dir()
 	var overrides := _surface_overrides(spec)
-	var ready := true
 	for i in data.surfaces.size():
 		var record: Dictionary = data.surfaces[i]
 		var names := _surface_names(record,overrides.get(i,{}))
@@ -250,13 +264,6 @@ func prepare(spec: Dictionary, flag: String, deadline: int, state := "") -> bool
 				if _textures[texture] != null: break
 		if "TextureAtlas" in record.get("shader","") and not flag.is_empty() and record.has("u1"):
 			if not _prepare_texture(flag,deadline): ready = false
-	if not state.is_empty() and not data.bone_names.is_empty():
-		var animations: Dictionary = spec.get("animations", {})
-		var clip: String = animations.get(_state_name(animations, state), "")
-		if not clip.is_empty() and not _prepare_clip(clip, data.bone_names, deadline):
-			ready = false
-	for child: Dictionary in spec.get("attachments",[]):
-		if not prepare(child,flag,deadline,state): ready = false
 	return ready
 
 
@@ -302,20 +309,41 @@ static func _bone_name(source: String) -> String:
 	return source.replace(":", "_").replace("/", "_")
 
 
+static func _local_bone_name(source: String) -> String:
+	return source.get_slice(":", source.get_slice_count(":") - 1)
+
+
+## 动作、模型与挂点可以来自不同的 Maya 场景；完整名称优先，同名短骨骼不猜。
+static func _bone_bindings(names: Array) -> Dictionary:
+	var bindings := {}
+	for name: String in names:
+		var local := _local_bone_name(name)
+		bindings[local] = "" if bindings.has(local) else name
+	for name: String in names:
+		bindings[name] = name
+	return bindings
+
+
+static func _resolve_bone(source: String, bindings: Dictionary) -> String:
+	if bindings.has(source): return bindings[source]
+	var local := _local_bone_name(source)
+	return bindings.get(local, bindings.get(HAND_NAMES.get(local, ""), ""))
+
+
 static func _track(clip: Animation, bone: String, kind: Animation.TrackType) -> int:
 	var index := clip.add_track(kind)
 	clip.track_set_path(index,NodePath("Rig:"+_bone_name(bone)))
 	return index
 
 
-func _prepare_clip(path: String, names: Array, deadline: int) -> bool:
+func _prepare_clip(path: String, names: Array, bindings: Dictionary, deadline: int) -> bool:
 	var key := [path, names]
 	if _clips.has(key): return true
 	if Time.get_ticks_usec() >= deadline: return false
 	if not _clip_jobs.has(key):
 		var output := []
 		var bytes: PackedByteArray = _read.call(path)
-		var task := WorkerThreadPool.add_task(func(): output.append(_decode_clip(bytes, names)), false, "Unit animation")
+		var task := WorkerThreadPool.add_task(func(): output.append(_decode_clip(bytes, bindings)), false, "Unit animation")
 		_clip_jobs[key] = [task, output]
 		return false
 	var job: Array = _clip_jobs[key]
@@ -326,15 +354,15 @@ func _prepare_clip(path: String, names: Array, deadline: int) -> bool:
 	return true
 
 
-func _clip(path: String, names: Array) -> Animation:
+func _clip(path: String, names: Array, bindings: Dictionary) -> Animation:
 	var key := [path,names]
 	if not _clips.has(key):
-		_clips[key] = _decode_clip(_read.call(path), names)
+		_clips[key] = _decode_clip(_read.call(path), bindings)
 	return _clips[key]
 
 
 ## 将原版逐帧位置、旋转、缩放转为 Godot 骨骼轨道。等长旋转插值交给 AnimationPlayer。
-static func _decode_clip(bytes: PackedByteArray, names: Array) -> Animation:
+static func _decode_clip(bytes: PackedByteArray, bindings: Dictionary) -> Animation:
 	var frames := 0
 	var fps := 0.
 	var channels := []
@@ -347,9 +375,7 @@ static func _decode_clip(bytes: PackedByteArray, names: Array) -> Animation:
 		elif row.name == "samples":
 			for field in f: samples[field] = f[field].to_float32_array()
 		elif row.level == 2:
-			var bone: String = row.name
-			if bone not in names: bone = HAND_NAMES.get(bone,bone)
-			channels.append([bone, f])
+			channels.append([_resolve_bone(row.name, bindings), f])
 	if frames <= 0 or fps <= 0.:
 		return null
 	var clip := Animation.new()
@@ -365,7 +391,7 @@ static func _decode_clip(bytes: PackedByteArray, names: Array) -> Animation:
 			var animated := field in channel
 			var offset: int = offsets[field]
 			if animated: offsets[field] += stride
-			if bone not in names or not f.has(field): continue
+			if bone.is_empty() or not f.has(field): continue
 			var kind := Animation.TYPE_POSITION_3D if field=="t" else (Animation.TYPE_ROTATION_3D if field=="q" else Animation.TYPE_SCALE_3D)
 			var index := _track(clip,bone,kind)
 			var data: PackedFloat32Array = samples.get(field,PackedFloat32Array()) if animated else f[field].to_float32_array()
@@ -378,7 +404,7 @@ static func _decode_clip(bytes: PackedByteArray, names: Array) -> Animation:
 				if field=="t": clip.position_track_insert_key(index,frame/fps,MIRROR*_vec(data,i))
 				elif field=="q": clip.rotation_track_insert_key(index,frame/fps,_rotation(data,i))
 				else: clip.scale_track_insert_key(index,frame/fps,Vector3.ONE*data[i])
-	return clip
+	return clip if clip.get_track_count() > 0 else null
 
 
 func create(spec: Dictionary, selection_surfaces: Array[ShaderMaterial] = []) -> Node3D:
@@ -417,20 +443,17 @@ func _piece(parent: Node3D, spec: Dictionary, parent_scale: float, colors: Array
 	var rig := Skeleton3D.new()
 	rig.name = "Rig"
 	root.add_child(rig)
-	var bone_ids: Array = data.bones.keys()
-	bone_ids.sort()
+	var bone_ids: Array = data.bone_ids
 	var names: Array = data.bone_names
+	var bindings: Dictionary = data.bone_bindings
 	for id: int in bone_ids:
 		var bone: Dictionary = data.bones[id]
 		rig.add_bone(_bone_name(bone.name))
 	for id: int in bone_ids:
 		var bone: Dictionary = data.bones[id]
-		var inverse: Transform3D = bone.inverse
-		var rest := inverse.affine_inverse()
 		if bone.parent>=0:
 			rig.set_bone_parent(id,bone.parent)
-			rest = data.bones[bone.parent].inverse*rest
-		rig.set_bone_rest(id,rest)
+		rig.set_bone_rest(id,bone.rest)
 	rig.reset_bone_poses()
 	hit_pieces.append([mesh,rig,data.hit_boxes,data.skin])
 	if not bone_ids.is_empty():
@@ -441,14 +464,15 @@ func _piece(parent: Node3D, spec: Dictionary, parent_scale: float, colors: Array
 		var player := AnimationPlayer.new()
 		root.add_child(player)
 		player.add_animation_library("",AnimationLibrary.new())
-		pieces.append({"player":player,"animations":animations,"bones":names})
+		pieces.append({"player":player,"animations":animations,"bones":names,"bindings":bindings})
 	for child: Dictionary in spec.get("attachments",[]):
 		var node: String = child.get("node","")
 		var socket: Array = data.sockets.get(node,[node,Transform3D.IDENTITY])
+		var bone := _resolve_bone(socket[0], bindings)
 		var mount: Node3D
-		if rig.find_bone(_bone_name(socket[0]))>=0:
+		if not bone.is_empty():
 			var joint := BoneAttachment3D.new()
-			joint.bone_name = _bone_name(socket[0])
+			joint.bone_name = _bone_name(bone)
 			rig.add_child(joint)
 			mount = Node3D.new()
 			joint.add_child(mount)
@@ -483,7 +507,7 @@ func create_selection(model: Dictionary, material_for: Callable) -> Node3D:
 	var ring := create({"mesh":path,"scale":model.scale,"animations":{"idle":idle}},materials)
 	var pieces: Array[Dictionary] = ring.get_meta("pieces")
 	var piece: Dictionary = pieces[0]
-	if _clip(idle,piece.bones) == null:
+	if _clip(idle,piece.bones,piece.bindings) == null:
 		ring.free()
 		return null
 	var mesh: MeshInstance3D = ring.get_meta("hit_pieces")[0][0]
@@ -507,7 +531,7 @@ func play(model_root: Node3D, state: String) -> void:
 		var name := _state_name(animations, state)
 		if player.current_animation == name or not animations.has(name): continue
 		if not player.has_animation(name):
-			var clip := _clip(animations[name],piece.bones)
+			var clip := _clip(animations[name],piece.bones,piece.bindings)
 			if clip == null: continue
 			player.get_animation_library("").add_animation(name,clip)
 		var blend := .08 if player.is_playing() else 0.

@@ -130,11 +130,11 @@ impl World {
         // Subject links and diplomat owners have already been checked against the restored world.
         for (subject, progress) in &diplomacy.annexations {
             if diplomacy.subject(subject).is_none_or(|tie| {
-                tie.kind != crate::SubjectKind::Vassal
-                    || tie.overlord != progress.overlord
+                let Some(years) = self.annexation_subject_years(tie) else { return true };
+                tie.overlord != progress.overlord
                     || tie.established_on.is_some_and(|since| {
                         since
-                            .checked_add_months(u32::from(rules.min_subject_years) * 12)
+                            .checked_add_months(u32::from(years) * 12)
                             .is_none_or(|ready| progress.started_on < ready)
                     })
             }) || assignments.get(subject.as_str()).copied() != Some(progress.overlord.as_str())
@@ -154,7 +154,22 @@ impl World {
         date: GameDate,
     ) -> Result<(), SaveError> {
         let countries = |tag: &str| self.country(tag).is_some();
-        for (left, right) in &diplomacy.alliances {
+        for (&id, offer) in &diplomacy.diplomatic_offers {
+            if id > diplomacy.last_diplomatic_offer
+                || !offer.valid_at(id, date)
+                || !countries(&offer.actor)
+                || !countries(&offer.target)
+                || !self.accepts_diplomatic_offer_kind(&offer.kind)
+            {
+                return Err(SaveError::InvalidWar);
+            }
+        }
+        for (member, leader) in &diplomacy.trade_league_leaders {
+            if !countries(member) || !countries(leader) || diplomacy.trade_league_leaders.contains_key(leader) {
+                return Err(SaveError::InvalidWar);
+            }
+        }
+        for (left, right) in diplomacy.alliances.iter().chain(&diplomacy.royal_marriages) {
             if left >= right || !countries(left) || !countries(right) {
                 return Err(SaveError::InvalidWar);
             }
@@ -169,6 +184,9 @@ impl World {
             .insult_cbs
             .keys()
             .chain(diplomacy.insult_opinion_expirations.keys())
+            .chain(diplomacy.rivals.keys())
+            .chain(diplomacy.rival_bans.keys())
+            .chain(&diplomacy.guarantees)
         {
             if left == right || !countries(left) || !countries(right) {
                 return Err(SaveError::InvalidWar);
@@ -180,7 +198,16 @@ impl World {
             }
         }
         for (subject, relation) in &diplomacy.subjects {
+            if let Some(takes_slot) = relation.takes_diplo_slot {
+                let rule = self.diplomacy_rules.subject_types.get(relation.script_type_id())
+                    .ok_or(SaveError::InvalidWar)?;
+                if rule.kind != relation.kind || rule.takes_diplo_slot != takes_slot {
+                    return Err(SaveError::InvalidWar);
+                }
+            }
             if relation.liberty_delta.unsigned_abs() > 100
+                || relation.upgrades.iter().any(|id| !self.diplomacy_rules.subject_upgrades.contains_key(id))
+                || relation.established_on.is_some_and(|start| start > date)
                 || !(0..=1000).contains(
                     &(i64::from(self.diplomacy_rules.colony_base_tariff_permille.min(1000))
                         + i64::from(relation.tariff_delta_permille)),
@@ -230,9 +257,7 @@ impl World {
         for offer in diplomacy.tributary_offers() {
             let (a, b) = (&offer.actor, &offer.target);
             if !offer.action.script_id().is_some_and(|id| {
-                self.script_catalog
-                    .diplomatic_action_scripts
-                    .contains_key(id)
+                self.script_catalog.diplomatic_action_scripts.contains_key(id)
             }) {
                 return Err(SaveError::InvalidWar);
             }
@@ -275,11 +300,34 @@ impl World {
                 return Err(SaveError::InvalidWar);
             }
         }
+        let active_pair = |left: &str, right: &str| {
+            left != right
+                && countries(left)
+                && countries(right)
+                && self.is_playable_country(left)
+                && self.is_playable_country(right)
+        };
+        for ((debtor, creditor), amount) in &diplomacy.favors_milli {
+            if !active_pair(debtor, creditor) || !(1..=100_000).contains(amount) {
+                return Err(SaveError::InvalidWar);
+            }
+        }
+        for ((observer, target), delta) in &diplomacy.scripted_trust_milli {
+            if !active_pair(observer, target) || !(1..=100_000).contains(&delta.unsigned_abs()) {
+                return Err(SaveError::InvalidWar);
+            }
+        }
         for ((observer, target), modifiers) in &diplomacy.opinions {
             if observer == target || !countries(observer) || !countries(target) {
                 return Err(SaveError::InvalidWar);
             }
             for modifier in modifiers {
+                if let OpinionModifierKind::Named { id, expires_on } = &modifier.kind
+                    && (self.diplomacy_rules.opinions.get(id).is_none()
+                        || expires_on.is_some_and(|until| until <= date))
+                {
+                    return Err(SaveError::InvalidWar);
+                }
                 if modifier.value_milli.unsigned_abs() > modifier.max_abs_milli
                     || modifier.yearly_decay_milli > modifier.max_abs_milli
                     || (modifier.kind == OpinionModifierKind::AggressiveExpansion
@@ -357,6 +405,8 @@ impl World {
             }
         }
         self.diplomacy = diplomacy.into();
+        self.reindex_subject_upgrade_ties();
+        self.reindex_opinion_expiry();
         Ok(())
     }
 
@@ -775,17 +825,7 @@ impl World {
             {
                 return Err(WorldError::InvalidFinances(country.tag().into()).into());
             }
-            if country.merchants.iter().any(|(id, order)| {
-                self.trade_graph
-                    .nodes()
-                    .get(id)
-                    .is_none_or(|node| match order {
-                        crate::MerchantAssignment::Collect => false,
-                        crate::MerchantAssignment::Steer { target } => {
-                            !node.outgoing.contains(target)
-                        }
-                    })
-            }) {
+            if !self.valid_merchant_orders(&country.merchants, &country.merchant_journeys, date) {
                 return Err(WorldError::InvalidMerchant(country.tag().into()).into());
             }
             let slots = country
@@ -820,6 +860,42 @@ impl World {
             }
         }
         for (id, province) in &mut provinces {
+            if let Some(definitions) = self.buildings.rules.great_projects.get(id) {
+                if province.great_projects.is_empty() {
+                    province.great_projects = definitions.iter().map(|(key, def)| {
+                        (
+                            key.clone(),
+                            crate::building::GreatProjectState {
+                                tier: def.built_at_opening.then_some(def.starting_tier),
+                                task: None,
+                            },
+                        )
+                    }).collect();
+                }
+                if !province.great_projects.keys().eq(definitions.keys())
+                    || province.great_projects.iter().any(|(key, state)| {
+                        let def = &definitions[key];
+                        state.tier.is_some_and(|tier| {
+                            tier < def.starting_tier || !def.tiers.contains_key(&tier)
+                        }) || (state.tier.is_none() && def.built_at_opening)
+                            || state.task.is_some_and(|task| {
+                                !self.is_active_land(*id)
+                                    || task.started_on > date
+                                    || task.completes_on <= date
+                                    || match state.tier {
+                                        Some(tier) => tier.checked_add(1)
+                                            .and_then(|t| def.tiers.get(&t))
+                                            .and_then(|tier| tier.upgrade.as_ref()).is_none(),
+                                        None => def.build.is_none(),
+                                    }
+                            })
+                    })
+                {
+                    return Err(SaveError::InvalidConstruction(*id));
+                }
+            } else if !province.great_projects.is_empty() {
+                return Err(SaveError::InvalidConstruction(*id));
+            }
             if province.local_autonomy_milli > MAX_AUTONOMY_MILLI
                 || (province.autonomy_action.is_some() != province.autonomy_changed_until.is_some())
                 || (province.local_autonomy_milli > 0
@@ -841,7 +917,6 @@ impl World {
             }
             if let Some(project) = &province.conversion
                 && (!self.is_active_land(*id)
-                    || province.owner.as_deref() != Some(&project.country)
                     || !pools.contains_key(project.country.as_str())
                     || !self.religion_rules.faiths.contains_key(&project.target)
                     || province.religion.as_deref() == Some(&project.target)
@@ -916,8 +991,18 @@ impl World {
             .map_or_else(|| self.diplomacy_rules.clone(), Into::into);
         restored.diplomacy_rules.covert = self.diplomacy_rules.covert.clone();
         restored.restore_diplomacy(diplomacy.state, date)?;
+        for &id in restored.conversions.iter() {
+            let province = &restored.provinces[&id];
+            let project = province.conversion.as_ref().unwrap();
+            if province.owner.as_deref().is_none_or(|owner| {
+                !restored.can_send_missionary_to(&project.country, owner)
+            }) {
+                return Err(WorldError::InvalidConversion(id).into());
+            }
+        }
         restored.restore_script_state(script.state, date)?;
         restored.naval_rules = self.naval_rules.clone();
+        restored.land_supply_rules = self.land_supply_rules.clone();
         restored.river_edges = self.river_edges.clone();
         restored.script_regions = self.script_regions.clone();
         restored.script_geography = self.script_geography.clone();
@@ -940,6 +1025,9 @@ impl World {
         restored.state_maintenance = self.state_maintenance.clone();
         restored.technology_rules = self.technology_rules.clone();
         restored.buildings = self.buildings.clone();
+        for &id in self.buildings.rules.great_projects.keys() {
+            restored.refresh_great_project_garrison(id);
+        }
         restored.idea_rules = self.idea_rules.clone();
         restored.modifier_keys.sources.take();
         if script.missions.completed.iter().any(|(tag, ids)| {
@@ -993,13 +1081,18 @@ impl World {
         if let Some(saved) = administration {
             restored.restore_administration(saved)?;
         }
+        let invalid_company = |e| {
+            SaveError::InvalidDomain(format!("game.trade_companies / game.company_investments: {e}"))
+        };
         restored
-            .restore_companies_with_investments(companies, company_investments, date)
-            .map_err(|e| {
-                SaveError::InvalidDomain(format!(
-                    "game.trade_companies / game.company_investments: {e}"
-                ))
-            })?;
+            .restore_company_rows(
+                companies,
+                company_investments,
+                date,
+                self,
+                Some(script.opening_date),
+            )
+            .map_err(invalid_company)?;
         restored
             .restore_traditions(traditions, date)
             .map_err(SaveError::InvalidDomain)?;
@@ -1018,6 +1111,10 @@ impl World {
             .restore_espionage(espionage, date)
             .map_err(|e| SaveError::InvalidDomain(format!("game.espionage: {e}")))?;
         restored.restore_institutions(institutions, date)?;
+        // 贸易中心的存档等级影响省份贸易权重和公司的地区控制权。
+        restored
+            .check_restored_company_controls(date)
+            .map_err(invalid_company)?;
         restored.great_powers = self.great_powers.clone();
         restored.restore_great_powers(date, great_powers)?;
         restored.revolution = self.revolution.clone();
@@ -1043,8 +1140,27 @@ impl World {
         }
         // Merchant slots depend on the restored ideas, modifiers and institutions.
         for (tag, country) in restored.country_entries() {
-            if !country.merchants.is_empty()
-                && country.merchants.len() > restored.merchant_capacity(tag).unwrap_or_default()
+            if country.automatic_missionary_targets.len() > country.automatic_missionaries as usize
+                || (country.automatic_missionaries != 0
+                    && country.automatic_missionaries > restored.missionary_capacity(tag).unwrap_or(0))
+            {
+                return Err(SaveError::InvalidDomain(format!(
+                    "game.countries.{tag}.automatic_missionaries: invalid capacity"
+                )));
+            }
+            let mut assigned = BTreeSet::new();
+            for &id in &country.automatic_missionary_targets {
+                if !assigned.insert(id)
+                    || restored.province(id).is_none_or(|province| {
+                        province.owner.as_ref() != Some(tag)
+                            || province.conversion.as_ref().is_none_or(|p| &p.country != tag)
+                    })
+                {
+                    return Err(WorldError::InvalidConversion(id).into());
+                }
+            }
+            if country.busy_merchants() > 0
+                && country.busy_merchants() > restored.merchant_capacity(tag).unwrap_or_default()
             {
                 return Err(WorldError::InvalidMerchant(tag.clone()).into());
             }

@@ -180,27 +180,15 @@ impl World {
                 if seize && (state.crown_land_milli >= FULL || self.wars_of(tag).next().is_some()) {
                     return Err(E::InteractionNotAllowed.into());
                 }
-                let effects = if seize {
-                    &[][..]
-                } else {
-                    def.effect.as_slice()
-                };
+                let effects = if seize { &[][..] } else { def.effect.as_slice() };
                 self.apply_estate_change(tag, effects, ledger.as_deref_mut(), |world| {
                     if seize {
                         world.seize_land(tag, date);
                     } else {
-                        world.country_effects(
-                            tag,
-                            effects,
-                            date,
-                            humans,
-                            sink.as_deref_mut(),
-                            |_| {},
-                        )?;
+                        world.country_effects(tag, effects, date, humans, sink.as_deref_mut(), |_| {})?;
                     }
                     let s = world.estates.countries.get_mut(tag).unwrap();
-                    s.interaction_cooldowns
-                        .insert(interaction_id.clone(), until);
+                    s.interaction_cooldowns.insert(interaction_id.clone(), until);
                     Ok(())
                 })?;
                 let crown_land_milli = self.estates.countries[tag].crown_land_milli;
@@ -254,18 +242,11 @@ impl World {
                 let mut effects = d.pre_effect.clone();
                 effects.extend_from_slice(&d.immediate_effect);
                 self.apply_estate_change(&country, &effects, ledger, |world| {
-                    world.country_effects(
-                        &country,
-                        &effects,
-                        date,
-                        humans,
-                        sink.as_deref_mut(),
-                        |w| {
-                            let s = w.estates.countries.get_mut(&country).unwrap();
-                            s.pending_diet_offers.clear();
-                            s.active_agenda = Some(active);
-                        },
-                    )
+                    world.country_effects(&country, &effects, date, humans, sink.as_deref_mut(), |w| {
+                        let s = w.estates.countries.get_mut(&country).unwrap();
+                        s.pending_diet_offers.clear();
+                        s.active_agenda = Some(active);
+                    })
                 })?;
                 emit(sink, date, || EventKind::EstateAgendaStarted {
                     country,
@@ -357,9 +338,7 @@ impl World {
                 },
             )
         } else {
-            eval.with_trade_ledger(prices, |eval| {
-                definitions.iter().map(|d| assess(d, eval)).collect()
-            })
+            eval.with_trade_ledger(prices, |eval| definitions.iter().map(|d| assess(d, eval)).collect())
         };
         let mut groups: Vec<_> = definitions
             .into_iter()

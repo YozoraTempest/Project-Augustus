@@ -1574,6 +1574,7 @@ fn walk_effect_references(
             | EveryNeighborCountry { body, .. }
             | EveryNeighborProvince { body, .. }
             | EverySubjectCountry { body, .. }
+            | RelatedCountries { body, .. }
             | EveryElector { body, .. } => {
                 walk_effect_references(body, id, source, field_name, catalog, gaps, references)
             }
@@ -1615,6 +1616,7 @@ fn collect_effect_trigger_policy_ids(effect: &EffectStmt, out: &mut Vec<String>)
         | EveryNeighborCountry { limit, .. }
         | EveryNeighborProvince { limit, .. }
         | EverySubjectCountry { limit, .. }
+        | RelatedCountries { limit, .. }
         | EveryElector { limit, .. } => limit.collect_policy_ids(out),
         RandomList(items) => {
             for (weights, _) in items {

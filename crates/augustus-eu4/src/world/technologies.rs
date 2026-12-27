@@ -3,7 +3,7 @@
 //! 开局科技等级与建筑的科技解锁门槛。
 
 use crate::encoding::{Eu4Tape, Utf8OrWindows1252};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use augustus_core::{Money, TechnologyLevel, TechnologyRules};
 
@@ -11,33 +11,61 @@ use crate::{Error, content::ContentRoot, script};
 
 use super::economy::{ModifierValues, modifier_values, parse_money};
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct TechTables {
-    start_levels: BTreeMap<String, u32>,
+    pub(super) history: LevelHistory,
     /// `groups` 的书写顺序。帧号从 1 起，不按字母排序。
     group_order: Vec<String>,
-    tables: [(u32, u32); 3],
+    pub(super) primitive_groups: BTreeSet<String>,
+    pub(super) start_cost_permille: BTreeMap<String, i32>,
     building_unlocks: BTreeMap<String, (usize, u32)>,
     levels: [Vec<TechnologyLevel>; 3],
 }
 
-impl TechTables {
-    pub(super) fn levels(&self, group: &str) -> Result<[u32; 3], Error> {
+/// 选国与完整开局共用的科技组初始等级和三系年份，不保留各级修正。
+#[derive(Clone, Debug)]
+pub(super) struct LevelHistory {
+    start_levels: BTreeMap<String, u32>,
+    years: [Vec<u32>; 3],
+}
+
+impl LevelHistory {
+    pub(super) fn levels_at(
+        &self,
+        group: &str,
+        year: i16,
+        start_year: u32,
+    ) -> Result<[u32; 3], Error> {
         let level = self.start_levels.get(group).copied().ok_or_else(|| {
             Error::invalid(
                 "common/technology.txt",
                 format!("{group} has no start_level"),
             )
         })?;
-        if self.tables.iter().any(|(count, _)| level >= *count) {
+        if self.years.iter().any(|years| level as usize >= years.len()) {
             return Err(Error::invalid(
                 "common/technologies",
                 format!("start_level {level} is outside the technology tables"),
             ));
         }
-        Ok(self
-            .tables
-            .map(|(count, gained)| (level + gained).min(count - 1)))
+        Ok(self.years.each_ref().map(|years| {
+            let gained = years
+                .iter()
+                .filter(|&&reached| reached > start_year && reached <= year as u32)
+                .count() as u32;
+            level.saturating_add(gained).min(years.len() as u32 - 1)
+        }))
+    }
+}
+
+impl TechTables {
+    pub(super) fn levels_at(
+        &self,
+        group: &str,
+        year: i16,
+        start_year: u32,
+    ) -> Result<[u32; 3], Error> {
+        self.history.levels_at(group, year, start_year)
     }
 
     pub(super) fn group_order(&self) -> &[String] {
@@ -70,24 +98,38 @@ impl TechTables {
     }
 }
 
-pub(super) fn load(content: &ContentRoot, year: i16, start_year: u32) -> Result<TechTables, Error> {
-    let (start_levels, group_order) = start_levels(content)?;
+pub(super) fn load(content: &ContentRoot) -> Result<TechTables, Error> {
+    let (start_levels, group_order, primitive_groups, start_cost_permille) = start_levels(content)?;
     let mut building_unlocks = BTreeMap::new();
-    let [(adm, adm_income), (dip, dip_income), (mil, mil_income)] = [
-        table(content, "adm", year, start_year, 0, &mut building_unlocks)?,
-        table(content, "dip", year, start_year, 1, &mut building_unlocks)?,
-        table(content, "mil", year, start_year, 2, &mut building_unlocks)?,
+    let levels = [
+        table(content, "adm", 0, &mut building_unlocks)?,
+        table(content, "dip", 1, &mut building_unlocks)?,
+        table(content, "mil", 2, &mut building_unlocks)?,
     ];
+    let years = levels
+        .each_ref()
+        .map(|branch| branch.iter().map(|level| level.year).collect());
     Ok(TechTables {
-        start_levels,
+        history: LevelHistory {
+            start_levels,
+            years,
+        },
         group_order,
-        tables: [adm, dip, mil],
+        primitive_groups,
+        start_cost_permille,
         building_unlocks,
-        levels: [adm_income, dip_income, mil_income],
+        levels,
     })
 }
 
-fn start_levels(content: &ContentRoot) -> Result<(BTreeMap<String, u32>, Vec<String>), Error> {
+type OpeningGroups = (
+    BTreeMap<String, u32>,
+    Vec<String>,
+    BTreeSet<String>,
+    BTreeMap<String, i32>,
+);
+
+fn start_levels(content: &ContentRoot) -> Result<OpeningGroups, Error> {
     let file = content.read("common/technology.txt")?;
     let tape = script::parse(&file)?;
     let mut groups = None;
@@ -110,14 +152,35 @@ fn start_levels(content: &ContentRoot) -> Result<(BTreeMap<String, u32>, Vec<Str
     };
     let mut levels = BTreeMap::new();
     let mut order = Vec::new();
+    let mut primitives = BTreeSet::new();
+    let mut costs = BTreeMap::new();
     for (key, operator, value) in groups.fields() {
         let name = key.read_str().into_owned();
         script::equal(&file, operator, &name)?;
         let object = value
             .read_object()
             .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
-        let mut start = None;
+        let (mut start, mut primitive) = (None, false);
         for (key, operator, value) in object.fields() {
+            if key.read_str() == "start_cost_modifier" {
+                script::equal(&file, operator, "start_cost_modifier")?;
+                let text = value.read_str().map_err(|err| Error::invalid(&file.path, err.to_string()))?;
+                let cost = parse_money(&text, &file.path, "start_cost_modifier")?
+                    .checked_mul(Money::from(1000))
+                    .and_then(|n| i32::try_from(n.round()).ok())
+                    .ok_or_else(|| Error::invalid(&file.path, "start_cost_modifier out of range"))?;
+                costs.insert(name.clone(), cost);
+                continue;
+            }
+            if key.read_str() == "is_primitive" {
+                script::equal(&file, operator, "is_primitive")?;
+                primitive = match value.read_str().ok().as_deref() {
+                    Some("yes") => true,
+                    Some("no") => false,
+                    _ => return Err(Error::invalid(&file.path, "is_primitive must be yes or no")),
+                };
+                continue;
+            }
             if key.read_str() != "start_level" {
                 continue;
             }
@@ -133,21 +196,21 @@ fn start_levels(content: &ContentRoot) -> Result<(BTreeMap<String, u32>, Vec<Str
         let start = start
             .ok_or_else(|| Error::invalid(&file.path, format!("missing start_level for {name}")))?;
         levels.insert(name.clone(), start);
+        if primitive {
+            primitives.insert(name.clone());
+        }
         order.push(name);
     }
-    Ok((levels, order))
+    Ok((levels, order, primitives, costs))
 }
 
 fn table(
     content: &ContentRoot,
     field: &str,
-    year: i16,
-    start_year: u32,
     branch: usize,
     building_unlocks: &mut BTreeMap<String, (usize, u32)>,
-) -> Result<((u32, u32), Vec<TechnologyLevel>), Error> {
+) -> Result<Vec<TechnologyLevel>, Error> {
     let file = content.read(format!("common/technologies/{field}.txt"))?;
-    let mut gained = 0;
     let tape = script::parse(&file)?;
     let mut count = 0u32;
     let mut totals = ModifierValues::new();
@@ -168,8 +231,7 @@ fn table(
             // Technology grants absolute range and morale, unlike percentage modifiers.
             if matches!(
                 key,
-                ModifierKey::ColonialRange
-                    | ModifierKey::TradeRange
+                ModifierKey::ColonialRange | ModifierKey::TradeRange
                     | ModifierKey::LandMoraleModifier
                     | ModifierKey::NavalMoraleModifier
             ) {
@@ -197,9 +259,7 @@ fn table(
                     augustus_core::ModifierValue::Flat(Money::from(trade_range)),
                 );
             } else if key == "year" {
-                let reached = whole(&file, &value, "year")?;
-                gained += u32::from(reached > start_year && reached <= year as u32);
-                historical_year = Some(reached);
+                historical_year = Some(whole(&file, &value, "year")?);
             } else if key == "allowed_idea_groups" {
                 idea_slots = whole(&file, &value, "allowed_idea_groups")?;
             } else if key == "expects_institution" {
@@ -235,7 +295,7 @@ fn table(
     if count == 0 {
         return Err(Error::invalid(&file.path, "technology table is empty"));
     }
-    Ok(((count, gained), levels))
+    Ok(levels)
 }
 
 fn whole(

@@ -1,0 +1,284 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use super::*;
+use crate::debug::{DebugCommand, DebugContext, execute_debug};
+use crate::script::ProvinceGeography;
+use crate::world::trade::test_fixtures::military_rules;
+use crate::{
+    Command, Country, CultureRules, Development, EconomyRules, GameDate, Province,
+    ProvinceKind, SavedGame, Simulation,
+};
+
+fn start() -> GameDate {
+    GameDate::new(1500, 1, 1).unwrap()
+}
+
+fn opening(occupied: bool, rules: StateMaintenanceRules) -> World {
+    let mut a = Country::new("AAA");
+    a.capital = Some(1);
+    a.primary_culture = Some("plain".into());
+    a.monarch_power.dip = 100;
+    let mut b = Country::new("BBB");
+    b.capital = Some(4);
+    let mut provinces = BTreeMap::new();
+    let mut geography = BTreeMap::new();
+    for id in 1..=4 {
+        let tag = if id == 4 { "BBB" } else { "AAA" };
+        let mut p = Province::new(ProvinceKind::Land);
+        p.owner = Some(tag.into());
+        p.controller = Some(if occupied && id == 3 { "BBB" } else { tag }.into());
+        p.cores.insert(tag.into());
+        p.culture = Some(if id == 3 { "hill" } else { "plain" }.into());
+        p.development = Development {
+            tax: Some(5),
+            production: Some(3),
+            manpower: Some(2),
+        };
+        provinces.insert(id, p);
+        geography.insert(
+            id,
+            ProvinceGeography {
+                area: Some(if id <= 2 { "home" } else { "cape" }.into()),
+                continent: Some(if id <= 2 { "west" } else { "east" }.into()),
+                ..Default::default()
+            },
+        );
+    }
+    let hall = crate::BuildingDefinition {
+        id: "hall".into(),
+        cost: Money::ZERO,
+        months: 1,
+        modifiers: [(
+            crate::ModifierKey::LocalTaxModifier,
+            crate::ModifierValue::Permille(500),
+        )]
+        .into(),
+        local_regiment_cost: Money::ZERO,
+        regiment_recruit_speed: Money::ZERO,
+        fort_level: 0,
+        replaces: None,
+        constructible: true,
+    };
+    World::new([a, b], provinces, 1..=4, [hall], military_rules(), [])
+        .unwrap()
+        .with_script_geography(geography)
+        .with_culture_groups(
+            [
+                ("plain".into(), "ridge".into()),
+                ("hill".into(), "ridge".into()),
+            ]
+            .into(),
+        )
+        .with_culture_rules(CultureRules {
+            base_max_accepted_cultures: 1,
+            ..Default::default()
+        })
+        .with_economy_rules(EconomyRules {
+            inflation_per_loan: Money::TEN,
+            default_trade_good_price: Money::from(2),
+            ..Default::default()
+        })
+        .with_opening_states()
+        .with_state_maintenance(
+            rules,
+            100,
+            [(1, [99, 0]), (2, [99, 12]), (3, [2, 4]), (4, [5, 4])].into(),
+        )
+        .unwrap()
+}
+
+#[test]
+fn national_and_local_maintenance_apply_once_and_with_opposite_signs() {
+    use crate::ModifierKey::*;
+    use augustus_engine::modifier::ModifierValue::Permille;
+    let w = opening(false, StateMaintenanceRules::default());
+    let before = w.state_maintenance_breakdown("AAA").unwrap();
+    let mut rules = w.economy_rules().clone();
+    rules
+        .base_modifiers
+        .insert(StateMaintenanceModifier, Permille(200));
+    let mut w = w.with_economy_rules(rules);
+    w.buildings
+        .definitions
+        .get_mut("hall")
+        .unwrap()
+        .modifiers
+        .insert(LocalStateMaintenanceModifier, Permille(-300));
+    w.provinces
+        .get_mut(&2)
+        .unwrap()
+        .buildings
+        .insert("hall".into());
+    let now = w.state_maintenance_breakdown("AAA").unwrap();
+    let home = &now.areas["home"].provinces;
+    assert_eq!(home[0].national_rate, Money::new(2, 1));
+    assert_eq!(home[0].local_rate, Money::ZERO);
+    assert_eq!(home[1].local_rate, Money::new(-3, 1));
+    assert!(home[0].monthly > before.areas["home"].provinces[0].monthly);
+    assert!(home[1].monthly < before.areas["home"].provinces[1].monthly);
+}
+
+#[test]
+fn occupied_state_tracks_owner_culture_inflation_and_capital_changes() {
+    let mut w = opening(true, StateMaintenanceRules::default());
+    let mut free = opening(false, StateMaintenanceRules::default());
+    let initial = w.state_maintenance_breakdown("AAA").unwrap();
+    assert_eq!(initial, free.state_maintenance_breakdown("AAA").unwrap());
+    assert!(
+        w.country_monthly_budget("AAA").unwrap().tax
+            < free.country_monthly_budget("AAA").unwrap().tax
+    );
+    assert_eq!(initial.areas["home"].monthly, Money::new(7084, 5));
+    let home = &initial.areas["home"].provinces;
+    assert_eq!(home[0].capital_province_rate, Money::new(-5, 1));
+    assert_eq!(home[1].capital_area_rate, Money::new(-5, 1));
+    assert_eq!(
+        w.country_monthly_budget("AAA").unwrap().state_maintenance,
+        Money::new(176, 3)
+    );
+    let before_tax = free.province_monthly_tax(1).unwrap();
+    free.start_construction("AAA", 1, "hall", start()).unwrap();
+    let mut builder = Simulation::new(start());
+    builder.advance_days(&mut free, 31, None);
+    assert!(free.province_monthly_tax(1).unwrap() > before_tax);
+    assert_eq!(
+        free.state_maintenance_breakdown("AAA").unwrap().monthly,
+        initial.monthly
+    );
+    free.execute(
+        Command::DevelopProvince {
+            country: "AAA".into(),
+            province: 1,
+            kind: crate::DevelopmentKind::Production,
+        },
+        builder.clock().date(),
+    )
+    .unwrap();
+    assert_eq!(
+        free.state_maintenance_breakdown("AAA").unwrap().monthly,
+        Money::new(17969, 5)
+    );
+
+    let cape = &initial.areas["cape"].provinces[0];
+    assert_eq!(cape.culture, Some(CultureStatus::SameGroup));
+    assert_eq!(cape.distance_pixels, 5);
+    assert_eq!(cape.monthly, Money::new(10535, 5));
+    w.execute(
+        Command::PromoteCulture {
+            country: "AAA".into(),
+            culture: "hill".into(),
+        },
+        start(),
+    )
+    .unwrap();
+    let promoted = w.state_maintenance_breakdown("AAA").unwrap();
+    assert_eq!(promoted.areas["cape"].monthly, Money::new(8785, 5));
+    w.execute(
+        Command::TakeLoan {
+            country: "AAA".into(),
+        },
+        start(),
+    )
+    .unwrap();
+    assert_eq!(
+        w.state_maintenance_breakdown("AAA").unwrap().monthly,
+        Money::new(174559, 6)
+    );
+    let other = w.state_maintenance_breakdown("BBB").unwrap();
+    let mut sim = Simulation::new(start());
+    execute_debug(
+        &mut DebugContext::when_enabled(true, &mut w, &mut sim, &mut None, &mut false).unwrap(),
+        DebugCommand::OwnProvince {
+            province: 1,
+            country: Some("BBB".into()),
+            with_core: false,
+        },
+    )
+    .unwrap();
+    let moved = w.state_maintenance_breakdown("AAA").unwrap();
+    assert_eq!(moved.areas["cape"].provinces[0].distance_pixels, 8);
+    assert_eq!(moved.areas["home"].monthly, Money::new(385, 4));
+    assert_eq!(w.state_maintenance_breakdown("BBB").unwrap(), other);
+    let expected = w.quote_area_status("AAA", "cape", false, start()).unwrap();
+    w.execute(
+        Command::SetAreaStatus {
+            country: "AAA".into(),
+            expected,
+        },
+        start(),
+    )
+    .unwrap();
+    assert_eq!(
+        w.state_maintenance_breakdown("AAA").unwrap().monthly,
+        Money::new(385, 4)
+    );
+}
+
+#[test]
+fn economy_state_bills_conserve_treasury_and_remainder_across_reload() {
+    let original = opening(false, StateMaintenanceRules::default());
+    let mut w = original.clone();
+    let mut control = opening(
+        false,
+        StateMaintenanceRules {
+            development: Money::ZERO,
+            ..Default::default()
+        },
+    );
+    let mut sim = Simulation::new(start());
+    let mut control_sim = sim.clone();
+    let mut resumed = None;
+    let mut paid = Money::ZERO;
+    for month in 1..=12 {
+        let date = sim.clock().date();
+        let forecast = w.forecast_country_monthly_budget("AAA", date).unwrap();
+        let quote = w.state_maintenance_breakdown("AAA").unwrap();
+        assert_eq!(quote.next_payment, forecast.state_maintenance);
+        assert_eq!(
+            w.country_monthly_budget("AAA").unwrap().state_maintenance,
+            forecast.state_maintenance
+        );
+        let before = w.country("AAA").unwrap().finances.treasury();
+        let days = date.days_until(start().checked_add_months(month).unwrap()) as u32;
+        sim.advance_days(&mut w, days, None);
+        control_sim.advance_days(&mut control, days, None);
+        let finances = &w.country("AAA").unwrap().finances;
+        let record = finances.last_settlement().unwrap();
+        assert_eq!(record.state_maintenance, forecast.state_maintenance);
+        assert_eq!(record.balance(), forecast.balance());
+        assert_eq!(
+            finances.treasury() - before,
+            forecast.total_income() - forecast.total_expense()
+        );
+        let no_fee = &control.country("AAA").unwrap().finances;
+        let comparison = no_fee.last_settlement().unwrap();
+        assert_eq!(
+            (record.tax, record.production),
+            (comparison.tax, comparison.production)
+        );
+        paid += record.state_maintenance;
+        assert_eq!(no_fee.treasury() - finances.treasury(), paid);
+        assert_eq!(
+            paid * Money::from(12) + finances.state_maintenance_remainder(),
+            Money::new(211428, 5) * Money::from(month)
+        );
+        if month == 6 {
+            let bytes = serde_json::to_vec(&SavedGame::capture(&w, &sim, "AAA")).unwrap();
+            let saved: SavedGame = serde_json::from_slice(&bytes).unwrap();
+            resumed = Some(saved.restore(&original).unwrap());
+        } else if let Some(game) = &mut resumed {
+            game.simulation.advance_days(&mut game.world, days, None);
+        }
+        if let Some(game) = &resumed {
+            assert_eq!(&game.world.country("AAA").unwrap().finances, finances);
+            assert_eq!(
+                game.world.state_maintenance_breakdown("AAA"),
+                w.state_maintenance_breakdown("AAA")
+            );
+        }
+    }
+    assert_eq!(paid, Money::new(2114, 3));
+    let next = w.state_maintenance_breakdown("AAA").unwrap();
+    assert_eq!(next.last_payment, Some(Money::new(176, 3)));
+    assert_eq!(next.annual_remainder, Money::new(336, 5));
+}

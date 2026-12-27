@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends RefCounted
 
+const UiValue := preload("res://ui/runtime/ui_value.gd")
 const Revolution := preload("res://scenes/game/binders/eu4_revolution.gd")
 var _revolution: Revolution
 const SOURCE := "interface/provinceview.gui"
@@ -34,10 +35,10 @@ const CONTENT := {
 	"buildings_window": "natives_buildings_window natives_buildings_window_large great_projects_window general_buildings_window province_values_window building_close_button select_building select_building_large",
 	"select_building": "background back_button window_title list1",
 	"select_building_large": "background back_button window_title list1",
-	"general_buildings_window": "provinceview_building_bg province_improvements_label",
+	"general_buildings_window": "provinceview_building_bg province_improvements_label center_of_trade_button center_of_trade_icon",
 	"province_values_window": "center_of_revolution center_of_revolution_label spreading_to_provinces_label spreading_revolution_label spreaded_revolution_label revolution_spread revolution_progress revolution_progress_frame revolution_progress_label province_values_label naval_forcelimit_icon naval_forcelimit_value land_forcelimit_icon land_forcelimit_value province_governing_cost_icon capacity_value build_allowed_icon build_allowed_value build_cost_modifier_icon build_cost_modifier build_time_modifier_icon build_time_modifier",
 	"great_projects_window": "great_projects_window_bg header_label great_projects_list",
-	"great_project_entry": "great_project_pic name_label tier_0_icon tier_1_icon tier_2_icon tier_3_icon",
+	"great_project_entry": "great_project_pic name_label progress_bar_window build_upgrade_button tier_0_icon tier_1_icon tier_2_icon tier_3_icon",
 }
 const DYNAMIC := {
 	"tax_base_value":"base_tax", "prod_base_value":"base_production", "mp_base_value":"base_manpower",
@@ -57,13 +58,16 @@ var _last_decor: Array
 var _buildings: Buildings
 var chronicle := Chronicle.new()
 var _war_hover: Control
+var _core_progress_window: Control
 var _core_progress: TextureProgressBar
-var _coring_active := false
+var _progress_active := false
 var _occupation_caption := ""
 var _current: Dictionary
 var _military_level: Variant
+var _show_site_upgrade := false
 var _state_open := false
 var _buildings_open := true
+var _institutions_open := false
 var _area_data: Array = []
 var _admin := preload("res://scenes/game/binders/administration_actions.gd").new()
 var _admin_rows := {}
@@ -151,11 +155,12 @@ func open(root: String, runtime: UiRuntime, supplied: Dictionary = {}) -> bool:
 	# 州背景和省份标题使用同一区域，只有标签和关闭按钮应留在州页上方。
 	var header := view.get_control("top_section_window")
 	header.get_parent().move_child(header, -1)
+	_core_progress_window = view.get_control_in(view.get_control("province_window"), "progress_bar_window")
 	_core_progress = Buildings.attach_progress(view.get_control("mutually_progress"), ui.font_cache)
 	if _core_progress != null:
 		_core_progress.max_value = 1000
 		_core_progress.mouse_filter = Control.MOUSE_FILTER_PASS
-	view.set_sprite_frame("mutually_progress_icon", 2)
+	_core_progress_window.hide()
 	mounted = true
 	return true
 
@@ -177,6 +182,7 @@ func _apply_resolution(resolution: Vector2) -> void:
 	for label in ["tax_base_value", "prod_base_value", "mp_base_value"]:
 		_place_marker(label, "development_value_vertical_position_exploitable", true)
 	_apply_backgrounds()
+	if _buildings != null: _buildings.fit_slots_around_trade_center()
 
 func _place_marker(name: String, marker: String, relative := false) -> void:
 	var control := view.get_control(name)
@@ -205,6 +211,8 @@ func _branch(spec: Dictionary) -> Dictionary:
 	node.layout.mode = spec.layout.mode.duplicate()
 	var children: Array = []
 	var names: PackedStringArray = str(CONTENT.get(spec.name, "")).split(" ", false)
+	if spec.name == "progress_bar_window" and spec.children.any(func(child: Dictionary) -> bool: return child.name == "great_project_progress"):
+		names = PackedStringArray(["great_project_progress", "great_project_progress_frame"])
 	for child: Dictionary in spec.children:
 		if not CONTENT.has(spec.name) or child.name in names or UiBuilder.contains_scripted(child):
 			children.append(_branch(child))
@@ -246,6 +254,9 @@ func _branch(spec: Dictionary) -> Dictionary:
 
 func connect_controls(close: Callable, action: Callable) -> void:
 	_action = action
+	var religion_button := view.get_control("religion_button")
+	if religion_button != null and str(religion_button.get_meta("eu4_shortcut", "")).is_empty():
+		religion_button.set_meta("eu4_shortcut", OS.get_keycode_string(KEY_F5))
 	for button: BaseButton in ui.focus.find_children("*", "BaseButton", true, false):
 		button.disabled = true
 		button.focus_mode = Control.FOCUS_NONE
@@ -272,7 +283,7 @@ func connect_controls(close: Callable, action: Callable) -> void:
 	chronicle.connect_back()
 	var tips := {
 		"close_button": "CLOSE", "building_close_button": "CLOSE", "build_landunit_button": "MACRO_LAND_UNITS_TAB",
-		"claim_province_button": "FABRICATECLAIMTITLE", "mutually_cancel": "CANCEL_CORE_PROGRESS",
+		"mutually_cancel": "CANCEL_CORE_PROGRESS",
 	}
 	for control: String in tips:
 		view.set_tooltip(control, GameSession.assets.localisation_source(tips[control]))
@@ -283,13 +294,18 @@ func connect_controls(close: Callable, action: Callable) -> void:
 	_connect("building_close_button", _show_buildings.bind(false))
 	_connect("buildings_button", _show_buildings.bind(true))
 	_connect("hre_button", _toggle_hre)
+	var center := view.get_control("center_of_trade_button") as Button
+	if center != null:
+		center.pressed.connect(_change_trade_center.bind(true))
+		center.gui_input.connect(_on_trade_center_input.bind(center))
+	_present_trade_center({})
 	GameSession.ui_tooltip_manager.set_text_tooltip(view.get_control("buildings_button"), str(GameSession.assets.localisation_source("LEDGER_BUILDINGS")))
 	_connect("resource_icon", func() -> void:
-		_close_institutions()
 		chronicle.close()
 		close_building_picker()
 		view.set_visible("tradegoods_province_window", true))
 	_connect("close_goods", view.set_visible.bind("tradegoods_province_window", false))
+	chronicle.visibility_changed.connect(_apply_sidebar_visibility)
 	_connect("province_tab_button", _show_state.bind(false))
 	_connect("states_tab_button", _show_state.bind(true))
 	for key: String in AREA_COLUMNS:
@@ -315,22 +331,16 @@ func press_shortcut(code: Key) -> bool:
 	return false
 
 func _toggle_institutions() -> void:
-	var opened := not UiRuntime.is_window_shown(institutions.drawer)
-	if opened:
+	_institutions_open = not UiRuntime.is_window_shown(institutions.drawer)
+	if _institutions_open:
 		chronicle.close()
 		close_building_picker()
 		view.set_visible("tradegoods_province_window", false)
-	UiRuntime.set_window_shown(institutions.drawer, opened)
-	_apply_building_visibility()
-
-func _close_institutions() -> void:
-	if institutions != null and UiRuntime.is_window_shown(institutions.drawer):
-		_toggle_institutions()
+	_apply_sidebar_visibility()
 
 func begin_slide_out() -> void:
 	_admin.dismiss()
 	_seat.clear()
-	_close_institutions()
 	chronicle.close()
 	_buildings.dismiss_confirmation()
 	_war_hover = null
@@ -339,7 +349,7 @@ func begin_slide_out() -> void:
 
 func _show_buildings(opened: bool) -> void:
 	_buildings_open = opened
-	_apply_building_visibility()
+	_apply_sidebar_visibility()
 
 func _open_building_picker() -> void:
 	if _current.get("kind") != "land" or _state_open: return
@@ -348,10 +358,9 @@ func _open_building_picker() -> void:
 	view.set_visible("tradegoods_province_window", false)
 	_buildings.show_picker()
 	_refresh_construction()
-	_apply_building_visibility()
+	_apply_sidebar_visibility()
 
 func _open_history() -> void:
-	_close_institutions()
 	close_building_picker()
 	GameSession.ui_tooltip_manager.end_hover_within(view.root)
 	view.set_visible("tradegoods_province_window", false)
@@ -363,9 +372,12 @@ func close_building_picker() -> bool:
 	_show_buildings(true)
 	return true
 
-func _apply_building_visibility() -> void:
+func _apply_sidebar_visibility() -> void:
 	var picker_open := _buildings.picker_visible()
-	var drawer_open := institutions != null and UiRuntime.is_window_shown(institutions.drawer)
+	var history_open := chronicle.background() != null
+	var drawer_open: bool = _institutions_open and _current.get("kind") == "land" and not _state_open and not picker_open and not history_open
+	if institutions != null:
+		UiRuntime.set_window_shown(institutions.drawer, drawer_open)
 	var overview := not _state_open and not picker_open and not drawer_open
 	var overview_open := overview and _buildings_open
 	view.set_visible("buildings_window", not _state_open and (overview_open or picker_open))
@@ -388,13 +400,20 @@ func province_id() -> int:
 func present(p: Dictionary, military_level: Variant, reset: bool) -> void:
 	if _revolution != null:
 		_revolution.present_province(GameSession.session.get_province_revolution(int(p.id)))
-	if not reset and _current == p and _military_level == military_level:
+	var player := GameSession.get_player_country()
+	# 观察者切换视角时，玩家国家字段也会随视角改变。
+	var show_site_upgrade: bool = not player.is_empty() and p.get("owner") == player and not GameSession.is_observer()
+	var site_access_changed := _show_site_upgrade != show_site_upgrade
+	if not reset and not site_access_changed and _current == p and _military_level == military_level:
 		_seat.present(p, _state_open)
 		return
 	var changed: bool = _current.get("id") != p.id
+	var sites_changed: bool = changed or reset or site_access_changed or _current.get("great_projects", []) != p.get("great_projects", [])
+	if changed or reset or _current.get("trade_center", {}) != p.get("trade_center", {}):
+		_present_trade_center(p.get("trade_center", {}))
 	_current = p
-	_refresh_administration()
 	_military_level = military_level
+	_show_site_upgrade = show_site_upgrade
 	if changed:
 		_admin.dismiss()
 		_admin_rows.clear()
@@ -405,6 +424,7 @@ func present(p: Dictionary, military_level: Variant, reset: bool) -> void:
 		GameSession.ui_tooltip_manager.end_hover_within(view.root)
 		view.set_visible("tradegoods_province_window", false)
 	if changed or reset:
+		_refresh_administration()
 		if institutions != null: institutions.present(province_id())
 		chronicle.present(province_id())
 	var same_faith: Variant = p.get("same_faith")
@@ -416,12 +436,12 @@ func present(p: Dictionary, military_level: Variant, reset: bool) -> void:
 			for at in range(value.length() - 3, 0, -3): value = value.insert(at, ",")
 		var condition: Variant = p.get("accepted_culture") if key == "culture" else (same_faith if key == "religion" else null)
 		if condition != null:
-			value = GameSession.assets.colorize_text(value, "positive" if condition else "negative")
+			value = UiValue.status(value, condition)
 		view.set_text(key, value)
 	view.set_button_text("province_tab_button", str(p.name))
 	view.set_button_text("states_tab_button", str(p.get("area_name") if p.get("area_name") != null else ""))
 	var owner := str(p.owner) if p.get("owner") != null else ""
-	var foreign := owner.is_empty() or owner != GameSession.get_player_country()
+	var foreign := owner.is_empty() or owner != player
 	var controlled: bool = not owner.is_empty() and p.get("controller") == owner
 	var occupied: bool = not controlled and p.get("controller") != null
 	var land: bool = p.get("kind") == "land"
@@ -442,8 +462,6 @@ func present(p: Dictionary, military_level: Variant, reset: bool) -> void:
 	view.set_disabled("build_landunit_button", foreign or not controlled)
 	view.set_disabled("states_tab_button", not p.get("area_name"))
 	view.set_visible("abandon_core_button", not foreign and p.get("is_core", false))
-	view.set_visible("claim_province_button", foreign and not owner.is_empty())
-	view.set_disabled("claim_province_button", not p.get("can_claim", false))
 	_apply_tabs()
 	for key in ["shield","button_diploaction","miltech_icon","miltech_value"]:
 		view.set_visible(key, not owner.is_empty())
@@ -476,7 +494,9 @@ func present(p: Dictionary, military_level: Variant, reset: bool) -> void:
 		view.set_visible(key, fort)
 	view.set_visible("no_building_fort", not fort)
 	_present_hre(p)
-	var decor := [p.id, owner, p.get("controller"), foreign, p.get("cores", []), p.get("claims", []), p.get("building_keys", []), p.get("great_projects", []), fort, p.get("religion_icon"), p.get("trade_good_frame")]
+	if sites_changed:
+		_sites(p.get("great_projects", []))
+	var decor := [p.id, owner, p.get("controller"), foreign, p.get("cores", []), p.get("claims", []), p.get("building_keys", []), fort, p.get("religion_icon"), p.get("trade_good_frame")]
 	if not reset and _last_decor == decor:
 		return
 	_last_decor = decor
@@ -506,7 +526,6 @@ func present(p: Dictionary, military_level: Variant, reset: bool) -> void:
 		view.set_tooltip("resource_icon", str(p.get("trade_good", "")))
 	# 建筑图集自带等级数字；军事栏用没有数字的底图，单独叠加当前等级。
 	_picture("building_fort", cache.texture_for("GFX_fort" if p.get("fort_building_key") else "GFX_fort0") if fort else null)
-	_sites(p.get("great_projects", []))
 
 
 func _present_occupation(controller_name: String) -> void:
@@ -550,25 +569,35 @@ func _toggle_hre() -> void:
 
 
 func show_coring(completes: Variant, progress: Variant) -> void:
-	_coring_active = completes != null
-	view.set_visible("progress_bar_window", _coring_active)
-	_buildings.show_project(not _coring_active)
+	_progress_active = completes != null
+	UiRuntime.set_window_shown(_core_progress_window, _progress_active)
+	_buildings.show_project(not _progress_active)
 	if completes == null or _core_progress == null:
 		return
 	_core_progress.value = float(progress)
+	view.set_sprite_frame("mutually_progress_icon", 2)
+	view.set_disabled("mutually_progress_icon", true)
 	var tip := str(GameSession.assets.localisation_source("TIME_UNTIL_CORE")).replace("$COUNTRY$", str(_current.owner_name)).replace("$DATE$", str(completes))
 	GameSession.ui_tooltip_manager.set_text_tooltip(_core_progress, tip)
 	var icon := view.get_control("mutually_progress_icon")
 	GameSession.ui_tooltip_manager.set_text_tooltip(icon, tip)
 
 
-func show_conversion_progress(progress: float, tip: String) -> void:
+func show_conversion_progress(progress: float, tip: String, details := "", missionary := false, enabled := false) -> void:
 	if _core_progress == null:
 		return
-	view.set_visible("progress_bar_window", true)
+	_progress_active = true
+	UiRuntime.set_window_shown(_core_progress_window, true)
 	_buildings.show_project(false)
 	_core_progress.value = progress
-	_core_progress.tooltip_text = tip
+	view.set_sprite_frame("mutually_progress_icon", 3 if missionary else 1)
+	view.set_disabled("mutually_progress_icon", not enabled)
+	for control: Control in [_core_progress, view.get_control("mutually_progress_icon")]:
+		GameSession.ui_tooltip_manager.set_text_tooltip(control, tip, details)
+	if missionary:
+		view.set_visible("mutually_cancel", enabled)
+		view.set_disabled("mutually_cancel", not enabled)
+		GameSession.ui_tooltip_manager.set_text_tooltip(view.get_control("mutually_cancel"), tip, details)
 
 
 func _refresh_construction() -> void:
@@ -576,7 +605,7 @@ func _refresh_construction() -> void:
 	if not _current.is_empty() and _current.get("kind") == "land":
 		data = GameSession.backend.get_construction_info(province_id()) if _buildings.picker_visible() else GameSession.backend.get_construction_overview(province_id())
 	_buildings.present(_current, data, _current.get("owner") == GameSession.get_player_country())
-	_buildings.show_project(not _coring_active)
+	_buildings.show_project(not _progress_active)
 
 
 func refresh_related(commits: Array[Dictionary], date_stamp: int, player: String, reset: bool) -> void:
@@ -614,22 +643,89 @@ func refresh_related(commits: Array[Dictionary], date_stamp: int, player: String
 		_fill_area(reset)
 	if war_total_dirty and _war_hover != null and _war_hover.is_visible_in_tree(): _war_total(_war_hover)
 
+func _present_trade_center(center: Dictionary) -> void:
+	var level := int(center.get("level", 0))
+	var coastal := bool(center.get("coastal", false))
+	var button := view.get_control("center_of_trade_button") as Button
+	var icon := view.get_control("center_of_trade_icon")
+	var interactive: bool = button != null and (center.get("can_upgrade", false) or center.get("can_downgrade", false))
+	var displayed := button if interactive or icon == null else icon
+	if button != null:
+		button.disabled = not interactive
+		button.button_mask = MOUSE_BUTTON_MASK_LEFT if center.get("can_upgrade", false) else 0
+	for control: Control in [button, icon]:
+		if control == null: continue
+		var shown := level > 0 and control == displayed
+		if shown:
+			var declared: Dictionary = control.get_meta("ui_declared_layout")
+			if not control.has_meta("trade_center_base_sprite"):
+				control.set_meta("trade_center_base_sprite", declared.style.sprite)
+			var sprite: String = control.get_meta("trade_center_base_sprite") if not coastal and level == 1 else (
+				"GFX_center_of_trade_%s_%d" % ["coastal" if coastal else "inland", level])
+			if declared.style.sprite != sprite:
+				declared = declared.duplicate()
+				declared.style = declared.style.duplicate()
+				declared.style.sprite = sprite
+				control.set_meta("ui_declared_layout", declared)
+				ui._builder.apply_responsive_rules(control)
+			GameSession.ui_tooltip_manager.set_text_tooltip(control, str(center.get("tooltip", "")))
+		UiRuntime.set_window_shown(control, shown)
+	_buildings.fit_slots_around_trade_center()
+
+func _on_trade_center_input(event: InputEvent, button: Button) -> void:
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_RIGHT and event.pressed:
+		button.accept_event()
+		_change_trade_center(false)
+
+func _change_trade_center(upgrade: bool) -> void:
+	var center: Dictionary = _current.get("trade_center", {})
+	if center.get("can_upgrade" if upgrade else "can_downgrade", false):
+		_action.call("change_trade_center", {"upgrade": upgrade})
+
 func _sites(sites: Array) -> void:
-	var list := view.get_control("great_projects_list") as ScrollContainer
-	var items := UiListController.replace_contents(list.get_node("Items"))
-	if sites.is_empty(): return
-	for site: Dictionary in sites:
-		var row := ui.instance_template("great_project_entry", items)
-		if row == null: continue
-		row.custom_minimum_size = row.size
-		var label := view.get_control_in(row, "name_label")
-		UiRichText.set_source(label, str(site.name), ui.font_cache)
-		var pic := view.get_control_in(row, "great_project_pic") as TextureRect
-		var art := ui.font_cache.texture_for("GFX_great_project_" + str(site.key))
-		if art != null: pic.texture = art
-		for tier in 4:
-			var icon := view.get_control_in(row, "tier_%d_icon" % tier)
+	if view.has_control("great_projects_list") and ui.top_level_template("great_project_entry") != null:
+		view.bind_keyed_list("great_projects_list", "great_project_entry", sites, "key", _bind_site)
+
+func _bind_site(row: Control, site: Dictionary) -> void:
+	row.custom_minimum_size = row.size
+	view.set_text_in_any(row, ["name_label"], str(site.name))
+	var pic := view.get_control_in(row, "great_project_pic") as TextureRect
+	var tooltip := str(site.get("tooltip", ""))
+	var art := ui.font_cache.texture_for("GFX_great_project_" + str(site.key))
+	if pic != null and art != null: pic.texture = art
+	GameSession.ui_tooltip_manager.set_text_tooltip(pic, tooltip)
+	for tier in 4:
+		var icon := view.get_control_in(row, "tier_%d_icon" % tier)
+		if icon != null:
 			icon.modulate = Color.WHITE if tier <= int(site.tier) else Color(0.38,0.38,0.38)
+	var progress := float(site.get("progress", -1.0))
+	var building := progress >= 0.0
+	var upgrade := view.get_control_in(row, "build_upgrade_button") as Button
+	if upgrade != null:
+		var shown := _show_site_upgrade and not building
+		upgrade.disabled = not shown or not site.get("can_upgrade", false)
+		UiRuntime.set_window_shown(upgrade, shown)
+		upgrade.focus_mode = Control.FOCUS_NONE
+		view.bind_button_in_any(row, ["build_upgrade_button"], _upgrade_project.bind(upgrade, str(site.key)))
+		GameSession.ui_tooltip_manager.set_text_tooltip(upgrade, tooltip)
+	var progress_window := view.get_control_in(row, "progress_bar_window")
+	if progress_window != null:
+		UiRuntime.set_window_shown(progress_window, building)
+	var meter := view.get_control_in(progress_window, "great_project_progress") as TextureRect
+	if not building or meter == null:
+		return
+	var bar := meter.get_node_or_null("GreatProjectProgress") as TextureProgressBar
+	if bar == null:
+		bar = Buildings.attach_progress(meter, ui.font_cache)
+		bar.name = "GreatProjectProgress"
+		bar.max_value = 1.0
+		bar.step = 0.0
+	bar.value = progress
+	GameSession.ui_tooltip_manager.set_text_tooltip(meter, tooltip)
+
+func _upgrade_project(button: Button, key: String) -> void:
+	if not button.disabled and button.is_visible_in_tree():
+		_action.call("upgrade_great_project", {"project": key})
 
 func _picture(key: String, texture: Texture2D) -> void:
 	var icon := view.get_control(key) as TextureRect
@@ -649,14 +745,12 @@ func _decimal(value: Variant, digits: int = 2) -> String:
 
 func _income(value: Variant) -> String:
 	if value == null: return "—"
-	var role := "positive" if float(value) > 0 else ("negative" if float(value) < 0 else "highlight")
-	return GameSession.assets.colorize_text(_decimal(value), role)
+	return UiValue.compare(_decimal(value), float(value))
 
 func _unrest(value: Variant, percent := false) -> String:
 	if value == null: return "—"
-	var role := "negative" if float(value) > 0 else ("positive" if float(value) < 0 else "highlight")
 	var amount := _decimal(value, 1)
-	return GameSession.assets.colorize_text(amount.trim_suffix(".0") + "%" if percent else amount, role)
+	return UiValue.compare(amount.trim_suffix(".0") + "%" if percent else amount, float(value), 0.0, true)
 
 func _war_cost(p: Dictionary) -> void:
 	var value: Variant = p.get("war_cost_milli")
@@ -667,9 +761,9 @@ func _war_cost(p: Dictionary) -> void:
 		tip = str(GameSession.assets.localisation_source("WARSCORE_COST_VAL")).replace("$VALUE$", "%.2f" % amount) + "\n--------------\n"
 		for pair in [["WARSCORE_COST_DEV", "war_cost_dev"], ["WARSCORE_COST_CAPITAL", "war_cost_capital"]]:
 			if p[pair[1]] != 0:
-				var cost := GameSession.assets.colorize_text("+%.2f" % (float(p[pair[1]]) / 1000.0), "positive")
+				var cost := UiValue.positive("+%.2f" % (float(p[pair[1]]) / 1000.0))
 				tip += str(GameSession.assets.localisation_source(pair[0])).replace("$VALUE$", cost)
-		var demand := GameSession.assets.colorize_text("%d%%" % int(p.war_demand_percent), "positive")
+		var demand := UiValue.positive("%d%%" % int(p.war_demand_percent))
 		tip += "\n" + str(GameSession.assets.localisation_source("WARSCORE_COST_DEMAND_PROVINCE_FACTOR")).replace("$PERCENT|%=-0$", demand)
 		tip += "\n\n" + str(GameSession.assets.localisation_source("WARSCORE_COST_DESC"))
 	else:
@@ -712,12 +806,11 @@ func close_state() -> void:
 
 func _apply_tabs() -> void:
 	_seat.present(_current, _state_open)
-	if _state_open: _close_institutions()
 	if institutions != null: view.set_visible("institution_icon", not _state_open and _current.get("kind") == "land")
 	var foreign: bool = _current.get("owner") != GameSession.get_player_country()
 	view.set_visible("state_window", _state_open)
 	view.set_visible("province_window", not _state_open)
-	_apply_building_visibility()
+	_apply_sidebar_visibility()
 	# 州贴图在红叉下预留了透明凹口，由同位置的绿色省份底图补齐卷轴。
 	_apply_backgrounds()
 	view.set_visible("province_banner", not _state_open and not foreign)
@@ -734,7 +827,7 @@ func _apply_tabs() -> void:
 func _fill_area(reset := false) -> void:
 	var data: Array = []
 	for id in _area_members:
-		var p: Dictionary = _current if id == province_id() else GameSession.backend.get_province_info(id)
+		var p: Dictionary = _current if id == province_id() else GameSession.backend.get_province_info(id, false)
 		if p.get("kind") == "land":
 			var row := {"player_core": int(GameSession.get_player_country() in p.get("cores", []))}
 			for key in ["id", "name", "owner", "development", "culture", "religion", "religion_icon", "unrest", "fort_level",
@@ -758,11 +851,11 @@ func _draw_area() -> void:
 	var own := _area_data.any(func(p: Dictionary) -> bool: return p.get("owner") == player and not player.is_empty())
 	var tag := player if own else (str(_current.owner) if _current.get("owner") != null else "")
 	var capital := _area_data.any(func(p: Dictionary) -> bool: return p.get("owner") == tag and p.get("is_country_capital", false))
-	var title := GameSession.assets.colorize_text(str(_current.area_name), "highlight")
+	var title := UiValue.highlight(str(_current.area_name))
 	view.set_text("state_name", str(GameSession.assets.localisation_source("CAPITAL_STATE_OF")).replace("$NAME|Y$", title) if capital else title)
-
 	view.set_text("governing_capacity_label", str(GameSession.assets.localisation_source("GOVERNING_CAPACITY")) + ":")
-	_present_state()
+	if _admin_rows.is_empty():
+		view.set_visible("is_state", capital)
 	view.set_text("current_edict", str(GameSession.assets.localisation_source("NO_CURRRENT_EDICT")))
 	var label := view.get_control("income_label") as RichTextLabel
 	var parts := str(GameSession.assets.localisation_source("STATE_INCOME_LABEL")).split("@$OWNER$", true, 1)
@@ -803,10 +896,11 @@ func _draw_area() -> void:
 		view.set_text_in_any(row, ["sp_devastation"], "—")
 		var admin: Dictionary = _admin_rows.get(p.id, {})
 		var core := view.get_control_in(row, "core_status")
-		core.visible = p.player_core != 0 or admin.get("grade") != null
-		if core.visible and not admin.is_empty():
-			GameSession.ui_tooltip_manager.set_text_tooltip(core, _admin.grade(admin.grade))
-			view.set_control_frame(core, 2 if admin.grade == "territorial" else 1)
+		var grade: Variant = admin.get("grade")
+		core.visible = p.player_core != 0 or grade != null
+		if grade != null:
+			GameSession.ui_tooltip_manager.set_text_tooltip(core, _admin.grade(grade))
+			view.set_control_frame(core, 2 if grade == "territorial" else 1)
 		var member := view.get_control_in(row, "trade_company_icon")
 		if member != null:
 			member.visible = admin.get("member", false)
@@ -837,7 +931,6 @@ func clear_selection() -> void:
 		_revolution.clear()
 	_admin.dismiss()
 	_admin_rows.clear()
-	_close_institutions()
 	chronicle.close()
 	_buildings.dismiss_confirmation()
 	close_state()
@@ -846,6 +939,7 @@ func clear_selection() -> void:
 	_present_occupation("")
 	_seat.clear()
 	_current = {}
+	_apply_sidebar_visibility()
 	_area_data.clear()
 	_war_hover = null
 	GameSession.ui_tooltip_manager.end_hover_within(view.root)
@@ -874,7 +968,7 @@ func _refresh_administration() -> void:
 			_fill_area(true)
 		_present_state(state)
 
-func _present_state(data: Dictionary = {}) -> void:
+func _present_state(data: Dictionary) -> void:
 	var state := false
 	var cost := 0.0
 	for row: Dictionary in _admin_rows.values():
@@ -884,8 +978,7 @@ func _present_state(data: Dictionary = {}) -> void:
 	view.set_text_in_any(panel, ["governing_capacity_value"], _decimal(cost) if not _admin_rows.is_empty() else "—")
 	for key: String in ["is_state", "is_territory", "make_state", "abandon_state"]:
 		var slot := view.get_control_in(panel, key)
-		if slot != null:
+		if slot != null and (key != "is_state" or not _admin_rows.is_empty()):
 			slot.visible = not _admin_rows.is_empty() and state == (key in ["is_state", "abandon_state"])
-	if not data.is_empty() or _admin_rows.is_empty():
-		_admin.bind(ui.focus, view.get_control_in(panel, "abandon_state" if state else "make_state") as BaseButton, data, ["set_area_status"], _refresh_administration)
-		_admin.bind(ui.focus, view.get_control_in(panel, "core_all") as BaseButton, data, ["core_all"], _refresh_administration)
+	_admin.bind(ui.focus, view.get_control_in(panel, "abandon_state" if state else "make_state") as BaseButton, data, ["set_area_status"], _refresh_administration)
+	_admin.bind(ui.focus, view.get_control_in(panel, "core_all") as BaseButton, data, ["core_all"], _refresh_administration)

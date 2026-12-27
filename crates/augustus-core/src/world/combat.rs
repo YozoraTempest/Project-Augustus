@@ -212,10 +212,7 @@ impl World {
         date: GameDate,
     ) -> Result<(), MovementError> {
         self.country(country).ok_or(MovementError::UnknownCountry)?;
-        let army = self
-            .army_rows()
-            .get(&id)
-            .ok_or(MovementError::UnknownArmy)?;
+        let army = self.army_rows().get(&id).ok_or(MovementError::UnknownArmy)?;
         if army.country != country {
             return Err(MovementError::NotPlayerArmy);
         }
@@ -1305,10 +1302,7 @@ impl World {
         let rolls = self.military.battles[&battle_id].rolls;
         let elapsed = i64::from(self.military.battles[&battle_id].elapsed_days);
         let average = self.average_max_morale(battle_id);
-        let penalties = [
-            self.support_penalty(battle_id, 0),
-            self.support_penalty(battle_id, 1),
-        ];
+        let formations = [0, 1].map(|side| self.front_composition(battle_id, side));
         let fronts = [
             self.military.battles[&battle_id].side(0).front.clone(),
             self.military.battles[&battle_id].side(1).front.clone(),
@@ -1324,7 +1318,9 @@ impl World {
                 .side_armies(side)
                 .iter()
                 .filter_map(|&army| self.army_general(army))
-                .max_by_key(|leader| (leader.fire + leader.shock, leader.maneuver, leader.siege))
+                .max_by_key(|leader| {
+                    (u16::from(leader.fire) + u16::from(leader.shock), leader.maneuver, leader.siege)
+                })
                 .map(|leader| {
                     (
                         match phase {
@@ -1375,7 +1371,7 @@ impl World {
                         phase,
                         die,
                         elapsed,
-                        defender_penalty: penalties[defender_side],
+                        formation: formations[defender_side],
                         same_column_empty,
                     });
                 }
@@ -1402,7 +1398,7 @@ impl World {
             phase,
             die,
             elapsed,
-            defender_penalty,
+            formation,
             same_column_empty,
         } = strike;
         let attacker_max = self.combatant_max(attacker);
@@ -1453,9 +1449,20 @@ impl World {
             },
         );
         let defense = strikes.defender.discipline();
+        let cavalry = defender_regiment.kind == UnitKind::Cavalry;
+        let defender_penalty = if cavalry {
+            let owner = &self.army_rows()[&defender.army_id].country;
+            cavalry_support_penalty(
+                formation.0,
+                formation.1,
+                i64::from(self.allowed_cavalry_ratio(owner)),
+            )
+        } else {
+            0
+        };
         let tactics = effective_tactics(
             self.combatant_tactics(defender) * defense / 1000,
-            defender_regiment.kind == UnitKind::Cavalry,
+            cavalry,
             defender_penalty,
         );
         let men = strength_damage(strikes.strength(
@@ -1963,10 +1970,7 @@ impl World {
             .iter()
             .filter_map(|id| self.army_rows().get(id).map(crate::Army::strength))
             .sum();
-        let leaver_strength = self
-            .army_rows()
-            .get(&leaver)
-            .map_or(0, crate::Army::strength);
+        let leaver_strength = self.army_rows().get(&leaver).map_or(0, crate::Army::strength);
         let share = trunc_div(
             i64::try_from(leaver_strength).unwrap_or(i64::MAX),
             i64::try_from(side_strength).unwrap_or(0),
@@ -2681,7 +2685,18 @@ impl World {
         (start..=end).find(|&index| hostile_at(index).is_some())
     }
 
-    fn support_penalty(&self, battle_id: u32, side: usize) -> i64 {
+    /// 按国家标签返回军事页与作战共用的骑兵占比上限（千分比，0 到 1000）。
+    pub fn allowed_cavalry_ratio(&self, tag: &str) -> u32 {
+        let key = crate::ModifierKey::CavToInfRatio;
+        let fallback = if self.economy_rules.base_modifiers.contains_key(&key) {
+            0
+        } else {
+            i64::from(self.military_rules.combat.allowed_cavalry_ratio)
+        };
+        self.country_rate(tag, key).saturating_add(fallback).clamp(0, 1000) as u32
+    }
+
+    fn front_composition(&self, battle_id: u32, side: usize) -> (i64, i64) {
         let mut infantry = 0_i64;
         let mut cavalry = 0_i64;
         for unit in self.military.battles[&battle_id]
@@ -2699,11 +2714,7 @@ impl World {
                 UnitKind::Artillery => {}
             }
         }
-        cavalry_support_penalty(
-            infantry,
-            cavalry,
-            i64::from(self.military_rules.combat.allowed_cavalry_ratio),
-        )
+        (infantry, cavalry)
     }
 
     fn average_max_morale(&self, battle_id: u32) -> i64 {
@@ -2761,7 +2772,7 @@ struct PendingStrike<'a> {
     phase: PhaseKind,
     die: i32,
     elapsed: i64,
-    defender_penalty: i64,
+    formation: (i64, i64),
     same_column_empty: bool,
 }
 

@@ -1,10 +1,43 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use augustus_core::{ConstructionError, GameDate, Money, ProvinceKind};
+use augustus_core::{ConstructionError, GameDate, Money, ProvinceKind, World};
 use augustus_eu4::world::OpeningWorld;
 use godot::prelude::*;
 
 use crate::info::{money, text};
+use crate::text_role::Role;
+use crate::tooltip::fill_eu4;
+
+/// 三类工程各取当前队首，按入队顺序倒取街格。工期区间为 [开工日, 完工日)。
+pub(crate) fn map_work(
+    state: &World,
+    province: u32,
+    land: &augustus_core::Province,
+    date: GameDate,
+) -> impl Iterator<Item = (&'static str, &'static str, f64)> {
+    let building = land.construction.as_ref()
+        .filter(|p| p.started_on <= date && date < p.completes_on)
+        .map(|p| (p.site_order, f64::from(p.progress(date).progress_permille) / 10.0));
+    let army = state
+        .recruitment_queue(province)
+        .first()
+        .filter(|p| p.started_on <= date && date < p.completes_on)
+        .map(|p| (p.site_order, p.progress(date)));
+    let naval = state
+        .ship_queue(province)
+        .first()
+        .filter(|p| p.task.started_on <= date && date < p.task.completes_on)
+        .map(|p| (p.site_order, f64::from(p.task.progress(date).progress_permille) / 10.0));
+    let mut jobs = [
+        ("construction_building", "construction", building),
+        ("construction_military", "army", army),
+        ("construction_navalmilitary", "naval", naval),
+    ];
+    if army.is_some() || naval.is_some() {
+        jobs.sort_by_key(|job| std::cmp::Reverse(job.2.map(|p| p.0)));
+    }
+    jobs.into_iter().filter_map(|(model, kind, task)| Some((model, kind, task?.1)))
+}
 
 pub(crate) fn construction_info(
     world: &OpeningWorld,
@@ -216,8 +249,10 @@ pub(crate) fn error_reason(
     match error {
         ConstructionError::InsufficientFunds { cost, available } => format!(
             "{}\n{}",
-            loc("BUILD_BUILDING_COST_TOO_HIGH")
-                .replace("$COST|Y$", &format!("§Y{}§!", cost.normalize())),
+            fill_eu4(
+                loc("BUILD_BUILDING_COST_TOO_HIGH"),
+                &[("COST", &cost.normalize().to_string())],
+            ),
             loc("LEDGER_TREASURY_TIP").replace("$VAL$", &available.normalize().to_string())
         ),
         ConstructionError::NotOwnedAndControlled
@@ -246,10 +281,10 @@ pub(crate) fn error_reason(
         ConstructionError::NoBuildingSlots => format!("{}: 0", loc("BUILDING_SLOTS_REMAINING")),
         ConstructionError::Technology { branch, level } => {
             let key = ["adm_tech", "dip_tech", "mil_tech"][*branch];
-            loc("MACRO_WRONG_TECH")
-                .replace("$BUILDING$", &name)
-                .replace("$TECH$", loc(key))
-                .replace("$LEVEL|Y$", &format!("§Y{level}§!"))
+            fill_eu4(
+                loc("MACRO_WRONG_TECH"),
+                &[("BUILDING", &name), ("TECH", loc(key)), ("LEVEL", &level.to_string())],
+            )
         }
         ConstructionError::NotPlayerConstruction => loc("CANNOT_CANCEL_OTHERS_BUILDING").replace(
             "$OTHER$",
@@ -293,14 +328,9 @@ fn building_effects(world: &OpeningWorld, building: &str, fort_level: u32) -> Pa
             let sign = if *value < Money::ZERO { "-" } else { "+" };
             let cost =
                 key.ends_with("_cost") || key.ends_with("_speed") || key == "local_governing_cost";
-            let color = if (*value < Money::ZERO) == cost {
-                "G"
-            } else {
-                "R"
-            };
-            lines.push(GString::from(
-                format!("{label}: §{color}{sign}{magnitude}§!").as_str(),
-            ));
+            let amount = Role::compare(*value, Money::ZERO, cost, Role::Highlight)
+                .paint(format_args!("{sign}{magnitude}"));
+            lines.push(GString::from(format!("{label}: {amount}").as_str()));
         }
     }
     if fort_level > 0

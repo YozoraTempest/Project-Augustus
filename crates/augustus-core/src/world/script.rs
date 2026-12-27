@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+mod rulers;
+
+#[cfg(test)]
+#[path = "../../tests/unit/world/script_rulers.rs"]
+mod ruler_tests;
+
 use super::World;
 use super::faith::{FaithChangeCause, FaithChangeMode};
 use crate::{
@@ -40,6 +46,13 @@ impl World {
 
     pub fn with_initial_country_flags(mut self, flags: BTreeMap<String, BTreeSet<String>>) -> Self {
         self.script_state.country_flags = flags.into();
+        self
+    }
+
+    /// 用开局仍生效的全局旗及各自的起始日替换世界旗标，空表清除全部全局旗。
+    pub fn with_initial_global_flags(mut self, flags: BTreeMap<String, GameDate>) -> Self {
+        self.script_state.global_flags = flags.keys().cloned().collect();
+        self.script_state.global_flag_dates = flags;
         self
     }
 
@@ -259,12 +272,7 @@ impl World {
         match t {
             ScopeTarget::Country(tag) => {
                 self.change_log.country(domains, tag);
-                if let Some(capacity) = self.merchant_capacity(tag) {
-                    let orders = &mut self.countries.get_mut(tag).unwrap().merchants;
-                    while orders.len() > capacity {
-                        orders.pop_last();
-                    }
-                }
+                self.recall_excess_merchants([tag.clone()].into());
                 self.reconcile_sailors(tag);
                 self.clamp_country_army_morale(tag);
                 for p in self.owned_land_provinces(tag).collect::<Vec<_>>() {
@@ -296,6 +304,52 @@ impl World {
         use EffectStmt::*;
         let state = &mut self.script_state;
         match e {
+            ChangeCountryColor(_) | CopyCountryColor(_) | RestoreCountryColor => {
+                let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                let color = match e {
+                    ChangeCountryColor(rgb) => Some(*rgb),
+                    CopyCountryColor(reference) => {
+                        let Some(ScopeTarget::Country(source)) = c.resolve(self, reference) else {
+                            return Err(ScriptError::InvalidScope);
+                        };
+                        let country = self.country(&source).ok_or(ScriptError::InvalidScope)?;
+                        let rgb = country
+                            .override_color
+                            .or_else(|| country.dynamic_meta.as_ref().map(|meta| meta.color_rgb))
+                            .or_else(|| self.script_catalog.country_colors.get(&source).copied())
+                            .ok_or(ScriptError::Unavailable)?;
+                        Some(rgb)
+                    }
+                    RestoreCountryColor => None,
+                    _ => unreachable!(),
+                };
+                let country = self.country_mut(tag).ok_or(ScriptError::InvalidScope)?;
+                if country.override_color != color {
+                    country.override_color = color;
+                    self.change_log
+                        .country(D::SCRIPT | D::DYNAMIC_COUNTRIES | D::MAP_CONTROL, tag);
+                    self.change_log
+                        .map_control_provinces
+                        .extend(self.owned_land.get(tag).into_iter().flatten());
+                    self.change_log
+                        .map_control_provinces
+                        .extend(self.extra_territory.get(tag).into_iter().flatten());
+                    self.control_changed = true;
+                }
+            }
+            OverrideCountryName(_) | RestoreCountryName => {
+                let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                let country = self.country_mut(tag).ok_or(ScriptError::InvalidScope)?;
+                let name = match e {
+                    OverrideCountryName(key) => Some(key.as_str()),
+                    RestoreCountryName => None,
+                    _ => unreachable!(),
+                };
+                if country.override_name.as_deref() != name {
+                    country.override_name = name.map(str::to_owned);
+                    self.change_log.country(D::SCRIPT | D::DYNAMIC_COUNTRIES, tag);
+                }
+            }
             UnlockDiplomaticAction(id) => {
                 let actor = c.current.country().ok_or(ScriptError::InvalidScope)?;
                 if !self.espionage.scripts.contains_key(id) {
@@ -364,13 +418,133 @@ impl World {
                     self.change_log.country(D::SCRIPT | D::MILITARY, tag);
                 }
             }
-            Alliance(r, _) | AddTruce(r) | CreateVassal(r) | CreateSubject { target: r, .. } => {
+            Alliance(r, _) | AddTruce(r) | CreateVassal(r) | CreateUnion(r) | CreateSubject { target: r, .. } => {
                 if let (Some(t), Some(ScopeTarget::Country(other))) =
                     (c.current.country(), c.resolve(self, r))
                     && t != other
                     && self.owned_land_provinces(&other).next().is_some()
                 {
-                    self.script_relation(t, &other, e, date);
+                    self.script_relation(t, &other, e, date, sink.as_deref_mut())?;
+                }
+            }
+            AddFavors { who, .. } | AddTrust { who, .. } => {
+                let actor = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                let Some(ScopeTarget::Country(other)) = c.resolve(self, who) else {
+                    return Err(ScriptError::InvalidScope);
+                };
+                if actor == other || !self.is_playable_country(actor) || !self.is_playable_country(&other) {
+                    return Err(ScriptError::InvalidScope);
+                }
+                match e {
+                    AddFavors { amount_milli, .. } => {
+                        let current = self.diplomacy.favors_owed_milli(&other, actor);
+                        let next = current.saturating_add(*amount_milli).clamp(0, 100_000);
+                        if next == current {
+                            return Ok(());
+                        }
+                        let key = (other.clone(), actor.into());
+                        if next == 0 {
+                            self.diplomacy.favors_milli.remove(&key);
+                        } else {
+                            self.diplomacy.favors_milli.insert(key, next);
+                        }
+                    }
+                    AddTrust { value_milli, mutual, .. } => {
+                        let changed = self.change_scripted_trust(actor, &other, *value_milli);
+                        let reverse = *mutual && self.change_scripted_trust(&other, actor, *value_milli);
+                        if !changed && !reverse {
+                            return Ok(());
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+                for tag in [actor, other.as_str()] {
+                    self.change_log.country(D::SCRIPT | D::DIPLOMACY, tag);
+                }
+            }
+            HistoricalFriend(who, add) => {
+                let observer = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                let Some(ScopeTarget::Country(target)) = c.resolve(self, who) else {
+                    return Err(ScriptError::InvalidScope);
+                };
+                if observer == target || self.country(observer).is_none() {
+                    return Err(ScriptError::InvalidScope);
+                }
+                if self.diplomacy.historical_friend(observer, &target) == *add {
+                    return Ok(());
+                }
+                if *add {
+                    self.diplomacy.add_historical_friend(observer, &target);
+                } else {
+                    self.diplomacy.historical_friends.remove(&(observer.into(), target.clone()));
+                }
+                for tag in [observer, target.as_str()] {
+                    self.change_log.country(D::SCRIPT | D::DIPLOMACY, tag);
+                }
+            }
+            JoinWarsOf { who, side } => {
+                if let (Some(country), Some(ScopeTarget::Country(reference))) =
+                    (c.current.country(), c.resolve(self, who))
+                {
+                    self.join_wars_of(country, &reference, *side, date, sink.as_deref_mut());
+                }
+            }
+            WhitePeace(who) => {
+                if let (Some(country), Some(ScopeTarget::Country(enemy))) =
+                    (c.current.country(), c.resolve(self, who))
+                {
+                    self.script_white_peace(country, &enemy, date, sink.as_deref_mut())?;
+                }
+            }
+            ForceCreateMarriage(who) => {
+                if let (Some(t), Some(ScopeTarget::Country(other))) =
+                    (c.current.country(), c.resolve(self, who))
+                    && t != other
+                    && self.country(t).is_some()
+                    && !self.diplomacy.married(t, &other)
+                {
+                    self.diplomacy.add_royal_marriage(t, &other);
+                    for tag in [t, other.as_str()] {
+                        self.change_log.country(D::SCRIPT | D::DIPLOMACY | D::MONARCH_PWR, tag);
+                    }
+                }
+            }
+            ChangeSubjectType { type_id, keep_liberty_desire } => {
+                if let Some(subject) = c.current.country()
+                    && let Some(overlord) = self.script_subject_overlord(subject).map(str::to_owned)
+                {
+                    self.script_create_subject(
+                        &overlord, subject, type_id, *keep_liberty_desire, date, sink.as_deref_mut(),
+                    )?;
+                }
+            }
+            GrantIndependenceKeepingLiberty => return Err(ScriptError::Unavailable),
+            GrantIndependence => {
+                if let Some(subject) = c.current.country()
+                    && let Some(overlord) = self.script_subject_overlord(subject).map(str::to_owned)
+                {
+                    self.clear_subject_upgrade_effects(subject, date, sink.as_deref_mut())?;
+                    if self.script_subject_overlord(subject) != Some(overlord.as_str()) {
+                        return Ok(());
+                    }
+                    self.diplomacy.subjects.remove(subject);
+                    self.diplomacy.tributary_overlords.remove(subject);
+                    self.diplomacy.annexations.remove(subject);
+                    self.reconcile_subject_missionaries(subject);
+                    self.prune_invalid_rivals();
+                    self.settle_armies_after_passage_loss([&overlord, subject], date);
+                    self.script_diplomacy_changed(&overlord, subject);
+                    self.change_log.mark(D::CELESTIAL);
+                }
+            }
+            SubtractVariable(name, value) => {
+                let current = state.variable(&c.current, name);
+                let result = current.saturating_sub(state.operand(&c.current, value));
+                if current != result {
+                    state.update_variable(
+                        &c.current, name, VariableOp::Set, &VariableOperand::Literal(result),
+                    );
+                    self.change_log.mark(D::SCRIPT);
                 }
             }
             Variable(name, op, value) => {
@@ -382,10 +556,16 @@ impl World {
                 self.script_revolution_province(id, e, date)
                     .map_err(|_| ScriptError::Unavailable)?;
             }
+            DefineRuler(def) => self.define_script_ruler(c, def, date, sink)?,
+            TransferHeir(source) => self.transfer_script_heir(c, source, date)?,
             KillRuler | KillHeir | SetRevolutionTarget(_) | AddRevolutionaryZeal(_) => {
                 let t = c.current.country().ok_or(ScriptError::InvalidScope)?;
                 self.script_revolution_country(t, e, date)
                     .map_err(|_| ScriptError::Unavailable)?;
+                if matches!(e, KillHeir) {
+                    self.expire_leaders(date);
+                    self.change_log.country(D::MONARCH_PWR | D::SCRIPT, t);
+                }
             }
             SetGlobalFlag(f) | ClrGlobalFlag(f) => {
                 if matches!(e, SetGlobalFlag(_)) {
@@ -413,7 +593,8 @@ impl World {
                         // 同一来源也可能改变港口本地乘率，必须在生效前展开旧的省略行。
                         if self.script_catalog.modifiers[id]
                             .values
-                            .contains_key(&ModifierKey::GlobalSailors)
+                            .keys()
+                            .any(|key| matches!(key, ModifierKey::GlobalSailors | ModifierKey::GlobalSailorsModifier))
                             && !self.naval.sailors.contains_key(t)
                         {
                             let available = self.sailors(t).0;
@@ -465,7 +646,7 @@ impl World {
                     }
                 }
             }
-            AddCore(r) | RemoveCore(r) | AddClaim(r) | AddPermanentClaim(r) => {
+            AddCore(r) | RemoveCore(r) | AddClaim(r) | AddPermanentClaim(r) | RemoveClaim(r) => {
                 let Some(other) = c.resolve(self, r) else {
                     return Ok(());
                 };
@@ -480,6 +661,20 @@ impl World {
                 }
                 if matches!(e, AddCore(_) | RemoveCore(_)) {
                     self.set_province_core(p, t, matches!(e, AddCore(_)))
+                } else if matches!(e, RemoveClaim(_)) {
+                    let mut removed = false;
+                    let diplomacy = &mut *self.diplomacy;
+                    for claims in [&mut diplomacy.claims, &mut diplomacy.permanent_claims] {
+                        if let Some(ids) = claims.get_mut(t) {
+                            removed |= ids.remove(&p);
+                            if ids.is_empty() {
+                                claims.remove(t);
+                            }
+                        }
+                    }
+                    if !removed {
+                        return Ok(());
+                    }
                 } else {
                     if matches!(e, AddPermanentClaim(_)) {
                         self.diplomacy
@@ -515,6 +710,18 @@ impl World {
                     );
                     self.change_log.country(D::SCRIPT | D::DIPLOMACY, t);
                     self.change_log.country(D::DIPLOMACY, &other)
+                }
+            }
+            AddNamedOpinion { who, id, months, reverse } => {
+                if let (Some(t), Some(ScopeTarget::Country(other))) =
+                    (c.current.country(), c.resolve(self, who))
+                {
+                    let (observer, target) = if *reverse {
+                        (other.as_str(), t)
+                    } else {
+                        (t, other.as_str())
+                    };
+                    self.add_named_opinion(observer, target, id, date, date, *months);
                 }
             }
             CedeProvince(r) => {
@@ -744,10 +951,10 @@ impl World {
         if province.kind != crate::ProvinceKind::Land {
             return Err(ScriptError::Faith(FaithBlock::InvalidScope));
         }
-        let province = self.provinces.get_mut(&id).unwrap();
-        province.religion = Some(religion.to_owned());
-        province.conversion = None;
-        self.conversions.remove(&id);
+        if let Some(project) = &province.conversion {
+            self.clear_conversion(id, &project.country.clone());
+        }
+        self.provinces.get_mut(&id).unwrap().religion = Some(religion.to_owned());
         self.release_changed_propagation_targets();
         self.maintain_cardinals(false);
         self.change_log.province(
@@ -758,39 +965,43 @@ impl World {
         Ok(())
     }
 
-    fn script_relation(&mut self, t: &str, other: &str, e: &EffectStmt, date: GameDate) {
+    fn script_relation(
+        &mut self,
+        t: &str,
+        other: &str,
+        e: &EffectStmt,
+        date: GameDate,
+        sink: Option<&mut EventSink>,
+    ) -> Result<(), ScriptError> {
         use EffectStmt::*;
         let key = crate::diplomacy::alliance_key(t, other);
         match e {
             Alliance(_, false) => {
                 if !self.diplomacy.alliances.remove(&key) {
-                    return;
+                    return Ok(());
                 }
                 self.settle_armies_after_passage_loss([t, other], date);
             }
-            _ if self.at_war(t, other) => return,
+            _ if self.at_war(t, other) => return Ok(()),
             Alliance(_, true) => {
                 if self.diplomacy.subject_pair(t, other) {
-                    return;
+                    return Ok(());
                 }
                 self.diplomacy.alliance_cooldowns.remove(&key);
                 self.diplomacy.add_alliance(t, other);
+                self.prune_invalid_rivals();
             }
-            CreateVassal(_) | CreateSubject { .. } => {
-                let kind = if let CreateSubject { kind, .. } = e {
-                    *kind
-                } else {
-                    crate::SubjectKind::Vassal
-                };
-                if self.diplomacy.subject(other).is_some()
-                    || self.diplomacy.subject_group_contains(t, other)
-                {
-                    return;
+            CreateVassal(_) => {
+                if self.script_subject_overlord(other).is_none() {
+                    return self.script_create_subject(t, other, "vassal", false, date, sink);
                 }
-                self.diplomacy.alliances.remove(&key);
-                self.diplomacy.add_subject_since(t, other, kind, Some(date));
-                self.refresh_great_powers(date);
-                self.reconcile_defender_of_faith_for_country(other, date);
+                return Ok(());
+            }
+            CreateUnion(_) => {
+                return self.script_create_subject(t, other, "personal_union", false, date, sink);
+            }
+            CreateSubject { type_id, keep_liberty_desire, .. } => {
+                return self.script_create_subject(t, other, type_id, *keep_liberty_desire, date, sink);
             }
             AddTruce(_) => {
                 if let Some(until) = crate::peace::truce_expiry(date, 0)
@@ -801,8 +1012,102 @@ impl World {
                     self.upsert_truce(t, other, until);
                 }
             }
-            _ => return,
+            _ => return Ok(()),
         }
+        self.script_diplomacy_changed(t, other);
+        Ok(())
+    }
+
+    fn script_subject_overlord(&self, subject: &str) -> Option<&str> {
+        self.diplomacy.subject(subject).map(|tie| tie.overlord.as_str())
+            .or_else(|| self.diplomacy.tributary_overlord(subject))
+    }
+
+    fn script_create_subject(
+        &mut self,
+        overlord: &str,
+        subject: &str,
+        type_id: &str,
+        keep_liberty_desire: bool,
+        date: GameDate,
+        sink: Option<&mut EventSink>,
+    ) -> Result<(), ScriptError> {
+        if matches!(type_id, "" | "default")
+            || overlord == subject
+            || self.script_subject_overlord(subject).is_some_and(|old| old != overlord)
+            || self.diplomacy.subject_group_contains(overlord, subject)
+        {
+            return Ok(());
+        }
+        let previous = self.diplomacy.subject(subject);
+        if previous.is_some_and(|old| old.script_type_id() == type_id)
+            || (type_id == "tributary_state" && self.diplomacy.tributary_overlord(subject).is_some())
+        {
+            return Ok(());
+        }
+        let fallback_kind = crate::SubjectKind::from_script_name(type_id)
+            .filter(|kind| kind.script_id() == type_id);
+        if type_id == "tributary_state" {
+            if self.diplomacy.subject(overlord).is_some()
+                || self.diplomacy.tributary_overlord(overlord).is_some()
+                || self.diplomacy.tributary_overlords.values().any(|tag| tag == subject)
+            {
+                return Ok(());
+            }
+        } else if fallback_kind.is_none()
+            && !self.diplomacy_rules.subject_types.contains_key(type_id)
+        {
+            return Ok(());
+        }
+        let established_on = previous.and_then(|old| old.established_on).unwrap_or(date);
+        let previous_desire = keep_liberty_desire.then(|| self.liberty_desire(subject)).flatten();
+        self.clear_subject_upgrade_effects(subject, date, sink)?;
+        if self.script_subject_overlord(subject).is_some_and(|old| old != overlord)
+            || self.diplomacy.subject_group_contains(overlord, subject)
+        {
+            return Ok(());
+        }
+        if type_id == "tributary_state" {
+            let previous = self.diplomacy.subjects.remove(subject);
+            if !self.diplomacy.add_opening_tributary(overlord, subject) {
+                if let Some(previous) = previous {
+                    self.diplomacy.subjects.insert(subject.to_owned(), previous);
+                }
+                return Ok(());
+            }
+            if previous.is_some() {
+                self.settle_armies_after_passage_loss([overlord, subject], date);
+            }
+        } else if let Some(rules) = self.diplomacy_rules.subject_types.get(type_id) {
+            self.diplomacy.add_subject_type_since(overlord, subject, rules, Some(established_on));
+        } else if let Some(kind) = fallback_kind {
+            self.diplomacy.add_subject_since(overlord, subject, kind, Some(established_on));
+        } else {
+            return Ok(());
+        }
+        self.diplomacy.annexations.remove(subject);
+        self.reconcile_subject_missionaries(subject);
+        if let Some(previous) = previous_desire {
+            self.restore_script_liberty(subject, previous);
+        }
+        self.diplomacy.alliances.remove(&crate::diplomacy::alliance_key(overlord, subject));
+        self.prune_invalid_rivals();
+        self.script_diplomacy_changed(overlord, subject);
+        self.change_log.mark(D::CELESTIAL);
+        self.refresh_great_powers(date);
+        self.reconcile_defender_of_faith_for_country(subject, date);
+        Ok(())
+    }
+
+    pub(crate) fn restore_script_liberty(&mut self, subject: &str, previous: u8) {
+        if let Some(current) = self.liberty_desire(subject)
+            && let Some(tie) = self.diplomacy.subjects.get_mut(subject)
+        {
+            tie.liberty_delta = i16::from(previous) - i16::from(current);
+        }
+    }
+
+    fn script_diplomacy_changed(&mut self, t: &str, other: &str) {
         self.sync_shared_sight(t, other);
         for tag in [t, other] {
             self.change_log
@@ -811,18 +1116,10 @@ impl World {
     }
 
     /// 按执行到此处的实际月收入增减国库，`years` 为千分之一年。批次账本仅替代贸易分账。
-    pub(crate) fn script_years_of_income(
-        &mut self,
-        t: &str,
-        years: i32,
-        ledger: Option<&super::TradeLedger>,
-    ) {
-        let monthly = self
-            .estimated_monthly_budget::<false>(t, || {
-                ledger.map_or_else(|| self.trade_income(t), |batch| batch.income(self, t))
-            })
-            .unwrap()
-            .total_income();
+    pub(crate) fn script_years_of_income(&mut self, t: &str, years: i32, ledger: Option<&super::TradeLedger>) {
+        let monthly = self.estimated_monthly_budget::<false>(t, || {
+            ledger.map_or_else(|| self.trade_income(t), |batch| batch.income(self, t))
+        }).unwrap().total_income();
         let amount = monthly * Money::from(12) * Money::new(years.into(), 3);
         self.countries.get_mut(t).unwrap().finances.refund(amount);
         self.change_log.country(D::TREASURY | D::SCRIPT, t);
@@ -844,24 +1141,24 @@ impl World {
             return;
         }
         if let SetCountryFlag(f) | ClrCountryFlag(f) = e {
-            let dates = &mut self.script_state.country_flag_dates;
-            if matches!(e, SetCountryFlag(_)) {
-                dates.row(t).insert(f.clone(), date);
-            } else if let Some(flags) = dates.get_mut(t) {
-                flags.remove(f);
-                if flags.is_empty() {
-                    dates.remove(t);
+                let dates = &mut self.script_state.country_flag_dates;
+                if matches!(e, SetCountryFlag(_)) {
+                    dates.row(t).insert(f.clone(), date);
+                } else if let Some(flags) = dates.get_mut(t) {
+                    flags.remove(f);
+                    if flags.is_empty() {
+                        dates.remove(t);
+                    }
                 }
-            }
-            let flags = &mut self.script_state.country_flags;
-            if matches!(e, SetCountryFlag(_)) {
-                flags.row(t).insert(f.clone());
-            } else if let Some(row) = flags.get_mut(t) {
-                row.remove(f);
-                if row.is_empty() {
-                    flags.remove(t);
+                let flags = &mut self.script_state.country_flags;
+                if matches!(e, SetCountryFlag(_)) {
+                    flags.row(t).insert(f.clone());
+                } else if let Some(row) = flags.get_mut(t) {
+                    row.remove(f);
+                    if row.is_empty() {
+                        flags.remove(t);
+                    }
                 }
-            }
             self.change_log.country(D::SCRIPT, t);
             return;
         }

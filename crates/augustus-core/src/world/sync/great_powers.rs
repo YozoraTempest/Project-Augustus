@@ -128,6 +128,8 @@ impl DeltaExtensions {
                     && self.navy_tradition_milli.is_none()
                     && self.action_version.is_none()
                     && self.propagation.is_empty()
+                    && self.military_intel.is_empty()
+                    && self.covert_effects.is_empty()
             }
         }
     }

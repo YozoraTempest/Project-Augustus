@@ -29,6 +29,8 @@ use std::{
 use crate::{
     Error,
     content::{ContentRoot, ContentStack},
+    encoding::Eu4Tape,
+    script,
 };
 
 /// 读取 area.txt 一级区域里的省份编号；嵌套的 color 数组不属于省份名单。
@@ -50,6 +52,66 @@ pub struct MapSummary {
 
 type InkCacheKey = (Vec<u32>, u32, Option<u32>, String);
 
+/// 地图声明的陆军驻地：浮点坐标以左上角为原点，朝向为绕竖轴的弧度。
+#[derive(Debug, Clone, Copy)]
+pub struct ArmySite {
+    pub point: [f32; 2],
+    pub yaw: f32,
+}
+
+/// 地图加载时一次读取驻军和贸易站，避免切换地图模式时重新解析摆位文件。
+#[derive(Debug, Default)]
+struct MapSites {
+    armies: BTreeMap<u32, ArmySite>,
+    trade: BTreeMap<u32, [f32; 2]>,
+}
+
+fn map_sites(
+    content: &ContentRoot,
+    config: &config::MapConfig,
+    mapped: &BTreeSet<u32>,
+) -> Result<MapSites, Error> {
+    let mut sites = MapSites::default();
+    let Some(path) = &config.positions else {
+        return Ok(sites);
+    };
+    let file = match content.read(path) {
+        Ok(file) => file,
+        Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(sites);
+        }
+        Err(error) => return Err(error),
+    };
+    let tape = script::parse(&file)?;
+    for (key, _, value) in tape.eu4_reader().fields() {
+        let Some(id) = key.read_str().parse::<u32>().ok().filter(|id| mapped.contains(id)) else {
+            continue;
+        };
+        let Ok(obj) = value.read_object() else { continue };
+        let Some(array) = items::field(&obj, "position").and_then(|v| v.read_array().ok()) else {
+            continue;
+        };
+        let slot = |index: usize| {
+            let mut pair = array.values().skip(2 * index);
+            let x = pair.next()?.read_scalar().ok()?.to_f64().ok()? as f32;
+            let y = config.height as f32 - pair.next()?.read_scalar().ok()?.to_f64().ok()? as f32;
+            ((0.0..config.width as f32).contains(&x) && (0.0..config.height as f32).contains(&y))
+                .then_some([x, y])
+        };
+        if let Some(point) = slot(1) {
+            let yaw = items::field(&obj, "rotation")
+                .and_then(|v| v.read_array().ok())
+                .and_then(|a| a.values().nth(1)?.read_scalar().ok()?.to_f64().ok())
+                .unwrap_or_default() as f32;
+            sites.armies.insert(id, ArmySite { point, yaw });
+        }
+        if let Some(point) = slot(4) {
+            sites.trade.insert(id, point);
+        }
+    }
+    Ok(sites)
+}
+
 #[derive(Debug)]
 pub struct ProvinceMap {
     summary: MapSummary,
@@ -66,6 +128,7 @@ pub struct ProvinceMap {
     strait_endpoints: adjacency::StraitEndpoints,
     pub(crate) regions: regions::LabelRegions,
     anchors: BTreeMap<u32, [u32; 2]>,
+    sites: MapSites,
     land_contacts: BTreeSet<(u32, u32)>,
     neighbors: BTreeSet<(u32, u32)>,
 }
@@ -125,6 +188,7 @@ impl ProvinceMap {
                 unassigned_pixels: raster.unassigned_pixels,
             },
             anchors,
+            sites: map_sites(&content, &config, &raster.mapped_ids)?,
             sea_crossings,
             strait_endpoints,
             regions: Default::default(),
@@ -179,6 +243,18 @@ impl ProvinceMap {
 
     pub fn province_anchor(&self, id: u32) -> Option<[u32; 2]> {
         self.anchors.get(&id).copied()
+    }
+
+    /// 按省份编号返回地图声明的驻军位置与朝向；缺少有效槽位时返回空。
+    pub fn army_site(&self, id: u32) -> Option<ArmySite> {
+        self.sites.armies.get(&id).copied()
+    }
+
+    /// 贸易站、节点界面和路线端点共用第五组坐标；缺失时取省内像素中心。
+    pub fn trade_site(&self, id: u32) -> Option<[f32; 2]> {
+        self.sites.trade.get(&id).copied().or_else(|| {
+            self.province_anchor(id).map(|[x, y]| [x as f32 + 0.5, y as f32 + 0.5])
+        })
     }
 
     pub fn adjacent_pairs(&self) -> &BTreeSet<(u32, u32)> {
@@ -276,3 +352,7 @@ pub fn bitmap_rgb(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     let image = indexed::read_rgb(bytes)?;
     Ok((image.width, image.height, image.pixels.into_flattened()))
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/map.rs"]
+mod tests;

@@ -44,7 +44,6 @@ pub(super) fn claim_targets(
     view: &mut VarDictionary,
     world: &OpeningWorld,
     data: &augustus_core::query::DiplomacyTarget,
-    available: bool,
 ) {
     let claims: Array<VarDictionary> = data
         .claim_targets
@@ -55,7 +54,7 @@ pub(super) fn claim_targets(
             }
         })
         .collect();
-    view.set("can_fabricate_claim", available && !claims.is_empty());
+    view.set("can_fabricate_claim", !claims.is_empty());
     view.set("claim_targets", &claims);
 }
 
@@ -63,134 +62,27 @@ pub(super) fn player_target(
     opening: &OpeningWorld,
     player: &str,
     target: &str,
-    date: GameDate,
-    claims: bool,
 ) -> VarDictionary {
     let world = opening.state();
     let diplomacy = world.diplomacy();
     let pool = diplomacy.diplomat_pool(player);
-    let available = pool
-        .tasks()
-        .iter()
-        .filter(|task| {
-            matches!(task, DiplomatTask::Idle)
-                || matches!(task, DiplomatTask::Returning { arrives_on } if *arrives_on <= date)
-        })
-        .count()
-        .saturating_sub(pool.spy_tasks().len());
     let allied = diplomacy.allied(player, target);
     let coalition = diplomacy
         .coalition_members(target)
         .is_some_and(|members| members.contains(player));
-    let mut relation = vdict! {
+    vdict! {
         "allied" => allied,
         "is_allied" => allied,
+        "is_married" => diplomacy.married(player, target),
+        "is_guaranteeing" => diplomacy.guarantees(player, target),
         "has_military_access" => diplomacy.has_military_access(player, target),
+        "grants_military_access" => diplomacy.has_military_access(target, player),
         "is_improving_relations" => pool.tasks().iter().any(|task| matches!(task, DiplomatTask::ImprovingRelations { target: other } if other == target)),
         "at_war" => world.at_war(player, target),
         "war_allies" => world.war_allies(player, target),
         "aggressive_expansion" => i64::from(diplomacy.aggressive_expansion_milli(player, target)) / 1000,
         "coalition_member" => coalition,
-        "diplomats_available" => available as i64,
-    };
-    if claims {
-        let targets = world
-            .owned_land_provinces(player)
-            .filter_map(|id| world.land_neighbors(id))
-            .flat_map(|neighbors| neighbors.keys().copied())
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .filter_map(|id| {
-                let province = world.province(id)?;
-                if world
-                    .player_visibility()
-                    .get(id as usize)
-                    .is_none_or(|&v| v == 0)
-                    || province.owner.as_deref() != Some(target)
-                    || world.quote_claim(player, target, id, date).is_err()
-                {
-                    return None;
-                }
-                Some(vdict! {
-                    "id" => i64::from(id),
-                    "name" => opening.province_name(id).as_str(),
-                    "development" => province.development.total().unwrap_or_default() as i64,
-                })
-            })
-            .collect::<Array<VarDictionary>>();
-        relation.set("can_fabricate_claim", !targets.is_empty() && available > 0);
-        relation.set("claim_targets", &targets);
     }
-    relation
-}
-
-fn modifier_rate(world: &World, tag: &str, key: ModifierKey) -> i64 {
-    world
-        .country_modifier_breakdown(tag, key)
-        .map_or(0, |value| value.permille_total)
-}
-
-/// 外交吞并总耗。核心的同名助手是 crate 私有，这里只用公开规则与修正重建读取值。
-fn annexation_total_dip_milli(world: &World, overlord: &str, subject: &str) -> u32 {
-    let rules = world.diplomacy_rules();
-    let development: u64 = world
-        .owned_land_provinces(subject)
-        .filter_map(|id| {
-            let province = world.province(id)?;
-            (!province.cores.contains(overlord))
-                .then(|| province.development.total())
-                .flatten()
-        })
-        .sum();
-    let annex_cost =
-        (1000 + modifier_rate(world, overlord, ModifierKey::DiplomaticAnnexationCost)).max(100);
-    let administration =
-        1000 - modifier_rate(world, overlord, ModifierKey::AdministrativeEfficiency).clamp(0, 900);
-    let all_power = (1000 + modifier_rate(world, overlord, ModifierKey::AllPowerCost)).max(100);
-    let combined = ((annex_cost * administration / 1000) * all_power / 1000)
-        .max(i64::from(rules.annex_min_cost_permille))
-        .max(0);
-    let total = development
-        .saturating_mul(u64::from(rules.annex_dip_per_dev))
-        .saturating_mul(u64::try_from(combined).unwrap_or(0))
-        .max(1000);
-    u32::try_from(total).unwrap_or(u32::MAX)
-}
-
-fn annexation_monthly_rate(world: &World, overlord: &str, subject: &str) -> u32 {
-    let rules = world.diplomacy_rules();
-    let reputation = i32::try_from(
-        world
-            .country_modifier_breakdown(overlord, ModifierKey::DiplomaticReputation)
-            .map_or(Money::ZERO, |value| value.flat_total.floor()),
-    )
-    .unwrap_or_default();
-    let same_religion = world
-        .country(overlord)
-        .zip(world.country(subject))
-        .is_some_and(|(left, right)| left.religion.is_some() && left.religion == right.religion);
-    let same_culture = world
-        .country(overlord)
-        .and_then(|country| country.primary_culture.as_deref())
-        .zip(
-            world
-                .country(subject)
-                .and_then(|country| country.primary_culture.as_deref()),
-        )
-        .is_some_and(|(left, right)| {
-            left == right
-                || world
-                    .culture_group_of(left)
-                    .is_some_and(|group| world.culture_group_of(right) == Some(group))
-        });
-    u32::try_from(
-        (rules.annex_base_monthly_dip
-            + reputation
-            + i32::from(same_religion) * rules.annex_same_religion_bonus
-            + i32::from(same_culture) * rules.annex_same_culture_group_bonus)
-            .max(0),
-    )
-    .unwrap_or(u32::MAX)
 }
 
 fn annexation_pause_reason(world: &World, overlord: &str, subject: &str) -> &'static str {
@@ -220,7 +112,7 @@ fn annexation_pause_reason(world: &World, overlord: &str, subject: &str) -> &'st
     {
         return "dip";
     }
-    if annexation_monthly_rate(world, overlord, subject) == 0 {
+    if world.annexation_monthly_rate_dip(overlord, subject) == 0 {
         return "rate";
     }
     ""
@@ -243,14 +135,17 @@ pub(super) fn subject_annexation(
     }
     let vassal = tie.kind == SubjectKind::Vassal;
     info.set("vassal", vassal);
+    let years = world.annexation_subject_years(tie);
+    info.set("annexable", years.is_some());
+    info.set("integration", world.subject_rules(subject).is_some_and(|r| r.can_be_integrated && !r.can_be_annexed));
     let progress = world.diplomacy().annexations().get(subject);
     info.set("active", progress.is_some());
     let total = progress.map_or_else(
-        || annexation_total_dip_milli(world, overlord, subject),
+        || world.annexation_total_dip_milli(overlord, subject),
         |value| value.total_dip_milli,
     );
     let paid = progress.map_or(0, |value| value.progress_dip_milli);
-    let monthly = annexation_monthly_rate(world, overlord, subject);
+    let monthly = world.annexation_monthly_rate_dip(overlord, subject);
     info.set("total_dip", f64::from(total) / 1000.0);
     info.set("progress_dip", f64::from(paid) / 1000.0);
     info.set(
@@ -293,11 +188,10 @@ pub(super) fn subject_annexation(
         "liberty_threshold",
         i64::from(world.diplomacy_rules().diploannex_liberty_threshold),
     );
-    info.set(
-        "min_years",
-        i64::from(world.diplomacy_rules().min_subject_years),
-    );
-    if vassal {
+    if let Some(years) = years {
+        info.set("min_years", i64::from(years));
+    }
+    if years.is_some() || progress.is_some() {
         let start = world.quote_diplomatic_action(
             overlord,
             subject,
@@ -348,8 +242,8 @@ pub(super) fn province_projects(
     let mut conversion_quote = None;
     if let Some(tag) = player.filter(|tag| {
         conversion.is_none()
-            && province.owner.as_deref() == Some(*tag)
-            && province.controller.as_deref() == Some(*tag)
+            && province.owner.as_deref().is_some_and(|owner| world.can_send_missionary_to(tag, owner))
+            && province.controller == province.owner
     }) {
         match world.quote_conversion(tag, id, date) {
             Ok(quote) => conversion_quote = Some(quote),
@@ -453,54 +347,46 @@ pub(super) fn topbar(
     opening: &OpeningWorld,
     tag: &str,
     date: GameDate,
-    budget: &MonthlyBudget,
-) -> VarDictionary {
+    colony_maintenance: Money,
+) -> Option<VarDictionary> {
     let world = opening.state();
-    let Some(country) = world.country(tag) else {
-        return VarDictionary::new();
-    };
+    let country = world.country(tag)?;
     let mut summary = crate::economy::country_politics_info(world, tag, date);
     summary.extend_dictionary(&crate::manpower::info(opening, tag), true);
     crate::info::political_values(&mut summary, country);
     summary.set("tag", tag);
     summary.set(
         "colonists",
-        &crate::colonial_goods::country(opening, tag, budget.colony_maintenance),
+        &crate::colonial_goods::country(opening, tag, colony_maintenance),
     );
     summary.set("date", date.to_string().as_str());
     crate::info::money(&mut summary, "treasury", Some(country.finances.treasury()));
-    crate::info::money(&mut summary, "monthly_tax", Some(budget.tax));
-    crate::info::money(
-        &mut summary,
-        "army_maintenance",
-        Some(budget.army_maintenance + budget.army_reinforcement),
-    );
-    crate::info::signed_money(&mut summary, "monthly_balance", budget.balance());
-    summary.set("balance_negative", budget.balance() < Money::ZERO);
     summary.set("loans_count", country.finances.loans().len() as i64);
     if let Some(total) = world.merchant_capacity(tag) {
-        let available = total.saturating_sub(country.merchants.len());
+        let available = total.saturating_sub(country.busy_merchants());
         summary.set("merchants_available", available as i64);
         summary.set("merchants_total", total as i64);
         if total > 0 {
             summary.set("merchants", format!("{available}/{total}").as_str());
         }
     }
-    let pool = world.diplomacy().diplomat_pool(tag);
-    let available = pool
-        .tasks()
-        .iter()
-        .filter(|task| {
-            matches!(task, DiplomatTask::Idle)
-                || matches!(task, DiplomatTask::Returning { arrives_on } if *arrives_on <= date)
-        })
-        .count();
-    summary.set("diplomats_available", available as i64);
-    summary.set("diplomats_total", pool.tasks().len() as i64);
+    super::apply_diplomat_capacity(&mut summary, world, tag, date);
     let government = super::government::light_summary(opening, tag, date);
     summary.set("government", &government);
     age_summary(opening, tag, date, &mut summary);
-    summary
+    Some(summary)
+}
+
+pub(super) fn apply_topbar_budget(summary: &mut VarDictionary, budget: &MonthlyBudget) {
+    crate::info::money(summary, "monthly_tax", Some(budget.tax));
+    crate::info::money(
+        summary,
+        "army_maintenance",
+        Some(budget.army_maintenance + budget.army_reinforcement),
+    );
+    let balance = budget.balance();
+    crate::info::signed_money(summary, "monthly_balance", balance);
+    summary.set("balance_negative", balance < Money::ZERO);
 }
 
 fn age_summary(opening: &OpeningWorld, tag: &str, date: GameDate, summary: &mut VarDictionary) {
@@ -613,17 +499,19 @@ pub(super) fn absolutism(opening: &OpeningWorld, tag: &str, info: &mut VarDictio
         .country_modifier_breakdown(tag, ModifierKey::Discipline)
         .map_or(0, |breakdown| breakdown.permille_total);
     let discipline_permille = (1000 + discipline).max(0);
-    let value_text = if active {
+    let enabled = active || absolutism_milli > 0;
+    let value_text = if enabled {
         absolutism_value_text(absolutism_milli)
     } else {
-        "0".to_owned()
+        "?".to_owned()
     };
-    let max_text = if active {
+    let max_text = if enabled {
         max_absolutism.to_string()
     } else {
-        "0".to_owned()
+        "?".to_owned()
     };
     info.set("absolutism_active", active);
+    info.set("absolutism_enabled", enabled);
     info.set("absolutism_milli", i64::from(absolutism_milli));
     info.set("max_absolutism", i64::from(max_absolutism));
     info.set(
@@ -810,7 +698,7 @@ pub(super) fn ideas(world: &World, country: &Country) -> VarDictionary {
     panel
 }
 
-pub(super) const COUNTRY_DIPLOMATIC_ACTIONS: [(&str, &str, DiplomaticAction); 12] = [
+pub(super) const COUNTRY_DIPLOMATIC_ACTIONS: [(&str, &str, DiplomaticAction); 18] = [
     (
         "can_offer_alliance",
         "offer_alliance_code",
@@ -820,6 +708,26 @@ pub(super) const COUNTRY_DIPLOMATIC_ACTIONS: [(&str, &str, DiplomaticAction); 12
         "can_break_alliance",
         "break_alliance_code",
         DiplomaticAction::BreakAlliance,
+    ),
+    (
+        "can_royal_marriage",
+        "royal_marriage_code",
+        DiplomaticAction::RoyalMarriage,
+    ),
+    (
+        "can_break_royal_marriage",
+        "break_royal_marriage_code",
+        DiplomaticAction::BreakRoyalMarriage,
+    ),
+    (
+        "can_guarantee",
+        "guarantee_code",
+        DiplomaticAction::Guarantee,
+    ),
+    (
+        "can_revoke_guarantee",
+        "revoke_guarantee_code",
+        DiplomaticAction::RevokeGuarantee,
     ),
     (
         "can_send_improve_relations",
@@ -840,6 +748,16 @@ pub(super) const COUNTRY_DIPLOMATIC_ACTIONS: [(&str, &str, DiplomaticAction); 12
         "can_cancel_military_access",
         "cancel_military_access_code",
         DiplomaticAction::CancelMilitaryAccess,
+    ),
+    (
+        "can_offer_military_access",
+        "offer_military_access_code",
+        DiplomaticAction::OfferMilitaryAccess,
+    ),
+    (
+        "can_revoke_military_access",
+        "revoke_military_access_code",
+        DiplomaticAction::RevokeMilitaryAccess,
     ),
     (
         "can_demand_vassalization",

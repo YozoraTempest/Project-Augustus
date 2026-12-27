@@ -61,6 +61,8 @@ impl World {
                             dynasty: old_dynasty,
                             birth_date: birth,
                             female: false,
+                            culture: c.primary_culture.clone(),
+                            religion: c.religion.clone(),
                         }
                     });
                     next.birth_date = next.birth_date.or(birth);
@@ -94,14 +96,15 @@ impl World {
         &self.politics_rules
     }
 
-    /// 未计政策续费的每月经常性点数净收入；外交包含关系槽惩罚，军事包含将领维护。
+    /// 未计政策续费的每月点数净收入；外交扣关系槽和海军将领维护，军事扣陆军将领维护。
     /// 收入不计点数池的上下限；国家不存在时返回 `None`。
     pub fn monthly_power_before_policies(&self, tag: &str) -> Option<[i64; 3]> {
         let [adm, dip, mil] = self.gross_monarch_power(tag)?;
+        let [land, navy] = self.leader_upkeep(tag);
         Some([
             i64::from(adm),
-            i64::from(dip) - i64::from(self.relation_slot_penalty(tag)),
-            i64::from(mil) - i64::from(self.leader_upkeep(tag)),
+            i64::from(dip) - i64::from(self.relation_slot_penalty(tag)) - i64::from(navy),
+            i64::from(mil) - i64::from(land),
         ])
     }
 
@@ -115,7 +118,27 @@ impl World {
         Some(net)
     }
 
-    fn active_government_asset(&self, tag: &str) -> Option<(usize, ModifierKey)> {
+    /// 领地、外交关系、将领和政策就绪后，开局另结两个月的净点数，保留剧本日期。
+    pub fn settle_opening_power(&mut self, landed: &std::collections::BTreeSet<String>) {
+        for tag in landed {
+            if tag == crate::REBEL_TAG {
+                continue;
+            }
+            let Some(net) = self.monthly_monarch_power(tag) else {
+                continue;
+            };
+            let pool = &mut self.countries.get_mut(tag).unwrap().monarch_power;
+            let cap = i64::from(pool.cap);
+            for (kind, delta) in crate::TECHNOLOGY_BRANCHES.into_iter().zip(net) {
+                let points = pool.points_mut(kind);
+                *points = i64::from(*points)
+                    .saturating_add(delta.saturating_mul(2))
+                    .clamp(0, cap) as u32;
+            }
+        }
+    }
+
+    pub(super) fn active_government_asset(&self, tag: &str) -> Option<(usize, ModifierKey)> {
         if self.uses_meritocracy(tag) {
             return None;
         }
@@ -167,25 +190,38 @@ impl World {
         ))
     }
 
-    fn gross_monarch_power(&self, tag: &str) -> Option<[u32; 3]> {
-        let mut points = monthly_power_income(self.country(tag)?, &self.politics_rules);
+    pub(super) fn gross_monarch_power(&self, tag: &str) -> Option<[u32; 3]> {
+        let country = self.country(tag)?;
+        let rules = &self.politics_rules;
+        let mut points = monthly_power_income(country, rules);
         for (n, skill) in points
             .iter_mut()
             .zip(self.advisor_skills(tag, self.government_eval_date()))
         {
             *n = n.saturating_add(skill);
         }
-        for (n, k) in points.iter_mut().zip([
-            ModifierKey::CountryAdminPower,
-            ModifierKey::CountryDiplomaticPower,
-            ModifierKey::CountryMilitaryPower,
-        ]) {
-            *n = n.saturating_add_signed(
-                self.country_flat(tag, k)
-                    .trunc()
-                    .try_into()
-                    .unwrap_or_default(),
-            );
+        for ((n, kind), key) in points
+            .iter_mut()
+            .zip(crate::TECHNOLOGY_BRANCHES)
+            .zip([
+                ModifierKey::CountryAdminPower,
+                ModifierKey::CountryDiplomaticPower,
+                ModifierKey::CountryMilitaryPower,
+            ])
+        {
+            let modifier: i32 = self
+                .country_flat(tag, key)
+                .trunc()
+                .try_into()
+                .unwrap_or_default();
+            let focus = match country.national_focus {
+                Some(selected) if selected == kind => rules.focus_increase,
+                Some(_) => rules.focus_decrease,
+                None => 0,
+            };
+            *n = (i64::from(*n) + i64::from(modifier))
+                .saturating_add(focus)
+                .clamp(0, i64::from(u32::MAX)) as u32;
         }
         Some(points)
     }
@@ -261,9 +297,10 @@ impl World {
             for (kind, income) in [(Adm, adm), (Dip, dip), (Mil, mil)] {
                 country.monarch_power.gain(kind, income);
             }
-            country.monarch_power.mil = country.monarch_power.mil.saturating_sub(monthly[tag].3);
+            let [land, navy] = monthly[tag].3;
+            country.monarch_power.mil = country.monarch_power.mil.saturating_sub(land);
             let penalty = relation_penalties.get(tag.as_str()).copied().unwrap_or(0);
-            country.monarch_power.dip = country.monarch_power.dip.saturating_sub(penalty);
+            country.monarch_power.dip = country.monarch_power.dip.saturating_sub(penalty).saturating_sub(navy);
             if country.monarch_power != prior {
                 self.change_log.country(D::MONARCH_PWR, tag);
             }
@@ -687,7 +724,10 @@ impl World {
     }
 
     pub fn province_effective_autonomy_milli(&self, id: u32) -> Option<u32> {
-        let province = self.province(id)?;
+        self.effective_autonomy_for(id, self.province(id)?)
+    }
+
+    pub(super) fn effective_autonomy_for(&self, id: u32, province: &Province) -> Option<u32> {
         (province.kind == ProvinceKind::Land).then(|| {
             if self.is_capital(id) {
                 0
@@ -705,13 +745,14 @@ impl World {
         if province.kind != ProvinceKind::Land {
             return None;
         }
-        let effective = self.province_effective_autonomy_milli(id)?;
-        let floor = if self.is_capital(id) {
-            0
-        } else {
-            self.autonomy_floor(id, province)
-        };
-        Some(i64::from(effective) - i64::from(floor))
+        if self.is_capital(id) {
+            return Some(0);
+        }
+        Some(i64::from(
+            province
+                .local_autonomy_milli
+                .saturating_sub(self.autonomy_floor(id, province)),
+        ))
     }
 
     /// 省份静默调整原始自治值：不走手动路径、不增减专制、不设冷却或叛乱惩罚。
@@ -870,6 +911,11 @@ impl World {
                 country.legitimacy_milli as i32 - 50000,
                 ModifierSource::Legitimacy,
             ),
+            (
+                &rules.mercantilism_modifiers,
+                country.mercantilism_milli as i32,
+                ModifierSource::Mercantilism,
+            ),
         ] {
             if points != 0
                 && let Some(rate) = table.get(&key)
@@ -955,11 +1001,11 @@ impl World {
         let a = self
             .province_effective_autonomy_milli(id)
             .unwrap_or_default();
-        Money::ONE + Self::autonomy_adjustment(a, coefficient)
+        Money::ONE + Self::autonomy_adjustment(a, coefficient).max(-Money::ONE)
     }
 
-    fn autonomy_adjustment(milli: u32, coefficient: i64) -> Money {
-        (Money::new(i64::from(milli), 5) * Money::new(coefficient, 3)).max(-Money::ONE)
+    pub(super) fn autonomy_adjustment(milli: u32, coefficient: i64) -> Money {
+        Money::new(i64::from(milli), 5) * Money::new(coefficient, 3)
     }
 
     pub(super) fn autonomy_modifier(&self, id: u32, coefficient: i64) -> ModifierBreakdown {
@@ -987,8 +1033,9 @@ impl World {
             .filter(|&value| value > 0)
         {
             let stored = province.local_autonomy_milli.min(effective);
-            let stored_delta = Self::autonomy_adjustment(stored, coefficient);
-            let floor_delta = Self::autonomy_adjustment(effective, coefficient) - stored_delta;
+            let stored_delta = Self::autonomy_adjustment(stored, coefficient).max(-Money::ONE);
+            let floor_delta =
+                Self::autonomy_adjustment(effective, coefficient).max(-Money::ONE) - stored_delta;
             if !stored_delta.is_zero() {
                 modifiers.push(ModifierEntry {
                     scope: ModifierScope::Province,
@@ -1054,7 +1101,10 @@ fn monthly_power_income(country: &Country, rules: &PoliticsRules) -> [u32; 3] {
         .map(|skill| rules.base_monthly_power.saturating_add(skill))
 }
 
-fn reset_capital_autonomy(provinces: &mut super::ProvinceTable, country: &crate::Country) {
+fn reset_capital_autonomy(
+    provinces: &mut super::ProvinceTable,
+    country: &crate::Country,
+) {
     if let Some(id) = country.capital
         && let Some(province) = provinces.get_mut(&id)
         && province.owner.as_deref() == Some(country.tag())

@@ -10,6 +10,14 @@ func _initialize() -> void:
 
 func _run() -> void:
 	game = root.get_node("GameSession")
+	if not _check_relief_samples():
+		printerr("Unexpected ground height at map edge or cell centre")
+		quit(1)
+		return
+	if not _check_settlement_batches():
+		printerr("Unexpected settlement visibility or bounds")
+		quit(1)
+		return
 	var args := OS.get_cmdline_user_args()
 	var failure := await _exercise(args[0], args[1])
 	if game.is_started():
@@ -21,6 +29,44 @@ func _run() -> void:
 		return
 	print("AUGUSTUS_CI_SESSION_CHECK_OK")
 	quit(0)
+
+
+func _check_relief_samples() -> bool:
+	var pixels := PackedByteArray([0, 1, 2, 90, 0, 1, 2, 110, 0, 1, 2, 130, 0, 1, 2, 150])
+	var size := Vector2i(2, 2)
+	var heights := AugustusMapRenderer.sample_relief(pixels, size, size, 100.0, 0.5)
+	return heights == PackedFloat32Array([0, 0, 5, 5, 10, 15, 15, 20, 25]) \
+			and AugustusMapRenderer.sample_relief(pixels, size, Vector2i.ZERO, 100.0, 0.5).is_empty()
+
+
+func _check_settlement_batches() -> bool:
+	var batches := AugustusSettlementBatches.new()
+	var rows := batches.tile_rows(game.session, Vector3i.ZERO, false)
+	if not rows.is_empty() or not rows.is_read_only() \
+			or not is_same(rows, batches.tile_rows(game.session, Vector3i.ZERO, false)):
+		return false
+	var mesh := MultiMesh.new()
+	mesh.transform_format = MultiMesh.TRANSFORM_3D
+	mesh.use_custom_data = true
+	mesh.mesh = BoxMesh.new()
+	var values := PackedFloat32Array()
+	values.resize(16)
+	var bounds := AABB(Vector3.ZERO, Vector3.ONE)
+	var parts := {mesh: [[values, bounds, Rect2(0, 0, 1, 1)]]}
+	var far := AABB(Vector3(10, 0, 0), Vector3.ONE)
+	batches.set_parts(Vector3i.ZERO, parts, true)
+	batches.set_parts(Vector3i.RIGHT, {mesh: [[values, far, Rect2(10, 0, 1, 1)]]}, true)
+	var view := Rect2(0, 0, 10, 1)
+	batches.flush(view, Rect2())
+	if mesh.visible_instance_count != 1 or mesh.custom_aabb != bounds: return false
+	var twin := Rect2(10, 0, 1, 1)
+	batches.flush(view, twin)
+	if mesh.visible_instance_count != 2 or mesh.custom_aabb != bounds.merge(far): return false
+	batches.set_parts(Vector3i.ZERO, parts, false)
+	batches.flush(view, twin)
+	if mesh.visible_instance_count != 1 or mesh.custom_aabb != far: return false
+	batches.flush(view, Rect2())
+	return mesh.visible_instance_count == 0
 
 
 func _exercise(directory: String, path: String) -> String:
@@ -37,6 +83,10 @@ func _exercise(directory: String, path: String) -> String:
 		return "Starting FRA failed: " + error
 	if game.session.get_opening_bookmark() != "MINI_OPENING" or game.get_clock_state().date != "1444.11.11":
 		return "Runtime did not start at the default bookmark"
+	if not await check_ui_data(self, game.get_player_country()):
+		return "Hidden or batched GUI field binding failed"
+	if not await check_ui_sources(self, game.session):
+		return "Scheduled and direct panel reads disagree at the opening date"
 	var administration: Dictionary = game.session.get_administration(2, "")
 	if administration.get("country") != "FRA" or administration.provinces.size() != 1 or administration.provinces[0].id != 2:
 		return "Expected one administrative row for the selected French province"
@@ -132,6 +182,48 @@ func _exercise(directory: String, path: String) -> String:
 	if not game.session.get_parliament_overview().is_empty():
 		return "Parliament query retained a country after leaving the game"
 	return ""
+
+
+static func check_ui_sources(tree: SceneTree, session: AugustusSession) -> bool:
+	for panel in ["topbar_summary", "trade_panel", "country_missions"]:
+		var ticket: Variant = session.call("read_" + panel)
+		var direct: Dictionary = session.call("get_" + panel)
+		var result: Variant = ticket
+		if ticket is Callable:
+			var end := Time.get_ticks_msec() + 2000
+			result = ticket.call()
+			while result == null and Time.get_ticks_msec() < end:
+				await tree.process_frame
+				result = ticket.call()
+		if result != direct:
+			return false
+	return true
+
+
+static func check_ui_data(tree: SceneTree, tag: String) -> bool:
+	var ui: Control = load("res://ui/runtime/ui_runtime.gd").new()
+	tree.root.add_child(ui)
+	var spec := load("res://ui/runtime/ui_spec.gd")
+	var source := "[Root.GetTag]|[Root.ci_unset_counter.GetValue]"
+	var rows := [spec.text("fixed", {"text": "Static"})]
+	for i in 24:
+		rows.append(spec.text("row%d" % i, {"text": source}))
+	ui.open_spec(spec.document("fields", [spec.column("sheet", {}, rows)]))
+	var sheet: Control = ui.find_named("sheet")
+	var first: RichTextLabel = ui.find_named("row0")
+	var last: RichTextLabel = ui.find_named("row23")
+	sheet.hide()
+	await tree.process_frame
+	await tree.process_frame
+	var asleep := first.get_parsed_text() == source and last.get_parsed_text() == source
+	sheet.show()
+	var end := Time.get_ticks_msec() + 2000
+	while last.get_parsed_text() != tag + "|0" and Time.get_ticks_msec() < end:
+		await tree.process_frame
+	var ready: bool = first.get_parsed_text() == tag + "|0" and last.get_parsed_text() == tag + "|0" \
+			and ui.find_named("fixed").get_parsed_text() == "Static" and ui.describe_refresh().size() == 1
+	ui.free()
+	return asleep and ready
 
 
 func _advance(days: int) -> bool:

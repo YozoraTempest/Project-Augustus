@@ -42,6 +42,7 @@ pub(crate) fn country_economy_with_budget(
         ("vassal_fee", budget.vassal_fee),
         ("total_income", budget.total_income()),
         ("colony_maintenance", budget.colony_maintenance),
+        ("missionary_maintenance", budget.missionary_maintenance),
         ("base_army_maintenance", budget.base_army_maintenance),
         ("excess_army_maintenance", budget.excess_army_maintenance),
         (

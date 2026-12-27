@@ -83,8 +83,34 @@ impl World {
         history: &std::collections::BTreeMap<u32, bool>,
         date: GameDate,
     ) -> Vec<(u32, &'static str)> {
-        let mut skipped = Vec::new();
         let mut owners = BTreeSet::new();
+        let skipped = self.replay_opening_parliament_seats(history, date, |tag| {
+            owners.insert(tag);
+        });
+        for tag in owners {
+            let capacity = self.manpower_capacity(&tag);
+            self.countries.get_mut(&tag).unwrap().manpower =
+                Some(crate::ManpowerPool::full(capacity));
+        }
+        skipped
+    }
+
+    /// 回放新剧本的历史议会席，返回未安装的省份及原因。储备由开局统一结算。
+    pub fn install_opening_parliament_seats(
+        &mut self,
+        history: &std::collections::BTreeMap<u32, bool>,
+        date: GameDate,
+    ) -> Vec<(u32, &'static str)> {
+        self.replay_opening_parliament_seats(history, date, |_| {})
+    }
+
+    fn replay_opening_parliament_seats(
+        &mut self,
+        history: &std::collections::BTreeMap<u32, bool>,
+        date: GameDate,
+        mut on_insert: impl FnMut(String),
+    ) -> Vec<(u32, &'static str)> {
+        let mut skipped = Vec::new();
         for (&id, &seated) in history {
             if !seated {
                 continue;
@@ -108,13 +134,8 @@ impl World {
             }
             let row = &mut self.countries.get_mut(&tag).unwrap().parliament;
             if row.revision == 0 && row.seats.insert(id) {
-                owners.insert(tag);
+                on_insert(tag);
             }
-        }
-        for tag in owners {
-            let capacity = self.manpower_capacity(&tag);
-            self.countries.get_mut(&tag).unwrap().manpower =
-                Some(crate::ManpowerPool::full(capacity));
         }
         skipped
     }
@@ -312,8 +333,8 @@ impl World {
         else {
             return;
         };
-        let status =
-            checked_status.unwrap_or_else(|| self.ordinary_parliament_status(tag, date, humans));
+        let status = checked_status
+            .unwrap_or_else(|| self.ordinary_parliament_status(tag, date, humans));
         let lost: Vec<_> = row
             .seats
             .iter()
@@ -460,51 +481,5 @@ impl World {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::SeatPlan;
-    use crate::{Development, Province, ProvinceKind};
-    use std::collections::BTreeSet;
-
-    #[test]
-    fn automatic_seating_fills_only_vacancies_and_preserves_occupied_seats() {
-        let province = |controller: &str, tax| {
-            let mut p = Province::new(ProvinceKind::Land);
-            p.owner = Some("AAA".into());
-            p.controller = Some(controller.into());
-            p.cores.insert("AAA".into());
-            p.development = Development {
-                tax,
-                production: Some(2),
-                manpower: Some(3),
-            };
-            p
-        };
-        let tied = province("AAA", Some(6));
-        let smaller = province("AAA", Some(1));
-        let occupied = province("BBB", Some(9));
-        let unknown = province("AAA", None);
-        let provinces = [
-            (8, &tied),
-            (3, &tied),
-            (2, &occupied),
-            (1, &smaller),
-            (4, &unknown),
-        ];
-        let vacant = SeatPlan::from_eligible("AAA", &BTreeSet::new(), provinces);
-        assert_eq!(vacant.required_seats(), 1);
-        assert_eq!(vacant.missing_seats, 1);
-        assert_eq!(vacant.automatic, Some(3));
-        assert_eq!(vacant.assignable, [1, 3, 4, 8].into());
-        let existing = SeatPlan::from_eligible("AAA", &[2].into(), provinces);
-        assert!(existing.eligible.contains(&2));
-        assert_eq!(existing.missing_seats, 0);
-        assert_eq!(existing.automatic, None);
-        let extra = SeatPlan::from_eligible("AAA", &[3].into(), provinces);
-        assert_eq!(extra.assignable, [1, 4, 8].into());
-        assert_eq!(extra.automatic, None);
-        let replacement = SeatPlan::from_eligible("AAA", &[2].into(), [(8, &tied), (3, &tied)]);
-        assert_eq!(replacement.automatic, Some(3));
-        let incomplete = SeatPlan::from_eligible("AAA", &BTreeSet::new(), [(4, &unknown)]);
-        assert_eq!(incomplete.automatic, None);
-    }
-}
+#[path = "../../../tests/unit/world/parliament/seats.rs"]
+mod tests;

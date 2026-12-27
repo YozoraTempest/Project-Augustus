@@ -7,6 +7,7 @@ signal armies_requested(ids: PackedInt64Array)
 signal merge_requested(target: int, sources: PackedInt64Array)
 signal country_requested(tag: String)
 
+const UiValue := preload("res://ui/runtime/ui_value.gd")
 const SOURCE := "interface/siege.gui"
 const ProvinceArt := preload("res://scenes/game/binders/eu4_province_build_menu.gd")
 const UNKNOWN := "—"
@@ -118,7 +119,7 @@ func present(province: Dictionary) -> void:
 			view.get_control_in(art, "has_assault").hide()
 			view.get_control_in(art, "has_breach").visible = not no_walls and province.siege_breaches > 0
 	var enough: bool = siege.enough_men
-	view.set_text("regiments_needed", str(siege.required_regiments), Color.WHITE if enough else Color("f18c79"))
+	view.set_text("regiments_needed", UiValue.styled(str(siege.required_regiments), "threshold_white", float(enough), 1.0))
 	var required := _loc("REGIMENTS_NEEDED").get_slice("\n", 0).replace("$VAL$", str(siege.required_regiments))
 	_tooltip("regiments_needed_icon", required if enough else required + "\n" + _loc("SIEGE_TO_FEW_MEN"))
 	var garrison := _count(province.garrison) if province.garrison != null else UNKNOWN
@@ -132,17 +133,17 @@ func present(province: Dictionary) -> void:
 	var bonus: int = siege.get("artillery_bonus", 0)
 	view.set_text("attacker_unit3_value", artillery)
 	view.set_text("modifier_art_value", _score(bonus))
-	_tooltip("unit_type_3", _loc("SIEGE_ATTACKER_ARTILLERY_DESC").replace("$NUM|Y$", GameSession.assets.colorize_text(str(artillery), "highlight")))
+	_tooltip("unit_type_3", _loc("SIEGE_ATTACKER_ARTILLERY_DESC").replace("$NUM|Y$", UiValue.highlight(artillery)))
 	_tooltip("modifier_art_icon", _loc("SIEGEINFO_ARTILLERY").replace("$VAL$", str(bonus)))
 	view.set_text("attacker_unit1_value", infantry)
 	view.set_text("attacker_unit2_value", cavalry)
-	_tooltip("unit_type_1", _loc("SIEGE_ATTACKER_INFANTRY_DESC").replace("$NUM|Y$", GameSession.assets.colorize_text(str(infantry), "highlight")))
-	_tooltip("unit_type_2", _loc("SIEGE_ATTACKER_CAVALRY_DESC").replace("$NUM|Y$", GameSession.assets.colorize_text(str(cavalry), "highlight")))
+	_tooltip("unit_type_1", _loc("SIEGE_ATTACKER_INFANTRY_DESC").replace("$NUM|Y$", UiValue.highlight(infantry)))
+	_tooltip("unit_type_2", _loc("SIEGE_ATTACKER_CAVALRY_DESC").replace("$NUM|Y$", UiValue.highlight(cavalry)))
 	_morale.visible = siege.has("morale")
 	var morale_readout := UNKNOWN
 	if _morale.visible:
 		_morale.value = siege.morale
-		morale_readout = GameSession.assets.colorize_text("%.2f / %.2f" % [siege.morale_current, siege.morale_max], "highlight")
+		morale_readout = UiValue.highlight("%.2f / %.2f" % [siege.morale_current, siege.morale_max])
 	_tooltip("attacker_morale_frame", "%s: %s\n%s" % [_loc("MORALE"), morale_readout, _loc("SIEGE_MORALE_DESC")])
 	_present_phase(province, siege)
 	_set_action_available("open_unit_view", not _armies.is_empty())
@@ -175,8 +176,8 @@ func _present_phase(province: Dictionary, siege: Dictionary) -> void:
 	if result in RESULT_FRAMES:
 		view.set_sprite_frame("defender_status", int(RESULT_FRAMES[result]))
 		_tooltip("defender_status", _loc(result))
-	var phase_tip := _loc("SIEGE_PHASE_DESC").replace("$DAYS|Y$", GameSession.assets.colorize_text(str(maxi(0, province.siege_total - province.siege_days)), "highlight"))
-	phase_tip = phase_tip.replace("$PHASEDAYS|Y$", GameSession.assets.colorize_text(str(province.siege_total), "highlight"))
+	var phase_tip := _loc("SIEGE_PHASE_DESC").replace("$DAYS|Y$", UiValue.highlight(str(maxi(0, province.siege_total - province.siege_days))))
+	phase_tip = phase_tip.replace("$PHASEDAYS|Y$", UiValue.highlight(str(province.siege_total)))
 	_tooltip("siege_tick_pie_overlay", phase_tip)
 	_phase = siege.phase
 	_phase_pie.queue_redraw()
@@ -187,7 +188,7 @@ func _present_phase(province: Dictionary, siege: Dictionary) -> void:
 	_tooltip("modifier_progress_icon", _loc("SIEGEINFO_HISTORY").replace("$VAL$", str(province.siege_status)))
 	_tooltip("modifier_fort_icon", _loc("SIEGEINFO_FORTLEVEL").replace("$VAL$", str(province.fort_level)))
 	_tooltip("modifier_breach_icon", _loc("SIEGEINFO_BREACH").replace("$VAL$", str(province.siege_breaches)))
-	view.set_text("siege_chance_value", "%d%%" % siege.chance, Color("279f2f"))
+	view.set_text("siege_chance_value", UiValue.positive("%d%%" % siege.chance))
 	_tooltip("siege_chance_icon", _loc("SIEGE_PERCENTAGE").replace("$VALUE$", str(siege.chance)))
 
 

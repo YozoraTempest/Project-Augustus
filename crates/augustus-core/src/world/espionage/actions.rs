@@ -6,7 +6,7 @@ use crate::{
     espionage::{CovertEffect as E, CovertKind as K, CovertSelection as S, SpyError as Error, *},
     script::{EffectStmt, GeoKind, ModifierDef, ScopeContext},
 };
-use std::collections::BTreeMap;
+use std::{cell::LazyCell, collections::BTreeMap};
 
 impl From<crate::DiplomacyError> for SpyError {
     fn from(_: crate::DiplomacyError) -> Self {
@@ -15,19 +15,38 @@ impl From<crate::DiplomacyError> for SpyError {
 }
 
 impl CovertKind {
-    fn capability(&self) -> Option<(&'static str, u32)> {
+    fn capability(&self) -> Option<&'static str> {
         Some(match self {
-            K::FabricateClaim | K::ClaimState => ("may_fabricate_claims", 20),
-            K::SupportRebels => ("may_support_rebels", 30),
-            K::StealMaps => ("may_steal_maps", 50),
-            K::SlanderMerchants => ("may_slander_merchants", 70),
-            K::SabotageRecruitment => ("may_sabotage_recruitment", 80),
-            K::SowDiscontent => ("may_sow_discontent", 80),
-            K::SabotageReputation => ("may_sabotage_reputation", 60),
-            K::CorruptOfficials => ("may_corrupt_officials", 25),
-            K::AgitateForLiberty => ("may_agitate_for_liberty", 90),
-            K::InfiltrateAdministration => ("may_infiltrate_administration", 40),
+            K::FabricateClaim | K::ClaimState => "may_fabricate_claims",
+            K::SupportRebels => "may_support_rebels",
+            K::StealMaps => "may_steal_maps",
+            K::SlanderMerchants => "may_slander_merchants",
+            K::SabotageRecruitment => "may_sabotage_recruitment",
+            K::SowDiscontent => "may_sow_discontent",
+            K::SabotageReputation => "may_sabotage_reputation",
+            K::CorruptOfficials => "may_corrupt_officials",
+            K::AgitateForLiberty => "may_agitate_for_liberty",
+            K::InfiltrateAdministration => "may_infiltrate_administration",
             _ => return None,
+        })
+    }
+    fn native_script(&self) -> Option<&'static str> {
+        Some(match self {
+            K::StartNetwork | K::RecallNetwork => "spy_network",
+            K::StartCounterespionage | K::RecallCounterespionage => "counterespionage",
+            K::FabricateClaim => "fabricate_claim",
+            K::ClaimState => "claim_states",
+            K::JustifyTradeConflict => "justify_trade_conflict",
+            K::SupportRebels => "support_rebels",
+            K::StealMaps => "stealmap",
+            K::SlanderMerchants => "slander_merchants",
+            K::SabotageRecruitment => "sabotage_recruitment",
+            K::SowDiscontent => "sow_discontent",
+            K::SabotageReputation => "sabotage_reputation",
+            K::CorruptOfficials => "corrupt_officials",
+            K::AgitateForLiberty => "agitate_for_liberty",
+            K::InfiltrateAdministration => "infiltrate_administration",
+            K::Scripted(_) | K::Cancel => return None,
         })
     }
     fn modifier(&self) -> Option<&'static str> {
@@ -81,7 +100,7 @@ impl World {
         self.espionage.idea_privileges = ideas.into();
         self
     }
-    pub(in crate::world) fn covert_privileges(&self, tag: &str) -> CovertPrivileges {
+    fn covert_action_privileges(&self, tag: &str) -> CovertPrivileges {
         let mut out = self
             .espionage
             .privileges
@@ -114,6 +133,16 @@ impl World {
                     .saturating_add(effect.support_efficiency_permille);
             }
         }
+        out.action_cost_permille = self.country_rate(tag, Key::SpyActionCostModifier)
+            .saturating_add(i64::from(out.action_cost_permille))
+            .clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16;
+        out
+    }
+    pub(in crate::world) fn covert_privileges(&self, tag: &str) -> CovertPrivileges {
+        let mut out = self.covert_action_privileges(tag);
+        out.support_efficiency_permille = self.country_rate(tag, Key::RebelSupportEfficiency)
+            .saturating_add(i64::from(out.support_efficiency_permille))
+            .clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16;
         out
     }
     pub fn set_covert_privileges(
@@ -135,25 +164,75 @@ impl World {
             .map_or(target, |s| s.overlord.as_str())
     }
 
+    fn unclaimed_land(&self, beneficiary: &str, target: &str, id: u32, sight: &[u8]) -> bool {
+        self.province(id).is_some_and(|p| {
+            p.owner.as_deref() == Some(target)
+                && self.is_active_land(id)
+                && sight.get(id as usize).is_some_and(|v| *v > 0)
+                && !p.cores.contains(beneficiary)
+                && !self.diplomacy.has_claim(beneficiary, id)
+                && !self.diplomacy.diplomats.get(beneficiary).is_some_and(|pool| {
+                    pool.tasks().iter().any(|task| {
+                        matches!(task, DiplomatTask::FabricatingClaim { province, .. } if *province == id)
+                    })
+                })
+        })
+    }
+
     pub(crate) fn claimable(&self, beneficiary: &str, target: &str, id: u32, sight: &[u8]) -> bool {
-        let Some(p) = self.province(id) else {
+        if !self.unclaimed_land(beneficiary, target, id, sight) {
             return false;
-        };
-        p.owner.as_deref() == Some(target)
-            && self.is_active_land(id)
-            && sight.get(id as usize).is_some_and(|v| *v > 0)
-            && !p.cores.contains(beneficiary)
-            && !self.diplomacy.has_claim(beneficiary, id)
-            && !self
-                .diplomacy
-                .diplomat_pool(beneficiary)
-                .tasks()
-                .iter()
-                .any(|t| matches!(t,DiplomatTask::FabricatingClaim{province,..} if *province==id))
-            && self.land_neighbors(id).is_some_and(|adj| {
-                adj.keys()
-                    .any(|n| self.provinces[n].owner.as_deref() == Some(beneficiary))
+        }
+        let chain =
+            LazyCell::new(|| self.country_flat(beneficiary, Key::CanChainClaim) > Money::ZERO);
+        let border = |&n: &u32| {
+            self.province(n).is_some_and(|p| {
+                p.owner.as_deref() == Some(beneficiary)
+                    || (p.cores.contains(beneficiary) || self.diplomacy.has_claim(beneficiary, n))
+                        && *chain
             })
+        };
+        if self.land_neighbors(id).is_some_and(|adj| adj.keys().any(border)) {
+            return true;
+        }
+        self.map_contacts(id).iter().any(|&sea| {
+            self.province(sea).is_some_and(|p| p.kind == crate::ProvinceKind::Sea)
+                && self.map_contacts(sea).iter().any(border)
+        }) || self.port_sea(id).is_some_and(|sea| {
+            self.map_contacts(sea).is_empty()
+                && self.owned_land_provinces(beneficiary).any(|n| self.port_sea(n) == Some(sea))
+        })
+    }
+
+    /// 根据费用倍率和当前规则返回宣称费用（千分点），先按最低倍率计价，再按整点四舍五入并封顶。
+    fn rounded_claim_cost_milli(&self, factor: i64) -> u32 {
+        let base = i64::from(self.espionage.rules.fabricate_claim_cost_milli);
+        let milli = base.saturating_mul(factor.max(100)) / 1000;
+        ((milli + 500) / 1000).min(90) as u32 * 1000
+    }
+
+    /// 州按一次行动计价。先把宣称费用四舍五入到整数点并封顶，再套通用谍报折扣。
+    fn claim_cost_milli(&self, actor: &str, target: &str, beneficiary: &str, state: bool) -> u32 {
+        let rules = &self.espionage.rules;
+        let claimant = if state { actor } else { beneficiary };
+        let mut factor = 1000 + self.country_rate(actor, Key::FabricateClaimsCost);
+        if state {
+            factor += i64::from(rules.claim_state_permille);
+        } else if [actor, target].into_iter().all(|tag| {
+            self.country(tag).and_then(|c| c.capital).and_then(|p| self.province(p))
+                .is_some_and(|p| p.hre)
+        }) {
+            factor += 500;
+        }
+        let existing = self.diplomacy.claims(claimant).into_iter().flatten()
+            .filter(|&&p| self.province(p).is_some_and(|p| p.owner.as_deref() == Some(target)))
+            .count() as i64;
+        if existing != 0
+            && (state || self.country_flat(claimant, Key::NoClaimCostIncreasement) <= Money::ZERO)
+        {
+            factor = factor.saturating_add(existing.saturating_mul(i64::from(rules.per_claim_permille)));
+        }
+        self.rounded_claim_cost_milli(factor)
     }
 
     fn identity(
@@ -174,8 +253,21 @@ impl World {
         selection: S,
         date: GameDate,
     ) -> Result<CovertOrder, Error> {
-        self.prepare_covert(actor, target, kind, selection, date)
-            .map(|(order, _, _)| order)
+        self.quote_visible_covert(actor, target, kind, selection, date, &self.visibility_for(Some(actor)))
+    }
+
+    /// 同一席位的列表和 AI 决策共用本次视野。发令时重新计算视野和费用。
+    pub(crate) fn quote_visible_covert(
+        &self,
+        actor: &str,
+        target: &str,
+        kind: K,
+        selection: S,
+        date: GameDate,
+        sight: &[u8],
+    ) -> Result<CovertOrder, Error> {
+        self.prepare_covert([actor, target], kind, selection, date, sight, false)
+            .map(|(order, _)| order)
     }
 
     /// Repeat the full transaction against current world data, including all script branches.
@@ -192,16 +284,18 @@ impl World {
         {
             return Err(Error::Stale);
         }
-        let (fresh, candidate, mut staged) = self.prepare_covert(
-            controller,
-            &order.target,
+        let (fresh, transaction) = self.prepare_covert(
+            [controller, &order.target],
             order.kind.clone(),
             order.selection.clone(),
             date,
+            &self.visibility_for(Some(controller)),
+            true,
         )?;
         if &fresh != order {
             return Err(Error::Stale);
         }
+        let (candidate, mut staged) = transaction.ok_or(Error::InvalidState)?;
         *self = candidate;
         if let Some(out) = sink {
             for event in staged.drain() {
@@ -213,12 +307,13 @@ impl World {
 
     fn prepare_covert(
         &self,
-        actor: &str,
-        target: &str,
+        [actor, target]: [&str; 2],
         kind: K,
         selection: S,
         date: GameDate,
-    ) -> Result<(CovertOrder, World, EventSink), Error> {
+        sight: &[u8],
+        commit: bool,
+    ) -> Result<(CovertOrder, Option<(World, EventSink)>), Error> {
         use crate::SpyMission::{BuildSpyNetwork, Counterespionage};
         let recall = matches!(kind, K::RecallNetwork | K::RecallCounterespionage);
         let host = if matches!(kind, K::StartCounterespionage | K::RecallCounterespionage) {
@@ -229,24 +324,25 @@ impl World {
         if !self.spy_pair_exists(actor, target) || !self.spy_pair_exists(actor, host) {
             return Err(Error::InvalidTarget);
         }
-        let sight = self.visibility_for(Some(actor));
         if !recall
             && kind != K::Cancel
             && !self
                 .owned_land_provinces(target)
-                .any(|p| sight[p as usize] > 0)
+                .any(|p| sight.get(p as usize).is_some_and(|&v| v > 0))
         {
             return Err(Error::InvalidTarget);
         }
         let a = &self.countries[actor];
         let key = NetworkKey::new(actor, host);
         let network = self.spy_network(&key);
-        let mut price = 0;
-        if let Some((gate, cost)) = kind.capability() {
-            if !self.covert_unlocked(actor, gate) {
-                return Err(Error::Unavailable);
-            }
-            price = cost * 1000;
+        let rules = &self.espionage.rules;
+        let mut price = rules.base_cost_milli(&kind);
+        if kind.capability().is_some_and(|gate| !self.covert_unlocked(actor, gate)) {
+            return Err(Error::Unavailable);
+        }
+        let native_script = kind.native_script();
+        if let Some(id) = native_script {
+            self.check_diplomatic_action_script(actor, target, id, date, None)?;
         }
         let mut expected = ExpectedCovert {
             date,
@@ -267,13 +363,12 @@ impl World {
                 expires_on: None,
             },
         };
-        let mut candidate = self.clone();
+        let mut candidate = None;
         let mut staged = EventSink::for_commit();
-        let privileges = self.covert_privileges(actor);
-        let months = |n| date.checked_add_months(n).ok_or(Error::Calendar);
+        let privileges = LazyCell::new(|| self.covert_action_privileges(actor));
         let mut effect = None;
         let mut until = None;
-        let mut native_script = None;
+        let mut posting = None;
         match (&kind, &selection) {
             (K::StartNetwork | K::StartCounterespionage, S::None) => {
                 let mission = if kind == K::StartNetwork {
@@ -281,7 +376,8 @@ impl World {
                 } else {
                     Counterespionage
                 };
-                expected.slot = Some(candidate.start_spy_mission(actor, host, mission, date)?);
+                expected.slot = Some(self.check_spy_assignment(actor, host, mission, date, sight)?);
+                posting = Some(mission);
             }
             (K::RecallNetwork | K::RecallCounterespionage, S::None) => {
                 let mission = if kind == K::RecallNetwork {
@@ -289,8 +385,9 @@ impl World {
                 } else {
                     Counterespionage
                 };
-                expected.slot = self.spy_slot(actor, host, mission);
-                until = Some(candidate.recall_spy_mission(actor, host, mission, date)?);
+                expected.slot = Some(self.spy_slot(actor, host, mission).ok_or(Error::NotAssigned)?);
+                until = Some(self.diplomat_return_date(actor, host, date).ok_or(Error::Calendar)?);
+                posting = Some(mission);
             }
             (K::FabricateClaim, S::Province { beneficiary, .. })
             | (K::ClaimState, S::Area { beneficiary, .. }) => {
@@ -306,12 +403,11 @@ impl World {
                 {
                     return Err(Error::InvalidTarget);
                 }
-                self.check_diplomatic_action_script(actor, target, "fabricate_claim", date, None)?;
-                native_script = Some("fabricate_claim");
                 let ids = match &selection {
                     S::Province { province, .. } => std::slice::from_ref(province),
                     S::Area { area, .. }
                         if privileges.claim_states
+                            || self.country_flat(actor, Key::CanClaimStates) > Money::ZERO
                             || self.has_attribute_at(actor, "can_claim_states", date, None)
                                 == Some(true) =>
                     {
@@ -319,56 +415,43 @@ impl World {
                     }
                     _ => return Err(Error::Unavailable),
                 };
-                let mut provinces: Vec<_> = ids
-                    .iter()
-                    .copied()
-                    .filter(|&p| self.claimable(beneficiary, target, p, &sight))
+                if !ids.iter().any(|&p| self.claimable(beneficiary, target, p, sight)) {
+                    return Err(Error::InvalidTarget);
+                }
+                // 邻接决定能否选择州，范围覆盖州内该目标拥有的已知无宣称省份。
+                let mut provinces: Vec<_> = ids.iter().copied()
+                    .filter(|&p| self.unclaimed_land(beneficiary, target, p, sight))
                     .collect();
                 provinces.sort_unstable();
                 provinces.dedup();
-                if provinces.is_empty() || (kind == K::ClaimState && provinces.len() < 2) {
+                if kind == K::ClaimState && provinces.len() < 2 {
                     return Err(Error::InvalidTarget);
                 }
-                let existing = self
-                    .owned_land_provinces(target)
-                    .filter(|&p| self.diplomacy.has_claim(beneficiary, p))
-                    .count() as u64;
-                let count = provinces.len() as u64;
-                let total = count * (20_000 + 5_000 * existing) + 2500 * count * (count - 1);
-                price = u32::try_from(if kind == K::ClaimState {
-                    total / 2
-                } else {
-                    total
-                })
-                .map_err(|_| Error::InsufficientBalance)?;
                 expected.founded = self.identity(actor, target, host, beneficiary);
                 expected.quote.count = provinces.len();
                 effect = Some(E::Claims {
                     beneficiary: beneficiary.clone(),
                     provinces,
                 });
-                until = Some(months(300)?);
             }
             (K::JustifyTradeConflict, S::Node(node)) => {
                 if self.at_war(actor, target)
                     || self.diplomacy.subject(actor).is_some()
                     || !a.merchants.contains_key(node)
                     || !self.owned_land_provinces(target).any(|p| {
-                        sight[p as usize] > 0
+                        sight.get(p as usize).is_some_and(|&v| v > 0)
                             && self.trade_graph.province_node(p) == Some(node.as_str())
                     })
                 {
                     return Err(Error::Unavailable);
                 }
                 let power = self.trade_node_power(node);
-                if power.for_country(actor).is_none_or(|(p, _)| p < 100)
-                    || power.for_country(target).is_none_or(|(p, _)| p < 200)
+                if power.for_country(actor).is_none_or(|(p, _)| p < i64::from(rules.trade_actor_permille))
+                    || power.for_country(target).is_none_or(|(p, _)| p < i64::from(rules.trade_target_permille))
                 {
                     return Err(Error::Unavailable);
                 }
-                price = 10_000;
                 effect = Some(E::CasusBelli("cb_trade_conflict".into()));
-                until = Some(months(24)?);
             }
             (K::SupportRebels, S::Faction(id)) => {
                 let f = self
@@ -388,7 +471,8 @@ impl World {
                     .rebel_regiments(*id, 1000)
                     .ok_or(Error::InvalidTarget)?;
                 expected.quote.treasury =
-                    Money::from(size) * self.military_rules.infantry_cost / Money::from(2);
+                    Money::from(size) * self.military_rules.infantry_cost
+                        * Money::new(i64::from(rules.support_money_permille), 3);
                 if expected.treasury < expected.quote.treasury {
                     return Err(Error::Treasury);
                 }
@@ -397,10 +481,9 @@ impl World {
                     kind: f.kind.clone(),
                     uprising: false,
                 });
-                until = Some(months(60)?);
             }
             (K::StealMaps, S::Region(region)) => {
-                expected.provinces = self.map_difference(actor, target, region, &sight)?;
+                expected.provinces = self.map_difference(actor, target, region, sight)?;
                 expected.quote.count = expected.provinces.len();
             }
             (K::AgitateForLiberty, S::None) if host != target => {
@@ -408,21 +491,21 @@ impl World {
                     amount: 0,
                     winding_down: false,
                 });
-                until = Some(months(60)?);
             }
             (K::InfiltrateAdministration, S::None) => {
                 effect = Some(E::Infiltration {
                     war: self.war_between(actor, target).map(|w| w.id()),
                 });
-                until = Some(months(60)?);
             }
             (K::Scripted(id), S::None) => {
-                candidate.apply_covert_script(id, &key, target, &mut expected, &mut staged)?;
+                candidate = Some(self.prepare_covert_script(
+                    id, &key, target, &mut expected, &mut staged,
+                )?);
                 effect = expected.effect.take();
                 until = expected.quote.expires_on;
             }
             (K::Cancel, S::Operation(id)) => {
-                candidate.cancel_operation(*id, actor, target, date)?;
+                candidate.insert(self.clone()).cancel_operation(*id, actor, target, date)?;
             }
             (_, S::None) if kind.modifier().is_some() => {
                 let id = kind.modifier().unwrap();
@@ -435,13 +518,6 @@ impl World {
                     return Err(Error::Duplicate);
                 }
                 effect = Some(E::Modifier(id.into()));
-                until = Some(
-                    if matches!(kind, K::SlanderMerchants | K::SabotageRecruitment) {
-                        months(60)?
-                    } else {
-                        date.checked_add_days(1825).ok_or(Error::Calendar)?
-                    },
-                );
             }
             _ => return Err(Error::Unavailable),
         }
@@ -462,29 +538,73 @@ impl World {
         {
             return Err(Error::Duplicate);
         }
+        let serial = self.espionage.serial.checked_add(1).ok_or(Error::InvalidState)?;
+        if native_script.is_some() {
+            if effect.is_some() {
+                until = Some(rules.expires_on(&kind, date).ok_or(Error::Calendar)?);
+            }
+            if price != 0 {
+                let multiplier = (1000 + i64::from(privileges.action_cost_permille)).max(0);
+                let discounted = |base: u32| i64::from(base) * multiplier / 1000;
+                if let Some(E::Claims { beneficiary, .. }) = &effect {
+                    // 最低价也要先套折扣，零余额仍可执行免费的宣称。
+                    if discounted(self.rounded_claim_cost_milli(0)) > i64::from(network.balance_milli)
+                    {
+                        return Err(Error::InsufficientBalance);
+                    }
+                    price = self.claim_cost_milli(actor, target, beneficiary, kind == K::ClaimState);
+                }
+                let cost = discounted(price);
+                if cost > i64::from(network.balance_milli) {
+                    return Err(Error::InsufficientBalance);
+                }
+                expected.quote.network_milli = cost as u32;
+            }
+        }
         expected.quote.expires_on = until;
         expected.effect = effect;
-        if expected.slot.is_none() && !matches!(kind, K::Scripted(_) | K::Cancel) {
-            let multiplier = (1000 + i64::from(privileges.action_cost_permille)).max(0);
-            let cost = u32::try_from(i64::from(price) * multiplier / 1000)
-                .map_err(|_| Error::InsufficientBalance)?;
-            expected.quote.network_milli = cost;
-            candidate.run_diplomatic_action_script(
+        let order = CovertOrder {
+            actor: actor.into(),
+            target: target.into(),
+            kind,
+            selection,
+            expected,
+        };
+        let script = native_script
+            .and_then(|id| self.script_catalog.diplomatic_action_scripts.get(id))
+            .filter(|rule| !rule.pre_effect.is_empty() || !rule.effect.is_empty());
+        if !commit && candidate.is_none()
+            && !matches!(order.expected.effect, Some(E::Modifier(_)))
+            && script.is_none_or(|rule| {
+                matches!(&order.expected.effect, Some(E::Claims { beneficiary, .. })
+                    if self.owned_land.contains_key(beneficiary))
+                    && self.claim_effect_inactive(actor, target, date, rule)
+            })
+        {
+            return Ok((order, None));
+        }
+        let mut candidate = candidate.unwrap_or_else(|| self.clone());
+        let expected = &order.expected;
+        if native_script.is_some() {
+            candidate.stage_diplomatic_action(
                 [actor, target],
-                native_script,
+                script,
                 (date, None),
-                Some(&mut staged),
+                &mut staged,
                 |world, sink| -> Result<(), Error> {
-                    world.spend_spy_network(&key, cost)?;
-                    world.apply_native_covert(&kind, actor, target, &expected, sink)
+                    if let Some(mission) = posting {
+                        if recall {
+                            world.recall_spy_mission(actor, host, mission, date)?;
+                        } else {
+                            world.start_spy_mission(actor, host, mission, date)?;
+                        }
+                        return Ok(());
+                    }
+                    world.spend_spy_network(&key, expected.quote.network_milli)?;
+                    world.apply_native_covert(&order.kind, actor, target, expected, sink)
                 },
             )?;
         }
-        let serial = self
-            .espionage
-            .serial
-            .checked_add(1)
-            .ok_or(Error::InvalidState)?;
         candidate.espionage.serial = serial;
         if let (Some(effect), Some(expires_on)) = (expected.effect.clone(), until) {
             let op = CovertOperation {
@@ -495,7 +615,7 @@ impl World {
                 founded: expected.founded,
                 started_on: date,
                 expires_on,
-                kind: kind.clone(),
+                kind: order.kind.clone(),
                 effect,
                 paid_milli: expected.quote.network_milli,
                 paid_gold: expected.quote.treasury,
@@ -506,17 +626,7 @@ impl World {
             candidate.espionage.operations.insert(serial, op);
         }
         candidate.invalidate_covert_quotes(actor);
-        Ok((
-            CovertOrder {
-                actor: actor.into(),
-                target: target.into(),
-                kind,
-                selection,
-                expected,
-            },
-            candidate,
-            staged,
-        ))
+        Ok((order, Some((candidate, staged))))
     }
 
     fn apply_native_covert(
@@ -595,6 +705,7 @@ impl World {
         target: &str,
         date: GameDate,
     ) -> Result<(), Error> {
+        let rate = self.espionage.rules.agitation_per_month.max(1);
         let op = self
             .espionage
             .operations
@@ -608,7 +719,7 @@ impl World {
             } if !*winding_down && *amount > 0 => {
                 *winding_down = true;
                 op.expires_on = date
-                    .checked_add_months(u32::from(*amount))
+                    .checked_add_months(u32::from(amount.div_ceil(rate)))
                     .ok_or(Error::Calendar)?;
             }
             E::Support { .. } | E::Infiltration { .. } | E::Agitation { amount: 0, .. } => {
@@ -638,7 +749,7 @@ impl World {
                 war.is_none_or(|id| self.war_between(a, t).is_some_and(|w| w.id() == id))
             }
             (K::AgitateForLiberty, E::Agitation { amount, .. }) => {
-                *amount <= 25 && h != t && self.spy_host(t) == h
+                *amount <= self.espionage.rules.agitation_cap && h != t && self.spy_host(t) == h
             }
             (
                 K::SupportRebels,
@@ -680,7 +791,9 @@ impl World {
                         .diplomacy
                         .opinion_modifiers(t, a)
                         .iter()
-                        .any(visit_opinion)
+                        .any(|m| matches!(&m.kind,
+                            crate::OpinionModifierKind::Named { id: key, expires_on: Some(end) }
+                                if key == id && *end == op.expires_on))
             }
             (kind, E::Modifier(id)) => {
                 kind.modifier() == Some(id.as_str())
@@ -702,7 +815,11 @@ impl World {
             return;
         }
         let operations = std::mem::take(&mut self.espionage.operations);
+        let rules = self.espionage.rules;
         for (id, mut op) in operations {
+            if let E::Claims { beneficiary, provinces } = &mut op.effect {
+                provinces.retain(|&p| self.diplomacy.has_claim(beneficiary, p));
+            }
             let mut retain = op.expires_on > date && self.valid_covert_operation(&op);
             match &mut op.effect {
                 E::Agitation {
@@ -717,8 +834,8 @@ impl World {
                     {
                         if !retain && !*winding_down && *amount > 0 {
                             *winding_down = true;
-                            op.expires_on =
-                                date.checked_add_months(u32::from(*amount)).unwrap_or(date);
+                            let months = amount.div_ceil(rules.agitation_per_month.max(1));
+                            op.expires_on = date.checked_add_months(u32::from(months)).unwrap_or(date);
                             retain = op.expires_on > date;
                         }
                         let before = *amount;
@@ -726,11 +843,11 @@ impl World {
                             *amount = 0
                         } else if monthly && date > op.started_on {
                             *amount = if *winding_down {
-                                amount.saturating_sub(1)
+                                amount.saturating_sub(rules.agitation_per_month.max(1))
                             } else {
-                                (*amount + 1).min(25)
+                                amount.saturating_add(rules.agitation_per_month).min(rules.agitation_cap)
                             };
-                            retain = *amount > 0;
+                            retain = !*winding_down || *amount > 0;
                         }
                         if before != *amount {
                             tie.liberty_delta = tie
@@ -753,17 +870,6 @@ impl World {
                         }
                     }
                 }
-                E::Visit(_) if !retain => {
-                    if let Some(list) = self
-                        .diplomacy
-                        .opinions
-                        .get_mut(&(op.target.clone(), op.actor.clone()))
-                        && let Some(i) = list.iter().position(visit_opinion)
-                    {
-                        list.remove(i);
-                    }
-                    self.change_log.country(D::DIPLOMACY, &op.target);
-                }
                 _ => {}
             }
             if retain {
@@ -773,10 +879,4 @@ impl World {
             }
         }
     }
-}
-
-fn visit_opinion(m: &crate::OpinionModifier) -> bool {
-    m.kind == crate::OpinionModifierKind::ImprovedRelations
-        && m.yearly_decay_milli == 0
-        && m.max_abs_milli == 50_000
 }

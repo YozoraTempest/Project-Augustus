@@ -15,6 +15,29 @@ use augustus_core::{CombatRules, CountryMilitary, Money, UnitCombat, UnitKind, U
 
 use crate::{Error, content::ContentRoot, script};
 
+/// 从开局静态声明读取两军种修正，后一个同名段整体替换前一个。关闭事件脚本时仍生效。
+pub(super) fn load_tradition_modifier(
+    compiler: &mut script::Compiler<'_>,
+    field: &script::Field,
+    catalog: &mut augustus_core::script::ScriptCatalog,
+) {
+    if !matches!(field.key.as_str(), "army_tradition" | "navy_tradition") {
+        return;
+    }
+    let (values, power_values, unsupported_keys, invalid_keys) =
+        compiler.modifiers_with_power_values(field, &catalog.government_rules);
+    catalog.modifiers.insert(
+        field.key.clone(),
+        augustus_core::script::ModifierDef {
+            id: field.key.clone(),
+            values: values.into_iter().collect(),
+            power_values,
+            unsupported_keys,
+            invalid_keys,
+        },
+    );
+}
+
 pub(super) fn load(
     content: &ContentRoot,
     defines: &crate::Defines,
@@ -47,7 +70,7 @@ pub(super) fn load(
         shattered_retreat_speed: defines
             .required_money("NMilitary", "SHATTERED_RETREAT_SPEED_MODIFIER")?,
         battle_length_damage: defines.required_money("NMilitary", "WAR_LENGTH_DAMAGE_MODIFIER")?,
-        // 国家骑兵比例尚未分国读取。500 是基础允许比例，不是临时惩罚。
+        // 只在内容未声明 base_values.cav_to_inf_ratio 时使用。
         allowed_cavalry_ratio: 500,
         infantry: with_damage(
             infantry,

@@ -25,11 +25,7 @@ impl World {
             .map_or_else(|| self.at_war(&a.country, tag), |f| f.hostile_to_state(tag))
     }
     pub fn armies_hostile(&self, left: u32, right: u32) -> bool {
-        let Some((a, b)) = self
-            .army_rows()
-            .get(&left)
-            .zip(self.army_rows().get(&right))
-        else {
+        let Some((a, b)) = self.army_rows().get(&left).zip(self.army_rows().get(&right)) else {
             return false;
         };
         match (a.country == REBEL_TAG, b.country == REBEL_TAG) {
@@ -41,11 +37,7 @@ impl World {
         }
     }
     pub fn same_battle_side(&self, left: u32, right: u32) -> bool {
-        let Some((a, b)) = self
-            .army_rows()
-            .get(&left)
-            .zip(self.army_rows().get(&right))
-        else {
+        let Some((a, b)) = self.army_rows().get(&left).zip(self.army_rows().get(&right)) else {
             return false;
         };
         match (a.country == REBEL_TAG, b.country == REBEL_TAG) {
@@ -74,10 +66,8 @@ impl World {
         self.hostile_to_state(id, controller)
     }
     pub(crate) fn military_tag(&self, id: u32) -> &str {
-        self.rebel_army(id).map_or_else(
-            || self.army_rows()[&id].country.as_str(),
-            |f| &f.owner_country,
-        )
+        self.rebel_army(id)
+            .map_or_else(|| self.army_rows()[&id].country.as_str(), |f| &f.owner_country)
     }
     pub fn army_military_stats(&self, id: u32) -> Option<&CountryMilitary> {
         self.army_rows().get(&id)?;
@@ -150,26 +140,31 @@ impl World {
         let general = (def.general || f.leader.is_some()).then(|| {
             let gid = self.military.next_general_id;
             self.military.next_general_id += 1;
+            let max_pips = self.military_rules.leader_max_pips;
             let mut pip = || self.rebels.rng.next_bounded(4) as u8;
             self.military.generals.insert(
                 gid,
                 Leader {
                     country: REBEL_TAG.into(),
-                    fire: pip(),
-                    shock: pip(),
-                    maneuver: pip(),
-                    siege: pip() / 2,
+                    fire: pip().min(max_pips),
+                    shock: pip().min(max_pips),
+                    maneuver: pip().min(max_pips),
+                    siege: (pip() / 2).min(max_pips),
+                    history: None,
                 },
             );
             gid
         });
         let aid = self.military.next_army_id;
         self.military.next_army_id += 1;
+        let country_number = self.available_army_numbers(REBEL_TAG).next().unwrap();
         self.military.armies.insert(
             aid,
             Army {
                 id: aid,
                 country: REBEL_TAG.into(),
+                country_number,
+                home_province: p,
                 province: p,
                 regiments,
                 movement: None,

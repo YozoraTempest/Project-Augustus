@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use augustus_core::{FULL_PROGRESS, Province, ProvinceKind, World};
+use augustus_core::{FULL_PROGRESS, GameDate, Province, ProvinceKind, World};
 use augustus_eu4::world::OpeningWorld;
 use godot::{
     classes::{Image, ImageTexture, image::Format},
@@ -9,96 +9,55 @@ use godot::{
 
 use super::political_map::PALETTE_WIDTH;
 
-/// One RGBA texel per province. Keep ownership and occupation in the political palette.
+// eu4.exe 0x1412f3b20 and 0x1412fff93: solid and secondary institution pigments.
+const NEUTRAL: [u8; 4] = [127, 127, 127, 255];
+const PRESENT: [u8; 4] = [51, 216, 51, 255];
+const ABSENT: [u8; 4] = [216, 51, 51, 255];
+const SPREADING: [u8; 4] = [216, 216, 51, 255];
+
 #[derive(Default)]
 pub(super) struct InstitutionMap {
-    pub requested: String,
-    current: String,
+    detail: String,
     colors: Vec<[u8; 4]>,
     texture: Option<Gd<ImageTexture>>,
 }
 
 impl InstitutionMap {
-    fn target<'a>(&self, world: &'a World, player: Option<&str>) -> Option<&'a str> {
-        let state = world.institutions();
-        let (key, _) = state.origins.iter().max_by_key(|(key, origin)| {
-            (
-                self.requested == **key,
-                player.is_some_and(|tag| !state.embraced(tag, key)),
-                origin.date,
-            )
-        })?;
-        Some(key)
-    }
-
-    pub fn cycle(&mut self, world: &World) {
-        if world.institutions().origins.len() < 2 {
-            return;
-        }
-        let mut born = world
-            .institution_rules()
-            .definitions
-            .iter()
-            .map(|def| &def.id)
-            .filter(|key| world.institutions().origins.contains_key(*key));
-        let first = born.clone().next();
-        born.find(|key| **key == self.current);
-        self.requested = born.next().or(first).cloned().unwrap_or_default();
-    }
-
     pub fn refresh(
         &mut self,
         opening: &OpeningWorld,
         player: Option<&str>,
-        dirty: Option<&[i64]>,
+        detail: String,
+        date: i64,
     ) -> Option<Gd<ImageTexture>> {
         let world = opening.state();
-        let key = self.target(world, player)?;
+        let date = GameDate::new((date / 10000) as i16, (date / 100 % 100) as u8, (date % 100) as u8)
+            .unwrap_or_else(|| opening.start_date());
+        self.detail = detail;
         let state = world.institutions();
-        let origin = state.origins[key].province;
-        if let Some(ids) = dirty
-            && key == self.current
-        {
-            let mut changed = false;
-            for &value in ids {
-                let Ok(id) = u32::try_from(value) else {
-                    continue;
-                };
-                if let Some(province) = world.province(id) {
-                    let color = pigment(opening, key, origin, id, province);
-                    let slot = &mut self.colors[id as usize];
-                    if *slot != color {
-                        *slot = color;
-                        changed = true;
-                    }
-                }
-            }
-            if !changed {
-                return self.texture.clone();
-            }
-        } else {
-            self.current = key.to_owned();
-            let count = opening
-                .map()
-                .defined_province_ids()
-                .last()
-                .copied()
-                .unwrap_or(0) as usize
-                + 1;
-            self.colors
-                .resize(count.next_multiple_of(PALETTE_WIDTH), [0; 4]);
-            self.colors[0] = opening.province_colors(0)[0];
-            for (&id, province) in world.province_entries() {
-                self.colors[id as usize] = pigment(opening, key, origin, id, province);
-            }
+        let active: Vec<_> = world.institution_rules().definitions.iter().enumerate()
+            .filter_map(|(index, def)| state.origins.contains_key(&def.id).then_some((index, def.id.as_str())))
+            .collect();
+        let target = (!self.detail.is_empty()).then_some(self.detail.as_str());
+        let len = (*opening.map().defined_province_ids().last()? as usize + 1)
+            .next_multiple_of(PALETTE_WIDTH);
+        let mut colors = vec![[0; 4]; len * 2];
+        colors[0] = opening.province_colors(0)[0];
+        for (&id, province) in world.province_entries() {
+            let (primary, secondary) = pigment(opening, &active, target, date, player, id, province);
+            colors[id as usize] = primary;
+            colors[id as usize + len] = secondary;
         }
-        let height = (self.colors.len() / PALETTE_WIDTH) as i32;
+        if colors == self.colors {
+            return self.texture.clone();
+        }
+        let height = (colors.len() / PALETTE_WIDTH) as i32;
         let image = Image::create_from_data(
             PALETTE_WIDTH as i32,
             height,
             false,
             Format::RGBA8,
-            &PackedByteArray::from(self.colors.as_flattened()),
+            &PackedByteArray::from(colors.as_flattened()),
         )?;
         if let Some(texture) = &mut self.texture
             && texture.get_height() == height
@@ -107,46 +66,78 @@ impl InstitutionMap {
         } else {
             self.texture = ImageTexture::create_from_image(&image);
         }
+        self.colors = colors;
         self.texture.clone()
     }
 
-    pub fn hover(&self, opening: &OpeningWorld, id: u32) -> VarDictionary {
-        let world = opening.state();
-        let mut result = VarDictionary::new();
+    pub fn hover(&self, world: &World, id: u32) -> Array<VarDictionary> {
+        let mut rows = Array::new();
         let state = world.institutions();
-        if let Some(owner) = world.province_owner(id)
-            && state.origins.contains_key(&self.current)
-        {
-            result.set("owner", opening.display_name(owner.tag()).as_str());
-            result.set("institution", self.current.as_str());
-            result.set("progress", state.progress(id, &self.current));
-            result.set("embraced", state.embraced(owner.tag(), &self.current));
+        for def in &world.institution_rules().definitions {
+            let key = def.id.as_str();
+            if (self.detail.is_empty() || self.detail == key) && state.origins.contains_key(key) {
+                rows.push(&vdict! {
+                    "institution" => key,
+                    "progress" => state.progress(id, key),
+                });
+            }
         }
-        result
+        rows
+    }
+
+    pub fn origins(&self, world: &World) -> VarDictionary {
+        let mut rows = VarDictionary::new();
+        for def in &world.institution_rules().definitions {
+            let key = &def.id;
+            let Some(origin) = world.institutions().origins.get(key).filter(|_| crate::institutions::has_birthplace(def)) else {
+                continue;
+            };
+            if origin.province != 0 && (self.detail.is_empty() || self.detail == *key) {
+                rows.set(key.as_str(), origin.province);
+            }
+        }
+        rows
     }
 }
 
 fn pigment(
     opening: &OpeningWorld,
-    key: &str,
-    origin: u32,
+    active: &[(usize, &str)],
+    target: Option<&str>,
+    date: GameDate,
+    player: Option<&str>,
     id: u32,
     province: &Province,
-) -> [u8; 4] {
-    if province.kind != ProvinceKind::Land || province.owner.is_none() {
-        return opening.province_colors(id)[0];
-    }
-    if id == origin {
-        return [255, 174, 0, 255];
-    }
-    match opening.state().institutions().progress(id, key) {
-        0 => [187, 55, 48, 255],
-        FULL_PROGRESS => [25, 170, 73, 255],
-        progress => {
-            let mix = |a: u32, b: u32| {
-                ((a * (FULL_PROGRESS - progress) + b * progress) / FULL_PROGRESS) as u8
-            };
-            [mix(255, 78), mix(242, 225), mix(145, 88), 255]
+) -> ([u8; 4], [u8; 4]) {
+    let Some(owner) = province.owner.as_deref().filter(|_| province.kind == ProvinceKind::Land)
+    else {
+        return (opening.province_colors(id)[0], [0; 4]);
+    };
+    let world = opening.state();
+    let state = world.institutions();
+    if let Some(key) = target {
+        let own = Some(owner) == player;
+        if state.progress(id, key) >= FULL_PROGRESS && state.origins.contains_key(key) {
+            (if own { [34, 147, 34, 255] } else { PRESENT }, [0; 4])
+        } else {
+            let stripe = if world.institution_monthly_growth(id, key, date) > 0 { PRESENT } else { [0; 4] };
+            (if own { ABSENT } else { NEUTRAL }, stripe)
         }
+    } else {
+        let present = active.iter().filter(|(_, key)| state.progress(id, key) >= FULL_PROGRESS).count();
+        let primary = spread_color(present, active.len());
+        let stripe = active.iter().find(|(_, key)| world.institution_monthly_growth(id, key, date) > 0)
+            .map_or([0; 4], |&(index, _)| spread_color(index, active.last().unwrap().0));
+        (primary, stripe)
     }
+}
+
+fn spread_color(progress: usize, total: usize) -> [u8; 4] {
+    let fraction = progress as f32 / total.max(1) as f32;
+    let (from, to, t) = if fraction < 0.5 {
+        (ABSENT, SPREADING, 2.0 * fraction)
+    } else {
+        (SPREADING, PRESENT, 2.0 * fraction - 1.0)
+    };
+    std::array::from_fn(|i| (f32::from(from[i]) * (1.0 - t) + f32::from(to[i]) * t) as u8)
 }

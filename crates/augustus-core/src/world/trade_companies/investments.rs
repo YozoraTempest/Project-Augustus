@@ -4,7 +4,8 @@ use super::*;
 use crate::{
     CompanyError as E, CompanyInvestment as Row, DirtyDomains as D, InvestmentBatchQuote,
     InvestmentQuote, InvestmentRule, ModifierAccumulator, ModifierEntry, ModifierKey as K,
-    ModifierScope, ModifierSource, ModifierValue, Money, world::TradeLedger,
+    ModifierScope, ModifierSource, ModifierValue, Money,
+    world::{Shared, TradeLedger},
 };
 
 type Effects = BTreeMap<K, Vec<ModifierEntry>>;
@@ -14,6 +15,7 @@ type Effects = BTreeMap<K, Vec<ModifierEntry>>;
 #[derive(Debug, Clone, Default)]
 pub(super) struct Investments {
     rows: BTreeSet<Row>,
+    pub(super) opening: Option<(GameDate, Shared<BTreeSet<Row>>)>,
     by_investor: BTreeMap<String, Holdings>,
     member: BTreeMap<String, BTreeMap<String, Effects>>,
     area: BTreeMap<String, Effects>,
@@ -30,7 +32,10 @@ struct Holdings {
 
 impl Investments {
     fn compile(world: &World, rows: BTreeSet<Row>) -> Self {
-        let mut result = Self::default();
+        let mut result = Self {
+            opening: world.companies.investments.opening.clone(),
+            ..Self::default()
+        };
         for row in &rows {
             let holdings = result.by_investor.entry(row.investor.clone()).or_default();
             holdings
@@ -104,6 +109,14 @@ fn collect(entries: Option<&Effects>, key: K, out: &mut ModifierAccumulator) {
             out.push(entry.clone());
         }
     }
+}
+
+fn region_copy_limit(rule: &InvestmentRule, id: &str) -> Option<usize> {
+    rule.exclusions
+        .iter()
+        .filter(|(other, _)| other == id)
+        .map(|(_, limit)| *limit as usize)
+        .min()
 }
 
 impl World {
@@ -221,15 +234,14 @@ impl World {
         tag: &str,
         first: u32,
         rule: &InvestmentRule,
-        restoring: Option<&str>,
     ) -> Result<(), E> {
-        let mut allowed = true;
-        for (id, threshold) in &rule.exclusions {
-            let count = self.num_investments_in_trade_company_region(tag, first, id);
-            // While restoring, the row being validated is already in the index.
-            allowed &= count - usize::from(restoring == Some(id)) < *threshold as usize;
-        }
-        allowed.then_some(()).ok_or(E::RegionLimit)
+        rule.exclusions
+            .iter()
+            .all(|(id, threshold)| {
+                self.num_investments_in_trade_company_region(tag, first, id) < *threshold as usize
+            })
+            .then_some(())
+            .ok_or(E::RegionLimit)
     }
 
     pub fn quote_company_investment(
@@ -252,7 +264,7 @@ impl World {
         if replaces.as_deref().is_some_and(|lower| !owns(lower)) {
             return Err(E::UpgradeRequired);
         }
-        self.check_region_limits(tag, first, rule, None)?;
+        self.check_region_limits(tag, first, rule)?;
         let base = rule.cost;
         if base < Money::ZERO {
             return Err(E::InvalidState);
@@ -282,6 +294,62 @@ impl World {
         self.companies.investments.rows.iter().cloned().collect()
     }
 
+    pub(super) fn install_opening_company_investments(
+        &mut self,
+        investments: &[(u32, String, String)],
+        date: GameDate,
+    ) {
+        let rules = &self.trade_company_rules().investments;
+        let declared: BTreeSet<_> = investments
+            .iter()
+            .filter_map(|(id, investor, investment)| {
+                rules.get(investment)?;
+                let area = self.area_of(*id)?;
+                let (_, region) = self.investment_target(investor, area).ok()?;
+                if self.province(*id)?.owner.as_ref() != Some(investor)
+                    || self.trade_company_region(*id) != Some(region)
+                {
+                    return None;
+                }
+                Some(Row {
+                    investor: investor.clone(),
+                    region: region.into(),
+                    area: area.into(),
+                    investment: investment.clone(),
+                })
+            })
+            .collect();
+        if declared.is_empty() {
+            return;
+        }
+        let mut region_counts = BTreeMap::new();
+        let mut rows = BTreeSet::new();
+        for row in &declared {
+            let rule = &rules[&row.investment];
+            if rule.upgrades_to.as_ref().is_some_and(|id| {
+                declared.contains(&Row {
+                    investment: id.clone(),
+                    ..row.clone()
+                })
+            }) {
+                continue;
+            }
+            if let Some(limit) = region_copy_limit(rule, &row.investment) {
+                let count = region_counts
+                    .entry((&row.investor, &row.region, &row.investment))
+                    .or_insert(0);
+                if *count >= limit {
+                    continue;
+                }
+                *count += 1;
+            }
+            rows.insert(row.clone());
+        }
+        let mut installed = Investments::compile(self, rows);
+        installed.opening = Some((date, installed.rows.clone().into()));
+        self.companies.investments = installed.into();
+    }
+
     /// Restore final tiers directly. Do not replay purchases, charge cash or
     /// change the stored sailor inventory when reconstructing derived effects.
     pub fn restore_company_investments(&mut self, saved: Vec<Row>) -> Result<(), E> {
@@ -298,9 +366,8 @@ impl World {
                 return Err(E::InvalidState);
             }
         }
-        let mut next = self.clone();
-        next.companies.investments = Investments::compile(self, rows).into();
-        let rows = &next.companies.investments.rows;
+        let next = Investments::compile(self, rows);
+        let rows = &next.rows;
         for row in rows {
             let rule = &self.trade_company_rules().investments[&row.investment];
             if rule.upgrades_to.as_ref().is_some_and(|id| {
@@ -311,10 +378,33 @@ impl World {
             }) {
                 return Err(E::InvalidState);
             }
-            let first = self.trade_company_rules().investment_areas[&row.area][0];
-            next.check_region_limits(&row.investor, first, rule, Some(&row.investment))?;
+            let counts = &next.by_investor[&row.investor].region[&row.region];
+            for (other, limit) in &rule.exclusions {
+                let count = counts.get(other).copied().unwrap_or_default();
+                if other == &row.investment {
+                    if count > *limit as usize {
+                        return Err(E::RegionLimit);
+                    }
+                } else if count >= *limit as usize {
+                    // 互斥双方都须来自同一开局，换投资国或换地区都要重新校验。
+                    let historical = next.opening.as_ref().is_some_and(|(_, opening)| {
+                        opening.contains(row)
+                            && rows
+                                .iter()
+                                .filter(|r| {
+                                    r.investor == row.investor
+                                        && r.region == row.region
+                                        && &r.investment == other
+                                })
+                                .all(|r| opening.contains(r))
+                    });
+                    if !historical {
+                        return Err(E::RegionLimit);
+                    }
+                }
+            }
         }
-        self.companies.investments = next.companies.investments.clone();
+        self.companies.investments = next.into();
         Ok(())
     }
 

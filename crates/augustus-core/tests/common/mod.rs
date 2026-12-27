@@ -3,6 +3,8 @@
 use augustus_core::{CombatRules, ManpowerRules, MilitaryRules, Money};
 pub fn military_rules() -> MilitaryRules {
     MilitaryRules {
+        officers: Default::default(),
+        leader_max_pips: 6,
         infantry_cost: Money::ONE,
         cavalry_cost: Money::ONE,
         artillery_cost: Money::ONE,
@@ -27,6 +29,7 @@ pub fn military_rules() -> MilitaryRules {
         tax_recruitment_time: Money::ZERO,
         starting_army_size: Money::ZERO,
         starting_army_size_at_war: Money::ZERO,
+        max_army_professionalism: Money::ONE,
         manpower: ManpowerRules {
             base_capacity: 1000,
             per_development: 0,

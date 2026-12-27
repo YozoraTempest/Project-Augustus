@@ -2,24 +2,109 @@
 
 //! 战争分数、和约费用、接受判定和停战长度。
 //!
-//! 已核对的原版常数：`MAX_WARSCORE` 100、`WARSCORE_MAX_FROM_BATTLES` 40、
-//! 省份费用乘数 0.8 / 未控制 1.1 / 首都 1.2、`TRUCE_YEARS` 5、`SCALED_TRUCE_YEARS` 10。
-//! 陆战分数沿用损失与陆军上限的整数路径，单场下限 0.1，战斗小计限制在 ±40。
-//! 本阶段没有战争目标，因此不计 ticking warscore；无要塞占领也不使用尚未确认的要塞权重。
-//! 省份费用只按发展度乘上述乘数，不另加底数。
 
 use crate::GameDate;
 
-pub(crate) const DUCATS_LOAN_COST_MILLI: i64 = 5_000;
-pub(crate) const MAX_DUCATS_LOANS: u32 = 5;
 pub const MAX_WARSCORE: i64 = 100;
 pub const MAX_BATTLE_WARSCORE: i64 = 40;
 const SCALE: i64 = 1_000;
 pub const MAX_WARSCORE_MILLI: i64 = MAX_WARSCORE * SCALE;
 pub const MAX_BATTLE_WARSCORE_MILLI: i64 = MAX_BATTLE_WARSCORE * SCALE;
 
-const TRUCE_YEARS: i64 = 5;
-const SCALED_TRUCE_YEARS: i64 = 10;
+/// 脚本可覆盖的和约费用与期限。乘数以千分比表示，费用以战争分千分点表示。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct PeaceRules {
+    pub demand_province_permille: u32,
+    pub non_occupied_province_permille: u32,
+    pub capital_province_permille: u32,
+    pub return_core_permille: u32,
+    pub non_cobelligerent_permille: u32,
+    pub annul_alliance_cost_milli: u32,
+    pub end_rivalry_cost_milli: u32,
+    pub end_rivalry_prestige_milli: u32,
+    pub concede_cost_milli: u32,
+    pub concede_prestige_milli: u32,
+    pub vassal_cost_permille: u32,
+    pub vassal_prestige_milli: u32,
+    pub vassal_ae_milli: u32,
+    pub humiliate_cost_milli: u32,
+    pub humiliate_prestige_milli: u32,
+    pub humiliate_loss_milli: u32,
+    pub release_cost_permille: u32,
+    pub release_prestige_milli: u32,
+    pub renounce_claims_cost_milli: u32,
+    pub non_goal_power_permille: u32,
+    pub primitive_power_permille: u32,
+    pub ducats_loan_cost_milli: u32,
+    pub max_ducats_loans: u32,
+    pub truce_months: u32,
+    pub scaled_truce_months: u32,
+    pub annul_alliance_months: u32,
+}
+
+impl Default for PeaceRules {
+    fn default() -> Self {
+        Self {
+            demand_province_permille: 800,
+            non_occupied_province_permille: 1100,
+            capital_province_permille: 1200,
+            return_core_permille: 600,
+            non_cobelligerent_permille: 1000,
+            annul_alliance_cost_milli: 10_000,
+            end_rivalry_cost_milli: 30_000,
+            end_rivalry_prestige_milli: 5_000,
+            concede_cost_milli: 10_000,
+            concede_prestige_milli: 10_000,
+            vassal_cost_permille: 800,
+            vassal_prestige_milli: 250,
+            vassal_ae_milli: 500,
+            humiliate_cost_milli: 40_000,
+            humiliate_prestige_milli: 5_000,
+            humiliate_loss_milli: 20_000,
+            release_cost_permille: 400,
+            release_prestige_milli: 250,
+            renounce_claims_cost_milli: 20_000,
+            non_goal_power_permille: 2500,
+            primitive_power_permille: 0,
+            ducats_loan_cost_milli: 5_000,
+            max_ducats_loans: 5,
+            truce_months: 60,
+            scaled_truce_months: 120,
+            annul_alliance_months: 120,
+        }
+    }
+}
+
+impl PeaceRules {
+    /// 在剩余战争分（千分点）内可选的贷款份数，也受条款本身的档位上限约束。
+    pub(crate) fn affordable_ducats_loans(&self, available_milli: i64) -> u32 {
+        available_milli
+            .max(0)
+            .checked_div(i64::from(self.ducats_loan_cost_milli))
+            .map_or(self.max_ducats_loans, |loans| {
+                loans.min(i64::from(self.max_ducats_loans)) as u32
+            })
+    }
+
+    fn truce_length(&self, cost_milli: i64, cap_milli: i64) -> u32 {
+        let spent_milli = cost_milli.clamp(0, cap_milli) / SCALE * SCALE;
+        let bonus = (i128::from(spent_milli) * i128::from(self.scaled_truce_months))
+            / i128::from(cap_milli.max(1));
+        self.truce_months
+            .saturating_add(bonus as u32)
+            .saturating_add(1)
+    }
+
+    pub(crate) fn truce_expiry(
+        &self,
+        signed_on: GameDate,
+        cost_milli: i64,
+        cap_milli: i64,
+    ) -> Option<GameDate> {
+        truce_expiry_after_months(signed_on, self.truce_length(cost_milli, cap_milli))
+    }
+}
 
 /// 把千分点格式化为三位小数。战斗下限 0.1 不能被整点截断丢掉。
 pub fn format_warscore_milli(milli: i64) -> String {
@@ -74,23 +159,42 @@ pub fn province_cost(
     capital: bool,
     controlled_by_offerer: bool,
 ) -> ProvinceCostBreakdown {
-    let base = i64::try_from(development)
+    PeaceRules::default().province_cost(development, capital, controlled_by_offerer)
+}
+
+impl PeaceRules {
+    pub(crate) fn province_cost(
+        &self,
+        development: u64,
+        capital: bool,
+        controlled_by_offerer: bool,
+    ) -> ProvinceCostBreakdown {
+        let base = development_cost(development, SCALE as u32);
+        let subtotal = if capital {
+            scale_cost(base, i64::from(self.capital_province_permille))
+        } else {
+            base
+        };
+        let cost = if controlled_by_offerer {
+            subtotal
+        } else {
+            scale_cost(subtotal, i64::from(self.non_occupied_province_permille))
+        };
+        ProvinceCostBreakdown {
+            development: base,
+            capital_extra: subtotal - base,
+            total: scale_cost(cost, i64::from(self.demand_province_permille)),
+        }
+    }
+}
+
+pub(crate) fn development_cost(development: u64, per_development_milli: u32) -> i64 {
+    i64::try_from(i128::from(development) * i128::from(per_development_milli)).unwrap_or(i64::MAX)
+}
+
+pub(crate) fn scale_cost(cost_milli: i64, permille: i64) -> i64 {
+    i64::try_from(i128::from(cost_milli) * i128::from(permille) / i128::from(SCALE))
         .unwrap_or(i64::MAX)
-        .saturating_mul(SCALE);
-    let subtotal = if capital {
-        base.saturating_mul(12) / 10
-    } else {
-        base
-    };
-    let mut cost = subtotal;
-    if !controlled_by_offerer {
-        cost = cost.saturating_mul(11) / 10;
-    }
-    ProvinceCostBreakdown {
-        development: base,
-        capital_extra: subtotal - base,
-        total: cost.saturating_mul(ProvinceCostBreakdown::DEMAND_TENTHS) / 10,
-    }
 }
 
 /// 返回同一份割地报价的总战争分（千分点）。
@@ -106,15 +210,17 @@ pub fn clamp_battle_milli(sum: i64) -> i64 {
 /// 停战月数。`cost_points` 是和约花费的整点战争分数，不是尚未使用的分数。
 /// 0 点为 61 个月，100 点为 181 个月：基础 5 年，按百分比线性加到 10 年，再加 1 个月。
 pub fn truce_months(cost_points: i64) -> u32 {
-    let spent = cost_points.clamp(0, MAX_WARSCORE);
-    let scaled = (TRUCE_YEARS * SCALE + spent * SCALED_TRUCE_YEARS * 10) * 12 + SCALE;
-    u32::try_from(scaled / SCALE).unwrap_or(u32::MAX)
+    PeaceRules::default().truce_length(cost_points.saturating_mul(SCALE), MAX_WARSCORE_MILLI)
 }
 
 /// 到期日当天停战已经结束。生效区间是签订日到该日期的前一天。
 /// 先按月数推进，再把日对齐到 1 日并多加一天，与脚本停战的月末观察一致。
 pub fn truce_expiry(signed_on: GameDate, cost_points: i64) -> Option<GameDate> {
-    let arrived = signed_on.checked_add_months(truce_months(cost_points))?;
+    truce_expiry_after_months(signed_on, truce_months(cost_points))
+}
+
+fn truce_expiry_after_months(signed_on: GameDate, months: u32) -> Option<GameDate> {
+    let arrived = signed_on.checked_add_months(months)?;
     GameDate::new(arrived.year(), arrived.month(), 1)?.checked_add_days(1)
 }
 
@@ -235,11 +341,29 @@ pub struct PeaceTerms<'a> {
     pub ducats_loans: u32,
     pub annul_alliances: &'a [String],
     pub return_cores: &'a [(u32, String)],
+    pub special_terms: &'a [String],
+}
+
+/// 送到玩家席位的和约。报价只锁定双方同意的条款，签约时再核对战况。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PeaceOffer {
+    pub war_id: u32,
+    pub proposer: String,
+    pub target: String,
+    pub sent_on: GameDate,
+    pub terms: crate::query::OwnedPeaceTerms,
+    pub ducats: crate::Money,
+    pub cost_milli: i64,
+    pub diplomatic_power: u32,
+    pub separate: bool,
 }
 
 /// 条款是否合法、能否接受，以及接受后的停战到期日。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PeaceQuote {
+    pub prestige_lost_milli: i32,
+    /// 受领国签约时需支付的整点外交点数。
+    pub diplomatic_power: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revolution: Option<(crate::revolution::treaty::RevolutionTerm, i64)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -283,13 +407,19 @@ pub struct PeaceNegotiationSheet {
     pub friendly: Vec<String>,
     pub hostile: Vec<String>,
     pub loan_ducats: crate::Money,
+    pub ducats_loan_cost_milli: i64,
+    pub max_ducats_loans: u32,
     pub annul_alliances: Vec<(String, i64)>,
     pub return_cores: Vec<(u32, String, i64)>,
+    /// 可用特殊条款的脚本 ID、战争分千分点及外交点数。带目标的条款使用 ID:国家标签。
+    pub special_terms: Vec<(String, i64, u32)>,
 }
 
 /// Additional treaty failures exposed by the treaty quote and normal commands.
 #[derive(Debug, Clone, thiserror::Error, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TreatyError {
+    #[error("this peace offer is no longer available")]
+    InvalidOffer,
     #[error(transparent)]
     Peace(#[from] PeaceError),
     #[error("a separate peace requires an opposing war leader")]
@@ -302,6 +432,10 @@ pub enum TreatyError {
     InvalidAllianceAnnulment,
     #[error("a core return must transfer a distinct province to a third-party core holder")]
     InvalidCoreReturn,
+    #[error("the selected peace terms are unavailable or incompatible")]
+    InvalidSpecialTerm,
+    #[error("not enough diplomatic power to sign these terms")]
+    InsufficientDiplomaticPower,
     #[error("no diplomat is available")]
     NoDiplomat,
 }
@@ -309,12 +443,15 @@ pub enum TreatyError {
 impl TreatyError {
     pub fn error_code(&self) -> &'static str {
         match self {
+            Self::InvalidOffer => "peace.invalid_offer",
             Self::Peace(error) => error.error_code(),
             Self::NotWarLeader => "peace.not_war_leader",
             Self::SubjectSeparatePeace => "peace.subject_separate_peace",
             Self::CoalitionSeparatePeace => "peace.coalition_separate_peace",
             Self::InvalidAllianceAnnulment => "peace.invalid_alliance_annulment",
             Self::InvalidCoreReturn => "peace.invalid_core_return",
+            Self::InvalidSpecialTerm => "peace.invalid_special_term",
+            Self::InsufficientDiplomaticPower => "peace.insufficient_diplomatic_power",
             Self::NoDiplomat => "diplomacy_no_diplomat",
         }
     }
@@ -338,7 +475,7 @@ pub enum PeaceError {
     InvalidIndependence,
     #[error("the attacking leader cannot claim the current mandate under these terms")]
     InvalidMandate,
-    #[error("peace can transfer at most five loan shares, got {ducats_loans}")]
+    #[error("requested loan shares exceed the treaty limit: {ducats_loans}")]
     InvalidDucatsLoans { ducats_loans: u32 },
     #[error("unknown country")]
     UnknownCountry,
@@ -350,7 +487,7 @@ pub enum PeaceError {
     InsufficientScore { score: String, cost: String },
     #[error("offered tribute is worth {offered}, but the opponent expects {required}")]
     InsufficientTribute { offered: String, required: String },
-    #[error("offered tribute exceeds the 100 point limit")]
+    #[error("offered tribute exceeds the war score limit")]
     TributeOverLimit,
     #[error("demanded tribute exceeds the war score limit")]
     DemandOverLimit,

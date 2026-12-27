@@ -32,6 +32,7 @@ pub struct TradeOverviewNode {
     pub mission: Option<MerchantAssignment>,
     pub collection: Money,
     pub transferred: Money,
+    pub propagating: Money,
     pub toward_collection: bool,
     pub in_range: bool,
     pub assignments: Vec<MerchantAssignment>,
@@ -44,15 +45,28 @@ pub struct TradeShare {
     pub share_percent: Money,
 }
 
+enum TradeVisibility {
+    LocalPanel,
+    Ledger(LedgerPolicy),
+}
+
 impl World {
     /// 使用当前世界版本的 `projection`，返回本地席位 `tag` 在 `date` 的贸易面板行。
-    /// 只返回该席位已探索至少一个成员省份的节点。
+    /// 单机席位探索节点内任一活跃陆地后，可查看整个节点的贸易数据。
     pub fn local_trade_overview(
         &self,
         tag: &str,
         date: GameDate,
         projection: &TradeProjection,
     ) -> Vec<TradeOverviewNode> {
+        if !self.is_playable_country(tag) {
+            return Vec::new();
+        }
+        let visibility = if self.shadow_target.is_none() {
+            TradeVisibility::LocalPanel
+        } else {
+            TradeVisibility::Ledger(LedgerPolicy::Standard)
+        };
         View {
             world: self,
             viewer: &SeatSyncTarget::Country(tag.to_owned()),
@@ -60,7 +74,7 @@ impl World {
             date,
             humans: Some(&[tag]),
         }
-        .trade_overview_with_projection(projection, LedgerPolicy::Standard)
+        .trade_overview_with_projection(projection, visibility)
     }
 }
 
@@ -73,19 +87,22 @@ impl View<'_> {
         self.trade_rows(
             &self.world.trade_projection(),
             neighbors,
-            policy,
+            TradeVisibility::Ledger(policy),
             |summary, _, _, _| summary,
         )
     }
 
     pub(super) fn trade_overview(&self, policy: LedgerPolicy) -> Vec<TradeOverviewNode> {
-        self.trade_overview_with_projection(&self.world.trade_projection(), policy)
+        self.trade_overview_with_projection(
+            &self.world.trade_projection(),
+            TradeVisibility::Ledger(policy),
+        )
     }
 
     fn trade_overview_with_projection(
         &self,
         projection: &TradeProjection,
-        policy: LedgerPolicy,
+        visibility: TradeVisibility,
     ) -> Vec<TradeOverviewNode> {
         let s = self.world;
         let own = self.controller().ok();
@@ -95,33 +112,29 @@ impl View<'_> {
         let can_assign = own
             .and_then(|tag| s.merchant_capacity(tag))
             .zip(country)
-            .is_some_and(|(capacity, country)| capacity > 0 && country.merchants.len() <= capacity);
+            .is_some_and(|(capacity, country)| country.merchant_journeys.len() < capacity);
         let collectors: HashSet<&str> = own
             .into_iter()
             .flat_map(|tag| {
-                s.main_trade_node(tag)
-                    .into_iter()
-                    .chain(s.country(tag).into_iter().flat_map(|country| {
+                s.main_trade_node(tag).into_iter().chain(
+                    s.country(tag).into_iter().flat_map(|country| {
                         country.merchants.iter().filter_map(|(id, assignment)| {
                             matches!(assignment, MerchantAssignment::Collect).then_some(id.as_str())
                         })
-                    }))
+                    }),
+                )
             })
             .collect();
         let mut feeding_collectors = collectors.clone();
         for id in s.trade_graph().order.iter().rev() {
-            if s.trade_graph().nodes()[id]
-                .outgoing
-                .iter()
-                .any(|edge| feeding_collectors.contains(edge.as_str()))
-            {
+            if s.trade_graph().nodes()[id].outgoing.iter().any(|edge| feeding_collectors.contains(edge.as_str())) {
                 feeding_collectors.insert(id);
             }
         }
-        self.trade_rows(
+        let mut rows = self.trade_rows(
             projection,
             &self.neighbors(),
-            policy,
+            visibility,
             |summary, node, flow, powers| {
                 let own_power = own
                     .and_then(|tag| powers.get(tag))
@@ -153,7 +166,8 @@ impl View<'_> {
                         .is_some_and(|n| n.members.iter().any(|&id| self.explored(id)))
                 };
                 if let Some(tag) = own
-                    && (mission.is_some() || (can_assign && in_range))
+                    && (mission.is_some() || (can_assign && in_range
+                        && country.is_some_and(|c| !c.merchant_en_route(id))))
                 {
                     assignments.extend(
                         std::iter::once(MerchantAssignment::Collect)
@@ -176,16 +190,24 @@ impl View<'_> {
                     }),
                     transferred: if collectors.contains(id.as_str()) {
                         Money::ZERO
-                    } else {
+                    } else if matches!(mission, Some(MerchantAssignment::Steer { .. })) {
+                        // The seat can read its own dispatched merchant's amount without the node ledger.
                         crate::World::transferred_amount(
                             flow.local + flow.incoming,
-                            own.and_then(|tag| flow.powers.get(tag))
-                                .copied()
-                                .unwrap_or(own_power),
+                            own.and_then(|tag| flow.powers.get(tag)).copied().unwrap_or_default(),
                             flow.powers.values().copied().sum(),
                             flow.outgoing.values().copied().sum(),
                         )
+                    } else {
+                        crate::World::transferred_amount(
+                            summary.value, own_power, summary.power, summary.outgoing,
+                        )
                     },
+                    propagating: own
+                        .filter(|_| summary.complete)
+                        .and_then(|tag| flow.propagating.get(tag))
+                        .copied()
+                        .unwrap_or_default(),
                     toward_collection: match &mission {
                         Some(MerchantAssignment::Steer { target }) => {
                             feeding_collectors.contains(target.as_str())
@@ -203,18 +225,24 @@ impl View<'_> {
                     countries,
                 }
             },
-        )
+        );
+        let order = &s.trade_graph().declaration_order;
+        rows.sort_by_key(|row| order.get(&row.summary.id).copied().unwrap_or(usize::MAX));
+        rows
     }
 
     fn trade_rows<T>(
         &self,
         projection: &TradeProjection,
         neighbors: &HashSet<&str>,
-        policy: LedgerPolicy,
+        visibility: TradeVisibility,
         mut build: impl FnMut(TradeSummary, &TradeNode, &TradeFlow, BTreeMap<&str, Money>) -> T,
     ) -> Vec<T> {
         let s = self.world;
         let mut rows = vec![];
+        let local_panel = matches!(visibility, TradeVisibility::LocalPanel);
+        let standard = matches!(visibility, TradeVisibility::Ledger(LedgerPolicy::Standard))
+            && !self.viewer.observer();
         for (id, node) in s.trade_graph().nodes() {
             let Some(&fallback_province) = node.members.iter().find(|&&p| {
                 self.world.is_active_land(p)
@@ -222,18 +250,18 @@ impl View<'_> {
             }) else {
                 continue;
             };
-            let complete = policy == LedgerPolicy::Standard
-                && !self.viewer.observer()
-                && node
-                    .members
-                    .iter()
-                    .filter(|&&id| self.world.is_active_land(id))
-                    .all(|&id| self.visibility.get(id as usize) == Some(&2));
+            let complete = local_panel
+                || (standard
+                    && node
+                        .members
+                        .iter()
+                        .filter(|&&id| self.world.is_active_land(id))
+                        .all(|&id| self.visibility.get(id as usize) == Some(&2)));
             let flow = &projection.nodes[id];
             let powers: BTreeMap<_, _> = flow
                 .powers
                 .iter()
-                .filter(|(tag, _)| complete && self.known(tag))
+                .filter(|(tag, _)| complete && (local_panel || self.known(tag)))
                 .map(|(tag, &power)| (tag.as_str(), power))
                 .collect();
             let power: Money = powers.values().copied().sum();
@@ -282,80 +310,5 @@ fn percent(amount: Money, total: Money) -> Money {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::query::{QueryRequest, QueryResponse};
-    use crate::{Country, LedgerPolicy, Province, ProvinceKind, TradeGraph};
-
-    mod fixtures {
-        #![allow(dead_code)]
-        use crate as augustus_core;
-
-        include!("../../tests/common/mod.rs");
-    }
-
-    #[test]
-    fn local_trade_overview_preserves_seat_visibility_and_amounts() {
-        let country = |tag, id| {
-            let mut country = Country::new(tag);
-            country.capital = Some(id);
-            country
-        };
-        let province = |tag: &str, good: &str, production| {
-            let mut province = Province::new(ProvinceKind::Land);
-            province.owner = Some(tag.into());
-            province.trade_good = Some(good.into());
-            province.development.tax = Some(1);
-            province.development.production = Some(production);
-            province.development.manpower = Some(1);
-            province
-        };
-        let graph = TradeGraph::new(
-            [("home", 1), ("remote", 2)]
-                .into_iter()
-                .map(|(name, id)| {
-                    (
-                        name.into(),
-                        TradeNode {
-                            members: [id].into(),
-                            ..Default::default()
-                        },
-                    )
-                })
-                .collect(),
-        )
-        .unwrap();
-        let mut world = World::new(
-            [country("AAA", 1), country("BBB", 2)],
-            BTreeMap::from([
-                (1, province("AAA", "grain", 2)),
-                (2, province("BBB", "salt", 3)),
-            ]),
-            [1, 2],
-            [],
-            fixtures::military_rules(),
-            [],
-        )
-        .unwrap()
-        .with_trade_graph(graph);
-        let date = GameDate::new(1444, 11, 11).unwrap();
-        let projection = world.trade_projection();
-        for (tag, known_node) in [("AAA", "home"), ("BBB", "remote")] {
-            world.track_player_visibility(Some(tag));
-            let local = world.local_trade_overview(tag, date, &projection);
-            assert_eq!(local.len(), 1);
-            assert_eq!(local[0].summary.id, known_node);
-            assert!(local[0].summary.value > Money::ZERO);
-            assert_eq!(
-                QueryResponse::TradeOverview(local),
-                world.execute_query(
-                    &SeatSyncTarget::Country(tag.into()),
-                    world.player_visibility(),
-                    LedgerPolicy::Standard,
-                    date,
-                    &QueryRequest::TradeOverview,
-                ),
-            );
-        }
-    }
-}
+#[path = "../../tests/unit/query/trade.rs"]
+mod tests;

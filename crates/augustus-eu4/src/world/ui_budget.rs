@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::{
-    collections::{BTreeMap, VecDeque},
-    sync::Arc,
-};
+use std::{collections::{BTreeMap, VecDeque}, sync::Arc};
 
 use augustus_core::{GameDate, Money, MonthlyBudget, World};
 
@@ -19,6 +16,14 @@ pub struct PlayerForecast {
     tag: String,
     pub budget: MonthlyBudget,
     pub merchants: BTreeMap<String, Money>,
+}
+
+impl PlayerForecast {
+    /// 从一个世界快照同时读取预算和商人金额，国家不存在时返回空。
+    pub fn read(world: &World, tag: &str, date: GameDate) -> Option<Self> {
+        let (budget, merchants) = world.forecast_with_merchants(tag, date)?;
+        Some(Self { tag: tag.to_owned(), budget, merchants })
+    }
 }
 
 impl UiBudgetCache {
@@ -40,14 +45,15 @@ impl UiBudgetCache {
     ) -> Option<&PlayerForecast> {
         self.observe(version);
         if self.player.as_ref().is_none_or(|p| p.tag != tag) {
-            let (budget, merchants) = world.forecast_with_merchants(tag, date)?;
-            self.player = Some(PlayerForecast {
-                tag: tag.to_owned(),
-                budget,
-                merchants,
-            });
+            self.player = PlayerForecast::read(world, tag, date);
         }
         self.player.as_ref()
+    }
+
+    /// 只接收调用方确认仍属于当前版本、当前席位的预测。
+    pub fn publish_player(&mut self, version: (u64, u64), forecast: PlayerForecast) {
+        self.observe(version);
+        self.player = Some(forecast);
     }
 
     pub fn get_or_compute(

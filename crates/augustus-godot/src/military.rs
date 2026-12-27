@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use augustus_core::{
-    Army, GameDate, MilitaryRules, Money, ProvinceKind, REGIMENT_STRENGTH, RETREAT_LOCK_DAYS,
+    Army, GameDate, Leader, MilitaryRules, Money, ProvinceKind, REGIMENT_STRENGTH, RETREAT_LOCK_DAYS,
     Recruitment, RecruitmentError, UnitKind,
 };
 use augustus_eu4::world::{OpeningWorld, army_counters::ArmyCounter};
 use godot::prelude::*;
 
 use crate::info::{money, text};
+use crate::text_role::Role;
 
 pub(crate) use augustus_eu4::world::army_counters::{Stance, country_stance, stance};
 
@@ -101,12 +102,30 @@ pub(crate) fn composition(world: &OpeningWorld, army: &Army) -> Array<VarDiction
     entries
 }
 
+/// 按建军时的本国序号和驻地显示军名。名单用尽后沿用本地化编号，叛军按派系命名。
 pub(crate) fn army_name(world: &OpeningWorld, army: &Army) -> String {
     if army.country == augustus_core::REBEL_TAG {
         return crate::rebels::army_name(world, army.id());
     }
-    numbered_name(world, "ARMY_NAME", army.id(), "")
+    let number = army.country_number;
+    if let Some(index) = number.checked_sub(1)
+        && let Some(name) = world
+            .army_names(&army.country)
+            .get(index as usize)
+            .filter(|name| !name.trim().is_empty())
+    {
+        return if name.contains("$PROVINCE$") {
+            name.replace("$PROVINCE$", &world.province_name(army.home_province))
+        } else {
+            name.clone()
+        };
+    }
+    numbered_name(world, "ARMY_NAME", number, "")
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/army_names.rs"]
+mod army_names;
 
 pub(crate) fn localized_unit_kind(world: &OpeningWorld, kind: UnitKind) -> &str {
     world
@@ -118,8 +137,20 @@ pub(crate) fn localized_unit_kind(world: &OpeningWorld, kind: UnitKind) -> &str 
         .unwrap_or_default()
 }
 
-pub(crate) fn general_name(world: &OpeningWorld, id: u32) -> String {
-    format!("{} {id}", world.loaded_text("GENERAL").unwrap_or_default())
+pub(crate) fn general_name(world: &OpeningWorld, id: u32, leader: &Leader) -> String {
+    match &leader.history {
+        Some(history) => history.name.clone(),
+        None => format!("{} {id}", world.loaded_text("GENERAL").unwrap_or_default()),
+    }
+}
+
+pub(crate) fn leader_stats(leader: &Leader) -> VarDictionary {
+    let mut stats = VarDictionary::new();
+    stats.set("fire", i64::from(leader.fire));
+    stats.set("shock", i64::from(leader.shock));
+    stats.set("maneuver", i64::from(leader.maneuver));
+    stats.set("siege", i64::from(leader.siege));
+    stats
 }
 
 fn ordinal_key(number: u32) -> &'static str {
@@ -174,6 +205,9 @@ pub(crate) fn counter_info(
     info.set("province", i64::from(army.province));
     info.set("province_name", world.province_name(army.province).as_str());
     info.set("position", crate::movement::anchor(world, army.province));
+    if let Some(site) = world.map().army_site(army.province) {
+        info.set("idle_yaw", site.yaw);
+    }
     info.set("strength", army.strength() as i64);
     info.set("regiment_count", army.regiments.len() as i64);
     let max_morale = world.state().army_morale_milli(army.id());
@@ -190,7 +224,7 @@ pub(crate) fn counter_info(
     let morale_tooltip = world
         .loaded_text("UNIT_MORALE_TT")
         .unwrap_or_default()
-        .replace("$COL$", "§Y")
+        .replace("$COL$", &format!("§{}", Role::Highlight.code()))
         .replace(
             "$CURR$",
             &format!("{:.1}", f64::from(current_morale) / 1_000.0),
@@ -228,6 +262,9 @@ pub(crate) fn encode_counter(
     row.set("can_command", counter.can_command);
     let [x, y] = counter.position;
     row.set("position", Vector2::new(x, y));
+    if let Some(site) = world.map().army_site(army.province) {
+        row.set("idle_yaw", site.yaw);
+    }
     if let Some((id, side)) = counter.battle {
         row.set("battle_id", i64::from(id));
         row.set("counter_battle_side", side as i64);
@@ -257,8 +294,12 @@ pub(crate) fn army_info(
         info.set("military_level", &Variant::nil());
         info.set("unit_group", &Variant::nil());
     }
-    if let Some(general) = army.general_id() {
-        info.set("general_name", general_name(world, general).as_str());
+    if let Some(id) = army.general_id()
+        && let Some(leader) = world.state().generals().get(&id)
+        && !leader.is_naval()
+    {
+        info.set("general_name", general_name(world, id, leader).as_str());
+        info.set("general_stats", &leader_stats(leader));
     }
     let in_battle = army.battle_id().is_some();
     let retreating = army.is_retreating();
@@ -285,7 +326,7 @@ pub(crate) fn army_info(
         let remaining = RETREAT_LOCK_DAYS.saturating_sub(battle.elapsed_days());
         if remaining > 0 {
             let until = date.checked_add_days(remaining).unwrap_or(date);
-            tooltip = source.replace("$DATE|Y$", &until.to_string());
+            tooltip = source.replace("$DATE|Y$", &Role::Highlight.paint(until));
             if let Some(delayed) = world.loaded_text("MAY_NOT_RETREAT_DELAYED") {
                 info.set(
                     "retreat_delayed_tooltip",
@@ -335,11 +376,18 @@ pub(crate) fn army_info(
         let cost = world
             .loaded_text("ARMY_MAINTENANCE_REINFORCE")
             .unwrap_or_default()
-            .replace("$REINFORCE|2Y$", &format!("{:.3}", forecast.cost));
+            .replace(
+                "$REINFORCE|2Y$",
+                &Role::Highlight.paint(format_args!("{:.3}", forecast.cost)),
+            );
         let men = world
             .loaded_text("MIL_SCORE_MEN")
             .unwrap_or_default()
-            .replace("$VAL$", &format!("+{}", forecast.men));
+            .replace(
+                "$VAL$",
+                &Role::compare(forecast.men, 0, false, Role::Plain)
+                    .paint(format_args!("+{}", forecast.men)),
+            );
         let mut lines = vec![cost, men.trim_end().to_owned()];
         for (blocked, key) in [
             (forecast.short_manpower, "MACRO_NO_MANPOWER"),
@@ -451,7 +499,7 @@ pub(crate) fn recruitment_error_reason(
         ),
         RecruitmentError::InsufficientManpower { cost, available } => format!(
             "{}\n{}: {available}",
-            loc("NOMANPOWER").replace("$NUMBER|Y$", &format!("§Y{cost}§!")),
+            loc("NOMANPOWER").replace("$NUMBER|Y$", &Role::Highlight.paint(cost)),
             loc("PW_MANPOWER"),
         ),
         RecruitmentError::NotPlayerRecruitment => {
@@ -501,11 +549,7 @@ pub(crate) fn recruitment_info(
     let selected_id = selected
         .and_then(|info| info.get("id"))
         .and_then(|id| id.try_to::<i64>().ok());
-    for army in state
-        .army_rows()
-        .values()
-        .filter(|army| army.province == id)
-    {
+    for army in state.army_rows().values().filter(|army| army.province == id) {
         match selected {
             None => armies.push(&army_info(world, army, date, player)),
             Some(full) if selected_id == Some(i64::from(army.id())) => armies.push(full),

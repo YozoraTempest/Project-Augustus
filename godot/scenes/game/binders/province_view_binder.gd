@@ -9,15 +9,20 @@ signal shipyard_requested(id: int)
 signal recruitment_requested(id: int)
 signal area_highlight_changed(members: PackedInt64Array)
 
+const UiValue := preload("res://ui/runtime/ui_value.gd")
 const HudChanges := preload("res://scenes/game/hud_changes.gd")
 const Revolution := preload("res://scenes/game/binders/eu4_revolution.gd")
 var _fallback_revolution: Revolution
 const DOMAINS := AugustusSession.DIRTY_REVOLUTION | AugustusSession.DIRTY_TRADE_COMPANIES | HudChanges.ECONOMY | HudChanges.COUNTRY | HudChanges.POLITICS | HudChanges.ARMIES | AugustusSession.DIRTY_COLONIES \
 	| AugustusSession.DIRTY_PARLIAMENT | AugustusSession.DIRTY_GOVERNMENT | AugustusSession.DIRTY_ESTATES
 const ProvinceWindow := preload("res://scenes/game/binders/eu4_province_window.gd")
+const Missionary := preload("res://scenes/game/binders/province_missionary.gd")
+var _missionary_dialog: Window
+var _missionary_quote := {}
+const Commerce := preload("res://scenes/game/binders/commerce_window.gd")
+var _claim_dialog: Commerce
 const Chronicle := preload("res://scenes/game/binders/province_chronicle.gd")
 const ColonialWindow := preload("res://scenes/game/binders/eu4_colonial_window.gd")
-const STOCK_DIALOG := preload("res://scenes/save/stock_dialog.gd")
 var _directory := ""
 var _admin := preload("res://scenes/game/binders/administration_actions.gd").new()
 var _original: ProvinceWindow
@@ -75,6 +80,8 @@ func setup(directory: String, document: Dictionary = {}) -> void:
 	else:
 		_open_fallback()
 	view = runtime.view
+	if not uses_eu4_window() and view.has_control("claim_province_button"):
+		view.bind_button("claim_province_button", func() -> void: _claim_province(_province_id, str(_province.get("owner", ""))))
 	view.note_read_source("get_province_info", ["province_title", "local_autonomy_value", "production_value", "start_coring", "add_core_button"])
 	var conversion := view.get_control_any(["religion_button", "conversion_button"]) as BaseButton
 	if conversion != null:
@@ -91,7 +98,10 @@ func setup(directory: String, document: Dictionary = {}) -> void:
 			progress.editable = false
 	visibility_changed.connect(_admin.dismiss)
 	var cancel_slots: Array[String] = ["mutually_cancel" if uses_eu4_window() else "cancel_coring"]
-	view.bind_button_any(cancel_slots, _province_action.bind("cancel_coring", {}))
+	view.bind_button_any(cancel_slots, _cancel_progress)
+	if uses_eu4_window():
+		view.bind_button("mutually_progress_icon", _recall)
+	visibility_changed.connect(_dismiss_missionary)
 	view.bind_button_any(["raise_autonomy", "inc_autonomy_button"], _province_action.bind("change_autonomy", {"action": "raise"}))
 	view.bind_button_any(["lower_autonomy", "dec_autonomy_button"], _province_action.bind("change_autonomy", {"action": "lower"}))
 	view.bind_button_any(["toggle_fort_mothball", "fort_maintenance_checkbox"], _toggle_fort)
@@ -153,6 +163,9 @@ func _active_window() -> Control:
 func set_panel_open(opened: bool) -> void:
 	if _panel_open == opened: return
 	_panel_open = opened
+	if not opened: _dismiss_missionary()
+	if not opened and is_instance_valid(_claim_dialog):
+		_claim_dialog.dismiss()
 	if not uses_eu4_window():
 		if not opened and _fallback_chronicle != null:
 			_fallback_chronicle.close()
@@ -203,6 +216,9 @@ func show_info(province: Dictionary, military_level: Variant = null, reset := fa
 	if _province_id != id and view.has_control("province_command_error"):
 		view.set_text("province_command_error", "")
 	var changed := _province_id != id
+	if changed or reset: _dismiss_missionary()
+	if is_instance_valid(_claim_dialog) and (changed or reset or _province.get("owner") != province.get("owner")):
+		_claim_dialog.dismiss()
 	_province_id = id
 	_province = province
 	if changed:
@@ -241,8 +257,12 @@ func refresh_related(commits: Array[Dictionary], date_stamp: int, player: String
 
 
 func _claim_province(id: int, tag: String) -> void:
-	var dialog := preload("res://scenes/game/binders/commerce_window.gd").new()
-	dialog.open_for(self, _directory, {"kind": "covert_quote", "target": tag, "action": "FabricateClaim",
+	if not _panel_open or id != _province_id or tag != _province.get("owner") or GameSession.is_observer():
+		return
+	if is_instance_valid(_claim_dialog):
+		_claim_dialog.dismiss()
+	_claim_dialog = Commerce.new()
+	_claim_dialog.open_for(self, _directory, {"kind": "covert_quote", "target": tag, "action": "FabricateClaim",
 		"selection": {"Province": {"province": id, "beneficiary": GameSession.get_player_country()}}})
 
 
@@ -250,26 +270,40 @@ func _update_display(p: Dictionary) -> void:
 	var selected := _province_id > 0
 	var land: bool = selected and p.get("kind") == "land"
 	var owned: bool = land and p.get("owner") == GameSession.get_player_country()
+	if view.has_control("claim_province_button"):
+		var foreign: bool = land and not owned and p.get("owner") is String and not str(p.owner).is_empty()
+		var enabled: bool = p.get("can_claim", false) and not GameSession.is_observer()
+		_button_state(["claim_province_button"], foreign, enabled)
+		var hint := GameText.label("FABRICATECLAIMTITLE")
+		if enabled and p.has("claim_cost_milli") and p.has("claim_balance_milli"):
+			hint += "\n%.2f → %.2f" % [float(p.claim_balance_milli) / 1000.0, float(p.claim_balance_milli - p.claim_cost_milli) / 1000.0]
+		elif foreign and not enabled:
+			hint += "\n" + GameText.label(str(p.get("claim_reason", "AUG_ORDER_UNAVAILABLE")))
+			if p.get("claim_reason") == "BUILDSPYNETWORKTITLE" and p.has("claim_balance_milli"):
+				hint += " (%.2f)" % (float(p.claim_balance_milli) / 1000.0)
+		view.set_tooltip("claim_province_button", hint)
 	var controlled: bool = owned and p.get("controller") == p.get("owner")
 	var completes: Variant = p.get("coring_completes_on")
 	var coring := land and completes != null
 	var autonomy: Variant = p.get("local_autonomy_milli")
 	var autonomy_text := "—" if autonomy == null else "%.1f%%" % (float(autonomy) / 1000.0)
 	var scope := {"province_id": _province_id}
-	_show_conversion(p, owned, not coring)
-	_show_culture_conversion(p, owned, not coring)
 	var start_slots: Array[String] = ["start_coring", "add_core_button"]
 	var cancel_slots: Array[String] = ["mutually_cancel" if uses_eu4_window() else "cancel_coring"]
 	var raise_slots: Array[String] = ["raise_autonomy", "inc_autonomy_button"]
 	var lower_slots: Array[String] = ["lower_autonomy", "dec_autonomy_button"]
 	var fort_slots: Array[String] = ["toggle_fort_mothball", "fort_maintenance_checkbox"]
 	_present_administration(start_slots, owned, coring)
-	_button_state(cancel_slots, owned and coring, controlled, "province.coring", scope)
+	_button_state(cancel_slots, owned and coring, controlled, "province.coring" if coring else "", scope)
+	if not coring and uses_eu4_window():
+		view.set_tooltip_ref("mutually_cancel", "")
+	_show_conversion(p, owned, not coring)
+	_show_culture_conversion(p, owned, not coring)
 	_button_state(raise_slots, owned, p.get("can_raise_autonomy", false), "province.autonomy", scope)
 	_button_state(lower_slots, owned, p.get("can_lower_autonomy", false), "province.autonomy", scope)
 	_button_state(fort_slots, owned and int(p.get("fort_level", 0)) > 0, controlled and p.get("can_toggle_fort_mothball", false))
 	if uses_eu4_window():
-		view.set_text("local_autonomy_value", "—" if autonomy == null else GameSession.assets.colorize_text(str(autonomy_text), "highlight"))
+		view.set_text("local_autonomy_value", UiValue.highlight(autonomy_text))
 		view.set_tooltip_ref("unrest_value", "province.unrest", scope)
 		view.set_tooltip_ref("local_autonomy_value", "province.autonomy", scope)
 		view.set_tooltip_ref("production_value", "province.production", scope)
@@ -329,43 +363,44 @@ func _province_action(command: String, args: Dictionary) -> void:
 	var id := _province_id
 	var epoch: int = GameSession.session.get_ui_read_version().epoch
 	args = args.duplicate()
-	args.province_id = id
+	var province_arg := "province" if command in ["change_trade_center", "upgrade_great_project"] else "province_id"
+	args[province_arg] = id
 	var result := await _dispatch(command, args)
 	if id == _province_id and epoch == int(GameSession.session.get_ui_read_version().epoch) and not result.get("ok", false):
 		_show_error(str(result.get("code", "")), str(result.get("message", "")))
 
 
 func _show_conversion(politics: Dictionary, owned: bool, free_progress: bool) -> void:
-	var active: bool = politics.get("conversion_progress") != null
+	var quote: Dictionary = GameSession.session.get_province_missionary(_province_id) if politics.get("kind") == "land" and not GameSession.is_observer() else {}
+	if _missionary_quote != quote:
+		_dismiss_missionary()
+		_missionary_quote = quote
+	var active: bool = quote.get("active", false)
+	var enabled: bool = quote.get("enabled", false)
+	var button := view.get_control_any(["religion_button", "conversion_button"]) as BaseButton
+	if button == null: return
 	var status := ""
+	var details := ""
 	if politics.get("tolerance") != null:
 		status = "%s: %s" % [GameText.label("TOLERANCE"), politics.tolerance]
-	if politics.get("conversion_target") != null:
-		var faith := _loc(str(politics.conversion_target))
-		var progress := GameText.label("CONFIRMMISSIONTITLE")
-		if active:
-			progress = GameText.label("MISSIONARY_PROGRESS").replace("$VAL|Y1%$", "%.1f%%" % (float(politics.conversion_progress) / 10.0))
-		if politics.get("conversion_paused", false):
-			progress += " · " + tr("AUG_CONVERSION_PAUSED")
-		var duration := GameText.label("DURATION_DAYS").replace("$NUM$", str(politics.conversion_days))
-		var cost := "%s: %.3f" % [GameText.label("HEADER_COST"), float(politics.conversion_price)]
-		status += "\n%s · %s · %s · %s" % [progress, faith, duration, cost]
-		if politics.get("can_cancel_conversion", false):
-			status += "\n" + tr("AUG_RECALL_REFUND")
-	elif owned and politics.get("conversion_error") != null:
-		status += "\n" + str(politics.conversion_error)
-	var button := view.get_control_any(["religion_button", "conversion_button"]) as BaseButton
-	if button != null:
-		button.disabled = not (politics.get("can_start_conversion", false) or politics.get("can_cancel_conversion", false))
-		button.mouse_filter = Control.MOUSE_FILTER_STOP
-		button.tooltip_text = status
-		if view.has_control("conversion_button"):
-			button.visible = owned
-			button.text = GameText.label("CANCEL_MISSIONARY" if active else "CONFIRMMISSIONTITLE")
+	if active:
+		status = Missionary.active_tip(quote, str(button.get_meta("eu4_shortcut", "")))
+		details = Missionary.details(quote)
+	elif enabled:
+		status = _loc("CV_SEND_MISSIONARY").replace("$PROVINCE$", str(politics.name))
+		details = Missionary.description(quote, str(politics.name))
+	elif owned or not quote.is_empty():
+		status += "\n" + str(quote.get("error", politics.get("conversion_error", "")))
+	button.disabled = not enabled
+	button.mouse_filter = Control.MOUSE_FILTER_STOP
+	GameSession.ui_tooltip_manager.set_text_tooltip(button, status.strip_edges(), details)
+	if view.has_control("conversion_button"):
+		button.visible = owned or not quote.is_empty()
+		button.text = GameText.label("CANCEL_MISSIONARY" if active else "CONFIRMMISSIONTITLE")
 	if view.has_control("conversion_status"):
 		view.set_text("conversion_status", status.strip_edges())
 	if uses_eu4_window() and free_progress and active and _original.province_id() == _province_id:
-		_original.show_conversion_progress(float(politics.conversion_progress), status)
+		_original.show_conversion_progress(float(quote.progress), status, details, true, enabled)
 
 
 func _show_culture_conversion(politics: Dictionary, owned: bool, free_progress: bool) -> void:
@@ -404,8 +439,34 @@ func _convert_culture() -> void:
 
 
 func _convert() -> void:
-	var cancel: bool = _province.get("can_cancel_conversion", false)
-	await _province_action("cancel_conversion" if cancel else "start_conversion", {})
+	if not _panel_open or not _missionary_quote.get("enabled", false): return
+	if _missionary_quote.active:
+		_recall()
+		return
+	if is_instance_valid(_missionary_dialog) and _missionary_dialog.visible: return
+	var body := Missionary.description(_missionary_quote, str(_province.name))
+	_missionary_dialog = Missionary.confirm(self, body, _send_missionary.bind(_province_id, _missionary_quote))
+
+
+func _dismiss_missionary() -> void:
+	if is_instance_valid(_missionary_dialog): _missionary_dialog.hide()
+
+
+func _send_missionary(id: int, quote: Dictionary) -> void:
+	if id == _province_id and is_panel_open() and GameSession.session.get_province_missionary(id) == quote:
+		await _province_action("start_conversion", {})
+
+
+func _cancel_progress() -> void:
+	if _province.get("coring_completes_on") != null:
+		await _province_action("cancel_coring", {})
+	else:
+		_recall()
+
+
+func _recall() -> void:
+	if _missionary_quote.get("active", false) and _missionary_quote.enabled:
+		await _province_action("cancel_conversion", {})
 
 
 func _dispatch(command: String, args: Dictionary) -> Dictionary:
@@ -417,21 +478,6 @@ func _dispatch(command: String, args: Dictionary) -> Dictionary:
 func _show_error(_code: String, message: String) -> void:
 	if view.has_control("province_command_error"):
 		view.set_text("province_command_error", message)
-		return
-	if STOCK_DIALOG.open(self, _loc("LEDGER_PROVINCE"), message) != null:
-		return
-	var dialog := AcceptDialog.new()
-	dialog.ok_button_text = _loc("OK")
-	var content := RichTextLabel.new()
-	content.custom_minimum_size.x = 320
-	content.fit_content = true
-	content.scroll_active = false
-	dialog.add_child(content)
-	UiRichText.set_source(content, message, GameSession.ui_font_cache)
-	add_child(dialog)
-	dialog.confirmed.connect(dialog.queue_free)
-	dialog.canceled.connect(dialog.queue_free)
-	dialog.popup_centered()
 
 
 func _open_fallback() -> void:
@@ -444,6 +490,7 @@ func _open_fallback() -> void:
 			UiSpec.button("start_coring", {"text": _loc("CV_BUILD_CORE")}), UiSpec.button("cancel_coring", {"text": _loc("CANCEL_CORE_PROGRESS")}),
 			UiSpec.button("raise_autonomy", {"text": _loc("can_increase_autonomy")}), UiSpec.button("lower_autonomy", {"text": _loc("can_decrease_autonomy")}),
 			UiSpec.button("toggle_fort_mothball"),
+			UiSpec.button("claim_province_button", {"text": GameText.label("FABRICATECLAIMTITLE")}),
 			UiSpec.button("trade_company_button", {"text": tr("AUG_ADMIN_ADD_TRADE_COMPANY_PROVINCE")}),
 			UiSpec.button("set_area_status", {"text": tr("AUG_ADMIN_SET_AREA_STATUS")}),
 			UiSpec.button("core_all", {"text": tr("AUG_ADMIN_CORE_ALL")}),

@@ -2,8 +2,11 @@
 
 use super::compiler::{Compiler, Field, UnknownContext, scope};
 use super::event_modifiers::parse_modifier_key;
-use augustus_core::script::{CompareOp, FervorSelector, Metric, ProvinceUnit, TriggerExpr as T};
-use augustus_core::{FaithResourceKind, ModifierKey, Money, ShipKind, UnitKind};
+use augustus_core::script::{
+    CompareOp, FervorSelector, GeoKind, Metric, ProvinceUnit, ScopeRef, TriggerExpr as T, WarCountry,
+    WarFilter,
+};
+use augustus_core::{FaithResourceKind, Money, ShipKind, UnitKind};
 use jomini::text::Operator;
 
 fn metric(f: &Field) -> Option<(Metric, i64)> {
@@ -28,7 +31,10 @@ fn metric(f: &Field) -> Option<(Metric, i64)> {
         "nationalism" => (Nationalism, 1000),
         "unrest" => (Unrest, 1000),
         "num_of_allies" => (NumOfAllies, 1),
+        "num_of_royal_marriages" => (NumOfRoyalMarriages, 1),
+        "num_of_free_diplomatic_relations" => (NumOfFreeDiplomaticRelations, 1),
         "num_of_subjects" => (NumOfSubjects, 1),
+        "num_of_non_tributary_subjects" => (NumOfNonTributarySubjects, 1),
         "war_score" => (WarScore, 1000),
         "num_of_loans" => (NumOfLoans, 1),
         "current_size_of_parliament" => (CurrentSizeOfParliament, 1),
@@ -50,12 +56,15 @@ fn metric(f: &Field) -> Option<(Metric, i64)> {
         "empire_of_china_num_reforms_passed" => (CelestialReformCount, 1),
         "imperial_mandate" => (ImperialMandate, 1000),
         "meritocracy" => (Meritocracy, 1000),
-        "adm_power" | "adm_power_cost" => (AdmPower, 1),
-        "dip_power" | "dip_power_cost" => (DipPower, 1),
-        "mil_power" | "mil_power_cost" => (MilPower, 1),
+        "adm_power" => (AdmPower, 1),
+        "dip_power" => (DipPower, 1),
+        "mil_power" => (MilPower, 1),
         "adm" => (Adm, 1),
         "dip" => (Dip, 1),
         "mil" => (Mil, 1),
+        "heir_adm" => (HeirAdm, 1),
+        "heir_dip" => (HeirDip, 1),
+        "heir_mil" => (HeirMil, 1),
         "adm_tech" => (AdmTech, 1),
         "dip_tech" => (DipTech, 1),
         "mil_tech" => (MilTech, 1),
@@ -101,8 +110,8 @@ fn scalar_id(f: &Field) -> Option<&str> {
     f.value.as_deref().filter(|id| !id.is_empty())
 }
 
-/// 严格政策 ID：非空标识符字面量；拒绝块、占位符、动态作用域引用与布尔词。
-fn policy_id(f: &Field) -> Option<&str> {
+/// 从字段读取非空标识符字面量；块、占位符、动态作用域引用与布尔词返回 None。
+fn literal_id(f: &Field) -> Option<&str> {
     if !f.fields.is_empty() {
         return None;
     }
@@ -216,14 +225,19 @@ pub(super) fn strict_scalar_milli(f: &Field) -> Option<i64> {
 pub(super) fn strict_power_object(
     f: &Field,
     with_value: bool,
-) -> Option<(String, String, Option<i64>)> {
+    allow_gain_modifier: bool,
+) -> Option<(String, String, Option<i64>, bool)> {
     let expected = if with_value { 3 } else { 2 };
-    if f.value.is_some() || f.non_object || f.fields.len() != expected {
+    if f.value.is_some()
+        || f.non_object
+        || !(expected..=expected + usize::from(allow_gain_modifier)).contains(&f.fields.len())
+    {
         return None;
     }
     let mut mechanic_type = None;
     let mut power_type = None;
     let mut value = None;
+    let mut scaled = None;
     for child in &f.fields {
         if child.op != Operator::Equal || !child.fields.is_empty() {
             return None;
@@ -235,13 +249,20 @@ pub(super) fn strict_power_object(
             "value" if with_value && value.is_none() => {
                 value = Some(strict_scalar_milli(child)?);
             }
+            "scaled_with_gain_modifier" if allow_gain_modifier && scaled.is_none() => {
+                scaled = Some(match scalar? {
+                    "yes" => true,
+                    "no" => false,
+                    _ => return None,
+                });
+            }
             _ => return None,
         }
     }
     if with_value && value.is_none() {
         return None;
     }
-    Some((mechanic_type?, power_type?, value))
+    Some((mechanic_type?, power_type?, value, scaled.unwrap_or(true)))
 }
 
 fn unlocked_reform(f: &Field) -> Option<String> {
@@ -256,8 +277,77 @@ fn unlocked_reform(f: &Field) -> Option<String> {
 }
 
 fn compare(f: &Field, m: Metric, scale: i64) -> Option<T> {
-    Some(T::Compare(m, comparison(f.op)?, f.number(scale)?))
+    let op = comparison(f.op)?;
+    if let Some(value) = f.number(scale) {
+        return Some(T::Compare(m, op, value));
+    }
+    if matches!(
+        m,
+        Metric::ArmySize
+            | Metric::NavySize
+            | Metric::TotalDevelopment
+            | Metric::AdmTech
+            | Metric::DipTech
+            | Metric::MilTech
+    ) {
+        return Some(T::CompareCountry(m, op, country_scope(scalar_id(f)?)?));
+    }
+    None
 }
+
+pub(super) fn country_scope(value: &str) -> Option<ScopeRef> {
+    let reference = scope(value)?;
+    (!matches!(
+        reference,
+        ScopeRef::ProvinceId(_) | ScopeRef::Capital | ScopeRef::SeaZone | ScopeRef::HomeTradeNode
+    ))
+    .then_some(reference)
+}
+
+fn war_filter(f: &Field) -> Option<T> {
+    if f.op != Operator::Equal || f.non_object || f.fields.is_empty() {
+        return None;
+    }
+    let mut filter = WarFilter::default();
+    for field in &f.fields {
+        if field.op != Operator::Equal {
+            return None;
+        }
+        let value = scalar_id(field)?;
+        let slot = match field.key.as_str() {
+            "attacker_leader" => &mut filter.attacker_leader,
+            "defender_leader" => &mut filter.defender_leader,
+            "attackers" => &mut filter.attackers,
+            "defenders" => &mut filter.defenders,
+            "casus_belli" if filter.casus_belli.is_none() && value.starts_with("cb_") => {
+                filter.casus_belli = Some(literal_id(field)?.into());
+                continue;
+            }
+            _ => return None,
+        };
+        if slot.is_some() {
+            return None;
+        }
+        *slot = Some(if value.eq_ignore_ascii_case("this") {
+            WarCountry::Current
+        } else {
+            WarCountry::Scope(country_scope(value)?)
+        });
+    }
+    use WarCountry::{Current, Scope};
+    Some(match filter {
+        WarFilter { defender_leader: Some(Scope(r)), .. } if f.fields.len() == 1 => {
+            T::WarWithDefenderLeader(r)
+        }
+        WarFilter { attackers: Some(Scope(r)), .. } if f.fields.len() == 1 => {
+            T::WarWithAttacker(r)
+        }
+        WarFilter { defender_leader: Some(Current), attacker_leader: Some(Scope(r)), .. }
+            if f.fields.len() == 2 => T::DefendingAgainstLeader(r),
+        rest => T::IsInWar(Box::new(rest)),
+    })
+}
+
 fn comparison(op: Operator) -> Option<CompareOp> {
     Some(match op {
         Operator::Equal | Operator::GreaterThanEqual => CompareOp::Ge,
@@ -278,16 +368,21 @@ fn global_modifier_condition(f: &Field) -> Option<T> {
     if which.op != Operator::Equal {
         return None;
     }
-    // shortcut: cover the declaration restriction; add other keys after checking their units.
-    let key = parse_modifier_key(scalar_id(which)?)?;
-    if key != ModifierKey::StabilityCostToDeclareWar {
-        return None;
-    }
+    let name = scalar_id(which)?;
+    let key = parse_modifier_key(name)?;
     let value = f.get("value")?;
+    let mut threshold = strict_scalar_micro(value)?;
+    if name == "interest" {
+        // interest 按百分点书写，interest_rate 与其他比例以 1 表示 100%。
+        if threshold % 100 != 0 {
+            return None;
+        }
+        threshold /= 100;
+    }
     Some(T::Compare(
         Metric::GlobalModifierValue(key),
         comparison(value.op)?,
-        strict_scalar_micro(value)?,
+        threshold,
     ))
 }
 
@@ -414,7 +509,13 @@ impl Compiler<'_> {
         }
         if let Some(metric) = faith_metric(k)
             .map(Metric::FaithResource)
-            .or_else(|| (k == "corruption").then_some(Metric::Corruption))
+            .or_else(|| match k {
+                "corruption" => Some(Metric::Corruption),
+                "army_tradition" => Some(Metric::ArmyTradition),
+                "navy_tradition" => Some(Metric::NavyTradition),
+                "army_professionalism" => Some(Metric::ArmyProfessionalism),
+                _ => None,
+            })
         {
             let Some(op) = comparison(f.op) else {
                 self.invalid(f);
@@ -425,6 +526,15 @@ impl Compiler<'_> {
                 return Some(T::Unsupported);
             };
             return Some(T::Compare(metric, op, value));
+        }
+        if matches!(k, "adm_power_cost" | "dip_power_cost" | "mil_power_cost") {
+            let metric = match k {
+                "adm_power_cost" => Metric::AdmPower,
+                "dip_power_cost" => Metric::DipPower,
+                _ => Metric::MilPower,
+            };
+            let amount = scalar_id(f)?.parse::<i32>().ok()?;
+            return Some(T::Compare(metric, comparison(f.op)?, amount.into()));
         }
         if let Some((m, scale)) = metric(f) {
             if matches!(
@@ -468,10 +578,15 @@ impl Compiler<'_> {
             );
         }
         let v = f.value.as_deref();
-        let boolean = |t: T| match v? {
-            "yes" | "true" => Some(t),
-            "no" | "false" => Some(T::Not(Box::new(t))),
-            _ => None,
+        let boolean = |t: T| {
+            let value = v?;
+            if value.eq_ignore_ascii_case("yes") || value.eq_ignore_ascii_case("true") {
+                Some(t)
+            } else if value.eq_ignore_ascii_case("no") || value.eq_ignore_ascii_case("false") {
+                Some(T::Not(Box::new(t)))
+            } else {
+                None
+            }
         };
         let geographic_scope = |key: &str| {
             if key.eq_ignore_ascii_case("capital") {
@@ -566,6 +681,9 @@ impl Compiler<'_> {
             "uses_meritocracy" => boolean(T::UsesMeritocracy)?,
             "has_owner_culture" => boolean(T::HasOwnerCulture)?,
             "has_owner_accepted_culture" => boolean(T::HasOwnerAcceptedCulture)?,
+            "province_is_or_accepts_culture" => boolean(T::ProvinceIsOrAcceptsCulture)?,
+            "has_owner_religion" => boolean(T::HasOwnerReligion)?,
+            "secondary_religion" if f.op == Operator::Equal => T::SecondaryReligion(scalar_id(f)?.into()),
             "is_great_power" => boolean(T::IsGreatPower)?,
             "is_emperor" => boolean(T::IsEmperor)?,
             "is_elector" => boolean(T::IsElector)?,
@@ -642,6 +760,14 @@ impl Compiler<'_> {
                 T::AnyNeighborProvince(Box::new(self.conditions(f, &[], false)))
             }
             "any_subject_country" => T::AnySubjectCountry(Box::new(self.conditions(f, &[], false))),
+            "any_rival_country" => T::AnyRivalCountry(Box::new(self.conditions(f, &[], false))),
+            "all_rival_country" => T::AllRivalCountry(Box::new(self.conditions(f, &[], false))),
+            "any_enemy_country" => T::AnyEnemyCountry(Box::new(self.conditions(f, &[], false))),
+            "any_war_enemy_country"
+                if f.op == Operator::Equal && v.is_none() && !f.non_object =>
+            {
+                T::AnyWarEnemyCountry(Box::new(self.conditions(f, &[], false)))
+            }
             "has_saved_event_target" => T::HasSavedEventTarget(v?.into()),
             "has_saved_global_event_target" => T::HasSavedGlobalEventTarget(v?.into()),
             "any_owned_province" => T::AnyOwnedProvince(Box::new(self.conditions(f, &[], false))),
@@ -663,6 +789,41 @@ impl Compiler<'_> {
             "has_institution" => T::HasInstitution(v?.into()),
             "is_institution_enabled" => T::IsInstitutionEnabled(v?.into()),
             "technology_group" => T::TechnologyGroup(v?.into()),
+            "tech_difference" => {
+                return Some(T::Compare(
+                    Metric::TechDifference,
+                    comparison(f.op)?,
+                    scalar_id(f)?.parse::<i32>().ok()?.into(),
+                ));
+            }
+            "development_of_overlord_fraction" => {
+                return Some(T::DevelopmentOfOverlordFraction(
+                    comparison(f.op)?,
+                    strict_scalar_milli(f)?,
+                ));
+            }
+            "trade_range" if f.op == Operator::Equal => {
+                T::InTradeRange(country_scope(scalar_id(f)?)?)
+            }
+            "trust" | "owes_favors"
+                if f.op == Operator::Equal && !f.non_object && f.fields.len() == 2 =>
+            {
+                let who = f.get("who")?;
+                if who.op != Operator::Equal {
+                    return None;
+                }
+                let country = country_scope(scalar_id(who)?)?;
+                let value = f.get("value")?;
+                T::Compare(
+                    if k == "trust" {
+                        Metric::Trust(country)
+                    } else {
+                        Metric::OwesFavors(country)
+                    },
+                    comparison(value.op)?,
+                    strict_scalar_milli(value)?,
+                )
+            }
             "government" => T::Government(v?.into()),
             "has_reform" if scalar_id(f).is_some() => T::HasReform(scalar_id(f)?.into()),
             "has_reform" => {
@@ -691,8 +852,8 @@ impl Compiler<'_> {
                 T::Unsupported
             }
             "has_government_power" if f.op == Operator::Equal => {
-                match strict_power_object(f, true) {
-                    Some((mechanic_id, power_id, Some(value))) => T::HasGovernmentPower {
+                match strict_power_object(f, true, false) {
+                    Some((mechanic_id, power_id, Some(value), _)) => T::HasGovernmentPower {
                         mechanic_id,
                         power_id,
                         at_least_milli: value,
@@ -708,8 +869,8 @@ impl Compiler<'_> {
                 T::Unsupported
             }
             "government_power_frozen" if f.op == Operator::Equal => {
-                match strict_power_object(f, false) {
-                    Some((mechanic_id, power_id, None)) => T::GovernmentPowerFrozen {
+                match strict_power_object(f, false, false) {
+                    Some((mechanic_id, power_id, None, _)) => T::GovernmentPowerFrozen {
                         mechanic_id,
                         power_id,
                     },
@@ -831,16 +992,34 @@ impl Compiler<'_> {
             "is_colonial_nation" => boolean(T::IsColonialNation)?,
             "is_colonial_nation_of" => T::IsColonialNationOf(scope(v?)?),
             "has_colonial_parent" => boolean(T::HasColonialParent)?,
-            "is_subject_of_type"
-                if v.and_then(augustus_core::SubjectKind::from_script_name)
-                    .is_some() =>
-            {
-                T::IsSubjectOfType(v?.into())
+            "is_subject_of_type" | "subject_type" => T::IsSubjectOfType(scalar_id(f)?.into()),
+            "is_subject_of_type_with_overlord" => {
+                T::IsSubjectOfTypeWithOverlord(scope(f.text("who")?)?, f.text("type")?.into())
             }
+            "has_subject_of_type" => T::HasSubjectOfType(scalar_id(f)?.into()),
+            "can_be_overlord" if f.op == Operator::Equal => T::CanBeOverlord(scalar_id(f)?.into()),
+            "num_subjects_of_type_with_liberty_desire" => {
+                let desire = f.get("liberty_desire")?;
+                return compare(
+                    f.get("value")?,
+                    Metric::NumSubjectsOfType {
+                        type_id: f.text("type")?.into(),
+                        liberty_desire: Some((comparison(desire.op)?, desire.number(1)?)),
+                    },
+                    1,
+                );
+            }
+            "is_tributary" => boolean(T::IsSubjectOfType("tributary_state".into()))?,
+            "same_overlord" => T::SameOverlord(scope(v?)?),
+            "is_rival" => T::IsRival(scope(v?)?),
+            "is_enemy" => T::IsEnemy(scope(v?)?),
             "is_subject_of" => T::SubjectOf(scope(v?)?, None),
             "vassal_of" => T::SubjectOf(scope(v?)?, Some(augustus_core::SubjectKind::Vassal)),
             "junior_union_with" => {
                 T::SubjectOf(scope(v?)?, Some(augustus_core::SubjectKind::PersonalUnion))
+            }
+            "senior_union_with" if f.op == Operator::Equal => {
+                T::SeniorUnionWith(scope(scalar_id(f)?)?)
             }
             "overlord_of" => T::OverlordOf(scope(v?)?),
             "check_variable" => {
@@ -851,20 +1030,27 @@ impl Compiler<'_> {
                     rhs,
                 ));
             }
-            // Neither tributaries nor cultural spheres are represented by the subject model.
-            "is_subject_of_type"
-                if matches!(
-                    v,
-                    Some("tributary_state" | "cultural_sphere_of_influence_subject")
-                ) =>
-            {
-                T::Always(false)
-            }
-            "is_free_or_tributary_trigger" => boolean(T::Not(Box::new(T::IsSubject)))?,
+            "is_free_or_tributary_trigger" => boolean(T::Or(vec![
+                T::Not(Box::new(T::IsSubject)),
+                T::IsSubjectOfType("tributary_state".into()),
+                T::IsSubjectOfType("cultural_sphere_of_influence_subject".into()),
+            ]))?,
             "uses_doom" => boolean(T::Religion("nahuatl".into()))?,
             "is_subject" => boolean(T::IsSubject)?,
+            "is_overseas_subject" if f.op == Operator::Equal => boolean(T::IsOverseasSubject)?,
             "is_at_war" => boolean(T::IsAtWar)?,
+            "is_in_war" => return war_filter(f),
             "is_bankrupt" => boolean(T::IsBankrupt)?,
+            "is_in_deficit" if f.op == Operator::Equal => boolean(T::IsInDeficit)?,
+            "is_primitive" if f.op == Operator::Equal => boolean(T::IsPrimitive)?,
+            "is_migratory_tribe" if f.op == Operator::Equal => boolean(T::IsMigratoryTribe)?,
+            "has_heir" if f.op == Operator::Equal => boolean(T::HasHeir)?,
+            "dynasty" if f.op == Operator::Equal => {
+                let name = scalar_id(f)?;
+                scope(name)
+                    .map(T::SameDynasty)
+                    .unwrap_or_else(|| T::Dynasty(name.into()))
+            }
             "is_capital" => boolean(T::IsCapital)?,
             "is_empty" => boolean(T::IsEmpty)?,
             "is_colony" => boolean(T::IsColony)?,
@@ -901,13 +1087,32 @@ impl Compiler<'_> {
                 include_subjects: true,
                 body: Box::new(self.conditions(f, &["value"], false)),
             },
-            _ if v.is_none() && self.macros.geography.contains_key(k) => T::GeoScope {
-                kind: self.macros.geography[k],
-                name: k.into(),
-                all: f.text("type") == Some("all"),
-                body: Box::new(self.conditions(f, &["type"], false)),
+            _ if v.is_none()
+                && (k == "region_for_scope_province" || self.macros.geography.contains_key(k)) =>
+            {
+                let kind = if k == "region_for_scope_province" {
+                    if let Some(mode) = f.get("type")
+                        && (mode.op != Operator::Equal || !matches!(mode.value.as_deref(), Some("all" | "any")))
+                    {
+                        return None;
+                    }
+                    GeoKind::Region
+                } else {
+                    self.macros.geography[k]
+                };
+                T::GeoScope {
+                    kind,
+                    name: k.into(),
+                    all: f.text("type") == Some("all"),
+                    body: Box::new(self.conditions(f, &["type"], false)),
+                }
+            }
+            "was_tag" | "tag" => match v? {
+                "ROOT" | "root" => T::TagScope(ScopeRef::Root),
+                "FROM" | "from" => T::TagScope(ScopeRef::From),
+                "PREV" | "prev" => T::TagScope(ScopeRef::Prev),
+                tag => T::Tag(tag.into()),
             },
-            "was_tag" | "tag" => T::Tag(v?.into()),
             "had_country_flag" => {
                 T::HadCountryFlag(f.text("flag")?.into(), f.get("days")?.number(1)?)
             }
@@ -919,7 +1124,7 @@ impl Compiler<'_> {
             "has_province_modifier" => T::HasProvinceModifier(v?.into()),
             "has_dlc" => T::HasDlc(v?.into()),
             "has_idea_group" => T::HasIdeaGroup(v?.into()),
-            "has_active_policy" => match policy_id(f) {
+            "has_active_policy" => match literal_id(f) {
                 Some(id) => T::HasActivePolicy(id.into()),
                 None => {
                     self.invalid(f);
@@ -929,6 +1134,9 @@ impl Compiler<'_> {
             "has_idea" => T::HasIdea(v?.into()),
             "religion" => T::Religion(v?.into()),
             "religion_group" => T::ReligionGroup(v?.into()),
+            "has_religious_school_of" if f.op == Operator::Equal => {
+                T::HasReligiousSchoolOf(country_scope(scalar_id(f)?)?)
+            }
             "primary_culture" => T::PrimaryCulture(v?.into()),
             "culture_group" => T::CultureGroup(v?.into()),
             "accepted_culture" => T::AcceptedCulture(v?.into()),
@@ -945,17 +1153,29 @@ impl Compiler<'_> {
             "controls" => T::Controls(scope(v?)?),
             "capital" => T::Capital(scope(v?)?),
             "alliance_with" => T::AllianceWith(scope(v?)?),
-            "has_opinion_modifier" if f.text("modifier") == Some("aggressive_expansion") => {
-                let value = match f.get("value") {
-                    Some(value) => Some((comparison(value.op)?, strict_scalar_milli(value)?)),
+            "has_opinion_modifier" => {
+                let (who, id, threshold) = f.opinion_object()?;
+                let value = match threshold {
+                    Some(field) if field.key == "value" => {
+                        Some((comparison(field.op)?, strict_scalar_milli(field)?))
+                    }
                     None => None,
+                    _ => return None,
                 };
-                T::HasAggressiveExpansion(scope(f.text("who")?)?, value)
+                if id == "aggressive_expansion" {
+                    T::HasAggressiveExpansion(who, value)
+                } else {
+                    T::HasNamedOpinion { who, id: id.into(), value }
+                }
             }
-            "marriage_with" | "royal_marriage_with" => T::MarriageWith(scope(v?)?),
-            "infantry_in_province"
-            | "cavalry_in_province"
-            | "artillery_in_province"
+            "marriage_with" | "royal_marriage_with" if f.op == Operator::Equal => {
+                T::MarriageWith(scope(scalar_id(f)?)?)
+            }
+            "guaranteed_by" if f.op == Operator::Equal => T::GuaranteedBy(scope(scalar_id(f)?)?),
+            "has_guaranteed" if f.op == Operator::Equal => {
+                T::HasGuaranteed(country_scope(scalar_id(f)?)?)
+            }
+            "infantry_in_province" | "cavalry_in_province" | "artillery_in_province"
             | "transports_in_province" => {
                 let unit = match k {
                     "infantry_in_province" => ProvinceUnit::Land(UnitKind::Infantry),
@@ -973,11 +1193,29 @@ impl Compiler<'_> {
                 T::ProvinceUnitOwner(unit, owner)
             }
             "truce_with" => T::TruceWith(scope(v?)?),
+            "has_truce" if f.op == Operator::Equal => boolean(T::HasTruce)?,
             "is_neighbor_of" => T::IsNeighborOf(scope(v?)?),
             "owned_by" => T::OwnedBy(scope(v?)?),
             "controlled_by" => T::ControlledBy(scope(v?)?),
             "is_claim" => T::IsClaim(scope(v?)?),
+            "province_id" if matches!(v, Some("PREV_PREV" | "prev_prev")) => T::ProvinceIdPrevPrev,
             "province_id" => T::ProvinceId(v?.parse().ok()?),
+            _ if self.macros.buildings.contains(k) && f.op == Operator::Equal => {
+                T::NumOfOwnedProvincesWith {
+                    value: usize::try_from(strict_whole(f)?).ok()?,
+                    body: Box::new(T::HasBuilding(k.into())),
+                }
+            }
+            _ if self.macros.subject_types.contains(k) => {
+                return Some(T::Compare(
+                    Metric::NumSubjectsOfType {
+                        type_id: k.into(),
+                        liberty_desire: None,
+                    },
+                    comparison(f.op)?,
+                    strict_whole(f)?,
+                ));
+            }
             _ if v.is_none() && scope(k).is_some() => {
                 T::Scope(scope(k)?, Box::new(self.conditions(f, &[], false)))
             }
@@ -995,123 +1233,5 @@ impl Compiler<'_> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::encoding::Eu4Tape;
-    use crate::script::compiler::Macros;
-    use augustus_core::script::ScopeRef;
-
-    #[test]
-    fn is_state_and_core_predicates_keep_owner_and_explicit_scope_distinct() {
-        let tape = jomini::TextTape::from_slice(
-            br#"trigger = {
-                has_trade_company_investment_in_area = { investor = ROOT investment = hall }
-                num_investments_in_trade_company_region = { value = 1 investment = tower }
-                is_state = no is_state_core = yes is_territorial_core = BBB is_core = ROOT
-                is_state_core = false is_territorial_core = true is_core = false
-            }"#,
-        )
-        .unwrap();
-        let fields = Field::read(tape.eu4_reader(), 0).unwrap();
-        let mut diagnostics = Vec::new();
-        let mut compiler = Compiler {
-            path: "test.txt".into(),
-            diagnostics: &mut diagnostics,
-            macros: &Macros::default(),
-            calls: Vec::new(),
-            depth: 0,
-            macro_budget: None,
-        };
-        assert_eq!(
-            compiler.conditions(&fields[0], &[], false),
-            T::And(vec![
-                T::HasTradeCompanyInvestmentInArea(ScopeRef::Root, "hall".into()),
-                T::NumInvestmentsInTradeCompanyRegion("tower".into(), 1),
-                T::Not(Box::new(T::IsState)),
-                T::IsStateCore(ScopeRef::Owner),
-                T::IsTerritorialCore(ScopeRef::CountryTag("BBB".into())),
-                T::IsCore(ScopeRef::Root),
-                T::Not(Box::new(T::IsStateCore(ScopeRef::Owner))),
-                T::IsTerritorialCore(ScopeRef::Owner),
-                T::Not(Box::new(T::IsCore(ScopeRef::Owner))),
-            ])
-        );
-        assert!(diagnostics.is_empty());
-    }
-
-    #[test]
-    fn scoped_unit_condition_retains_tooltip_and_both_operand_types() {
-        let tape = jomini::TextTape::from_slice(
-            br#"trigger = {
-                42 = {
-                    custom_trigger_tooltip = {
-                        tooltip = arrival_hint
-                        transports_in_province = 7
-                        hidden_trigger = { transports_in_province = ROOT }
-                    }
-                }
-            }"#,
-        )
-        .unwrap();
-        let fields = Field::read(tape.eu4_reader(), 0).unwrap();
-        let mut diagnostics = Vec::new();
-        let mut compiler = Compiler {
-            path: "test.txt".into(),
-            diagnostics: &mut diagnostics,
-            macros: &Macros::default(),
-            calls: Vec::new(),
-            depth: 0,
-            macro_budget: None,
-        };
-        let ship = ProvinceUnit::Ship(ShipKind::Transport);
-        assert_eq!(
-            compiler.conditions(&fields[0], &[], false),
-            T::Scope(
-                ScopeRef::ProvinceId(42),
-                Box::new(T::ScriptDescription(
-                    "arrival_hint".into(),
-                    Box::new(T::And(vec![
-                        T::ProvinceUnitCount(ship, CompareOp::Ge, 7),
-                        T::HiddenTrigger(Box::new(T::ProvinceUnitOwner(ship, ScopeRef::Root))),
-                    ])),
-                )),
-            )
-        );
-        assert!(diagnostics.is_empty());
-    }
-
-    #[test]
-    fn global_modifier_condition_preserves_key_and_comparison() {
-        let tape = jomini::TextTape::from_slice(
-            br#"
-                known = {
-                    has_global_modifier_value = {
-                        value < 0.125
-                        which = stability_cost_to_declare_war
-                    }
-                }
-                unknown = { has_global_modifier_value = { which = missing_key value = 2 } }
-            "#,
-        )
-        .unwrap();
-        let fields = Field::read(tape.eu4_reader(), 0).unwrap();
-        let mut diagnostics = Vec::new();
-        let mut compiler = Compiler {
-            path: "test.txt".into(),
-            diagnostics: &mut diagnostics,
-            macros: &Macros::default(),
-            calls: Vec::new(),
-            depth: 0,
-            macro_budget: None,
-        };
-        assert_eq!(
-            compiler.conditions(&fields[0], &[], false),
-            T::Compare(
-                Metric::GlobalModifierValue(ModifierKey::StabilityCostToDeclareWar),
-                CompareOp::Lt,
-                125_000
-            )
-        );
-        assert_eq!(compiler.conditions(&fields[1], &[], false), T::Unsupported);
-    }
-}
+#[path = "../../tests/unit/script/triggers.rs"]
+mod tests;

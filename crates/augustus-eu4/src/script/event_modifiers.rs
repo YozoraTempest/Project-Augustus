@@ -20,6 +20,7 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "global_manpower" => GlobalManpower,
         "supply_limit_modifier" => SupplyLimitModifier,
         "global_sailors" => GlobalSailors,
+        "global_sailors_modifier" => GlobalSailorsModifier,
         "army_tradition" => ArmyTradition,
         "navy_tradition" => NavyTradition,
         "recover_army_morale_speed" => RecoverArmyMoraleSpeed,
@@ -40,6 +41,8 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "colonists" => Colonists,
         "global_colonial_growth" => GlobalColonialGrowth,
         "range" => ColonialRange,
+        "may_explore" => MayExplore,
+        "has_marines" => HasMarines,
         "colonist_placement_chance" => ColonistPlacementChance,
         "native_uprising_chance" => NativeUprisingChance,
         "years_of_nationalism" => YearsOfNationalism,
@@ -58,6 +61,10 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "land_forcelimit" | "land_forcelimit_flat" => LandForcelimitFlat,
         "build_cost" => BuildCost,
         "build_time" | "local_build_time" => BuildTime,
+        "great_project_upgrade_cost" => GreatProjectUpgradeCost,
+        "local_great_project_upgrade_cost" => LocalGreatProjectUpgradeCost,
+        "great_project_upgrade_time" => GreatProjectUpgradeTime,
+        "local_great_project_upgrade_time" => LocalGreatProjectUpgradeTime,
         "global_trade_goods_size_modifier"
         | "trade_goods_size_modifier"
         | "goods_produced_modifier"
@@ -68,6 +75,10 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "discipline" => Discipline,
         "infantry_power" => InfantryPower,
         "cavalry_power" => CavalryPower,
+        "cav_to_inf_ratio" => CavToInfRatio,
+        "heir_chance" => HeirChance,
+        "unjustified_demands" => UnjustifiedDemands,
+        "missionary_maintenance_cost" => MissionaryMaintenanceCost,
         "artillery_power" => ArtilleryPower,
         "manpower_recovery_speed" => ManpowerRecoverySpeed,
         "land_forcelimit_modifier" => LandForcelimitModifier,
@@ -77,14 +88,28 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "naval_forcelimit_modifier" => NavalForcelimitModifier,
         "naval_forcelimit" => NavalForcelimitFlat,
         "global_trade_power" => GlobalTradePower,
+        "global_own_trade_power" => GlobalOwnTradePower,
+        "placed_merchant_power_modifier" => PlacedMerchantPowerModifier,
         "trade_steering" => TradeSteering,
+        "caravan_power" => CaravanPower,
         "trade_value_modifier" => TradeValueModifier,
         "min_local_autonomy" => MinLocalAutonomy,
         "trade_company_investment_cost" => TradeCompanyInvestmentCost,
         "trade_range" => TradeRange,
+        "envoy_travel_time" => EnvoyTravelTime,
+        "spy_offence" => SpyOffence,
+        "global_spy_defence" => GlobalSpyDefence,
+        "spy_action_cost_modifier" => SpyActionCostModifier,
+        "rebel_support_efficiency" => RebelSupportEfficiency,
+        "fabricate_claims_cost" => FabricateClaimsCost,
+        "can_chain_claim" => CanChainClaim,
+        "can_claim_states" => CanClaimStates,
+        "no_claim_cost_increasement" => NoClaimCostIncreasement,
         "privateer_efficiency" => PrivateerEfficiency,
         "embargo_efficiency" => EmbargoEfficiency,
         "province_trade_power_value" => ProvinceTradePowerValue,
+        "center_of_trade_upgrade_cost" => CenterOfTradeUpgradeCost,
+        "local_center_of_trade_upgrade_cost" => LocalCenterOfTradeUpgradeCost,
         "global_institution_spread" => GlobalInstitutionSpread,
         "local_institution_spread" => LocalInstitutionSpread,
         "embracement_cost" => EmbracementCost,
@@ -120,6 +145,7 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "diplomatic_upkeep" => DiplomaticUpkeep,
         "ae_impact" => AeImpact,
         "global_missionary_strength" | "local_missionary_strength" => GlobalMissionaryStrength,
+        "local_religious_unity_contribution" => LocalReligiousUnityContribution,
         "tolerance_own" => ToleranceOwn,
         "tolerance_heretic" => ToleranceHeretic,
         "administrative_efficiency" => AdministrativeEfficiency,
@@ -136,7 +162,10 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "yearly_absolutism" => YearlyAbsolutism,
         "monthly_splendor" => MonthlySplendor,
         "reduced_liberty_desire" => ReducedLibertyDesire,
+        "rival_change_cost" => RivalChangeCost,
         "tolerance_heathen" => ToleranceHeathen,
+        "tolerance_of_heathens_capacity" => ToleranceOfHeathensCapacity,
+        "global_rebel_suppression_efficiency" => GlobalRebelSuppressionEfficiency,
         "reform_progress_growth" => ReformProgressGrowth,
         "monthly_reform_progress_modifier" => MonthlyReformProgressModifier,
         "monthly_reform_progress" => MonthlyReformProgress,
@@ -155,6 +184,10 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "free_mil_policy" => FreeMilPolicy,
         "local_sailors_modifier" => LocalSailorsModifier,
         "num_of_parliament_issues" => NumOfParliamentIssues,
+        "num_of_pronoiars" => NumOfPronoiars,
+        "pronoia_amount_check_influence" => PronoiaAmountCheckInfluence,
+        "num_of_soyurghals" => NumOfSoyurghals,
+        "soyurghals_amount_check_influence" => SoyurghalsAmountCheckInfluence,
         "governing_capacity" => GoverningCapacity,
         "governing_capacity_modifier" => GoverningCapacityModifier,
         "local_governing_cost" => LocalGoverningCost,
@@ -199,6 +232,14 @@ fn income_micro(amount: Money) -> Option<Money> {
 pub(crate) fn parse_modifier_value(key: &str, raw: &str) -> Option<(ModifierKey, ModifierValue)> {
     use ModifierKey::*;
     let kind = parse_modifier_key(key)?;
+    if kind.is_boolean() {
+        let value = match raw {
+            "yes" => Money::ONE,
+            "no" => Money::ZERO,
+            _ => return None,
+        };
+        return Some((kind, ModifierValue::Flat(value)));
+    }
     let amount = raw.parse::<Money>().ok()?;
     if is_policy_slot_key(kind)
         || matches!(
@@ -252,6 +293,10 @@ pub(crate) fn parse_modifier_value(key: &str, raw: &str) -> Option<(ModifierKey,
         | ToleranceOwn
         | ToleranceHeretic
         | NumAcceptedCultures
+        | NumOfPronoiars
+        | PronoiaAmountCheckInfluence
+        | NumOfSoyurghals
+        | SoyurghalsAmountCheckInfluence
         | CountryAdminPower
         | CountryDiplomaticPower
         | CountryMilitaryPower
@@ -262,6 +307,7 @@ pub(crate) fn parse_modifier_value(key: &str, raw: &str) -> Option<(ModifierKey,
         | MonthlyReformProgress
         | MonthlyReformProgressBuilding
         | ToleranceHeathen
+        | ToleranceOfHeathensCapacity
         | MonthlyPiety
         | MonthlyKarma
         | YearlyHarmony
@@ -297,6 +343,11 @@ pub(super) fn compile(
 ) {
     let (values, power_values, unsupported_keys, invalid_keys) =
         c.modifiers_with_power_values(f, rules);
+    if f.yes("religion") {
+        out.religious_modifiers.insert(f.key.clone());
+    } else {
+        out.religious_modifiers.remove(&f.key);
+    }
     out.modifiers.insert(
         f.key.clone(),
         ModifierDef {
@@ -353,77 +404,5 @@ impl Compiler<'_> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fixed_faith_income_keys_parse_as_flat_decimal_money() {
-        for (name, key) in [
-            ("monthly_piety", ModifierKey::MonthlyPiety),
-            ("monthly_karma", ModifierKey::MonthlyKarma),
-            ("yearly_harmony", ModifierKey::YearlyHarmony),
-            (
-                "monthly_fervor_increase",
-                ModifierKey::MonthlyFervorIncrease,
-            ),
-        ] {
-            assert_eq!(parse_modifier_key(name), Some(key));
-            assert!(is_fixed_faith_income_key(key));
-        }
-        assert!(!is_fixed_faith_income_key(ModifierKey::TechnologyCost));
-        let (key, value) = parse_modifier_value("monthly_piety", "-0.0025").unwrap();
-        assert_eq!(key, ModifierKey::MonthlyPiety);
-        match value {
-            ModifierValue::Flat(amount) => {
-                assert_eq!(
-                    amount * Money::from(augustus_core::FAITH_MICRO_PER_UNIT),
-                    Money::from(-2_500)
-                );
-            }
-            ModifierValue::Permille(_) => panic!("faith income key must stay flat"),
-        }
-        let (_, value) = parse_modifier_value("yearly_harmony", "1").unwrap();
-        assert_eq!(value, ModifierValue::Flat(Money::ONE));
-    }
-
-    #[test]
-    fn fixed_faith_income_keys_reject_sub_micro_precision_and_malformed_values() {
-        assert!(parse_modifier_value("monthly_piety", "0.0000001").is_none());
-        assert!(parse_modifier_value("monthly_karma", "not_a_number").is_none());
-        assert!(parse_modifier_value("yearly_harmony", "0.000001").is_some());
-    }
-
-    #[test]
-    fn policy_slot_keys_parse_only_flat_integer_cells() {
-        for (name, key) in [
-            ("possible_policy", ModifierKey::PossiblePolicy),
-            ("possible_adm_policy", ModifierKey::PossibleAdmPolicy),
-            ("possible_dip_policy", ModifierKey::PossibleDipPolicy),
-            ("possible_mil_policy", ModifierKey::PossibleMilPolicy),
-            ("free_policy", ModifierKey::FreePolicy),
-            ("free_adm_policy", ModifierKey::FreeAdmPolicy),
-            ("free_dip_policy", ModifierKey::FreeDipPolicy),
-            ("free_mil_policy", ModifierKey::FreeMilPolicy),
-        ] {
-            assert_eq!(parse_modifier_key(name), Some(key));
-            assert!(is_policy_slot_key(key));
-            assert_eq!(
-                parse_modifier_value(name, "-2"),
-                Some((key, ModifierValue::Flat(Money::from(-2))))
-            );
-            assert_eq!(
-                parse_modifier_value(name, "3"),
-                Some((key, ModifierValue::Flat(Money::from(3))))
-            );
-            assert!(parse_modifier_value(name, "0.5").is_none());
-            assert!(parse_modifier_value(name, "-0.5").is_none());
-            assert!(parse_modifier_value(name, "1.000").is_some());
-            assert!(parse_modifier_value(name, "5%").is_none());
-            assert!(parse_modifier_value(name, "not_a_number").is_none());
-        }
-        assert_eq!(
-            parse_modifier_value("possible_policy", "1.000"),
-            Some((ModifierKey::PossiblePolicy, ModifierValue::Flat(Money::ONE)))
-        );
-    }
-}
+#[path = "../../tests/unit/script/event_modifiers.rs"]
+mod tests;

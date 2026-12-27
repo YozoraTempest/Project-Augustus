@@ -44,9 +44,12 @@ pub struct ShipDefinition {
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct NavalRules {
     pub ships: BTreeMap<String, ShipDefinition>,
+    /// 贸易商品定义的 `province.naval_forcelimit` 固定省份加成。
+    pub goods_naval_forcelimit: BTreeMap<String, Money>,
     pub ports: BTreeMap<u32, u32>,
     pub landing_coasts: BTreeMap<u32, BTreeSet<u32>>,
     pub port_anchors: BTreeMap<u32, [u32; 2]>,
+    pub port_distances: BTreeMap<u32, u32>,
     pub sea_edges: BTreeMap<u32, BTreeMap<u32, u32>>,
     pub straits: BTreeMap<u32, BTreeMap<u32, u32>>,
     pub inland_seas: BTreeSet<u32>,
@@ -56,6 +59,12 @@ pub struct NavalRules {
     pub min_monthly_sailors: u32,
     pub sailor_upkeep: Money,
     pub tech_maintenance: Money,
+    /// 海图有补给范围定义时，按与陆地接壤的海区索引范围内港口。
+    pub coastal_supply: Option<BTreeMap<u32, Vec<u32>>>,
+    pub open_sea_path_penalty: u32,
+    pub exploration_travel_time: Option<u32>,
+    pub sailor_shortage_attrition: Money,
+    pub reduced_attrition_tech: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +80,12 @@ pub struct Fleet {
     pub condition: BTreeMap<u32, ShipCondition>,
     #[serde(default)]
     pub retreating: bool,
+    /// 指向将领名册中的提督或探险家；无指挥官时为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admiral: Option<u32>,
+    /// 探险家已受招募并随这支舰队行动。
+    #[serde(default)]
+    pub explorer: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,6 +125,8 @@ pub struct ShipQuote {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShipOrder {
+    #[serde(default)]
+    pub site_order: u64,
     pub id: u32,
     pub country: String,
     pub model: String,
@@ -126,6 +143,8 @@ pub(crate) struct NavalState {
     pub orders: BTreeMap<u32, Vec<ShipOrder>>,
     // Absent entries are full pools, including when opening old v4 saves.
     pub sailors: BTreeMap<String, u32>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub months_at_sea: BTreeMap<u32, u32>,
     pub last_id: u32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub battles: Vec<NavalBattle>,
@@ -206,6 +225,10 @@ pub struct TransportLoad {
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum NavalError {
+    #[error("Recruiting explorers is not available")]
+    ExplorerUnavailable,
+    #[error("This fleet already has an explorer")]
+    ExplorerAssigned,
     #[error("No active mission")]
     NoActiveMission,
     #[error("Fleet embarked")]
@@ -259,6 +282,8 @@ pub enum NavalError {
 impl NavalError {
     pub const fn error_code(&self) -> &'static str {
         match self {
+            Self::ExplorerUnavailable => "naval.explorer_unavailable",
+            Self::ExplorerAssigned => "naval.explorer_assigned",
             Self::FleetEmbarked => "naval.fleet_embarked",
             Self::FleetInCombat => "naval.fleet_in_combat",
             Self::TradeNodeInland => "naval.trade_node_inland",

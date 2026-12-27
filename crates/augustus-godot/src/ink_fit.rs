@@ -13,6 +13,11 @@ pub struct Ground {
 
 impl Ground {
     fn height(&self, p: Vector2) -> f32 {
+        self.sample(&self.heights, p)
+    }
+
+    /// 在与地表同尺寸的顶点数组上插值。横坐标环绕，纵坐标停在地图边缘。
+    pub(crate) fn sample(&self, heights: &[f32], p: Vector2) -> f32 {
         let n = self.cells;
         let gx = p.x.rem_euclid(self.dimensions.x) * n.x as f32 / self.dimensions.x;
         let gy = (p.y * n.y as f32 / self.dimensions.y).clamp(0., n.y as f32);
@@ -21,10 +26,10 @@ impl Ground {
         let stride = n.x as usize + 1;
         let i = y * stride + x;
         let (fx, fy) = (gx - x as f32, gy - y as f32);
-        let a = self.heights[i];
-        let b = self.heights[i + 1];
-        let c = self.heights[i + stride];
-        let d = self.heights[i + stride + 1];
+        let a = heights[i];
+        let b = heights[i + 1];
+        let c = heights[i + stride];
+        let d = heights[i + stride + 1];
         if fx + fy <= 1. {
             a + (b - a) * fx + (c - a) * fy
         } else {

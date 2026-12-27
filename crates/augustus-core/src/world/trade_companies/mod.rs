@@ -8,18 +8,17 @@ mod merchant;
 mod orders;
 mod share;
 #[cfg(test)]
+#[path = "../../../tests/unit/world/trade_companies.rs"]
 mod tests;
 pub(super) use share::RegionCache;
 
 use crate::{CompanyProvince, GameDate, TradeCompanyRules, World};
 use std::collections::{BTreeMap, BTreeSet};
 
-// Worlds created without a scenario retain the original economy's neutral
-// land limit and trade power. A scenario supplies both complete curves.
+// Ordinary provinces scale development by autonomy even without a scenario.
 impl Default for Directory {
     fn default() -> Self {
         let mut rules = TradeCompanyRules::default();
-        rules.ordinary.land_limit = 0;
         rules.ordinary.trade_power = 0;
         Self {
             rules,

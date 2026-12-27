@@ -1,18 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use super::script_views::Scripts;
 use super::*;
-use augustus_core::query::{
-    EstateAgendaView, EstatesOverview, ProtectTradeNodeQuote, QueryRequest, QueryResponse,
-};
+use crate::text_role::Role;
+use augustus_core::query::{EstateAgendaView, ProtectTradeNodeQuote, QueryRequest, QueryResponse};
 use augustus_core::script::{EffectStmt, ScopeContext};
 use augustus_core::sync::SeatSyncTarget;
 use augustus_core::{
-    AvailablePrivilegeView, EstateBreakdownEntry, EstatePrivilegeDef, EstateSlotOverview,
-    EstateTier, Fleet, FleetMission, GrantedPrivilegeView, LedgerPolicy, ModifierKey,
-    ModifierValue, Money, ShipKind,
+    AvailablePrivilegeView, EstateBreakdownEntry, EstateSlotOverview, EstateTier, Fleet,
+    FleetMission, GrantedPrivilegeView, LedgerPolicy, ModifierKey, ModifierValue, Money, ShipKind,
 };
+use augustus_eu4::interface::LocalisationCatalog;
 use godot::builtin::vdict;
-use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 fn localize(opening: &OpeningWorld, key: &str, fields: &[(&str, &str)]) -> Option<String> {
@@ -52,19 +51,6 @@ fn signed_badge(milli: i32) -> String {
     } else {
         format!("{:+.1}", f64::from(milli) / 1000.0)
     }
-}
-
-fn value_color(order: Ordering) -> char {
-    match order {
-        Ordering::Greater => 'G',
-        Ordering::Less => 'R',
-        Ordering::Equal => 'Y',
-    }
-}
-
-fn colored_badge(value: i32) -> String {
-    let color = value_color(value.cmp(&0));
-    format!("§{color}{}§!", signed_badge(value))
 }
 
 fn money_text(amount: Money) -> String {
@@ -129,28 +115,25 @@ fn script_key(key: ModifierKey) -> String {
     result
 }
 
+fn modifier_role(key: ModifierKey, value: ModifierValue) -> Role {
+    let lower = key.lower_is_better();
+    match value {
+        ModifierValue::Flat(value) => Role::compare(value, Money::ZERO, lower, Role::Highlight),
+        ModifierValue::Permille(value) => Role::compare(value, 0, lower, Role::Highlight),
+    }
+}
+
 fn modifier_entries(
     opening: &OpeningWorld,
     modifiers: &[(ModifierKey, ModifierValue)],
 ) -> (Array<VarDictionary>, Vec<String>, Array<VarDictionary>) {
     let rows = super::ages::modifier_rows(opening, modifiers);
-    let mut lines = super::ages::modifier_lines(opening, modifiers);
+    let mut lines = Vec::new();
     let mut display = Array::<VarDictionary>::new();
-    for (index, &(key, value)) in modifiers.iter().enumerate() {
+    for &(key, value) in modifiers {
         let amount = modifier_short(value);
-        let order = match value {
-            ModifierValue::Flat(value) => value.cmp(&Money::ZERO),
-            ModifierValue::Permille(value) => value.cmp(&0),
-        };
-        let color = value_color(if key.lower_is_better() {
-            order.reverse()
-        } else {
-            order
-        });
-        let rich = format!("§{color}{amount}§!");
-        let line = &mut lines[index];
-        line.truncate(line.len() - amount.len());
-        line.push_str(&rich);
+        let rich = modifier_role(key, value).paint(&amount);
+        let line = format!("{}: {rich}", super::ages::modifier_label(opening, key));
         let row = vdict! {
             "key" => script_key(key).as_str(),
             "text" => line.as_str(),
@@ -159,8 +142,31 @@ fn modifier_entries(
             "flat" => amount.as_str(),
         };
         display.push(&row);
+        lines.push(line);
     }
     (rows, lines, display)
+}
+
+fn privilege_modifiers(
+    opening: &OpeningWorld,
+    modifiers: &[(ModifierKey, ModifierValue)],
+    scaled: bool,
+) -> String {
+    modifiers
+        .iter()
+        .map(|&(key, value)| {
+            let amount = match value {
+                ModifierValue::Flat(v) if scaled => format!("{v:+.2}"),
+                _ => modifier_short(value),
+            };
+            format!(
+                "{}: {}",
+                super::ages::modifier_label(opening, key),
+                modifier_role(key, value).paint(amount)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn estate_name(opening: &OpeningWorld, estate_id: &str) -> String {
@@ -179,21 +185,6 @@ fn privilege_name(opening: &OpeningWorld, id: &str) -> String {
     crate::tooltip::english(opening, id)
         .map(str::to_owned)
         .unwrap_or_else(|| id.to_owned())
-}
-
-fn privilege_name_for(opening: &OpeningWorld, id: &str, estate_id: &str) -> String {
-    let name = estate_name(opening, estate_id);
-    privilege_name(opening, id)
-        .replace("$ESTATE_NAME$", &name)
-        .replace("$ESTATE$", &name)
-}
-
-fn privilege_desc_for(opening: &OpeningWorld, id: &str, estate_id: &str) -> String {
-    let name = estate_name(opening, estate_id);
-    crate::tooltip::english(opening, &format!("{id}_desc"))
-        .unwrap_or("")
-        .replace("$ESTATE_NAME$", &name)
-        .replace("$ESTATE$", &name)
 }
 
 fn privilege_icon(icon_id: &str) -> String {
@@ -407,297 +398,324 @@ fn estate_effects(
     unique.join("\n")
 }
 
-fn privilege_change_lines(
-    opening: &OpeningWorld,
-    estate: &str,
-    loyalty_milli: i32,
-    influence_milli: i32,
-    land_share_milli: i32,
-    max_absolutism: i32,
-) -> Vec<String> {
-    let name = estate_name(opening, estate);
-    let mut lines = Vec::new();
-    if loyalty_milli != 0
-        && let Some(text) = localize(
-            opening,
-            "PRIVILEGE_LOYALTY_CHANGE",
-            &[
-                ("$ESTATE$", &name),
-                ("$VAL|+%0$", &signed_percent(loyalty_milli)),
-            ],
-        )
-    {
-        lines.push(text.trim_end().to_owned());
-    }
-    if influence_milli != 0
-        && let Some(text) = localize(
-            opening,
-            "PRIVILEGE_INFLUENCE_CHANGE",
-            &[
-                ("$ESTATE$", &name),
-                ("$VAL|Y%0$", &signed_percent(influence_milli)),
-            ],
-        )
-    {
-        lines.push(text.trim_end().to_owned());
-    }
-    if land_share_milli != 0
-        && let Some(text) = localize(
-            opening,
-            "PRIVILEGE_LANDSHARE_CHANGE",
-            &[
-                ("$DIR$", if land_share_milli > 0 { "lose" } else { "gain" }),
-                (
-                    "$VAL|Y0$",
-                    &format!("{:.0}", f64::from(land_share_milli.abs()) / 1000.0),
-                ),
-            ],
-        )
-    {
-        lines.push(text.trim_end().to_owned());
-    }
-    if max_absolutism != 0
-        && let Some(text) = localize(
-            opening,
-            "PRIVILEGE_MAX_ABSOLUTISM_CHANGE",
-            &[("$VAL|+0$", &format!("{max_absolutism:+}"))],
-        )
-    {
-        lines.push(text.trim_end().to_owned());
-    }
-    lines
+enum Privilege<'a> {
+    Offer(&'a AvailablePrivilegeView),
+    Held(&'a GrantedPrivilegeView),
 }
 
-fn privilege_cooldown_text(
+fn privilege_row(
     opening: &OpeningWorld,
-    cooldown_until: Option<GameDate>,
-    date: GameDate,
-) -> Option<String> {
-    let until = cooldown_until.filter(|&until| until > date)?;
-    let years = ((date.days_until(until) + 364) / 365).max(1);
-    localize(
-        opening,
-        "PRIVILEGE_COOLDOWN_TIME",
-        &[("$YEARS|Y$", &years.to_string())],
-    )
-    .or_else(|| {
-        Some(format!(
-            "{} ({until})",
-            localized_or(opening, "PRIVILEGE_PICKER_TITLE", "Privileges")
-        ))
-    })
-}
-
-fn privilege_entry(
-    opening: &OpeningWorld,
-    view: &AvailablePrivilegeView,
-    estate_id: &str,
-    privilege: Option<&EstatePrivilegeDef>,
-    scripts: Option<&super::script_views::Scripts<'_>>,
+    slot: &EstateSlotOverview,
+    item: Privilege<'_>,
+    scripts: &Scripts<'_>,
     date: GameDate,
 ) -> VarDictionary {
-    let name = privilege_name_for(opening, &view.id, estate_id);
-    let desc = privilege_desc_for(opening, &view.id, estate_id);
-    let (modifier_rows, modifier_lines, display_modifiers) =
-        modifier_entries(opening, &view.modifiers);
-    let mut modifier_texts = privilege_change_lines(
-        opening,
-        estate_id,
-        view.loyalty_milli,
-        view.influence_milli,
-        view.land_share_milli,
-        view.max_absolutism,
-    );
-    modifier_texts.extend(modifier_lines.clone());
-
-    let effects = privilege
-        .map(|def| {
-            let granted = estate_effects(scripts, opening, &def.on_granted);
-            if !granted.is_empty() {
-                return granted;
-            }
-            let localized_tt = crate::tooltip::english(opening, &format!("{}_tt", view.id))
-                .unwrap_or("")
-                .to_owned();
-            if !localized_tt.is_empty() && !localized_tt.contains('$') {
-                return localized_tt;
-            }
-            String::new()
-        })
-        .unwrap_or_default();
-    let modifiers_text = if modifier_texts.is_empty() {
-        localized_or(
-            opening,
-            "ESTATE_PRIVILEGE_NO_MODIFIERS",
-            "§YModifiers:§!\nHas no further modifiers.",
-        )
-    } else {
-        format!(
-            "{}{}",
-            localized_or(opening, "PRIVILEGE_MODIFIERS_SHORT", "§YModifiers:§!\n"),
-            modifier_texts.join("\n")
-        )
+    let rules = opening.state().estate_rules();
+    let (id, icon, modifiers, error_code) = match item {
+        Privilege::Offer(v) => (&v.id, &v.icon_id, &v.modifiers, v.error_code.as_deref()),
+        Privilege::Held(v) => (&v.id, &v.icon_id, &v.modifiers, v.error_code.as_deref()),
     };
-    let effects_text = if effects.is_empty() {
-        if privilege.is_some_and(|def| def.on_granted.is_empty()) {
-            localized_or(
-                opening,
-                "ESTATE_PRIVILEGE_NO_EFFECTS",
-                "§YEffects:§!\nHas no effects upon being granted.",
-            )
-        } else {
-            String::new()
+    let estate = scripts.estate_name(&slot.estate_id);
+    let text = |key: &str| {
+        let source = scripts.actor_text(key);
+        LocalisationCatalog::substitute(&source, &[("ESTATE_NAME", &estate), ("ESTATE", &estate)])
+    };
+    let name = text(id);
+    let desc_key = format!("{id}_desc");
+    let desc = scripts
+        .text(&desc_key)
+        .map(|_| text(&desc_key))
+        .unwrap_or_default();
+    let tr = |key: &str, fields: &[(&str, &str)]| {
+        LocalisationCatalog::substitute(scripts.text(key).unwrap_or_default(), fields)
+    };
+    let (rows, _, display) = modifier_entries(opening, modifiers);
+    let mut row = vdict! {
+        "estate_id" => slot.estate_id.as_str(),
+        "id" => id.as_str(),
+        "name" => name.as_str(),
+        "desc" => desc.as_str(),
+        "icon_id" => icon.as_str(),
+        "icon_sprite" => privilege_icon(icon).as_str(),
+        "modifier_rows" => &rows,
+        "modifier_rows_display" => &display,
+    };
+    let mut error = error_code.map(|code| match code {
+        "estate.privilege_already_granted" => {
+            tr("ESTATE_PRIVILEGE_ALREADY_GRANTED", &[("PRIVILEGE", &name)])
         }
-    } else {
-        format!(
-            "{}{}",
-            localized_or(opening, "PRIVILEGE_EFFECT_SHORT", "§YEffect:§!\n"),
-            effects
-        )
+        "estate.loyalty_below_influence" => tr("CANNOT_REVOKE_PRIVILEGE_LOW_LOYALTY", &[]),
+        _ => error_text(code),
+    });
+    let held = match item {
+        Privilege::Held(v) => {
+            row.set("slot", 0i64);
+            row.set("granted", true);
+            row.set("can_revoke", v.can_revoke);
+            row.set("granted_on", v.granted_on.to_string().as_str());
+            crate::info::text(
+                &mut row,
+                "cooldown_until",
+                v.cooldown_until.map(|d| d.to_string()).as_deref(),
+            );
+            Some(v)
+        }
+        Privilege::Offer(v) => {
+            row.set("can_select", v.can_select);
+            slot.granted_privileges.iter().find(|p| p.id == *id)
+        }
     };
-
-    let cooldown_text = if view.cooldown_years > 0 {
-        localize(
-            opening,
-            "PRIVILEGE_COOLDOWN_TIME",
-            &[("$YEARS|Y$", &view.cooldown_years.to_string())],
-        )
-        .map(|text| text.trim_end().to_owned())
-        .unwrap_or_else(|| format!("{} years", view.cooldown_years))
-    } else {
-        String::new()
+    crate::info::text(&mut row, "error_code", error_code);
+    let Some(def) = rules.privileges.get(id) else {
+        crate::info::text(&mut row, "error_text", error.as_deref());
+        return row;
     };
-    let error = view.error_code.as_deref().map(error_text);
-    let mut tooltip_lines = vec![format!("§Y{name}§!")];
-    if !desc.is_empty() {
-        tooltip_lines.push(desc.clone());
-    }
-    if !modifier_texts.is_empty() {
-        tooltip_lines.extend(modifier_texts.iter().cloned());
-    }
-    if !cooldown_text.is_empty() {
-        tooltip_lines.push(cooldown_text.clone());
-    }
-    if let Some(error) = &error {
-        tooltip_lines.push(error.clone());
-    }
-    let mut row = vdict! {
-        "id" => view.id.as_str(),
-        "name" => name.as_str(),
-        "desc" => desc.as_str(),
-        "icon_id" => view.icon_id.as_str(),
-        "icon_sprite" => privilege_icon(&view.icon_id).as_str(),
-        "can_select" => view.can_select,
-        "cooldown_years" => i64::from(view.cooldown_years),
-        "cooldown_text" => cooldown_text.as_str(),
-        "loyalty_milli" => i64::from(view.loyalty_milli),
-        "influence_milli" => i64::from(view.influence_milli),
-        "land_share_milli" => i64::from(view.land_share_milli),
-        "max_absolutism" => i64::from(view.max_absolutism),
-        "loyalty_text" => signed_badge(view.loyalty_milli).as_str(),
-        "loyalty_badge" => colored_badge(view.loyalty_milli).as_str(),
-        "influence_text" => signed_badge(view.influence_milli).as_str(),
-        "influence_badge" => format!("§Y{}§!", signed_badge(view.influence_milli)).as_str(),
-        "land_share_text" => signed_badge(-view.land_share_milli).as_str(),
-        "land_share_badge" => format!("§Y{}§!", signed_badge(-view.land_share_milli)).as_str(),
-        "max_absolutism_text" => format!("{:+}", view.max_absolutism).as_str(),
-        "max_absolutism_badge" => format!("§{}{:+}§!", value_color(view.max_absolutism.cmp(&0)), view.max_absolutism).as_str(),
-        "modifier_rows" => &modifier_rows,
-        "modifier_rows_display" => &display_modifiers,
-        "modifiers_text" => modifiers_text.as_str(),
-        "effects_text" => effects_text.as_str(),
-        "tooltip" => tooltip_lines.join("\n").as_str(),
-    };
-    crate::info::text(&mut row, "error_code", view.error_code.as_deref());
-    crate::info::text(&mut row, "error_text", error.as_deref());
-    let _ = date;
-    row
-}
-
-#[allow(clippy::too_many_arguments)]
-fn granted_privilege_row(
-    opening: &OpeningWorld,
-    view: &GrantedPrivilegeView,
-    estate_id: &str,
-    privileges: &BTreeMap<String, EstatePrivilegeDef>,
-    scripts: Option<&super::script_views::Scripts<'_>>,
-    date: GameDate,
-) -> VarDictionary {
-    let def = privileges.get(&view.id);
-    let name = privilege_name_for(opening, &view.id, estate_id);
-    let desc = privilege_desc_for(opening, &view.id, estate_id);
-    let (modifier_rows, modifier_lines, display_modifiers) =
-        modifier_entries(opening, &view.modifiers);
-    let modifier_texts = privilege_change_lines(
-        opening,
-        estate_id,
-        view.loyalty_milli,
-        view.influence_milli,
-        view.land_share_milli,
-        view.max_absolutism,
+    let fraction = |milli: i32| Money::new(i64::from(milli), 5).normalize().to_string();
+    let loyalty = fraction(def.loyalty_milli);
+    let influence = fraction(def.influence_milli);
+    let land = Money::new(-i64::from(def.land_share_milli), 3)
+        .normalize()
+        .to_string();
+    let max = def.max_absolutism.to_string();
+    row.set("loyalty_milli", def.loyalty_milli);
+    row.set("influence_milli", def.influence_milli);
+    row.set("land_share_milli", def.land_share_milli);
+    row.set("max_absolutism", def.max_absolutism);
+    row.set("loyalty_text", signed_badge(def.loyalty_milli).as_str());
+    row.set("influence_text", signed_badge(def.influence_milli).as_str());
+    row.set(
+        "land_share_text",
+        signed_badge(-def.land_share_milli).as_str(),
     );
-    let effects = def
-        .map(|def| estate_effects(scripts, opening, &def.on_granted))
-        .unwrap_or_default();
-    let error = view.error_code.as_deref().map(error_text);
-    let cooldown = privilege_cooldown_text(opening, view.cooldown_until, date);
-    let mut tooltip_lines = vec![format!("§Y{name}§!")];
-    if !desc.is_empty() {
-        tooltip_lines.push(desc.clone());
+    row.set(
+        "max_absolutism_text",
+        format!("{:+}", def.max_absolutism).as_str(),
+    );
+    for (field, key, value) in [
+        (
+            "loyalty_badge",
+            "ESTATES_PRIVILEGES_LOYALTY_VALUE",
+            &loyalty,
+        ),
+        (
+            "influence_badge",
+            "ESTATES_PRIVILEGES_INFLUENCE_VALUE",
+            &influence,
+        ),
+        (
+            "land_share_badge",
+            "ESTATES_PRIVILEGES_LANDSHARE_VALUE",
+            &land,
+        ),
+        (
+            "max_absolutism_badge",
+            "ESTATES_PRIVILEGES_MAX_ABSOLUTISM_VALUE",
+            &max,
+        ),
+    ] {
+        row.set(field, tr(key, &[("VALUE", value)]).as_str());
     }
-    tooltip_lines.extend(modifier_texts.iter().cloned());
-    tooltip_lines.extend(modifier_lines.iter().cloned());
-    if let Some(cooldown) = &cooldown {
-        tooltip_lines.push(cooldown.clone());
+    let mut summary = String::new();
+    let short = slot
+        .estate_id
+        .strip_prefix("estate_")
+        .unwrap_or(&slot.estate_id);
+    for (key, label, value) in [
+        ("ESTATE_PRIVILEGE_LOYALTY_CHANGE", "loyalty", &loyalty),
+        ("ESTATE_PRIVILEGE_INFLUENCE_CHANGE", "influence", &influence),
+        ("ESTATE_PRIVILEGE_MAX_ABSOLUTISM_CHANGE", "", &max),
+    ] {
+        if value != "0" {
+            let label = if label.is_empty() {
+                String::new()
+            } else {
+                text(&format!("{short}_{label}_modifier"))
+            };
+            summary.push_str(&tr(key, &[("MOD", &label), ("VALUE", value)]));
+        }
     }
-    if let Some(error) = &error {
-        tooltip_lines.push(error.clone());
+    let mechanics = def
+        .mechanics
+        .iter()
+        .filter_map(|key| scripts.text(key))
+        .map(|label| tr("ESTATE_PRIVILEGE_MECHANICS_ENTRY", &[("MECHANIC", label)]))
+        .collect::<String>();
+    if !mechanics.is_empty() {
+        summary.push_str(&tr(
+            "ESTATE_PRIVILEGE_MECHANICS_LIST",
+            &[("MECHANICS", mechanics.trim_end())],
+        ));
     }
-    if view.can_revoke {
-        tooltip_lines.push(
-            crate::tooltip::english(opening, "revoke")
-                .unwrap_or("Click to revoke")
-                .to_owned(),
+    let mut details = Vec::new();
+    let mut compact = Vec::new();
+    if !mechanics.is_empty() {
+        compact.push(mechanics.trim_end().to_owned());
+    }
+    for (key, bundle) in [
+        ("ESTATE_PRIVILEGE_BENEFITS", &def.benefits),
+        ("ESTATE_PRIVILEGE_PENALTIES", &def.penalties),
+    ] {
+        if !bundle.modifiers.is_empty() {
+            let lines = privilege_modifiers(opening, &bundle.modifiers, false);
+            details.push(tr(key, &[("MODIFIERS", &lines)]).trim_end().to_owned());
+            compact.push(lines);
+        }
+    }
+    if !def.modifier_by_land_ownership.modifiers.is_empty() {
+        let share = Money::new(i64::from(slot.land_share_milli), 3);
+        let scaled = def.land_modifiers(slot.land_share_milli);
+        let lines = privilege_modifiers(opening, &scaled, true);
+        let section = tr(
+            "LAND_OWNERSHIP_MODIFIER",
+            &[("PERCENT", &share.to_string()), ("MODIFIERS", &lines)],
         );
+        details.push(section.trim_end().to_owned());
+        compact.push(section.trim_end().to_owned());
     }
-    let mut row = vdict! {
-        "slot" => 0i64,
-        "granted" => true,
-        "estate_id" => estate_id,
-        "id" => view.id.as_str(),
-        "name" => name.as_str(),
-        "desc" => desc.as_str(),
-        "icon_id" => view.icon_id.as_str(),
-        "icon_sprite" => privilege_icon(&view.icon_id).as_str(),
-        "can_revoke" => view.can_revoke,
-        "granted_on" => view.granted_on.to_string().as_str(),
-        "loyalty_text" => signed_badge(view.loyalty_milli).as_str(),
-        "influence_text" => signed_badge(view.influence_milli).as_str(),
-        "land_share_text" => signed_badge(-view.land_share_milli).as_str(),
-        "max_absolutism_text" => format!("{:+}", view.max_absolutism).as_str(),
-        "modifier_rows" => &modifier_rows,
-        "modifier_rows_display" => &display_modifiers,
-        "modifiers_text" => modifier_texts.join("\n").as_str(),
-        "effects_text" => effects.as_str(),
-        "tooltip" => tooltip_lines.join("\n").as_str(),
-    };
-    crate::info::text(&mut row, "error_code", view.error_code.as_deref());
-    crate::info::text(&mut row, "error_text", error.as_deref());
-    if let Some(until) = view.cooldown_until {
-        row.set("cooldown_until", until.to_string().as_str());
+    let years = def.cooldown_years;
+    row.set("cooldown_years", i64::from(years));
+    let until = match held {
+        Some(grant) => grant.cooldown_until,
+        None if years != 0 => date.checked_add_months(12 * u32::from(years)),
+        None => None,
+    }
+    .filter(|day| *day > date);
+    let deadline = until.map(|day| tr("ESTATE_PRIVILEGE_COOLDOWN", &[("DATE", &day.to_string())]));
+    crate::info::text(&mut row, "cooldown_text", deadline.as_deref());
+    if years > 0 {
+        summary.push_str(&tr(
+            "PRIVILEGE_COOLDOWN_TIME",
+            &[("YEARS", &years.to_string())],
+        ));
+    }
+    let revoke = matches!(item, Privilege::Held(_));
+    let loss = rules
+        .lost_privilege_loyalty_milli
+        .unsigned_abs()
+        .min(slot.loyalty_milli);
+    let loss = Money::new(-i64::from(loss), 5).normalize().to_string();
+    let title_key = if revoke {
+        "CONFIRM_REVOKE_PRIVILEGE_TITLE"
     } else {
-        row.set("cooldown_until", &Variant::nil());
+        "CONFIRM_GRANT_PRIVILEGE_TITLE"
+    };
+    let body_key = if revoke {
+        "CONFIRM_REVOKE_PRIVILEGE_DESC"
+    } else {
+        "CONFIRM_GRANT_PRIVILEGE_DESC_NO_COST"
+    };
+    let body = tr(
+        body_key,
+        &[
+            ("PRIVILEGE", &name),
+            ("ESTATE", &estate),
+            ("EFFECT", &summary),
+            ("VAL", &loss),
+        ],
+    );
+    row.set("confirm_title", tr(title_key, &[]).as_str());
+    row.set("confirm_body", body.trim_end());
+    let mut effects = Vec::new();
+    let catalog = opening.state().script_catalog();
+    for effect in if revoke {
+        &def.on_revoked
+    } else {
+        &def.on_granted
+    } {
+        let mut line = String::new();
+        if let EffectStmt::PreviewEffects(items) = effect
+            && let [
+                EffectStmt::AddModifier {
+                    id,
+                    duration: None,
+                    hidden: false,
+                },
+            ] = items.as_slice()
+            && def.province_previews.contains(id)
+            && let Some(modifier) = catalog.modifiers.get(id)
+        {
+            let values: Vec<_> = modifier
+                .values
+                .iter()
+                .map(|(&key, &value)| (key, value))
+                .collect();
+            let bonus = privilege_modifiers(opening, &values, false);
+            line = tr(
+                "MODIFIER_ADDED",
+                &[
+                    ("WHERE", &tr("ANY_ALL_PROVINCE", &[])),
+                    ("WHAT", &text(id)),
+                    ("TIME", &tr("MODIFIER_ADDED_TIME_FOREVER", &[])),
+                    ("EFFECT", &bonus),
+                ],
+            );
+            if catalog.religious_modifiers.contains(id) {
+                line.push_str(&tr("ONLY_RELIGIOUS_MODIFIER", &[]));
+            }
+        }
+        if line.is_empty() {
+            line = estate_effects(Some(scripts), opening, std::slice::from_ref(effect));
+        }
+        if !line.trim().is_empty() && !effects.contains(&line) {
+            effects.push(line);
+        }
     }
-    crate::info::text(&mut row, "cooldown_text", cooldown.as_deref());
+    let effects = effects.join("\n");
+    let column = |heading: &str, empty: &str, body: &str| {
+        if body.is_empty() {
+            tr(empty, &[])
+        } else {
+            tr(heading, &[]) + body
+        }
+    };
+    let modifiers = column(
+        "PRIVILEGE_MODIFIERS_SHORT",
+        "ESTATE_PRIVILEGE_NO_MODIFIERS",
+        &compact.join("\n"),
+    );
+    let effects = column(
+        "PRIVILEGE_EFFECT_SHORT",
+        "ESTATE_PRIVILEGE_NO_EFFECTS",
+        &effects,
+    );
+    row.set("modifiers_text", modifiers.as_str());
+    row.set("effects_text", effects.as_str());
+    let mut tip = vec![Role::Highlight.paint(&name)];
+    if revoke {
+        if let Some(day) = until {
+            error = Some(tr(
+                "CANNOT_REVOKE_PRIVILEGE_BEFORE_EXPIRY",
+                &[("DATE", &day.to_string())],
+            ));
+        }
+        tip.push(summary.trim_end().to_owned());
+        tip.extend(details);
+        tip.push(format!("\n{}", tr("TO_REVOKE_PRIVILEGE_INTRO", &[])));
+    } else if !desc.is_empty() {
+        tip.push(desc.clone());
+    }
+    if let Some(reason) = error.as_deref() {
+        tip.push(Role::Negative.paint(reason.trim_end()));
+    }
+    crate::info::text(&mut row, "error_text", error.as_deref());
+    if revoke {
+        tip.push(tr("REV_EST_LOYALTY_WILL_DROP", &[("VAL", &loss)]));
+    }
+    row.set("tooltip", tip.join("\n").as_str());
     row
 }
 
-fn empty_privilege_row(opening: &OpeningWorld, slot: usize, estate_id: &str) -> VarDictionary {
+fn empty_privilege_row(
+    opening: &OpeningWorld,
+    slot: usize,
+    estate_id: &str,
+    name: &str,
+) -> VarDictionary {
     let title = localized_or(opening, "PRIVILEGE_PICKER_TITLE", "Privileges");
     let subtitle = localize(
         opening,
         "PRIVILEGE_PICKER_SUB_TITLE",
-        &[("$ESTATE|Y$", &estate_name(opening, estate_id))],
+        &[("$ESTATE|Y$", &Role::Highlight.paint(name))],
     )
     .unwrap_or_else(|| title.clone());
     vdict! {
@@ -751,7 +769,7 @@ fn agenda_row(
         .expires_on
         .map(|end| end.to_string())
         .unwrap_or_default();
-    let mut tooltip_lines = vec![format!("§Y{name}§!")];
+    let mut tooltip_lines = vec![Role::Highlight.paint(&name)];
     if !desc.is_empty() {
         tooltip_lines.push(desc.clone());
     }
@@ -855,26 +873,22 @@ fn agenda_row(
     row
 }
 
-/// 返回忠诚度档位的界面标识与对应的原版色码。
-fn tier_style(tier: EstateTier) -> (&'static str, char) {
+/// 返回忠诚度档位的界面标识与文字角色。
+fn tier_style(tier: EstateTier) -> (&'static str, Role) {
     match tier {
-        EstateTier::Happy => ("happy", 'G'),
-        EstateTier::Neutral => ("neutral", 'Y'),
-        EstateTier::Angry => ("angry", 'R'),
+        EstateTier::Happy => ("happy", Role::Positive),
+        EstateTier::Neutral => ("neutral", Role::Highlight),
+        EstateTier::Angry => ("angry", Role::Negative),
     }
-}
-
-/// 为已经格式化的短数值添加 EU4 富文本色码。
-fn rich_short(color: char, text: &str) -> String {
-    format!("§{color}{text}§!")
 }
 
 /// 由阶层名称、可选描述和忠诚度明细拼出完整行提示。
 fn estate_tooltip(name: &str, desc: &str, loyalty_tooltip: &str) -> String {
+    let title = Role::Highlight.paint(name);
     if desc.is_empty() {
-        format!("§Y{name}§!\n{loyalty_tooltip}")
+        format!("{title}\n{loyalty_tooltip}")
     } else {
-        format!("§Y{name}§!\n{desc}\n{loyalty_tooltip}")
+        format!("{title}\n{desc}\n{loyalty_tooltip}")
     }
 }
 
@@ -882,14 +896,15 @@ fn estate_row(
     opening: &OpeningWorld,
     view: &EstateSlotOverview,
     rules: &augustus_core::EstateRules,
-    scripts: Option<&super::script_views::Scripts<'_>>,
+    scripts: &Scripts<'_>,
     date: GameDate,
+    include_available: bool,
 ) -> VarDictionary {
-    let name = estate_name(opening, &view.estate_id);
+    let name = scripts.estate_name(&view.estate_id);
     let (loyalty_rows, loyalty_lines) = breakdown_rows(opening, &view.loyalty_breakdown);
     let (influence_rows, influence_lines) = breakdown_rows(opening, &view.influence_breakdown);
     let (_, active_lines, active_display) = modifier_entries(opening, &view.active_modifiers);
-    let (tier, loyalty_color) = tier_style(view.tier);
+    let (tier, loyalty_role) = tier_style(view.tier);
     let loyalty_short = whole_percent(view.loyalty_milli);
     let influence_short = whole_percent(view.influence_milli);
     let loyalty_tooltip = loyalty_tooltip(
@@ -905,11 +920,10 @@ fn estate_row(
     let estate_id = view.estate_id.clone();
     let mut privilege_rows = Array::<VarDictionary>::new();
     for granted in &view.granted_privileges {
-        privilege_rows.push(&granted_privilege_row(
+        privilege_rows.push(&privilege_row(
             opening,
-            granted,
-            &estate_id,
-            &rules.privileges,
+            view,
+            Privilege::Held(granted),
             scripts,
             date,
         ));
@@ -917,20 +931,12 @@ fn estate_row(
     let mut slots = Array::<VarDictionary>::new();
     let max_slots = rules.max_concurrent_privileges;
     for index in 0..max_slots {
-        if let Some(mut row) = view.granted_privileges.get(index).map(|granted| {
-            granted_privilege_row(
-                opening,
-                granted,
-                &estate_id,
-                &rules.privileges,
-                scripts,
-                date,
-            )
-        }) {
+        if let Some(row) = privilege_rows.get(index) {
+            let mut row = row.duplicate_shallow();
             row.set("slot", index as i64);
             slots.push(&row);
         } else {
-            slots.push(&empty_privilege_row(opening, index, &estate_id));
+            slots.push(&empty_privilege_row(opening, index, &estate_id, &name));
         }
     }
     let count_text = localize(
@@ -950,11 +956,16 @@ fn estate_row(
     .unwrap_or_else(|| count_text.clone());
 
     let mut available = Array::<VarDictionary>::new();
-    for privilege in &view.available_privileges {
-        let def = rules.privileges.get(&privilege.id);
-        available.push(&privilege_entry(
-            opening, privilege, &estate_id, def, scripts, date,
-        ));
+    if include_available {
+        for privilege in &view.available_privileges {
+            available.push(&privilege_row(
+                opening,
+                view,
+                Privilege::Offer(privilege),
+                scripts,
+                date,
+            ));
+        }
     }
     let desc = estate_desc(opening, &view.estate_id);
     let tooltip = estate_tooltip(&name, &desc, &loyalty_tooltip);
@@ -967,7 +978,7 @@ fn estate_row(
         "loyalty_milli" => i64::from(view.loyalty_milli),
         "loyalty_text" => percent_text(view.loyalty_milli).as_str(),
         "loyalty_short" => loyalty_short.as_str(),
-        "loyalty_short_rich" => rich_short(loyalty_color, &loyalty_short).as_str(),
+        "loyalty_short_rich" => loyalty_role.paint(&loyalty_short).as_str(),
         "loyalty_equilibrium_milli" => i64::from(view.loyalty_equilibrium_milli),
         "loyalty_equilibrium_text" => percent_text(view.loyalty_equilibrium_milli).as_str(),
         "loyalty_tier" => tier,
@@ -976,7 +987,7 @@ fn estate_row(
         "influence_milli" => i64::from(view.influence_milli),
         "influence_text" => percent_text(view.influence_milli).as_str(),
         "influence_short" => influence_short.as_str(),
-        "influence_short_rich" => rich_short('Y', &influence_short).as_str(),
+        "influence_short_rich" => Role::Highlight.paint(&influence_short).as_str(),
         "influence_tooltip" => influence_tooltip.as_str(),
         "influence_breakdown" => &influence_rows,
         "land_share_milli" => i64::from(view.land_share_milli),
@@ -999,6 +1010,7 @@ fn estate_row(
 #[allow(clippy::too_many_arguments)]
 fn outliner_row(
     opening: &OpeningWorld,
+    scripts: &Scripts<'_>,
     estate_id: &str,
     loyalty_milli: u32,
     loyalty_equilibrium_milli: u32,
@@ -1007,7 +1019,7 @@ fn outliner_row(
     land_share_milli: u32,
     tier: EstateTier,
 ) -> VarDictionary {
-    let name = estate_name(opening, estate_id);
+    let name = scripts.estate_name(estate_id);
     let desc = estate_desc(opening, estate_id);
     let loyalty_lines: Vec<_> = loyalty_breakdown
         .iter()
@@ -1021,12 +1033,12 @@ fn outliner_row(
         &loyalty_lines,
     );
     let tooltip = estate_tooltip(&name, &desc, &loyalty);
-    let (_, loyalty_color) = tier_style(tier);
+    let (_, loyalty_role) = tier_style(tier);
     vdict! {
         "estate_id" => estate_id,
         "name" => name.as_str(),
-        "loyalty_short_rich" => rich_short(loyalty_color, &whole_percent(loyalty_milli)).as_str(),
-        "influence_short_rich" => rich_short('Y', &whole_percent(influence_milli)).as_str(),
+        "loyalty_short_rich" => loyalty_role.paint(whole_percent(loyalty_milli)).as_str(),
+        "influence_short_rich" => Role::Highlight.paint(whole_percent(influence_milli)).as_str(),
         "land_share_short" => whole_percent(land_share_milli).as_str(),
         "land_share_milli" => i64::from(land_share_milli),
         "tooltip" => tooltip.as_str(),
@@ -1039,6 +1051,9 @@ pub(super) fn outliner(session: &AugustusSession) -> Array<VarDictionary> {
     let (Some(opening), Some(tag)) = (&session.world, session.player_country.as_deref()) else {
         return rows;
     };
+    let Some(scripts) = session.scripts() else {
+        return rows;
+    };
     if session.room.is_some() {
         if let Some(QueryResponse::EstatesOverview(data)) =
             session.query(QueryRequest::EstatesOverview).as_deref()
@@ -1046,6 +1061,7 @@ pub(super) fn outliner(session: &AugustusSession) -> Array<VarDictionary> {
             for slot in &data.estates {
                 rows.push(&outliner_row(
                     opening,
+                    &scripts,
                     &slot.estate_id,
                     slot.loyalty_milli,
                     slot.loyalty_equilibrium_milli,
@@ -1063,6 +1079,7 @@ pub(super) fn outliner(session: &AugustusSession) -> Array<VarDictionary> {
         {
             rows.push(&outliner_row(
                 opening,
+                &scripts,
                 &slot.estate_id,
                 slot.loyalty_milli,
                 slot.loyalty_equilibrium_milli,
@@ -1076,42 +1093,28 @@ pub(super) fn outliner(session: &AugustusSession) -> Array<VarDictionary> {
     rows
 }
 
-fn overview_data(session: &AugustusSession) -> Option<EstatesOverview> {
-    let opening = session.world.as_ref()?;
-    let tag = session.player_country.as_deref()?;
-    let date = session.world_date(opening);
-    let data = if session.room.is_some() {
-        match session.query(QueryRequest::EstatesOverview).as_deref() {
-            Some(QueryResponse::EstatesOverview(data)) => data.clone(),
-            Some(QueryResponse::Error(_)) | None => return None,
-            _ => return None,
-        }
-    } else {
-        let state = opening.state();
-        match state.execute_query(
-            &SeatSyncTarget::Country(tag.to_owned()),
-            state.player_visibility(),
-            LedgerPolicy::Standard,
-            date,
-            &QueryRequest::EstatesOverview,
-        ) {
-            QueryResponse::EstatesOverview(data) => data,
-            _ => return None,
-        }
-    };
-    Some(data)
+pub(super) fn overview(session: &AugustusSession) -> VarDictionary {
+    overview_for_picker(session, None)
 }
 
-pub(super) fn overview(session: &AugustusSession) -> VarDictionary {
+pub(super) fn panel(handle: &Gd<AugustusSession>, estate_id: &str) -> VarDictionary {
+    overview_for_picker(&handle.bind(), Some((handle, estate_id)))
+}
+
+fn overview_for_picker(
+    session: &AugustusSession,
+    picker: Option<(&Gd<AugustusSession>, &str)>,
+) -> VarDictionary {
     let Some(opening) = session.world.as_ref() else {
         return VarDictionary::new();
     };
     let Some(tag) = session.player_country.as_deref() else {
         return VarDictionary::new();
     };
-    let data = match overview_data(session) {
-        Some(data) => data,
-        None => {
+    let response = super::query_cache::read(session, QueryRequest::EstatesOverview);
+    let data = match response.as_deref() {
+        Some(QueryResponse::EstatesOverview(data)) => data,
+        _ => {
             if session.room.is_some() {
                 return vdict! {
                     "loading" => true,
@@ -1129,7 +1132,9 @@ pub(super) fn overview(session: &AugustusSession) -> VarDictionary {
     let world = opening.state();
     let rules = world.estate_rules();
     let date = session.world_date(opening);
-    let scripts = session.scripts();
+    let Some(scripts) = session.scripts() else {
+        return VarDictionary::new();
+    };
     let scope = ScopeContext::country(tag);
 
     let crown_percent = percent_text(data.crown_land_milli);
@@ -1179,7 +1184,7 @@ pub(super) fn overview(session: &AugustusSession) -> VarDictionary {
             .map(|text| text.trim_end().to_owned())
             .unwrap_or_default()
         });
-        let mut tooltip_lines = vec![format!("§Y{name}§!")];
+        let mut tooltip_lines = vec![Role::Highlight.paint(&name)];
         if !desc.is_empty() {
             tooltip_lines.push(desc.clone());
         }
@@ -1237,7 +1242,7 @@ pub(super) fn overview(session: &AugustusSession) -> VarDictionary {
             &agenda.estate_id,
             estate_icon(&agenda.estate_id),
             rules,
-            scripts.as_ref(),
+            Some(&scripts),
             &scope,
             date,
             true,
@@ -1251,7 +1256,7 @@ pub(super) fn overview(session: &AugustusSession) -> VarDictionary {
             &offer.estate_id,
             estate_icon(&offer.estate_id),
             rules,
-            scripts.as_ref(),
+            Some(&scripts),
             &scope,
             date,
             false,
@@ -1260,7 +1265,21 @@ pub(super) fn overview(session: &AugustusSession) -> VarDictionary {
 
     let mut estates = Array::<VarDictionary>::new();
     for slot in &data.estates {
-        estates.push(&estate_row(opening, slot, rules, scripts.as_ref(), date));
+        let mut row = estate_row(
+            opening,
+            slot,
+            rules,
+            &scripts,
+            date,
+            picker.is_none_or(|(_, id)| id == slot.estate_id),
+        );
+        if matches!(picker, Some((_, ""))) {
+            let icons: PackedStringArray = slot.available_privileges.iter()
+                .map(|item| GString::from(privilege_icon(&item.icon_id).as_str()))
+                .collect();
+            row.set("privilege_icons", &icons);
+        }
+        estates.push(&row);
     }
 
     let mut result = vdict! {
@@ -1286,6 +1305,46 @@ pub(super) fn overview(session: &AugustusSession) -> VarDictionary {
     match active_agenda {
         Some(agenda) => result.set("active_agenda", &agenda),
         None => result.set("active_agenda", &Variant::nil()),
+    }
+    if let Some((handle, "")) = picker {
+        // 复用同一次查询的顺序和准入结论，滚动时只展开进入视口的说明和提示。
+        let handle = handle.clone();
+        let epoch = ui_reader::version(session, opening, date).0;
+        let fetch = Callable::from_fn("estate_privilege_range", move |args| {
+            let [id, first, count] = args else { return Variant::nil() };
+            let session = handle.bind();
+            let Some(world) = session.world.as_ref() else { return Variant::nil() };
+            if ui_reader::version(&session, world, session.world_date(world)).0 != epoch {
+                return Variant::nil();
+            }
+            let Some(QueryResponse::EstatesOverview(data)) = response.as_deref() else {
+                return Variant::nil();
+            };
+            let id = id.to::<GString>().to_string();
+            let mut rows = Array::<VarDictionary>::new();
+            if let Some(slot) = data.estates.iter().find(|s| s.estate_id == id) {
+                let Some(scripts) = session.scripts() else {
+                    return Variant::nil();
+                };
+                let now = session.world_date(world);
+                for item in slot
+                    .available_privileges
+                    .iter()
+                    .skip(first.to::<i64>().max(0) as usize)
+                    .take(count.to::<i64>().max(0) as usize)
+                {
+                    rows.push(&privilege_row(
+                        world,
+                        slot,
+                        Privilege::Offer(item),
+                        &scripts,
+                        now,
+                    ));
+                }
+            }
+            rows.to_variant()
+        });
+        result.set("read_privileges", &fetch);
     }
     result
 }
@@ -1324,12 +1383,17 @@ fn culture_error_for_demote(
     world: &augustus_core::World,
     tag: &str,
     culture: &str,
+    date: GameDate,
     dip: u32,
     cost_dip: u32,
 ) -> Option<&'static str> {
     let country = world.country(tag)?;
     if !country.accepted_cultures.contains(culture) {
         return Some("culture_not_accepted");
+    }
+    let months = u32::from(world.culture_rules().demote_unrest_years) * 12;
+    if date.checked_add_months(months).is_none() {
+        return Some("culture_date");
     }
     if dip < cost_dip {
         return Some("culture_funds");
@@ -1338,25 +1402,20 @@ fn culture_error_for_demote(
 }
 
 fn culture_acceptance(
-    world: &augustus_core::World,
     primary: Option<&str>,
     culture: &str,
     accepted: &BTreeSet<String>,
+    same_group: bool,
 ) -> (&'static str, i64) {
     if primary == Some(culture) {
-        ("primary", 3)
+        ("primary", 1)
     } else if accepted.contains(culture) {
         ("accepted", 2)
-    } else if same_culture_group(world, primary, culture) {
-        ("same_group", 1)
+    } else if same_group {
+        ("same_group", 3)
     } else {
-        ("other_group", 1)
+        ("other_group", 0)
     }
-}
-
-fn same_culture_group(world: &augustus_core::World, primary: Option<&str>, culture: &str) -> bool {
-    let primary_group = primary.and_then(|primary| world.culture_group_of(primary));
-    primary_group.is_some() && primary_group == world.culture_group_of(culture)
 }
 
 struct CultureRowContext<'a> {
@@ -1365,6 +1424,7 @@ struct CultureRowContext<'a> {
     total_dev: u64,
     world: &'a augustus_core::World,
     accepted_cultures: &'a BTreeSet<String>,
+    max_slots: usize,
     dip: u32,
     primary: Option<&'a str>,
 }
@@ -1397,100 +1457,62 @@ fn culture_row(
             .unwrap_or_else(|| group_id.to_owned())
     };
     let share_permille = (dev * 1000).checked_div(total_dev).unwrap_or(0) as i64;
-    let share_text = format!("{:.1}%", share_permille as f64 / 10.0);
-    let (level, frame) = culture_acceptance(world, primary, culture, accepted_cultures);
+    let share_text = format!("{}%", share_permille / 10);
+    let same_group = !group_id.is_empty()
+        && primary.and_then(|id| world.culture_group_of(id)) == Some(group_id);
+    let (level, frame) = culture_acceptance(primary, culture, accepted_cultures, same_group);
     let primary_name = primary
-        .map(|primary| {
-            crate::tooltip::english(opening, primary)
-                .map(str::to_owned)
-                .unwrap_or_else(|| primary.to_owned())
-        })
+        .map(|id| crate::tooltip::english(opening, id).unwrap_or(id))
         .unwrap_or_default();
+    let loc = |key: &str, fields: &[(&str, &str)]| {
+        crate::tooltip::english(opening, key)
+            .map(|source| LocalisationCatalog::substitute(source.trim_end(), fields))
+    };
+    let status = match level {
+        "primary" => loc("CULTURE_VIEW_IS_OUR_PRIMARY_CULTURE", &[("NAME", &name)]),
+        "accepted" => loc("CULTURE_VIEW_IS_ACCEPTED_CULTURE", &[("NAME", &name)]),
+        "same_group" => loc(
+            "CULTURE_VIEW_IS_BROTHER_CULTURE",
+            &[("NAME", &name), ("PRIMARY", primary_name)],
+        ),
+        _ => loc(
+            "NOT_ACCEPTED_CULTURE",
+            &[("CULTURE", &name), ("COUNTRY", &country_name)],
+        ),
+    };
     let mut tooltip_lines = Vec::new();
-    match level {
-        "primary" => {
-            if let Some(text) = localize(
-                opening,
-                "CULTURE_VIEW_IS_PRIMARY_CULTURE",
-                &[("$NAME|Y$", &name)],
-            ) {
-                tooltip_lines.push(text.trim_end().to_owned());
-            }
-        }
-        "accepted" => {
-            if let Some(text) = localize(
-                opening,
-                "CULTURE_VIEW_IS_ACCEPTED_CULTURE",
-                &[("$NAME|Y$", &name)],
-            ) {
-                tooltip_lines.push(text.trim_end().to_owned());
-            }
-            if same_culture_group(world, primary, culture)
-                && let Some(text) = localize(
-                    opening,
-                    "CULTURE_VIEW_ACCEPTED_IS_BROTHER",
-                    &[("$NAME|Y$", &name), ("$PRIMARY|Y$", &primary_name)],
-                )
-            {
-                tooltip_lines.push(text.trim_end().to_owned());
-            }
-        }
-        "same_group" => {
-            if let Some(text) = localize(
-                opening,
-                "CULTURE_VIEW_IS_BROTHER_CULTURE",
-                &[("$NAME|Y$", &name), ("$PRIMARY|Y$", &primary_name)],
-            ) {
-                tooltip_lines.push(text.trim_end().to_owned());
-            }
-        }
-        _ => {
-            if let Some(text) = localize(
-                opening,
-                "NOT_ACCEPTED_CULTURE",
-                &[("$CULTURE|Y$", &name), ("$COUNTRY$", &country_name)],
-            ) {
-                tooltip_lines.push(text.trim_end().to_owned());
-            }
-        }
+    tooltip_lines.extend(status);
+    if level == "accepted" && same_group {
+        tooltip_lines.extend(loc(
+            "CULTURE_VIEW_ACCEPTED_IS_BROTHER",
+            &[("NAME", &name), ("PRIMARY", primary_name)],
+        ));
     }
-    if !group_name.is_empty()
-        && let Some(text) = localize(
-            opening,
+    if !group_name.is_empty() {
+        tooltip_lines.extend(loc(
             "CULTURE_VIEW_IS_IN_GROUP",
-            &[("$NAME|Y$", &name), ("$GROUP|Y$", &group_name)],
-        )
-    {
-        tooltip_lines.push(text.trim_end().to_owned());
+            &[("NAME", &name), ("GROUP", &group_name)],
+        ));
     }
-    let share_number = format!("{:.1}", share_permille as f64 / 10.0);
-    if let Some(text) = localize(
-        opening,
+    tooltip_lines.extend(loc(
         "CULTURE_VIEW_DEV_EXPLAIN",
-        &[("$DEV|Y$", &dev.to_string()), ("$PERC$", &share_number)],
-    ) {
-        tooltip_lines.push(text.trim_end().to_owned());
-    }
-    let cost_text = if promoting {
-        localize(
-            opening,
-            "ADD_ACCEPTED_CULTURE_COST",
-            &[("$NAME|Y$", &name), ("$COST|Y$", &cost_dip.to_string())],
-        )
-        .map(|text| text.trim_end().to_owned())
-        .unwrap_or_else(|| {
-            format!(
-                "{}: {cost_dip}",
-                localized_or(opening, "DIP_POWER", "Diplomatic Power")
-            )
-        })
+        &[
+            ("DEV", &dev.to_string()),
+            ("PERC", &format!("{:.1}", share_permille as f64 / 10.0)),
+        ],
+    ));
+    let tooltip = tooltip_lines.join("\n");
+    let cost_text = if level == "primary" {
+        String::new()
     } else {
-        localize(
-            opening,
-            "REM_ACCEPTED_CULTURE_COST",
-            &[("$NAME|Y$", &name), ("$COST|Y$", &cost_dip.to_string())],
+        loc(
+            if promoting {
+                "ADD_ACCEPTED_CULTURE_COST"
+            } else {
+                "REM_ACCEPTED_CULTURE_COST"
+            },
+            &[("NAME", &name), ("COST", &cost_dip.to_string())],
         )
-        .map(|text| text.trim_end().to_owned())
         .unwrap_or_else(|| {
             format!(
                 "{}: {cost_dip}",
@@ -1498,36 +1520,59 @@ fn culture_row(
             )
         })
     };
-    let error_text_value = error_code.map(error_text);
-    if let Some(code) = error_code {
-        let unavailable = if promoting && code == "culture_funds" {
-            localize(
-                opening,
-                "ADD_ACCEPTED_CULTURE_NO_POINTS",
+    let error_text_value = error_code.map(|code| {
+        match code {
+            "culture_funds" => loc(
+                if promoting {
+                    "ADD_ACCEPTED_CULTURE_NO_POINTS"
+                } else {
+                    "REM_ACCEPTED_CULTURE_NO_POINTS"
+                },
+                &[("COST", &cost_dip.to_string()), ("VAL", &dip.to_string())],
+            ),
+            "culture_slots_full" => loc(
+                "ADD_ACC_CULTURE_TOO_MANY",
                 &[
-                    ("$COST|Y$", &cost_dip.to_string()),
-                    ("$VAL|Y$", &dip.to_string()),
+                    ("CURR", &accepted_cultures.len().to_string()),
+                    ("MAX", &ctx.max_slots.to_string()),
                 ],
-            )
-            .map(|text| text.trim_end().to_owned())
-            .unwrap_or_else(|| error_text(code))
-        } else if !promoting && code == "culture_funds" {
-            localize(
-                opening,
-                "REM_ACCEPTED_CULTURE_NO_POINTS",
+            ),
+            "culture_insufficient_dev" => loc(
+                "ADD_ACC_CULTURE_TOO_WEAK",
                 &[
-                    ("$COST|Y$", &cost_dip.to_string()),
-                    ("$VAL|Y$", &dip.to_string()),
+                    ("NAME", &name),
+                    ("NEED", &world.culture_rules().min_dev_to_promote.to_string()),
+                    ("VAL", &dev.to_string()),
                 ],
-            )
-            .map(|text| text.trim_end().to_owned())
-            .unwrap_or_else(|| error_text(code))
-        } else {
-            error_text(code)
-        };
-        tooltip_lines.push(unavailable);
-    } else if promoting || level == "accepted" {
-        tooltip_lines.push(cost_text.clone());
+            ),
+            _ => None,
+        }
+        .unwrap_or_else(|| error_text(code))
+    });
+    let mut action_tooltip = if level == "primary" {
+        tooltip.clone()
+    } else if let Some(reason) = &error_text_value {
+        format!("{cost_text}\n{reason}")
+    } else {
+        cost_text.clone()
+    };
+    if level == "accepted" {
+        let rules = world.culture_rules();
+        let unrest = rules.demote_local_unrest.normalize().to_string();
+        let years = rules.demote_unrest_years.to_string();
+        for line in [
+            loc(
+                "REM_ACC_CUL_UNREST_HIT",
+                &[("CULTURE", &name), ("VAL", &unrest)],
+            ),
+            loc("REM_ACC_CULT_UNREST_DECAY_TIME", &[("YEARS", &years)]),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            action_tooltip.push('\n');
+            action_tooltip.push_str(&line);
+        }
     }
     let mut row = vdict! {
         "id" => culture,
@@ -1538,14 +1583,21 @@ fn culture_row(
         "share_text" => share_text.as_str(),
         "group_id" => group_id,
         "group_name" => group_name.as_str(),
+        "same_group" => same_group,
         "accepted" => level == "accepted" || level == "primary",
         "is_primary" => level == "primary",
         "acceptance_level" => level,
         "acceptance_frame" => frame,
         "cost_dip" => i64::from(cost_dip),
         "cost_text" => cost_text.as_str(),
-        "tooltip" => tooltip_lines.join("\n").as_str(),
+        "tooltip" => tooltip.as_str(),
+        "action_tooltip" => action_tooltip.as_str(),
     };
+    if matches!(level, "accepted" | "same_group") {
+        let select_text = loc("SELECT_CULTURE_DESIGNER", &[("CULTURE", &name)])
+            .unwrap_or_else(|| name.clone());
+        row.set("select_text", select_text.as_str());
+    }
     if let Some(code) = error_code {
         row.set("error_code", code);
         if let Some(text) = error_text_value {
@@ -1585,13 +1637,13 @@ pub(super) fn culture_info(session: &AugustusSession) -> VarDictionary {
     let demote_cost = world.culture_rank_cost_dip(tag, false).unwrap_or(0);
     let used = country.accepted_cultures.len();
     let max_slots = world.max_accepted_cultures(tag);
-    let accepted_cultures = country.accepted_cultures.clone();
     let context = CultureRowContext {
         opening,
         tag,
         total_dev,
         world,
-        accepted_cultures: &accepted_cultures,
+        accepted_cultures: &country.accepted_cultures,
+        max_slots,
         dip,
         primary,
     };
@@ -1608,43 +1660,30 @@ pub(super) fn culture_info(session: &AugustusSession) -> VarDictionary {
             demote_cost,
         )
     });
-    let mut cultures: BTreeSet<String> = dev_map.keys().map(|key| (*key).to_owned()).collect();
-    if let Some(primary) = primary {
-        cultures.insert(primary.to_owned());
-    }
+    let date = session.world_date(opening);
     for culture in &country.accepted_cultures {
-        cultures.insert(culture.clone());
-    }
-    let mut accepted_names: Vec<String> = country
-        .accepted_cultures
-        .iter()
-        .filter(|culture| primary != Some(culture.as_str()))
-        .cloned()
-        .collect();
-    accepted_names.sort();
-    for culture in accepted_names {
-        let error = culture_error_for_demote(world, tag, &culture, dip, demote_cost);
+        if primary == Some(culture.as_str()) {
+            continue;
+        }
+        let error = culture_error_for_demote(world, tag, culture, date, dip, demote_cost);
         accepted.push(&culture_row(
             &context,
-            &culture,
+            culture,
             dev_map.get(culture.as_str()).copied().unwrap_or_default(),
             false,
             error,
             demote_cost,
         ));
     }
-    let unaccepted_names: Vec<String> = cultures
-        .iter()
-        .filter(|culture| primary != Some(culture.as_str()))
-        .filter(|culture| !country.accepted_cultures.contains(*culture))
-        .cloned()
-        .collect();
-    for culture in &unaccepted_names {
+    for (&culture, &dev) in &dev_map {
+        if primary == Some(culture) || country.accepted_cultures.contains(culture) {
+            continue;
+        }
         let error = culture_error_for_promote(world, tag, culture, &dev_map, dip, promote_cost);
         non_accepted.push(&culture_row(
             &context,
             culture,
-            dev_map.get(culture.as_str()).copied().unwrap_or_default(),
+            dev,
             true,
             error,
             promote_cost,
@@ -1660,26 +1699,18 @@ pub(super) fn culture_info(session: &AugustusSession) -> VarDictionary {
     )
     .unwrap_or_else(|| format!("{used} / {max_slots}"));
     let free = max_slots.saturating_sub(used);
-    let mut slots_tooltip = Vec::new();
-    if let Some(text) = localize(
-        opening,
-        "ACCEPTED_CULTURES_COUNT",
-        &[
-            ("$CURR$", &used.to_string()),
-            ("$MAX$", &max_slots.to_string()),
-        ],
-    ) {
-        slots_tooltip.push(text.trim_end().to_owned());
+    let mut slots_tooltip = vec![slots_text.clone()];
+    if let Some(text) = crate::tooltip::english(opening, "ACCEPTED_CULTURE_SLOTS_DESC") {
+        slots_tooltip.push(LocalisationCatalog::substitute(
+            text.trim_end(),
+            &[("FREE", &free.to_string()), ("MAX", &max_slots.to_string())],
+        ));
     }
-    if let Some(text) = localize(
-        opening,
-        "ACCEPTED_CULTURE_SLOTS_DESC",
-        &[
-            ("$FREE|Y$", &free.to_string()),
-            ("$MAX|Y$", &max_slots.to_string()),
-        ],
-    ) {
-        slots_tooltip.push(text.trim_end().to_owned());
+    if let Some(base) = crate::tooltip::english(opening, "base_values") {
+        slots_tooltip.push(format!(
+            "{base}: {}",
+            world.culture_rules().base_max_accepted_cultures
+        ));
     }
     if let Some(breakdown) = world.country_modifier_breakdown(tag, ModifierKey::NumAcceptedCultures)
     {
@@ -1778,19 +1809,10 @@ fn quote_rows(opening: &OpeningWorld, quotes: &[ProtectTradeNodeQuote]) -> Array
         let current_share = format!("{:.1}%", quote.current_share_permille as f64 / 10.0);
         let projected_share = format!("{:.1}%", quote.projected_share_permille as f64 / 10.0);
         let delta = quote.projected_monthly_income_delta;
-        let delta_color = if delta > Money::ZERO {
-            "#6fbf73"
-        } else if delta < Money::ZERO {
-            "#c44536"
-        } else {
-            "#ffffff"
-        };
-        let delta_sign = if delta > Money::ZERO {
-            "positive"
-        } else if delta < Money::ZERO {
-            "negative"
-        } else {
-            "neutral"
+        let (delta_sign, delta_color) = match Role::compare(delta, Money::ZERO, false, Role::White) {
+            Role::Positive => ("positive", "#6fbf73"),
+            Role::Negative => ("negative", "#c44536"),
+            _ => ("neutral", "#ffffff"),
         };
         let delta_text = signed_money(delta);
         let current_power = money_text(quote.current_node_power);
@@ -1826,7 +1848,7 @@ fn quote_rows(opening: &OpeningWorld, quotes: &[ProtectTradeNodeQuote]) -> Array
             &[("$DELTA$", &delta_text)],
         )
         .unwrap_or_else(|| format!("Income: {delta_text}"));
-        let mut tooltip_lines = vec![format!("§Y{name}§!")];
+        let mut tooltip_lines = vec![Role::Highlight.paint(&name)];
         if let Some(text) = crate::tooltip::english(opening, "SELECT_TRADENODE_PATROL_DESC") {
             tooltip_lines.push(text.to_owned());
         }

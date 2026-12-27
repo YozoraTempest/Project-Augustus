@@ -4,7 +4,9 @@ use super::{
     ledger::{Batch, Flow, Price},
     money, units,
 };
-use crate::{MerchantAssignment, ModifierBreakdown, ModifierKey, Money};
+use crate::{
+    FleetMission, MerchantAssignment, ModifierBreakdown, ModifierKey, Money, ProtectTradeNodeQuote,
+};
 use std::collections::BTreeMap;
 
 /// 同一节点的净变化。local 为月价值千分单位，power 为节点倍率与殖民转移后、
@@ -17,6 +19,94 @@ pub(in crate::world) struct NodeChange<'a> {
 }
 
 impl TradeLedger {
+    /// 返回本国舰队抵达各候选节点后的力量、份额和月收入变化。现有护航点同时撤出该舰队。
+    /// `destinations` 由查询方按席位筛选，账本不对外返回其他国家的明细。
+    pub(crate) fn protection_quotes(
+        &mut self,
+        world: &World,
+        tag: &str,
+        fleet: u32,
+        destinations: &[&str],
+    ) -> Vec<ProtectTradeNodeQuote> {
+        if destinations.is_empty() {
+            return Vec::new();
+        }
+        let nodes = world.trade_income_nodes(tag, None);
+        let forecast = self.forecast(world, tag, &nodes);
+        let current_income = forecast.income();
+        let graph = world.trade_graph();
+        let selected = &world.fleets()[&fleet];
+        let can_patrol =
+            world.has_light(fleet) && !selected.retreating && !world.fleet_engaged(fleet);
+        let source = match &selected.mission {
+            Some(FleetMission::ProtectTrade { node_id })
+                if can_patrol
+                    && graph.position.contains_key(node_id)
+                    && world.trade_seas(node_id).contains(&selected.province) =>
+            {
+                let i = graph.position[node_id];
+                let powers = forecast.patrol_powers(node_id, fleet, false);
+                let own = powers.get(tag).copied().unwrap_or_default();
+                let weights = forecast.nodes[i].map(|_| forecast.patrol_weights(node_id, &powers));
+                Some((i, own, weights))
+            }
+            _ => None,
+        };
+        let departure = source.as_ref().and_then(|(i, _, weights)| {
+            Some((*i, weights.as_ref()?, forecast.nodes[*i]?.assignment))
+        });
+        let departed_income = departure.map_or(current_income, |(i, weights, assignment)| {
+            forecast.replace_one(i, weights.clone(), assignment)
+        });
+
+        let share = |own: i128, total| (own * 1_000).checked_div(total).unwrap_or_default() as i64;
+        destinations.iter().map(|&id| {
+            let i = graph.position[id];
+            let price = forecast.batch.price(world, i);
+            let (current, total) = price.effective.iter().fold(
+                (0, 0),
+                |(own, total), &(actor, power)| {
+                    (own + if actor == forecast.actor { power } else { 0 }, total + power)
+                },
+            );
+            let (added, projected_share, income) = if !can_patrol {
+                (0, share(current, total), current_income)
+            } else if let Some((_, without_fleet, _)) = source.as_ref().filter(|(s, _, _)| *s == i) {
+                (current - *without_fleet, share(current, total), current_income)
+            } else {
+                let powers = forecast.patrol_powers(id, fleet, true);
+                let own = powers.get(tag).copied().unwrap_or_default();
+                let mut income = departed_income;
+                if let Some(node) = forecast.nodes[i] {
+                    let mut arrival = Some((forecast.patrol_weights(id, &powers), node.assignment));
+                    let mut pending = BTreeMap::from([(i, 0)]);
+                    if let Some((source, _, _)) = departure {
+                        pending.insert(source, 0);
+                    }
+                    income = forecast.replace_income(pending, |changed| {
+                        if changed == i {
+                            arrival.take()
+                        } else {
+                            departure
+                                .filter(|(source, _, _)| *source == changed)
+                                .map(|(_, weights, assignment)| (weights.clone(), assignment))
+                        }
+                    });
+                }
+                (own - current, share(own, powers.values().sum()), income)
+            };
+            ProtectTradeNodeQuote {
+                node_id: id.to_owned(),
+                has_merchant: world.countries[tag].merchants.contains_key(id),
+                current_node_power: money(current) / Money::TWO,
+                fleet_added_power: money(added) / Money::TWO,
+                current_share_permille: share(current, total),
+                projected_share_permille: projected_share,
+                projected_monthly_income_delta: income - current_income,
+            }
+        }).collect()
+    }
+
     /// The candidate owns its own region/account caches. Reprice only changed
     /// sources, including other owners' recalls, then merge their downstream deltas.
     pub(in crate::world) fn company_income(
@@ -37,6 +127,12 @@ impl TradeLedger {
         forecast.efficiency = efficiency;
         let candidate = Batch::new(next);
         let graph = world.trade_graph();
+        let mut changed = forecast.batch.affected_sources(
+            world,
+            national.then_some(forecast.actor),
+            &mut Default::default(),
+        );
+        changed.extend(sources.iter().map(|&id| graph.position[id]));
         let mut replacements = BTreeMap::new();
         let mut pending = BTreeMap::new();
         for id in nodes {
@@ -46,7 +142,21 @@ impl TradeLedger {
             // province. Include those nodes on the same terms as the commit.
             let national_input =
                 national && old.participants.binary_search(&forecast.actor).is_ok();
-            if !sources.contains(id) && !old.dynamic && !efficiency_changed && !national_input {
+            let propagated = world.propagation_sources(id)
+                .any(|target| changed.contains(&graph.position[target]));
+            let home_changed = world.economy_rules.trade_power_home_bonus != Money::ZERO
+                && old.participants.iter().any(|&actor| {
+                    let country = world.countries.at(actor);
+                    world.main_trade_node(country.tag()) == Some(id)
+                        && country.merchants != next.countries.at(actor).merchants
+                });
+            if !changed.contains(&i)
+                && !propagated
+                && !old.dynamic
+                && !efficiency_changed
+                && !national_input
+                && !home_changed
+            {
                 continue;
             }
             let price = candidate.price(next, i);
@@ -75,33 +185,7 @@ impl TradeLedger {
     ) -> Money {
         let nodes = world.trade_income_nodes(tag, changes.keys().copied());
         let forecast = self.forecast(world, tag, &nodes);
-        let graph = world.trade_graph();
-        // 队列从各点的本地差额开始，同一拓扑序号再累加所有上游的流出变化。
-        let pending = changes
-            .iter()
-            .map(|(&id, change)| (graph.position[id], change.local))
-            .collect();
-        forecast.replace_income(pending, |i| {
-            let id = graph.order[i].as_str();
-            let change = changes.get(id)?;
-            let node = forecast.nodes[i]?;
-            let weights = forecast.candidate_weights(
-                id,
-                node,
-                change.power.iter().map(|(&tag, &delta)| (tag, delta)),
-                |tag| change.assignments.get(tag).copied(),
-                change
-                    .assignments
-                    .iter()
-                    .filter_map(|(&tag, order)| order.is_some().then_some(tag)),
-            );
-            let assignment = change
-                .assignments
-                .get(tag)
-                .copied()
-                .unwrap_or(node.assignment);
-            Some((weights, assignment))
-        })
+        forecast.changed_income(changes)
     }
 }
 
@@ -125,16 +209,17 @@ pub(super) struct TradeForecast<'a> {
 }
 
 impl<'a> TradeForecast<'a> {
-    pub(super) fn new(world: &'a World, tag: &'a str, batch: &'a Batch, nodes: &[&str]) -> Self {
+    pub(super) fn new(
+        world: &'a World,
+        tag: &'a str,
+        batch: &'a Batch,
+        nodes: &[&str],
+    ) -> Self {
         let graph = world.trade_graph();
         let mut forecast = Self {
-            world,
-            tag,
-            batch,
+            world, tag, batch,
             actor: world.countries.offset(tag).expect("trading country"),
-            efficiency: world
-                .country_modifier_breakdown(tag, ModifierKey::TradeEfficiency)
-                .unwrap(),
+            efficiency: world.country_modifier_breakdown(tag, ModifierKey::TradeEfficiency).unwrap(),
             nodes: vec![None; graph.order.len()],
             income: BTreeMap::new(),
         };
@@ -148,11 +233,7 @@ impl<'a> TradeForecast<'a> {
             if income != Money::ZERO {
                 forecast.income.insert(i, income);
             }
-            forecast.nodes[i] = Some(Baseline {
-                price,
-                flow,
-                assignment,
-            });
+            forecast.nodes[i] = Some(Baseline { price, flow, assignment });
         }
         forecast
     }
@@ -164,53 +245,45 @@ impl<'a> TradeForecast<'a> {
     /// 侧栏只取派驻节点。账本内的权重为双倍整数，换回面板单位后按节点总流出封顶。
     pub(super) fn merchant_amounts(&self) -> BTreeMap<String, Money> {
         let home = self.world.main_trade_node(self.tag);
-        self.world
-            .countries
-            .at(self.actor)
-            .merchants
-            .iter()
-            .filter_map(|(id, order)| {
-                let &i = self.world.trade_graph().position.get(id)?;
-                let node = self.nodes[i]?;
-                let amount = match order {
-                    MerchantAssignment::Collect => self.income.get(&i).copied().unwrap_or_default(),
-                    MerchantAssignment::Steer { .. } if home == Some(id.as_str()) => Money::ZERO,
-                    MerchantAssignment::Steer { .. } => {
-                        let mut total = 0;
-                        let mut own = 0;
-                        for &(actor, power) in node.price.power.iter().chain(&node.price.bonuses) {
-                            total += power;
-                            if actor == self.actor {
-                                own += power;
-                            }
+        self.world.countries.at(self.actor).merchants.iter().filter_map(|(id, order)| {
+            let &i = self.world.trade_graph().position.get(id)?;
+            let node = self.nodes[i]?;
+            let amount = match order {
+                MerchantAssignment::Collect => self.income.get(&i).copied().unwrap_or_default(),
+                MerchantAssignment::Steer { .. } if home == Some(id.as_str()) => Money::ZERO,
+                MerchantAssignment::Steer { .. } => {
+                    let mut total = 0;
+                    let mut own = 0;
+                    for &(actor, power) in &node.price.effective {
+                        total += power;
+                        if actor == self.actor {
+                            own += power;
                         }
-                        World::transferred_amount(
-                            money(node.flow.available),
-                            money(own) / Money::TWO,
-                            money(total) / Money::TWO,
-                            money(node.flow.outgoing.iter().map(|&(_, n)| n).sum()),
-                        )
                     }
-                };
-                Some((id.clone(), amount))
-            })
-            .collect()
+                    World::transferred_amount(
+                        money(node.flow.available),
+                        money(own) / Money::TWO,
+                        money(total) / Money::TWO,
+                        money(node.flow.outgoing.iter().map(|&(_, n)| n).sum()),
+                    )
+                }
+            };
+            Some((id.clone(), amount))
+        }).collect()
     }
 
-    pub(super) fn merchant_income(
-        &self,
-        id: &str,
-        assignment: Option<&MerchantAssignment>,
-    ) -> Money {
+    pub(super) fn merchant_income(&self, id: &str, assignment: Option<&MerchantAssignment>) -> Money {
         let Some(&i) = self.world.trade_graph().position.get(id) else {
             return self.income();
         };
-        let Some(node) = self.nodes[i] else {
+        let home = self.world.main_trade_node(self.tag).filter(|&home| {
+            self.world.economy_rules.trade_power_home_bonus != Money::ZERO
+                && self.nodes[self.world.trade_graph().position[home]].is_some()
+        });
+        if self.nodes[i].is_none() && home.is_none() {
             return self.income();
-        };
-        // Arrival may select the default. A recall also removes the old node
-        // factor. Reprice that source only, retaining all unaffected flows.
-        if node.assignment.is_some() != assignment.is_some()
+        }
+        if self.world.countries.at(self.actor).merchants.contains_key(id) != assignment.is_some()
             && !self.world.trading_policy_rules().policies.is_empty()
         {
             let mut candidate = self.world.clone();
@@ -219,26 +292,72 @@ impl<'a> TradeForecast<'a> {
                 .is_ok()
             {
                 let batch = Batch::new(&candidate);
-                return self.replace_one(i, batch.price(&candidate, i).weights.clone(), assignment);
+                let graph = candidate.trade_graph();
+                let mut pending = BTreeMap::new();
+                if self.nodes[i].is_some() {
+                    pending.insert(i, 0);
+                }
+                if let Some(home) = home {
+                    pending.insert(graph.position[home], 0);
+                }
+                let mut replacements = pending.keys().map(|&index| {
+                    let price = batch.price(&candidate, index);
+                    let order = candidate.countries.at(self.actor).merchants.get(&graph.order[index]);
+                    (index, (price.weights.clone(), order))
+                }).collect::<BTreeMap<_, _>>();
+                return self.replace_income(pending, |index| replacements.remove(&index));
             }
         }
-        let weights = self.candidate_weights(
-            id,
-            node,
-            std::iter::empty(),
-            |tag| (tag == self.tag).then_some(assignment),
-            assignment.map(|_| self.tag).into_iter(),
-        );
-        self.replace_one(i, weights, assignment)
+        self.changed_income(&BTreeMap::from([(id, NodeChange {
+            assignments: [(self.tag, assignment)].into(),
+            ..Default::default()
+        })]))
+    }
+
+    fn changed_income(&self, changes: &BTreeMap<&str, NodeChange<'_>>) -> Money {
+        let graph = self.world.trade_graph();
+        let mut orders = BTreeMap::new();
+        let mut pending = BTreeMap::new();
+        for (&id, change) in changes {
+            let i = graph.position[id];
+            if self.nodes[i].is_some() {
+                pending.insert(i, change.local);
+            }
+            for (&tag, &assignment) in &change.assignments {
+                let missions = orders.entry(tag)
+                    .or_insert_with(|| self.world.countries[tag].merchants.clone());
+                if let Some(order) = assignment {
+                    missions.insert(id.to_owned(), order.clone());
+                } else {
+                    missions.remove(id);
+                }
+                if self.world.economy_rules.trade_power_home_bonus != Money::ZERO
+                    && let Some(home) = self.world.main_trade_node(tag)
+                    && self.nodes[graph.position[home]].is_some()
+                {
+                    pending.entry(graph.position[home]).or_insert(0);
+                }
+            }
+        }
+        let missions = |tag: &str| orders.get(tag).unwrap_or_else(|| &self.world.countries[tag].merchants);
+        let mut replacements = BTreeMap::new();
+        for &i in pending.keys() {
+            let id = graph.order[i].as_str();
+            let node = self.nodes[i].unwrap();
+            let empty = NodeChange::default();
+            let change = changes.get(id).unwrap_or(&empty);
+            let weights = self.candidate_weights(id, node, change, missions);
+            replacements.insert(i, (weights, missions(self.tag).get(id)));
+        }
+        self.replace_income(pending, |i| replacements.remove(&i))
     }
 
     fn candidate_weights<'b>(
-        &'b self,
+        &self,
         id: &str,
         node: Baseline<'_>,
-        delta: impl Iterator<Item = (&'b str, i128)>,
-        proposed: impl Fn(&str) -> Option<Option<&'b MerchantAssignment>>,
-        assigned: impl Iterator<Item = &'b str>,
+        change: &NodeChange<'_>,
+        missions: impl Fn(&str) -> &'b BTreeMap<String, MerchantAssignment>,
     ) -> TradeWeights<usize> {
         let mut powers = node
             .price
@@ -246,7 +365,7 @@ impl<'a> TradeForecast<'a> {
             .iter()
             .map(|&(actor, value)| (self.world.countries.at(actor).tag(), value))
             .collect::<BTreeMap<_, _>>();
-        for (tag, amount) in delta {
+        for (&tag, &amount) in &change.power {
             let power = powers.entry(tag).or_default();
             *power += amount;
             if *power <= 0 {
@@ -255,21 +374,21 @@ impl<'a> TradeForecast<'a> {
         }
         for &(actor, bonus) in &node.price.bonuses {
             let tag = self.world.countries.at(actor).tag();
-            if proposed(tag).is_none() {
+            if !change.assignments.contains_key(tag) {
                 *powers.entry(tag).or_default() += bonus;
             }
         }
-        for tag in assigned {
-            let bonus = self.world.merchant_bonus_with(|| {
-                self.batch.global_power(self.world, tag) + self.world.policy_power(tag, id)
-            });
+        for (&tag, order) in &change.assignments {
+            if order.is_none() {
+                continue;
+            }
+            let bonus = self.world.merchant_bonus_with(tag, id, || self.batch.global_power(self.world, tag));
             if bonus > 0 {
                 *powers.entry(tag).or_default() += bonus;
             }
         }
-        self.batch.weights(self.world, id, &powers, |tag| {
-            proposed(tag).unwrap_or_else(|| self.world.countries[tag].merchants.get(id))
-        })
+        self.world.apply_merchant_factors(id, &mut powers, &missions);
+        self.batch.weights(self.world, id, &powers, |tag| missions(tag).get(id))
     }
 
     pub(super) fn protection_income(&self, id: &str, fleet: u32) -> Money {
@@ -277,41 +396,37 @@ impl<'a> TradeForecast<'a> {
         let Some(node) = self.nodes[i] else {
             return self.income();
         };
-        let mut powers = self.batch.patrol_power(self.world, id, fleet);
-        for &(actor, bonus) in &node.price.bonuses {
-            *powers
-                .entry(self.world.countries.at(actor).tag())
-                .or_default() += bonus;
-        }
-        let weights = self.batch.weights(self.world, id, &powers, |tag| {
-            self.world.countries[tag].merchants.get(id)
-        });
-        self.replace_one(i, weights, node.assignment)
+        let powers = self.patrol_powers(id, fleet, true);
+        self.replace_one(i, self.patrol_weights(id, &powers), node.assignment)
     }
 
-    fn collected(
-        &self,
-        id: &str,
-        shares: &TradeShares<usize>,
-        assignment: Option<&MerchantAssignment>,
-    ) -> Money {
-        let amount = shares
-            .iter()
+    fn patrol_powers(&self, id: &str, fleet: u32, add: bool) -> BTreeMap<&'a str, i128> {
+        let world = self.world;
+        let mut powers = self.batch.patrol_power(world, id, fleet, add);
+        let i = world.trade_graph().position[id];
+        for &(actor, bonus) in &self.batch.price(world, i).bonuses {
+            *powers.entry(self.world.countries.at(actor).tag()).or_default() += bonus;
+        }
+        world.apply_merchant_factors(id, &mut powers, |tag| &world.countries[tag].merchants);
+        powers
+    }
+
+    fn patrol_weights(&self, id: &str, powers: &BTreeMap<&'a str, i128>) -> TradeWeights<usize> {
+        self.batch.weights(self.world, id, powers, |tag| {
+            self.world.countries[tag].merchants.get(id)
+        })
+    }
+
+    fn collected(&self, id: &str, shares: &TradeShares<usize>, assignment: Option<&MerchantAssignment>) -> Money {
+        let amount = shares.iter()
             .find_map(|&(tag, amount)| (tag == Some(self.actor) && amount != 0).then_some(amount));
         amount.map_or(Money::ZERO, |amount| {
-            let base = self
-                .world
-                .trade_collection_base(self.tag, id, money(amount), assignment);
+            let base = self.world.trade_collection_base(self.tag, id, money(amount), assignment);
             self.efficiency.apply(base, Money::ZERO).max(Money::ZERO)
         })
     }
 
-    fn add_incoming(
-        &self,
-        pending: &mut BTreeMap<usize, i128>,
-        outgoing: &TradeTransfers<usize>,
-        sign: i128,
-    ) {
+    fn add_incoming(&self, pending: &mut BTreeMap<usize, i128>, outgoing: &TradeTransfers<usize>, sign: i128) {
         for &(target, amount) in outgoing {
             if amount != 0 && self.nodes[target].is_some() {
                 *pending.entry(target).or_default() += sign * amount;

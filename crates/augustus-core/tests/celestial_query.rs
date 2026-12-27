@@ -9,6 +9,126 @@ use augustus_core::{
 use serde_json::json;
 
 #[test]
+fn strengthening_follows_the_controlled_government_and_rejects_equal_balance_swaps() {
+    use StrengthenResource::*;
+    let date = GameDate::new(1444, 11, 11).unwrap();
+    let opening = |kind: &str| {
+        let mut catalog = ScriptCatalog::default();
+        let p = &mut catalog.celestial_rules.parameters;
+        p.strengthen_government_cost = Some(17);
+        p.strengthen_government_legitimacy = Some(7.into());
+        p.strengthen_government_republican_tradition = Some(7.into());
+        p.strengthen_government_devotion = Some(Money::new(125, 2));
+        p.strengthen_government_horde_unity = Some(11.into());
+        catalog.government_rules.governments.insert(
+            kind.into(),
+            GovernmentDef {
+                id: kind.into(),
+                basic_reform: (kind == "tribal").then(|| "steppe_horde".into()),
+                ..Default::default()
+            },
+        );
+        let mut country = Country::new("AAA");
+        country.capital = Some(1);
+        country.monarch_power.mil = 21;
+        country.legitimacy_milli = 95_500;
+        country.government = Some(GovernmentPublic {
+            kind: kind.into(),
+            base_rank: 1,
+            slots: vec![],
+            legacy: None,
+        });
+        let mut row = json!(country);
+        row["government_balances"] = json!([[95500, 0], [67000, 0], [42000, 0]]);
+        let country: Country = serde_json::from_value(row).unwrap();
+        let mut land = Province::new(ProvinceKind::Land);
+        land.owner = Some("AAA".into());
+        land.controller = land.owner.clone();
+        land.development.tax = Some(1);
+        land.development.production = Some(1);
+        land.development.manpower = Some(1);
+        World::new([country], [(1, land)].into(), [1], [], common::military_rules(), [])
+            .unwrap()
+            .with_script_catalog(catalog)
+    };
+    let mut monarchy = opening("monarchy");
+    let read = |world: &World, seat| {
+        let query::QueryResponse::Celestial(view) = world.execute_query(
+            &seat, &[1; 2], LedgerPolicy::Standard, date, &QueryRequest::Celestial,
+        ) else {
+            panic!("missing government view");
+        };
+        view.private
+    };
+    let seat = SeatSyncTarget::Country("AAA".into());
+    assert!(read(&monarchy, SeatSyncTarget::Observer { focus: Some("AAA".into()) }).is_none());
+    let quote = read(&monarchy, seat.clone()).unwrap().strengthen.unwrap();
+    assert_eq!((quote.resource, quote.gain), (Legitimacy, Money::new(45, 1)));
+    let order = |expected| Command::StrengthenGovernment { country: "AAA".into(), expected };
+    let mut republic = opening("republic")
+        .with_government_history([("AAA".into(), GovernmentHistory::default())].into());
+    assert_eq!(
+        republic.execute(order(quote.clone()), date),
+        Err(CommandError::Celestial(CelestialBlock::StaleQuote))
+    );
+    let frame = |humans| sync::SeatFrame {
+        date,
+        humans,
+        events: &[],
+    };
+    let (observer, _) = republic.extract_seat_baseline(
+        SeatSyncTarget::Observer { focus: Some("AAA".into()) },
+        &[0, 2],
+        frame(&["AAA"]),
+    );
+    assert!(observer.initial.own.unwrap().government_balances.is_none());
+    let (base, mut cursor) =
+        republic.extract_seat_baseline(seat.clone(), &[0, 2], frame(&["AAA"]));
+    let mut shadow = republic.clone();
+    shadow.apply_authoritative_baseline(&republic, &base).unwrap();
+    assert_eq!(shadow.active_government_balance("AAA").unwrap().1, 95_500);
+    let delegated = republic.extract_seat_delta(&mut cursor, frame(&[]), &Default::default(), None);
+    shadow.apply_authoritative_patch(&republic, &delegated).unwrap();
+    assert_eq!(delegated.own.unwrap().government_balances, Some(None));
+    let resumed =
+        republic.extract_seat_delta(&mut cursor, frame(&["AAA"]), &Default::default(), None);
+    shadow.apply_authoritative_patch(&republic, &resumed).unwrap();
+    assert_eq!(shadow.active_government_balance("AAA").unwrap().1, 95_500);
+    monarchy.execute(order(quote), date).unwrap();
+    assert_eq!(monarchy.country("AAA").unwrap().legitimacy_milli, 100_000);
+    assert_eq!(
+        monarchy.quote_strengthen_government("AAA", date),
+        Err(CelestialBlock::FullGovernmentResource(Legitimacy))
+    );
+    for (mut world, resource, after) in [
+        (republic, RepublicanTradition, 100_000),
+        (opening("theocracy"), Devotion, 68_250),
+        (opening("tribal"), HordeUnity, 53_000),
+    ] {
+        let quote = world.quote_strengthen_government("AAA", date).unwrap();
+        assert_eq!(quote.resource, resource);
+        world.execute(order(quote), date).unwrap();
+        assert_eq!(world.active_government_balance("AAA").unwrap().1, after);
+        let country = world.country("AAA").unwrap();
+        assert_eq!((country.legitimacy_milli, country.monarch_power.mil), (95_500, 4));
+        if resource == RepublicanTradition {
+            let delta =
+                world.extract_seat_delta(&mut cursor, frame(&["AAA"]), world.change_log(), None);
+            shadow.take_change_log();
+            shadow.apply_authoritative_patch(&world, &delta).unwrap();
+            assert!(shadow.change_log().domains.contains(
+                DirtyDomains::GOVERNMENT | DirtyDomains::CELESTIAL | DirtyDomains::MONARCH_PWR
+            ));
+            assert_eq!(shadow.active_government_balance("AAA").unwrap().1, after);
+            assert_eq!(shadow.country("AAA").unwrap().monarch_power.mil, 4);
+        } else if resource == Devotion {
+            let shortfall = read(&world, seat.clone()).unwrap().shortfall.unwrap();
+            assert_eq!((shortfall.military_power, shortfall.cost), (4, 17));
+        }
+    }
+}
+
+#[test]
 fn celestial_observation_omits_orders_and_fog_hides_unknown_relationships() {
     let date = GameDate::new(1444, 11, 11).unwrap();
     let mut catalog = ScriptCatalog::default();

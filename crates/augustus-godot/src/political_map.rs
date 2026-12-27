@@ -18,6 +18,14 @@ pub(crate) struct PoliticalPalette {
     entries: Vec<[u8; PALETTE_STRIDE]>,
 }
 
+pub(crate) fn name_overrides(world: &OpeningWorld) -> BTreeMap<String, String> {
+    world
+        .state()
+        .country_entries()
+        .filter_map(|(tag, country)| country.override_name.clone().map(|name| (tag.clone(), name)))
+        .collect()
+}
+
 impl PoliticalPalette {
     /// 从初始、换剧本或恢复后的世界建立省份查找表；不读取地图像素。
     pub(crate) fn new(world: &OpeningWorld, countries: &BTreeMap<String, u32>) -> Self {
@@ -55,8 +63,11 @@ impl PoliticalPalette {
             }
             result.provinces_checked += 1;
             let next = province_entry(world, countries, id);
-            if self.entries[id as usize][..4] != next[..4] {
+            let previous = &self.entries[id as usize];
+            if previous[..4] != next[..4] {
                 result.ownership_changed = true;
+            }
+            if previous[..8] != next[..8] {
                 affected.extend(world.adjacent_wastelands(id));
             }
             if self.replace(id, next, &mut result) {
@@ -216,3 +227,7 @@ fn province_entry(
     let [[r, g, b, a], [cr, cg, cb, ca]] = world.province_colors(id);
     [o0, o1, o2, o3, r, g, b, a, cr, cg, cb, ca]
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/political_map.rs"]
+mod tests;

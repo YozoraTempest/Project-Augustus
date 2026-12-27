@@ -3,7 +3,10 @@
 use crate::{
     DiplomacyError, GameDate, World,
     events::EventSink,
-    script::{DiplomaticConditionFailure, Evaluator, ScopeContext, ScopeTarget, TriBool},
+    script::{
+        DiplomaticActionScript, DiplomaticConditionFailure, EffectStmt, Evaluator, ScopeContext,
+        ScopeTarget, TriBool, TriggerExpr, exec::government_tree_preflight,
+    },
 };
 
 fn context(actor: &str, target: &str) -> ScopeContext {
@@ -55,10 +58,7 @@ impl World {
                 TriBool::True if evaluator.eval_bool(&context, &restriction.allow) => return false,
                 TriBool::True => (&restriction.allow, restriction.localisation_key.as_deref()),
             };
-            visit(DiplomaticConditionFailure {
-                localisation_key,
-                condition,
-            })
+            visit(DiplomaticConditionFailure { localisation_key, condition })
         })
     }
 
@@ -75,6 +75,38 @@ impl World {
         } else {
             Ok(())
         }
+    }
+
+    /// 按行动国、目标国和报价日期检查宣称的后置效果。仅当扣网和新增宣称都不会改变条件，
+    /// 且脚本预检通过并确定没有命中分支时返回 true；其余情况由完整事务试算。
+    pub(in crate::world) fn claim_effect_inactive(
+        &self,
+        actor: &str,
+        target: &str,
+        date: GameDate,
+        rule: &DiplomaticActionScript,
+    ) -> bool {
+        let [effect @ EffectStmt::If { branches, otherwise }] = rule.effect.as_slice() else {
+            return false;
+        };
+        if !rule.pre_effect.is_empty() || !otherwise.is_empty()
+            || effect.references_faith_lexeme() || effect.references_domestic_lexeme::<true>()
+            || government_tree_preflight(&self.script_catalog, &rule.effect).is_err()
+        {
+            return false;
+        }
+        let context = context(actor, target);
+        let evaluator = Evaluator::new(self, date, None);
+        branches.iter().all(|(limit, _)| {
+            match limit {
+                TriggerExpr::Always(_) => {}
+                // 条件授予和 available 可以读取宣称，只有改革完全未引用的机制才稳定。
+                TriggerExpr::HasGovernmentMechanic(id)
+                    if !self.referenced_government_mechanics(actor).contains(id) => {}
+                _ => return false,
+            }
+            evaluator.eval_tri(&context, limit) == TriBool::False
+        })
     }
 
     /// Applies effects around the native action as one transaction; plain native actions do not clone.
@@ -95,30 +127,9 @@ impl World {
         };
         let mut candidate = self.clone();
         let mut staged = EventSink::for_commit();
-        let mut context = context(actor, target);
-        if !rule.pre_effect.is_empty() {
-            candidate
-                .diplomatic_script_effects(
-                    &mut context,
-                    &rule.pre_effect,
-                    date,
-                    humans,
-                    Some(&mut staged),
-                )
-                .map_err(DiplomacyError::ScriptEffect)?;
-        }
-        let result = native(&mut candidate, Some(&mut staged))?;
-        if !rule.effect.is_empty() {
-            candidate
-                .diplomatic_script_effects(
-                    &mut context,
-                    &rule.effect,
-                    date,
-                    humans,
-                    Some(&mut staged),
-                )
-                .map_err(DiplomacyError::ScriptEffect)?;
-        }
+        let result = candidate.stage_diplomatic_action(
+            [actor, target], Some(rule), (date, humans), &mut staged, native,
+        )?;
         *self = candidate;
         if let Some(sink) = sink {
             for event in staged.drain() {
@@ -127,151 +138,36 @@ impl World {
         }
         Ok(result)
     }
+
+    /// 在调用方的候选世界和事件队列中按顺序执行前置脚本、原生动作和后置脚本。
+    /// 返回原生动作结果；任一步失败时调用方丢弃候选世界和全部暂存事件。
+    pub(in crate::world) fn stage_diplomatic_action<T, E: From<DiplomacyError>>(
+        &mut self,
+        [actor, target]: [&str; 2],
+        rule: Option<&DiplomaticActionScript>,
+        (date, humans): (GameDate, Option<&[&str]>),
+        staged: &mut EventSink,
+        native: impl FnOnce(&mut Self, Option<&mut EventSink>) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let Some(rule) = rule else {
+            return native(self, Some(staged));
+        };
+        let mut context = context(actor, target);
+        if !rule.pre_effect.is_empty() {
+            self.diplomatic_script_effects(
+                &mut context, &rule.pre_effect, date, humans, Some(staged),
+            ).map_err(DiplomacyError::ScriptEffect)?;
+        }
+        let result = native(self, Some(staged))?;
+        if !rule.effect.is_empty() {
+            self.diplomatic_script_effects(
+                &mut context, &rule.effect, date, humans, Some(staged),
+            ).map_err(DiplomacyError::ScriptEffect)?;
+        }
+        Ok(result)
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{
-        CombatRules, Country, GovernmentDef, GovernmentPublic, ManpowerRules, MilitaryRules,
-        ModifierKey, ModifierValue, Money,
-        script::{
-            CompareOp, DiplomaticActionScript, DiplomaticCondition, Metric, ModifierDef, ScopeRef,
-            ScriptCatalog, TriggerExpr,
-        },
-    };
-    use std::collections::BTreeMap;
-
-    #[test]
-    fn diplomatic_gates_respect_actor_penalty_and_recipient_government() {
-        let key = ModifierKey::StabilityCostToDeclareWar;
-        let mut catalog = ScriptCatalog::default();
-        let condition = |potential, allow| DiplomaticCondition {
-            localisation_key: None,
-            potential,
-            allow,
-        };
-        catalog.diplomatic_action_scripts.insert(
-            "sample".into(),
-            DiplomaticActionScript {
-                conditions: vec![
-                    condition(
-                        TriggerExpr::Ai,
-                        TriggerExpr::Not(Box::new(TriggerExpr::Compare(
-                            Metric::GlobalModifierValue(key),
-                            CompareOp::Ge,
-                            1_000_000,
-                        ))),
-                    ),
-                    condition(
-                        TriggerExpr::HasGovernmentAttribute("cannot_ally_non_republics".into()),
-                        TriggerExpr::Always(false),
-                    ),
-                    condition(
-                        TriggerExpr::Scope(
-                            ScopeRef::From,
-                            Box::new(TriggerExpr::HasGovernmentAttribute(
-                                "cannot_form_alliances".into(),
-                            )),
-                        ),
-                        TriggerExpr::Always(false),
-                    ),
-                ],
-                ..Default::default()
-            },
-        );
-        for (id, value) in [("first", Money::new(75, 2)), ("second", Money::new(25, 2))] {
-            catalog.modifiers.insert(
-                id.into(),
-                ModifierDef {
-                    id: id.into(),
-                    values: [(key, ModifierValue::Flat(value))].into(),
-                    power_values: vec![],
-                    unsupported_keys: vec![],
-                    invalid_keys: vec![],
-                },
-            );
-        }
-        catalog.government_rules.governments.insert(
-            "sample".into(),
-            GovernmentDef {
-                id: "sample".into(),
-                ..Default::default()
-            },
-        );
-        catalog.government_rules.reforms.insert(
-            "isolation".into(),
-            serde_json::from_str(
-                r#"{"id":"isolation","custom_attributes":[["cannot_form_alliances",true]]}"#,
-            )
-            .unwrap(),
-        );
-        let world = World::new(
-            ["AAA", "BBB", "CCC"].map(|tag| {
-                let mut country = Country::new(tag);
-                country.government = Some(GovernmentPublic {
-                    kind: "sample".into(),
-                    base_rank: 1,
-                    slots: vec![(tag == "CCC").then(|| "isolation".into())],
-                    legacy: None,
-                });
-                country
-            }),
-            Default::default(),
-            [],
-            [],
-            MilitaryRules {
-                infantry_cost: Money::ONE,
-                cavalry_cost: Money::ONE,
-                artillery_cost: Money::ONE,
-                infantry_days: 1,
-                cavalry_days: 1,
-                artillery_days: 1,
-                infantry_speed: Money::ONE,
-                cavalry_speed: Money::ONE,
-                artillery_speed: Money::ONE,
-                recruitment_full_refund_progress: Money::ONE,
-                land_maintenance_factor: Money::ZERO,
-                monthly_reinforce: Money::ZERO,
-                extra_land_reinforce_cost: Money::ZERO,
-                supply_base: 1,
-                base_land_forcelimit: Money::ONE,
-                base_naval_forcelimit: Money::ZERO,
-                development_naval_forcelimit: Money::ZERO,
-                naval_forcelimit_extra_cost_factor: Money::ZERO,
-                development_land_forcelimit: Money::ZERO,
-                land_forcelimit_extra_cost_factor: Money::ZERO,
-                goods_land_forcelimit: Default::default(),
-                tax_recruitment_time: Money::ZERO,
-                starting_army_size: Money::ZERO,
-                starting_army_size_at_war: Money::ZERO,
-                manpower: ManpowerRules {
-                    base_capacity: 1,
-                    per_development: 0,
-                    recovery_months: 1,
-                    minimum_monthly: 0,
-                    infantry_cost: 1,
-                    cavalry_cost: 1,
-                },
-                combat: CombatRules::baseline(),
-            },
-            [],
-        )
-        .unwrap()
-        .with_script_catalog(catalog)
-        .with_initial_country_modifiers(BTreeMap::from([(
-            "AAA".into(),
-            vec![("first".into(), None), ("second".into(), None)],
-        )]));
-        let date = GameDate::new(1444, 11, 11).unwrap();
-        let allowed = |actor, target, humans| {
-            world
-                .check_diplomatic_action_script(actor, target, "sample", date, Some(humans))
-                .is_ok()
-        };
-        assert!(!allowed("AAA", "BBB", &[]));
-        assert!(allowed("BBB", "AAA", &[]));
-        assert!(allowed("AAA", "BBB", &["AAA"]));
-        assert!(!allowed("BBB", "CCC", &[]));
-    }
-}
+#[path = "../../../tests/unit/world/diplomacy/action_scripts.rs"]
+mod tests;

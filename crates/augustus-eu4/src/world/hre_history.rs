@@ -10,6 +10,7 @@ pub(super) fn opening(
     at: GameDate,
     history: &mut BTreeMap<GameDate, String>,
     mut electors: BTreeSet<String>,
+    religion_treaty: bool,
     countries: &BTreeMap<String, CountryPresentation>,
     landed: &BTreeSet<String>,
 ) -> Result<HreState, Error> {
@@ -49,6 +50,7 @@ pub(super) fn opening(
     Ok(HreState {
         emperor,
         electors,
+        religion_treaty,
         free_cities,
         ..Default::default()
     })

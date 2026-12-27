@@ -14,6 +14,10 @@ use crate::events::{EventKind, EventSink, emit};
 
 use super::{World, revolution::guard::RegimentClass};
 
+pub(super) fn free_army_numbers(used: BTreeSet<u32>) -> impl Iterator<Item = u32> {
+    (1..=u32::MAX).filter(move |number| !used.contains(number))
+}
+
 impl World {
     pub fn military_rules(&self) -> &MilitaryRules {
         &self.military_rules
@@ -53,17 +57,16 @@ impl World {
             .military
             .armies
             .iter()
-            .filter(|(_, army)| {
-                army.country == tag
-                    && army
-                        .regiments
-                        .iter()
-                        .any(|r| r.morale != r.effective_morale(max).min(max))
+            .filter(|(_, army)| army.country == tag)
+            .filter_map(|(&id, army)| {
+                let cap = self.drilling_morale(id, max);
+                army.regiments
+                    .iter()
+                    .any(|r| r.morale != r.effective_morale(cap).min(cap))
+                    .then_some((id, cap))
             })
-            .map(|(&id, _)| id)
             .collect();
-        for id in changed {
-            let max = self.drilling_morale(id, max);
+        for (id, max) in changed {
             let army = self.military.armies.get_mut(&id).unwrap();
             for regiment in &mut army.regiments {
                 regiment.morale = regiment.effective_morale(max).min(max);
@@ -111,6 +114,16 @@ impl World {
     /// 按军号有序借用陆军行，查询单支军队和遍历全军均直接读取当前快照。
     pub fn army_rows(&self) -> &crate::ArmyRows {
         &self.military.armies
+    }
+
+    /// 以国家标签 `country` 查询当前空闲的正整数军号，按升序返回，登船部队仍占用原号。
+    pub(super) fn available_army_numbers(&self, country: &str) -> impl Iterator<Item = u32> + use<> {
+        free_army_numbers(
+            self.all_armies()
+                .filter(|army| army.country == country)
+                .map(|army| army.country_number)
+                .collect(),
+        )
     }
 
     pub fn recruitments(&self) -> &BTreeMap<u32, Vec<Recruitment>> {
@@ -331,6 +344,7 @@ impl World {
     fn enqueue_regiment(&mut self, quote: RecruitmentQuote) -> Result<(), RecruitmentError> {
         let country = quote.country.as_str();
         let province = quote.province;
+        let site_order = self.next_site_order(province);
         self.change_log.province(
             D::MILITARY | D::TREASURY | D::MANPOWER,
             province,
@@ -351,6 +365,7 @@ impl World {
             .entry(province)
             .or_default()
             .push(Recruitment {
+                site_order,
                 army_id,
                 country: country.to_owned(),
                 kind: quote.kind,
@@ -441,17 +456,12 @@ impl World {
             regiment.pips = pips;
         }
         // 同国同省份的后续部队加入驻军，保留原军队编号。撤退中的军队不接收新兵。
-        let existing = self
-            .military
-            .armies
-            .values()
-            .find(|army| {
-                army.country == recruitment.country
-                    && army.province == province
-                    && army.movement.is_none()
-                    && !army.retreating
-            })
-            .map(|army| army.id);
+        let existing = self.military.armies.values().find(|army| {
+            army.country == recruitment.country
+                && army.province == province
+                && army.movement.is_none()
+                && !army.retreating
+        }).map(|army| army.id);
         if let Some(id) = existing {
             regiment.morale = self.drilling_morale(id, morale);
             let army = self.military.armies.get_mut(&id).unwrap();
@@ -464,11 +474,17 @@ impl World {
                 recruitment.army_id,
                 &recruitment.country,
             );
+            let country_number = self
+                .available_army_numbers(&recruitment.country)
+                .next()
+                .unwrap();
             self.military.armies.insert(
                 recruitment.army_id,
                 Army {
                     id: recruitment.army_id,
                     country: recruitment.country,
+                    country_number,
+                    home_province: province,
                     province,
                     regiments: vec![regiment],
                     movement: None,
@@ -499,15 +515,25 @@ impl World {
         let mut assigned = BTreeSet::new();
         if military.next_general_id == 0
             || military.generals.iter().any(|(&id, leader)| {
-                id == 0
-                    || id >= military.next_general_id
-                    || self.country(&leader.country).is_none()
-                    || [leader.fire, leader.shock, leader.maneuver, leader.siege]
-                        .into_iter()
-                        .any(|pip| pip > 6)
+                id == 0 || id >= military.next_general_id || !self.valid_leader(leader, date)
             })
         {
             return Err(SaveError::InvalidMilitary);
+        }
+        for fleet in self.fleets().values() {
+            if fleet.explorer && fleet.admiral.is_none() {
+                return Err(SaveError::InvalidMilitary);
+            }
+            if let Some(id) = fleet.admiral
+                && (!assigned.insert(id)
+                    || !military.generals.get(&id).is_some_and(|leader| {
+                        leader.country == fleet.country
+                            && leader.is_naval()
+                            && fleet.explorer == (leader.kind() == crate::LeaderKind::Explorer)
+                    }))
+            {
+                return Err(SaveError::InvalidMilitary);
+            }
         }
         let land = military.armies.iter().map(|(id, army)| (id, army, false));
         let at_sea = self
@@ -521,7 +547,7 @@ impl World {
                     || !military
                         .generals
                         .get(&general)
-                        .is_some_and(|leader| leader.country == army.country))
+                        .is_some_and(|leader| leader.country == army.country && !leader.is_naval()))
             {
                 return Err(SaveError::InvalidMilitary);
             }

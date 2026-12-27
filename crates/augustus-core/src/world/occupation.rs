@@ -72,21 +72,14 @@ impl World {
         mut tick: impl FnMut(&mut Self, u32, &ArmiesByProvince) -> bool,
     ) {
         // 未轮到的省份只会失去进度。新驻军则可能来自刚刚结算的叛军事件。
-        let mut candidates: Vec<_> = self
-            .province_entries()
+        let mut candidates: Vec<_> = self.province_entries()
             .filter_map(|(&id, province)| has_progress(province).then_some(id))
             .chain(self.rebels.besiegers.keys().copied())
             .collect();
         let mut after = None;
         'refresh: loop {
             let armies = ArmiesByProvince::collect(self);
-            candidates.extend(
-                armies
-                    .0
-                    .iter()
-                    .map(|&(p, _)| p)
-                    .filter(|&p| after.is_none_or(|id| p > id)),
-            );
+            candidates.extend(armies.0.iter().map(|&(p, _)| p).filter(|&p| after.is_none_or(|id| p > id)));
             candidates.sort_unstable();
             candidates.dedup();
             for (index, &id) in candidates.iter().enumerate() {
@@ -341,80 +334,5 @@ impl World {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    mod fixtures {
-        #![allow(dead_code)]
-        use crate as augustus_core;
-        include!("../../tests/common/mod.rs");
-    }
-
-    #[test]
-    fn occupation_follows_stationary_armies_and_clears_abandoned_progress() {
-        let mut province = Province::new(ProvinceKind::Land);
-        province.owner = Some("AAA".into());
-        province.controller = province.owner.clone();
-        province.development = crate::Development {
-            tax: Some(1),
-            production: Some(1),
-            manpower: Some(1),
-        };
-        let provinces = (1..=3).map(|id| (id, province.clone())).collect();
-        let mut world = World::new(
-            [crate::Country::new("AAA"), crate::Country::new("BBB")],
-            provinces,
-            1..=3,
-            [],
-            fixtures::military_rules(),
-            [],
-        )
-        .unwrap();
-        let date = GameDate::new(1444, 11, 11).unwrap();
-        world.war_state.insert(crate::War::new(
-            1,
-            "BBB",
-            "AAA",
-            date,
-            crate::CasusBelli::NoCb,
-        ));
-        world.military.armies.insert(
-            1,
-            Army {
-                id: 1,
-                country: "BBB".into(),
-                province: 1,
-                regiments: vec![crate::Regiment::fresh(
-                    crate::UnitKind::Infantry,
-                    REGIMENT_STRENGTH,
-                )],
-                movement: None,
-                battle_id: None,
-                retreating: false,
-                retreat_shattered: None,
-                exiled: false,
-                retreat_previous: None,
-                retreat_return: None,
-                general: None,
-            },
-        );
-        world.tick_occupations(date);
-        assert_eq!(
-            world.province(1).unwrap().occupation,
-            Some(OccupationProgress {
-                occupier: "BBB".into(),
-                days: 1,
-            }),
-        );
-
-        world.military.armies.get_mut(&1).unwrap().province = 2;
-        world.rebels.besiegers.insert(3, 1);
-        world.tick_occupations(date.checked_add_days(1).unwrap());
-        assert!(world.province(1).unwrap().occupation.is_none());
-        assert_eq!(
-            world.province(2).unwrap().occupation.as_ref().unwrap().days,
-            1,
-        );
-        assert!(!world.rebels.besiegers.contains_key(&3));
-    }
-}
+#[path = "../../tests/unit/world/occupation.rs"]
+mod tests;

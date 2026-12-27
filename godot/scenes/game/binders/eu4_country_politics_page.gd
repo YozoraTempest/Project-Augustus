@@ -2,16 +2,17 @@
 extends Control
 
 signal close_requested
+signal reforms_requested
 
 const Rebels := preload("res://scenes/game/binders/eu4_rebels_subview.gd")
 const Disasters := preload("res://scenes/game/binders/eu4_disasters_subview.gd")
+const Expansion := preload("res://scenes/game/binders/eu4_stability_expansion.gd")
 const Culture := preload("res://scenes/game/binders/eu4_culture_subview.gd")
+const Modifiers := preload("res://scenes/game/binders/eu4_country_modifiers.gd")
+const Powers := preload("res://scenes/game/binders/eu4_government_powers.gd")
+const Religion := preload("res://scenes/game/binders/eu4_religion_subview.gd")
 const Layout := preload("res://scenes/game/binders/eu4_diplomatic_layout.gd")
-const StockDialog := preload("res://scenes/save/stock_dialog.gd")
 const Revolution := preload("res://scenes/game/binders/eu4_revolution.gd")
-var _revolution: Revolution
-var _revolution_data: Dictionary = {}
-const ABSOLUTISM := ["absolutism_icon", "absolutism_value", "max_absolutism_icon", "max_absolutism_value"]
 const SOURCE := {
 	"government": "interface/countrygovernmentview.gui",
 	"stability": "interface/countrystabilityview.gui",
@@ -24,8 +25,6 @@ const FIELDS := {
 }
 const ART := {
 	"government": ["bg_top", "background", "primary_culture"],
-	"stability": ["countryview_bg", "stability", "stability_icon", "stability_boost",
-		"stability_negative_progress", "stability_positive_progress", "stability_progress_frame", "overex", "overex_icon"],
 	"religion": ["religionpanel_bg_top", "religionpanel_bg_bottom", "current_religion_icon",
 		"secondary_religion_banner", "secondary_religion_icon", "religious_unity_icon_with_frame"],
 }
@@ -43,11 +42,16 @@ var _pending := false
 var _background: TextureRect
 var _background_spec: Dictionary
 var _markers: Dictionary
+var _expansion: Expansion
 var _administration := preload("res://scenes/game/binders/administration_actions.gd").new()
-var _capacity: TextureProgressBar
-var _meters: Array[TextureProgressBar] = []
+var _revolution: Revolution
+var _revolution_data: Dictionary = {}
 var _culture: Node
+var _modifiers: Modifiers
+var _powers: Powers
+var _religion: Religion
 var _strengthen := {}
+var _rank_action := {}
 var _order := preload("res://scenes/game/binders/celestial_order.gd").new()
 
 
@@ -71,13 +75,24 @@ func setup(directory: String, origin: Vector2, source: Dictionary = {}) -> void:
 	view.bind_button("close_button", close_requested.emit)
 	view.set_tooltip("close_button", _loc("CLOSE"))
 	if _page == "government":
+		visibility_changed.connect(_order.dismiss)
 		_revolution = Revolution.new()
 		add_child(_revolution)
 		_revolution.setup_government(view)
 		_revolution.confirmed.connect(_confirm_revolution)
+		if _original:
+			_modifiers = Modifiers.new()
+			_modifiers.setup(_runtime, directory)
+			_powers = Powers.new()
+			_powers.setup(_runtime, directory)
+			if view.has_control("government_upgrade"):
+				view.set_disabled("government_upgrade", true)
+				view.bind_button("government_upgrade", _confirm_rank_upgrade)
+			if view.has_control("government_change"):
+				view.bind_button("government_change", reforms_requested.emit)
+				_tooltip("government_change", _loc("GOTO_GOVERNMENT_REFORM_VIEW"))
 		if view.has_control("strengthen_government"):
 			view.bind_button("strengthen_government", _confirm_strengthen)
-			visibility_changed.connect(_order.dismiss)
 		_culture = Culture.new()
 		add_child(_culture)
 		if _original and view.has_control("cultures_window") \
@@ -85,6 +100,9 @@ func setup(directory: String, origin: Vector2, source: Dictionary = {}) -> void:
 			_culture.setup(view, directory)
 		elif not _original:
 			_culture.setup_fallback(view)
+	elif _page == "religion" and _original:
+		_religion = Religion.new()
+		_religion.setup(_runtime, directory)
 	if _original:
 		_runtime.register_dynamic_overlay(_runtime.focus, root_name, func() -> Dictionary: return {"country": GameSession.get_player_country()})
 		_background.resized.connect(_fit_art)
@@ -94,6 +112,8 @@ func setup(directory: String, origin: Vector2, source: Dictionary = {}) -> void:
 	else:
 		size = view.root.get_combined_minimum_size()
 	if _page == "stability":
+		if _original:
+			_expansion = Expansion.new(view)
 		if _original and view.has_control(Rebels.LIST) and view.has_control(Rebels.DETAIL):
 			var rebels := Rebels.new()
 			add_child(rebels)
@@ -103,27 +123,21 @@ func setup(directory: String, origin: Vector2, source: Dictionary = {}) -> void:
 			add_child(disasters)
 			disasters.setup(view, directory)
 		var player := {"scope": "player"}
-		for slot in ["stability_icon", "stability_value"]:
+		for slot in ["stability_icon", "stability_value", "stability_progress_threshold"]:
 			if view.has_control(slot):
 				view.set_tooltip_ref(slot, "country.stability", player)
-		for slot in ["stability_negative_progress", "stability_positive_progress"]:
-			_meters.append(_make_meter(slot))
 		view.set_tooltip_ref("stability_boost", "country.boost_stability", player)
 		view.bind_button("stability_boost", _boost_stability)
 		visibility_changed.connect(_administration.dismiss)
-		if view.has_control("govcap_progress"):
-			_capacity = preload("res://ui/runtime/ui_progress.gd").attach(view.get_control("govcap_progress") as TextureRect, _runtime.font_cache)
-		if view.has_control("manage_overext_window"):
-			var panel := view.get_control("manage_overext_window")
-			panel.hide()
-			view.bind_button_in_any(panel, ["back"], panel.hide)
-			if view.has_control("overex_manage"):
-				view.bind_button("overex_manage", panel.show)
 	GameSession.ui_refresh.register(self, [self, view.root], _matches_commit, _refresh)
 
 
 func motion_definition() -> Control:
 	return _runtime.focus if _original else null
+
+
+func close_subview() -> bool:
+	return _modifiers != null and _modifiers.close()
 
 
 func _mount_original(directory: String, source: Dictionary, root_name: String, origin: Vector2) -> bool:
@@ -133,34 +147,31 @@ func _mount_original(directory: String, source: Dictionary, root_name: String, o
 	_background_spec = Layout.child(window, BACKGROUND[_page])
 	if _background_spec.is_empty():
 		return false
-	var keep: Array = FIELDS[_page] + ART[_page] + ["window_title", "close_button"]
-	if _page == "stability":
-		keep.append_array(["governing_capacity_icon", "Governing Capacity_label", "govcap_progress", "govcap_progress_frame", "govcap_progress_value", "manage_overext_window", "overex_manage", Rebels.LIST, Rebels.DETAIL, "sub_title", Disasters.BOX, "disasters", "disaster_icon"])
-		for child: Dictionary in window.children:
-			if UiBuilder.contains_scripted(child):
-				keep.append(child.name)
-	else:
+	if _page != "stability":
+		var keep: Array = FIELDS[_page] + ART[_page] + ["window_title", "close_button"]
 		if _page == "government":
-			keep.append_array(Revolution.GOVERNMENT_SLOTS + ["cultures_window", "strengthen_government"])
+			keep.append_array(Revolution.GOVERNMENT_SLOTS + ["cultures_window", "strengthen_government",
+				"government_mechanics_bg", Powers.LIST, "government_change", "government_upgrade"])
+			keep.append_array(Modifiers.slots(window.children))
+		elif _page == "religion":
+			keep.append_array(Religion.slots())
 		window.children = window.children.filter(func(child: Dictionary) -> bool: return child.name in keep or UiBuilder.contains_scripted(child))
 	_markers = UiBuilder.direct_markers(source.roots)
 	var mounted := source.duplicate()
 	mounted.roots = _markers.values() + [window]
 	if _page == "stability":
 		mounted.templates = source.templates
-	elif _page == "government" and source.templates.has("gov_view_cultureviewitem"):
-		mounted.templates = {"gov_view_cultureviewitem": source.templates.gov_view_cultureviewitem}
 	else:
 		mounted.templates = {}
+		var needed := Religion.templates() if _page == "religion" else Modifiers.templates() + ["gov_view_cultureviewitem"]
+		for template: String in needed:
+			if source.templates.has(template):
+				mounted.templates[template] = source.templates[template]
 	mounted.coordinate_space = "baseline_1080"
 	Layout.shift(window, -origin)
 	GameSession.ui_font_cache.use_directory(directory)
 	_runtime.open_spec(mounted, GameSession.ui_font_cache)
 	_runtime.show_window(root_name)
-	if _page == "stability":
-		for control in _runtime.focus.get_children():
-			if control is Control and control.get_meta("eu4_name", "") not in keep:
-				control.hide()
 	var candidate := _runtime.view
 	_background = candidate.get_control(BACKGROUND[_page]) as TextureRect
 	if _background == null or _background.texture == null or not candidate.has_control("close_button"):
@@ -232,23 +243,25 @@ func _refresh(change: Dictionary) -> void:
 		_pending = false
 	_politics = GameSession.session.get_country_politics_info(GameSession.get_player_country())
 	if _page == "government":
+		if _modifiers != null:
+			_modifiers.present(change)
+			_powers.present(change)
 		_revolution_data = GameSession.session.get_revolution_overview()
-		_revolution.present_government(_revolution_data, _revolution_data.get("embrace", {}), _revolution_data.get("claim", {}))
-		if _revolution_data.get("authority") == "absolutism":
-			_present_absolutism(_politics)
+		_revolution.present_government(_revolution_data, _revolution_data.get("embrace", {}),
+			_revolution_data.get("claim", {}), _politics)
 		if view.has_control("strengthen_government"):
 			var data: Dictionary = GameSession.session.get_celestial_overview(false)
 			var next: Dictionary = data.get("strengthen", {})
 			if next != _strengthen or change.get("reset", false):
 				_order.dismiss()
 			_strengthen = next
-			view.set_visible("strengthen_government", not next.is_empty())
+			view.set_visible("strengthen_government", true)
 			view.set_disabled("strengthen_government", not next.has("order"))
 			GameSession.ui_tooltip_manager.set_text_tooltip(view.get_control("strengthen_government"), next.get("tip", ""))
 	else:
 		_present_politics(_politics)
-		if _page == "stability":
-			_present_capacity()
+		if _religion != null:
+			_religion.present(GameSession.session.get_country_religion_overview())
 	if _page == "stability":
 		_present_disaster_summary()
 	if _page != "stability":
@@ -259,19 +272,39 @@ func _confirm_strengthen() -> void:
 	_order.confirm(self, "strengthen_government", _strengthen, _refresh.bind({}))
 
 
+func _confirm_rank_upgrade() -> void:
+	_order.confirm(self, "upgrade_government_rank", _rank_action, _refresh.bind({}))
+
+
+func present_government_rank(summary: Dictionary) -> void:
+	var level := int(summary.effective_rank) if summary.get("effective_rank") != null else 0
+	var action: Dictionary = summary.get("rank_action", {}).duplicate()
+	var expected: Variant = action.get("expected")
+	if level > 0 and expected is Dictionary and expected.get("current_rank") == level and expected.get("reason") == null:
+		action.order = {"expected": JSON.stringify(action.expected)}
+	if _rank_action.has("order") and action != _rank_action:
+		_order.dismiss()
+	_rank_action = action
+	_show_icon("government_upgrade", level)
+	view.set_disabled("government_upgrade", not action.has("order"))
+	_tooltip("government_upgrade", action.get("tip", ""))
+
+
 func _refresh_country() -> void:
 	if not is_visible_in_tree():
 		return
 	var country := GameSession.backend.get_country_preview(GameSession.get_player_country())
 	if _page == "government":
-		var rank := _text(country.get("country_rank_name"))
+		var summary: Dictionary = GameSession.session.get_government_summary()
+		var rank := _text(summary.get("rank_name", country.get("country_rank_name")))
 		var reform := _text(country.get("government_name"))
 		var type_name := _text(country.get("government_type_name"))
-		_show_text("government_name", reform if not reform.is_empty() else rank)
-		_tooltip("government_name", rank)
+		_show_text("government_name", rank if not rank.is_empty() else reform)
+		_tooltip("government_name", _join_lines([rank, reform]))
 		_show_icon("government_type_icon", clampi(int(country.get("government_type_icon_frame", 1)), 1, 5))
 		_tooltip("government_type_icon", _join_lines([type_name, rank]))
-		_show_text("monarch_cultures", _text(country.get("primary_culture")))
+		if view.has_control("government_upgrade"):
+			present_government_rank(summary)
 	else:
 		var religion := _text(country.get("religion"))
 		_show_text("current_religion_name", religion)
@@ -300,10 +333,11 @@ func _present_politics(data: Variant) -> void:
 	_show_text("overex_progress_value", _percent(politics.get("overextension_permille"), "GOVSC_OVEREXTENSION"))
 	if politics.get("overextension_permille") != null:
 		_tooltip("overex_icon", "%s %.1f%%" % [_loc("GOVSC_OVEREXTENSION"), float(politics.overextension_permille) / 10.0])
-	if _meters[0] != null:
-		_meters[0].value = maxi(-number, 0)
-	if _meters[1] != null:
-		_meters[1].value = maxi(number, 0)
+	var can_core_all := _present_capacity()
+	if _expansion != null:
+		_expansion.present(number, GameSession.session.call("get_stability_expansion"))
+	if can_core_all and view.has_control("overex_manage"):
+		view.set_disabled("overex_manage", false)
 	view.set_disabled("stability_boost", _pending or not politics.get("can_boost_stability", false))
 
 
@@ -318,26 +352,10 @@ func _confirm_revolution(action: String, expected: Dictionary) -> void:
 	_refresh({})
 
 
-func _present_absolutism(data: Variant) -> void:
-	var politics: Dictionary = data if data is Dictionary else {}
-	var value := str(politics.get("absolutism_text", "0"))
-	var max_value := str(politics.get("max_absolutism_text", "0"))
-	if _original:
-		_show_text("absolutism_value", value)
-		_show_text("max_absolutism_value", max_value)
-	else:
-		_show_text("absolutism_value", "%s: %s" % [_loc("LEDGER_GOVERNMENT_ABSOLUTISM"), value])
-		_show_text("max_absolutism_value", "%s: %s" % [_loc("LEDGER_GOVERNMENT_MAX_ABSOLUTISM"), max_value])
-	var tip := str(politics.get("absolutism_tooltip", ""))
-	for slot: String in ABSOLUTISM:
-		if view.has_control(slot):
-			GameSession.ui_tooltip_manager.set_text_tooltip(view.get_control(slot), tip)
-
-
 func _present_disaster_summary() -> void:
 	if _original or not view.has_control("disaster_summary"):
 		return
-	var data: Variant = GameSession.session.get_disasters_overview() if GameSession.is_started() else {}
+	var data: Variant = GameSession.session.get_disaster_progress() if GameSession.is_started() else {}
 	var model: Dictionary = data if data is Dictionary else {}
 	if bool(model.get("loading", false)):
 		return
@@ -356,45 +374,17 @@ func _present_disaster_summary() -> void:
 	_show_text("disaster_summary", "%s\n%s" % [_loc("DISASTERS"), summary])
 
 
-func _make_meter(slot: String) -> TextureProgressBar:
-	var control := view.get_control(slot) as TextureRect
-	if control == null:
-		return null
-	var sprite := GameSession.assets.resolve_eu4_sprite(control.get_meta("eu4_sprite", ""))
-	if not sprite.has_all(["absolute_path_1", "absolute_path_2"]):
-		return null
-	var negative := slot == "stability_negative_progress"
-	var meter := TextureProgressBar.new()
-	meter.texture_under = _runtime.font_cache.texture_from_path(sprite.absolute_path_1 if negative else sprite.absolute_path_2)
-	meter.texture_progress = _runtime.font_cache.texture_from_path(sprite.absolute_path_2 if negative else sprite.absolute_path_1)
-	meter.fill_mode = TextureProgressBar.FILL_RIGHT_TO_LEFT if negative else TextureProgressBar.FILL_LEFT_TO_RIGHT
-	# The simulation stores signed steps from −3 to +3 (augustus_core::politics).
-	meter.max_value = 3.0
-	meter.nine_patch_stretch = true
-	meter.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	control.add_child(meter)
-	meter.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	return meter
-
-
 func _boost_stability() -> void:
 	if _pending or not _politics.get("can_boost_stability", false):
 		return
 	_pending = true
 	view.set_disabled("stability_boost", true)
 	var request_epoch := _epoch
-	var result := await GameSession.dispatch_command("boost_stability")
+	await GameSession.dispatch_command("boost_stability")
 	if request_epoch != int(GameSession.session.get_ui_read_version().epoch):
 		return
 	_pending = false
 	_refresh({})
-	if not result.ok and is_visible_in_tree() and StockDialog.open(self, _loc("stability"), result.message) == null:
-		var dialog := AcceptDialog.new()
-		dialog.dialog_text = result.message
-		add_child(dialog)
-		dialog.confirmed.connect(dialog.queue_free)
-		dialog.canceled.connect(dialog.queue_free)
-		dialog.popup_centered()
 
 
 func _show_icon(slot: String, frame: int) -> void:
@@ -439,19 +429,23 @@ static func _loc(key: String) -> String:
 	return GameSession.assets.localise_eu4(key)
 
 
-func _present_capacity() -> void:
+func _present_capacity() -> bool:
 	var data: Dictionary = GameSession.session.get_administration(0, "")
-	var used := str(data.get("used", "—"))
-	var limit := str(data.get("limit", "—"))
-	var caption := used + " / " + limit
-	var lines := PackedStringArray([tr("AUG_ADMIN_CAPACITY") + " " + caption, tr("AUG_ADMIN_BILL") + " " + str(data.get("maintenance", "—"))])
-	for key: String in data.get("penalties", {}):
-		lines.append(key.capitalize() + " " + str(data.penalties[key].value))
-	if _capacity != null:
-		_capacity.max_value = maxf(1.0, limit.to_float())
-		_capacity.value = used.to_float()
-	if view.has_control("govcap_progress_value"):
-		view.set_text("govcap_progress_value", caption)
-		view.set_tooltip("govcap_progress_value", "\n".join(lines))
+	var used := float(data.get("used", 0))
+	var limit := float(data.get("limit", 0))
+	if _expansion != null:
+		_expansion._meter("govcap_progress", used, limit)
+	var format := GameSession.assets.localisation_source("GOVCAP_PROGRESS_VALUE")
+	var caption := format.replace("$USED|0$", str(roundi(used))).replace("$CAP|0$", str(roundi(limit)))
+	if format.is_empty():
+		caption = "%d/%d" % [roundi(used), roundi(limit)]
+	_show_text("govcap_progress_value", "—" if data.is_empty() else caption)
+	var tip: String = data.get("capacity_tooltip", "")
+	var detail := GameSession.assets.localisation_source("STATE_DRO")
+	for slot in ["governing_capacity_icon", "Governing Capacity_label", "govcap_progress",
+			"govcap_progress_frame", "govcap_progress_value"]:
+		GameSession.ui_tooltip_manager.set_text_tooltip(view.get_control(slot), tip, detail)
 	var panel := view.get_control("manage_overext_window") if view.has_control("manage_overext_window") else view.root
-	_administration.bind(self, view.get_control_in(panel, "core_all") as BaseButton, data, ["core_all"], _present_capacity)
+	var core_all := view.get_control_in(panel, "core_all") as BaseButton
+	_administration.bind(self, core_all, data, ["core_all"], _refresh.bind({}))
+	return core_all != null and not core_all.disabled

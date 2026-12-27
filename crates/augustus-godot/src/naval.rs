@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use augustus_core::{GameDate, ShipKind};
+use augustus_core::{GameDate, ShipCondition, ShipKind};
 use augustus_eu4::world::OpeningWorld;
 use godot::prelude::*;
+use std::collections::BTreeMap;
 
 pub(crate) fn sailors(world: &OpeningWorld, player: &str) -> VarDictionary {
     let mut data = VarDictionary::new();
@@ -71,6 +72,41 @@ pub(crate) fn shipyard(
 
 pub(crate) fn fleets(world: &OpeningWorld, player: &str, date: GameDate) -> Array<VarDictionary> {
     let state = world.state();
+    let map = world.map();
+    let width = map.summary().width as f32;
+    let graphics = world.defines();
+    let port_offset = graphics
+        .f32("NGraphics", "PORT_SHIP_OFFSET")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let port_scale = graphics
+        .f32("NGraphics", "SHIP_IN_PORT_SCALE")
+        .ok()
+        .flatten()
+        .unwrap_or(1.0);
+    let mut positions = BTreeMap::new();
+    let point = |[x, y]: [u32; 2]| Vector2::new(x as f32 + 0.5, y as f32 + 0.5);
+    let mut position = |id| {
+        *positions.entry(id).or_insert_with(|| {
+            let Some(anchor) = state.port_anchor(id).or_else(|| map.province_anchor(id)) else {
+                return Vector2::new(-1.0, -1.0);
+            };
+            let port = point(anchor);
+            let Some((sea, water)) = state
+                .port_sea(id)
+                .and_then(|sea| map.province_anchor(sea).map(|water| (sea, water)))
+            else {
+                return port;
+            };
+            berth_in_water(port, point(water), width, port_offset, |p| {
+                map.province_at(p.x.floor() as u32, p.y.floor() as u32)
+                    .ok()
+                    .flatten()
+                    == Some(sea)
+            })
+        })
+    };
     let mut rows = Array::new();
     for (&id, fleet) in state
         .fleets()
@@ -80,17 +116,24 @@ pub(crate) fn fleets(world: &OpeningWorld, player: &str, date: GameDate) -> Arra
         let mut row = VarDictionary::new();
         row.set("id", i64::from(id));
         row.set("province", i64::from(fleet.province));
-        let position = |id| {
-            state
-                .port_anchor(id)
-                .or_else(|| world.map().province_anchor(id))
-                .map_or(Vector2::new(-1.0, -1.0), |[x, y]| {
-                    Vector2::new(x as f32 + 0.5, y as f32 + 0.5)
-                })
-        };
-        row.set("position", position(fleet.province));
+        let here = position(fleet.province);
+        let in_port = state.port_sea(fleet.province).is_some();
+        row.set("position", here);
         row.set("location", world.province_name(fleet.province).as_str());
-        row.set("in_port", state.port_sea(fleet.province).is_some());
+        row.set("in_port", in_port);
+        row.set("explorer", fleet.explorer);
+        if let Some(id) = fleet.admiral
+            && let Some(leader) = state.generals().get(&id)
+            && leader.is_naval()
+            && let Some(history) = &leader.history
+        {
+            row.set("admiral_name", history.name.as_str());
+            row.set("admiral_stats", &crate::military::leader_stats(leader));
+        }
+        if !fleet.explorer && in_port && let Ok(cost) = state.quote_fleet_explorer(player, id) {
+            row.set("explorer_cost", i64::from(cost));
+        }
+        row.set("scale", if in_port { port_scale } else { 1.0 });
         crate::ship_assets::marker_fields(&mut row, world, fleet, state.fleet_engaged(id), player);
         row.set("retreating", fleet.retreating);
         let load = state.transport_load(id).unwrap();
@@ -100,6 +143,7 @@ pub(crate) fn fleets(world: &OpeningWorld, player: &str, date: GameDate) -> Arra
         for army in state.embarked_armies(id) {
             let mut item = VarDictionary::new();
             item.set("id", i64::from(army.id()));
+            item.set("name", crate::military::army_name(world, army).as_str());
             item.set("regiments", army.regiments.len() as i64);
             item.set("strength", army.strength() as i64);
             cargo.push(&item);
@@ -115,6 +159,7 @@ pub(crate) fn fleets(world: &OpeningWorld, player: &str, date: GameDate) -> Arra
         row.set("embark_army", embark.map_or(0, |army| i64::from(army.id())));
         let mut ships = Array::<VarDictionary>::new();
         let mut counts = [0i64; 4];
+        let mut morale = 0u64;
         for (&ship_id, model) in &fleet.ships {
             let mut ship = VarDictionary::new();
             ship.set("id", i64::from(ship_id));
@@ -122,11 +167,14 @@ pub(crate) fn fleets(world: &OpeningWorld, player: &str, date: GameDate) -> Arra
             let kind = state.ship_definition(model).unwrap().kind;
             ship.set("kind", kind.id());
             let condition = fleet.ship_condition(ship_id);
+            morale += u64::from(condition.morale);
             ship.set("hull", i64::from(condition.hull));
             ship.set("morale", i64::from(condition.morale));
             counts[ShipKind::ALL.iter().position(|&item| item == kind).unwrap()] += 1;
             ships.push(&ship);
         }
+        let full_morale = fleet.ships.len().max(1) as f64 * f64::from(ShipCondition::default().morale);
+        row.set("morale_ratio", morale as f64 / full_morale);
         row.set("ships", &ships);
         row.set("counts", &counts.into_iter().collect::<PackedInt64Array>());
         if let Some(voyage) = &fleet.movement {
@@ -135,9 +183,21 @@ pub(crate) fn fleets(world: &OpeningWorld, player: &str, date: GameDate) -> Arra
             row.set("next_position", next);
             row.set("destination_position", next);
             row.set(
-                "progress",
-                i64::from(voyage.leg.progress(date).progress_permille),
+                "next_scale",
+                if state.port_sea(voyage.path[0]).is_some() {
+                    port_scale
+                } else {
+                    1.0
+                },
             );
+            let route = std::iter::once(here)
+                .chain(voyage.path.iter().map(|&id| position(id)))
+                .collect::<PackedVector2Array>();
+            row.set("route_positions", &route);
+            let progress = voyage.leg.progress(date);
+            row.set("progress", i64::from(progress.progress_permille));
+            row.set("leg_elapsed", i64::from(progress.elapsed_days));
+            row.set("leg_days", i64::from(progress.total_days));
             row.set(
                 "destination",
                 world.province_name(*voyage.path.last().unwrap()).as_str(),
@@ -146,6 +206,32 @@ pub(crate) fn fleets(world: &OpeningWorld, player: &str, date: GameDate) -> Arra
         rows.push(&row);
     }
     rows
+}
+
+/// Place the fleet past the first water pixel on the port-to-sea heading.
+fn berth_in_water(
+    port: Vector2,
+    sea: Vector2,
+    width: f32,
+    offset: f32,
+    is_water: impl Fn(Vector2) -> bool,
+) -> Vector2 {
+    let mut heading = sea - port;
+    heading.x = (heading.x + width * 0.5).rem_euclid(width) - width * 0.5;
+    let distance = heading.length();
+    let direction = heading.normalized();
+    let sample = |d| {
+        let p = port + direction * d;
+        Vector2::new(p.x.rem_euclid(width), p.y)
+    };
+    for step in 0..distance.ceil() as u32 {
+        let edge = sample(step as f32);
+        if is_water(edge) {
+            let berth = sample((step as f32 + offset.max(0.0)).min(distance));
+            return if is_water(berth) { berth } else { edge };
+        }
+    }
+    sea
 }
 
 pub(crate) fn embark_offer(world: &OpeningWorld, player: &str, army: u32) -> VarDictionary {

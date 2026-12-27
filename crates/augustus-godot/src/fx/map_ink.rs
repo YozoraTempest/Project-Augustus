@@ -85,13 +85,7 @@ impl Programs<'_> {
                 .find(|entry| arity(entry.args) == 2)
                 .map(|entry| (entry.args, entry.body))
         })?;
-        writeln!(
-            shader,
-            "vec3 ApplyDistanceFog({}) {{ {} }}",
-            lower(args),
-            lower(body)
-        )
-        .ok()?;
+        writeln!(shader, "vec3 ApplyDistanceFog({}) {{ {} }}", lower(args), lower(body)).ok()?;
         Some(shader)
     }
 

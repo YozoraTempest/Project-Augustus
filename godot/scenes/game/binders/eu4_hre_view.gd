@@ -6,7 +6,6 @@ signal close_requested
 const SOURCE := "interface/hre.gui"
 const ROOT := "hre_window"
 const VOTE := preload("res://scenes/game/binders/eu4_hre_vote_dialog.gd")
-const StockDialog := preload("res://scenes/save/stock_dialog.gd")
 const DIRTY := AugustusSession.DIRTY_HRE | AugustusSession.DIRTY_DIPLOMACY | AugustusSession.DIRTY_MODIFIERS
 const ELECTORS := "hre_electors"
 const ELECTORS_COUNT := 7
@@ -147,10 +146,10 @@ func _install_original() -> void:
 	_set_text("hre_label", GameText.label("HRE_HRE"))
 	_bind_button("close_button", close_requested.emit)
 	_bind_button("vote_button", _open_vote)
-	_bind_button("dismantel_button", _dispatch_command.bind("dismantle_hre", {}, "HRE_DISMANTLE"))
-	_bind_button("leave_button", _dispatch_command.bind("leave_hre", {}, "HRE_HRE"))
-	_bind_button("join_button", _dispatch_command.bind("join_hre", {}, "HRE_HRE"))
-	_bind_button("add_all_button", _dispatch_command.bind("add_all_provinces_to_hre", {}, "HRE_HRE"))
+	_bind_button("dismantel_button", _dispatch_command.bind("dismantle_hre", {}))
+	_bind_button("leave_button", _dispatch_command.bind("leave_hre", {}))
+	_bind_button("join_button", _dispatch_command.bind("join_hre", {}))
+	_bind_button("add_all_button", _dispatch_command.bind("add_all_provinces_to_hre", {}))
 	_prepare_member_lists()
 	_view.note_read_source("get_hre_overview", ["emperor_shield", "influence_value",
 		"influence_growth", "hre_electors", "hre_free_cities", "hre_members", "vote_button",
@@ -179,10 +178,10 @@ func _prepare_member_lists() -> void:
 func _install_fallback() -> void:
 	_bind_button("close_button", close_requested.emit)
 	_bind_button("vote_button", _open_vote)
-	_bind_button("dismantel_button", _dispatch_command.bind("dismantle_hre", {}, "HRE_DISMANTLE"))
-	_bind_button("leave_button", _dispatch_command.bind("leave_hre", {}, "HRE_HRE"))
-	_bind_button("join_button", _dispatch_command.bind("join_hre", {}, "HRE_HRE"))
-	_bind_button("add_all_button", _dispatch_command.bind("add_all_provinces_to_hre", {}, "HRE_HRE"))
+	_bind_button("dismantel_button", _dispatch_command.bind("dismantle_hre", {}))
+	_bind_button("leave_button", _dispatch_command.bind("leave_hre", {}))
+	_bind_button("join_button", _dispatch_command.bind("join_hre", {}))
+	_bind_button("add_all_button", _dispatch_command.bind("add_all_provinces_to_hre", {}))
 
 
 func toggle() -> void:
@@ -599,13 +598,11 @@ func _enact_from_row(row: Control) -> void:
 func _enact_reform(reform_id: String) -> void:
 	if _pending or reform_id.is_empty():
 		return
-	await _dispatch_command("enact_imperial_reform", {"reform_id": reform_id}, "HRE_REFORMS")
+	await _dispatch_command("enact_imperial_reform", {"reform_id": reform_id})
 
 
 func _open_vote() -> void:
 	if _pending or not bool(_data.get("can_vote", false)):
-		if not str(_data.get("vote_error_text", "")).is_empty():
-			_show_notice(GameText.label("HRE_VOTE"), str(_data.get("vote_error_text", "")))
 		return
 	if _vote_dialog == null:
 		return
@@ -617,10 +614,10 @@ func _open_vote() -> void:
 func _on_vote_chosen(candidate: String) -> void:
 	if _pending or candidate.is_empty():
 		return
-	await _dispatch_command("cast_imperial_vote", {"candidate": candidate}, "HRE_VOTE", true)
+	await _dispatch_command("cast_imperial_vote", {"candidate": candidate}, true)
 
 
-func _dispatch_command(kind: String, args: Dictionary, title_key: String, close_vote := false) -> void:
+func _dispatch_command(kind: String, args: Dictionary, close_vote := false) -> void:
 	if _pending:
 		return
 	_pending = true
@@ -634,18 +631,10 @@ func _dispatch_command(kind: String, args: Dictionary, title_key: String, close_
 		_pending = false
 		return
 	_pending = false
-	if not bool(result.get("ok", false)):
-		_show_notice(GameText.label(title_key), str(result.get("message", "")))
-		if had_vote and _data is Dictionary and not _data.is_empty():
-			_open_vote()
+	if not bool(result.get("ok", false)) and had_vote and _data is Dictionary and not _data.is_empty():
+		_open_vote()
 	if UiRuntime.is_window_shown(_window):
 		_refresh({})
-
-
-func _show_notice(title: String, message: String) -> void:
-	if message.is_empty():
-		return
-	StockDialog.open_notice(self, title, message)
 
 
 func _bind_button(slot: String, callback: Callable) -> void:

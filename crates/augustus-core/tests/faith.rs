@@ -3815,6 +3815,8 @@ fn ruler_change_scales_piety_and_restores_karma_only_on_natural_death() {
             dynasty: Some("Old".into()),
             birth_date: Some(GameDate::new(1340, 1, 1).unwrap()),
             female: false,
+            culture: None,
+            religion: None,
         })
     };
     let mut piety = configured_faith_world(
@@ -3914,6 +3916,8 @@ fn ruler_change_scales_piety_and_restores_karma_only_on_natural_death() {
                 dynasty: Some("Old".into()),
                 birth_date: Some(GameDate::new(1420, 1, 1).unwrap()),
                 female: false,
+                culture: None,
+                religion: None,
             });
         },
         |_| {},

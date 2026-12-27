@@ -261,6 +261,7 @@ func _commit(select_right := false) -> void:
 		failed.emit(result.message)
 		return
 	hide()
+	GameSession.ui_feedback.play_cue("split_army_fleet")
 	committed.emit(int(result.outcome.get("new_fleet_id", 0)) if select_right else 0)
 
 

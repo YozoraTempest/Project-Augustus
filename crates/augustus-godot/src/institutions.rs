@@ -2,14 +2,15 @@
 
 use augustus_core::{
     DevelopmentKind, FULL_PROGRESS, GameDate, InstitutionError, ModifierBreakdown, ModifierKey::*,
-    ModifierSource, ModifierValue, Money, TECHNOLOGY_BRANCHES,
+    ModifierSource, ModifierValue, Money, TECHNOLOGY_BRANCHES, script::TriggerExpr,
 };
 use augustus_eu4::world::OpeningWorld;
 use godot::prelude::*;
 
 use crate::{
     error_text,
-    tooltip::{details, label, modifier_line},
+    text_role::Role,
+    tooltip::{details, label, modifier_key, modifier_line},
 };
 
 fn penalty_entries(data: &ModifierBreakdown) -> impl Iterator<Item = (&str, i64)> {
@@ -36,6 +37,17 @@ fn percent(rate: i64) -> String {
     format!("{:+}%", Money::new(rate, 1).normalize())
 }
 
+fn panel_percent(rate: i64, lower_is_better: bool) -> String {
+    Role::compare(rate, 0, lower_is_better, Role::Highlight)
+        .paint(format_args!("{:+.1}%", Money::new(rate, 1)))
+}
+
+/// 历史分布的种子省份仅用于模拟。只有指定了发源地或允许实际诞生的思潮才显示来源。
+pub(crate) fn has_birthplace(def: &augustus_core::InstitutionDef) -> bool {
+    def.historical_start_province.is_some()
+        || !matches!(def.can_start, TriggerExpr::Always(false))
+}
+
 pub(crate) fn country(opening: &OpeningWorld, tag: &str, date: GameDate) -> VarDictionary {
     let world = opening.state();
     let Some(country) = world.country(tag) else {
@@ -53,6 +65,12 @@ pub(crate) fn country(opening: &OpeningWorld, tag: &str, date: GameDate) -> VarD
     for def in &world.institution_rules().definitions {
         let id = def.id.as_str();
         let origin = state.origins.get(id);
+        let birthplace = origin.filter(|_| has_birthplace(def));
+        let date_key = format!("{id}_date");
+        let display_year = opening
+            .loaded_text(&date_key)
+            .filter(|year| !year.is_empty())
+            .map_or_else(|| def.historical_start_year.to_string(), str::to_owned);
         let embraced = state.embraced(tag, id);
         let (present, total) = world.institution_coverage(tag, id);
         let coverage = 100.0 * present as f64 / total.max(1) as f64;
@@ -77,7 +95,17 @@ pub(crate) fn country(opening: &OpeningWorld, tag: &str, date: GameDate) -> VarD
         let bonus: PackedStringArray = def
             .bonus
             .iter()
-            .map(|&(key, value)| GString::from(modifier_line(opening, key, value).as_str()))
+            .map(|&(key, value)| {
+                let amount = match value {
+                    ModifierValue::Flat(n) => {
+                        Role::compare(n, Money::ZERO, key.lower_is_better(), Role::Highlight)
+                            .paint(format_args!("{:+}", n.normalize()))
+                    }
+                    ModifierValue::Permille(n) => panel_percent(n, key.lower_is_better()),
+                };
+                let title = label(opening, modifier_key(key).unwrap_or_default());
+                GString::from(format!("{title}: {amount}").as_str())
+            })
             .collect();
         let name = opening.display_name(id);
         let mut tip = format!(
@@ -100,14 +128,19 @@ pub(crate) fn country(opening: &OpeningWorld, tag: &str, date: GameDate) -> VarD
             "coverage" => coverage, "threshold_met" => total>0 && present*10>=total,
             "affordable" => affordable, "can_embrace" => affordable, "reason" => reason.as_str(),
             "penalty_percent" => penalty as f64/10.0, "bonus" => &bonus, "tooltip" => tip.as_str(),
-            "origin_province" => origin.map_or(0,|o|o.province),
+            "display_year" => display_year.as_str(),
+            "origin_province" => birthplace.map_or(0,|o|o.province),
             "origin_date" => origin.map(|o|o.date.to_string()).unwrap_or_default().as_str(),
-            "origin_name" => origin.map(|o|opening.province_name(o.province)).unwrap_or_default().as_str(),
+            "origin_name" => birthplace.map(|o|opening.province_name(o.province)).unwrap_or_default().as_str(),
         };
         crate::info::money(&mut row, "embrace_cost", quote.ok());
         rows.push(&row);
     }
-    let mut result = vdict! {"institutions" => &rows};
+    let presence = format!(
+        "{}:",
+        label(opening, "PRESENCE_IN_COUNTRY").replace("$NAME$", &opening.display_name(tag)),
+    );
+    let mut result = vdict! {"institutions" => &rows, "presence_label" => presence.as_str()};
     for (field, key, title) in [
         (
             "global_institution_spread",
@@ -124,7 +157,7 @@ pub(crate) fn country(opening: &OpeningWorld, tag: &str, date: GameDate) -> VarD
             format!(
                 "{}: {}",
                 label(opening, title),
-                percent(data.permille_total)
+                panel_percent(data.permille_total, key.lower_is_better())
             )
             .as_str(),
         );
@@ -155,9 +188,9 @@ pub(crate) fn province(
         .and_then(|owner| world.country_modifier_breakdown(owner, GlobalInstitutionSpread))
         .unwrap_or_default();
     let growth = format!(
-        "{}: {}",
-        label(opening, "AUG_INSTITUTION_GROWTH"),
-        percent(local.permille_total)
+        "{} {}",
+        label(opening, "PW_GROWTH"),
+        panel_percent(local.permille_total + global.permille_total, false)
     );
     let spread = [
         ("AUG_SPREAD_COUNTRY", global),
@@ -185,22 +218,30 @@ pub(crate) fn province(
     let mut all_present = true;
     for def in &world.institution_rules().definitions {
         let key = def.id.as_str();
-        let Some(origin) = state.origins.get(key) else {
-            continue;
-        };
+        let origin = state.origins.get(key);
         let progress = state.progress(id, key);
-        all_present &= progress == FULL_PROGRESS;
+        let present = progress == FULL_PROGRESS;
+        let embraced = p.owner.as_deref().is_some_and(|owner| state.embraced(owner, key));
+        all_present &= origin.is_none() || present;
         let monthly = world.institution_monthly_growth(id, key, date);
         let name = opening.display_name(key);
         let tip = format!(
-            "{name} {:.3}%\n{}: +{:.3}%\n{spread}",
+            "{name} {:.3}%\n{}",
             Money::new(progress.into(), 3),
-            label(opening, "AUG_INSTITUTION_MONTHLY"),
-            Money::new(monthly.into(), 3)
+            if origin.is_some() {
+                format!(
+                    "{}: +{:.3}%\n{spread}",
+                    label(opening, "AUG_INSTITUTION_MONTHLY"),
+                    Money::new(monthly.into(), 3)
+                )
+            } else {
+                label(opening, "INSTI_NOT_YET").to_owned()
+            }
         );
         rows.push(&vdict! {
             "id" => key, "name" => name.as_str(), "progress" => f64::from(progress)/1000.0,
-            "monthly_milli" => monthly, "tooltip" => tip.as_str(), "origin" => origin.province==id,
+            "spawned" => origin.is_some(), "embraced" => embraced, "present" => present,
+            "monthly_milli" => monthly, "tooltip" => tip.as_str(), "origin" => has_birthplace(def) && origin.is_some_and(|o| o.province == id),
         });
     }
     let mut result = vdict! {

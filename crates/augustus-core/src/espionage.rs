@@ -60,7 +60,7 @@ impl SpyNetwork {
     }
 }
 
-/// Simulation inputs. Defaults are an original monthly model, pending runtime calibration.
+/// Effective network rates and covert action prices installed when the world opens.
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct SpyRules {
     pub share_wartime_infiltration: bool,
@@ -77,6 +77,39 @@ pub struct SpyRules {
     pub loss_min_points: u16,
     pub loss_max_points: u16,
     pub cooldown_months: u32,
+    pub rival_offence_permille: i32,
+    pub distance_effect_permille: u32,
+    pub discovered_penalty_milli: i32,
+    pub discover_war_milli: u32,
+    pub fabricate_claim_cost_milli: u32,
+    pub per_claim_permille: u32,
+    pub claim_state_permille: u32,
+    pub claim_months: u32,
+    pub trade_actor_permille: u16,
+    pub trade_target_permille: u16,
+    pub trade_conflict_cost_milli: u32,
+    pub trade_conflict_months: u32,
+    pub support_rebels_cost_milli: u32,
+    pub support_rebels_months: u32,
+    pub support_money_permille: u32,
+    pub support_effect_bp: u16,
+    pub steal_maps_cost_milli: u32,
+    pub slander_merchants_cost_milli: u32,
+    pub slander_merchants_months: u32,
+    pub sabotage_recruitment_cost_milli: u32,
+    pub sabotage_recruitment_months: u32,
+    pub sow_discontent_cost_milli: u32,
+    pub sow_discontent_days: u32,
+    pub sabotage_reputation_cost_milli: u32,
+    pub sabotage_reputation_days: u32,
+    pub corrupt_officials_cost_milli: u32,
+    pub corrupt_officials_days: u32,
+    pub agitate_for_liberty_cost_milli: u32,
+    pub agitate_for_liberty_months: u32,
+    pub agitation_cap: u8,
+    pub agitation_per_month: u8,
+    pub infiltrate_administration_cost_milli: u32,
+    pub infiltrate_administration_months: u32,
 }
 
 impl Default for SpyRules {
@@ -96,6 +129,39 @@ impl Default for SpyRules {
             loss_min_points: 10,
             loss_max_points: 30,
             cooldown_months: 12,
+            rival_offence_permille: 250,
+            distance_effect_permille: 100,
+            discovered_penalty_milli: -10_000,
+            discover_war_milli: 50_000,
+            fabricate_claim_cost_milli: 20_000,
+            per_claim_permille: 250,
+            claim_state_permille: 500,
+            claim_months: 300,
+            trade_actor_permille: 100,
+            trade_target_permille: 200,
+            trade_conflict_cost_milli: 10_000,
+            trade_conflict_months: 24,
+            support_rebels_cost_milli: 30_000,
+            support_rebels_months: 60,
+            support_money_permille: 500,
+            support_effect_bp: 1000,
+            steal_maps_cost_milli: 50_000,
+            slander_merchants_cost_milli: 70_000,
+            slander_merchants_months: 60,
+            sabotage_recruitment_cost_milli: 80_000,
+            sabotage_recruitment_months: 60,
+            sow_discontent_cost_milli: 80_000,
+            sow_discontent_days: 1825,
+            sabotage_reputation_cost_milli: 60_000,
+            sabotage_reputation_days: 1825,
+            corrupt_officials_cost_milli: 25_000,
+            corrupt_officials_days: 1825,
+            agitate_for_liberty_cost_milli: 90_000,
+            agitate_for_liberty_months: 60,
+            agitation_cap: 25,
+            agitation_per_month: 1,
+            infiltrate_administration_cost_milli: 40_000,
+            infiltrate_administration_months: 60,
         }
     }
 }
@@ -121,12 +187,49 @@ pub struct SpyRateBreakdown {
 }
 
 impl SpyRules {
+    /// Network thousandths before any claim count or country modifier; assignments cost zero.
+    pub fn base_cost_milli(&self, kind: &CovertKind) -> u32 {
+        use CovertKind::*;
+        match kind {
+            FabricateClaim | ClaimState => self.fabricate_claim_cost_milli,
+            JustifyTradeConflict => self.trade_conflict_cost_milli,
+            SupportRebels => self.support_rebels_cost_milli,
+            StealMaps => self.steal_maps_cost_milli,
+            SlanderMerchants => self.slander_merchants_cost_milli,
+            SabotageRecruitment => self.sabotage_recruitment_cost_milli,
+            SowDiscontent => self.sow_discontent_cost_milli,
+            SabotageReputation => self.sabotage_reputation_cost_milli,
+            CorruptOfficials => self.corrupt_officials_cost_milli,
+            AgitateForLiberty => self.agitate_for_liberty_cost_milli,
+            InfiltrateAdministration => self.infiltrate_administration_cost_milli,
+            _ => 0,
+        }
+    }
+
+    /// First inactive day for a timed action, or None for other actions and calendar overflow.
+    pub fn expires_on(&self, kind: &CovertKind, date: GameDate) -> Option<GameDate> {
+        use CovertKind::*;
+        match kind {
+            FabricateClaim | ClaimState => date.checked_add_months(self.claim_months),
+            JustifyTradeConflict => date.checked_add_months(self.trade_conflict_months),
+            SupportRebels => date.checked_add_months(self.support_rebels_months),
+            SlanderMerchants => date.checked_add_months(self.slander_merchants_months),
+            SabotageRecruitment => date.checked_add_months(self.sabotage_recruitment_months),
+            SowDiscontent => date.checked_add_days(self.sow_discontent_days),
+            SabotageReputation => date.checked_add_days(self.sabotage_reputation_days),
+            CorruptOfficials => date.checked_add_days(self.corrupt_officials_days),
+            AgitateForLiberty => date.checked_add_months(self.agitate_for_liberty_months),
+            InfiltrateAdministration => date.checked_add_months(self.infiltrate_administration_months),
+            _ => None,
+        }
+    }
+
     pub fn rates(self, modifiers: SpyModifiers, counter: bool) -> SpyRateBreakdown {
         let speed = 1000
             + i64::from(modifiers.offence_permille)
             + i64::from(modifiers.targeted_offence_permille)
             + i64::from(modifiers.rival_permille)
-            - i64::from(modifiers.distance_penalty_permille)
+            - i64::from(modifiers.defence_permille)
             + if counter {
                 i64::from(self.counter_speed_permille)
             } else {
@@ -139,11 +242,13 @@ impl SpyRules {
             } else {
                 0
             };
+        // 先合并攻防，再按两国首都距离折算速度；保留每月未满千分之一的余额。
+        let distance = 1000 + i128::from(modifiers.distance_penalty_permille.max(0));
+        let growth = i128::from(self.growth_milli) * i128::from(speed) * 1000 / distance;
         SpyRateBreakdown {
             modifiers,
             counterespionage: counter,
-            growth_micro: (i64::from(self.growth_milli).saturating_mul(speed))
-                .clamp(0, i64::from(MAX_NETWORK_MILLI) * 1000),
+            growth_micro: growth.clamp(0, i128::from(MAX_NETWORK_MILLI) * 1000) as i64,
             monthly_discovery_ppm: (i64::from(self.monthly_discovery_ppm).saturating_mul(detection)
                 / 1000)
                 .clamp(0, 1_000_000) as u32,

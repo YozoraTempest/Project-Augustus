@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-extends Control
+extends ColorRect
 
 const GUI_FILE := preload("res://ui/runtime/ui_runtime.gd")
 const ILLUSTRATIONS := ["load_11.dds", "load_12.dds", "load_13.dds", "load_15.dds"]
@@ -40,6 +40,10 @@ func run(directory: String, mods: PackedStringArray = PackedStringArray()) -> St
 	_art_index = randi_range(0, ILLUSTRATIONS.size() - 1)
 	artwork.texture = _painting()
 	await _draw_status()
+	# 标题曲在加载期间开始；同目录换模组时，旧的内容视图继续服务直到提交。
+	var opening_audio := cold and _assets.content_identity(_directory) == GameSession.assets.content_identity(_directory)
+	if opening_audio:
+		GameSession.ui_feedback.use_directory(_directory, GameSession.assets)
 	_build_overlay()
 	if cold:
 		while not session.opening_is_prepared():
@@ -49,11 +53,39 @@ func run(directory: String, mods: PackedStringArray = PackedStringArray()) -> St
 		await _draw_status()
 		var error := GameSession.finish_opening(_directory)
 		if not error.is_empty():
+			if opening_audio:
+				if GameSession.has_game():
+					GameSession.ui_feedback.use_directory(GameSession.game_directory, GameSession.assets)
+				else:
+					GameSession.ui_feedback.use_directory("", null)
 			return tr("AUG_LOAD_ERROR").format({"error": error})
 		GameSession.requested_mods = mods
 	_set_stage("LOADING_GUI_DEF")
 	await _draw_status()
 	return ""
+
+
+## 将原版提示窗口留在菜单地图上；提示淡出时再显示同区域的底部按钮。
+func keep_tip(menu: Control, finished: Callable) -> bool:
+	if _tip == null or _tips.is_empty():
+		queue_free()
+		return false
+	var tip_window := _gui.find_named("tip")
+	for child: Control in _gui.focus.get_children():
+		if child != tip_window:
+			child.hide()
+	artwork.hide()
+	incoming.hide()
+	color.a = 0.0
+	mouse_behavior_recursive = Control.MOUSE_BEHAVIOR_DISABLED
+	reparent(menu, false)
+	tree_entered.connect(func() -> void:
+		var fade := create_tween()
+		fade.tween_interval(1.0)
+		fade.tween_property(tip_window, "modulate:a", 0.0, 0.55)
+		fade.tween_callback(finished)
+		fade.tween_callback(queue_free), CONNECT_ONE_SHOT)
+	return true
 
 
 func _build_overlay() -> void:
@@ -98,11 +130,10 @@ func _show_tip() -> void:
 
 
 func _set_stage(key: String) -> void:
-	if key == _stage_key:
-		return
-	_stage_key = key
-	if _stage != null:
-		_stage.text = _assets.localise_eu4(key)
+	if key != _stage_key:
+		_stage_key = key
+		if _stage != null:
+			_stage.text = _assets.localise_eu4(key)
 	var now := Time.get_ticks_msec()
 	if now - _tip_time >= 5000:
 		_tip_time = now

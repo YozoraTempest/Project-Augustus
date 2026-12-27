@@ -56,6 +56,8 @@ struct Peer {
     token: Option<Token>,
     stream: Option<Stream>,
     queue: ClientSyncQueue,
+    /// 预审拒绝只消耗网络序号；重连沿用该差值，封帧水位保持连续。
+    preflight_denials: u64,
     failed: bool,
 }
 struct Pending {
@@ -175,19 +177,28 @@ impl AuthorityRoom {
     }
     fn query(&self, id: PeerId, req: &QueryRequest) -> Option<QueryResponse> {
         let t = &self.peers.get(&id)?.stream.as_ref()?.target;
-        let diplomacy = matches!(
+        let private_diplomacy = matches!(
             req,
             QueryRequest::TributaryInbox
-                | QueryRequest::DiplomacyTarget { .. }
-                | QueryRequest::MacroDiplomacy { .. }
+                | QueryRequest::ScriptedActions { .. }
+                | QueryRequest::RivalPicker { .. }
+                | QueryRequest::SubjectUpgrades
+                | QueryRequest::PeaceSheet { .. }
+                | QueryRequest::PeaceQuote { .. }
         );
-        let mandate = matches!(req, QueryRequest::MandateDeclaration { .. })
-            || matches!(req, QueryRequest::PeaceQuote { terms, .. } if terms.take_mandate || terms.revolution.is_some() || !terms.covert.is_empty());
-        let private = req.is_revolution()
-            || matches!(req, QueryRequest::OwnGreatPower)
-            || (req.is_administration() || matches!(req, QueryRequest::Commerce(_)))
+        let diplomacy = private_diplomacy
+            || matches!(
+                req,
+                QueryRequest::DiplomacyTarget { .. } | QueryRequest::MacroDiplomacy { .. }
+            );
+        let mandate = matches!(req, QueryRequest::MandateDeclaration { .. });
+        let commerce = matches!(req, QueryRequest::Commerce(_));
+        let private = private_diplomacy
             || mandate
-            || matches!(req, QueryRequest::TributaryInbox)
+            || req.is_revolution()
+            || req.is_administration()
+            || commerce
+            || matches!(req, QueryRequest::OwnGreatPower)
             || (matches!(t, SeatSyncTarget::Country(_))
                 && matches!(
                     req,
@@ -215,11 +226,11 @@ impl AuthorityRoom {
         };
         let date = self.simulation.clock().date();
         if diplomacy
-            || (req.is_revolution()
-                || req.is_great_powers()
-                || req.is_administration()
-                || matches!(req, QueryRequest::Commerce(_)))
             || mandate
+            || req.is_revolution()
+            || req.is_great_powers()
+            || req.is_administration()
+            || commerce
             || matches!(
                 req,
                 QueryRequest::Celestial
@@ -490,6 +501,12 @@ impl AuthorityRoom {
             self.lobby.state.scenario.ai,
             0,
         )?);
+        let scenario = &self.lobby.state.scenario;
+        if scenario.source == Source::History && scenario.ai {
+            let humans = self.humans();
+            let tags = humans.iter().map(String::as_str).collect::<Vec<_>>();
+            self.world.initialize_ai_rivals(&tags, scenario.date);
+        }
         self.world.take_change_log();
         for id in self.peers.keys().copied().collect::<Vec<_>>() {
             self.launch(id, None)?;
@@ -500,7 +517,8 @@ impl AuthorityRoom {
     fn launch(&mut self, id: PeerId, resume: Option<u64>) -> Result<()> {
         let host = self.host.as_ref().ok_or("not_started")?;
         let m = &self.lobby.state.members[&id];
-        let sequence = m.seat.and_then(|s| host.sequence(s)).unwrap_or(0);
+        let sequence =
+            m.seat.and_then(|s| host.sequence(s)).unwrap_or(0) + self.peers[&id].preflight_denials;
         let target = m
             .country
             .clone()
@@ -609,7 +627,7 @@ impl AuthorityRoom {
                 peer,
                 Message::CommandReceipt(CommandReceipt {
                     seat: r.seat,
-                    sequence: r.sequence,
+                    sequence: r.sequence + self.peers[&peer].preflight_denials,
                     moved,
                     result,
                 }),
@@ -851,38 +869,36 @@ impl AuthorityRoom {
                 }
             }
             Message::Control(c) => self.control(id, c)?,
-            Message::SubmitCommand(p) if human => {
+            Message::SubmitCommand(mut p) if human => {
                 let t = &self.peers[&id].stream.as_ref().ok_or("not_started")?.target;
+                let SeatSyncTarget::Country(tag) = t else {
+                    return Err("forbidden".into());
+                };
                 let vis = &self.fog.seats().get(&view(t)).ok_or("missing_view")?.states;
-                if !matches!(t,SeatSyncTarget::Country(tag) if self.world.commerce_order_visible(tag,vis,self.simulation.clock().date(),&p.command))
-                {
-                    return Err("forbidden".into());
-                }
-                if !p.command.administration_targets_visible(|province|vis.get(province as usize).is_some_and(|&v|v>0) && matches!(t,SeatSyncTarget::Country(tag) if self.world.province(province).is_some_and(|p|p.owner.as_ref()==Some(tag)))){
-                    return Err("forbidden".into())
-                }
-                // 客户端可以不经预览直接提交。迷雾限制沿用发令席的视野，
-                // 身份与费用、邀约、任期仍由锁步主机和执行路径复核。
-                if let Command::DeclareWarQuoted {
-                    defender,
-                    cb: CasusBelli::TakeMandate { .. },
-                    call_allies,
-                    ..
-                }
-                | Command::DeclareWarWithOptions {
-                    defender,
-                    cb: Some(CasusBelli::TakeMandate { .. }),
-                    call_allies,
-                    ..
-                } = &p.command
-                    && std::iter::once(defender).chain(call_allies).any(|tag| {
-                        !self
-                            .world
-                            .owned_land_provinces(tag)
-                            .any(|province| vis.get(province as usize).is_some_and(|&v| v > 0))
-                    })
-                {
-                    return Err("forbidden".into());
+                let sequence = p.sequence;
+                p.sequence = sequence
+                    .checked_sub(self.peers[&id].preflight_denials)
+                    .ok_or("forbidden")?;
+                if !self.command_visible(tag, vis, &p.command) {
+                    self.host
+                        .as_ref()
+                        .ok_or("not_started")?
+                        .check_submission(id, &p)
+                        .map_err(|_| "forbidden")?;
+                    self.peers.get_mut(&id).unwrap().preflight_denials += 1;
+                    self.send(
+                        id,
+                        Message::CommandReceipt(CommandReceipt {
+                            seat: p.seat,
+                            sequence,
+                            moved: false,
+                            result: CommandResult::Rejected {
+                                code: "net.denied".into(),
+                                detail: String::new(),
+                            },
+                        }),
+                    );
+                    return Ok(());
                 }
                 self.host.as_mut().ok_or("not_started")?.submit(id, p)?;
                 self.commit(vec![], false)?;
@@ -943,6 +959,39 @@ impl AuthorityRoom {
             _ => return Err("forbidden".into()),
         }
         Ok(())
+    }
+    fn command_visible(&self, actor: &str, vis: &[u8], command: &Command) -> bool {
+        let explored = |province: u32| vis.get(province as usize).is_some_and(|&v| v > 0);
+        if !self
+            .world
+            .commerce_order_visible(actor, vis, self.simulation.clock().date(), command)
+            || !command.administration_targets_visible(|province| {
+                explored(province)
+                    && self
+                        .world
+                        .province(province)
+                        .is_some_and(|p| p.owner.as_deref() == Some(actor))
+            })
+        {
+            return false;
+        }
+        match command {
+            Command::DeclareWarQuoted {
+                defender,
+                cb: CasusBelli::TakeMandate { .. },
+                call_allies,
+                ..
+            }
+            | Command::DeclareWarWithOptions {
+                defender,
+                cb: Some(CasusBelli::TakeMandate { .. }),
+                call_allies,
+                ..
+            } => std::iter::once(defender)
+                .chain(call_allies)
+                .all(|tag| self.world.owned_land_provinces(tag).any(explored)),
+            _ => true,
+        }
     }
     fn control(&mut self, id: PeerId, c: Control) -> Result<()> {
         let admin = self.lobby.operator == Some(id);

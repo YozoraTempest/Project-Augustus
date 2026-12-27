@@ -239,8 +239,7 @@ func _bind_row(row: Control, data: Dictionary) -> void:
 		hint = _label("LEAVING_GREAT_POWER", "$COUNTRY|Y$ · Grace until $DATE|Y$").replace(
 			"$COUNTRY|Y$", hint).replace("$DATE|Y$", data.grace_expires)
 	if data.has("score_formula"):
-		hint += "
-" + str(data.score_formula)
+		hint += "\n" + str(data.score_formula)
 	GameSession.ui_tooltip_manager.set_text_tooltip(_view.get_control_in(row, "name"), hint)
 
 
@@ -253,9 +252,3 @@ func close() -> void:
 	hide()
 	present({})
 	close_requested.emit()
-
-
-func _unhandled_key_input(event: InputEvent) -> void:
-	if is_visible_in_tree() and event.is_action_pressed("ui_cancel"):
-		get_viewport().set_input_as_handled()
-		close()

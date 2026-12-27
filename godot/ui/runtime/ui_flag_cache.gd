@@ -138,6 +138,13 @@ func get_banner(root: String, tag: String) -> Texture2D:
 	return banner
 
 ## 缓存的旗面仅供读取；改像素的合成路径先复制图像。
+## 图集可直接缩放这份副本，避免从显卡读回纹理或改写缓存原图。缺旗时返回空值。
+func banner_copy(root: String, tag: String) -> Image:
+	_sync_content()
+	var flag := _banner_image(root, tag)
+	return flag.duplicate() as Image if flag != null else null
+
+
 func _banner_image(root: String, tag: String) -> Image:
 	var key := [root, tag]
 	if _banner_images.has(key):

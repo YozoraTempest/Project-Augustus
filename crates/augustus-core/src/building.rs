@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Debug, Clone, Serialize)]
 pub struct ConstructionRules {
     pub slot_limit: u32,
+    pub trade_center_slots: u32,
     pub city_slots: Money,
     pub slots_per_development: Money,
     pub arctic_slots: Money,
@@ -15,12 +16,17 @@ pub struct ConstructionRules {
     pub building_slots: BTreeMap<String, Money>,
     pub technology_requirements: BTreeMap<String, (usize, u32)>,
     pub upgrades: BTreeMap<String, (usize, u32)>,
+    pub great_projects: BTreeMap<u32, BTreeMap<String, GreatProjectDefinition>>,
+    pub great_project_time_per_tax: Money,
+    pub great_project_cost_per_inflation: Money,
+    pub bankrupt_great_project_cost: Money,
 }
 
 impl Default for ConstructionRules {
     fn default() -> Self {
         Self {
             slot_limit: 12,
+            trade_center_slots: 0,
             city_slots: Money::from(2),
             slots_per_development: Money::new(1, 1),
             arctic_slots: Money::NEGATIVE_ONE,
@@ -29,8 +35,69 @@ impl Default for ConstructionRules {
             building_slots: BTreeMap::new(),
             technology_requirements: BTreeMap::new(),
             upgrades: BTreeMap::new(),
+            great_projects: BTreeMap::new(),
+            great_project_time_per_tax: Money::ZERO,
+            great_project_cost_per_inflation: Money::ZERO,
+            bankrupt_great_project_cost: Money::ZERO,
         }
     }
+}
+
+/// 静态奇观声明。未到历史建成日期时，先按建造条款开工，再进入起始等级。
+#[derive(Debug, Clone, Serialize)]
+pub struct GreatProjectDefinition {
+    pub kind: String,
+    pub built_at_opening: bool,
+    pub starting_tier: u32,
+    pub build: Option<GreatProjectTerms>,
+    pub build_trigger: crate::script::TriggerExpr,
+    pub upgrade_trigger: crate::script::TriggerExpr,
+    pub requirement_tooltip: Option<String>,
+    pub tiers: BTreeMap<u32, GreatProjectTier>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct GreatProjectTerms {
+    pub cost: Money,
+    pub days: u32,
+    pub cost_factors: Vec<(Money, crate::script::TriggerExpr)>,
+    pub time_factors: Vec<(Money, crate::script::TriggerExpr)>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct GreatProjectTier {
+    pub upgrade: Option<GreatProjectTerms>,
+    pub garrison_permille: i32,
+}
+
+/// 即使余额不足或条件未满足，省份窗口也需要显示实际费用和工期。
+pub struct GreatProjectEstimate {
+    pub cost: Money,
+    pub task: TimedTask,
+    pub available: Money,
+    pub requirements_met: bool,
+}
+
+impl GreatProjectEstimate {
+    pub fn validate(&self) -> Result<(), ConstructionError> {
+        if !self.requirements_met {
+            return Err(ConstructionError::GreatProjectRequirements);
+        }
+        if self.available < self.cost {
+            return Err(ConstructionError::InsufficientFunds {
+                cost: self.cost,
+                available: self.available,
+            });
+        }
+        Ok(())
+    }
+}
+
+/// 省份存档记录奇观已达到的等级及尚未完成的工程。None 表示尚未建造。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GreatProjectState {
+    pub tier: Option<u32>,
+    pub task: Option<TimedTask>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -60,6 +127,8 @@ impl BuildingDefinition {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Construction {
+    #[serde(default)]
+    pub site_order: u64,
     pub building: String,
     pub country: String,
     /// 开工时实际扣除的金币，取消按此金额计算。
@@ -104,6 +173,12 @@ pub enum ConstructionError {
     NotOwnedAndControlled,
     #[error("building is not constructible")]
     UnavailableBuilding,
+    #[error("great project is unavailable at this province")]
+    UnavailableGreatProject,
+    #[error("great project requirements are not met")]
+    GreatProjectRequirements,
+    #[error("{reason}")]
+    TradeCenter { reason: &'static str },
     #[error("building or its upgrade is already built")]
     AlreadyBuilt,
     #[error("province has no matching active construction")]
@@ -133,6 +208,9 @@ impl ConstructionError {
             Self::InvalidProvince => "construction.invalid_province",
             Self::NotOwnedAndControlled => "construction.not_owned_and_controlled",
             Self::UnavailableBuilding => "construction.unavailable_building",
+            Self::UnavailableGreatProject => "construction.unavailable_great_project",
+            Self::GreatProjectRequirements => "construction.great_project_requirements",
+            Self::TradeCenter { reason } => reason,
             Self::AlreadyBuilt => "construction.already_built",
             Self::NoMatchingConstruction => "construction.no_matching_project",
             Self::RefundChanged => "construction.refund_changed",

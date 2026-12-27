@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use super::*;
+use crate::text_role::Role;
 use augustus_core::script::{
-    CompareOp, DecisionDef, EffectStmt, Evaluator, Metric, PendingEvent, ProvinceUnit,
-    ScopeContext, ScopeRef, ScopeTarget, TriBool, TriggerExpr,
+    CompareOp, DecisionDef, EffectStmt, Evaluator, Metric, PendingEvent, ProvinceUnit, ScopeContext,
+    ScopeRef, ScopeTarget, TriBool, TriggerExpr,
 };
 use augustus_core::{ModifierValue, Money, ShipKind, SubjectKind, UnitKind};
 use augustus_eu4::interface::LocalisationCatalog;
 use godot::builtin::vdict;
+
+mod localisation;
 
 pub(super) fn policy_command(
     country: String,
@@ -67,6 +70,7 @@ pub(super) struct Scripts<'a> {
     localisation: Option<&'a LocalisationCatalog>,
     actor: &'a str,
     date: GameDate,
+    room: Option<&'a network::RoomHandle>,
 }
 
 impl AugustusSession {
@@ -81,6 +85,7 @@ impl AugustusSession {
                 .map(Arc::as_ref),
             actor: self.player_country.as_deref().unwrap_or_default(),
             date: self.world_date(opening),
+            room: self.room.as_ref(),
         })
     }
 }
@@ -94,11 +99,18 @@ impl Scripts<'_> {
         )
     }
 
-    // Before the first UI document is mounted the opening already has raw strings.
     pub(super) fn text(&self, key: &str) -> Option<&str> {
-        self.localisation
-            .and_then(|catalog| catalog.raw(key))
-            .or_else(|| crate::tooltip::english(self.opening, key))
+        if let Some(text) = self.localisation.and_then(|catalog| catalog.raw(key)) {
+            return Some(text);
+        }
+        // 普通词条不随国家改名，未挂载界面词库时也读取原文。
+        let tag = key.strip_suffix("_ADJ").unwrap_or(key);
+        if tag.len() == 3
+            && self.opening.state().country(tag).is_some_and(|c| c.override_name.is_some())
+        {
+            return self.opening.names().loaded_text(key);
+        }
+        crate::tooltip::english(self.opening, key)
     }
 
     fn local(&self, key: &str) -> String {
@@ -113,33 +125,19 @@ impl Scripts<'_> {
         let mut scope = ScopeContext::country(self.actor);
         scope.from = ScopeTarget::Country(target.to_owned());
         let failures = self.opening.state().diplomatic_action_script_failures(
-            self.actor,
-            target,
-            action,
-            self.date,
-            Some(&[self.actor]),
+            self.actor, target, action, self.date, Some(&[self.actor])
         );
-        failures
-            .into_iter()
-            .filter_map(|failure| {
-                let Some(key) = failure
-                    .localisation_key
-                    .filter(|key| self.text(key).is_some())
-                else {
-                    let text = self.condition(&scope, failure.condition);
-                    return (!text.is_empty()).then_some(text);
-                };
-                let actor = self.opening.display_name(self.actor);
-                let recipient = self.opening.display_name(target);
-                Some(
-                    self.script_text(&scope, key)
-                        .replace("$ACTOR$", &actor)
-                        .replace("$RECIPIENT$", &recipient)
-                        .replace("$WHO$", &recipient),
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
+        failures.into_iter().filter_map(|failure| {
+            let Some(key) = failure.localisation_key.filter(|key| self.text(key).is_some()) else {
+                let text = self.condition(&scope, failure.condition);
+                return (!text.is_empty()).then_some(text);
+            };
+            let actor = self.opening.display_name(self.actor);
+            let recipient = self.opening.display_name(target);
+            Some(self.script_text(&scope, key)
+                .replace("$ACTOR$", &actor).replace("$RECIPIENT$", &recipient)
+                .replace("$WHO$", &recipient))
+        }).collect::<Vec<_>>().join("\n")
     }
 
     fn condition_line(
@@ -166,9 +164,7 @@ impl Scripts<'_> {
                 {
                     match eval.eval_tri(c, limit) {
                         TriBool::True => return self.condition_line(c, body, show_status, grouped),
-                        TriBool::False => {
-                            return self.condition_line(c, otherwise, show_status, grouped);
-                        }
+                        TriBool::False => return self.condition_line(c, otherwise, show_status, grouped),
                         TriBool::Unknown => {}
                     }
                 }
@@ -184,11 +180,7 @@ impl Scripts<'_> {
                     if lines.is_empty() || (!grouped && !is_or) {
                         return lines;
                     }
-                    format!(
-                        "{}:\n{}",
-                        self.condition_group_heading(is_or),
-                        indent(&lines)
-                    )
+                    format!("{}:\n{}", self.condition_group_heading(is_or), indent(&lines))
                 }
             }
             GeoScope {
@@ -210,17 +202,14 @@ impl Scripts<'_> {
             Scope(scope, body) => match c.resolve(eval.world, scope) {
                 Some(target) => {
                     let title = self.scope_name(&target);
-                    let Some(nested) = c.enter(target) else {
-                        return title;
-                    };
+                    let Some(nested) = c.enter(target) else { return title };
                     let text = self.condition_line(&nested, body, show_status, false);
                     if text.is_empty() {
                         return text;
                     }
                     format!("{title}:\n{}", indent(&text))
                 }
-                None => self
-                    .unresolved_scope_name(scope)
+                None => self.unresolved_scope_name(scope)
                     .unwrap_or_else(|| self.local("AUG_UNSUPPORTED_CONDITION")),
             },
             TriggerIf { limit, body } => {
@@ -237,25 +226,14 @@ impl Scripts<'_> {
                     indent(&body),
                 )
             }
-            CountOwned {
-                value,
-                include_subjects,
-                body,
-            } => {
+            CountOwned { value, include_subjects, body } => {
                 let Some(tag) = c.current.country() else {
                     return self.local("AUG_UNSUPPORTED_CONDITION");
                 };
                 let world = eval.world;
-                let current = world
-                    .country_tags()
-                    .filter(|&country| {
-                        country.as_str() == tag
-                            || (*include_subjects
-                                && world
-                                    .diplomacy()
-                                    .subject(country)
-                                    .is_some_and(|s| s.overlord == tag))
-                    })
+                let current = world.country_tags()
+                    .filter(|&country| country.as_str() == tag || (*include_subjects && world
+                        .diplomacy().subject(country).is_some_and(|s| s.overlord == tag)))
                     .flat_map(|country| world.owned_land_provinces(country))
                     .filter_map(|id| c.enter(ScopeTarget::Province(id)))
                     .filter(|scope| eval.eval_tri(scope, body) == TriBool::True)
@@ -265,15 +243,10 @@ impl Scripts<'_> {
                 } else {
                     "NUM_OF_OWNED_PROVINCES_WITH"
                 };
-                let title = self
-                    .condition_text(
-                        key,
-                        &[
-                            ("$NUMBER|Y$", &format!("§Y{value}§!")),
-                            ("$CURRENT|Y$", &format!("§Y{current}§!")),
-                        ],
-                    )
-                    .unwrap_or_else(|| self.local("AUG_UNSUPPORTED_CONDITION"));
+                let title = self.condition_text(key, &[
+                    ("$NUMBER|Y$", &Role::Highlight.paint(value)),
+                    ("$CURRENT|Y$", &Role::Highlight.paint(current)),
+                ]).unwrap_or_else(|| self.local("AUG_UNSUPPORTED_CONDITION"));
                 let criteria = self.condition_line(c, body, false, false);
                 format!("{title}:\n{}", indent(&criteria))
             }
@@ -312,24 +285,13 @@ impl Scripts<'_> {
                     Metric::MilTech => Some("mil_tech"),
                     _ => None,
                 };
-                let name = key
-                    .and_then(|key| self.text(key))
+                let name = key.and_then(|key| self.text(key))
                     .map_or_else(|| self.label(metric), str::to_owned);
                 format!("{name} {sign} {amount}")
             }
-            SubjectOf(..)
-            | ProvinceUnitOwner(..)
-            | ProvinceUnitCount(..)
-            | HasGovernmentAttribute(_)
-            | Government(_)
-            | HasReform(_)
-            | ReligionGroup(_)
-            | OwnsOrSubject(_)
-            | ProvinceId(_)
-            | StrongestTradePower(_)
-            | AllianceWith(_)
-            | MarriageWith(_) => self
-                .localized_condition(c, expr, false)
+            SubjectOf(..) | ProvinceUnitOwner(..) | ProvinceUnitCount(..) | HasGovernmentAttribute(_)
+            | Government(_) | HasReform(_) | ReligionGroup(_) | OwnsOrSubject(_) | ProvinceId(_)
+            | StrongestTradePower(_) | AllianceWith(_) | MarriageWith(_) => self.localized_condition(c, expr, false)
                 .unwrap_or_else(|| self.local("AUG_UNSUPPORTED_CONDITION")),
             _ => self.label(expr),
         };
@@ -337,9 +299,9 @@ impl Scripts<'_> {
             return label;
         }
         let status = match eval.eval_tri(c, expr) {
-            TriBool::True => "§G✓§!",
-            TriBool::False => "§RX§!",
-            TriBool::Unknown => "§Y?§!",
+            TriBool::True => Role::Positive.paint("✓"),
+            TriBool::False => Role::Negative.paint("X"),
+            TriBool::Unknown => Role::Highlight.paint("?"),
         };
         format!("{status} {label}")
     }
@@ -353,15 +315,8 @@ impl Scripts<'_> {
     }
 
     fn condition_group_heading(&self, any: bool) -> &str {
-        let (key, short) = if any {
-            ("OR_TRIGGER_STARTS", "OR")
-        } else {
-            ("AND_TRIGGER_STARTS", "AND")
-        };
-        self.text(key)
-            .or_else(|| self.text(short))
-            .unwrap_or_default()
-            .trim()
+        let (key, short) = if any { ("OR_TRIGGER_STARTS", "OR") } else { ("AND_TRIGGER_STARTS", "AND") };
+        self.text(key).or_else(|| self.text(short)).unwrap_or_default().trim()
     }
 
     fn localized_condition(
@@ -387,7 +342,7 @@ impl Scripts<'_> {
                         } else {
                             select("IS_VASSAL_OF", "IS_NOT_VASSAL_OF")
                         };
-                        Some(format!("{} §Y{country}§!", self.text(key)?.trim_end()))
+                        Some(format!("{} {}", self.text(key)?.trim_end(), Role::Highlight.paint(country)))
                     }
                     Some(SubjectKind::PersonalUnion) if !negated => {
                         self.condition_text("PERSONAL_UNION_WITH", &[("$OTHER$", &country)])
@@ -437,20 +392,16 @@ impl Scripts<'_> {
                 }
             }
             HasGovernmentAttribute(attribute) => {
-                let mechanic = self
-                    .text(&format!("mechanic_{attribute}_yes"))
+                let mechanic = self.text(&format!("mechanic_{attribute}_yes"))
                     .or_else(|| self.text(&format!("mechanic_{attribute}")))?;
-                let key = select(
-                    "HAS_GOVERNMENT_ATTRIBUTE_SHORT_DESC",
-                    "HAS_NOT_GOVERNMENT_ATTRIBUTE",
-                );
+                let key = select("HAS_GOVERNMENT_ATTRIBUTE_SHORT_DESC", "HAS_NOT_GOVERNMENT_ATTRIBUTE");
                 let government = self.local("GOVERNMENT");
                 // The mechanic's own localization may contain colors around its arguments.
                 self.condition_text(
                     key,
                     &[
-                        ("$REFORM|Y$", &format!("§Y{government}§!")),
-                        ("$ATTRIBUTE|Y$", mechanic),
+                        ("$REFORM|Y$", &Role::Highlight.paint(government)),
+                        ("$ATTRIBUTE|Y$", &Role::Highlight.paint(mechanic)),
                     ],
                 )
             }
@@ -458,20 +409,18 @@ impl Scripts<'_> {
                 if id == "republic" {
                     return self.condition_text(select("IS_REPUBLIC", "NOT_IS_REPUBLIC"), &[]);
                 }
-                let government = self
-                    .text(&id.to_ascii_uppercase())
-                    .or_else(|| self.text(id))?;
+                let government = self.text(&id.to_ascii_uppercase()).or_else(|| self.text(id))?;
                 self.condition_text(
                     select("HAS_GOVERNMENT", "HAS_NOT_GOVERNMENT"),
                     &[
                         ("$TAG$", &self.scope_name(&c.current)),
-                        ("$GOV|Y$", &format!("§Y{government}§!")),
+                        ("$GOV|Y$", &Role::Highlight.paint(government)),
                     ],
                 )
             }
             HasReform(id) => self.condition_text(
                 select("HAS_REFORM", "HAS_NOT_REFORM"),
-                &[("$REFORM|Y$", &format!("§Y{}§!", self.text(id)?))],
+                &[("$REFORM|Y$", &Role::Highlight.paint(self.text(id)?))],
             ),
             ReligionGroup(id) => self.condition_text(
                 select("IS_IN_RELIGION_GROUP", "IS_NOT_IN_RELIGION_GROUP"),
@@ -481,24 +430,17 @@ impl Scripts<'_> {
                 "{}: {}",
                 name(scope)?,
                 self.condition_text(
-                    select(
-                        "OWNS_OR_NON_SOVEREIGN_SUBJECT_OF",
-                        "DO_NOT_OWN_OR_NON_SOVEREIGN_SUBJECT_OF"
-                    ),
+                    select("OWNS_OR_NON_SOVEREIGN_SUBJECT_OF", "DO_NOT_OWN_OR_NON_SOVEREIGN_SUBJECT_OF"),
                     &[("$COUNTRY$", &self.scope_name(&c.current))],
                 )?
             )),
             StrongestTradePower(scope) => {
-                let node = self
-                    .eval()
-                    .world
-                    .trade_graph()
-                    .province_node(c.current.province()?)?;
+                let node = self.eval().world.trade_graph().province_node(c.current.province()?)?;
                 self.condition_text(
                     select("IS_STRONGEST_TRADE_POWER", "IS_NOT_STRONGEST_TRADE_POWER"),
                     &[
-                        ("$WHO|Y$", &format!("§Y{}§!", name(scope)?)),
-                        ("$WHERE|Y$", &format!("§Y{}§!", self.text(node)?)),
+                        ("$WHO|Y$", &Role::Highlight.paint(name(scope)?)),
+                        ("$WHERE|Y$", &Role::Highlight.paint(self.text(node)?)),
                     ],
                 )
             }
@@ -508,17 +450,12 @@ impl Scripts<'_> {
                 } else {
                     select("HAVE_ROYAL_MARRIAGE_WITH", "HAVE_N0T_ROYAL_MARRIAGE_WITH")
                 };
-                Some(format!(
-                    "{} §Y{}§!",
-                    self.text(key)?.trim_end(),
-                    name(scope)?
-                ))
+                Some(format!("{} {}", self.text(key)?.trim_end(), Role::Highlight.paint(name(scope)?)))
             }
             ProvinceId(id) => Some(format!(
-                "{} §Y{}§!",
-                self.text(select("PROVINCE_IS", "PROVINCE_IS_NOT"))?
-                    .trim_end(),
-                self.scope_name(&ScopeTarget::Province(*id)),
+                "{} {}",
+                self.text(select("PROVINCE_IS", "PROVINCE_IS_NOT"))?.trim_end(),
+                Role::Highlight.paint(self.scope_name(&ScopeTarget::Province(*id))),
             )),
             _ => None,
         }
@@ -534,44 +471,14 @@ impl Scripts<'_> {
 
     fn scope_name(&self, scope: &ScopeTarget) -> String {
         match scope {
-            ScopeTarget::Country(tag) => self.local(tag),
+            ScopeTarget::Country(tag) => self.country_name(tag),
             ScopeTarget::Province(id) => self.local(&format!("PROV{id}")),
         }
     }
 
-    fn script_text(&self, c: &ScopeContext, key: &str) -> String {
-        let mut out = String::new();
-        let mut tail = self.text(key).unwrap_or(key);
-        while let Some((before, token)) = tail.split_once('[') {
-            out.push_str(before);
-            let Some((token, after)) = token.split_once(']') else {
-                out.push('[');
-                out.push_str(token);
-                return out;
-            };
-            let scope = token.strip_suffix(".GetName").and_then(|scope| {
-                match scope.to_ascii_uppercase().as_str() {
-                    "ROOT" => Some(c.root.clone()),
-                    "THIS" => Some(c.current.clone()),
-                    "FROM" => Some(c.from.clone()),
-                    "PREV" => c.prev.clone(),
-                    _ if self.eval().world.country(scope).is_some() => {
-                        Some(ScopeTarget::Country(scope.into()))
-                    }
-                    _ => None,
-                }
-            });
-            if let Some(scope) = scope {
-                out.push_str(&self.scope_name(&scope));
-            } else {
-                out.push('[');
-                out.push_str(token);
-                out.push(']');
-            }
-            tail = after;
-        }
-        out.push_str(tail);
-        out
+    fn country_name(&self, tag: &str) -> String {
+        crate::tooltip::english(self.opening, tag)
+            .map_or_else(|| self.opening.display_name(tag), str::to_owned)
     }
 
     fn label(&self, item: &impl serde::Serialize) -> String {
@@ -601,9 +508,12 @@ impl Scripts<'_> {
         let mut lines = vec![self.local(id)];
         if let Some(def) = self.opening.state().script_catalog().modifiers.get(id) {
             for (key, value) in &def.values {
+                let inverse = key.lower_is_better();
                 let amount = match value {
-                    ModifierValue::Flat(value) => format!("{value:+.3}"),
-                    ModifierValue::Permille(v) => format!("{:+}%", Money::new(*v, 1)),
+                    ModifierValue::Flat(value) => Role::compare(*value, Money::ZERO, inverse, Role::Highlight)
+                        .paint(format_args!("{value:+.3}")),
+                    ModifierValue::Permille(v) => Role::compare(*v, 0, inverse, Role::Highlight)
+                        .paint(format_args!("{:+}%", Money::new(*v, 1))),
                 };
                 lines.push(format!("  {} {amount}", self.label(key)));
             }
@@ -621,11 +531,8 @@ impl Scripts<'_> {
             .iter()
             .filter_map(|e| {
                 Some(match e {
-                    Unsupported
-                    | UnsupportedNamed(_)
-                    | UnsupportedGovernment(_)
-                    | InvalidGovernmentEffect(_)
-                    | InvalidFaithEffect(_) => self.local("AUG_UNSUPPORTED_EFFECT"),
+                    Unsupported | UnsupportedNamed(_) | UnsupportedGovernment(_)
+                    | InvalidGovernmentEffect(_) | InvalidFaithEffect(_) => self.local("AUG_UNSUPPORTED_EFFECT"),
                     SetCountryFlag(_) | ClrCountryFlag(_) | SetGlobalFlag(_) | ClrGlobalFlag(_)
                     | SetProvinceFlag(_) | ClrProvinceFlag(_) => return None,
                     ScriptDescription(key) => self.script_text(scope_context, key),
@@ -658,13 +565,13 @@ impl Scripts<'_> {
                             .map_or_else(|| id.clone(), |ev| self.local(&ev.title_key))
                     ),
                     AddTreasury(v) => {
-                        format!("{}: {}", self.local("AUG_SCRIPT_TREASURY"), milli(*v))
+                        format!("{}: {}", self.local("AUG_SCRIPT_TREASURY"), change_milli(*v, false))
                     }
                     AddYearsOfIncome(v) => {
-                        format!("{}: {}", self.local("AUG_YEARS_INCOME"), milli((*v).into()))
+                        format!("{}: {}", self.local("AUG_YEARS_INCOME"), change_milli((*v).into(), false))
                     }
                     AddWarExhaustion(v) => {
-                        format!("{}: {}", self.local("war_exhaustion"), milli((*v).into()))
+                        format!("{}: {}", self.local("war_exhaustion"), change_milli((*v).into(), true))
                     }
                     AddGovernmentReform(id) | UnlockGovernmentReform(id) => {
                         let key = if matches!(e, AddGovernmentReform(_)) {
@@ -673,16 +580,11 @@ impl Scripts<'_> {
                             "REFORM_AVAILABLE"
                         };
                         self.text(id)
-                            .and_then(|reform| {
-                                self.condition_text(
-                                    key,
-                                    &[("$REFORM|Y$", &format!("§Y{reform}§!"))],
-                                )
-                            })
+                            .and_then(|reform| self.condition_text(key, &[("$REFORM|Y$", &Role::Highlight.paint(reform))]))
                             .unwrap_or_else(|| self.local("AUG_UNSUPPORTED_EFFECT"))
                     }
                     AddLocalAutonomy(v) => {
-                        format!("{}: {}", self.local("local_autonomy"), milli((*v).into()))
+                        format!("{}: {}", self.local("local_autonomy"), change_milli((*v).into(), true))
                     }
                     If { .. } => self.local("AUG_CONDITIONAL_EFFECTS"),
                     Random { .. } | RandomList(_) => self.local("AUG_RANDOM_EFFECTS"),
@@ -700,19 +602,11 @@ impl Scripts<'_> {
                             self.scoped_effects(scope_context, body)
                         )
                     }
-                    Scope(scope, body) => scope_context
-                        .resolve(self.eval().world, scope)
+                    Scope(scope, body) => scope_context.resolve(self.eval().world, scope)
                         .and_then(|target| scope_context.enter(target.clone()).map(|c| (target, c)))
-                        .map_or_else(
-                            || self.label(scope),
-                            |(target, c)| {
-                                format!(
-                                    "{}:\n{}",
-                                    self.scope_name(&target),
-                                    indent(&self.scoped_effects(&c, body))
-                                )
-                            },
-                        ),
+                        .map_or_else(|| self.label(scope), |(target, c)| {
+                            format!("{}:\n{}", self.scope_name(&target), indent(&self.scoped_effects(&c, body)))
+                        }),
                     _ => self.label(e),
                 })
             })
@@ -739,15 +633,11 @@ impl Scripts<'_> {
         let c = ScopeContext::country(tag);
         for (d, enabled) in visible {
             // 原版默认配色按 major 选取，不随可执行状态改变。
-            let [r, g, b] = catalog
-                .decision_colors
-                .get(&d.id)
-                .copied()
-                .unwrap_or(if d.major {
-                    [146, 174, 114]
-                } else {
-                    [60, 117, 165]
-                });
+            let [r, g, b] = catalog.decision_colors.get(&d.id).copied().unwrap_or(if d.major {
+                [146, 174, 114]
+            } else {
+                [60, 117, 165]
+            });
             decisions.push(&vdict! {
                 "id" => d.id.as_str(),
                 "title" => self.script_text(&c, &d.title_key).as_str(),
@@ -800,11 +690,7 @@ impl Scripts<'_> {
                     continue;
                 };
                 let title = self.local(&def.id);
-                let action = if item.active {
-                    &item.disable
-                } else {
-                    &item.enable
-                };
+                let action = if item.active { &item.disable } else { &item.enable };
                 let mut modifiers = Array::<VarDictionary>::new();
                 let mut effects = Vec::new();
                 for entry in &item.modifiers {
@@ -822,77 +708,48 @@ impl Scripts<'_> {
                     effects.push(text);
                 }
                 let effects = effects.join("\n");
-                let mut tip = vec![format!("§Y{title}§!"), effects.clone()];
+                let mut tip = vec![Role::Highlight.paint(&title), effects.clone()];
                 if !item.active {
                     tip.push(self.condition(&scope, &def.allow));
                 }
                 match action.block {
                     Some(PolicyBlock::Locked) => {
-                        if let (Some(cap), Some(date)) = (&model.capacity, item.earliest_revoke_on)
-                        {
-                            tip.push(
-                                self.local("NOT_CANCEL_POLICY_UNTIL")
-                                    .replace("$YEARS$", &cap.minimum_years.to_string())
-                                    .replace("$DATE$", &date.to_string()),
-                            );
+                        if let (Some(cap), Some(date)) = (&model.capacity, item.earliest_revoke_on) {
+                            tip.push(self.local("NOT_CANCEL_POLICY_UNTIL")
+                                .replace("$YEARS$", &cap.minimum_years.to_string())
+                                .replace("$DATE$", &date.to_string()));
                         }
                     }
                     Some(PolicyBlock::NoSlot | PolicyBlock::TotalLimit) => {
                         if let Some(cap) = &model.capacity {
-                            let (limit, category) = if action.block == Some(PolicyBlock::TotalLimit)
-                            {
+                            let (limit, category) = if action.block == Some(PolicyBlock::TotalLimit) {
                                 (cap.total_limit, String::new())
                             } else {
                                 (cap.kind(power).limit, self.local(&id.to_uppercase()))
                             };
-                            tip.push(
-                                self.local("MAX_POLICIES_ALREADY")
-                                    .replace("$MAX$", &limit.to_string())
-                                    .replace("$CATEGORY$", &category),
-                            );
+                            tip.push(self.local("MAX_POLICIES_ALREADY")
+                                .replace("$MAX$", &limit.to_string())
+                                .replace("$CATEGORY$", &category));
                         }
                     }
                     Some(PolicyBlock::IdeasIncomplete) | None => {}
                     Some(reason) => tip.push(reason.to_string()),
                 }
-                let expected = action
-                    .expected
-                    .as_ref()
+                let expected = action.expected.as_ref()
                     .and_then(|expected| serde_json::to_string(expected).ok())
                     .unwrap_or_default();
-                let confirm_key = if item.active {
-                    "CONFIRMCANCELPOLICY"
-                } else {
-                    "CONFIRMADDPOLICY"
-                };
-                let confirm_body = self
-                    .local(&format!("{confirm_key}_TEXT"))
+                let confirm_key = if item.active { "CONFIRMCANCELPOLICY" } else { "CONFIRMADDPOLICY" };
+                let cost = action.expected.as_ref().map_or(0, |quote| quote.monthly_after);
+                let years = model.capacity.as_ref().map_or(0, |cap| cap.minimum_years);
+                let confirm_body = self.local(&format!("{confirm_key}_TEXT"))
                     .replace("$NAME$", &title)
-                    .replace(
-                        "$COST|Y$",
-                        &format!(
-                            "§Y{}§!",
-                            action
-                                .expected
-                                .as_ref()
-                                .map_or(0, |quote| quote.monthly_after)
-                        ),
-                    )
+                    .replace("$COST|Y$", &Role::Highlight.paint(cost))
                     .replace("$TYPE$", &self.local(&id.to_uppercase()))
-                    .replace(
-                        "$YEARS|Y$",
-                        &format!(
-                            "§Y{}§!",
-                            model.capacity.as_ref().map_or(0, |cap| cap.minimum_years)
-                        ),
-                    )
+                    .replace("$YEARS|Y$", &Role::Highlight.paint(years))
                     .replace("$EFFECTS$", &effects);
                 let mut icons = Vec::new();
                 policy_idea_icons(&def.allow, &mut icons);
-                let icons: Vec<_> = icons
-                    .iter()
-                    .map(|icon| GString::from(icon.as_str()))
-                    .collect();
+                let icons: Vec<_> = icons.iter().map(|icon| GString::from(icon.as_str())).collect();
                 entries.push(&vdict! {
                     "id" => item.id.as_str(), "title" => title.as_str(), "active" => item.active,
                     "can_submit" => action.can_submit, "expected" => expected.as_str(),
@@ -902,15 +759,36 @@ impl Scripts<'_> {
                     "idea_icons" => &PackedStringArray::from(icons.as_slice()),
                 });
             }
+            let slot_count = cap.map_or_else(
+                || "—".to_owned(),
+                |cap| {
+                    let remaining = cap.free.saturating_sub(cap.used);
+                    let role = Role::compare(remaining, 0, false, Role::Highlight);
+                    let key = if matches!(role, Role::Positive) {
+                        "GREEN_TEXT"
+                    } else {
+                        "YELLOW_TEXT"
+                    };
+                    let placeholder = format!("$NAME|{}$", role.code());
+                    let used = self
+                        .text(key)
+                        .unwrap_or(&placeholder)
+                        .replace(&placeholder, &role.paint(cap.used));
+                    format!("{used} / {}", cap.limit)
+                },
+            );
             kinds.set(id, &vdict! {
                 "limit" => &cap.map_or_else(Variant::nil, |cap| i64::from(cap.limit).to_variant()),
+                "free" => cap.map_or(0, |cap| i64::from(cap.free)),
+                "used" => cap.map_or(0, |cap| i64::from(cap.used)),
                 "monthly" => &cap.map_or_else(Variant::nil, |cap| (cap.monthly_due as i64).to_variant()),
+                "slot_count" => slot_count.as_str(),
                 "entries" => &entries,
             });
         }
         vdict! {
             "kinds" => &kinds,
-            "no_options" => self.local("NO_POSSIBLE_POLICIES_AT_ALL").as_str(),
+            "no_options" => self.local("NO_POLICY_AVAILABLE").as_str(),
             "add_policy" => self.local("ADD_POLICY").as_str(),
         }
     }
@@ -934,17 +812,18 @@ impl Scripts<'_> {
             let Some(d) = eval.world.script_catalog().events.get(&p.event_id) else {
                 continue;
             };
+            let context = p.context();
             let legal = masks.is_none().then(|| eval.legal_options(p));
             let mut options = Array::<VarDictionary>::new();
             for (i, o) in d.options.iter().enumerate() {
                 let tip = format!(
                     "{}\n{}",
-                    self.condition(&p.context(), &o.trigger),
-                    self.effects(&o.effect)
+                    self.condition(&context, &o.trigger),
+                    self.scoped_effects(&context, &o.effect)
                 );
                 options.push(&vdict! {
                     "index" => i as i64,
-                    "label" => self.local(&o.label_key).as_str(),
+                    "label" => self.script_text(&context, &o.label_key).as_str(),
                     "enabled" => legal.as_ref().map_or_else(||masks.and_then(|m|m.get(&p.instance_id)).is_some_and(|bits|i<32 && bits&(1<<i)!=0),|v|v.binary_search(&i).is_ok()),
                     "tooltip" => tip.as_str(),
                 });
@@ -952,8 +831,8 @@ impl Scripts<'_> {
             out.push(&vdict! {
                 "instance_id" => p.instance_id as i64,
                 "event_id" => p.event_id.as_str(),
-                "title" => self.local(&d.title_key).as_str(),
-                "desc" => self.local(&d.desc_key).as_str(),
+                "title" => self.script_text(&context, &d.title_key).as_str(),
+                "desc" => self.script_text(&context, &d.desc_key).as_str(),
                 "picture" => d.picture_key.as_deref().unwrap_or_default(),
                 "province" => p.target_province.unwrap_or_default() as i64,
                 "triggered_on" => p.triggered_on.to_string().as_str(),
@@ -974,31 +853,40 @@ impl Scripts<'_> {
         let country = country.to_string();
         let country = (!country.is_empty()).then_some(country.as_str());
         let province = u32::try_from(province).ok().filter(|p| *p > 0);
-        let eval = self.eval();
-        for name in names.as_slice() {
-            let Some(d) = eval
-                .world
-                .script_catalog()
-                .custom_guis
-                .get(&name.to_string())
-            else {
-                continue;
-            };
-            let (visible, enabled, frame) = eval
-                .custom_gui_status(self.actor, d, country, province)
-                .map(|(c, v, e)| (v, e, eval.custom_gui_frame(&c, d)))
-                .unwrap_or((false, false, 1));
-            out.set(
-                name,
-                &vdict! {
-                    "visible" => visible,
-                    "enabled" => enabled,
-                    "frame" => i64::from(frame),
-                    "text" => self.local(d.label_key.as_deref().unwrap_or_default()).as_str(),
-                    "tooltip" => self.local(d.hint_key.as_deref().unwrap_or_default()).as_str(),
-                },
-            );
-        }
+        self.eval().with_query_cache(|eval| {
+            for name in names.as_slice() {
+                let Some(d) = eval
+                    .world
+                    .script_catalog()
+                    .custom_guis
+                    .get(&name.to_string())
+                else {
+                    continue;
+                };
+                let status = eval.custom_gui_status(self.actor, d, country, province);
+                let Ok((context, true, enabled)) = status else {
+                    out.set(
+                        name,
+                        &vdict! {
+                            "visible" => false, "enabled" => false, "frame" => 1_i64,
+                            "text" => "", "tooltip" => "",
+                        },
+                    );
+                    continue;
+                };
+                let frame = eval.custom_gui_frame(&context, d);
+                out.set(
+                    name,
+                    &vdict! {
+                        "visible" => true,
+                        "enabled" => enabled,
+                        "frame" => i64::from(frame),
+                        "text" => self.local(d.label_key.as_deref().unwrap_or_default()).as_str(),
+                        "tooltip" => self.local(d.hint_key.as_deref().unwrap_or_default()).as_str(),
+                    },
+                );
+            }
+        });
         out
     }
 
@@ -1032,15 +920,20 @@ impl Scripts<'_> {
             (&o.label_key, p.context(), &o.trigger, &o.effect)
         };
         Some(tooltip::script(
-            &self.local(key),
+            &self.script_text(&c, key),
             &self.condition(&c, condition),
             &self.scoped_effects(&c, effects),
         ))
     }
 }
 
+
 fn milli(v: i64) -> String {
     (v as f64 / 1000.).to_string()
+}
+
+fn change_milli(value: i64, inverse: bool) -> String {
+    Role::compare(value, 0, inverse, Role::Plain).paint(milli(value))
 }
 
 fn province_unit_loc(unit: ProvinceUnit) -> (&'static str, &'static str) {
@@ -1056,10 +949,7 @@ fn province_unit_loc(unit: ProvinceUnit) -> (&'static str, &'static str) {
 }
 
 fn indent(text: &str) -> String {
-    text.lines()
-        .map(|line| format!("  {line}"))
-        .collect::<Vec<_>>()
-        .join("\n")
+    text.lines().map(|line| format!("  {line}")).collect::<Vec<_>>().join("\n")
 }
 
 fn policy_idea_icons(trigger: &TriggerExpr, icons: &mut Vec<String>) {

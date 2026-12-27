@@ -9,6 +9,7 @@ const DATE_STEPS := {
 }
 const MONTH_NAMES := ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
 const MONTH_LENGTHS := [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+const LOBBY_PANELS := ["left", "right", "top", "bottom"]
 const GAME_SCENE := "res://scenes/game/game.tscn"
 const MAP_SCENE := preload("res://scenes/map/province_map_view.tscn")
 const UI_RUNTIME := preload("res://ui/runtime/ui_runtime.gd")
@@ -24,6 +25,7 @@ var _chosen_country := ""
 var _loading := false
 var _mode_dialog: UiRuntime
 var _load_banner: UiRuntime
+var _shield_row: Control
 
 var _online: LobbyMultiplayer
 var _launch_serial := 0
@@ -61,11 +63,11 @@ func _attach_room() -> void:
 	_online.aborted.connect(_abort_room)
 	_online.started.connect(_load_game_scene.bind(true))
 
-func _abort_room() -> void:
+func _abort_room(return_to_lobby := true) -> void:
 	_launch_serial += 1
-	_loading = false
-	_lock_lobby(false)
-	_online.refresh()
+	if return_to_lobby:
+		_restore_lobby()
+		_online.refresh()
 
 func _preload_room() -> void:
 	if _loading:
@@ -208,10 +210,11 @@ func _input(event: InputEvent) -> void:
 			var button := _mode_dialog.view.get_control("cancel_button" if key == KEY_ESCAPE else "start_button") as BaseButton
 			button.pressed.emit()
 
-func _lock_lobby(locked: bool) -> void:
-	_ui.process_mode = PROCESS_MODE_DISABLED if locked else PROCESS_MODE_INHERIT
+func _lock_lobby(locked: bool, animating := false) -> void:
+	_ui.process_mode = PROCESS_MODE_DISABLED if locked and not animating else PROCESS_MODE_INHERIT
+	_ui.mouse_behavior_recursive = Control.MOUSE_BEHAVIOR_DISABLED if locked else Control.MOUSE_BEHAVIOR_INHERITED
 	_ui.focus_behavior_recursive = Control.FOCUS_BEHAVIOR_DISABLED if locked else Control.FOCUS_BEHAVIOR_INHERITED
-	map_view.process_mode = _ui.process_mode
+	map_view.process_mode = PROCESS_MODE_DISABLED if locked else PROCESS_MODE_INHERIT
 	if locked:
 		GameSession.ui_tooltip_manager.end_hover_within(self)
 
@@ -229,10 +232,9 @@ func _connect_room() -> void:
 	while error.is_empty() and not GameSession.is_started():
 		await get_tree().process_frame
 		error = GameSession.room_error
-	_loading = false
 	if not error.is_empty() and not GameSession.is_started():
 		GameSession.clear_game()
-		_lock_lobby(false)
+		_restore_lobby()
 		_show_save_error(error)
 		return
 	_load_game_scene(true)
@@ -245,26 +247,40 @@ func _enter_game() -> void:
 
 
 func _load_game_scene(network: bool) -> void:
+	if _load_banner != null:
+		return
+	_loading = true
 	_load_banner = _overlay("interface/load_screen.gui", "status")
 	if _load_banner == null:
+		_loading = false
 		if network:
 			GameSession.clear_game()
 			_lock_lobby(false)
 		return
-	_loading = true
-	_prepare_game_scene(get_tree())
+	var tree := get_tree()
+	var serial := _launch_serial
+	_load_banner.hide()
+	_prepare_game_scene(tree)
 	_load_banner.view.set_text("text", _localise("LOAD_INIT"))
 	_fit_lobby()
 	if _mode_dialog != null:
 		_mode_dialog.hide()
-	_lock_lobby(true)
+	_lock_lobby(true, true)
+	var retiring := _set_lobby_panels_shown(false)
+	while not retiring.is_empty() and serial == _launch_serial:
+		await tree.process_frame
+	if serial != _launch_serial:
+		return
 	_ui.hide()
-	# 先画加载横幅；场景资源从后台读取，场景树仍在主线程挂接。
+	_load_banner.show()
+	# 先画完退场和加载横幅，再执行耗时的模拟启动。
 	var headless := DisplayServer.get_name() == "headless"
-	await get_tree().process_frame
+	await tree.process_frame
 	if not headless:
 		await RenderingServer.frame_post_draw
 	var scene := await _wait_scene()
+	if serial != _launch_serial:
+		return
 	var error := ""
 	if scene == null:
 		if network:
@@ -273,14 +289,38 @@ func _load_game_scene(network: bool) -> void:
 	elif not network:
 		error = GameSession.start_game(_chosen_country)
 	if not error.is_empty():
-		_load_banner.queue_free()
-		_load_banner = null
-		_loading = false
-		_ui.show()
-		_lock_lobby(false)
+		_restore_lobby()
 		_show_save_error(error)
 		return
 	GameSession.reveal_game_after_draw(scene, map_view, _load_banner)
+
+
+func _set_lobby_panels_shown(shown: bool) -> Array[Control]:
+	var retiring: Array[Control] = []
+	if _view == null:
+		return retiring
+	for name in LOBBY_PANELS:
+		var panel := _view.get_control(name)
+		if panel == null:
+			continue
+		if not shown:
+			retiring.append(panel)
+		UiRuntime.set_window_shown(panel, shown, null, func() -> void: retiring.erase(panel))
+	# 书签徽章可能按文档级标记独立挂载，不会自动随底栏一起移动。
+	if is_instance_valid(_shield_row) and _shield_row.get_parent() == _ui.focus:
+		UiRuntime.set_window_shown(_shield_row, shown, _view.get_control("bottom"))
+	return retiring
+
+
+func _restore_lobby() -> void:
+	_loading = false
+	_lock_lobby(false)
+	if _load_banner != null:
+		_load_banner.hide()
+		_load_banner.queue_free()
+		_load_banner = null
+		_ui.show()
+		_set_lobby_panels_shown(true)
 
 
 static func _prepare_game_scene(tree: SceneTree) -> void:

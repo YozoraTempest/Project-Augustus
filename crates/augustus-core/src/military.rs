@@ -113,6 +113,12 @@ impl Regiment {
 pub struct Army {
     pub(crate) id: u32,
     pub country: String,
+    /// 本国在役军队的名称序号，从 1 开始，其他军队解散时保持不变。
+    #[serde(default)]
+    pub country_number: u32,
+    /// 建军省份，行军和登船时保留，供军名模板使用。
+    #[serde(default)]
+    pub home_province: u32,
     pub province: u32,
     pub regiments: Vec<Regiment>,
     pub movement: Option<ArmyMovement>,
@@ -207,6 +213,8 @@ impl Army {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Recruitment {
+    #[serde(default)]
+    pub site_order: u64,
     #[serde(skip)]
     pub class: RegimentClass,
     // 发起招募时预留编号，读取存档或多省份同时完成都不会重复分配。
@@ -245,8 +253,43 @@ impl Recruitment {
     }
 }
 
+/// 国家点数、将领能力和各军种免维护名额，由开局内容加载器填充。
+#[derive(Debug, Clone, Serialize)]
+pub struct OfficerRules {
+    pub general_cost: u32,
+    pub conquistador_cost: Option<u32>,
+    pub admiral_cost: Option<u32>,
+    pub regular_power: Money,
+    pub explorer_power: Money,
+    pub minimum_pips: u32,
+    pub adulthood: u32,
+    pub maintenance: u32,
+    pub land_per_hundred: Money,
+    pub navy_per_hundred: Money,
+}
+
+impl Default for OfficerRules {
+    fn default() -> Self {
+        Self {
+            general_cost: 50,
+            conquistador_cost: None,
+            admiral_cost: None,
+            regular_power: Money::ONE,
+            explorer_power: Money::ONE,
+            minimum_pips: 1,
+            adulthood: 15,
+            maintenance: 1,
+            land_per_hundred: Money::ZERO,
+            navy_per_hundred: Money::ZERO,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct MilitaryRules {
+    pub officers: OfficerRules,
+    /// 将领每项能力的上限，取自 NMilitary.LEADER_MAX_PIPS。
+    pub leader_max_pips: u8,
     pub infantry_cost: Money,
     pub cavalry_cost: Money,
     pub infantry_days: u32,
@@ -270,7 +313,7 @@ pub struct MilitaryRules {
     pub base_naval_forcelimit: Money,
     pub development_naval_forcelimit: Money,
     pub naval_forcelimit_extra_cost_factor: Money,
-    /// 本国每点发展度提供的陆军上限，来自 static modifier `development`，不按自治度折减。
+    /// 本国每点发展度提供的陆军上限，来自 static modifier `development`，按有效自治度折减。
     pub development_land_forcelimit: Money,
     /// 超编时作用于全部基础军费的系数，来自 `LAND_FORCELIMIT_EXTRA_COST_FACTOR`。
     pub land_forcelimit_extra_cost_factor: Money,
@@ -282,6 +325,7 @@ pub struct MilitaryRules {
     pub starting_army_size: Money,
     /// 已经处于战争时使用的开局比例，来自 `STARTING_ARMY_SIZE_AT_WAR`。
     pub starting_army_size_at_war: Money,
+    pub max_army_professionalism: Money,
     pub manpower: ManpowerRules,
     /// 基础陆战。放在结构末尾，避免和开局军队规模字段抢同一位置。
     pub combat: CombatRules,
@@ -454,6 +498,33 @@ fn first_general_id() -> u32 {
     1
 }
 
+/// 指挥资格决定可分配的部队和探索权限。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LeaderKind {
+    General,
+    Conquistador,
+    Admiral,
+    Explorer,
+}
+
+impl LeaderKind {
+    pub fn is_naval(self) -> bool {
+        matches!(self, Self::Admiral | Self::Explorer)
+    }
+}
+
+/// 剧本明确记载的将领任期，`until` 是其不再任职的第一天。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeaderHistory {
+    pub name: String,
+    pub kind: LeaderKind,
+    pub since: Option<crate::GameDate>,
+    pub until: Option<crate::GameDate>,
+    pub personality: Option<String>,
+    pub court_role: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Leader {
     pub country: String,
@@ -461,6 +532,22 @@ pub struct Leader {
     pub shock: u8,
     pub maneuver: u8,
     pub siege: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<LeaderHistory>,
+}
+
+impl Leader {
+    pub fn kind(&self) -> LeaderKind {
+        self.history.as_ref().map_or(LeaderKind::General, |h| h.kind)
+    }
+
+    pub fn is_naval(&self) -> bool {
+        self.kind().is_naval()
+    }
+
+    pub fn court_role(&self) -> Option<&str> {
+        self.history.as_ref()?.court_role.as_deref()
+    }
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -473,8 +560,18 @@ pub enum LeaderError {
     Unavailable,
     #[error("general does not belong to this country")]
     General,
-    #[error("general already commands another army")]
+    #[error("leader already commands a unit")]
     Assigned,
+    #[error("exploration is unavailable")]
+    Exploration,
+    #[error("officer recruitment is unavailable")]
+    Recruitment,
+    #[error("the ruler or heir cannot be dismissed")]
+    Royal,
+    #[error("court member is absent, underage or already a commander")]
+    Court,
+    #[error("fleet is not stationary in a controlled home port")]
+    Fleet,
     #[error("general identifiers exhausted")]
     Limit,
 }
@@ -487,6 +584,11 @@ impl LeaderError {
             Self::Unavailable => "leader.army_unavailable",
             Self::General => "leader.foreign_general",
             Self::Assigned => "leader.already_assigned",
+            Self::Exploration => "leader.exploration_unavailable",
+            Self::Recruitment => "leader.recruitment_unavailable",
+            Self::Royal => "leader.royal",
+            Self::Court => "leader.court_unavailable",
+            Self::Fleet => "leader.fleet_unavailable",
             Self::Limit => "leader.limit",
         }
     }

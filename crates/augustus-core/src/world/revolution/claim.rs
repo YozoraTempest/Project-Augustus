@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use std::collections::BTreeSet;
+
 use super::target::{Countries, TargetChange, TargetFacts};
 use crate::{
     DirtyDomains as D, GameDate, World,
@@ -13,6 +15,25 @@ impl World {
     pub fn is_revolution_target(&self, tag: &str) -> bool {
         self.revolution_target() == Some(&self.revolution_instance(tag))
     }
+
+    /// 根据已重放的国家历史，在 `date` 当日登记首个仍有土地和革命政体的声明国。
+    /// `tags` 是开局日有效的声明，多个合格标签按排序取首个。不会覆盖现任目标或触发革命过程。
+    pub fn install_opening_revolution_target(&mut self, tags: &BTreeSet<String>, date: GameDate) {
+        if self.revolution_target().is_some()
+            || !(self.revolution_enabled() || self.legacy_revolution_enabled())
+        {
+            return;
+        }
+        for tag in tags {
+            if self
+                .install_first_target(tag, date, TargetChangeCause::Script)
+                .is_ok()
+            {
+                break;
+            }
+        }
+    }
+
     pub(super) fn target_facts<'a>(&self, tags: impl IntoIterator<Item = &'a str>) -> Countries {
         tags.into_iter()
             .filter(|t| self.owned_land.contains_key(*t))
@@ -38,13 +59,17 @@ impl World {
         self.modifier_keys.sources.take();
     }
     pub(crate) fn reconcile_revolution_target(&mut self, date: GameDate) {
-        let Some(rules) = self.revolution.rules else {
-            return;
-        };
-        if self.revolution.in_transition || self.shadow_target.is_some() {
+        if self.revolution.in_transition {
             return;
         }
         let Some(holder) = self.revolution_target() else {
+            return;
+        };
+        let claim_min_zeal = if self.revolution_enabled() {
+            self.revolution.rules.map(|rules| rules.claim_min_zeal)
+        } else if self.legacy_revolution_enabled() {
+            None
+        } else {
             return;
         };
         let facts = self.target_facts([holder.tag.as_str()]);
@@ -52,7 +77,7 @@ impl World {
             .revolution
             .history
             .target
-            .reconcile(date, &facts, &rules)
+            .reconcile_with_claim_min(date, &facts, claim_min_zeal)
         {
             self.target_changed(change);
         }

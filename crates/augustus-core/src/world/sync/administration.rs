@@ -12,6 +12,7 @@ pub(crate) struct SeatAdministration {
     propagation: Map<String, bool>,
     traditions: Option<(u32, u32)>,
     action_version: Option<u64>,
+    pub(super) spy_slot_revision: u64,
     pub(in crate::world) intel: Map<u32, u32>,
     effects: Map<u64, GameDate>,
     grades: Map<u32, VisibleCoreLevel>,

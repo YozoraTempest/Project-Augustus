@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use crate::{
-    EventSink, GameDate, Money, OpinionModifier, OpinionModifierKind, PowerChange, World,
+    EventSink, GameDate, Money, OpinionModifierKind, PowerChange, World,
     espionage::{
         CovertClause as Clause, CovertEffect as E, CovertScript, ExpectedCovert, NetworkKey,
         SpyError as Error,
@@ -172,11 +172,9 @@ impl Scope<'_> {
                 .contains(&c.field("type")?),
             "has_opinion_modifier" if c.field("who")?.eq_ignore_ascii_case("ROOT") => {
                 let id = c.field("modifier")?;
-                w.espionage.operations.values().any(|o| {
-                    o.actor == *a
-                        && o.target == tag
-                        && o.expires_on > self.date
-                        && matches!(&o.effect,E::Visit(name) if name==id)
+                w.diplomacy.opinion_modifiers(tag, a).iter().any(|entry| {
+                    matches!(&entry.kind, OpinionModifierKind::Named { id: key, expires_on }
+                        if key == id && expires_on.is_none_or(|end| self.date < end))
                 })
             }
             _ => return Err(Error::Script),
@@ -254,21 +252,16 @@ impl Scope<'_> {
                         && c.field("who")?.eq_ignore_ascii_case("FROM")
                         && c.field("modifier")? == "royal_ambassador_visit" =>
                 {
-                    w.diplomacy.add_opinion_modifier(
-                        self.target,
-                        tag,
-                        OpinionModifier {
-                            kind: OpinionModifierKind::ImprovedRelations,
-                            value_milli: 50_000,
-                            yearly_decay_milli: 0,
-                            max_abs_milli: 50_000,
-                        },
-                    );
-                    w.change_log
-                        .country(crate::DirtyDomains::DIPLOMACY, self.target);
-                    expected.effect = Some(E::Visit(c.field("modifier")?.into()));
+                    let id = c.field("modifier")?;
+                    let months = w.diplomacy_rules.opinions.get(id)
+                        .and_then(|rule| rule.duration_months)
+                        .ok_or(Error::Script)?;
+                    if !w.add_named_opinion(self.target, tag, id, self.date, self.date, None) {
+                        return Err(Error::Script);
+                    }
+                    expected.effect = Some(E::Visit(id.into()));
                     expected.quote.expires_on =
-                        Some(self.date.checked_add_months(60).ok_or(Error::Calendar)?);
+                        Some(self.date.checked_add_months(months).ok_or(Error::Calendar)?);
                 }
                 "add_government_power" if tag == self.key.actor => {
                     let mechanic = c.field("mechanic_type")?;
@@ -340,16 +333,15 @@ impl World {
         })
     }
 
-    pub(super) fn apply_covert_script(
-        &mut self,
+    pub(super) fn prepare_covert_script(
+        &self,
         id: &str,
         key: &NetworkKey,
         target: &str,
         expected: &mut ExpectedCovert,
         sink: &mut EventSink,
-    ) -> Result<(), Error> {
-        let scripts = self.espionage.scripts.clone();
-        let script = scripts.get(id).ok_or(Error::Unavailable)?;
+    ) -> Result<World, Error> {
+        let script = self.espionage.scripts.get(id).ok_or(Error::Unavailable)?;
         let scope = Scope {
             key,
             target,
@@ -361,18 +353,19 @@ impl World {
         {
             return Err(Error::Unavailable);
         }
-        scope.effects(self, actor, &script.accept, expected, sink)?;
+        let mut candidate = self.clone();
+        scope.effects(&mut candidate, actor, &script.accept, expected, sink)?;
         match id {
             "steal_modern_ideas" if !expected.resources.is_empty() && expected.effect.is_none() => {
-                Ok(())
+                Ok(candidate)
             }
             "send_royal_ambassador"
                 if expected.resources.len() == 1
                     && matches!(expected.effect, Some(E::Visit(_))) =>
             {
-                Ok(())
+                Ok(candidate)
             }
-            _ if matches!(expected.effect, Some(E::CasusBelli(_))) => Ok(()),
+            _ if matches!(expected.effect, Some(E::CasusBelli(_))) => Ok(candidate),
             _ => Err(Error::Script),
         }
     }

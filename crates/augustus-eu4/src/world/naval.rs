@@ -74,10 +74,43 @@ pub(super) fn load(
             .landing_coasts
             .insert(land, waters.into_iter().collect());
         rules.ports.insert(land, water);
+        rules
+            .port_distances
+            .insert(land, distance(point, anchor(water)));
         if let Some(point) = positions.get(&land) {
             rules.port_anchors.insert(land, *point);
         }
     }
+
+    if let Some(range) = defines.money("NMilitary", "NAVAL_SUPPLY_RANGE")? {
+        let coast = rules.landing_coasts.values().flatten().copied();
+        let mut supply = BTreeMap::new();
+        for water in coast.collect::<std::collections::BTreeSet<_>>() {
+            let point = anchor(water);
+            let ports = rules
+                .ports
+                .keys()
+                .copied()
+                .filter(|port| {
+                    let dock = positions
+                        .get(port)
+                        .copied()
+                        .unwrap_or_else(|| anchor(*port));
+                    rules.landing_coasts[port].contains(&water)
+                        || Money::from(distance(point, dock)) <= range
+                })
+                .collect();
+            supply.insert(water, ports);
+        }
+        rules.coastal_supply = Some(supply);
+    }
+    rules.exploration_travel_time = defines.u32("NMilitary", "EXPLORATION_TRAVEL_TIME")?;
+    rules.open_sea_path_penalty = defines
+        .u32("NMilitary", "OPEN_SEA_PATHFIND_PENALTY")?
+        .unwrap_or_default();
+    rules.sailor_shortage_attrition = defines
+        .money("NMilitary", "MAX_SAILOR_LACK_ATTRITION")?
+        .unwrap_or_default();
 
     let tech = content.read("common/technologies/dip.txt")?;
     let tape = script::parse(&tech)?;
@@ -92,6 +125,11 @@ pub(super) fn load(
             .read_object()
             .map_err(|err| Error::invalid(&tech.path, err.to_string()))?;
         for (key, _, value) in table.fields() {
+            if key.read_str() == "reduced_naval_attrition"
+                && value.read_str().ok().as_deref() == Some("yes")
+            {
+                rules.reduced_attrition_tech.get_or_insert(level as u32);
+            }
             if key.read_str() != "enable" {
                 continue;
             }

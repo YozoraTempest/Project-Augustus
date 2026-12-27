@@ -4,8 +4,9 @@ extends Control
 signal opened_changed(opened: bool)
 signal bottom_log_opened_changed(opened: bool)
 signal delivery_settings_requested
-signal tributary_requested(offer: Dictionary)
+signal diplomatic_offer_requested(offer: Dictionary)
 
+const UiValue := preload("res://ui/runtime/ui_value.gd")
 const WindowMotion := preload("res://ui/runtime/ui_window_motion.gd")
 const GameCalendar := preload("res://scenes/map/map_season.gd")
 const CountryFilters := preload("res://scenes/game/binders/eu4_message_filters.gd")
@@ -20,7 +21,6 @@ const BOTTOM_CATEGORIES := {"messagecat_combat": "COMBAT", "messagecat_diplomacy
 const COMBAT_EVENTS := ["war_declared", "war_joined", "peace_signed", "separate_peace_signed",
 	"military_access_granted", "military_access_canceled", "coalition_joined", "coalition_left"]
 const MESSAGE_LIFETIME_DAYS := 90
-const SUBSCRIBE_INTERVAL := 0.25
 
 var dock_from_bottom := 0.0
 var dock_from_right := 0.0
@@ -49,7 +49,6 @@ var _cursor := 0
 var _day := -1
 # Private actionable rows are never copied to the log, replay or popup queue.
 var _inbox: Array[Dictionary] = []
-var _seen_offers: Array[Dictionary] = []
 var _messages: Array[Dictionary] = []
 var _messages_by_seq: Dictionary[int, Dictionary] = {}
 var _visible_messages: Array[Dictionary] = []
@@ -77,12 +76,12 @@ func setup(directory: String, _map: ProvinceMapView, popup_blocked := Callable()
 	_delivery.presented.connect(_mark_announcement_read)
 	_directory = directory
 	_flags = UiFlagCache.new(GameSession.assets)
-	_delivery.setup(directory, _flags)
-	var timer := Timer.new()
-	timer.wait_time = SUBSCRIBE_INTERVAL
-	timer.timeout.connect(_poll)
-	add_child(timer)
-	timer.start()
+	_delivery.setup(directory, _flags, popup_blocked)
+	_setup_log(directory)
+	GameSession.ui_refresh.register(self, [self], _matches_inbox, _on_inbox_commit)
+
+
+func _setup_log(directory: String) -> void:
 	var loaded := GameSession.assets.load_ui_document(directory, SOURCE)
 	if not loaded.ok or not loaded.document.templates.has_all(["menubar", "message_item"]):
 		return
@@ -111,12 +110,10 @@ func setup(directory: String, _map: ProvinceMapView, popup_blocked := Callable()
 			or toggle_background == null or toggle_background.texture == null:
 		if _container != null:
 			_container.hide()
-		_poll()
 		return
 	_update_dock()
 	_background.mouse_filter = MOUSE_FILTER_STOP
 	_prepare_template()
-	GameSession.ui_refresh.register(self, [self], _matches_inbox, _on_inbox_commit)
 	for index in FILTERS.size():
 		var filter := _view.get_control(FILTERS[index]) as Button
 		filter.tooltip_text = GameSession.assets.localise_eu4(FILTER_TOOLTIPS[index])
@@ -125,7 +122,6 @@ func setup(directory: String, _map: ProvinceMapView, popup_blocked := Callable()
 	_setup_settings()
 	_sync_filters()
 	_sync_toggle()
-	_poll()
 
 
 func has_log() -> bool:
@@ -261,33 +257,47 @@ func _prepare_template() -> void:
 	title.autowrap_mode = TextServer.AUTOWRAP_OFF
 
 
-func _poll() -> void:
-	_poll_tributaries()
-	var delta: Dictionary = GameSession.session.poll_country_messages(_epoch, _cursor)
-	_update_messages(delta, str(GameSession.get_clock_state().get("date", "")))
-	if not _popup_blocked.is_valid() or not _popup_blocked.call():
-		_delivery.present_next()
+func _has_new_messages(change: Dictionary) -> bool:
+	return change.get("message_epoch", -1) != _epoch or change.get("message_cursor", -1) != _cursor
 
 
 func _matches_inbox(change: Dictionary) -> bool:
-	return (int(change.get("domains", 0)) & AugustusSession.DIRTY_DIPLOMACY) != 0
+	return _has_new_messages(change) or (not _messages.is_empty() and change.get("date_changed", false)) \
+		or (int(change.get("domains", 0)) & AugustusSession.DIRTY_DIPLOMACY) != 0
 
 
-func _on_inbox_commit(_change: Dictionary) -> void:
-	_poll_tributaries()
+func _on_inbox_commit(change: Dictionary) -> void:
+	if _epoch < 0 or change.get("reset", false) or (int(change.get("domains", 0)) & AugustusSession.DIRTY_DIPLOMACY) != 0:
+		_poll_offers()
+	var delta := {}
+	if _epoch < 0 or _has_new_messages(change):
+		delta = GameSession.session.poll_country_messages(_epoch, _cursor)
+	if not delta.is_empty() or (not _messages.is_empty() and change.get("date_changed", false)):
+		var date := str(change.date) if change.has("date") else str(GameSession.get_clock_state().get("date", ""))
+		_update_messages(delta, date)
 
 
-func _poll_tributaries() -> void:
+func _poll_offers() -> void:
 	if not has_log():
 		return
-	var inbox := GameSession.session.get_tributary_inbox() if GameSession.is_started() else {}
 	var offers: Array[Dictionary] = []
-	offers.assign(inbox.get("offers", []))
-	var fresh := offers.any(func(item: Dictionary) -> bool: return item not in _seen_offers)
-	if not inbox.get("loading", false):
-		_seen_offers = offers
+	if GameSession.is_started():
+		var inbox := GameSession.session.get_tributary_inbox()
+		if inbox.get("loading", false):
+			# 联机朝贡查询期间保留同一席位的旧行，避免查询完成后重复提示。
+			var epoch: int = GameSession.session.get_ui_read_version().epoch
+			var player := GameSession.get_player_country()
+			for item in _inbox:
+				if not item.has("response") and item.epoch == epoch and item.target == player:
+					offers.append(item)
+		else:
+			offers.assign(inbox.get("offers", []))
+		offers.append_array(GameSession.session.get_peace_inbox().get("offers", []))
+		offers.append_array(GameSession.session.get_diplomatic_inbox().get("offers", []))
 	if _inbox == offers:
 		return
+	var previous := _inbox.map(_offer_key)
+	var fresh := offers.any(func(item: Dictionary) -> bool: return _offer_key(item) not in previous)
 	_inbox = offers
 	if fresh:
 		GameSession.ui_feedback.play_cue("alert_new")
@@ -298,10 +308,19 @@ func _poll_tributaries() -> void:
 		_refresh_rows()
 
 
-func _open_tributary(offer: Dictionary) -> void:
-	_poll_tributaries()
-	if offer in _inbox and (not _popup_blocked.is_valid() or not _popup_blocked.call()):
-		tributary_requested.emit(offer)
+static func _offer_key(offer: Dictionary) -> Array:
+	return [offer.get("response", "respond_tributary"), offer.epoch, offer.target, offer.offer_id]
+
+
+func _open_offer(offer: Dictionary) -> void:
+	_poll_offers()
+	if _popup_blocked.is_valid() and _popup_blocked.call():
+		return
+	var key := _offer_key(offer)
+	for current in _inbox:
+		if _offer_key(current) == key:
+			diplomatic_offer_requested.emit(current)
+			return
 
 
 func _update_messages(delta: Dictionary, today: String) -> void:
@@ -401,7 +420,7 @@ func _refresh_rows() -> void:
 	)
 	for index in range(_inbox.size() - 1, -1, -1):
 		var item := _inbox[index]
-		_visible_messages.push_front({"id": item.offer_id, "seq": -1 - index, "actor": item.actor, "target": item.target,
+		_visible_messages.push_front({"id": _offer_key(item), "seq": -1 - index, "actor": item.actor, "target": item.target,
 			"date": item.date, "offer": item})
 	_bind_message_window()
 
@@ -526,7 +545,7 @@ func _bind_message(row: Control, message: Dictionary) -> void:
 	var content: Dictionary
 	if message.has("offer"):
 		content = {"title": message.offer.title, "detail": message.offer.detail, "sprite": "GFX_msg_diplo"}
-		_view.bind_button_in_any(row, ["background"], _open_tributary.bind(message.offer))
+		_view.bind_button_in_any(row, ["background"], _open_offer.bind(message.offer))
 	else:
 		content = _message_content(message)
 		_view.bind_button_in_any(row, ["background"], _open_announcement.bind(message, content))
@@ -561,8 +580,9 @@ func _open_announcement(message: Dictionary, content: Dictionary) -> void:
 		_delivery.open(message, content)
 
 
-func close_announcement() -> bool:
-	return _delivery != null and _delivery.close()
+func handle_announcement_key(event: InputEvent) -> bool:
+	return _delivery != null and event is InputEventKey \
+			and _delivery.handle_key(event, _popup_blocked.is_valid() and _popup_blocked.call())
 
 
 func _mark_announcement_read(seq: int) -> void:
@@ -659,8 +679,8 @@ func _message_content(message: Dictionary) -> Dictionary:
 					"march":
 						title = _loc("MARCH")
 						detail = _loc("X_IS_SUBJECT_OF_Y").replace(
-							"$COUNTRY|Y$", GameSession.assets.colorize_text(target, "highlight")).replace(
-							"$OVERLORD|Y$", GameSession.assets.colorize_text(actor, "highlight"))
+							"$COUNTRY|Y$", UiValue.highlight(target)).replace(
+							"$OVERLORD|Y$", UiValue.highlight(actor))
 	if title.is_empty() and Delivery.TYPES.has(event.type):
 		title = Delivery.label_for(Delivery.TYPES[event.type])
 	if detail.is_empty():

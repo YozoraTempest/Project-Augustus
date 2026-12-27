@@ -1094,12 +1094,12 @@ impl World {
     ) -> PeaceAiTrace {
         let tag = decision.country.clone();
         let mut trace = PeaceAiTrace::default();
-        let rules = (*self.diplomacy_rules).clone();
+        let rules = self.diplomacy_rules.clone();
         let vassals: Vec<String> = self
             .diplomacy
             .subjects
             .iter()
-            .filter(|(_, tie)| tie.overlord == tag && tie.kind == crate::SubjectKind::Vassal)
+            .filter(|(_, tie)| tie.overlord == tag && self.annexation_subject_years(tie).is_some())
             .map(|(subject, _)| subject.clone())
             .collect();
         let penalty_active = self
@@ -1207,8 +1207,8 @@ impl World {
             .iter()
             .filter_map(|vassal| {
                 let tie = self.diplomacy.subject(vassal)?;
-                let prep_months =
-                    u32::from(rules.min_subject_years.saturating_sub(2)).saturating_mul(12);
+                let years = self.annexation_subject_years(tie)?;
+                let prep_months = u32::from(years.saturating_sub(2)) * 12;
                 let mature = tie.established_on.is_none_or(|since| {
                     since
                         .checked_add_months(prep_months)
@@ -1869,6 +1869,7 @@ fn expenses(budget: &MonthlyBudget) -> Money {
         + budget.state_maintenance
         + budget.loan_interest
         + budget.colony_maintenance
+        + budget.missionary_maintenance
 }
 
 impl World {
@@ -1904,6 +1905,7 @@ impl World {
             if humans.contains(&tag.as_str()) || !self.is_playable_country(tag) {
                 continue;
             }
+            self.fill_ai_rivals(tag, date);
             self.manage_estates(
                 tag,
                 date,
@@ -2170,8 +2172,7 @@ impl World {
             });
             candidates.sort_unstable();
             for (_, p) in candidates.drain(..) {
-                let Some(mut events) = self.try_estate_grant(tag, id, p, date, humans, ledger)
-                else {
+                let Some(mut events) = self.try_estate_grant(tag, id, p, date, humans, ledger) else {
                     continue;
                 };
                 if let Some(out) = sink.as_deref_mut() {
@@ -2194,11 +2195,7 @@ impl World {
             })
         {
             let _ = self.execute_in_batch(
-                interaction("summon_the_diet"),
-                date,
-                sink,
-                Some(humans),
-                Some(ledger),
+                interaction("summon_the_diet"), date, sink, Some(humans), Some(ledger),
             );
         }
     }
@@ -2267,12 +2264,7 @@ impl World {
             }
             *self = proposed;
         }
-        ledger.transaction_committed(
-            self,
-            changes.revision,
-            tag,
-            &self.estate_rules.privileges[privilege].on_granted,
-        );
+        ledger.transaction_committed(self, changes.revision, tag, &self.estate_rules.privileges[privilege].on_granted);
         self.commit_change_log(changes);
         Some(events)
     }
@@ -2534,7 +2526,7 @@ impl World {
                     .country_tags()
                     .filter(|p| {
                         self.catholic(p)
-                            && (self.diplomacy.historical_rival(t, p) || self.at_war(t, p))
+                            && (self.diplomacy.rival(t, p) || self.at_war(t, p))
                             && self
                                 .opinion_milli(&self.papacy_rules.papal_tag, p)
                                 .is_some_and(|opinion| opinion < 0)

@@ -84,11 +84,14 @@ pub(crate) fn outliner(world: &OpeningWorld, country: &str, date: GameDate) -> V
         matches!(task, DiplomatTask::Idle)
             || matches!(task, DiplomatTask::Returning { arrives_on } if *arrives_on <= date)
     };
-    let busy = pool.tasks().iter().filter(|t| !idle(t)).count();
-    let mut free = state.diplomat_capacity(country).saturating_sub(busy);
+    let mut free =
+        crate::session::diplomat_availability(&pool, state.diplomat_capacity(country), date);
     let mut diplomats = Array::<VarDictionary>::new();
     for (index, task) in pool.tasks().iter().enumerate() {
-        let (status, target) = if idle(task) {
+        let mut arrival = String::new();
+        let (status, target) = if let Some(spy) = pool.spy_tasks().get(&index) {
+            (crate::tooltip::spy_title(spy.mission), Some(&spy.target))
+        } else if idle(task) {
             if free == 0 {
                 continue;
             }
@@ -96,19 +99,19 @@ pub(crate) fn outliner(world: &OpeningWorld, country: &str, date: GameDate) -> V
             ("ENVOY_FREE", None)
         } else {
             match task {
-                DiplomatTask::Returning { .. } => ("ENVOY_TRAVELING", None),
+                DiplomatTask::Returning { arrives_on } => {
+                    arrival = arrives_on.to_string();
+                    ("RETURNING", None)
+                }
                 DiplomatTask::AnnexingSubject { subject } => ("ANNEXINTEGRATETITLE", Some(subject)),
-                DiplomatTask::ImprovingRelations { target } => {
-                    ("IMPROVERELATIONTITLE", Some(target))
-                }
-                DiplomatTask::FabricatingClaim { target_country, .. } => {
-                    ("FABRICATECLAIMTITLE", Some(target_country))
-                }
+                DiplomatTask::ImprovingRelations { target } => ("IMPROVERELATIONTITLE", Some(target)),
+                DiplomatTask::FabricatingClaim { target_country, .. } => ("FABRICATECLAIMTITLE", Some(target_country)),
                 DiplomatTask::Idle => unreachable!(),
             }
         };
         diplomats.push(&godot::builtin::vdict! {
             "id" => index as i64, "status" => status,
+            "arrives_on" => arrival.as_str(),
             "destination" => target.map(|tag| world.display_name(tag)).unwrap_or_default().as_str(),
             "province" => target.and_then(|tag| state.country(tag)?.capital).unwrap_or_default(),
         });
@@ -116,6 +119,7 @@ pub(crate) fn outliner(world: &OpeningWorld, country: &str, date: GameDate) -> V
     for index in pool.tasks().len()..pool.tasks().len() + free {
         diplomats.push(&godot::builtin::vdict! {
             "id" => index as i64, "status" => "ENVOY_FREE", "destination" => "", "province" => 0,
+            "arrives_on" => "",
         });
     }
     godot::builtin::vdict! {
@@ -139,27 +143,30 @@ pub(crate) fn outliner_merchants(
     let free = state
         .merchant_capacity(tag)
         .unwrap_or_default()
-        .saturating_sub(country.merchants.len());
-    if !country.merchants.is_empty() {
-        for (index, (id, assignment)) in country.merchants.iter().enumerate() {
-            let Some(definition) = state.trade_graph().nodes().get(id) else {
-                continue;
-            };
-            let steering = matches!(assignment, MerchantAssignment::Steer { .. });
-            let amount = read_amount(id, assignment)
-                .map(|n| n.to_string())
-                .unwrap_or_default();
-            let target = match assignment {
-                MerchantAssignment::Collect => String::new(),
-                MerchantAssignment::Steer { target } => world.display_name(target),
-            };
-            rows.push(&godot::builtin::vdict! {
-                "id" => index as i64, "name" => world.display_name(id).as_str(),
-                "amount" => amount.as_str(), "destination" => target.as_str(),
-                "province" => definition.members.first().copied().unwrap_or_default(),
-                "steering" => steering,
-            });
-        }
+        .saturating_sub(country.busy_merchants());
+    for (index, (id, assignment)) in country.merchants.iter().enumerate() {
+        let steering = matches!(assignment, MerchantAssignment::Steer { .. });
+        let amount = read_amount(id, assignment).map(|n| n.to_string()).unwrap_or_default();
+        let target = match assignment {
+            MerchantAssignment::Collect => String::new(),
+            MerchantAssignment::Steer { target } => world.display_name(target),
+        };
+        rows.push(&godot::builtin::vdict! {
+            "id" => index as i64, "name" => world.display_name(id).as_str(),
+            "amount" => amount.as_str(), "destination" => target.as_str(),
+            "province" => state.trade_graph().location(id).unwrap_or_default(),
+            "steering" => steering,
+        });
+    }
+    for (index, journey) in country.merchant_journeys.iter().enumerate() {
+        let (destination, province, tip, status) =
+            crate::tooltip::merchant_journey(world, country.capital, journey);
+        rows.push(&godot::builtin::vdict! {
+            "id" => (country.merchants.len() + index) as i64, "name" => destination.as_str(),
+            "status" => status, "destination" => destination.as_str(), "province" => province,
+            "arrives_on" => journey.travel.completes_on.to_string().as_str(),
+            "tip" => tip.as_str(), "amount" => "",
+        });
     }
     for index in 0..free {
         rows.push(&godot::builtin::vdict! {
@@ -172,63 +179,37 @@ pub(crate) fn outliner_merchants(
 
 /// 按加载顺序解析国家的命名池。Godot 仅在切换席位或重开时取一次。
 pub(crate) fn outliner_names(stack: &ContentStack, tag: &str) -> VarDictionary {
-    let mut paths = stack
-        .list_files("common/country_tags", "txt", false)
-        .unwrap_or_default();
+    let mut paths = stack.list_files("common/country_tags", "txt", false).unwrap_or_default();
     paths.sort_by_cached_key(|path| {
-        stack
-            .resolve(path)
-            .ok()
-            .and_then(|file| stack.layers().iter().position(|l| l.id == file.layer_id))
+        stack.resolve(path).ok().and_then(|file| stack.layers().iter().position(|l| l.id == file.layer_id))
     });
     let country_path = paths.into_iter().rev().find_map(|path| {
         let file = stack.read(path).ok()?;
         let doc = parse_gui_bytes(&file.path, &file.bytes).ok()?;
-        doc.properties
-            .into_iter()
-            .rev()
-            .find_map(|field| match field.value {
-                UiValue::String(path) | UiValue::Atom(path) if field.key == tag => Some(path),
-                _ => None,
-            })
+        doc.properties.into_iter().rev().find_map(|field| match field.value {
+            UiValue::String(path) | UiValue::Atom(path) if field.key == tag => Some(path),
+            _ => None,
+        })
     });
     let Some(doc) = country_path
         .and_then(|path| stack.read(format!("common/{path}")).ok())
         .and_then(|file| parse_gui_bytes(&file.path, &file.bytes).ok())
-    else {
-        return VarDictionary::new();
-    };
+    else { return VarDictionary::new() };
     let mut result = VarDictionary::new();
     for field in doc.properties {
-        if matches!(
-            field.key.as_str(),
-            "army_names" | "fleet_names" | "leader_names"
-        ) && let UiValue::Array(values) = field.value
+        if matches!(field.key.as_str(), "army_names" | "fleet_names" | "leader_names" | "ship_names")
+            && let UiValue::Array(values) = field.value
         {
-            let names: PackedStringArray = values
-                .into_iter()
-                .filter_map(|value| match value {
-                    UiValue::String(name) | UiValue::Atom(name) => {
-                        Some(GString::from(name.as_str()))
-                    }
-                    _ => None,
-                })
-                .collect();
+            let names: PackedStringArray = values.into_iter().filter_map(|value| match value {
+                UiValue::String(name) | UiValue::Atom(name) => Some(GString::from(name.as_str())),
+                _ => None,
+            }).collect();
             result.set(field.key.as_str(), &names);
-        } else if field.key == "monarch_names"
-            && let UiValue::Object(fields) = field.value
-        {
-            let names: PackedStringArray = fields
-                .into_iter()
-                .filter_map(|entry| {
-                    let UiValue::Integer(weight) = entry.value else {
-                        return None;
-                    };
-                    (weight > 0).then(|| {
-                        GString::from(entry.key.split('#').next().unwrap_or_default().trim())
-                    })
-                })
-                .collect();
+        } else if field.key == "monarch_names" && let UiValue::Object(fields) = field.value {
+            let names: PackedStringArray = fields.into_iter().filter_map(|entry| {
+                let UiValue::Integer(weight) = entry.value else { return None };
+                (weight > 0).then(|| GString::from(entry.key.split('#').next().unwrap_or_default().trim()))
+            }).collect();
             result.set("first_names", &names);
         }
     }
@@ -301,14 +282,97 @@ pub(crate) fn info(world: &OpeningWorld, country: &str, date: GameDate) -> VarDi
     info
 }
 
+/// 从本局内容栈读取职业度徽章和外交科技累计值。页面打开时读取一次，缺失的表为空。
+pub(crate) fn panel_rules(stack: &ContentStack) -> VarDictionary {
+    let mut ranks = std::collections::BTreeMap::new();
+    for path in stack.list_files("common/professionalism", "txt", false).unwrap_or_default() {
+        let Ok(file) = stack.read(path) else { continue };
+        let Ok(doc) = parse_gui_bytes(&file.path, &file.bytes) else { continue };
+        for field in doc.properties {
+            let UiValue::Object(fields) = field.value else { continue };
+            let mut sprite = None;
+            let mut threshold = None;
+            let mut hidden = false;
+            for prop in fields {
+                match (prop.key.as_str(), prop.value) {
+                    ("marker_sprite", UiValue::Atom(name) | UiValue::String(name)) => sprite = Some(name),
+                    ("army_professionalism", UiValue::Decimal(value)) => threshold = value.parse::<Money>().ok(),
+                    ("army_professionalism", UiValue::Integer(value)) => threshold = Some(Money::from(value)),
+                    ("hidden", UiValue::Bool(value)) => hidden = value,
+                    _ => {}
+                }
+            }
+            ranks.remove(&field.key);
+            if !hidden && let (Some(level), Some(sprite)) = (threshold, sprite) {
+                ranks.insert(field.key, (level, sprite));
+            }
+        }
+    }
+    let mut markers = Array::<VarDictionary>::new();
+    for (name, (level, sprite)) in ranks {
+        markers.push(&godot::builtin::vdict! {
+            "name" => name.as_str(), "sprite" => sprite.as_str(), "level" => level.to_string(),
+        });
+    }
+    let mut tech = Array::<VarDictionary>::new();
+    if let Ok(file) = stack.read("common/technologies/dip.txt")
+        && let Ok(doc) = parse_gui_bytes(&file.path, &file.bytes)
+    {
+        let mut morale = Money::ZERO;
+        let mut width = Money::ZERO;
+        let mut naval = std::collections::BTreeMap::<String, Money>::new();
+        for field in doc.properties.into_iter().filter(|field| field.key == "technology") {
+            if let UiValue::Object(fields) = field.value {
+                for prop in fields {
+                    let value = match prop.value {
+                        UiValue::Integer(value) => Money::from(value),
+                        UiValue::Decimal(value) => match value.parse::<Money>() {
+                            Ok(number) => number,
+                            Err(_) => continue,
+                        },
+                        _ => continue,
+                    };
+                    match prop.key.as_str() {
+                        "naval_morale" => morale += value,
+                        "naval_engagement_width" => width += value,
+                        "ship_durability" | "heavy_ship_power" | "light_ship_power"
+                        | "galley_power" | "transport_power" => {
+                            *naval.entry(prop.key).or_default() += value;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let mut row = godot::builtin::vdict! {
+                "morale" => morale.normalize().to_string(), "width" => width.normalize().to_string(),
+            };
+            for (key, value) in &naval {
+                row.set(key.as_str(), (*value * Money::from(1000)).normalize().to_string().as_str());
+            }
+            tech.push(&row);
+        }
+    }
+    godot::builtin::vdict! { "markers" => &markers, "tech" => &tech }
+}
+
 /// 返回 `tag` 的军事总览与同组兵种型号，解锁状态与换装命令共用规则。
 pub(crate) fn land_models(world: &OpeningWorld, tag: &str) -> VarDictionary {
+    use augustus_core::{ModifierKey as Key, MonarchPowerKind, ShipKind, UnitKind};
+
     let state = world.state();
     let Some(military) = state.country_military(tag) else {
         return VarDictionary::new();
     };
+    let modifier = |key| state.country_modifier_breakdown(tag, key).map_or(0, |m| m.permille_total);
+    let number = |amount: Money| amount.round_dp(3).normalize().to_string();
+    let mut regiments = std::collections::BTreeMap::new();
+    for army in state.army_rows().values().filter(|army| army.country == tag) {
+        for regiment in &army.regiments {
+            *regiments.entry(regiment.kind.id()).or_insert(0_i64) += 1;
+        }
+    }
     let mut kinds = VarDictionary::new();
-    for kind in augustus_core::UnitKind::ALL {
+    for kind in UnitKind::ALL {
         let mut candidates = Array::<VarDictionary>::new();
         for (model, unlocked) in state.unit_model_catalog(tag, kind) {
             let unit = &model.combat;
@@ -323,21 +387,78 @@ pub(crate) fn land_models(world: &OpeningWorld, tag: &str) -> VarDictionary {
                 "morale_defensive" => i64::from(unit.defensive_morale),
             });
         }
-        let mut entry = godot::builtin::vdict! {
-            "selected" => military.unit_name(kind), "candidates" => &candidates,
+        let power = match kind {
+            UnitKind::Infantry => Key::InfantryPower,
+            UnitKind::Cavalry => Key::CavalryPower,
+            UnitKind::Artillery => Key::ArtilleryPower,
         };
-        if let Some(unit) = military.unit(kind) {
-            money(&mut entry, "cost", Some(state.military_rules().cost(kind)));
-            money(&mut entry, "fire", Some(unit.fire_damage));
-            money(&mut entry, "shock", Some(unit.shock_damage));
-        }
+        let unit = military.unit(kind);
+        let entry = godot::builtin::vdict! {
+            "selected" => unit.map_or("", |_| military.unit_name(kind)), "candidates" => &candidates,
+            "count" => unit.and_then(|_| regiments.get(kind.id())).copied().unwrap_or_default(),
+            "cost" => number(unit.map_or(Money::ZERO, |_| state.military_rules().cost(kind))),
+            "fire" => number(unit.map_or(Money::ZERO, |unit| unit.fire_damage)),
+            "shock" => number(unit.map_or(Money::ZERO, |unit| unit.shock_damage)),
+            "power" => unit.map_or(0, |_| modifier(power)),
+        };
         kinds.set(kind.id(), &entry);
+    }
+    let mut ships = std::collections::BTreeMap::new();
+    for fleet in state.fleets().values().filter(|fleet| fleet.country == tag) {
+        for name in fleet.ships.values() {
+            if let Some(model) = state.ship_definition(name) {
+                *ships.entry(model.kind).or_insert(0_i64) += 1;
+            }
+        }
+    }
+    for (slot, kind) in [
+        ("ship1", ShipKind::Heavy), ("ship2", ShipKind::Light),
+        ("ship3", ShipKind::Galley), ("ship4", ShipKind::Transport),
+    ] {
+        let model = state.ship_model(tag, kind);
+        let entry = godot::builtin::vdict! {
+            "selected" => model.map_or("", |ship| ship.id.as_str()),
+            "count" => ships.get(&kind).copied().unwrap_or_default(),
+            "cost" => number(model.map_or(Money::ZERO, |ship| ship.cost)),
+            "fire" => model.map_or(0, |ship| ship.cannons),
+            "shock" => model.map_or(0, |ship| ship.hull),
+        };
+        kinds.set(slot, &entry);
+    }
+    let country = state.country(tag).expect("军事配置所属国家已注册");
+    let discipline = (1000 + modifier(Key::Discipline)).max(0);
+    let mut active = PackedInt64Array::new();
+    let mut inactive = PackedInt64Array::new();
+    for id in state.owned_land_provinces(tag) {
+        let Some(province) = state.province(id) else { continue };
+        if province.controller.as_deref() == Some(tag)
+            && (province.fort_mothballed || state.province_monthly_fort_maintenance(id).is_some_and(|n| n > Money::ZERO))
+        {
+            if province.fort_mothballed {
+                inactive.push(i64::from(id));
+            } else {
+                active.push(i64::from(id));
+            }
+        }
     }
     godot::builtin::vdict! {
         "kinds" => &kinds,
+        "country" => tag,
+        "unit_group" => military.unit_group.as_str(),
         "level" => i64::from(military.level),
-        "morale" => military.max_morale.to_string(),
-        "tactics" => military.tactics.to_string(),
+        "dip_level" => country.technology_level(MonarchPowerKind::Dip).unwrap_or_default(),
+        "morale" => number(Money::new(i64::from(state.country_morale_milli(tag)), 3)),
+        "tactics" => number(military.tactics),
         "width" => i64::from(military.width),
+        "discipline" => discipline,
+        "defensiveness" => modifier(Key::Defensiveness),
+        "siegeability" => modifier(Key::SiegeAbility),
+        "cavalry_ratio" => state.allowed_cavalry_ratio(tag),
+        "naval_morale_factor" => (1000 + modifier(Key::NavalMoraleModifier)).max(0),
+        "land_limit" => state.country_land_force_limit(tag).unwrap_or_default() as i64,
+        "naval_limit" => state.country_naval_force_limit(tag).unwrap_or_default() as i64,
+        "professionalism" => number(state.army_professionalism(tag)),
+        "professionalism_cap" => number(state.military_rules().max_army_professionalism),
+        "active_forts" => &active, "inactive_forts" => &inactive,
     }
 }

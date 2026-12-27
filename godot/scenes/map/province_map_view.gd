@@ -6,7 +6,8 @@ signal mode_changed(mode: MapMode.Type)
 signal selection_changed
 signal country_picked(tag: String)
 signal movement_requested(army_ids: PackedInt64Array, destination: int, token: RefCounted, append: bool)
-signal fleet_movement_requested(fleet: int, destination: int)
+signal fleet_movement_requested(fleet_ids: PackedInt64Array, destination: int)
+signal fleet_movement_cancel_requested(fleet_ids: PackedInt64Array, origin: int)
 signal diplomacy_requested(tag: String)
 signal peace_province_picked(province: int)
 signal player_visibility_changed
@@ -52,6 +53,7 @@ var _draw_armies: bool:
 var selected_province := 0
 var selected_country := ""
 var selected_fleet := 0
+var selected_fleets := PackedInt64Array()
 var fleet_markers: Control
 var map_markers: Control
 var _unit_assets: UnitAssets
@@ -63,9 +65,27 @@ var _renderer: AugustusMapRenderer
 var _click_origin := Vector2.INF
 var _click_counter: BaseButton
 var _selection_box: Panel
+var _unit_cursor_control: Control
+var _unit_cursor_previous := Control.CURSOR_ARROW
+var _cursor_probe_position := Vector2.INF
+var _cursor_probe_transform := Transform2D.IDENTITY
+var _cursor_probe_province := -1
+var _cursor_province := -1
+var _destination_shape := Control.CURSOR_FORBIDDEN
+var _army_mobility_dirty := true
+var _army_can_move := false
+var fleet_landing_target_active := false:
+	set(value):
+		if fleet_landing_target_active != value:
+			fleet_landing_target_active = value
+			_cursor_province = -1
 var _macrobuilder_active := false
 var _macrobuilder_tips: Dictionary
 var _institution_texture: ImageTexture
+var _institution_markers: Control
+var _institution_previous_surface := MapMode.Surface.POLITICAL
+var _institution_id := ""
+var _institution_month := 0
 var _trade_texture: ImageTexture
 var _trade_checkers: Texture2D
 var _macro_texture: ImageTexture
@@ -133,29 +153,33 @@ func _ready() -> void:
 	GameSession.map_names_changed.connect(_names.rebuild)
 	GameSession.preview_changed.connect(_show_current_preview)
 	GameSession.world_committed.connect(func(change: Dictionary) -> void:
-		if change.get("reset", false): _visibility_reset = true
-		if surface_mode == MapMode.Surface.INSTITUTIONS:
-			if change.get("reset", false):
-				set_map_mode_institution()
-			elif change.domains & (AugustusMapRenderer.DIRTY_INSTITUTIONS | AugustusSession.DIRTY_MAP_CONTROL):
-				_renderer.refresh_institution_palette(change.provinces)
-				_institution_hover = -1
-		if change.date_changed: _update_season()
+		var reset: bool = change.get("reset", false)
+		if reset: _visibility_reset = true
 		var domains := int(change.get("domains", 0))
+		if _institution_surface() and _renderer != null:
+			var date := _institution_date()
+			@warning_ignore("integer_division")
+			if reset or date / 100 != _institution_month or (domains & (
+					AugustusSession.DIRTY_INSTITUTIONS | AugustusSession.DIRTY_MAP_CONTROL |
+					AugustusSession.DIRTY_DIPLOMACY)) != 0:
+				_refresh_institution_surface(date)
+		if change.date_changed: _update_season()
+		if change.get("reset", false) or domains & (AugustusSession.DIRTY_DIPLOMACY | AugustusSession.DIRTY_MAP_CONTROL):
+			_cursor_province = -1
 		if surface_trade and (change.get("reset", false) or (domains & (
 				AugustusSession.DIRTY_MAP_CONTROL | AugustusSession.DIRTY_MODIFIERS |
 				AugustusSession.DIRTY_MONARCH_PWR)) != 0):
 			_sync_trade_surface()
-		var river_estuary_changed := surface_trade and (domains & AugustusSession.DIRTY_MODIFIERS) != 0
-		var markers_changed: bool = change.get("reset", false) or change.date_changed \
+		# 贸易地图的节点独立订阅变化，日结只合并请求，不打断在途读取。
+		if not surface_trade and (reset or change.date_changed \
 				or (domains & (AugustusSession.DIRTY_CONSTRUCTION | AugustusSession.DIRTY_MILITARY
 					| AugustusSession.DIRTY_TRADE | AugustusSession.DIRTY_PROVINCE_ECO
-					| AugustusSession.DIRTY_MAP_CONTROL)) != 0 or river_estuary_changed
-		if markers_changed:
-			var trade_changed: bool = river_estuary_changed or change.get("reset", false) \
-					or (domains & (AugustusSession.DIRTY_TRADE | AugustusSession.DIRTY_MAP_CONTROL)) != 0
-			refresh_map_markers(trade_changed))
-	player_visibility_changed.connect(func() -> void: refresh_map_markers(true))
+					| AugustusSession.DIRTY_MAP_CONTROL)) != 0):
+			refresh_map_markers())
+	player_visibility_changed.connect(func() -> void:
+		refresh_map_markers()
+		if _institution_markers != null:
+			_institution_markers.update_positions())
 	GameSession.scenario_finished.connect(_on_scenario_finished)
 	_names.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_names)
@@ -305,7 +329,7 @@ func _on_scenario_finished(_error: String) -> void:
 	_refresh_country_outline_hover()
 
 
-func _create_relief(renderer: AugustusMapRenderer) -> void:
+func _create_relief(renderer: AugustusMapRenderer, details: Dictionary) -> void:
 	if _water_refraction != null:
 		_water_refraction.free()
 		_water_refraction = null
@@ -338,29 +362,26 @@ func _create_relief(renderer: AugustusMapRenderer) -> void:
 		map_viewport.add_child(_other_sprite)
 		return
 	var dimensions := map_sprite.texture.get_size()
-	var mesh := PlaneMesh.new()
-	mesh.size = dimensions
-	mesh.subdivide_width = GameSession.relief.cells.x - 1
-	mesh.subdivide_depth = GameSession.relief.cells.y - 1
+	var tile_builder := preload("res://scenes/map/map_relief_tiles.gd")
+	if GameSession.relief.tiles.is_empty():
+		var plane := PlaneMesh.new()
+		plane.size = dimensions
+		plane.subdivide_width = GameSession.relief.cells.x - 1
+		plane.subdivide_depth = GameSession.relief.cells.y - 1
+		GameSession.relief.tiles = tile_builder.from_plane(plane)
+	var tiles: Array[ArrayMesh] = GameSession.relief.tiles
 	var material := ShaderMaterial.new()
-	var details := renderer.get_surface_details()
-	material.shader = MAP_FX.with_water(MAP_FX.with_war_fog(FLAT_RELIEF, graphics_defines), graphics_defines)
-	material.shader = MAP_FX.with_terrain(material.shader, details)
-	material.shader = MAP_FX.with_river(material.shader, details)
-	material.shader = MAP_FX.with_selection_border(material.shader, graphics_defines)
+	material.shader = MAP_FX.surface(FLAT_RELIEF, details)
 	material.set_shader_parameter("province_ids", renderer.get_map_texture())
 	apply_terrain(material, _backend, renderer)
 	_relief = MeshInstance3D.new()
-	var tile_builder := preload("res://scenes/map/map_relief_tiles.gd")
-	var tiles := tile_builder.from_plane(mesh)
-	_relief.mesh = mesh
 	_relief.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	material.set_shader_parameter("height_scale", GameSession.relief.HEIGHT)
 	_relief.material_override = material
 	_relief.position = Vector3(dimensions.x * 0.5, 0.0, dimensions.y * 0.5)
 	_relief.extra_cull_margin = 55.0
 	map_viewport.add_child(_relief)
-	tile_builder.attach(_relief, tiles)
+	tile_builder.attach(_relief, tiles, material)
 	_relief_camera = Camera3D.new()
 	_relief_camera.projection = Camera3D.PROJECTION_ORTHOGONAL
 	_relief_camera.rotation_degrees.x = -90.0
@@ -379,13 +400,12 @@ func _create_relief(renderer: AugustusMapRenderer) -> void:
 	_neighbor = Node3D.new()
 	map_viewport.add_child(_neighbor)
 	var adjacent := MeshInstance3D.new()
-	adjacent.mesh = mesh
 	adjacent.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	adjacent.material_override = material
 	adjacent.position = _relief.position
 	adjacent.extra_cull_margin = _relief.extra_cull_margin
 	_neighbor.add_child(adjacent)
-	tile_builder.attach(adjacent, tiles)
+	tile_builder.attach(adjacent, tiles, material)
 	if not GameSession.map_frame.is_empty():
 		for parent: Node3D in [_relief,_neighbor]:
 			for batch: MultiMesh in GameSession.map_frame:
@@ -463,20 +483,21 @@ func show_map(backend: AugustusSession, renderer: AugustusMapRenderer) -> void:
 	_unit_assets = null
 	_backend = backend
 	_renderer = renderer
+	_institution_texture = null
+	if _institution_markers != null:
+		_institution_markers.queue_free()
+		_institution_markers = null
 	_trade_texture = null
 	_trade_checkers = null
 	var details := renderer.get_surface_details()
 	graphics_defines = details.get("graphics", {})
 	map_sprite.texture = renderer.get_map_texture()
-	map_sprite.material.shader = MAP_FX.with_water(MAP_FX.with_war_fog(PROVINCE_MAP, graphics_defines), graphics_defines)
-	map_sprite.material.shader = MAP_FX.with_terrain(map_sprite.material.shader, details)
-	map_sprite.material.shader = MAP_FX.with_river(map_sprite.material.shader, details)
-	map_sprite.material.shader = MAP_FX.with_selection_border(map_sprite.material.shader, graphics_defines)
+	map_sprite.material.shader = MAP_FX.surface(PROVINCE_MAP, details)
 	map_sprite.material.set_shader_parameter("province_ids", renderer.get_map_texture())
 	apply_terrain(map_sprite.material, backend, renderer)
 	_terrain_available = map_sprite.material.get_shader_parameter("use_terrain")
 	_water_available = map_sprite.material.get_shader_parameter("use_water")
-	_create_relief(renderer)
+	_create_relief(renderer, details)
 	_bind_map_post()
 	fog_paper = details.get("fog_paper")
 	set_country_outline_hover("")
@@ -488,7 +509,10 @@ func show_map(backend: AugustusSession, renderer: AugustusMapRenderer) -> void:
 		map_markers.set_trade_art(_renderer.get_trade_map(false))
 	_sync_player_visibility(true)
 	_show_current_preview()
-	_apply_surface()
+	if _institution_surface():
+		_refresh_institution_surface(_institution_date())
+	else:
+		_apply_surface()
 	army_markers.new_map()
 	refresh_armies()
 	clear_selection()
@@ -523,7 +547,7 @@ func _bind_map_post() -> void:
 		_map_shadow = MAP_SHADOW.new()
 		map_viewport.add_child(_map_shadow)
 		var shadow_receivers: Array[MeshInstance3D] = [_relief, _neighbor.get_child(0) as MeshInstance3D]
-		_map_shadow.bind(map_viewport, _relief_camera, _sun, shadow_receivers, programs)
+		_map_shadow.bind(map_viewport, _relief_camera, _sun, shadow_receivers, GameSession.relief.tiles, programs)
 
 
 func _frame_map_start() -> void:
@@ -542,28 +566,63 @@ func _frame_map_start() -> void:
 
 
 func set_surface_terrain(enabled: bool) -> void:
+	_institution_id = ""
 	surface_mode = MapMode.Surface.TERRAIN if enabled else MapMode.Surface.POLITICAL
 	_apply_surface()
 
 
 func set_map_mode_trade() -> void:
+	_institution_id = ""
 	surface_mode = MapMode.Surface.TRADE
 	_apply_surface()
 
 
-func set_map_mode_institution(id := "") -> void:
-	_set_institution_palette(_renderer.set_map_mode_institution(id))
+func set_map_mode_institution() -> void:
+	if surface_mode == MapMode.Surface.INSTITUTIONS:
+		return
+	_institution_id = ""
+	surface_mode = MapMode.Surface.INSTITUTIONS
+	_refresh_institution_surface(_institution_date())
 
 
-func cycle_map_institution() -> void:
-	_set_institution_palette(_renderer.cycle_map_institution())
+## An empty id closes the panel's temporary view and restores the selected map mode.
+func show_institution_detail(id: String) -> void:
+	if _renderer == null or id == _institution_id:
+		return
+	if id.is_empty():
+		surface_mode = _institution_previous_surface
+	elif surface_mode != MapMode.Surface.INSTITUTION_DETAIL:
+		_institution_previous_surface = surface_mode
+		surface_mode = MapMode.Surface.INSTITUTION_DETAIL
+	_institution_id = id
+	if _institution_surface():
+		_refresh_institution_surface(_institution_date())
+	else:
+		_apply_surface()
 
 
-func _set_institution_palette(palette: ImageTexture) -> void:
-	surface_mode = MapMode.Surface.INSTITUTIONS if palette != null else MapMode.Surface.POLITICAL
-	_institution_texture = palette
+func _institution_surface() -> bool:
+	return surface_mode == MapMode.Surface.INSTITUTIONS or surface_mode == MapMode.Surface.INSTITUTION_DETAIL
+
+
+func _institution_date() -> int:
+	return GameSession.date_stamp(str(_backend.get_clock_state().get("date", _backend.get_start_date())))
+
+
+func _refresh_institution_surface(date: int) -> void:
+	@warning_ignore("integer_division")
+	_institution_month = date / 100
+	var previous := _institution_texture
+	_institution_texture = _renderer.set_map_mode_institution(_institution_id, date)
 	_institution_hover = -1
-	_apply_surface()
+	if _institution_markers == null:
+		_institution_markers = preload("res://scenes/map/institution_markers.gd").new()
+		add_child(_institution_markers)
+		move_child(_institution_markers, army_markers.get_index())
+		_institution_markers.setup(self)
+	_institution_markers.set_origins(_renderer.institution_origins())
+	if previous != _institution_texture or not bool(_flat_material().get_shader_parameter("institution_map_active")):
+		_apply_surface()
 
 
 func set_macrobuilder_overlay(states: PackedInt64Array, tips: Dictionary = {}) -> void:
@@ -587,13 +646,15 @@ func _update_institution_hover() -> void:
 	if _macrobuilder_active:
 		GameSession.ui_tooltip_manager.set_text_tooltip(self, _macrobuilder_tips.get(id, ""))
 		return
-	var info := _renderer.institution_hover(id) if _is_selectable_land(id) else {}
+	var rows: Array = _renderer.institution_hover(id) if _is_selectable_land(id) else []
 	var text := ""
-	if not info.is_empty():
+	if not rows.is_empty():
 		var assets := GameSession.assets
-		text = "%s · %s  %.3f%%\n%s · %s  %s" % [_backend.get_map_province_name(id),
-			assets.localise_eu4(info.institution), info.progress / 1000.0, info.owner, assets.localise_eu4("EMBRACED"),
-			assets.localise_eu4("YES" if info.embraced else "NO")]
+		text = _backend.get_map_province_name(id)
+		for row: Dictionary in rows:
+			var key := "HAS_EMBRACED_INSTITUTION" if row.progress >= 100000 else "EMBRACING_INSTITUTION"
+			text += "\n" + assets.localise_eu4(key).replace("$NAME$", assets.localise_eu4(row.institution)) \
+				.replace("$VAL$", "%.1f" % (row.progress / 1000.0))
 	GameSession.ui_tooltip_manager.set_text_tooltip(self, text)
 
 
@@ -618,9 +679,13 @@ func _apply_surface() -> void:
 	var show_terrain := enabled and _terrain_available and not _peace_map_active
 	var material := _flat_material()
 	material.set_shader_parameter("trade_active", surface_trade and _trade_texture != null)
-	var institutions := (_macrobuilder_active or surface_mode == MapMode.Surface.INSTITUTIONS) and not _peace_map_active
+	var institution_map := _institution_surface() and _institution_texture != null and not _macrobuilder_active and not _peace_map_active
+	var institutions := (_macrobuilder_active and not _peace_map_active) or institution_map
 	material.set_shader_parameter("institution_palette", _macro_texture if _macrobuilder_active else _institution_texture)
 	material.set_shader_parameter("institutions_active", institutions)
+	material.set_shader_parameter("institution_map_active", institution_map)
+	if _institution_markers != null:
+		_institution_markers.visible = institution_map
 	if not institutions and _institution_hover != 0:
 		GameSession.ui_tooltip_manager.set_text_tooltip(self, "")
 		_institution_hover = 0
@@ -767,30 +832,50 @@ func enable_map_markers() -> void:
 	var below := fleet_markers.get_index() if fleet_markers != null else army_markers.get_index()
 	move_child(map_markers, below)
 	map_markers.setup(self)
+	if _models != null:
+		_models.worksites_placed.connect(map_markers.update_positions)
 
 
-func refresh_map_markers(trade_changed := true) -> void:
+func refresh_map_markers() -> void:
 	if map_markers != null:
-		map_markers.refresh(trade_changed)
+		map_markers.refresh()
 
 
 func refresh_fleets() -> void:
 	if fleet_markers == null: return
+	_cursor_province = -1
 	fleet_markers.refresh()
+	selected_fleets = _commandable_fleet_ids(selected_fleets)
+	selected_fleet = selected_fleets[0] if not selected_fleets.is_empty() else 0
 	_fleet_figures.refresh(fleet_markers.fleets)
-	if selected_fleet != 0 and not fleet_markers.fleets.has(selected_fleet):
-		selected_fleet = 0
+	fleet_markers.update_selection()
 
 
 func select_fleet(id: int) -> void:
-	if fleet_markers == null or not fleet_markers.fleets.has(id): return
-	_set_army_selection(PackedInt64Array())
+	if not _commandable_fleet_ids(PackedInt64Array([id])).is_empty():
+		select_fleets(PackedInt64Array([id]))
+
+
+## 按给定顺序替换舰队选择，第一支用于单舰队详情；只保留可指挥的舰队。
+func select_fleets(ids: PackedInt64Array) -> void:
+	var own := _commandable_fleet_ids(ids)
+	if own == selected_fleets and (not own.is_empty() or selected_armies.is_empty()):
+		return
+	_set_army_selection(PackedInt64Array(), own)
 	selected_province = 0
 	selected_country = ""
-	selected_fleet = id
-	_fleet_figures.refresh(fleet_markers.fleets)
-	fleet_markers.update_positions()
 	_update_selection()
+
+
+func _commandable_fleet_ids(ids: PackedInt64Array) -> PackedInt64Array:
+	var own := PackedInt64Array()
+	if fleet_markers == null:
+		return own
+	for id in ids:
+		var row: Dictionary = fleet_markers.fleets.get(id, {})
+		if not row.is_empty() and row.get("stance", "own") == "own" and id not in own:
+			own.append(id)
+	return own
 
 
 func select_at(pixel: Vector2i, from_map_click := false) -> void:
@@ -979,6 +1064,19 @@ func focus_army(id: int) -> void:
 	_pan_to_position(army.position)
 
 
+## 保持镜头缩放，平移到舰队当前在位的海区或港口。
+func focus_fleet(id: int) -> void:
+	if fleet_markers == null or map_sprite.texture == null or not fleet_markers.fleets.has(id):
+		return
+	var fleet: Dictionary = fleet_markers.fleets[id]
+	var point: Vector2 = fleet.position
+	if point.x < 0.0:
+		return
+	if id not in selected_fleets:
+		select_fleet(id)
+	_pan_to_position(point)
+
+
 ## 保留原版 Go to 对相机目标高度的读取；未完成的缩放也沿用。
 func _pan_to_position(point: Vector2) -> void:
 	if map_sprite.texture == null or _frontend_framed:
@@ -1091,7 +1189,7 @@ func select_army(id: int) -> void:
 		select_armies(PackedInt64Array([id]))
 
 
-## 用给定编号替换部队选择。当前可指挥部队均为陆军。
+## 用给定编号替换陆军选择，并清除舰队选择。
 func select_armies(ids: PackedInt64Array) -> void:
 	var own := PackedInt64Array()
 	for id in ids:
@@ -1125,11 +1223,17 @@ func _player_army(id: int) -> Dictionary:
 	return army if army.get("can_command", false) else {}
 
 
-func _set_army_selection(ids: PackedInt64Array) -> void:
-	selected_fleet = 0
+func _set_army_selection(ids: PackedInt64Array, fleet_ids := PackedInt64Array()) -> void:
+	_cursor_province = -1
+	_army_mobility_dirty = true
 	selected_armies = ids
 	selected_army = ids[0] if not ids.is_empty() else 0
 	army_markers.set_selected_armies(ids)
+	if selected_fleets != fleet_ids:
+		selected_fleets = fleet_ids
+		selected_fleet = fleet_ids[0] if not fleet_ids.is_empty() else 0
+		_fleet_figures.refresh(fleet_markers.fleets)
+		fleet_markers.update_selection()
 
 
 func province_visibility(id: int) -> int:
@@ -1272,6 +1376,8 @@ func refresh_armies(units_changed := true) -> void:
 	var visibility_changed := _sync_player_visibility()
 	if not units_changed and not visibility_changed:
 		return
+	_cursor_province = -1
+	_army_mobility_dirty = true
 	if not _draw_armies:
 		army_markers.show_armies([])
 		army_markers.hide()
@@ -1315,8 +1421,8 @@ func _path_point(from: Vector2, to: Vector2, fraction: float) -> Vector2:
 
 
 func move_selected_to(destination: int, append := false) -> bool:
-	if selected_fleet != 0:
-		fleet_movement_requested.emit(selected_fleet, destination)
+	if not selected_fleets.is_empty():
+		fleet_movement_requested.emit(selected_fleets, destination)
 		return true
 	if _backend == null or _backend.get_province_kind(destination) != "land":
 		return false
@@ -1329,8 +1435,7 @@ func move_selected_to(destination: int, append := false) -> bool:
 	if army_ids.is_empty():
 		return false
 	var token := RefCounted.new()
-	if selected_army in army_ids:
-		army_markers.expect_move(destination, token)
+	army_markers.expect_move(destination, token)
 	movement_requested.emit(army_ids, destination, token, append)
 	return true
 
@@ -1339,8 +1444,32 @@ func request_move_at(pixel: Vector2i, append := false) -> void:
 	if _backend == null:
 		return
 	var destination := _backend.province_at(pixel)
-	if destination >= 0:
+	if destination > 0:
 		_right_click_province(destination, append)
+
+
+## 右击舰模或兵牌时，只处理点中的已选舰队，不改写其他舰队的航线。
+func right_click_fleets(hit: PackedInt64Array) -> bool:
+	if not _draw_armies or _peace_map_active or _macrobuilder_active or fleet_landing_target_active:
+		return false
+	var matched := false
+	var by_origin: Dictionary[int, PackedInt64Array] = {}
+	for id in selected_fleets:
+		if id not in hit:
+			continue
+		matched = true
+		var fleet: Dictionary = fleet_markers.fleets.get(id, {})
+		if fleet.get("stance", "own") != "own" or fleet.get("engaged", false) \
+				or fleet.get("retreating", false) or fleet.get("mission") != null \
+				or fleet.get("leg_elapsed", -1) != 0:
+			continue
+		var origin: int = fleet.province
+		var ids: PackedInt64Array = by_origin.get(origin, PackedInt64Array())
+		ids.append(id)
+		by_origin[origin] = ids
+	for origin in by_origin:
+		fleet_movement_cancel_requested.emit(by_origin[origin], origin)
+	return matched
 
 
 func _right_click_province(id: int, append := false) -> void:
@@ -1533,6 +1662,8 @@ func _update_camera() -> void:
 	camera.force_update_scroll()
 	if map_markers != null:
 		map_markers.update_positions()
+	if _institution_markers != null and _institution_markers.visible:
+		_institution_markers.update_positions()
 	_names.camera_changed()
 	if _relief_camera != null:
 		_relief_camera.rotation.x = -PI * 0.5 + _pitch
@@ -1546,10 +1677,13 @@ func _update_camera() -> void:
 		# 阴影随画幅连续收紧；到特写半径后固定光栅，细旗杆不在纹素之间漂移。
 		var close_depth := sqrt(maxf(0.0,CLOSE_SHADOW_RADIUS*CLOSE_SHADOW_RADIUS-half_view.length_squared()))
 		_sun.directional_shadow_max_distance = maxf(camera_distance+depth_tilt+SHADOW_RECEIVER_MARGIN,RELIEF_NEAR+2.0*close_depth)
-		if playing and _models == null and (surface_trade or model_zoom >= SETTLEMENTS.ZOOM[0]*.84):
+		if _models == null and ((playing and surface_trade) or model_zoom >= SETTLEMENTS.ZOOM[0] * .84):
 			_models = SETTLEMENTS.new()
 			map_viewport.add_child(_models)
 			_models.bind(_settlement_assets(),_neighbor,_sun)
+			if map_markers != null:
+				_models.worksites_placed.connect(map_markers.update_positions)
+				_models.set_worksites(map_markers.worksites)
 			_models.set_trade_view(surface_trade)
 			_models.set_season(_season_values)
 			_models.set_player_view(visibility_states,playing)
@@ -1603,31 +1737,100 @@ func _cancel_selection_box() -> void:
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_PAUSED:
 		_stop_navigation()
+		_set_unit_cursor(null)
 
 
 func _process(delta: float) -> void:
-	if (_macrobuilder_active or surface_mode == MapMode.Surface.INSTITUTIONS) and not _peace_map_active:
+	if (_macrobuilder_active or _institution_surface()) and not _peace_map_active:
 		_update_institution_hover()
-	if fleet_markers != null:
-		if not surface_trade:
-			fleet_markers.update_positions()
-		_fleet_figures.sync(delta)
 	if _exploration_pending and _apply_exploration_update(_renderer.poll_exploration_surface()):
 		army_markers.refresh()
 		if _models != null: _models.invalidate()
-	if _frontend_framed or not is_visible_in_tree() or map_sprite.texture == null or not get_window().has_focus():
+	if not _frontend_framed and is_visible_in_tree() and map_sprite.texture != null and get_window().has_focus():
+		var mouse := get_viewport().get_mouse_position()
+		var extent := get_viewport_rect().size
+		var pressed := Input.get_mouse_button_mask() != 0
+		if pressed:
+			_navigation.pan_velocity = Vector2.ZERO
+		var direction := CAMERA_MOTION.edge_direction(mouse, extent) if not pressed else Vector2.ZERO
+		if direction != Vector2.ZERO and get_viewport().gui_get_hovered_control() != self:
+			# 面板附近只保留窗口最外两像素；选按钮和滚动列表不带走地图。
+			if Rect2(Vector2(2,2),extent-Vector2(4,4)).has_point(mouse):
+				direction = Vector2.ZERO
+		_advance_navigation(delta, direction)
+	if fleet_markers != null:
+		_fleet_figures.sync(delta)
+		if not surface_trade:
+			fleet_markers.update_positions()
+	_update_unit_cursor()
+
+
+func _update_unit_cursor() -> void:
+	var selecting := _selection_box.visible
+	var has_unit := (selected_fleet != 0 or selected_army != 0) and _backend != null
+	if not _draw_armies or _frontend_framed or _peace_map_active or _macrobuilder_active \
+			or not (selecting or has_unit) or not is_visible_in_tree() or not get_window().has_focus():
+		_set_unit_cursor(null)
 		return
-	var mouse := get_viewport().get_mouse_position()
-	var extent := get_viewport_rect().size
-	var pressed := Input.get_mouse_button_mask() != 0
-	if pressed:
-		_navigation.pan_velocity = Vector2.ZERO
-	var direction := CAMERA_MOTION.edge_direction(mouse, extent) if not pressed else Vector2.ZERO
-	if direction != Vector2.ZERO and get_viewport().gui_get_hovered_control() != self:
-		# 面板附近只保留窗口最外两像素；选按钮和滚动列表不带走地图。
-		if Rect2(Vector2(2,2),extent-Vector2(4,4)).has_point(mouse):
-			direction = Vector2.ZERO
-	_advance_navigation(delta, direction)
+	var hovered := get_viewport().gui_get_hovered_control()
+	if hovered == null or (hovered != self and not army_markers.is_ancestor_of(hovered) \
+			and (fleet_markers == null or not fleet_markers.is_ancestor_of(hovered))):
+		_set_unit_cursor(null)
+		return
+	if selecting:
+		_set_unit_cursor(hovered, Control.CURSOR_CROSS)
+		return
+	var destination := int(hovered.get_meta("fleet_destination", hovered.get_meta("province", -1)))
+	if destination < 0:
+		var point := get_local_mouse_position()
+		var canvas := map_viewport.canvas_transform
+		if point != _cursor_probe_position or canvas != _cursor_probe_transform or _cursor_province < 0:
+			_cursor_probe_position = point
+			_cursor_probe_transform = canvas
+			var pixel := texture_pixel_at(point)
+			_cursor_probe_province = maxi(_backend.province_at(pixel), 0) if pixel.x >= 0 else 0
+		destination = _cursor_probe_province
+	if destination != _cursor_province:
+		_cursor_province = destination
+		_destination_shape = _movement_cursor(destination) if destination > 0 else Control.CURSOR_FORBIDDEN
+	_set_unit_cursor(hovered, _destination_shape)
+
+
+func _movement_cursor(destination: int) -> Control.CursorShape:
+	var sailing := selected_fleet != 0 and not fleet_landing_target_active
+	if not sailing and not _is_selectable_land(destination):
+		return Control.CURSOR_FORBIDDEN
+	if selected_fleet == 0:
+		if _army_mobility_dirty:
+			_army_mobility_dirty = false
+			_army_can_move = false
+			for id in selected_armies:
+				if _backend.get_army_info(id).get("can_move", false):
+					_army_can_move = true
+					break
+		if not _army_can_move:
+			return Control.CURSOR_FORBIDDEN
+	match _backend.movement_target(destination, sailing):
+		"move": return Control.CURSOR_DRAG
+		"attack": return Control.CURSOR_CAN_DROP
+		_: return Control.CURSOR_FORBIDDEN
+
+
+func _set_unit_cursor(control: Control, shape := Control.CURSOR_ARROW) -> void:
+	if control == null:
+		_cursor_probe_position = Vector2.INF
+	var changed := _unit_cursor_control != control
+	if changed:
+		if is_instance_valid(_unit_cursor_control):
+			_unit_cursor_control.mouse_default_cursor_shape = _unit_cursor_previous
+		_unit_cursor_control = control
+		if control != null:
+			_unit_cursor_previous = control.mouse_default_cursor_shape
+	if control != null and control.mouse_default_cursor_shape != shape:
+		control.mouse_default_cursor_shape = shape
+		changed = true
+	if changed:
+		get_viewport().update_mouse_cursor_state()
 
 
 func _advance_navigation(delta: float, direction: Vector2) -> void:
@@ -1676,7 +1879,7 @@ func handle_selection_input(event: InputEvent, counter: BaseButton = null) -> bo
 			_click_origin = event.position
 			_click_counter = counter
 		else:
-			_finish_map_click(event.position)
+			_finish_map_click(event.position, event.ctrl_pressed)
 		return true
 	return false
 
@@ -1697,6 +1900,10 @@ func _gui_input(event: InputEvent) -> void:
 		elif event.pressed and event.button_index == MOUSE_BUTTON_RIGHT:
 			if _click_origin.is_finite():
 				_cancel_selection_box()
+				accept_event()
+				return
+			if not event.shift_pressed and not selected_fleets.is_empty() and _fleet_figures != null \
+					and right_click_fleets(_fleet_figures.ids_in_rect(Rect2(event.position, Vector2.ZERO).grow(1.0))):
 				accept_event()
 				return
 			var pixel := texture_pixel_at(event.position)
@@ -1734,7 +1941,7 @@ func _handle_peace_map_input(event: InputEvent) -> bool:
 	return false
 
 
-func _finish_map_click(point: Vector2) -> void:
+func _finish_map_click(point: Vector2, fleets_only: bool) -> void:
 	var start := _click_origin
 	var counter := _click_counter
 	var dragged := _selection_box.visible or start.distance_squared_to(point) >= DRAG_THRESHOLD_SQUARED
@@ -1746,20 +1953,38 @@ func _finish_map_click(point: Vector2) -> void:
 	var over_fleet := hovered != null and fleet_markers != null and fleet_markers.is_ancestor_of(hovered)
 	if _draw_armies and dragged and (hovered == self or over_counter or over_fleet):
 		var rect := Rect2(start, point - start).abs()
-		var armies := army_markers.army_ids_in_rect(rect)
-		if armies.is_empty() and not _diplomacy_map_active and _fleet_figures != null and _fleet_figures.select_in_rect(rect):
-			return
+		var armies := PackedInt64Array() if fleets_only and not _diplomacy_map_active else army_markers.army_ids_in_rect(rect)
+		if armies.is_empty() and not _diplomacy_map_active and _fleet_figures != null:
+			var fleets := _fleet_ids_in_rect(rect)
+			if not fleets.is_empty():
+				select_fleets(fleets)
+				return
 		select_armies(armies)
 		if not selected_armies.is_empty():
 			GameSession.ui_feedback.play_cue("army_click")
-	elif not dragged and _macrobuilder_active and (hovered == self or over_counter):
+	elif not dragged and _macrobuilder_active and (hovered == self or over_counter or over_fleet):
 		select_at(texture_pixel_at(point), true)
-	elif not dragged and counter != null:
+	elif not dragged and is_instance_valid(counter):
 		if hovered == counter:
 			counter.pressed.emit()
-	elif not dragged and (hovered == self or (_diplomacy_map_active and over_counter)):
-		if not _diplomacy_map_active and _fleet_figures != null and _fleet_figures.select_in_rect(Rect2(point, Vector2.ZERO).grow(1.0)):
-			return
+	elif not dragged and (hovered == self or (_diplomacy_map_active and (over_counter or over_fleet))):
+		if not _diplomacy_map_active and _fleet_figures != null:
+			var fleets := _commandable_fleet_ids(_fleet_figures.ids_in_rect(Rect2(point, Vector2.ZERO).grow(1.0)))
+			if not fleets.is_empty():
+				fleets.sort()
+				for id in fleets:
+					if id > selected_fleet:
+						select_fleet(id)
+						return
+				select_fleet(fleets[0])
+				return
 		var pixel := texture_pixel_at(point)
 		if pixel.x >= 0:
 			select_at(pixel, true)
+
+
+func _fleet_ids_in_rect(rect: Rect2) -> PackedInt64Array:
+	var ids: PackedInt64Array = fleet_markers.ids_in_rect(rect)
+	ids.append_array(_fleet_figures.ids_in_rect(rect))
+	ids.sort()
+	return _commandable_fleet_ids(ids)

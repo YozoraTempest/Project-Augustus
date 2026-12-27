@@ -273,6 +273,8 @@ impl World {
                         dynasty: None,
                         birth_date: None,
                         female: false,
+                        culture: f.culture,
+                        religion: f.religion,
                     });
                     if !merit {
                         country.legitimacy_milli = 100000;

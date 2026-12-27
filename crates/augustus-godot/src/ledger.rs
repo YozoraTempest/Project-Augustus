@@ -1,23 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! Revision-scoped ledger. Only materialize Godot values for the requested window.
+use crate::war_overview::{historical_province, historical_title};
 use augustus_core::{
     CasusBelli, GameDate, ModifierKey, Money, ShipKind, TradeProjection, UnitKind, World,
 };
 use augustus_eu4::{
     content::ContentStack,
     interface::{UiValue, parse_gui_bytes},
-    world::OpeningWorld,
+    world::{OpeningWorld, WorldNames},
 };
 use godot::prelude::*;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct LedgerCache {
-    version: (u64, u64),
+    version: (u64, u64, u64),
     player: String,
-    projection: Option<TradeProjection>,
-    pages: HashMap<String, Page>,
+    projection: Option<Arc<TradeProjection>>,
+    pages: HashMap<String, Arc<Page>>,
 }
 
 pub(crate) struct Page {
@@ -74,21 +76,29 @@ impl Page {
         offset: i64,
         limit: i64,
     ) -> VarDictionary {
+        let order = self.order(sort, descending, filter, flags);
+        let result = self.range(&order, offset, limit);
+        vdict! { "revision" => self.revision as i64, "total" => order.len() as i64, "rows" => &result }
+    }
+
+    /// 按列排序和过滤一次，只保存行号，拖动滚动条时沿用这一版的顺序。
+    pub(crate) fn order(&self, sort: &str, descending: bool, filter: &str, flags: i64) -> Vec<usize> {
         let needle = filter.trim().to_lowercase();
-        let mut rows: Vec<_> = self
-            .rows
-            .iter()
-            .filter(|r| {
+        let mut rows: Vec<_> = (0..self.rows.len())
+            .filter(|&i| {
+                let r = &self.rows[i];
                 r.flags & flags == flags
                     && (needle.is_empty()
                         || r.name.to_lowercase().contains(&needle)
                         || r.tag.to_lowercase().contains(&needle))
             })
             .collect();
-        if let Some(first) = rows.first() {
+        if let Some(&index) = rows.first() {
+            let first = &self.rows[index];
             let number = first.numbers.iter().position(|p| p.0 == sort);
             let text = first.text.iter().position(|p| p.0 == sort);
-            rows.sort_unstable_by(|a, b| {
+            rows.sort_unstable_by(|&i, &j| {
+                let (a, b) = (&self.rows[i], &self.rows[j]);
                 let order = if let Some(i) = number {
                     a.numbers[i].1.total_cmp(&b.numbers[i].1)
                 } else if let Some(i) = text {
@@ -101,19 +111,33 @@ impl Page {
                     .then_with(|| a.province.cmp(&b.province))
             });
         }
-        let total = rows.len();
+        rows
+    }
+
+    fn range(&self, rows: &[usize], offset: i64, limit: i64) -> Array<VarDictionary> {
         let (start, count) = if limit > 0 {
             (offset.max(0) as usize, limit as usize)
         } else {
-            (0, total)
+            (0, rows.len())
         };
-        let result: Array<VarDictionary> = rows
-            .into_iter()
+        rows.iter()
             .skip(start)
             .take(count)
-            .map(LedgerRow::dictionary)
-            .collect();
-        vdict! { "revision" => self.revision as i64, "total" => total as i64, "rows" => &result }
+            .map(|&i| self.rows[i].dictionary())
+            .collect()
+    }
+
+    /// 返回总数和取行方法。界面按可见范围调用，旧视图释放时一并释放行索引。
+    pub(crate) fn window(self: Arc<Self>, order: Vec<usize>) -> VarDictionary {
+        let total = order.len() as i64;
+        let revision = self.revision as i64;
+        let fetch = Callable::from_fn("ledger_range", move |args| {
+            let [start, count] = args else {
+                return Variant::nil();
+            };
+            self.range(&order, start.to::<i64>(), count.to::<i64>()).to_variant()
+        });
+        vdict! { "revision" => revision, "total" => total, "range" => &fetch }
     }
 }
 
@@ -206,10 +230,10 @@ impl LedgerCache {
         data: &LedgerPage,
         revision: u64,
         key: &str,
-    ) -> &Page {
+    ) -> &Arc<Page> {
         self.pages
             .entry(key.to_owned())
-            .or_insert_with(|| remote(world, data, revision))
+            .or_insert_with(|| Arc::new(remote(world, data, revision)))
     }
     pub(crate) fn invalidate_remote(&mut self) {
         self.pages.clear();
@@ -217,13 +241,13 @@ impl LedgerCache {
 
     pub(crate) fn snapshot(
         &mut self,
-        world: &OpeningWorld,
+        world: (&World, &WorldNames),
         locations: &HashMap<String, (u32, bool)>,
         player: &str,
         date: GameDate,
-        version: (u64, u64),
+        version: (u64, u64, u64),
         page: &str,
-    ) -> &Page {
+    ) -> &Arc<Page> {
         if self.version != version || self.player != player {
             self.projection = None;
             self.pages.clear();
@@ -232,30 +256,30 @@ impl LedgerCache {
         }
         if !self.pages.contains_key(page) {
             let forecast = page == "economy"
-                && world.state().country_entries().any(|(tag, c)| {
+                && world.0.country_entries().any(|(tag, c)| {
                     c.finances.last_settlement().is_none()
-                        && world.state().owned_land_provinces(tag).next().is_some()
+                        && world.0.owned_land_provinces(tag).next().is_some()
                 });
             if (page == "trade" || forecast) && self.projection.is_none() {
-                self.projection = Some(world.state().trade_projection());
+                self.projection = Some(Arc::new(world.0.trade_projection()));
             }
             let rows = if page == "trade" {
-                trade(world, player, self.projection.as_ref().unwrap(), locations)
+                trade(world, player, self.projection.as_deref().unwrap(), locations)
             } else {
                 build(
                     world,
                     player,
                     date,
                     page,
-                    self.projection.as_ref().filter(|_| forecast),
+                    self.projection.as_deref().filter(|_| forecast),
                 )
             };
             self.pages.insert(
                 page.into(),
-                Page {
+                Arc::new(Page {
                     revision: version.1,
                     rows,
-                },
+                }),
             );
         }
         &self.pages[page]
@@ -263,13 +287,12 @@ impl LedgerCache {
 }
 
 fn build(
-    world: &OpeningWorld,
+    (s, names): (&World, &WorldNames),
     player: &str,
     date: GameDate,
     page: &str,
     projection: Option<&TradeProjection>,
 ) -> Vec<LedgerRow> {
-    let s = world.state();
     let mut neighbors = HashSet::from([player]);
     for id in s.owned_land_provinces(player) {
         if let Some(edges) = s.land_neighbors(id) {
@@ -304,6 +327,9 @@ fn build(
                 let b = w.defender();
                 let capital = |t: &str| s.country(t).and_then(|c| c.capital).unwrap_or_default();
                 let goal = match w.casus_belli() {
+                    _ if w.historical_goal().is_some() => {
+                        historical_province(s, w).unwrap_or_default()
+                    }
                     CasusBelli::Conquest { province } | CasusBelli::Reconquest { province } => {
                         province
                     }
@@ -312,15 +338,18 @@ fn build(
                         .last()
                         .map_or_else(|| capital(b), |x| x.province()),
                 };
+                let attacker = names.display_name(s, a);
+                let defender = names.display_name(s, b);
                 let mut row = LedgerRow::new(
                     a,
-                    format!("{} – {}", world.display_name(a), world.display_name(b)),
+                    historical_title(s, names, w)
+                        .unwrap_or_else(|| format!("{attacker} – {defender}")),
                     goal,
                     flags(a, capital(a)) | flags(b, capital(b)),
                 );
                 row.text = vec![
-                    ("attacker", world.display_name(a)),
-                    ("defender", world.display_name(b)),
+                    ("attacker", attacker),
+                    ("defender", defender),
                     ("date", w.started_on().to_string()),
                 ];
                 row.numbers = vec![
@@ -380,7 +409,7 @@ fn build(
             continue;
         };
         let capital = c.capital.unwrap_or(first);
-        let mut r = LedgerRow::new(tag, world.display_name(tag), capital, flags(tag, capital));
+        let mut r = LedgerRow::new(tag, names.display_name(s, tag), capital, flags(tag, capital));
         let f = forces.get(tag).unwrap_or(&empty);
         match page {
             "country" => {
@@ -390,9 +419,9 @@ fn build(
                     + c.dip_tech.unwrap_or_default()
                     + c.mil_tech.unwrap_or_default();
                 let label =
-                    |key: Option<&str>| key.map_or_else(String::new, |k| world.display_name(k));
+                    |key: Option<&str>| key.map_or_else(String::new, |k| names.display_name(s, k));
                 r.text = vec![
-                    ("government", government_label(world, tag)),
+                    ("government", government_label(s, names, tag)),
                     ("religion", label(c.religion.as_deref())),
                 ];
                 r.numbers = vec![
@@ -532,6 +561,7 @@ fn economy(r: &mut LedgerRow, s: &World, p: &ProvinceRollup, f: &Forces, trade: 
         let cost = p.fort
             + s.monthly_state_maintenance(tag).unwrap_or_default()
             + s.colony_maintenance(tag)
+            + s.missionary_maintenance(tag)
             + ((f.army + extra) * ratio + naval_upkeep + interest) / Money::from(12);
         (
             p.tax + p.production + trade,
@@ -587,13 +617,11 @@ pub(crate) fn trade_node_centers(stack: &ContentStack) -> HashMap<String, (u32, 
 }
 
 fn trade(
-    world: &OpeningWorld,
+    (s, names): (&World, &WorldNames),
     player: &str,
     projection: &TradeProjection,
     locations: &HashMap<String, (u32, bool)>,
 ) -> Vec<LedgerRow> {
-    let s = world.state();
-
     let mut rows = vec![];
     for (id, node) in s.trade_graph().nodes() {
         let flow = &projection.nodes[id];
@@ -632,8 +660,8 @@ fn trade(
             .or_else(|| node.members.first())
             .copied()
             .unwrap_or_default();
-        let mut r = LedgerRow::new(leader, world.display_name(id), center, 0);
-        r.text.push(("leader", world.display_name(leader)));
+        let mut r = LedgerRow::new(leader, names.display_name(s, id), center, 0);
+        r.text.push(("leader", names.display_name(s, leader)));
         r.numbers = vec![
             ("value", value(flow.local + flow.incoming)),
             ("local", value(flow.local)),
@@ -661,17 +689,17 @@ pub(crate) fn page_kind(key: &str) -> Option<LedgerPageKind> {
         _ => return None,
     })
 }
-fn government_label(world: &OpeningWorld, tag: &str) -> String {
-    if let Some(government) = world.state().government(tag) {
+fn government_label(state: &World, names: &WorldNames, tag: &str) -> String {
+    if let Some(government) = state.government(tag) {
         let key = format!("{}_name", government.kind);
-        return world
+        return names
             .loaded_text(&key)
             .map_or_else(|| government.kind.clone(), str::to_owned);
     }
-    world
+    names
         .country_presentation(tag)
         .and_then(|value| value.government.as_deref())
-        .map_or_else(String::new, |kind| world.display_name(kind))
+        .map_or_else(String::new, |kind| names.display_name(state, kind))
 }
 
 fn remote(world: &OpeningWorld, page: &LedgerPage, revision: u64) -> Page {
@@ -824,7 +852,7 @@ fn remote(world: &OpeningWorld, page: &LedgerPage, revision: u64) -> Page {
                 let a = &x.stats;
                 let label = |k: Option<&str>| k.map_or_else(String::new, |k| world.display_name(k));
                 r.text = vec![
-                    ("government", government_label(world, &x.tag)),
+                    ("government", government_label(world.state(), world.names(), &x.tag)),
                     ("religion", label(a.religion.as_deref())),
                 ];
                 r.numbers = vec![
@@ -891,10 +919,18 @@ fn remote(world: &OpeningWorld, page: &LedgerPage, revision: u64) -> Page {
             .map(|a| {
                 let attacker = world.display_name(&a.attacker);
                 let defender = world.display_name(&a.defender);
+                let state = world.state();
+                let history = state
+                    .war(a.war_id)
+                    .filter(|war| war.historical_goal().is_some());
                 let mut r = LedgerRow::new(
                     &a.attacker,
-                    format!("{attacker} – {defender}"),
-                    a.province,
+                    history
+                        .and_then(|war| historical_title(state, world.names(), war))
+                        .unwrap_or_else(|| format!("{attacker} – {defender}")),
+                    history.map_or(a.province, |war| {
+                        historical_province(state, war).unwrap_or_default()
+                    }),
                     flags(a.flags),
                 );
                 r.text = vec![

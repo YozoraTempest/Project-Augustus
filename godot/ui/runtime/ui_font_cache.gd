@@ -8,6 +8,7 @@ const FX := preload("res://ui/runtime/fx_shader.gd")
 var backend: AugustusAssetBridge
 var _fonts: Dictionary = {}
 var _textures: Dictionary = {}
+var _prepared_icons: Dictionary[String, Texture2D] = {}
 var _sprites: Dictionary[String, Dictionary] = {}
 var _atlas_frames: Dictionary = {}
 var _inline_icons: Dictionary = {}
@@ -32,6 +33,7 @@ func use_directory(directory: String) -> void:
 	_directory = directory
 	_fonts.clear()
 	_textures.clear()
+	_prepared_icons.clear()
 	_sprites.clear()
 	_atlas_frames.clear()
 	_frame_styles.clear()
@@ -126,8 +128,35 @@ func texture_from_path(path: String) -> Texture2D:
 func texture_for(sprite_name: String) -> Texture2D:
 	if backend == null or sprite_name.is_empty():
 		return null
+	if _prepared_icons.has(sprite_name):
+		use_directory(_directory)
+		var texture: Texture2D = _prepared_icons.get(sprite_name)
+		if texture != null:
+			return texture
 	var info := sprite_info(sprite_name)
 	return texture_from_path(str(info.get("absolute_path", "")))
+
+## 复用加载器的图块缓存。预读只覆盖首屏，在途或无法预读的图块仍可随时按需取用。
+func prepare_icons(reads: Node, anchor: Control, sprites: PackedStringArray) -> void:
+	if backend == null or reads.pending(self):
+		return
+	use_directory(_directory)
+	var missing := {}
+	for sprite in sprites:
+		if not sprite.is_empty() and not _prepared_icons.has(sprite) and not _sprites.has(sprite):
+			missing[sprite] = true
+	if not missing.is_empty():
+		var names := PackedStringArray(missing.keys())
+		reads.read_source(self, anchor, backend.read_ui_icons.bind(names),
+			_accept_icons.bind(_view_id, names), true)
+
+
+func _accept_icons(result: Dictionary, view: int, names: PackedStringArray) -> void:
+	if view == _view_id:
+		var icons: Dictionary = result.get("icons", {})
+		for sprite in names:
+			_prepared_icons[sprite] = icons.get(sprite)
+
 
 ## 复用当前内容视图的精灵声明，实际控件各自绑定帧、边框和着色器。
 func sprite_info(sprite_name: String) -> Dictionary:

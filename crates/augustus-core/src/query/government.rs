@@ -32,6 +32,8 @@ pub struct GovernmentOverview {
     pub fixed_rank: Option<u8>,
     /// 有效等级的约定本地化键；缺键时由界面回退。
     pub rank_name_key: Option<String>,
+    pub rank_upgrade: Option<crate::GovernmentRankQuote>,
+    pub rank_upgrade_block: Option<GovernmentReformBlock>,
     pub tier_count: usize,
     pub reform_level: usize,
     pub reform_progress_milli: i64,
@@ -417,6 +419,8 @@ pub(crate) fn build_government_overview(
         effective_rank: None,
         fixed_rank: None,
         rank_name_key: None,
+        rank_upgrade: None,
+        rank_upgrade_block: None,
         tier_count: 0,
         reform_level: 0,
         reform_progress_milli: 0,
@@ -472,6 +476,13 @@ pub(crate) fn build_government_overview(
     overview.base_rank = Some(government.base_rank);
     overview.effective_rank = world.effective_rank(tag);
     overview.fixed_rank = fixed_rank_of(rules, government);
+    match world.quote_government_rank_upgrade(tag, date) {
+        Ok(quote) => {
+            overview.rank_upgrade_block = quote.reason;
+            overview.rank_upgrade = Some(quote);
+        }
+        Err(crate::GovernmentError::Block(reason)) => overview.rank_upgrade_block = Some(reason),
+    }
     overview.rank_name_key = overview
         .effective_rank
         .map(|rank| format!("gov_rank_{rank}"));

@@ -3,6 +3,7 @@ extends Control
 
 signal close_requested
 
+const UiValue := preload("res://ui/runtime/ui_value.gd")
 const Guard := preload("res://scenes/game/binders/eu4_guard_rows.gd")
 var _fallback: VBoxContainer
 var _quotes := {}
@@ -90,7 +91,9 @@ func _mount(directory: String, source: Dictionary, province_host: Control = null
 	_failure = Label.new()
 	_failure.position = queue_label.position - Vector2(0, 31)
 	_failure.size.x = background.size.x - (queue_label.position.x - background.position.x) * 2.0
-	_failure.add_theme_color_override("font_color", Color(1.0, 0.69, 0.56))
+	var error_color := UiValue.palette(queue_label, "negative")
+	if error_color != Color.TRANSPARENT:
+		_failure.add_theme_color_override("font_color", error_color)
 	_failure.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_failure.mouse_filter = Control.MOUSE_FILTER_STOP
 	_ui.focus.add_child(_failure)
@@ -167,7 +170,7 @@ func _refresh() -> void:
 		if "." in price: price = price.rstrip("0").trim_suffix(".")
 		_set_row_text(row, "unit_cost", price + "¤")
 		_set_row_text(row, "unit_buildtime", _loc("DURATION_DAYS").replace("$NUM$", str(offer.days)))
-		var tip := _loc("CONFORM_TO_TEMPLATE_MANPOWER_COST").strip_edges().replace("$VAL|Y$", GameSession.assets.colorize_text(str(offer.manpower_cost), "highlight"))
+		var tip := _loc("CONFORM_TO_TEMPLATE_MANPOWER_COST").strip_edges().replace("$VAL|Y$", UiValue.highlight(str(offer.manpower_cost)))
 		if not str(offer.get("unit", "")).is_empty():
 			tip = _loc(offer.unit) + "\n" + tip
 		if button.disabled:
@@ -220,8 +223,8 @@ func _fill_queue(items: Array) -> void:
 			tip = _loc(order.unit) + "\n" + tip
 		if order.can_cancel:
 			tip += "\n%s\n%s %s %s" % [_loc("CANCEL_UNIT_PRODUCTION"), _loc("CANCEL_MIL_CON_REFUND"),
-				_loc("CANCEL_MIL_CON_REFUND_CASH").replace("$CASH|+1$", GameSession.assets.colorize_text(str(order.refund_cost), "positive")),
-				_loc("CANCEL_MIL_CON_REFUND_MAN").replace("$MAN|+0$", GameSession.assets.colorize_text(str(order.refund_manpower), "positive"))]
+				_loc("CANCEL_MIL_CON_REFUND_CASH").replace("$CASH|+1$", UiValue.positive(str(order.refund_cost))),
+				_loc("CANCEL_MIL_CON_REFUND_MAN").replace("$MAN|+0$", UiValue.positive(str(order.refund_manpower)))]
 		else:
 			tip += "\n" + _loc("MACRO_CANT_CANCEL_BECAUSE_OTHERS")
 		GameSession.ui_tooltip_manager.set_text_tooltip(button, tip)

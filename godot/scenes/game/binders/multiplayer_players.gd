@@ -27,7 +27,7 @@ func setup(hud: Control) -> void:
 	else:
 		var box := fallback(hud)
 		panel = box.get_parent()
-		var scroll := ScrollContainer.new()
+		var scroll := UiBuilder.stock_scroll(GameSession.ui_font_cache)
 		scroll.custom_minimum_size = Vector2(340, 130)
 		box.add_child(scroll)
 		_rows = VBoxContainer.new()

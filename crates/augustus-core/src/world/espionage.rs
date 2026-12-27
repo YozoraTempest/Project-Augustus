@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use crate::{
-    DiplomatTask, DirtyDomains, GameDate, REBEL_TAG, SpyAssignment, SpyMission, World,
+    DiplomatTask, DirtyDomains, GameDate, ModifierKey, REBEL_TAG, SpyAssignment, SpyMission, World,
     espionage::{
         AssignmentRow, EspionageSnapshot, NetworkKey, NetworkRow, SpyError, SpyModifiers,
         SpyNetwork, SpyRateBreakdown, SpyRules,
@@ -56,19 +56,43 @@ impl World {
             .spy_slot(target, mission)
     }
 
-    /// Server-side calculation. Do not project counterintelligence assignments to other seats.
+    /// 按 `&NetworkKey` 的方向合并行动国进攻、驻在国防御与双边加成，返回 `SpyRateBreakdown`。
+    /// 双边已有非零宿敌加成时只计该值。反间谍派驻仅供服务端结算。
     pub fn spy_rate_breakdown(&self, key: &NetworkKey) -> SpyRateBreakdown {
         let counter = self
             .spy_slot(&key.host, &key.actor, SpyMission::Counterespionage)
             .is_some();
-        self.espionage.rules.rates(
-            self.espionage
-                .modifiers
-                .get(key)
-                .copied()
-                .unwrap_or_default(),
-            counter,
-        )
+        let mut modifiers = self
+            .espionage
+            .modifiers
+            .get(key)
+            .copied()
+            .unwrap_or_default();
+        let combine = |pair: i32, rate: i64| {
+            rate.saturating_add(i64::from(pair))
+                .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+        };
+        modifiers.offence_permille = combine(
+            modifiers.offence_permille,
+            self.country_rate(&key.actor, ModifierKey::SpyOffence),
+        );
+        modifiers.defence_permille = combine(
+            modifiers.defence_permille,
+            self.country_rate(&key.host, ModifierKey::GlobalSpyDefence),
+        );
+        if modifiers.rival_permille == 0 && self.diplomacy.rival(&key.actor, &key.host) {
+            modifiers.rival_permille = self.espionage.rules.rival_offence_permille;
+        }
+        let effect = self.espionage.rules.distance_effect_permille;
+        if effect != 0 && modifiers.distance_penalty_permille == 0
+            && let Some(from) = self.country(&key.actor).and_then(|c| c.capital)
+            && let Some(to) = self.country(&key.host).and_then(|c| c.capital)
+            && let Some(distance) = self.envoy_distance_milli(from, to)
+        {
+            let penalty = (distance / 1000) * u128::from(effect) / 1000;
+            modifiers.distance_penalty_permille = i32::try_from(penalty).unwrap_or(i32::MAX);
+        }
+        self.espionage.rules.rates(modifiers, counter)
     }
 
     fn spy_pair_exists(&self, actor: &str, host: &str) -> bool {
@@ -110,10 +134,38 @@ impl World {
         mission: SpyMission,
         date: GameDate,
     ) -> Result<usize, SpyError> {
+        let sight = self.visibility_for(Some(actor));
+        let slot = self.check_spy_assignment(actor, target, mission, date, &sight)?;
+        self.diplomacy
+            .diplomats
+            .entry(actor.into())
+            .or_default()
+            .assign_spy(
+                slot,
+                SpyAssignment {
+                    mission,
+                    target: target.into(),
+                    started_on: date,
+                },
+            );
+        if mission == SpyMission::BuildSpyNetwork {
+            self.espionage.networks.entry(NetworkKey::new(actor, target)).or_default();
+        }
+        self.invalidate_covert_quotes(actor);
+        Ok(slot)
+    }
+
+    fn check_spy_assignment(
+        &self,
+        actor: &str,
+        target: &str,
+        mission: SpyMission,
+        date: GameDate,
+        sight: &[u8],
+    ) -> Result<usize, SpyError> {
         if !self.spy_pair_exists(actor, target) {
             return Err(SpyError::InvalidTarget);
         }
-        let sight = self.visibility_for(Some(actor));
         if !self
             .owned_land_provinces(target)
             .any(|id| sight.get(id as usize).is_some_and(|v| *v > 0))
@@ -132,28 +184,10 @@ impl World {
         {
             return Err(SpyError::Blocked(until));
         }
-        let slot = self
-            .diplomacy
+        self.diplomacy
             .diplomat_pool(actor)
             .available_slot(date, self.diplomat_capacity(actor))
-            .ok_or(SpyError::NoDiplomat)?;
-        self.diplomacy
-            .diplomats
-            .entry(actor.into())
-            .or_default()
-            .assign_spy(
-                slot,
-                SpyAssignment {
-                    mission,
-                    target: target.into(),
-                    started_on: date,
-                },
-            );
-        if mission == SpyMission::BuildSpyNetwork {
-            self.espionage.networks.entry(key).or_default();
-        }
-        self.invalidate_covert_quotes(actor);
-        Ok(slot)
+            .ok_or(SpyError::NoDiplomat)
     }
 
     pub fn recall_spy_mission(
@@ -207,6 +241,7 @@ impl World {
             let slot = self.spy_slot(&key.actor, &key.host, SpyMission::BuildSpyNetwork);
             let active = slot.map(|_| self.spy_rate_breakdown(&key));
             if self.espionage.settle(&key, date, active) {
+                self.add_named_opinion(&key.host, &key.actor, "caught_spy", date, date, None);
                 let until = date.checked_add_months(self.diplomacy_rules.covert.spy_months);
                 self.espionage
                     .networks
@@ -361,5 +396,6 @@ mod ai;
 mod passives;
 mod scripted;
 #[cfg(test)]
+#[path = "../../tests/unit/world/espionage.rs"]
 mod tests;
 mod vision;

@@ -33,6 +33,8 @@ var _layout_resolution := Vector2.ZERO
 var layout_resolution: Vector2:
 	get: return _layout_resolution
 var _dynamic_overlays: Dictionary = {}
+var _scope_providers: Dictionary[Control, Callable] = {}
+var _scope_hosts: Dictionary[String, Control] = {}
 var _refresh_ids: Array[int] = []
 
 func _init() -> void:
@@ -71,6 +73,8 @@ func describe_refresh() -> Array[Dictionary]:
 func _release_refresh() -> void:
 	for overlay_id: String in _dynamic_overlays.keys():
 		unregister_dynamic_overlay(overlay_id)
+	_scope_providers.clear()
+	_scope_hosts.clear()
 	if is_instance_valid(GameSession.ui_refresh):
 		for id: int in _refresh_ids:
 			GameSession.ui_refresh.remove(id)
@@ -166,6 +170,9 @@ func _mount_document(document: Dictionary, cache: UiFontCache, source_roots: Arr
 		diagnostics.skipped_binding(entry)
 	_collect_conditional(self)
 	view = VIEW_SCRIPT.new(self, diagnostics, self)
+	for window: Control in _mounted:
+		if window.has_meta("ui_has_data"):
+			_auto_bind.call_deferred(window)
 
 ## 查找当前声明分支中的标记，再查文档级标记；缺失时返回调用者指定的值。
 func position_marker(marker_name: String, within: Control = null, if_missing := Vector2.INF) -> Vector2:
@@ -297,6 +304,21 @@ func top_level_template(template_name: String) -> Control:
 			return child
 	return null
 
+## 在加载阶段准备只读原型；返回值表示模板存在，脚本或场景归属仍保留原复制方式。
+func prepare_repeated_template(template_name: String) -> Control:
+	var template := top_level_template(template_name)
+	if template == null or _template_nodes.get(template_name) != template or template.has_meta("ui_row_scene"):
+		return template
+	if template.get_parent() == self:
+		# 已挂载的根仍会响应数据绑定和分辨率变化，不缓存这些实时状态。
+		if template.has_meta("ui_has_data"):
+			return template
+		for control: Control in _conditional.values():
+			if is_instance_valid(control) and (control == template or template.is_ancestor_of(control)):
+				return template
+	_pack_template(template)
+	return template
+
 func instance_template(template_name: String, parent: Node) -> Control:
 	var template := top_level_template(template_name)
 	if template == null:
@@ -312,17 +334,29 @@ func instance_template(template_name: String, parent: Node) -> Control:
 	instance.show()
 	return instance
 
-## 只打包声明生成的普通控件；自带脚本或场景归属的子树沿用原复制方式。
 static func _pack_template(template: Control) -> void:
 	template.remove_meta("ui_pack_on_clone")
-	if template.get_script() != null:
-		return
+	var scene := _compile_template(template)
+	if scene != null:
+		template.set_meta("ui_row_scene", scene)
+
+## 首屏只快照文档的隐藏行原型。已挂载窗口、动态绑定和独立模板沿用实时复制。
+func snapshot_list_template(template: Control) -> PackedScene:
+	if _template_host == null or template.get_parent() != _template_host or template.has_meta("ui_has_data") \
+			or template.has_meta("ui_row_scene") or template.has_meta("ui_pack_on_clone"):
+		return null
+	return _compile_template(template)
+
+## 只打包声明生成的普通控件；自带脚本或场景归属的子树沿用原复制方式。
+static func _compile_template(template: Control) -> PackedScene:
+	if template.owner != null or template.get_script() != null:
+		return null
 	var nodes := template.get_children()
 	var index := 0
 	while index < nodes.size():
 		var node := nodes[index]
 		if node.owner != null or node.get_script() != null:
-			return
+			return null
 		nodes.append_array(node.get_children())
 		index += 1
 	# PackedScene 只收录归属于根节点的子控件。
@@ -332,13 +366,14 @@ static func _pack_template(template: Control) -> void:
 	var result := scene.pack(template)
 	for node in nodes:
 		node.owner = null
-	if result == OK:
-		template.set_meta("ui_row_scene", scene)
+	return scene if result == OK else null
 
-static func clone_template(template: Control, cache: UiFontCache) -> Control:
-	if template.has_meta("ui_pack_on_clone"):
-		_pack_template(template)
-	var scene := template.get_meta("ui_row_scene") as PackedScene if template.has_meta("ui_row_scene") else null
+static func clone_template(template: Control, cache: UiFontCache, scene: PackedScene = null) -> Control:
+	if scene == null:
+		if template.has_meta("ui_pack_on_clone"):
+			_pack_template(template)
+		if template.has_meta("ui_row_scene"):
+			scene = template.get_meta("ui_row_scene") as PackedScene
 	var instance := (scene.instantiate() if scene != null else template.duplicate(0)) as Control
 	instance.set_meta("ui_cloned_template", true)
 	UiRichText.restore_subtree(instance, cache)
@@ -385,6 +420,8 @@ static func park_at_slot(spec: Dictionary) -> void:
 	spec.parked_root = true
 
 func _register_template_rules(node: Control) -> void:
+	if node.has_meta("ui_cloned_template") and node.has_meta("ui_has_data"):
+		_auto_bind.call_deferred(node)
 	if node.has_meta("ui_layout_source"):
 		_conditional[node.get_instance_id()] = node
 		if _builder != null:
@@ -461,6 +498,8 @@ func place_template(instance: Control, logical: Control, physical_host: Control 
 	instance.set_meta("ui_template_instance", true)
 	instance.set_meta("ui_logical_parent", logical)
 	instance.set_meta("ui_physical_host", host)
+	if instance.has_meta("ui_cloned_template") and instance.has_meta("ui_has_data"):
+		_auto_bind.call_deferred(instance)
 	var owner_ref: WeakRef = weakref(self)
 	instance.set_meta("_ui_placement_owner", owner_ref)
 	var refresh := func() -> void:
@@ -630,12 +669,78 @@ func _relayout_template_children(node: Control) -> void:
 				_builder.apply_responsive_rules(child)
 			_relayout_template_children(child)
 
+func _player_scope() -> Dictionary:
+	return {"country": GameSession.get_player_country()}
+
+## 绑定器传来的本地化文字沿用模板的作用域。复用行时换掉上一个对象的原文。
+func bind_text_source(control: Control, text: String) -> bool:
+	var previous: String = control.get_meta("ui_bound_source", "")
+	var dynamic := not preload("res://ui/runtime/ui_dynamic_fields.gd").tokens([text]).is_empty()
+	if not dynamic and previous.is_empty():
+		return false
+	var sources: Array = control.get_meta("ui_data_sources", ["", "", ""]).duplicate()
+	sources[0] = text if dynamic else ""
+	control.set_meta("ui_data_sources", sources)
+	if dynamic:
+		control.set_meta("ui_bound_source", text)
+	else:
+		control.remove_meta("ui_bound_source")
+	var host := control
+	while not _scope_providers.has(host) and not host.has_meta("ui_cloned_template") and not _mounted.has(host):
+		var parent := host.get_parent_control()
+		if parent == null or parent == self:
+			break
+		host = parent
+	host.set_meta("ui_has_data", true)
+	if not host.has_meta("ui_rebind_pending"):
+		host.set_meta("ui_rebind_pending", true)
+		_rebind_text.call_deferred(host)
+	return dynamic
+
+func _rebind_text(host: Control) -> void:
+	if not is_instance_valid(host):
+		return
+	host.remove_meta("ui_rebind_pending")
+	if _scope_providers.has(host):
+		register_dynamic_overlay(host, _scope_hosts.find_key(host), _scope_providers[host])
+	else:
+		unregister_dynamic_overlay("auto:%d" % host.get_instance_id())
+		_auto_bind(host)
+
+## 窗口先声明查询对象，普通窗口默认跟随玩家，列表行沿逻辑父级继承。
+func _auto_bind(window: Control) -> void:
+	if not is_instance_valid(window) or window.is_queued_for_deletion() or _scope_providers.has(window):
+		return
+	if not window.is_inside_tree():
+		var entered := _auto_bind.bind(window)
+		if not window.tree_entered.is_connected(entered):
+			window.tree_entered.connect(entered, CONNECT_ONE_SHOT | CONNECT_DEFERRED)
+		return
+	if not is_inside_tree():
+		return
+	var id := "auto:%d" % window.get_instance_id()
+	if _dynamic_overlays.has(id):
+		return
+	var parent: Node = window.get_meta("ui_logical_parent", window.get_parent())
+	while parent != null and parent != self:
+		if parent is Control and _scope_providers.has(parent):
+			_bind_data(window, id, _scope_providers[parent as Control])
+			return
+		parent = parent.get_parent()
+	_bind_data(window, id, _player_scope)
+
 func register_dynamic_overlay(host_window: Control, overlay_id: String, scope_provider: Callable) -> void:
 	unregister_dynamic_overlay(overlay_id)
 	if host_window == null:
 		return
+	unregister_dynamic_overlay("auto:%d" % host_window.get_instance_id())
+	_scope_hosts[overlay_id] = host_window
+	_scope_providers[host_window] = scope_provider
+	_bind_data(host_window, overlay_id, scope_provider)
+
+func _bind_data(host_window: Control, overlay_id: String, scope_provider: Callable) -> void:
 	var overlay := preload("res://ui/runtime/ui_scripted_overlay.gd").new()
-	if not overlay.collect(host_window):
+	if not overlay.collect(host_window, _scope_providers):
 		overlay.free()
 		return
 	_dynamic_overlays[overlay_id] = overlay
@@ -643,6 +748,9 @@ func register_dynamic_overlay(host_window: Control, overlay_id: String, scope_pr
 	overlay.mount(self, overlay_id, scope_provider)
 
 func unregister_dynamic_overlay(overlay_id: String) -> void:
+	if _scope_hosts.has(overlay_id):
+		_scope_providers.erase(_scope_hosts[overlay_id])
+		_scope_hosts.erase(overlay_id)
 	if not _dynamic_overlays.has(overlay_id):
 		return
 	var overlay = _dynamic_overlays[overlay_id]
@@ -653,9 +761,12 @@ func unregister_dynamic_overlay(overlay_id: String) -> void:
 	overlay.unregister()
 
 func refresh_dynamic_overlay(overlay_id: String) -> void:
-	if _dynamic_overlays.has(overlay_id):
-		var overlay = _dynamic_overlays[overlay_id]
-		GameSession.ui_refresh.request(overlay.refresh_id)
+	if not _scope_hosts.has(overlay_id):
+		return
+	var provider := _scope_providers[_scope_hosts[overlay_id]]
+	for bound in _dynamic_overlays.values():
+		if bound.scope_provider == provider:
+			GameSession.ui_refresh.request(bound.refresh_id)
 
 func dynamic_overlays() -> Dictionary:
 	var result := {}

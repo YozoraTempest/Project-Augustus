@@ -50,7 +50,7 @@ static func shields(host: Control, countries: Dictionary, flags: UiFlagCache, ma
 		var message := shortcut.replace("$TAG$", str(flags.assets.localisation_source(tag)))
 		if countries[tag] and not easy.is_empty():
 			message = easy if message.is_empty() else message + "\n" + easy
-		bind_tip.call(mark, message, "", flags.get_banner(directory, tag))
+		bind_tip.call(mark, message)
 		var item := ui.instance_template("shield", row) as Button
 		if item != null:
 			UiFlagCache.fit_host(item, texture)
@@ -125,6 +125,7 @@ static func _fallback_relation(host: Container, group: Array, flags: UiFlagCache
 	row.custom_minimum_size.y = 38
 	host.add_child(row)
 	var icon := _icon(_sprite(str(first.icon), flags.assets), Vector2(32, 32))
+	icon.position.y = (row.custom_minimum_size.y - icon.size.y) * 0.5
 	var members := PackedStringArray()
 	for entry: Dictionary in group:
 		members.append(str(entry.name))
@@ -148,7 +149,8 @@ static func _stock_relation(view: UiView, ui: UiRuntime, group: Array, flags: Ui
 		return
 	var icon := ui.find_named("icon", row) as TextureRect
 	icon.texture = _sprite(str(first.icon), flags.assets)
-	UiFlagCache.fit_host(icon, icon.texture)
+	# 关系材质的尺寸各异，统一填入原版图标槽而不是撑入盾徽栏。
+	icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	icon.mouse_filter = Control.MOUSE_FILTER_STOP
 	var members := PackedStringArray()
 	for entry: Dictionary in group:
@@ -161,6 +163,7 @@ static func _stock_relation(view: UiView, ui: UiRuntime, group: Array, flags: Ui
 		var button := ui.find_named("shield", item) as Button
 		var flag := flags.bind_button(button, directory, str(entry.tag), button.get_meta("eu4_sprite"))
 		UiFlagCache.fit_host(button, flag)
+		button.add_theme_stylebox_override("disabled", button.get_theme_stylebox("normal"))
 		button.disabled = true
 		button.focus_mode = Control.FOCUS_NONE
 		bind_tip.call(button, str(entry.get("tooltip", "%s: %s" % [entry.relation, entry.name])))
@@ -190,6 +193,7 @@ static func _icon_frame(view: UiView, name: String, sprite: String, frame: int, 
 	icon.mouse_filter = Control.MOUSE_FILTER_STOP if not title.is_empty() else Control.MOUSE_FILTER_IGNORE
 
 static func national_ideas(view: UiView, info: Dictionary, directory: String, bind_tip: Callable) -> void:
+	const UiValue := preload("res://ui/runtime/ui_value.gd")
 	var paths: Array = info.get("national_idea_icons", [])
 	var tips: Array = info.get("national_idea_tips", [])
 	if view.has_control("ideas_value"):
@@ -206,15 +210,14 @@ static func national_ideas(view: UiView, info: Dictionary, directory: String, bi
 		var tip: Dictionary = tips[index] if index < tips.size() else {}
 		var lines := PackedStringArray()
 		if not str(tip.get("name", "")).is_empty():
-			lines.append(GameSession.assets.colorize_text(tip.name, "highlight"))
+			lines.append(UiValue.highlight(tip.name))
 		if not str(tip.get("desc", "")).is_empty():
 			lines.append(str(tip.desc))
 		for effect: Dictionary in tip.get("effect_rows", []):
 			var value := str(effect.value)
 			if value.ends_with("%") and "." not in value:
 				value = value.trim_suffix("%") + ".0%"
-			var role := "positive" if int(effect.benefit) > 0 else ("negative" if int(effect.benefit) < 0 else "neutral")
-			lines.append("%s: %s" % [effect.name, GameSession.assets.colorize_text(value, role)])
+			lines.append("%s: %s" % [effect.name, UiValue.styled(value, "change_white", float(effect.benefit))])
 		bind_tip.call(slot, "\n".join(lines))
 		slot.mouse_filter = Control.MOUSE_FILTER_STOP if not lines.is_empty() else Control.MOUSE_FILTER_IGNORE
 

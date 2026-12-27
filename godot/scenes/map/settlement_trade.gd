@@ -3,37 +3,37 @@ extends Node3D
 
 const TILE := 128
 const SPACING := TILE * 0.5
-const ROUTE_WIDTH := 5.0
+const MAX_FRAME_DELTA := 0.1
 const CART := "westerngfx_traderoute_land"
 const SHIP := "westerngfx_traderoute_naval"
+const FLAG_SIZE := 64
+const TRADE_CHANGED := AugustusSession.DIRTY_TRADE | AugustusSession.DIRTY_MAP_CONTROL
+const Relief := preload("res://scenes/map/relief_field.gd")
 
 var _library: RefCounted
 var _twin: Node3D
 var _width: float
 var _speed: float
 var _phase := 0.0
-var _segments: Array[Dictionary] = []
+var _segment_branches := PackedInt32Array()
+var _motion := {}
 var _tiles := {}
-var _visible: Array[int] = []
+var _visible := PackedByteArray()
 var _batches := {}
 var _capacity := 0
-var _scales := {}
-var _pivots := {}
-var _cart_footprint := Vector2.ZERO
+var _model_poses := PackedVector3Array([Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO])
 var _assets_ready := false
-
-
-## 依照同一条平滑贸易线取样；先把跨经线顶点展开到连续坐标。
-static func bake_route(control: PackedVector2Array, width: float, interval: float) -> PackedVector2Array:
-	var continuous := control.duplicate()
-	var curve := Curve2D.new()
-	curve.bake_interval = interval
-	for i in range(1,continuous.size()):
-		continuous[i].x += roundf((continuous[i-1].x-continuous[i].x)/width)*width
-	for i in continuous.size():
-		var tangent := (continuous[mini(i+1,continuous.size()-1)]-continuous[maxi(i-1,0)])/6.0
-		curve.add_point(continuous[i],-tangent,tangent)
-	return curve.get_baked_points()
+var _branches: Array[Dictionary] = []
+var _visible_branches := {}
+var _visible_branch_ids := PackedInt32Array()
+var _flag_sources := PackedStringArray()
+var _flag_slots := PackedInt32Array()
+var _flag_tags := PackedStringArray()
+var _flag_images := {}
+var _flag_atlas: ImageTexture
+var _flags_dirty := true
+var _flag_refresh := 0
+var _map_control: Control
 
 
 ## 将源贸易路径按可见块索引；两张循环地图共用实例缓冲。
@@ -41,12 +41,20 @@ func bind(library: RefCounted, twin: Node3D, width: float) -> void:
 	_library = library
 	_twin = twin
 	_width = width
-	_speed = library.graphics.get("TRADE_GOODS_SPEED",0.0) * TILE
+	# EU4 1.37.5 (RVA 0x13F81EF)：速度是每秒经过的样条控制点区间数。
+	_speed = maxf(library.graphics.get("TRADE_GOODS_SPEED",0.0),0.0)
 	var trade := GameSession.renderer.get_trade_map(false)
-	var effect: Dictionary = trade.get("route_effect",{})
-	var interval := float(effect.get("half_width",ROUTE_WIDTH*0.5))*2.0
+	var starts := PackedFloat64Array()
+	var segments := PackedFloat64Array()
+	var branches := PackedFloat64Array()
 	for row: Dictionary in trade.get("routes",[]):
-		var route := bake_route(row.points,width,interval)
+		var branch := _branches.size()
+		var route: PackedVector2Array = row.path
+		var controls: PackedVector2Array = row.points
+		var span_count := controls.size()-1
+		# 贸易线和船车使用同一条中心线。每两个等参数采样点相隔同样的行进时间。
+		var phase_step := float(span_count)/(route.size()-1)
+		var first := starts.size()
 		var distance := 0.0
 		for i in range(1,route.size()):
 			var a := route[i-1]
@@ -55,17 +63,37 @@ func bind(library: RefCounted, twin: Node3D, width: float) -> void:
 			if is_zero_approx(length): continue
 			var heading := offset / length
 			var yaw := atan2(heading.x,heading.y)
-			# 长航道分块后只处理靠近相机的那一段，距离仍沿整条路线累计。
+			var basis := Basis(Vector3.UP,yaw)
+			var pixels_per_phase := length/phase_step
 			for start in range(0,ceili(length),TILE):
-				_index_segment(a+heading*start,heading,minf(TILE,length-start),distance+start,yaw)
+				var point := a+heading*start
+				point.x = fposmod(point.x,_width)
+				starts.append((i-1)*phase_step + start/pixels_per_phase)
+				segments.append_array(PackedFloat64Array([
+					i*phase_step, pixels_per_phase, point.x, point.y, heading.x, heading.y,
+					basis.x.x, basis.x.z, basis.z.x, basis.z.z]))
+				_index_segment(point,heading,minf(TILE,length-start),branch)
 			distance += length
+		# 用原有空间间距估计支路的实例数，进度改用控制点区间计量。
+		var count := maxi(1,ceili(distance/SPACING))
+		branches.append_array(PackedFloat64Array([first, starts.size(), count, float(span_count)/count]))
+		_branches.append({"source": row.source, "target": row.target, "count": count})
+	_motion = {"starts": starts, "segments": segments, "branches": branches, "width": _width,
+		"sea_level": Relief.SEA_LEVEL, "height_scale": Relief.HEIGHT}
+	_visible.resize(starts.size())
+	_flag_slots.resize(_branches.size())
 	set_process(false)
 
 
-func _index_segment(a: Vector2, heading: Vector2, length: float, distance: float, yaw: float) -> void:
-	a.x = fposmod(a.x,_width)
-	var id := _segments.size()
-	_segments.append({"start":a,"heading":heading,"length":length,"distance":distance,"basis":Basis(Vector3.UP,yaw)})
+func _ready() -> void:
+	_map_control = get_viewport().get_parent() as Control
+	_flag_refresh = GameSession.ui_refresh.register(self, [_map_control], _matches_flags, _read_flags)
+	GameSession.ui_refresh.set_active(_flag_refresh, not _visible_branches.is_empty())
+
+
+func _index_segment(a: Vector2, heading: Vector2, length: float, branch: int) -> void:
+	var id := _segment_branches.size()
+	_segment_branches.append(branch)
 	var bounds := Rect2(a,Vector2.ZERO).expand(a+heading*length)
 	for shift: float in [-_width,0.0,_width]:
 		var min_x := floori((bounds.position.x+shift)/TILE)
@@ -77,50 +105,99 @@ func _index_segment(a: Vector2, heading: Vector2, length: float, distance: float
 				_tiles[key].append(id)
 
 
+func _matches_flags(change: Dictionary) -> bool:
+	return change.get("month_ticked", false) or (int(change.get("domains", 0)) & TRADE_CHANGED) != 0
+
+
+func _read_flags(_change: Dictionary) -> void:
+	if not _flags_dirty and _batches.has(SHIP) and is_visible_in_tree():
+		GameSession.ui_refresh.reads.read_source(self, _map_control,
+			GameSession.session.read_trade_ship_flags.bind(_flag_sources), _publish_flags)
+
+
+func _publish_flags(data: Dictionary) -> void:
+	_update_ship_flags(_batches[SHIP].mesh, data.nodes)
+
+
+## 使用贸易节点已经公开的支路商人，未主动转移时使用源节点排名第一的贸易国。
+func _update_ship_flags(ship: ArrayMesh, nodes: Dictionary) -> void:
+	var tags := PackedStringArray([""])
+	var route_tags := {}
+	for id: int in _visible_branches:
+		var branch := _branches[id]
+		var node: Dictionary = nodes.get(branch.source, {})
+		var tag: String = node.get(branch.target, node.get("", ""))
+		route_tags[id] = tag
+		if tag not in tags:
+			tags.append(tag)
+	tags.sort()
+	if tags != _flag_tags:
+		_flag_tags = tags
+		_bind_ship_atlas(ship, tags)
+	for id: int in route_tags:
+		_flag_slots[id] = tags.find(route_tags[id])
+	_flags_dirty = false
+
+
+func _bind_ship_atlas(ship: ArrayMesh, tags: PackedStringArray) -> void:
+	# 格 0 是白色；没有可见国别或没有旗面文件时保留船原有材质。
+	var columns := ceili(sqrt(float(tags.size())))
+	var rows := ceili(float(tags.size()) / columns)
+	var atlas := Image.create_empty(columns * FLAG_SIZE, rows * FLAG_SIZE, false, Image.FORMAT_RGBA8)
+	atlas.fill(Color.WHITE)
+	var images := {}
+	for slot in range(1, tags.size()):
+		var tag := tags[slot]
+		var image: Image = _flag_images.get(tag)
+		if image == null:
+			image = _library.banners.banner_copy(_library.root, tag)
+			if image == null:
+				continue
+			image.convert(Image.FORMAT_RGBA8)
+			image.resize(FLAG_SIZE, FLAG_SIZE, Image.INTERPOLATE_LANCZOS)
+		images[tag] = image
+		atlas.blit_rect(image, Rect2i(Vector2i.ZERO, image.get_size()), Vector2i(slot % columns, slot / columns) * FLAG_SIZE)
+	_flag_images = images
+	if _flag_atlas != null and _flag_atlas.get_size() == Vector2(atlas.get_size()):
+		_flag_atlas.update(atlas)
+		return
+	_flag_atlas = ImageTexture.create_from_image(atlas)
+	for surface in ship.get_surface_count():
+		if (ship.surface_get_format(surface) & Mesh.ARRAY_FORMAT_TEX_UV2) == 0:
+			continue
+		var material := ship.surface_get_material(surface) as ShaderMaterial
+		material.set_shader_parameter("banner", _flag_atlas)
+		material.set_shader_parameter("trade_banner_grid", Vector2(columns, rows))
+		material.set_shader_parameter("national_flag", true)
+
+
 func set_tiles(ranges: Array) -> void:
-	_visible.clear()
+	_visible.fill(0)
 	_capacity = 0
-	var seen := {}
+	var branches := {}
 	for area: Rect2i in ranges:
 		for y in range(area.position.y,area.end.y):
 			for x in range(area.position.x,area.end.x):
 				for id: int in _tiles.get(Vector2i(x,y),[]):
-					if not seen.has(id):
-						seen[id] = true
-						_visible.append(id)
-						_capacity += ceili(_segments[id].length/SPACING)
-	set_process(not _visible.is_empty() and (not _assets_ready or not _batches.is_empty()))
-	if _visible.is_empty():
+					if _visible[id] != 0: continue
+					_visible[id] = 1
+					var branch := _segment_branches[id]
+					if not branches.has(branch):
+						branches[branch] = true
+						_capacity += _branches[branch].count
+	if branches != _visible_branches:
+		_visible_branches = branches
+		_visible_branch_ids = PackedInt32Array(branches.keys())
+		var sources := {}
+		for id: int in branches:
+			sources[_branches[id].source] = true
+		GameSession.ui_refresh.reads.cancel(self)
+		GameSession.ui_refresh.set_active(_flag_refresh, not branches.is_empty())
+		_flag_sources = PackedStringArray(sources.keys())
+		_flags_dirty = true
+	set_process(not branches.is_empty() and (not _assets_ready or not _batches.is_empty()))
+	if branches.is_empty():
 		for batch: MultiMesh in _batches.values(): batch.visible_instance_count = 0
-
-
-func _ground(relief: RefCounted, point: Vector2) -> float:
-	point.x = fposmod(point.x,_width)
-	return relief.altitude(point)
-
-
-## 以车底四角拟合坡面；用最高余差抬起底面，避免凸地削掉车轮。
-func _cart_pose(relief: RefCounted, point: Vector2, yaw: Basis) -> Transform3D:
-	var right := Vector2(yaw.x.x,yaw.x.z)*_cart_footprint.x
-	var forward := Vector2(yaw.z.x,yaw.z.z)*_cart_footprint.y
-	var a := _ground(relief,point+right+forward)
-	var b := _ground(relief,point+right-forward)
-	var c := _ground(relief,point-right+forward)
-	var d := _ground(relief,point-right-forward)
-	var center := (a+b+c+d)*0.25
-	var slope_x := (a+b-c-d)/(4.0*_cart_footprint.x)
-	var slope_z := (a-b+c-d)/(4.0*_cart_footprint.y)
-	var up := (Vector3.UP-yaw.x*slope_x-yaw.z*slope_z).normalized()
-	var along := (yaw.z+Vector3.UP*slope_z).normalized()
-	var across := up.cross(along)
-	var basis := Basis(across,up,along).scaled(Vector3.ONE*_scales[CART])
-	# 倾斜后各轮的水平位置略向中心收拢；按转动后的四角补足三角面余差。
-	var height := _ground(relief,point)
-	for x: float in [-_cart_footprint.x,_cart_footprint.x]:
-		for z: float in [-_cart_footprint.y,_cart_footprint.y]:
-			var corner := across*x+along*z
-			height = maxf(height,_ground(relief,point+Vector2(corner.x,corner.z))-corner.y)
-	return Transform3D(basis,Vector3(point.x,maxf(height,center),point.y)-basis*_pivots[CART])
 
 
 func _process(delta: float) -> void:
@@ -137,60 +214,30 @@ func _process(delta: float) -> void:
 			var model_scale := float(_library.catalog[model].scale)
 			var box: AABB = mesh.get_meta("motion_bounds", mesh.get_aabb())
 			var center := box.get_center()
-			_scales[model] = model_scale
 			# 待机骨骼会平移整个模型；用动画的实际中心和最低点对准路径。
 			var pivot := Vector3(center.x,box.position.y,center.z)
 			if model == CART:
-				_cart_footprint = Vector2(box.size.x,box.size.z)*model_scale*0.5
-			_pivots[model] = pivot
+				var footprint := Vector2(box.size.x,box.size.z)*model_scale*0.5
+				_model_poses[0] = Vector3(model_scale, footprint.x, footprint.y)
+				_model_poses[1] = pivot
+			else:
+				_model_poses[2] = Vector3(model_scale, 0.0, 0.0)
+				_model_poses[3] = pivot
 			for parent: Node3D in [self,_twin]:
 				var draw := MultiMeshInstance3D.new()
 				draw.multimesh = batch
+				draw.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_DOUBLE_SIDED
 				parent.add_child(draw)
 			_batches[model] = batch
 		_assets_ready = true
 		if _batches.is_empty():
 			set_process(false)
 			return
-	_phase = fposmod(_phase + delta*_speed,SPACING)
-	for batch: MultiMesh in _batches.values():
-		if batch.instance_count < _capacity: batch.instance_count = _capacity
-	var carts := 0
-	var ships := 0
+	if _flags_dirty and _batches.has(SHIP):
+		_update_ship_flags(_batches[SHIP].mesh, GameSession.session.get_trade_ship_flags(_flag_sources))
+	# shortcut: 共用时间进度只限帧时长，需要复现极长区间卡帧时的位移上限再跟踪单个实例。
+	_phase += minf(delta,MAX_FRAME_DELTA)*_speed
 	var relief: RefCounted = GameSession.relief
-	var session := GameSession.session
-	for id in _visible:
-		var segment := _segments[id]
-		var distance := fposmod(_phase-segment.distance,SPACING)
-		if distance >= segment.length: continue
-		var a: Vector2 = segment.start
-		var heading: Vector2 = segment.heading
-		var yaw: Basis = segment.basis
-		while distance < segment.length:
-			var point := a+heading*distance
-			point.x = fposmod(point.x,_width)
-			distance += SPACING
-			# 只查询当前实例所踩的像素；不会把邻岸或斜穿海峡的采样分给它。
-			var pixel := Vector2i(point.floor())
-			var province := session.province_at(pixel)
-			if province <= 0: continue
-			var water_level: float = relief.water_level_at(pixel)
-			var at_sea := water_level >= 0.0
-			var model := SHIP if at_sea else CART
-			var batch: MultiMesh = _batches.get(model)
-			if batch == null: continue
-			var index := ships if at_sea else carts
-			var frame: Transform3D
-			if at_sea:
-				var basis := yaw.scaled(Vector3.ONE*_scales[SHIP])
-				# 岸边深度来自地形三角面，单像素水位可能比渲染表面低。
-				var surface := maxf(water_level, relief.altitude(point))
-				frame = Transform3D(basis,Vector3(point.x,surface,point.y)-basis*_pivots[SHIP])
-			else:
-				frame = _cart_pose(relief,point,yaw)
-			batch.set_instance_transform(index,frame)
-			batch.set_instance_custom_data(index,Color(province%256,province>>8,0,0))
-			if at_sea: ships += 1
-			else: carts += 1
-	if _batches.has(CART): _batches[CART].visible_instance_count = carts
-	if _batches.has(SHIP): _batches[SHIP].visible_instance_count = ships
+	GameSession.session.update_trade_models(_motion, _phase, _visible, _visible_branch_ids,
+		_flag_slots, relief._data, Vector2i(relief._width, relief._height), relief.fog_heights,
+		_batches.get(CART), _batches.get(SHIP), _model_poses, _capacity)

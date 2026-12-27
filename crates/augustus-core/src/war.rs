@@ -175,6 +175,16 @@ pub struct WarConclusion {
     pub treaty_milli: i64,
 }
 
+/// 历史战争按剧本指定的目标结算。目标国可以是参战盟友，和当前领战国分开保存。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoricalWarGoal {
+    pub name: String,
+    pub goal: String,
+    pub casus_belli: String,
+    pub country: Option<String>,
+    pub province: Option<u32>,
+}
+
 /// An active war with one leader per side.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct War {
@@ -187,7 +197,9 @@ pub struct War {
     attackers: BTreeMap<String, WarParticipant>,
     #[serde(default)]
     defenders: BTreeMap<String, WarParticipant>,
-    casus_belli: CasusBelli,
+    pub(crate) casus_belli: CasusBelli,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) historical_goal: Option<HistoricalWarGoal>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     coalition_defense: bool,
     #[serde(default)]
@@ -222,6 +234,10 @@ impl War {
 
     pub fn casus_belli(&self) -> CasusBelli {
         self.casus_belli
+    }
+
+    pub fn historical_goal(&self) -> Option<&HistoricalWarGoal> {
+        self.historical_goal.as_ref()
     }
 
     pub fn is_coalition_war(&self) -> bool {
@@ -373,6 +389,15 @@ impl Truce {
     }
 }
 
+/// 保留本场战争中同一发件国和收件国最近一次拒绝的日期，供 AI 决定何时再议。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct PeaceRejection {
+    pub(crate) war_id: u32,
+    pub(crate) proposer: String,
+    pub(crate) target: String,
+    pub(crate) rejected_on: GameDate,
+}
+
 /// 进行中的战争。编号只增不减，读档后新战争不会占用旧编号。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct WarState {
@@ -382,6 +407,12 @@ pub(crate) struct WarState {
     pub(crate) by_country: Shared<BTreeMap<String, BTreeSet<u32>>>,
     #[serde(default = "first_war_id")]
     pub(crate) next_id: u32,
+    #[serde(default)]
+    pub(crate) last_peace_offer: u64,
+    #[serde(default)]
+    pub(crate) peace_offers: Shared<BTreeMap<u64, crate::PeaceOffer>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) peace_rejections: Vec<PeaceRejection>,
     /// 旧档没有停战字段时视为没有停战。
     #[serde(default)]
     pub(crate) truces: Shared<Vec<Truce>>,
@@ -403,6 +434,9 @@ impl Default for WarState {
             active: Shared::default(),
             by_country: Shared::default(),
             next_id: first_war_id(),
+            last_peace_offer: 0,
+            peace_offers: Shared::default(),
+            peace_rejections: Vec::new(),
             truces: Shared::default(),
             peace_cap_milli: default_peace_cap(),
         }
@@ -477,6 +511,8 @@ impl WarState {
 
     pub(crate) fn remove(&mut self, id: u32) -> War {
         let war = self.active.remove(&id).unwrap();
+        self.peace_offers.retain(|_, offer| offer.war_id != id);
+        self.peace_rejections.retain(|row| row.war_id != id);
         for country in war.attackers().keys().chain(war.defenders().keys()) {
             self.remove_country_index(id, country);
         }
@@ -489,6 +525,14 @@ impl WarState {
         side: WarSide,
         countries: &BTreeSet<String>,
     ) {
+        self.peace_offers.retain(|_, offer| {
+            offer.war_id != id
+                || !(countries.contains(&offer.proposer) || countries.contains(&offer.target))
+        });
+        self.peace_rejections.retain(|row| {
+            row.war_id != id
+                || !(countries.contains(&row.proposer) || countries.contains(&row.target))
+        });
         for country in countries {
             self.active
                 .get_mut(&id)
@@ -537,6 +581,7 @@ impl War {
             attackers: BTreeMap::new(),
             defenders: BTreeMap::new(),
             casus_belli,
+            historical_goal: None,
             coalition_defense: false,
             capital_score_milli: 0,
             battles: Vec::new(),

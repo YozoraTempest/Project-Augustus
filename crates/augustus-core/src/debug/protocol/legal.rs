@@ -626,7 +626,7 @@ impl SessionRead<'_> {
             if !world.is_playable_country(country) {
                 return Err(Failure::new(
                     crate::GovernmentReformBlock::NoPermission.error_code(),
-                    "Country cannot enact government reforms",
+                    "Country cannot change its government",
                 ));
             }
             let filter = args.optional::<String>("reform_id")?;
@@ -634,7 +634,7 @@ impl SessionRead<'_> {
                 return Err(args.invalid("reform_id"));
             }
             let humans = [country];
-            let candidates = match filter {
+            let candidates = match &filter {
                 Some(id) => vec![id.trim().to_owned()],
                 None => crate::query::visible_reform_ids(world, country, date, Some(&humans)),
             };
@@ -653,6 +653,18 @@ impl SessionRead<'_> {
                     Err(Failure::new(code, code))
                 };
                 let mut entry = action("enact_government_reform", action_args, result);
+                entry["quote"] = json!(quote);
+                actions.push(entry);
+            }
+            if filter.is_none()
+                && let Ok(quote) = world.quote_government_rank_upgrade(country, date)
+            {
+                let result = match quote.reason {
+                    Some(block) => Err(Failure::new(block.error_code(), block.error_code())),
+                    None => Ok(json!({})),
+                };
+                let mut entry =
+                    action("upgrade_government_rank", json!({"expected": quote}), result);
                 entry["quote"] = json!(quote);
                 actions.push(entry);
             }

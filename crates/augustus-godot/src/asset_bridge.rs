@@ -20,6 +20,7 @@ use crate::{
 
 use crate::mod_stack::{self, packed, warning_text};
 use augustus_eu4::assets::{
+    DecodedImage,
     mods::{self, ModCatalog, ModSource, ModWarning},
     music,
     playset::{self, PlaysetSource},
@@ -65,6 +66,7 @@ pub struct AugustusAssetBridge {
     textures: HashMap<(i64, PathBuf), Gd<ImageTexture>>,
     preview: RefCell<Option<ContentView>>,
     reader: RefCell<async_reader::Reader>,
+    icon_reader: crate::session::ui_reader::Reader,
     music_durations: RefCell<MusicDurationReader>,
     dds_origins: RefCell<HashMap<DdsRequest, AssetOrigin>>,
     dds: RefCell<HashMap<(i64, AssetOrigin), Gd<ImageTexture>>>,
@@ -230,10 +232,18 @@ impl AugustusAssetBridge {
 
     #[func]
     fn bind_session(&mut self, session: Gd<AugustusSession>) {
-        let view = session.bind().content_view("").map(|view| view.id);
-        self.retain_assets(view);
-        if let Some(id) = view {
+        let view = session.bind().content_view("");
+        self.retain_assets(view.as_ref().map(|v| v.id));
+        if let Some(view) = view {
+            let id = view.id;
+            let had_ui = !self.ui_sessions.is_empty();
             self.ui_sessions.retain(|ui| ui.view.id == id);
+            // 切换房间时大厅已在树上，首批本地化查询会早于下一份 GUI 文档。
+            if had_ui && self.ui_sessions.is_empty()
+                && let Err(error) = session_mut(&mut self.ui_sessions, &view)
+            {
+                godot_warn!("{error}");
+            }
             self.textures
                 .retain(|(view, _), _| *view == id || *view == 0);
             self.fx.get_mut().retain(|view, _| *view == id);
@@ -254,7 +264,7 @@ impl AugustusAssetBridge {
         };
         self.reader.get_mut().request(
             view.id,
-            view.stack,
+            view.art_stack,
             layer_id.to_string(),
             relative.to_string(),
         )
@@ -316,7 +326,7 @@ impl AugustusAssetBridge {
         let preferred = (!request.layer.is_empty()).then_some(request.layer.as_str());
         let refs: Vec<_> = request.fallbacks.iter().map(String::as_str).collect();
         let asset = view
-            .stack
+            .art_stack
             .read_relative(preferred, &request.primary, &refs)
             .ok()?;
         let key = (view.id, asset.origin.clone());
@@ -370,7 +380,7 @@ impl AugustusAssetBridge {
         let Some(view) = self.view(&directory.to_string()) else {
             return tracks;
         };
-        for track in music::catalog(&view.stack) {
+        for track in music::catalog(&view.art_stack) {
             let mut modifiers = Array::<VarDictionary>::new();
             for rule in track.modifiers {
                 let mut row = VarDictionary::new();
@@ -422,7 +432,7 @@ impl AugustusAssetBridge {
         });
         std::thread::spawn(move || {
             for file in files {
-                let duration = music::playlist_duration(&view.stack, &file);
+                let duration = music::playlist_duration(&view.art_stack, &file);
                 if send.send((file, duration)).is_err() {
                     break;
                 }
@@ -459,7 +469,7 @@ impl AugustusAssetBridge {
     fn load_sound_catalog(&self, directory: GString) -> VarDictionary {
         let mut sounds = VarDictionary::new();
         if let Some(view) = self.view(&directory.to_string()) {
-            for (name, file) in music::sounds(&view.stack) {
+            for (name, file) in music::sounds(&view.art_stack) {
                 sounds.set(name.as_str(), file.as_str());
             }
         }
@@ -584,7 +594,7 @@ impl AugustusAssetBridge {
         let Some(view) = self.view(&root.to_string()) else {
             return VarDictionary::new();
         };
-        let stack = view.stack;
+        let stack = view.art_stack;
         let mut models = VarDictionary::new();
         for (name, model) in items::models(&stack) {
             models.set(
@@ -785,14 +795,18 @@ impl AugustusAssetBridge {
     /// Wraps source text in the named role's EU4 color for later rich-text compilation.
     #[func]
     fn colorize_text(&self, text: GString, role: GString) -> GString {
-        let code = match role.to_string().as_str() {
-            "positive" => 'G',
-            "negative" => 'R',
-            "highlight" => 'Y',
-            "neutral" => 'W',
-            _ => return text,
-        };
-        GString::from(&format!("§{code}{text}§!"))
+        Self::styled_text(text, role, 0.0, 0.0)
+    }
+
+    #[func]
+    fn styled_text(text: GString, rule: GString, value: f64, base: f64) -> GString {
+        let role = crate::text_role::Role::resolve(&rule.to_string(), value, base);
+        GString::from(role.paint(text).as_str())
+    }
+
+    #[func]
+    fn text_role_code(rule: GString, value: f64, base: f64) -> GString {
+        crate::text_role::Role::resolve(&rule.to_string(), value, base).code().into()
     }
 
     #[func]
@@ -1217,6 +1231,73 @@ impl AugustusAssetBridge {
         result
     }
 
+    /// 用当前内容视图分组读取首屏精灵。返回领取结果的回调；无法预读的素材仍按需加载。
+    #[func(gd_self)]
+    fn read_ui_icons(this: Gd<Self>, names: PackedStringArray) -> Variant {
+        let bridge = this.bind();
+        let Some(ui) = bridge.ui() else {
+            return VarDictionary::new().to_variant();
+        };
+        let files: Vec<_> = names
+            .as_slice()
+            .iter()
+            .filter_map(|name| {
+                let name = name.to_string();
+                let file = match ui.sprites.resolve(&name) {
+                    Some(sprite) => sprite.texture_file.as_ref(),
+                    None => ui.modifier_pictures.get(&name),
+                }?;
+                Some((name, file.clone()))
+            })
+            .collect();
+        let stack = ui.view.art_stack.clone();
+        let id = ui.view.id;
+        let mut owner = this.clone();
+        bridge.icon_reader.submit(
+            move || {
+                let source = InterfaceSource::from_stack(stack);
+                let read = |files: &[(String, String)]| {
+                    files.iter().filter_map(|(name, file)| {
+                        let path = source.resolve_texture(file).ok()?;
+                        if !path.extension()?.eq_ignore_ascii_case("dds") {
+                            return None;
+                        }
+                        let image = decode_ui_dds(&path)?;
+                        Some((name.clone(), path, image))
+                    }).collect::<Vec<_>>()
+                };
+                if files.len() < 8 {
+                    return read(&files);
+                }
+                std::thread::scope(|scope| {
+                    let (a, b) = files.split_at(files.len() / 2);
+                    let other = scope.spawn(|| read(b));
+                    let mut icons = read(a);
+                    icons.extend(other.join().unwrap_or_default());
+                    icons
+                })
+            },
+            move |icons| {
+                let mut bridge = owner.bind_mut();
+                let mut loaded = VarDictionary::new();
+                if bridge.view("").is_some_and(|view| view.id == id) {
+                    for (name, path, decoded) in icons {
+                        let key = (id, path);
+                        if let Some(texture) = bridge.textures.get(&key) {
+                            loaded.set(name.as_str(), texture);
+                        } else if let Some(image) = ui_image(decoded)
+                            && let Some(texture) = ImageTexture::create_from_image(&image)
+                        {
+                            loaded.set(name.as_str(), &texture);
+                            bridge.textures.insert(key, texture);
+                        }
+                    }
+                }
+                godot::builtin::vdict! { "icons" => &loaded }.to_variant()
+            },
+        ).map_or_else(|| VarDictionary::new().to_variant(), |poll| poll.to_variant())
+    }
+
     #[func]
     fn load_texture(&mut self, path: GString) -> Option<Gd<ImageTexture>> {
         let path = PathBuf::from(path.to_string());
@@ -1330,20 +1411,31 @@ impl AugustusAssetBridge {
 }
 
 fn decode_texture_image(path: &Path) -> Option<Gd<Image>> {
-    let bytes = std::fs::read(path).ok()?;
     if path
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("dds"))
     {
-        let mut decoded = augustus_eu4::assets::decode_dds_bytes(path, &bytes).ok()?;
-        restore_dxt1_transparency(&bytes, &mut decoded);
-        let width = i32::try_from(decoded.width).ok()?;
-        let height = i32::try_from(decoded.height).ok()?;
-        let pixels = PackedByteArray::from(decoded.rgba8.as_slice());
-        Image::create_from_data(width, height, false, Format::RGBA8, &pixels)
+        ui_image(decode_ui_dds(path)?)
     } else {
+        if !path.is_file() {
+            return None;
+        }
         Image::load_from_file(&path.to_string_lossy().to_string())
     }
+}
+
+fn decode_ui_dds(path: &Path) -> Option<DecodedImage> {
+    let bytes = std::fs::read(path).ok()?;
+    let mut decoded = augustus_eu4::assets::decode_dds_bytes(path, &bytes).ok()?;
+    restore_dxt1_transparency(&bytes, &mut decoded);
+    Some(decoded)
+}
+
+fn ui_image(decoded: DecodedImage) -> Option<Gd<Image>> {
+    let width = i32::try_from(decoded.width).ok()?;
+    let height = i32::try_from(decoded.height).ok()?;
+    let pixels = PackedByteArray::from(decoded.rgba8.as_slice());
+    Image::create_from_data(width, height, false, Format::RGBA8, &pixels)
 }
 
 /// DXT1 透明模式（color0 <= color1）的索引 3 在 EU4 贴图中用作抠空点击层；补齐透明通道。
@@ -1540,7 +1632,7 @@ impl AugustusAssetBridge {
                     .ok()
                     .map(|path| (view.id, path));
             }
-            for layer in view.stack.layers().iter().rev() {
+            for layer in view.art_stack.layers().iter().rev() {
                 if let augustus_eu4::content::MountSource::Directory(root) = &layer.source
                     && let Some(relative) = mounted_relative(&path, root)
                 {
@@ -1555,11 +1647,16 @@ impl AugustusAssetBridge {
 
     fn content_bytes(&self, root: &str, relative: &str) -> Option<Vec<u8>> {
         let path = normalize_relative_path(relative)?;
-        self.view(root)?
-            .stack
-            .read(path)
-            .ok()
-            .map(|file| file.bytes)
+        let view = self.view(root)?;
+        let stack = if path.starts_with("gfx") || path.starts_with("sound")
+            || path.starts_with("music") || path.starts_with("map/terrain")
+            || path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("gfx"))
+        {
+            view.art_stack
+        } else {
+            view.stack
+        };
+        stack.read(path).ok().map(|file| file.bytes)
     }
 }
 
@@ -1958,19 +2055,13 @@ fn session_mut<'a, T>(
         return Ok(&mut sessions[index]);
     }
     let source = InterfaceSource::from_stack(view.stack.clone());
-    let sprites = source
+    let sprites = InterfaceSource::from_stack(view.art_stack.clone())
         .load_gfx_catalog()
         .map_err(|error| error.to_string())?;
-    let localisation = if let Some(catalog) = view.ui_text.get() {
-        catalog.clone()
-    } else {
-        let catalog = source
-            .load_localisation()
-            .map_err(|error| error.to_string())?;
-        view.ui_text
-            .get_or_init(|| std::sync::Arc::new(catalog))
-            .clone()
-    };
+    let localisation = view
+        .ui_text
+        .load(&view.stack)
+        .map_err(|error| error.to_string())?;
     let (mut colors, color_errors) = source.load_colors();
     if let Some(error) = color_errors.into_iter().next() {
         return Err(error);
@@ -1993,7 +2084,7 @@ fn session_mut<'a, T>(
     {
         let path = Path::new(texture);
         if let (Some(dir), Some(ext)) = (path.parent(), path.extension().and_then(|e| e.to_str()))
-            && let Ok(files) = view.stack.list_files(dir, ext, false)
+            && let Ok(files) = view.art_stack.list_files(dir, ext, false)
         {
             for file in files {
                 if let Some(stem) = file.file_stem().and_then(|s| s.to_str()) {
@@ -2041,7 +2132,7 @@ fn set_texture_slot(
 }
 
 fn resolve_texture(view: &ContentView, texture: &str) -> Result<PathBuf, augustus_eu4::Error> {
-    InterfaceSource::from_stack(view.stack.clone()).resolve_texture(texture)
+    InterfaceSource::from_stack(view.art_stack.clone()).resolve_texture(texture)
 }
 
 fn failure(message: String) -> VarDictionary {

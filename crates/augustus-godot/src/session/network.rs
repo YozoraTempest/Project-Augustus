@@ -12,6 +12,11 @@ use augustus_net::{
 use runtime::network::{Config, Input, Notices};
 use std::{io::Read, path::PathBuf};
 
+pub(super) struct RoomPreview {
+    pub world: OpeningWorld,
+    pub view: ContentView,
+}
+
 pub(super) struct RoomHandle {
     pub host: bool,
     pub operator: bool,
@@ -19,7 +24,7 @@ pub(super) struct RoomHandle {
     pub controlled_country: Option<String>,
     pub seat: runtime::network::SeatRead,
     pub cache: RefCell<query_cache::QueryCache>,
-    pub original: Option<OpeningWorld>,
+    pub original: Option<(RoomPreview, bool, String)>,
     actions: std::sync::mpsc::Sender<(u64, Input)>,
     pub lobby: Option<Runtime>,
     scenario_rev: u64,
@@ -93,7 +98,7 @@ impl AugustusSession {
         };
         handle.lobby.is_some() && handle.actions.send((handle.scenario_rev, input)).is_ok()
     }
-    pub(super) fn show_room_world(&mut self, world: OpeningWorld) {
+    pub(super) fn show_room_world(&mut self, RoomPreview { world, view }: RoomPreview) -> GString {
         let ids = country_render_ids(&world);
         let palette = PoliticalPalette::new(&world, &ids);
         self.apply_scenario(
@@ -102,8 +107,8 @@ impl AugustusSession {
                 ids,
                 palette,
             },
-            false,
-        );
+            Some(view),
+        )
     }
     pub(super) fn open_room(&mut self, options: VarDictionary) -> GString {
         if self.room.is_some()
@@ -113,7 +118,7 @@ impl AugustusSession {
         {
             return project_message("net.denied");
         }
-        let Some(world) = &self.world else {
+        let (Some(world), Some(view)) = (&self.world, &self.content_view) else {
             return project_message("session.selection_opening_required");
         };
         if self.debug_tainted || world.state().yesman_enabled() {
@@ -171,6 +176,9 @@ impl AugustusSession {
         let password = arg("password");
         let config = Config {
             interactive,
+            art_dlcs: view.art_stack.layers().iter()
+                .filter(|layer| layer.kind == LayerKind::Dlc)
+                .cloned().collect(),
             admin_password: arg("admin_password"),
             inputs,
             name: arg("name"),
@@ -196,7 +204,11 @@ impl AugustusSession {
             manual: !arg("start-date").is_empty(),
         };
         let opening = world.clone();
-        let original = interactive.then(|| world.clone());
+        let original = interactive.then(|| (
+            RoomPreview { world: world.clone(), view: view.clone() },
+            self.manual_opening_date,
+            self.opening_bookmark.clone(),
+        ));
         self.set_debug_enabled(false);
         self.debug_replies.clear();
         self.reset_debug_timeline();
@@ -245,8 +257,9 @@ impl AugustusSession {
             progress,
             selection,
         } = batch.notices;
-        if let Some(world) = preview {
-            self.show_room_world(world);
+        if let Some(preview) = preview
+            && self.show_room_world(preview).is_empty()
+        {
             result.set("room_world", true);
         }
         let mut seat_changed = false;
@@ -492,7 +505,7 @@ pub(super) fn prepare(
     config: &Config,
     rules: &RoomRules,
     date: GameDate,
-) -> augustus_net::Result<OpeningWorld> {
+) -> augustus_net::Result<RoomPreview> {
     rules.validate()?;
     let catalog = discover_mods(&config.game, config.profile.as_deref());
     let assembled = assemble_rules(
@@ -509,13 +522,66 @@ pub(super) fn prepare(
         mods: assembled.selection.mods.clone(),
         scripts: assembled.selection.scripts,
     })?;
-    Ok(assembled.opening(Some(&date.to_string()), None, Some(&config.cache))?)
+    let world = assembled.opening(Some(&date.to_string()), None, Some(&config.cache))?;
+    let mut view = ContentView::from_stack(
+        config.game.to_string_lossy().into_owned(),
+        rules.mods.clone(),
+        assembled.selection.mods,
+        Vec::new(),
+        assembled.stack,
+    );
+    view.ui_text = Arc::new(world.opening_text_cache());
+    // 本机额外的 DLC 只补充美术，房间指定的 DLC 与 Mod 仍有覆盖优先权。
+    let mut extra = config.art_dlcs.iter()
+        .filter(|layer| !rules.dlcs.contains(&layer.id))
+        .peekable();
+    if extra.peek().is_some() {
+        let mut layers = view.stack.layers().to_vec();
+        layers.splice(1..1, extra.cloned());
+        view.art_stack = Arc::new(ContentStack::from_layers(layers));
+    }
+    Ok(RoomPreview { world, view })
+}
+
+pub(super) fn same_rules(world: &OpeningWorld, rules: &RoomRules) -> bool {
+    let selection = world.state().rules_selection();
+    rules.dlcs == selection.dlcs
+        && rules.mods == selection.mods
+        && rules.scripts == selection.scripts
+}
+
+pub(super) fn prepare_history(
+    config: &Config,
+    rules: &RoomRules,
+    date: GameDate,
+    current: &OpeningWorld,
+    view: &ContentView,
+) -> augustus_net::Result<RoomPreview> {
+    if date == current.start_date() || !same_rules(current, rules) {
+        return prepare(config, rules, date);
+    }
+    let mut world = if rules.scripts {
+        OpeningWorld::from_geography(&view.stack, current.shared_geography(), &date.to_string())?
+    } else {
+        OpeningWorld::load_requested_with_scripts(
+            &view.stack,
+            Some(&date.to_string()),
+            None,
+            Some(&config.cache),
+            false,
+        )?.0
+    };
+    if world.state().script_catalog().enabled_dlcs != current.state().script_catalog().enabled_dlcs {
+        return Err("content_mismatch".into());
+    }
+    world.state_mut().set_rules_selection(current.state().rules_selection().clone());
+    Ok(RoomPreview { world, view: view.clone() })
 }
 
 pub(super) fn restore(
     config: &Config,
     path: &str,
-) -> augustus_net::Result<(OpeningWorld, RoomSelection, augustus_core::SaveEnvelope)> {
+) -> augustus_net::Result<(RoomPreview, RoomSelection, augustus_core::SaveEnvelope)> {
     let mut data = std::fs::read(path)?;
     if data.starts_with(&[0x1f, 0x8b]) {
         let mut decoded = Vec::new();

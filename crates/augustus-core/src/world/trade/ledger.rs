@@ -2,10 +2,9 @@
 
 use super::{
     TradeForecast, TradeModifiers, TradePatrols, TradeWeights, World, money, units,
-    with_trade_merchants,
 };
 use crate::{DirtyDomains as D, ModifierAccumulator, ModifierKey, Money, script::EffectStmt};
-use std::{collections::BTreeMap, sync::OnceLock};
+use std::{collections::{BTreeMap, BTreeSet}, sync::OnceLock};
 
 /// 只属于一次内政批次。各线程借用同一个只读世界，提交方独占账本更新权。
 /// 试算世界不持有账本，失败的订单和脚本事务不会留下缓存。
@@ -30,6 +29,7 @@ struct Account {
     power_flat: OnceLock<ModifierAccumulator>,
     power_rate: OnceLock<ModifierAccumulator>,
     global: OnceLock<i64>,
+    steering: OnceLock<i64>,
     goods_value: OnceLock<ModifierAccumulator>,
     scripted: OnceLock<bool>,
 }
@@ -37,8 +37,16 @@ struct Account {
 #[derive(Default)]
 struct Node {
     merchants: Vec<usize>,
+    source: OnceLock<Source>,
     price: OnceLock<Price>,
     flow: OnceLock<Flow>,
+}
+
+/// 只读取省权的下游节点可在首次参与现金结算时补算货值。
+struct Source {
+    local: OnceLock<Money>,
+    power: Vec<(usize, i128)>,
+    dynamic: bool,
 }
 
 /// 行号均来自同一份按标签排序的国家表。换国家、换内容或换日时整批丢弃。
@@ -48,6 +56,7 @@ pub(super) struct Price {
     pub(super) local: i128,
     pub(super) power: Vec<(usize, i128)>,
     pub(super) bonuses: Vec<(usize, i128)>,
+    pub(super) effective: Vec<(usize, i128)>,
     pub(super) weights: TradeWeights<usize>,
 }
 
@@ -73,9 +82,7 @@ impl Batch {
             regions: crate::world::trade_companies::RegionCache::new(world),
             patrols: world.trade_patrols_by_node(),
             nodes,
-            accounts: (0..world.countries.keys().len())
-                .map(|_| Account::default())
-                .collect(),
+            accounts: (0..world.countries.keys().len()).map(|_| Account::default()).collect(),
         }
     }
 
@@ -99,15 +106,15 @@ impl Batch {
             ModifierKey::ProvinceTradePowerValue => &account.power_flat,
             ModifierKey::ProvinceTradePowerModifier => &account.power_rate,
             _ => unreachable!("not a trade province input"),
-        }
-        .get_or_init(read)
+        }.get_or_init(read)
     }
 
     pub(super) fn global_power(&self, world: &World, tag: &str) -> i64 {
-        *self
-            .account(world, tag)
-            .global
-            .get_or_init(|| world.country_factor(tag, ModifierKey::GlobalTradePower))
+        *self.account(world, tag).global.get_or_init(|| world.country_rate(tag, ModifierKey::GlobalTradePower))
+    }
+
+    pub(super) fn steering(&self, world: &World, tag: &str) -> i64 {
+        *self.account(world, tag).steering.get_or_init(|| world.country_rate(tag, ModifierKey::TradeSteering))
     }
 
     /// 尚未进入并行评估时，把独立节点分给常驻工作线程。汇流仍按上游顺序执行。
@@ -116,9 +123,7 @@ impl Batch {
             return;
         }
         let graph = world.trade_graph();
-        let missing = nodes
-            .iter()
-            .map(|id| graph.position[*id])
+        let missing = nodes.iter().map(|id| graph.position[*id])
             .filter(|&i| self.nodes[i].price.get().is_none());
         let cost = |i: &usize| graph.nodes()[&graph.order[*i]].members.len();
         if missing.clone().map(|i| cost(&i)).sum::<usize>() >= 256 {
@@ -136,40 +141,69 @@ impl Batch {
         powers: &BTreeMap<&'a str, i128>,
         assignment: impl Fn(&'a str) -> Option<&'a crate::MerchantAssignment>,
     ) -> TradeWeights<usize> {
-        let weights =
-            world.trade_weights(id, powers, assignment, |tag| world.steering_for(tag, id));
+        let weights = world.trade_weights(id, powers, assignment, |tag| {
+            (1_000 + self.steering(world, tag) + world.investment_steering(tag, id)).max(0)
+        });
         let offset = |tag: &str| world.countries.offset(tag).expect("trade participant");
         TradeWeights {
-            collection: weights
-                .collection
-                .into_iter()
-                .map(|(t, w)| (t.map(offset), w))
-                .collect(),
-            steering: weights
-                .steering
-                .into_iter()
-                .map(|(t, w)| (world.trade_graph().position[t], w))
-                .collect(),
+            collection: weights.collection.into_iter().map(|(t, w)| (t.map(offset), w)).collect(),
+            steering: weights.steering.into_iter().map(|(t, w)| (world.trade_graph().position[t], w)).collect(),
         }
     }
 
+    fn scripted(&self, world: &World, actor: usize) -> bool {
+        *self.accounts[actor].scripted.get_or_init(|| {
+            world.has_scripted_trade_inputs(world.countries.at(actor).tag())
+        })
+    }
+
+    fn source(&self, world: &World, id: &str, local: bool) -> &Source {
+        self.nodes[world.trade_graph().position[id]].source.get_or_init(|| {
+            let mut bases = BTreeMap::new();
+            let (value, power) = if local {
+                world.trade_province_inputs::<true, true>(id, &mut bases, Some(self), &self.regions)
+            } else {
+                world.trade_province_inputs::<false, true>(id, &mut bases, Some(self), &self.regions)
+            };
+            let power: Vec<_> = power
+                .into_iter()
+                .map(|(tag, p)| (world.countries.offset(tag).expect("province owner"), p))
+                .collect();
+            Source {
+                local: if local { OnceLock::from(value) } else { OnceLock::new() },
+                dynamic: power.iter().any(|&(actor, _)| self.scripted(world, actor)),
+                power,
+            }
+        })
+    }
+
+    fn provincial_input<'a>(&self, world: &'a World, id: &str) -> (Money, BTreeMap<&'a str, i128>) {
+        let source = self.source(world, id, true);
+        let local = *source.local.get_or_init(|| {
+            world
+                .trade_province_inputs::<true, false>(id, &mut BTreeMap::new(), Some(self), &self.regions)
+                .0
+        });
+        let by_tag = |&(actor, weight): &(usize, i128)| (world.countries.at(actor).tag(), weight);
+        let mut power = source.power.iter().map(by_tag).collect();
+        for target in world.propagation_sources(id) {
+            let downstream = self.source(world, target, false);
+            world.add_propagated_power(&mut power, downstream.power.iter().map(by_tag));
+        }
+        (local, power)
+    }
+
     pub(super) fn patrol_power<'a>(
-        &self,
-        world: &'a World,
-        id: &str,
-        fleet: u32,
+        &self, world: &'a World, id: &str, fleet: u32, add: bool,
     ) -> BTreeMap<&'a str, i128> {
-        let (_, mut power) =
-            world.trade_province_inputs::<false>(id, &mut BTreeMap::new(), Some(self));
+        let (_, mut power) = self.provincial_input(world, id);
         world.add_trade_patrol_power(
             id,
-            world.trade_patrol_fleets(&self.patrols, id),
-            Some((fleet, &world.fleets()[&fleet])),
+            world.trade_patrol_fleets(&self.patrols, id).filter(|&(other, _)| other != fleet),
+            add.then(|| (fleet, &world.fleets()[&fleet])),
             &mut power,
         );
-        world.apply_node_trade_power_factors_with(&mut power, |tag| {
-            self.global_power(world, tag) + world.policy_power(tag, id)
-        });
+        world.apply_node_trade_power_factors_with(id, &mut power, |tag| self.global_power(world, tag));
         power
     }
 
@@ -185,45 +219,34 @@ impl Batch {
                 world.trade_patrol_fleets(&self.patrols, id),
                 &mut modifiers,
                 Some(self),
+                self.provincial_input(world, id),
             );
-            let mut participants: Vec<_> =
-                modifiers.global_power.keys().map(|t| offset(t)).collect();
+            let mut participants: Vec<_> = modifiers.global_power.keys().map(|t| offset(t)).collect();
             participants.extend_from_slice(&node.merchants);
             // 忽略零权重之前的参与国也要登记，修正变化可使其重新获得贸易力量。
             let mut merchants = BTreeMap::new();
             for &actor in &node.merchants {
                 let tag = world.countries.at(actor).tag();
-                let bonus = world.merchant_bonus_with(|| {
-                    self.global_power(world, tag) + world.policy_power(tag, id)
-                });
+                let bonus = world.merchant_bonus_with(tag, id, || self.global_power(world, tag));
                 if bonus > 0 {
                     merchants.insert(tag, bonus);
                 }
             }
-            let updated =
-                with_trade_merchants(&input.power, (!merchants.is_empty()).then_some(&merchants));
-            let powers = updated.as_ref().unwrap_or(&input.power);
+            let powers = world.with_trade_merchants(id, input.power.clone(), Some(&merchants));
             participants.extend(powers.keys().map(|t| offset(t)));
             participants.sort_unstable();
             participants.dedup();
-            let dynamic = participants.iter().any(|&actor| {
-                *self.accounts[actor].scripted.get_or_init(|| {
-                    world.has_scripted_trade_inputs(world.countries.at(actor).tag())
-                })
-            });
-            let weights = self.weights(world, id, powers, |tag| {
+            let dynamic = participants.iter().any(|&actor| self.scripted(world, actor));
+            let weights = self.weights(world, id, &powers, |tag| {
                 world.countries[tag].merchants.get(id)
             });
             Price {
                 participants,
                 dynamic,
                 local: input.local,
-                power: input
-                    .power
-                    .into_iter()
-                    .map(|(t, p)| (offset(t), p))
-                    .collect(),
+                power: input.power.into_iter().map(|(t, p)| (offset(t), p)).collect(),
                 bonuses: merchants.into_iter().map(|(t, p)| (offset(t), p)).collect(),
+                effective: powers.into_iter().map(|(t, p)| (offset(t), p)).collect(),
                 weights,
             }
         })
@@ -241,11 +264,7 @@ impl Batch {
                 }
             }
             let (shares, outgoing) = price.weights.clone().distribute(available);
-            Flow {
-                available,
-                shares,
-                outgoing,
-            }
+            Flow { available, shares, outgoing }
         })
     }
 
@@ -278,17 +297,87 @@ impl Batch {
         }
         self.accounts[actor] = Account::default();
         self.clear_price(i);
+        if let Some(home) = world.main_trade_node(tag)
+            && home != id && world.economy_rules.trade_power_home_bonus != Money::ZERO
+        {
+            self.clear_price(world.trade_graph().position[home]);
+        }
     }
 
-    /// 直接变化点已清除，按拓扑顺序从每条边的下游检查上游是否仍已结算。
-    /// 一个已结算节点的全部上游必已就绪，因此不会清掉旁支已有的流量。
-    fn invalidate(&mut self, world: &World, country: Option<usize>) {
+    /// 报价与提交共享省权变化范围，包括只读过省权、尚未结算的节点。
+    pub(super) fn affected_sources<'a>(
+        &self,
+        world: &'a World,
+        country: Option<usize>,
+        regions: &mut BTreeSet<&'a str>,
+    ) -> BTreeSet<usize> {
         let graph = world.trade_graph();
+        let mut affected = BTreeSet::new();
+        if let Some(actor) = country {
+            regions.extend(
+                world.companies.regions_by_country
+                    .get(world.countries.at(actor).tag())
+                    .into_iter()
+                    .flatten()
+                    .map(String::as_str)
+                    .filter(|&region| world.companies.members.contains_key(region)),
+            );
+        }
+        for (i, node) in self.nodes.iter().enumerate() {
+            let Some(source) = node.source.get() else { continue };
+            if source.dynamic || country.is_some_and(|actor| {
+                source.power.binary_search_by_key(&actor, |&(owner, _)| owner).is_ok()
+            }) {
+                affected.insert(i);
+            }
+            if !world.companies.members.is_empty()
+                && (source.dynamic || node.price.get().is_some_and(|price| price.dynamic))
+            {
+                regions.extend(graph.nodes()[&graph.order[i]].members.iter()
+                    .filter_map(|&id| world.trade_company_region(id))
+                    .filter(|&region| world.companies.members.contains_key(region)));
+            }
+        }
+        // 公司份额以整个地区为分母，地区与贸易节点的边界并不总是重合。
+        for &region in regions.iter() {
+            for &province in &world.trade_company_rules().regions[region] {
+                if let Some(id) = graph.province_node(province) {
+                    affected.insert(graph.position[id]);
+                }
+            }
+        }
+        affected
+    }
+
+    /// 省权只反向影响一跳的价格，现金流随后沿拓扑顺序失效。
+    fn invalidate<'a>(
+        &mut self,
+        world: &'a World,
+        country: Option<usize>,
+        mut regions: BTreeSet<&'a str>,
+        direct: impl IntoIterator<Item = usize>,
+    ) {
+        let graph = world.trade_graph();
+        let mut affected = self.affected_sources(world, country, &mut regions);
+        affected.extend(direct);
         if let Some(actor) = country {
             self.accounts[actor] = Account::default();
-            for id in world.owned_land_provinces(world.countries.at(actor).tag()) {
-                if let Some(region) = world.trade_company_region(id) {
-                    self.regions.invalidate(world, region);
+        }
+        for region in regions {
+            self.regions.invalidate(world, region);
+        }
+        for i in affected {
+            if let Some(source) = self.nodes[i].source.take()
+                && source.dynamic
+            {
+                for (owner, _) in source.power {
+                    self.accounts[owner] = Account::default();
+                }
+            }
+            self.clear_price(i);
+            if world.economy_rules.trade_propagate_divider > Money::ZERO {
+                for &upstream in &graph.incoming[i] {
+                    self.clear_price(upstream);
                 }
             }
         }
@@ -297,18 +386,8 @@ impl Batch {
                 price.dynamic
                     || country.is_some_and(|actor| price.participants.binary_search(&actor).is_ok())
             }) {
-                if self.nodes[i].price.get().is_some_and(|price| price.dynamic) {
-                    for &id in &graph.nodes()[&graph.order[i]].members {
-                        if let Some(region) = world.trade_company_region(id) {
-                            self.regions.invalidate(world, region);
-                        }
-                    }
-                }
                 self.clear_price(i);
-            } else if graph.incoming[i]
-                .iter()
-                .any(|&p| self.nodes[p].flow.get().is_none())
-            {
+            } else if graph.incoming[i].iter().any(|&p| self.nodes[p].flow.get().is_none()) {
                 self.nodes[i].flow.take();
             }
         }
@@ -319,11 +398,7 @@ impl Batch {
 impl TradeLedger {
     /// 发现未经过本批次登记的写入时，下一次读取重新建账。
     pub(crate) fn sync(&mut self, world: &World) {
-        if self
-            .data
-            .get()
-            .is_some_and(|batch| batch.revision != world.change_log.revision)
-        {
+        if self.data.get().is_some_and(|batch| batch.revision != world.change_log.revision) {
             self.data.take();
         }
     }
@@ -336,15 +411,13 @@ impl TradeLedger {
         tag: &str,
         effects: &[EffectStmt],
     ) {
-        let Some(batch) = self.data.get_mut() else {
-            return;
-        };
+        let Some(batch) = self.data.get_mut() else { return };
         if previous != batch.revision || !effects.iter().all(|e| local_effect(world, e)) {
             self.data.take();
             return;
         }
         let actor = world.countries.offset(tag).expect("committed country");
-        batch.invalidate(world, Some(actor));
+        batch.invalidate(world, Some(actor), BTreeSet::new(), []);
     }
 
     /// 事务已完成政策、信仰和议会复核，尚未把本次变更合并进当天记录。
@@ -410,6 +483,12 @@ impl TradeLedger {
         }
         let graph = world.trade_graph();
         for (i, id) in graph.order.iter().enumerate() {
+            // 发展度与所有权会改变远处驻站的商队力量，包括失去省份的一方。
+            if world.economy_rules.caravan_factor > Money::ZERO
+                && graph.is_inland(id) && !batch.nodes[i].merchants.is_empty()
+            {
+                batch.clear_price(i);
+            }
             let removed: Vec<_> = batch.nodes[i]
                 .merchants
                 .iter()
@@ -469,21 +548,16 @@ impl TradeLedger {
             return;
         }
         let graph = world.trade_graph();
-        for &id in nodes {
-            batch.clear_price(graph.position[id]);
-        }
-        for &province in region_provinces {
-            if let Some(region) = world.trade_company_region(province) {
-                batch.regions.invalidate(world, region);
-            }
-            if let Some(id) = graph.province_node(province) {
-                batch.clear_price(graph.position[id]);
-            }
-        }
+        let regions = region_provinces.iter()
+            .filter_map(|&province| world.trade_company_region(province))
+            .collect();
+        let direct = nodes.iter().map(|&id| graph.position[id]).chain(
+            region_provinces.iter().filter_map(|&p| graph.province_node(p).map(|id| graph.position[id])),
+        );
         for &(tag, id) in merchants {
             batch.update_merchant(world, tag, id);
         }
-        batch.invalidate(world, country.and_then(|tag| world.countries.offset(tag)));
+        batch.invalidate(world, country.and_then(|tag| world.countries.offset(tag)), regions, direct);
     }
 
     /// 从已结算的节点读取本国分账。效率、主埠加成和最后一次截断均沿用实际入账规则。
@@ -493,9 +567,7 @@ impl TradeLedger {
             return world.trade_income(tag);
         }
         let actor = world.countries.offset(tag).expect("income country");
-        let rate = world
-            .country_modifier_breakdown(tag, ModifierKey::TradeEfficiency)
-            .unwrap();
+        let rate = world.country_modifier_breakdown(tag, ModifierKey::TradeEfficiency).unwrap();
         let mut total = Money::ZERO;
         let nodes = world.trade_income_nodes(tag, None);
         batch.prepare(world, &nodes);
@@ -530,63 +602,26 @@ fn local_effect(world: &World, effect: &EffectStmt) -> bool {
     use EffectStmt::*;
     let local = |body: &[EffectStmt]| body.iter().all(|e| local_effect(world, e));
     match effect {
-        AddEstateLoyalty { .. }
-        | AddEstateInfluenceModifier { .. }
-        | AddEstateLoyaltyModifier { .. }
-        | ChangeEstateLandShare { .. }
-        | AddPrestige(_)
-        | AddLegitimacy(_)
-        | AddTreasury(_)
-        | AddYearsOfIncome(_)
-        | AddYearsOfEstateLandIncome(_)
-        | AddMercantilism(_)
-        | AddAdmPower(_)
-        | AddDipPower(_)
-        | AddMilPower(_)
-        | AddStability(_)
-        | AddStabilityOrAdmPower(_)
-        | SetCountryFlag(_)
-        | ClrCountryFlag(_)
-        | AddManpower(_)
-        | AddYearlyManpower(_)
-        | AddWarExhaustion(_)
-        | Variable(..)
-        | ScriptDescription(_)
-        | PreviewEffects(_)
-        | ScheduleEvent { .. }
-        | UnsupportedNamed(_)
-        | Unsupported
-        | SaveEventTargetAs(_)
-        | RemoveModifier(_)
-        | AddModifier { .. } => true,
+        AddEstateLoyalty { .. } | AddEstateInfluenceModifier { .. } | AddEstateLoyaltyModifier { .. }
+        | ChangeEstateLandShare { .. } | AddPrestige(_) | AddLegitimacy(_) | AddTreasury(_)
+        | AddYearsOfIncome(_) | AddYearsOfEstateLandIncome(_) | AddMercantilism(_)
+        | AddAdmPower(_) | AddDipPower(_) | AddMilPower(_) | AddStability(_) | AddStabilityOrAdmPower(_)
+        | SetCountryFlag(_) | ClrCountryFlag(_) | AddManpower(_) | AddYearlyManpower(_)
+        | AddWarExhaustion(_) | Variable(..) | ScriptDescription(_) | PreviewEffects(_)
+        | ScheduleEvent { .. } | UnsupportedNamed(_) | Unsupported | SaveEventTargetAs(_)
+        | RemoveModifier(_) | AddModifier { .. } => true,
         // 有钩子的特权可以间接改变其他国家或省份；免钩子操作只动本国阶层。
-        RemoveEstatePrivilege(id) => world
-            .estate_rules
-            .privileges
-            .get(id)
+        RemoveEstatePrivilege(id) => world.estate_rules.privileges.get(id)
             .is_none_or(|def| def.on_revoked.is_empty()),
-        SetEstatePrivilege(id) => world
-            .estate_rules
-            .privileges
-            .get(id)
+        SetEstatePrivilege(id) => world.estate_rules.privileges.get(id)
             .is_none_or(|def| def.on_granted.is_empty()),
         Scope(_, body) | RandomOwnedProvince { body, .. } => body.iter().all(|e| {
-            matches!(
-                e,
-                SaveEventTargetAs(_)
-                    | ScriptDescription(_)
-                    | PreviewEffects(_)
-                    | AddClaim(_)
-                    | UnsupportedNamed(_)
-                    | Unsupported
-            )
+            matches!(e, SaveEventTargetAs(_) | ScriptDescription(_) | PreviewEffects(_) | AddClaim(_)
+                | UnsupportedNamed(_) | Unsupported)
         }),
         Random { body, .. } => local(body),
         RandomList(items) => items.iter().all(|(_, body)| local(body)),
-        If {
-            branches,
-            otherwise,
-        } => branches.iter().all(|(_, body)| local(body)) && local(otherwise),
+        If { branches, otherwise } => branches.iter().all(|(_, body)| local(body)) && local(otherwise),
         _ => false,
     }
 }
@@ -601,6 +636,9 @@ fn trade_key(key: ModifierKey) -> bool {
             | ProvinceTradePowerValue
             | ProvinceTradePowerModifier
             | GlobalTradePower
+            | GlobalOwnTradePower
+            | PlacedMerchantPowerModifier
+            | CaravanPower
             | TradeSteering
             | GlobalShipTradePower
     )
@@ -613,51 +651,31 @@ impl World {
             && self.any_government_reform_layer(government, |r| {
                 r.conditionals.iter().any(|c| {
                     // DLC 门在装载时已定。运行时贤能旗标会同时切换正统性和贤能修正。
-                    c.gate.is_dynamic()
-                        && (c.flags.has_meritocracy.is_some()
-                            || c.modifiers.iter().any(|&(key, _)| trade_key(key)))
-                }) || r
-                    .government_abilities
-                    .iter()
-                    .chain(r.conditionals.iter().flat_map(|c| &c.government_abilities))
-                    .any(|id| {
-                        self.government_rules().mechanic(id).is_some_and(|m| {
-                            m.powers.iter().any(|p| {
-                                p.modifiers
-                                    .iter()
-                                    .any(|w| w.values.iter().any(|&(key, _)| trade_key(key)))
-                            })
-                        })
-                    })
+                    c.gate.is_dynamic() && (c.flags.has_meritocracy.is_some()
+                        || c.modifiers.iter().any(|&(key, _)| trade_key(key)))
+                })
+                || r.government_abilities.iter().chain(
+                    r.conditionals.iter().flat_map(|c| &c.government_abilities)
+                ).any(|id| self.government_rules().mechanic(id).is_some_and(|m| {
+                    m.powers.iter().any(|p| p.modifiers.iter().any(|w|
+                        w.values.iter().any(|&(key, _)| trade_key(key))
+                    ))
+                }))
             })
         {
             return true;
         }
-        let Some(state) = self.estates.countries.get(tag) else {
-            return false;
-        };
+        let Some(state) = self.estates.countries.get(tag) else { return false };
         let rules = &self.estate_rules;
         state.slots.iter().any(|(id, slot)| {
-            rules
-                .definitions
-                .iter()
-                .find(|d| d.id == *id)
-                .is_some_and(|d| {
-                    [
-                        &d.country_modifier_happy,
-                        &d.country_modifier_neutral,
-                        &d.country_modifier_angry,
-                    ]
-                    .iter()
-                    .any(|m| m.modifiers.iter().any(|&(key, _)| trade_key(key)))
-                })
-                || slot.privileges.iter().any(|p| {
-                    rules.privileges.get(&p.id).is_some_and(|d| {
-                        d.conditional_modifiers
-                            .iter()
-                            .any(|m| m.bundle.modifiers.iter().any(|&(key, _)| trade_key(key)))
-                    })
-                })
+            rules.definitions.iter().find(|d| d.id == *id).is_some_and(|d| {
+                [&d.country_modifier_happy, &d.country_modifier_neutral, &d.country_modifier_angry]
+                    .iter().any(|m| m.modifiers.iter().any(|&(key, _)| trade_key(key)))
+            }) || slot.privileges.iter().any(|p| rules.privileges.get(&p.id).is_some_and(|d| {
+                d.conditional_modifiers.iter().any(|m|
+                    m.bundle.modifiers.iter().any(|&(key, _)| trade_key(key))
+                )
+            }))
         })
     }
 }
