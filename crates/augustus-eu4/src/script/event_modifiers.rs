@@ -74,6 +74,8 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "siege_ability" => SiegeAbility,
         "defensiveness" | "local_defensiveness" => Defensiveness,
         "naval_morale" => NavalMoraleModifier,
+        "blockade_efficiency" => BlockadeEfficiency,
+        "capture_ship_chance" => CaptureShipChance,
         "naval_forcelimit_modifier" => NavalForcelimitModifier,
         "naval_forcelimit" => NavalForcelimitFlat,
         "global_trade_power" => GlobalTradePower,

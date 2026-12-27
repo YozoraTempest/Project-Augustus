@@ -958,6 +958,14 @@ impl World {
         // 能进结算说明攻方侧非空。国家 fort_level 仍传 0。
         let obsolete = obsolete_fort_term(true, mothballed, 0, province_fort);
         let artillery = context.artillery_bonus();
+        // Unblockaded coastal forts impose a two-point siege penalty.
+        let leader = leader
+            - if self.port_sea(id).is_some() {
+                i32::try_from(((Money::ONE - self.blockade_coverage(id)) * Money::from(2)).round())
+                    .unwrap()
+            } else {
+                0
+            };
         move |roll| {
             phase_outcome(
                 roll, status, fort_level, breaches, obsolete, artillery, leader,
