@@ -25,7 +25,7 @@ pub struct GreatPowersState {
 pub struct GreatPowerHistory {
     pub(crate) alliance_version: u64,
     pub(crate) influences: super::influence_debt::Influences,
-    generations: crate::world::identity::IdentityHistory,
+    pub(in crate::world) generations: crate::world::identity::IdentityHistory,
     grace: Vec<(CountryInstance, GameDate, GameDate)>,
 }
 

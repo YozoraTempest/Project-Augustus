@@ -656,6 +656,15 @@ impl View<'_> {
                 terms,
             } => {
                 let actor = self.actor()?;
+                if let Some(t) = &terms.rivalry {
+                    self.controller()?;
+                    if !self.known(&t.winner.tag)
+                        || !self.known(&t.loser.tag)
+                        || matches!(&t.term,crate::rivalry::Term::End(x) if !self.known(&x.tag))
+                    {
+                        return Err(QueryError::UnavailableTarget);
+                    }
+                }
                 if terms.revolution.is_some() || !terms.covert.is_empty() {
                     self.controller()?;
                 }

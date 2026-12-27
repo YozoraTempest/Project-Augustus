@@ -25,6 +25,9 @@ impl Source {
 }
 impl World {
     pub fn power_projection(&self, a: &str) -> u8 {
+        if let Some(value) = self.shadow_competition.power.get(a) {
+            return value.power;
+        }
         self.rival_account(a).map_or(0, |r| {
             (r.ledger.values().sum::<i64>() / 12000).clamp(0, 100) as u8
         })

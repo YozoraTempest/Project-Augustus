@@ -436,3 +436,56 @@ mod integration {
         );
     }
 }
+
+#[test]
+#[ignore = "requires EU4_GAME_DIR with installed 1.37.5 expansions"]
+fn m7_real_presets_and_paid_port_center_controls() {
+    use augustus_core::CapitalAction::*;
+    let root = std::path::PathBuf::from(std::env::var_os("EU4_GAME_DIR").unwrap());
+    let packs = rule_packs(&root).unwrap();
+    for (preset, addon) in [
+        (RulesPreset::PureFiles, None),
+        (RulesPreset::Base1375Free, None),
+        (RulesPreset::Base1375Free, Some("Wealth of Nations")),
+        (RulesPreset::Base1375Free, Some("Dharma")),
+    ] {
+        let mut selection = preset.selection();
+        if let Some(name) = addon {
+            selection.dlcs.push(
+                packs
+                    .iter()
+                    .find(|p| p.installed && p.name.trim_start_matches("Expansion - ") == name)
+                    .unwrap()
+                    .id
+                    .clone(),
+            );
+        }
+        let rules = assemble_rules(&root, &ModCatalog::default(), selection.clone()).unwrap();
+        let mut opening = rules.opening(Some("1444.11.11"), None, None).unwrap();
+        let w = opening.state_mut();
+        assert_eq!(w.rules_selection(), &selection);
+        assert_eq!(
+            w.great_powers_enabled(),
+            matches!(preset, RulesPreset::Base1375Free)
+        );
+        assert!(w.capital_action_enabled(MoveCapital));
+        assert_eq!(
+            w.capital_action_enabled(MoveTradePort),
+            addon == Some("Wealth of Nations")
+        );
+        assert_eq!(
+            w.capital_action_enabled(UpgradeTradeCenter),
+            addon == Some("Dharma")
+        );
+        assert!(w.trade_center_ids().any(|&id| w.trade_center_level(id) > 0));
+        let old = w.country("FRA").unwrap().capital.unwrap();
+        assert_eq!(w.main_trade_port("FRA"), Some(old));
+        let next = w.owned_land_provinces("FRA").find(|&id| id != old).unwrap();
+        w.set_capital("FRA", next).unwrap();
+        assert_eq!(w.main_trade_port("FRA"), Some(next));
+        eprintln!(
+            "{preset:?} {addon:?} packs={} FRA {old}->{next}",
+            selection.dlcs.len()
+        );
+    }
+}

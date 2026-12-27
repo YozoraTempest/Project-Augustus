@@ -19,7 +19,7 @@ use crate::{
 };
 
 /// Save schema version used by every core save envelope.
-pub const SAVE_SCHEMA_VERSION: u32 = 21;
+pub const SAVE_SCHEMA_VERSION: u32 = 22;
 pub const GREAT_POWERS_SCHEMA_VERSION: u32 = 21;
 pub const REVOLUTION_SCHEMA_VERSION: u32 = 21;
 pub const REVOLUTIONARY_GUARD_SCHEMA_VERSION: u32 = 21;
@@ -115,6 +115,8 @@ pub(crate) struct ParliamentRestore {
 }
 
 pub(crate) struct WorldRestore {
+    pub identity: crate::identity::IdentityHistory,
+    pub trade_centers: crate::TradeCentersAndPorts,
     pub rivalry: crate::rivalry::History,
     pub great_powers: crate::world::great_powers::GreatPowerHistory,
     pub revolution: Option<crate::world::revolution::RevolutionHistory>,
@@ -143,7 +145,8 @@ pub(crate) struct WorldRestore {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SavedGame {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    identity: crate::identity::IdentityHistory,
+    trade_centers: crate::TradeCentersAndPorts,
     rivalry: crate::rivalry::History,
     great_powers: crate::world::great_powers::GreatPowerHistory,
     revolution: Option<crate::world::revolution::RevolutionHistory>,
@@ -310,6 +313,8 @@ impl SavedGame {
             company_investments: world.capture_company_investments(),
             trading_policies: world.capture_trading_policies(),
             trade_propagation: world.capture_trade_propagation(),
+            identity: world.capture_identity(),
+            trade_centers: world.capture_trade_centers_and_ports(),
             rivalry: world.capture_rivalry(),
             great_powers: world.capture_great_powers(),
             revolution: Some(world.capture_revolution()),
@@ -422,6 +427,8 @@ impl SavedGame {
                 company_investments: self.company_investments,
                 trading_policies: self.trading_policies,
                 trade_propagation: self.trade_propagation,
+                identity: self.identity,
+                trade_centers: self.trade_centers,
                 rivalry: self.rivalry,
                 great_powers: self.great_powers,
                 revolution: self.revolution,
@@ -665,6 +672,15 @@ impl SaveCodec {
                             value["schema_version"] = json!(REVOLUTION_SCHEMA_VERSION);
                             value["game"]["great_powers"] =
                                 json!(crate::world::great_powers::GreatPowerHistory::default());
+                            value
+                        }
+                        21 => {
+                            value["schema_version"] = json!(22);
+                            value["game"]["identity"] =
+                                value["game"]["great_powers"]["generations"].clone();
+                            value["game"]["rivalry"] = json!([]);
+                            value["game"]["trade_centers"] =
+                                json!(crate::TradeCentersAndPorts::default());
                             value
                         }
                         _ => unreachable!(),

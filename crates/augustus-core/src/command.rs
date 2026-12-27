@@ -1217,7 +1217,12 @@ impl World {
                 Ok(CommandOutcome::Applied)
             }
             Command::Rivalry { country, expected } => {
+                let target = expected.target.tag.clone();
                 self.apply_rivalry(&country, expected, date)?;
+                emit(sink, date, || EventKind::RivalryChanged {
+                    actor: country,
+                    target,
+                });
                 Ok(CommandOutcome::Applied)
             }
             Command::GreatPowerTakeOnDebt { country, expected } => {

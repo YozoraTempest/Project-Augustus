@@ -533,6 +533,14 @@ pub struct DeltaExtensions {
     pub great_powers: Rows<String, GreatPowerBadge>,
     pub own_great_power: Rows<String, GreatPowerDetail>,
     pub great_powers_version: Option<u64>,
+    pub rivals: Rows<String, Vec<String>>,
+    pub embargoes: Rows<String, Vec<String>>,
+    /// Thresholds are derived from the displayed integer (25 and 50).
+    pub power_projection: Rows<String, ProjectionBadge>,
+    pub rivalry_quote_version: Rows<String, u64>,
+    pub projection_version: Rows<String, u64>,
+    pub trade_centers: Rows<u32, u32>,
+    pub independent_ports: Rows<String, u32>,
     /// Region -> visible member count, area -> purchased investments, node -> policy.
     pub company_regions: Rows<String, u32>,
     pub investments: Rows<String, Set<String>>,
@@ -581,6 +589,7 @@ pub struct AuthoritativeBaseline {
 /// Private authority cursor. Never serialize or send this cache.
 pub struct SeatSnapshot {
     revolution: SeatRevolution,
+    competition: competition::SeatCompetition,
     great_powers: SeatGreatPowers,
     administration: SeatAdministration,
     limited: bool,
@@ -597,6 +606,9 @@ pub struct SeatSnapshot {
 }
 
 mod administration;
+mod competition;
+pub use competition::ProjectionBadge;
+pub(crate) use competition::PublicCompetition;
 mod great_powers;
 mod revolution;
 pub(crate) use administration::SeatAdministration;
@@ -1137,6 +1149,7 @@ impl View<'_> {
     fn event(&self, e: &SimulationEvent) -> bool {
         use EventKind::*;
         match &e.kind {
+            RivalryChanged { actor, target } => self.known(actor) && self.known(target),
             AllianceFormed { actor, target } | AllianceBroken { actor, target } => {
                 self.pair(actor, target)
             }
@@ -1319,6 +1332,7 @@ impl World {
     ) -> (AuthoritativeBaseline, SeatSnapshot) {
         let mut snapshot = SeatSnapshot {
             revolution: Default::default(),
+            competition: Default::default(),
             great_powers: Default::default(),
             administration: Default::default(),
             limited,
@@ -1550,6 +1564,7 @@ impl World {
         s.revolution.project(self, &view, frame.humans, &mut patch);
         s.great_powers
             .project(self, &view, frame.humans, s.limited, &mut patch);
+        s.competition.project(self, &view, frame.humans, &mut patch);
         s.tables = tables;
         patch.lists.write(&mut s.lists);
         s.budget = budget;
@@ -1844,7 +1859,10 @@ impl AuthoritativeDelta {
         }
         let known = |tag: &str| observer || known.contains(tag);
         if self.extensions().is_some_and(|e| {
-            e.great_powers
+            !e.valid_competition(w, &states, |t| {
+                registered(t) && known(t) && !self.forgotten.contains(t)
+            }) || e
+                .great_powers
                 .iter()
                 .any(|(tag, row)| row.is_some() && !known(tag))
         }) {
@@ -2122,6 +2140,15 @@ impl AuthoritativeDelta {
             }
         }
         for event in &self.events {
+            if let EventKind::RivalryChanged { actor, target } = &event.kind
+                && (!known(actor)
+                    || !known(target)
+                    || !registered(actor)
+                    || !registered(target)
+                    || actor == target)
+            {
+                return Err(InvalidPatch);
+            }
             if let Some(country) = own_scoped_event_country(&event.kind)
                 && own != Some(country)
             {
@@ -2341,6 +2368,9 @@ impl World {
         fresh.shadow_administration = Default::default();
         fresh.shadow_revolution = Default::default();
         fresh.revolution.history = Default::default();
+        fresh.shadow_competition = Default::default();
+        fresh.rivalry.accounts.clear();
+        fresh.trade_sites = Default::default();
         fresh.shadow_great_powers = Default::default();
         fresh.great_powers.standings = Default::default();
         fresh.companies = Default::default();
@@ -2705,6 +2735,7 @@ impl World {
         self.apply_administration(p);
         self.apply_revolution(p);
         self.apply_great_powers(p);
+        self.apply_competition(p);
     }
 
     fn commit_lists(&mut self, tag: Option<&str>, lists: &ListPatch) {

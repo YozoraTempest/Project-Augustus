@@ -182,7 +182,7 @@ impl AuthorityRoom {
                 | QueryRequest::MacroDiplomacy { .. }
         );
         let mandate = matches!(req, QueryRequest::MandateDeclaration { .. })
-            || matches!(req, QueryRequest::PeaceQuote { terms, .. } if terms.take_mandate || terms.revolution.is_some() || !terms.covert.is_empty());
+            || matches!(req, QueryRequest::PeaceQuote { terms, .. } if terms.take_mandate || terms.rivalry.is_some() || terms.revolution.is_some() || !terms.covert.is_empty());
         let private = req.is_revolution()
             || matches!(
                 req,
@@ -902,11 +902,12 @@ impl AuthorityRoom {
                 let t = &self.peers[&id].stream.as_ref().ok_or("not_started")?.target;
                 let parsed = serde_json::from_slice::<QueryRequest>(&q.payload);
                 let bytes = if let Ok(req) = &parsed
-                    && ((req.is_revolution()
-                        || matches!(req, QueryRequest::Rivalry { .. })
-                        || req.is_great_powers()
-                        || req.is_administration()
-                        || matches!(req, QueryRequest::Commerce(_)))
+                    && (matches!(req,QueryRequest::PeaceQuote{terms,..} if terms.rivalry.is_some())
+                        || (req.is_revolution()
+                            || matches!(req, QueryRequest::Rivalry { .. })
+                            || req.is_great_powers()
+                            || req.is_administration()
+                            || matches!(req, QueryRequest::Commerce(_)))
                         || matches!(
                             req,
                             QueryRequest::TradeOverview | QueryRequest::LedgerPage { .. }

@@ -133,6 +133,9 @@ impl World {
         self.rivalry.accounts.entry(id).or_default()
     }
     pub fn is_rival(&self, a: &str, b: &str) -> bool {
+        if let Some(row) = self.shadow_competition.rivals.get(a) {
+            return row.iter().any(|t| t == b);
+        }
         self.rival_account(a).is_some_and(|r| {
             r.slots
                 .iter()
@@ -143,6 +146,9 @@ impl World {
         self.is_rival(b, a)
     }
     pub fn embargoes(&self, a: &str, b: &str) -> bool {
+        if let Some(row) = self.shadow_competition.embargoes.get(a) {
+            return row.iter().any(|t| t == b);
+        }
         self.rival_account(a).is_some_and(|r| {
             r.embargoes
                 .iter()

@@ -45,7 +45,7 @@ const THEMES: Dictionary = {
 	"diplomatic": {
 		"domains": AugustusSession.DIRTY_DIPLOMACY | AugustusSession.DIRTY_RIVALRY | AugustusSession.DIRTY_IDENTITY | AugustusSession.DIRTY_MAP_CONTROL,
 		"selection": Selection.OWNER,
-		"legend": "绿 本国 · 红 交战 · 青 附属 · 蓝 盟友 · 紫 历史宿敌 · 褐 其他\n斜纹 停战 · 圆点 通行",
+		"legend": "绿 本国 · 红 交战 · 青 附属 · 蓝 盟友 · 紫 宿敌 · 褐 其他\n斜纹 停战 · 圆点 通行",
 		"hover": "选择已知国家或省份，查看与其相关的外交关系。",
 	},
 	"religion": {

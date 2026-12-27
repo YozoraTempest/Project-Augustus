@@ -376,7 +376,7 @@ fn slow_seat_sends_only_known_removals_and_discards_revoked_details() {
 
 #[test]
 fn protocol_20_preserves_nonzero_state_bills_and_company_only_changes() {
-    assert_eq!(augustus_core::lockstep::PROTOCOL_VERSION, 21);
+    assert_eq!(augustus_core::lockstep::PROTOCOL_VERSION, 22);
     let stack = ContentStack::single_base(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../tests/fixtures/mini_eu4"
@@ -793,4 +793,63 @@ fn f42_privacy_group_four_and_independent_province_bits() {
     }));
     let bytes = encode_delta(&dict, &d).unwrap();
     assert_eq!(decode_delta(&dict, &bytes).unwrap(), d);
+}
+
+#[test]
+fn m7_g6_wire_and_slow_seat_revoke_hidden_rows() {
+    let dict = dictionary();
+    let mut d = delta();
+    let e = d.extensions_mut();
+    e.rivals.insert("FRA".into(), Some(vec!["ENG".into()]));
+    e.embargoes = e.rivals.clone();
+    e.power_projection.insert(
+        "ENG".into(),
+        Some(augustus_core::sync::ProjectionBadge::new(50)),
+    );
+    e.rivalry_quote_version.insert("FRA".into(), Some(1));
+    e.projection_version.insert("FRA".into(), Some(2));
+    e.trade_centers.insert(2, Some(3));
+    e.independent_ports.insert("FRA".into(), Some(1));
+    let offset = raw(&dict, &delta()).len() - 1;
+    assert_eq!(&raw(&dict, &d)[offset..offset + 6], &[1, 6, 127, 0, 0, 0]);
+    assert_eq!(
+        decode_delta(&dict, &encode_delta(&dict, &d).unwrap()).unwrap(),
+        d
+    );
+    let mut observer = d.clone();
+    observer.target = SeatSyncTarget::Observer {
+        focus: Some("FRA".into()),
+    };
+    assert!(encode_delta(&dict, &observer).is_err());
+    let mut other = d.clone();
+    other.target = SeatSyncTarget::Country("ENG".into());
+    assert!(encode_delta(&dict, &other).is_err());
+    let mut pending = CoalescedDelta {
+        server_tick: 1,
+        clock: ClockState {
+            paused: true,
+            speed: 1,
+        },
+        delta: d,
+    };
+    let mut revoke = delta();
+    revoke.forgotten.insert("ENG".into());
+    revoke.visibility.push((2, 0));
+    revoke
+        .extensions_mut()
+        .projection_version
+        .insert("FRA".into(), Some(3));
+    pending.merge(revoke);
+    let e = pending.delta.extensions().unwrap();
+    assert!(
+        e.rivals.is_empty()
+            && e.embargoes.is_empty()
+            && e.power_projection.is_empty()
+            && e.trade_centers.is_empty()
+    );
+    assert_eq!(e.projection_version["FRA"], Some(3));
+    assert_eq!(
+        decode_delta(&dict, &encode_delta(&dict, &pending.delta).unwrap()).unwrap(),
+        pending.delta
+    );
 }

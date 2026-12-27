@@ -201,6 +201,7 @@ impl<'de> Visitor<'de> for Check<'_> {
                     | "diplomat.tasks"
                     | "game.countries.government_resources"
                     | "game.visibility"
+                    | "game.great_powers"
                     | "game.rebels"
                     | "game.countries"
                     | "province"
@@ -248,6 +249,15 @@ impl<'de> Visitor<'de> for Check<'_> {
                     "global_flag_dates" => {
                         parent == "game.script" && self.version >= REVOLUTION_SCHEMA_VERSION
                     }
+                    "identity" | "rivalry" | "trade_centers" => {
+                        parent == "game" && self.version >= 22
+                    }
+                    "embargoes"
+                    | "power_projection"
+                    | "independent_trade_port"
+                    | "independent_trade_ports"
+                    | "trade_sites"
+                    | "trade_centers_and_ports" => false,
                     "great_powers" => {
                         parent == "game" && self.version >= GREAT_POWERS_SCHEMA_VERSION
                     }

@@ -314,6 +314,7 @@ pub struct World {
     // Texture refreshes and change-log readers consume the same change independently.
     control_changed: bool,
     pub(crate) shadow_revolution: sync::SeatRevolution,
+    shadow_competition: Box<sync::PublicCompetition>,
     pub(crate) shadow_great_powers: sync::SeatGreatPowers,
     pub(crate) shadow_administration: sync::SeatAdministration,
     pub(crate) shadow_target: Option<crate::sync::SeatSyncTarget>,
@@ -628,6 +629,7 @@ impl World {
             visibility: visibility::FogOfWar::default(),
             control_changed: false,
             shadow_revolution: Default::default(),
+            shadow_competition: Default::default(),
             shadow_great_powers: Default::default(),
             shadow_administration: Default::default(),
             shadow_target: None,

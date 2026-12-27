@@ -1432,6 +1432,7 @@ impl AugustusSession {
                 | "embrace_revolution"
                 | "claim_revolution_target"
                 | "strengthen_revolutionary_zeal"
+                | "capital_action"
                 | "rivalry"
                 | "conclude_rivalry_peace"
                 | "great_power_take_on_debt"

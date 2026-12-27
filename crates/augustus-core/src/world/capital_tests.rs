@@ -331,3 +331,89 @@ fn trade_center_state_and_capital_restrictions() {
     assert_eq!(w.quote_capital_action("AAA", 2, MoveTradePort), None);
     assert_eq!(w.quote_capital_action("AAA", 3, MoveCapital), None);
 }
+
+#[test]
+fn m7_paid_orders_roundtrip_and_port_stays_private() {
+    use crate::{
+        SavedGame, Simulation,
+        debug::protocol::{SessionEvents, SessionRead},
+        sync::{SeatFrame, SeatSyncTarget},
+    };
+    use serde_json::json;
+    let opening = realm(true);
+    let mut w = opening.clone();
+    let sim = Simulation::new(coast::date());
+    let mut events = SessionEvents::default();
+    for (id, action) in [(2, MoveTradePort), (1, UpgradeTradeCenter)] {
+        let view = SessionRead {
+            world: &w,
+            simulation: &sim,
+            player: Some("AAA"),
+            events: None,
+            status: json!({}),
+            country_name: &str::to_owned,
+            province_name: &|id| id.to_string(),
+        };
+        let orders = view
+            .legal(
+                "capital_actions",
+                json!({"province_id":id}).as_object().unwrap(),
+            )
+            .unwrap();
+        let row = orders["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["args"]["expected"] == json!(order(action, id, 200)))
+            .unwrap();
+        events
+            .execute(
+                &mut w,
+                &sim,
+                Some("AAA"),
+                "capital_action",
+                row["args"].as_object().unwrap(),
+            )
+            .unwrap();
+    }
+    let save = SavedGame::capture(&w, &sim, "AAA");
+    let restored = save.restore(&opening).unwrap().world;
+    assert_eq!(restored.home_node("AAA"), Some("east"));
+    assert_eq!(restored.trade_center_level(1), 2);
+    let states = vec![2; *w.provinces().keys().next_back().unwrap() as usize + 1];
+    let frame = || SeatFrame {
+        date: coast::date(),
+        humans: &["AAA"],
+        events: &[],
+    };
+    let (owner, _) =
+        restored.extract_seat_baseline(SeatSyncTarget::Country("AAA".into()), &states, frame());
+    let (observer, _) = restored.extract_seat_baseline(
+        SeatSyncTarget::Observer {
+            focus: Some("AAA".into()),
+        },
+        &states,
+        frame(),
+    );
+    assert_eq!(
+        owner.initial.extensions().unwrap().independent_ports["AAA"],
+        Some(2)
+    );
+    assert!(
+        observer
+            .initial
+            .extensions()
+            .unwrap()
+            .independent_ports
+            .is_empty()
+    );
+    let mut shadow = opening.clone();
+    shadow
+        .apply_authoritative_baseline(&opening, &owner)
+        .unwrap();
+    assert_eq!(shadow.main_trade_port("AAA"), Some(2));
+    shadow
+        .apply_authoritative_baseline(&opening, &observer)
+        .unwrap();
+    assert_eq!(shadow.main_trade_port("AAA"), Some(1));
+}

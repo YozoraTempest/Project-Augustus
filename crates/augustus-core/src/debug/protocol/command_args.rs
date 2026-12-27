@@ -534,9 +534,10 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
             country,
             target: text("target")?,
         },
-        "rivalry" | "conclude_rivalry_peace" => {
+        "capital_action" | "rivalry" | "conclude_rivalry_peace" => {
             let cmd: Command = args.quoted_expected(&["expected"])?;
-            if !matches!(&cmd,Command::Rivalry{country:a,..} if a==&country&&kind=="rivalry")
+            if !matches!(&cmd,Command::CapitalAction{country:a,..} if a==&country&&kind=="capital_action")
+                && !matches!(&cmd,Command::Rivalry{country:a,..} if a==&country&&kind=="rivalry")
                 && !matches!(&cmd,Command::ConcludeRivalryPeace{proposer,..} if proposer==&country&&kind=="conclude_rivalry_peace")
             {
                 return Err(invalid("expected"));

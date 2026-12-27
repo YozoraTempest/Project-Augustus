@@ -316,3 +316,134 @@ fn rivalry_extinction_drops_both_directions_without_eclipse() {
     assert_eq!(w.power_projection("AAA"), 0);
     assert_eq!(w.power_projection("BBB"), 0);
 }
+
+#[test]
+fn m7_g6_known_endpoints_human_versions_and_observer_reset() {
+    use crate::sync::{SeatFrame, SeatSyncTarget};
+    let opening = fixture();
+    let mut w = opening.clone();
+    w.take_change_log();
+    select(&mut w, "AAA", "BBB");
+    assert!(w.take_change_log().domains.contains(D::RIVALRY));
+    order(&mut w, "AAA", "BBB", Action::Embargo(true), 1500);
+    w.add_power_projection("AAA", "test", 50000);
+    w.set_trade_center_level(2, 2).unwrap();
+    let frame = |humans| SeatFrame {
+        date: date(1500),
+        humans,
+        events: &[],
+    };
+    let target = SeatSyncTarget::Country("AAA".into());
+    let human = frame(&["AAA"]);
+    let (base, mut cursor) = w.extract_seat_baseline(target.clone(), &[0, 2, 1, 0], human);
+    let e = base.initial.extensions().unwrap();
+    assert_eq!(e.rivals["AAA"], Some(vec!["BBB".into()]));
+    assert_eq!(e.embargoes["AAA"], e.rivals["AAA"]);
+    assert_eq!(
+        e.power_projection["AAA"],
+        Some(crate::sync::ProjectionBadge::new(50))
+    );
+    assert_eq!(e.trade_centers[&2], Some(2));
+    assert_eq!(e.rivalry_quote_version["AAA"], Some(1));
+    assert_eq!(e.projection_version["AAA"], Some(1));
+    let mut shadow = opening.clone();
+    shadow
+        .apply_authoritative_baseline(&opening, &base)
+        .unwrap();
+    assert!(shadow.is_rival("AAA", "BBB") && shadow.embargoes("AAA", "BBB"));
+    assert_eq!(shadow.power_projection("AAA"), 50);
+    assert_eq!(shadow.trade_center_level(2), 2);
+    let revoke = w.extract_seat_delta(
+        &mut cursor,
+        frame(&[]),
+        &Default::default(),
+        Some(&crate::SightDelta {
+            revision: 1,
+            changes: vec![(2, 0)],
+            discovered: vec![],
+        }),
+    );
+    let e = revoke.extensions().unwrap();
+    assert_eq!(e.projection_version["AAA"], None);
+    assert_eq!(e.rivalry_quote_version["AAA"], None);
+    assert_eq!(e.rivals["AAA"], None);
+    assert_eq!(e.embargoes["AAA"], None);
+    assert_eq!(e.trade_centers[&2], None);
+    shadow.apply_authoritative_patch(&opening, &revoke).unwrap();
+    assert!(!shadow.is_rival("AAA", "BBB"));
+    assert_eq!(shadow.trade_center_level(2), 0);
+    let (obs, _) = w.extract_seat_baseline(
+        SeatSyncTarget::Observer {
+            focus: Some("AAA".into()),
+        },
+        &[0, 2, 2, 2],
+        frame(&["AAA"]),
+    );
+    let e = obs.initial.extensions().unwrap();
+    assert!(
+        e.rivalry_quote_version.is_empty()
+            && e.projection_version.is_empty()
+            && e.independent_ports.is_empty()
+    );
+    let (other, _) = w.extract_seat_baseline(
+        SeatSyncTarget::Country("CCC".into()),
+        &[0, 0, 1, 2],
+        frame(&["CCC"]),
+    );
+    let e = other.initial.extensions().unwrap();
+    assert!(e.rivals.is_empty() && e.embargoes.is_empty() && e.power_projection.is_empty());
+    shadow
+        .apply_authoritative_baseline(&opening, &other)
+        .unwrap();
+    assert_eq!(shadow.power_projection("AAA"), 0);
+}
+
+#[test]
+fn m7_mcp_rivalry_and_capital_share_authoritative_orders() {
+    use crate::debug::protocol::{SessionEvents, SessionRead};
+    use serde_json::json;
+    let mut w = fixture();
+    let sim = crate::Simulation::new(date(1500));
+    let view = SessionRead {
+        world: &w,
+        simulation: &sim,
+        player: Some("AAA"),
+        events: None,
+        status: json!({}),
+        country_name: &str::to_owned,
+        province_name: &|id| id.to_string(),
+    };
+    let args = json!({"target":"BBB"});
+    let values = args.as_object().unwrap();
+    let state = view.query("rivalry", values).unwrap();
+    let actions = view.legal("rivalry", values).unwrap();
+    assert_eq!(state["orders"].as_array().unwrap().len(), 2);
+    let row = &actions["actions"][1];
+    assert_eq!(row["kind"], "rivalry");
+    assert_eq!(row["args"]["expected"], state["orders"][1]);
+    let capital = view
+        .query(
+            "capital_actions",
+            json!({"province_id":1}).as_object().unwrap(),
+        )
+        .unwrap();
+    assert_eq!(capital["main_trade_port"], 1);
+    assert!(
+        view.query(
+            "capital_actions",
+            json!({"province_id":2}).as_object().unwrap()
+        )
+        .is_err()
+    );
+    let mut events = SessionEvents::default();
+    events
+        .execute(
+            &mut w,
+            &sim,
+            Some("AAA"),
+            "rivalry",
+            row["args"].as_object().unwrap(),
+        )
+        .unwrap();
+    assert!(w.is_rival("AAA", "BBB"));
+}

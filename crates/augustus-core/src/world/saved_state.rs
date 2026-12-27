@@ -694,6 +694,8 @@ impl World {
             company_investments,
             trading_policies,
             trade_propagation,
+            identity,
+            trade_centers,
             rivalry,
             great_powers,
             revolution,
@@ -958,6 +960,10 @@ impl World {
         restored.age_rules = self.age_rules.clone();
         restored.disaster_rules = self.disaster_rules.clone();
         restored.institution_rules = self.institution_rules.clone();
+        restored.capital_rules = self.capital_rules.clone();
+        restored
+            .restore_trade_centers_and_ports(trade_centers)
+            .map_err(SaveError::InvalidDomain)?;
         restored.modifier_keys.sources = self.modifier_keys.sources.clone();
         // Historical triggers can read the current age, disasters and enabled faiths.
         restored.ages = script.ages.into();
@@ -1020,6 +1026,10 @@ impl World {
             .map_err(|e| SaveError::InvalidDomain(format!("game.espionage: {e}")))?;
         restored.restore_institutions(institutions, date)?;
         restored.great_powers = self.great_powers.clone();
+        if identity != great_powers.generations {
+            return Err(SaveError::InvalidDomain("game.identity".into()));
+        }
+        // The great-power restore validates the generations before rebuilding its scoreboard.
         restored.restore_great_powers(date, great_powers)?;
         restored.rivalry.rules = self.rivalry.rules.clone();
         restored.restore_rivalry(rivalry)?;

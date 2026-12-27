@@ -86,6 +86,53 @@ impl World {
         }
         out
     }
+    fn can_replace_rival(&self, actor: &str, slot: &RivalSlot, date: GameDate) -> bool {
+        let r = &self.rivalry.rules;
+        slot.selected_on
+            .checked_add_months(12 * r.change_years)
+            .is_some_and(|d| date >= d)
+            && !self.at_war(actor, &slot.target.tag)
+            && self
+                .country(actor)
+                .is_some_and(|c| c.monarch_power.dip >= r.dip)
+    }
+
+    // Compare legal choices on the authority. Neither strength nor cooldown dates leave the seat.
+    pub(in crate::world) fn rival_quote_inputs(
+        &self,
+        a: &str,
+        date: GameDate,
+        known: impl Fn(&str) -> bool,
+    ) -> Vec<(String, u64, u8)> {
+        let candidates: std::collections::BTreeSet<_> = self
+            .candidates(a, date, &self.rival_strengths())
+            .into_iter()
+            .map(|(_, t)| t)
+            .collect();
+        let rules = &self.rivalry.rules;
+        let slots = self
+            .rival_account(a)
+            .map_or(&[][..], |r| r.slots.as_slice());
+        self.owned_land
+            .keys()
+            .filter(|b| known(b))
+            .map(|b| {
+                let replace = slots
+                    .iter()
+                    .any(|s| s.target.tag == *b && self.can_replace_rival(a, s, date));
+                let embargo = self.independent(a)
+                    && b != a
+                    && b != crate::REBEL_TAG
+                    && self.available_pair(a, b, date);
+                let flags = u8::from(candidates.contains(b))
+                    | (u8::from(replace) << 1)
+                    | (u8::from(embargo) << 2)
+                    | (u8::from(self.embargoes(a, b)) << 3)
+                    | (u8::from(slots.len() < rules.slots) << 4);
+                (b.clone(), self.country_instance(b).generation, flags)
+            })
+            .collect()
+    }
     pub fn quote_rivalry(&self, a: &str, b: &str, action: Action, date: GameDate) -> Option<Quote> {
         let r = &self.rivalry.rules;
         if r.slots == 0
@@ -110,10 +157,7 @@ impl World {
                     .map_or(&[][..], |s| s.slots.as_slice());
                 if let Some(old) = replace {
                     let slot = slots.iter().find(|s| s.target == *old)?;
-                    if date < slot.selected_on.checked_add_months(12 * r.change_years)?
-                        || self.at_war(a, &old.tag)
-                        || self.country(a)?.monarch_power.dip < r.dip
-                    {
+                    if !self.can_replace_rival(a, slot, date) {
                         return None;
                     }
                     dip = r.dip;

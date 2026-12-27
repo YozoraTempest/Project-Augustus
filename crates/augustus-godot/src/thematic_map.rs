@@ -177,7 +177,7 @@ impl<'a> Audience<'a> {
                     || d.tributary_overlord(a) == Some(b)
                     || d.tributary_overlord(b) == Some(a),
                 d.allied(a, b),
-                d.historical_rival(a, b) || d.historical_rival(b, a),
+                w.is_rival(a, b) || w.is_rival(b, a),
             ],
             truce: w
                 .truce_between(a, b)
@@ -376,7 +376,7 @@ impl Reading<'_> {
                 ["主流", "接纳", "同组未接纳", "未接纳"][rank]
             ),
             Self::Diplomacy(focus, owner, r) => {
-                let mut tags: Vec<_> = ["本国", "交战", "附属关系", "盟友", "历史宿敌"]
+                let mut tags: Vec<_> = ["本国", "交战", "附属关系", "盟友", "宿敌"]
                     .into_iter()
                     .zip(r.main)
                     .filter_map(|(k, v)| v.then_some(k))
@@ -661,6 +661,77 @@ mod tests {
             matches!(v.read(Mode::Supply, 4, "FRA", 5), Some(Reading::Supply(n, 5)) if n == limit)
         );
         assert_ne!(scale(0, 40), UNKNOWN);
+    }
+
+    #[test]
+    #[ignore = "requires EU4_GAME_DIR with 1.37.5 builtin DLC"]
+    fn m7_real_six_thematic_readings() {
+        use augustus_eu4::assets::{
+            dlc::{RulesPreset, assemble_rules},
+            mods::ModCatalog,
+        };
+        let root = std::path::PathBuf::from(std::env::var_os("EU4_GAME_DIR").unwrap());
+        let rules = assemble_rules(
+            &root,
+            &ModCatalog::default(),
+            RulesPreset::Base1375Free.selection(),
+        )
+        .unwrap();
+        let mut o = rules.opening(Some("1444.11.11"), None, None).unwrap();
+        o.state_mut().track_player_visibility(Some("FRA"));
+        let w = o.state();
+        let id = w.country("FRA").unwrap().capital.unwrap();
+        let view = Audience::new(w, "FRA", o.start_date());
+        for mode in [
+            Mode::Diplomacy,
+            Mode::Religion,
+            Mode::Culture,
+            Mode::Development,
+            Mode::Autonomy,
+            Mode::Supply,
+        ] {
+            let reading = view.read(mode, id, "FRA", 0).unwrap();
+            assert!(!reading.describe(&o).is_empty());
+            eprintln!("{mode:?} {id}: {reading:?}");
+        }
+    }
+
+    #[test]
+    fn m7_diplomatic_color_and_hover_use_active_rivals() {
+        use augustus_core::rivalry::{Account, RivalSlot, Rules};
+        let o = opening();
+        let mut w = o.state().clone().with_rivalry(Rules {
+            slots: 3,
+            ..Default::default()
+        });
+        let read = |w: &World| {
+            let v = Audience {
+                world: w,
+                date: o.start_date(),
+                player: "FRA",
+                sight: &[0, 2, 2, 2, 1, 0],
+            };
+            let r = v.relations("FRA", "ENG").unwrap();
+            (r.color(), Reading::Diplomacy("FRA", "ENG", r).describe(&o))
+        };
+        let before = read(&w);
+        assert!(!before.1.contains("宿敌"));
+        w.restore_rivalry(vec![(
+            w.country_instance("FRA"),
+            Account {
+                slots: vec![RivalSlot {
+                    target: w.country_instance("ENG"),
+                    selected_on: o.start_date(),
+                }],
+                ..Default::default()
+            },
+        )])
+        .unwrap();
+        let after = read(&w);
+        assert_ne!(before.0, after.0);
+        assert!(after.1.contains("宿敌"));
+        w.restore_rivalry(vec![]).unwrap();
+        assert_eq!(read(&w), before);
     }
 
     #[test]
