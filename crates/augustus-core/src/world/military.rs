@@ -140,6 +140,7 @@ impl World {
     }
 
     fn recruitment_modifiers(&self, province: u32) -> (Money, Money) {
+        let delay = self.blockade_recruit_time(province);
         let Some(province) = self.province(province) else {
             return (Money::ZERO, Money::ZERO);
         };
@@ -153,7 +154,7 @@ impl World {
         if let Some(tax) = province.development.tax {
             time += self.military_rules.tax_recruitment_time * Money::from(tax);
         }
-        (cost, time)
+        (cost, time + delay)
     }
 
     pub fn quote_recruitment(
