@@ -14,6 +14,11 @@ use crate::{DirtyDomains as D, GameDate, Money, World};
 
 mod action_scripts;
 mod annexation;
+pub use annexation::AbsorptionCause;
+mod marriage;
+mod succession;
+pub use marriage::*;
+pub use succession::*;
 mod tributaries;
 use tributaries::TributaryPlan;
 
@@ -49,6 +54,19 @@ impl World {
 
     pub fn with_diplomacy(mut self, diplomacy: DiplomacyState) -> Self {
         self.diplomacy = diplomacy.into();
+        self.initialize_marriages();
+        let seniors = self
+            .diplomacy
+            .subjects
+            .values()
+            .filter(|s| s.kind == SubjectKind::PersonalUnion)
+            .map(|s| s.overlord.clone())
+            .collect::<std::collections::BTreeSet<_>>();
+        for senior in seniors {
+            if self.monarch_identity(&senior).is_some() {
+                self.share_union_monarch(&senior);
+            }
+        }
         self.prune_landless_tributaries();
         if let Some(date) = self.modifier_date {
             self.refresh_great_powers(date);
@@ -227,6 +245,10 @@ impl World {
             _ => 0,
         };
         let static_milli = religion
+            + self.diplomacy_rules.succession.marriage_opinion
+                * i64::from(self.diplomacy.married(observer, target))
+            + self.diplomacy_rules.succession.dynasty_opinion
+                * i64::from(self.same_dynasty(observer, target))
             - 50_000
                 * i64::from(
                     self.papacy.excommunicated.contains_key(target) && self.catholic(observer),
@@ -485,6 +507,7 @@ impl World {
                     return Err(E::InsufficientPrestige);
                 }
             }
+            a if a.is_dynastic() => self.check_dynastic(actor, target, a, date)?,
             A::OfferAlliance if actor_subject || target_subject.is_some() => {
                 return Err(E::SubjectRestricted);
             }
@@ -519,7 +542,9 @@ impl World {
             }
             _ => {}
         }
-        let slot = if let Some(slot) = annexation_slot {
+        let slot = if action.succession_response() {
+            0
+        } else if let Some(slot) = annexation_slot {
             slot
         } else if action == A::RecallDiplomat {
             recalling.ok_or(E::NotImproving)?
@@ -528,6 +553,7 @@ impl World {
                 .ok_or(E::NoDiplomat)?
         };
         let task = match action {
+            A::AcceptSuccession | A::DeclineSuccession => DiplomatTask::Idle,
             A::SendImproveRelations => DiplomatTask::ImprovingRelations {
                 target: target.to_owned(),
             },
@@ -567,6 +593,15 @@ impl World {
             actor_country.religion.is_some() && actor_country.religion == target_country.religion;
         let at_war = self.at_war(actor, target);
         match action {
+            A::RoyalMarriage => {
+                add(F::Base, if allied { 25 } else { -10 });
+                add(F::Opinion, opinion / 2000);
+                if !allied
+                    && self.diplomacy.used_relation_slots(target) >= self.relation_slots(target)
+                {
+                    add(F::ExistingAlliances, -50);
+                }
+            }
             A::OfferAlliance => {
                 let target_alliances = self
                     .diplomacy
@@ -578,6 +613,10 @@ impl World {
                 add(F::Opinion, opinion / 2_000);
                 add(F::SameReligion, if same_religion { 10 } else { 0 });
                 add(F::ExistingAlliances, -10 * target_alliances);
+                let trust = self.diplomacy.throne_trust_delta(target, actor);
+                if trust != 0 {
+                    add(F::Opinion, trust);
+                }
                 add(
                     F::TargetAtWar,
                     if self.wars_of(target).next().is_some() {
@@ -696,13 +735,20 @@ impl World {
             tribute,
             ..
         } = order;
-        self.diplomacy
-            .diplomats
-            .entry(actor.to_owned())
-            .or_default()
-            .assign(slot, task);
+        if !action.succession_response() {
+            self.diplomacy
+                .diplomats
+                .entry(actor.to_owned())
+                .or_default()
+                .assign(slot, task);
+        }
         self.change_log.country(D::DIPLOMACY, actor);
         let domains = match action {
+            A::RoyalMarriage
+            | A::BreakMarriage
+            | A::ClaimThrone
+            | A::AcceptSuccession
+            | A::DeclineSuccession => self.commit_dynastic(actor, target, action, date)?,
             A::BreakTributary | A::OfferTributary | A::AskForTributary => {
                 self.commit_tributary(
                     actor,
@@ -1027,6 +1073,7 @@ impl World {
         date: GameDate,
         mut sink: Option<&mut EventSink>,
     ) {
+        self.expire_succession(date);
         self.tick_capital_goals();
         self.settle_monthly_espionage(date);
         if date.month() == 1 {
@@ -1278,7 +1325,13 @@ impl World {
             (crate::Money::from(dev) * per_dev * crate::Money::new(factor, 3)).trunc(),
         )
         .unwrap_or_default();
-        let base = (ratio + dev_desire - opinion / 4_000 - reduction).clamp(0, 100);
+        let base = (ratio
+            + i128::from(self.diplomacy_rules.succession.liberty)
+                * i128::from(self.diplomacy.married(subject, overlord))
+            + dev_desire
+            - opinion / 4_000
+            - reduction)
+            .clamp(0, 100);
         Some(
             (base + i128::from(self.diplomacy.subject(subject)?.liberty_delta)).clamp(0, 100) as u8,
         )
@@ -1324,3 +1377,5 @@ mod tests {
         assert!(world.change_log().domains.contains(D::DIPLOMACY));
     }
 }
+#[cfg(test)]
+mod succession_tests;

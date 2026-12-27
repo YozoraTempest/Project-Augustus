@@ -39,6 +39,11 @@ pub(super) fn load(stack: &ContentStack) -> Result<Religions, Error> {
             let Ok(object) = value.read_object() else {
                 continue;
             };
+            if object.fields().any(|(k, _, v)| {
+                k.read_str() == "can_form_personal_unions" && v.read_str().is_ok_and(|v| v == "yes")
+            }) {
+                religions.rules.union_groups.insert(name.to_string());
+            }
             read_religion(&file, &name, &object, &mut religions)?;
         }
     }
