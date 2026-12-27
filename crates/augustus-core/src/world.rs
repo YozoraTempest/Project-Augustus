@@ -14,6 +14,7 @@ mod construction;
 pub(crate) mod corruption;
 mod decrees;
 mod diplomacy;
+pub use diplomacy::*;
 mod disasters;
 mod economy;
 mod espionage;

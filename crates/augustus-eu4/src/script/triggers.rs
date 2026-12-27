@@ -958,6 +958,7 @@ impl Compiler<'_> {
             "is_enemy" => T::IsEnemy(scope(v?)?),
             "trade_embargo_by" => T::TradeEmbargoBy(scope(v?)?),
             "trade_embargoing" => T::TradeEmbargoing(scope(v?)?),
+            "senior_union_with" => T::SeniorUnionWith(scope(v?)?),
             "alliance_with" => T::AllianceWith(scope(v?)?),
             "has_opinion_modifier" if f.text("modifier") == Some("aggressive_expansion") => {
                 let value = match f.get("value") {
@@ -1015,6 +1016,31 @@ mod tests {
     use crate::script::compiler::Macros;
     use augustus_core::script::ScopeRef;
 
+    #[test]
+    fn succession_relations_compile() {
+        let tape=jomini::TextTape::from_slice(b"trigger = { marriage_with = BBB senior_union_with = FROM junior_union_with = ROOT is_lesser_in_union = no }").unwrap();
+        let fields = Field::read(tape.eu4_reader(), 0).unwrap();
+        let mut diagnostics = Vec::new();
+        let mut compiler = Compiler {
+            path: "test.txt".into(),
+            diagnostics: &mut diagnostics,
+            macros: &Macros::default(),
+            calls: Vec::new(),
+            depth: 0,
+            macro_budget: None,
+        };
+        let pu = augustus_core::SubjectKind::PersonalUnion;
+        assert_eq!(
+            compiler.conditions(&fields[0], &[], false),
+            T::And(vec![
+                T::MarriageWith(ScopeRef::CountryTag("BBB".into())),
+                T::SeniorUnionWith(ScopeRef::From),
+                T::SubjectOf(ScopeRef::Root, Some(pu)),
+                T::Not(Box::new(T::SubjectType(pu)))
+            ])
+        );
+        assert!(diagnostics.is_empty());
+    }
     #[test]
     fn is_state_and_core_predicates_keep_owner_and_explicit_scope_distinct() {
         let tape = jomini::TextTape::from_slice(

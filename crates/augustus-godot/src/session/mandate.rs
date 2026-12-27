@@ -123,14 +123,17 @@ pub(super) fn peace(session: &AugustusSession, target: &str, war_id: u32) -> Opt
     if war_id == 0 || war.attacker() != player || war.defender() != target {
         return None;
     }
-    let CasusBelli::TakeMandate { reign } = war.casus_belli() else {
-        return None;
+    let (reign, union) = match war.casus_belli() {
+        CasusBelli::TakeMandate { reign } => (reign, false),
+        CasusBelli::ClaimThrone | CasusBelli::RestoreUnion | CasusBelli::Succession => (0, true),
+        _ => return None,
     };
     let req = QueryRequest::PeaceQuote {
         war_id,
         target: target.to_owned(),
         terms: OwnedPeaceTerms {
-            take_mandate: true,
+            take_mandate: !union,
+            form_union: union,
             ..Default::default()
         },
     };
@@ -161,7 +164,7 @@ pub(super) fn peace(session: &AugustusSession, target: &str, war_id: u32) -> Opt
             }
             if t.can_send {
                 let args = json!({"proposer":player,"war_id":war_id,"target":target,"reign":reign.to_string(),
-                    "date":session.world_date(world),"take_mandate":true});
+                    "date":session.world_date(world),"take_mandate":!union,"form_union":union});
                 data.set("order", &json_dict(&stamped(session, t, args)?));
             }
             data.set("can_send", t.can_send);
@@ -169,6 +172,11 @@ pub(super) fn peace(session: &AugustusSession, target: &str, war_id: u32) -> Opt
         }
         _ => return None,
     };
+    if union {
+        data.set("title", label(world, "DIPLO_FORM_PERSONAL_UNION"));
+        data.set("tip", world.display_name(target).as_str());
+        return Some(data);
+    }
     data.set("title", label(world, "TAKE_MANDATE_PO_LIST_TEXT"));
     let tip = tooltip::eu4_text(
         world,
@@ -204,6 +212,13 @@ pub(super) fn command(
             .get("order")?
             .try_to::<VarDictionary>()
             .ok()?;
+        if args.get("form_union").is_some_and(|v| v.to::<bool>()) {
+            return (&order == args).then_some(Command::DemandUnion {
+                war_id,
+                proposer: player,
+                target,
+            });
+        }
         return (&order == args).then_some(Command::DemandMandate {
             war_id,
             proposer: player,

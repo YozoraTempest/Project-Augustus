@@ -201,7 +201,7 @@ fn normalize_empty_trigger(trigger: TriggerExpr, empty: bool) -> TriggerExpr {
 fn trigger_has_unsupported(trigger: &TriggerExpr) -> bool {
     use TriggerExpr::*;
     match trigger {
-        Unsupported | MarriageWith(_) => true,
+        Unsupported => true,
         And(terms) | Or(terms) => terms.iter().any(trigger_has_unsupported),
         Not(inner) | ScriptDescription(_, inner) | HiddenTrigger(inner) => {
             trigger_has_unsupported(inner)
@@ -1758,6 +1758,8 @@ fn collect_private_conditions(trigger: &TriggerExpr, path: &str, out: &mut Vec<S
         SubjectOf(scope_ref_value, _)
         | OverlordOf(scope_ref_value)
         | WarWith(scope_ref_value)
+        | MarriageWith(scope_ref_value)
+        | SeniorUnionWith(scope_ref_value)
         | AllianceWith(scope_ref_value)
         | TruceWith(scope_ref_value)
         | IsNeighborOf(scope_ref_value)

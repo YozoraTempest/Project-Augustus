@@ -475,6 +475,11 @@ pub enum Command {
         offer_id: u64,
         accept: bool,
     },
+    DynasticAction {
+        actor: String,
+        target: String,
+        action: DiplomaticAction,
+    },
     OfferAlliance {
         actor: String,
         target: String,
@@ -599,6 +604,11 @@ pub enum Command {
     ConcludeCovertPeace {
         proposer: String,
         expected: Box<crate::CovertPeaceOrder>,
+    },
+    DemandUnion {
+        war_id: u32,
+        proposer: String,
+        target: String,
     },
     DemandMandate {
         war_id: u32,
@@ -909,6 +919,7 @@ impl Command {
             | Self::AskForTributary { actor, .. }
             | Self::BreakTributary { actor, .. }
             | Self::RespondTributary { actor, .. }
+            | Self::DynasticAction { actor, .. }
             | Self::OfferAlliance { actor, .. }
             | Self::BreakAlliance { actor, .. }
             | Self::RequestMilitaryAccess { actor, .. }
@@ -928,6 +939,7 @@ impl Command {
             Self::ConcludeRivalryPeace { proposer, .. }
             | Self::ConcludeRevolutionPeace { proposer, .. }
             | Self::ConcludeCovertPeace { proposer, .. }
+            | Self::DemandUnion { proposer, .. }
             | Self::DemandMandate { proposer, .. }
             | Self::DemandIndependence { proposer, .. }
             | Self::NegotiatePeace { proposer, .. }
@@ -1976,6 +1988,17 @@ impl World {
                 self.respond_tributary(&actor, offer_id, accept, date, humans, sink)?;
                 Ok(CommandOutcome::Applied)
             }
+            Command::DynasticAction {
+                actor,
+                target,
+                action,
+            } => {
+                if !action.is_dynastic() {
+                    return Err(DiplomacyError::InvalidDynasticAction.into());
+                }
+                self.apply_diplomatic_action_with_seats(actor, target, action, date, sink, humans)?;
+                Ok(CommandOutcome::Applied)
+            }
             Command::OfferAlliance { actor, target } => {
                 self.apply_diplomatic_action_with_seats(
                     actor,
@@ -2298,6 +2321,26 @@ impl World {
                 self.sign_covert_peace(&proposer, &expected, date, humans, sink)?;
                 Ok(CommandOutcome::Applied)
             }
+            Command::DemandUnion {
+                war_id,
+                proposer,
+                target,
+            } => self
+                .make_peace_observed(
+                    Some(war_id),
+                    &proposer,
+                    &target,
+                    crate::PeaceTerms {
+                        covert: &[],
+                        form_union: true,
+                        ..Default::default()
+                    },
+                    (date, humans),
+                    sink,
+                )
+                .map(|_| CommandOutcome::Applied)
+                .map_err(CommandError::from),
+
             Command::DemandMandate {
                 war_id,
                 proposer,
@@ -2351,6 +2394,7 @@ impl World {
                         revolution: None,
                         covert: &[],
                         independence: false,
+                        form_union: false,
                         take_mandate: false,
                         offer,
                         provinces: &provinces,
@@ -2380,6 +2424,7 @@ impl World {
                         revolution: None,
                         covert: &[],
                         independence: false,
+                        form_union: false,
                         take_mandate: false,
                         offer: false,
                         provinces: &provinces,

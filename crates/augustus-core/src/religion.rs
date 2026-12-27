@@ -8,6 +8,8 @@ pub mod resources;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReligionRules {
+    #[serde(default)]
+    pub union_groups: std::collections::BTreeSet<String>,
     pub faiths: BTreeMap<String, Faith>,
     pub base_tolerance: [i32; 3],
     pub base_missionaries: i32,
@@ -20,6 +22,7 @@ pub struct ReligionRules {
 impl Default for ReligionRules {
     fn default() -> Self {
         Self {
+            union_groups: Default::default(),
             faiths: BTreeMap::new(),
             base_tolerance: [3, -2, -3],
             base_missionaries: 1,

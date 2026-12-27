@@ -49,6 +49,8 @@ var _cursor := 0
 var _day := -1
 # Private actionable rows are never copied to the log, replay or popup queue.
 var _inbox: Array[Dictionary] = []
+var _challenge: ConfirmationDialog
+var _challenge_pending := false
 var _seen_offers: Array[Dictionary] = []
 var _messages: Array[Dictionary] = []
 var _messages_by_seq: Dictionary[int, Dictionary] = {}
@@ -277,7 +279,41 @@ func _on_inbox_commit(_change: Dictionary) -> void:
 	_poll_tributaries()
 
 
+func _poll_succession() -> void:
+	if _challenge_pending or not GameSession.is_started():
+		return
+	var offer: Dictionary = GameSession.session.get_succession_challenge()
+	if is_instance_valid(_challenge):
+		if _challenge.get_meta("offer") == offer:
+			return
+		_challenge.queue_free()
+		_challenge = null
+	if offer.is_empty() or (_popup_blocked.is_valid() and _popup_blocked.call()):
+		return
+	_challenge = ConfirmationDialog.new()
+	add_child(_challenge)
+	_challenge.set_meta("offer", offer)
+	_challenge.title = str(offer.name)
+	_challenge.dialog_text = "%s\n%s" % [offer.title, offer.until]
+	_challenge.ok_button_text = GameSession.assets.localise_eu4("DECLARE_WAR")
+	_challenge.cancel_button_text = GameSession.assets.localise_eu4("DECLINE")
+	_challenge.get_ok_button().disabled = not offer.allowed
+	_challenge.confirmed.connect(_answer_challenge.bind("accept_succession", offer.junior))
+	_challenge.canceled.connect(_answer_challenge.bind("decline_succession", offer.junior))
+	_challenge.popup_centered()
+
+
+func _answer_challenge(action: String, junior: String) -> void:
+	_challenge_pending = true
+	_challenge.queue_free()
+	_challenge = null
+	await GameSession.dispatch_command(action, {"target": junior})
+	_challenge_pending = false
+	_poll_succession()
+
+
 func _poll_tributaries() -> void:
+	_poll_succession()
 	if not has_log():
 		return
 	var inbox := GameSession.session.get_tributary_inbox() if GameSession.is_started() else {}

@@ -157,6 +157,8 @@ pub struct OwnedPeaceTerms {
     pub independence: bool,
     #[serde(default)]
     pub take_mandate: bool,
+    #[serde(default)]
+    pub form_union: bool,
     pub offer: bool,
     pub provinces: Vec<u32>,
     pub ducats_loans: u32,
@@ -173,6 +175,7 @@ impl OwnedPeaceTerms {
             revolution: self.revolution,
             covert: &self.covert,
             take_mandate: self.take_mandate,
+            form_union: self.form_union,
             provinces: &self.provinces,
             ducats_loans: self.ducats_loans,
             annul_alliances: &self.annul_alliances,
@@ -302,7 +305,12 @@ pub struct DiplomacyTarget {
 }
 
 impl DiplomaticAction {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 18] = [
+        Self::RoyalMarriage,
+        Self::BreakMarriage,
+        Self::ClaimThrone,
+        Self::AcceptSuccession,
+        Self::DeclineSuccession,
         Self::OfferAlliance,
         Self::BreakAlliance,
         Self::SendImproveRelations,
