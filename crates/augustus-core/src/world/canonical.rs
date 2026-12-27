@@ -919,6 +919,9 @@ impl World {
         )?;
         let catalog = self.script_catalog.as_ref();
         target.field("land_rules", &catalog.land_rules)?;
+        if !catalog.on_actions.is_empty() {
+            target.field("on_actions", &catalog.on_actions)?;
+        }
         target.field(
             "script_catalog",
             (

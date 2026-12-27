@@ -315,12 +315,19 @@ impl World {
                     Task::Traveling {
                         target, arrives_on, ..
                     } if arrives_on <= date => {
-                        self.create_colony(
-                            &tag,
-                            target,
-                            self.colony_rules.initial_population,
+                        let _ = self.transfer_with_hooks(
+                            [target],
                             date,
                             sink.as_deref_mut(),
+                            |w, s| {
+                                w.create_colony(
+                                    &tag,
+                                    target,
+                                    w.colony_rules.initial_population,
+                                    date,
+                                    s,
+                                )
+                            },
                         );
                         self.change_log.province(D::COLONIES, target, Some(&tag));
                         if self.colonies.owned(&tag, target) {
@@ -391,6 +398,11 @@ impl World {
         if !self.colonies.owned(tag, id) {
             return Err(E::Target);
         }
+        self.transfer_with_hooks([id], date, None, |w, _| w.remove_colony(tag, id, date))
+            .map_err(|_| E::Target)
+    }
+
+    fn remove_colony(&mut self, tag: &str, id: u32, date: GameDate) {
         let _ = self.recall_colonist(tag, id, date);
         self.end_native_raids(id, date);
         self.colonies.active_colonies.remove(&id);
@@ -416,6 +428,5 @@ impl World {
         self.visibility.invalidate_territory();
         self.colony_changed(tag, id);
         self.reconcile_faith_eligibility(tag, date, None);
-        Ok(())
     }
 }

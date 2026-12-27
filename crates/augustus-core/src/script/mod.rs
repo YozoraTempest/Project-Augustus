@@ -13,6 +13,7 @@ pub use diplomatic_actions::{
 };
 pub mod eval;
 pub mod exec;
+pub use exec::hooks::{HookAction, OnAction};
 mod index;
 pub(crate) use index::ScriptIndex;
 pub mod state;

@@ -13,6 +13,9 @@ use crate::{
 use crate::{InteractionExpectation, InteractionPaymentExpectation};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "hooks.rs"]
+pub mod hooks;
+
 pub const MAX_EFFECT_STEPS: usize = 4096;
 const PULSE_DAYS: i32 = 20;
 const SCALE: u64 = 1_000_000;
@@ -2184,6 +2187,15 @@ impl Runner<'_> {
                         self.world.change_log.mark(D::AGES);
                     }
                 }
+                CedeProvince(_) => {
+                    let id = c.current.province();
+                    let previous = id.and_then(|p| self.world.province(p)?.owner.clone());
+                    self.world
+                        .script_change(c, stmt, self.date, self.sink.as_deref_mut())?;
+                    if let Some(id) = id {
+                        self.after_transfer(id, previous.as_deref(), depth)?;
+                    }
+                }
                 CreateColony(n) => {
                     if let Some(id) = c.current.province()
                         && let Some(owner) = c
@@ -2193,6 +2205,7 @@ impl Runner<'_> {
                             .or_else(|| c.root.owner(self.world))
                             .map(str::to_owned)
                     {
+                        let previous = self.world.province(id).and_then(|p| p.owner.clone());
                         self.world.create_colony(
                             &owner,
                             id,
@@ -2200,6 +2213,7 @@ impl Runner<'_> {
                             self.date,
                             self.sink.as_deref_mut(),
                         );
+                        self.after_transfer(id, previous.as_deref(), depth)?;
                     }
                 }
                 AddColonysize(n) => {
