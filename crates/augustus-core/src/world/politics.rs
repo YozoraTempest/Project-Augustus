@@ -101,7 +101,7 @@ impl World {
         Some([
             i64::from(adm),
             i64::from(dip) - i64::from(self.relation_slot_penalty(tag)),
-            i64::from(mil) - i64::from(self.leader_upkeep(tag)),
+            i64::from(mil) - i64::from(self.national_leader_upkeep(tag)),
         ])
     }
 
@@ -210,7 +210,7 @@ impl World {
                         delta(ModifierKey::WarExhaustion),
                         delta(ModifierKey::GlobalAutonomy),
                         self.political_changes(tag).unwrap(),
-                        self.leader_upkeep(tag),
+                        self.national_leader_upkeep(tag),
                         self.gross_monarch_power(tag).unwrap(),
                         self.active_government_asset(tag)
                             .map(|(idx, key)| (idx, delta(key))),

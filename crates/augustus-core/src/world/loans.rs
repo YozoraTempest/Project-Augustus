@@ -225,6 +225,7 @@ impl World {
         forced: bool,
         mut sink: Option<&mut EventSink>,
     ) {
+        self.terminate_companies(tag, date);
         let country = self.countries.get_mut(tag).unwrap();
         let from = country.stability;
         country.finances.clear_for_bankruptcy(until);

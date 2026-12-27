@@ -426,6 +426,10 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
             army_id: army()?,
             destination: id("destination")?,
         },
+        "hire_mercenary" => Command::HireMercenary {
+            country,
+            expected: args.required("expected")?,
+        },
         "recruit_general" => Command::RecruitGeneral { country },
         "assign_general" => Command::AssignGeneral {
             country,

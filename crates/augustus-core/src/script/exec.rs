@@ -482,6 +482,9 @@ impl Evaluator<'_> {
         let Some(def) = catalog.events.get(&p.event_id) else {
             return vec![];
         };
+        if let Some(legal) = self.world.company_event_options(p, self.date) {
+            return legal;
+        }
         if let Some(legal) = self.world.revolution_options(p, def, self.date) {
             return legal;
         }
@@ -2757,7 +2760,11 @@ impl Runner<'_> {
         if !force
             && (!self
                 .world
-                .revolution_event_trigger(tag, &d.id, province, self.date)
+                .company_event_trigger(tag, &d.id, self.date)
+                .or_else(|| {
+                    self.world
+                        .revolution_event_trigger(tag, &d.id, province, self.date)
+                })
                 .unwrap_or_else(|| self.eval().eval_bool(&c, &d.trigger))
                 || self.world.script_state.fired_unique_events.contains(&d.id))
         {
@@ -2834,7 +2841,12 @@ impl Runner<'_> {
             instance_id,
             province,
         });
-        if !self
+        if d.id == "mercs.1" && self.world.script_catalog.mercenaries.discontent.is_some() {
+            let roll = self.roll();
+            self.world
+                .select_company_target(tag, self.date, instance_id, roll, &mut c)
+                .ok_or(ScriptError::Unavailable)?;
+        } else if !self
             .world
             .revolution_immediate(tag, &d.id, province, self.date, instance_id)?
         {
@@ -2960,10 +2972,11 @@ impl Runner<'_> {
         if policy_relevant {
             self.policy_strict = true;
         }
-        if !self
-            .world
-            .revolution_choice(p, d, index, self.date)
-            .map_err(|_| ScriptError::Unavailable)?
+        if !self.world.company_event_choice(p, index)
+            && !self
+                .world
+                .revolution_choice(p, d, index, self.date)
+                .map_err(|_| ScriptError::Unavailable)?
         {
             self.run(&mut c, &d.options[index].effect, 0)?;
         }

@@ -222,6 +222,7 @@ impl World {
         mut sink: Option<&mut EventSink>,
     ) -> Vec<WarAiDecision> {
         let uprisings = self.rebel_threats();
+        self.release_peacetime_companies(humans);
         let tags: Vec<_> = self
             .war_state
             .by_country
@@ -845,6 +846,16 @@ impl World {
             return skip_recruit("no_eligible_recruitment");
         };
         let manpower = state.manpower.as_ref().map_or(0, |pool| pool.available);
+        if manpower < 1000
+            && let Some(province) = self.ai_company(country, date, forecast.balance())
+        {
+            return RecruitChoice {
+                action: "hire_mercenary".into(),
+                province: Some(province),
+                reason: "low_manpower".into(),
+            };
+        }
+        let state = self.country(country).unwrap();
         let military = state.military.as_ref();
         let provinces = || {
             self.owned_land

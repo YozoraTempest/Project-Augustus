@@ -149,6 +149,66 @@ fn guard_row(
 #[godot_api]
 impl AugustusGuardView {
     #[func]
+    fn companies(
+        session: Gd<AugustusSession>,
+        province: u32,
+        when: GString,
+    ) -> Array<VarDictionary> {
+        let session = session.bind();
+        let (Some((opening, Some(tag))), Some(day)) = (session.map_context(), date(when)) else {
+            return Array::new();
+        };
+        let world = opening.state();
+        let Some(country) = world.country(tag) else {
+            return Array::new();
+        };
+        let province = if province == 0 {
+            country.capital.unwrap_or_default()
+        } else {
+            province
+        };
+        if session.remote_session() {
+            return Array::new();
+        }
+        let mut offers = Array::new();
+        for (id, template) in &world.script_catalog().mercenaries.templates {
+            let Ok(quote) = world.quote_mercenary(tag, id, province, day) else {
+                continue;
+            };
+            let [infantry, cavalry, artillery] = quote.units;
+            let location = format!("PROV{province}");
+            let home = format!("PROV{}", template.home_province.unwrap_or(province));
+            let enabled = country.finances.treasury() >= quote.cost;
+            let expected = serde_json::to_string(&quote).expect("company quote");
+            let reason = if enabled {
+                ""
+            } else {
+                opening
+                    .loaded_text("MACRO_NOT_ENOUGH_DUCATS")
+                    .unwrap_or("¤")
+            };
+            let leader = if quote.leader {
+                opening.loaded_text("GENERAL").unwrap_or("★")
+            } else {
+                "—"
+            };
+            let row = vdict! {
+                "name"=>opening.loaded_text(id).unwrap_or(id.as_str()),
+                "location"=>opening.loaded_text(&location).unwrap_or(location.as_str()),
+                "home"=>opening.loaded_text(&home).unwrap_or(home.as_str()),
+                "expected"=>expected.as_str(),"ready"=>quote.task.completes_on.to_string().as_str(),
+                "enabled"=>enabled,"reason"=>reason,"leader"=>leader,
+                "cost"=>quote.cost.normalize().to_string().as_str(),
+                "monthly"=>quote.monthly.round_dp(3).normalize().to_string().as_str(),
+                "manpower"=>world.company_reserve(&quote) as i64,
+                "infantry"=>infantry,"cavalry"=>cavalry,"artillery"=>artillery
+            };
+            offers.push(&row);
+        }
+        offers
+    }
+
+    #[func]
     fn recruitment(session: Gd<AugustusSession>, province: u32, when: GString) -> VarDictionary {
         let session = session.bind();
         let (Some((opening, Some(tag))), Some(day)) = (session.map_context(), date(when)) else {
@@ -371,7 +431,11 @@ impl AugustusGuardView {
             .sum::<i64>()
             .checked_div(army.regiments.len() as i64)
             .unwrap_or_default();
-        vdict! {"drilling"=>state.drilling(),"can_toggle"=>expected.is_some(),"average"=>average,
+        let reserve = world
+            .mercenary_pool(id)
+            .map(|p| format!("{}/{}", p.men(), p.capacity))
+            .unwrap_or_default();
+        vdict! {"reserve"=>reserve.as_str(),"low_reserve"=>world.mercenary_low_manpower(id),"drilling"=>state.drilling(),"can_toggle"=>expected.is_some(),"average"=>average,
         "expected"=>serde_json::to_string(&expected).expect("drill expectation").as_str(),"units"=>&units}
     }
 }

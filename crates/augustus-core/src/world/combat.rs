@@ -2138,6 +2138,8 @@ impl World {
             return;
         };
         self.forget_rebel_army(&army);
+        let refund = refund && !self.is_mercenary_army(army_id);
+        self.end_mercenary(army_id);
         let losses = army.strength();
         if losses != 0 {
             let enemies: Vec<_> = enemies.iter().map(String::as_str).collect();
