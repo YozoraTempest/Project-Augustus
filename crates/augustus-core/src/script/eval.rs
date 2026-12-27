@@ -474,6 +474,16 @@ impl<'a> Evaluator<'a> {
         {
             return TriBool::Unknown;
         }
+        // 单一国家旗标不读取 ROOT、FROM 或事件目标，避免为每个商人分配三份标签。
+        match expr {
+            TriggerExpr::HasCountryFlag(flag) => {
+                return self.world.script_state.has_country_flag(actor, flag).into();
+            }
+            TriggerExpr::Not(inner) if let TriggerExpr::HasCountryFlag(flag) = inner.as_ref() => {
+                return (!self.world.script_state.has_country_flag(actor, flag)).into();
+            }
+            _ => {}
+        }
         let origin = ScopeContext::country(actor);
         let mut view = View::new(&origin);
         view.from = Target::TradeNode(node);
@@ -1148,7 +1158,7 @@ impl<'a> Evaluator<'a> {
                         .checked_add_days(*days)
                         .is_some_and(|until| until <= self.date)
                 }),
-            HasCountryFlag(x) => s.country_flags.get(tag?).is_some_and(|f| f.contains(x)),
+            HasCountryFlag(x) => s.has_country_flag(tag?, x),
             HasProvinceFlag(x) => s.province_flags.get(&id?).is_some_and(|f| f.contains(x)),
             HasCountryModifier(x) => s
                 .country_modifiers

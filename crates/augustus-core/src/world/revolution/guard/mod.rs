@@ -971,10 +971,21 @@ mod f42_service {
     #[test]
     fn f42_ai_reserves_all_queued_upkeep_and_falls_back_to_regular() {
         let mut w = world();
+        assert!(
+            w.ai_regiment(
+                TAG,
+                3,
+                Infantry,
+                day(1),
+                || panic!("foreign province has no quote"),
+                true
+            )
+            .is_none()
+        );
         let mut budget = w.country_monthly_budget(TAG).unwrap();
         budget.tax = Money::from(5);
         assert_eq!(
-            w.ai_regiment(TAG, 2, Infantry, day(1), &budget, false)
+            w.ai_regiment(TAG, 2, Infantry, day(1), || &budget, false)
                 .unwrap()
                 .class,
             RegimentClass::RevolutionaryGuard
@@ -982,14 +993,14 @@ mod f42_service {
         w.start_recruitment(TAG, 1, Infantry, day(1)).unwrap();
         budget.tax = Money::new(8, 1);
         assert_eq!(
-            w.ai_regiment(TAG, 2, Infantry, day(1), &budget, false)
+            w.ai_regiment(TAG, 2, Infantry, day(1), || &budget, false)
                 .unwrap()
                 .class,
             RegimentClass::Regular
         );
         budget.tax = Money::new(4, 1);
         assert!(
-            w.ai_regiment(TAG, 2, Infantry, day(1), &budget, false)
+            w.ai_regiment(TAG, 2, Infantry, day(1), || &budget, false)
                 .is_none()
         );
     }

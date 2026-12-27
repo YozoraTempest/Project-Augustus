@@ -839,9 +839,10 @@ impl World {
         if monthly_maintenance > monthly_tax {
             return skip_recruit("maintenance_exceeds_tax");
         }
-        let Some(forecast) = self.forecast_country_monthly_budget(country, date) else {
-            return skip_recruit("no_eligible_recruitment");
-        };
+        // 先取得合法报价再查贸易与补员，炮兵和步兵共同读取本次决策的预算。
+        let forecast = std::cell::LazyCell::new(|| {
+            self.forecast_with_trade(country, date, self.trade_income(country))
+        });
         let Some(state) = self.country(country) else {
             return skip_recruit("no_eligible_recruitment");
         };
@@ -889,12 +890,12 @@ impl World {
             artillery = provinces()
                 .filter(|id| screened.get(id) == Some(&true))
                 .find_map(|id| {
-                    self.ai_regiment(country, id, UnitKind::Artillery, date, &forecast, true)
+                    self.ai_regiment(country, id, UnitKind::Artillery, date, || &forecast, true)
                 });
         }
         let order = artillery.or_else(|| {
             provinces().find_map(|id| {
-                self.ai_regiment(country, id, UnitKind::Infantry, date, &forecast, true)
+                self.ai_regiment(country, id, UnitKind::Infantry, date, || &forecast, true)
             })
         });
         if let Some(quote) = order {
