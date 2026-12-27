@@ -21,12 +21,15 @@ pub(crate) mod governments;
 pub(crate) mod hre;
 mod institutions;
 pub mod lua_defines;
+mod mercenaries;
 pub(crate) mod missions;
 pub(crate) mod papacy;
 pub(crate) mod parliament;
 mod peace_treaties;
+pub(crate) mod personalities;
 pub(crate) mod policies;
 pub mod revolution;
+pub(crate) mod rivalry;
 #[cfg(test)]
 #[path = "../../tests/unit/script.rs"]
 mod tests;
@@ -89,8 +92,12 @@ pub(crate) fn compile_with_macros(
     defines: &crate::Defines,
     diagnostics: &mut Vec<ScriptDiagnostic>,
 ) -> ScriptCatalog {
-    let mut catalog = ScriptCatalog::default();
-    catalog.monarch_skill_bounds = effects::monarch_skill_bounds(defines, diagnostics);
+    let mut catalog = ScriptCatalog {
+        monarch_skill_bounds: effects::monarch_skill_bounds(defines, diagnostics),
+        leader_traits: personalities::compile(stack, macros, defines, diagnostics),
+        mercenaries: mercenaries::compile(stack, macros, defines, diagnostics),
+        ..Default::default()
+    };
     let dlcs = load_dlcs(stack, diagnostics, Some(&mut catalog.known_dlcs));
     let (government_rules, government_report) =
         governments::compile(stack, macros, &dlcs, defines, diagnostics);

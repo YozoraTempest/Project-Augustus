@@ -23,7 +23,7 @@ signal area_highlight_changed(members: PackedInt64Array)
 # 只组装省份页使用的原版分支。
 const CONTENT := {
 	"provinceview": "provinceview_bg provinceview_foreign_bg provinceview_bg_large provinceview_foreign_bg_large trade_icon military_icon province_terrain top_section_window province_window state_window buildings_window history_window institution_icon institutions_window",
-	"top_section_window": "province_tab_button states_tab_button province_banner_foreign province_banner provincename capitalname area_name region_name move_capital move_trade_port add_parliament have_parliament have_capital history close_button",
+	"top_section_window": "province_tab_button states_tab_button province_banner_foreign province_banner provincename capitalname area_name region_name move_capital move_trade_port add_parliament have_parliament have_capital have_trade_port history close_button",
 	"province_window": "trade_company_icon trade_company_button tax_base_increase_button tax_base_exploit_button tax_base_value prod_base_increase_button prod_base_exploit_button prod_base_value mp_base_increase_button mp_base_exploit_button mp_base_value development_icon development_value tax tax_value production production_value total total_value religion_title religion bad_religion_icon religion_button religion_icon claims_title add_core_button abandon_core_button claim_province_button cores_box progress_bar_window unrest_title unrest_value local_autonomy_title local_autonomy_value inc_autonomy_button dec_autonomy_button culture_title change_culture_button culture build_landunit_button build_merc_button build_navy_button occupied_by transfer_occupation_button occupied_by_shield sailor sailor_value manpower manpower_value supply supply_value warscore_icon warscore_value no_building_fort maintenance_icon fort_maintenance_checkbox defensiveness_icon garrison_value building_fort fort_number tradepower tradepower_value tradevalue tradevalue_value goodsproduced goodsproduced_value resource_icon resource_price_value resource_price_gold queue_window foreign_province_window buildings_button tradegoods_province_window hre_button",
 	"progress_bar_window": "mutually_progress_frame mutually_progress mutually_progress_icon mutually_cancel",
 	"state_window": "make_state is_territory states_view_bg state_name income_label income_value governing_capacity_label governing_capacity_value prosperity_progress_frame prosperity edict_overlay edict_icon current_edict view_edicts_button is_state concentrate_development centralize_state abandon_state core_all stateviews_listbox sort_state_core sort_state_devastation sort_state_province_name sort_state_shield sort_state_development sort_state_religion sort_state_province_culture sort_state_unrest sort_state_fort provinces_listbox",
@@ -62,6 +62,7 @@ var _core_progress_window: Control
 var _core_progress: TextureProgressBar
 var _progress_active := false
 var _occupation_caption := ""
+var _capital_actions := preload("res://scenes/game/binders/capital_actions.gd").new()
 var _current: Dictionary
 var _military_level: Variant
 var _show_site_upgrade := false
@@ -339,6 +340,7 @@ func _toggle_institutions() -> void:
 	_apply_sidebar_visibility()
 
 func begin_slide_out() -> void:
+	_capital_actions.dismiss()
 	_admin.dismiss()
 	_seat.clear()
 	chronicle.close()
@@ -409,8 +411,7 @@ func present(p: Dictionary, military_level: Variant, reset: bool) -> void:
 		return
 	var changed: bool = _current.get("id") != p.id
 	var sites_changed: bool = changed or reset or site_access_changed or _current.get("great_projects", []) != p.get("great_projects", [])
-	if changed or reset or _current.get("trade_center", {}) != p.get("trade_center", {}):
-		_present_trade_center(p.get("trade_center", {}))
+	if changed or reset: _capital_actions.dismiss()
 	_current = p
 	_military_level = military_level
 	_show_site_upgrade = show_site_upgrade
@@ -648,11 +649,12 @@ func _present_trade_center(center: Dictionary) -> void:
 	var coastal := bool(center.get("coastal", false))
 	var button := view.get_control("center_of_trade_button") as Button
 	var icon := view.get_control("center_of_trade_icon")
-	var interactive: bool = button != null and (center.get("can_upgrade", false) or center.get("can_downgrade", false))
+	var upgrade: bool = center.get("can_upgrade", false) and _current.get("upgrade_trade_center", {}).get("affordable", true)
+	var interactive: bool = button != null and (upgrade or center.get("can_downgrade", false))
 	var displayed := button if interactive or icon == null else icon
 	if button != null:
 		button.disabled = not interactive
-		button.button_mask = MOUSE_BUTTON_MASK_LEFT if center.get("can_upgrade", false) else 0
+		button.button_mask = MOUSE_BUTTON_MASK_LEFT if upgrade else 0
 	for control: Control in [button, icon]:
 		if control == null: continue
 		var shown := level > 0 and control == displayed
@@ -678,6 +680,9 @@ func _on_trade_center_input(event: InputEvent, button: Button) -> void:
 		_change_trade_center(false)
 
 func _change_trade_center(upgrade: bool) -> void:
+	# 有迁都面板报价时，左键由同一套确认框提交一次。
+	if upgrade and _current.has("upgrade_trade_center"):
+		return
 	var center: Dictionary = _current.get("trade_center", {})
 	if center.get("can_upgrade" if upgrade else "can_downgrade", false):
 		_action.call("change_trade_center", {"upgrade": upgrade})
@@ -804,6 +809,14 @@ func _show_state(opened: bool) -> void:
 func close_state() -> void:
 	if _state_open: _show_state(false)
 
+func _present_sites() -> void:
+	var port: bool = _current.get("have_trade_port", false)
+	if view.has_control("have_trade_port"):
+		view.set_visible("have_trade_port", not _state_open and port)
+	_capital_actions.present(ui.focus, view, _current, _refresh_administration, _state_open, false)
+	_present_trade_center(_current.get("trade_center", {}))
+	view.set_text("tradepower_value", str(_current.get("trade_power", "—")))
+
 func _apply_tabs() -> void:
 	_seat.present(_current, _state_open)
 	if institutions != null: view.set_visible("institution_icon", not _state_open and _current.get("kind") == "land")
@@ -819,8 +832,7 @@ func _apply_tabs() -> void:
 		view.set_visible(key, not _state_open)
 	var capital: bool = _current.get("is_country_capital", false)
 	view.set_visible("have_capital", not _state_open and capital)
-	view.set_visible("move_capital", not _state_open and not foreign and not capital)
-	view.set_visible("move_trade_port", not _state_open and not foreign)
+	_present_sites()
 	if view.has_control("history"):
 		view.set_visible("history", not _state_open and _current.get("kind") == "land")
 
@@ -927,6 +939,7 @@ func _select_area_province(id: int) -> void:
 	province_requested.emit(id)
 
 func clear_selection() -> void:
+	_capital_actions.dismiss()
 	if _revolution != null:
 		_revolution.clear()
 	_admin.dismiss()

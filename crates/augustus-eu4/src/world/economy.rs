@@ -153,6 +153,8 @@ pub(super) fn load(content: &ContentRoot, defines: &crate::Defines) -> Result<Ec
                     // 天朝按生效的完整同名段结算，避免基础收入重复。
                     rates.remove(&ModifierKey::MonthlyMandate);
                     rates.remove(&ModifierKey::YearlyMeritocracy);
+                    // TraditionAccount applies the base annual decay before modifiers.
+                    rates.remove(&ModifierKey::NavyTraditionDecay);
                     rates.remove(&ModifierKey::Merchants);
                     rates.remove(&ModifierKey::NumAcceptedCultures);
                     // 基础人力由 MilitaryRules 计入上限。

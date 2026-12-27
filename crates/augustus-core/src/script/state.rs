@@ -85,6 +85,12 @@ pub struct ScriptState {
 }
 
 impl ScriptState {
+    pub(super) fn has_country_flag(&self, tag: &str, flag: &str) -> bool {
+        self.country_flags
+            .get(tag)
+            .is_some_and(|flags| flags.contains(flag))
+    }
+
     pub fn variable(&self, scope: &ScopeTarget, name: &str) -> i64 {
         match scope {
             ScopeTarget::Country(tag) => self.country_variables.get(tag),

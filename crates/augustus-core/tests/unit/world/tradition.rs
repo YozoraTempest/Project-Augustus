@@ -9,6 +9,9 @@ use crate::{
 };
 use std::collections::BTreeMap;
 
+#[path = "leaders/contracts.rs"]
+mod leader_contracts;
+
 mod common {
     use crate as augustus_core;
     include!("../../common/mod.rs");

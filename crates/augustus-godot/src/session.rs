@@ -46,6 +46,7 @@ use crate::map_renderer::political_map::{
     name_overrides,
 };
 use crate::{mod_stack, tooltip};
+use augustus_eu4::assets::dlc::{AssembledRules, RulesPreset, RulesSelection, assemble_rules};
 use read_models::COUNTRY_DIPLOMATIC_ACTIONS;
 
 mod administration;
@@ -90,6 +91,7 @@ type InflationHistory = BTreeMap<String, Vec<(i16, u8, f64)>>;
 #[derive(GodotClass)]
 #[class(init, base = RefCounted)]
 pub(crate) struct AugustusSession {
+    rules_preset: Option<RulesPreset>,
     requested_opening: (Option<String>, Option<String>),
     world: Option<OpeningWorld>,
     ui_read_version: ui_version::ReadVersion,
@@ -201,63 +203,79 @@ fn join_job<T>(slot: &mut Option<JoinHandle<T>>) {
 #[godot_api]
 impl AugustusSession {
     #[constant]
-    const DIRTY_SCRIPT: i64 = DirtyDomains::SCRIPT.bits() as i64;
+    const DIRTY_SCRIPT: i64 = DirtyDomains::SCRIPT.as_i64();
     #[constant]
-    const DIRTY_TREASURY: i64 = DirtyDomains::TREASURY.bits() as i64;
+    const DIRTY_TREASURY: i64 = DirtyDomains::TREASURY.as_i64();
     #[constant]
-    const DIRTY_COLONIES: i64 = DirtyDomains::COLONIES.bits() as i64;
+    const DIRTY_COLONIES: i64 = DirtyDomains::COLONIES.as_i64();
     #[constant]
-    const DIRTY_MISSIONS: i64 = DirtyDomains::MISSIONS.bits() as i64;
+    const DIRTY_MISSIONS: i64 = DirtyDomains::MISSIONS.as_i64();
     #[constant]
-    const DIRTY_REBELS: i64 = DirtyDomains::REBELS.bits() as i64;
+    const DIRTY_REBELS: i64 = DirtyDomains::REBELS.as_i64();
     #[constant]
-    const DIRTY_MONARCH_PWR: i64 = DirtyDomains::MONARCH_PWR.bits() as i64;
+    const DIRTY_MONARCH_PWR: i64 = DirtyDomains::MONARCH_PWR.as_i64();
     #[constant]
-    const DIRTY_MANPOWER: i64 = DirtyDomains::MANPOWER.bits() as i64;
+    const DIRTY_MANPOWER: i64 = DirtyDomains::MANPOWER.as_i64();
     #[constant]
-    const DIRTY_PROVINCE_ECO: i64 = DirtyDomains::PROVINCE_ECO.bits() as i64;
+    const DIRTY_PROVINCE_ECO: i64 = DirtyDomains::PROVINCE_ECO.as_i64();
     #[constant]
-    const DIRTY_CONSTRUCTION: i64 = DirtyDomains::CONSTRUCTION.bits() as i64;
+    const DIRTY_CONSTRUCTION: i64 = DirtyDomains::CONSTRUCTION.as_i64();
     #[constant]
-    const DIRTY_MILITARY: i64 = DirtyDomains::MILITARY.bits() as i64;
+    const DIRTY_MILITARY: i64 = DirtyDomains::MILITARY.as_i64();
     #[constant]
-    const DIRTY_DIPLOMACY: i64 = DirtyDomains::DIPLOMACY.bits() as i64;
+    const DIRTY_DIPLOMACY: i64 = DirtyDomains::DIPLOMACY.as_i64();
     #[constant]
-    const DIRTY_INSTITUTIONS: i64 = DirtyDomains::INSTITUTIONS.bits() as i64;
+    const DIRTY_INSTITUTIONS: i64 = DirtyDomains::INSTITUTIONS.as_i64();
     #[constant]
-    const DIRTY_MODIFIERS: i64 = DirtyDomains::MODIFIERS.bits() as i64;
+    const DIRTY_MODIFIERS: i64 = DirtyDomains::MODIFIERS.as_i64();
     #[constant]
-    const DIRTY_MAP_CONTROL: i64 = DirtyDomains::MAP_CONTROL.bits() as i64;
+    const DIRTY_MAP_CONTROL: i64 = DirtyDomains::MAP_CONTROL.as_i64();
     #[constant]
-    const DIRTY_CLOCK: i64 = DirtyDomains::CLOCK.bits() as i64;
+    const DIRTY_CLOCK: i64 = DirtyDomains::CLOCK.as_i64();
     #[constant]
-    const DIRTY_TRADE: i64 = DirtyDomains::TRADE.bits() as i64;
+    const DIRTY_TRADE: i64 = DirtyDomains::TRADE.as_i64();
     #[constant]
-    const DIRTY_AGES: i64 = DirtyDomains::AGES.bits() as i64;
+    const DIRTY_AGES: i64 = DirtyDomains::AGES.as_i64();
     #[constant]
-    const DIRTY_DISASTERS: i64 = DirtyDomains::DISASTERS.bits() as i64;
+    const DIRTY_DISASTERS: i64 = DirtyDomains::DISASTERS.as_i64();
     #[constant]
-    const DIRTY_ESTATES: i64 = DirtyDomains::ESTATES.bits() as i64;
+    const DIRTY_ESTATES: i64 = DirtyDomains::ESTATES.as_i64();
     #[constant]
-    const DIRTY_GOVERNMENT: i64 = DirtyDomains::GOVERNMENT.bits() as i64;
+    const DIRTY_GOVERNMENT: i64 = DirtyDomains::GOVERNMENT.as_i64();
     #[constant]
-    const DIRTY_DYNAMIC_COUNTRIES: i64 = DirtyDomains::DYNAMIC_COUNTRIES.bits() as i64;
+    const DIRTY_DYNAMIC_COUNTRIES: i64 = DirtyDomains::DYNAMIC_COUNTRIES.as_i64();
     #[constant]
-    const DIRTY_HRE: i64 = DirtyDomains::HRE.bits() as i64;
+    const DIRTY_HRE: i64 = DirtyDomains::HRE.as_i64();
     #[constant]
-    const DIRTY_TRADE_COMPANIES: i64 = DirtyDomains::TRADE_COMPANIES.bits() as i64;
+    const DIRTY_TRADE_COMPANIES: i64 = DirtyDomains::TRADE_COMPANIES.as_i64();
     #[constant]
-    const DIRTY_REVOLUTION: i64 = DirtyDomains::REVOLUTION.bits() as i64;
+    const DIRTY_REVOLUTION: i64 = DirtyDomains::REVOLUTION.as_i64();
     #[constant]
-    const DIRTY_GREAT_POWERS: i64 = DirtyDomains::GREAT_POWERS.bits() as i64;
+    const DIRTY_GREAT_POWERS: i64 = DirtyDomains::GREAT_POWERS.as_i64();
     #[constant]
-    const DIRTY_CELESTIAL: i64 = DirtyDomains::CELESTIAL.bits() as i64;
+    const DIRTY_CELESTIAL: i64 = DirtyDomains::CELESTIAL.as_i64();
     #[constant]
-    const DIRTY_PARLIAMENT: i64 = DirtyDomains::PARLIAMENT.bits() as i64;
+    const DIRTY_PARLIAMENT: i64 = DirtyDomains::PARLIAMENT.as_i64();
     #[constant]
-    const DIRTY_PAPACY: i64 = DirtyDomains::PAPACY.bits() as i64;
+    const DIRTY_PAPACY: i64 = DirtyDomains::PAPACY.as_i64();
     #[constant]
-    const DIRTY_ALL: i64 = DirtyDomains::ALL.bits() as i64;
+    const DIRTY_GOVERNMENT_MECHANICS: i64 = DirtyDomains::GOVERNMENT_MECHANICS.as_i64();
+    #[constant]
+    const DIRTY_FAITH: i64 = DirtyDomains::FAITH.as_i64();
+    #[constant]
+    const DIRTY_POLICIES: i64 = DirtyDomains::POLICIES.as_i64();
+    #[constant]
+    const DIRTY_RIVALRY: i64 = DirtyDomains::RIVALRY.as_i64();
+    #[constant]
+    const DIRTY_IDENTITY: i64 = DirtyDomains::IDENTITY.as_i64();
+    #[constant]
+    const DIRTY_MERCENARIES: i64 = DirtyDomains::MERCENARIES.as_i64();
+    #[constant]
+    const DIRTY_LEADERS: i64 = DirtyDomains::LEADERS.as_i64();
+    #[constant]
+    const DIRTY_BLOCKADES: i64 = DirtyDomains::BLOCKADES.as_i64();
+    #[constant]
+    const DIRTY_ALL: i64 = DirtyDomains::ALL.as_i64();
 
     #[func]
     fn start_network_room(&mut self, options: VarDictionary) -> GString {
@@ -654,6 +672,11 @@ impl AugustusSession {
     }
 
     #[func]
+    fn set_pure_files(&mut self, enabled: bool) {
+        self.rules_preset = enabled.then_some(RulesPreset::PureFiles);
+    }
+
+    #[func]
     fn load_map(&mut self, game_dir: GString) -> GString {
         if self.room.is_some() {
             return project_message("net.denied");
@@ -665,6 +688,7 @@ impl AugustusSession {
         let view = self.view_for_opening(game_dir.to_string(), &[]);
         let prepared = match PreparedOpening::read(
             view,
+            self.rules_preset,
             std::mem::take(&mut self.requested_opening),
             &map_cache_dir(),
             || {},
@@ -822,7 +846,8 @@ impl AugustusSession {
         let Some(view) = &self.content_view else {
             return project_message("session.map_load");
         };
-        let stack = Arc::clone(&view.stack);
+        let view = view.clone();
+        let selection = world.state().rules_selection().clone();
         let date = date.to_string();
         let cached = self
             .recent_openings
@@ -834,8 +859,14 @@ impl AugustusSession {
             .spawn(move || {
                 let world = match cached {
                     Some(w) => w,
-                    None => OpeningWorld::from_geography(&stack, geography, &date)
-                        .map_err(|error| error.to_string())?,
+                    None => {
+                        let rules = view.rules(selection)?;
+                        let mut world =
+                            OpeningWorld::from_geography(&rules.stack, geography, &date)
+                                .map_err(|error| error.to_string())?;
+                        world.state_mut().set_rules_selection(rules.selection);
+                        world
+                    }
                 };
                 let ids = country_render_ids(&world);
                 let palette = PoliticalPalette::new(&world, &ids);
@@ -911,7 +942,7 @@ impl AugustusSession {
         self.trade_sites = self
             .content_view
             .as_ref()
-            .map(|view| trade_sites::TradeSites::new(&data.world, &view.stack));
+            .map(|_| trade_sites::TradeSites::new(&data.world));
         if let Some(old) = self.world.replace(data.world)
             && cache_old
         {
@@ -1474,6 +1505,9 @@ impl AugustusSession {
                 | "embrace_revolution"
                 | "claim_revolution_target"
                 | "strengthen_revolutionary_zeal"
+                | "capital_action"
+                | "rivalry"
+                | "conclude_rivalry_peace"
                 | "great_power_take_on_debt"
                 | "great_power_influence_nation"
                 | "great_power_break_alliance"
@@ -2303,6 +2337,29 @@ impl AugustusSession {
         data
     }
     #[func]
+    fn get_rivalry(&self, target: GString) -> VarDictionary {
+        let target = (!target.is_empty()).then(|| target.to_string());
+        let Some(reply) = query_cache::read(self, QueryRequest::Rivalry { target }) else {
+            return VarDictionary::new();
+        };
+        let QueryResponse::Rivalry(view) = reply.as_ref() else {
+            return VarDictionary::new();
+        };
+        let actions: Vec<_> = view
+            .orders
+            .iter()
+            .filter_map(|cmd| {
+                let data = json!(cmd);
+                let (kind, args) = data.as_object()?.iter().next()?;
+                let order = query_cache::stamped(self, cmd, json!({}))?;
+                Some(json!({"kind":kind,"order":order,"quote":args}))
+            })
+            .collect();
+        json_dict(
+            &json!({"own":view.own,"incoming":view.incoming,"ledger":view.ledger,"actions":actions}),
+        )
+    }
+    #[func]
     fn get_great_power_actions(&self, target: GString) -> Array<VarDictionary> {
         let Some(result) = query_cache::read(
             self,
@@ -2897,7 +2954,7 @@ impl AugustusSession {
             let tributary_overlord = own_tributary_overlord == Some(other.as_str()) && known(other);
             let ties = [
                 relations.allied(&tag, other),
-                relations.enemy(&tag, other) && known(other),
+                known(other) && state.is_enemy(&tag, other),
                 state.at_war(&tag, other),
                 state
                     .truce_between(&tag, other)
@@ -2906,7 +2963,7 @@ impl AugustusSession {
                 overlord.is_some(),
                 relations.has_military_access(other, &tag),
                 relations.has_military_access(&tag, other),
-                relations.rival(&tag, other) && known(other),
+                known(other) && state.is_rival(&tag, other),
                 tributary,
                 tributary_overlord,
                 relations.guarantees(&tag, other),
@@ -3875,6 +3932,88 @@ impl AugustusSession {
     }
 
     #[func]
+    fn get_leader_roster(&self, fleet_id: i64) -> VarDictionary {
+        let mut data = VarDictionary::new();
+        let (Some(world), Some(country), Ok(fleet)) =
+            (&self.world, &self.player_country, u32::try_from(fleet_id))
+        else {
+            return data;
+        };
+        let state = world.state();
+        if fleet != 0
+            && state
+                .fleets()
+                .get(&fleet)
+                .is_none_or(|f| f.country != *country)
+        {
+            return data;
+        }
+        let current = state.fleets().get(&fleet).and_then(|f| f.admiral);
+        data.set("current", i64::from(current.unwrap_or_default()));
+        let quote = state.quote_admiral(country);
+        data.set("can_recruit", quote.is_ok());
+        let cost = match quote {
+            Ok(cost) => cost,
+            Err(augustus_core::LeaderError::Politics(
+                augustus_core::PoliticsError::InsufficientMonarchPower { required, .. },
+            )) => required,
+            Err(_) => state.military_rules().officers.admiral_cost.unwrap_or_default(),
+        };
+        data.set("cost", i64::from(cost));
+        data.set(
+            "can_detach",
+            state.quote_admiral_assignment(country, fleet, None).is_ok(),
+        );
+        let mut rows = Array::<VarDictionary>::new();
+        for (&id, l) in state
+            .generals()
+            .iter()
+            .filter(|(_, l)| l.country == *country && (fleet == 0 || l.is_naval()))
+        {
+            let mut row = VarDictionary::new();
+            row.set("id", i64::from(id));
+            row.set("admiral", l.is_naval());
+            row.set(
+                "available",
+                state
+                    .quote_admiral_assignment(country, fleet, Some(id))
+                    .is_ok(),
+            );
+            let role = if l.is_naval() { "ADMIRAL" } else { "GENERAL" };
+            let mut label = format!(
+                "{} {id}   {}/{}/{}/{}",
+                world.loaded_text(role).unwrap_or(role),
+                l.fire,
+                l.shock,
+                l.maneuver,
+                l.siege
+            );
+            if let Some(key) = &l.personality {
+                label.push_str(&format!("   {}", world.loaded_text(key).unwrap_or(key)));
+            }
+            row.set("label", label.as_str());
+            let mut effects = Vec::new();
+            if let Some(t) = state.leader_trait(l) {
+                for (key, value) in &t.effects {
+                    let localized = world
+                        .loaded_text(&format!("MODIFIER_{}", key.to_ascii_uppercase()))
+                        .unwrap_or(key);
+                    let amount = if key == "movement_speed_in_fleet_modifier" {
+                        format!("{:+}", *value as f64 / 1000.)
+                    } else {
+                        format!("{:+.1}%", *value as f64 / 10.)
+                    };
+                    effects.push(format!("{localized} {amount}"));
+                }
+            }
+            row.set("effects", effects.join(", ").as_str());
+            rows.push(&row);
+        }
+        data.set("leaders", &rows);
+        data
+    }
+
+    #[func]
     fn get_general_options(&self, id: i64) -> VarDictionary {
         let mut options = VarDictionary::new();
         let (Some(world), Some(country), Ok(id)) =
@@ -4592,6 +4731,7 @@ impl AugustusSession {
                     war_id,
                     target,
                     terms: OwnedPeaceTerms {
+                        rivalry: None,
                         revolution: None,
                         covert: Vec::new(),
                         independence: false,
@@ -4611,6 +4751,7 @@ impl AugustusSession {
             &proposer,
             &target,
             augustus_core::PeaceTerms {
+                rivalry: None,
                 revolution: None,
                 covert: &[],
                 independence: false,
@@ -4675,6 +4816,7 @@ impl AugustusSession {
                     war_id: 0,
                     target: tag,
                     terms: OwnedPeaceTerms {
+                        rivalry: None,
                         revolution: None,
                         covert: Vec::new(),
                         independence: false,
@@ -4762,6 +4904,7 @@ impl AugustusSession {
                     war_id: 0,
                     target,
                     terms: OwnedPeaceTerms {
+                        rivalry: None,
                         revolution: None,
                         covert: Vec::new(),
                         independence: false,
@@ -4941,8 +5084,8 @@ impl AugustusSession {
             row.set(
                 "enemy",
                 state.at_war(&observer, tag)
-                    || ties.rival(&observer, tag)
-                    || ties.rival(tag, &observer),
+                    || state.is_rival(&observer, tag)
+                    || state.is_rival(tag, &observer),
             );
             row.set("ally", ties.allied(&observer, tag));
             row.set(
@@ -6820,7 +6963,7 @@ impl AugustusSession {
         }
     }
 
-    fn world_date(&self, world: &OpeningWorld) -> GameDate {
+    pub(crate) fn world_date(&self, world: &OpeningWorld) -> GameDate {
         self.simulation.as_ref().map_or_else(
             || world.start_date(),
             |simulation| simulation.clock().date(),
@@ -6860,6 +7003,17 @@ impl AugustusSession {
         self.content_view.as_ref().map(|view| view.stack.as_ref())
     }
 
+    pub(crate) fn remote_companies(
+        &self,
+        province: u32,
+    ) -> Option<Vec<augustus_core::mercenaries::Quote>> {
+        let result = query_cache::read(self, QueryRequest::MercenaryOffers { province })?;
+        if let QueryResponse::MercenaryOffers(rows) = result.as_ref() {
+            Some(rows.clone())
+        } else {
+            None
+        }
+    }
     pub(crate) fn remote_guard(
         &self,
         province: Option<u32>,
@@ -6970,33 +7124,22 @@ impl AugustusSession {
             return Err(project("session.opening_busy", &[]));
         }
         let save = crate::save::SaveFile::read(path)?;
-        let requested = self
-            .content_view
-            .as_ref()
-            .map_or(&[][..], |view| view.requested_mods.as_slice());
-        let view = self.view_for_opening(save.game_directory.clone(), requested);
-        if save.active_mods != view.active_mods {
-            godot_warn!(
-                "Save mods {:?} differ from current mods {:?}. Keeping the session mod selection.",
-                save.active_mods,
-                view.active_mods
-            );
+        let selection = save.game.rules_selection().clone();
+        // Older saves kept mod IDs only in the presentation header.
+        let mut mounted = selection.clone();
+        if mounted.mods.is_empty() {
+            mounted.mods = save.active_mods.clone();
         }
-        let (mut world, layers) = OpeningWorld::load_with_terrain(
-            &view.stack,
-            &save.opening_date.to_string(),
-            Some(&map_cache_dir()),
-        )
-        .map_err(|error| {
-            godot_warn!(
-                "Could not load content for the save from {}: {error}",
-                save.game_directory
-            );
-            project(
-                "save.missing_content",
-                &[("$DIRECTORY$", &save.game_directory)],
+        let view = self.view_for_opening(save.game_directory.clone(), &mounted.mods);
+        let rules = view.rules(mounted)?;
+        let (mut world, layers) = rules
+            .opening_with_terrain(
+                Some(&save.opening_date.to_string()),
+                None,
+                Some(&map_cache_dir()),
             )
-        })?;
+            .map_err(|error| error.to_string())?;
+        world.state_mut().set_rules_selection(selection);
         if save.opening_date != world.start_date() {
             return Err(project("save.opening_mismatch", &[]));
         }
@@ -7052,13 +7195,14 @@ impl AugustusSession {
     fn prepare_opening(&mut self, view: ContentView) -> GString {
         let requested = std::mem::take(&mut self.requested_opening);
         let candidate = view.clone();
+        let preset = self.rules_preset;
         self.preparing_map.store(false, Ordering::Relaxed);
         let cache_dir = map_cache_dir();
         let preparing_map = Arc::clone(&self.preparing_map);
         match thread::Builder::new()
             .name("eu4-opening".into())
             .spawn(move || {
-                PreparedOpening::read(view, requested, &cache_dir, || {
+                PreparedOpening::read(view, preset, requested, &cache_dir, || {
                     preparing_map.store(true, Ordering::Relaxed)
                 })
             }) {
@@ -7169,7 +7313,7 @@ impl AugustusSession {
         self.trade_node_centers = trade_node_centers;
         *self.ui_trade.get_mut() = None;
         *self.ui_administration.get_mut() = Default::default();
-        self.trade_sites = Some(trade_sites::TradeSites::new(&world, &view.stack));
+        self.trade_sites = Some(trade_sites::TradeSites::new(&world));
         self.world = Some(world);
         self.ui_read_version.reset();
         self.opening_state = None;
@@ -7608,7 +7752,7 @@ fn world_change_dictionary(
     } else {
         change.domains
     };
-    result.set("domains", i64::from(domains.bits()));
+    result.set("domains", domains.as_i64());
     result.set("revision", change.revision as i64);
     result.set("date_changed", date_changed);
     result.set("month_ticked", change.month_ticked);
@@ -8036,6 +8180,16 @@ fn parse_player_command(
             country,
             province: province()?,
         },
+        "move_capital" | "move_trade_port" | "upgrade_trade_center" => Command::CapitalAction {
+            country,
+            province: province()?,
+            quoted_cost: id("quoted_cost")?,
+            action: match kind {
+                "move_capital" => augustus_core::CapitalAction::MoveCapital,
+                "move_trade_port" => augustus_core::CapitalAction::MoveTradePort,
+                _ => augustus_core::CapitalAction::UpgradeTradeCenter,
+            },
+        },
         "develop_province" => Command::DevelopProvince {
             country,
             province: province()?,
@@ -8246,6 +8400,11 @@ fn parse_player_command(
             expected: serde_json::from_str(&text("expected")?)
                 .map_err(|_| InvalidArgument("expected"))?,
         },
+        "hire_mercenary" => Command::HireMercenary {
+            country,
+            expected: serde_json::from_str(&text("expected")?)
+                .map_err(|_| InvalidArgument("expected"))?,
+        },
         "start_guard_recruitment" | "start_recruitment" => Command::StartRecruitment {
             class: if kind == "start_guard_recruitment" {
                 augustus_core::revolution::guard::RegimentClass::RevolutionaryGuard
@@ -8289,6 +8448,11 @@ fn parse_player_command(
             country,
             army_id: army()?,
             destination: id("destination")?,
+        },
+        "recruit_admiral" => Command::RecruitAdmiral { country },
+        "dismiss_admiral" => Command::DismissAdmiral {
+            country,
+            admiral: id("admiral_id")?,
         },
         "recruit_general" => Command::RecruitGeneral { country },
         "recruit_officer" => Command::RecruitOfficer {
@@ -8610,6 +8774,14 @@ impl ContentView {
             })
     }
 
+    // The renderer can see cosmetic archives that must never enable script gates.
+    fn rules(&self, selection: RulesSelection) -> Result<AssembledRules, String> {
+        let game = Path::new(&self.directory);
+        let profile = crate::soldier_dlc::profile_dir(&ContentStack::single_base(game));
+        let catalog = augustus_eu4::assets::mods::discover_mods(game, profile.as_deref());
+        assemble_rules(game, &catalog, selection).map_err(|e| e.to_string())
+    }
+
     pub(crate) fn open(directory: String) -> Self {
         Self::open_with_mods(directory, Vec::new())
     }
@@ -8712,27 +8884,33 @@ fn map_cache_dir() -> PathBuf {
 impl PreparedOpening {
     fn read(
         view: ContentView,
+        preset: Option<RulesPreset>,
         requested: (Option<String>, Option<String>),
         cache_dir: &Path,
         world_ready: impl FnOnce(),
     ) -> Result<Self, String> {
         let game_directory = &view.directory;
-        let (world, layers) = OpeningWorld::load_requested_with_text_cache(
-            &view.stack,
-            requested.0.as_deref(),
-            requested.1.as_deref(),
-            Some(cache_dir),
-            &view.ui_text,
-        )
-        .map_err(|error| {
-            eprintln!("Could not read the opening from {game_directory}: {error}");
-            opening_load_error(game_directory)
-        })?;
+        let mut selection = preset
+            .unwrap_or_else(|| RulesPreset::for_installation(Path::new(game_directory)))
+            .selection();
+        selection.mods = view.active_mods.clone();
+        let rules = view.rules(selection)?;
+        let (world, layers) = rules
+            .opening_with_terrain(
+                requested.0.as_deref(),
+                requested.1.as_deref(),
+                Some(cache_dir),
+            )
+            .map_err(|error| {
+                eprintln!("Could not read the opening from {game_directory}: {error}");
+                opening_load_error(game_directory)
+            })?;
         world_ready();
         Ok(Self::new(world, view, layers))
     }
 
-    fn new(world: OpeningWorld, view: ContentView, layers: TerrainLayers) -> Self {
+    fn new(world: OpeningWorld, mut view: ContentView, layers: TerrainLayers) -> Self {
+        view.ui_text = Arc::new(world.opening_text_cache());
         let country_render_ids = country_render_ids(&world);
         let content = view.stack.as_ref();
         let graphics = augustus_eu4::map::graphics::GraphicsDefines::from_defines(world.defines());

@@ -168,6 +168,31 @@ impl<'de> Visitor<'de> for Check<'_> {
                 "data" => "data".to_owned(),
                 _ => format!("{parent}.{key}"),
             };
+            if self.version < 23
+                && (parent == "game"
+                    || parent.starts_with("game.military")
+                    || parent.starts_with("game.naval"))
+                && matches!(
+                    field,
+                    "mercenaries"
+                        | "mercenary_contracts"
+                        | "mercenary_pools"
+                        | "admirals"
+                        | "leader_traits"
+                        | "commissioned"
+                        | "personality"
+                        | "is_admiral"
+                        | "admiral"
+                        | "earned_traits"
+                        | "commanders"
+                        | "pending_ship_losses"
+                        | "blockade_participation"
+                        | "blockades"
+                        | "captured"
+                )
+            {
+                return Err(de::Error::custom(format!("legacy save contains {path}")));
+            }
             if self.version < REVOLUTIONARY_GUARD_SCHEMA_VERSION
                 && (parent.starts_with("game.naval")
                     || parent.starts_with("game.military")
@@ -201,6 +226,7 @@ impl<'de> Visitor<'de> for Check<'_> {
                     | "diplomat.tasks"
                     | "game.countries.government_resources"
                     | "game.visibility"
+                    | "game.great_powers"
                     | "game.rebels"
                     | "game.countries"
                     | "province"
@@ -248,6 +274,15 @@ impl<'de> Visitor<'de> for Check<'_> {
                     "global_flag_dates" => {
                         parent == "game.script" && self.version >= REVOLUTION_SCHEMA_VERSION
                     }
+                    "identity" | "rivalry" | "trade_centers" => {
+                        parent == "game" && self.version >= 22
+                    }
+                    "embargoes"
+                    | "power_projection"
+                    | "independent_trade_port"
+                    | "independent_trade_ports"
+                    | "trade_sites"
+                    | "trade_centers_and_ports" => false,
                     "great_powers" => {
                         parent == "game" && self.version >= GREAT_POWERS_SCHEMA_VERSION
                     }

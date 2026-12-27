@@ -753,7 +753,9 @@ impl World {
             if let Some(sources) = inputs.get_mut(army.country.as_str())
                 && !sources.queued
             {
-                sources.fielded += army.regiments.len() as u64;
+                if self.counted_army(army.id()) {
+                    sources.fielded += army.regiments.len() as u64;
+                }
                 sources.armies.push(army);
             }
         }
@@ -1011,9 +1013,11 @@ impl World {
     ) -> CountryArmyCost {
         let serving = armies.into_iter().flat_map(|a| {
             let drilling = self.army_drill(a.id()).drilling();
-            a.regiments
-                .iter()
-                .map(move |r| (self.regiment_cost(r.kind, r.class), drilling))
+            a.regiments.iter().map(move |r| {
+                let mut cost = self.regiment_cost(r.kind, r.class);
+                cost.base *= self.company_upkeep_factor(a.id());
+                (cost, drilling, self.counted_army(a.id()))
+            })
         });
         self.maintenance_quote(tag, limit, serving).annual
     }
@@ -1022,7 +1026,7 @@ impl World {
         &self,
         tag: &str,
         limit: u64,
-        rows: impl IntoIterator<Item = (super::revolution::guard::costs::RegimentCost, bool)>,
+        rows: impl IntoIterator<Item = (super::revolution::guard::costs::RegimentCost, bool, bool)>,
     ) -> super::revolution::guard::costs::MaintenanceQuote {
         super::revolution::guard::costs::Maintenance {
             country_modifier: Money::new(
@@ -1049,9 +1053,11 @@ impl World {
             .filter(|a| a.country == tag)
             .flat_map(|a| {
                 let training = Some(a.id()) == drill || self.army_drill(a.id()).drilling();
-                a.regiments
-                    .iter()
-                    .map(move |r| (self.regiment_cost(r.kind, r.class), training))
+                a.regiments.iter().map(move |r| {
+                    let mut cost = self.regiment_cost(r.kind, r.class);
+                    cost.base *= self.company_upkeep_factor(a.id());
+                    (cost, training, self.counted_army(a.id()))
+                })
             });
         let future = self
             .recruitments()
@@ -1060,7 +1066,7 @@ impl World {
             .filter(|o| o.country == tag)
             .map(|o| (o.kind, o.class))
             .chain(extra)
-            .map(|(kind, class)| (self.regiment_cost(kind, class), false));
+            .map(|(kind, class)| (self.regiment_cost(kind, class), false, true));
         self.maintenance_quote(
             tag,
             self.country_land_force_limit(tag).unwrap_or_default(),

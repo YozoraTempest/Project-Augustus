@@ -202,6 +202,45 @@ fn market(owned: u32, rules: TradingPolicyRules) -> World {
 }
 
 #[test]
+fn trade_policy_same_day_rechecks_flags_without_detaching_unchanged_orders() {
+    let mut rules = rules();
+    rules.default_policy = Some("maximize_profit".into());
+    rules.policies.get_mut("hostile_trading").unwrap().potential =
+        Some(T::Not(Box::new(T::HasCountryFlag("disabled".into()))));
+    let mut w = market(50, rules);
+    w.set_trading_policy("AAA", "bay", "hostile_trading", day(), true)
+        .unwrap();
+    let published = w.clone();
+    w.reconcile_trading_policies(day());
+    assert!(std::ptr::eq(
+        &*w.trading_policies,
+        &*published.trading_policies
+    ));
+
+    w = w.with_initial_country_flags([("AAA".into(), ["disabled".into()].into())].into());
+    w.reconcile_trading_policies(day());
+    let pair = NetworkKey::new("AAA", "BBB");
+    assert_eq!(w.trading_policy("AAA", "bay"), Some("maximize_profit"));
+    assert_eq!(
+        w.spy_rate_breakdown(&pair)
+            .modifiers
+            .targeted_offence_permille,
+        0
+    );
+    assert_eq!(
+        published.trading_policy("AAA", "bay"),
+        Some("hostile_trading")
+    );
+    assert_eq!(
+        published
+            .spy_rate_breakdown(&pair)
+            .modifiers
+            .targeted_offence_permille,
+        250
+    );
+}
+
+#[test]
 fn trade_policy_ai_keeps_human_orders_and_the_best_existing_policy() {
     let mut rules = rules();
     rules.default_policy = Some("maximize_profit".into());

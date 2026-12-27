@@ -51,7 +51,6 @@ impl World {
     }
 
     pub(super) fn clamp_country_army_morale(&mut self, tag: &str) {
-        let max = self.country_morale_milli(tag);
         // 先借用整表筛选，写回时只分离有士气变化的页。
         let changed: Vec<_> = self
             .military
@@ -59,7 +58,7 @@ impl World {
             .iter()
             .filter(|(_, army)| army.country == tag)
             .filter_map(|(&id, army)| {
-                let cap = self.drilling_morale(id, max);
+                let cap = self.drilling_morale(id, self.army_morale_milli(id));
                 army.regiments
                     .iter()
                     .any(|r| r.morale != r.effective_morale(cap).min(cap))
@@ -153,6 +152,7 @@ impl World {
     }
 
     fn recruitment_modifiers(&self, province: u32) -> (Money, Money) {
+        let delay = self.blockade_recruit_time(province);
         let Some(province) = self.province(province) else {
             return (Money::ZERO, Money::ZERO);
         };
@@ -166,7 +166,7 @@ impl World {
         if let Some(tax) = province.development.tax {
             time += self.military_rules.tax_recruitment_time * Money::from(tax);
         }
-        (cost, time)
+        (cost, time + delay)
     }
 
     pub fn quote_recruitment(
@@ -384,6 +384,7 @@ impl World {
         date: GameDate,
         mut sink: Option<&mut EventSink>,
     ) {
+        self.settle_mercenaries(date);
         self.reconcile_guard_orders(date);
         let provinces: Vec<_> = self.military.recruitments.keys().copied().collect();
         for province in provinces {
@@ -456,14 +457,20 @@ impl World {
             regiment.pips = pips;
         }
         // 同国同省份的后续部队加入驻军，保留原军队编号。撤退中的军队不接收新兵。
-        let existing = self.military.armies.values().find(|army| {
-            army.country == recruitment.country
-                && army.province == province
-                && army.movement.is_none()
-                && !army.retreating
-        }).map(|army| army.id);
+        let existing = self
+            .military
+            .armies
+            .values()
+            .find(|army| {
+                army.country == recruitment.country
+                    && !self.is_mercenary_army(army.id)
+                    && army.province == province
+                    && army.movement.is_none()
+                    && !army.retreating
+            })
+            .map(|army| army.id);
         if let Some(id) = existing {
-            regiment.morale = self.drilling_morale(id, morale);
+            regiment.morale = self.drilling_morale(id, self.army_morale_milli(id));
             let army = self.military.armies.get_mut(&id).unwrap();
             self.change_log
                 .army(D::MILITARY | D::TREASURY, army.id, &army.country);
@@ -623,7 +630,9 @@ impl World {
         }
         self.validate_rebels(&military, date)?;
         military.guard_rules = self.military.guard_rules.clone();
+        let companies = std::mem::take(&mut military.mercenaries);
         self.military = military;
+        self.restore_mercenaries(companies)?;
         self.fill_unset_morale();
         self.validate_battles(date)?;
         Ok(())

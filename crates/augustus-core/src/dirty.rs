@@ -10,41 +10,46 @@ pub struct DirtyDomains(DirtyBits);
 
 impl DirtyDomains {
     pub const EMPTY: Self = Self(DirtyBits::EMPTY);
-    pub const CLOCK: Self = Self(DirtyBits::from_bits(1 << 0));
-    pub const TREASURY: Self = Self(DirtyBits::from_bits(1 << 1));
-    pub const MONARCH_PWR: Self = Self(DirtyBits::from_bits(1 << 2));
-    pub const MANPOWER: Self = Self(DirtyBits::from_bits(1 << 3));
-    pub const PROVINCE_ECO: Self = Self(DirtyBits::from_bits(1 << 4));
-    pub const CONSTRUCTION: Self = Self(DirtyBits::from_bits(1 << 5));
-    pub const MILITARY: Self = Self(DirtyBits::from_bits(1 << 6));
-    pub const DIPLOMACY: Self = Self(DirtyBits::from_bits(1 << 7));
-    pub const MODIFIERS: Self = Self(DirtyBits::from_bits(1 << 8));
-    pub const MAP_CONTROL: Self = Self(DirtyBits::from_bits(1 << 9));
-    pub const TRADE: Self = Self(DirtyBits::from_bits(1 << 10));
-    pub const SCRIPT: Self = Self(DirtyBits::from_bits(1 << 11));
-    pub const REBELS: Self = Self(DirtyBits::from_bits(1 << 12));
-    pub const INSTITUTIONS: Self = Self(DirtyBits::from_bits(1 << 13));
-    pub const MISSIONS: Self = Self(DirtyBits::from_bits(1 << 14));
-    pub const COLONIES: Self = Self(DirtyBits::from_bits(1 << 15));
-    pub const AGES: Self = Self(DirtyBits::from_bits(1 << 16));
-    pub const DISASTERS: Self = Self(DirtyBits::from_bits(1 << 17));
-    pub const ESTATES: Self = Self(DirtyBits::from_bits(1 << 18));
-    pub const HRE: Self = Self(DirtyBits::from_bits(1 << 19));
-    pub const PAPACY: Self = Self(DirtyBits::from_bits(1 << 20));
-    pub const DYNAMIC_COUNTRIES: Self = Self(DirtyBits::from_bits(1 << 21));
+    pub const CLOCK: Self = Self(DirtyBits::from_bits(1u64 << 0));
+    pub const TREASURY: Self = Self(DirtyBits::from_bits(1u64 << 1));
+    pub const MONARCH_PWR: Self = Self(DirtyBits::from_bits(1u64 << 2));
+    pub const MANPOWER: Self = Self(DirtyBits::from_bits(1u64 << 3));
+    pub const PROVINCE_ECO: Self = Self(DirtyBits::from_bits(1u64 << 4));
+    pub const CONSTRUCTION: Self = Self(DirtyBits::from_bits(1u64 << 5));
+    pub const MILITARY: Self = Self(DirtyBits::from_bits(1u64 << 6));
+    pub const DIPLOMACY: Self = Self(DirtyBits::from_bits(1u64 << 7));
+    pub const MODIFIERS: Self = Self(DirtyBits::from_bits(1u64 << 8));
+    pub const MAP_CONTROL: Self = Self(DirtyBits::from_bits(1u64 << 9));
+    pub const TRADE: Self = Self(DirtyBits::from_bits(1u64 << 10));
+    pub const SCRIPT: Self = Self(DirtyBits::from_bits(1u64 << 11));
+    pub const REBELS: Self = Self(DirtyBits::from_bits(1u64 << 12));
+    pub const INSTITUTIONS: Self = Self(DirtyBits::from_bits(1u64 << 13));
+    pub const MISSIONS: Self = Self(DirtyBits::from_bits(1u64 << 14));
+    pub const COLONIES: Self = Self(DirtyBits::from_bits(1u64 << 15));
+    pub const AGES: Self = Self(DirtyBits::from_bits(1u64 << 16));
+    pub const DISASTERS: Self = Self(DirtyBits::from_bits(1u64 << 17));
+    pub const ESTATES: Self = Self(DirtyBits::from_bits(1u64 << 18));
+    pub const HRE: Self = Self(DirtyBits::from_bits(1u64 << 19));
+    pub const PAPACY: Self = Self(DirtyBits::from_bits(1u64 << 20));
+    pub const DYNAMIC_COUNTRIES: Self = Self(DirtyBits::from_bits(1u64 << 21));
     /// 政府进度、政体、槽位或私有政府履历发生变化。
-    pub const GOVERNMENT: Self = Self(DirtyBits::from_bits(1 << 22));
+    pub const GOVERNMENT: Self = Self(DirtyBits::from_bits(1u64 << 22));
     /// 政府机制私有资源、冻结、冷却或交互序号发生变化。
-    pub const GOVERNMENT_MECHANICS: Self = Self(DirtyBits::from_bits(1 << 23));
+    pub const GOVERNMENT_MECHANICS: Self = Self(DirtyBits::from_bits(1u64 << 23));
     /// 信仰资源私有余额、焦点集合或修订号发生变化。
-    pub const FAITH: Self = Self(DirtyBits::from_bits(1 << 24));
+    pub const FAITH: Self = Self(DirtyBits::from_bits(1u64 << 24));
     /// 国家政策私有启用集合或修订号发生变化。
-    pub const POLICIES: Self = Self(DirtyBits::from_bits(1 << 25));
-    pub const PARLIAMENT: Self = Self(DirtyBits::from_bits(1 << 26));
-    pub const TRADE_COMPANIES: Self = Self(DirtyBits::from_bits(1 << 29));
-    pub const CELESTIAL: Self = Self(DirtyBits::from_bits(1 << 27));
-    pub const REVOLUTION: Self = Self(DirtyBits::from_bits(1 << 28));
-    pub const GREAT_POWERS: Self = Self(DirtyBits::from_bits(1 << 30));
+    pub const POLICIES: Self = Self(DirtyBits::from_bits(1u64 << 25));
+    pub const PARLIAMENT: Self = Self(DirtyBits::from_bits(1u64 << 26));
+    pub const TRADE_COMPANIES: Self = Self(DirtyBits::from_bits(1u64 << 29));
+    pub const CELESTIAL: Self = Self(DirtyBits::from_bits(1u64 << 27));
+    pub const REVOLUTION: Self = Self(DirtyBits::from_bits(1u64 << 28));
+    pub const GREAT_POWERS: Self = Self(DirtyBits::from_bits(1u64 << 30));
+    pub const RIVALRY: Self = Self(DirtyBits::from_bits(1u64 << 31));
+    pub const IDENTITY: Self = Self(DirtyBits::from_bits(1u64 << 32));
+    pub const MERCENARIES: Self = Self(DirtyBits::from_bits(1u64 << 33));
+    pub const LEADERS: Self = Self(DirtyBits::from_bits(1u64 << 34));
+    pub const BLOCKADES: Self = Self(DirtyBits::from_bits(1u64 << 35));
     pub const ALL: Self = Self(DirtyBits::from_bits(
         Self::CLOCK.bits()
             | Self::TREASURY.bits()
@@ -76,6 +81,11 @@ impl DirtyDomains {
             | Self::TRADE_COMPANIES.bits()
             | Self::REVOLUTION.bits()
             | Self::GREAT_POWERS.bits()
+            | Self::RIVALRY.bits()
+            | Self::MERCENARIES.bits()
+            | Self::LEADERS.bits()
+            | Self::BLOCKADES.bits()
+            | Self::IDENTITY.bits()
             | Self::DISASTERS.bits(),
     ));
 
@@ -95,8 +105,16 @@ impl DirtyDomains {
         self.0.is_empty()
     }
 
-    /// 返回用于跨语言传输的变化域位掩码。
-    pub const fn bits(self) -> u32 {
+    pub const fn from_bits(bits: u64) -> Self {
+        Self(DirtyBits::from_bits(bits))
+    }
+
+    pub const fn as_i64(self) -> i64 {
+        assert!(self.bits() <= i64::MAX as u64);
+        self.bits() as i64
+    }
+
+    pub const fn bits(self) -> u64 {
         self.0.bits()
     }
 }
@@ -157,3 +175,9 @@ impl WorldChangeLog {
         self.armies.insert(id);
     }
 }
+
+const _: () = assert!(DirtyDomains::ALL.bits() & (1u64 << 63) == 0);
+
+#[cfg(test)]
+#[path = "../tests/unit/dirty.rs"]
+mod tests;

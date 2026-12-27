@@ -100,7 +100,11 @@ impl SessionEvents {
         let actor = current_player(player)?;
         let command = command_args::decode(kind, args, actor)?;
         let vis = world.visibility_for(Some(actor));
-        if !world.commerce_order_visible(actor, &vis, simulation.clock().date(), &command)
+        if !command.rivalry_targets_visible(|t| {
+            world
+                .owned_land_provinces(t)
+                .any(|id| vis.get(id as usize).is_some_and(|v| *v > 0))
+        }) || !world.commerce_order_visible(actor, &vis, simulation.clock().date(), &command)
             || !command.administration_targets_visible(|id| {
                 vis.get(id as usize).is_some_and(|&v| v > 0)
                     && world
@@ -548,7 +552,61 @@ impl SessionRead<'_> {
         };
         let eval = crate::script::Evaluator::new(world, date, Some(self.player.as_slice()));
         match kind {
-            "great_powers"
+            "mercenaries" | "admirals" => {
+                let mut result = self.legal(kind, values)?;
+                if kind == "admirals" {
+                    let tag = self.player()?;
+                    result["admirals"] = json!(
+                        world
+                            .generals()
+                            .iter()
+                            .filter(|(_, g)| g.country == tag && g.is_admiral)
+                            .collect::<std::collections::BTreeMap<_, _>>()
+                    );
+                }
+                Ok(result)
+            }
+            "blockade" => {
+                let tag = self.player()?;
+                let id: u32 = args.required("province_id")?;
+                let own = world.province(id).and_then(|p| p.owner.as_deref()) == Some(tag);
+                if (!own && world.visibility_for(Some(tag)).get(id as usize) != Some(&2))
+                    || world.port_sea(id).is_none()
+                {
+                    return Err(args.invalid("province_id"));
+                }
+                Ok(
+                    json!({"province_id":id,"coverage":world.blockade_coverage(id),"devastation":own.then(||world.province_devastation(id))}),
+                )
+            }
+            "capital_actions" => {
+                let actor = self.player()?;
+                let province = args.required("province_id")?;
+                if world
+                    .province_owner(province)
+                    .is_none_or(|c| c.tag() != actor)
+                {
+                    return Err(args.invalid("province_id"));
+                }
+                use crate::CapitalAction::*;
+                let orders: Vec<_> = [MoveCapital, MoveTradePort, UpgradeTradeCenter]
+                    .into_iter()
+                    .filter_map(|action| {
+                        let quoted_cost = world.quote_capital_action(actor, province, action)?;
+                        Some(crate::Command::CapitalAction {
+                            country: actor.into(),
+                            province,
+                            action,
+                            quoted_cost,
+                        })
+                    })
+                    .collect();
+                Ok(
+                    json!({"main_trade_port":world.main_trade_port(actor),"trade_center_level":world.trade_center_level(province),"orders":orders}),
+                )
+            }
+            "rivalry"
+            | "great_powers"
             | "own_great_power"
             | "great_power_actions"
             | "province_revolution"
@@ -561,6 +619,9 @@ impl SessionRead<'_> {
                 let target = crate::sync::SeatSyncTarget::Country(actor.into());
                 let visibility = world.visibility_for(Some(actor));
                 let request = match kind {
+                    "rivalry" => Q::Rivalry {
+                        target: args.optional("target")?,
+                    },
                     "great_powers" => Q::GreatPowersPage {
                         offset: args.optional("offset")?.unwrap_or(0),
                         limit: args.optional("limit")?.unwrap_or(50),
@@ -590,6 +651,7 @@ impl SessionRead<'_> {
                     date,
                     &request,
                 ) {
+                    R::Rivalry(p) => Ok(json!(p)),
                     R::GreatPowersPage(p) => Ok(json!(p)),
                     R::OwnGreatPower(p) => Ok(json!(p)),
                     R::GreatPowerActions(rows) => Ok(json!({"actions":rows})),

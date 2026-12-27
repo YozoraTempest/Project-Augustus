@@ -66,20 +66,20 @@ impl Maintenance {
     /// 每个现役团输入一次，含运输中的团。超编回调绑定 MilitaryRules::excess_annual_maintenance。
     pub(in crate::world) fn quote(
         &self,
-        regiments: impl IntoIterator<Item = (RegimentCost, bool)>,
+        regiments: impl IntoIterator<Item = (RegimentCost, bool, bool)>,
         limit: u64,
         excess: impl FnOnce(Money, u64, u64) -> Money,
     ) -> MaintenanceQuote {
         let slider = Money::new(500 + i64::from(self.slider_permille / 2), 3);
         let mut base_annual = Money::ZERO;
         let mut count = 0;
-        for (cost, drilling) in regiments {
+        for (cost, drilling, counts) in regiments {
             let modifier = self.country_modifier + cost.class.guard_only(self.guard_modifier);
             let upkeep = cost.annual_base()
                 * cost.factor(cost.guard.maintenance)
                 * (Money::ONE + modifier).max(Money::ZERO);
             base_annual += if drilling { upkeep } else { upkeep * slider };
-            count += 1;
+            count += u64::from(counts);
         }
         let annual = CountryArmyCost {
             base_annual,

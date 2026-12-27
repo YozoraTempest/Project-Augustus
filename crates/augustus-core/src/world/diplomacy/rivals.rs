@@ -156,12 +156,20 @@ impl World {
         {
             return 0;
         }
-        self.diplomacy_rules.rivals.slots as usize
+        if self.rivalry.rules.slots != 0 {
+            self.rivalry.rules.slots
+        } else {
+            self.diplomacy_rules.rivals.slots as usize
+        }
     }
 
     /// Returns the diplomatic-power price to remove or replace an assigned rival.
     pub fn rival_change_cost(&self, actor: &str) -> u32 {
-        let base = self.diplomacy_rules.rivals.change_cost;
+        let base = if self.rivalry.rules.slots != 0 {
+            self.rivalry.rules.dip
+        } else {
+            self.diplomacy_rules.rivals.change_cost
+        };
         let rate = self.country_rate(actor, ModifierKey::RivalChangeCost);
         let adjusted = i128::from(base) * (1000 + i128::from(rate)).max(0) / 1000;
         u32::try_from(adjusted).unwrap_or(u32::MAX)
@@ -169,8 +177,13 @@ impl World {
 
     /// Returns the first date when the directed `actor` → `current` selection can be changed.
     pub fn rival_lock_until(&self, actor: &str, current: &str) -> Option<GameDate> {
+        let years = if self.rivalry.rules.slots != 0 {
+            self.rivalry.rules.change_years
+        } else {
+            self.diplomacy_rules.rivals.change_years
+        };
         self.diplomacy.rival_since(actor, current)
-            .map(|since| rival_anniversary(since, self.diplomacy_rules.rivals.change_years))
+            .map(|since| rival_anniversary(since, years))
     }
 
     /// Lists eligible new targets in tag order, independent of which existing slot may be replaced.
@@ -245,10 +258,8 @@ impl World {
             })
             .cloned()
             .collect();
-        for pair in invalid {
-            self.diplomacy.rivals.remove(&pair);
-            self.change_log.country(D::DIPLOMACY, &pair.0);
-            self.change_log.country(D::DIPLOMACY, &pair.1);
+        for (actor, target) in invalid {
+            self.remove_rival(&actor, &target);
         }
     }
 
@@ -297,33 +308,21 @@ impl World {
             self.change_log.country(D::MONARCH_PWR, actor);
         }
         if !current.is_empty() {
-            self.diplomacy.rivals.remove(&(actor.to_owned(), current.to_owned()));
-            self.change_log.country(D::DIPLOMACY, current);
+            self.remove_rival(actor, current);
         }
         if !next.is_empty() {
             self.assign_rival(actor, next, date);
-        } else {
-            self.change_log.country(D::DIPLOMACY, actor);
         }
         Ok(())
     }
 
-    fn assign_rival(&mut self, actor: &str, target: &str, date: GameDate) {
-        let pair = (actor.to_owned(), target.to_owned());
-        self.diplomacy.rival_bans.remove(&pair);
-        self.diplomacy.rivals.insert(pair, date);
-        self.change_log.country(D::DIPLOMACY, target);
-        self.change_log.country(D::DIPLOMACY, actor);
-    }
-
-    /// Removes only the selected `actor` → `target` rivalry and bars re-selection until the peace deadline.
+    /// Removes only the selected actor → target rivalry and bars re-selection until the peace deadline.
     pub fn force_end_rivalry(&mut self, actor: &str, target: &str, date: GameDate) {
-        let pair = (actor.to_owned(), target.to_owned());
-        if self.diplomacy.rivals.remove(&pair).is_some() {
-            let until = rival_anniversary(date, self.diplomacy_rules.rivals.forced_end_years);
-            self.diplomacy.rival_bans.insert(pair, until);
-            self.change_log.country(D::DIPLOMACY, actor);
-            self.change_log.country(D::DIPLOMACY, target);
-        }
+        let years = if self.rivalry.rules.slots != 0 {
+            self.rivalry.rules.forced_years
+        } else {
+            self.diplomacy_rules.rivals.forced_end_years
+        };
+        self.force_end_rivalry_until(actor, target, rival_anniversary(date, years));
     }
 }

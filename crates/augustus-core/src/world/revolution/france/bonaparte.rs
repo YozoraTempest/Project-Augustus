@@ -188,6 +188,9 @@ impl World {
         if napoleon {
             let max_pips = self.military_rules.leader_max_pips;
             let leader = Leader {
+                is_admiral: false,
+                personality: None,
+                commissioned: None,
                 country: tag.into(),
                 fire: 6.min(max_pips),
                 shock: 6.min(max_pips),

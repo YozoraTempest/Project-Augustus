@@ -129,7 +129,9 @@ impl AugustusSession {
             let mut site = Vector4::new(s.point[0], s.point[1], s.height, s.yaw);
             let kind = if group == 5 {
                 // 与 main_trade_node 共用本埠判定，节点本身可以位于海上。
-                if !capital || state.main_trade_node(country.tag()).is_none() {
+                if state.main_trade_port(country.tag()) != Some(s.province)
+                    || state.main_trade_node(country.tag()).is_none()
+                {
                     continue;
                 }
                 site.z = 0.0;

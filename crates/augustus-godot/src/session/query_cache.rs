@@ -122,7 +122,9 @@ pub(super) fn invalidation_domain(req: &QueryRequest) -> DirtyDomains {
                 | DirtyDomains::POLICIES
                 | DirtyDomains::MILITARY
         }
-        QueryRequest::LedgerPage { .. } => DirtyDomains::TREASURY,
+        QueryRequest::LedgerPage { .. } => {
+            DirtyDomains::TREASURY | DirtyDomains::MERCENARIES | DirtyDomains::BLOCKADES
+        }
         QueryRequest::AgesOverview => {
             DirtyDomains::AGES
                 | DirtyDomains::REVOLUTION
@@ -178,7 +180,12 @@ pub(super) fn invalidation_domain(req: &QueryRequest) -> DirtyDomains {
         }
         QueryRequest::HreOverview => DirtyDomains::HRE | DirtyDomains::DIPLOMACY,
         QueryRequest::PapacyOverview => DirtyDomains::PAPACY | DirtyDomains::AGES,
-        QueryRequest::FleetTradeMissionQuote { .. } => DirtyDomains::TRADE | DirtyDomains::MILITARY,
+        QueryRequest::FleetTradeMissionQuote { .. } => {
+            DirtyDomains::TRADE
+                | DirtyDomains::MILITARY
+                | DirtyDomains::LEADERS
+                | DirtyDomains::BLOCKADES
+        }
         QueryRequest::GuardDetails { .. } | QueryRequest::GreatPowerActions { .. } => {
             DirtyDomains::ALL
         }
@@ -186,15 +193,24 @@ pub(super) fn invalidation_domain(req: &QueryRequest) -> DirtyDomains {
         | QueryRequest::RevolutionOverview
         | QueryRequest::RevolutionQuote { .. } => {
             DirtyDomains::REVOLUTION
+                | DirtyDomains::IDENTITY
                 | DirtyDomains::GOVERNMENT
                 | DirtyDomains::DIPLOMACY
                 | DirtyDomains::CLOCK
                 | DirtyDomains::MILITARY
         }
         QueryRequest::GreatPowersPage { .. } | QueryRequest::OwnGreatPower => {
-            DirtyDomains::GREAT_POWERS
+            DirtyDomains::GREAT_POWERS | DirtyDomains::IDENTITY
         }
-        QueryRequest::Commerce(_) => DirtyDomains::ALL,
+        QueryRequest::MercenaryOffers { .. } => {
+            DirtyDomains::MERCENARIES
+                | DirtyDomains::TREASURY
+                | DirtyDomains::MAP_CONTROL
+                | DirtyDomains::MODIFIERS
+                | DirtyDomains::CLOCK
+                | DirtyDomains::BLOCKADES
+        }
+        QueryRequest::Rivalry { .. } | QueryRequest::Commerce(_) => DirtyDomains::ALL,
         req if req.is_administration() => {
             DirtyDomains::TRADE_COMPANIES
                 | DirtyDomains::TRADE
@@ -302,6 +318,10 @@ impl QueryCache {
     ) -> (Option<Arc<QueryResponse>>, Option<(u64, QueryRequest)>) {
         let frame_bound = is_mandate(&req)
             || req.is_revolution()
+            || matches!(
+                req,
+                QueryRequest::Rivalry { .. } | QueryRequest::MercenaryOffers { .. }
+            )
             || req.is_great_powers()
             || req.is_administration()
             || matches!(

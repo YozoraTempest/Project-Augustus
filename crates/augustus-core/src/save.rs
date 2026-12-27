@@ -19,7 +19,7 @@ use crate::{
 };
 
 /// Save schema version used by every core save envelope.
-pub const SAVE_SCHEMA_VERSION: u32 = 21;
+pub const SAVE_SCHEMA_VERSION: u32 = 23;
 pub const GREAT_POWERS_SCHEMA_VERSION: u32 = 21;
 pub const REVOLUTION_SCHEMA_VERSION: u32 = 21;
 pub const REVOLUTIONARY_GUARD_SCHEMA_VERSION: u32 = 21;
@@ -115,6 +115,9 @@ pub(crate) struct ParliamentRestore {
 }
 
 pub(crate) struct WorldRestore {
+    pub identity: crate::identity::IdentityHistory,
+    pub trade_centers: crate::TradeCentersAndPorts,
+    pub rivalry: crate::rivalry::History,
     pub great_powers: crate::world::great_powers::GreatPowerHistory,
     pub revolution: Option<crate::world::revolution::RevolutionHistory>,
     pub wars: WarState,
@@ -142,6 +145,9 @@ pub(crate) struct WorldRestore {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SavedGame {
+    identity: crate::identity::IdentityHistory,
+    trade_centers: crate::TradeCentersAndPorts,
+    rivalry: crate::rivalry::History,
     great_powers: crate::world::great_powers::GreatPowerHistory,
     revolution: Option<crate::world::revolution::RevolutionHistory>,
     revolutionary_guard: Option<crate::world::revolution::guard::GuardSave>,
@@ -307,6 +313,9 @@ impl SavedGame {
             company_investments: world.capture_company_investments(),
             trading_policies: world.capture_trading_policies(),
             trade_propagation: world.capture_trade_propagation(),
+            identity: world.capture_identity(),
+            trade_centers: world.capture_trade_centers_and_ports(),
+            rivalry: world.capture_rivalry(),
             great_powers: world.capture_great_powers(),
             revolution: Some(world.capture_revolution()),
             revolutionary_guard: Some(world.capture_guard()),
@@ -356,8 +365,16 @@ impl SavedGame {
             enabled_religions: world.enabled_religions.clone(),
 
             institutions: world.institutions().clone(),
-            military: world.military().clone(),
-            naval: (*world.naval).clone(),
+            military: {
+                let mut m = world.military().clone();
+                m.mercenaries = world.capture_mercenaries();
+                m
+            },
+            naval: {
+                let mut n = (*world.naval).clone();
+                n.blockade_participation = world.capture_blockades();
+                n
+            },
             wars: world.clone_wars(),
             diplomacy: world.diplomacy().clone(),
             diplomacy_rules: Some(world.diplomacy_rules().clone()),
@@ -418,6 +435,9 @@ impl SavedGame {
                 company_investments: self.company_investments,
                 trading_policies: self.trading_policies,
                 trade_propagation: self.trade_propagation,
+                identity: self.identity,
+                trade_centers: self.trade_centers,
+                rivalry: self.rivalry,
                 great_powers: self.great_powers,
                 revolution: self.revolution,
                 espionage: self.espionage,
@@ -487,6 +507,7 @@ impl SavedGame {
             }
         }
         world.restore_military(military, self.clock.date)?;
+        world.restore_force_bindings()?;
         if let Some(guard) = self.revolutionary_guard {
             world.restore_guard(guard, self.clock.date)?;
         }
@@ -660,6 +681,27 @@ impl SaveCodec {
                             value["schema_version"] = json!(REVOLUTION_SCHEMA_VERSION);
                             value["game"]["great_powers"] =
                                 json!(crate::world::great_powers::GreatPowerHistory::default());
+                            value
+                        }
+                        21 => {
+                            value["schema_version"] = json!(22);
+                            value["game"]["identity"] =
+                                value["game"]["great_powers"]["generations"].clone();
+                            value["game"]["rivalry"] = json!([]);
+                            value["game"]["trade_centers"] =
+                                json!(crate::TradeCentersAndPorts::default());
+                            value
+                        }
+                        22 => {
+                            // v22 的部队、领袖与船只沿用原 ID。合同、舰损和贡献均为空。
+                            value["schema_version"] = json!(23);
+                            value["game"]["military"]["mercenaries"] =
+                                json!(crate::mercenaries::MercenarySyncSnapshot::default());
+                            if value["game"].get("naval").is_none() {
+                                value["game"]["naval"] = json!(crate::naval::NavalState::default());
+                            }
+                            value["game"]["naval"]["blockade_participation"] = json!({});
+                            value["game"]["naval"]["pending_ship_losses"] = json!({});
                             value
                         }
                         _ => unreachable!(),

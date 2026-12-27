@@ -23,6 +23,7 @@ const CAMERA_MOTION := preload("res://scenes/map/camera_motion.gd")
 const DRAG_THRESHOLD_SQUARED := 25.0
 const PROVINCE_MAP := preload("res://scenes/map/province_map.gdshader")
 const FLAT_RELIEF := preload("res://scenes/map/flat_relief.gdshader")
+const Categories := preload("res://scenes/game/binders/eu4_minimap_category_modes.gd")
 const MAP_FX := preload("res://scenes/map/map_fx_material.gd")
 const MAP_POST := preload("res://scenes/map/map_post_effects.gd")
 const MAP_SHADOW := preload("res://scenes/map/map_shadow_effects.gd")
@@ -83,7 +84,6 @@ var _macrobuilder_active := false
 var _macrobuilder_tips: Dictionary
 var _institution_texture: ImageTexture
 var _institution_markers: Control
-var _institution_previous_surface := MapMode.Surface.POLITICAL
 var _institution_id := ""
 var _institution_month := 0
 var _trade_texture: ImageTexture
@@ -117,7 +117,12 @@ var _water_refraction: SubViewport
 var _models: Node3D
 var _sun: DirectionalLight3D
 var graphics_defines: Dictionary = {}
-var surface_mode := MapMode.Surface.POLITICAL
+var _surface: MapMode = MapMode.new()
+var _theme_texture: ImageTexture
+var active_key: String:
+	get: return _surface.active_key
+var surface_mode: MapMode.Surface:
+	get: return _surface.surface
 var surface_terrain: bool:
 	get: return surface_mode == MapMode.Surface.TERRAIN
 var surface_trade: bool:
@@ -155,6 +160,7 @@ func _ready() -> void:
 	GameSession.world_committed.connect(func(change: Dictionary) -> void:
 		var reset: bool = change.get("reset", false)
 		if reset: _visibility_reset = true
+		_theme_change(change)
 		var domains := int(change.get("domains", 0))
 		if _institution_surface() and _renderer != null:
 			var date := _institution_date()
@@ -176,7 +182,10 @@ func _ready() -> void:
 					| AugustusSession.DIRTY_TRADE | AugustusSession.DIRTY_PROVINCE_ECO
 					| AugustusSession.DIRTY_MAP_CONTROL)) != 0):
 			refresh_map_markers())
+	selection_changed.connect(_theme_selection)
 	player_visibility_changed.connect(func() -> void:
+		if surface_mode == MapMode.Surface.THEMATIC:
+			_refresh_theme(true)
 		refresh_map_markers()
 		if _institution_markers != null:
 			_institution_markers.update_positions())
@@ -371,7 +380,7 @@ func _create_relief(renderer: AugustusMapRenderer, details: Dictionary) -> void:
 		GameSession.relief.tiles = tile_builder.from_plane(plane)
 	var tiles: Array[ArrayMesh] = GameSession.relief.tiles
 	var material := ShaderMaterial.new()
-	material.shader = MAP_FX.surface(FLAT_RELIEF, details)
+	material.shader = MAP_FX.surface(_relief_shader(), details)
 	material.set_shader_parameter("province_ids", renderer.get_map_texture())
 	apply_terrain(material, _backend, renderer)
 	_relief = MeshInstance3D.new()
@@ -475,6 +484,16 @@ func _update_season() -> void:
 				canopy.set_shader_parameter(key,values[key])
 
 
+# 两个渲染入口共享省色表和标记函数，保留地形着色器自己的顶点与光照阶段。
+static func _relief_shader() -> Shader:
+	var source: String = PROVINCE_MAP.code
+	var shared: String = source.substr(source.find("#include")).get_slice("void fragment()", 0)
+	var shader: Shader = Shader.new()
+	shader.code = FLAT_RELIEF.code.replace("map_color(", "thematic_color(").replace(
+		'#include "res://scenes/map/map_colors.gdshaderinc"', shared)
+	return shader
+
+
 func _flat_material() -> ShaderMaterial:
 	return map_sprite.material if _relief == null else _relief.material_override
 
@@ -487,6 +506,9 @@ func show_map(backend: AugustusSession, renderer: AugustusMapRenderer) -> void:
 	if _institution_markers != null:
 		_institution_markers.queue_free()
 		_institution_markers = null
+	if not Categories.matches_renderer(renderer.thematic_keys()):
+		push_error("Map mode keys differ from renderer")
+	_theme_texture = null
 	_trade_texture = null
 	_trade_checkers = null
 	var details := renderer.get_surface_details()
@@ -565,15 +587,97 @@ func _frame_map_start() -> void:
 	_update_camera()
 
 
+func change_surface(key: String) -> void:
+	var item: Dictionary = Categories.entry(key)
+	if item.renderer.is_empty():
+		return
+	match item.surface:
+		MapMode.Surface.THEMATIC:
+			_surface.enter(key, MapMode.Surface.THEMATIC)
+			_refresh_theme(true)
+			_apply_surface()
+		MapMode.Surface.TRADE:
+			if active_key == key:
+				restore_surface()
+			else:
+				set_map_mode_trade()
+		MapMode.Surface.INSTITUTIONS:
+			if surface_mode == MapMode.Surface.INSTITUTIONS:
+				cycle_map_institution()
+			else:
+				set_map_mode_institution()
+		MapMode.Surface.TERRAIN, MapMode.Surface.POLITICAL:
+			set_surface_terrain(key == "terrain")
+
+
+func restore_surface() -> void:
+	change_surface(_surface.return_key)
+
+
+func _theme_change(change: Dictionary) -> void:
+	if surface_mode != MapMode.Surface.THEMATIC:
+		return
+	var item: Dictionary = Categories.entry(active_key)
+	var domains: int = change.get("domains", 0)
+	if change.get("reset", false) or domains & AugustusSession.DIRTY_IDENTITY:
+		_refresh_theme(true)
+	elif domains & item.domains:
+		var ids: PackedInt64Array = change.provinces
+		var army_only: bool = item.selection == Categories.Selection.ARMIES and (domains & item.domains) == AugustusSession.DIRTY_MILITARY
+		_refresh_theme(ids.is_empty() and not army_only and active_key != "diplomatic", ids)
+	elif active_key == "diplomatic" and change.get("date_changed", false) and _renderer.thematic_truce_expired():
+		_refresh_theme(false)
+
+
+func _theme_selection() -> void:
+	if surface_mode == MapMode.Surface.THEMATIC and Categories.entry(active_key).selection != Categories.Selection.NONE:
+		_refresh_theme(false)
+
+
+func _refresh_theme(full: bool, ids: PackedInt64Array = PackedInt64Array()) -> void:
+	var item: Dictionary = Categories.entry(active_key)
+	var focus: String = ""
+	var armies: PackedInt64Array = PackedInt64Array()
+	if item.selection == Categories.Selection.OWNER:
+		focus = selected_country
+		if focus.is_empty() and selected_province > 0 and province_visibility(selected_province) > 0:
+			focus = _backend.get_province_owner(selected_province)
+	elif item.selection == Categories.Selection.ARMIES:
+		armies = selected_armies
+	_theme_texture = _renderer.thematic_palette(item.renderer, focus, armies, ids, full)
+	_institution_hover = -1
+	_bind_overlay(_flat_material())
+
+
+func _bind_overlay(material: ShaderMaterial) -> void:
+	var visible_key: String = _surface.visible_key(_macrobuilder_active, _peace_map_active)
+	var thematic: bool = visible_key in Categories.THEMES and _theme_texture != null
+	var palette: ImageTexture = null
+	if visible_key == "macrobuilder":
+		palette = _macro_texture
+	elif visible_key == "institutions":
+		palette = _institution_texture
+	elif thematic:
+		palette = _theme_texture
+	material.set_shader_parameter("institution_palette", palette)
+	material.set_shader_parameter("institutions_active", palette != null)
+	material.set_shader_parameter("thematic_active", thematic)
+	var institution_map := visible_key == "institutions" and palette != null
+	material.set_shader_parameter("institution_map_active", institution_map)
+	if _institution_markers != null:
+		_institution_markers.visible = institution_map
+	if palette == null and _institution_hover != 0:
+		GameSession.ui_tooltip_manager.set_text_tooltip(self, "")
+		_institution_hover = 0
+
+
 func set_surface_terrain(enabled: bool) -> void:
-	_institution_id = ""
-	surface_mode = MapMode.Surface.TERRAIN if enabled else MapMode.Surface.POLITICAL
+	_surface.enter("terrain" if enabled else "political", MapMode.Surface.TERRAIN if enabled else MapMode.Surface.POLITICAL)
 	_apply_surface()
 
 
 func set_map_mode_trade() -> void:
-	_institution_id = ""
-	surface_mode = MapMode.Surface.TRADE
+	_surface.enter("trade", MapMode.Surface.TRADE)
 	_apply_surface()
 
 
@@ -581,20 +685,26 @@ func set_map_mode_institution() -> void:
 	if surface_mode == MapMode.Surface.INSTITUTIONS:
 		return
 	_institution_id = ""
-	surface_mode = MapMode.Surface.INSTITUTIONS
+	_surface.enter("institutions", MapMode.Surface.INSTITUTIONS)
+	_refresh_institution_surface(_institution_date())
+
+
+func cycle_map_institution() -> void:
+	var ids := PackedStringArray([""])
+	for row: Dictionary in _backend.get_country_institutions().get("institutions", []):
+		if row.spawned:
+			ids.append(row.id)
+	_institution_id = ids[(ids.find(_institution_id) + 1) % ids.size()]
 	_refresh_institution_surface(_institution_date())
 
 
 ## An empty id closes the panel's temporary view and restores the selected map mode.
 func show_institution_detail(id: String) -> void:
-	if _renderer == null or id == _institution_id:
+	if _renderer == null or id == _surface.institution_detail:
 		return
-	if id.is_empty():
-		surface_mode = _institution_previous_surface
-	elif surface_mode != MapMode.Surface.INSTITUTION_DETAIL:
-		_institution_previous_surface = surface_mode
-		surface_mode = MapMode.Surface.INSTITUTION_DETAIL
-	_institution_id = id
+	_surface.institution_detail = id
+	if surface_mode == MapMode.Surface.THEMATIC:
+		_refresh_theme(true)
 	if _institution_surface():
 		_refresh_institution_surface(_institution_date())
 	else:
@@ -613,7 +723,11 @@ func _refresh_institution_surface(date: int) -> void:
 	@warning_ignore("integer_division")
 	_institution_month = date / 100
 	var previous := _institution_texture
-	_institution_texture = _renderer.set_map_mode_institution(_institution_id, date)
+	var id := _surface.institution_detail if surface_mode == MapMode.Surface.INSTITUTION_DETAIL else _institution_id
+	_institution_texture = _renderer.set_map_mode_institution(id, date)
+	if _institution_texture == null:
+		restore_surface()
+		return
 	_institution_hover = -1
 	if _institution_markers == null:
 		_institution_markers = preload("res://scenes/map/institution_markers.gd").new()
@@ -645,6 +759,14 @@ func _update_institution_hover() -> void:
 	_institution_hover = id
 	if _macrobuilder_active:
 		GameSession.ui_tooltip_manager.set_text_tooltip(self, _macrobuilder_tips.get(id, ""))
+		return
+	if surface_mode == MapMode.Surface.THEMATIC:
+		var tip: String = ""
+		if _is_selectable_land(id):
+			var details: String = _renderer.thematic_hover(id)
+			var legend: String = Categories.entry(active_key).legend
+			tip = "\n".join([_backend.get_map_province_name(id), details if not details.is_empty() else "无数据", legend])
+		GameSession.ui_tooltip_manager.set_text_tooltip(self, tip)
 		return
 	var rows: Array = _renderer.institution_hover(id) if _is_selectable_land(id) else []
 	var text := ""
@@ -679,16 +801,7 @@ func _apply_surface() -> void:
 	var show_terrain := enabled and _terrain_available and not _peace_map_active
 	var material := _flat_material()
 	material.set_shader_parameter("trade_active", surface_trade and _trade_texture != null)
-	var institution_map := _institution_surface() and _institution_texture != null and not _macrobuilder_active and not _peace_map_active
-	var institutions := (_macrobuilder_active and not _peace_map_active) or institution_map
-	material.set_shader_parameter("institution_palette", _macro_texture if _macrobuilder_active else _institution_texture)
-	material.set_shader_parameter("institutions_active", institutions)
-	material.set_shader_parameter("institution_map_active", institution_map)
-	if _institution_markers != null:
-		_institution_markers.visible = institution_map
-	if not institutions and _institution_hover != 0:
-		GameSession.ui_tooltip_manager.set_text_tooltip(self, "")
-		_institution_hover = 0
+	_bind_overlay(material)
 	material.set_shader_parameter("use_terrain", show_terrain)
 	material.set_shader_parameter("use_water", show_terrain and _water_available)
 	if map_sprite.texture != null:
@@ -951,6 +1064,7 @@ func set_peace_map_active(active: bool) -> void:
 		return
 	_stop_navigation()
 	_peace_map_active = active
+	_institution_hover = -1
 	var mouse_behavior := Control.MOUSE_BEHAVIOR_DISABLED if active else Control.MOUSE_BEHAVIOR_INHERITED
 	army_markers.mouse_behavior_recursive = mouse_behavior
 	if fleet_markers != null:
@@ -1741,7 +1855,7 @@ func _notification(what: int) -> void:
 
 
 func _process(delta: float) -> void:
-	if (_macrobuilder_active or _institution_surface()) and not _peace_map_active:
+	if (_macrobuilder_active or _institution_surface() or surface_mode == MapMode.Surface.THEMATIC) and not _peace_map_active:
 		_update_institution_hover()
 	if _exploration_pending and _apply_exploration_update(_renderer.poll_exploration_surface()):
 		army_markers.refresh()

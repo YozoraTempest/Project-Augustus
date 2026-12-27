@@ -236,6 +236,7 @@ pub enum Metric {
     /// 当前政府改革余额，单位千分点（1 点 = 1000）。
     GovernmentReformProgress,
     RevolutionSpread,
+    PowerProjection,
     GreatPowerRank,
     NumOfGreatPowers,
     /// 有效政府等级（正整数）。
@@ -522,6 +523,8 @@ pub enum TriggerExpr {
     OwnsCoreProvince(ScopeRef),
     Controls(ScopeRef),
     Capital(ScopeRef),
+    TradeEmbargoBy(ScopeRef),
+    TradeEmbargoing(ScopeRef),
     AllianceWith(ScopeRef),
     HasAggressiveExpansion(ScopeRef, Option<(CompareOp, i64)>),
     HasNamedOpinion {
@@ -614,7 +617,11 @@ pub enum EffectStmt {
     AddReformDesire(i32),
     AddReformDesireScale(i32),
     AddCuriaTreasury(i32),
+    AddPowerProjection(String, i64),
     AddMercantilism(i32),
+    SetCapital(ScopeRef),
+    SetTradeCenter(u8),
+    AddTradeCenterLevel(i8),
     SetInEmpire(bool),
     Elector(bool),
     SetHreReligionTreaty(bool),
@@ -1138,7 +1145,11 @@ impl EffectStmt {
             AddReformDesire(_) => push(out, "add_reform_desire"),
             AddReformDesireScale(_) => push(out, "add_reform_desire_scale"),
             AddCuriaTreasury(_) => push(out, "add_curia_treasury"),
+            AddPowerProjection(..) => push(out, "add_power_projection"),
             AddMercantilism(_) => push(out, "add_mercantilism"),
+            SetCapital(_) => push(out, "set_capital"),
+            SetTradeCenter(_) => push(out, "center_of_trade"),
+            AddTradeCenterLevel(_) => push(out, "add_center_of_trade_level"),
             SetInEmpire(_) => push(out, "set_in_empire"),
             Elector(_) => push(out, "elector"),
             SetHreReligionTreaty(_) => push(out, "set_hre_religion_treaty"),
@@ -1943,6 +1954,10 @@ pub struct ScriptCatalog {
     pub monarch_skill_bounds: Option<[u32; 2]>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub country_colors: BTreeMap<String, [u8; 3]>,
+    #[serde(default, skip_serializing_if = "crate::mercenaries::Catalog::is_empty")]
+    pub mercenaries: crate::mercenaries::Catalog,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub on_actions: BTreeMap<String, Vec<super::HookAction>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub diplomatic_action_scripts: BTreeMap<String, super::DiplomaticActionScript>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -1959,6 +1974,8 @@ pub struct ScriptCatalog {
     pub gain_great_power: Vec<EffectStmt>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lose_great_power: Vec<EffectStmt>,
+    #[serde(default)]
+    pub leader_traits: crate::leaders::LeaderTraits,
     pub enabled_dlcs: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub known_dlcs: BTreeSet<String>,

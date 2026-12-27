@@ -44,3 +44,7 @@ impl ReadVersion {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/session/ui_version.rs"]
+mod tests;

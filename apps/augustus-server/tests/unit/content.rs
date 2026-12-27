@@ -83,6 +83,15 @@ fn dedicated_rules_cli_playset_save_and_missing_archives() {
     let mount = |args: &[&str]| parse(args).unwrap().content.mount();
     assert!(parse(&["--rules-dlc", COURT, "--no-scripts"]).is_err());
     assert!(parse(&["--rules-dlc", COURT, "--rules-dlc-from-playset"]).is_err());
+    assert!(mount(&[]).is_err());
+    assert!(
+        mount(&["--pure-files"])
+            .unwrap()
+            .rules
+            .selection
+            .dlcs
+            .is_empty()
+    );
     let base = mount(&["--playset"]).unwrap().initial(false).unwrap();
     assert!(base.scenario.rules().unwrap().dlcs.is_empty());
     assert!(base.world.celestial_emperor().is_none());

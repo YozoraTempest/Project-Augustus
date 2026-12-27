@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use crate::{DirtyDomains, SaveError, World};
+use std::collections::BTreeMap;
+
+/// 标签按世界索引的规范形式传入。灭国复归或重用动态标签时由分配方递增世代。
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct CountryInstance {
+    pub tag: String,
+    pub generation: u64,
+}
+
+/// Sparse generations. In v21 this is serialized directly as great_powers.generations.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct IdentityHistory {
+    generations: BTreeMap<String, u64>,
+}
+
+impl World {
+    pub fn country_instance(&self, tag: &str) -> CountryInstance {
+        CountryInstance {
+            tag: tag.into(),
+            generation: self.identity.generations.get(tag).copied().unwrap_or(1),
+        }
+    }
+
+    // Called once per former owner after the entire ownership batch is indexed.
+    pub(super) fn retire_landless_country(&mut self, tag: &str) {
+        if !self.owned_land.contains_key(tag) {
+            if let Some(date) = self.modifier_date.or_else(|| {
+                self.military
+                    .mercenaries
+                    .contracts
+                    .values()
+                    .find(|c| c.quote.employer.tag == tag)
+                    .map(|c| c.quote.task.started_on)
+            }) {
+                self.terminate_companies(tag, date);
+            }
+            self.retire_rivalries(tag);
+            *self.identity.generations.entry(tag.to_owned()).or_insert(1) += 1;
+            self.change_log.country(DirtyDomains::IDENTITY, tag);
+        }
+    }
+
+    pub fn capture_identity(&self) -> IdentityHistory {
+        (*self.identity).clone()
+    }
+
+    pub fn restore_identity(&mut self, history: IdentityHistory) -> Result<(), SaveError> {
+        if history
+            .generations
+            .iter()
+            .any(|(tag, g)| *g < 2 || *g == u64::MAX || self.country(tag).is_none())
+        {
+            return Err(SaveError::InvalidDomain(
+                "game.great_powers.generations".into(),
+            ));
+        }
+        self.identity = history.into();
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[path = "../../../tests/unit/world/identity.rs"]
+mod tests;

@@ -79,7 +79,7 @@ impl World {
     }
 
     pub fn main_trade_node(&self, tag: &str) -> Option<&str> {
-        self.trade_graph.province_node(self.country(tag)?.capital?)
+        self.home_node(tag)
     }
 
     pub fn merchant_capacity(&self, tag: &str) -> Option<usize> {
@@ -491,11 +491,13 @@ impl World {
     }
 
     pub(crate) fn trade_node_power(&self, node: &str) -> TradeNodePower {
-        TradeNodePower::new(self.base_node_power(
+        let mut power = self.base_node_power(
             node,
             &RegionCache::new(self),
             &self.province_sources(),
-        ))
+        );
+        self.apply_node_trade_power_factors(node, &mut power);
+        TradeNodePower::new(power)
     }
 
     fn base_node_power<'a>(
@@ -507,7 +509,6 @@ impl World {
         let (_, mut power) =
             self.provincial_input(node, sources, &mut TradeModifiers::default(), regions, |_| false);
         self.add_trade_patrol_power(node, self.protecting_fleets(node), None, &mut power);
-        self.apply_node_trade_power_factors(node, &mut power);
         power
     }
 
@@ -525,7 +526,10 @@ impl World {
             if !self.trade_graph.nodes().contains_key(id) {
                 continue;
             }
-            let base = self.base_node_power(id, &regions, &sources);
+            let mut base = self.base_node_power(id, &regions, &sources);
+            self.apply_node_trade_power_factors_with(id, &mut base, |tag| {
+                self.country_rate(tag, ModifierKey::GlobalTradePower)
+            });
             let powers = self.with_trade_merchants(id, base, merchants.get(id));
             let mut ranked: Vec<_> = powers.into_iter().collect();
             ranked.sort_unstable_by_key(|&(tag, power)| (std::cmp::Reverse(power), tag));
@@ -740,6 +744,8 @@ impl World {
                 .permille_total
                 .saturating_add(rules.coastal_trade_power_permille);
         }
+        rate.permille_total -=
+            i64::try_from((self.blockade_coverage(id) * Money::from(1000)).round()).unwrap();
         let autonomy_factor = self.autonomy_factor(id, self.autonomy_curve(id).trade_power);
         let before_mercantilism =
             rate.apply((base + flat).max(Money::ZERO), Money::ZERO) * autonomy_factor;
@@ -841,6 +847,7 @@ impl World {
         self.apply_node_trade_power_factors_with(node, power, |tag| {
             self.country_rate(tag, ModifierKey::GlobalTradePower)
         });
+        self.reduce_embargoes(power);
     }
 
     fn apply_node_trade_power_factors_with<'a>(
@@ -994,6 +1001,7 @@ impl World {
             *value = *value * (1000 + units(bonus)).max(0) / 1000;
             *value > 0
         });
+        self.reduce_embargoes(power);
     }
 
     pub fn steering_for(&self, tag: &str, node: &str) -> i64 {

@@ -47,7 +47,10 @@ fn explorer_follows_visible_fleet_and_expires_over_the_wire() {
         ..Default::default()
     });
     host.spawn_scenario_fleets(Money::ONE, Money::ZERO, Money::ZERO, None);
-    let leader = |name: &str, kind| Leader {
+    let leader = |name: &str, kind: LeaderKind| Leader {
+        is_admiral: kind.is_naval(),
+        personality: None,
+        commissioned: Some(date),
         country: "ENG".into(),
         fire: 1,
         shock: 2,
@@ -74,7 +77,7 @@ fn explorer_follows_visible_fleet_and_expires_over_the_wire() {
     let dict = WireDictionary::new(&host).unwrap();
     let frame = |date| SeatFrame {
         date,
-        humans: &[],
+        humans: &["ENG"],
         events: &[],
     };
     let visible = [0, 2, 2, 2, 1, 2, 1];

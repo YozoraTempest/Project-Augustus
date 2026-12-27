@@ -942,6 +942,7 @@ func _render_right() -> void:
 			view.set_tooltip(key, Commerce.overview(summary))
 	if not summary.is_empty() and view.has_control("spy_value"):
 		view.set_text("spy_value", "%.1f" % (float(summary.balance_milli) / 1000.0))
+	var rivalry: Array = GameSession.session.get_rivalry(tag).get("actions", []) if foreign and _subtab == 0 else []
 	var details := _detail_lines()
 	var covert_rows: Array = []
 	if _expanded.has("covert"):
@@ -955,8 +956,9 @@ func _render_right() -> void:
 					blocked = _text("FABRICATECLAIMDESC_AT_WAR")
 			covert_rows.append([item.id, bool(item.available) or count > 1, blocked])
 	var power_rows := powers.map(func(action: Dictionary) -> Array: return [action.kind, action.quote])
+	var rivalry_rows := rivalry.map(func(action: Dictionary) -> Array: return [action.kind, action.quote])
 	var state: Array = [tag, _subtab, _expanded.duplicate(), foreign, peace, can_offer,
-		declaration, reason, actions, details, summary, covert_rows, power_rows, shown, _peace_hint()]
+		declaration, reason, actions, details, summary, covert_rows, power_rows, rivalry_rows, shown, _peace_hint()]
 	if state == _last_rows:
 		return
 	_last_rows = state
@@ -972,6 +974,12 @@ func _render_right() -> void:
 		_action_row(ACTION, "PEACETITLE" if peace else "WARTITLE",
 			"requestpeace" if peace else "declarewar", _war_or_peace.bind(peace),
 			can_offer if peace else declaration, _peace_hint() if peace else reason)
+	var rendered_titles := []
+	for order: Dictionary in rivalry:
+		if order.quote.get("expected", {}).get("action", {}).has("Embargo"):
+			rendered_titles.append("EMBARGOTITLE")
+		var caption: String = Commerce.rivalry_caption(order.quote, tag)
+		_action_row(ACTION, caption, "", _open_rival.bind(order, caption), true, caption, 0, {"title": caption, "description": caption})
 	for group: String in shown:
 		var group_row := _action_row(CATEGORY, "DIPLOMACYACTION_CATEGORY_" + group, group,
 			_toggle_group.bind(group), foreign, "")
@@ -985,7 +993,6 @@ func _render_right() -> void:
 				var key := str(Commerce.TITLES.get(str(item[0]), ""))
 				_action_row(ACTION, key, "", _open_covert.bind(item[0]), item[1], item[2], 0,
 					{"title": Commerce.title(item[0]), "description": hint})
-		var rendered_titles := []
 		if group == "great_powers":
 			for power: Dictionary in powers:
 				var title: String = POWER_TITLES.get(power.kind, power.kind)
@@ -1027,6 +1034,41 @@ func _render_right() -> void:
 					blocked if not blocked.is_empty() else _action_reason(str(action[3])), action[4], action[5])
 			else:
 				_action_row(ACTION, key, "", Callable(), false, "", 1 if key in DISABLED_ACCEPTANCE_ROWS else 0)
+
+
+func _open_rival(order: Dictionary, caption: String) -> void:
+	_dismiss_power()
+	_power_dialog = UiRuntime.new()
+	add_child(_power_dialog)
+	var loaded: Dictionary = GameSession.assets.load_ui_document(_directory, GUI)
+	if loaded.ok and loaded.document.templates.has("possible_rival_entry") and order.quote.get("expected", {}).get("action", {}).has("Select"):
+		var doc: Dictionary = loaded.document.duplicate()
+		var window: Dictionary = Layout.child(doc.templates[FRAME], "select_rivals_window").duplicate(true)
+		if not window.is_empty():
+			window.children = window.children.filter(func(item: Dictionary) -> bool: return item.name in ["choose_rivals_bg", "rival_name_label", "list", "back"])
+			doc.roots = [window]
+			doc.templates = {"possible_rival_entry": doc.templates.possible_rival_entry}
+			_power_dialog.open_spec(doc, GameSession.ui_font_cache)
+			var dialog: UiView = _power_dialog.view
+			dialog.bind_button("back", _dismiss_power)
+			var row: Control = dialog.mount_clipped_list_template("possible_rival_entry", "list")
+			var button: Button = dialog.get_control_in(row, "button_action") as Button
+			var flag: Button = dialog.get_control_in(row, "flag") as Button
+			_flags.bind_button(flag, _directory, tag, flag.get_meta("eu4_sprite"))
+			button.tooltip_text = caption
+			button.pressed.connect(_confirm_power.bind(order, true))
+			flag.pressed.connect(_confirm_power.bind(order, true))
+			dialog.set_text("rival_name_label", caption)
+			var label: RichTextLabel = dialog.get_control_in(row, "name") as RichTextLabel
+			if label != null:
+				label.text = _name(tag)
+			return
+	var spec: Dictionary = UiSpec.document("rivalry", [UiSpec.panel("dialog", {"gap": 6}, [
+		UiSpec.text("title", {"text": caption + " · " + _name(tag)}),
+		UiSpec.button("confirm", {"text": _text("CONFIRM")}), UiSpec.button("cancel", {"text": _text("CANCEL")})])])
+	_power_dialog.open_spec(spec, GameSession.ui_font_cache)
+	_power_dialog.view.bind_button("confirm", _confirm_power.bind(order, true))
+	_power_dialog.view.bind_button("cancel", _dismiss_power)
 
 
 func _dismiss_power() -> void:
@@ -1092,10 +1134,11 @@ func _open_power(power: Dictionary, label: String) -> void:
 	dialog.get_control("DeclineButton").grab_focus()
 
 
-func _confirm_power(power: Dictionary) -> void:
+func _confirm_power(power: Dictionary, rivalry := false) -> void:
 	_dismiss_power()
 	var target := tag
-	for latest: Dictionary in GameSession.session.get_great_power_actions(target):
+	var orders: Array = GameSession.session.get_rivalry(target).get("actions", []) if rivalry else GameSession.session.get_great_power_actions(target)
+	for latest: Dictionary in orders:
 		if latest.kind == power.kind and latest.quote == power.quote:
 			var result: Dictionary = await GameSession.dispatch_command(latest.kind, latest.order)
 			if tag == target and is_visible_in_tree():

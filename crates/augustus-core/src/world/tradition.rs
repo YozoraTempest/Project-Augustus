@@ -58,6 +58,7 @@ impl World {
         if self.shadow_target.is_some() || date.day() != 1 {
             return;
         }
+        self.retire_admirals(date);
         let updates: Vec<_> = self
             .landed_country_tags()
             .filter_map(|tag| {
@@ -72,8 +73,14 @@ impl World {
                         },
                     )
                 };
-                state.army.settle(date, income(ModifierKey::ArmyTradition));
-                state.navy.settle(date, income(ModifierKey::NavyTradition));
+                state
+                    .army
+                    .settle(date, income(ModifierKey::ArmyTradition), 0);
+                state.navy.settle(
+                    date,
+                    income(ModifierKey::NavyTradition),
+                    self.country_rate(tag, ModifierKey::NavyTraditionDecay),
+                );
                 Some((tag.clone(), state))
             })
             .collect();

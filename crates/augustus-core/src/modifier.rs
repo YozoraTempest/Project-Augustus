@@ -74,6 +74,8 @@ pub enum ModifierKey {
     SiegeAbility,
     Defensiveness,
     NavalMoraleModifier,
+    BlockadeEfficiency,
+    CaptureShipChance,
     NavalForcelimitModifier,
     NavalForcelimitFlat,
     GlobalTradePower,
@@ -158,6 +160,9 @@ pub enum ModifierKey {
     GlobalSailors,
     ArmyTradition,
     NavyTradition,
+    MoveCapitalCostModifier,
+    NavyTraditionDecay,
+    AllowedNumOfBuildings,
     RecoverArmyMoraleSpeed,
     ArtilleryLevelsAvailableVsFort,
 
@@ -264,6 +269,8 @@ impl ModifierKey {
                 | PrestigeDecay
                 | CenterOfTradeUpgradeCost
                 | LocalCenterOfTradeUpgradeCost
+                | MoveCapitalCostModifier
+                | NavyTraditionDecay
                 | AeImpact
                 | LocalGoverningCost
                 | LocalGoverningCostIncrease
@@ -312,6 +319,8 @@ pub enum ModifierSource {
     HreReform {
         reform_id: String,
     },
+    PowerProjection,
+    Embargo,
     GreatPower,
     CuriaController,
     GoldenBull {

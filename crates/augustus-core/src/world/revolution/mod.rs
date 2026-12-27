@@ -244,13 +244,7 @@ impl World {
             && self.shadow_target.is_none()
     }
     pub(crate) fn revolution_instance(&self, tag: &str) -> CountryInstance {
-        self.great_powers.standings.score(tag).map_or_else(
-            || CountryInstance {
-                tag: tag.into(),
-                generation: 1,
-            },
-            |s| s.country.clone(),
-        )
+        self.country_instance(tag)
     }
 }
 

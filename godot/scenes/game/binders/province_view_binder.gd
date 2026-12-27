@@ -13,6 +13,7 @@ const UiValue := preload("res://ui/runtime/ui_value.gd")
 const HudChanges := preload("res://scenes/game/hud_changes.gd")
 const Revolution := preload("res://scenes/game/binders/eu4_revolution.gd")
 var _fallback_revolution: Revolution
+var _capital_actions := preload("res://scenes/game/binders/capital_actions.gd").new()
 const DOMAINS := AugustusSession.DIRTY_REVOLUTION | AugustusSession.DIRTY_TRADE_COMPANIES | HudChanges.ECONOMY | HudChanges.COUNTRY | HudChanges.POLITICS | HudChanges.ARMIES | AugustusSession.DIRTY_COLONIES \
 	| AugustusSession.DIRTY_PARLIAMENT | AugustusSession.DIRTY_GOVERNMENT | AugustusSession.DIRTY_ESTATES
 const ProvinceWindow := preload("res://scenes/game/binders/eu4_province_window.gd")
@@ -225,6 +226,14 @@ func show_info(province: Dictionary, military_level: Variant = null, reset := fa
 		_admin.dismiss()
 		runtime.refresh_dynamic_overlay("province_window")
 	if _fallback_revolution != null:
+		if changed or reset: _capital_actions.dismiss()
+		_capital_actions.present(self, view, province, _refresh_administration, id <= 0, true)
+		var level: int = int(province.get("center_level", 0))
+		var markers: PackedStringArray = []
+		if province.get("have_trade_port", false): markers.append(GameText.label("TRADEMAP_MAINPORT_TITLE"))
+		if level > 0: markers.append("%s · %d" % [GameText.label("center_of_trade"), level])
+		view.set_text("trade_sites", "  ".join(markers))
+		view.set_visible("trade_sites", not markers.is_empty())
 		_fallback_revolution.present_province(GameSession.session.get_province_revolution(id) if id > 0 else {})
 	if view.has_control("fallback_shipyard"):
 		view.set_visible("fallback_shipyard", province.get("port", false) and province.get("owner") == GameSession.get_player_country())
@@ -495,11 +504,13 @@ func _open_fallback() -> void:
 			UiSpec.button("set_area_status", {"text": tr("AUG_ADMIN_SET_AREA_STATUS")}),
 			UiSpec.button("core_all", {"text": tr("AUG_ADMIN_CORE_ALL")}),
 		]), UiSpec.text("administration_summary"),
+		UiSpec.text("trade_sites"), UiSpec.button("move_capital"), UiSpec.button("move_trade_port"), UiSpec.button("center_of_trade_button"),
 		Revolution.province_fallback(),
 		UiSpec.button("fallback_shipyard", {"text": GameText.label("PW_BUILDSHIPS")}),
 		UiSpec.button("fallback_history", {"text": Chronicle.caption()}), UiSpec.text("province_command_error"),
 	])
 	runtime.open_spec(UiSpec.document("m1.province", [panel]))
+	visibility_changed.connect(_capital_actions.dismiss)
 	_fallback_revolution = Revolution.new()
 	add_child(_fallback_revolution)
 	_fallback_revolution.setup_province(runtime.view)

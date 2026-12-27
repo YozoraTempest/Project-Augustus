@@ -2,7 +2,7 @@
 
 use crate::text_role::Role;
 use augustus_core::{GameDate, ProvinceKind};
-use augustus_eu4::{content::ContentStack, world::OpeningWorld};
+use augustus_eu4::world::OpeningWorld;
 use godot::prelude::*;
 use std::collections::BTreeSet;
 
@@ -15,7 +15,7 @@ pub(crate) struct TradeSites {
 
 impl TradeSites {
     /// 从开局内容读取贸易地图的显示开关，未声明时默认开启。
-    pub(crate) fn new(world: &OpeningWorld, _content: &ContentStack) -> Self {
+    pub(crate) fn new(world: &OpeningWorld) -> Self {
         let enabled = world
             .defines()
             .i64("NGraphics", VISIBILITY_DEFINE)
@@ -37,9 +37,9 @@ impl TradeSites {
             return rows;
         }
         let sight = state.player_visibility();
-        let centers = &state.institution_rules().trade_centers;
+        let centers = state.trade_center_ids();
         let modifiers = &state.script_state().province_modifiers;
-        let provinces: BTreeSet<_> = centers.keys().chain(modifiers.keys()).copied().collect();
+        let provinces: BTreeSet<_> = centers.chain(modifiers.keys()).copied().collect();
         let estuary_sprite = format!("GFX_modifier_{ESTUARY_PICTURE}");
         for id in provinces {
             if (!sight.is_empty() && sight.get(id as usize) != Some(&2))
@@ -70,7 +70,10 @@ impl TradeSites {
                 let coastal = state.port_sea(id).is_some();
                 let kind = if coastal { "coastal" } else { "inland" };
                 let sprite = format!("GFX_center_of_trade_map_{kind}_{level}");
-                let name = state.trade_center_tier(id, level).map_or_else(|| world.display_name("COT"), |tier| world.display_name(&tier.id));
+                let name = state.trade_center_tier(id, level).map_or_else(
+                    || world.display_name("center_of_trade"),
+                    |tier| world.display_name(&tier.id),
+                );
                 let type_key = if coastal { "COT_COASTAL" } else { "COT_INLAND" };
                 let tooltip = world
                     .loaded_text("COT_DESCRIPTION_SHORT")

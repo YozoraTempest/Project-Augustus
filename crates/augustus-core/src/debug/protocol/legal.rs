@@ -183,7 +183,69 @@ impl SessionRead<'_> {
         let date = self.simulation.clock().date();
         let args = Args::new(values, "legal.invalid_argument");
         let mut actions = Vec::new();
-        if matches!(
+        if scope == "mercenaries" {
+            let province = args
+                .optional("province_id")?
+                .or_else(|| world.country(country)?.capital)
+                .ok_or_else(|| args.invalid("province_id"))?;
+            if world.province(province).and_then(|p| p.owner.as_deref()) != Some(country) {
+                return Err(args.invalid("province_id"));
+            }
+            for k in world.script_catalog().mercenaries.templates.keys() {
+                if let Ok(q) = world.quote_mercenary(country, k, province, date) {
+                    let mut row = action("hire_mercenary", json!({"expected":q}), Ok(json!(q)));
+                    row["available"] =
+                        json!(world.country(country).unwrap().finances.treasury() >= q.cost);
+                    actions.push(row);
+                }
+            }
+            for (&id, a) in world.armies() {
+                if a.country == country && world.is_mercenary_army(id) {
+                    let quote = world
+                        .quote_disband_army(country, id)
+                        .map(|q| json!({"regiments":q.regiment_count,"strength":q.strength}))
+                        .map_err(|e| Failure::new(e.error_code(), e));
+                    let mut row = action("disband_army", json!({"army_id":id}), quote);
+                    row["reserve"] = json!(world.mercenary_pool(id).map(|p| p.men()));
+                    actions.push(row);
+                }
+            }
+        } else if scope == "admirals" {
+            actions.push(action(
+                "recruit_admiral",
+                json!({}),
+                world
+                    .quote_admiral(country)
+                    .map(|cost| json!({"cost":cost}))
+                    .map_err(|e| Failure::new(e.error_code(), e)),
+            ));
+            let filter: Option<u32> = args.optional("fleet_id")?;
+            for (&id, f) in world.fleets() {
+                if f.country != country || filter.is_some_and(|i| i != id) {
+                    continue;
+                }
+                for admiral in world
+                    .generals()
+                    .iter()
+                    .filter(|(_, g)| g.country == country && g.is_admiral)
+                    .map(|(&id, _)| Some(id))
+                    .chain(f.admiral.map(|_| None))
+                {
+                    let mut params = json!({"fleet_id":id});
+                    if let Some(g) = admiral {
+                        params["admiral_id"] = json!(g);
+                    }
+                    actions.push(action(
+                        "assign_admiral",
+                        params,
+                        world
+                            .quote_admiral_assignment(country, id, admiral)
+                            .map(|()| json!({"current":f.admiral}))
+                            .map_err(|e| Failure::new(e.error_code(), e)),
+                    ));
+                }
+            }
+        } else if matches!(
             scope,
             "administration"
                 | "core_grades"
@@ -219,6 +281,13 @@ impl SessionRead<'_> {
                     json!({"expected":row["expected"]}),
                     result,
                 ));
+            }
+        } else if matches!(scope, "rivalry" | "capital_actions") {
+            let response = self.query(scope, values)?;
+            for order in response["orders"].as_array().into_iter().flatten() {
+                if let Some(kind) = order.as_object().and_then(|m| m.keys().next()) {
+                    actions.push(action(kind, json!({"expected":order}), Ok(order.clone())));
+                }
             }
         } else if scope == "great_power_actions" {
             let response = self.query(scope, values)?;

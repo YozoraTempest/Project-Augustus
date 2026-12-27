@@ -19,7 +19,10 @@ fn f15_rank_great_powers_clear_stale_and_reconnected_queries() {
     );
     let (id, _) = cache.request(req.clone(), 4, now).1.unwrap();
     let accepted = cache.receive(Some(4), false, vec![(id, 4, response.clone())]);
-    assert_eq!(accepted[0].domain, DirtyDomains::GREAT_POWERS);
+    assert_eq!(
+        accepted[0].domain,
+        DirtyDomains::GREAT_POWERS | DirtyDomains::IDENTITY
+    );
     assert!(cache.request(req.clone(), 4, now).0.is_some());
     let (stale, new) = cache.request(req.clone(), 5, now);
     assert!(stale.is_none());

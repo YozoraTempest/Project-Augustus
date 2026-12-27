@@ -97,6 +97,15 @@ impl Value for ArmyTraining {
         })
     }
 }
+impl Value for (u32, u32) {
+    fn put(&self, w: &mut Writer) -> Result<()> {
+        self.0.put(w)?;
+        self.1.put(w)
+    }
+    fn get(r: &mut Reader) -> Result<Self> {
+        Ok((u32::get(r)?, u32::get(r)?))
+    }
+}
 impl Value for u64 {
     fn put(&self, w: &mut Writer) -> Result<()> {
         w.var(*self);
@@ -133,6 +142,21 @@ fn read_place(r: &mut Reader) -> Result<(u64, Option<u32>)> {
     }
     let rank = u32::get(r)?;
     Ok((generation, (rank != 0).then_some(rank)))
+}
+
+impl Value for ProjectionBadge {
+    fn put(&self, w: &mut Writer) -> Result<()> {
+        if !self.valid() {
+            return Err(invalid());
+        }
+        // Both thresholds have a single canonical encoding for each displayed value.
+        w.bytes.push(self.power);
+        Ok(())
+    }
+    fn get(r: &mut Reader) -> Result<Self> {
+        let badge = Self::new(r.byte()?);
+        badge.valid().then_some(badge).ok_or_else(invalid)
+    }
 }
 
 impl Value for GreatPowerBadge {
@@ -232,6 +256,33 @@ impl Value for bool {
 
 // Policy IDs and investment IDs must not be interchangeable, even if both are
 // present in the same public dictionary.
+impl Value for Vec<String> {
+    fn put(&self, w: &mut Writer) -> Result<()> {
+        if self.is_empty() || self.windows(2).any(|p| p[0] >= p[1]) {
+            return Err(invalid());
+        }
+        w.var(self.len() as u64);
+        for t in self {
+            name(w, t, &w.dict.domains().countries)?;
+        }
+        Ok(())
+    }
+    fn get(r: &mut Reader) -> Result<Self> {
+        let domain = &r.dict.domains().countries;
+        let mut row = vec![];
+        for _ in 0..count(r, domain.len())? {
+            let t = read_name(r, domain)?;
+            if row.last().is_some_and(|last| last >= &t) {
+                return Err(invalid());
+            }
+            row.push(t);
+        }
+        if row.is_empty() {
+            return Err(invalid());
+        }
+        Ok(row)
+    }
+}
 impl Value for String {
     fn put(&self, w: &mut Writer) -> Result<()> {
         name(w, self, &w.dict.domains().extensions.policies)
@@ -555,6 +606,25 @@ registry! {
         0 => great_powers: Rows<String, GreatPowerBadge>, countries;
         1 => own_great_power: Rows<String, GreatPowerDetail>, countries;
         2 => great_powers_version: Option<u64>;
+    }
+    6 {
+        0 => rivals: Rows<String,Vec<String>>, countries;
+        1 => embargoes: Rows<String,Vec<String>>, countries;
+        2 => power_projection: Rows<String,ProjectionBadge>, countries;
+        3 => rivalry_quote_version: Rows<String,u64>, countries;
+        4 => projection_version: Rows<String,u64>, countries;
+        5 => trade_centers: Rows<u32,u32>, provinces;
+        6 => independent_ports: Rows<String,u32>, countries;
+    }
+    7 {
+        0 => mercenary_units: Rows<u64,u32>, operation_ids;
+        1 => commanders: Rows<u64,(u32,u32)>, operation_ids;
+        2 => blockade_coverage: Rows<u32,u32>, provinces;
+        3 => mercenary_reserves: Rows<u64,u64>, operation_ids;
+        4 => mercenary_quote_version: Rows<String,u64>, countries;
+        5 => assignment_version: Rows<String,u64>, countries;
+        6 => port_devastation: Rows<u32,u32>, provinces;
+
     }
 }
 

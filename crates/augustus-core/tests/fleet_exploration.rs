@@ -7,7 +7,10 @@ use augustus_core::*;
 #[test]
 fn ordinary_fleets_see_known_seas_and_only_equipped_explorers_chart_unknown_seas() {
     let date = GameDate::new(1444, 11, 11).unwrap();
-    let officer = |kind, until| Leader {
+    let officer = |kind: LeaderKind, until| Leader {
+        is_admiral: kind.is_naval(),
+        personality: None,
+        commissioned: Some(date),
         country: "AAA".into(),
         fire: 1,
         shock: 1,

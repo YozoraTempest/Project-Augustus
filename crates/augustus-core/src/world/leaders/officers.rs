@@ -15,8 +15,8 @@ impl World {
     /// 按陆军、海军顺序返回需要名额的现役人数；君主和继承人不占名额。
     pub fn officer_counts(&self, tag: &str) -> [u32; 2] {
         let mut counts = [0; 2];
-        for leader in self.generals().values() {
-            if leader.country == tag && leader.court_role().is_none() {
+        for (&id, leader) in self.generals() {
+            if leader.country == tag && leader.court_role().is_none() && !self.is_mercenary_general(id) {
                 counts[usize::from(leader.is_naval())] += 1;
             }
         }
@@ -97,6 +97,9 @@ impl World {
             court_role: None,
         });
         self.create_officer(tag, tradition, history);
+        if let Some(date) = since {
+            self.military_hook(crate::script::OnAction::LeaderRecruited, tag, None, date);
+        }
         Ok(())
     }
 
@@ -148,7 +151,8 @@ impl World {
         if leader.court_role().is_some() {
             return Err(LeaderError::Royal);
         }
-        if self.all_armies().any(|army| army.general == Some(id))
+        if self.is_mercenary_general(id)
+            || self.all_armies().any(|army| army.general == Some(id))
             || self.fleets().values().any(|fleet| fleet.admiral == Some(id))
         {
             return Err(LeaderError::Assigned);
@@ -159,7 +163,7 @@ impl World {
     pub(crate) fn dismiss_officer(&mut self, tag: &str, id: u32) -> Result<(), LeaderError> {
         self.quote_dismiss_officer(tag, id)?;
         self.military.generals.remove(&id);
-        self.change_log.country(D::MILITARY | D::MONARCH_PWR, tag);
+        self.change_log.country(D::MILITARY | D::LEADERS | D::MONARCH_PWR, tag);
         Ok(())
     }
 
@@ -187,7 +191,7 @@ impl World {
         row.admiral = admiral;
         row.explorer = explorer;
         self.remember_fleet_arrival(fleet);
-        self.change_log.country(D::MILITARY, tag);
+        self.change_log.country(D::MILITARY | D::LEADERS | D::BLOCKADES | D::TRADE, tag);
         Ok(())
     }
 }

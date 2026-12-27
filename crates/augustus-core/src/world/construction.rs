@@ -68,7 +68,13 @@ impl World {
         } else {
             Money::ZERO
         };
-        city + terrain + climate + buildings + self.trade_center_building_slots(id, province)
+        city + terrain
+            + climate
+            + buildings
+            + self
+                .province_modifiers(id, province, crate::ModifierKey::AllowedNumOfBuildings)
+                .finish()
+                .flat_total
     }
 
     fn building_slot_limit(&self, id: u32) -> u32 {

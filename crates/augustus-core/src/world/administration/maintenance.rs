@@ -144,7 +144,7 @@ impl MaintenanceMap {
             .clone()
     }
 
-    fn distance(&self, capital: u32, id: u32) -> u64 {
+    pub(in crate::world) fn distance(&self, capital: u32, id: u32) -> u64 {
         let [x, y] = self.positions[&id];
         let [cx, cy] = self.positions[&capital];
         let dx = x.abs_diff(cx);

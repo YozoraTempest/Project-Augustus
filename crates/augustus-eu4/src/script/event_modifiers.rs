@@ -85,6 +85,8 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "siege_ability" => SiegeAbility,
         "defensiveness" | "local_defensiveness" => Defensiveness,
         "naval_morale" => NavalMoraleModifier,
+        "blockade_efficiency" => BlockadeEfficiency,
+        "capture_ship_chance" => CaptureShipChance,
         "naval_forcelimit_modifier" => NavalForcelimitModifier,
         "naval_forcelimit" => NavalForcelimitFlat,
         "global_trade_power" => GlobalTradePower,
@@ -182,6 +184,9 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "free_adm_policy" => FreeAdmPolicy,
         "free_dip_policy" => FreeDipPolicy,
         "free_mil_policy" => FreeMilPolicy,
+        "move_capital_cost_modifier" => MoveCapitalCostModifier,
+        "navy_tradition_decay" => NavyTraditionDecay,
+        "allowed_num_of_buildings" => AllowedNumOfBuildings,
         "local_sailors_modifier" => LocalSailorsModifier,
         "num_of_parliament_issues" => NumOfParliamentIssues,
         "num_of_pronoiars" => NumOfPronoiars,
@@ -244,7 +249,10 @@ pub(crate) fn parse_modifier_value(key: &str, raw: &str) -> Option<(ModifierKey,
     if is_policy_slot_key(kind)
         || matches!(
             kind,
-            NumOfParliamentIssues | ArtilleryLevelsAvailableVsFort | GlobalSailors
+            AllowedNumOfBuildings
+                | NumOfParliamentIssues
+                | ArtilleryLevelsAvailableVsFort
+                | GlobalSailors
         )
     {
         if amount != amount.trunc() {

@@ -916,13 +916,14 @@ func _flush_world_refresh() -> void:
 	var reset := commits.any(func(change: Dictionary) -> bool: return change.get("reset", false))
 	var date_changed := commits.any(func(change: Dictionary) -> bool: return change.date_changed)
 	var armies_changed := commits.any(func(change: Dictionary) -> bool: return HudChanges.has_domain(change, HudChanges.ARMIES))
+	var fleets_changed := commits.any(func(change: Dictionary) -> bool: return HudChanges.has_domain(change, HudChanges.FLEETS))
 	_land_combat.poll()
-	if reset or date_changed or armies_changed:
+	if reset or date_changed or armies_changed or fleets_changed:
 		_war_overview.refresh(reset)
 	var had_army := map_view.selected_army > 0
 	var id := map_view.selected_province
 	map_view.refresh_armies(armies_changed)
-	if reset or date_changed or armies_changed:
+	if reset or date_changed or fleets_changed:
 		map_view.refresh_fleets()
 		_fleet_view.present(map_view.selected_fleet, map_view.fleet_markers.fleets, map_view.selected_fleets)
 	if had_army and (date_changed or armies_changed):

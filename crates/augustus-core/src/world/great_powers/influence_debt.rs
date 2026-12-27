@@ -45,13 +45,7 @@ impl World {
         if !self.owned_land.contains_key(tag) {
             return Err(ActionError::InvalidCountry);
         }
-        Ok(self.great_powers.standings.score(tag).map_or_else(
-            || CountryInstance {
-                tag: tag.into(),
-                generation: 1,
-            },
-            |s| s.country.clone(),
-        ))
+        Ok(self.country_instance(tag))
     }
 
     pub(super) fn power_mission(

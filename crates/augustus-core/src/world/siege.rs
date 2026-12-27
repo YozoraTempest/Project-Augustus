@@ -494,6 +494,24 @@ impl World {
                 + i64::from(policy.artillery_levels),
             siege_ability_permille: attacker
                 .map_or(0, |tag| self.country_rate(tag, ModifierKey::SiegeAbility))
+                + attacker
+                    .and_then(|tag| {
+                        let controller = self.province(province)?.controller.as_deref()?;
+                        self.army_rows()
+                            .values()
+                            .filter(|a| {
+                                a.country == tag && self.can_besiege(a, province, controller)
+                            })
+                            .filter_map(|a| {
+                                Some((
+                                    self.army_general(a.id())?.siege,
+                                    self.leader_rate(a.general, "siege_ability"),
+                                ))
+                            })
+                            .max()
+                            .map(|(_, bonus)| bonus)
+                    })
+                    .unwrap_or_default()
                 + i64::from(policy.siege_ability_permille)
                 + attacker
                     .zip(self.province(province).and_then(|p| p.owner.as_deref()))
@@ -945,6 +963,14 @@ impl World {
         // 能进结算说明攻方侧非空。国家 fort_level 仍传 0。
         let obsolete = obsolete_fort_term(true, mothballed, 0, province_fort);
         let artillery = context.artillery_bonus();
+        // Unblockaded coastal forts impose a two-point siege penalty.
+        let leader = leader
+            - if self.port_sea(id).is_some() {
+                i32::try_from(((Money::ONE - self.blockade_coverage(id)) * Money::from(2)).round())
+                    .unwrap()
+            } else {
+                0
+            };
         move |roll| {
             phase_outcome(
                 roll, status, fort_level, breaches, obsolete, artillery, leader,
@@ -1032,6 +1058,7 @@ impl World {
         }
         for id in empty {
             if let Some(a) = self.military.armies.remove(&id) {
+                self.end_mercenary(id);
                 self.forget_rebel_army(&a);
             }
         }

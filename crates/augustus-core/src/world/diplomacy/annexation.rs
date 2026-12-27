@@ -331,8 +331,16 @@ impl World {
         if let Some(country) = candidate.country_mut(overlord) {
             country.monarch_power.dip -= spend;
         }
+        let ids = self.owned_land.get(subject).cloned().unwrap_or_default();
         if candidate
             .clear_absorbed_subject_upgrades(|tag| tag == subject, date, events.as_mut())
+            .and_then(|()| {
+                candidate.complete_annexation(overlord, subject, date, events.as_mut());
+                for id in ids {
+                    candidate.owner_changed(id, Some(subject), date, None, events.as_mut())?;
+                }
+                Ok(())
+            })
             .is_err()
         {
             if let Some(progress) = self.diplomacy.annexations.get_mut(subject) {
@@ -342,7 +350,6 @@ impl World {
             self.change_log.country(D::DIPLOMACY, subject);
             return;
         }
-        candidate.complete_annexation(overlord, subject, date, events.as_mut());
         *self = candidate;
         if let (Some(sink), Some(mut events)) = (sink, events) {
             for event in events.drain() {

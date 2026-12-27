@@ -71,6 +71,8 @@ impl WireDictionary {
         let mut names: Vec<_> = w.country_tags().cloned().collect();
         let mut extra = BTreeSet::new();
         let script = w.script_catalog();
+        extra.extend(script.leader_traits.entries.keys());
+        extra.extend(script.mercenaries.templates.keys());
         extra.extend(w.building_definitions().keys());
         extra.extend(w.idea_rules().groups.keys());
         extra.extend(w.rebel_rules().types.keys());

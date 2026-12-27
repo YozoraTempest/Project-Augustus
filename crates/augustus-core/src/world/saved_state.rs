@@ -11,6 +11,12 @@ use crate::{
 use super::{World, government::REFORM_PROGRESS_REMAINDER_DENOMINATOR};
 
 impl World {
+    pub(crate) fn restore_force_bindings(&mut self) -> Result<(), SaveError> {
+        self.restore_leader_traits_and_admirals(self.capture_leader_traits_and_admirals())?;
+        let contributions = std::mem::take(&mut self.naval.blockade_participation);
+        self.restore_blockades(contributions);
+        Ok(())
+    }
     pub(crate) fn restore_script_state(
         &mut self,
         s: crate::script::ScriptState,
@@ -744,6 +750,9 @@ impl World {
             company_investments,
             trading_policies,
             trade_propagation,
+            identity,
+            trade_centers,
+            rivalry,
             great_powers,
             revolution,
             espionage,
@@ -1045,6 +1054,10 @@ impl World {
         restored.age_rules = self.age_rules.clone();
         restored.disaster_rules = self.disaster_rules.clone();
         restored.institution_rules = self.institution_rules.clone();
+        restored.capital_rules = self.capital_rules.clone();
+        restored
+            .restore_trade_centers_and_ports(trade_centers)
+            .map_err(SaveError::InvalidDomain)?;
         restored.modifier_keys.sources = self.modifier_keys.sources.clone();
         // Historical triggers can read the current age, disasters and enabled faiths.
         restored.ages = script.ages.into();
@@ -1116,7 +1129,13 @@ impl World {
             .check_restored_company_controls(date)
             .map_err(invalid_company)?;
         restored.great_powers = self.great_powers.clone();
+        if identity != great_powers.generations {
+            return Err(SaveError::InvalidDomain("game.identity".into()));
+        }
+        // The great-power restore validates the generations before rebuilding its scoreboard.
         restored.restore_great_powers(date, great_powers)?;
+        restored.rivalry.rules = self.rivalry.rules.clone();
+        restored.restore_rivalry(rivalry)?;
         restored.revolution = self.revolution.clone();
         restored.military.guard_rules = self.military.guard_rules.clone();
         if let Some(history) = revolution {

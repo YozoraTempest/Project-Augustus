@@ -30,7 +30,10 @@ fn opening_commanders_follow_their_service_and_retire_even_at_sea() {
         );
     }
     world.naval.last_id = 2;
-    let leader = |name: &str, kind| Leader {
+    let leader = |name: &str, kind: LeaderKind| Leader {
+        is_admiral: kind.is_naval(),
+        personality: None,
+        commissioned: Some(date),
         country: "AAA".into(),
         fire: 3,
         shock: 1,

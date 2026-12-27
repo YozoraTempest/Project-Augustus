@@ -729,7 +729,7 @@ impl World {
                     (c.current.province(), c.resolve(self, r))
                     && self.is_active_land(id)
                 {
-                    self.transfer_debug_province(id, &t, false, date, sink.as_deref_mut());
+                    self.transfer_script_province(id, &t, false, date, sink.as_deref_mut());
                     self.change_log.province(
                         D::SCRIPT | D::MAP_CONTROL | D::PROVINCE_ECO,
                         id,

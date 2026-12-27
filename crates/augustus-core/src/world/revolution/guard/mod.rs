@@ -424,6 +424,10 @@ impl World {
 
     pub fn army_march_speed(&self, army: &Army) -> Money {
         army.march_speed(&self.military_rules)
+            * Money::new(
+                (1000 + self.leader_rate(army.general, "movement_speed")).max(1),
+                3,
+            )
             * drill::movement_factor(
                 army.regiments.iter().map(|r| r.drill.progress()),
                 self.military.guard_rules.movement,
@@ -513,6 +517,16 @@ impl World {
         if rates.is_empty() {
             return;
         }
+        let decay: BTreeMap<_, _> = self
+            .generals()
+            .keys()
+            .map(|&id| {
+                (
+                    id,
+                    self.leader_rate(Some(id), "drill_decay_modifier") as i32,
+                )
+            })
+            .collect();
         let drilling = self.military.armies.drilling.clone();
         for army in self
             .military
@@ -520,7 +534,13 @@ impl World {
             .values_mut()
             .chain(self.naval.cargo.values_mut().flat_map(|a| a.values_mut()))
         {
-            if let Some(&rate) = rates.get(&army.country) {
+            if let Some(&mut_rate) = rates.get(&army.country) {
+                let mut rate = mut_rate;
+                rate.common.decay_permille += army
+                    .general
+                    .and_then(|id| decay.get(&id))
+                    .copied()
+                    .unwrap_or_default();
                 let training = drilling.contains_key(&army.id());
                 for r in &mut army.regiments {
                     r.drill.settle(rate, r.class, training && r.strength > 0)

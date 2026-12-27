@@ -70,6 +70,13 @@ func _check_settlement_batches() -> bool:
 
 
 func _exercise(directory: String, path: String) -> String:
+	var high := AugustusSession.DIRTY_GREAT_POWERS | AugustusSession.DIRTY_RIVALRY | AugustusSession.DIRTY_IDENTITY
+	var merged: Dictionary = load("res://ui/runtime/ui_refresh_controller.gd")._merge(
+		{"epoch": 1, "domains": high}, {"epoch": 1, "domains": 1 << 62})
+	if high != (7 << 30) or merged.domains != (high | (1 << 62)) or (AugustusSession.DIRTY_ALL & high) != high:
+		return "Dirty domains lost high bits"
+	if not load("res://scenes/game/hud_changes.gd").has_domain(merged, 1 << 62):
+		return "HUD lost bit 62"
 	var error: String = game.load_game(directory)
 	if not error.is_empty():
 		return "Opening failed: " + error

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use super::compiler::{Compiler, Field};
-use augustus_core::script::{EventDef, EventOptionDef, MtthSpec, ScopeKind, ScriptCatalog};
+use augustus_core::script::{
+    EventDef, EventOptionDef, HookAction, MtthSpec, ScopeKind, ScriptCatalog,
+};
 
 pub(super) fn on_action(c: &mut Compiler<'_>, f: &Field, out: &mut ScriptCatalog) {
     match f.key.as_str() {
@@ -9,15 +11,49 @@ pub(super) fn on_action(c: &mut Compiler<'_>, f: &Field, out: &mut ScriptCatalog
         "on_lose_great_power_status" => out.lose_great_power.extend(c.effects(f, &[])),
         _ => {}
     }
-    if f.key != "on_four_year_pulse" {
-        return;
-    }
-    for group in f.named("random_events") {
+    let actions = out.on_actions.entry(f.key.clone()).or_default();
+    // Keep adjacent if/else_if/else fields together for the effect compiler.
+    let mut start = 0;
+    for (i, group) in f.fields.iter().enumerate() {
+        if !matches!(group.key.as_str(), "events" | "random_events") {
+            continue;
+        }
+        append_effects(c, f, start..i, actions);
+        start = i + 1;
+        if group.key == "events" {
+            actions.push(HookAction::Events(group.items.clone()));
+            continue;
+        }
+        let mut table = Vec::new();
         for entry in &group.fields {
             if let (Ok(weight), Some(id)) = (entry.key.parse(), entry.value.as_ref()) {
-                out.four_year_events.push((weight, id.clone()));
+                table.push((weight, id.clone()));
+            } else {
+                c.invalid(entry);
             }
         }
+        if f.key == "on_four_year_pulse" {
+            out.four_year_events.extend(table.iter().cloned());
+        }
+        actions.push(HookAction::RandomEvents(table));
+    }
+    append_effects(c, f, start..f.fields.len(), actions);
+}
+
+fn append_effects(
+    c: &mut Compiler<'_>,
+    f: &Field,
+    range: std::ops::Range<usize>,
+    actions: &mut Vec<HookAction>,
+) {
+    if !range.is_empty() {
+        if range.len() == f.fields.len() {
+            actions.push(HookAction::Effects(c.effects(f, &[])));
+            return;
+        }
+        let mut block = f.without_children();
+        block.fields = f.fields[range].to_vec();
+        actions.push(HookAction::Effects(c.effects(&block, &[])));
     }
 }
 
@@ -62,6 +98,9 @@ pub(super) fn compile(c: &mut Compiler<'_>, f: &Field, out: &mut ScriptCatalog) 
         c.invalid(f);
         return;
     };
+    if id == "mercs.1" {
+        out.mercenaries.discontent = super::mercenaries::discontent(c, f);
+    }
     let label = |key: &str, suffix: &str| {
         f.named(key)
             .find_map(|x| x.value.as_deref().or_else(|| x.text("text")))
@@ -97,3 +136,7 @@ pub(super) fn compile(c: &mut Compiler<'_>, f: &Field, out: &mut ScriptCatalog) 
         },
     );
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/script/events.rs"]
+mod tests;

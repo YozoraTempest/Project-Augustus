@@ -95,6 +95,7 @@ fn metric(f: &Field) -> Option<(Metric, i64)> {
         "has_opinion" => (Opinion(scope(f.text("who")?)?), 1000),
         "government_reform_progress" => (GovernmentReformProgress, 1000),
         "revolution_spread" => (RevolutionSpread, 100000),
+        "power_projection" => (PowerProjection, 1),
         "great_power_rank" => (GreatPowerRank, 1),
         "num_of_great_powers" => (NumOfGreatPowers, 1),
         "government_rank" => (GovernmentRank, 1),
@@ -1152,6 +1153,8 @@ impl Compiler<'_> {
             "owns_core_province" => T::OwnsCoreProvince(scope(v?)?),
             "controls" => T::Controls(scope(v?)?),
             "capital" => T::Capital(scope(v?)?),
+            "trade_embargo_by" => T::TradeEmbargoBy(scope(v?)?),
+            "trade_embargoing" => T::TradeEmbargoing(scope(v?)?),
             "alliance_with" => T::AllianceWith(scope(v?)?),
             "has_opinion_modifier" => {
                 let (who, id, threshold) = f.opinion_object()?;

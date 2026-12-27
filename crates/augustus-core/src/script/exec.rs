@@ -13,6 +13,9 @@ use crate::{InteractionExpectation, InteractionPaymentExpectation};
 use crate::world::TradeLedger;
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "hooks.rs"]
+pub mod hooks;
+
 pub const MAX_EFFECT_STEPS: usize = 4096;
 const PULSE_DAYS: i32 = 20;
 const SCALE: u64 = 1_000_000;
@@ -483,6 +486,9 @@ impl Evaluator<'_> {
         let Some(def) = catalog.events.get(&p.event_id) else {
             return vec![];
         };
+        if let Some(legal) = self.world.company_event_options(p, self.date) {
+            return legal;
+        }
         if let Some(legal) = self.world.revolution_options(p, def, self.date) {
             return legal;
         }
@@ -2082,6 +2088,33 @@ impl Runner<'_> {
                     h.authority_milli = h.authority_milli.saturating_add(*delta).clamp(0, 100_000);
                     self.world.change_log.mark(D::HRE);
                 }
+                SetTradeCenter(level) => {
+                    let id = c.current.province().ok_or(ScriptError::InvalidScope)?;
+                    self.world
+                        .set_trade_center_level(id, *level)
+                        .map_err(|_| ScriptError::Unavailable)?;
+                }
+                AddTradeCenterLevel(delta) => {
+                    let id = c.current.province().ok_or(ScriptError::InvalidScope)?;
+                    let level = self
+                        .world
+                        .trade_center_level(id)
+                        .saturating_add_signed(*delta)
+                        .min(3);
+                    self.world
+                        .set_trade_center_level(id, level)
+                        .map_err(|_| ScriptError::Unavailable)?;
+                }
+                SetCapital(reference) => {
+                    let id = c
+                        .resolve(self.world, reference)
+                        .and_then(|s| s.province())
+                        .ok_or(ScriptError::InvalidScope)?;
+                    let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                    self.world
+                        .set_capital(tag, id)
+                        .map_err(|_| ScriptError::Unavailable)?;
+                }
                 SetInEmpire(join) => {
                     if let Some(id) = c.current.geographic_province(self.world) {
                         self.world.set_in_empire(id, *join);
@@ -2124,6 +2157,11 @@ impl Runner<'_> {
                             .saturating_add_signed(*delta)
                             .min(self.world.papacy_rules.max_papal_influence_milli);
                         self.world.change_log.country(D::PAPACY, tag);
+                    }
+                }
+                AddPowerProjection(key, delta) => {
+                    if let Some(a) = c.current.country() {
+                        self.world.add_power_projection(a, key, *delta)
                     }
                 }
                 AddMercantilism(delta) => {
@@ -2234,6 +2272,15 @@ impl Runner<'_> {
                         self.world.change_log.mark(D::AGES);
                     }
                 }
+                CedeProvince(_) => {
+                    let id = c.current.province();
+                    let previous = id.and_then(|p| self.world.province(p)?.owner.clone());
+                    self.world
+                        .script_change(c, stmt, self.date, self.sink.as_deref_mut())?;
+                    if let Some(id) = id {
+                        self.after_transfer(id, previous.as_deref(), depth)?;
+                    }
+                }
                 CreateColony(n) => {
                     if let Some(id) = c.current.province()
                         && let Some(owner) = c
@@ -2243,6 +2290,7 @@ impl Runner<'_> {
                             .or_else(|| c.root.owner(self.world))
                             .map(str::to_owned)
                     {
+                        let previous = self.world.province(id).and_then(|p| p.owner.clone());
                         self.world.create_colony(
                             &owner,
                             id,
@@ -2250,6 +2298,7 @@ impl Runner<'_> {
                             self.date,
                             self.sink.as_deref_mut(),
                         );
+                        self.after_transfer(id, previous.as_deref(), depth)?;
                     }
                 }
                 AddColonysize(n) => {
@@ -2830,7 +2879,11 @@ impl Runner<'_> {
         if !force
             && (!self
                 .world
-                .revolution_event_trigger(tag, &d.id, province, self.date)
+                .company_event_trigger(tag, &d.id, self.date)
+                .or_else(|| {
+                    self.world
+                        .revolution_event_trigger(tag, &d.id, province, self.date)
+                })
                 .unwrap_or_else(|| self.eval().eval_bool(&c, &d.trigger))
                 || self.world.script_state.fired_unique_events.contains(&d.id))
         {
@@ -2907,7 +2960,12 @@ impl Runner<'_> {
             instance_id,
             province,
         });
-        if !self
+        if d.id == "mercs.1" && self.world.script_catalog.mercenaries.discontent.is_some() {
+            let roll = self.roll();
+            self.world
+                .select_company_target(tag, self.date, instance_id, roll, &mut c)
+                .ok_or(ScriptError::Unavailable)?;
+        } else if !self
             .world
             .revolution_immediate(tag, &d.id, province, self.date, instance_id)?
         {
@@ -3033,10 +3091,11 @@ impl Runner<'_> {
         if policy_relevant {
             self.policy_strict = true;
         }
-        if !self
-            .world
-            .revolution_choice(p, d, index, self.date)
-            .map_err(|_| ScriptError::Unavailable)?
+        if !self.world.company_event_choice(p, index)
+            && !self
+                .world
+                .revolution_choice(p, d, index, self.date)
+                .map_err(|_| ScriptError::Unavailable)?
         {
             self.run(&mut c, &d.options[index].effect, 0)?;
         }
@@ -3582,14 +3641,25 @@ impl Runner<'_> {
                 }
             }
         }
-        if self.world.revolution_enabled()
-            && self.date.day() == 1
-            && self.date.month() == 1
-            && self.date.year() % 2 == 0
-        {
-            let tables = self.world.revolution.biennial.clone();
-            for (i, table) in tables.iter().enumerate() {
-                self.named_pulse(&format!("on_bi_yearly_pulse_4.{i}"), table);
+        if self.date.day() == 1 && self.date.month() == 1 && self.date.year() % 2 == 0 {
+            let hook = OnAction::BiYearlyPulse4;
+            if self.world.has_hook(hook) {
+                let tags: Vec<_> = self.world.landed_country_tags().cloned().collect();
+                for tag in tags {
+                    if let Err(e) = self.dispatch(hook, ScopeContext::country(&tag), 0) {
+                        self.world.push_policy_diagnostic(
+                            &tag,
+                            self.date,
+                            e.error_code(),
+                            format!("{}: {e}", hook.key()),
+                        );
+                    }
+                }
+            } else if self.world.revolution_enabled() {
+                let tables = self.world.revolution.biennial.clone();
+                for (i, table) in tables.iter().enumerate() {
+                    self.named_pulse(&format!("on_bi_yearly_pulse_4.{i}"), table);
+                }
             }
         }
         let index = self.world.script_index.clone();

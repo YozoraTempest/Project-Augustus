@@ -1,0 +1,391 @@
+// SPDX-License-Identifier: GPL-3.0-only
+use super::*;
+use crate::{Command, Country, GameDate, Money, Province, ProvinceKind, UnitKind, World};
+mod fixtures {
+    #![allow(dead_code)]
+    use crate as augustus_core;
+    include!("../../common/mod.rs");
+}
+fn date() -> GameDate {
+    GameDate::new(1500, 1, 1).unwrap()
+}
+fn company() -> (World, u32) {
+    let mut a = Country::new("AAA");
+    a.capital = Some(1);
+    a.finances.refund(500.into());
+    let mut province = Province::new(ProvinceKind::Land);
+    province.development = crate::Development {
+        tax: Some(1),
+        production: Some(1),
+        manpower: Some(1),
+    };
+    province.owner = Some("AAA".into());
+    province.controller = province.owner.clone();
+    let mut rules = fixtures::military_rules();
+    rules.monthly_reinforce = Money::ONE;
+    rules.manpower.base_capacity = 10000;
+    rules.land_maintenance_factor = Money::new(25, 2);
+    rules.extra_land_reinforce_cost = Money::TWO;
+    rules.supply_base = 100;
+    let mut catalog = crate::script::ScriptCatalog::default();
+    catalog.mercenaries.rules = Rules {
+        morale: Money::new(5, 1),
+        tradition: 50,
+        low: Money::new(1, 1),
+        reserve: Money::TWO,
+        recovery: 120.into(),
+        hired: Money::TWO,
+        months: 48.into(),
+        reinforce: -Money::ONE,
+        ..Default::default()
+    };
+    catalog.mercenaries.templates.insert(
+        "company".into(),
+        Template {
+            home_province: Some(1),
+            min_size: 4,
+            max_size: 60,
+            cost_modifier: Money::ONE,
+            ..Default::default()
+        },
+    );
+    let mut w = World::new([a], [(1, province)].into(), [1], [], rules, [])
+        .unwrap()
+        .with_state_maintenance(Default::default(), 100, [(1, [0, 0])].into())
+        .unwrap()
+        .with_script_catalog(catalog);
+    let q = w.quote_mercenary("AAA", "company", 1, date()).unwrap();
+    let id = w.hire_mercenary("AAA", &q, date()).unwrap();
+    assert!(w.hire_mercenary("AAA", &q, date()).is_err());
+    w.complete_recruitments(q.task.completes_on, None);
+    (w, id)
+}
+fn regular(w: &mut World) -> u32 {
+    let id = w.military.next_army_id;
+    for _ in 0..4 {
+        w.start_recruitment("AAA", 1, UnitKind::Infantry, date())
+            .unwrap();
+    }
+    w.complete_recruitments(date().checked_add_days(10).unwrap(), None);
+    id
+}
+#[test]
+fn mercenary_independent_reinforcement() {
+    let (mut w, id) = company();
+    let other = regular(&mut w);
+    for army in [id, other] {
+        for regiment in &mut w.military.armies.get_mut(&army).unwrap().regiments {
+            regiment.strength = 750;
+        }
+    }
+    let initial = w.country_manpower("AAA").unwrap().available;
+    let forecast = w.army_reinforcement(id, date()).unwrap();
+    assert_eq!((forecast.men, forecast.cost), (1000, Money::ZERO));
+    w.reinforce_armies();
+    assert_eq!(w.country_manpower("AAA").unwrap().available, initial - 1000);
+    assert_eq!(w.mercenary_pool(id).unwrap().men(), 7000);
+    w.countries
+        .get_mut("AAA")
+        .unwrap()
+        .manpower
+        .as_mut()
+        .unwrap()
+        .available = 0;
+    let gold = w.countries["AAA"].finances.treasury();
+    w.military.armies.get_mut(&id).unwrap().regiments[0].strength = 500;
+    w.reinforce_armies();
+    assert_eq!(w.armies()[&id].strength(), 4000);
+    assert_eq!(w.countries["AAA"].finances.treasury(), gold);
+    assert_eq!(w.mercenary_pool(id).unwrap().men(), 6533);
+}
+#[test]
+fn mercenary_rehire_preserves_balance() {
+    let (mut w, id) = company();
+    w.military.mercenaries.pool_mut(id).unwrap().balance = 321.into();
+    assert!(w.mercenary_low_manpower(id));
+    let saved = serde_json::to_string(&w.capture_mercenaries()).unwrap();
+    w.restore_mercenaries(serde_json::from_str(&saved).unwrap())
+        .unwrap();
+    w.disband_army("AAA", id).unwrap();
+    let q = w.quote_mercenary("AAA", "company", 1, date()).unwrap();
+    let next = w.hire_mercenary("AAA", &q, date()).unwrap();
+    assert_eq!(w.mercenary_pool(next).unwrap().men(), 321);
+    assert_ne!(next, id);
+}
+#[test]
+fn mercenary_organization_and_general() {
+    let (mut w, id) = company();
+    let other = regular(&mut w);
+    let general = w.armies()[&id].general_id().unwrap();
+    assert_eq!(w.leader_upkeep("AAA"), [0, 0]);
+    assert!(w.split_army("AAA", id, 1).is_err());
+    assert!(w.merge_armies("AAA", other, &[id]).is_err());
+    assert!(w.merge_armies("AAA", id, &[other]).is_err());
+    assert!(w.reorganize_army("AAA", id, other, &[0]).is_err());
+    for (army_id, general) in [(id, None), (other, Some(general))] {
+        assert!(w.quote_general_assignment("AAA", army_id, general).is_err());
+        assert!(
+            w.execute(
+                Command::AssignGeneral {
+                    country: "AAA".into(),
+                    army_id,
+                    general
+                },
+                date()
+            )
+            .is_err()
+        );
+    }
+    w.release_peacetime_companies(&[]);
+    assert!(!w.is_mercenary_army(id));
+    assert!(!w.generals().contains_key(&general));
+}
+
+#[test]
+fn mercenary_transport_and_retreat() {
+    let (mut w, right) = company();
+    let g = w.armies()[&right].general_id();
+    let mut naval = crate::NavalRules::default();
+    naval.ports.insert(1, 4);
+    naval.ships.insert(
+        "boat".into(),
+        crate::ShipDefinition {
+            id: "boat".into(),
+            kind: crate::ShipKind::Transport,
+            dip_tech: 0,
+            cost: Money::ONE,
+            days: 1,
+            sailors: 1,
+            speed: Money::ONE,
+            annual_maintenance: Money::ZERO,
+            hull: 1,
+            cannons: 0,
+            trade_power: Money::ZERO,
+        },
+    );
+    w = w.with_naval_rules(naval);
+    w.naval.fleets.insert(
+        1,
+        crate::Fleet {
+            admiral: None,
+            explorer: false,
+            country: "AAA".into(),
+            province: 1,
+            ships: (1..=4).map(|i| (i, "boat".into())).collect(),
+            mission: None,
+            movement: None,
+            condition: Default::default(),
+            retreating: false,
+        },
+    );
+    let upkeep = w.projected_army_maintenance("AAA", None, None);
+    w.embark_army("AAA", 1, right).unwrap();
+
+    w.settle_mercenaries(date());
+    assert_eq!(w.projected_army_maintenance("AAA", None, None), upkeep);
+    let saved = w.capture_mercenaries();
+    w.restore_mercenaries(saved).unwrap();
+    let mut sunk = w.clone();
+    sunk.naval.fleets.get_mut(&1).unwrap().ships.clear();
+    sunk.settle_transport_losses(1);
+    assert!(!sunk.is_mercenary_army(right));
+    assert!(!sunk.generals().contains_key(&g.unwrap()));
+    w.land_army("AAA", 1, right, 1, date(), None).unwrap();
+    w.military.armies.get_mut(&right).unwrap().retreating = true;
+    assert!(w.disband_army("AAA", right).is_err());
+    assert_eq!(w.armies()[&right].general_id(), g);
+    assert_eq!(w.mercenary_pool(right).unwrap().men(), 8000);
+}
+
+#[test]
+fn mercenary_pending_occupation_and_bankruptcy() {
+    let (mut w, id) = company();
+    w.disband_army("AAA", id).unwrap();
+    let gold = w.countries["AAA"].finances.treasury();
+    let q = w.quote_mercenary("AAA", "company", 1, date()).unwrap();
+    let next = w.hire_mercenary("AAA", &q, date()).unwrap();
+    w.provinces.get_mut(&1).unwrap().controller = None;
+    w.settle_mercenaries(q.task.completes_on);
+    assert!(!w.is_mercenary_army(next));
+    assert_eq!(w.countries["AAA"].finances.treasury(), gold);
+    let (mut w, id) = company();
+    w.take_loan("AAA", date()).unwrap();
+    w.declare_bankruptcy("AAA", date()).unwrap();
+    assert!(!w.is_mercenary_army(id));
+    assert!(!w.armies().contains_key(&id));
+    assert!(w.generals().is_empty());
+}
+
+#[test]
+fn mercenary_event_tracks_the_hired_company() {
+    use crate::script::{PendingEvent, ScopeContext, TriggerExpr};
+    let (mut w, id) = company();
+    let mut catalog = w.script_catalog().clone();
+    catalog.mercenaries.discontent = Some(Discontent {
+        months: 3,
+        home: TriggerExpr::Always(true),
+        location: TriggerExpr::Always(true),
+        alternative: TriggerExpr::Always(false),
+        manpower: Money::new(-25, 2),
+        kill: true,
+    });
+    w = w.with_script_catalog(catalog);
+    let later = date().checked_add_months(4).unwrap();
+    assert_eq!(
+        w.company_event_trigger("AAA", "mercs.1", date()),
+        Some(false)
+    );
+    assert_eq!(w.company_event_trigger("AAA", "mercs.1", later), Some(true));
+    // The biennial subscriber must fire through the scripted hook exactly once.
+    {
+        use crate::script::{EventDef, EventOptionDef, HookAction, ScopeKind};
+        let mut catalog = w.script_catalog().clone();
+        catalog.on_actions.insert(
+            "on_bi_yearly_pulse_4".into(),
+            vec![HookAction::RandomEvents(vec![(1, "mercs.1".into())])],
+        );
+        catalog.events.insert(
+            "mercs.1".into(),
+            EventDef {
+                id: "mercs.1".into(),
+                kind: ScopeKind::Country,
+                title_key: String::new(),
+                desc_key: String::new(),
+                picture_key: None,
+                trigger: TriggerExpr::Always(false),
+                mtth: None,
+                is_triggered_only: true,
+                fire_only_once: false,
+                hidden: false,
+                immediate: vec![],
+                options: vec![EventOptionDef {
+                    label_key: "accept".into(),
+                    trigger: TriggerExpr::Always(true),
+                    ai_chance: Default::default(),
+                    effect: vec![],
+                }],
+                after: vec![],
+            },
+        );
+        let mut pulse = w.clone().with_script_catalog(catalog);
+        let mut sink = crate::EventSink::for_commit();
+        for year in [1501, 1502] {
+            pulse.settle_scripts(
+                GameDate::new(year, 1, 1).unwrap(),
+                &[],
+                Some(&["AAA"]),
+                Some(&mut sink),
+            );
+            assert_eq!(sink.drain().filter(|e|matches!(&e.kind,crate::EventKind::ScriptEventFired{event_id,..} if event_id=="mercs.1")).count(),usize::from(year==1502));
+        }
+    }
+    let mut scope = ScopeContext::country("AAA");
+    w.select_company_target("AAA", later, 1, 0, &mut scope)
+        .unwrap();
+    let pending = PendingEvent {
+        instance_id: 1,
+        event_id: "mercs.1".into(),
+        target_country: "AAA".into(),
+        target_province: None,
+        from_country: None,
+        event_targets: scope.event_targets,
+        triggered_on: later,
+        auto_resolve_on: later.checked_add_days(120).unwrap(),
+    };
+    assert_eq!(w.company_event_options(&pending, later), Some(vec![0]));
+    assert!(w.company_event_choice(&pending, 0));
+    assert_eq!(w.mercenary_pool(id).unwrap().men(), 6000);
+    assert_eq!(w.armies()[&id].general_id(), None);
+    assert!(w.generals().is_empty());
+}
+
+#[test]
+fn mercenary_trade_range_and_force_limit() {
+    let (mut w, id) = company();
+    w.disband_army("AAA", id).unwrap();
+    let mut catalog = w.script_catalog().clone();
+    catalog
+        .mercenaries
+        .templates
+        .get_mut("company")
+        .unwrap()
+        .home_province = Some(2);
+    catalog.mercenaries.rules.range = Money::ONE;
+    let mut a = Country::new("AAA");
+    a.finances.refund(100.into());
+    let mut p = Province::new(ProvinceKind::Land);
+    p.development = crate::Development {
+        tax: Some(1),
+        production: Some(1),
+        manpower: Some(1),
+    };
+    let home = p.clone();
+    p.owner = Some("AAA".into());
+    p.controller = p.owner.clone();
+    let mut rules = fixtures::military_rules();
+    rules.land_forcelimit_extra_cost_factor = Money::TWO;
+    rules.land_maintenance_factor = Money::new(25, 2);
+    let w = World::new([a], [(1, p), (2, home)].into(), [1, 2], [], rules, [])
+        .unwrap()
+        .with_state_maintenance(Default::default(), 100, [(1, [0, 0]), (2, [30, 0])].into())
+        .unwrap()
+        .with_script_catalog(catalog);
+    assert!(w.quote_mercenary("AAA", "company", 1, date()).is_err());
+    let mut econ = crate::EconomyRules::default();
+    econ.base_modifiers.insert(
+        crate::ModifierKey::TradeRangeFromTechnology,
+        crate::ModifierValue::Flat(30.into()),
+    );
+    let mut w = w.with_economy_rules(econ);
+    let q = w.quote_mercenary("AAA", "company", 1, date()).unwrap();
+    assert!(!q.counts);
+    w.hire_mercenary("AAA", &q, date()).unwrap();
+    w.complete_recruitments(q.task.completes_on, None);
+    assert_eq!(w.projected_army_maintenance("AAA", None, None), q.monthly);
+}
+
+#[test]
+fn m7_g7_company_reserve_only_for_controlling_seat() {
+    use crate::sync::{SeatFrame, SeatSyncTarget};
+    let (w, id) = company();
+    let frame = |humans| SeatFrame {
+        date: date(),
+        humans,
+        events: &[],
+    };
+    let target = SeatSyncTarget::Country("AAA".into());
+    let (base, mut cursor) = w.extract_seat_baseline(target, &[0, 2], frame(&["AAA"]));
+    let e = base.initial.extensions().unwrap();
+    let key = u64::from(id);
+    assert_eq!(e.mercenary_units[&key], Some(1));
+    assert_eq!(
+        e.mercenary_reserves[&key],
+        Some(w.mercenary_pool(id).unwrap().men())
+    );
+    assert_eq!(
+        e.commanders[&(key << 1)].unwrap().0,
+        w.armies()[&id].general_id().unwrap()
+    );
+    assert_eq!(e.assignment_version["AAA"], Some(1));
+    assert_eq!(e.mercenary_quote_version["AAA"], Some(1));
+    let mut shadow = w.clone();
+    shadow.apply_authoritative_baseline(&w, &base).unwrap();
+    assert_eq!(
+        shadow.projected_company_reserve(id),
+        Some(w.mercenary_pool(id).unwrap().men())
+    );
+    let revoke = w.extract_seat_delta(&mut cursor, frame(&[]), &Default::default(), None);
+    shadow.apply_authoritative_patch(&w, &revoke).unwrap();
+    assert_eq!(shadow.projected_company_reserve(id), None);
+    let obs = SeatSyncTarget::Observer {
+        focus: Some("AAA".into()),
+    };
+    assert!(!e.permits_target(&obs));
+    let (baseline, _) = w.extract_seat_baseline(obs, &[0, 2], frame(&["AAA"]));
+    let e = baseline.initial.extensions().unwrap();
+    assert!(
+        e.mercenary_reserves.is_empty()
+            && e.assignment_version.is_empty()
+            && e.mercenary_quote_version.is_empty()
+    );
+}

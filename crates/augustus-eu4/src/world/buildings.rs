@@ -124,6 +124,9 @@ pub(super) fn load(
                                 }
                                 "allowed_num_of_buildings" => {
                                     script::equal(&file, operator, "allowed_num_of_buildings")?;
+                                    // ConstructionRules already adds the building's own slot grant.
+                                    modifiers
+                                        .remove(&augustus_core::ModifierKey::AllowedNumOfBuildings);
                                     slots = decimal(&value, &file)?;
                                 }
                                 _ => (),

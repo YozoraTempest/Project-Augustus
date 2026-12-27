@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use crate::DirtyDomains as D;
+use crate::script::{OnAction, ScopeTarget};
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -463,6 +464,7 @@ impl World {
         date: GameDate,
     ) -> Result<PeaceQuote, PeaceError> {
         let PeaceTerms {
+            rivalry,
             revolution,
             covert,
             take_mandate,
@@ -477,6 +479,7 @@ impl World {
         let score = self.treaty_score(scope, offerer, target);
         let war = &self.war_state.active[&scope.war_id];
         let (recipient, payer) = tribute_parties(offerer, target, offer);
+        let rival_cost = self.rival_price(war, recipient, payer, terms, date)?;
         let special = self.price_covert_terms(
             war,
             (recipient, payer),
@@ -535,6 +538,7 @@ impl World {
             .map(|demand| demand.cost_milli)
             .chain([
                 special.gold,
+                rival_cost,
                 extensions.cost_milli,
                 extensions.special.cost_milli,
                 mandate.map_or(0, |rules| rules.cost_milli),
@@ -544,7 +548,8 @@ impl World {
             .fold(0, i64::saturating_add);
         let revolutionary = self.price_revolution(war, offerer, target, terms, cost_milli)?;
         let cost_milli = cost_milli.saturating_add(revolutionary.as_ref().map_or(0, |q| q.cost_milli));
-        let white_peace = revolution.is_none()
+        let white_peace = rivalry.is_none()
+            && revolution.is_none()
             && covert.is_empty()
             && !take_mandate
             && !independence
@@ -905,6 +910,7 @@ impl World {
                     target: target.into(),
                     sent_on: date,
                     terms: crate::query::OwnedPeaceTerms {
+                        rivalry: terms.rivalry.cloned(),
                         revolution: terms.revolution,
                         covert: terms.covert.to_vec(),
                         independence: terms.independence,
@@ -1012,7 +1018,19 @@ impl World {
         clock: (GameDate, Option<&[&str]>),
         sink: Option<&mut EventSink>,
     ) -> Result<(), TreatyError> {
-        if terms.special_terms.is_empty() && terms.covert.is_empty() && terms.revolution.is_none() {
+        if terms.special_terms.is_empty()
+            && terms.covert.is_empty()
+            && terms.revolution.is_none()
+            && ![
+                OnAction::WarWon,
+                OnAction::WarLost,
+                OnAction::SeparateWarWon,
+                OnAction::SeparateWarLost,
+                OnAction::ProvinceOwnerChange,
+            ]
+            .into_iter()
+            .any(|hook| self.has_hook(hook))
+        {
             return self.apply_treaty(scope, parties, terms, quote, clock, sink);
         }
         // 脚本要在停战后改变双方关系。失败时连同割地、赔款和事件一起撤销。
@@ -1077,7 +1095,7 @@ impl World {
         let conclusion = (sink.is_some() && scope.separate.is_none()).then(|| {
             Box::new(self.war_state.active[&war_id].conclude(recipient, quote.cost_milli))
         });
-        let transferred = terms
+        let transferred: BTreeMap<_, _> = terms
             .provinces
             .iter()
             .map(|&id| (id, recipient))
@@ -1109,10 +1127,10 @@ impl World {
             scope,
             (offerer, target),
             transferred,
-            date,
+            (date, humans),
             quote.truce_until,
             sink.as_deref_mut(),
-        );
+        )?;
         if !terms.covert.is_empty() {
             self.apply_covert_terms(
                 recipient,
@@ -1136,6 +1154,11 @@ impl World {
         }
         if !quote.white_peace && self.uses_revolutionary_zeal(payer) {
             self.apply_zeal(payer, crate::revolution::zeal::ZealChange::LostWar);
+        }
+        if let Some(term) = terms.rivalry {
+            self.apply_rival_treaty(term, date);
+        } else if terms.special_terms.iter().any(|id| id == "po_humiliate_rival") {
+            self.humiliate_rival(recipient, payer, date);
         }
         self.reward_victory(recipient, quote.prestige_milli);
         if !terms.special_terms.is_empty() {
@@ -1161,6 +1184,31 @@ impl World {
         }
         for (observer, &increase) in &quote.ae_impacts {
             self.apply_aggressive_expansion(observer, recipient, increase);
+        }
+        // A separate treaty settles only its signing pair. The remaining war stays active.
+        if !quote.white_peace {
+            let pair = if withdrawn.is_some() {
+                [
+                    (OnAction::SeparateWarWon, recipient, payer),
+                    (OnAction::SeparateWarLost, payer, recipient),
+                ]
+            } else {
+                [
+                    (OnAction::WarWon, recipient, payer),
+                    (OnAction::WarLost, payer, recipient),
+                ]
+            };
+            for (hook, root, from) in pair {
+                self.dispatch_hook(
+                    hook,
+                    ScopeTarget::Country(root.into()),
+                    Some(from),
+                    date,
+                    humans,
+                    sink.as_deref_mut(),
+                )
+                .map_err(|_| PeaceError::StaleTreaty)?;
+            }
         }
         emit(sink, date, || {
             let proposer = offerer.to_owned();
@@ -1229,8 +1277,17 @@ impl World {
         let losers = &sides[loser_index].countries;
         let winners = &sides[winner_index].countries;
         // Once per resolved battle, even when several wars share participants.
+        let commander = self
+            .battle_report(province)
+            .and_then(|r| r.commanders)
+            .and_then(|ids| ids[winner_index]);
         for tag in winners.iter().filter(|t| *t != crate::REBEL_TAG) {
-            self.reward_victory(tag, 100);
+            let leader =
+                commander.filter(|id| self.generals().get(id).is_some_and(|l| l.country == *tag));
+            self.reward_victory(
+                tag,
+                100 + (self.leader_rate(leader, "prestige_from_land") / 10) as i32,
+            );
         }
         let wars: BTreeSet<_> = losers
             .iter()
@@ -1606,11 +1663,24 @@ impl World {
             .peace
             .truce_expiry(date, 0, self.peace_cost_cap_milli())
             .ok_or(PeaceError::DateOutOfRange)?;
-        self.apply_peace(scope, (left, right), BTreeMap::new(), date, until, None);
+        self.apply_peace(scope, (left, right), BTreeMap::new(), (date, None), until, None)?;
         Ok(until)
     }
 
     pub(crate) fn transfer_debug_province(
+        &mut self,
+        id: u32,
+        recipient: &str,
+        with_core: bool,
+        date: GameDate,
+        sink: Option<&mut EventSink>,
+    ) {
+        let _ = self.transfer_with_hooks([id], date, sink, |w, s| {
+            w.transfer_script_province(id, recipient, with_core, date, s)
+        });
+    }
+
+    pub(crate) fn transfer_script_province(
         &mut self,
         id: u32,
         recipient: &str,
@@ -1644,9 +1714,13 @@ impl World {
         date: GameDate,
         mut sink: Option<&mut EventSink>,
     ) -> Result<(), crate::script::ScriptError> {
-        let mut countries: BTreeSet<_> = ids
+        let previous: Vec<_> = ids
             .iter()
-            .filter_map(|id| self.provinces[id].owner.clone())
+            .map(|&id| (id, self.provinces[&id].owner.clone()))
+            .collect();
+        let mut countries: BTreeSet<_> = previous
+            .iter()
+            .filter_map(|(_, owner)| owner.clone())
             .collect();
         let absorbed = |country: &str| country != tag && countries.contains(country);
         self.clear_absorbed_subject_upgrades(absorbed, date, sink.as_deref_mut())?;
@@ -1668,8 +1742,11 @@ impl World {
             countries.iter().map(String::as_str),
             ids,
             date,
-            sink,
+            sink.as_deref_mut(),
         );
+        for (id, owner) in previous {
+            self.owner_changed(id, owner.as_deref(), date, None, sink.as_deref_mut())?;
+        }
         Ok(())
     }
     fn transfer_province(&mut self, id: u32, recipient: &str, date: GameDate) {
@@ -1748,10 +1825,14 @@ impl World {
         scope: PeaceScope,
         (offerer, target): (&str, &str),
         transferred: BTreeMap<u32, &str>,
-        date: GameDate,
+        (date, humans): (GameDate, Option<&[&str]>),
         until: GameDate,
         mut sink: Option<&mut EventSink>,
-    ) -> Option<BTreeSet<String>> {
+    ) -> Result<Option<BTreeSet<String>>, PeaceError> {
+        let previous: Vec<_> = transferred
+            .keys()
+            .map(|&id| (id, self.provinces[&id].owner.clone()))
+            .collect();
         let war = &self.war_state.active[&scope.war_id];
         let separate_party = scope.separate_party(war, offerer, target);
         let parties = |side| match &separate_party {
@@ -1782,6 +1863,7 @@ impl World {
                 .remove_participants(scope.war_id, side, withdrawn);
         } else {
             self.war_state.remove(scope.war_id);
+            self.naval.blockade_participation.remove(&scope.war_id);
         }
         // 历史战争中的宗属双方可能都没有签字；另和时只恢复退出组与敌方的共享视野。
         for attacker in &attackers {
@@ -1793,6 +1875,7 @@ impl World {
                 }
             }
         }
+        self.change_log.mark(D::BLOCKADES);
         self.reconcile_peace_battles(bound, date, sink.as_deref_mut());
         let mut controllers = Vec::new();
         let participants: BTreeSet<_> = attackers
@@ -1900,17 +1983,21 @@ impl World {
         for tag in participants {
             self.change_log.country(D::DIPLOMACY | D::MODIFIERS, tag);
         }
+        for (id, old) in previous {
+            self.owner_changed(id, old.as_deref(), date, humans, sink.as_deref_mut())
+                .map_err(|_| PeaceError::StaleTreaty)?;
+        }
         let owners: Vec<String> = new_owners.iter().map(|tag| (*tag).to_owned()).collect();
         for tag in owners {
             self.check_and_form_colonial_nation(&tag, date, sink.as_deref_mut());
         }
-        scope.separate.map(|side| {
+        Ok(scope.separate.map(|side| {
             if side == WarSide::Attacker {
                 attackers
             } else {
                 defenders
             }
-        })
+        }))
     }
 
     fn reconcile_peace_battles(
@@ -2005,3 +2092,7 @@ impl World {
         self.war_state.truces.push(Truce::new(countries, until));
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/world/peace/hooks_tests.rs"]
+mod hooks_tests;

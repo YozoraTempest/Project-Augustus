@@ -65,13 +65,14 @@ impl TraditionAccount {
         self.balance_micro - old
     }
 
-    pub(crate) fn settle(&mut self, on: GameDate, annual_income_micro: i64) {
+    pub(crate) fn settle(&mut self, on: GameDate, annual_income_micro: i64, decay_modifier: i64) {
+        let decay_permille = (DECAY_PERMILLE + decay_modifier).max(0);
         if self.last_month.is_some_and(|m| m.on >= on) {
             return;
         }
         let opening_micro = self.balance_micro;
         let net = i128::from(annual_income_micro) * 1000
-            - i128::from(opening_micro * DECAY_PERMILLE)
+            - i128::from(opening_micro) * i128::from(decay_permille)
             + i128::from(self.remainder);
         self.remainder = (net % i128::from(MONTH_DIVISOR)) as i64;
         let delta_micro = self.apply((net / i128::from(MONTH_DIVISOR)) as i64);
@@ -79,7 +80,7 @@ impl TraditionAccount {
             on,
             opening_micro,
             annual_income_micro,
-            decay_permille: DECAY_PERMILLE,
+            decay_permille,
             delta_micro,
         });
     }
@@ -104,7 +105,7 @@ impl TraditionAccount {
                     && m.on <= date
                     && (0..=MAX).contains(&m.opening_micro)
                     && (0..=MAX).contains(&m.opening_micro.saturating_add(m.delta_micro))
-                    && m.decay_permille == DECAY_PERMILLE
+                    && m.decay_permille >= 0
             })
             && self
                 .last_change

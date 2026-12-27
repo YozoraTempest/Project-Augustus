@@ -881,6 +881,10 @@ pub struct ReportedSide {
 /// 一个省份最近一场已经结束的战斗。进行中的战斗另存在 [`Battle`]。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BattleReport {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commanders: Option<[Option<u32>; 2]>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub earned_traits: BTreeMap<u32, String>,
     pub(crate) battle_id: u32,
     pub(crate) province: u32,
     pub(crate) on: GameDate,

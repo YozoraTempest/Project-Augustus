@@ -6,7 +6,7 @@ const Layout := preload("res://scenes/game/binders/eu4_diplomatic_layout.gd")
 const IncomePie := preload("res://scenes/game/binders/eu4_estates_view.gd").PieChart
 const MISSION_ROW := "trade_mission_action"
 const MISSION_ROW_SPRITE := "GFX_button_straight_213_29"
-const DIRTY := (AugustusSession.DIRTY_TRADE | AugustusSession.DIRTY_MODIFIERS | AugustusSession.DIRTY_PROVINCE_ECO
+const DIRTY := (AugustusSession.DIRTY_RIVALRY | AugustusSession.DIRTY_TRADE | AugustusSession.DIRTY_MODIFIERS | AugustusSession.DIRTY_PROVINCE_ECO
 	| AugustusSession.DIRTY_MAP_CONTROL | AugustusSession.DIRTY_DIPLOMACY | AugustusSession.DIRTY_TREASURY
 	| AugustusSession.DIRTY_MILITARY | AugustusSession.DIRTY_SCRIPT)
 const SORTS := {
@@ -21,6 +21,7 @@ signal close_requested
 const Commerce := preload("res://scenes/game/binders/commerce_window.gd")
 var _policies: Commerce
 var _runtime: UiRuntime
+var _embargo_summary: UiRuntime
 var _fallback_rows: VBoxContainer
 var _fallback_list: UiListController
 var _refresh_id := 0
@@ -61,6 +62,9 @@ func setup(directory: String, shell_origin: Variant = null, document: Dictionary
 		close.text = GameText.label("CLOSE")
 		close.pressed.connect(close_requested.emit)
 		content.add_child(close)
+		_embargo_summary = UiRuntime.new()
+		content.add_child(_embargo_summary)
+		_embargo_summary.open_spec(UiSpec.document("embargoes", [UiSpec.text("trade_our_embargoes_list"), UiSpec.text("trade_embargoes_on_us_list")]), GameSession.ui_font_cache)
 		var scroll := UiBuilder.stock_scroll(GameSession.ui_font_cache)
 		scroll.custom_minimum_size = Vector2(440, 420)
 		content.add_child(scroll)
@@ -152,6 +156,25 @@ func _open_original(directory: String, shell_origin: Variant, declared: Dictiona
 func motion_definition() -> Control:
 	return _runtime.focus if _runtime != null else null
 
+func _embargo_list(key: String, countries: Array, arrow: String) -> void:
+	var text: String = ", ".join(countries)
+	if _runtime == null:
+		_embargo_summary.view.set_text(key, arrow + " " + text)
+		return
+	var host: Control = _runtime.view.get_control(key)
+	if host == null:
+		return
+	var row: Label = host.get_node_or_null("Embargoes") as Label
+	if row == null:
+		row = Label.new()
+		row.name = "Embargoes"
+		host.add_child(row)
+		row.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		row.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	row.text = text
+	row.tooltip_text = text
+
+
 func _refresh(change: Dictionary) -> void:
 	if not is_visible_in_tree() or not GameSession.is_started():
 		return
@@ -183,6 +206,12 @@ func _present(budget: Dictionary, reset: bool) -> void:
 		elif row.mission == "steer" or (row.current_power != null and row.current_power > 0.0):
 			row.direction = 2 if row.toward_collection else 3
 			row.income = _number(row.transferred if row.toward_collection else row.propagating)
+	var rivalry: Dictionary = GameSession.session.get_rivalry("")
+	var own: Dictionary = rivalry.get("own", {})
+	var outgoing: Array = own.get("embargoes", [])
+	var incoming: Array = rivalry.get("incoming", [])
+	_embargo_list("trade_our_embargoes_list", outgoing, "→")
+	_embargo_list("trade_embargoes_on_us_list", incoming, "←")
 	if _runtime != null:
 		var view := _runtime.view
 		for field in ["trade_efficiency", "trade_steering", "global_trade_power", "privateer", "global_tradegoods"]:

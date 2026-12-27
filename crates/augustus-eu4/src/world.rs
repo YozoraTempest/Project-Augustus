@@ -40,6 +40,7 @@ mod subject_upgrades;
 mod technologies;
 mod terrain;
 mod trade;
+mod trade_centers;
 pub mod trade_companies;
 pub mod ui_budget;
 mod war_goals;
@@ -1313,6 +1314,7 @@ impl OpeningWorld {
             )?)
             .with_hre(hre_rules, hre)
             .with_mission_catalog(missions)
+            .with_capital_rules(trade_centers::load(stack, defines)?)
             .with_institution_rules(institutions, opening_date)
             .with_disasters(
                 crate::script::disasters::compile(stack, &macros, &mut script_diagnostics),
@@ -1420,6 +1422,11 @@ impl OpeningWorld {
                 opening_date,
                 &dlcs,
             );
+            opening.state = opening.state.with_rivalry(crate::script::rivalry::compile(
+                stack,
+                opening.geography.defines.as_ref(),
+                &mut opening.script_diagnostics,
+            )?);
         }
         if scripts
             && opening

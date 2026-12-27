@@ -81,7 +81,10 @@ fn regrouping_keeps_one_explorer_and_releases_the_displaced_admiral() {
     for fleet in world.naval.fleets.values_mut() {
         fleet.province = 10;
     }
-    let officer = |name: &str, kind| Leader {
+    let officer = |name: &str, kind: LeaderKind| Leader {
+        is_admiral: kind.is_naval(),
+        personality: None,
+        commissioned: None,
         country: "AAA".into(),
         fire: 1,
         shock: 1,

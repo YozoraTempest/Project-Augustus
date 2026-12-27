@@ -24,6 +24,8 @@ const PIPS := ["fire_offensive", "fire_defensive", "shock_offensive", "shock_def
 
 var view: UiView
 var _ui: UiRuntime
+var _leaders: BaseButton
+var _roster: PopupMenu
 var _page: Control
 var _picker: Control
 var _original := false
@@ -56,6 +58,13 @@ func setup(directory: String, origin: Vector2, source: Dictionary = {}) -> void:
 	view = _ui.view
 	_page = view.get_control(PAGE)
 	_picker = view.get_control(PICKER)
+	_leaders = view.get_control_in(_page, "button_recruit_admiral") as BaseButton
+	if not _original and _leaders != null:
+		_roster = PopupMenu.new()
+		add_child(_roster)
+		_leaders.tooltip_text = GameText.label("SELECT_LEADER")
+		_leaders.pressed.connect(_show_roster)
+
 	var back := view.get_control_in(_picker, "back_button") as BaseButton
 	if back != null:
 		back.pressed.connect(_show_page)
@@ -105,7 +114,7 @@ func setup(directory: String, origin: Vector2, source: Dictionary = {}) -> void:
 
 
 func _matches_commit(change: Dictionary) -> bool:
-	return change.get("date_changed", false) or (int(change.get("domains", 0)) & ~AugustusSession.DIRTY_CLOCK) != 0
+	return change.get("date_changed", false) or (int(change.get("domains", 0)) & (AugustusSession.DIRTY_MERCENARIES | AugustusSession.DIRTY_LEADERS | AugustusSession.DIRTY_BLOCKADES | AugustusSession.DIRTY_MILITARY | AugustusSession.DIRTY_MANPOWER | AugustusSession.DIRTY_MODIFIERS | AugustusSession.DIRTY_TREASURY | AugustusSession.DIRTY_MONARCH_PWR | AugustusSession.DIRTY_DIPLOMACY)) != 0
 
 
 func _refresh_committed(_change: Dictionary) -> void:
@@ -163,6 +172,7 @@ func _mount_fallback() -> void:
 				UiSpec.text(branch + "_tradition_icon", {"text": title}), UiSpec.text(branch + "_tradition_value")]))
 	for kind: String in KINDS:
 		buttons.append(UiSpec.button(kind + "_type_button"))
+	buttons.append(UiSpec.button("button_recruit_admiral", {"text": GameText.label("SELECT_LEADER")}))
 	buttons.append(UiSpec.button("close_button", {"text": GameText.label("CLOSE")}))
 	var picker := UiSpec.column(PICKER, {"gap": 6}, [
 		UiSpec.text("description"), UiSpec.column(LIST, {"gap": 3}),
@@ -532,3 +542,17 @@ func _select(kind: String, id: String) -> void:
 
 func _text(key: String) -> String:
 	return GameSession.assets.localise_eu4(key)
+
+
+func _show_roster() -> void:
+	if not GameSession.is_started():
+		return
+	var data: Dictionary = GameSession.session.get_leader_roster(0)
+	_roster.clear()
+	_roster.add_separator(GameText.label("SELECT_LEADER") + "    Fire / Shock / Maneuver / Siege")
+	for row: Dictionary in data.get("leaders", []):
+		_roster.add_item("%s  %s" % [row.label, row.effects])
+	if _roster.item_count == 1:
+		_roster.add_item(GameText.label("NO_LEADER"))
+	_roster.position = Vector2i(_leaders.get_screen_position())
+	_roster.popup()

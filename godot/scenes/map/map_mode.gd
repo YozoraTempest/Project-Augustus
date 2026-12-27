@@ -14,4 +14,27 @@ enum Surface {
 	INSTITUTIONS,
 	TRADE,
 	INSTITUTION_DETAIL,
+	THEMATIC,
 }
+
+var institution_detail := ""
+
+var active_key: String = "political"
+	get: return "institutions" if not institution_detail.is_empty() else active_key
+var surface: Surface = Surface.POLITICAL
+	get: return Surface.INSTITUTION_DETAIL if not institution_detail.is_empty() else surface
+var return_key: String = "political"
+
+
+func enter(key: String, next: Surface) -> void:
+	institution_detail = ""
+	if next != Surface.TRADE and next != Surface.INSTITUTIONS:
+		return_key = key
+	active_key = key
+	surface = next
+
+
+func visible_key(macro: bool, peace: bool) -> String:
+	if peace:
+		return "peace"
+	return "macrobuilder" if macro else active_key

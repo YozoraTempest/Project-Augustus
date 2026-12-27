@@ -147,6 +147,13 @@ pub enum EventKind {
         country: String,
         widget_name: String,
     },
+    ForcesChanged {
+        country: String,
+    },
+    RivalryChanged {
+        actor: String,
+        target: String,
+    },
     AllianceFormed {
         actor: String,
         target: String,
@@ -427,6 +434,8 @@ pub enum EventType {
     PolicyChanged,
     ParliamentSeatChanged,
     ParliamentDebateChanged,
+    RivalryChanged,
+    ForcesChanged,
 }
 
 impl EventKind {
@@ -462,6 +471,8 @@ impl EventKind {
             Self::ScriptEventFired { .. } => EventType::ScriptEventFired,
             Self::EventOptionResolved { .. } => EventType::EventOptionResolved,
             Self::CustomGuiTriggered { .. } => EventType::CustomGuiTriggered,
+            Self::ForcesChanged { .. } => EventType::ForcesChanged,
+            Self::RivalryChanged { .. } => EventType::RivalryChanged,
             Self::AllianceFormed { .. } => EventType::AllianceFormed,
             Self::AllianceBroken { .. } => EventType::AllianceBroken,
             Self::MilitaryAccessGranted { .. } => EventType::MilitaryAccessGranted,
@@ -543,9 +554,10 @@ impl EventKind {
             | Self::ScriptEventFired { country, .. }
             | Self::EventOptionResolved { country, .. }
             | Self::CustomGuiTriggered { country, .. } => country == tag,
-            Self::AllianceFormed { actor, target } | Self::AllianceBroken { actor, target } => {
-                tag == actor || tag == target
-            }
+            Self::ForcesChanged { country } => country == tag,
+            Self::RivalryChanged { actor, target }
+            | Self::AllianceFormed { actor, target }
+            | Self::AllianceBroken { actor, target } => tag == actor || tag == target,
             Self::MilitaryAccessGranted { grantee, grantor }
             | Self::MilitaryAccessCanceled { grantee, grantor } => tag == grantee || tag == grantor,
             Self::CoalitionJoined { country, target } | Self::CoalitionLeft { country, target } => {

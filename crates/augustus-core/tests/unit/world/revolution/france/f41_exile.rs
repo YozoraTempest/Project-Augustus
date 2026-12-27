@@ -52,6 +52,9 @@ fn family() -> Court {
 
 fn general() -> Leader {
     Leader {
+        is_admiral: false,
+        personality: None,
+        commissioned: None,
         country: "FRA".into(),
         fire: 1,
         shock: 4,

@@ -15,6 +15,45 @@ use std::{collections::BTreeSet, fs, path::Path, sync::Arc};
 
 pub use augustus_core::RulesSelection;
 
+#[derive(Debug, Clone, Copy)]
+pub enum RulesPreset {
+    Base1375Free,
+    PureFiles,
+}
+
+const FREE_ARCHIVES: [&str; 7] = [
+    "builtin_dlc/dlc004_star_and_crescent/dlc004.zip",
+    "builtin_dlc/dlc005_american_dream/dlc005.zip",
+    "builtin_dlc/dlc006_purple_phoenix/dlc006.zip",
+    "builtin_dlc/dlc027_art_of_war/dlc027.zip",
+    "builtin_dlc/dlc038_women_in_history/dlc038.zip",
+    "builtin_dlc/dlc039_common_sense/dlc039.zip",
+    "builtin_dlc/dlc060_rights_of_man/dlc060.zip",
+];
+
+impl RulesPreset {
+    /// Only implicit new games infer a preset. Once builtin_dlc exists,
+    /// assemble_rules must report any missing descriptor or archive.
+    pub fn for_installation(game: &Path) -> Self {
+        if game.join("builtin_dlc").is_dir() {
+            Self::Base1375Free
+        } else {
+            Self::PureFiles
+        }
+    }
+
+    /// assemble_rules resolves these IDs in descriptor order and reports missing packs.
+    pub fn selection(self) -> RulesSelection {
+        match self {
+            Self::PureFiles => RulesSelection::default(),
+            Self::Base1375Free => RulesSelection {
+                dlcs: FREE_ARCHIVES.map(str::to_owned).into(),
+                ..Default::default()
+            },
+        }
+    }
+}
+
 pub struct AssembledRules {
     pub stack: ContentStack,
     pub selection: RulesSelection,
@@ -29,7 +68,16 @@ impl AssembledRules {
         bookmark: Option<&str>,
         cache: Option<&Path>,
     ) -> Result<OpeningWorld, Error> {
-        let (mut opening, _) = OpeningWorld::load_requested_with_scripts(
+        Ok(self.opening_with_terrain(date, bookmark, cache)?.0)
+    }
+
+    pub fn opening_with_terrain(
+        &self,
+        date: Option<&str>,
+        bookmark: Option<&str>,
+        cache: Option<&Path>,
+    ) -> Result<(OpeningWorld, crate::world::TerrainLayers), Error> {
+        let (mut opening, terrain) = OpeningWorld::load_requested_with_scripts(
             &self.stack,
             date,
             bookmark,
@@ -48,7 +96,7 @@ impl AssembledRules {
         opening
             .state_mut()
             .set_rules_selection(self.selection.clone());
-        Ok(opening)
+        Ok((opening, terrain))
     }
 }
 

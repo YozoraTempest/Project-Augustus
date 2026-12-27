@@ -568,6 +568,21 @@ pub struct DeltaExtensions {
     pub great_powers: Rows<String, GreatPowerBadge>,
     pub own_great_power: Rows<String, GreatPowerDetail>,
     pub great_powers_version: Option<u64>,
+    pub rivals: Rows<String, Vec<String>>,
+    pub embargoes: Rows<String, Vec<String>>,
+    /// Thresholds are derived from the displayed integer (25 and 50).
+    pub power_projection: Rows<String, ProjectionBadge>,
+    pub rivalry_quote_version: Rows<String, u64>,
+    pub projection_version: Rows<String, u64>,
+    pub trade_centers: Rows<u32, u32>,
+    pub mercenary_units: Rows<u64, u32>,
+    pub commanders: Rows<u64, (u32, u32)>,
+    pub blockade_coverage: Rows<u32, u32>,
+    pub mercenary_reserves: Rows<u64, u64>,
+    pub mercenary_quote_version: Rows<String, u64>,
+    pub assignment_version: Rows<String, u64>,
+    pub port_devastation: Rows<u32, u32>,
+    pub independent_ports: Rows<String, u32>,
     /// Region -> visible member count, area -> purchased investments, node -> policy.
     pub company_regions: Rows<String, u32>,
     pub investments: Rows<String, Set<String>>,
@@ -615,8 +630,10 @@ pub struct AuthoritativeBaseline {
 
 /// Private authority cursor. Never serialize or send this cache.
 pub struct SeatSnapshot {
-    controlled: bool,
+    human: bool,
     revolution: SeatRevolution,
+    forces: forces::SeatForces,
+    competition: competition::SeatCompetition,
     great_powers: SeatGreatPowers,
     administration: SeatAdministration,
     limited: bool,
@@ -633,6 +650,11 @@ pub struct SeatSnapshot {
 }
 
 mod administration;
+mod forces;
+pub(crate) use forces::ForceView;
+mod competition;
+pub use competition::ProjectionBadge;
+pub(crate) use competition::PublicCompetition;
 mod great_powers;
 mod revolution;
 pub(crate) use administration::SeatAdministration;
@@ -644,6 +666,7 @@ impl SeatSnapshot {
     pub fn retain_visible_events(&self, w: &World, events: &mut Vec<SyncEvent>) {
         let own = self.target.own().filter(|_| !self.target.observer());
         let view = View {
+            human: self.human,
             own,
             states: &self.states,
             observer: self.target.observer(),
@@ -661,6 +684,7 @@ impl SeatSnapshot {
     }
 }
 struct View<'a> {
+    human: bool,
     own: Option<&'a str>,
     observer: bool,
     states: &'a [u8],
@@ -754,6 +778,7 @@ impl View<'_> {
                 continue;
             }
             let mut fleet = f.clone();
+            fleet.admiral = None; // G7.1 carries the binding independently of ship changes.
             if shared {
                 if let Some(cargo) = w.naval.cargo.get(&id) {
                     t.cargo.insert(id, cargo.clone());
@@ -768,11 +793,16 @@ impl View<'_> {
             .values()
             .chain(t.cargo.values().flat_map(Map::values))
             .filter_map(Army::general_id)
-            .chain(t.fleets.values().filter_map(|fleet| fleet.admiral))
+            .chain(t.fleets.keys().filter_map(|id| w.fleets()[id].admiral))
             .collect();
         t.generals = select(&m.generals, |id, g| {
-            self.own(&g.country) || assigned.contains(id)
+            (self.human && self.own(&g.country)) || assigned.contains(id)
         });
+        for leader in t.generals.values_mut() {
+            if !self.human || !self.own(&leader.country) {
+                leader.commissioned = None;
+            }
+        }
         t.battles = select(&m.battles, |_, b| {
             self.visible(b.province())
                 || (0..2)
@@ -1231,6 +1261,8 @@ impl View<'_> {
     fn event(&self, e: &SimulationEvent) -> bool {
         use EventKind::*;
         match &e.kind {
+            ForcesChanged { country } => self.human && self.own(country),
+            RivalryChanged { actor, target } => self.known(actor) && self.known(target),
             AllianceFormed { actor, target } | AllianceBroken { actor, target } => {
                 self.pair(actor, target)
             }
@@ -1417,8 +1449,10 @@ impl World {
         limited: bool,
     ) -> (AuthoritativeBaseline, SeatSnapshot) {
         let mut snapshot = SeatSnapshot {
-            controlled: false,
+            human: false,
             revolution: Default::default(),
+            forces: Default::default(),
+            competition: Default::default(),
             great_powers: Default::default(),
             administration: Default::default(),
             limited,
@@ -1541,14 +1575,15 @@ impl World {
         let providers = own
             .map(|tag| super::visibility::sight_providers(&self.diplomacy, &self.war_state, tag))
             .unwrap_or_default();
+        let controller = own.filter(|tag| !target.observer() && frame.humans.contains(tag));
         let view = View {
+            human: controller.is_some(),
             own,
             providers,
             states: &s.states,
             observer: target.observer(),
             known: s.ownership.keys().map(String::as_str).chain(own).collect(),
         };
-        let controller = own.filter(|tag| !view.observer && frame.humans.contains(tag));
         let mut countries = Map::new();
         let mut bankrupt_until = Map::new();
         let mut private = None;
@@ -1577,7 +1612,7 @@ impl World {
                     row.government_balances = None;
                     row.automatic_missionaries = None;
                 }
-                if s.controlled != controller.is_some() {
+                if s.human != controller.is_some() {
                     let row = private.get_or_insert_with(Default::default);
                     row.merchant_journeys =
                         Some(controller.map_or_else(Vec::new, |_| c.merchant_journeys.clone()));
@@ -1666,8 +1701,11 @@ impl World {
         s.revolution.project(self, &view, frame.humans, &mut patch);
         s.great_powers
             .project(self, &view, frame.humans, s.limited, &mut patch);
+        s.competition.project(self, &view, frame.humans, &mut patch);
+        s.forces
+            .project(self, &view, frame.humans, &tables, &mut patch);
         s.tables = tables;
-        s.controlled = controller.is_some();
+        s.human = controller.is_some();
         patch.lists.write(&mut s.lists);
         s.budget = budget;
         s.monthly_power = monthly_power;
@@ -1682,7 +1720,8 @@ pub struct InvalidPatch;
 fn own_scoped_event_country(kind: &EventKind) -> Option<&str> {
     use EventKind::*;
     match kind {
-        PapalActionUsed { country, .. }
+        ForcesChanged { country }
+        | PapalActionUsed { country, .. }
         | CrownLandInteractionUsed { country, .. }
         | EstateAgendaStarted { country, .. }
         | EstateAgendaResolved { country, .. }
@@ -1944,6 +1983,7 @@ impl AuthoritativeDelta {
         }
         if let Some(e) = self.extensions()
             && (!e.permits_target(&self.target)
+                || !self.valid_forces(w, &states, e)
                 || e.great_powers.iter().any(|(tag, row)| {
                     !registered(tag) || row.is_some() && self.forgotten.contains(tag)
                 })
@@ -2070,7 +2110,10 @@ impl AuthoritativeDelta {
             }
         }
         if self.extensions().is_some_and(|e| {
-            e.great_powers
+            !e.valid_competition(w, &states, |t| {
+                registered(t) && known(t) && !self.forgotten.contains(t)
+            }) || e
+                .great_powers
                 .iter()
                 .any(|(tag, row)| row.is_some() && !known(tag))
         }) {
@@ -2375,6 +2418,18 @@ impl AuthoritativeDelta {
             }
         }
         for event in &self.events {
+            if observer && matches!(event.kind, EventKind::ForcesChanged { .. }) {
+                return Err(InvalidPatch);
+            }
+            if let EventKind::RivalryChanged { actor, target } = &event.kind
+                && (!known(actor)
+                    || !known(target)
+                    || !registered(actor)
+                    || !registered(target)
+                    || actor == target)
+            {
+                return Err(InvalidPatch);
+            }
             if let Some(country) = own_scoped_event_country(&event.kind)
                 && own != Some(country)
             {
@@ -2519,7 +2574,16 @@ impl AuthoritativeDelta {
             {
                 return Err(InvalidPatch);
             }
-            if let Some(key) = f.admiral {
+            let unit = (u64::from(id) << 1) | 1;
+            let admiral = match self.extensions().and_then(|e| e.commanders.get(&unit)) {
+                Some(row) => row.map(|(leader, _)| leader),
+                None if !baseline => w.shadow_forces.commanders.get(&unit).map(|row| row.0),
+                None => None,
+            };
+            if f.admiral.is_some() && t.fleets.contains_key(&id) {
+                return Err(InvalidPatch);
+            }
+            if let Some(key) = admiral {
                 let leader = leaders.remove(&key).ok_or(InvalidPatch)?;
                 if leader.country != f.country
                     || !leader.is_naval()
@@ -2709,6 +2773,10 @@ impl World {
         fresh.shadow_administration = Default::default();
         fresh.shadow_revolution = Default::default();
         fresh.revolution.history = Default::default();
+        fresh.shadow_forces = Default::default();
+        fresh.shadow_competition = Default::default();
+        fresh.rivalry.accounts.clear();
+        fresh.trade_sites = Default::default();
         fresh.shadow_great_powers = Default::default();
         fresh.great_powers.standings = Default::default();
         fresh.companies = Default::default();
@@ -3160,6 +3228,8 @@ impl World {
         self.apply_administration(p);
         self.apply_revolution(p);
         self.apply_great_powers(p);
+        self.apply_competition(p);
+        self.apply_forces(p);
     }
 
     fn commit_lists(&mut self, tag: Option<&str>, lists: &ListPatch) {

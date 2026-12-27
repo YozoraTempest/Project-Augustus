@@ -90,6 +90,18 @@ fn merge_private(
     // A pending public badge must disappear with the country. The registry
     // cancels deletes for rows that never reached this seat.
     for tag in &next.forgotten {
+        if let Some(e) = current.as_deref_mut() {
+            for rows in [&mut e.rivals, &mut e.embargoes] {
+                rows.remove(tag);
+                rows.retain(|_, row| {
+                    row.as_mut().is_none_or(|targets| {
+                        targets.retain(|t| t != tag);
+                        !targets.is_empty()
+                    })
+                });
+            }
+            e.power_projection.remove(tag);
+        }
         if current
             .as_ref()
             .is_some_and(|e| e.great_powers.contains_key(tag))
@@ -114,6 +126,22 @@ fn merge_private(
             .into_iter()
             .flatten()
         {
+            // Keep explicit tombstones for rows already delivered to the seat.
+            if fields
+                .blockade_coverage
+                .get(&id)
+                .is_some_and(Option::is_some)
+            {
+                fields.blockade_coverage.remove(&id);
+            }
+            if fields
+                .port_devastation
+                .get(&id)
+                .is_some_and(Option::is_some)
+            {
+                fields.port_devastation.remove(&id);
+            }
+            fields.trade_centers.remove(&id);
             fields.invalidated_provinces.remove(&id);
             fields.core_levels.remove(&id);
         }

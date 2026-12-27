@@ -177,23 +177,25 @@ impl AuthorityRoom {
     }
     fn query(&self, id: PeerId, req: &QueryRequest) -> Option<QueryResponse> {
         let t = &self.peers.get(&id)?.stream.as_ref()?.target;
-        let private_diplomacy = matches!(
+        let private_orders = matches!(
             req,
             QueryRequest::TributaryInbox
                 | QueryRequest::ScriptedActions { .. }
                 | QueryRequest::RivalPicker { .. }
+                | QueryRequest::Rivalry { .. }
+                | QueryRequest::MercenaryOffers { .. }
                 | QueryRequest::SubjectUpgrades
                 | QueryRequest::PeaceSheet { .. }
                 | QueryRequest::PeaceQuote { .. }
         );
-        let diplomacy = private_diplomacy
+        let order_query = private_orders
             || matches!(
                 req,
                 QueryRequest::DiplomacyTarget { .. } | QueryRequest::MacroDiplomacy { .. }
             );
         let mandate = matches!(req, QueryRequest::MandateDeclaration { .. });
         let commerce = matches!(req, QueryRequest::Commerce(_));
-        let private = private_diplomacy
+        let private = private_orders
             || mandate
             || req.is_revolution()
             || req.is_administration()
@@ -207,7 +209,7 @@ impl AuthorityRoom {
             || (matches!(t, SeatSyncTarget::Country(_))
                 && matches!(req, QueryRequest::Celestial | QueryRequest::Advisors));
         // 保留视野不表示仍控制该国。旁观聚焦也不能借用该国其他玩家的资格。
-        let controls = if diplomacy || private {
+        let controls = if order_query || private {
             let host = self.host.as_ref()?;
             host.seat_for_peer(id)
                 .and_then(|seat| host.seats().get(&seat))
@@ -225,7 +227,7 @@ impl AuthorityRoom {
             LedgerPolicy::Standard
         };
         let date = self.simulation.clock().date();
-        if diplomacy
+        if order_query
             || mandate
             || req.is_revolution()
             || req.is_great_powers()
@@ -249,7 +251,7 @@ impl AuthorityRoom {
                 vis,
                 policy,
                 date,
-                if diplomacy && !controls {
+                if order_query && !controls {
                     Some(&[])
                 } else {
                     tags.as_deref()
@@ -907,10 +909,15 @@ impl AuthorityRoom {
                 let t = &self.peers[&id].stream.as_ref().ok_or("not_started")?.target;
                 let parsed = serde_json::from_slice::<QueryRequest>(&q.payload);
                 let bytes = if let Ok(req) = &parsed
-                    && ((req.is_revolution()
-                        || req.is_great_powers()
-                        || req.is_administration()
-                        || matches!(req, QueryRequest::Commerce(_)))
+                    && (matches!(req,QueryRequest::PeaceQuote{terms,..} if terms.rivalry.is_some())
+                        || (req.is_revolution()
+                            || matches!(
+                                req,
+                                QueryRequest::Rivalry { .. } | QueryRequest::MercenaryOffers { .. }
+                            )
+                            || req.is_great_powers()
+                            || req.is_administration()
+                            || matches!(req, QueryRequest::Commerce(_)))
                         || matches!(
                             req,
                             QueryRequest::TradeOverview | QueryRequest::LedgerPage { .. }
@@ -965,6 +972,9 @@ impl AuthorityRoom {
         if !self
             .world
             .commerce_order_visible(actor, vis, self.simulation.clock().date(), command)
+            || !command.rivalry_targets_visible(|tag| {
+                self.world.owned_land_provinces(tag).any(explored)
+            })
             || !command.administration_targets_visible(|province| {
                 explored(province)
                     && self
@@ -976,6 +986,38 @@ impl AuthorityRoom {
             return false;
         }
         match command {
+            Command::HireMercenary { country, expected } => {
+                country == actor
+                    && expected.employer == self.world.country_instance(actor)
+                    && vis.get(expected.province as usize) == Some(&2)
+                    && self
+                        .world
+                        .province(expected.province)
+                        .is_some_and(|p| p.owner.as_deref() == Some(actor))
+            }
+            Command::AssignAdmiral {
+                country,
+                fleet: fleet_id,
+                admiral,
+            } => {
+                country == actor
+                    && self.world.fleets().get(fleet_id).is_some_and(|f| f.country == actor)
+                    && admiral.is_none_or(|id| {
+                        self.world
+                            .generals()
+                            .get(&id)
+                            .is_some_and(|g| g.is_naval() && g.country == actor)
+                    })
+            }
+            Command::DismissAdmiral { country, admiral } => {
+                country == actor
+                    && self
+                        .world
+                        .generals()
+                        .get(admiral)
+                        .is_some_and(|g| g.is_naval() && g.country == actor)
+            }
+            Command::RecruitAdmiral { country } => country == actor,
             Command::DeclareWarQuoted {
                 defender,
                 cb: CasusBelli::TakeMandate { .. },

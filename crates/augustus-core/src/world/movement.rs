@@ -841,6 +841,7 @@ impl World {
         let Some(home) = self.nearest_owned_land(&country, from) else {
             self.change_log.country(D::TREASURY, &country);
             self.military.armies.remove(&id);
+            self.end_mercenary(id);
             return;
         };
         match self.land_route(
@@ -868,6 +869,7 @@ impl World {
             Err(_) => {
                 self.change_log.country(D::TREASURY, &country);
                 self.military.armies.remove(&id);
+                self.end_mercenary(id);
             }
         }
     }

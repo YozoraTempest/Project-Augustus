@@ -80,8 +80,8 @@ impl World {
     pub(crate) fn settle_merchant_journeys(&mut self, date: GameDate) {
         while self.merchant_arrivals.first().is_some_and(|(due, _)| *due <= date) {
             let (due, tag) = self.merchant_arrivals.pop_first().unwrap();
-            let capital = self.country(&tag).and_then(|country| country.capital);
-            let home = capital.and_then(|p| self.trade_graph.province_node(p));
+            let port = self.main_trade_port(&tag);
+            let home = port.and_then(|p| self.trade_graph.province_node(p));
             let Some(country) = self.countries.get_mut(&tag) else { continue };
             let mut posted = Vec::new();
             for journey in country.merchant_journeys.extract_if(.., |j| j.travel.completes_on == due) {

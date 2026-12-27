@@ -194,6 +194,8 @@ impl Default for PoliticsRules {
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum PoliticsError {
+    #[error("capital or trade site action is unavailable")]
+    InvalidCapitalAction,
     #[error("missing area geography")]
     UnknownArea,
     #[error("area is unowned or already has the requested status")]
@@ -247,6 +249,7 @@ impl PoliticsError {
             Self::AlreadyMaxStability => "politics.already_max_stability",
             Self::InsufficientMonarchPower { .. } => "politics.insufficient_monarch_power",
             Self::UnknownArea => "politics.unknown_area",
+            Self::InvalidCapitalAction => "politics.invalid_capital_action",
             Self::InvalidAreaChange => "politics.invalid_area_change",
             Self::CapitalState => "politics.capital_state",
             Self::PendingCore => "politics.pending_core",

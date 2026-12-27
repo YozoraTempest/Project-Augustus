@@ -7,6 +7,7 @@ use std::{
 
 use super::{World, economy::ForceLimit};
 mod attrition;
+mod blockade;
 mod combat;
 mod expedition;
 mod protection;
@@ -152,7 +153,8 @@ impl World {
         let new_cap = self.sailors(tag).1;
         if old_cap != new_cap {
             self.store_sailors(tag, available.min(new_cap), new_cap);
-            self.change_log.country(D::MANPOWER | D::MILITARY, tag);
+            self.change_log
+                .country(D::MANPOWER | D::MILITARY | D::BLOCKADES, tag);
         }
         result
     }
@@ -232,7 +234,11 @@ impl World {
             .ship_queue(port)
             .last()
             .map(|order| order.task.completes_on);
-        let task = TimedTask::append(date, tail, model.days).ok_or(E::Limit)?;
+        let days = u32::try_from(
+            (Money::from(model.days) * (Money::ONE + self.blockade_recruit_time(port))).ceil(),
+        )
+        .map_err(|_| E::Limit)?;
+        let task = TimedTask::append(date, tail, days).ok_or(E::Limit)?;
         Ok(ShipQuote {
             model: model.id.clone(),
             cost: model.cost,
@@ -266,8 +272,11 @@ impl World {
             model: quote.model,
             task: quote.task,
         });
-        self.change_log
-            .province(D::MILITARY | D::TREASURY | D::MANPOWER, port, Some(tag));
+        self.change_log.province(
+            D::MILITARY | D::BLOCKADES | D::TREASURY | D::MANPOWER,
+            port,
+            Some(tag),
+        );
         Ok(())
     }
 
@@ -375,6 +384,22 @@ impl World {
             .map(|ship| self.naval_rules.ships[ship].speed)
             .min()
             .unwrap();
+        let speed = ((speed
+            + Money::new(
+                self.leader_rate(fleet.admiral, "movement_speed_in_fleet_modifier"),
+                3,
+            ))
+            * Money::new(
+                1000 + self.leader_rate(fleet.admiral, "movement_speed")
+                    + i64::from(
+                        fleet
+                            .admiral
+                            .and_then(|a| self.generals().get(&a))
+                            .map_or(0, |l| l.maneuver),
+                    ) * 50,
+                3,
+            ))
+            .max(Money::new(1, 3));
         let port = if self.port_sea(fleet.province) == Some(target) {
             Some(fleet.province)
         } else if self.port_sea(target) == Some(fleet.province) {
@@ -480,7 +505,7 @@ impl World {
     fn start_voyage(&mut self, id: u32, voyage: Voyage) {
         self.naval.fleets.get_mut(&id).unwrap().movement = Some(voyage);
         self.change_log
-            .country(D::MILITARY, &self.naval.fleets[&id].country);
+            .country(D::MILITARY | D::BLOCKADES, &self.naval.fleets[&id].country);
     }
 
     pub(crate) fn merge_fleets(&mut self, tag: &str, id: u32, other: u32) -> Result<(), E> {
@@ -519,7 +544,7 @@ impl World {
         if other.mission.is_some() || self.fleets()[&id].mission.is_some() {
             self.change_log.country(D::TRADE, tag);
         }
-        self.change_log.country(D::MILITARY, tag);
+        self.change_log.country(D::MILITARY | D::BLOCKADES, tag);
         Ok(())
     }
 
@@ -583,7 +608,7 @@ impl World {
         } else if self.fleets()[&id].mission.is_some() {
             self.change_log.country(D::TRADE, tag);
         }
-        self.change_log.country(D::MILITARY, tag);
+        self.change_log.country(D::MILITARY | D::BLOCKADES, tag);
         Ok(new_id)
     }
 
@@ -721,11 +746,11 @@ impl World {
                 self.naval.fleets.get_mut(&id).unwrap().movement = Some(voyage);
             }
             let domains = if self.fleets()[&id].mission.is_some() {
-                D::MILITARY | D::TRADE
+                D::MILITARY | D::BLOCKADES | D::TRADE
             } else {
-                D::MILITARY
+                D::MILITARY | D::BLOCKADES
             };
-            self.change_log.country(domains, &country);
+            self.change_log.country(domains | D::PROVINCE_ECO, &country);
         }
         self.patrol_trade(date);
         let ports: Vec<_> = self.naval.orders.keys().copied().collect();
@@ -735,7 +760,8 @@ impl World {
             if !self.controls_port(tag, port) {
                 let tag = tag.clone();
                 self.naval.orders.remove(&port);
-                self.change_log.province(D::MILITARY, port, Some(&tag));
+                self.change_log
+                    .province(D::MILITARY | D::BLOCKADES, port, Some(&tag));
                 continue;
             }
             let count = orders.partition_point(|order| order.task.is_complete(date));
@@ -770,7 +796,7 @@ impl World {
                 );
             }
             self.change_log
-                .province(D::MILITARY | D::TREASURY, port, Some(&tag));
+                .province(D::MILITARY | D::BLOCKADES | D::TREASURY, port, Some(&tag));
         }
         self.resolve_naval_combat(date);
     }
@@ -792,6 +818,7 @@ impl World {
         for id in recalled {
             self.clear_protection(id);
         }
+        self.direct_admirals(humans, date);
         self.direct_expeditions(humans, date);
         let mut sail = Vec::new();
         // 命令提交前位置与敌情不变；目的地仍按舰队编号逐一预留。
@@ -1069,6 +1096,25 @@ impl World {
                         && q.task.completes_on > date
                         && q.task.completes_on > q.task.started_on
                         && (i == 0 || queue[i - 1].task.completes_on == q.task.started_on)
+                })
+            {
+                return Err(crate::SaveError::InvalidNaval);
+            }
+        }
+        for (&ship, loss) in &state.pending_ship_losses {
+            if !valid_id(ship)
+                || !ships.insert(ship)
+                || self.country(&loss.owner).is_none()
+                || !state.battles.iter().any(|battle| {
+                    battle.war == loss.war
+                        && battle.sea == loss.sea
+                        && battle.sides.iter().any(|side| {
+                            side.countries.contains(&loss.owner)
+                                && !side.sunk.contains(&ship)
+                                && self
+                                    .ship_definition(&loss.model)
+                                    .is_some_and(|model| side.ships.get(&ship) == Some(&model.kind))
+                        })
                 })
             {
                 return Err(crate::SaveError::InvalidNaval);

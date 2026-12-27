@@ -127,6 +127,8 @@ impl WarGoalRules {
             CasusBelli::Reconquest { .. } => "cb_core",
             CasusBelli::Coalition => "cb_super_badboy",
             CasusBelli::Insult => "cb_insult",
+            CasusBelli::HumiliateRival => "cb_humiliate_rotw",
+            CasusBelli::TradeWar => "cb_trade_war",
             CasusBelli::ForcedBreakAlliance => "cb_forced_break_alliance",
             CasusBelli::Covert(goal) => goal.reason(),
             CasusBelli::Revolution(goal) => goal.id(),

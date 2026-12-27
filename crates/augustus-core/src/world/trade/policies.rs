@@ -193,14 +193,17 @@ impl World {
         Ok(())
     }
 
-    fn maintains_policy(&self, actor: &str, node: &str, date: GameDate) -> bool {
-        self.policy_def(actor, node).is_some_and(|def| {
-            self.is_playable_country(actor)
-                && self.countries[actor].merchants.contains_key(node)
-                && (!def.propagation || self.trade_propagation(actor, node).is_some())
-                && self.policy_gate(actor, node, date, &def.potential)
-                && self.policy_gate(actor, node, date, &def.can_maintain)
-        })
+    fn maintains_policy(
+        &self,
+        actor: &str,
+        node: &str,
+        date: GameDate,
+        def: &TradingPolicyDef,
+    ) -> bool {
+        self.is_playable_country(actor)
+            && (!def.propagation || self.trade_propagation(actor, node).is_some())
+            && self.policy_gate(actor, node, date, &def.potential)
+            && self.policy_gate(actor, node, date, &def.can_maintain)
     }
 
     /// Settle in stable order. Each posting can fall back only once, even if
@@ -219,7 +222,12 @@ impl World {
                     let posted = self
                         .country(tag)
                         .is_some_and(|c| c.merchants.contains_key(node));
-                    let maintained = self.maintains_policy(tag, node, date);
+                    let maintained = posted
+                        && slot
+                            .policy
+                            .as_ref()
+                            .and_then(|id| self.trading_policy_rules.policies.get(id))
+                            .is_some_and(|def| self.maintains_policy(tag, node, date, def));
                     if maintained && slot.cooldown_until.is_none_or(|d| d > date) {
                         return None;
                     }
@@ -311,7 +319,10 @@ impl World {
                 }
             }
         }
-        self.trading_policies.date = Some(date);
+        // 同日每笔事务都要重查维护条件。只读复核不要拆分与原世界共享的政策和外交加成表。
+        if self.trading_policies.date != Some(date) {
+            self.trading_policies.date = Some(date);
+        }
         let nodes: Vec<_> = self.trading_policies.slots.keys().cloned().collect();
         let mut changed = false;
         for node in nodes {
@@ -326,8 +337,16 @@ impl World {
         let mut siege = BTreeMap::<String, BTreeMap<_, _>>::new();
         let mut pairs = BTreeMap::<NetworkKey, (i32, i32)>::new();
         for (node, slots) in &self.trading_policies.slots {
-            for actor in slots.keys() {
-                let Some(def) = self.policy_def(actor, node) else {
+            let posted: Vec<_> = slots
+                .keys()
+                .filter(|tag| self.countries[*tag].merchants.contains_key(node))
+                .collect();
+            for (actor, slot) in slots {
+                let Some(def) = slot
+                    .policy
+                    .as_ref()
+                    .and_then(|id| self.trading_policy_rules.policies.get(id))
+                else {
                     continue;
                 };
                 if def.siege != Default::default() {
@@ -339,10 +358,7 @@ impl World {
                 if def.spy_permille == 0 && def.relations_permille == 0 {
                     continue;
                 }
-                for target in slots
-                    .keys()
-                    .filter(|&tag| tag != actor && self.countries[tag].merchants.contains_key(node))
-                {
+                for &target in posted.iter().filter(|&&tag| tag != actor) {
                     // A pair receives the strongest matching posting of each kind.
                     let bonus = pairs.entry(NetworkKey::new(actor, target)).or_default();
                     bonus.0 = bonus.0.max(def.spy_permille);
@@ -366,28 +382,31 @@ impl World {
             .pairs
             .keys()
             .chain(pairs.keys())
-            .cloned()
             .collect();
+        let mut changes = Vec::new();
         for key in keys {
-            let (spy, relations) = pairs.get(&key).copied().unwrap_or_default();
+            let (spy, relations) = pairs.get(key).copied().unwrap_or_default();
             let mut modifiers = self
                 .espionage
                 .modifiers
-                .get(&key)
+                .get(key)
                 .copied()
                 .unwrap_or_default();
             let previous = self
                 .trading_policies
                 .pairs
-                .get(&key)
+                .get(key)
                 .copied()
                 .unwrap_or_default();
             if previous != (spy, relations) || modifiers.targeted_offence_permille != spy {
                 modifiers.targeted_offence_permille = spy;
-                self.set_spy_modifiers(key.clone(), modifiers);
-                self.set_improve_relation_bonus(&key.actor, &key.host, relations);
-                self.change_log.country(D::DIPLOMACY, &key.actor);
+                changes.push((key.clone(), modifiers, relations));
             }
+        }
+        for (key, modifiers, relations) in changes {
+            self.set_improve_relation_bonus(&key.actor, &key.host, relations);
+            self.change_log.country(D::DIPLOMACY, &key.actor);
+            self.set_spy_modifiers(key, modifiers);
         }
         self.trading_policies.pairs = pairs;
     }
@@ -441,7 +460,8 @@ impl World {
                         .get(id)
                         .ok_or(Error::InvalidState)?;
                     if (def.unique && !occupied.insert(id))
-                        || !candidate.maintains_policy(actor, node, date)
+                        || !country.merchants.contains_key(node)
+                        || !candidate.maintains_policy(actor, node, date, def)
                     {
                         return Err(Error::InvalidState);
                     }

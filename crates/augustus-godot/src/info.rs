@@ -69,6 +69,41 @@ pub(crate) fn province_info(
                 c == primary || owner.accepted_cultures.contains(c),
             );
         }
+        let state = world.state();
+        let tag = owner.tag();
+        info.set("have_trade_port", state.main_trade_port(tag) == Some(id));
+        info.set("center_level", state.trade_center_level(id));
+        info.set("center_coastal", state.port_sea(id).is_some());
+        money(
+            &mut info,
+            "trade_power",
+            state.province_trade_power(id).map(|p| p.after_mercantilism),
+        );
+        if player == Some(tag) {
+            use augustus_core::CapitalAction::*;
+            for (key, action) in [
+                ("move_capital", MoveCapital),
+                ("move_trade_port", MoveTradePort),
+                ("upgrade_trade_center", UpgradeTradeCenter),
+            ] {
+                if state.capital_action_enabled(action) {
+                    let cost = state.quote_capital_action(tag, id, action);
+                    let affordable = cost.is_some_and(|c| match action {
+                        MoveCapital => owner.monarch_power.adm >= c,
+                        MoveTradePort => owner.monarch_power.dip >= c,
+                        UpgradeTradeCenter => {
+                            owner.finances.treasury() >= augustus_core::Money::from(c)
+                        }
+                    });
+                    let mut row = VarDictionary::new();
+                    row.set("affordable", affordable);
+                    if let Some(cost) = cost {
+                        row.set("cost", cost);
+                    }
+                    info.set(key, &row);
+                }
+            }
+        }
         if let Some(dev) = province.development.total() {
             let capital = owner.capital == Some(id);
             let cost = augustus_core::province_cost(dev, capital, true);
@@ -471,6 +506,8 @@ pub(crate) fn country_preview(
     );
     number(&mut info, "capital", country.capital.map(u64::from));
     if card.is_none() {
+        number(&mut info, "main_trade_port", state.main_trade_port(tag).map(u64::from));
+        text(&mut info, "home_node", state.home_node(tag));
         text(
             &mut info,
             "capital_name",

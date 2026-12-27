@@ -17,7 +17,6 @@ pub struct GreatPowersState {
     pub(crate) standings: GreatPowers,
     pub(crate) alliance_version: u64,
     pub(crate) influences: super::influence_debt::Influences,
-    generations: BTreeMap<String, u64>,
     development: BTreeMap<String, u64>,
     subjects: BTreeMap<String, Vec<String>>,
 }
@@ -26,17 +25,8 @@ pub struct GreatPowersState {
 pub struct GreatPowerHistory {
     pub(crate) alliance_version: u64,
     pub(crate) influences: super::influence_debt::Influences,
-    generations: BTreeMap<String, u64>,
+    pub(in crate::world) generations: crate::world::identity::IdentityHistory,
     grace: Vec<(CountryInstance, GameDate, GameDate)>,
-}
-
-impl GreatPowersState {
-    fn instance(&self, tag: &str) -> CountryInstance {
-        CountryInstance {
-            tag: tag.into(),
-            generation: self.generations.get(tag).copied().unwrap_or(1),
-        }
-    }
 }
 
 impl World {
@@ -49,12 +39,12 @@ impl World {
         self.modifier_date = Some(date);
         self.great_powers = GreatPowersState {
             rules: Some(rules),
+            standings: GreatPowers::new(rules),
             modifiers,
             ..Default::default()
         }
         .into();
-        self.restore_great_powers(date, Default::default())
-            .expect("empty great power history");
+        self.rebuild_great_power_inputs(date, false);
         self
     }
 
@@ -134,7 +124,7 @@ impl World {
 
     fn great_power_input(&self, tag: &str, date: GameDate) -> ScoreInput {
         let state = &self.great_powers;
-        let country = state.instance(tag);
+        let country = self.country_instance(tag);
         let development = |owner: &str| state.development.get(owner).copied().unwrap_or_default();
         let status = if !self.owned_land.contains_key(tag) || tag == crate::REBEL_TAG {
             CountryStatus::Extinct
@@ -151,7 +141,7 @@ impl World {
             .into_iter()
             .flatten()
             .map(|s| SubjectDevelopment {
-                subject: state.instance(s),
+                subject: self.country_instance(s),
                 overlord: country.clone(),
                 development: development(s),
                 tributary: false,
@@ -246,12 +236,8 @@ impl World {
             if self.owned_land.contains_key(tag) {
                 let dev = self.raw_development(tag);
                 self.great_powers.development.insert(tag.clone(), dev);
-            } else if self.great_powers.development.remove(tag).is_some() {
-                *self
-                    .great_powers
-                    .generations
-                    .entry(tag.clone())
-                    .or_insert(1) += 1;
+            } else {
+                self.great_powers.development.remove(tag);
             }
             if let Some(tie) = self.diplomacy.subject(tag) {
                 owners.insert(tie.overlord.clone());
@@ -349,7 +335,7 @@ impl World {
         GreatPowerHistory {
             alliance_version: self.great_powers.alliance_version,
             influences: self.great_powers.influences.clone(),
-            generations: self.great_powers.generations.clone(),
+            generations: self.capture_identity(),
             grace: self
                 .great_powers
                 .standings
@@ -368,31 +354,25 @@ impl World {
     pub fn restore_great_powers(
         &mut self,
         date: GameDate,
-        history: GreatPowerHistory,
+        mut history: GreatPowerHistory,
     ) -> Result<(), SaveError> {
         let invalid = || SaveError::InvalidDomain("game.great_powers".into());
+        let identity = std::mem::take(&mut history.generations);
         let Some(rules) = self.great_powers.rules else {
             return if history == GreatPowerHistory::default() {
-                Ok(())
+                self.restore_identity(identity)
             } else {
                 Err(invalid())
             };
         };
-        if history
-            .generations
-            .iter()
-            .any(|(t, g)| *g < 2 || self.country(t).is_none())
-        {
-            return Err(invalid());
-        }
         let mut next = self.clone();
+        next.restore_identity(identity)?;
         next.great_powers = GreatPowersState {
             rules: Some(rules),
             modifiers: self.great_powers.modifiers.clone(),
             standings: GreatPowers::new(rules),
             alliance_version: history.alliance_version,
             influences: history.influences,
-            generations: history.generations,
             ..Default::default()
         }
         .into();
@@ -411,6 +391,7 @@ impl World {
             }
             board.restore_grace(country, fell, expires);
         }
+        self.identity = next.identity;
         self.great_powers = next.great_powers;
         Ok(())
     }

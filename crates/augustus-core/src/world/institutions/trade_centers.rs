@@ -11,6 +11,7 @@ impl World {
     /// 当前贸易中心等级；没有贸易中心时返回零。
     pub fn trade_center_level(&self, id: u32) -> u8 {
         self.institutions.trade_center_levels.get(&id)
+            .or_else(|| self.trade_sites.levels.get(&id))
             .or_else(|| self.institution_rules.trade_centers.get(&id))
             .copied()
             .unwrap_or_default()
@@ -31,7 +32,7 @@ impl World {
 
     pub fn top_trade_center_count(&self, tag: &str) -> usize {
         let top = self.institution_rules.trade_center_tiers.iter().map(|tier| tier.level).max().unwrap_or(0);
-        self.institution_rules.trade_centers.keys().filter(|&&id| {
+        self.trade_center_ids().filter(|&&id| {
             self.trade_center_level(id) == top
                 && self.province(id).is_some_and(|p| p.owner.as_deref() == Some(tag))
         }).count()
@@ -87,7 +88,7 @@ impl World {
             .and_then(|level| self.trade_center_tier(id, level))
             .ok_or_else(|| failure("COT_MAX_LEVEL"))?;
         let area = self.trade_center_area(id);
-        if area.is_none_or(|area| !self.is_state(tag, area)) {
+        if area.is_none_or(|area| !self.is_state(tag, area)) && !self.is_in_trade_company(id) {
             return Err(failure("COT_UPGRADE_NOT_STATE"));
         }
         if province.development.total().unwrap_or_default() < target.development {
@@ -113,30 +114,22 @@ impl World {
         &mut self, country: &str, province: u32, upgrade: bool, date: GameDate,
     ) -> Result<(), ConstructionError> {
         let quote = self.quote_trade_center(country, province, upgrade, date)?;
+        self.set_trade_center_level(province, quote.level)
+            .map_err(|_| ConstructionError::InvalidProvince)?;
         let actor = self.countries.get_mut(country).unwrap();
         if upgrade {
             actor.finances.spend(quote.cost);
         } else {
             actor.add_prestige_milli(quote.prestige_milli);
         }
-        if self.institution_rules.trade_centers.get(&province) == Some(&quote.level) {
-            self.institutions.trade_center_levels.remove(&province);
-        } else {
-            self.institutions.trade_center_levels.insert(province, quote.level);
-        }
-        self.change_log.province(
-            D::INSTITUTIONS | D::TREASURY | D::TRADE | D::MODIFIERS | D::SCRIPT
-                | D::CONSTRUCTION | D::MANPOWER | D::DIPLOMACY,
-            province,
-            Some(country),
-        );
+        self.change_log.country(D::TREASURY | D::DIPLOMACY, country);
         Ok(())
     }
 
     fn area_trade_centers<'a>(&'a self, province: &'a Province, id: u32) -> impl Iterator<Item = u32> + 'a {
         self.trade_center_area(id).and_then(|area| self.script_regions.get(area))
             .into_iter().flat_map(|(_, members)| members.iter().copied())
-            .filter(move |&other| self.institution_rules.trade_centers.contains_key(&other)
+            .filter(move |&other| self.trade_center_level(other) > 0
                 && province.owner.is_some()
                 && self.provinces[&other].owner == province.owner)
     }
@@ -157,15 +150,6 @@ impl World {
                 }
             }
         }
-    }
-
-    pub(in crate::world) fn trade_center_building_slots(&self, id: u32, province: &Province) -> Money {
-        let slots = |group: &[TradeCenterModifier]| -> Money {
-            group.iter().filter(|m| m.key == "allowed_num_of_buildings").map(|m| m.amount).sum()
-        };
-        self.trade_center_tier(id, self.trade_center_level(id)).map_or(Money::ZERO, |tier| slots(&tier.province))
-            + self.area_trade_centers(province, id).filter_map(|id| self.trade_center_tier(id, self.trade_center_level(id)))
-                .map(|tier| slots(&tier.area)).sum::<Money>()
     }
 
     pub(in crate::world) fn collect_trade_center_country_modifiers(

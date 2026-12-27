@@ -942,6 +942,9 @@ impl World {
                 D::MONARCH_PWR | D::TREASURY
             }
             A::SendInsult | A::SendScornfulInsult => {
+                if self.is_rival(actor, target) {
+                    self.rival_event(actor, "insulted_rival")
+                }
                 let scornful = action == A::SendScornfulInsult;
                 let value_milli = if scornful { -100_000 } else { -50_000 };
                 let kind = if scornful {

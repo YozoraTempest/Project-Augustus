@@ -3,7 +3,7 @@
 use std::ops::{BitOr, BitOrAssign};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct DirtyBits(u32);
+pub struct DirtyBits(u64);
 
 impl DirtyBits {
     pub const EMPTY: Self = Self(0);
@@ -23,11 +23,12 @@ impl DirtyBits {
         self == Self::EMPTY
     }
 
-    pub const fn from_bits(bits: u32) -> Self {
+    pub const fn from_bits(bits: u64) -> Self {
+        assert!(bits <= i64::MAX as u64, "dirty bit 63 is reserved");
         Self(bits)
     }
 
-    pub const fn bits(self) -> u32 {
+    pub const fn bits(self) -> u64 {
         self.0
     }
 }
@@ -48,3 +49,7 @@ impl BitOrAssign for DirtyBits {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ChangeRevision(pub u64);
+
+#[cfg(test)]
+#[path = "../tests/unit/dirty.rs"]
+mod tests;

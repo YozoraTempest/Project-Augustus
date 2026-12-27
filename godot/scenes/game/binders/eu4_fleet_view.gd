@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends Control
 
+const FORCE_DOMAINS := AugustusSession.DIRTY_LEADERS | AugustusSession.DIRTY_BLOCKADES
+
 signal close_requested
 signal fleet_requested(id: int, after_order: bool)
 signal split_requested
@@ -50,6 +52,7 @@ var _landing := 0:
 		if _landing != value:
 			_landing = value
 			landing_changed.emit(value > 0)
+var _admiral_menu: PopupMenu
 var _fleet: Dictionary
 var _others: Array[int] = []
 var _selected_fleets := PackedInt64Array()
@@ -88,6 +91,9 @@ func setup(directory: String) -> void:
 	for button: BaseButton in [_split_half_button, _merge_button, _embark_button, _cycle_button, _previous_button]:
 		if button != null and button.get_meta("eu4_clicksound", "click") == "click":
 			button.set_meta("eu4_clicksound", "")
+	_admiral_menu = PopupMenu.new()
+	add_child(_admiral_menu)
+	_admiral_menu.index_pressed.connect(_choose_admiral)
 	if _mission_view != null:
 		_mission_view.mission_changed.connect(_present_latest)
 	_reorg = REORG.new()
@@ -107,7 +113,7 @@ func _open_fallback() -> void:
 	_fallback.add_child(_title)
 	_split_button = _fallback_button(GameText.label("REORGANIZE_UNITS"), _open_reorg)
 	_split_half_button = _fallback_button(GameText.label("UNIT_SPLIT_HALF"), _split_half)
-	_leader_button = _fallback_button(GameText.label("RECRUIT_EXPLORER"), _recruit_explorer)
+	_leader_button = _fallback_button(GameText.label("SELECT_LEADER"), _show_admirals)
 	_merge_button = _fallback_button(tr("AUG_MERGE_FLEETS"), _merge)
 	_cycle_button = _fallback_button(tr("AUG_NEXT_FLEET"), _cycle)
 	_fallback_button(GameText.label("GOTO"), _focus)
@@ -207,7 +213,7 @@ func _open_original(directory: String) -> bool:
 		_disable_stock_action(_ui.view.get_control(name) as BaseButton, STOCK_ACTIONS[name])
 	_leader_button = _ui.view.get_control_in(_card, "leader_button") as BaseButton
 	if _leader_button != null:
-		_leader_button.pressed.connect(_recruit_explorer)
+		_leader_button.pressed.connect(_show_admirals)
 	var card_actions := {"disbandbutton": "DISBAND_UNIT", "detach_blockade_button": "UNIT_DETACH_BLOCKADE",
 		"detach_damaged_button": "UNIT_DETACH_DAMAGED"}
 	for name: String in card_actions:
@@ -320,6 +326,7 @@ func present(id: int, fleets: Dictionary, selected_fleets: PackedInt64Array = Pa
 		_presented_id = id
 		_cargo_menu.hide()
 		_mission_menu.hide()
+		_admiral_menu.hide()
 		if _mission_view != null and _mission_view.is_open():
 			_mission_view.close(true)
 	_fleet = fleets.get(id, {})
@@ -346,15 +353,23 @@ func present(id: int, fleets: Dictionary, selected_fleets: PackedInt64Array = Pa
 	if leader.is_empty() and _fleet.get("explorer", false):
 		leader = GameText.label("EXPLORER")
 	if _leader_button != null:
-		_leader_button.disabled = not _fleet.has("explorer_cost")
+		var roster: Dictionary = GameSession.session.get_leader_roster(id) if GameSession.is_started() else {}
+		_leader_button.disabled = roster.is_empty() and not _fleet.has("explorer_cost")
+		var effects := ""
+		for row: Dictionary in roster.get("leaders", []):
+			if row.id == roster.current:
+				if leader.is_empty():
+					leader = str(row.label)
+				effects = str(row.effects)
+				break
 		var tip := leader
 		if _fleet.has("admiral_stats"):
 			var role := GameText.label("EXPLORER" if _fleet.explorer else "ADMIRAL")
 			tip = role + " · " + leader + "\n" + ArmyView.leader_stats(_fleet.admiral_stats, true)
 		elif leader.is_empty():
-			tip = GameSession.assets.localise_eu4("RECRUIT_EXPLORER_DRO")
-			if not _leader_button.disabled: tip = _explorer_price() + tip
-		GameSession.ui_tooltip_manager.set_text_tooltip(_leader_button, tip)
+			tip = GameText.label("SELECT_LEADER")
+			if _fleet.has("explorer_cost"): tip += "\n" + _explorer_price()
+		GameSession.ui_tooltip_manager.set_text_tooltip(_leader_button, tip, effects)
 	if _split_button != null: _split_button.disabled = not can_regroup or _fleet.ships.size() < 2
 	if _merge_button != null: _merge_button.disabled = not can_merge
 	if _cycle_button != null: _cycle_button.disabled = _others.is_empty()
@@ -912,3 +927,43 @@ func _merge() -> void:
 	var result := await GameSession.dispatch_command("merge_fleets", {"fleet_id": _fleet.id, "other": _merge_target(fleets)})
 	if result.ok: GameSession.ui_feedback.play_cue("mergearmynavy")
 	else: command_failed.emit(result.message)
+
+
+func _show_admirals() -> void:
+	var data: Dictionary = GameSession.session.get_leader_roster(_presented_id)
+	if data.is_empty():
+		_recruit_explorer()
+		return
+	_admiral_menu.clear()
+	_admiral_menu.add_item(GameText.label("RECRUIT_ADMIRAL") + "  (%d DIP)" % int(data.cost))
+	_admiral_menu.set_item_disabled(0, not data.can_recruit)
+	_admiral_menu.add_item(GameText.label("NO_LEADER"))
+	_admiral_menu.set_item_disabled(1, not data.can_detach or data.current == 0)
+	_admiral_menu.add_item(GameText.label("DISMISS_LEADER"))
+	_admiral_menu.set_item_disabled(2, not data.can_detach or data.current == 0)
+	_admiral_menu.set_item_metadata(2, data.current)
+	for row: Dictionary in data.leaders:
+		var index: int = _admiral_menu.item_count
+		_admiral_menu.add_item("%s  %s" % [row.label, row.effects])
+		_admiral_menu.set_item_metadata(index, row.id)
+		_admiral_menu.set_item_disabled(index, not row.available or row.id == data.current)
+	if _fleet.has("explorer_cost"):
+		_admiral_menu.add_item(GameText.label("RECRUIT_EXPLORER") + "  (%d DIP)" % int(_fleet.explorer_cost))
+		_admiral_menu.set_item_metadata(_admiral_menu.item_count - 1, "explorer")
+	_admiral_menu.position = Vector2i(_leader_button.get_screen_position())
+	_admiral_menu.popup()
+
+
+func _choose_admiral(index: int) -> void:
+	if _admiral_menu.get_item_metadata(index) is String:
+		_recruit_explorer()
+		return
+	var args: Dictionary = {"fleet_id": _presented_id}
+	if index >= 2:
+		args["admiral_id"] = _admiral_menu.get_item_metadata(index)
+	if index == 0:
+		await _dispatch_and_present("recruit_admiral", {})
+	elif index == 2:
+		await _dispatch_and_present("dismiss_admiral", {"admiral_id": args.admiral_id})
+	else:
+		await _dispatch_and_present("assign_admiral", args)

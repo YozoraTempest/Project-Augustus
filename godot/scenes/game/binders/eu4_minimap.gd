@@ -16,19 +16,6 @@ const Categories := preload("res://scenes/game/binders/eu4_minimap_category_mode
 const CATEGORY_WINDOW := "mapmode_list_window"
 const CATEGORY_ITEM := "mapmode_item"
 const BLIP_COLORS := [Color.TRANSPARENT, Color("00b4ff"), Color("5abe00"), Color("ff0000")]
-const MODES := [
-	["terrain", "MAPMODE_TERRAIN"], ["political", "MAPMODE_POLITICAL"],
-	["trade", "MAPMODE_TRADE"], ["areas", "MAPMODE_AREAS"], ["religion", "MAPMODE_RELIGION"],
-	["diplomatic", "MAPMODE_DIPLOMACY"], ["culture", "MAPMODE_CULTURE"],
-	["institutions", "MAPMODE_INSTITUTIONS"], ["local_autonomy", "MAPMODE_LOCAL_AUTONOMY"],
-	["great_projects", "MAPMODE_GREAT_PROJECTS"],
-]
-const SURFACES := {
-	"terrain": MapMode.Surface.TERRAIN,
-	"political": MapMode.Surface.POLITICAL,
-	"trade": MapMode.Surface.TRADE,
-	"institutions": MapMode.Surface.INSTITUTIONS,
-}
 const ART := ["minimap_bg", "minimap_pic", "minimap_size"]
 const INERT := {
 	"history_button": "M_HISTORY_BUTTON", "menubar_modifiers_button": "MODIFIERS_STRATEGIC_EFFECTS",
@@ -48,7 +35,7 @@ var _blip_edge_alpha := 0.4
 var _visibility_material: ShaderMaterial
 var _outline := Rect2()
 var _dragging := false
-var _active_mode := -1
+var _active_mode: String = ""
 var _mode_shortcuts := {}
 var _art_dock: Control
 var _frame: TextureRect
@@ -155,9 +142,10 @@ func setup(directory: String, map: ProvinceMapView) -> void:
 	for slot: String in INERT:
 		_disable(slot, GameSession.assets.localisation_source(INERT[slot]))
 	_setup_categories()
-	for i in MODES.size():
-		var slot := "custom_mapmode_%d" % (i + 1)
-		var mode: String = MODES[i][0]
+	for i: int in Categories.SLOTS.size():
+		var slot: String = "custom_mapmode_%d" % (i + 1)
+		var mode: String = Categories.SLOTS[i]
+		_view.set_tooltip(slot, _mode_tip(mode))
 		_bind_mode_sprite(_view.get_control(slot) as Button, mode)
 		if not _available(mode):
 			_disable(slot)
@@ -165,6 +153,7 @@ func setup(directory: String, map: ProvinceMapView) -> void:
 		var button := _view.get_control(slot) as Button
 		if button != null:
 			_view.bind_button(slot, _change_surface.bind(mode))
+			_bind_return(button, mode)
 			var key := OS.find_keycode_from_string(button.get_meta("eu4_shortcut", ""))
 			if key != KEY_NONE:
 				_mode_shortcuts[key] = mode
@@ -337,8 +326,8 @@ func _bind_panel_tip(slot: String) -> void:
 	var key := ""
 	if slot.begins_with("custom_mapmode_"):
 		var i := int(slot.trim_prefix("custom_mapmode_")) - 1
-		if i >= 0 and i < MODES.size():
-			key = MODES[i][1]
+		if i >= 0 and i < Categories.SLOTS.size():
+			key = Categories.title_key(Categories.SLOTS[i])
 	elif slot == "zoom_in" or slot == "zoom_out":
 		key = slot.to_upper()
 	elif slot == "menu_button":
@@ -370,7 +359,7 @@ func _mark_unavailable(button: Button, title := "") -> void:
 func _bind_mode_sprite(button: Button, mode: String) -> void:
 	if button == null or button.get_meta("eu4_sprite", "") != "GFX_mapmode_notselected":
 		return
-	var sprite := "GFX_mapmode_" + mode
+	var sprite: String = Categories.entry(mode).sprite
 	var info := GameSession.assets.resolve_eu4_sprite(sprite)
 	var sheet := GameSession.ui_font_cache.texture_from_path(str(info.get("absolute_path", "")))
 	if sheet != null:
@@ -416,9 +405,11 @@ func _toggle_category(category: String) -> void:
 			var key := Categories.title_key(mode)
 			button.tooltip_text = GameSession.assets.localise_eu4(key)
 			_view.set_text_in_any(row, ["name"], button.tooltip_text)
+			button.tooltip_text = _mode_tip(mode)
 			_bind_mode_sprite(button, mode)
 			if _available(mode):
 				button.pressed.connect(_change_surface.bind(mode))
+				_bind_return(button, mode)
 				_category_buttons[mode] = button
 			else:
 				_mark_unavailable(button)
@@ -443,7 +434,7 @@ func _input(event: InputEvent) -> void:
 func _sync_category_selection() -> void:
 	for mode: String in _category_buttons:
 		var button: Button = _category_buttons[mode]
-		var frame := int(_map.surface_mode == SURFACES[mode])
+		var frame := int(_map.active_key == mode)
 		var sheet: Texture2D = button.get_meta("eu4_sprite_sheet", null)
 		var frames: int = button.get_meta("eu4_sprite_frames", 1)
 		if sheet == null or frames < 2:
@@ -454,7 +445,7 @@ func _sync_category_selection() -> void:
 
 
 func _available(mode: String) -> bool:
-	return mode in SURFACES and (mode != "terrain" or _map.can_show_terrain())
+	return mode in Categories.SLOTS and (mode != "terrain" or _map.can_show_terrain())
 
 
 func try_mode_shortcut(key: Key) -> bool:
@@ -464,13 +455,28 @@ func try_mode_shortcut(key: Key) -> bool:
 	return true
 
 
+func _bind_return(button: Button, mode: String) -> void:
+	if mode in ["trade", "institutions"]:
+		button.gui_input.connect(func(event: InputEvent) -> void:
+			if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_RIGHT and _map.active_key == mode:
+				_map.restore_surface()
+				button.accept_event())
+
+
+func _mode_tip(mode: String) -> String:
+	var item: Dictionary = Categories.entry(mode)
+	var title: String = GameSession.assets.localise_eu4(item.title)
+	if mode in ["trade", "institutions"]:
+		return title + "\n右键返回之前的地图模式。"
+	if not item.legend.is_empty():
+		return "\n".join([title, item.hover, item.legend, "灰色 无数据"])
+	if Categories.UNAVAILABLE.has(mode):
+		return title + "\n" + Categories.UNAVAILABLE[mode]
+	return title
+
+
 func _change_surface(mode: String) -> void:
-	if mode == "institutions":
-		_map.set_map_mode_institution()
-	elif mode == "trade":
-		_map.set_map_mode_trade()
-	else:
-		_map.set_surface_terrain(mode == "terrain")
+	_map.change_surface(mode)
 	_sync_camera()
 
 
@@ -488,12 +494,11 @@ func _sync_camera() -> void:
 	if next != _outline:
 		_outline = next
 		_surface.queue_redraw()
-	if _map.surface_mode != _active_mode:
-		_active_mode = _map.surface_mode
-		for i in MODES.size():
-			var mode: String = MODES[i][0]
-			if mode in SURFACES:
-				_view.set_sprite_frame("custom_mapmode_%d" % (i + 1), 2 if SURFACES[mode] == _active_mode else 1)
+	if _map.active_key != _active_mode:
+		_active_mode = _map.active_key
+		for i: int in Categories.SLOTS.size():
+			var mode: String = Categories.SLOTS[i]
+			_view.set_sprite_frame("custom_mapmode_%d" % (i + 1), 2 if mode == _active_mode else 1)
 		_sync_category_selection()
 
 

@@ -37,7 +37,11 @@ fn discounted_enlistment_keeps_manpower_and_mixed_monthly_upkeep_independent() {
         slider_permille: 0,
     };
     let quote = rates.quote(
-        [(regular, false), (guard, true), (guard, false)],
+        [
+            (regular, false, true),
+            (guard, true, true),
+            (guard, false, true),
+        ],
         2,
         |base, count, limit| {
             assert_eq!((count, limit), (3, 2));

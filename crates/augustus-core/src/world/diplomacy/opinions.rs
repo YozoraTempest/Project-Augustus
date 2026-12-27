@@ -99,7 +99,10 @@ impl World {
         let right = self.country(target)?;
         let diplomacy = self.diplomacy();
         let rules = &self.diplomacy_rules().opinions;
-        let value = |id: &str| rules.get(id).and_then(|rule| rule.value_milli).map(i64::from);
+        let value = |id: &str| {
+            rules.get(id).and_then(|rule| rule.value_milli).map(i64::from)
+                .or_else(|| self.rivalry.rules.opinion.get(id).copied())
+        };
         let mut total = 0;
         let mut add = |id: &str, fallback, active| {
             if active {
@@ -173,6 +176,7 @@ impl World {
 
         add("rival", 0, diplomacy.rival(observer, target));
         add("enemy", 0, diplomacy.enemy(observer, target));
+        add("embargo", 0, self.embargoes(target, observer));
         add("allied_to_rival", 0, value("allied_to_rival").is_some()
             && diplomacy.rivals_of(observer).any(|rival| diplomacy.allied(target, rival)));
         add("royal_marriage", 0, diplomacy.married(observer, target));

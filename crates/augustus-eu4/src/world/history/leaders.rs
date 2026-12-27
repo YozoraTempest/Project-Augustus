@@ -42,6 +42,9 @@ impl Record {
             _ => return None,
         };
         Some(Leader {
+            is_admiral: kind.is_naval(),
+            personality: self.personality.clone(),
+            commissioned: self.since,
             country: tag.into(),
             fire: self.fire,
             shock: self.shock,

@@ -5,17 +5,18 @@ use crate::{GameDate, Money, MonthlyBudget, RecruitmentQuote, UnitKind, World};
 
 impl World {
     /// 先计入所有等待订单、超编和下一笔补员；卫队与普通团共用一次财政评估。
-    pub(in crate::world) fn ai_regiment(
+    pub(in crate::world) fn ai_regiment<'a>(
         &self,
         tag: &str,
         province: u32,
         kind: UnitKind,
         date: GameDate,
-        budget: &MonthlyBudget,
+        budget: impl Fn() -> &'a MonthlyBudget,
         war: bool,
     ) -> Option<RecruitmentQuote> {
         let cash = self.countries[tag].finances.treasury();
         let affordable = |quote: &RecruitmentQuote| {
+            let budget = budget();
             let monthly = self.projected_army_maintenance(tag, Some((kind, quote.class)), None);
             let extra = monthly - budget.army_maintenance;
             let expenses = budget.total_expense() + extra;

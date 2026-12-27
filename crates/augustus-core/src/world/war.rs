@@ -220,6 +220,7 @@ impl World {
         }
         match war.casus_belli() {
             CasusBelli::ForcedBreakAlliance
+            | CasusBelli::TradeWar
             | CasusBelli::Revolution(RevolutionCb::Spread)
             | CasusBelli::Covert(Goal::SpyDiscovered | Goal::SpreadFaith) => {
                 Some(TickingGoal::Superiority)
@@ -228,6 +229,7 @@ impl World {
             CasusBelli::ColonialIndependence => Some(TickingGoal::Capital(war.attacker())),
             CasusBelli::Revolution(RevolutionCb::Crush)
             | CasusBelli::TakeMandate { .. }
+            | CasusBelli::HumiliateRival
             | CasusBelli::Covert(_) => Some(TickingGoal::Capital(war.defender())),
             _ => None,
         }
@@ -248,7 +250,7 @@ impl World {
         self.goal_province(self.ticking_goal(war)?)
     }
 
-    fn goal_direction(&self, war: &War) -> Option<i64> {
+    fn goal_direction(&self, war: &War, blocked: bool) -> Option<i64> {
         match self.ticking_goal(war)? {
             TickingGoal::Superiority => {
                 let balance = crate::peace::clamp_battle_milli(
@@ -259,19 +261,7 @@ impl World {
                         >= u64::from(self.diplomacy_rules.covert.superiority_threshold_milli))
                 .then_some(balance.signum())
             }
-            TickingGoal::Blockade => {
-                let seas: BTreeSet<_> = self
-                    .owned_land_provinces(war.defender())
-                    .filter_map(|p| self.port_sea(p))
-                    .collect();
-                let active = self.fleets().values().any(|fleet| {
-                    war.side_of(&fleet.country) == Some(WarSide::Attacker)
-                        && seas.contains(&fleet.province)
-                        && !fleet.retreating
-                        && !self.naval_battle_at(fleet.province)
-                });
-                Some(if active { 1 } else { -1 })
-            }
+            TickingGoal::Blockade => Some(if blocked { 1 } else { -1 }),
             goal => {
                 let controller = self
                     .province(self.goal_province(goal)?)?
@@ -286,6 +276,25 @@ impl World {
     }
 
     pub(super) fn tick_capital_goals(&mut self) {
+        let blockades = self.monthly_blockades();
+        self.naval
+            .blockade_participation
+            .retain(|id, _| self.war_state.active.contains_key(id));
+        for (id, contributions) in blockades.participation {
+            let totals = self.naval.blockade_participation.entry(id).or_default();
+            for (tag, score) in contributions {
+                *totals.entry(tag).or_default() += score;
+            }
+        }
+        for (tag, delta) in blockades.exhaustion {
+            let country = self.countries.get_mut(&tag).unwrap();
+            country.war_exhaustion_milli =
+                (country.war_exhaustion_milli + delta).min(MAX_WAR_EXHAUSTION_MILLI);
+            self.change_log.country(
+                D::MODIFIERS | D::SCRIPT | D::BLOCKADES | D::PROVINCE_ECO,
+                &tag,
+            );
+        }
         let cap = i64::from(self.diplomacy_rules.goal_cap_milli);
         let tick = i64::from(self.diplomacy_rules.goal_tick_milli);
         let updates: Vec<_> = self
@@ -293,7 +302,8 @@ impl World {
             .active
             .values()
             .filter_map(|war| {
-                let score = (war.capital_score_milli + self.goal_direction(war)? * tick)
+                let direction = self.goal_direction(war, blockades.goals.contains(&war.id()))?;
+                let score = (war.capital_score_milli + direction * tick)
                     .clamp(-cap, cap);
                 (score != war.capital_score_milli).then_some((war.id(), score))
             })
@@ -446,6 +456,24 @@ impl World {
                 .is_some_and(|until| date < *until)
         {
             result.push(CasusBelli::ForcedBreakAlliance);
+        }
+        if self.is_revolutionary(attacker) != Some(true) {
+            if self.rivalry.rules.humiliate
+                && humans.is_none_or(|h| h.contains(&attacker))
+                && self.diplomacy.subject(attacker).is_none()
+                && self.is_rival(attacker, defender)
+                && !self
+                    .truce_between(attacker, defender)
+                    .is_some_and(|t| t.until() > date)
+            {
+                result.push(CasusBelli::HumiliateRival)
+            }
+            if self.rivalry.rules.trade_war
+                && self.embargoes(defender, attacker)
+                && !self.embargoes(attacker, defender)
+            {
+                result.push(CasusBelli::TradeWar)
+            }
         }
         if self.diplomacy.insult_cb_until(attacker, defender).is_some() {
             result.push(CasusBelli::Insult);
@@ -686,6 +714,9 @@ impl World {
             });
         }
         self.start_war([attacker, defender], plan, date, sink.as_deref_mut());
+        if self.is_rival(attacker, defender) {
+            self.rival_event(attacker, "declared_war_at_rival")
+        }
         if cost.stability_delta != 0 || cost.war_exhaustion_milli != 0 {
             let country = self.country_mut(attacker).unwrap();
             let from = country.stability;

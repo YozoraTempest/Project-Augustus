@@ -192,6 +192,7 @@ impl AugustusSession {
             spectator,
             save,
             rules: RoomRules {
+                dlcs: world.state().rules_selection().dlcs.clone(),
                 mods: self.active_mods().to_vec(),
                 ..Default::default()
             },
@@ -590,7 +591,7 @@ pub(super) fn restore(
             .read_to_end(&mut decoded)?;
         data = decoded;
     }
-    let header: RoomSelection = serde_json::from_slice(&data)?;
+    let mut header: RoomSelection = serde_json::from_slice(&data)?;
     let save = augustus_core::SaveCodec::decode_current_json(&data)?;
     if save.schema_version != augustus_core::SAVE_SCHEMA_VERSION
         || save.module_id != "eu4"
@@ -598,6 +599,13 @@ pub(super) fn restore(
         || (header.room_rules.is_none() && header.active_mods != config.rules.mods)
     {
         return Err("incompatible_save".into());
+    }
+    if header.room_rules.is_none() {
+        header.room_rules = Some(RoomRules {
+            dlcs: save.rules_selection.dlcs.clone(),
+            mods: header.active_mods.clone(),
+            scripts: save.rules_selection.scripts,
+        });
     }
     let opening = prepare(config, &header.rules()?, save.opening_date)?;
     Ok((opening, header, save))

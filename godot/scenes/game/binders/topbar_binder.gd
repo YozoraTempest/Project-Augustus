@@ -160,7 +160,7 @@ func _set_tip(slot: String, id: String) -> void:
 
 
 func _matches_commit(change: Dictionary) -> bool:
-	const DOMAINS := AugustusSession.DIRTY_GREAT_POWERS | AugustusSession.DIRTY_CELESTIAL | HudChanges.ECONOMY | HudChanges.COUNTRY | HudChanges.POLITICS | HudChanges.ARMIES | AugustusSession.DIRTY_COLONIES | HudChanges.AGES | HudChanges.DISASTERS | AugustusSession.DIRTY_GOVERNMENT | AugustusSession.DIRTY_DYNAMIC_COUNTRIES
+	const DOMAINS := AugustusSession.DIRTY_RIVALRY | AugustusSession.DIRTY_GREAT_POWERS | AugustusSession.DIRTY_CELESTIAL | HudChanges.ECONOMY | HudChanges.COUNTRY | HudChanges.POLITICS | HudChanges.ARMIES | AugustusSession.DIRTY_COLONIES | HudChanges.AGES | HudChanges.DISASTERS | AugustusSession.DIRTY_GOVERNMENT | AugustusSession.DIRTY_DYNAMIC_COUNTRIES
 	return change.get("reset", false) or change.get("date_changed", false) or HudChanges.has_domain(change, DOMAINS)
 
 
@@ -175,6 +175,15 @@ func _refresh(change: Dictionary) -> void:
 func _present_summary(data: Dictionary, change: Dictionary) -> void:
 	if _stock and view.has_control("text_meritocracy"):
 		_update_meritocracy()
+	if view.has_control("text_powerprojection"):
+		var rivalry: Dictionary = GameSession.session.get_rivalry("")
+		var own: Dictionary = rivalry.get("own", {})
+		view.set_text("text_powerprojection", str(own.get("power", "")))
+		var lines: PackedStringArray = [GameText.label("power_projection")]
+		var ledger: Dictionary = rivalry.get("ledger", {})
+		for source: String in ledger:
+			lines.append("%s  %+.2f" % [GameText.label(source), float(ledger[source]) / 12000.0])
+		view.set_tooltip("text_powerprojection", "\n".join(lines))
 	var deficit := bool(data.get("balance_negative", false))
 	for name: String in TEXT_FIELDS:
 		var label := view.get_control_any(_names(name))
@@ -354,6 +363,8 @@ func hud_width(view_size: Vector2) -> float:
 
 func _setup_fallback(mounted: bool) -> void:
 	var rows: Array = []
+	if not mounted:
+		rows.append(UiSpec.row("", {"gap": 4}, [UiSpec.text("", {"text": GameText.label("power_projection")}), UiSpec.text("text_powerprojection")]))
 	for name: String in CAPTIONS:
 		if not mounted or runtime.view.get_control_any(_names(name)) == null:
 			if mounted:
@@ -388,8 +399,9 @@ func _setup_fallback(mounted: bool) -> void:
 func _setup_original_art(toggle_court: Callable) -> void:
 	_flags = UiFlagCache.new(GameSession.assets)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
-	for name in ["pause_window", "powerprojection_topbar", "liberty_desire_topbar"]:
+	for name in ["pause_window", "liberty_desire_topbar"]:
 		runtime.set_named_visible(name, false)
+	runtime.set_named_visible("powerprojection_topbar", true)
 	# 政体指标共用一个槽位。取得本国资源后再切换。
 	for suffix in ["dev", "meritocracy", "rep", "unity"]:
 		runtime.set_named_visible("icon_" + suffix, false)
@@ -859,7 +871,7 @@ func _update_alert_sources(tag: String, change: Dictionary, switched: bool) -> v
 	var sections := PackedStringArray()
 	if switched or day_tick or (domains & HudChanges.DIPLOMACY) != 0:
 		sections.append("truces")
-	if switched or month_tick or (domains & AugustusSession.DIRTY_DYNAMIC_COUNTRIES) != 0 or (
+	if switched or month_tick or (domains & (AugustusSession.DIRTY_DYNAMIC_COUNTRIES | AugustusSession.DIRTY_RIVALRY)) != 0 or (
 			(domains & HudChanges.DIPLOMACY) != 0 and (own or countries.is_empty())):
 		sections.append("rivals")
 	if switched or month_tick or (local_script and (domains & (HudChanges.MODIFIERS |

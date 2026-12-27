@@ -21,6 +21,7 @@ mod papacy;
 mod parliament;
 mod policies;
 pub mod revolution;
+pub mod rivalry;
 pub use ages::*;
 pub use celestial::*;
 pub use disasters::*;
@@ -57,6 +58,12 @@ pub enum LedgerPolicy {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum QueryRequest {
+    MercenaryOffers {
+        province: u32,
+    },
+    Rivalry {
+        target: Option<String>,
+    },
     GreatPowersPage {
         offset: usize,
         limit: usize,
@@ -150,6 +157,8 @@ pub enum QueryRequest {
 #[serde(deny_unknown_fields)]
 pub struct OwnedPeaceTerms {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rivalry: Option<crate::rivalry::Treaty>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revolution: Option<crate::revolution::treaty::RevolutionTerm>,
     #[serde(default)]
     pub covert: Vec<crate::CovertTerm>,
@@ -169,6 +178,7 @@ pub struct OwnedPeaceTerms {
 impl OwnedPeaceTerms {
     pub fn as_terms(&self) -> PeaceTerms<'_> {
         PeaceTerms {
+            rivalry: self.rivalry.as_ref(),
             offer: self.offer,
             independence: self.independence,
             revolution: self.revolution,
@@ -185,6 +195,8 @@ impl OwnedPeaceTerms {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum QueryResponse {
+    MercenaryOffers(Vec<crate::mercenaries::Quote>),
+    Rivalry(Box<rivalry::RivalryView>),
     GreatPowersPage(great_powers::GreatPowersPage),
     OwnGreatPower(Box<great_powers::OwnGreatPower>),
     GreatPowerActions(Vec<crate::Command>),
@@ -406,6 +418,27 @@ impl View<'_> {
     ) -> Result<QueryResponse, QueryError> {
         let world = self.world;
         Ok(match request {
+            QueryRequest::MercenaryOffers { province } => {
+                let tag = self.actor()?;
+                if self.viewer.observer() || self.humans.is_some_and(|h| !h.contains(&tag)) {
+                    return Err(QueryError::NoCountry);
+                }
+                if self.visibility.get(*province as usize) != Some(&2)
+                    || world.province(*province).and_then(|p| p.owner.as_deref()) != Some(tag)
+                {
+                    return Err(QueryError::UnavailableTarget);
+                }
+                QueryResponse::MercenaryOffers(
+                    world
+                        .script_catalog
+                        .mercenaries
+                        .templates
+                        .keys()
+                        .filter_map(|k| world.quote_mercenary(tag, k, *province, self.date).ok())
+                        .collect(),
+                )
+            }
+            QueryRequest::Rivalry { target } => self.rivalry_view(target.as_deref())?,
             QueryRequest::GreatPowersPage { offset, limit } => {
                 self.great_power_page(policy, *offset, *limit)?
             }
@@ -699,6 +732,15 @@ impl View<'_> {
                 terms,
             } => {
                 let actor = self.actor()?;
+                if let Some(t) = &terms.rivalry {
+                    self.controller()?;
+                    if !self.known(&t.winner.tag)
+                        || !self.known(&t.loser.tag)
+                        || matches!(&t.term,crate::rivalry::Term::End(x) if !self.known(&x.tag))
+                    {
+                        return Err(QueryError::UnavailableTarget);
+                    }
+                }
                 if terms.revolution.is_some() || !terms.covert.is_empty() {
                     self.controller()?;
                 }

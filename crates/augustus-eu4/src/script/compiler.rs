@@ -530,6 +530,7 @@ pub(super) fn scope(s: &str) -> Option<ScopeRef> {
         "colonial_parent" => ColonialParent,
         "overlord" => Overlord,
         "owner" => Owner,
+        "unit_owner" => EventTarget("unit_owner".into()),
         "controller" => Controller,
         "sea_zone" => SeaZone,
         "home_trade_node" => HomeTradeNode,
