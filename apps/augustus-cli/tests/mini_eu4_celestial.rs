@@ -764,10 +764,22 @@ fn advisors_charge_once_and_only_employees_affect_monthly_accounts() {
                 .find(|q| q.name.is_some())
                 .unwrap()
         };
+        let cash = |world: &World| world.country("FRA").unwrap().finances.treasury();
+        let opening_cash = cash(&w);
+        debug(
+            &mut w,
+            &mut sim,
+            DebugCommand::AddCash {
+                country: None,
+                amount: Money::ONE - opening_cash,
+            },
+        );
         let poor = named(&w);
         assert_eq!(poor.monthly, Money::new(148, 3));
+        assert!(cash(&w) < poor.hiring);
         assert!(!poor.can_hire);
         assert!(w.execute(hire(poor), date).is_err());
+        assert_eq!(cash(&w), Money::ONE);
         w.take_loan("FRA", date).unwrap();
         w.take_loan("ENG", date).unwrap();
         let foreign = offers(&w, "ENG", date)
@@ -782,7 +794,6 @@ fn advisors_charge_once_and_only_employees_affect_monthly_accounts() {
             (q.monthly, q.hiring),
             (Money::new(15, 2), Money::new(24, 1))
         );
-        let cash = |world: &World| world.country("FRA").unwrap().finances.treasury();
         let salary = |world: &World| {
             world
                 .country_monthly_budget("FRA")
