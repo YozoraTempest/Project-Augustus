@@ -28,6 +28,7 @@ pub(crate) mod personalities;
 pub(crate) mod policies;
 pub mod revolution;
 pub(crate) mod rivalry;
+mod ruler_personalities;
 #[cfg(test)]
 mod tests;
 pub mod trade_investments;
@@ -90,6 +91,7 @@ pub(crate) fn compile_with_macros(
     diagnostics: &mut Vec<ScriptDiagnostic>,
 ) -> ScriptCatalog {
     let mut catalog = ScriptCatalog {
+        ruler_personalities: ruler_personalities::compile(stack, macros, defines, diagnostics),
         leader_traits: personalities::compile(stack, macros, defines, diagnostics),
         mercenaries: mercenaries::compile(stack, macros, defines, diagnostics),
         ..Default::default()
@@ -217,7 +219,7 @@ fn collect_effect_modifier_names(
     use augustus_core::script::EffectStmt::*;
     for effect in effects {
         match effect {
-            AddModifier { id, .. } | RemoveModifier(id) => {
+            AddModifier { id, .. } | RemoveModifier(id) | RulerModifier(id, _) => {
                 out.insert(id.clone());
             }
             Scope(_, body) => collect_effect_modifier_names(body, out),

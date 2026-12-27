@@ -161,6 +161,8 @@ pub enum Metric {
     NumOfAgeRewards,
     ArmySizePercentage,
     NavySizePercentage,
+    NumOfMissionaries,
+    NumOfPorts,
     NumOfColonists,
     NumOfGenerals,
     TariffValue,
@@ -200,6 +202,7 @@ pub enum Metric {
     AdmPower,
     DipPower,
     MilPower,
+    CourtMetric(crate::court::Role, u8),
     Adm,
     Dip,
     Mil,
@@ -248,6 +251,11 @@ pub enum TriggerExpr {
     CelestialReformPassed(String),
     IsEmperorOfChina,
     UsesMeritocracy,
+    HasOwnerReligion,
+    DefenderOfFaith,
+    ReligiousBorder,
+    HasKnownCountry,
+    MonarchLeader,
     HasOwnerCulture,
     HasOwnerAcceptedCulture,
     IsGreatPower,
@@ -378,6 +386,15 @@ pub enum TriggerExpr {
     Exists(ScopeRef),
     Ai,
     HadCountryFlag(String, u32),
+    HasPersonality(crate::court::Role, String),
+    AncestorPersonality(String),
+    HasRulerFlag(String),
+    HasRulerModifier(String),
+    HasRegency,
+    HasHeir,
+    Dynasty(String),
+    FemaleRuler,
+    PapacyActive,
     HasCountryFlag(String),
     HasProvinceFlag(String),
     HasGlobalFlag(String),
@@ -646,6 +663,10 @@ pub enum EffectStmt {
     AddLibertyDesire(i16),
     AddTariffValue(i32),
     CreateGeneral(u8),
+    ChangePersonality(crate::court::Role, String, bool),
+    RulerFlag(String, bool),
+    RulerModifier(String, i32),
+    DefinePerson(crate::court::Role, Box<crate::court::Definition>),
     SetCountryFlag(String),
     UnlockDiplomaticAction(String),
     ClrCountryFlag(String),
@@ -1025,6 +1046,34 @@ impl EffectStmt {
             AddLibertyDesire(_) => push(out, "add_liberty_desire"),
             AddTariffValue(_) => push(out, "add_tariff_value"),
             CreateGeneral(_) => push(out, "create_general"),
+            ChangePersonality(role, _, add) => push(
+                out,
+                match (role, add) {
+                    (crate::court::Role::Ruler, true) => "add_ruler_personality",
+                    (crate::court::Role::Heir, true) => "add_heir_personality",
+                    (crate::court::Role::Consort, true) => "add_consort_personality",
+                    (crate::court::Role::Ruler, false) => "remove_ruler_personality",
+                    (crate::court::Role::Heir, false) => "remove_heir_personality",
+                    (crate::court::Role::Consort, false) => "remove_consort_personality",
+                },
+            ),
+            RulerFlag(_, set) => push(
+                out,
+                if *set {
+                    "set_ruler_flag"
+                } else {
+                    "clr_ruler_flag"
+                },
+            ),
+            RulerModifier(..) => push(out, "add_ruler_modifier"),
+            DefinePerson(role, _) => push(
+                out,
+                if *role == crate::court::Role::Heir {
+                    "define_heir"
+                } else {
+                    "define_ruler"
+                },
+            ),
             SetCountryFlag(_) => push(out, "set_country_flag"),
             UnlockDiplomaticAction(_) => push(out, "unlock_diplomatic_action"),
             ClrCountryFlag(_) => push(out, "clr_country_flag"),
@@ -1733,6 +1782,8 @@ pub struct ScriptCatalog {
     pub gain_great_power: Vec<EffectStmt>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lose_great_power: Vec<EffectStmt>,
+    #[serde(default)]
+    pub ruler_personalities: crate::court::Personalities,
     #[serde(default)]
     pub leader_traits: crate::leaders::LeaderTraits,
     pub enabled_dlcs: BTreeSet<String>,

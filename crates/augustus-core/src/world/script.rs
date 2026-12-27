@@ -132,6 +132,22 @@ impl World {
         k: ModifierKey,
         out: &mut ModifierAccumulator,
     ) {
+        for (id, def) in self.ruler_traits(t) {
+            if let Some(&value) = def.modifiers.get(&k) {
+                out.push(ModifierEntry {
+                    scope: ModifierScope::Country,
+                    source: ModifierSource::TimedModifier { id: id.into() },
+                    value,
+                });
+            }
+        }
+        self.collect_timed(
+            self.officeholder(t, crate::court::Role::Ruler)
+                .map(|p| &p.modifiers),
+            ModifierScope::Country,
+            k,
+            out,
+        );
         self.collect_timed(
             self.revolutionary_ruler_modifiers(t),
             ModifierScope::Country,
@@ -180,6 +196,7 @@ impl World {
         date: GameDate,
         mut sink: Option<&mut EventSink>,
     ) {
+        self.expire_court_modifiers(date);
         let mut changes = Vec::new();
         let expired = |v: &mut Vec<TimedModifier>| {
             let old = v.len();

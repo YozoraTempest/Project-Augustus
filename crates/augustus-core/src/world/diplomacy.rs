@@ -54,19 +54,9 @@ impl World {
 
     pub fn with_diplomacy(mut self, diplomacy: DiplomacyState) -> Self {
         self.diplomacy = diplomacy.into();
+        // Bind union rulers before marriages capture each partner's monarch.
+        self.unite_courts();
         self.initialize_marriages();
-        let seniors = self
-            .diplomacy
-            .subjects
-            .values()
-            .filter(|s| s.kind == SubjectKind::PersonalUnion)
-            .map(|s| s.overlord.clone())
-            .collect::<std::collections::BTreeSet<_>>();
-        for senior in seniors {
-            if self.monarch_identity(&senior).is_some() {
-                self.share_union_monarch(&senior);
-            }
-        }
         self.prune_landless_tributaries();
         if let Some(date) = self.modifier_date {
             self.refresh_great_powers(date);

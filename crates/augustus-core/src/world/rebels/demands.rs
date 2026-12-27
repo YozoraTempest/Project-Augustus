@@ -264,18 +264,27 @@ impl World {
                     self.rebels.rng.next_bounded(7) as u32,
                 );
                 {
-                    let country = self.countries.get_mut(tag).unwrap();
-                    country.monarch = Some(crate::CourtPerson {
-                        name: f.leader.unwrap_or(f.kind),
-                        adm,
-                        dip,
-                        mil,
-                        dynasty: None,
-                        birth_date: None,
-                        female: false,
-                    });
+                    self.appoint(
+                        tag,
+                        crate::court::Role::Ruler,
+                        crate::CourtPerson {
+                            name: f.leader.unwrap_or(f.kind),
+                            adm,
+                            dip,
+                            mil,
+                            dynasty: None,
+                            birth_date: None,
+                            female: false,
+                        },
+                        crate::court::Appointment {
+                            since: Some(date),
+                            ..Default::default()
+                        },
+                    );
+                    self.unite_courts();
+                    self.award_personalities(tag, crate::court::Role::Ruler, date);
                     if !merit {
-                        country.legitimacy_milli = 100000;
+                        self.countries.get_mut(tag).unwrap().legitimacy_milli = 100000;
                     }
                 }
                 self.on_ruler_changed(tag, date);
