@@ -98,7 +98,7 @@ impl TriggerExpr {
         use TriggerExpr::*;
         use TriggerSupport::*;
         match self {
-            Unsupported | MarriageWith(_) => Blocked,
+            Unsupported => Blocked,
             Not(x) => x.support_for(!want),
             And(xs) | Or(xs) => {
                 let worst = xs
@@ -1338,6 +1338,8 @@ impl<'a> Evaluator<'a> {
             IsEnemy(r) => w.is_enemy(tag?, other(r)?),
             TradeEmbargoBy(r) => w.embargoes(other(r)?, tag?),
             TradeEmbargoing(r) => w.embargoes(tag?, other(r)?),
+            MarriageWith(r) => w.diplomacy().married(tag?, other(r)?),
+            SeniorUnionWith(r) => w.diplomacy().senior_union_with(tag?, other(r)?),
             AllianceWith(r) => match r {
                 ScopeRef::CountryTag(target) => w.diplomacy().allied(tag?, target),
                 _ => w.diplomacy().allied(tag?, other(r)?),

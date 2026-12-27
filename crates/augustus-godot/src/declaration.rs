@@ -7,6 +7,8 @@ use godot::prelude::*;
 pub(crate) fn parse_goal(kind: &str, province: i64) -> Option<CasusBelli> {
     use augustus_core::espionage::CovertWarGoal as Goal;
     match (kind, province) {
+        ("cb_claim_throne", 0) => Some(CasusBelli::ClaimThrone),
+        ("cb_restore_personal_union", 0) => Some(CasusBelli::RestoreUnion),
         ("cb_forced_break_alliance", 0) => Some(CasusBelli::ForcedBreakAlliance),
         ("cb_spread_the_revolution", 0) => Some(CasusBelli::Revolution(
             augustus_core::revolution::war::RevolutionCb::Spread,
@@ -178,6 +180,9 @@ fn header(
                     _ => 0,
                 },
             ),
+            CasusBelli::ClaimThrone => ("cb_claim_throne", 0),
+            CasusBelli::RestoreUnion => ("cb_restore_personal_union", 0),
+            CasusBelli::Succession => ("succession", 0),
             CasusBelli::ForcedBreakAlliance => ("cb_forced_break_alliance", 0),
             CasusBelli::HumiliateRival => ("cb_humiliate_rotw", 0),
             CasusBelli::TradeWar => ("cb_trade_war", 0),

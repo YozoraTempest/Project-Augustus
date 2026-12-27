@@ -249,7 +249,7 @@ impl World {
                 || peace.iter().any(|choice| {
                     matches!(
                         choice.action.as_str(),
-                        "cede" | "white_peace" | "independence" | "take_mandate"
+                        "cede" | "white_peace" | "independence" | "take_mandate" | "form_union"
                     )
                 })
             {
@@ -415,6 +415,46 @@ impl World {
                     reason: "no_active_war".to_owned(),
                 });
                 continue;
+            }
+            if let Some(war) = self.war_between(country, &enemy)
+                && self
+                    .union_treaty_target(war.id(), country, &enemy)
+                    .is_some()
+            {
+                let war_id = war.id();
+                let terms = PeaceTerms {
+                    form_union: true,
+                    ..Default::default()
+                };
+                if self
+                    .quote_treaty_for_seats(war_id, country, &enemy, terms, date, Some(humans))
+                    .is_ok_and(|q| q.accepted)
+                {
+                    let result = self.execute_ai_peace(
+                        Command::DemandUnion {
+                            war_id,
+                            proposer: country.into(),
+                            target: enemy.clone(),
+                        },
+                        date,
+                        sink.as_deref_mut(),
+                        cache,
+                        Some(humans),
+                    );
+                    choices.push(PeaceChoice {
+                        enemy,
+                        action: if result.is_ok() {
+                            "form_union"
+                        } else {
+                            "failed"
+                        }
+                        .into(),
+                        provinces: vec![],
+                        ducats_loans: 0,
+                        reason: "throne".into(),
+                    });
+                    continue;
+                }
             }
             if let Some(war) = self.war_between(country, &enemy)
                 && matches!(

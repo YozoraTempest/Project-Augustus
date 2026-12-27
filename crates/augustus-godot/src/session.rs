@@ -2617,7 +2617,7 @@ impl AugustusSession {
                         .is_some_and(|&v| v > 0)
                 })
         };
-        let mut lists: [Vec<GString>; 11] = Default::default();
+        let mut lists: [Vec<GString>; 12] = Default::default();
         for other in state.country_tags().filter(|other| **other != tag) {
             let subject = relations.subject(other).filter(|tie| tie.overlord == tag);
             let overlord = own_relation.filter(|tie| tie.overlord == *other);
@@ -2635,6 +2635,7 @@ impl AugustusSession {
                 known(other) && state.is_rival(&tag, other),
                 relations.tributary_overlord(other) == Some(tag.as_str()) && known(other),
                 relations.tributary_overlord(&tag) == Some(other.as_str()) && known(other),
+                relations.married(&tag, other),
             ];
             for (list, present) in lists.iter_mut().zip(ties) {
                 if present {
@@ -2699,6 +2700,11 @@ impl AugustusSession {
                             "annex",
                             &read_models::subject_annexation(world, &tag, other, date),
                         );
+                    } else if tie.kind == augustus_core::SubjectKind::PersonalUnion {
+                        row.set(
+                            "annex",
+                            &read_models::subject_annexation(world, &tag, other, date),
+                        );
                     } else if tie.kind == augustus_core::SubjectKind::Colony
                         && let Some(rate) = state.subject_tariff_rate(other)
                         && let Some(tax) = state
@@ -2742,6 +2748,7 @@ impl AugustusSession {
             "rivals",
             "tributaries",
             "tributary_overlords",
+            "marriages",
         ]
         .into_iter()
         .zip(lists)
@@ -2966,6 +2973,23 @@ impl AugustusSession {
                         "annex",
                         &read_models::subject_annexation(opening, player, &other, date),
                     );
+                    relation.set("married", world.diplomacy().married(player, &other));
+                    let plan =
+                        world.succession_plan(&world.succession_actor(&other, &[player]), date);
+                    relation.set(
+                        "succession",
+                        read_models::succession_text(opening, &other, &plan).as_str(),
+                    );
+                    relation.set(
+                        "pu_eligible",
+                        world.union_eligible(player) && world.union_eligible(&other),
+                    );
+                    relation.set(
+                        "marriage_governments",
+                        [player, other.as_str()].iter().all(|t| {
+                            world.government_flag_at(t, "royal_marriage", date) == Some(true)
+                        }),
+                    );
                     let (available, total) = diplomat_availability(world, player, date);
                     relation.set("diplomats_available", available as i64);
                     relation.set("diplomats_total", total as i64);
@@ -3002,6 +3026,16 @@ impl AugustusSession {
                     let mut quotes = VarDictionary::new();
                     for group in expanded.as_slice().iter().collect::<BTreeSet<_>>() {
                         let actions: Vec<&str> = match group.to_string().as_str() {
+                            "dynasty" => vec![
+                                if diplomacy.married(player, &other) {
+                                    "break_marriage"
+                                } else {
+                                    "royal_marriage"
+                                },
+                                "claim_throne",
+                                "accept_succession",
+                                "decline_succession",
+                            ],
                             "alliance" => {
                                 let allied = diplomacy.allied(player, &other);
                                 let member = diplomacy
@@ -3102,6 +3136,35 @@ impl AugustusSession {
         panel
     }
 
+    #[func]
+    fn get_succession_challenge(&self) -> VarDictionary {
+        let (Some(opening), Some(player)) = (&self.world, self.player_country.as_deref()) else {
+            return VarDictionary::new();
+        };
+        let w = opening.state();
+        let date = self.world_date(opening);
+        let Some(p) = w.succession_challenge(player, date) else {
+            return VarDictionary::new();
+        };
+        let title = crate::tooltip::eu4_text(
+            opening,
+            "MDEATH_SUCCESSION_WAR",
+            &[
+                ("COUNTRY1", &opening.display_name(player)),
+                ("COUNTRY2", &opening.display_name(&p.defender)),
+            ],
+        )
+        .unwrap_or_default();
+        let allowed = w
+            .quote_diplomatic_action(
+                player,
+                &p.junior,
+                augustus_core::DiplomaticAction::AcceptSuccession,
+                date,
+            )
+            .allowed;
+        vdict! {"junior"=>p.junior.as_str(),"name"=>opening.display_name(&p.junior).as_str(),"title"=>title.as_str(),"until"=>p.expires.to_string().as_str(),"allowed"=>allowed}
+    }
     #[func]
     fn get_tributary_inbox(&self) -> VarDictionary {
         tributaries::inbox(self)
@@ -4377,6 +4440,7 @@ impl AugustusSession {
                         revolution: None,
                         covert: Vec::new(),
                         independence: false,
+                        form_union: false,
                         take_mandate: false,
                         offer,
                         provinces,
@@ -4396,6 +4460,7 @@ impl AugustusSession {
                 revolution: None,
                 covert: &[],
                 independence: false,
+                form_union: false,
                 take_mandate: false,
                 offer,
                 provinces: &provinces,
@@ -4460,6 +4525,7 @@ impl AugustusSession {
                         revolution: None,
                         covert: Vec::new(),
                         independence: false,
+                        form_union: false,
                         take_mandate: false,
                         provinces,
                         ducats_loans,
@@ -4548,6 +4614,7 @@ impl AugustusSession {
                         revolution: None,
                         covert: Vec::new(),
                         independence: false,
+                        form_union: false,
                         take_mandate: false,
                         offer: false,
                         provinces,
@@ -8064,6 +8131,31 @@ fn parse_player_command(
         "send_scornful_insult" => Command::SendScornfulInsult {
             actor: country,
             target: text("target")?,
+        },
+        "royal_marriage" => Command::DynasticAction {
+            actor: country,
+            target: text("target")?,
+            action: augustus_core::DiplomaticAction::RoyalMarriage,
+        },
+        "break_marriage" => Command::DynasticAction {
+            actor: country,
+            target: text("target")?,
+            action: augustus_core::DiplomaticAction::BreakMarriage,
+        },
+        "claim_throne" => Command::DynasticAction {
+            actor: country,
+            target: text("target")?,
+            action: augustus_core::DiplomaticAction::ClaimThrone,
+        },
+        "accept_succession" => Command::DynasticAction {
+            actor: country,
+            target: text("target")?,
+            action: augustus_core::DiplomaticAction::AcceptSuccession,
+        },
+        "decline_succession" => Command::DynasticAction {
+            actor: country,
+            target: text("target")?,
+            action: augustus_core::DiplomaticAction::DeclineSuccession,
         },
         "offer_alliance" => Command::OfferAlliance {
             actor: country,
