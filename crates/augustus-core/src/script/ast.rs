@@ -1713,6 +1713,8 @@ pub struct LandRules {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScriptCatalog {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub on_actions: BTreeMap<String, Vec<super::HookAction>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub diplomatic_action_scripts: BTreeMap<String, super::DiplomaticActionScript>,
     #[serde(default)]
     pub tributary_rules: TributaryRules,

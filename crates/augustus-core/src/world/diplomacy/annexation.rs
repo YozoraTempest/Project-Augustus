@@ -242,10 +242,6 @@ impl World {
                 self.change_log.country(D::DIPLOMACY, &subject);
                 continue;
             }
-            if progress.progress_dip_milli >= total_dip_milli {
-                self.complete_annexation(&overlord, &subject, date, sink.as_deref_mut());
-                continue;
-            }
             let rate = self.annexation_monthly_rate_dip(&overlord, &subject);
             let remaining = total_dip_milli.saturating_sub(progress.progress_dip_milli);
             let needed = remaining.div_ceil(1_000);
@@ -253,6 +249,16 @@ impl World {
                 .country(&overlord)
                 .map_or(0, |country| country.monarch_power.dip);
             let spend = rate.min(available).min(needed);
+            if spend == needed {
+                let ids = self.owned_land.get(&subject).cloned().unwrap_or_default();
+                let _ = self.transfer_with_hooks(ids, date, sink.as_deref_mut(), |w, s| {
+                    if let Some(country) = w.country_mut(&overlord) {
+                        country.monarch_power.dip -= spend;
+                    }
+                    w.complete_annexation(&overlord, &subject, date, s)
+                });
+                continue;
+            }
             if spend == 0 {
                 if let Some(entry) = self.diplomacy.annexations.get_mut(&subject) {
                     entry.total_dip_milli = total_dip_milli;
@@ -274,13 +280,9 @@ impl World {
                 entry.progress_dip_milli = next_progress;
                 entry.paused = false;
             }
-            if next_progress >= total_dip_milli {
-                self.complete_annexation(&overlord, &subject, date, sink.as_deref_mut());
-            } else {
-                self.change_log
-                    .country(D::MONARCH_PWR | D::DIPLOMACY, &overlord);
-                self.change_log.country(D::DIPLOMACY, &subject);
-            }
+            self.change_log
+                .country(D::MONARCH_PWR | D::DIPLOMACY, &overlord);
+            self.change_log.country(D::DIPLOMACY, &subject);
         }
     }
 

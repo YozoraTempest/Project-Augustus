@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use crate::DirtyDomains as D;
+use crate::script::{OnAction, ScopeTarget};
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -791,7 +792,18 @@ impl World {
         context: (GameDate, Option<&[&str]>),
         sink: Option<&mut EventSink>,
     ) -> Result<GameDate, TreatyError> {
-        if terms.covert.is_empty() && terms.revolution.is_none() {
+        if terms.covert.is_empty()
+            && terms.revolution.is_none()
+            && ![
+                OnAction::WarWon,
+                OnAction::WarLost,
+                OnAction::SeparateWarWon,
+                OnAction::SeparateWarLost,
+                OnAction::ProvinceOwnerChange,
+            ]
+            .into_iter()
+            .any(|h| self.has_hook(h))
+        {
             return self.settle_peace(war_id, offerer, target, terms, context, sink);
         }
         let mut candidate = self.clone();
@@ -868,7 +880,7 @@ impl World {
         let conclusion = (sink.is_some() && scope.separate.is_none()).then(|| {
             Box::new(self.war_state.active[&war_id].conclude(recipient, quote.cost_milli))
         });
-        let transferred = terms
+        let transferred: BTreeMap<_, _> = terms
             .provinces
             .iter()
             .map(|&id| (id, recipient))
@@ -898,10 +910,10 @@ impl World {
             scope,
             (offerer, target),
             transferred,
-            date,
+            (date, humans),
             quote.truce_until,
             sink.as_deref_mut(),
-        );
+        )?;
         if !terms.covert.is_empty() {
             self.apply_special_terms(
                 recipient,
@@ -937,6 +949,31 @@ impl World {
         }
         for (observer, &increase) in &quote.ae_impacts {
             self.apply_aggressive_expansion(observer, recipient, increase);
+        }
+        // A separate treaty settles only its signing pair. The remaining war stays active.
+        if !quote.white_peace {
+            let pair = if withdrawn.is_some() {
+                [
+                    (OnAction::SeparateWarWon, recipient, payer),
+                    (OnAction::SeparateWarLost, payer, recipient),
+                ]
+            } else {
+                [
+                    (OnAction::WarWon, recipient, payer),
+                    (OnAction::WarLost, payer, recipient),
+                ]
+            };
+            for (hook, root, from) in pair {
+                self.dispatch_hook(
+                    hook,
+                    ScopeTarget::Country(root.into()),
+                    Some(from),
+                    date,
+                    humans,
+                    sink.as_deref_mut(),
+                )
+                .map_err(|_| PeaceError::StaleTreaty)?;
+            }
         }
         emit(sink, date, || {
             let proposer = offerer.to_owned();
@@ -1350,11 +1387,31 @@ impl World {
     ) -> Result<GameDate, PeaceError> {
         let scope = self.leader_peace_scope(left, right)?;
         let until = truce_expiry(date, 0).ok_or(PeaceError::DateOutOfRange)?;
-        self.apply_peace(scope, (left, right), BTreeMap::new(), date, until, None);
+        self.apply_peace(
+            scope,
+            (left, right),
+            BTreeMap::new(),
+            (date, None),
+            until,
+            None,
+        )?;
         Ok(until)
     }
 
     pub(crate) fn transfer_debug_province(
+        &mut self,
+        id: u32,
+        recipient: &str,
+        with_core: bool,
+        date: GameDate,
+        sink: Option<&mut EventSink>,
+    ) {
+        let _ = self.transfer_with_hooks([id], date, sink, |w, s| {
+            w.transfer_script_province(id, recipient, with_core, date, s)
+        });
+    }
+
+    pub(crate) fn transfer_script_province(
         &mut self,
         id: u32,
         recipient: &str,
@@ -1382,6 +1439,18 @@ impl World {
     }
 
     pub(super) fn unify_princes(
+        &mut self,
+        tag: &str,
+        ids: BTreeSet<u32>,
+        date: GameDate,
+        sink: Option<&mut EventSink>,
+    ) {
+        let _ = self.transfer_with_hooks(ids.clone(), date, sink, |w, s| {
+            w.transfer_princes(tag, ids, date, s)
+        });
+    }
+
+    fn transfer_princes(
         &mut self,
         tag: &str,
         ids: BTreeSet<u32>,
@@ -1494,10 +1563,14 @@ impl World {
         scope: PeaceScope,
         (offerer, target): (&str, &str),
         transferred: BTreeMap<u32, &str>,
-        date: GameDate,
+        (date, humans): (GameDate, Option<&[&str]>),
         until: GameDate,
         mut sink: Option<&mut EventSink>,
-    ) -> Option<BTreeSet<String>> {
+    ) -> Result<Option<BTreeSet<String>>, PeaceError> {
+        let previous: Vec<_> = transferred
+            .keys()
+            .map(|&id| (id, self.provinces[&id].owner.clone()))
+            .collect();
         let war = &self.war_state.active[&scope.war_id];
         let separate_party = scope.separate_party(war, offerer, target);
         let parties = |side| match &separate_party {
@@ -1639,17 +1712,21 @@ impl World {
         for tag in participants {
             self.change_log.country(D::DIPLOMACY | D::MODIFIERS, tag);
         }
+        for (id, old) in previous {
+            self.owner_changed(id, old.as_deref(), date, humans, sink.as_deref_mut())
+                .map_err(|_| PeaceError::StaleTreaty)?;
+        }
         let owners: Vec<String> = new_owners.iter().map(|tag| (*tag).to_owned()).collect();
         for tag in owners {
             self.check_and_form_colonial_nation(&tag, date, sink.as_deref_mut());
         }
-        scope.separate.map(|side| {
+        Ok(scope.separate.map(|side| {
             if side == WarSide::Attacker {
                 attackers
             } else {
                 defenders
             }
-        })
+        }))
     }
 
     fn reconcile_peace_battles(
@@ -1747,3 +1824,6 @@ impl World {
         self.war_state.truces.push(Truce::new(countries, until));
     }
 }
+
+#[cfg(test)]
+mod hooks_tests;

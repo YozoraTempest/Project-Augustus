@@ -98,14 +98,16 @@ impl World {
                 continue;
             }
             if let Some(colony) = self.existing_colony_in_region(overlord, region_id) {
-                self.transfer_provinces_to_colony(
-                    overlord,
-                    &colony,
-                    &provinces,
-                    date,
-                    sink.as_deref_mut(),
-                );
-                changed = true;
+                changed |= self
+                    .transfer_with_hooks(
+                        provinces.iter().copied(),
+                        date,
+                        sink.as_deref_mut(),
+                        |w, s| {
+                            w.transfer_provinces_to_colony(overlord, &colony, &provinces, date, s)
+                        },
+                    )
+                    .is_ok();
                 continue;
             }
             if provinces.len() <= self.colony_rules.max_crown_colonies {
@@ -114,15 +116,14 @@ impl World {
             let Some(tag) = self.next_dynamic_colonial_tag() else {
                 continue;
             };
-            self.form_colonial_nation(
-                overlord,
-                &tag,
-                region,
-                &provinces,
-                date,
-                sink.as_deref_mut(),
-            );
-            changed = true;
+            changed |= self
+                .transfer_with_hooks(
+                    provinces.iter().copied(),
+                    date,
+                    sink.as_deref_mut(),
+                    |w, s| w.form_colonial_nation(overlord, &tag, region, &provinces, date, s),
+                )
+                .is_ok();
         }
         changed
     }
