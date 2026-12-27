@@ -8,6 +8,7 @@ mod ai;
 mod canonical;
 pub mod capital;
 mod celestial;
+mod church;
 mod combat;
 mod construction;
 pub(crate) mod corruption;
@@ -19,12 +20,14 @@ mod economy;
 mod espionage;
 mod estates;
 mod faith;
+pub use church::*;
 mod government;
 pub mod great_powers;
 mod hre;
 mod ideas;
 pub mod identity;
 mod papacy;
+mod reformation;
 pub mod rivalry;
 mod trade;
 mod trade_companies;
@@ -271,6 +274,7 @@ pub struct World {
     identity: Shared<identity::IdentityHistory>,
     pub(crate) great_powers: Shared<great_powers::GreatPowersState>,
     pub(crate) revolution: Shared<revolution::RevolutionState>,
+    church: Shared<ChurchState>,
     pub(crate) papacy: Shared<crate::PapacyState>,
     pub(crate) papacy_rules: Shared<crate::PapacyRules>,
     pub(crate) monarch_rng: augustus_engine::rng::RandomStream,
@@ -592,6 +596,7 @@ impl World {
             identity: Default::default(),
             great_powers: Default::default(),
             revolution: Default::default(),
+            church: Default::default(),
             papacy: Default::default(),
             hre_rules: Default::default(),
             papacy_rules: Default::default(),
@@ -1077,6 +1082,22 @@ impl World {
         }
         if key == ModifierKey::LocalManpowerModifier {
             self.collect_culture_modifier(id, key, &mut modifiers);
+        }
+        if matches!(
+            key,
+            ModifierKey::LocalManpowerModifier | ModifierKey::LocalInstitutionSpread
+        ) && let Some(tag) = &province.owner
+            && province.religion.is_some()
+            && self
+                .country(tag)
+                .is_some_and(|c| c.religion == province.religion)
+        {
+            let conditional = if key == ModifierKey::LocalManpowerModifier {
+                ModifierKey::ManpowerInTrueFaithProvinces
+            } else {
+                ModifierKey::InstitutionSpreadFromTrueFaith
+            };
+            self.collect_timed_country_modifiers(tag, conditional, &mut modifiers);
         }
         if key == ModifierKey::LocalTaxModifier {
             let culture = self.culture_tax(id);

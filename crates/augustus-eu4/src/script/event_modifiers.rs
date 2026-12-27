@@ -148,6 +148,16 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "monthly_karma" => MonthlyKarma,
         "yearly_harmony" => YearlyHarmony,
         "monthly_fervor_increase" => MonthlyFervorIncrease,
+        "church_power_modifier" => ChurchPowerModifier,
+        "same_religion_advisor_cost" => SameReligionAdvisorCost,
+        "same_culture_advisor_cost" => SameCultureAdvisorCost,
+        "tolerance_of_heretics_capacity" => ToleranceOfHereticsCapacity,
+        "manpower_in_true_faith_provinces" => ManpowerInTrueFaithProvinces,
+        "morale_damage" => MoraleDamage,
+        "army_tradition_from_battle" => ArmyTraditionFromBattle,
+        "institution_spread_from_true_faith" => InstitutionSpreadFromTrueFaith,
+        "warscore_cost_vs_other_religion" => WarscoreCostVsOtherReligion,
+        "war_taxes_cost_modifier" => WarTaxesCostModifier,
         "possible_policy" => PossiblePolicy,
         "possible_adm_policy" => PossibleAdmPolicy,
         "possible_dip_policy" => PossibleDipPolicy,
@@ -215,7 +225,6 @@ pub(super) fn parse_personality_modifier(
     use ModifierKey::*;
     let kind = match key {
         "army_tradition_decay" => ArmyTraditionDecay,
-        "army_tradition_from_battle" => ArmyTraditionFromBattle,
         "available_province_loot" => AvailableProvinceLoot,
         "global_spy_defence" => GlobalSpyDefence,
         "leader_land_manuever" => LeaderLandManeuver,
@@ -223,7 +232,6 @@ pub(super) fn parse_personality_modifier(
         "leader_naval_shock" => LeaderNavalShock,
         "merc_maintenance_modifier" => MercMaintenanceModifier,
         "monthly_blood" => MonthlyBlood,
-        "morale_damage" => MoraleDamage,
         "raze_power_gain" => RazePowerGain,
         "ship_durability" => ShipDurability,
         "shock_damage" => ShockDamage,
@@ -307,6 +315,7 @@ fn modifier_value(kind: ModifierKey, key: &str, raw: &str) -> Option<(ModifierKe
         | MonthlyReformProgress
         | MonthlyReformProgressBuilding
         | ToleranceHeathen
+        | ToleranceOfHereticsCapacity
         | MonthlyPiety
         | MonthlyKarma
         | YearlyHarmony
@@ -402,13 +411,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn court_morale_damage_does_not_unlock_fervor_effects() {
+    fn court_and_fervor_share_battle_modifiers_but_not_court_only_keys() {
+        for (key, kind) in [
+            ("morale_damage", ModifierKey::MoraleDamage),
+            (
+                "army_tradition_from_battle",
+                ModifierKey::ArmyTraditionFromBattle,
+            ),
+        ] {
+            let expected = Some((kind, ModifierValue::Permille(50)));
+            assert_eq!(parse_personality_modifier(key, "0.05"), expected);
+            assert_eq!(parse_modifier_value(key, "0.05"), expected);
+        }
         assert_eq!(
-            parse_personality_modifier("morale_damage", "0.05"),
-            Some((ModifierKey::MoraleDamage, ModifierValue::Permille(50)))
+            parse_personality_modifier("shock_damage", "0.05"),
+            Some((ModifierKey::ShockDamage, ModifierValue::Permille(50)))
         );
-        assert_eq!(parse_modifier_key("morale_damage"), None);
-        assert_eq!(parse_modifier_value("morale_damage", "0.05"), None);
+        assert_eq!(parse_modifier_key("shock_damage"), None);
+        assert_eq!(parse_modifier_value("shock_damage", "0.05"), None);
     }
 
     #[test]

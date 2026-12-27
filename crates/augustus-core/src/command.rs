@@ -662,6 +662,11 @@ pub enum Command {
         interaction_id: String,
         expected: InteractionExpectation,
     },
+    ChangeChurchAspect {
+        country: String,
+        action: crate::AspectChange,
+        revision: u64,
+    },
     SetFervorFocus {
         country: String,
         focus_id: String,
@@ -943,6 +948,7 @@ impl Command {
             | Self::MakePeace { proposer, .. } => proposer,
             Self::EnactGovernmentReform { country, .. }
             | Self::UseGovernmentInteraction { country, .. }
+            | Self::ChangeChurchAspect { country, .. }
             | Self::SetFervorFocus { country, .. }
             | Self::StartParliamentDebate { country, .. }
             | Self::ConcedeParliamentSeat { country, .. }
@@ -1347,6 +1353,7 @@ impl World {
             | Command::TriggerCustomGui { .. }
             | Command::EnactGovernmentReform { .. }
             | Command::UseGovernmentInteraction { .. }
+            | Command::ChangeChurchAspect { .. }
             | Command::SetFervorFocus { .. }
             | Command::StartParliamentDebate { .. }
             | Command::ConcedeParliamentSeat { .. }

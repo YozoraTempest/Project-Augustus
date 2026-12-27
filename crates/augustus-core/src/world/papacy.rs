@@ -24,7 +24,7 @@ impl World {
         self.active_bull()
             .is_some_and(|b| b.mechanics.contains(key))
     }
-    fn papal_draw<T>(&mut self, pool: Vec<(T, u64)>) -> Option<T> {
+    pub(super) fn papal_draw<T>(&mut self, pool: Vec<(T, u64)>) -> Option<T> {
         let total = pool.iter().map(|x| x.1).sum();
         if total == 0 {
             return None;
@@ -53,7 +53,13 @@ impl World {
                 return None;
             }
             let ok = if origin {
-                (europe || p.hre) && id != r.seat_of_papacy && id != 118
+                (europe || p.hre)
+                    && p.owner.is_some()
+                    && p.conversion.is_none()
+                    && !self.propagation_reserved(id)
+                    && !self.center_reserved(id)
+                    && id != r.seat_of_papacy
+                    && id != 118
             } else {
                 let tag = p.owner.as_ref()?;
                 europe
@@ -191,7 +197,11 @@ impl World {
             .papacy
             .reform_desire_milli
             .saturating_add_signed(papacy::monthly_reform_desire_milli(self));
-        self.spread_reformation();
+        self.change_log.mark(D::PAPACY);
+        self.spread_reformation(date);
+        if self.reformation_over() {
+            return;
+        }
         if self.papacy.reform_desire_milli >= 100_000 && self.papacy.protestant_enabled_on.is_none()
         {
             self.papacy.protestant_enabled_on = Some(date);
@@ -207,7 +217,6 @@ impl World {
         }) {
             self.start_reformation("reformed", date, sink);
         }
-        self.change_log.mark(D::PAPACY);
     }
     pub(super) fn expire_papal_actions(&mut self, date: GameDate) {
         if self.papacy.crusade_until.is_some_and(|d| d <= date) {
@@ -274,7 +283,8 @@ impl World {
         let Some(faith) = self.countries[t].religion.clone() else {
             return;
         };
-        if (faith != self.reformation_faith() && faith != "reformed")
+        if self.reformation_over()
+            || (faith != self.reformation_faith() && faith != "reformed")
             || !self.enabled_religions.contains(&faith)
         {
             return;
@@ -290,31 +300,15 @@ impl World {
             return;
         }
         if let Some(id) = self.countries[t].capital
+            && id != 118
+            && !self.propagation_reserved(id)
+            && !self.center_reserved(id)
+            && self.provinces[&id].conversion.is_none()
             && id != self.papacy_rules.seat_of_papacy
             && !self.papacy.reformation_centers.contains_key(&id)
         {
             self.convert_by_center(id, &faith);
             self.papacy.reformation_centers.insert(id, faith);
-        }
-    }
-    fn spread_reformation(&mut self) {
-        for (id, faith) in self.papacy.reformation_centers.clone() {
-            if self.province(id).and_then(|p| p.religion.as_ref()) != Some(&faith) {
-                self.papacy.reformation_centers.remove(&id);
-                continue;
-            }
-            let next = self.land_routes.get(&id).and_then(|n| {
-                n.iter().find_map(|(&p, &distance)| {
-                    (Money::from(distance)
-                        <= self.papacy_rules.max_religious_center_spread_distance
-                        && self.provinces[&p].religion.as_ref()
-                            == Some(&self.papacy_rules.religion))
-                    .then_some(p)
-                })
-            });
-            if let Some(p) = next {
-                self.convert_by_center(p, &faith);
-            }
         }
     }
     pub(super) fn lift_excommunication(

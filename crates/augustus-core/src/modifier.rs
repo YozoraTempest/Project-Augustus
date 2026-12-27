@@ -150,6 +150,14 @@ pub enum ModifierKey {
     MonthlyKarma,
     YearlyHarmony,
     MonthlyFervorIncrease,
+    ChurchPowerModifier,
+    SameReligionAdvisorCost,
+    SameCultureAdvisorCost,
+    ToleranceOfHereticsCapacity,
+    ManpowerInTrueFaithProvinces,
+    InstitutionSpreadFromTrueFaith,
+    WarscoreCostVsOtherReligion,
+    WarTaxesCostModifier,
     PossiblePolicy,
     PossibleAdmPolicy,
     PossibleDipPolicy,
@@ -200,6 +208,8 @@ impl ModifierKey {
             self,
             YearlyCorruption
                 | AdvisorCost
+                | SameReligionAdvisorCost
+                | SameCultureAdvisorCost
                 | AllPowerCost
                 | DiplomaticAnnexationCost
                 | CuriaPowersCost

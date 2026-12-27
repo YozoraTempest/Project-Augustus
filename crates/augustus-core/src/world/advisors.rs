@@ -192,11 +192,24 @@ impl World {
         self
     }
 
-    fn advisor_factor(&self, tag: &str) -> Money {
-        Money::new(
-            self.country_factor(tag, ModifierKey::AdvisorCost).max(100),
-            3,
-        )
+    fn advisor_factor(&self, tag: &str, person: &Person<'_>) -> Money {
+        let mut rate = self.country_factor(tag, ModifierKey::AdvisorCost);
+        // Generated candidates are local. Historical candidates use their recruiting province.
+        if let Some(country) = self.country(tag)
+            && let Some(origin) = person
+                .historical
+                .map(|h| h.location)
+                .or(country.capital)
+                .and_then(|id| self.province(id))
+        {
+            if origin.religion.is_some() && origin.religion == country.religion {
+                rate += self.country_factor(tag, ModifierKey::SameReligionAdvisorCost) - 1000;
+            }
+            if origin.culture.is_some() && origin.culture == country.primary_culture {
+                rate += self.country_factor(tag, ModifierKey::SameCultureAdvisorCost) - 1000;
+            }
+        }
+        Money::new(rate.max(100), 3)
     }
 
     pub(crate) fn advisor_quotes(&self, tag: &str, date: GameDate) -> Option<Vec<AdvisorQuote>> {
@@ -213,7 +226,6 @@ impl World {
                 .trunc(),
         )
         .ok()?;
-        let factor = self.advisor_factor(tag);
         let cash = self.country(tag)?.finances.treasury();
         let empty = Default::default();
         let slots = self.advisors.accounts.countries.get(tag).unwrap_or(&empty);
@@ -239,7 +251,7 @@ impl World {
                 if p.historical.is_some_and(|h| date >= h.until) {
                     continue;
                 }
-                let (monthly, hiring) = c.price(&p, date, factor);
+                let (monthly, hiring) = c.price(&p, date, self.advisor_factor(tag, &p));
                 out.push(AdvisorQuote {
                     country: tag.to_owned(),
                     date,
@@ -354,14 +366,17 @@ impl World {
         if !self.advisors.accounts.countries.contains_key(tag) {
             return Money::ZERO;
         }
-        let factor = self.advisor_factor(tag);
         self.staff(tag)
             .map(|(_, p)| {
                 self.advisors
                     .catalog
                     .as_ref()
                     .unwrap()
-                    .price(&p, self.government_eval_date(), factor)
+                    .price(
+                        &p,
+                        self.government_eval_date(),
+                        self.advisor_factor(tag, &p),
+                    )
                     .0
             })
             .sum()

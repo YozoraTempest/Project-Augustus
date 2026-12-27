@@ -775,7 +775,9 @@ impl World {
                                 )),
                             }
                         }
-                        FaithResourceKind::Harmony | FaithResourceKind::Fervor => {}
+                        FaithResourceKind::ChurchPower
+                        | FaithResourceKind::Harmony
+                        | FaithResourceKind::Fervor => {}
                     }
                 }
                 FaithHistoryOp::Adjust {
@@ -1099,7 +1101,8 @@ impl World {
         let ineligible: Vec<String> = self
             .country_entries()
             .filter(|(tag, country)| {
-                country.faith_resources().has_content() && !self.is_playable_country(tag)
+                (country.faith_resources().has_content() || self.church_account(tag).is_some())
+                    && !self.is_playable_country(tag)
                     || country.faith_resources().current_defender_term().is_some()
                         && self.is_defender_of_faith(tag) != Ok(true)
             })
@@ -1221,6 +1224,9 @@ impl World {
             }
             if !self.write_faith_state(&plan.tag, plan.new_state) {
                 continue;
+            }
+            if humans.is_some_and(|h| !h.contains(&plan.tag.as_str())) {
+                self.choose_aspect(&plan.tag, date);
             }
             for stop in plan.stops {
                 let country = plan.tag.clone();
@@ -1383,7 +1389,7 @@ impl World {
         else {
             return false;
         };
-        if !old_state.has_content() {
+        if !old_state.has_content() && self.church_account(tag).is_none() {
             return false;
         }
         let Some(revision) = old_state.revision.checked_add(1) else {
@@ -1396,6 +1402,7 @@ impl World {
             return false;
         };
         let new_state = FaithResourceState::new(revision, None, BTreeSet::new());
+        self.clear_church(tag, date);
         if !self.write_faith_state(tag, new_state) {
             return false;
         }
@@ -1451,6 +1458,7 @@ impl World {
         let new_state = FaithResourceState::new(revision, None, BTreeSet::new());
         let domains = self.faith_change_domains(&old_state, &new_state);
         self.end_defender_term(tag, date);
+        self.clear_church(tag, date);
         self.clear_trade_propagation(tag);
         let country = self.country_mut(tag).expect("checked country");
         country.religion = Some(target.to_owned());
@@ -1577,7 +1585,9 @@ impl World {
                     .try_into()
                     .unwrap_or(truth)
             }
-            FaithResourceKind::Harmony | FaithResourceKind::Fervor => return,
+            FaithResourceKind::ChurchPower
+            | FaithResourceKind::Harmony
+            | FaithResourceKind::Fervor => return,
         };
         if new_truth == truth {
             return;
@@ -1791,7 +1801,11 @@ impl World {
         out: &mut ModifierAccumulator,
     ) {
         let rules = &self.script_catalog.faith_rules;
-        if rules.passive.is_empty() && rules.foci.is_empty() && rules.defender_of_faith.is_none() {
+        if rules.church.aspects.is_empty()
+            && rules.passive.is_empty()
+            && rules.foci.is_empty()
+            && rules.defender_of_faith.is_none()
+        {
             return;
         }
         if !self.faith_modifier_key_relevant(key) {
@@ -1828,6 +1842,25 @@ impl World {
                         },
                         value: *value,
                     });
+                }
+            }
+        }
+        if kind == FaithResourceKind::ChurchPower
+            && let Some(account) = self.church_account(tag)
+        {
+            for id in &account.selected {
+                for &(k, value) in &rules.church.aspects[id].modifiers {
+                    if k == key {
+                        out.push(ModifierEntry {
+                            scope: ModifierScope::Country,
+                            source: ModifierSource::FaithResource {
+                                religion: "protestant".into(),
+                                kind,
+                                section: id.clone(),
+                            },
+                            value,
+                        });
+                    }
                 }
             }
         }
@@ -1921,7 +1954,9 @@ impl World {
                     });
                 }
             }
-            FaithResourceKind::Harmony | FaithResourceKind::Fervor => {}
+            FaithResourceKind::ChurchPower
+            | FaithResourceKind::Harmony
+            | FaithResourceKind::Fervor => {}
         }
     }
 
@@ -1938,7 +1973,7 @@ impl World {
         relevant
     }
 
-    fn write_faith_state(&mut self, tag: &str, new_state: FaithResourceState) -> bool {
+    pub(super) fn write_faith_state(&mut self, tag: &str, new_state: FaithResourceState) -> bool {
         let old_state = {
             let Some(country) = self.country_mut(tag) else {
                 return false;
@@ -1993,7 +2028,9 @@ impl World {
                 FaithResourceKind::Karma => {
                     domains.insert(DirtyDomains::DIPLOMACY | DirtyDomains::MILITARY);
                 }
-                FaithResourceKind::Harmony | FaithResourceKind::Fervor => {}
+                FaithResourceKind::ChurchPower
+                | FaithResourceKind::Harmony
+                | FaithResourceKind::Fervor => {}
             }
         }
         if old.active_foci != new.active_foci {
@@ -2088,7 +2125,51 @@ impl World {
         let breakdown = self
             .country_modifier_breakdown(tag, income_key)
             .ok_or(FaithBlock::UnknownCountry)?;
+        // Fixed-point net monarch income, then unity and additive percentage sources.
+        let mut church_base = 0;
+        if kind == FaithResourceKind::ChurchPower {
+            let points = self
+                .monthly_monarch_power(tag)
+                .ok_or(FaithBlock::Inactive)?;
+            let unity = i128::from(self.religious_unity_permille(tag).unwrap_or(0));
+            let rate = i128::from(rules.church.rate_micro);
+            let mut total = 0;
+            for (name, points) in ["ADM", "DIP", "MIL"].into_iter().zip(points) {
+                let amount = i128::from(points) * rate;
+                total += amount;
+                income.push(
+                    IncomeCategory::DeclaredBase,
+                    amount,
+                    Some(ModifierSource::FaithResource {
+                        religion: religion.into(),
+                        kind,
+                        section: name.into(),
+                    }),
+                )?;
+            }
+            church_base = round_half_away(total.max(0) * unity, 1000);
+            income.push(
+                IncomeCategory::Condition,
+                church_base - total,
+                Some(ModifierSource::FaithResource {
+                    religion: religion.into(),
+                    kind,
+                    section: "religious_unity".into(),
+                }),
+            )?;
+        }
         for entry in breakdown.entries {
+            if kind == FaithResourceKind::ChurchPower {
+                let ModifierValue::Permille(rate) = entry.value else {
+                    return Err(FaithBlock::InvalidValue);
+                };
+                income.push(
+                    IncomeCategory::External,
+                    round_half_away(church_base * i128::from(rate), 1000),
+                    Some(entry.source),
+                )?;
+                continue;
+            }
             let amount = match entry.value {
                 ModifierValue::Flat(amount) => amount,
                 ModifierValue::Permille(_) => return Err(FaithBlock::InvalidValue),
@@ -2765,6 +2846,7 @@ fn faith_income_modifier_key(kind: FaithResourceKind) -> ModifierKey {
         FaithResourceKind::Karma => ModifierKey::MonthlyKarma,
         FaithResourceKind::Harmony => ModifierKey::YearlyHarmony,
         FaithResourceKind::Fervor => ModifierKey::MonthlyFervorIncrease,
+        FaithResourceKind::ChurchPower => ModifierKey::ChurchPowerModifier,
     }
 }
 
@@ -2831,6 +2913,9 @@ fn faith_modifier_keys_for(rules: &FaithResourceRules) -> BTreeSet<ModifierKey> 
         {
             keys.extend(passive.modifiers.iter().map(|(key, _)| *key));
         }
+    }
+    for a in rules.church.aspects.values() {
+        keys.extend(a.modifiers.iter().map(|(k, _)| *k));
     }
     for focus in rules.foci.values() {
         if focus.is_action_supported() && !focus.potential_false {
