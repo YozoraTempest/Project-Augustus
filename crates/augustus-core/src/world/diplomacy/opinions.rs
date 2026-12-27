@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use crate::{DirtyDomains as D, GameDate, OpinionModifier, OpinionModifierKind, SubjectKind, World};
+use crate::{
+    DirtyDomains as D, GameDate, OpinionModifier, OpinionModifierKind, SubjectKind, World,
+};
 
 impl World {
     /// 将脚本好感从生效日推进到当前剧本日。显式月数优先，未知声明、无效双方或过期时返回 false。
@@ -13,8 +15,10 @@ impl World {
         as_of: GameDate,
         months: Option<u32>,
     ) -> bool {
-        if observer == target || applied > as_of
-            || self.country(observer).is_none() || self.country(target).is_none()
+        if observer == target
+            || applied > as_of
+            || self.country(observer).is_none()
+            || self.country(target).is_none()
         {
             return false;
         }
@@ -38,18 +42,27 @@ impl World {
         }
         let decay = rule.yearly_decay_milli.unwrap_or_default().unsigned_abs();
         let years = (as_of.year() - applied.year()) as u32;
-        let remaining = base.unsigned_abs().saturating_sub(decay.saturating_mul(years));
+        let remaining = base
+            .unsigned_abs()
+            .saturating_sub(decay.saturating_mul(years));
         if remaining == 0 && base != 0 {
             return false;
         }
         let value = (i64::from(remaining) * i64::from(base.signum())) as i32;
-        let modifiers = self.diplomacy.opinions.entry((observer.into(), target.into())).or_default();
-        let previous = modifiers.iter_mut().find(|entry| {
-            matches!(&entry.kind, OpinionModifierKind::Named { id: key, .. } if key == id)
-        });
+        let modifiers = self
+            .diplomacy
+            .opinions
+            .entry((observer.into(), target.into()))
+            .or_default();
+        let previous = modifiers.iter_mut().find(
+            |entry| matches!(&entry.kind, OpinionModifierKind::Named { id: key, .. } if key == id),
+        );
         let old = previous.as_ref().map_or(0, |entry| entry.value_milli);
         let updated = OpinionModifier {
-            kind: OpinionModifierKind::Named { id: id.into(), expires_on },
+            kind: OpinionModifierKind::Named {
+                id: id.into(),
+                expires_on,
+            },
             value_milli: old.saturating_add(value).clamp(min, max),
             yearly_decay_milli: decay,
             max_abs_milli: min.unsigned_abs().max(max.unsigned_abs()).max(decay),
@@ -60,7 +73,8 @@ impl World {
             None => modifiers.push(updated),
         }
         if let Some(until) = expires_on {
-            self.next_opinion_expiry = Some(self.next_opinion_expiry.map_or(until, |d| d.min(until)));
+            self.next_opinion_expiry =
+                Some(self.next_opinion_expiry.map_or(until, |d| d.min(until)));
         }
         self.change_log.country(D::DIPLOMACY, observer);
         self.change_log.country(D::DIPLOMACY, target);
@@ -68,28 +82,37 @@ impl World {
     }
 
     pub(in crate::world) fn reindex_opinion_expiry(&mut self) {
-        self.next_opinion_expiry = self.diplomacy.opinions.values().flatten()
+        self.next_opinion_expiry = self
+            .diplomacy
+            .opinions
+            .values()
+            .flatten()
             .filter_map(|entry| match &entry.kind {
                 OpinionModifierKind::Named { expires_on, .. } => *expires_on,
                 _ => None,
-            }).min();
+            })
+            .min();
     }
 
     pub(super) fn expire_named_opinions(&mut self, date: GameDate) {
         if self.next_opinion_expiry.is_none_or(|next| date < next) {
             return;
         }
-        self.diplomacy.opinions.retain(|(observer, target), entries| {
-            let count = entries.len();
-            entries.retain(|entry| !matches!(entry.kind,
-                OpinionModifierKind::Named { expires_on: Some(until), .. } if until <= date
-            ));
-            if count != entries.len() {
-                self.change_log.country(D::DIPLOMACY, observer);
-                self.change_log.country(D::DIPLOMACY, target);
-            }
-            !entries.is_empty()
-        });
+        self.diplomacy
+            .opinions
+            .retain(|(observer, target), entries| {
+                let count = entries.len();
+                entries.retain(|entry| {
+                    !matches!(entry.kind,
+                        OpinionModifierKind::Named { expires_on: Some(until), .. } if until <= date
+                    )
+                });
+                if count != entries.len() {
+                    self.change_log.country(D::DIPLOMACY, observer);
+                    self.change_log.country(D::DIPLOMACY, target);
+                }
+                !entries.is_empty()
+            });
         self.reindex_opinion_expiry();
     }
 
@@ -100,7 +123,10 @@ impl World {
         let diplomacy = self.diplomacy();
         let rules = &self.diplomacy_rules().opinions;
         let value = |id: &str| {
-            rules.get(id).and_then(|rule| rule.value_milli).map(i64::from)
+            rules
+                .get(id)
+                .and_then(|rule| rule.value_milli)
+                .map(i64::from)
                 .or_else(|| self.rivalry.rules.opinion.get(id).copied())
         };
         let mut total = 0;
@@ -110,16 +136,19 @@ impl World {
             }
         };
 
-        let republic = self.government(observer)
+        let republic = self
+            .government(observer)
             .is_some_and(|government| government.kind == "republic");
-        if let Some((left_faith, right_faith)) = left.religion.as_deref().zip(right.religion.as_deref())
+        if let Some((left_faith, right_faith)) =
+            left.religion.as_deref().zip(right.religion.as_deref())
         {
             if left_faith == right_faith {
                 let religion = value("same_religion").unwrap_or(25_000);
                 add("republic_same_religion", religion, republic);
                 add("same_religion", religion, !republic);
             } else {
-                let same_group = self.script_faith_group(left_faith)
+                let same_group = self
+                    .script_faith_group(left_faith)
                     .zip(self.script_faith_group(right_faith))
                     .is_some_and(|(left, right)| left == right);
                 let (regular, regular_border, reduced, reduced_border) = if same_group {
@@ -142,15 +171,18 @@ impl World {
                 } else {
                     (regular, regular_border)
                 };
-                let bordering = value(border).is_some()
-                    && self.opinion_land_neighbors(observer, target);
+                let bordering =
+                    value(border).is_some() && self.opinion_land_neighbors(observer, target);
                 add(if bordering { border } else { base }, -10_000, true);
             }
         }
 
-        let excommunicated = self.papacy.excommunicated.contains_key(target) && self.catholic(observer);
-        let theocracy = excommunicated && self.government(observer)
-            .is_some_and(|government| government.kind == "theocracy");
+        let excommunicated =
+            self.papacy.excommunicated.contains_key(target) && self.catholic(observer);
+        let theocracy = excommunicated
+            && self
+                .government(observer)
+                .is_some_and(|government| government.kind == "theocracy");
         add(
             "excommunicated_theocracy",
             value("excommunicated").unwrap_or(-50_000),
@@ -159,11 +191,25 @@ impl World {
         add("excommunicated", -50_000, excommunicated && !theocracy);
         add("alliance", 50_000, diplomacy.allied(observer, target));
         add("at_war", -200_000, self.at_war(observer, target));
-        add("historical_friend", 25_000, diplomacy.historical_friend(observer, target));
-        add("historical_rival", -25_000, diplomacy.historical_rival(observer, target));
+        add(
+            "historical_friend",
+            25_000,
+            diplomacy.historical_friend(observer, target),
+        );
+        add(
+            "historical_rival",
+            -25_000,
+            diplomacy.historical_rival(observer, target),
+        );
 
-        if let Some(tie) = diplomacy.subject(observer).filter(|tie| tie.overlord == target)
-            .or_else(|| diplomacy.subject(target).filter(|tie| tie.overlord == observer))
+        if let Some(tie) = diplomacy
+            .subject(observer)
+            .filter(|tie| tie.overlord == target)
+            .or_else(|| {
+                diplomacy
+                    .subject(target)
+                    .filter(|tie| tie.overlord == observer)
+            })
         {
             let (id, fallback) = match (tie.kind, tie.script_type_id()) {
                 (_, "eyalet" | "core_eyalet") => ("is_eyalet", 50_000),
@@ -177,28 +223,57 @@ impl World {
         add("rival", 0, diplomacy.rival(observer, target));
         add("enemy", 0, diplomacy.enemy(observer, target));
         add("embargo", 0, self.embargoes(target, observer));
-        add("allied_to_rival", 0, value("allied_to_rival").is_some()
-            && diplomacy.rivals_of(observer).any(|rival| diplomacy.allied(target, rival)));
+        add(
+            "allied_to_rival",
+            0,
+            value("allied_to_rival").is_some()
+                && diplomacy
+                    .rivals_of(observer)
+                    .any(|rival| diplomacy.allied(target, rival)),
+        );
         add("royal_marriage", 0, diplomacy.married(observer, target));
         add("guaranteed", 0, diplomacy.guarantees(target, observer));
-        add("same_dynasty", 0, observer != target && left.monarch.as_ref().zip(right.monarch.as_ref())
-            .is_some_and(|(left, right)| left.dynasty.is_some() && left.dynasty == right.dynasty));
-        add("in_war_together", 0, value("in_war_together").is_some() && self.war_allies(observer, target));
-        add("is_tributary", 0, diplomacy.tributary_overlord(observer) == Some(target)
-            || diplomacy.tributary_overlord(target) == Some(observer));
+        add(
+            "same_dynasty",
+            0,
+            observer != target
+                && left
+                    .monarch
+                    .as_ref()
+                    .zip(right.monarch.as_ref())
+                    .is_some_and(|(left, right)| {
+                        left.dynasty.is_some() && left.dynasty == right.dynasty
+                    }),
+        );
+        add(
+            "in_war_together",
+            0,
+            value("in_war_together").is_some() && self.war_allies(observer, target),
+        );
+        add(
+            "is_tributary",
+            0,
+            diplomacy.tributary_overlord(observer) == Some(target)
+                || diplomacy.tributary_overlord(target) == Some(observer),
+        );
 
         Some(total)
     }
 
     fn opinion_land_neighbors(&self, observer: &str, target: &str) -> bool {
-        let (Some(left), Some(right)) = (self.owned_land.get(observer), self.owned_land.get(target)) else {
+        let (Some(left), Some(right)) =
+            (self.owned_land.get(observer), self.owned_land.get(target))
+        else {
             return false;
         };
-        let (smaller, larger) = if left.len() <= right.len() { (left, right) } else { (right, left) };
+        let (smaller, larger) = if left.len() <= right.len() {
+            (left, right)
+        } else {
+            (right, left)
+        };
         smaller.iter().any(|&province| {
-            self.land_neighbors(province).is_some_and(|neighbors| {
-                neighbors.keys().any(|neighbor| larger.contains(neighbor))
-            })
+            self.land_neighbors(province)
+                .is_some_and(|neighbors| neighbors.keys().any(|neighbor| larger.contains(neighbor)))
         })
     }
 }

@@ -47,8 +47,7 @@ fn f44_break_only_dissolves_the_confirmed_alliance() {
             .contains(&CasusBelli::ForcedBreakAlliance)
     );
     let history =
-        serde_json::from_value(serde_json::to_value(w.capture_great_powers()).unwrap())
-            .unwrap();
+        serde_json::from_value(serde_json::to_value(w.capture_great_powers()).unwrap()).unwrap();
     w.restore_great_powers(date(), history).unwrap();
     assert!(
         w.available_casus_belli("FFF", "AAA")

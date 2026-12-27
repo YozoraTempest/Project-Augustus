@@ -291,14 +291,18 @@ pub(super) fn apply(
             }
             continue;
         }
-        let (key_first, key_second) = if matches!(kind.as_str(), "alliance" | "royal_marriage")
-            && first > second
-        {
-            (&second, &first)
-        } else {
-            (&first, &second)
-        };
-        if !seen.insert((kind.clone(), subject_type.clone(), key_first.clone(), key_second.clone())) {
+        let (key_first, key_second) =
+            if matches!(kind.as_str(), "alliance" | "royal_marriage") && first > second {
+                (&second, &first)
+            } else {
+                (&first, &second)
+            };
+        if !seen.insert((
+            kind.clone(),
+            subject_type.clone(),
+            key_first.clone(),
+            key_second.clone(),
+        )) {
             continue;
         }
         let tributary = tributaries_enabled
@@ -369,7 +373,8 @@ pub(super) fn apply(
         };
         let (first_label, second_label) = labels(label_kind, label_type);
         let (mut first_icon, mut second_icon): (&str, &str) = icons(label_kind, label_type);
-        if let Some(rule) = subject_id.or(tributary.then_some("tributary_state"))
+        if let Some(rule) = subject_id
+            .or(tributary.then_some("tributary_state"))
             .and_then(|id| subject_presentations.get(id))
         {
             if !rule.diplomacy_overlord_sprite.is_empty() {
@@ -392,14 +397,17 @@ pub(super) fn apply(
             if !forward && matches!(kind.as_str(), "historical_friend" | "historical_rival") {
                 continue;
             }
-            from_files.entry(tag.clone()).or_default().push(DiplomaticTie {
-                label,
-                icon: icon.to_owned(),
-                other: other.clone(),
-                allied_or_subject,
-                presentation_only_subject,
-                tooltip: relation_tip(names, label_kind, label_type, &first, &second, forward),
-            });
+            from_files
+                .entry(tag.clone())
+                .or_default()
+                .push(DiplomaticTie {
+                    label,
+                    icon: icon.to_owned(),
+                    other: other.clone(),
+                    allied_or_subject,
+                    presentation_only_subject,
+                    tooltip: relation_tip(names, label_kind, label_type, &first, &second, forward),
+                });
         }
     }
     // Resolve after ordinary subjects so file order cannot change precedence.
@@ -537,10 +545,14 @@ fn opening_relations(
 }
 
 fn japanese_government(presentation: Option<&CountryPresentation>) -> Option<&str> {
-    presentation?.government_reforms.iter().rev().find_map(|reform| {
-        let id = reform.strip_suffix("_legacy").unwrap_or(reform);
-        matches!(id, "shogunate" | "daimyo" | "indep_daimyo").then_some(id)
-    })
+    presentation?
+        .government_reforms
+        .iter()
+        .rev()
+        .find_map(|reform| {
+            let id = reform.strip_suffix("_legacy").unwrap_or(reform);
+            matches!(id, "shogunate" | "daimyo" | "indep_daimyo").then_some(id)
+        })
 }
 
 fn relation_tip(

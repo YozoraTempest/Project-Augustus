@@ -253,15 +253,21 @@ impl Scope<'_> {
                         && c.field("modifier")? == "royal_ambassador_visit" =>
                 {
                     let id = c.field("modifier")?;
-                    let months = w.diplomacy_rules.opinions.get(id)
+                    let months = w
+                        .diplomacy_rules
+                        .opinions
+                        .get(id)
                         .and_then(|rule| rule.duration_months)
                         .ok_or(Error::Script)?;
                     if !w.add_named_opinion(self.target, tag, id, self.date, self.date, None) {
                         return Err(Error::Script);
                     }
                     expected.effect = Some(E::Visit(id.into()));
-                    expected.quote.expires_on =
-                        Some(self.date.checked_add_months(months).ok_or(Error::Calendar)?);
+                    expected.quote.expires_on = Some(
+                        self.date
+                            .checked_add_months(months)
+                            .ok_or(Error::Calendar)?,
+                    );
                 }
                 "add_government_power" if tag == self.key.actor => {
                     let mechanic = c.field("mechanic_type")?;

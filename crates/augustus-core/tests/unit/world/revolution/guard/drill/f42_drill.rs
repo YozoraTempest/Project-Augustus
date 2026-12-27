@@ -36,8 +36,7 @@ fn midyear_reload_preserves_both_directions_and_national_month_cursor() {
         }
         if m == 5 {
             let bytes =
-                serde_json::to_vec(&(professional.capture(), drills.map(Drill::capture)))
-                    .unwrap();
+                serde_json::to_vec(&(professional.capture(), drills.map(Drill::capture))).unwrap();
             let (saved, rows): (ProfessionalismSave, [(i32, i64); 4]) =
                 serde_json::from_slice(&bytes).unwrap();
             professional = Professionalism::restore(saved).unwrap();

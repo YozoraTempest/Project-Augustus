@@ -58,11 +58,7 @@ pub(super) fn claim_targets(
     view.set("claim_targets", &claims);
 }
 
-pub(super) fn player_target(
-    opening: &OpeningWorld,
-    player: &str,
-    target: &str,
-) -> VarDictionary {
+pub(super) fn player_target(opening: &OpeningWorld, player: &str, target: &str) -> VarDictionary {
     let world = opening.state();
     let diplomacy = world.diplomacy();
     let pool = diplomacy.diplomat_pool(player);
@@ -137,7 +133,12 @@ pub(super) fn subject_annexation(
     info.set("vassal", vassal);
     let years = world.annexation_subject_years(tie);
     info.set("annexable", years.is_some());
-    info.set("integration", world.subject_rules(subject).is_some_and(|r| r.can_be_integrated && !r.can_be_annexed));
+    info.set(
+        "integration",
+        world
+            .subject_rules(subject)
+            .is_some_and(|r| r.can_be_integrated && !r.can_be_annexed),
+    );
     let progress = world.diplomacy().annexations().get(subject);
     info.set("active", progress.is_some());
     let total = progress.map_or_else(
@@ -242,7 +243,10 @@ pub(super) fn province_projects(
     let mut conversion_quote = None;
     if let Some(tag) = player.filter(|tag| {
         conversion.is_none()
-            && province.owner.as_deref().is_some_and(|owner| world.can_send_missionary_to(tag, owner))
+            && province
+                .owner
+                .as_deref()
+                .is_some_and(|owner| world.can_send_missionary_to(tag, owner))
             && province.controller == province.owner
     }) {
         match world.quote_conversion(tag, id, date) {

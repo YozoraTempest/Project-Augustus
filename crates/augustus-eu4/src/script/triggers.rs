@@ -3,8 +3,8 @@
 use super::compiler::{Compiler, Field, UnknownContext, scope};
 use super::event_modifiers::parse_modifier_key;
 use augustus_core::script::{
-    CompareOp, FervorSelector, GeoKind, Metric, ProvinceUnit, ScopeRef, TriggerExpr as T, WarCountry,
-    WarFilter,
+    CompareOp, FervorSelector, GeoKind, Metric, ProvinceUnit, ScopeRef, TriggerExpr as T,
+    WarCountry, WarFilter,
 };
 use augustus_core::{FaithResourceKind, Money, ShipKind, UnitKind};
 use jomini::text::Operator;
@@ -337,14 +337,19 @@ fn war_filter(f: &Field) -> Option<T> {
     }
     use WarCountry::{Current, Scope};
     Some(match filter {
-        WarFilter { defender_leader: Some(Scope(r)), .. } if f.fields.len() == 1 => {
-            T::WarWithDefenderLeader(r)
-        }
-        WarFilter { attackers: Some(Scope(r)), .. } if f.fields.len() == 1 => {
-            T::WarWithAttacker(r)
-        }
-        WarFilter { defender_leader: Some(Current), attacker_leader: Some(Scope(r)), .. }
-            if f.fields.len() == 2 => T::DefendingAgainstLeader(r),
+        WarFilter {
+            defender_leader: Some(Scope(r)),
+            ..
+        } if f.fields.len() == 1 => T::WarWithDefenderLeader(r),
+        WarFilter {
+            attackers: Some(Scope(r)),
+            ..
+        } if f.fields.len() == 1 => T::WarWithAttacker(r),
+        WarFilter {
+            defender_leader: Some(Current),
+            attacker_leader: Some(Scope(r)),
+            ..
+        } if f.fields.len() == 2 => T::DefendingAgainstLeader(r),
         rest => T::IsInWar(Box::new(rest)),
     })
 }
@@ -508,16 +513,13 @@ impl Compiler<'_> {
         {
             return compare(f, Metric::InstitutionProgress(k.into()), 1000);
         }
-        if let Some(metric) = faith_metric(k)
-            .map(Metric::FaithResource)
-            .or(match k {
-                "corruption" => Some(Metric::Corruption),
-                "army_tradition" => Some(Metric::ArmyTradition),
-                "navy_tradition" => Some(Metric::NavyTradition),
-                "army_professionalism" => Some(Metric::ArmyProfessionalism),
-                _ => None,
-            })
-        {
+        if let Some(metric) = faith_metric(k).map(Metric::FaithResource).or(match k {
+            "corruption" => Some(Metric::Corruption),
+            "army_tradition" => Some(Metric::ArmyTradition),
+            "navy_tradition" => Some(Metric::NavyTradition),
+            "army_professionalism" => Some(Metric::ArmyProfessionalism),
+            _ => None,
+        }) {
             let Some(op) = comparison(f.op) else {
                 self.invalid(f);
                 return Some(T::Unsupported);
@@ -684,7 +686,9 @@ impl Compiler<'_> {
             "has_owner_accepted_culture" => boolean(T::HasOwnerAcceptedCulture)?,
             "province_is_or_accepts_culture" => boolean(T::ProvinceIsOrAcceptsCulture)?,
             "has_owner_religion" => boolean(T::HasOwnerReligion)?,
-            "secondary_religion" if f.op == Operator::Equal => T::SecondaryReligion(scalar_id(f)?.into()),
+            "secondary_religion" if f.op == Operator::Equal => {
+                T::SecondaryReligion(scalar_id(f)?.into())
+            }
             "is_great_power" => boolean(T::IsGreatPower)?,
             "is_emperor" => boolean(T::IsEmperor)?,
             "is_elector" => boolean(T::IsElector)?,
@@ -764,9 +768,7 @@ impl Compiler<'_> {
             "any_rival_country" => T::AnyRivalCountry(Box::new(self.conditions(f, &[], false))),
             "all_rival_country" => T::AllRivalCountry(Box::new(self.conditions(f, &[], false))),
             "any_enemy_country" => T::AnyEnemyCountry(Box::new(self.conditions(f, &[], false))),
-            "any_war_enemy_country"
-                if f.op == Operator::Equal && v.is_none() && !f.non_object =>
-            {
+            "any_war_enemy_country" if f.op == Operator::Equal && v.is_none() && !f.non_object => {
                 T::AnyWarEnemyCountry(Box::new(self.conditions(f, &[], false)))
             }
             "has_saved_event_target" => T::HasSavedEventTarget(v?.into()),
@@ -1093,7 +1095,8 @@ impl Compiler<'_> {
             {
                 let kind = if k == "region_for_scope_province" {
                     if let Some(mode) = f.get("type")
-                        && (mode.op != Operator::Equal || !matches!(mode.value.as_deref(), Some("all" | "any")))
+                        && (mode.op != Operator::Equal
+                            || !matches!(mode.value.as_deref(), Some("all" | "any")))
                     {
                         return None;
                     }
@@ -1168,7 +1171,11 @@ impl Compiler<'_> {
                 if id == "aggressive_expansion" {
                     T::HasAggressiveExpansion(who, value)
                 } else {
-                    T::HasNamedOpinion { who, id: id.into(), value }
+                    T::HasNamedOpinion {
+                        who,
+                        id: id.into(),
+                        value,
+                    }
                 }
             }
             "marriage_with" | "royal_marriage_with" if f.op == Operator::Equal => {
@@ -1178,7 +1185,9 @@ impl Compiler<'_> {
             "has_guaranteed" if f.op == Operator::Equal => {
                 T::HasGuaranteed(country_scope(scalar_id(f)?)?)
             }
-            "infantry_in_province" | "cavalry_in_province" | "artillery_in_province"
+            "infantry_in_province"
+            | "cavalry_in_province"
+            | "artillery_in_province"
             | "transports_in_province" => {
                 let unit = match k {
                     "infantry_in_province" => ProvinceUnit::Land(UnitKind::Infantry),

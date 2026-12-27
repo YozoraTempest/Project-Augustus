@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use super::*;
-use crate::{AdvisorRules, Country, Province, ProvinceKind, world::trade::test_fixtures::military_rules};
+use crate::{
+    AdvisorRules, Country, Province, ProvinceKind, world::trade::test_fixtures::military_rules,
+};
 
 #[test]
 fn scoped_ruler_uses_source_identity_without_changing_subject_culture() {
@@ -17,20 +19,43 @@ fn scoped_ruler_uses_source_identity_without_changing_subject_culture() {
         p.controller = p.owner.clone();
         (id, p)
     });
-    let mut world = World::new([actor, subject], provinces.into(), [1, 2], [], military_rules(), [])
-        .unwrap()
-        .with_script_catalog(ScriptCatalog {
-            monarch_skill_bounds: Some([1, 5]),
-            ..Default::default()
-        })
-        .with_advisors(AdvisorRules {
-            opening: date, start_year: date.year(), base: Money::ONE,
-            yearly: Money::ZERO, discount: Money::ONE, max_skill: 1, types: BTreeMap::new(),
-        }, vec![])
-        .with_advisor_generation(
-            20..=40, 20, 1, 0, BTreeMap::new(),
-            [("north".into(), [vec!["Iro".into()], vec![], vec!["Val".into()]])].into(),
-        );
+    let mut world = World::new(
+        [actor, subject],
+        provinces.into(),
+        [1, 2],
+        [],
+        military_rules(),
+        [],
+    )
+    .unwrap()
+    .with_script_catalog(ScriptCatalog {
+        monarch_skill_bounds: Some([1, 5]),
+        ..Default::default()
+    })
+    .with_advisors(
+        AdvisorRules {
+            opening: date,
+            start_year: date.year(),
+            base: Money::ONE,
+            yearly: Money::ZERO,
+            discount: Money::ONE,
+            max_skill: 1,
+            types: BTreeMap::new(),
+        },
+        vec![],
+    )
+    .with_advisor_generation(
+        20..=40,
+        20,
+        1,
+        0,
+        BTreeMap::new(),
+        [(
+            "north".into(),
+            [vec!["Iro".into()], vec![], vec!["Val".into()]],
+        )]
+        .into(),
+    );
     let mut root = ScopeContext::country("AAA");
     root.from = ScopeTarget::Country("BBB".into());
     let scope = root.enter(root.from.clone()).unwrap();
@@ -43,7 +68,9 @@ fn scoped_ruler_uses_source_identity_without_changing_subject_culture() {
         min_age: Some(41),
         male: Some(true),
     };
-    world.script_change(&scope, &EffectStmt::DefineRuler(def), date, None).unwrap();
+    world
+        .script_change(&scope, &EffectStmt::DefineRuler(def), date, None)
+        .unwrap();
     let subject = world.country("BBB").unwrap();
     let ruler = subject.monarch.as_ref().unwrap();
     assert_eq!(subject.primary_culture.as_deref(), Some("south"));
@@ -72,9 +99,16 @@ fn scoped_ruler_uses_source_identity_without_changing_subject_culture() {
         min_age: None,
         male: None,
     };
-    world.script_change(&scope, &EffectStmt::KillHeir, date, None).unwrap();
-    world.script_change(&scope, &EffectStmt::DefineRuler(replacement), date, None).unwrap();
+    world
+        .script_change(&scope, &EffectStmt::KillHeir, date, None)
+        .unwrap();
+    world
+        .script_change(&scope, &EffectStmt::DefineRuler(replacement), date, None)
+        .unwrap();
     let subject = world.country("BBB").unwrap();
     assert!(subject.heir.is_none());
-    assert_eq!(subject.monarch.as_ref().unwrap().dynasty.as_deref(), Some("Dune"));
+    assert_eq!(
+        subject.monarch.as_ref().unwrap().dynasty.as_deref(),
+        Some("Dune")
+    );
 }

@@ -38,12 +38,17 @@ fn diplomacy_categories(actions: &[(&str, &str, DiplomaticAction)]) -> VarDictio
             SendImproveRelations | RecallDiplomat | SendInsult | SendScornfulInsult => {
                 &mut relations
             }
-            OfferAlliance | BreakAlliance | RequestMilitaryAccess | CancelMilitaryAccess
-            | OfferMilitaryAccess | RevokeMilitaryAccess => &mut alliances,
+            OfferAlliance
+            | BreakAlliance
+            | RequestMilitaryAccess
+            | CancelMilitaryAccess
+            | OfferMilitaryAccess
+            | RevokeMilitaryAccess => &mut alliances,
             RoyalMarriage | BreakRoyalMarriage => &mut dynastic,
             DemandVassalization | ReleaseSubject | StartAnnexation | CancelAnnexation
-            | Guarantee | RevokeGuarantee
-            | OfferTributary | AskForTributary | BreakTributary => &mut influence,
+            | Guarantee | RevokeGuarantee | OfferTributary | AskForTributary | BreakTributary => {
+                &mut influence
+            }
         };
         group.push(&GString::from(key.trim_start_matches("can_")));
     }

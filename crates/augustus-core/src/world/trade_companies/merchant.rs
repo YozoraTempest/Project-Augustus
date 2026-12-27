@@ -47,8 +47,13 @@ impl World {
             while country.busy_merchants() > capacity
                 && let Some(journey) = country.merchant_journeys.pop()
             {
-                if !country.merchant_journeys.iter().any(|j| j.travel.completes_on == journey.travel.completes_on) {
-                    self.merchant_arrivals.remove(&(journey.travel.completes_on, tag.clone()));
+                if !country
+                    .merchant_journeys
+                    .iter()
+                    .any(|j| j.travel.completes_on == journey.travel.completes_on)
+                {
+                    self.merchant_arrivals
+                        .remove(&(journey.travel.completes_on, tag.clone()));
                 }
                 self.change_log.country(D::TRADE, &tag);
             }

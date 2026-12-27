@@ -208,10 +208,12 @@ fn rank_upgrades(
     let mut value = |key: &str, scale: i64| -> Option<i64> {
         let n = defines
             .money("NCountry", key)
-            .inspect_err(|error| diagnostics.push(ScriptDiagnostic::File {
-                path: defines.source_path("NCountry", key).into(),
-                message: error.to_string(),
-            }))
+            .inspect_err(|error| {
+                diagnostics.push(ScriptDiagnostic::File {
+                    path: defines.source_path("NCountry", key).into(),
+                    message: error.to_string(),
+                })
+            })
             .ok()??
             .checked_mul(scale.into())?;
         if !n.fract().is_zero() {
@@ -237,13 +239,17 @@ fn rank_upgrades(
         Some(augustus_core::GovernmentRankUpgrade {
             min_development: min_development.try_into().ok()?,
             min_prestige_milli: value(&format!("MIN_PRESTIGE_FOR_GOV_RANK_{suffix}"), 1000)?
-                .try_into().ok()?,
+                .try_into()
+                .ok()?,
             prestige_gain_milli: value(&format!("PRESTIGE_GAIN_FOR_GOV_RANK_{suffix}"), 1000)?
-                .try_into().ok()?,
+                .try_into()
+                .ok()?,
         })
     };
     for &rank in rules.ranks.keys() {
-        if (2..=max).contains(&rank) && let Some(rule) = upgrade(rank) {
+        if (2..=max).contains(&rank)
+            && let Some(rule) = upgrade(rank)
+        {
             rules.rank_upgrades.insert(rank, rule);
         }
     }

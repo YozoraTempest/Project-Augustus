@@ -64,7 +64,10 @@ fn opening(kind: &str, reform: &str, at: GameDate, emperor: bool) -> World {
     );
     if emperor {
         catalog.enabled_dlcs.insert("Emperor".into());
-        catalog.celestial_rules.parameters.strengthen_government_cost = Some(37);
+        catalog
+            .celestial_rules
+            .parameters
+            .strengthen_government_cost = Some(37);
     }
     let replay = replay_government_history(
         &catalog.government_rules,
@@ -158,7 +161,10 @@ fn revolutionary_government_quotes_zeal_only_to_its_controller() {
         .unwrap();
     let paid = read(&world, country, &["FRA"]).unwrap();
     assert_eq!(paid.revolutionary_zeal, Some(MilliPoints(3250)));
-    assert_eq!(paid.strengthen, Err(CelestialBlock::InsufficientMilitaryPower));
+    assert_eq!(
+        paid.strengthen,
+        Err(CelestialBlock::InsufficientMilitaryPower)
+    );
     let shortfall = paid.shortfall.unwrap();
     assert_eq!((shortfall.military_power, shortfall.cost), (14, 37));
 }

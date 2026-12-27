@@ -84,10 +84,17 @@ fn map_sites(
     };
     let tape = script::parse(&file)?;
     for (key, _, value) in tape.eu4_reader().fields() {
-        let Some(id) = key.read_str().parse::<u32>().ok().filter(|id| mapped.contains(id)) else {
+        let Some(id) = key
+            .read_str()
+            .parse::<u32>()
+            .ok()
+            .filter(|id| mapped.contains(id))
+        else {
             continue;
         };
-        let Ok(obj) = value.read_object() else { continue };
+        let Ok(obj) = value.read_object() else {
+            continue;
+        };
         let Some(array) = items::field(&obj, "position").and_then(|v| v.read_array().ok()) else {
             continue;
         };
@@ -253,7 +260,8 @@ impl ProvinceMap {
     /// 贸易站、节点界面和路线端点共用第五组坐标；缺失时取省内像素中心。
     pub fn trade_site(&self, id: u32) -> Option<[f32; 2]> {
         self.sites.trade.get(&id).copied().or_else(|| {
-            self.province_anchor(id).map(|[x, y]| [x as f32 + 0.5, y as f32 + 0.5])
+            self.province_anchor(id)
+                .map(|[x, y]| [x as f32 + 0.5, y as f32 + 0.5])
         })
     }
 

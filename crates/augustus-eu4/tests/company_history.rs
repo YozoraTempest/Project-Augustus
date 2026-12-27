@@ -27,7 +27,10 @@ fn opening_replays_autonomy_and_expires_transferred_company_history() {
             "common/tradenodes/port.txt",
             "harbor = { members = { 1 2 3 4 5 6 } }",
         ),
-        ("common/trade_companies/port.txt", "pier = { provinces = { 1 } }"),
+        (
+            "common/trade_companies/port.txt",
+            "pier = { provinces = { 1 } }",
+        ),
         (
             "common/tradecompany_investments/port.txt",
             "reed_wharf = { category = coast cost = 25
@@ -102,7 +105,11 @@ fn opening_replays_autonomy_and_expires_transferred_company_history() {
         panic!("expected the dated historical investment, found {investments:?}");
     };
     assert_eq!(
-        (row.investor.as_str(), row.area.as_str(), row.investment.as_str()),
+        (
+            row.investor.as_str(),
+            row.area.as_str(),
+            row.investment.as_str()
+        ),
         ("FRA", "bay", "reed_wharf")
     );
     assert!(active.is_revolution_target("FRA"));

@@ -104,8 +104,12 @@ pub(crate) fn outliner(world: &OpeningWorld, country: &str, date: GameDate) -> V
                     ("RETURNING", None)
                 }
                 DiplomatTask::AnnexingSubject { subject } => ("ANNEXINTEGRATETITLE", Some(subject)),
-                DiplomatTask::ImprovingRelations { target } => ("IMPROVERELATIONTITLE", Some(target)),
-                DiplomatTask::FabricatingClaim { target_country, .. } => ("FABRICATECLAIMTITLE", Some(target_country)),
+                DiplomatTask::ImprovingRelations { target } => {
+                    ("IMPROVERELATIONTITLE", Some(target))
+                }
+                DiplomatTask::FabricatingClaim { target_country, .. } => {
+                    ("FABRICATECLAIMTITLE", Some(target_country))
+                }
                 DiplomatTask::Idle => unreachable!(),
             }
         };
@@ -146,7 +150,9 @@ pub(crate) fn outliner_merchants(
         .saturating_sub(country.busy_merchants());
     for (index, (id, assignment)) in country.merchants.iter().enumerate() {
         let steering = matches!(assignment, MerchantAssignment::Steer { .. });
-        let amount = read_amount(id, assignment).map(|n| n.to_string()).unwrap_or_default();
+        let amount = read_amount(id, assignment)
+            .map(|n| n.to_string())
+            .unwrap_or_default();
         let target = match assignment {
             MerchantAssignment::Collect => String::new(),
             MerchantAssignment::Steer { target } => world.display_name(target),
@@ -179,37 +185,63 @@ pub(crate) fn outliner_merchants(
 
 /// 按加载顺序解析国家的命名池。Godot 仅在切换席位或重开时取一次。
 pub(crate) fn outliner_names(stack: &ContentStack, tag: &str) -> VarDictionary {
-    let mut paths = stack.list_files("common/country_tags", "txt", false).unwrap_or_default();
+    let mut paths = stack
+        .list_files("common/country_tags", "txt", false)
+        .unwrap_or_default();
     paths.sort_by_cached_key(|path| {
-        stack.resolve(path).ok().and_then(|file| stack.layers().iter().position(|l| l.id == file.layer_id))
+        stack
+            .resolve(path)
+            .ok()
+            .and_then(|file| stack.layers().iter().position(|l| l.id == file.layer_id))
     });
     let country_path = paths.into_iter().rev().find_map(|path| {
         let file = stack.read(path).ok()?;
         let doc = parse_gui_bytes(&file.path, &file.bytes).ok()?;
-        doc.properties.into_iter().rev().find_map(|field| match field.value {
-            UiValue::String(path) | UiValue::Atom(path) if field.key == tag => Some(path),
-            _ => None,
-        })
+        doc.properties
+            .into_iter()
+            .rev()
+            .find_map(|field| match field.value {
+                UiValue::String(path) | UiValue::Atom(path) if field.key == tag => Some(path),
+                _ => None,
+            })
     });
     let Some(doc) = country_path
         .and_then(|path| stack.read(format!("common/{path}")).ok())
         .and_then(|file| parse_gui_bytes(&file.path, &file.bytes).ok())
-    else { return VarDictionary::new() };
+    else {
+        return VarDictionary::new();
+    };
     let mut result = VarDictionary::new();
     for field in doc.properties {
-        if matches!(field.key.as_str(), "army_names" | "fleet_names" | "leader_names" | "ship_names")
-            && let UiValue::Array(values) = field.value
+        if matches!(
+            field.key.as_str(),
+            "army_names" | "fleet_names" | "leader_names" | "ship_names"
+        ) && let UiValue::Array(values) = field.value
         {
-            let names: PackedStringArray = values.into_iter().filter_map(|value| match value {
-                UiValue::String(name) | UiValue::Atom(name) => Some(GString::from(name.as_str())),
-                _ => None,
-            }).collect();
+            let names: PackedStringArray = values
+                .into_iter()
+                .filter_map(|value| match value {
+                    UiValue::String(name) | UiValue::Atom(name) => {
+                        Some(GString::from(name.as_str()))
+                    }
+                    _ => None,
+                })
+                .collect();
             result.set(field.key.as_str(), &names);
-        } else if field.key == "monarch_names" && let UiValue::Object(fields) = field.value {
-            let names: PackedStringArray = fields.into_iter().filter_map(|entry| {
-                let UiValue::Integer(weight) = entry.value else { return None };
-                (weight > 0).then(|| GString::from(entry.key.split('#').next().unwrap_or_default().trim()))
-            }).collect();
+        } else if field.key == "monarch_names"
+            && let UiValue::Object(fields) = field.value
+        {
+            let names: PackedStringArray = fields
+                .into_iter()
+                .filter_map(|entry| {
+                    let UiValue::Integer(weight) = entry.value else {
+                        return None;
+                    };
+                    (weight > 0).then(|| {
+                        GString::from(entry.key.split('#').next().unwrap_or_default().trim())
+                    })
+                })
+                .collect();
             result.set("first_names", &names);
         }
     }
@@ -285,19 +317,32 @@ pub(crate) fn info(world: &OpeningWorld, country: &str, date: GameDate) -> VarDi
 /// 从本局内容栈读取职业度徽章和外交科技累计值。页面打开时读取一次，缺失的表为空。
 pub(crate) fn panel_rules(stack: &ContentStack) -> VarDictionary {
     let mut ranks = std::collections::BTreeMap::new();
-    for path in stack.list_files("common/professionalism", "txt", false).unwrap_or_default() {
+    for path in stack
+        .list_files("common/professionalism", "txt", false)
+        .unwrap_or_default()
+    {
         let Ok(file) = stack.read(path) else { continue };
-        let Ok(doc) = parse_gui_bytes(&file.path, &file.bytes) else { continue };
+        let Ok(doc) = parse_gui_bytes(&file.path, &file.bytes) else {
+            continue;
+        };
         for field in doc.properties {
-            let UiValue::Object(fields) = field.value else { continue };
+            let UiValue::Object(fields) = field.value else {
+                continue;
+            };
             let mut sprite = None;
             let mut threshold = None;
             let mut hidden = false;
             for prop in fields {
                 match (prop.key.as_str(), prop.value) {
-                    ("marker_sprite", UiValue::Atom(name) | UiValue::String(name)) => sprite = Some(name),
-                    ("army_professionalism", UiValue::Decimal(value)) => threshold = value.parse::<Money>().ok(),
-                    ("army_professionalism", UiValue::Integer(value)) => threshold = Some(Money::from(value)),
+                    ("marker_sprite", UiValue::Atom(name) | UiValue::String(name)) => {
+                        sprite = Some(name)
+                    }
+                    ("army_professionalism", UiValue::Decimal(value)) => {
+                        threshold = value.parse::<Money>().ok()
+                    }
+                    ("army_professionalism", UiValue::Integer(value)) => {
+                        threshold = Some(Money::from(value))
+                    }
                     ("hidden", UiValue::Bool(value)) => hidden = value,
                     _ => {}
                 }
@@ -321,7 +366,11 @@ pub(crate) fn panel_rules(stack: &ContentStack) -> VarDictionary {
         let mut morale = Money::ZERO;
         let mut width = Money::ZERO;
         let mut naval = std::collections::BTreeMap::<String, Money>::new();
-        for field in doc.properties.into_iter().filter(|field| field.key == "technology") {
+        for field in doc
+            .properties
+            .into_iter()
+            .filter(|field| field.key == "technology")
+        {
             if let UiValue::Object(fields) = field.value {
                 for prop in fields {
                     let value = match prop.value {
@@ -347,7 +396,13 @@ pub(crate) fn panel_rules(stack: &ContentStack) -> VarDictionary {
                 "morale" => morale.normalize().to_string(), "width" => width.normalize().to_string(),
             };
             for (key, value) in &naval {
-                row.set(key.as_str(), (*value * Money::from(1000)).normalize().to_string().as_str());
+                row.set(
+                    key.as_str(),
+                    (*value * Money::from(1000))
+                        .normalize()
+                        .to_string()
+                        .as_str(),
+                );
             }
             tech.push(&row);
         }
@@ -363,10 +418,18 @@ pub(crate) fn land_models(world: &OpeningWorld, tag: &str) -> VarDictionary {
     let Some(military) = state.country_military(tag) else {
         return VarDictionary::new();
     };
-    let modifier = |key| state.country_modifier_breakdown(tag, key).map_or(0, |m| m.permille_total);
+    let modifier = |key| {
+        state
+            .country_modifier_breakdown(tag, key)
+            .map_or(0, |m| m.permille_total)
+    };
     let number = |amount: Money| amount.round_dp(3).normalize().to_string();
     let mut regiments = std::collections::BTreeMap::new();
-    for army in state.army_rows().values().filter(|army| army.country == tag) {
+    for army in state
+        .army_rows()
+        .values()
+        .filter(|army| army.country == tag)
+    {
         for regiment in &army.regiments {
             *regiments.entry(regiment.kind.id()).or_insert(0_i64) += 1;
         }
@@ -412,8 +475,10 @@ pub(crate) fn land_models(world: &OpeningWorld, tag: &str) -> VarDictionary {
         }
     }
     for (slot, kind) in [
-        ("ship1", ShipKind::Heavy), ("ship2", ShipKind::Light),
-        ("ship3", ShipKind::Galley), ("ship4", ShipKind::Transport),
+        ("ship1", ShipKind::Heavy),
+        ("ship2", ShipKind::Light),
+        ("ship3", ShipKind::Galley),
+        ("ship4", ShipKind::Transport),
     ] {
         let model = state.ship_model(tag, kind);
         let entry = godot::builtin::vdict! {
@@ -430,9 +495,14 @@ pub(crate) fn land_models(world: &OpeningWorld, tag: &str) -> VarDictionary {
     let mut active = PackedInt64Array::new();
     let mut inactive = PackedInt64Array::new();
     for id in state.owned_land_provinces(tag) {
-        let Some(province) = state.province(id) else { continue };
+        let Some(province) = state.province(id) else {
+            continue;
+        };
         if province.controller.as_deref() == Some(tag)
-            && (province.fort_mothballed || state.province_monthly_fort_maintenance(id).is_some_and(|n| n > Money::ZERO))
+            && (province.fort_mothballed
+                || state
+                    .province_monthly_fort_maintenance(id)
+                    .is_some_and(|n| n > Money::ZERO))
         {
             if province.fort_mothballed {
                 inactive.push(i64::from(id));

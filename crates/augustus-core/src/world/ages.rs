@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use crate::{
-    AbsolutismAction, AgeDef, AgeError as E, AgeModifierHook, DirtyDomains as D, EventKind, EventSink,
-    GameDate, ModifierAccumulator, ModifierEntry, ModifierKey, ModifierScope, ModifierSource,
-    ModifierValue, Money, World,
+    AbsolutismAction, AgeDef, AgeError as E, AgeModifierHook, DirtyDomains as D, EventKind,
+    EventSink, GameDate, ModifierAccumulator, ModifierEntry, ModifierKey, ModifierScope,
+    ModifierSource, ModifierValue, Money, World,
     events::emit,
     script::{Evaluator, ScopeContext, TriggerExpr},
 };

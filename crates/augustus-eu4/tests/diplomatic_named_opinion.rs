@@ -8,7 +8,12 @@ use augustus_eu4::{
     world::OpeningWorld,
 };
 
-fn named<'a>(world: &'a World, observer: &str, target: &str, id: &str) -> Option<&'a OpinionModifier> {
+fn named<'a>(
+    world: &'a World,
+    observer: &str,
+    target: &str,
+    id: &str,
+) -> Option<&'a OpinionModifier> {
     world.diplomacy().opinion_modifiers(observer, target).iter().find(|entry| {
         matches!(&entry.kind, OpinionModifierKind::Named { id: name, .. } if name == id)
     })
@@ -58,7 +63,10 @@ fn diplomatic_effects_preserve_opinion_direction_and_clear_claims() {
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, text).unwrap();
     }
-    let base = ContentStack::single_base(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/mini_eu4"));
+    let base = ContentStack::single_base(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/mini_eu4"
+    ));
     let mut layers = base.layers().to_vec();
     layers.push(ContentLayer {
         id: "envoy-test".into(),
@@ -70,31 +78,58 @@ fn diplomatic_effects_preserve_opinion_direction_and_clear_claims() {
     let (opening, _) = OpeningWorld::load_requested(&stack, Some("1453.5.29"), None, None).unwrap();
     let date = opening.start_date();
     let mut world = opening.into_world();
-    world.resolve_scripted_action("FRA", "ENG", "prepare_visit", true, date, None, None).unwrap();
+    world
+        .resolve_scripted_action("FRA", "ENG", "prepare_visit", true, date, None, None)
+        .unwrap();
     assert!(world.diplomacy().has_permanent_claim("FRA", 4));
     assert!(world.diplomacy().has_claim("FRA", 4));
     assert!(world.diplomacy().has_claim("FRA", 5));
 
-    world.resolve_scripted_action("FRA", "ENG", "visit", true, date, None, None).unwrap();
+    world
+        .resolve_scripted_action("FRA", "ENG", "visit", true, date, None, None)
+        .unwrap();
     assert!(!world.diplomacy().has_permanent_claim("FRA", 4));
     assert!(!world.diplomacy().has_claim("FRA", 4));
     assert!(!world.diplomacy().has_claim("FRA", 5));
     assert!(world.diplomacy().married("ENG", "FRA"));
     assert!(!world.diplomacy().allied("ENG", "FRA"));
-    assert_eq!(named(&world, "ENG", "FRA", "envoy_visit").unwrap().value_milli, 18_000);
+    assert_eq!(
+        named(&world, "ENG", "FRA", "envoy_visit")
+            .unwrap()
+            .value_milli,
+        18_000
+    );
     assert!(named(&world, "FRA", "ENG", "envoy_visit").is_none());
-    assert_eq!(named(&world, "FRA", "ENG", "envoy_warning").unwrap().value_milli, -7_000);
-    assert!(world.diplomacy().opinion_modifiers("FRA", "ENG").iter().any(|entry| {
-        entry.kind == OpinionModifierKind::ImprovedRelations && entry.value_milli == 2_000
-    }));
+    assert_eq!(
+        named(&world, "FRA", "ENG", "envoy_warning")
+            .unwrap()
+            .value_milli,
+        -7_000
+    );
+    assert!(
+        world
+            .diplomacy()
+            .opinion_modifiers("FRA", "ENG")
+            .iter()
+            .any(|entry| {
+                entry.kind == OpinionModifierKind::ImprovedRelations && entry.value_milli == 2_000
+            })
+    );
 
     let expires = date.checked_add_months(12).unwrap();
     let prior = GameDate::new(expires.year(), expires.month(), expires.day() - 1).unwrap();
     assert_eq!(
-        world.quote_scripted_action("FRA", "ENG", "visit", prior, None).reason.as_deref(),
+        world
+            .quote_scripted_action("FRA", "ENG", "visit", prior, None)
+            .reason
+            .as_deref(),
         Some(augustus_core::DiplomacyError::ScriptRequirements.error_code())
     );
-    assert!(world.quote_scripted_action("FRA", "ENG", "visit", expires, None).allowed);
+    assert!(
+        world
+            .quote_scripted_action("FRA", "ENG", "visit", expires, None)
+            .allowed
+    );
     let mut sim = Simulation::new(prior);
     assert_eq!(sim.advance_days(&mut world, 1, None).days, 1);
     assert!(named(&world, "ENG", "FRA", "envoy_visit").is_none());

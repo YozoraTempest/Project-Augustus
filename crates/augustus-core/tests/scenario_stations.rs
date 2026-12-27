@@ -5,8 +5,9 @@ mod common;
 use std::collections::{BTreeMap, BTreeSet};
 
 use augustus_core::{
-    Country, CountryMilitary, CourtPerson, Development, GameDate, InstitutionRules, LandConnection, Money,
-    NavalRules, Province, ProvinceKind, REGIMENT_STRENGTH, ShipDefinition, ShipKind, UnitKind, World,
+    Country, CountryMilitary, CourtPerson, Development, GameDate, InstitutionRules, LandConnection,
+    Money, NavalRules, Province, ProvinceKind, REGIMENT_STRENGTH, ShipDefinition, ShipKind,
+    UnitKind, World,
 };
 
 fn scenario(land_limit: u64, capital_controlled: bool) -> World {
@@ -63,14 +64,28 @@ fn scenario(land_limit: u64, capital_controlled: bool) -> World {
     let naval = NavalRules {
         ports: [(1, 9), (3, 9), (4, 9), (6, 10), (8, 9)].into(),
         inland_seas: BTreeSet::from([9]),
-        ships: ShipKind::ALL.into_iter().map(|kind| {
-            let id = kind.id().to_owned();
-            (id.clone(), ShipDefinition {
-                id, kind, dip_tech: 1, cost: Money::ZERO, days: 1, sailors: 0,
-                speed: Money::ONE, annual_maintenance: Money::ZERO, hull: 10,
-                cannons: 1, trade_power: Money::ZERO,
+        ships: ShipKind::ALL
+            .into_iter()
+            .map(|kind| {
+                let id = kind.id().to_owned();
+                (
+                    id.clone(),
+                    ShipDefinition {
+                        id,
+                        kind,
+                        dip_tech: 1,
+                        cost: Money::ZERO,
+                        days: 1,
+                        sailors: 0,
+                        speed: Money::ONE,
+                        annual_maintenance: Money::ZERO,
+                        hull: 10,
+                        cannons: 1,
+                        trade_power: Money::ZERO,
+                    },
+                )
             })
-        }).collect(),
+            .collect(),
         ..Default::default()
     };
     let edges = [(1, 2, 1), (2, 3, 20), (2, 4, 1), (4, 5, 1)]
@@ -80,7 +95,13 @@ fn scenario(land_limit: u64, capital_controlled: bool) -> World {
         .unwrap()
         .with_naval_rules(naval)
         .with_age_rules(common::age_rules(), date)
-        .with_institution_rules(InstitutionRules { trade_centers: [(6, 3)].into(), ..Default::default() }, date)
+        .with_institution_rules(
+            InstitutionRules {
+                trade_centers: [(6, 3)].into(),
+                ..Default::default()
+            },
+            date,
+        )
 }
 
 #[test]
@@ -99,15 +120,20 @@ fn scenario_tradition_counts_owned_ports_and_truncates_before_history() {
         ..Default::default()
     });
     world.seed_military_experience(&empty, &navy, &empty, Money::ZERO);
-    assert_eq!(world.traditions("AAA").unwrap().navy.balance_micro, 6_150_000);
+    assert_eq!(
+        world.traditions("AAA").unwrap().navy.balance_micro,
+        6_150_000
+    );
 }
 
 #[test]
 fn scenario_armies_cover_a_detached_region_before_reusing_the_capital_region() {
-    let mut world = scenario(23, true)
-        .with_province_regions([(1, 1), (2, 1), (3, 1), (4, 1), (5, 1), (6, 2)]);
+    let mut world =
+        scenario(23, true).with_province_regions([(1, 1), (2, 1), (3, 1), (4, 1), (5, 1), (6, 2)]);
     world.spawn_scenario_armies(Money::ZERO, Money::ZERO, Money::ZERO, None);
-    let forces: Vec<_> = world.armies().values()
+    let forces: Vec<_> = world
+        .armies()
+        .values()
         .filter(|army| army.country == "AAA")
         .map(|army| (army.province, army.regiments.len()))
         .collect();
@@ -122,15 +148,38 @@ fn scenario_armies_add_controlled_stations_when_supply_requires_it() {
         opening.spawn_scenario_armies(Money::ZERO, Money::new(25, 2), Money::new(25, 2), None);
     }
     assert_eq!(world.armies(), repeated.armies());
-    let armies: Vec<_> = world.armies().values().filter(|army| army.country == "AAA").collect();
+    let armies: Vec<_> = world
+        .armies()
+        .values()
+        .filter(|army| army.country == "AAA")
+        .collect();
     assert_eq!(armies[0].province, 1);
-    assert_eq!(armies.iter().map(|army| army.province).collect::<BTreeSet<_>>(), BTreeSet::from([1, 3, 4, 5]));
+    assert_eq!(
+        armies
+            .iter()
+            .map(|army| army.province)
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from([1, 3, 4, 5])
+    );
     assert!(armies.iter().all(|army| {
         army.regiments.len() <= world.province_supply_limit(army.province).unwrap() as usize
-            && army.regiments.iter().all(|regiment| regiment.strength == REGIMENT_STRENGTH)
+            && army
+                .regiments
+                .iter()
+                .all(|regiment| regiment.strength == REGIMENT_STRENGTH)
     }));
-    for (kind, total) in [(UnitKind::Infantry, 28), (UnitKind::Cavalry, 11), (UnitKind::Artillery, 6)] {
-        assert_eq!(armies.iter().map(|army| army.composition(kind).0).sum::<usize>(), total);
+    for (kind, total) in [
+        (UnitKind::Infantry, 28),
+        (UnitKind::Cavalry, 11),
+        (UnitKind::Artillery, 6),
+    ] {
+        assert_eq!(
+            armies
+                .iter()
+                .map(|army| army.composition(kind).0)
+                .sum::<usize>(),
+            total
+        );
     }
     assert!(world.armies().values().all(|army| army.country != "CCC"));
 }
@@ -144,8 +193,12 @@ fn scenario_army_group_size_uses_preexisting_regiments_not_force_limit() {
         opening.spawn_scenario_armies(Money::ZERO, Money::ZERO, Money::ZERO, None);
     }
     let aaa_stations = |world: &World| {
-        world.armies().values().filter(|army| army.country == "AAA")
-            .map(|army| army.province).collect::<Vec<_>>()
+        world
+            .armies()
+            .values()
+            .filter(|army| army.country == "AAA")
+            .map(|army| army.province)
+            .collect::<Vec<_>>()
     };
     assert_eq!(aaa_stations(&empty), [3, 4, 5]);
     assert_eq!(aaa_stations(&active), [2, 3, 4]);
@@ -156,7 +209,12 @@ fn scenario_fleets_keep_combat_and_light_groups_separate_in_one_safe_port() {
     let mut world = scenario(40, false);
     let mut repeated = scenario(40, false);
     for opening in [&mut world, &mut repeated] {
-        opening.spawn_scenario_fleets(Money::new(9, 1), Money::new(5, 1), Money::new(4, 1), Some(Money::ONE));
+        opening.spawn_scenario_fleets(
+            Money::new(9, 1),
+            Money::new(5, 1),
+            Money::new(4, 1),
+            Some(Money::ONE),
+        );
     }
     assert_eq!(world.fleets(), repeated.fleets());
     assert_eq!(world.trade_center_level(6), 3);
@@ -167,7 +225,10 @@ fn scenario_fleets_keep_combat_and_light_groups_separate_in_one_safe_port() {
     assert_eq!((war.country.as_str(), war.province), ("AAA", 4));
     assert_eq!((trade.country.as_str(), trade.province), ("AAA", 4));
     assert_eq!(war.ships.len(), 19);
-    assert_eq!(war.ships.values().filter(|id| *id == "transport").count(), 12);
+    assert_eq!(
+        war.ships.values().filter(|id| *id == "transport").count(),
+        12
+    );
     assert_eq!(war.ships.values().filter(|id| *id == "galley").count(), 7);
     assert_eq!(trade.ships.len(), 3);
     assert!(trade.ships.values().all(|id| id == "light"));

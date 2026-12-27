@@ -53,7 +53,8 @@ fn advisor_world(opening: GameDate, base: Money) -> World {
                 AdvisorType {
                     power: MonarchPowerKind::Adm,
                     generate: true,
-                    modifiers: [(ModifierKey::GlobalUnrest, ModifierValue::Flat(-Money::ONE))].into(),
+                    modifiers: [(ModifierKey::GlobalUnrest, ModifierValue::Flat(-Money::ONE))]
+                        .into(),
                 },
             )]
             .into(),
@@ -94,7 +95,10 @@ fn hired_advisor_keeps_birthplace_and_name_across_reload_then_yields_to_a_new_ge
     assert_eq!((first.location, first.age), (7, 40));
     assert_eq!((&*first.culture, &*first.religion), ("coast", "sun"));
     let mut hired = world.clone();
-    let hire = |expected| Command::HireAdvisor { country: "AAA".into(), expected };
+    let hire = |expected| Command::HireAdvisor {
+        country: "AAA".into(),
+        expected,
+    };
     let mut forged = first.clone();
     forged.modifiers.clear();
     assert!(hired.execute(hire(forged), opening).is_err());
@@ -154,7 +158,10 @@ fn retirement_leaves_the_promoted_incumbent_and_refills_only_next_month_after_re
     assert_eq!((rows[0].id, rows[0].skill), (hired.id, 2));
     assert_eq!(restored.monthly_monarch_power("AAA").unwrap()[0], adm + 1);
     assert_eq!(
-        restored.country_monthly_budget("AAA").unwrap().advisor_salaries,
+        restored
+            .country_monthly_budget("AAA")
+            .unwrap()
+            .advisor_salaries,
         Money::from(4)
     );
     let next = offers(&restored, GameDate::new(1500, 2, 1).unwrap());

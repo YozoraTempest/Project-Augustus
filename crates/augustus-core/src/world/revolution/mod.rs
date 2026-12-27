@@ -249,8 +249,8 @@ impl World {
 }
 
 #[cfg(test)]
-#[path = "../../../tests/unit/world/revolution/integration.rs"]
-mod integration;
-#[cfg(test)]
 #[path = "../../../tests/unit/world/revolution_examples.rs"]
 mod examples;
+#[cfg(test)]
+#[path = "../../../tests/unit/world/revolution/integration.rs"]
+mod integration;

@@ -190,13 +190,7 @@ fn regency_withholds_only_the_ruler_flag_and_a_vacant_heir_gets_no_slot() {
     );
 }
 
-fn check_window(
-    rules: &ExileRules<'_>,
-    role: ExileRole,
-    flag: &str,
-    last_day: u32,
-    cutoff: u32,
-) {
+fn check_window(rules: &ExileRules<'_>, role: ExileRole, flag: &str, last_day: u32, cutoff: u32) {
     for (offset, allowed) in [(last_day, true), (cutoff, false)] {
         let mut court = family();
         let mut script = ScriptState::default();

@@ -49,19 +49,26 @@ fn force_limits_use_owned_development_goods_and_only_direct_subjects() {
     military.development_land_forcelimit = Money::new(1, 1);
     military.development_naval_forcelimit = Money::new(1, 1);
     military.starting_army_size = Money::ONE;
-    military.goods_land_forcelimit.insert("rope".into(), Money::new(5, 1));
-    let mut world = World::new(countries, provinces, 1..=6, [], military, []).unwrap()
+    military
+        .goods_land_forcelimit
+        .insert("rope".into(), Money::new(5, 1));
+    let mut world = World::new(countries, provinces, 1..=6, [], military, [])
+        .unwrap()
         .with_naval_rules(NavalRules {
             ports: [(1, 6), (2, 6), (4, 6), (5, 6)].into(),
             goods_naval_forcelimit: [("rope".into(), Money::new(75, 2))].into(),
             ..Default::default()
         })
         .with_diplomacy_rules(DiplomacyRules {
-            subject_types: [("vassal".into(), SubjectTypeRules {
-                forcelimit_to_overlord: Money::new(2, 1),
-                naval_forcelimit_to_overlord: Money::new(3, 2),
-                ..Default::default()
-            })].into(),
+            subject_types: [(
+                "vassal".into(),
+                SubjectTypeRules {
+                    forcelimit_to_overlord: Money::new(2, 1),
+                    naval_forcelimit_to_overlord: Money::new(3, 2),
+                    ..Default::default()
+                },
+            )]
+            .into(),
             ..Default::default()
         });
 
@@ -78,7 +85,9 @@ fn force_limits_use_owned_development_goods_and_only_direct_subjects() {
     assert_eq!(world.country_naval_force_limit("AAA"), Some(15));
 
     world.spawn_scenario_armies(Money::ZERO, Money::ZERO, Money::ZERO, None);
-    let regiments = world.armies().values()
+    let regiments = world
+        .armies()
+        .values()
         .filter(|army| army.country == "AAA")
         .map(|army| army.regiments.len())
         .sum::<usize>();

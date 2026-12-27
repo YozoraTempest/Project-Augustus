@@ -45,7 +45,9 @@ impl World {
         if self.economy_rules.merchant_speed_milli.is_none()
             || (source.is_none()
                 && assignment.is_some()
-                && self.country(tag).is_some_and(|c| c.merchants.contains_key(&node)))
+                && self
+                    .country(tag)
+                    .is_some_and(|c| c.merchants.contains_key(&node)))
         {
             return match (source, assignment) {
                 (Some(origin), Some(order)) => self.reassign_merchant(tag, &origin, node, order),
@@ -54,7 +56,11 @@ impl World {
         }
         self.quote_merchant_order(tag, &node, assignment.as_ref(), source.as_deref())?;
         let route = match assignment {
-            Some(assignment) => MerchantRoute::Posting { from: source, node, assignment },
+            Some(assignment) => MerchantRoute::Posting {
+                from: source,
+                node,
+                assignment,
+            },
             None => MerchantRoute::Returning { from: node },
         };
         let (from, to) = match &route {
@@ -64,28 +70,48 @@ impl World {
         let travel = TimedTask::append(date, None, self.merchant_travel_days(tag, from, to))
             .ok_or(TradeError::DateOverflow)?;
         if let Some(origin) = from {
-            self.countries.get_mut(tag).unwrap().merchants.remove(origin);
+            self.countries
+                .get_mut(tag)
+                .unwrap()
+                .merchants
+                .remove(origin);
             self.merchants_changed(tag, &[origin]);
         }
-        self.countries.get_mut(tag).unwrap().merchant_journeys.push(MerchantJourney {
-            travel,
-            route,
-        });
-        self.merchant_arrivals.insert((travel.completes_on, tag.to_owned()));
+        self.countries
+            .get_mut(tag)
+            .unwrap()
+            .merchant_journeys
+            .push(MerchantJourney { travel, route });
+        self.merchant_arrivals
+            .insert((travel.completes_on, tag.to_owned()));
         self.change_log.country(DirtyDomains::TRADE, tag);
         Ok(())
     }
 
     /// 每日结算只取出当日到达的国家；同国同日到达的商人一起更新贸易政策。
     pub(crate) fn settle_merchant_journeys(&mut self, date: GameDate) {
-        while self.merchant_arrivals.first().is_some_and(|(due, _)| *due <= date) {
+        while self
+            .merchant_arrivals
+            .first()
+            .is_some_and(|(due, _)| *due <= date)
+        {
             let (due, tag) = self.merchant_arrivals.pop_first().unwrap();
             let port = self.main_trade_port(&tag);
             let home = port.and_then(|p| self.trade_graph.province_node(p));
-            let Some(country) = self.countries.get_mut(&tag) else { continue };
+            let Some(country) = self.countries.get_mut(&tag) else {
+                continue;
+            };
             let mut posted = Vec::new();
-            for journey in country.merchant_journeys.extract_if(.., |j| j.travel.completes_on == due) {
-                if let MerchantRoute::Posting { node, mut assignment, .. } = journey.route {
+            for journey in country
+                .merchant_journeys
+                .extract_if(.., |j| j.travel.completes_on == due)
+            {
+                if let MerchantRoute::Posting {
+                    node,
+                    mut assignment,
+                    ..
+                } = journey.route
+                {
                     if home == Some(node.as_str()) {
                         assignment = MerchantAssignment::Collect;
                     }
@@ -94,7 +120,10 @@ impl World {
                 }
             }
             if !posted.is_empty() {
-                self.merchants_changed(&tag, &posted.iter().map(String::as_str).collect::<Vec<_>>());
+                self.merchants_changed(
+                    &tag,
+                    &posted.iter().map(String::as_str).collect::<Vec<_>>(),
+                );
             }
             self.change_log.country(DirtyDomains::TRADE, &tag);
         }
@@ -125,8 +154,13 @@ impl World {
                 && date < travel.completes_on
                 && travel.started_on.days_until(travel.completes_on) <= 100
                 && match &journey.route {
-                    MerchantRoute::Posting { from, node, assignment } => {
-                        from.as_ref().is_none_or(|id| id != node && nodes.contains_key(id))
+                    MerchantRoute::Posting {
+                        from,
+                        node,
+                        assignment,
+                    } => {
+                        from.as_ref()
+                            .is_none_or(|id| id != node && nodes.contains_key(id))
                             && !posts.contains_key(node)
                             && destinations.insert(node)
                             && valid(node, assignment)

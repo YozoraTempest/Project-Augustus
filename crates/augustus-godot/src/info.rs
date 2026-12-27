@@ -506,7 +506,11 @@ pub(crate) fn country_preview(
     );
     number(&mut info, "capital", country.capital.map(u64::from));
     if card.is_none() {
-        number(&mut info, "main_trade_port", state.main_trade_port(tag).map(u64::from));
+        number(
+            &mut info,
+            "main_trade_port",
+            state.main_trade_port(tag).map(u64::from),
+        );
         text(&mut info, "home_node", state.home_node(tag));
         text(
             &mut info,
@@ -546,7 +550,10 @@ pub(crate) fn country_preview(
     number(&mut info, "mil_tech", country.mil_tech.map(u64::from));
     let tech_group = match &card {
         Some(card) => Some(card.technology_group.as_str()),
-        None => country.military.as_ref().map(|m| m.technology_group.as_str()),
+        None => country
+            .military
+            .as_ref()
+            .map(|m| m.technology_group.as_str()),
     };
     if let Some(group) = tech_group {
         info.set("technology_group", group);
@@ -555,7 +562,9 @@ pub(crate) fn country_preview(
         }
         text(&mut info, "tech_group_name", world.loaded_text(group));
     }
-    if card.is_none() && let Some(government) = state.government(tag) {
+    if card.is_none()
+        && let Some(government) = state.government(tag)
+    {
         text(&mut info, "government_key", Some(government.kind.as_str()));
         let reforms: Array<GString> = government
             .selected_reforms()
@@ -603,7 +612,11 @@ pub(crate) fn country_preview(
         text(&mut info, "government_type_icon_frame_source", Some(source));
     } else {
         if let Some(presentation) = presentation {
-            number(&mut info, "government_rank", presentation.government_rank.map(u64::from));
+            number(
+                &mut info,
+                "government_rank",
+                presentation.government_rank.map(u64::from),
+            );
             text(
                 &mut info,
                 "government_key",
@@ -690,7 +703,9 @@ pub(crate) fn country_preview(
     }
     let summary = match &card {
         Some(card) => &card.summary,
-        None => &world.country_summary(tag).expect("注册国家可以查询领土概况"),
+        None => &world
+            .country_summary(tag)
+            .expect("注册国家可以查询领土概况"),
     };
     info.set("province_count", summary.provinces as i64);
     number(&mut info, "development", summary.development);
@@ -741,16 +756,25 @@ pub(crate) fn war_relations(
         }
         rows.push(&row);
     };
-    let mut truces: Vec<_> = state.truces_of(tag)
+    let mut truces: Vec<_> = state
+        .truces_of(tag)
         .filter(|truce| truce.active_on(date))
         .filter_map(|truce| {
-            let other = truce.countries().iter().find(|country| country.as_str() != tag)?;
+            let other = truce
+                .countries()
+                .iter()
+                .find(|country| country.as_str() != tag)?;
             Some((other, truce.until()))
         })
         .collect();
     truces.sort_by_key(|(other, _)| world.country_order(other));
     for (other, until) in truces {
-        push(other, "LEDGER_TRUCE", "GFX_diplomacy_truce", crate::tooltip::truce_tip(world, other, until));
+        push(
+            other,
+            "LEDGER_TRUCE",
+            "GFX_diplomacy_truce",
+            crate::tooltip::truce_tip(world, other, until),
+        );
     }
     let mut reasons: Vec<_> = state.territorial_casus_belli(tag).into_iter().collect();
     reasons.sort_by_key(|(other, _)| world.country_order(other));
@@ -764,15 +788,23 @@ pub(crate) fn war_relations(
                 _ => continue,
             };
             if let Some(template) = world.loaded_text("DIPIRO_CB_SHORT") {
-                tips.push(crate::tooltip::fill_eu4(template, &[
-                    ("$WHO$", &world.display_name(tag)),
-                    ("$NAME$", &world.display_name(&other)),
-                    ("$CB$", &world.display_name(key)),
-                    ("$DESC$", &world.province_name(province)),
-                ]));
+                tips.push(crate::tooltip::fill_eu4(
+                    template,
+                    &[
+                        ("$WHO$", &world.display_name(tag)),
+                        ("$NAME$", &world.display_name(&other)),
+                        ("$CB$", &world.display_name(key)),
+                        ("$DESC$", &world.province_name(province)),
+                    ],
+                ));
             }
         }
-        push(&other, "CASUS_BELLIS", "GFX_diplomacy_casusbellis", Some(tips.join("\n")));
+        push(
+            &other,
+            "CASUS_BELLIS",
+            "GFX_diplomacy_casusbellis",
+            Some(tips.join("\n")),
+        );
     }
     rows
 }

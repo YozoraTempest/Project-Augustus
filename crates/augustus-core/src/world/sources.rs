@@ -22,8 +22,12 @@ pub(super) struct Sources {
 impl World {
     /// 同一套规则只建立一次索引。枚举序号只用于本进程内的数组下标。
     pub(super) fn modifier_sources(&self, key: ModifierKey) -> Sources {
-        self.modifier_keys.sources.get_or_init(|| self.index_sources())
-            .get(key as usize).copied().unwrap_or_default()
+        self.modifier_keys
+            .sources
+            .get_or_init(|| self.index_sources())
+            .get(key as usize)
+            .copied()
+            .unwrap_or_default()
     }
 
     fn index_sources(&self) -> Vec<Sources> {
@@ -37,14 +41,31 @@ impl World {
             mark(&mut entries[i]);
         };
         let age = &self.age_rules;
-        for &(key, _) in age.golden_era_modifiers.iter()
+        for &(key, _) in age
+            .golden_era_modifiers
+            .iter()
             .chain(&age.absolutism_modifiers)
-            .chain(age.definitions.iter().flat_map(|a| &a.abilities).flat_map(|a| &a.modifiers))
-            .chain(self.disaster_rules.definitions.iter().flat_map(|d| &d.modifiers))
+            .chain(
+                age.definitions
+                    .iter()
+                    .flat_map(|a| &a.abilities)
+                    .flat_map(|a| &a.modifiers),
+            )
+            .chain(
+                self.disaster_rules
+                    .definitions
+                    .iter()
+                    .flat_map(|d| &d.modifiers),
+            )
         {
             include(key, |s| s.age = true);
         }
-        for &(key, _) in self.institution_rules.definitions.iter().flat_map(|d| &d.bonus) {
+        for &(key, _) in self
+            .institution_rules
+            .definitions
+            .iter()
+            .flat_map(|d| &d.bonus)
+        {
             include(key, |s| s.institution = true);
         }
         for tier in &self.institution_rules.trade_center_tiers {
@@ -58,45 +79,97 @@ impl World {
                 include(key, |s| s.center_country = true);
             }
         }
-        for &(key, _) in self.diplomacy_rules.subject_types.values().flat_map(|r| &r.modifier_overlord) {
+        for &(key, _) in self
+            .diplomacy_rules
+            .subject_types
+            .values()
+            .flat_map(|r| &r.modifier_overlord)
+        {
             include(key, |s| s.subject_overlord = true);
         }
         let ideas = &self.idea_rules;
-        for effect in ideas.national.values().flat_map(|n| &n.traditions)
-            .chain(ideas.national.values().flat_map(|n| n.ideas.iter().chain([&n.ambition]))
-                .chain(ideas.groups.values().flat_map(|g| g.ideas.iter().chain([&g.bonus])))
-                .flat_map(|idea| &idea.effects))
-        {
+        for effect in ideas.national.values().flat_map(|n| &n.traditions).chain(
+            ideas
+                .national
+                .values()
+                .flat_map(|n| n.ideas.iter().chain([&n.ambition]))
+                .chain(
+                    ideas
+                        .groups
+                        .values()
+                        .flat_map(|g| g.ideas.iter().chain([&g.bonus])),
+                )
+                .flat_map(|idea| &idea.effects),
+        ) {
             include(effect.key, |s| s.idea = true);
         }
         let rules = &self.economy_rules;
         let religions = &self.religion_rules;
-        for key in [ToleranceOwn, ToleranceHeretic, ToleranceHeathen, GlobalMissionaryStrength]
-            .into_iter()
-            .chain(religions.faiths.values().flat_map(|f| f.modifiers.keys().copied()))
-            .chain(religions.schools.values().flat_map(|s| s.modifiers.keys().copied()))
-        {
+        for key in [
+            ToleranceOwn,
+            ToleranceHeretic,
+            ToleranceHeathen,
+            GlobalMissionaryStrength,
+        ]
+        .into_iter()
+        .chain(
+            religions
+                .faiths
+                .values()
+                .flat_map(|f| f.modifiers.keys().copied()),
+        )
+        .chain(
+            religions
+                .schools
+                .values()
+                .flat_map(|s| s.modifiers.keys().copied()),
+        ) {
             include(key, |s| s.religion = true);
         }
         for key in [GlobalAutonomy, GlobalUnrest].into_iter().chain(
-            [&rules.prestige_modifiers, &rules.legitimacy_modifiers, &rules.stability_modifiers,
-             &rules.positive_stability_modifiers, &rules.negative_stability_modifiers,
-             &rules.peace_modifiers, &rules.mercantilism_modifiers].into_iter().flat_map(|m| m.keys().copied()))
-        {
+            [
+                &rules.prestige_modifiers,
+                &rules.legitimacy_modifiers,
+                &rules.stability_modifiers,
+                &rules.positive_stability_modifiers,
+                &rules.negative_stability_modifiers,
+                &rules.peace_modifiers,
+                &rules.mercantilism_modifiers,
+            ]
+            .into_iter()
+            .flat_map(|m| m.keys().copied()),
+        ) {
             include(key, |s| s.politics = true);
         }
-        for key in [AdvisorCost].into_iter().chain(rules.base_modifiers.keys().copied())
-            .chain(rules.opening_modifiers.values().flatten().map(|entry| entry.0))
+        for key in [AdvisorCost]
+            .into_iter()
+            .chain(rules.base_modifiers.keys().copied())
+            .chain(
+                rules
+                    .opening_modifiers
+                    .values()
+                    .flatten()
+                    .map(|entry| entry.0),
+            )
         {
             include(key, |s| s.economy = true);
         }
-        for &key in self.technology_rules.levels.iter().flatten().flat_map(|l| l.modifiers.keys()) {
+        for &key in self
+            .technology_rules
+            .levels
+            .iter()
+            .flatten()
+            .flat_map(|l| l.modifiers.keys())
+        {
             include(key, |s| s.technology = true);
         }
         for key in [DiplomaticReputation].into_iter().chain(
-            self.colony_rules.subject_nation_modifiers.iter()
-                .chain(&self.colony_rules.large_colonial_modifiers).map(|v| v.0))
-        {
+            self.colony_rules
+                .subject_nation_modifiers
+                .iter()
+                .chain(&self.colony_rules.large_colonial_modifiers)
+                .map(|v| v.0),
+        ) {
             include(key, |s| s.colony = true);
         }
         entries

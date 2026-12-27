@@ -328,7 +328,11 @@ impl World {
         if old == next {
             return false;
         }
-        let entry = self.military.army_professionalism.entry(tag.to_owned()).or_default();
+        let entry = self
+            .military
+            .army_professionalism
+            .entry(tag.to_owned())
+            .or_default();
         entry.set_balance(next, limit);
         if entry.balance() == old {
             return false;
@@ -495,7 +499,10 @@ impl World {
                 limit,
                 rules.annual_ppm,
             ) {
-                balance.set_balance(balance.balance(), self.military_rules.max_army_professionalism);
+                balance.set_balance(
+                    balance.balance(),
+                    self.military_rules.max_army_professionalism,
+                );
                 self.change_log.country(D::MILITARY, &tag);
                 rates.insert(
                     tag,

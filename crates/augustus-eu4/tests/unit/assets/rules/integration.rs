@@ -5,8 +5,7 @@ use super::*;
 #[test]
 #[ignore = "requires EU4_GAME_DIR with installed expansions"]
 fn real_m6f_rule_room() {
-    let game =
-        std::path::PathBuf::from(std::env::var_os("EU4_GAME_DIR").expect("EU4_GAME_DIR"));
+    let game = std::path::PathBuf::from(std::env::var_os("EU4_GAME_DIR").expect("EU4_GAME_DIR"));
     let packs = rule_packs(&game).unwrap();
     let ids = [
         "Emperor",

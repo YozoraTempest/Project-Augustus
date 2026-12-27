@@ -113,8 +113,10 @@ fn exclusive_training_and_mission_rewards_do_not_leak_into_country_bonuses() {
     assert!(!guard.regiment_modifiers.contains_key(lost));
     let path = &d.report.sources[&(Domain::EventModifier, lost.into())];
     assert!(path.ends_with("z.txt"));
-    assert!(d.report.diagnostics.iter().any(|issue| matches!(issue,
-        ScriptDiagnostic::InvalidValue { path: source, key, .. } if source == path && key == lost)));
+    assert!(
+        d.report.diagnostics.iter().any(|issue| matches!(issue,
+        ScriptDiagnostic::InvalidValue { path: source, key, .. } if source == path && key == lost))
+    );
 }
 
 #[test]

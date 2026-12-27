@@ -121,7 +121,11 @@ pub(super) fn all_historical_units(
             let definition = content.read(Path::new("common").join(relative))?;
             units.insert(
                 tag,
-                read_historical_list(&definition, &script::parse(&definition)?, "historical_units")?,
+                read_historical_list(
+                    &definition,
+                    &script::parse(&definition)?,
+                    "historical_units",
+                )?,
             );
         }
     }

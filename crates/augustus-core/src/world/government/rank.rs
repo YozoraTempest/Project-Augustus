@@ -13,7 +13,9 @@ impl World {
         let country = self.country(tag).ok_or(Block::UnknownCountry)?;
         let government = country.government.as_ref().ok_or(Block::NoGovernment)?;
         let rules = self.government_rules();
-        let def = rules.government(&government.kind).ok_or(Block::UnknownGovernment)?;
+        let def = rules
+            .government(&government.kind)
+            .ok_or(Block::UnknownGovernment)?;
         let current_rank = self.effective_rank(tag).ok_or(Block::NoGovernment)?;
         if current_rank >= rules.max_rank.ok_or(Block::RankUndefined)? {
             return Err(Block::RankMaximum.into());
@@ -26,7 +28,10 @@ impl World {
         if rules.rank(next_rank).is_none() {
             return Err(Block::RankUndefined.into());
         }
-        let upgrade = rules.rank_upgrades.get(&next_rank).ok_or(Block::RankUndefined)?;
+        let upgrade = rules
+            .rank_upgrades
+            .get(&next_rank)
+            .ok_or(Block::RankUndefined)?;
         let mut land = self.owned_land_provinces(tag).peekable();
         if land.peek().is_none() {
             return Err(Block::NoLand.into());
@@ -36,12 +41,17 @@ impl World {
             .try_fold(0_u64, u64::checked_add)
             .ok_or(Block::Overflow)?;
         let diplomacy = self.diplomacy();
-        let subject_type = diplomacy.subject(tag).map(|tie| tie.script_type_id())
+        let subject_type = diplomacy
+            .subject(tag)
+            .map(|tie| tie.script_type_id())
             .or_else(|| diplomacy.tributary_overlord(tag).map(|_| "tributary_state"));
         let subject_blocked = subject_type.is_some_and(|id| {
-            self.diplomacy_rules().subject_types.get(id).is_none_or(|rule| {
-                rule.max_government_rank != 0 && next_rank > rule.max_government_rank
-            })
+            self.diplomacy_rules()
+                .subject_types
+                .get(id)
+                .is_none_or(|rule| {
+                    rule.max_government_rank != 0 && next_rank > rule.max_government_rank
+                })
         });
         let hre = self.is_hre_member(tag);
         let reason = if fixed_rank_for(rules, government, Some(def)).is_some() {
@@ -72,7 +82,8 @@ impl World {
             subject_type: subject_type.map(str::to_owned),
             reason,
         };
-        if reason.is_none() && !self.estate_rules.definitions.is_empty()
+        if reason.is_none()
+            && !self.estate_rules.definitions.is_empty()
             && self.estates.countries.contains_key(tag)
         {
             let mut probe = self.clone();
@@ -83,8 +94,14 @@ impl World {
     }
 
     fn apply_rank_upgrade(&mut self, quote: &GovernmentRankQuote) -> Result<(), GovernmentError> {
-        let country = self.country_mut(&quote.country).ok_or(Block::UnknownCountry)?;
-        country.government.as_mut().ok_or(Block::NoGovernment)?.base_rank = quote.next_rank;
+        let country = self
+            .country_mut(&quote.country)
+            .ok_or(Block::UnknownCountry)?;
+        country
+            .government
+            .as_mut()
+            .ok_or(Block::NoGovernment)?
+            .base_rank = quote.next_rank;
         country.add_prestige_milli(quote.prestige_gain_milli);
         Ok(())
     }
@@ -118,8 +135,13 @@ impl World {
         next.converge_government_absolutism(tag);
         next.verify_government_invariants(tag)?;
         next.reconcile_policies_with_events(
-            tag, date, PolicyChangeReason::Ineligible, humans, Some(&mut events),
-        ).map_err(|_| Block::InvariantViolation)?;
+            tag,
+            date,
+            PolicyChangeReason::Ineligible,
+            humans,
+            Some(&mut events),
+        )
+        .map_err(|_| Block::InvariantViolation)?;
         next.change_log.country(
             D::GOVERNMENT | D::CELESTIAL | D::DIPLOMACY | D::MILITARY | D::TREASURY,
             tag,

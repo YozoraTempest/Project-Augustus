@@ -72,7 +72,12 @@ impl World {
         errors
     }
 
-    fn apply_opening_decision(&mut self, tag: &str, id: &str, date: GameDate) -> Result<bool, String> {
+    fn apply_opening_decision(
+        &mut self,
+        tag: &str,
+        id: &str,
+        date: GameDate,
+    ) -> Result<bool, String> {
         if self.country(tag).is_none() {
             return Err(ScriptError::InvalidScope.to_string());
         }

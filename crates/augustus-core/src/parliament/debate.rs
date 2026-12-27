@@ -365,16 +365,15 @@ impl World {
     ) -> Result<ParliamentIssuePool> {
         let mut weights = BTreeMap::new();
         let mut excluded = BTreeMap::new();
-        let capacity = self.evaluate_issue_pool(tag, date, humans, None, issues, |id, result| {
-            match result {
+        let capacity =
+            self.evaluate_issue_pool(tag, date, humans, None, issues, |id, result| match result {
                 Ok(n) => {
                     weights.insert(id.clone(), n);
                 }
                 Err(reason) => {
                     excluded.insert(id.clone(), reason);
                 }
-            }
-        })?;
+            })?;
         Ok(ParliamentIssuePool {
             limit: capacity.min(weights.len()),
             weights,
@@ -446,8 +445,7 @@ impl World {
         for (id, issue) in issues {
             visit(
                 id,
-                issue_reward(eval, &scope, issue)
-                    .and_then(|_| weight(eval, &scope, &issue.script)),
+                issue_reward(eval, &scope, issue).and_then(|_| weight(eval, &scope, &issue.script)),
             );
         }
         usize::try_from(total.max(Money::ZERO)).map_err(|_| Overflow)

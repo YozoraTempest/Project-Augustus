@@ -2,7 +2,9 @@
 
 use std::fs;
 
-use augustus_core::{CasusBelli, EventSink, EventType, GameDate, Money, OpeningWarSpec, WarSide, World};
+use augustus_core::{
+    CasusBelli, EventSink, EventType, GameDate, Money, OpeningWarSpec, WarSide, World,
+};
 use augustus_eu4::{
     content::{ContentLayer, ContentStack, LayerKind, MountSource},
     world::OpeningWorld,
@@ -39,8 +41,10 @@ fn opening() -> (World, GameDate) {
         );
         write(
             &format!("history/provinces/{id} - {name}.txt"),
-            &format!("owner = {tag} controller = {tag} add_core = {tag}
-                      base_tax = 3 base_production = 2 base_manpower = 1 trade_goods = reed"),
+            &format!(
+                "owner = {tag} controller = {tag} add_core = {tag}
+                      base_tax = 3 base_production = 2 base_manpower = 1 trade_goods = reed"
+            ),
         );
     }
     write(
@@ -121,8 +125,9 @@ fn war(date: GameDate, attackers: &[&str], defenders: &[&str]) -> OpeningWarSpec
 #[test]
 fn joining_wars_respects_side_script_order_and_truces() {
     let (world, date) = opening();
-    let mut opposed =
-        world.clone().with_opening_wars(vec![war(date, &["ENG"], &["FRA"])], vec![]);
+    let mut opposed = world
+        .clone()
+        .with_opening_wars(vec![war(date, &["ENG"], &["FRA"])], vec![]);
     opposed
         .resolve_scripted_action("FRA", "ENG", "dispatch_council", true, date, None, None)
         .unwrap();
@@ -171,10 +176,8 @@ fn joining_wars_respects_side_script_order_and_truces() {
 #[test]
 fn diplomatic_scopes_visit_only_allies_and_opposing_war_participants() {
     let (world, date) = opening();
-    let mut world = world.with_opening_wars(
-        vec![war(date, &["AAA", "BBB"], &["ENG", "CCC"])],
-        vec![],
-    );
+    let mut world =
+        world.with_opening_wars(vec![war(date, &["AAA", "BBB"], &["ENG", "CCC"])], vec![]);
     assert!(world.diplomacy().allied("ENG", "CCC"));
     assert!(world.at_war("ENG", "AAA"));
     world

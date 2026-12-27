@@ -114,7 +114,9 @@ fn diplomatic_effects_apply_literal_power_and_persist_fractional_corruption() {
     let date = opening.start_date();
     let mut world = opening.state().clone();
     let wartime_quote = |world: &augustus_core::World, actor, target| {
-        world.quote_scripted_action(actor, target, "wartime_envoy", date, None).allowed
+        world
+            .quote_scripted_action(actor, target, "wartime_envoy", date, None)
+            .allowed
     };
     assert!(!wartime_quote(&world, "FRA", "ENG"));
     let wartime = world.clone().with_opening_wars(
@@ -147,7 +149,11 @@ fn diplomatic_effects_apply_literal_power_and_persist_fractional_corruption() {
     assert_eq!(world.corruption("FRA"), Some(Money::new(499_999, 6)));
     assert_eq!(world.corruption("ENG"), Some(Money::new(9_975, 2)));
     let changes = world.change_log();
-    assert!(changes.domains.contains(DirtyDomains::SCRIPT | DirtyDomains::CELESTIAL));
+    assert!(
+        changes
+            .domains
+            .contains(DirtyDomains::SCRIPT | DirtyDomains::CELESTIAL)
+    );
     assert!(changes.countries.contains("ENG"));
 
     let restored = SavedGame::capture(&world, &Simulation::new(date), "FRA")

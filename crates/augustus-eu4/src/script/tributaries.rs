@@ -79,10 +79,7 @@ pub(super) fn compile(
         overlord: Option<Field>,
     }
     let mut types = BTreeMap::<String, Subject>::new();
-    for dir in [
-        "common/subject_types",
-        "common/opinion_modifiers",
-    ] {
+    for dir in ["common/subject_types", "common/opinion_modifiers"] {
         declarations(stack, dir, macros, diagnostics, |c, root| {
             match (dir, root.key.as_str()) {
                 ("common/subject_types", _) => {

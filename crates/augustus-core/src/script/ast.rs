@@ -1269,7 +1269,11 @@ impl EffectStmt {
             AddOpinion { .. } => push(out, "add_opinion"),
             AddNamedOpinion { reverse, .. } => push(
                 out,
-                if *reverse { "reverse_add_opinion" } else { "add_opinion" },
+                if *reverse {
+                    "reverse_add_opinion"
+                } else {
+                    "add_opinion"
+                },
             ),
             AddBaseTax(_) => push(out, "add_base_tax"),
             AddInstitutionEmbracement { .. } => push(out, "add_institution_embracement"),

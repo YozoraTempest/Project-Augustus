@@ -34,9 +34,15 @@ fn scenario() -> (World, GameDate) {
         (id, province)
     });
     let borders = ids.clone().flat_map(|from| {
-        ((from + 1)..=tags.len() as u32).map(move |to| LandConnection { from, to, distance: 1 })
+        ((from + 1)..=tags.len() as u32).map(move |to| LandConnection {
+            from,
+            to,
+            distance: 1,
+        })
     });
-    let discoveries = tags.into_iter().map(|tag| (tag.into(), ids.clone().collect()));
+    let discoveries = tags
+        .into_iter()
+        .map(|tag| (tag.into(), ids.clone().collect()));
     let mut diplomacy = DiplomacyState::default();
     diplomacy.add_historical_rival("AAA", "DDD");
     diplomacy.add_historical_rival("AAA", "BBB");
@@ -103,15 +109,30 @@ fn opening_ai_and_picker_share_discovered_cross_region_targets_and_ledger_limits
         province.development.manpower = Some(3);
         (id, province)
     });
-    let geography = ids.clone().zip(tags).map(|(id, tag)| (id, ProvinceGeography {
-        continent: Some(if tag == "CCC" { "south" } else { "north" }.into()),
-        superregion: Some(tag.into()),
-        ..Default::default()
-    }));
-    let mut world = World::new(countries, provinces.collect(), ids, [], common::military_rules(), [])
-        .unwrap()
-        .with_script_geography(geography.collect())
-        .with_visibility_map([], [("AAA".into(), vec![2, 3]), ("BBB".into(), vec![1])].into());
+    let geography = ids.clone().zip(tags).map(|(id, tag)| {
+        (
+            id,
+            ProvinceGeography {
+                continent: Some(if tag == "CCC" { "south" } else { "north" }.into()),
+                superregion: Some(tag.into()),
+                ..Default::default()
+            },
+        )
+    });
+    let mut world = World::new(
+        countries,
+        provinces.collect(),
+        ids,
+        [],
+        common::military_rules(),
+        [],
+    )
+    .unwrap()
+    .with_script_geography(geography.collect())
+    .with_visibility_map(
+        [],
+        [("AAA".into(), vec![2, 3]), ("BBB".into(), vec![1])].into(),
+    );
     assert_eq!(world.rival_candidates("AAA", date), ["BBB"]);
     world.initialize_ai_rivals(&["AAA", "DDD"], date);
     assert!(world.diplomacy().rivals_of("AAA").next().is_none());
@@ -127,7 +148,9 @@ fn opening_ai_and_picker_share_discovered_cross_region_targets_and_ledger_limits
             &world.visibility_for(Some("AAA")),
             policy,
             date,
-            &QueryRequest::RivalPicker { current: String::new() },
+            &QueryRequest::RivalPicker {
+                current: String::new(),
+            },
         ) else {
             panic!("expected a rival picker");
         };
@@ -263,7 +286,12 @@ fn peace_clears_rivals_immediately_and_only_explicit_terms_impose_a_ban() {
             assert_eq!(signed.diplomacy().rival_banned_until("EEE", "AAA"), None);
         } else {
             assert_eq!(signed.diplomacy().subject("EEE").unwrap().overlord, "WAR");
-            assert!(signed.diplomacy().rival_banned_until("EEE", "AAA").is_some());
+            assert!(
+                signed
+                    .diplomacy()
+                    .rival_banned_until("EEE", "AAA")
+                    .is_some()
+            );
         }
     }
 }

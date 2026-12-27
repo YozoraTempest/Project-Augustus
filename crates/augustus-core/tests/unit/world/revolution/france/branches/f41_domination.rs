@@ -2,8 +2,8 @@
 
 use super::super::super::examples::*;
 use crate::{
-    Idea, IdeaEffect, IdeaGroupProgress, IdeaRules, MissionCatalog, MissionDef,
-    MissionSeriesDef, ModifierKey, ModifierValue, NationalIdeaRules, script::TriggerExpr,
+    Idea, IdeaEffect, IdeaGroupProgress, IdeaRules, MissionCatalog, MissionDef, MissionSeriesDef,
+    ModifierKey, ModifierValue, NationalIdeaRules, script::TriggerExpr,
 };
 #[test]
 fn junior_france_can_accept_new_ideas_without_opening_target_missions_or_losing_purchases() {

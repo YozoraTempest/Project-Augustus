@@ -158,10 +158,12 @@ impl Programs<'_> {
         };
         let pixel = without_line_comments(self.effect(effect)?.pixel?);
         let (_, main) = pixel.split_once("PDX_COLOR")?;
-        let shadow = self.layer_shadow_weight(main).map_or_else(String::new, |weight| {
-            let prefix = function.to_ascii_uppercase();
-            format!("#define {prefix}_SHADOW\nconst float {prefix}_WEIGHT = {weight};\n")
-        });
+        let shadow = self
+            .layer_shadow_weight(main)
+            .map_or_else(String::new, |weight| {
+                let prefix = function.to_ascii_uppercase();
+                format!("#define {prefix}_SHADOW\nconst float {prefix}_WEIGHT = {weight};\n")
+            });
         let bias = assignment(main, "float fresnelBias", &[])?;
         let facing = assignment(
             main,
@@ -352,7 +354,10 @@ fn sea_opacity(pixel: &str) -> Option<String> {
     let bindings = [("waterHeight", "level")];
     let level = assignment(pixel, "waterHeight", &bindings)?;
     let output = pixel.rsplit_once("return float4")?.1.split_once(';')?.0;
-    let alpha = translate_expression(output.trim().strip_suffix(')')?.rsplit_once(',')?.1, &bindings)?;
+    let alpha = translate_expression(
+        output.trim().strip_suffix(')')?.rsplit_once(',')?.1,
+        &bindings,
+    )?;
     Some(format!(
         "#define SOURCE_SEA_OPACITY\nfloat eu4_sea_opacity(float elevation) {{\n\
          float level = ({height}) / ({divisor});\n\

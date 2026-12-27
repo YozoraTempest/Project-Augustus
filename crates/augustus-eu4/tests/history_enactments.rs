@@ -85,7 +85,11 @@ fn country_history_enacts_only_due_decisions_without_click_requirements() {
         replace_paths: vec![],
     });
     let stack = ContentStack::from_layers(layers);
-    let open = |date| OpeningWorld::load_requested(&stack, Some(date), None, None).unwrap().0;
+    let open = |date| {
+        OpeningWorld::load_requested(&stack, Some(date), None, None)
+            .unwrap()
+            .0
+    };
 
     let before = open("1444.11.11");
     let world = before.state();
@@ -97,9 +101,18 @@ fn country_history_enacts_only_due_decisions_without_click_requirements() {
     assert!(!world.script_state().enacted_decisions["FRA"].contains("water_charter"));
 
     let opening = open("1444.11.12");
-    let early = before.country_card_at("FRA", "1444.11.11").unwrap().unwrap();
-    let due = before.country_card_at("FRA", "1444.11.12").unwrap().unwrap();
-    assert_eq!(due.summary.development.unwrap(), early.summary.development.unwrap() + 4);
+    let early = before
+        .country_card_at("FRA", "1444.11.11")
+        .unwrap()
+        .unwrap();
+    let due = before
+        .country_card_at("FRA", "1444.11.12")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        due.summary.development.unwrap(),
+        early.summary.development.unwrap() + 4
+    );
     assert_eq!(early.summary, before.country_summary("FRA").unwrap());
     assert_eq!(due.summary, opening.country_summary("FRA").unwrap());
     let world = opening.state();
@@ -141,6 +154,10 @@ fn country_history_enacts_only_due_decisions_without_click_requirements() {
         restored.script_state().enacted_decisions["FRA"],
         script.enacted_decisions["FRA"]
     );
-    assert!(restored.replay_opening_decisions(date, [(None, "FRA", "peat_charter")]).is_empty());
+    assert!(
+        restored
+            .replay_opening_decisions(date, [(None, "FRA", "peat_charter")])
+            .is_empty()
+    );
     assert_eq!(restored.corruption("FRA"), Some(Money::from(5)));
 }

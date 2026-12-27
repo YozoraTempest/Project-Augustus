@@ -45,7 +45,11 @@ fn goal(
                     .read_string()
                     .ok()
                     .and_then(|s| s.parse().ok())
-                    .filter(|id| provinces.get(id).is_some_and(|p| p.kind == ProvinceKind::Land));
+                    .filter(|id| {
+                        provinces
+                            .get(id)
+                            .is_some_and(|p| p.kind == ProvinceKind::Land)
+                    });
             }
             _ => {}
         }

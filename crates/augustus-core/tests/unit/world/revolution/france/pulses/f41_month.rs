@@ -33,10 +33,6 @@ fn empty_draw_is_consumed_once_and_debt_has_no_outer_yearly_limit() {
                 date().checked_add_days(limit - 1).unwrap()
             ));
         }
-        assert!(w.revolution_trouble_ready(
-            "FRA",
-            &id,
-            date().checked_add_days(limit).unwrap()
-        ));
+        assert!(w.revolution_trouble_ready("FRA", &id, date().checked_add_days(limit).unwrap()));
     }
 }

@@ -32,7 +32,11 @@ fn military_effects_clamp_to_country_bounds_and_update_the_next_branch() {
                     branches: vec![(
                         TriggerExpr::And(vec![
                             TriggerExpr::Compare(Metric::ArmyTradition, CompareOp::Eq, 100_000_000),
-                            TriggerExpr::Compare(Metric::ArmyProfessionalism, CompareOp::Eq, 630_000),
+                            TriggerExpr::Compare(
+                                Metric::ArmyProfessionalism,
+                                CompareOp::Eq,
+                                630_000,
+                            ),
                         ]),
                         vec![
                             EffectStmt::AddArmyTradition(Money::from(-120)),

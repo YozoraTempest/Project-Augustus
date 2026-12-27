@@ -7,7 +7,9 @@ use crate::diplomacy::{
 };
 use crate::events::{EventKind, EventSink, emit};
 use crate::script::ScriptError;
-use crate::{DirtyDomains as D, FleetMission, GameDate, ModifierKey, Money, SubjectRelation, World};
+use crate::{
+    DirtyDomains as D, FleetMission, GameDate, ModifierKey, Money, SubjectRelation, World,
+};
 
 impl World {
     /// 返回该属国可吞并或整合所需的年限；不允许时返回 `None`。
@@ -370,8 +372,7 @@ impl World {
             .subjects
             .iter()
             .filter(|(subject, relation)| {
-                !relation.upgrades.is_empty()
-                    && (absorbed(subject) || absorbed(&relation.overlord))
+                !relation.upgrades.is_empty() && (absorbed(subject) || absorbed(&relation.overlord))
             })
             .map(|(subject, _)| subject.clone())
             .collect();
@@ -401,8 +402,7 @@ impl World {
                 && subject != overlord
                 && !self.diplomacy.subject_group_contains(overlord, &subject)
             {
-                self.diplomacy.subjects.get_mut(&subject).unwrap().overlord =
-                    overlord.to_owned();
+                self.diplomacy.subjects.get_mut(&subject).unwrap().overlord = overlord.to_owned();
                 self.sync_shared_sight(overlord, &subject);
                 self.change_log
                     .country(D::DIPLOMACY | D::MODIFIERS, overlord);
@@ -411,10 +411,12 @@ impl World {
             }
             if let Some(progress) = self.diplomacy.annexations.remove(&subject) {
                 self.release_annexing_diplomat(&progress.overlord, &subject, date);
-                emit(sink.as_deref_mut(), date, || EventKind::AnnexationCancelled {
-                    overlord: progress.overlord,
-                    subject: subject.clone(),
-                    reason: AnnexationCancelReason::SubjectLost,
+                emit(sink.as_deref_mut(), date, || {
+                    EventKind::AnnexationCancelled {
+                        overlord: progress.overlord,
+                        subject: subject.clone(),
+                        reason: AnnexationCancelReason::SubjectLost,
+                    }
                 });
             }
             self.sync_shared_sight(&previous, &subject);

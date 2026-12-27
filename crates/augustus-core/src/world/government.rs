@@ -2026,8 +2026,8 @@ impl World {
             }
         }
         if name == "is_nomad" {
-            let flag =
-                self.resolve_government_flag_state(government, definition, "nomad", tag, date, humans);
+            let flag = self
+                .resolve_government_flag_state(government, definition, "nomad", tag, date, humans);
             state = match (state, flag) {
                 (ResolvedFlag::Known(true), _) | (_, ResolvedFlag::Known(true)) => {
                     ResolvedFlag::Known(true)

@@ -280,44 +280,48 @@ pub(super) fn overview(session: &AugustusSession, read: Read<'_>) -> VarDictiona
     let definitions = &opening.state().disaster_rules().definitions;
     let definition = |id: &str| definitions.iter().find(|definition| definition.id == id);
 
-    let active = data.active.as_ref().filter(|a| {
-        !matches!(read, Read::Tooltip(id) if id != a.id)
-    }).map(|active| {
-        if matches!(read, Read::Progress) {
-            return vdict! {
+    let active = data
+        .active
+        .as_ref()
+        .filter(|a| !matches!(read, Read::Tooltip(id) if id != a.id))
+        .map(|active| {
+            if matches!(read, Read::Progress) {
+                return vdict! {
+                    "id" => active.id.as_str(),
+                    "name" => disaster_name(opening, &active.id).as_str(),
+                    "progress_milli" => 100_000i64,
+                };
+            }
+            let definition = definition(&active.id);
+            let modifiers = definition.map_or(&[][..], |definition| &definition.modifiers);
+            let modifier_texts = super::ages::modifier_lines(opening, modifiers);
+            let tooltip = active_tooltip(
+                opening,
+                active,
+                definition,
+                &modifier_texts,
+                scripts.as_ref(),
+                &scope,
+            );
+            if matches!(read, Read::Tooltip(_)) {
+                return vdict! {"text" => tooltip.as_str(), "read_scope" => tag};
+            }
+            let mut row = vdict! {
                 "id" => active.id.as_str(),
                 "name" => disaster_name(opening, &active.id).as_str(),
+                "desc" => disaster_desc(opening, &active.id).as_str(),
+                "started_on" => active.started_on.to_string().as_str(),
+                "can_end" => active.can_end,
                 "progress_milli" => 100_000i64,
+                "modifiers" => &super::ages::modifier_rows(opening, modifiers),
+                "tooltip" => tooltip.as_str(),
             };
-        }
-        let definition = definition(&active.id);
-        let modifiers = definition.map_or(&[][..], |definition| &definition.modifiers);
-        let modifier_texts = super::ages::modifier_lines(opening, modifiers);
-        let tooltip = active_tooltip(
-            opening,
-            active,
-            definition,
-            &modifier_texts,
-            scripts.as_ref(),
-            &scope,
-        );
-        if matches!(read, Read::Tooltip(_)) {
-            return vdict! {"text" => tooltip.as_str(), "read_scope" => tag};
-        }
-        let mut row = vdict! {
-            "id" => active.id.as_str(),
-            "name" => disaster_name(opening, &active.id).as_str(),
-            "desc" => disaster_desc(opening, &active.id).as_str(),
-            "started_on" => active.started_on.to_string().as_str(),
-            "can_end" => active.can_end,
-            "progress_milli" => 100_000i64,
-            "modifiers" => &super::ages::modifier_rows(opening, modifiers),
-            "tooltip" => tooltip.as_str(),
-        };
-        row.set("active", true);
-        row
-    });
-    if matches!(read, Read::Tooltip(_)) && let Some(document) = active {
+            row.set("active", true);
+            row
+        });
+    if matches!(read, Read::Tooltip(_))
+        && let Some(document) = active
+    {
         return document;
     }
 

@@ -17,8 +17,8 @@ mod trade;
 pub mod trade_companies;
 pub mod trading_policies;
 pub use trade::{
-    MerchantAssignment, MerchantJourney, MerchantRoute, TradeError, TradeFlow, TradeGraph, TradeNode,
-    TradeProjection,
+    MerchantAssignment, MerchantJourney, MerchantRoute, TradeError, TradeFlow, TradeGraph,
+    TradeNode, TradeProjection,
 };
 pub use trade_companies::*;
 pub use trading_policies::*;
@@ -105,8 +105,8 @@ pub use world::leaders;
 
 pub use building::{
     BuildingDefinition, Construction, ConstructionError, ConstructionQuote, ConstructionRefund,
-    ConstructionRules, GreatProjectDefinition, GreatProjectTerms, GreatProjectTier,
-    GreatProjectEstimate, GreatProjectState,
+    ConstructionRules, GreatProjectDefinition, GreatProjectEstimate, GreatProjectState,
+    GreatProjectTerms, GreatProjectTier,
 };
 pub(crate) use combat::ReportedSide;
 pub use combat::{
@@ -128,10 +128,10 @@ pub use diplomacy::{
     AcceptanceFactor, AcceptanceReason, AnnexationCancelReason, AnnexationProgress, BASE_DIPLOMATS,
     BASE_RELATION_SLOTS, DIPLOMAT_RETURN_DAYS, DiplomacyError, DiplomacyRules, DiplomacyState,
     DiplomatPool, DiplomatTask, DiplomaticAction, DiplomaticOffer, DiplomaticOfferKind,
-    DiplomaticQuote, LibertyRules, OpinionModifier,
-    OpinionModifierKind, OpinionRule, OpinionRules, RivalRules, SubjectKind, SubjectRelation,
-    SubjectTargetPermissions, SubjectTypeRules, SubjectUpgradeError, SubjectUpgradeRules,
-    TributaryOffer, WarGoalFactors, WarGoalRules, WarGoalSide,
+    DiplomaticQuote, LibertyRules, OpinionModifier, OpinionModifierKind, OpinionRule, OpinionRules,
+    RivalRules, SubjectKind, SubjectRelation, SubjectTargetPermissions, SubjectTypeRules,
+    SubjectUpgradeError, SubjectUpgradeRules, TributaryOffer, WarGoalFactors, WarGoalRules,
+    WarGoalSide,
 };
 pub use dirty::{DirtyDomains, WorldChangeLog};
 pub use economy::{CountryFinances, MonthlyBudget, MonthlySettlement};
@@ -140,8 +140,8 @@ pub use loan::{BankruptcyState, EconomyError, EconomyRules, Loan};
 pub use manpower::{ManpowerPool, ManpowerRules, ManpowerSummary};
 pub use military::{
     Army, ArmyRows, Leader, LeaderError, LeaderHistory, LeaderKind, MilitaryRules, MilitaryState,
-    REGIMENT_STRENGTH, Recruitment, RecruitmentError, RecruitmentQuote, RecruitmentRefund, Regiment,
-    UnitKind,
+    REGIMENT_STRENGTH, Recruitment, RecruitmentError, RecruitmentQuote, RecruitmentRefund,
+    Regiment, UnitKind,
 };
 pub use modifier::{
     ModifierAccumulator, ModifierBreakdown, ModifierEntry, ModifierKey, ModifierScope,
@@ -152,9 +152,9 @@ pub use organization::{ArmyDisbandQuote, ArmyOrganizationError};
 pub use parliament::*;
 pub use peace::{
     CovertPeaceOrder, CovertTerm, CovertTreatyRules, PeaceError, PeaceNegotiationSheet, PeaceOffer,
-    PeaceQuote, PeaceRules,
-    PeaceSheet, PeaceTerms, ProvinceCost, ProvinceCostBreakdown, TradeObligation, TreatyError,
-    WarGoalTerms, WarScoreView, format_warscore_milli, province_cost, province_cost_milli,
+    PeaceQuote, PeaceRules, PeaceSheet, PeaceTerms, ProvinceCost, ProvinceCostBreakdown,
+    TradeObligation, TreatyError, WarGoalTerms, WarScoreView, format_warscore_milli, province_cost,
+    province_cost_milli,
 };
 pub use policy::*;
 pub use politics::{
@@ -181,7 +181,8 @@ pub use timed_task::{RefundPolicy, TaskProgress, TaskRefund, TimedTask};
 pub(crate) use war::WarState;
 pub use war::{
     BattleScore, CasusBelli, DeclarationCost, HistoricalWarGoal, OpeningWarSpec, Truce, War,
-    WarActionError, WarConclusion, WarError, WarLosses, WarParticipant, WarRole, WarSide, WarStatus,
+    WarActionError, WarConclusion, WarError, WarLosses, WarParticipant, WarRole, WarSide,
+    WarStatus,
 };
 pub use world::advisors::{AdvisorQuote, AdvisorRules, AdvisorType, HistoricalAdvisor};
 pub use world::prosperity::administration::maintenance::{
@@ -192,10 +193,10 @@ pub use world::{
     GoverningBuildingRule, ProvinceGoverningCost,
 };
 pub use world::{
-    ArmyChoice, GovernmentAiCandidateTrace, GovernmentAiTrace, LandSupplyRules, NodeSiegeModifiers, PeaceAiAction,
-    PeaceAiDecision, PeaceAiTrace, PeaceChoice, RecruitChoice, ScriptedActionQuote, SiegeContext, SupplyForecast,
-    TECHNOLOGY_BRANCHES, TechnologyError, TechnologyLevel, TechnologyQuote, TechnologyRules,
-    WarAiDecision, WarDiplomacyChoice, World, WorldError,
+    ArmyChoice, GovernmentAiCandidateTrace, GovernmentAiTrace, LandSupplyRules, NodeSiegeModifiers,
+    PeaceAiAction, PeaceAiDecision, PeaceAiTrace, PeaceChoice, RecruitChoice, ScriptedActionQuote,
+    SiegeContext, SupplyForecast, TECHNOLOGY_BRANCHES, TechnologyError, TechnologyLevel,
+    TechnologyQuote, TechnologyRules, WarAiDecision, WarDiplomacyChoice, World, WorldError,
 };
 pub use world::{CultureConversion, CultureError, CultureStatus, UnitSelectionError};
 pub use world::{

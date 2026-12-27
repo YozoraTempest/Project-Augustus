@@ -44,8 +44,7 @@ fn panel_percent(rate: i64, lower_is_better: bool) -> String {
 
 /// 历史分布的种子省份仅用于模拟。只有指定了发源地或允许实际诞生的思潮才显示来源。
 pub(crate) fn has_birthplace(def: &augustus_core::InstitutionDef) -> bool {
-    def.historical_start_province.is_some()
-        || !matches!(def.can_start, TriggerExpr::Always(false))
+    def.historical_start_province.is_some() || !matches!(def.can_start, TriggerExpr::Always(false))
 }
 
 pub(crate) fn country(opening: &OpeningWorld, tag: &str, date: GameDate) -> VarDictionary {
@@ -221,7 +220,10 @@ pub(crate) fn province(
         let origin = state.origins.get(key);
         let progress = state.progress(id, key);
         let present = progress == FULL_PROGRESS;
-        let embraced = p.owner.as_deref().is_some_and(|owner| state.embraced(owner, key));
+        let embraced = p
+            .owner
+            .as_deref()
+            .is_some_and(|owner| state.embraced(owner, key));
         all_present &= origin.is_none() || present;
         let monthly = world.institution_monthly_growth(id, key, date);
         let name = opening.display_name(key);

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use augustus_core::script::{DiplomaticActionScript, DiplomaticCondition, ScriptCatalog, TriggerExpr};
+use augustus_core::script::{
+    DiplomaticActionScript, DiplomaticCondition, ScriptCatalog, TriggerExpr,
+};
 use jomini::text::Operator;
 
 use super::{Compiler, Field};
@@ -47,7 +49,9 @@ pub(super) fn compile(c: &mut Compiler<'_>, action: &Field, catalog: &mut Script
             _ => c.unknown(field),
         }
     }
-    catalog.diplomatic_action_scripts.insert(action.key.clone(), rule);
+    catalog
+        .diplomatic_action_scripts
+        .insert(action.key.clone(), rule);
 }
 
 #[cfg(test)]

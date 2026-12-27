@@ -105,7 +105,9 @@ impl<'a> View<'a> {
         &self,
         read: impl FnOnce(&ScopeContext) -> Option<R>,
     ) -> Option<R> {
-        if matches!(self.from, Target::TradeNode(_)) || matches!(self.prev, Some(Target::TradeNode(_))) {
+        if matches!(self.from, Target::TradeNode(_))
+            || matches!(self.prev, Some(Target::TradeNode(_)))
+        {
             return None;
         }
         if self.depth == self.origin.depth {
@@ -130,17 +132,27 @@ impl<'a> View<'a> {
             From => self.from,
             Prev => self.prev?,
             Owner => Target::Country(w.province(self.current.province()?)?.owner.as_deref()?),
-            Controller => Target::Country(w.province(self.current.province()?)?.controller.as_deref()?),
+            Controller => Target::Country(
+                w.province(self.current.province()?)?
+                    .controller
+                    .as_deref()?,
+            ),
             SeaZone => Target::Province(w.port_sea(self.current.province()?)?),
             HomeTradeNode => Target::TradeNode(w.main_trade_node(self.current.owner(w)?)?),
             Capital => Target::Province(w.country(self.current.owner(w)?)?.capital?),
             ColonialParent => Target::Country(
-                &w.diplomacy().subject(self.current.country()?)
-                    .filter(|tie| tie.kind == crate::SubjectKind::Colony)?.overlord,
+                &w.diplomacy()
+                    .subject(self.current.country()?)
+                    .filter(|tie| tie.kind == crate::SubjectKind::Colony)?
+                    .overlord,
             ),
             Overlord => Target::Country(super::subject_overlord(w, self.current.country()?)?),
-            EventTarget(name) => self.origin.event_targets.get(name)
-                .or_else(|| w.script_state.global_event_targets.get(name))?.into(),
+            EventTarget(name) => self
+                .origin
+                .event_targets
+                .get(name)
+                .or_else(|| w.script_state.global_event_targets.get(name))?
+                .into(),
             GlobalEventTarget(name) => w.script_state.global_event_targets.get(name)?.into(),
             CountryTag(tag) => Target::Country(tag),
             ProvinceId(p) => Target::Province(*p),

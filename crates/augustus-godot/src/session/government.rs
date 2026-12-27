@@ -105,11 +105,7 @@ fn modifier_amount(key: ModifierKey, amount: ModifierValue) -> String {
         .paint(format_args!("{:+}{unit}", value.normalize()))
 }
 
-fn modifier_display_line(
-    opening: &OpeningWorld,
-    key: ModifierKey,
-    value: ModifierValue,
-) -> String {
+fn modifier_display_line(opening: &OpeningWorld, key: ModifierKey, value: ModifierValue) -> String {
     format!(
         "{}: {}",
         super::ages::modifier_label(opening, key),
@@ -373,8 +369,18 @@ fn enrich_tier(
 
 fn reform_date(opening: &OpeningWorld, date: GameDate) -> String {
     let months = [
-        "January", "February", "March", "April", "May", "June",
-        "July", "August", "September", "October", "November", "December",
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
     ];
     let month = months[usize::from(date.month() - 1)];
     crate::tooltip::eu4_text(
@@ -451,16 +457,14 @@ fn rank_action(
 ) -> Value {
     use crate::tooltip::{eu4_text, points_milli};
 
-    let name = |rank: u8| {
-        localized(opening, &format!("RANK_{rank}")).unwrap_or_else(|| rank.to_string())
-    };
+    let name =
+        |rank: u8| localized(opening, &format!("RANK_{rank}")).unwrap_or_else(|| rank.to_string());
     let current = name(level);
     let title = localized(opening, "UPGRADE_GOV_RANK")
         .or_else(|| localized(opening, "GOV_RANK"))
         .unwrap_or_default();
     let mut lines = vec![
-        eu4_text(opening, "CURRENT_GOVERNMENT_RANK_US", &[("RANK", &current)])
-            .unwrap_or(current),
+        eu4_text(opening, "CURRENT_GOVERNMENT_RANK_US", &[("RANK", &current)]).unwrap_or(current),
     ];
     let mut action = json!({"title": title});
     let reason = block.or_else(|| quote.and_then(|q| q.reason));
@@ -473,7 +477,11 @@ fn rank_action(
             .and_then(|q| q.subject_type.as_deref())
             .and_then(|id| localized(opening, &format!("{id}_title")))
             .and_then(|subject| {
-                eu4_text(opening, "CANNOT_UPGRADE_RANK_SUBJECT", &[("SUBJECTTYPE", &subject)])
+                eu4_text(
+                    opening,
+                    "CANNOT_UPGRADE_RANK_SUBJECT",
+                    &[("SUBJECTTYPE", &subject)],
+                )
             })
             .or_else(|| localized(opening, "SUBJECT")),
         Some(Block::RankUndefined) => localized(opening, "CANNOT_UPGRADE_RANK_FIXED_RANK_GENERIC"),

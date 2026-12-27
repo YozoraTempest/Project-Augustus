@@ -36,9 +36,16 @@ fn border_claim_uses_the_controlling_seats_network_even_when_both_diplomats_are_
         to,
         distance: 10,
     });
-    let mut world = World::new(countries, provinces, 1..=4, [], common::military_rules(), edges)
-        .unwrap()
-        .with_visibility_map([(1, 2), (1, 3), (1, 4)], Default::default());
+    let mut world = World::new(
+        countries,
+        provinces,
+        1..=4,
+        [],
+        common::military_rules(),
+        edges,
+    )
+    .unwrap()
+    .with_visibility_map([(1, 2), (1, 3), (1, 4)], Default::default());
     let seat = SeatSyncTarget::Country("AAA".into());
     let sight = [0, 2, 1, 1, 0];
     let read = |world: &World, viewer: &SeatSyncTarget, request| {

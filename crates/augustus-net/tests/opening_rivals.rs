@@ -60,7 +60,9 @@ fn first_baseline_includes_ai_enemies_only_on_new_games() {
             })
             .unwrap();
         let mut shadow = world.clone();
-        shadow.apply_authoritative_baseline(world, &baseline).unwrap();
+        shadow
+            .apply_authoritative_baseline(world, &baseline)
+            .unwrap();
         for state in [room.world(), &shadow] {
             assert_eq!(state.diplomacy().rival_since("ENG", "FRA"), expected);
             assert!(!state.diplomacy().rival("FRA", "ENG"));

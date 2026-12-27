@@ -314,7 +314,8 @@ impl World {
             self.diplomacy
                 .add_subject_type_since(overlord, tag, rules, Some(date));
         } else {
-            self.diplomacy.add_subject_since(overlord, tag, SubjectKind::Colony, Some(date));
+            self.diplomacy
+                .add_subject_since(overlord, tag, SubjectKind::Colony, Some(date));
         }
         self.transfer_provinces_to_colony(overlord, tag, provinces, date, sink.as_deref_mut());
         self.initialize_colonial_government(tag, date);

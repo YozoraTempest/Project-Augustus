@@ -10,9 +10,9 @@ mod cache;
 pub(crate) use cache::IndexedMissions;
 mod diplomatic_actions;
 pub use diplomatic_actions::{
-    DiplomaticActionScript, DiplomaticAiEntry, DiplomaticCondition,
-    DiplomaticConditionFailure, DiplomaticScore, DiplomaticScoreArithmetic, DiplomaticScoreOp,
-    DiplomaticScoreValue, ScriptedDiplomaticAction,
+    DiplomaticActionScript, DiplomaticAiEntry, DiplomaticCondition, DiplomaticConditionFailure,
+    DiplomaticScore, DiplomaticScoreArithmetic, DiplomaticScoreOp, DiplomaticScoreValue,
+    ScriptedDiplomaticAction,
 };
 pub mod eval;
 pub mod exec;

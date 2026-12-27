@@ -69,7 +69,11 @@ impl<'a> Revenue<'a> {
             base,
             || {
                 let tolerance = world.tolerance_with(id, |faith| {
-                    Some(self.local(id, &world.provinces[&id], faith).finish().flat_total)
+                    Some(
+                        self.local(id, &world.provinces[&id], faith)
+                            .finish()
+                            .flat_total,
+                    )
                 });
                 world.tax_from_tolerance(tolerance)
             },
@@ -79,7 +83,8 @@ impl<'a> Revenue<'a> {
 
     fn national_rate(&self, key: ModifierKey) -> Money {
         self.tag.map_or(Money::ONE, |tag| {
-            self.world.country_modifier_breakdown(tag, key)
+            self.world
+                .country_modifier_breakdown(tag, key)
                 .expect("registered country")
                 .apply(Money::ONE, Money::ZERO)
         })
@@ -97,7 +102,9 @@ impl<'a> Revenue<'a> {
                 .effective_autonomy_for(id, province)
                 .unwrap_or_default();
             let curve = self.world.autonomy_curve(id);
-            let rate = self.local(id, province, ModifierKey::LocalAutonomyEffect).finish();
+            let rate = self
+                .local(id, province, ModifierKey::LocalAutonomyEffect)
+                .finish();
             let factor = |coefficient| {
                 let base = Money::ONE + World::autonomy_adjustment(autonomy, coefficient);
                 rate.apply(base, Money::ZERO).max(Money::ZERO)
@@ -150,13 +157,16 @@ impl<'a> Revenue<'a> {
     pub(super) fn add(&self, id: u32, budget: &mut AnnualBudget) {
         let province = &self.world.provinces[&id];
         let autonomy = OnceCell::new();
-        budget.tax += self.tax(id, province, &autonomy).expect("active province has tax");
+        budget.tax += self
+            .tax(id, province, &autonomy)
+            .expect("active province has tax");
         if province.kind == ProvinceKind::Land {
             budget.production += self.production(id, province, &autonomy).unwrap_or_default();
         }
     }
 
     pub(super) fn active_tax(&self, id: u32) -> Money {
-        self.tax(id, &self.world.provinces[&id], &OnceCell::new()).expect("active province has tax")
+        self.tax(id, &self.world.provinces[&id], &OnceCell::new())
+            .expect("active province has tax")
     }
 }

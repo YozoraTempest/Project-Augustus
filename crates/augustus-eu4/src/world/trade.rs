@@ -41,7 +41,11 @@ pub(super) fn load(content: &ContentRoot) -> Result<TradeGraph, Error> {
                             .map_err(|_| bad())?;
                     }
                     "location" => {
-                        let province = value.read_str().map_err(|_| bad())?.parse().map_err(|_| bad())?;
+                        let province = value
+                            .read_str()
+                            .map_err(|_| bad())?
+                            .parse()
+                            .map_err(|_| bad())?;
                         locations.insert(id.clone(), province);
                     }
                     "members" => {

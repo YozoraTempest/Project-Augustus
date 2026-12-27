@@ -35,11 +35,7 @@ fn province(owner: &Belligerent, development: u64, progress: Progress) -> LandFa
     }
 }
 
-fn demand<'a>(
-    from: &'a Belligerent,
-    to: &'a Belligerent,
-    term: RevolutionTerm,
-) -> Proposal<'a> {
+fn demand<'a>(from: &'a Belligerent, to: &'a Belligerent, term: RevolutionTerm) -> Proposal<'a> {
     Proposal {
         proposer: &from.country,
         opponent: &to.country,

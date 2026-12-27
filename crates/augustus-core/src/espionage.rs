@@ -219,7 +219,9 @@ impl SpyRules {
             SabotageReputation => date.checked_add_days(self.sabotage_reputation_days),
             CorruptOfficials => date.checked_add_days(self.corrupt_officials_days),
             AgitateForLiberty => date.checked_add_months(self.agitate_for_liberty_months),
-            InfiltrateAdministration => date.checked_add_months(self.infiltrate_administration_months),
+            InfiltrateAdministration => {
+                date.checked_add_months(self.infiltrate_administration_months)
+            }
             _ => None,
         }
     }

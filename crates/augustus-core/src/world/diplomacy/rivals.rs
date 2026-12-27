@@ -23,7 +23,9 @@ impl<'a> RivalSearch<'a> {
                 .flat_map(|routes| routes.keys().copied())
                 .chain(world.map_contacts(id).iter().copied())
                 .chain(
-                    world.port_sea(id).into_iter()
+                    world
+                        .port_sea(id)
+                        .into_iter()
                         .flat_map(|sea| world.map_contacts(sea).iter().copied()),
                 )
             {
@@ -48,14 +50,18 @@ impl<'a> RivalSearch<'a> {
     }
 
     fn geography(&self, tag: &str) -> Option<&crate::script::ProvinceGeography> {
-        self.world.script_geography.get(&self.world.country(tag)?.capital?)
+        self.world
+            .script_geography
+            .get(&self.world.country(tag)?.capital?)
     }
 
     fn regional(&self, target: &str) -> bool {
-        self.geography(self.actor).zip(self.geography(target)).is_some_and(|(a, b)| {
-            a.superregion.is_some() && a.superregion == b.superregion
-                || a.region.is_some() && a.region == b.region
-        })
+        self.geography(self.actor)
+            .zip(self.geography(target))
+            .is_some_and(|(a, b)| {
+                a.superregion.is_some() && a.superregion == b.superregion
+                    || a.region.is_some() && a.region == b.region
+            })
     }
 
     fn check(&self, target: &str) -> Result<(), &'static str> {
@@ -65,7 +71,11 @@ impl<'a> RivalSearch<'a> {
         if world.diplomacy.rival(actor, target) {
             return Err("CANT_SET_RIVAL_ALREADY");
         }
-        if world.diplomacy.rival_banned_until(actor, target).is_some_and(|until| self.date < until) {
+        if world
+            .diplomacy
+            .rival_banned_until(actor, target)
+            .is_some_and(|until| self.date < until)
+        {
             return Err("NOT_ADD_RIVAL_UNTIL");
         }
         if !world.diplomacy.enemy(actor, target) {
@@ -85,7 +95,9 @@ impl<'a> RivalSearch<'a> {
             }
 
             let nearby = self.neighbors.contains(target);
-            let same_continent = self.geography(actor).zip(self.geography(target))
+            let same_continent = self
+                .geography(actor)
+                .zip(self.geography(target))
                 .is_some_and(|(a, b)| a.continent.is_some() && a.continent == b.continent);
             let historical = self.historical(target);
             if !nearby && !same_continent && !self.regional(target) && !historical {
@@ -101,7 +113,9 @@ impl<'a> RivalSearch<'a> {
             }
         }
         if !world.owned_land_provinces(target).any(|id| {
-            self.discovered.get(id as usize).is_some_and(|&seen| seen != 0)
+            self.discovered
+                .get(id as usize)
+                .is_some_and(|&seen| seen != 0)
         }) {
             return Err("RIVALS_NOT_POSSIBLE");
         }
@@ -110,8 +124,15 @@ impl<'a> RivalSearch<'a> {
 }
 
 fn rival_development(world: &World, tag: &str) -> u64 {
-    world.owned_land_provinces(tag)
-        .map(|id| world.provinces[&id].development.total().unwrap_or_default().max(1))
+    world
+        .owned_land_provinces(tag)
+        .map(|id| {
+            world.provinces[&id]
+                .development
+                .total()
+                .unwrap_or_default()
+                .max(1)
+        })
         .sum()
 }
 
@@ -182,7 +203,8 @@ impl World {
         } else {
             self.diplomacy_rules.rivals.change_years
         };
-        self.diplomacy.rival_since(actor, current)
+        self.diplomacy
+            .rival_since(actor, current)
             .map(|since| rival_anniversary(since, years))
     }
 
@@ -200,7 +222,8 @@ impl World {
 
     /// 新局按国家标签顺序在开局日 `date` 补齐 AI 宿敌，跳过 `humans` 中所有玩家席位。
     pub fn initialize_ai_rivals(&mut self, humans: &[&str], date: GameDate) {
-        let actors: Vec<_> = self.landed_country_tags()
+        let actors: Vec<_> = self
+            .landed_country_tags()
             .filter(|tag| !humans.contains(&tag.as_str()))
             .cloned()
             .collect();
@@ -265,15 +288,28 @@ impl World {
 
     /// Quotes diplomatic points for adding (`current` empty), removing (`next` empty), or replacing a rival.
     /// A rejected order returns its localization key and leaves the world unchanged.
-    pub fn quote_rival_change(&self, actor: &str, current: &str, next: &str, date: GameDate) -> Result<u32, &'static str> {
-        let Some(country) = self.country(actor).filter(|_| actor != REBEL_TAG && self.owned_land.contains_key(actor)) else {
+    pub fn quote_rival_change(
+        &self,
+        actor: &str,
+        current: &str,
+        next: &str,
+        date: GameDate,
+    ) -> Result<u32, &'static str> {
+        let Some(country) = self
+            .country(actor)
+            .filter(|_| actor != REBEL_TAG && self.owned_land.contains_key(actor))
+        else {
             return Err("RIVALS_NOT_POSSIBLE");
         };
         if current == next {
             return Err("CANT_SET_RIVAL_ALREADY");
         }
         if self.wars_of(actor).next().is_some() {
-            return Err(if current.is_empty() { "NOT_ADD_RIVAL_AT_WAR" } else { "NOT_REMOVE_RIVAL_AT_WAR" });
+            return Err(if current.is_empty() {
+                "NOT_ADD_RIVAL_AT_WAR"
+            } else {
+                "NOT_REMOVE_RIVAL_AT_WAR"
+            });
         }
         let cost = if current.is_empty() {
             if self.diplomacy.rivals_of(actor).count() >= self.rival_slots(actor) {
@@ -281,7 +317,9 @@ impl World {
             }
             0
         } else {
-            let until = self.rival_lock_until(actor, current).ok_or("NO_RIVAL_SELECTED")?;
+            let until = self
+                .rival_lock_until(actor, current)
+                .ok_or("NO_RIVAL_SELECTED")?;
             if date < until {
                 return Err("NOT_REMOVE_RIVAL_UNTIL");
             }
@@ -300,10 +338,19 @@ impl World {
     }
 
     /// Applies a current rival quote, debiting exactly the quoted diplomatic points on success.
-    pub fn change_rival(&mut self, actor: &str, current: &str, next: &str, date: GameDate) -> Result<(), &'static str> {
+    pub fn change_rival(
+        &mut self,
+        actor: &str,
+        current: &str,
+        next: &str,
+        date: GameDate,
+    ) -> Result<(), &'static str> {
         let cost = self.quote_rival_change(actor, current, next, date)?;
         if cost != 0 {
-            self.country_mut(actor).unwrap().monarch_power.spend(MonarchPowerKind::Dip, cost)
+            self.country_mut(actor)
+                .unwrap()
+                .monarch_power
+                .spend(MonarchPowerKind::Dip, cost)
                 .map_err(|_| "CANT_AFFORD_RIVAL_REMOVE")?;
             self.change_log.country(D::MONARCH_PWR, actor);
         }

@@ -83,14 +83,25 @@ fn relative_power_classes_agree_in_liberty_desire_and_subject_payments() {
         rules.subject_types.insert(id.into(), kind);
     }
     let mut world = opening(
-        &[("AAA", 1, 20), ("BBB", 2, 4), ("CCC", 3, 8), ("DDD", 4, 6), ("EEE", 5, 12)],
+        &[
+            ("AAA", 1, 20),
+            ("BBB", 2, 4),
+            ("CCC", 3, 8),
+            ("DDD", 4, 6),
+            ("EEE", 5, 12),
+        ],
         diplomacy,
         rules,
     );
     world.spawn_starting_armies();
 
     assert_eq!(world.liberty_desire("AAA"), None);
-    for (tag, desire, pays) in [("BBB", 54, false), ("CCC", 54, false), ("DDD", 27, true), ("EEE", 0, true)] {
+    for (tag, desire, pays) in [
+        ("BBB", 54, false),
+        ("CCC", 54, false),
+        ("DDD", 27, true),
+        ("EEE", 0, true),
+    ] {
         assert_eq!(world.liberty_desire(tag), Some(desire), "{tag}");
         let budget = world.country_monthly_budget(tag).unwrap();
         assert!(budget.tax > Money::ZERO, "{tag}");
@@ -118,15 +129,21 @@ fn liberty_desire_uses_exact_subject_rules_and_active_upgrades() {
             ..Default::default()
         },
         subject_types: [(kind.type_id.clone(), kind)].into(),
-        subject_upgrades: [("compact".into(), SubjectUpgradeRules {
-            liberty_desire_subject: Money::from(-9),
-            ..Default::default()
-        })].into(),
+        subject_upgrades: [(
+            "compact".into(),
+            SubjectUpgradeRules {
+                liberty_desire_subject: Money::from(-9),
+                ..Default::default()
+            },
+        )]
+        .into(),
         ..Default::default()
     };
     let mut world = opening(&[("AAA", 1, 20), ("BBB", 2, 8)], diplomacy, rules);
     let day = GameDate::new(1444, 11, 11).unwrap();
     assert_eq!(world.liberty_desire("BBB"), Some(30));
-    world.apply_subject_upgrade("AAA", "BBB", "compact", day, None, None).unwrap();
+    world
+        .apply_subject_upgrade("AAA", "BBB", "compact", day, None, None)
+        .unwrap();
     assert_eq!(world.liberty_desire("BBB"), Some(21));
 }

@@ -46,7 +46,10 @@ impl TradeLabels {
                 let mut names = vec![String::new()];
                 let mut members = Vec::new();
                 for (key, node) in world.state().trade_graph().nodes() {
-                    let Some(name) = world.loaded_text(key).map(str::trim).filter(|s| !s.is_empty())
+                    let Some(name) = world
+                        .loaded_text(key)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
                     else {
                         continue;
                     };
@@ -60,7 +63,9 @@ impl TradeLabels {
                 }));
             }
         }
-        self.rows.as_ref().map_or_else(Variant::nil, |rows| rows.to_variant())
+        self.rows
+            .as_ref()
+            .map_or_else(Variant::nil, |rows| rows.to_variant())
     }
 
     pub(super) fn fit(

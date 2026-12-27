@@ -7,7 +7,10 @@ use crate::{Defines, Error, content::ContentFile, encoding::Utf8OrWindows1252, s
 use augustus_core::{
     GameDate, MAX_AUTONOMY_MILLI, Province, ProvinceKind, World, script::ProvinceGeography,
 };
-use jomini::{common::Date, text::{ObjectReader, ValueReader}};
+use jomini::{
+    common::Date,
+    text::{ObjectReader, ValueReader},
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 type Object<'data, 'tokens> = ObjectReader<'data, 'tokens, Utf8OrWindows1252>;
@@ -21,7 +24,11 @@ pub(in crate::world) enum Effect {
     Discover(String),
     Autonomy(i32),
     Truce(String),
-    Opinion { who: String, id: String, months: Option<u32> },
+    Opinion {
+        who: String,
+        id: String,
+        months: Option<u32>,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -50,7 +57,9 @@ fn object<'data, 'tokens>(
     file: &ContentFile,
     value: &Value<'data, 'tokens>,
 ) -> Result<Object<'data, 'tokens>, Error> {
-    value.read_object().map_err(|e| Error::invalid(&file.path, e.to_string()))
+    value
+        .read_object()
+        .map_err(|e| Error::invalid(&file.path, e.to_string()))
 }
 
 fn condition(file: &ContentFile, node: &Object<'_, '_>, any: bool) -> Result<Condition, Error> {
@@ -64,18 +73,26 @@ fn condition(file: &ContentFile, node: &Object<'_, '_>, any: bool) -> Result<Con
         let child = match key.as_ref() {
             "AND" | "and" => condition(file, &object(file, &value)?, false)?,
             "OR" | "or" => condition(file, &object(file, &value)?, true)?,
-            "NOT" | "not" => Condition::Not(Box::new(condition(file, &object(file, &value)?, false)?)),
+            "NOT" | "not" => {
+                Condition::Not(Box::new(condition(file, &object(file, &value)?, false)?))
+            }
             "has_dlc" => Condition::Dlc(text_value(file, &value, &key)?),
             "province_id" => text_value(file, &value, &key)?
-                .parse().map_or(Condition::Unknown, Condition::Province),
-            "area" | "region" | "superregion" | "continent" =>
-                Condition::Geography(key.to_string(), text_value(file, &value, &key)?),
+                .parse()
+                .map_or(Condition::Unknown, Condition::Province),
+            "area" | "region" | "superregion" | "continent" => {
+                Condition::Geography(key.to_string(), text_value(file, &value, &key)?)
+            }
             "owned_by" => Condition::OwnedBy(text_value(file, &value, &key)?),
             _ => Condition::Unknown,
         };
         children.push(child);
     }
-    Ok(if any { Condition::Any(children) } else { Condition::All(children) })
+    Ok(if any {
+        Condition::Any(children)
+    } else {
+        Condition::All(children)
+    })
 }
 
 fn limit(file: &ContentFile, node: &Object<'_, '_>) -> Result<Condition, Error> {
@@ -99,10 +116,12 @@ pub(super) fn read(
         let key = key.read_str();
         let effect = match key.as_ref() {
             "limit" => continue,
-            "add_claim" | "remove_claim" if province_scope =>
-                Effect::Claim(text_value(file, &value, &key)?, key == "add_claim"),
-            "discover_province" if !province_scope =>
-                Effect::Discover(text_value(file, &value, &key)?),
+            "add_claim" | "remove_claim" if province_scope => {
+                Effect::Claim(text_value(file, &value, &key)?, key == "add_claim")
+            }
+            "discover_province" if !province_scope => {
+                Effect::Discover(text_value(file, &value, &key)?)
+            }
             "add_truce_with" if !province_scope => Effect::Truce(text_value(file, &value, &key)?),
             "add_local_autonomy" if province_scope => {
                 Effect::Autonomy(history_autonomy_delta(file, &value)?)
@@ -124,13 +143,17 @@ pub(super) fn read(
                     }
                     script::equal(file, op, &field)?;
                 }
-                let (Some(who), Some(id)) = (who, id) else { continue };
+                let (Some(who), Some(id)) = (who, id) else {
+                    continue;
+                };
                 Effect::Opinion { who, id, months }
             }
             "if" => {
                 let body = object(file, &value)?;
                 let effects = read(file, &body, province_scope)?;
-                if effects.is_empty() { continue; }
+                if effects.is_empty() {
+                    continue;
+                }
                 Effect::If(limit(file, &body)?, effects)
             }
             _ => {
@@ -151,8 +174,12 @@ pub(super) fn read(
                     }
                     _ if let Ok(id) = key.parse() => Selection::Province(id),
                     _ => {
-                        if key.contains('.') { continue; }
-                        let Ok(body) = value.read_object() else { continue };
+                        if key.contains('.') {
+                            continue;
+                        }
+                        let Ok(body) = value.read_object() else {
+                            continue;
+                        };
                         let children = read(file, &body, true)?;
                         if !children.is_empty() {
                             script::equal(file, op, &key)?;
@@ -166,7 +193,9 @@ pub(super) fn read(
                 };
                 let enters_province = !matches!(scope, Selection::Root);
                 let effects = read(file, &object(file, &value)?, enters_province)?;
-                if effects.is_empty() { continue; }
+                if effects.is_empty() {
+                    continue;
+                }
                 Effect::Select(scope, effects)
             }
         };
@@ -194,7 +223,9 @@ impl AutonomyWrite {
     pub(super) fn apply(&self, current: u32) -> u32 {
         match self {
             Self::Set(value) => *value,
-            Self::Add(delta) => current.saturating_add_signed(*delta).min(MAX_AUTONOMY_MILLI),
+            Self::Add(delta) => current
+                .saturating_add_signed(*delta)
+                .min(MAX_AUTONOMY_MILLI),
         }
     }
 }
@@ -218,7 +249,12 @@ impl Relations {
     pub(in crate::world) fn install_opinions(self, world: &mut World, opening: GameDate) {
         for opinion in self.opinions {
             world.add_named_opinion(
-                &opinion.observer, &opinion.target, &opinion.id, opinion.applied, opening, opinion.months,
+                &opinion.observer,
+                &opinion.target,
+                &opinion.id,
+                opinion.applied,
+                opening,
+                opinion.months,
             );
         }
     }
@@ -246,7 +282,11 @@ struct Scope<'a> {
 
 impl Scope<'_> {
     fn enter(self, province: Option<u32>) -> Self {
-        Self { province, previous_province: self.province, ..self }
+        Self {
+            province,
+            previous_province: self.province,
+            ..self
+        }
     }
 }
 
@@ -257,35 +297,56 @@ fn location<'a>(geo: &'a ProvinceGeography, kind: &str) -> Option<&'a str> {
         "superregion" => &geo.superregion,
         "continent" => &geo.continent,
         _ => return None,
-    }.as_deref()
+    }
+    .as_deref()
 }
 
 impl Replay<'_> {
     fn owner(&self, scope: Scope<'_>) -> Option<&str> {
         let id = scope.province?;
         let date = scope.date.unwrap_or_else(|| {
-            Date::from_ymd(scope.applied.year(), scope.applied.month(), scope.applied.day())
+            Date::from_ymd(
+                scope.applied.year(),
+                scope.applied.month(),
+                scope.applied.day(),
+            )
         });
-        self.history.writes.get(&id)?.owners.iter().rev()
+        self.history
+            .writes
+            .get(&id)?
+            .owners
+            .iter()
+            .rev()
             .find(|(change, _)| change.is_none_or(|change| change <= date))?
-            .1.as_deref()
+            .1
+            .as_deref()
     }
 
     fn matches(&self, condition: &Condition, scope: Scope<'_>) -> HistoryGate {
         match condition {
-            Condition::All(children) => children.iter().fold(HistoryGate::True,
-                |gate, child| gate.and(self.matches(child, scope))),
-            Condition::Any(children) => children.iter().fold(HistoryGate::False,
-                |gate, child| gate.or(self.matches(child, scope))),
+            Condition::All(children) => children.iter().fold(HistoryGate::True, |gate, child| {
+                gate.and(self.matches(child, scope))
+            }),
+            Condition::Any(children) => children.iter().fold(HistoryGate::False, |gate, child| {
+                gate.or(self.matches(child, scope))
+            }),
             Condition::Not(child) => self.matches(child, scope).negate(),
             Condition::Dlc(id) => HistoryGate::from_bool(self.dlcs.contains(id)),
             Condition::Province(id) => HistoryGate::from_bool(scope.province == Some(*id)),
             Condition::Geography(kind, name) => HistoryGate::from_bool(
-                scope.province.and_then(|id| self.geography.get(&id))
-                    .and_then(|geo| location(geo, kind)) == Some(name.as_str())
+                scope
+                    .province
+                    .and_then(|id| self.geography.get(&id))
+                    .and_then(|geo| location(geo, kind))
+                    == Some(name.as_str()),
             ),
             Condition::OwnedBy(tag) => HistoryGate::from_bool(
-                self.owner(scope) == Some(if tag.eq_ignore_ascii_case("ROOT") { scope.root } else { tag })
+                self.owner(scope)
+                    == Some(if tag.eq_ignore_ascii_case("ROOT") {
+                        scope.root
+                    } else {
+                        tag
+                    }),
             ),
             Condition::Unknown => HistoryGate::Unknown,
         }
@@ -295,47 +356,84 @@ impl Replay<'_> {
         match effect {
             Effect::If(gate, effects) => {
                 if self.matches(gate, scope) == HistoryGate::True {
-                    for effect in effects { self.run(effect, scope); }
+                    for effect in effects {
+                        self.run(effect, scope);
+                    }
                 }
             }
             Effect::Select(selection, effects) => {
                 let mut ids = Vec::new();
                 match selection {
                     Selection::Root => ids.push(None),
-                    Selection::Province(id) if self.geography.contains_key(id) => ids.push(Some(*id)),
+                    Selection::Province(id) if self.geography.contains_key(id) => {
+                        ids.push(Some(*id))
+                    }
                     Selection::Province(_) => {}
-                    Selection::Geography(name, gate) => ids.extend(self.geography.iter().filter_map(|(&id, geo)| {
-                        let matches = [&geo.area, &geo.region, &geo.superregion, &geo.continent]
-                            .into_iter().any(|key| key.as_deref() == Some(name.as_str()));
-                        (matches && self.matches(gate, scope.enter(Some(id))) == HistoryGate::True)
-                            .then_some(Some(id))
-                    })),
-                    Selection::Every { owned, limit } => ids.extend(self.geography.keys().filter_map(|&id| {
-                        let scope = scope.enter(Some(id));
-                        (!*owned || self.owner(scope) == Some(scope.root))
-                            .then_some(())
-                            .filter(|_| self.matches(limit, scope) == HistoryGate::True)
-                            .map(|()| Some(id))
-                    })),
+                    Selection::Geography(name, gate) => {
+                        ids.extend(self.geography.iter().filter_map(|(&id, geo)| {
+                            let matches =
+                                [&geo.area, &geo.region, &geo.superregion, &geo.continent]
+                                    .into_iter()
+                                    .any(|key| key.as_deref() == Some(name.as_str()));
+                            (matches
+                                && self.matches(gate, scope.enter(Some(id))) == HistoryGate::True)
+                                .then_some(Some(id))
+                        }))
+                    }
+                    Selection::Every { owned, limit } => {
+                        ids.extend(self.geography.keys().filter_map(|&id| {
+                            let scope = scope.enter(Some(id));
+                            (!*owned || self.owner(scope) == Some(scope.root))
+                                .then_some(())
+                                .filter(|_| self.matches(limit, scope) == HistoryGate::True)
+                                .map(|()| Some(id))
+                        }))
+                    }
                 }
                 for id in ids {
-                    for effect in effects { self.run(effect, scope.enter(id)); }
+                    for effect in effects {
+                        self.run(effect, scope.enter(id));
+                    }
                 }
             }
             Effect::Claim(tag, add) => {
                 let Some(id) = scope.province else { return };
-                if self.provinces[&id].kind != ProvinceKind::Land { return; }
-                let tag = if tag.eq_ignore_ascii_case("ROOT") { scope.root } else { tag };
-                if self.history.writes.get(&id).and_then(|writes| writes.claims.get(tag))
-                    .is_some_and(|date| *date > scope.date) { return; }
+                if self.provinces[&id].kind != ProvinceKind::Land {
+                    return;
+                }
+                let tag = if tag.eq_ignore_ascii_case("ROOT") {
+                    scope.root
+                } else {
+                    tag
+                };
+                if self
+                    .history
+                    .writes
+                    .get(&id)
+                    .and_then(|writes| writes.claims.get(tag))
+                    .is_some_and(|date| *date > scope.date)
+                {
+                    return;
+                }
                 let claims = self.history.claims.entry(id).or_default();
-                if *add { claims.insert(tag.into()); } else { claims.remove(tag); }
+                if *add {
+                    claims.insert(tag.into());
+                } else {
+                    claims.remove(tag);
+                }
             }
             Effect::Discover(value) => {
-                let id = if value.eq_ignore_ascii_case("PREV") { scope.previous_province }
-                    else { value.parse().ok() };
+                let id = if value.eq_ignore_ascii_case("PREV") {
+                    scope.previous_province
+                } else {
+                    value.parse().ok()
+                };
                 if let Some(id) = id.filter(|id| self.geography.contains_key(id)) {
-                    self.history.discoveries.entry(scope.root.into()).or_default().push(id);
+                    self.history
+                        .discoveries
+                        .entry(scope.root.into())
+                        .or_default()
+                        .push(id);
                 }
             }
             Effect::Autonomy(delta) => {
@@ -360,16 +458,20 @@ impl Replay<'_> {
                 if let Some(until) = scope.applied.checked_add_months(self.truce_months)
                     && until > self.opening
                 {
-                    self.relations.truces.push((scope.root.into(), other.clone(), until));
+                    self.relations
+                        .truces
+                        .push((scope.root.into(), other.clone(), until));
                 }
             }
-            Effect::Opinion { who, id, months } => self.relations.opinions.push(HistoricalOpinion {
-                observer: scope.root.into(),
-                target: who.clone(),
-                id: id.clone(),
-                applied: scope.applied,
-                months: *months,
-            }),
+            Effect::Opinion { who, id, months } => {
+                self.relations.opinions.push(HistoricalOpinion {
+                    observer: scope.root.into(),
+                    target: who.clone(),
+                    id: id.clone(),
+                    applied: scope.applied,
+                    months: *months,
+                })
+            }
         }
     }
 }
@@ -389,18 +491,44 @@ pub(in crate::world) fn apply(
     if records.is_empty() {
         return Ok(Relations::default());
     }
-    let truce_months = defines.u32("NDiplomacy", "TRUCE_YEARS")?.unwrap_or(5).saturating_mul(12);
+    let truce_months = defines
+        .u32("NDiplomacy", "TRUCE_YEARS")?
+        .unwrap_or(5)
+        .saturating_mul(12);
     let mut replay = Replay {
-        provinces, history, geography, dlcs, relations: Relations::default(),
-        changed_autonomy: BTreeSet::new(), opening, truce_months,
+        provinces,
+        history,
+        geography,
+        dlcs,
+        relations: Relations::default(),
+        changed_autonomy: BTreeSet::new(),
+        opening,
+        truce_months,
     };
-    let mut events: Vec<_> = records.iter().flat_map(|(tag, effects)| {
-        effects.iter().map(move |(date, effect)| (*date, tag.as_str(), effect))
-    }).collect();
+    let mut events: Vec<_> = records
+        .iter()
+        .flat_map(|(tag, effects)| {
+            effects
+                .iter()
+                .map(move |(date, effect)| (*date, tag.as_str(), effect))
+        })
+        .collect();
     events.sort_by_key(|(date, _, _)| *date);
     for (date, root, effect) in events {
-        let applied = date.map(history_day_to_game_date).transpose()?.unwrap_or(start);
-        replay.run(effect, Scope { root, province: None, previous_province: None, date, applied });
+        let applied = date
+            .map(history_day_to_game_date)
+            .transpose()?
+            .unwrap_or(start);
+        replay.run(
+            effect,
+            Scope {
+                root,
+                province: None,
+                previous_province: None,
+                date,
+                applied,
+            },
+        );
     }
     for id in replay.changed_autonomy {
         let writes = replay
@@ -413,8 +541,14 @@ pub(in crate::world) fn apply(
         let autonomy = writes
             .autonomy
             .iter()
-            .fold(writes.initial_autonomy, |current, (_, write)| write.apply(current));
-        replay.provinces.get_mut(&id).expect("mapped province").local_autonomy_milli = autonomy;
+            .fold(writes.initial_autonomy, |current, (_, write)| {
+                write.apply(current)
+            });
+        replay
+            .provinces
+            .get_mut(&id)
+            .expect("mapped province")
+            .local_autonomy_milli = autonomy;
     }
     Ok(replay.relations)
 }

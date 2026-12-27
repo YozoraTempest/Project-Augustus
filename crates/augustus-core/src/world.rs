@@ -541,9 +541,15 @@ impl World {
             .iter()
             .filter_map(|(&id, p)| p.conversion.is_some().then_some(id))
             .collect::<BTreeSet<_>>();
-        let merchant_arrivals = registry.iter().flat_map(|(tag, country)| {
-            country.merchant_journeys.iter().map(move |j| (j.travel.completes_on, tag.clone()))
-        }).collect();
+        let merchant_arrivals = registry
+            .iter()
+            .flat_map(|(tag, country)| {
+                country
+                    .merchant_journeys
+                    .iter()
+                    .map(move |j| (j.travel.completes_on, tag.clone()))
+            })
+            .collect();
         let mut world = Self {
             script_catalog: Default::default(),
             script_index: Default::default(),

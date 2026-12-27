@@ -118,16 +118,21 @@ fn modifier_hooks(c: &mut Compiler<'_>, block: &Field) -> Vec<AgeModifierHook> {
         }
         if f.key != "if"
             || f.non_object
-            || block.fields.get(i + 1).is_some_and(|next| {
-                matches!(next.key.as_str(), "else" | "else_if")
-            })
+            || block
+                .fields
+                .get(i + 1)
+                .is_some_and(|next| matches!(next.key.as_str(), "else" | "else_if"))
         {
             continue;
         }
         let Some((limit, body)) = f.fields.split_first() else {
             continue;
         };
-        if limit.key != "limit" || limit.non_object || limit.op != Operator::Equal || body.is_empty() {
+        if limit.key != "limit"
+            || limit.non_object
+            || limit.op != Operator::Equal
+            || body.is_empty()
+        {
             continue;
         }
         let scalar = |x: &Field| {
@@ -145,7 +150,8 @@ fn modifier_hooks(c: &mut Compiler<'_>, block: &Field) -> Vec<AgeModifierHook> {
                     && x.named("name").count() == 1
                     && x.named("duration").count() == 1
                     && x.fields.iter().all(|p| {
-                        scalar(p) && matches!(p.key.as_str(), "name" | "duration" | "desc" | "hidden")
+                        scalar(p)
+                            && matches!(p.key.as_str(), "name" | "duration" | "desc" | "hidden")
                     })
             });
         if !grant {
@@ -157,8 +163,12 @@ fn modifier_hooks(c: &mut Compiler<'_>, block: &Field) -> Vec<AgeModifierHook> {
                 _ => continue,
             };
             if cleanup.is_empty()
-                || !cleanup.iter().all(|x| x.key == "has_country_modifier" && scalar(x))
-                || !body.iter().all(|x| x.key == "remove_country_modifier" && scalar(x))
+                || !cleanup
+                    .iter()
+                    .all(|x| x.key == "has_country_modifier" && scalar(x))
+                || !body
+                    .iter()
+                    .all(|x| x.key == "remove_country_modifier" && scalar(x))
             {
                 continue;
             }

@@ -3,9 +3,9 @@
 use std::{path::Path, sync::LazyLock};
 
 use augustus_core::{
-    AcceptanceFactor, AcceptanceReason, DiplomatTask, GameDate, MerchantAssignment, MerchantJourney,
-    MerchantRoute, ModifierBreakdown, ModifierKey, ModifierSource, ModifierValue, Money, MonthlyBudget,
-    OpinionModifierKind, SpyMission, SubjectKind, World,
+    AcceptanceFactor, AcceptanceReason, DiplomatTask, GameDate, MerchantAssignment,
+    MerchantJourney, MerchantRoute, ModifierBreakdown, ModifierKey, ModifierSource, ModifierValue,
+    Money, MonthlyBudget, OpinionModifierKind, SpyMission, SubjectKind, World,
 };
 use augustus_eu4::{
     interface::{LocalisationCatalog, parse_localisation_bytes},
@@ -139,7 +139,10 @@ impl<'a> Text<'a> {
                     ("large_colonial_nation".into(), String::new())
                 }
                 ModifierSource::SubjectStatus { .. } => ("subject_nation".into(), String::new()),
-                ModifierSource::SubjectUpgrade { upgrade_id, subject_tag } => (upgrade_id, subject_tag),
+                ModifierSource::SubjectUpgrade {
+                    upgrade_id,
+                    subject_tag,
+                } => (upgrade_id, subject_tag),
                 ModifierSource::Prestige => ("prestige".into(), String::new()),
                 ModifierSource::Mercantilism => ("mercantilism".into(), String::new()),
                 ModifierSource::Legitimacy => ("legitimacy".into(), String::new()),
@@ -269,7 +272,10 @@ impl<'a> Text<'a> {
             } else {
                 None
             };
-            let name = reform_label.as_deref().unwrap_or(name).trim_end_matches(':');
+            let name = reform_label
+                .as_deref()
+                .unwrap_or(name)
+                .trim_end_matches(':');
             let amount = match value {
                 ModifierValue::Flat(n) if capacity => capacity_amount(n),
                 _ => localised_modifier_value(key, value, self.loc),
@@ -420,7 +426,9 @@ pub(crate) fn localised_modifier_value(
         } else {
             ("LEDGER_NO", "NO")
         };
-        let text = loc(label).or_else(|| PROJECT_ENGLISH.raw(fallback)).unwrap_or_default();
+        let text = loc(label)
+            .or_else(|| PROJECT_ENGLISH.raw(fallback))
+            .unwrap_or_default();
         return Role::status(enabled).paint(text);
     }
     modifier_value(amount, key.is_some_and(ModifierKey::lower_is_better))
@@ -666,7 +674,9 @@ pub(crate) fn merchant_journey(
         ),
         MerchantRoute::Returning { from } => (
             Some(from.as_str()),
-            capital.map(|id| opening.province_name(id)).unwrap_or_default(),
+            capital
+                .map(|id| opening.province_name(id))
+                .unwrap_or_default(),
             capital,
             "RETURNING",
         ),
@@ -694,7 +704,10 @@ fn merchant_tooltip(opening: &OpeningWorld, tag: &str) -> Option<Tooltip> {
     let mut text = Text::new(&loc);
     text.add(
         "MERCHANT_IRO",
-        &[("$CURRENT$", &free.to_string()), ("$TOTAL$", &total.to_string())],
+        &[
+            ("$CURRENT$", &free.to_string()),
+            ("$TOTAL$", &total.to_string()),
+        ],
     );
     for (node, order) in &country.merchants {
         let name = opening.display_name(node);
@@ -707,7 +720,8 @@ fn merchant_tooltip(opening: &OpeningWorld, tag: &str) -> Option<Tooltip> {
         }
     }
     for journey in &country.merchant_journeys {
-        text.lines.push(merchant_journey(opening, country.capital, journey).2);
+        text.lines
+            .push(merchant_journey(opening, country.capital, journey).2);
     }
     Some(text.done(Some(format!("country:{tag}"))))
 }
@@ -942,7 +956,10 @@ pub(crate) fn truce_tip(opening: &OpeningWorld, other: &str, until: GameDate) ->
     let text = Text::new(&loc);
     text.raw(
         "TRUCE_DIPVIEW_IRO",
-        &[("$WHO$", &opening.display_name(other)), ("$DATE$", &diplomatic_date(&text, until))],
+        &[
+            ("$WHO$", &opening.display_name(other)),
+            ("$DATE$", &diplomatic_date(&text, until)),
+        ],
     )
 }
 
@@ -1220,10 +1237,7 @@ fn country_tooltip(
         }
         "country.stability" | "country.boost_stability" => {
             let power = &country.monarch_power;
-            text.add(
-                "STABILITY_VAL",
-                &[("VAL", &country.stability.to_string())],
-            );
+            text.add("STABILITY_VAL", &[("VAL", &country.stability.to_string())]);
             if id == "country.boost_stability" {
                 if let Ok(cost) = world.quote_stability(tag) {
                     text.add(
@@ -1464,10 +1478,19 @@ pub(crate) fn debug_province_tooltip(
     let points = |value: Option<u32>| value.map_or_else(|| "—".into(), |n| n.to_string());
     text.lines.push(format!(
         "{}\nOwner: {} · Controller: {}\nDevelopment: {}/{}/{}\nFort {} · Garrison {}/{}",
-        Role::Highlight.paint(format_args!("#{id} {} ({:?})", opening.province_name(id), province.kind)),
-        province.owner.as_deref().unwrap_or("—"), province.controller.as_deref().unwrap_or("—"),
-        points(development.tax), points(development.production), points(development.manpower),
-        world.province_fort_level(id), world.province_garrison(id).unwrap_or_default(), world.province_garrison_cap(id),
+        Role::Highlight.paint(format_args!(
+            "#{id} {} ({:?})",
+            opening.province_name(id),
+            province.kind
+        )),
+        province.owner.as_deref().unwrap_or("—"),
+        province.controller.as_deref().unwrap_or("—"),
+        points(development.tax),
+        points(development.production),
+        points(development.manpower),
+        world.province_fort_level(id),
+        world.province_garrison(id).unwrap_or_default(),
+        world.province_garrison_cap(id),
     ));
     if world.is_active_land(id) {
         if let Some(autonomy) = world.province_effective_autonomy_milli(id) {

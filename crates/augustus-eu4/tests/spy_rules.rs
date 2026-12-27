@@ -35,7 +35,9 @@ fn spy_overlay_changes_network_growth_and_converts_annual_discovery_to_monthly()
          NDefines.NDiplomacy.BASE_SPY_DISCOVERY_CHANCE = 0.48",
     )
     .unwrap();
-    let rate = world.state().spy_rate_breakdown(&NetworkKey::new("FRA", "ENG"));
+    let rate = world
+        .state()
+        .spy_rate_breakdown(&NetworkKey::new("FRA", "ENG"));
     assert_eq!(rate.growth_micro, 0);
     assert_eq!(rate.monthly_discovery_ppm, 40_000);
 }

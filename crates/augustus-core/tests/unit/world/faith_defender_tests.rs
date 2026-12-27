@@ -238,15 +238,8 @@ fn defender_term_ends_on_vassalization_even_if_released_same_month() {
         crate::DiplomaticAction::DemandVassalization,
         crate::DiplomaticAction::ReleaseSubject,
     ] {
-        w.issue_diplomatic_action(
-            ("A02", "A01"),
-            action,
-            date,
-            None,
-            &[],
-            None,
-        )
-        .unwrap();
+        w.issue_diplomatic_action(("A02", "A01"), action, date, None, &[], None)
+            .unwrap();
         assert_eq!(w.is_defender_of_faith("A01"), Ok(false));
     }
     assert!(w.diplomacy().subject("A01").is_none());

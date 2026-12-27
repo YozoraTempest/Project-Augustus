@@ -246,7 +246,9 @@ impl World {
                 self.plan_wartime_diplomacy(tag, date, humans, sink.as_deref_mut(), &mut cache);
             let peace = self.offer_peace(tag, date, humans, sink.as_deref_mut(), &mut cache);
             // Peace can end battles or bankrupt the payer. Recruitment and moves only issue orders.
-            if diplomacy.iter().any(|choice| choice.action == "separate_peace")
+            if diplomacy
+                .iter()
+                .any(|choice| choice.action == "separate_peace")
                 || peace.iter().any(|choice| {
                     matches!(
                         choice.action.as_str(),
@@ -326,13 +328,21 @@ impl World {
 
     /// 同一对国家的和议等待玩家答复，拒绝后从答复日起按外交冷却期重新计时。
     fn defer_peace_offer(&self, proposer: &str, target: &str, date: GameDate) -> bool {
-        let months = self.script_catalog.tributary_rules.cooldown_months.unwrap_or(1).max(1);
+        let months = self
+            .script_catalog
+            .tributary_rules
+            .cooldown_months
+            .unwrap_or(1)
+            .max(1);
         self.peace_inbox(target)
             .any(|(_, offer)| offer.proposer == proposer)
             || self.war_state.peace_rejections.iter().any(|row| {
                 row.proposer == proposer
                     && row.target == target
-                    && row.rejected_on.checked_add_months(months).is_none_or(|until| date < until)
+                    && row
+                        .rejected_on
+                        .checked_add_months(months)
+                        .is_none_or(|until| date < until)
             })
     }
 
@@ -459,19 +469,13 @@ impl World {
                 continue;
             };
             if matches!(
-                    war.casus_belli(),
-                    crate::CasusBelli::Covert(_) | crate::CasusBelli::Revolution(_)
-                )
-            {
+                war.casus_belli(),
+                crate::CasusBelli::Covert(_) | crate::CasusBelli::Revolution(_)
+            ) {
                 let revolution = matches!(war.casus_belli(), crate::CasusBelli::Revolution(_));
                 if let Some(order) = self.special_peace_choice(country, &enemy, war.id(), date) {
-                    let result = self.execute_ai_peace(
-                        order,
-                        date,
-                        sink.as_deref_mut(),
-                        cache,
-                        humans,
-                    );
+                    let result =
+                        self.execute_ai_peace(order, date, sink.as_deref_mut(), cache, humans);
                     choices.push(PeaceChoice {
                         enemy,
                         action: if result.is_ok() {
@@ -698,12 +702,17 @@ impl World {
                         ducats_loans,
                     }
                 };
-                let (action, reason) =
-                    match self.execute_ai_peace(command, date, sink.as_deref_mut(), cache, humans) {
-                        Ok(_) if player => ("peace_offer", "demands_sent".to_owned()),
-                        Ok(_) => ("cede", "demands_accepted".to_owned()),
-                        Err(error) => ("failed", error.error_code().to_owned()),
-                    };
+                let (action, reason) = match self.execute_ai_peace(
+                    command,
+                    date,
+                    sink.as_deref_mut(),
+                    cache,
+                    humans,
+                ) {
+                    Ok(_) if player => ("peace_offer", "demands_sent".to_owned()),
+                    Ok(_) => ("cede", "demands_accepted".to_owned()),
+                    Err(error) => ("failed", error.error_code().to_owned()),
+                };
                 choices.push(PeaceChoice {
                     enemy,
                     action: action.to_owned(),
@@ -1075,7 +1084,9 @@ impl World {
             .keys()
             .filter_map(|p| self.provinces[p].owner.clone())
             .chain(self.rebels.army_factions.keys().filter_map(|id| {
-                let tag = self.provinces[&self.army_rows()[id].province].owner.as_ref()?;
+                let tag = self.provinces[&self.army_rows()[id].province]
+                    .owner
+                    .as_ref()?;
                 self.hostile_to_state(*id, tag).then(|| tag.clone())
             }))
             .collect()
@@ -1699,7 +1710,8 @@ impl World {
                 continue;
             };
             let safe = safe.get_or_insert_with(|| self.safe_assembly_days(plan, blocked));
-            let Some(group) = Self::pick_group(plan, target, &candidates, musters, enemy, exit, safe)
+            let Some(group) =
+                Self::pick_group(plan, target, &candidates, musters, enemy, exit, safe)
             else {
                 continue;
             };
@@ -1772,9 +1784,7 @@ impl World {
         candidates
             .iter()
             .copied()
-            .filter(|army| {
-                army.power > enemy && self.retreat_allows(plan, target, army.men)
-            })
+            .filter(|army| army.power > enemy && self.retreat_allows(plan, target, army.men))
             .min_by_key(|army| {
                 let sticky = u8::from(!plan.old.get(&army.id).is_some_and(|saved| {
                     saved.role == ROLE_ASSEMBLE && saved.target == target && saved.muster.is_none()
@@ -1802,7 +1812,8 @@ impl World {
         }
         if selected.is_none() {
             for &muster in musters {
-                let Some(group) = Self::group_at(plan, target, muster, candidates, enemy, exit, safe)
+                let Some(group) =
+                    Self::group_at(plan, target, muster, candidates, enemy, exit, safe)
                 else {
                     continue;
                 };
@@ -1851,9 +1862,8 @@ impl World {
         let mut men = 0_u64;
         let mut max_days = 0_u32;
         for army in pool {
-            let ready = power > enemy
-                && !ids.is_empty()
-                && !enemy_strength_blocks_retreat(men, exit);
+            let ready =
+                power > enemy && !ids.is_empty() && !enemy_strength_blocks_retreat(men, exit);
             if ready {
                 break;
             }
@@ -1883,11 +1893,7 @@ impl World {
             let army = snap(snaps, *id);
             army.province == target || (army.moving && army.dest == Some(target))
         });
-        if ready || en_route {
-            target
-        } else {
-            muster
-        }
+        if ready || en_route { target } else { muster }
     }
 
     /// 退路封锁随敌军人数单调增加，每个集合点都可用目标旁最弱的有效退路验证。

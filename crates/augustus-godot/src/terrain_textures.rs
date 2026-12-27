@@ -99,7 +99,10 @@ pub fn graphics_parameters(graphics: &GraphicsDefines) -> VarDictionary {
     result.set("detailed_cutoff", graphics.detailed_cutoff);
     result.set("refraction_cutoff", graphics.refraction_cutoff);
     result.set("arrow_speed", graphics.arrow_speed);
-    result.set("naval_unit_movement_speed", graphics.naval_unit_movement_speed);
+    result.set(
+        "naval_unit_movement_speed",
+        graphics.naval_unit_movement_speed,
+    );
     let [min_height, max_height] = graphics.camera_height;
     result.set("camera_height", Vector2::new(min_height, max_height));
     let [r, g, b, a] = graphics.selection_border_color;

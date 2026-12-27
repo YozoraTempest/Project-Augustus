@@ -43,7 +43,9 @@ impl TradeSites {
         let estuary_sprite = format!("GFX_modifier_{ESTUARY_PICTURE}");
         for id in provinces {
             if (!sight.is_empty() && sight.get(id as usize) != Some(&2))
-                || !state.province(id).is_some_and(|p| p.kind == ProvinceKind::Land)
+                || !state
+                    .province(id)
+                    .is_some_and(|p| p.kind == ProvinceKind::Land)
             {
                 continue;
             }

@@ -5,9 +5,7 @@ use crate::revolution_types::{CountryInstance, MilliPoints, Progress, Revolution
 use crate::{
     Command, Country, CourtPerson, Development, GameDate, GovernmentDef, GovernmentPublic,
     Province, ProvinceKind, ReformDef, ReformTier, World,
-    script::{
-        EventDef, EventOptionDef, ProvinceGeography, ScopeKind, ScriptCatalog, TriggerExpr,
-    },
+    script::{EventDef, EventOptionDef, ProvinceGeography, ScopeKind, ScriptCatalog, TriggerExpr},
     world::trade::test_fixtures::military_rules,
 };
 pub fn date() -> GameDate {

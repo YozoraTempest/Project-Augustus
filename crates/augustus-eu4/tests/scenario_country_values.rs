@@ -112,7 +112,13 @@ fn country_values_replay_in_date_order_and_reset_between_openings() {
     );
     assert_eq!(
         values(&earlier),
-        (11_250, Money::new(125, 1), Money::new(12, 2), 20_000, 40_000)
+        (
+            11_250,
+            Money::new(125, 1),
+            Money::new(12, 2),
+            20_000,
+            40_000
+        )
     );
 
     let world = earlier.state();
@@ -124,9 +130,14 @@ fn country_values_replay_in_date_order_and_reset_between_openings() {
     let country = world.country("FRA").unwrap();
     let power = &country.monarch_power;
     assert_eq!((power.adm, power.dip, power.mil), (1000, 98, 98));
-    let taxes: Money = world.owned_land_provinces("FRA")
-        .map(|p| world.province_annual_tax(p).unwrap()).sum();
-    assert_eq!(country.finances.treasury(), (taxes * Money::from(2)).max(Money::from(50)));
+    let taxes: Money = world
+        .owned_land_provinces("FRA")
+        .map(|p| world.province_annual_tax(p).unwrap())
+        .sum();
+    assert_eq!(
+        country.finances.treasury(),
+        (taxes * Money::from(2)).max(Money::from(50))
+    );
     assert!(earlier.country_history_has_conflicts("ENG"));
     assert_eq!(world.country("ENG").unwrap().national_focus, None);
     assert_eq!(world.monthly_monarch_power("ENG"), Some([7, 7, 7]));

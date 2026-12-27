@@ -29,8 +29,13 @@ impl MapConfig {
             let key = key.read_str();
             if !matches!(
                 key.as_ref(),
-                "width" | "height" | "max_provinces" | "definitions" | "provinces"
-                    | "positions" | "adjacencies"
+                "width"
+                    | "height"
+                    | "max_provinces"
+                    | "definitions"
+                    | "provinces"
+                    | "positions"
+                    | "adjacencies"
             ) {
                 continue;
             }
@@ -83,7 +88,10 @@ impl MapConfig {
             max_provinces,
             definitions: map_path("definitions")?,
             provinces: map_path("provinces")?,
-            positions: fields.get("positions").map(|_| map_path("positions")).transpose()?,
+            positions: fields
+                .get("positions")
+                .map(|_| map_path("positions"))
+                .transpose()?,
             adjacencies: fields
                 .get("adjacencies")
                 .map(|_| map_path("adjacencies"))

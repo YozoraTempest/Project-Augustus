@@ -10,8 +10,10 @@ fn multimesh_trade_instance_preserves_transform_and_shader_ids() {
     );
     let mut instance = [0.0; STRIDE];
     write_instance(&mut instance, pose, 515, 19.0);
-    assert_eq!(instance, [
-        0.0, 0.0, -1.0, 11.0, 0.0, 1.0, 0.0, 22.0, 1.0, 0.0, 0.0, 33.0,
-        3.0, 2.0, 19.0, 0.0,
-    ]);
+    assert_eq!(
+        instance,
+        [
+            0.0, 0.0, -1.0, 11.0, 0.0, 1.0, 0.0, 22.0, 1.0, 0.0, 0.0, 33.0, 3.0, 2.0, 19.0, 0.0,
+        ]
+    );
 }

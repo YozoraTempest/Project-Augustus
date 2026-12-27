@@ -4,9 +4,9 @@
 mod common;
 
 use augustus_core::{
-    CasusBelli, Command, Country, DiplomacyRules, EventSink, GameDate, LandConnection, Money,
-    MonarchPowerKind, OpeningWarSpec, PeaceRules, PeaceTerms, Province, ProvinceKind, Simulation,
-    TreatyError, World,
+    CasusBelli, Command, Country, DiplomacyRules, EventSink, GameDate, LandConnection,
+    MonarchPowerKind, Money, OpeningWarSpec, PeaceRules, PeaceTerms, Province, ProvinceKind,
+    Simulation, TreatyError, World,
     lockstep::{Host, Proposal, Seat},
     script::{
         EffectStmt, ScopeRef, ScriptCatalog, ScriptedPeaceTreaty, ScriptedWarscoreCost, TriggerExpr,
@@ -78,7 +78,9 @@ fn scenario(occupied: bool, catalog: ScriptCatalog) -> World {
     .unwrap()
     .with_visibility_map(
         [],
-        capitals.map(|(_, tag)| (tag.into(), vec![1, 2, 3, 4])).into(),
+        capitals
+            .map(|(_, tag)| (tag.into(), vec![1, 2, 3, 4]))
+            .into(),
     )
     .with_script_catalog(catalog)
 }
@@ -185,10 +187,13 @@ fn unavailable_and_duplicate_special_terms_do_not_reach_the_inbox() {
             (SURVEY.into(), survey_term()),
             ("po_hidden_survey".into(), hidden),
             ("po_blocked_survey".into(), blocked),
-            ("po_requires_cb".into(), ScriptedPeaceTreaty {
-                requires_is_allowed: true,
-                ..survey_term()
-            }),
+            (
+                "po_requires_cb".into(),
+                ScriptedPeaceTreaty {
+                    requires_is_allowed: true,
+                    ..survey_term()
+                },
+            ),
         ]
         .into(),
         ..Default::default()
@@ -391,16 +396,47 @@ fn vassalizing_the_loser_prices_remaining_land_and_registers_the_overlord() {
         special_terms: &special_terms,
         ..Default::default()
     };
-    let quote = world.quote_peace_treaty_in_war(war_id, "AAA", "BBB", terms, date).unwrap();
-    let partial = PeaceTerms { provinces: &[4], ..terms };
-    let reduced = world.quote_peace_treaty_in_war(war_id, "AAA", "BBB", partial, date).unwrap();
-    let land = world.quote_peace_treaty_in_war(war_id, "AAA", "BBB",
-        PeaceTerms { provinces: &[4], ..Default::default() }, date).unwrap();
+    let quote = world
+        .quote_peace_treaty_in_war(war_id, "AAA", "BBB", terms, date)
+        .unwrap();
+    let partial = PeaceTerms {
+        provinces: &[4],
+        ..terms
+    };
+    let reduced = world
+        .quote_peace_treaty_in_war(war_id, "AAA", "BBB", partial, date)
+        .unwrap();
+    let land = world
+        .quote_peace_treaty_in_war(
+            war_id,
+            "AAA",
+            "BBB",
+            PeaceTerms {
+                provinces: &[4],
+                ..Default::default()
+            },
+            date,
+        )
+        .unwrap();
     assert!(reduced.cost_milli > land.cost_milli);
     assert!(reduced.cost_milli - land.cost_milli < quote.cost_milli);
-    assert!(world.quote_peace_treaty_in_war(war_id, "AAA", "BBB",
-        PeaceTerms { provinces: &[2, 4], ..terms }, date).is_err());
-    world.execute(negotiate(war_id, "AAA", "BBB", partial), date).unwrap();
+    assert!(
+        world
+            .quote_peace_treaty_in_war(
+                war_id,
+                "AAA",
+                "BBB",
+                PeaceTerms {
+                    provinces: &[2, 4],
+                    ..terms
+                },
+                date
+            )
+            .is_err()
+    );
+    world
+        .execute(negotiate(war_id, "AAA", "BBB", partial), date)
+        .unwrap();
     assert!(!world.at_war("AAA", "BBB"));
     assert_eq!(world.province(4).unwrap().owner.as_deref(), Some("AAA"));
     let tie = world.diplomacy().subject("BBB").unwrap();

@@ -154,7 +154,11 @@ fn estate_slots<'a>(
     rules: &'a EstateRules,
     state: &'a CountryEstateState,
 ) -> impl Iterator<Item = (&'a str, Option<&'a EstateDef>, &'a CountryEstateSlot)> {
-    let declared: BTreeSet<_> = rules.definitions.iter().map(|def| def.id.as_str()).collect();
+    let declared: BTreeSet<_> = rules
+        .definitions
+        .iter()
+        .map(|def| def.id.as_str())
+        .collect();
     rules
         .definitions
         .iter()

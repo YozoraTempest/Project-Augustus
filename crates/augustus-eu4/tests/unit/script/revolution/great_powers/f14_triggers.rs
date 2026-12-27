@@ -9,15 +9,25 @@ use augustus_core::{
 
 #[test]
 fn first_place_and_numeric_inequalities_follow_effective_rules() {
-    let base=super::super::files(&[
-      ("common/defines.lua","NDefines = { NDiplomacy = { NUM_OF_GREAT_POWERS = 2, LEAVING_GREAT_POWER_YEARS = 4, GREAT_POWER_SUBJECT_CONTRIBUTION = 0.4 } }"),
-      ("common/static_modifiers/rank.txt","is_great_power = { max_absolutism = 7 prestige_decay = -0.01 embracement_cost = -0.1 }"),
-      ("decisions/rank.txt","country_decisions = {
+    let base = super::super::files(&[
+        (
+            "common/defines.lua",
+            "NDefines = { NDiplomacy = { NUM_OF_GREAT_POWERS = 2, LEAVING_GREAT_POWER_YEARS = 4, GREAT_POWER_SUBJECT_CONTRIBUTION = 0.4 } }",
+        ),
+        (
+            "common/static_modifiers/rank.txt",
+            "is_great_power = { max_absolutism = 7 prestige_decay = -0.01 embracement_cost = -0.1 }",
+        ),
+        (
+            "decisions/rank.txt",
+            "country_decisions = {
         leader = { allow = { is_great_power = yes great_power_rank = 1 num_of_great_powers = 2 } }
         lower = { allow = { great_power_rank > 1 } }
         first = { allow = { great_power_rank < 2 NOT = { great_power_rank = 2 } } }
         unknown = { allow = { NOT = { great_power_rank = 1 } } }
-      }")]);
+      }",
+        ),
+    ]);
     let stack = ContentStack::single_base(base.path());
     let (catalog, _) = compile_script_catalog(&stack);
     let mini = ContentStack::single_base(concat!(

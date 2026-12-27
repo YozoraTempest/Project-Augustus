@@ -239,7 +239,8 @@ impl AugustusAssetBridge {
             let had_ui = !self.ui_sessions.is_empty();
             self.ui_sessions.retain(|ui| ui.view.id == id);
             // 切换房间时大厅已在树上，首批本地化查询会早于下一份 GUI 文档。
-            if had_ui && self.ui_sessions.is_empty()
+            if had_ui
+                && self.ui_sessions.is_empty()
                 && let Err(error) = session_mut(&mut self.ui_sessions, &view)
             {
                 godot_warn!("{error}");
@@ -806,7 +807,9 @@ impl AugustusAssetBridge {
 
     #[func]
     fn text_role_code(rule: GString, value: f64, base: f64) -> GString {
-        crate::text_role::Role::resolve(&rule.to_string(), value, base).code().into()
+        crate::text_role::Role::resolve(&rule.to_string(), value, base)
+            .code()
+            .into()
     }
 
     #[func]
@@ -1253,49 +1256,58 @@ impl AugustusAssetBridge {
         let stack = ui.view.art_stack.clone();
         let id = ui.view.id;
         let mut owner = this.clone();
-        bridge.icon_reader.submit(
-            move || {
-                let source = InterfaceSource::from_stack(stack);
-                let read = |files: &[(String, String)]| {
-                    files.iter().filter_map(|(name, file)| {
-                        let path = source.resolve_texture(file).ok()?;
-                        if !path.extension()?.eq_ignore_ascii_case("dds") {
-                            return None;
-                        }
-                        let image = decode_ui_dds(&path)?;
-                        Some((name.clone(), path, image))
-                    }).collect::<Vec<_>>()
-                };
-                if files.len() < 8 {
-                    return read(&files);
-                }
-                std::thread::scope(|scope| {
-                    let (a, b) = files.split_at(files.len() / 2);
-                    let other = scope.spawn(|| read(b));
-                    let mut icons = read(a);
-                    icons.extend(other.join().unwrap_or_default());
-                    icons
-                })
-            },
-            move |icons| {
-                let mut bridge = owner.bind_mut();
-                let mut loaded = VarDictionary::new();
-                if bridge.view("").is_some_and(|view| view.id == id) {
-                    for (name, path, decoded) in icons {
-                        let key = (id, path);
-                        if let Some(texture) = bridge.textures.get(&key) {
-                            loaded.set(name.as_str(), texture);
-                        } else if let Some(image) = ui_image(decoded)
-                            && let Some(texture) = ImageTexture::create_from_image(&image)
-                        {
-                            loaded.set(name.as_str(), &texture);
-                            bridge.textures.insert(key, texture);
+        bridge
+            .icon_reader
+            .submit(
+                move || {
+                    let source = InterfaceSource::from_stack(stack);
+                    let read = |files: &[(String, String)]| {
+                        files
+                            .iter()
+                            .filter_map(|(name, file)| {
+                                let path = source.resolve_texture(file).ok()?;
+                                if !path.extension()?.eq_ignore_ascii_case("dds") {
+                                    return None;
+                                }
+                                let image = decode_ui_dds(&path)?;
+                                Some((name.clone(), path, image))
+                            })
+                            .collect::<Vec<_>>()
+                    };
+                    if files.len() < 8 {
+                        return read(&files);
+                    }
+                    std::thread::scope(|scope| {
+                        let (a, b) = files.split_at(files.len() / 2);
+                        let other = scope.spawn(|| read(b));
+                        let mut icons = read(a);
+                        icons.extend(other.join().unwrap_or_default());
+                        icons
+                    })
+                },
+                move |icons| {
+                    let mut bridge = owner.bind_mut();
+                    let mut loaded = VarDictionary::new();
+                    if bridge.view("").is_some_and(|view| view.id == id) {
+                        for (name, path, decoded) in icons {
+                            let key = (id, path);
+                            if let Some(texture) = bridge.textures.get(&key) {
+                                loaded.set(name.as_str(), texture);
+                            } else if let Some(image) = ui_image(decoded)
+                                && let Some(texture) = ImageTexture::create_from_image(&image)
+                            {
+                                loaded.set(name.as_str(), &texture);
+                                bridge.textures.insert(key, texture);
+                            }
                         }
                     }
-                }
-                godot::builtin::vdict! { "icons" => &loaded }.to_variant()
-            },
-        ).map_or_else(|| VarDictionary::new().to_variant(), |poll| poll.to_variant())
+                    godot::builtin::vdict! { "icons" => &loaded }.to_variant()
+                },
+            )
+            .map_or_else(
+                || VarDictionary::new().to_variant(),
+                |poll| poll.to_variant(),
+            )
     }
 
     #[func]
@@ -1648,9 +1660,13 @@ impl AugustusAssetBridge {
     fn content_bytes(&self, root: &str, relative: &str) -> Option<Vec<u8>> {
         let path = normalize_relative_path(relative)?;
         let view = self.view(root)?;
-        let stack = if path.starts_with("gfx") || path.starts_with("sound")
-            || path.starts_with("music") || path.starts_with("map/terrain")
-            || path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("gfx"))
+        let stack = if path.starts_with("gfx")
+            || path.starts_with("sound")
+            || path.starts_with("music")
+            || path.starts_with("map/terrain")
+            || path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("gfx"))
         {
             view.art_stack
         } else {

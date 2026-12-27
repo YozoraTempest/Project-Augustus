@@ -199,26 +199,26 @@ fn ability_tooltip(name: &str, modifiers: &[String], error_text: Option<&str>) -
 fn authority(opening: &OpeningWorld, data: &AgesOverview, result: &mut VarDictionary) {
     use crate::tooltip::{english, label, points_milli};
 
-    let (kind, key, value, maximum, description) = if let Some((value, cap)) = data.revolutionary_zeal
-    {
-        (
-            "revolutionary_zeal",
-            "COUNTRY_REVOLUTIONARY_ZEAL_MODIFIER",
-            i64::from(value.0),
-            i64::from(cap.0),
-            "MAX_REVOLUTIONARY_ZEAL_DELAYED",
-        )
-    } else if data.absolutism_active {
-        (
-            "absolutism",
-            "LEDGER_GOVERNMENT_ABSOLUTISM",
-            i64::from(data.absolutism_milli),
-            i64::from(data.max_absolutism) * 1000,
-            "ABSOLUTISM_IMPACT_TT",
-        )
-    } else {
-        return;
-    };
+    let (kind, key, value, maximum, description) =
+        if let Some((value, cap)) = data.revolutionary_zeal {
+            (
+                "revolutionary_zeal",
+                "COUNTRY_REVOLUTIONARY_ZEAL_MODIFIER",
+                i64::from(value.0),
+                i64::from(cap.0),
+                "MAX_REVOLUTIONARY_ZEAL_DELAYED",
+            )
+        } else if data.absolutism_active {
+            (
+                "absolutism",
+                "LEDGER_GOVERNMENT_ABSOLUTISM",
+                i64::from(data.absolutism_milli),
+                i64::from(data.max_absolutism) * 1000,
+                "ABSOLUTISM_IMPACT_TT",
+            )
+        } else {
+            return;
+        };
     let text = format!(
         "{}: {} / {}",
         label(opening, key),

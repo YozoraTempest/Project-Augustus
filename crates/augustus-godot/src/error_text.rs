@@ -35,7 +35,9 @@ pub(crate) enum CommandSubject {
 impl CommandSubject {
     pub(crate) fn from_command(world: &OpeningWorld, command: &Command) -> Self {
         match command {
-            Command::ChangeRival { current, next, .. } => Self::Rival(current.clone(), next.clone()),
+            Command::ChangeRival { current, next, .. } => {
+                Self::Rival(current.clone(), next.clone())
+            }
             Command::UpgradeSubject { id, .. } => Self::SubjectUpgrade(id.clone()),
             Command::EnactCelestialReform { .. } => Self::CelestialReform,
             Command::StartConstruction {
@@ -137,22 +139,36 @@ pub(crate) fn player_command(
             let state = world.state();
             let (target, until) = match *reason {
                 "NOT_ADD_RIVAL_UNTIL" => (new, state.diplomacy().rival_banned_until(player, new)),
-                "NOT_REMOVE_RIVAL_UNTIL" | "NOT_REMOVE_RIVAL_AT_WAR" | "CANT_AFFORD_RIVAL_REMOVE" => {
-                    (old, state.rival_lock_until(player, old))
-                }
+                "NOT_REMOVE_RIVAL_UNTIL"
+                | "NOT_REMOVE_RIVAL_AT_WAR"
+                | "CANT_AFFORD_RIVAL_REMOVE" => (old, state.rival_lock_until(player, old)),
                 _ => (new, None),
             };
             Some(crate::session::diplomacy_choices::rival_reason(
-                world, player, target, reason, state.rival_change_cost(player), until,
+                world,
+                player,
+                target,
+                reason,
+                state.rival_change_cost(player),
+                until,
             ))
         }
         (CommandError::SubjectUpgrade(block), _) => {
             let cost = match subject {
-                CommandSubject::SubjectUpgrade(id) => world.state().diplomacy_rules().subject_upgrades
-                    .get(id).map(|rule| rule.cost).unwrap_or_default(),
+                CommandSubject::SubjectUpgrade(id) => world
+                    .state()
+                    .diplomacy_rules()
+                    .subject_upgrades
+                    .get(id)
+                    .map(|rule| rule.cost)
+                    .unwrap_or_default(),
                 _ => Default::default(),
             };
-            Some(crate::session::diplomacy_choices::subject_reason(world, block.error_code(), cost))
+            Some(crate::session::diplomacy_choices::subject_reason(
+                world,
+                block.error_code(),
+                cost,
+            ))
         }
         (
             CommandError::Celestial(augustus_core::CelestialBlock::NotEmperor),
@@ -654,9 +670,8 @@ fn command(world: &OpeningWorld, error: &CommandError) -> String {
                         Meritocracy => "STR_GOV_ALREADY_MAX_MERITOCRACY",
                         RevolutionaryZeal => "MODIFIER_MAX_REVOLUTIONARY_ZEAL",
                     };
-                    render(world, key, &[]).or_else(|| {
-                        crate::tooltip::eu4_text(world, "AUG_CELESTIAL_DISABLED", &[])
-                    })
+                    render(world, key, &[])
+                        .or_else(|| crate::tooltip::eu4_text(world, "AUG_CELESTIAL_DISABLED", &[]))
                 }
                 _ => None,
             }
@@ -768,7 +783,13 @@ fn peace(world: &OpeningWorld, error: &PeaceError) -> String {
         }
         PeaceError::InvalidDucatsLoans { ducats_loans } => {
             let max = world.state().diplomacy_rules().peace.max_ducats_loans;
-            project(code, &[("$VALUE$", &ducats_loans.to_string()), ("$LIMIT$", &max.to_string())])
+            project(
+                code,
+                &[
+                    ("$VALUE$", &ducats_loans.to_string()),
+                    ("$LIMIT$", &max.to_string()),
+                ],
+            )
         }
         _ => project(code, &[]),
     }

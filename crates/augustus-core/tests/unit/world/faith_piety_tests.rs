@@ -88,7 +88,9 @@ fn piety_actions_use_script_rewards_and_keep_independent_cooldowns_across_saves(
     let until = GameDate::new(1502, 1, 31).unwrap();
     let before = until.previous_day().unwrap();
     for legalism in [true, false] {
-        let quote = restored.quote_piety_action("AAA", legalism, before).unwrap();
+        let quote = restored
+            .quote_piety_action("AAA", legalism, before)
+            .unwrap();
         assert_eq!(quote.cooldown_until, Some(until));
         assert!(!quote.available);
     }

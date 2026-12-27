@@ -2,9 +2,8 @@
 
 use augustus_core::espionage::CovertScript;
 use augustus_core::script::{
-    DiplomaticAiEntry, DiplomaticScore, DiplomaticScoreArithmetic,
-    DiplomaticScoreOp, DiplomaticScoreValue, EffectStmt, ScriptCatalog, ScriptedDiplomaticAction,
-    TriggerExpr,
+    DiplomaticAiEntry, DiplomaticScore, DiplomaticScoreArithmetic, DiplomaticScoreOp,
+    DiplomaticScoreValue, EffectStmt, ScriptCatalog, ScriptedDiplomaticAction, TriggerExpr,
 };
 use jomini::text::Operator;
 
@@ -48,7 +47,9 @@ pub(super) fn compile(
     if action.text("category") == Some("covert") && CovertScript::handles_action(&action.key) {
         // A malformed replacement must not revive the old rule or bypass the spy network.
         if action.text("require_acceptance") != Some("no")
-            || !action.named("on_accept").any(|block| !block.fields.is_empty())
+            || !action
+                .named("on_accept")
+                .any(|block| !block.fields.is_empty())
         {
             c.invalid(action);
         }
@@ -58,7 +59,9 @@ pub(super) fn compile(
         if let Some(alert) = alert {
             alerts.scripted_actions.insert(action.key.clone(), alert);
         }
-        catalog.scripted_diplomatic_actions.insert(action.key.clone(), rule);
+        catalog
+            .scripted_diplomatic_actions
+            .insert(action.key.clone(), rule);
     } else {
         c.invalid(action);
     }
@@ -68,10 +71,22 @@ fn read_action(
     c: &mut Compiler<'_>,
     f: &Field,
 ) -> Option<(ScriptedDiplomaticAction, Option<DiplomaticActionAlert>)> {
-    if !fields(c, f, &[
-        "category", "alert_index", "alert_tooltip", "require_acceptance", "is_visible", "is_allowed",
-        "on_accept", "on_decline", "ai_will_do", "ai_acceptance",
-    ]) {
+    if !fields(
+        c,
+        f,
+        &[
+            "category",
+            "alert_index",
+            "alert_tooltip",
+            "require_acceptance",
+            "is_visible",
+            "is_allowed",
+            "on_accept",
+            "on_decline",
+            "ai_will_do",
+            "ai_acceptance",
+        ],
+    ) {
         return None;
     }
     let alert = if f.get("alert_index").is_some() || f.get("alert_tooltip").is_some() {
@@ -90,7 +105,10 @@ fn read_action(
                 return None;
             }
             let name = scalar(entry.get("name")?)?.to_owned();
-            ai_acceptance.push(DiplomaticAiEntry { name, score: score(c, entry, true) });
+            ai_acceptance.push(DiplomaticAiEntry {
+                name,
+                score: score(c, entry, true),
+            });
         }
     }
     let rule = ScriptedDiplomaticAction {
@@ -103,7 +121,9 @@ fn read_action(
             Some(decline) => effect(c, decline)?,
             None => Vec::new(),
         },
-        ai_will_do: f.get("ai_will_do").map_or(TriggerExpr::Always(false), |field| trigger(c, field)),
+        ai_will_do: f
+            .get("ai_will_do")
+            .map_or(TriggerExpr::Always(false), |field| trigger(c, field)),
         ai_acceptance,
     };
     Some((rule, alert))
@@ -111,7 +131,10 @@ fn read_action(
 
 fn alert(f: &Field) -> Option<DiplomaticActionAlert> {
     let index = scalar(f.get("alert_index")?)?.parse().ok()?;
-    Some(DiplomaticActionAlert { index, tooltip: scalar(f.get("alert_tooltip")?)?.to_owned() })
+    Some(DiplomaticActionAlert {
+        index,
+        tooltip: scalar(f.get("alert_tooltip")?)?.to_owned(),
+    })
 }
 
 pub(super) fn object(c: &mut Compiler<'_>, f: &Field) -> bool {
@@ -142,7 +165,9 @@ pub(super) fn fields(c: &mut Compiler<'_>, f: &Field, known: &[&str]) -> bool {
 }
 
 pub(super) fn scalar(f: &Field) -> Option<&str> {
-    f.value.as_deref().filter(|raw| f.op == Operator::Equal && !raw.is_empty())
+    f.value
+        .as_deref()
+        .filter(|raw| f.op == Operator::Equal && !raw.is_empty())
 }
 
 pub(super) fn boolean(f: &Field) -> Option<bool> {
@@ -158,9 +183,14 @@ pub(super) fn effect(c: &mut Compiler<'_>, f: &Field) -> Option<Vec<EffectStmt>>
 }
 
 pub(super) fn score(c: &mut Compiler<'_>, f: &Field, named: bool) -> DiplomaticScore {
-    let mut result = DiplomaticScore { limit: TriggerExpr::Always(true), operations: Vec::new() };
+    let mut result = DiplomaticScore {
+        limit: TriggerExpr::Always(true),
+        operations: Vec::new(),
+    };
     if !object(c, f) {
-        result.operations.push(DiplomaticScoreOp::Unsupported(f.key.clone()));
+        result
+            .operations
+            .push(DiplomaticScoreOp::Unsupported(f.key.clone()));
         return result;
     }
     if let Some(limit) = f.get("limit") {
@@ -199,9 +229,18 @@ fn score_operation(c: &mut Compiler<'_>, f: &Field) -> Option<DiplomaticScoreOp>
         let value = scalar(f.get("value")?)?;
         return Some(DiplomaticScoreOp::Export {
             variable: scalar(f.get("variable_name")?)?.to_owned(),
-            value: value.parse().map_or_else(|_| DiplomaticScoreValue::Query(value.to_owned()), DiplomaticScoreValue::Literal),
-            who: match f.get("who") { Some(who) => Some(scalar(who)?.to_owned()), None => None },
-            with: match f.get("with") { Some(with) => Some(scalar(with)?.to_owned()), None => None },
+            value: value.parse().map_or_else(
+                |_| DiplomaticScoreValue::Query(value.to_owned()),
+                DiplomaticScoreValue::Literal,
+            ),
+            who: match f.get("who") {
+                Some(who) => Some(scalar(who)?.to_owned()),
+                None => None,
+            },
+            with: match f.get("with") {
+                Some(with) => Some(scalar(with)?.to_owned()),
+                None => None,
+            },
         });
     }
     let operation = match f.key.as_str() {
@@ -215,8 +254,14 @@ fn score_operation(c: &mut Compiler<'_>, f: &Field) -> Option<DiplomaticScoreOp>
     if !object(c, f) {
         return None;
     }
-    let [variable, operand] = f.fields.as_slice() else { return None };
-    let (variable, operand) = if variable.key == "value" { (operand, variable) } else { (variable, operand) };
+    let [variable, operand] = f.fields.as_slice() else {
+        return None;
+    };
+    let (variable, operand) = if variable.key == "value" {
+        (operand, variable)
+    } else {
+        (variable, operand)
+    };
     if variable.key != "which" {
         return None;
     }
@@ -226,7 +271,11 @@ fn score_operation(c: &mut Compiler<'_>, f: &Field) -> Option<DiplomaticScoreOp>
         "value" => DiplomaticScoreValue::Literal(raw.parse().ok()?),
         _ => return None,
     };
-    Some(DiplomaticScoreOp::Arithmetic { variable: scalar(variable)?.to_owned(), operation, operand })
+    Some(DiplomaticScoreOp::Arithmetic {
+        variable: scalar(variable)?.to_owned(),
+        operation,
+        operand,
+    })
 }
 
 #[cfg(test)]

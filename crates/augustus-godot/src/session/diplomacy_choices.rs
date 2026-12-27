@@ -64,10 +64,12 @@ pub(crate) fn subject_reason(world: &OpeningWorld, reason: &str, cost: Money) ->
         "subject_upgrade.requirements"
         | "subject_upgrade.unknown"
         | "subject_upgrade.already_applied"
-        | "subject_upgrade.not_applied" => {
-            eu4_text(world, "CANT_UPGRADE_SUBJECT_TYPE_NO_UPGRADES_AVAILABLE", &[])
-                .unwrap_or_else(|| project("script.unavailable", &[]))
-        }
+        | "subject_upgrade.not_applied" => eu4_text(
+            world,
+            "CANT_UPGRADE_SUBJECT_TYPE_NO_UPGRADES_AVAILABLE",
+            &[],
+        )
+        .unwrap_or_else(|| project("script.unavailable", &[])),
         code => project(code, &[]),
     }
 }
@@ -77,9 +79,11 @@ pub(super) fn rival_picker(session: &AugustusSession, current: &str) -> VarDicti
     let (Some(world), Some(actor)) = (&session.world, session.player_country.as_deref()) else {
         return out;
     };
-    if session.room.as_ref().is_some_and(|room| {
-        room.observer || room.controlled_country.as_deref() != Some(actor)
-    }) {
+    if session
+        .room
+        .as_ref()
+        .is_some_and(|room| room.observer || room.controlled_country.as_deref() != Some(actor))
+    {
         return out;
     }
     let current_name = world.display_name(current);
@@ -108,13 +112,22 @@ pub(super) fn rival_picker(session: &AugustusSession, current: &str) -> VarDicti
         out.set("lock_until", date.to_string().as_str());
     }
     if let Some(reason) = &picker.reason {
-        let text = rival_reason(world, actor, current, reason, picker.cost, picker.lock_until);
+        let text = rival_reason(
+            world,
+            actor,
+            current,
+            reason,
+            picker.cost,
+            picker.lock_until,
+        );
         out.set("reason", text.as_str());
     }
     let mut rows = Array::<VarDictionary>::new();
     for candidate in &picker.rows {
         let name = world.display_name(&candidate.tag);
-        let adj = world.loaded_text(&format!("{}_ADJ", candidate.tag)).unwrap_or(&name);
+        let adj = world
+            .loaded_text(&format!("{}_ADJ", candidate.tag))
+            .unwrap_or(&name);
         let mut row = VarDictionary::new();
         row.set("tag", candidate.tag.as_str());
         row.set("name", name.as_str());
@@ -165,11 +178,7 @@ pub(super) fn rival_picker(session: &AugustusSession, current: &str) -> VarDicti
             if let Some(tip) = eu4_text(
                 world,
                 &key,
-                &[
-                    ("COUNTRY", &name),
-                    ("ADJ", adj),
-                    ("PERC", &percent),
-                ],
+                &[("COUNTRY", &name), ("ADJ", adj), ("PERC", &percent)],
             ) {
                 row.set(format!("{field}_tip").as_str(), tip.as_str());
             }

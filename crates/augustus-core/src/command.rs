@@ -1299,7 +1299,8 @@ impl World {
             }
             _ => None,
         };
-        let outcome = self.apply_command(command, date, sink, humans, ledger.as_deref_mut(), players);
+        let outcome =
+            self.apply_command(command, date, sink, humans, ledger.as_deref_mut(), players);
         if outcome.is_ok()
             && let Some(ids) = local
         {
@@ -1660,7 +1661,9 @@ impl World {
                 revision,
             } => {
                 if date != expected
-                    || self.faith_resources(&country).is_none_or(|s| s.revision() != revision)
+                    || self
+                        .faith_resources(&country)
+                        .is_none_or(|s| s.revision() != revision)
                 {
                     return Err(CommandError::Unavailable);
                 }
@@ -2118,33 +2121,63 @@ impl World {
                     .army(D::MILITARY | D::TREASURY, army_id, &country);
                 Ok(CommandOutcome::Applied)
             }
-            Command::DiplomaticMission { actor, target, action } => {
-                self.issue_diplomatic_action((&actor, &target), action, date, humans, players, sink)?;
+            Command::DiplomaticMission {
+                actor,
+                target,
+                action,
+            } => {
+                self.issue_diplomatic_action(
+                    (&actor, &target),
+                    action,
+                    date,
+                    humans,
+                    players,
+                    sink,
+                )?;
                 Ok(CommandOutcome::Applied)
             }
             Command::SendScriptedAction { actor, target, id } => {
                 self.issue_scripted_action((&actor, &target), &id, date, humans, players, sink)?;
                 Ok(CommandOutcome::Applied)
             }
-            Command::RespondDiplomaticOffer { actor, offer_id, accept } => {
+            Command::RespondDiplomaticOffer {
+                actor,
+                offer_id,
+                accept,
+            } => {
                 self.respond_diplomatic_offer(&actor, offer_id, accept, date, humans, sink)?;
                 Ok(CommandOutcome::Applied)
             }
             Command::OfferTributary { actor, target } => {
                 self.issue_diplomatic_action(
-                    (&actor, &target), DiplomaticAction::OfferTributary, date, humans, players, sink,
+                    (&actor, &target),
+                    DiplomaticAction::OfferTributary,
+                    date,
+                    humans,
+                    players,
+                    sink,
                 )?;
                 Ok(CommandOutcome::Applied)
             }
             Command::AskForTributary { actor, target } => {
                 self.issue_diplomatic_action(
-                    (&actor, &target), DiplomaticAction::AskForTributary, date, humans, players, sink,
+                    (&actor, &target),
+                    DiplomaticAction::AskForTributary,
+                    date,
+                    humans,
+                    players,
+                    sink,
                 )?;
                 Ok(CommandOutcome::Applied)
             }
             Command::BreakTributary { actor, target } => {
                 self.issue_diplomatic_action(
-                    (&actor, &target), DiplomaticAction::BreakTributary, date, humans, players, sink,
+                    (&actor, &target),
+                    DiplomaticAction::BreakTributary,
+                    date,
+                    humans,
+                    players,
+                    sink,
                 )?;
                 Ok(CommandOutcome::Applied)
             }
@@ -2159,12 +2192,21 @@ impl World {
                 }
                 Ok(CommandOutcome::Applied)
             }
-            Command::ChangeRival { actor, current, next } => {
+            Command::ChangeRival {
+                actor,
+                current,
+                next,
+            } => {
                 self.change_rival(&actor, &current, &next, date)
                     .map_err(CommandError::Rival)?;
                 Ok(CommandOutcome::Applied)
             }
-            Command::UpgradeSubject { actor, subject, id, revoke } => {
+            Command::UpgradeSubject {
+                actor,
+                subject,
+                id,
+                revoke,
+            } => {
                 if revoke {
                     self.revoke_subject_upgrade(&actor, &subject, &id, date, humans, sink)?;
                 } else {
@@ -2174,73 +2216,133 @@ impl World {
             }
             Command::OfferAlliance { actor, target } => {
                 self.issue_diplomatic_action(
-                    (&actor, &target), DiplomaticAction::OfferAlliance, date, humans, players, sink,
+                    (&actor, &target),
+                    DiplomaticAction::OfferAlliance,
+                    date,
+                    humans,
+                    players,
+                    sink,
                 )?;
                 Ok(CommandOutcome::Applied)
             }
             Command::BreakAlliance { actor, target } => {
                 self.issue_diplomatic_action(
-                    (&actor, &target), DiplomaticAction::BreakAlliance, date, humans, players, sink,
+                    (&actor, &target),
+                    DiplomaticAction::BreakAlliance,
+                    date,
+                    humans,
+                    players,
+                    sink,
                 )?;
                 Ok(CommandOutcome::Applied)
             }
             Command::RequestMilitaryAccess { actor, target } => {
                 self.issue_diplomatic_action(
-                    (&actor, &target), DiplomaticAction::RequestMilitaryAccess, date, humans, players, sink,
+                    (&actor, &target),
+                    DiplomaticAction::RequestMilitaryAccess,
+                    date,
+                    humans,
+                    players,
+                    sink,
                 )?;
                 Ok(CommandOutcome::Applied)
             }
             Command::CancelMilitaryAccess { actor, target } => {
                 self.issue_diplomatic_action(
-                    (&actor, &target), DiplomaticAction::CancelMilitaryAccess, date, humans, players, sink,
+                    (&actor, &target),
+                    DiplomaticAction::CancelMilitaryAccess,
+                    date,
+                    humans,
+                    players,
+                    sink,
                 )?;
                 Ok(CommandOutcome::Applied)
             }
             Command::SendImproveRelations { actor, target } => {
                 self.issue_diplomatic_action(
-                    (&actor, &target), DiplomaticAction::SendImproveRelations, date, humans, players, sink,
+                    (&actor, &target),
+                    DiplomaticAction::SendImproveRelations,
+                    date,
+                    humans,
+                    players,
+                    sink,
                 )?;
                 Ok(CommandOutcome::Applied)
             }
             Command::RecallDiplomat { actor, target } => {
                 self.issue_diplomatic_action(
-                    (&actor, &target), DiplomaticAction::RecallDiplomat, date, humans, players, sink,
+                    (&actor, &target),
+                    DiplomaticAction::RecallDiplomat,
+                    date,
+                    humans,
+                    players,
+                    sink,
                 )?;
                 Ok(CommandOutcome::Applied)
             }
             Command::DemandVassalization { actor, target } => {
                 self.issue_diplomatic_action(
-                    (&actor, &target), DiplomaticAction::DemandVassalization, date, humans, players, sink,
+                    (&actor, &target),
+                    DiplomaticAction::DemandVassalization,
+                    date,
+                    humans,
+                    players,
+                    sink,
                 )?;
                 Ok(CommandOutcome::Applied)
             }
             Command::ReleaseSubject { actor, target } => {
                 self.issue_diplomatic_action(
-                    (&actor, &target), DiplomaticAction::ReleaseSubject, date, humans, players, sink,
+                    (&actor, &target),
+                    DiplomaticAction::ReleaseSubject,
+                    date,
+                    humans,
+                    players,
+                    sink,
                 )?;
                 Ok(CommandOutcome::Applied)
             }
             Command::StartAnnexation { actor, target } => {
                 self.issue_diplomatic_action(
-                    (&actor, &target), DiplomaticAction::StartAnnexation, date, humans, players, sink,
+                    (&actor, &target),
+                    DiplomaticAction::StartAnnexation,
+                    date,
+                    humans,
+                    players,
+                    sink,
                 )?;
                 Ok(CommandOutcome::Applied)
             }
             Command::CancelAnnexation { actor, target } => {
                 self.issue_diplomatic_action(
-                    (&actor, &target), DiplomaticAction::CancelAnnexation, date, humans, players, sink,
+                    (&actor, &target),
+                    DiplomaticAction::CancelAnnexation,
+                    date,
+                    humans,
+                    players,
+                    sink,
                 )?;
                 Ok(CommandOutcome::Applied)
             }
             Command::SendInsult { actor, target } => {
                 self.issue_diplomatic_action(
-                    (&actor, &target), DiplomaticAction::SendInsult, date, humans, players, sink,
+                    (&actor, &target),
+                    DiplomaticAction::SendInsult,
+                    date,
+                    humans,
+                    players,
+                    sink,
                 )?;
                 Ok(CommandOutcome::Applied)
             }
             Command::SendScornfulInsult { actor, target } => {
                 self.issue_diplomatic_action(
-                    (&actor, &target), DiplomaticAction::SendScornfulInsult, date, humans, players, sink,
+                    (&actor, &target),
+                    DiplomaticAction::SendScornfulInsult,
+                    date,
+                    humans,
+                    players,
+                    sink,
                 )?;
                 Ok(CommandOutcome::Applied)
             }

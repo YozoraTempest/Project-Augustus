@@ -20,8 +20,12 @@ fn icons_only_show_current_countrys_visible_unexpired_modifiers() {
             item("permanent", false, None),
         ],
     );
-    state.country_modifiers.insert("BBB".into(), vec![item("other", false, None)]);
-    let ids: Vec<_> = visible(&state, "AAA", today).map(|m| m.id.as_str()).collect();
+    state
+        .country_modifiers
+        .insert("BBB".into(), vec![item("other", false, None)]);
+    let ids: Vec<_> = visible(&state, "AAA", today)
+        .map(|m| m.id.as_str())
+        .collect();
     assert_eq!(ids, ["current", "permanent"]);
     assert_eq!(visible(&state, "", today).count(), 0);
 }
@@ -41,8 +45,16 @@ fn flat_and_percentage_keep_their_units_and_benefit_colors() {
 fn overview_distinguishes_counts_points_and_percentages() {
     for (key, input, expected) in [
         (Diplomats, ModifierValue::Flat(Money::from(3)), "§G+3§!"),
-        (DiplomaticReputation, ModifierValue::Flat(Money::ONE), "§G+1.00§!"),
-        (GoverningCapacity, ModifierValue::Flat(Money::from(550)), "§G+550§!"),
+        (
+            DiplomaticReputation,
+            ModifierValue::Flat(Money::ONE),
+            "§G+1.00§!",
+        ),
+        (
+            GoverningCapacity,
+            ModifierValue::Flat(Money::from(550)),
+            "§G+550§!",
+        ),
         (Discipline, ModifierValue::Permille(50), "§G+5.0%§!"),
         (HeirChance, ModifierValue::Permille(1000), "§G+100.0%§!"),
         (CavToInfRatio, ModifierValue::Permille(600), "§G+60.0%§!"),
@@ -58,6 +70,8 @@ fn multiple_permissions_still_display_one_localised_answer() {
         flat_total: Money::from(2),
         ..ModifierBreakdown::default()
     };
-    let answer = amounts(HasMarines, &data, &|name| (name == "LEDGER_YES").then_some("Allowed"));
+    let answer = amounts(HasMarines, &data, &|name| {
+        (name == "LEDGER_YES").then_some("Allowed")
+    });
     assert_eq!(answer, "§GAllowed§!");
 }

@@ -22,17 +22,31 @@ pub(super) fn update(
     capacity: i32,
 ) {
     let (Some(starts), Some(segments), Some(branches)) = (
-        motion.get("starts").and_then(|v| v.try_to::<PackedFloat64Array>().ok()),
-        motion.get("segments").and_then(|v| v.try_to::<PackedFloat64Array>().ok()),
-        motion.get("branches").and_then(|v| v.try_to::<PackedFloat64Array>().ok()),
-    ) else { return };
-    let Some(number) = (|| Some((
-        motion.get("width")?.try_to::<f64>().ok()?,
-        motion.get("sea_level")?.try_to::<f64>().ok()?,
-        motion.get("height_scale")?.try_to::<f64>().ok()?,
-    )))() else { return };
+        motion
+            .get("starts")
+            .and_then(|v| v.try_to::<PackedFloat64Array>().ok()),
+        motion
+            .get("segments")
+            .and_then(|v| v.try_to::<PackedFloat64Array>().ok()),
+        motion
+            .get("branches")
+            .and_then(|v| v.try_to::<PackedFloat64Array>().ok()),
+    ) else {
+        return;
+    };
+    let Some(number) = (|| {
+        Some((
+            motion.get("width")?.try_to::<f64>().ok()?,
+            motion.get("sea_level")?.try_to::<f64>().ok()?,
+            motion.get("height_scale")?.try_to::<f64>().ok()?,
+        ))
+    })() else {
+        return;
+    };
     let (width, sea_level, height_scale) = number;
-    let [cart_size, cart_pivot, ship_size, ship_pivot] = poses.as_slice() else { return };
+    let [cart_size, cart_pivot, ship_size, ship_pivot] = poses.as_slice() else {
+        return;
+    };
     if capacity < 0 || width <= 0.0 || !width.is_finite() {
         return;
     }
@@ -43,8 +57,13 @@ pub(super) fn update(
     let flags = flags.as_slice();
     let terrain = terrain.as_slice();
     let ground = &session.ink_ground;
-    let heights = if fog.is_empty() { &ground.heights[..] } else { fog.as_slice() };
-    let valid_ground = ground.cells.x > 0 && ground.cells.y > 0
+    let heights = if fog.is_empty() {
+        &ground.heights[..]
+    } else {
+        fog.as_slice()
+    };
+    let valid_ground = ground.cells.x > 0
+        && ground.cells.y > 0
         && heights.len() == (ground.cells.x as usize + 1) * (ground.cells.y as usize + 1);
     let mut counts = [0; 2];
     let mut buffers = [PackedFloat32Array::new(), PackedFloat32Array::new()];
@@ -62,16 +81,22 @@ pub(super) fn update(
     for &id in branch_ids.as_slice() {
         let id = id as usize;
         let offset = id.saturating_mul(4);
-        let Some([first, end, count, spacing]) = branches.get(offset..offset.saturating_add(4)) else {
+        let Some([first, end, count, spacing]) = branches.get(offset..offset.saturating_add(4))
+        else {
             continue;
         };
         let first = *first as usize;
-        let Some(branch_starts) = starts.get(first..*end as usize) else { continue };
+        let Some(branch_starts) = starts.get(first..*end as usize) else {
+            continue;
+        };
         let offset = positive_modulo(phase, *spacing);
         let flag = flags.get(id).copied().unwrap_or_default() as f32;
         for i in 0..*count as usize {
             let phase = offset + i as f64 * spacing;
-            let Some(relative) = branch_starts.partition_point(|&start| start <= phase).checked_sub(1) else {
+            let Some(relative) = branch_starts
+                .partition_point(|&start| start <= phase)
+                .checked_sub(1)
+            else {
                 continue;
             };
             let id = first + relative;
@@ -79,7 +104,8 @@ pub(super) fn update(
                 continue;
             }
             let base = id * 10;
-            let Some([end, speed, x, z, dx, dz, xx, xz, zx, zz]) = segments.get(base..base + 10) else {
+            let Some([end, speed, x, z, dx, dz, xx, xz, zx, zz]) = segments.get(base..base + 10)
+            else {
                 continue;
             };
             if phase >= *end {
@@ -94,17 +120,25 @@ pub(super) fn update(
             if province <= 0 {
                 continue;
             }
-            let water = if pixel.x >= 0 && pixel.x < terrain_size.x && pixel.y >= 0 && pixel.y < terrain_size.y {
+            let water = if pixel.x >= 0
+                && pixel.x < terrain_size.x
+                && pixel.y >= 0
+                && pixel.y < terrain_size.y
+            {
                 let offset = (pixel.y as usize * terrain_size.x as usize + pixel.x as usize) * 4;
                 terrain.get(offset..offset + 4).and_then(|rgba| {
                     let (ground, level) = (rgba[0], rgba[3]);
                     (rgba[1] != 0 && (ground < level || (ground == level && level == sea_byte)))
                         .then(|| (f64::from(level) - sea_level).max(0.0) * height_scale)
                 })
-            } else { None };
+            } else {
+                None
+            };
             let model = usize::from(water.is_some());
             let index = counts[model] * STRIDE;
-            let Some(row) = output[model].get_mut(index..index + STRIDE) else { continue };
+            let Some(row) = output[model].get_mut(index..index + STRIDE) else {
+                continue;
+            };
             let yaw = Basis::from_cols(
                 Vector3::new(*xx as f32, 0.0, *xz as f32),
                 Vector3::UP,
@@ -113,8 +147,15 @@ pub(super) fn update(
             let pose = if let Some(level) = water {
                 let basis = yaw.scaled(Vector3::splat(ship_size.x));
                 // 岸边三角面可能高于所在像素的水位。
-                let surface = if valid_ground { level.max(ship_altitude(ground, heights, point)) } else { level };
-                Transform3D::new(basis, Vector3::new(point.x, surface as f32, point.y) - basis * *ship_pivot)
+                let surface = if valid_ground {
+                    level.max(ship_altitude(ground, heights, point))
+                } else {
+                    level
+                };
+                Transform3D::new(
+                    basis,
+                    Vector3::new(point.x, surface as f32, point.y) - basis * *ship_pivot,
+                )
             } else if valid_ground && cart_size.y > 0.0 && cart_size.z > 0.0 {
                 cart_pose(ground, heights, point, yaw, *cart_size, *cart_pivot)
             } else {
@@ -136,7 +177,11 @@ pub(super) fn update(
 
 fn positive_modulo(value: f64, modulus: f64) -> f64 {
     let rest = value % modulus;
-    if rest < 0.0 { rest + modulus } else { rest + 0.0 }
+    if rest < 0.0 {
+        rest + modulus
+    } else {
+        rest + 0.0
+    }
 }
 
 fn ship_altitude(ground: &Ground, heights: &[f32], point: Vector2) -> f64 {
@@ -149,7 +194,13 @@ fn ship_altitude(ground: &Ground, heights: &[f32], point: Vector2) -> f64 {
     let stride = cells.x as usize + 1;
     let i = y * stride + x;
     let (fx, fy) = (f64::from(gx - x as f32), f64::from(gy - y as f32));
-    let [a, b, c, d] = [heights[i], heights[i + 1], heights[i + stride], heights[i + stride + 1]].map(f64::from);
+    let [a, b, c, d] = [
+        heights[i],
+        heights[i + 1],
+        heights[i + stride],
+        heights[i + stride + 1],
+    ]
+    .map(f64::from);
     if fx + fy <= 1.0 {
         a + (b - a) * fx + (c - a) * fy
     } else {
@@ -157,7 +208,14 @@ fn ship_altitude(ground: &Ground, heights: &[f32], point: Vector2) -> f64 {
     }
 }
 
-fn cart_pose(ground: &Ground, heights: &[f32], point: Vector2, yaw: Basis, size: Vector3, pivot: Vector3) -> Transform3D {
+fn cart_pose(
+    ground: &Ground,
+    heights: &[f32],
+    point: Vector2,
+    yaw: Basis,
+    size: Vector3,
+    pivot: Vector3,
+) -> Transform3D {
     let (scale, half_width, half_length) = (size.x, size.y, size.z);
     let height = |offset: Vector3| ground.sample(heights, point + Vector2::new(offset.x, offset.z));
     let (x, z) = (yaw.col_a(), yaw.col_c());
@@ -185,8 +243,22 @@ fn write_instance(row: &mut [f32], pose: Transform3D, province: i64, flag: f32) 
     let [x, y, z] = pose.basis.rows;
     let p = pose.origin;
     row.copy_from_slice(&[
-        x.x, x.y, x.z, p.x, y.x, y.y, y.z, p.y, z.x, z.y, z.z, p.z,
-        (province % 256) as f32, (province >> 8) as f32, flag, 0.0,
+        x.x,
+        x.y,
+        x.z,
+        p.x,
+        y.x,
+        y.y,
+        y.z,
+        p.y,
+        z.x,
+        z.y,
+        z.z,
+        p.z,
+        (province % 256) as f32,
+        (province >> 8) as f32,
+        flag,
+        0.0,
     ]);
 }
 

@@ -237,7 +237,10 @@ fn releasing_a_vassal_rolls_back_failed_upgrade_removal_and_keeps_the_overlord_i
     assert!(w.truce_between("AAA", "BBB").is_none());
     assert!(events.drain().next().is_none());
     assert!(on_watch(&w));
-    assert_eq!(w.quote_revoke_subject_upgrade("AAA", "CCC", "watch"), Ok(()));
+    assert_eq!(
+        w.quote_revoke_subject_upgrade("AAA", "CCC", "watch"),
+        Ok(())
+    );
 
     w.country_mut("AAA").unwrap().monarch_power.mil = 1;
     sign(&mut w, o).unwrap();

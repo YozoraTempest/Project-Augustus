@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::{collections::{BTreeMap, VecDeque}, sync::Arc};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::Arc,
+};
 
 use augustus_core::{GameDate, Money, MonthlyBudget, World};
 
@@ -22,7 +25,11 @@ impl PlayerForecast {
     /// 从一个世界快照同时读取预算和商人金额，国家不存在时返回空。
     pub fn read(world: &World, tag: &str, date: GameDate) -> Option<Self> {
         let (budget, merchants) = world.forecast_with_merchants(tag, date)?;
-        Some(Self { tag: tag.to_owned(), budget, merchants })
+        Some(Self {
+            tag: tag.to_owned(),
+            budget,
+            merchants,
+        })
     }
 }
 

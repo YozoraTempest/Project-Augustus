@@ -333,8 +333,8 @@ impl World {
         else {
             return;
         };
-        let status = checked_status
-            .unwrap_or_else(|| self.ordinary_parliament_status(tag, date, humans));
+        let status =
+            checked_status.unwrap_or_else(|| self.ordinary_parliament_status(tag, date, humans));
         let lost: Vec<_> = row
             .seats
             .iter()

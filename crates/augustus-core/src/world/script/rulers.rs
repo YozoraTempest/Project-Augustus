@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::{D, EventSink, GameDate, RulerDefinition, ScopeContext, ScopeRef, ScopeTarget, ScriptError, World};
+use super::{
+    D, EventSink, GameDate, RulerDefinition, ScopeContext, ScopeRef, ScopeTarget, ScriptError,
+    World,
+};
 use crate::{Country, CourtPerson};
 
 fn source<'a>(
@@ -30,11 +33,17 @@ impl World {
         {
             return Err(ScriptError::Unavailable);
         }
-        let heir = self.country_mut(&donor).unwrap().heir.take().ok_or(ScriptError::Unavailable)?;
+        let heir = self
+            .country_mut(&donor)
+            .unwrap()
+            .heir
+            .take()
+            .ok_or(ScriptError::Unavailable)?;
         self.country_mut(target).unwrap().heir = Some(heir);
         self.expire_leaders(date);
         for tag in [donor.as_str(), target] {
-            self.change_log.country(D::SCRIPT | D::GOVERNMENT | D::MONARCH_PWR, tag);
+            self.change_log
+                .country(D::SCRIPT | D::GOVERNMENT | D::MONARCH_PWR, tag);
         }
         Ok(())
     }
@@ -52,20 +61,38 @@ impl World {
         if self.revolution_court(tag).is_some() {
             return Err(Unavailable);
         }
-        let [low, high] = self.script_catalog.monarch_skill_bounds
-            .filter(|[low, high]| low <= high).ok_or(Unavailable)?;
+        let [low, high] = self
+            .script_catalog
+            .monarch_skill_bounds
+            .filter(|[low, high]| low <= high)
+            .ok_or(Unavailable)?;
         let get = |r| source(self, context, r);
-        let culture = get(&def.culture_from)?.primary_culture.as_deref()
-            .filter(|v| !v.is_empty()).ok_or(Unavailable)?;
+        let culture = get(&def.culture_from)?
+            .primary_culture
+            .as_deref()
+            .filter(|v| !v.is_empty())
+            .ok_or(Unavailable)?;
         let religion = match &def.religion_from {
-            Some(r) => Some(get(r)?.religion.clone().filter(|v| !v.is_empty()).ok_or(Unavailable)?),
+            Some(r) => Some(
+                get(r)?
+                    .religion
+                    .clone()
+                    .filter(|v| !v.is_empty())
+                    .ok_or(Unavailable)?,
+            ),
             None => target.religion.clone(),
         };
         let birth_date = match def.min_age {
             Some(age) => {
-                let year = date.year().checked_sub(age).ok_or(ScriptError::InvalidDate)?;
-                Some(GameDate::new(year, date.month(), date.day())
-                    .filter(|birth| *birth <= date).ok_or(ScriptError::InvalidDate)?)
+                let year = date
+                    .year()
+                    .checked_sub(age)
+                    .ok_or(ScriptError::InvalidDate)?;
+                Some(
+                    GameDate::new(year, date.month(), date.day())
+                        .filter(|birth| *birth <= date)
+                        .ok_or(ScriptError::InvalidDate)?,
+                )
             }
             None => None,
         };
@@ -74,11 +101,20 @@ impl World {
         let mut pick = |country: &Country, culture: &str, index: usize| {
             let local = names.cultures.get(culture);
             let national = names.countries.get(country.tag());
-            let pools = if index == 2 { [national, local] } else { [local, national] };
-            pools.into_iter().flatten().find_map(|pool| {
-                let options = &pool[index];
-                (!options.is_empty()).then(|| options[rng.next_bounded(options.len() as u64) as usize].clone())
-            }).ok_or(Unavailable)
+            let pools = if index == 2 {
+                [national, local]
+            } else {
+                [local, national]
+            };
+            pools
+                .into_iter()
+                .flatten()
+                .find_map(|pool| {
+                    let options = &pool[index];
+                    (!options.is_empty())
+                        .then(|| options[rng.next_bounded(options.len() as u64) as usize].clone())
+                })
+                .ok_or(Unavailable)
         };
         let female = def.male == Some(false);
         let name = match &def.advisor_name_from {
@@ -92,8 +128,12 @@ impl World {
             None => pick(target, culture, usize::from(female))?,
         };
         let dynasty = match &def.dynasty_from {
-            Some(r) => get(r)?.monarch.as_ref().and_then(|p| p.dynasty.clone())
-                .filter(|name| !name.is_empty()).ok_or(Unavailable)?,
+            Some(r) => get(r)?
+                .monarch
+                .as_ref()
+                .and_then(|p| p.dynasty.clone())
+                .filter(|name| !name.is_empty())
+                .ok_or(Unavailable)?,
             None => pick(target, culture, 2)?,
         };
         let span = high - low;
@@ -103,8 +143,15 @@ impl World {
             base.saturating_add_signed(change).clamp(low, high)
         });
         let ruler = CourtPerson {
-            name, adm, dip, mil, dynasty: Some(dynasty), birth_date, female,
-            culture: Some(culture.to_owned()), religion,
+            name,
+            adm,
+            dip,
+            mil,
+            dynasty: Some(dynasty),
+            birth_date,
+            female,
+            culture: Some(culture.to_owned()),
+            religion,
         };
         self.country_mut(tag).unwrap().monarch = Some(ruler);
         self.monarch_rng = rng;
@@ -112,7 +159,10 @@ impl World {
         self.on_ruler_changed_faith(tag, date, crate::world::FaithRulerChange::Usurpation);
         self.reconcile_faith_focus_gates(tag, date, None, sink.as_deref_mut());
         self.lift_excommunication(tag, date, sink);
-        self.change_log.country(D::SCRIPT | D::GOVERNMENT | D::MODIFIERS | D::MONARCH_PWR, tag);
+        self.change_log.country(
+            D::SCRIPT | D::GOVERNMENT | D::MODIFIERS | D::MONARCH_PWR,
+            tag,
+        );
         Ok(())
     }
 }

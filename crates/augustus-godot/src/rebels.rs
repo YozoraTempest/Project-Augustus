@@ -119,7 +119,11 @@ pub(crate) fn stability_expansion(
     let colony_rules = world.colony_rules();
     let mut settler_growth = Money::from(colony_rules.annual_growth)
         + breakdown(ModifierKey::GlobalColonialGrowth).flat_total;
-    if country.finances.bankrupt_until().is_some_and(|end| date < end) {
+    if country
+        .finances
+        .bankrupt_until()
+        .is_some_and(|end| date < end)
+    {
         settler_growth += Money::from(colony_rules.bankruptcy_growth);
     }
     let mut states = BTreeSet::new();
@@ -130,7 +134,11 @@ pub(crate) fn stability_expansion(
     for id in world.owned_land_provinces(player) {
         owned += 1;
         if let Some(faction) = world.rebels().province_occupiers.get(&id)
-            && world.rebels().factions.get(faction).is_some_and(|f| f.kind != NATIVE_RAID_KIND)
+            && world
+                .rebels()
+                .factions
+                .get(faction)
+                .is_some_and(|f| f.kind != NATIVE_RAID_KIND)
         {
             occupied += 1;
         }
@@ -145,7 +153,10 @@ pub(crate) fn stability_expansion(
         if province.cores.contains(player) || !world.is_city(id) {
             continue;
         }
-        let culture = province.culture.as_deref().and_then(|key| opening.loaded_text(key));
+        let culture = province
+            .culture
+            .as_deref()
+            .and_then(|key| opening.loaded_text(key));
         core_cultures.set(i64::from(id), culture.unwrap_or_default());
     }
     let mut info = vdict! {

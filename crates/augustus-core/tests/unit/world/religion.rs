@@ -76,16 +76,28 @@ fn missionary_quotes_and_monthly_bills_follow_development_autonomy_and_year() {
     world.religion_rules.strength_penalty_per_dev = 0;
     world.provinces.get_mut(&1).unwrap().development.tax = Some(12);
     assert_eq!(world.quote_conversion("AAA", 1, start), Err(E::SameFaith));
-    assert_eq!(world.missionary_monthly_cost("AAA", 1, start), Some(Money::new(583, 3)));
+    assert_eq!(
+        world.missionary_monthly_cost("AAA", 1, start),
+        Some(Money::new(583, 3))
+    );
     let province = world.provinces.get_mut(&1).unwrap();
     province.religion = Some("leaf".into());
     let quote = world.quote_conversion("AAA", 1, start).unwrap();
     assert_eq!(quote.task.started_on, start);
-    assert_eq!(quote.task.completes_on, start.checked_add_months(50).unwrap());
+    assert_eq!(
+        quote.task.completes_on,
+        start.checked_add_months(50).unwrap()
+    );
     let funds = world.countries["AAA"].finances.treasury();
     world.start_conversion("AAA", 1, start).unwrap();
     assert_eq!(world.countries["AAA"].finances.treasury(), funds);
-    assert_eq!(world.country_monthly_budget("AAA").unwrap().missionary_maintenance, quote.paid);
+    assert_eq!(
+        world
+            .country_monthly_budget("AAA")
+            .unwrap()
+            .missionary_maintenance,
+        quote.paid
+    );
     let bill_date = GameDate::new(1445, 1, 1).unwrap();
     world.modifier_date = Some(bill_date);
     let budgets = world.prepare_monthly_budgets();
@@ -97,18 +109,30 @@ fn missionary_quotes_and_monthly_bills_follow_development_autonomy_and_year() {
     let remaining = finances.treasury();
     world.cancel_conversion("AAA", 1, bill_date).unwrap();
     assert_eq!(world.countries["AAA"].finances.treasury(), remaining);
-    assert_eq!(world.country_monthly_budget("AAA").unwrap().missionary_maintenance, Money::ZERO);
+    assert_eq!(
+        world
+            .country_monthly_budget("AAA")
+            .unwrap()
+            .missionary_maintenance,
+        Money::ZERO
+    );
 
     world.religion_rules.maintenance_dev_cap = 4;
     world.religion_rules.maintenance_autonomy_factor = Money::new(5, 1);
     world.provinces.get_mut(&2).unwrap().local_autonomy_milli = 100_000;
-    assert_eq!(world.missionary_monthly_cost("AAA", 2, start), Some(Money::new(333, 3)));
+    assert_eq!(
+        world.missionary_monthly_cost("AAA", 2, start),
+        Some(Money::new(333, 3))
+    );
 
     world.religion_rules.base_strength_permille = 30_000;
     let short = world.quote_conversion("AAA", 2, bill_date).unwrap();
     world.start_conversion("AAA", 2, bill_date).unwrap();
     world.advance_conversions(short.task.completes_on);
-    assert_eq!(world.countries["AAA"].finances.treasury(), remaining - short.paid);
+    assert_eq!(
+        world.countries["AAA"].finances.treasury(),
+        remaining - short.paid
+    );
     assert_eq!(world.provinces[&2].religion.as_deref(), Some("sky"));
 }
 
@@ -117,9 +141,17 @@ fn manual_mission_bills_while_strength_is_negative_and_starts_when_positive() {
     let mut world = market();
     let date = GameDate::new(1500, 1, 1).unwrap();
     world.religion_rules.maintenance_autonomy_factor = Money::ZERO;
-    world.religion_rules.faiths.get_mut("leaf").unwrap().resistance_permille = 25;
+    world
+        .religion_rules
+        .faiths
+        .get_mut("leaf")
+        .unwrap()
+        .resistance_permille = 25;
     let (strength, development, resistance) = world.missionary_strength("AAA", 2).unwrap();
-    assert_eq!((strength.permille_total, development, resistance), (-10, -5, -25));
+    assert_eq!(
+        (strength.permille_total, development, resistance),
+        (-10, -5, -25)
+    );
     assert_eq!(world.quote_conversion("AAA", 2, date), Err(E::Strength));
     world.start_conversion("AAA", 2, date).unwrap();
     assert_eq!(world.missionaries("AAA"), Some((1, 1)));
@@ -132,9 +164,19 @@ fn manual_mission_bills_while_strength_is_negative_and_starts_when_positive() {
     assert_eq!(order.task.progress(next).progress_permille, 0);
     assert_eq!(order.paid, Money::new(25, 2));
     assert!(order.maintenance_settled);
-    world.religion_rules.faiths.get_mut("leaf").unwrap().resistance_permille = 0;
+    world
+        .religion_rules
+        .faiths
+        .get_mut("leaf")
+        .unwrap()
+        .resistance_permille = 0;
     world.advance_conversions(next.checked_add_days(1).unwrap());
-    let end = world.provinces[&2].conversion.as_ref().unwrap().task.completes_on;
+    let end = world.provinces[&2]
+        .conversion
+        .as_ref()
+        .unwrap()
+        .task
+        .completes_on;
     assert!(end < next.checked_add_months(73).unwrap());
     world.advance_conversions(end);
     assert_eq!(world.provinces[&2].religion.as_deref(), Some("sky"));
@@ -143,7 +185,9 @@ fn manual_mission_bills_while_strength_is_negative_and_starts_when_positive() {
 
 #[test]
 fn automatic_missionaries_wait_for_manual_work_and_refill_by_date_then_id() {
-    use crate::{Command, CommandError, SavedGame, Simulation, world::trade::test_fixtures::age_rules};
+    use crate::{
+        Command, CommandError, SavedGame, Simulation, world::trade::test_fixtures::age_rules,
+    };
 
     let date = GameDate::new(1500, 1, 6).unwrap();
     let mut w = market().with_age_rules(age_rules(), date);
@@ -155,7 +199,10 @@ fn automatic_missionaries_wait_for_manual_work_and_refill_by_date_then_id() {
         count,
     };
     assert_eq!(set(1).actor_country(), "AAA");
-    assert_eq!(w.execute(set(2), date), Err(CommandError::Conversion(E::Capacity)));
+    assert_eq!(
+        w.execute(set(2), date),
+        Err(CommandError::Conversion(E::Capacity))
+    );
     let manual = w.quote_conversion("AAA", 1, date).unwrap();
     w.start_conversion("AAA", 1, date).unwrap();
     w.execute(set(1), date).unwrap();
@@ -169,7 +216,14 @@ fn automatic_missionaries_wait_for_manual_work_and_refill_by_date_then_id() {
     assert_eq!(w.missionary_maintenance("AAA"), next.paid);
     let done = next.task.completes_on;
     w.advance_conversions(done);
-    let last = w.province(5).unwrap().conversion.as_ref().unwrap().task.completes_on;
+    let last = w
+        .province(5)
+        .unwrap()
+        .conversion
+        .as_ref()
+        .unwrap()
+        .task
+        .completes_on;
     w.execute(set(0), done).unwrap();
     assert_eq!(w.missionaries("AAA"), Some((1, 1)));
     w.advance_conversions(last);
@@ -214,17 +268,32 @@ fn subject_mission_uses_sender_strength_budget_and_recall_rights_across_save() {
         can_send_missionary_to_subject: true,
         ..Default::default()
     };
-    w.diplomacy.add_subject_type_since("AAA", "BBB", &rule, Some(date));
-    w.diplomacy_rules.subject_types.insert(rule.type_id.clone(), rule);
+    w.diplomacy
+        .add_subject_type_since("AAA", "BBB", &rule, Some(date));
+    w.diplomacy_rules
+        .subject_types
+        .insert(rule.type_id.clone(), rule);
     assert_eq!(w.quote_conversion("AAA", 4, date), Err(E::Ownership));
     let mut catalog = w.script_catalog().clone();
     catalog.enabled_dlcs.insert("Cradle of Civilization".into());
     w = w.with_script_catalog(catalog);
     assert_eq!(w.quote_conversion("BBB", 2, date), Err(E::Ownership));
-    w.diplomacy_rules.subject_types.get_mut("client").unwrap().can_send_missionary_to_subject = false;
+    w.diplomacy_rules
+        .subject_types
+        .get_mut("client")
+        .unwrap()
+        .can_send_missionary_to_subject = false;
     assert_eq!(w.quote_conversion("AAA", 4, date), Err(E::Ownership));
-    w.diplomacy_rules.subject_types.get_mut("client").unwrap().can_send_missionary_to_subject = true;
-    w.religion_rules.faiths.get_mut("leaf").unwrap().strength_permille = -100;
+    w.diplomacy_rules
+        .subject_types
+        .get_mut("client")
+        .unwrap()
+        .can_send_missionary_to_subject = true;
+    w.religion_rules
+        .faiths
+        .get_mut("leaf")
+        .unwrap()
+        .strength_permille = -100;
     let quote = w.quote_conversion("AAA", 4, date).unwrap();
     assert_eq!(quote.target, "sky");
     let opening = w.clone();
@@ -234,9 +303,15 @@ fn subject_mission_uses_sender_strength_budget_and_recall_rights_across_save() {
     assert_eq!(restored.missionaries("AAA"), Some((1, 1)));
     assert_eq!(restored.missionary_maintenance("AAA"), quote.paid);
     assert_eq!(restored.missionary_maintenance("BBB"), Money::ZERO);
-    assert_eq!(restored.cancel_conversion("BBB", 4, date), Err(E::NotAssigned));
+    assert_eq!(
+        restored.cancel_conversion("BBB", 4, date),
+        Err(E::NotAssigned)
+    );
     restored.advance_conversions(quote.task.completes_on);
-    assert_eq!(restored.province(4).unwrap().religion.as_deref(), Some("sky"));
+    assert_eq!(
+        restored.province(4).unwrap().religion.as_deref(),
+        Some("sky")
+    );
     assert_eq!(restored.missionaries("AAA"), Some((1, 0)));
 
     w.transfer_debug_province(4, "AAA", false, date, None);

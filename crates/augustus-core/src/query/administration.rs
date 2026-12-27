@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 use super::{GameDate, LedgerPolicy, Money, QueryError, QueryRequest, SeatSyncTarget, View};
 use crate::politics::CoreGrade;
-use crate::{ModifierSource, ModifierValue};
 pub use crate::politics::CoreQuote;
+use crate::{ModifierSource, ModifierValue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -200,17 +200,26 @@ impl View<'_> {
         let mut capacity_sources = Vec::new();
         if province.is_none() && area.is_none() {
             let active = w.script_state().country_modifiers.get(tag);
-            for entry in report.flat.entries.into_iter().chain(report.modifier.entries) {
+            for entry in report
+                .flat
+                .entries
+                .into_iter()
+                .chain(report.modifier.entries)
+            {
                 let visible = match &entry.source {
-                    ModifierSource::TimedModifier { id } => !active
-                        .is_some_and(|items| items.iter().any(|m| m.hidden && &m.id == id)),
+                    ModifierSource::TimedModifier { id } => {
+                        !active.is_some_and(|items| items.iter().any(|m| m.hidden && &m.id == id))
+                    }
                     ModifierSource::Monument { province }
                     | ModifierSource::ParliamentSeat { province } => self.explored(*province),
                     ModifierSource::LargeColonialNation { colony_tag: owner }
-                    | ModifierSource::SubjectUpgrade { subject_tag: owner, .. }
+                    | ModifierSource::SubjectUpgrade {
+                        subject_tag: owner, ..
+                    }
                     | ModifierSource::TradeCompanyBonus { owner, .. } => self.known(owner),
                     ModifierSource::TradeCompanyInvestment { investor, area, .. } => {
-                        self.known(investor) && ids.iter().any(|&id| w.area_of(id) == Some(area.as_str()))
+                        self.known(investor)
+                            && ids.iter().any(|&id| w.area_of(id) == Some(area.as_str()))
                     }
                     _ => true,
                 };

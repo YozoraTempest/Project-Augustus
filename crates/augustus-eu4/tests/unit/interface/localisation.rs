@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use super::*;
-use crate::interface::{InterfaceColors, RichSegment, Rgb, compile_eu4_rich_text};
+use crate::interface::{InterfaceColors, Rgb, RichSegment, compile_eu4_rich_text};
 
 #[test]
 fn formats_variable_slots_and_uses_the_loaded_color_palette() {
     let rendered = LocalisationCatalog::substitute(
         "$POS|%2+$ §=Y3$NEG$§! $NEG|-=2$ $ZERO|+=$ $POS|&1$ $LARGE|*1$",
-        &[("POS", "0.1234"), ("NEG", "-1.2345"), ("ZERO", "0"), ("LARGE", "1200")],
+        &[
+            ("POS", "0.1234"),
+            ("NEG", "-1.2345"),
+            ("ZERO", "0"),
+            ("LARGE", "1200"),
+        ],
     );
     assert_eq!(rendered, "§G12.34%§! §Y-1.234§! §G-1.23§! §Y0§! 0.1% 1.2K");
     assert_eq!(LocalisationCatalog::format_value("2", "M=3"), "§M+2.000§!");
@@ -33,7 +38,11 @@ fn parses_the_selected_language_and_preserves_unresolved_slots() {
     ).unwrap();
     let rendered = LocalisationCatalog::substitute(
         catalog.raw("line").unwrap(),
-        &[("$VALUE.X$", "$LITERAL$"), ("RAW|Y2", "5.0"), ("END", "done")],
+        &[
+            ("$VALUE.X$", "$LITERAL$"),
+            ("RAW|Y2", "5.0"),
+            ("END", "done"),
+        ],
     );
     assert_eq!(rendered, "§Y$LITERAL$§! $MISSING$ 5.0 $5 and done");
 }

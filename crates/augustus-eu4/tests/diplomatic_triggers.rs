@@ -15,8 +15,14 @@ use augustus_eu4::{
 fn diplomatic_triggers_follow_the_previous_country_and_live_relationships() {
     let overlay = tempfile::tempdir().unwrap();
     for (path, text) in [
-        ("common/cb_types/envoy.txt", "cb_insult = { war_goal = envoy }"),
-        ("common/wargoal_types/envoy.txt", "envoy = { type = superiority }"),
+        (
+            "common/cb_types/envoy.txt",
+            "cb_insult = { war_goal = envoy }",
+        ),
+        (
+            "common/wargoal_types/envoy.txt",
+            "envoy = { type = superiority }",
+        ),
         (
             "common/technologies/dip.txt",
             "technology = { year = 1444 }
@@ -97,9 +103,15 @@ fn diplomatic_triggers_follow_the_previous_country_and_live_relationships() {
     assert_eq!(eval.eval_tri(&scope, &charts.is_visible), TriBool::False);
     assert_eq!(eval.eval_tri(&scope, &charts.is_allowed), TriBool::False);
     assert_eq!(eval.eval_tri(&scope, &charts.ai_will_do), TriBool::False);
-    assert_eq!(eval.eval_tri(&scope, &petition.is_visible), TriBool::Unknown);
+    assert_eq!(
+        eval.eval_tri(&scope, &petition.is_visible),
+        TriBool::Unknown
+    );
     assert_eq!(eval.eval_tri(&scope, &petition.is_allowed), TriBool::False);
-    assert_eq!(eval.eval_tri(&scope, &petition.ai_will_do), TriBool::Unknown);
+    assert_eq!(
+        eval.eval_tri(&scope, &petition.ai_will_do),
+        TriBool::Unknown
+    );
 
     world
         .resolve_scripted_action("FRA", "ENG", "share_charts", true, date, None, None)
@@ -122,7 +134,10 @@ fn diplomatic_triggers_follow_the_previous_country_and_live_relationships() {
     let no_cb = world.clone().with_opening_wars(vec![war.clone()], vec![]);
     let eval = Evaluator::new(&no_cb, date, None);
     assert_eq!(eval.eval_tri(&scope, &wartime.is_visible), TriBool::False);
-    let war = OpeningWarSpec { casus_belli: CasusBelli::Insult, ..war };
+    let war = OpeningWarSpec {
+        casus_belli: CasusBelli::Insult,
+        ..war
+    };
     let world = world.with_opening_wars(vec![war], vec![]);
     let eval = Evaluator::new(&world, date, None);
     assert_eq!(eval.eval_tri(&scope, &petition.is_allowed), TriBool::True);
@@ -131,7 +146,10 @@ fn diplomatic_triggers_follow_the_previous_country_and_live_relationships() {
     assert_eq!(eval.eval_tri(&scope, &wartime.ai_will_do), TriBool::Unknown);
     let mut reverse = ScopeContext::country("ENG");
     reverse.from = ScopeTarget::Country("FRA".into());
-    assert_eq!(eval.eval_tri(&reverse, &petition.is_allowed), TriBool::False);
+    assert_eq!(
+        eval.eval_tri(&reverse, &petition.is_allowed),
+        TriBool::False
+    );
     assert_eq!(eval.eval_tri(&reverse, &wartime.is_visible), TriBool::False);
 }
 
@@ -218,7 +236,10 @@ fn union_limit_counts_only_declared_types_and_school_comparison_requires_two_sch
     assert_eq!(eval.eval_tri(&scope, &action.is_visible), TriBool::False);
     let mut no_school = ScopeContext::country("BBB");
     no_school.from = ScopeTarget::Country("CCC".into());
-    assert_eq!(eval.eval_tri(&no_school, &action.is_visible), TriBool::False);
+    assert_eq!(
+        eval.eval_tri(&no_school, &action.is_visible),
+        TriBool::False
+    );
     scope.from = ScopeTarget::Country("ENG".into());
     assert_eq!(eval.eval_tri(&scope, &action.is_visible), TriBool::True);
     assert_eq!(eval.eval_tri(&scope, &action.ai_will_do), TriBool::Unknown);

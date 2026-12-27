@@ -25,7 +25,11 @@ impl World {
             .map_or_else(|| self.at_war(&a.country, tag), |f| f.hostile_to_state(tag))
     }
     pub fn armies_hostile(&self, left: u32, right: u32) -> bool {
-        let Some((a, b)) = self.army_rows().get(&left).zip(self.army_rows().get(&right)) else {
+        let Some((a, b)) = self
+            .army_rows()
+            .get(&left)
+            .zip(self.army_rows().get(&right))
+        else {
             return false;
         };
         match (a.country == REBEL_TAG, b.country == REBEL_TAG) {
@@ -37,7 +41,11 @@ impl World {
         }
     }
     pub fn same_battle_side(&self, left: u32, right: u32) -> bool {
-        let Some((a, b)) = self.army_rows().get(&left).zip(self.army_rows().get(&right)) else {
+        let Some((a, b)) = self
+            .army_rows()
+            .get(&left)
+            .zip(self.army_rows().get(&right))
+        else {
             return false;
         };
         match (a.country == REBEL_TAG, b.country == REBEL_TAG) {
@@ -66,8 +74,10 @@ impl World {
         self.hostile_to_state(id, controller)
     }
     pub(crate) fn military_tag(&self, id: u32) -> &str {
-        self.rebel_army(id)
-            .map_or_else(|| self.army_rows()[&id].country.as_str(), |f| &f.owner_country)
+        self.rebel_army(id).map_or_else(
+            || self.army_rows()[&id].country.as_str(),
+            |f| &f.owner_country,
+        )
     }
     pub fn army_military_stats(&self, id: u32) -> Option<&CountryMilitary> {
         self.army_rows().get(&id)?;

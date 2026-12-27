@@ -8,7 +8,11 @@ use augustus_eu4::{
     world::OpeningWorld,
 };
 
-fn add_layer(layers: &mut Vec<ContentLayer>, id: &str, files: &[(&str, &str)]) -> tempfile::TempDir {
+fn add_layer(
+    layers: &mut Vec<ContentLayer>,
+    id: &str,
+    files: &[(&str, &str)],
+) -> tempfile::TempDir {
     let root = tempfile::tempdir().unwrap();
     for (relative, text) in files {
         let path = root.path().join(relative);
@@ -25,7 +29,9 @@ fn add_layer(layers: &mut Vec<ContentLayer>, id: &str, files: &[(&str, &str)]) -
 }
 
 fn opening(content: &ContentStack, date: &str) -> OpeningWorld {
-    OpeningWorld::load_requested(content, Some(date), None, None).unwrap().0
+    OpeningWorld::load_requested(content, Some(date), None, None)
+        .unwrap()
+        .0
 }
 
 #[test]
@@ -52,11 +58,15 @@ fn opinion_rules_follow_layer_precedence_and_relation_direction() {
              guarantee = { first = FRA second = ENG start_date = 1444.11.11 end_date = 1444.11.12 }",
         ),
     ]);
-    let _high = add_layer(&mut layers, "updated_opinions", &[(
-        "common/opinion_modifiers/a_overlay.txt",
-        "alliance = { opinion = 23.5 }
+    let _high = add_layer(
+        &mut layers,
+        "updated_opinions",
+        &[(
+            "common/opinion_modifiers/a_overlay.txt",
+            "alliance = { opinion = 23.5 }
          guild_visit = { opinion = 2.5 max = 14 yearly_decay = 0.25 years = 3 }",
-    )]);
+        )],
+    );
     let content = ContentStack::from_layers(layers);
     let first = opening(&content, "1444.11.11");
     let state = first.state();
@@ -75,11 +85,13 @@ fn opinion_rules_follow_layer_precedence_and_relation_direction() {
     assert_eq!(visit.duration_months, Some(36));
 
     let later = opening(&content, "1444.11.12");
-    let mut state = later.state().clone().with_visibility_map(
-        [(3, 4)],
-        [("FRA".into(), vec![4])].into(),
-    );
-    state.change_rival("FRA", "", "ENG", GameDate::new(1444, 11, 12).unwrap()).unwrap();
+    let mut state = later
+        .state()
+        .clone()
+        .with_visibility_map([(3, 4)], [("FRA".into(), vec![4])].into());
+    state
+        .change_rival("FRA", "", "ENG", GameDate::new(1444, 11, 12).unwrap())
+        .unwrap();
     assert_eq!(state.opinion_milli("FRA", "ENG"), Some(-37_000));
     assert_eq!(state.opinion_milli("ENG", "FRA"), Some(-13_000));
 }

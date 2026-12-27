@@ -13,16 +13,34 @@ fn diplomatic_identity_copies_the_current_color_and_restores_each_country() {
     let overlay = tempfile::tempdir().unwrap();
     let mut actions = String::new();
     for (id, effects) in [
-        ("copy_base", "FROM = { change_country_color = { country = ROOT } }"),
-        ("copy_colony", "FROM = { change_country_color = { country = C00 } }"),
-        ("paint", "change_country_color = { color = { 0 93 255 } }
+        (
+            "copy_base",
+            "FROM = { change_country_color = { country = ROOT } }",
+        ),
+        (
+            "copy_colony",
+            "FROM = { change_country_color = { country = C00 } }",
+        ),
+        (
+            "paint",
+            "change_country_color = { color = { 0 93 255 } }
             FROM = { label_country = { key = NEW_TITLE } change_country_color = { country = ROOT } }
-            restore_country_color = yes"),
-        ("reset", "FROM = { restore_country_name = yes restore_country_color = yes }"),
-        ("missing", "FROM = { override_country_name = WRONG change_country_color = { country = Z99 } }"),
+            restore_country_color = yes",
+        ),
+        (
+            "reset",
+            "FROM = { restore_country_name = yes restore_country_color = yes }",
+        ),
+        (
+            "missing",
+            "FROM = { override_country_name = WRONG change_country_color = { country = Z99 } }",
+        ),
         ("bad_scope", "4 = { override_country_name = WRONG }"),
         ("bad_rgb", "change_country_color = { color = { 0 256 2 } }"),
-        ("mixed", "change_country_color = { country = FROM color = { 1 2 3 } }"),
+        (
+            "mixed",
+            "change_country_color = { country = FROM color = { 1 2 3 } }",
+        ),
     ] {
         actions.push_str(&format!(
             "{id} = {{ category = influence require_acceptance = no
@@ -30,7 +48,10 @@ fn diplomatic_identity_copies_the_current_color_and_restores_each_country() {
         ));
     }
     for (path, text) in [
-        ("common/new_diplomatic_actions/identity.txt", actions.as_str()),
+        (
+            "common/new_diplomatic_actions/identity.txt",
+            actions.as_str(),
+        ),
         (
             "common/scripted_effects/identity.txt",
             "label_country = { override_country_name = $key$ }",
@@ -65,7 +86,10 @@ fn diplomatic_identity_copies_the_current_color_and_restores_each_country() {
     };
     let mut copy = world.clone();
     act(&mut copy, "copy_base").unwrap();
-    assert_eq!(copy.country("ENG").unwrap().override_color, Some([60, 120, 200]));
+    assert_eq!(
+        copy.country("ENG").unwrap().override_color,
+        Some([60, 120, 200])
+    );
     assert!(copy.insert_dynamic_country(Country::new_dynamic(
         "C00",
         DynamicCountryMeta {
@@ -78,7 +102,10 @@ fn diplomatic_identity_copies_the_current_color_and_restores_each_country() {
         },
     )));
     act(&mut copy, "copy_colony").unwrap();
-    assert_eq!(copy.country("ENG").unwrap().override_color, Some([9, 31, 25]));
+    assert_eq!(
+        copy.country("ENG").unwrap().override_color,
+        Some([9, 31, 25])
+    );
 
     world.take_change_log();
     for id in ["missing", "bad_scope", "bad_rgb", "mixed"] {
@@ -93,8 +120,15 @@ fn diplomatic_identity_copies_the_current_color_and_restores_each_country() {
     assert_eq!(recipient.override_color, Some([0, 93, 255]));
     let log = world.take_change_log();
     assert!(log.countries.contains("ENG"));
-    assert!(log.domains.contains(DirtyDomains::SCRIPT | DirtyDomains::DYNAMIC_COUNTRIES));
-    assert!(world.owned_land_provinces("ENG").all(|id| log.map_control_provinces.contains(&id)));
+    assert!(
+        log.domains
+            .contains(DirtyDomains::SCRIPT | DirtyDomains::DYNAMIC_COUNTRIES)
+    );
+    assert!(
+        world
+            .owned_land_provinces("ENG")
+            .all(|id| log.map_control_provinces.contains(&id))
+    );
     act(&mut world, "reset").unwrap();
     let recipient = world.country("ENG").unwrap();
     assert!(recipient.override_name.is_none() && recipient.override_color.is_none());

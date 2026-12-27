@@ -85,9 +85,15 @@ fn mission_text(scripts: &Scripts<'_>, source: &str) -> String {
     }
     [
         (BRANCH_TITLE, "SELECTABLE_MISSION_TITLE"),
-        ("[Root.GetSelectableMissionDescription]", "SELECTABLE_MISSION_DESCRIPTION"),
+        (
+            "[Root.GetSelectableMissionDescription]",
+            "SELECTABLE_MISSION_DESCRIPTION",
+        ),
         ("[Root.GetLockedMissionTitle]", "LOCKED_MISSION_TITLE"),
-        ("[Root.GetLockedMissionDescription]", "LOCKED_MISSION_DESCRIPTION"),
+        (
+            "[Root.GetLockedMissionDescription]",
+            "LOCKED_MISSION_DESCRIPTION",
+        ),
     ]
     .into_iter()
     .fold(source.to_owned(), |text, (token, key)| {
@@ -132,8 +138,12 @@ pub(super) fn tooltip(
                 ("MISSION_NOT_COMPLETED", "X")
             };
             let mark = Role::status(complete).paint(symbol);
-            lines.push(format!("{mark} {}", text(key).trim()
-                .replace("$MISSION_TITLE$", &title(prerequisite))));
+            lines.push(format!(
+                "{mark} {}",
+                text(key)
+                    .trim()
+                    .replace("$MISSION_TITLE$", &title(prerequisite))
+            ));
         }
         lines.push(scripts.condition(&ScopeContext::country(player), &def.trigger));
     }
@@ -145,7 +155,11 @@ pub(super) fn tooltip(
         let hint = Role::Highlight.paint(text("CLICK_TO_CENTER_HIGHLIGHTED"));
         lines.push(format!("\n{hint}"));
     }
-    let body = lines.into_iter().filter(|line| !line.is_empty()).collect::<Vec<_>>().join("\n");
+    let body = lines
+        .into_iter()
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
     Some(vdict! { "text" => body.as_str(), "read_scope" => "country" })
 }
 
@@ -159,9 +173,17 @@ pub(super) fn read(world: &World, player: &str, date: GameDate) -> Tree {
             .series
             .iter()
             .any(|s| s.id == def.series_id && s.has_country_shield);
-        rows.push((m.mission_id.to_owned(), (m.slot, m.position), m.status, shield));
+        rows.push((
+            m.mission_id.to_owned(),
+            (m.slot, m.position),
+            m.status,
+            shield,
+        ));
     }
-    Tree { rows, links: connections(&tree) }
+    Tree {
+        rows,
+        links: connections(&tree),
+    }
 }
 
 pub(super) fn panel(opening: &OpeningWorld, tree: Tree, scripts: &Scripts<'_>) -> VarDictionary {

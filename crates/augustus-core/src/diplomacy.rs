@@ -422,7 +422,11 @@ pub struct DiplomacyState {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) tributary_offers: Vec<TributaryOffer>,
     pub(crate) last_tributary_offer: u64,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "crate::unique_map::deserialize")]
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "crate::unique_map::deserialize"
+    )]
     pub(crate) diplomatic_offers: BTreeMap<u64, DiplomaticOffer>,
     #[serde(default)]
     pub(crate) last_diplomatic_offer: u64,
@@ -471,9 +475,17 @@ pub struct DiplomacyState {
     pub(crate) historical_friends: BTreeSet<Pair>,
     #[serde(default)]
     pub(crate) historical_rivals: BTreeSet<Pair>,
-    #[serde(default, with = "pair_entries", skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(
+        default,
+        with = "pair_entries",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
     pub(crate) rivals: BTreeMap<Pair, GameDate>,
-    #[serde(default, with = "pair_entries", skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(
+        default,
+        with = "pair_entries",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
     pub(crate) rival_bans: BTreeMap<Pair, GameDate>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) permanent_claims: BTreeMap<String, BTreeSet<u32>>,
@@ -547,7 +559,8 @@ impl DiplomacyState {
     }
 
     pub fn allied(&self, left: &str, right: &str) -> bool {
-        self.alliances.contains(&alliance_tags(left, right) as &dyn PairRef)
+        self.alliances
+            .contains(&alliance_tags(left, right) as &dyn PairRef)
     }
 
     /// Records historical membership. Each country belongs to at most one league;
@@ -591,7 +604,9 @@ impl DiplomacyState {
     ) -> impl Iterator<Item = &'a str> {
         self.trade_league_leader(defender)
             .into_iter()
-            .flat_map(move |leader| std::iter::once(leader).chain(self.trade_league_members(leader)))
+            .flat_map(move |leader| {
+                std::iter::once(leader).chain(self.trade_league_members(leader))
+            })
             .filter(move |&tag| tag != defender)
     }
 
@@ -618,7 +633,8 @@ impl DiplomacyState {
 
     /// 查询保障国是否承诺保护指定国家。
     pub fn guarantees(&self, guarantor: &str, protected: &str) -> bool {
-        self.guarantees.contains(&(guarantor, protected) as &dyn PairRef)
+        self.guarantees
+            .contains(&(guarantor, protected) as &dyn PairRef)
     }
 
     pub(crate) fn allies_of<'a>(&'a self, country: &'a str) -> impl Iterator<Item = &'a str> {
@@ -634,7 +650,8 @@ impl DiplomacyState {
     }
 
     pub(crate) fn historical_friend(&self, observer: &str, target: &str) -> bool {
-        self.historical_friends.contains(&(observer, target) as &dyn PairRef)
+        self.historical_friends
+            .contains(&(observer, target) as &dyn PairRef)
     }
 
     pub fn historical_rival(&self, observer: &str, target: &str) -> bool {
@@ -648,11 +665,15 @@ impl DiplomacyState {
     }
 
     pub fn rival_since(&self, observer: &str, target: &str) -> Option<GameDate> {
-        self.rivals.get(&(observer, target) as &dyn PairRef).copied()
+        self.rivals
+            .get(&(observer, target) as &dyn PairRef)
+            .copied()
     }
 
     pub fn rival_banned_until(&self, observer: &str, target: &str) -> Option<GameDate> {
-        self.rival_bans.get(&(observer, target) as &dyn PairRef).copied()
+        self.rival_bans
+            .get(&(observer, target) as &dyn PairRef)
+            .copied()
     }
 
     /// 敌对国是反向关系：对方将本国设为了宿敌。
@@ -661,13 +682,16 @@ impl DiplomacyState {
     }
 
     pub fn rivals_of<'a>(&'a self, tag: &'a str) -> impl Iterator<Item = &'a str> {
-        self.rivals.range((tag.to_owned(), String::new())..)
+        self.rivals
+            .range((tag.to_owned(), String::new())..)
             .take_while(move |((actor, _), _)| actor == tag)
             .map(|((_, target), _)| target.as_str())
     }
 
     pub fn enemies_of<'a>(&'a self, tag: &'a str) -> impl Iterator<Item = &'a str> {
-        self.rivals.keys().filter_map(move |(actor, target)| (target == tag).then_some(actor.as_str()))
+        self.rivals
+            .keys()
+            .filter_map(move |(actor, target)| (target == tag).then_some(actor.as_str()))
     }
 
     pub fn has_military_access(&self, grantee: &str, grantor: &str) -> bool {
@@ -755,7 +779,14 @@ impl DiplomacyState {
         kind: SubjectKind,
         established_on: Option<GameDate>,
     ) {
-        self.insert_subject(overlord, subject, kind, kind.script_id(), None, established_on);
+        self.insert_subject(
+            overlord,
+            subject,
+            kind,
+            kind.script_id(),
+            None,
+            established_on,
+        );
     }
 
     /// Create an ordinary relation using the specific type loaded from the content.
@@ -872,7 +903,10 @@ impl DiplomacyState {
             .chain(
                 self.subjects
                     .iter()
-                    .filter(|(_, tie)| tie.takes_diplo_slot.unwrap_or(tie.kind != SubjectKind::Colony))
+                    .filter(|(_, tie)| {
+                        tie.takes_diplo_slot
+                            .unwrap_or(tie.kind != SubjectKind::Colony)
+                    })
                     .flat_map(|(subject, tie)| {
                         let pair = (subject.as_str(), tie.overlord.as_str());
                         [pair, (pair.1, pair.0)]
@@ -912,7 +946,7 @@ impl DiplomacyState {
 }
 
 pub(crate) fn alliance_key(left: &str, right: &str) -> Pair {
-    let (a,b) = alliance_tags(left, right);
+    let (a, b) = alliance_tags(left, right);
     (a.to_owned(), b.to_owned())
 }
 

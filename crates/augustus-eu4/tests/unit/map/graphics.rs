@@ -13,7 +13,10 @@ fn camera_limits_follow_the_frontend_define_overlay() {
     )
     .unwrap();
 
-    assert_eq!(GraphicsDefines::from_defines(&defines).camera_height, [75., 3000.]);
+    assert_eq!(
+        GraphicsDefines::from_defines(&defines).camera_height,
+        [75., 3000.]
+    );
 }
 
 #[test]

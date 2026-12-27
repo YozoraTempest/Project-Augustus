@@ -401,7 +401,11 @@ impl World {
                                 .subject_types
                                 .insert(fallback.type_id.clone(), fallback);
                         }
-                        let rules = self.diplomacy_rules.subject_types.get(EYALET).ok_or(Subject)?;
+                        let rules = self
+                            .diplomacy_rules
+                            .subject_types
+                            .get(EYALET)
+                            .ok_or(Subject)?;
                         self.diplomacy
                             .add_subject_type_since(actor, target, rules, Some(date));
                         if self.subject_tie(target) != Some((actor, EYALET)) {

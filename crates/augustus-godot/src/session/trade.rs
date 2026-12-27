@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-use super::*;
 use super::ui_reader::version;
+use super::*;
 use augustus_core::{MerchantAssignment, MerchantRoute, ModifierKey, Money, TradeProjection};
 use std::cell::RefMut;
 
@@ -54,9 +54,11 @@ pub(super) fn read_map(handle: &Gd<AugustusSession>) -> Variant {
     };
     let key = version(&session, world, session.world_date(world));
     if session.room.is_some()
-        || session.ui_trade.borrow().as_ref().is_some_and(|hit| {
-            hit.version == key && hit.country == tag
-        })
+        || session
+            .ui_trade
+            .borrow()
+            .as_ref()
+            .is_some_and(|hit| hit.version == key && hit.country == tag)
     {
         return session.get_map_icons(true).to_variant();
     }
@@ -76,7 +78,10 @@ pub(super) fn read_map(handle: &Gd<AugustusSession>) -> Variant {
             rows
         },
     );
-    poll.map_or_else(|| session.get_map_icons(true).to_variant(), |read| read.to_variant())
+    poll.map_or_else(
+        || session.get_map_icons(true).to_variant(),
+        |read| read.to_variant(),
+    )
 }
 
 type ShipFlags = BTreeMap<String, BTreeMap<String, String>>;
@@ -85,7 +90,10 @@ fn visible_sources(session: &AugustusSession, sources: &PackedStringArray) -> Ve
     let (Some(world), Some(_)) = (&session.world, &session.player_country) else {
         return Vec::new();
     };
-    sources.as_slice().iter().map(ToString::to_string)
+    sources
+        .as_slice()
+        .iter()
+        .map(ToString::to_string)
         .filter(|id| session.visible_trade_site(world, id).is_some())
         .collect()
 }
@@ -98,10 +106,13 @@ fn rank_flags(state: &augustus_core::World, sources: &[String]) -> ShipFlags {
         let Some(&first) = tags.first() else { continue };
         let mut branch = BTreeMap::from([(String::new(), first.to_owned())]);
         for tag in tags {
-            if let Some(MerchantAssignment::Steer { target }) =
-                state.country(tag).and_then(|country| country.merchants.get(id))
+            if let Some(MerchantAssignment::Steer { target }) = state
+                .country(tag)
+                .and_then(|country| country.merchants.get(id))
             {
-                branch.entry(target.clone()).or_insert_with(|| tag.to_owned());
+                branch
+                    .entry(target.clone())
+                    .or_insert_with(|| tag.to_owned());
             }
         }
         flags.insert(id.to_owned(), branch);
@@ -123,12 +134,18 @@ fn flag_rows(flags: ShipFlags) -> VarDictionary {
 
 pub(super) fn ship_flags(session: &AugustusSession, sources: &PackedStringArray) -> VarDictionary {
     let names = visible_sources(session, sources);
-    session.world.as_ref().map_or_else(VarDictionary::new, |world| {
-        flag_rows(rank_flags(world.state(), &names))
-    })
+    session
+        .world
+        .as_ref()
+        .map_or_else(VarDictionary::new, |world| {
+            flag_rows(rank_flags(world.state(), &names))
+        })
 }
 
-pub(super) fn read_ship_flags(handle: &Gd<AugustusSession>, sources: &PackedStringArray) -> Variant {
+pub(super) fn read_ship_flags(
+    handle: &Gd<AugustusSession>,
+    sources: &PackedStringArray,
+) -> Variant {
     let session = handle.bind();
     let names = visible_sources(&session, sources);
     if names.is_empty() {
@@ -185,14 +202,23 @@ fn travel_times(state: &augustus_core::World, tag: &str, read: &QueryResponse) -
         let id = &node.summary.id;
         if node.can_recall {
             let days = state.merchant_travel_days(tag, Some(id), None);
-            times.entry(id.clone()).or_default().insert(String::new(), days);
+            times
+                .entry(id.clone())
+                .or_default()
+                .insert(String::new(), days);
         } else if !node.assignments.is_empty() {
             let quotes = times.entry(id.clone()).or_default();
             if free {
-                quotes.insert(String::new(), state.merchant_travel_days(tag, None, Some(id)));
+                quotes.insert(
+                    String::new(),
+                    state.merchant_travel_days(tag, None, Some(id)),
+                );
             }
             for from in country.merchants.keys() {
-                quotes.insert(from.clone(), state.merchant_travel_days(tag, Some(from), Some(id)));
+                quotes.insert(
+                    from.clone(),
+                    state.merchant_travel_days(tag, Some(from), Some(id)),
+                );
             }
         }
     }
@@ -264,7 +290,10 @@ pub(super) fn panel(session: &AugustusSession) -> VarDictionary {
     let mut panel = header(session);
     let read = read_overview(session);
     let tag = session.player_country.as_deref().unwrap_or_default();
-    let times = session.world.as_ref().zip(read.as_deref())
+    let times = session
+        .world
+        .as_ref()
+        .zip(read.as_deref())
         .map(|(world, read)| travel_times(world.state(), tag, read))
         .unwrap_or_default();
     panel.set("rows", &rows(read.as_deref(), tag, &times));
@@ -280,9 +309,11 @@ pub(super) fn read_panel(handle: &Gd<AugustusSession>) -> Variant {
     let date = session.world_date(world);
     let key = version(&session, world, date);
     if session.room.is_some()
-        || session.ui_trade.borrow().as_ref().is_some_and(|hit| {
-            hit.version == key && hit.country == tag
-        })
+        || session
+            .ui_trade
+            .borrow()
+            .as_ref()
+            .is_some_and(|hit| hit.version == key && hit.country == tag)
     {
         return panel(&session).to_variant();
     }
@@ -291,7 +322,11 @@ pub(super) fn read_panel(handle: &Gd<AugustusSession>) -> Variant {
         handle,
         |state, country, date| {
             let projection = state.trade_projection();
-            let overview = QueryResponse::TradeOverview(state.local_trade_overview(country, date, &projection));
+            let overview = QueryResponse::TradeOverview(state.local_trade_overview(
+                country,
+                date,
+                &projection,
+            ));
             let times = travel_times(state, country, &overview);
             (projection, overview, times)
         },
@@ -326,17 +361,29 @@ fn header(session: &AugustusSession) -> VarDictionary {
     };
     let capacity = state.merchant_capacity(tag).unwrap_or_default();
     panel.set("merchant_capacity", capacity as i64);
-    panel.set("free_merchants", capacity.saturating_sub(country.busy_merchants()) as i64);
+    panel.set(
+        "free_merchants",
+        capacity.saturating_sub(country.busy_merchants()) as i64,
+    );
     let date = session.world_date(world);
     let mut journeys = VarArray::new();
     for journey in &country.merchant_journeys {
         let (from, node, mission, target) = match &journey.route {
-            MerchantRoute::Posting { from, node, assignment } => {
+            MerchantRoute::Posting {
+                from,
+                node,
+                assignment,
+            } => {
                 let (mission, target) = match assignment {
                     MerchantAssignment::Collect => ("collect", ""),
                     MerchantAssignment::Steer { target } => ("steer", target.as_str()),
                 };
-                (from.as_deref().unwrap_or_default(), node.as_str(), mission, target)
+                (
+                    from.as_deref().unwrap_or_default(),
+                    node.as_str(),
+                    mission,
+                    target,
+                )
             }
             MerchantRoute::Returning { from } => (from.as_str(), "", "", ""),
         };
@@ -356,7 +403,10 @@ fn header(session: &AugustusSession) -> VarDictionary {
     let mercantilism = Money::new(i64::from(country.mercantilism_milli), 3);
     panel.set("mercantilism", mercantilism.to_string().as_str());
     panel.set("trade_range", i64::from(state.merchant_range(tag)));
-    panel.set("inland_merchant", state.economy_rules().caravan_power_max.to_string().as_str());
+    panel.set(
+        "inland_merchant",
+        state.economy_rules().caravan_power_max.to_string().as_str(),
+    );
     for (field, key) in [
         ("trade_efficiency", ModifierKey::TradeEfficiency),
         ("trade_steering", ModifierKey::TradeSteering),

@@ -13,7 +13,9 @@ use std::collections::BTreeSet;
 fn leaf(key: &str) -> bool {
     matches!(
         key,
-        "set_estate_privilege" | "remove_estate_privilege" | "add_estate_loyalty"
+        "set_estate_privilege"
+            | "remove_estate_privilege"
+            | "add_estate_loyalty"
             | "change_estate_land_share"
     )
 }
@@ -68,7 +70,11 @@ pub(super) fn read(
             };
             let effects = compiler.effects_fields(chain, &[]);
             let count = history.len();
-            history.extend(effects.into_iter().filter_map(|effect| estate_only(effect, dlcs)));
+            history.extend(
+                effects
+                    .into_iter()
+                    .filter_map(|effect| estate_only(effect, dlcs)),
+            );
             if history.len() != count || leaf(&field.key) {
                 diagnostics.extend(issues);
             }
@@ -80,19 +86,33 @@ pub(super) fn read(
 
 fn estate_only(effect: E, dlcs: &BTreeSet<String>) -> Option<E> {
     let retain = |effects: Vec<E>| {
-        effects.into_iter().filter_map(|effect| estate_only(effect, dlcs)).collect::<Vec<_>>()
+        effects
+            .into_iter()
+            .filter_map(|effect| estate_only(effect, dlcs))
+            .collect::<Vec<_>>()
     };
     match effect {
-        E::SetEstatePrivilege(_) | E::RemoveEstatePrivilege(_)
-        | E::AddEstateLoyalty { .. } | E::ChangeEstateLandShare { .. } => Some(effect),
-        E::If { branches, otherwise } => {
-            let branches: Vec<_> = branches.into_iter().map(|(mut limit, effects)| {
-                resolve_dlc(&mut limit, dlcs);
-                (limit, retain(effects))
-            }).collect();
+        E::SetEstatePrivilege(_)
+        | E::RemoveEstatePrivilege(_)
+        | E::AddEstateLoyalty { .. }
+        | E::ChangeEstateLandShare { .. } => Some(effect),
+        E::If {
+            branches,
+            otherwise,
+        } => {
+            let branches: Vec<_> = branches
+                .into_iter()
+                .map(|(mut limit, effects)| {
+                    resolve_dlc(&mut limit, dlcs);
+                    (limit, retain(effects))
+                })
+                .collect();
             let otherwise = retain(otherwise);
             (!otherwise.is_empty() || branches.iter().any(|(_, effects)| !effects.is_empty()))
-                .then_some(E::If { branches, otherwise })
+                .then_some(E::If {
+                    branches,
+                    otherwise,
+                })
         }
         // 其他系统的历史写入各自装配，不从阶层脚本重复执行。
         _ => None,

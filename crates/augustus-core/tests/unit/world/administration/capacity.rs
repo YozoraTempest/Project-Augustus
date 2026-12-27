@@ -298,14 +298,16 @@ fn penalty_world(used: u32) -> World {
     );
     rules.reforms.insert(
         "charter".into(),
-        serde_json::from_str(r#"{"id":"charter","government_abilities":["assembly"]}"#)
-            .unwrap(),
+        serde_json::from_str(r#"{"id":"charter","government_abilities":["assembly"]}"#).unwrap(),
     );
     rules.mechanics.insert(
         "assembly".into(),
-        serde_json::from_str(r#"{
+        serde_json::from_str(
+            r#"{
         "id":"assembly", "declared_available":true, "powers":[{"id":"mandate_of_port","max":100000}]
-        }"#).unwrap(),
+        }"#,
+        )
+        .unwrap(),
     );
     catalog.modifiers.insert(
         "strain".into(),

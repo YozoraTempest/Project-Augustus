@@ -185,7 +185,9 @@ impl ContentStack {
                 break;
             }
         }
-        Err(VfsError::missing(missing.0.join(&candidates[missing.1].path)))
+        Err(VfsError::missing(
+            missing.0.join(&candidates[missing.1].path),
+        ))
     }
 
     fn layers_descending(&self) -> impl Iterator<Item = (&ContentLayer, &[String])> {

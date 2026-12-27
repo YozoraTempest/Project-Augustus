@@ -4,9 +4,9 @@
 mod common;
 
 use augustus_core::{
-    CasusBelli, Command, Country, DiplomaticAction as A, DiplomaticOfferKind, DiplomacyError as E,
-    DiplomacyState, EventSink, GameDate, Province, ProvinceKind, Simulation, SubjectKind, WarSide,
-    World,
+    CasusBelli, Command, Country, DiplomacyError as E, DiplomacyState, DiplomaticAction as A,
+    DiplomaticOfferKind, EventSink, GameDate, Province, ProvinceKind, Simulation, SubjectKind,
+    WarSide, World,
     lockstep::{Host, Proposal, Seat},
 };
 
@@ -60,8 +60,8 @@ fn saved_favors_and_trust_keep_direction_and_reject_invalid_entries() {
     }))
     .unwrap();
     let world = content.clone().with_diplomacy(diplomacy);
-    let save = serde_json::to_value(SavedGame::capture(&world, &Simulation::new(date), "AAA"))
-        .unwrap();
+    let save =
+        serde_json::to_value(SavedGame::capture(&world, &Simulation::new(date), "AAA")).unwrap();
     let restore = |value| {
         serde_json::from_value::<SavedGame>(value)
             .unwrap()
@@ -104,43 +104,62 @@ fn ai_bonds_update_only_the_respective_partners_and_direction() {
     let date = GameDate::new(1450, 1, 1).unwrap();
     let quote = world.quote_diplomatic_action("AAA", "BBB", A::RoyalMarriage, date);
     assert!(quote.allowed && quote.accepted);
-    world.execute(mission("AAA", "BBB", A::RoyalMarriage), date).unwrap();
+    world
+        .execute(mission("AAA", "BBB", A::RoyalMarriage), date)
+        .unwrap();
     assert!(world.diplomacy().married("BBB", "AAA"));
     assert_eq!(
-        world.quote_diplomatic_action("BBB", "AAA", A::RoyalMarriage, date).error_code,
+        world
+            .quote_diplomatic_action("BBB", "AAA", A::RoyalMarriage, date)
+            .error_code,
         Some(E::AlreadyMarried.error_code()),
     );
-    world.execute(mission("BBB", "AAA", A::BreakRoyalMarriage), date).unwrap();
+    world
+        .execute(mission("BBB", "AAA", A::BreakRoyalMarriage), date)
+        .unwrap();
     assert!(!world.diplomacy().married("AAA", "BBB"));
     assert_eq!(world.country("BBB").unwrap().stability, -1);
     assert_eq!(world.country("BBB").unwrap().prestige_milli, -10_000);
 
-    world.execute(mission("AAA", "BBB", A::Guarantee), date).unwrap();
+    world
+        .execute(mission("AAA", "BBB", A::Guarantee), date)
+        .unwrap();
     assert!(world.diplomacy().guarantees("AAA", "BBB"));
     assert!(!world.diplomacy().guarantees("BBB", "AAA"));
     assert_eq!(world.diplomacy().used_relation_slots("AAA"), 1);
     assert_eq!(world.diplomacy().used_relation_slots("BBB"), 0);
     let defense = |world: &World, date| {
-        world.quote_declaration("CCC", "BBB", Some(CasusBelli::NoCb), &[], date)
-            .unwrap().war.side_of("AAA")
+        world
+            .quote_declaration("CCC", "BBB", Some(CasusBelli::NoCb), &[], date)
+            .unwrap()
+            .war
+            .side_of("AAA")
     };
     assert_eq!(defense(&world, date), Some(WarSide::Defender));
     assert_eq!(
-        world.quote_diplomatic_action("BBB", "AAA", A::Guarantee, date).error_code,
+        world
+            .quote_diplomatic_action("BBB", "AAA", A::Guarantee, date)
+            .error_code,
         Some(E::ReverseGuarantee.error_code()),
     );
     let date = date.checked_add_months(2).unwrap();
-    world.execute(mission("AAA", "BBB", A::RevokeGuarantee), date).unwrap();
+    world
+        .execute(mission("AAA", "BBB", A::RevokeGuarantee), date)
+        .unwrap();
     assert!(!world.diplomacy().guarantees("AAA", "BBB"));
     assert_eq!(defense(&world, date), None);
 
-    world.execute(mission("AAA", "BBB", A::OfferMilitaryAccess), date).unwrap();
+    world
+        .execute(mission("AAA", "BBB", A::OfferMilitaryAccess), date)
+        .unwrap();
     assert!(world.diplomacy().has_military_access("BBB", "AAA"));
     assert!(!world.diplomacy().has_military_access("AAA", "BBB"));
     assert_eq!(world.diplomacy().used_relation_slots("AAA"), 0);
     assert_eq!(world.diplomacy().used_relation_slots("BBB"), 1);
     let date = date.checked_add_months(2).unwrap();
-    world.execute(mission("AAA", "BBB", A::RevokeMilitaryAccess), date).unwrap();
+    world
+        .execute(mission("AAA", "BBB", A::RevokeMilitaryAccess), date)
+        .unwrap();
     assert!(!world.diplomacy().has_military_access("BBB", "AAA"));
 }
 
@@ -158,8 +177,10 @@ fn subject_restrictions_and_ai_refusal_leave_bonds_unchanged() {
     let quote = world.quote_diplomatic_action("BBB", "CCC", A::OfferMilitaryAccess, date);
     assert!(quote.allowed && !quote.accepted);
     assert_eq!(
-        world.execute(mission("BBB", "CCC", A::OfferMilitaryAccess), date)
-            .unwrap_err().error_code(),
+        world
+            .execute(mission("BBB", "CCC", A::OfferMilitaryAccess), date)
+            .unwrap_err()
+            .error_code(),
         E::Refused.error_code(),
     );
     assert!(!world.diplomacy().has_military_access("CCC", "BBB"));
@@ -170,28 +191,56 @@ fn only_the_recipient_can_answer_and_war_invalidates_an_unanswered_marriage() {
     let mut world = realm(DiplomacyState::default());
     let date = GameDate::new(1450, 1, 1).unwrap();
     let seats = [(1, "AAA"), (2, "BBB")].map(|(n, tag)| {
-        (n, Seat { country: tag.into(), peer: Some(n) })
+        (
+            n,
+            Seat {
+                country: tag.into(),
+                peer: Some(n),
+            },
+        )
     });
     let mut host = Host::new(&mut world, 1, seats.into(), false, 0).unwrap();
     let mut sim = Simulation::new(date);
     let mut submit = |world: &mut World, seat, sequence, command| {
-        host.submit(seat, Proposal { generation: 1, seat, sequence, command }).unwrap();
+        host.submit(
+            seat,
+            Proposal {
+                generation: 1,
+                seat,
+                sequence,
+                command,
+            },
+        )
+        .unwrap();
         let (_, outcome) = host
             .seal(world, &mut sim, vec![], false, &mut EventSink::for_commit())
             .unwrap();
         outcome.receipts.into_iter().next().unwrap().result
     };
     let reply = |actor: &str, offer_id, accept| Command::RespondDiplomaticOffer {
-        actor: actor.into(), offer_id, accept,
+        actor: actor.into(),
+        offer_id,
+        accept,
     };
 
-    submit(&mut world, 1, 1, mission("AAA", "BBB", A::OfferMilitaryAccess)).unwrap();
+    submit(
+        &mut world,
+        1,
+        1,
+        mission("AAA", "BBB", A::OfferMilitaryAccess),
+    )
+    .unwrap();
     let offer = world.diplomatic_inbox("BBB", date).next().unwrap();
-    assert_eq!(offer.kind, DiplomaticOfferKind::Native(A::OfferMilitaryAccess));
+    assert_eq!(
+        offer.kind,
+        DiplomaticOfferKind::Native(A::OfferMilitaryAccess)
+    );
     let id = offer.id;
     assert!(!world.diplomacy().has_military_access("BBB", "AAA"));
     assert_eq!(
-        submit(&mut world, 1, 2, reply("AAA", id, true)).unwrap_err().error_code(),
+        submit(&mut world, 1, 2, reply("AAA", id, true))
+            .unwrap_err()
+            .error_code(),
         E::InvalidOffer.error_code(),
     );
     submit(&mut world, 2, 1, reply("BBB", id, true)).unwrap();
@@ -203,12 +252,15 @@ fn only_the_recipient_can_answer_and_war_invalidates_an_unanswered_marriage() {
     let id = offer.id;
     assert_eq!(
         submit(&mut world, 2, 2, mission("BBB", "AAA", A::RoyalMarriage))
-            .unwrap_err().error_code(),
+            .unwrap_err()
+            .error_code(),
         E::PendingOffer.error_code(),
     );
     world.declare_war("AAA", "BBB", date).unwrap();
     assert_eq!(
-        submit(&mut world, 2, 3, reply("BBB", id, true)).unwrap_err().error_code(),
+        submit(&mut world, 2, 3, reply("BBB", id, true))
+            .unwrap_err()
+            .error_code(),
         E::AtWar.error_code(),
     );
     submit(&mut world, 2, 4, reply("BBB", id, false)).unwrap();

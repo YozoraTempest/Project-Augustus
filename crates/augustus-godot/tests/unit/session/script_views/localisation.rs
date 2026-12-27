@@ -1,20 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-    use super::substitute;
+use super::substitute;
 
-    #[test]
-    fn interpolates_scope_chains_but_keeps_other_markup_and_color() {
-        assert_eq!(
-            substitute("§Y[Root.Owner.Monarch.GetTitle]§! [unrelated] [GetYear]", |token| {
+#[test]
+fn interpolates_scope_chains_but_keeps_other_markup_and_color() {
+    assert_eq!(
+        substitute(
+            "§Y[Root.Owner.Monarch.GetTitle]§! [unrelated] [GetYear]",
+            |token| {
                 match token {
                     "Root.Owner.Monarch.GetTitle" => Some("Elder".into()),
                     "GetYear" => Some("1444".into()),
                     _ => None,
                 }
-            }),
-            "§YElder§! [unrelated] 1444"
-        );
-    }
+            }
+        ),
+        "§YElder§! [unrelated] 1444"
+    );
+}
 
 #[test]
 fn ui_text_milli_preserves_sign_and_precision() {

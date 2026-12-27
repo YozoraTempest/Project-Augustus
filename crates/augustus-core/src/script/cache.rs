@@ -43,8 +43,14 @@ impl<'a> IncomeCache<'a> {
     }
 
     /// 同一轮事件可能分别询问同一国家。成功提交事件后，整批只读估值随投影替换。
-    pub(super) fn for_pulses(ledger: &'a crate::world::TradeLedger, pulse: &'a ScriptProjections) -> Self {
-        Self { pulse: Some(pulse), ..Self::with_ledger(Some(ledger)) }
+    pub(super) fn for_pulses(
+        ledger: &'a crate::world::TradeLedger,
+        pulse: &'a ScriptProjections,
+    ) -> Self {
+        Self {
+            pulse: Some(pulse),
+            ..Self::with_ledger(Some(ledger))
+        }
     }
 
     /// 事务起点与初筛读取同一版世界。只移交已算好的收入，后续写入不再接触批次账本。
@@ -66,11 +72,12 @@ impl<'a> IncomeCache<'a> {
     pub(super) fn monthly(&self, world: &World, tag: &str) -> Option<Money> {
         if let (Some(pulse), Some(ledger)) = (self.pulse, self.ledger) {
             let i = world.country_offset(tag)?;
-            let rows = pulse.pulse_income.get_or_init(|| {
-                world.country_tags().map(|_| OnceLock::new()).collect()
-            });
+            let rows = pulse
+                .pulse_income
+                .get_or_init(|| world.country_tags().map(|_| OnceLock::new()).collect());
             return Some(*rows[i].get_or_init(|| {
-                world.estimated_monthly_budget::<false>(tag, || ledger.income(world, tag))
+                world
+                    .estimated_monthly_budget::<false>(tag, || ledger.income(world, tag))
                     .expect("indexed country")
                     .total_income()
             }));

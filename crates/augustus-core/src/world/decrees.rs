@@ -263,50 +263,50 @@ impl World {
         }
         let country = self.country(tag).ok_or(Block::NoMeritocracy)?;
         let params = &self.script_catalog.celestial_rules.parameters;
-        let (resource, balance, gain) = if let Some((balance, gain)) =
-            self.zeal_strengthening_quote(tag)
-        {
-            (Resource::RevolutionaryZeal, balance, gain)
-        } else {
-            let (resource, balance, amount) = if self.uses_meritocracy(tag) {
-                (
-                    Resource::Meritocracy,
-                    self.action_meritocracy(tag)?,
-                    params.strengthen_government_meritocracy,
-                )
-            } else if let Some((key, value)) = self.active_government_balance(tag) {
-                let (resource, amount) = match key {
-                    ModifierKey::YearlyRepublicanTradition => (
-                        Resource::RepublicanTradition,
-                        params.strengthen_government_republican_tradition,
-                    ),
-                    ModifierKey::YearlyDevotion => {
-                        (Resource::Devotion, params.strengthen_government_devotion)
-                    }
-                    ModifierKey::YearlyHordeUnity => {
-                        (Resource::HordeUnity, params.strengthen_government_horde_unity)
-                    }
-                    _ => return Err(Block::NoMeritocracy),
-                };
-                (resource, Money::new(value.into(), 3), amount)
-            } else if self.government(tag).is_some_and(|g| g.kind == "monarchy") {
-                (
-                    Resource::Legitimacy,
-                    Money::new(country.legitimacy_milli.into(), 3),
-                    params.strengthen_government_legitimacy,
-                )
+        let (resource, balance, gain) =
+            if let Some((balance, gain)) = self.zeal_strengthening_quote(tag) {
+                (Resource::RevolutionaryZeal, balance, gain)
             } else {
-                return Err(Block::NoMeritocracy);
+                let (resource, balance, amount) = if self.uses_meritocracy(tag) {
+                    (
+                        Resource::Meritocracy,
+                        self.action_meritocracy(tag)?,
+                        params.strengthen_government_meritocracy,
+                    )
+                } else if let Some((key, value)) = self.active_government_balance(tag) {
+                    let (resource, amount) = match key {
+                        ModifierKey::YearlyRepublicanTradition => (
+                            Resource::RepublicanTradition,
+                            params.strengthen_government_republican_tradition,
+                        ),
+                        ModifierKey::YearlyDevotion => {
+                            (Resource::Devotion, params.strengthen_government_devotion)
+                        }
+                        ModifierKey::YearlyHordeUnity => (
+                            Resource::HordeUnity,
+                            params.strengthen_government_horde_unity,
+                        ),
+                        _ => return Err(Block::NoMeritocracy),
+                    };
+                    (resource, Money::new(value.into(), 3), amount)
+                } else if self.government(tag).is_some_and(|g| g.kind == "monarchy") {
+                    (
+                        Resource::Legitimacy,
+                        Money::new(country.legitimacy_milli.into(), 3),
+                        params.strengthen_government_legitimacy,
+                    )
+                } else {
+                    return Err(Block::NoMeritocracy);
+                };
+                let mut amount = amount.ok_or(Block::MissingParameters)?;
+                if resource != Resource::Meritocracy {
+                    amount = amount.round_dp(3);
+                }
+                if amount <= Money::ZERO {
+                    return Err(Block::MissingParameters);
+                }
+                (resource, balance, amount.min(Money::from(100) - balance))
             };
-            let mut amount = amount.ok_or(Block::MissingParameters)?;
-            if resource != Resource::Meritocracy {
-                amount = amount.round_dp(3);
-            }
-            if amount <= Money::ZERO {
-                return Err(Block::MissingParameters);
-            }
-            (resource, balance, amount.min(Money::from(100) - balance))
-        };
         let cost = params
             .strengthen_government_cost
             .ok_or(Block::MissingParameters)?;

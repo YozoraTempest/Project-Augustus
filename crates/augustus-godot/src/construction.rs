@@ -15,9 +15,16 @@ pub(crate) fn map_work(
     land: &augustus_core::Province,
     date: GameDate,
 ) -> impl Iterator<Item = (&'static str, &'static str, f64)> {
-    let building = land.construction.as_ref()
+    let building = land
+        .construction
+        .as_ref()
         .filter(|p| p.started_on <= date && date < p.completes_on)
-        .map(|p| (p.site_order, f64::from(p.progress(date).progress_permille) / 10.0));
+        .map(|p| {
+            (
+                p.site_order,
+                f64::from(p.progress(date).progress_permille) / 10.0,
+            )
+        });
     let army = state
         .recruitment_queue(province)
         .first()
@@ -27,7 +34,12 @@ pub(crate) fn map_work(
         .ship_queue(province)
         .first()
         .filter(|p| p.task.started_on <= date && date < p.task.completes_on)
-        .map(|p| (p.site_order, f64::from(p.task.progress(date).progress_permille) / 10.0));
+        .map(|p| {
+            (
+                p.site_order,
+                f64::from(p.task.progress(date).progress_permille) / 10.0,
+            )
+        });
     let mut jobs = [
         ("construction_building", "construction", building),
         ("construction_military", "army", army),
@@ -36,7 +48,8 @@ pub(crate) fn map_work(
     if army.is_some() || naval.is_some() {
         jobs.sort_by_key(|job| std::cmp::Reverse(job.2.map(|p| p.0)));
     }
-    jobs.into_iter().filter_map(|(model, kind, task)| Some((model, kind, task?.1)))
+    jobs.into_iter()
+        .filter_map(|(model, kind, task)| Some((model, kind, task?.1)))
 }
 
 pub(crate) fn construction_info(
@@ -283,7 +296,11 @@ pub(crate) fn error_reason(
             let key = ["adm_tech", "dip_tech", "mil_tech"][*branch];
             fill_eu4(
                 loc("MACRO_WRONG_TECH"),
-                &[("BUILDING", &name), ("TECH", loc(key)), ("LEVEL", &level.to_string())],
+                &[
+                    ("BUILDING", &name),
+                    ("TECH", loc(key)),
+                    ("LEVEL", &level.to_string()),
+                ],
             )
         }
         ConstructionError::NotPlayerConstruction => loc("CANNOT_CANCEL_OTHERS_BUILDING").replace(

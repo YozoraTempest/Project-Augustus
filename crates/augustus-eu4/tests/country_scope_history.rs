@@ -13,8 +13,14 @@ fn country_effects_follow_bookmark_scope_and_expiry() {
     for (relative, input) in [
         ("map/area.txt", "crossing = { 3 4 } far_shore = { 6 }"),
         ("map/region.txt", "backwater = { areas = { far_shore } }"),
-        ("common/defines/01_history.lua", "NDefines.NDiplomacy.TRUCE_YEARS = 1"),
-        ("common/opinion_modifiers/01_history.txt", "reed_gift = { opinion = 23 }"),
+        (
+            "common/defines/01_history.lua",
+            "NDefines.NDiplomacy.TRUCE_YEARS = 1",
+        ),
+        (
+            "common/opinion_modifiers/01_history.txt",
+            "reed_gift = { opinion = 23 }",
+        ),
         (
             // Province 1 shares the wrapped map edge with 6.
             "history/provinces/1 - Dawn.txt",

@@ -994,7 +994,11 @@ impl World {
             let permille = self
                 .country_overextension_permille(tag)
                 .ok_or(MechanicError::UnknownCountry)?;
-            for value in penalty.power_values.iter().filter(|v| v.power_id == power_id) {
+            for value in penalty
+                .power_values
+                .iter()
+                .filter(|v| v.power_id == power_id)
+            {
                 let mut scaled = value.clone();
                 scaled.amount = scale_power_amount(value.amount, i128::from(permille), 1_000)
                     .ok_or(MechanicError::Overflow)?;

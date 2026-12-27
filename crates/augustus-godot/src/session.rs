@@ -29,7 +29,8 @@ use augustus_eu4::{
     content::{ContentLayer, ContentStack, LayerKind, MountSource, ZipLayer},
     map::landmarks::{Landmark, Landmarks},
     world::{
-        DateBounds, OpeningWorld, ScenarioGeography, TerrainLayers, army_counters::ArmyCounterView,
+        DateBounds, OpeningWorld, ScenarioGeography, TerrainLayers,
+        army_counters::ArmyCounterView,
         ui_budget::{PlayerForecast, UiBudgetCache},
     },
 };
@@ -54,17 +55,12 @@ mod advisors;
 mod ages;
 mod celestial;
 mod country_modifiers;
-mod government_powers;
 pub(crate) mod diplomacy_choices;
 mod diplomatic_inbox;
-mod scripted_diplomacy;
 mod disasters;
 mod estates;
-mod trade;
-mod trade_motion;
-#[path = "trade_sites.rs"]
-mod trade_sites;
 mod government;
+mod government_powers;
 mod hre_papacy;
 mod land_combat;
 mod mandate;
@@ -76,6 +72,11 @@ mod parliament;
 mod peace_offers;
 mod query_cache;
 mod religion;
+mod scripted_diplomacy;
+mod trade;
+mod trade_motion;
+#[path = "trade_sites.rs"]
+mod trade_sites;
 mod tributaries;
 use augustus_core::query::{OwnedPeaceTerms, QueryError, QueryRequest, QueryResponse};
 mod read_models;
@@ -923,7 +924,11 @@ impl AugustusSession {
         }
         let cache_old = room_view.is_none();
         if let Some(view) = room_view {
-            if self.content_view.as_ref().is_none_or(|old| old.id != view.id) {
+            if self
+                .content_view
+                .as_ref()
+                .is_none_or(|old| old.id != view.id)
+            {
                 self.bookmark_ink.clear();
                 self.opening_ink = None;
                 self.recent_openings.clear();
@@ -1197,8 +1202,10 @@ impl AugustusSession {
             |simulation| simulation.clock().date(),
         );
         let tooltip_id = tooltip_id.to_string();
-        if matches!(tooltip_id.as_str(), "diplomacy.diplomats" | "trade.merchants")
-            && (country.is_none() || country != self.player_country.as_deref())
+        if matches!(
+            tooltip_id.as_str(),
+            "diplomacy.diplomats" | "trade.merchants"
+        ) && (country.is_none() || country != self.player_country.as_deref())
         {
             return VarDictionary::new();
         }
@@ -1207,10 +1214,22 @@ impl AugustusSession {
                 disasters::overview(self, disasters::Read::Tooltip(&id))
             });
         }
-        if matches!(tooltip_id.as_str(), "mission.details" | "mission.conditions" | "mission.rewards") {
-            return self.scripts().and_then(|scripts| {
-                missions::tooltip(opening?, self.player_country.as_deref()?, &tooltip_id, &string_arg("id")?, &scripts)
-            }).unwrap_or_default();
+        if matches!(
+            tooltip_id.as_str(),
+            "mission.details" | "mission.conditions" | "mission.rewards"
+        ) {
+            return self
+                .scripts()
+                .and_then(|scripts| {
+                    missions::tooltip(
+                        opening?,
+                        self.player_country.as_deref()?,
+                        &tooltip_id,
+                        &string_arg("id")?,
+                        &scripts,
+                    )
+                })
+                .unwrap_or_default();
         }
         if matches!(tooltip_id.as_str(), "decision" | "event_option") {
             return tooltip::document(
@@ -2016,12 +2035,9 @@ impl AugustusSession {
             };
             // 殖民费按当前月费结算，不随预算预测变化。
             let colony_maintenance = world.state().colony_maintenance(tag);
-            let Some(summary) = read_models::topbar(
-                world,
-                tag,
-                session.world_date(world),
-                colony_maintenance,
-            ) else {
+            let Some(summary) =
+                read_models::topbar(world, tag, session.world_date(world), colony_maintenance)
+            else {
                 return VarDictionary::new().to_variant();
             };
             (summary, colony_maintenance)
@@ -2095,7 +2111,8 @@ impl AugustusSession {
                 "missions" => {
                     for mission in state.country_mission_tree(tag, date) {
                         if mission.status == MissionStatus::Available {
-                            let title = world.display_name(&format!("{}_title", mission.mission_id));
+                            let title =
+                                world.display_name(&format!("{}_title", mission.mission_id));
                             items.set(mission.mission_id, title.as_str());
                         }
                     }
@@ -2111,7 +2128,8 @@ impl AugustusSession {
                             .count();
                         for missing in active..required {
                             let tip = if missing == active {
-                                world.display_name("alert_too_few_rivals_delayed")
+                                world
+                                    .display_name("alert_too_few_rivals_delayed")
                                     .replace("$NUM$", &required.to_string())
                             } else {
                                 String::new()
@@ -2132,11 +2150,17 @@ impl AugustusSession {
                     let QueryResponse::Advisors(quotes) = answer.as_ref() else {
                         continue;
                     };
-                    if quotes.iter().any(|quote| quote.country != tag || quote.date != date) {
+                    if quotes
+                        .iter()
+                        .any(|quote| quote.country != tag || quote.date != date)
+                    {
                         continue;
                     }
                     for power in ["adm", "dip", "mil"] {
-                        if !quotes.iter().any(|quote| quote.employed && quote.power.id() == power) {
+                        if !quotes
+                            .iter()
+                            .any(|quote| quote.employed && quote.power.id() == power)
+                        {
                             items.set(power, "");
                         }
                     }
@@ -2147,9 +2171,12 @@ impl AugustusSession {
                             .truces_of(tag)
                             .filter(|truce| truce.active_on(date) && truce.until() <= deadline)
                         {
-                            if let Some(other) = truce.countries().iter().find(|other| other.as_str() != tag) {
+                            if let Some(other) =
+                                truce.countries().iter().find(|other| other.as_str() != tag)
+                            {
                                 let id = format!("{other}/{}", truce.until());
-                                let title = format!("{} — {}", world.display_name(other), truce.until());
+                                let title =
+                                    format!("{} — {}", world.display_name(other), truce.until());
                                 items.set(id.as_str(), title.as_str());
                             }
                         }
@@ -2716,9 +2743,11 @@ impl AugustusSession {
     #[func(gd_self)]
     fn read_country_missions(this: Gd<Self>) -> Variant {
         let poll = ui_reader::local(&this, missions::read, |session, world, _, _, tree| {
-            session.scripts().map_or_else(VarDictionary::new, |scripts| {
-                missions::panel(world, tree, &scripts)
-            })
+            session
+                .scripts()
+                .map_or_else(VarDictionary::new, |scripts| {
+                    missions::panel(world, tree, &scripts)
+                })
         });
         poll.map_or_else(
             || this.bind().get_country_missions().to_variant(),
@@ -3050,8 +3079,12 @@ impl AugustusSession {
                         "annex",
                         &read_models::subject_annexation(world, &tag, other, date),
                     );
-                    if state.subject_rules(other).map_or(tie.kind == augustus_core::SubjectKind::Vassal,
-                        |rules| rules.pays_overlord > Money::ZERO) {
+                    if state
+                        .subject_rules(other)
+                        .map_or(tie.kind == augustus_core::SubjectKind::Vassal, |rules| {
+                            rules.pays_overlord > Money::ZERO
+                        })
+                    {
                         let fee = self
                             .budget(world, other, date)
                             .map(|budget| budget.vassal_fee);
@@ -3298,15 +3331,26 @@ impl AugustusSession {
             match part.to_string().as_str() {
                 "country" => {
                     let mut country = self.get_country_info(target.clone());
-                    if country.get("declare_war_code").is_some_and(|code| code == "diplomacy.script_requirements".to_variant())
-                        && let Some(scripts) = self.scripts() {
-                        country.set("declare_war_script_requirements", scripts.diplomatic_requirements(&other, "declarewar").as_str());
+                    if country
+                        .get("declare_war_code")
+                        .is_some_and(|code| code == "diplomacy.script_requirements".to_variant())
+                        && let Some(scripts) = self.scripts()
+                    {
+                        country.set(
+                            "declare_war_script_requirements",
+                            scripts
+                                .diplomatic_requirements(&other, "declarewar")
+                                .as_str(),
+                        );
                     }
                     panel.set(part, &country);
                 }
                 "relations" => {
                     let mut relations = self.get_country_diplomacy(target.clone(), false, false);
-                    relations.set("war_relations", &crate::info::war_relations(opening, &other, date));
+                    relations.set(
+                        "war_relations",
+                        &crate::info::war_relations(opening, &other, date),
+                    );
                     panel.set(part, &relations);
                 }
                 "court" => panel.set(part, &self.get_country_court(target.clone())),
@@ -3366,8 +3410,18 @@ impl AugustusSession {
                                     let mut quote = vdict! { "allowed" => join.is_ok() };
                                     if let Err(error) = join {
                                         quote.set("error_code", error.error_code());
-                                        if error.error_code() == "diplomacy.script_requirements" && let Some(scripts) = self.scripts() {
-                                            quote.set("script_requirements", scripts.diplomatic_requirements(&other, "form_coalition").as_str());
+                                        if error.error_code() == "diplomacy.script_requirements"
+                                            && let Some(scripts) = self.scripts()
+                                        {
+                                            quote.set(
+                                                "script_requirements",
+                                                scripts
+                                                    .diplomatic_requirements(
+                                                        &other,
+                                                        "form_coalition",
+                                                    )
+                                                    .as_str(),
+                                            );
                                         }
                                     }
                                     quotes.set("join_coalition", &quote);
@@ -3490,8 +3544,12 @@ impl AugustusSession {
         if let Some(code) = quote.error_code {
             view.set("error_code", code.as_str());
             if code == "diplomacy.script_requirements"
-                && let (Some(script), Some(scripts)) = (kind.script_id(), self.scripts()) {
-                view.set("script_requirements", scripts.diplomatic_requirements(&target, script).as_str());
+                && let (Some(script), Some(scripts)) = (kind.script_id(), self.scripts())
+            {
+                view.set(
+                    "script_requirements",
+                    scripts.diplomatic_requirements(&target, script).as_str(),
+                );
             }
         }
         let mut reasons = Array::<VarDictionary>::new();
@@ -3840,9 +3898,9 @@ impl AugustusSession {
                 let QueryResponse::TradeOverview(nodes) = response.as_deref()? else {
                     return None;
                 };
-                let node = nodes.iter().find(|row| {
-                    row.summary.id == id && row.mission.as_ref() == Some(order)
-                })?;
+                let node = nodes
+                    .iter()
+                    .find(|row| row.summary.id == id && row.mission.as_ref() == Some(order))?;
                 Some(match order {
                     augustus_core::MerchantAssignment::Collect => node.collection,
                     augustus_core::MerchantAssignment::Steer { .. } => node.transferred,
@@ -3850,13 +3908,19 @@ impl AugustusSession {
             });
         }
         let date = self.world_date(world);
-        let version = self.ui_read_version.observe(core_revision(Some(world)), Some(date));
+        let version = self
+            .ui_read_version
+            .observe(core_revision(Some(world)), Some(date));
         let mut cache = self.ui_budget.borrow_mut();
         let forecast = cache.player((version.epoch, version.revision), state, tag, date);
         let visibility = state.player_visibility();
         crate::military_overview::outliner_merchants(world, tag, |id, _| {
             let node = state.trade_graph().nodes().get(id)?;
-            if !node.members.iter().any(|&p| visibility.get(p as usize).is_some_and(|&v| v > 0)) {
+            if !node
+                .members
+                .iter()
+                .any(|&p| visibility.get(p as usize).is_some_and(|&v| v > 0))
+            {
                 return None;
             }
             forecast?.merchants.get(id).copied()
@@ -3865,7 +3929,8 @@ impl AugustusSession {
 
     #[func]
     fn get_player_outliner_names(&self) -> VarDictionary {
-        self.map_content().zip(self.player_country.as_deref())
+        self.map_content()
+            .zip(self.player_country.as_deref())
             .map(|(stack, tag)| crate::military_overview::outliner_names(stack, tag))
             .unwrap_or_default()
     }
@@ -3892,9 +3957,9 @@ impl AugustusSession {
 
     #[func]
     fn has_army(&self, id: i64) -> bool {
-        self.world
-            .as_ref()
-            .is_some_and(|w| u32::try_from(id).is_ok_and(|id| w.state().army_rows().contains_key(&id)))
+        self.world.as_ref().is_some_and(|w| {
+            u32::try_from(id).is_ok_and(|id| w.state().army_rows().contains_key(&id))
+        })
     }
 
     #[func]
@@ -3957,7 +4022,11 @@ impl AugustusSession {
             Err(augustus_core::LeaderError::Politics(
                 augustus_core::PoliticsError::InsufficientMonarchPower { required, .. },
             )) => required,
-            Err(_) => state.military_rules().officers.admiral_cost.unwrap_or_default(),
+            Err(_) => state
+                .military_rules()
+                .officers
+                .admiral_cost
+                .unwrap_or_default(),
         };
         data.set("cost", i64::from(cost));
         data.set(
@@ -5159,8 +5228,18 @@ impl AugustusSession {
         capacity: i32,
     ) {
         trade_motion::update(
-            self, motion, phase, visible, branch_ids, flags, terrain, terrain_size, fog,
-            [cart, ship], poses, capacity,
+            self,
+            motion,
+            phase,
+            visible,
+            branch_ids,
+            flags,
+            terrain,
+            terrain_size,
+            fog,
+            [cart, ship],
+            poses,
+            capacity,
         );
     }
 
@@ -5546,7 +5625,10 @@ impl AugustusSession {
     fn visible_trade_site(&self, world: &OpeningWorld, id: &str) -> Option<(u32, bool, Vector2)> {
         let state = world.state();
         let node = state.trade_graph().nodes().get(id)?;
-        let (location, inland) = self.trade_node_centers.get(id).copied()
+        let (location, inland) = self
+            .trade_node_centers
+            .get(id)
+            .copied()
             .or_else(|| node.members.first().map(|&province| (province, false)))?;
         let sight = state.player_visibility();
         if !sight.is_empty() && !matches!(sight.get(location as usize), Some(1 | 2)) {
@@ -5596,72 +5678,77 @@ impl AugustusSession {
         let mut construction = Array::<VarDictionary>::new();
         let mut battles = Array::<VarDictionary>::new();
         if !include_trade {
-        for &id in world.map().mapped_province_ids() {
-            if !visible(id) {
-                continue;
-            }
-            let Some(province) = state.province(id) else {
-                continue;
-            };
-            let position = anchor(id);
-            if position.x < 0.0 {
-                continue;
-            }
-            match province.kind {
-                ProvinceKind::Land => {
-                    let level = state.province_fort_level(id);
-                    if level > 0 {
-                        let owner = province.owner.as_deref();
-                        let capital = owner.and_then(|tag| state.country(tag)?.capital) == Some(id);
-                        let capital_fort_only = capital
-                            && (province.fort_mothballed
-                                || !province.buildings.iter().any(|building| {
-                                    state
-                                        .building_definitions()
-                                        .get(building)
-                                        .is_some_and(|definition| definition.fort_level > 0)
-                                }));
-                        let mut row = VarDictionary::new();
-                        row.set("province", i64::from(id));
-                        row.set("position", position);
-                        row.set("name", world.province_name(id).as_str());
-                        row.set("owner", owner.unwrap_or(""));
-                        row.set("level", i64::from(level));
-                        row.set("capital_fort_only", capital_fort_only);
-                        row.set("mothballed", province.fort_mothballed);
-                        forts.push(&row);
-                    }
-                    for (slot, (model, kind, progress)) in crate::construction::map_work(state, id, province, date).enumerate() {
-                        let city = self.worksite_cities.get(&id)
-                            .map_or(position, |[x, y]| Vector2::new(*x, *y));
-                        construction.push(&vdict! {
+            for &id in world.map().mapped_province_ids() {
+                if !visible(id) {
+                    continue;
+                }
+                let Some(province) = state.province(id) else {
+                    continue;
+                };
+                let position = anchor(id);
+                if position.x < 0.0 {
+                    continue;
+                }
+                match province.kind {
+                    ProvinceKind::Land => {
+                        let level = state.province_fort_level(id);
+                        if level > 0 {
+                            let owner = province.owner.as_deref();
+                            let capital =
+                                owner.and_then(|tag| state.country(tag)?.capital) == Some(id);
+                            let capital_fort_only = capital
+                                && (province.fort_mothballed
+                                    || !province.buildings.iter().any(|building| {
+                                        state
+                                            .building_definitions()
+                                            .get(building)
+                                            .is_some_and(|definition| definition.fort_level > 0)
+                                    }));
+                            let mut row = VarDictionary::new();
+                            row.set("province", i64::from(id));
+                            row.set("position", position);
+                            row.set("name", world.province_name(id).as_str());
+                            row.set("owner", owner.unwrap_or(""));
+                            row.set("level", i64::from(level));
+                            row.set("capital_fort_only", capital_fort_only);
+                            row.set("mothballed", province.fort_mothballed);
+                            forts.push(&row);
+                        }
+                        for (slot, (model, kind, progress)) in
+                            crate::construction::map_work(state, id, province, date).enumerate()
+                        {
+                            let city = self
+                                .worksite_cities
+                                .get(&id)
+                                .map_or(position, |[x, y]| Vector2::new(*x, *y));
+                            construction.push(&vdict! {
                             "province" => id, "position" => city, "model" => model, "slot" => slot as i64,
                             "work_kind" => kind, "progress" => progress,
                         });
+                        }
+                        if state.battle_in_province(id).is_some() {
+                            let mut row = VarDictionary::new();
+                            row.set("kind", "land");
+                            row.set("province", i64::from(id));
+                            row.set("position", position);
+                            row.set("name", world.province_name(id).as_str());
+                            battles.push(&row);
+                        }
                     }
-                    if state.battle_in_province(id).is_some() {
+                    ProvinceKind::Sea if state.naval_battle_at(id) => {
                         let mut row = VarDictionary::new();
-                        row.set("kind", "land");
+                        row.set("kind", "naval");
                         row.set("province", i64::from(id));
                         row.set("position", position);
                         row.set("name", world.province_name(id).as_str());
                         battles.push(&row);
                     }
+                    _ => {}
                 }
-                ProvinceKind::Sea if state.naval_battle_at(id) => {
-                    let mut row = VarDictionary::new();
-                    row.set("kind", "naval");
-                    row.set("province", i64::from(id));
-                    row.set("position", position);
-                    row.set("name", world.province_name(id).as_str());
-                    battles.push(&row);
-                }
-                _ => {}
             }
-        }
-        data.set("forts", &forts);
-        data.set("construction", &construction);
-        data.set("battles", &battles);
+            data.set("forts", &forts);
+            data.set("construction", &construction);
+            data.set("battles", &battles);
             return data;
         }
 
@@ -5688,11 +5775,21 @@ impl AugustusSession {
         let mut data = VarDictionary::new();
         let mut trade = Array::<VarDictionary>::new();
         let mut escorts = BTreeMap::<&str, i64>::new();
-        for fleet in state.fleets().values().filter(|fleet| fleet.country == player) {
+        for fleet in state
+            .fleets()
+            .values()
+            .filter(|fleet| fleet.country == player)
+        {
             if let Some(augustus_core::FleetMission::ProtectTrade { node_id }) = &fleet.mission {
-                *escorts.entry(node_id).or_default() += fleet.ships.values().filter(|model| {
-                    state.ship_definition(model).is_some_and(|definition| definition.kind == ShipKind::Light)
-                }).count() as i64;
+                *escorts.entry(node_id).or_default() += fleet
+                    .ships
+                    .values()
+                    .filter(|model| {
+                        state
+                            .ship_definition(model)
+                            .is_some_and(|definition| definition.kind == ShipKind::Light)
+                    })
+                    .count() as i64;
             }
         }
         for (id, node) in state.trade_graph().nodes() {
@@ -5734,11 +5831,28 @@ impl AugustusSession {
                 "total_value",
                 total_value.round_dp(1).normalize().to_string().as_str(),
             );
-            let share = (own_power * Money::from(100)).checked_div(total_power).unwrap_or_default();
-            row.set("influence", format!("{} ({}%)", own_power.round_dp(1).normalize(), share.round_dp(0)).as_str());
-            let mut powers: Vec<_> = flow.powers.iter().filter(|(_, power)| **power > Money::ZERO).collect();
+            let share = (own_power * Money::from(100))
+                .checked_div(total_power)
+                .unwrap_or_default();
+            row.set(
+                "influence",
+                format!(
+                    "{} ({}%)",
+                    own_power.round_dp(1).normalize(),
+                    share.round_dp(0)
+                )
+                .as_str(),
+            );
+            let mut powers: Vec<_> = flow
+                .powers
+                .iter()
+                .filter(|(_, power)| **power > Money::ZERO)
+                .collect();
             powers.sort_unstable_by_key(|(tag, power)| (std::cmp::Reverse(**power), *tag));
-            let flags: PackedStringArray = powers.iter().map(|(tag, _)| GString::from(tag.as_str())).collect();
+            let flags: PackedStringArray = powers
+                .iter()
+                .map(|(tag, _)| GString::from(tag.as_str()))
+                .collect();
             row.set("flags", &flags);
             let mut by_target = BTreeMap::<&str, PackedStringArray>::new();
             for (tag, _) in powers {
@@ -5769,7 +5883,10 @@ impl AugustusSession {
             row.set("can_steer", &can_steer);
             let mut outgoing = VarDictionary::new();
             for (target, amount) in &flow.outgoing {
-                outgoing.set(target.as_str(), amount.round_dp(2).normalize().to_string().as_str());
+                outgoing.set(
+                    target.as_str(),
+                    amount.round_dp(2).normalize().to_string().as_str(),
+                );
             }
             row.set("outgoing", &outgoing);
             row.set(
@@ -5914,7 +6031,11 @@ impl AugustusSession {
             return VarDictionary::new();
         };
         let lobby = !self.has_started_game();
-        let date = if lobby && self.room.is_none() { self.preview_date.as_str() } else { "" };
+        let date = if lobby && self.room.is_none() {
+            self.preview_date.as_str()
+        } else {
+            ""
+        };
         crate::info::country_preview(world, &tag.to_string(), date, lobby)
     }
 
@@ -6063,7 +6184,10 @@ impl AugustusSession {
         .skip(usize::from(street))
         .all(|p| {
             let y = p.y.floor() as i32;
-            if y < 0 || y >= size.height as i32 || (street && !(0.0..size.width as f32).contains(&p.x)) {
+            if y < 0
+                || y >= size.height as i32
+                || (street && !(0.0..size.width as f32).contains(&p.x))
+            {
                 return false;
             }
             let x = (p.x.floor() as i32).rem_euclid(size.width as i32);
@@ -6093,13 +6217,17 @@ impl AugustusSession {
     /// 光标与移动命令共用领土准入和港口控制规则；仅在悬停目标改变时调用。
     #[func]
     fn movement_target(&self, id: i64, fleet: bool) -> GString {
-        let (Some(world), Some(tag), Ok(id)) =
-            (&self.world, self.player_country.as_deref(), u32::try_from(id))
-        else {
+        let (Some(world), Some(tag), Ok(id)) = (
+            &self.world,
+            self.player_country.as_deref(),
+            u32::try_from(id),
+        ) else {
             return "blocked".into();
         };
         let state = world.state();
-        let Some(p) = state.province(id) else { return "blocked".into() };
+        let Some(p) = state.province(id) else {
+            return "blocked".into();
+        };
         if fleet {
             return if p.kind == augustus_core::ProvinceKind::Sea || state.controls_port(tag, id) {
                 "move".into()
@@ -6109,7 +6237,12 @@ impl AugustusSession {
         }
         if !state.can_enter(tag, id) {
             "blocked".into()
-        } else if p.controller.as_ref().or(p.owner.as_ref()).is_some_and(|c| state.at_war(tag, c)) {
+        } else if p
+            .controller
+            .as_ref()
+            .or(p.owner.as_ref())
+            .is_some_and(|c| state.at_war(tag, c))
+        {
             "attack".into()
         } else {
             "move".into()
@@ -6256,7 +6389,8 @@ impl AugustusSession {
         }
         let mut routes = VarArray::new();
         for route in &self.landmarks.routes {
-            let points: PackedVector2Array = route.iter().map(|&[x,y]| Vector2::new(x,y)).collect();
+            let points: PackedVector2Array =
+                route.iter().map(|&[x, y]| Vector2::new(x, y)).collect();
             routes.push(&points.to_variant());
         }
         let mut graphics = VarDictionary::new();
@@ -6396,7 +6530,12 @@ impl AugustusSession {
                 &this,
                 move |state, player, date| {
                     let page = Arc::clone(cache.snapshot(
-                        (state, &names), &locations, player, date, version, &key,
+                        (state, &names),
+                        &locations,
+                        player,
+                        date,
+                        version,
+                        &key,
                     ));
                     let order = page.order(&sort, descending, &filter, filter_flags);
                     (cache, page, order)
@@ -6434,11 +6573,18 @@ impl AugustusSession {
             let kind = crate::ledger::page_kind(page).ok_or_else(VarDictionary::new)?;
             let response = self.query(QueryRequest::LedgerPage { page: kind });
             let Some(QueryResponse::LedgerPage(data)) = response.as_deref() else {
-                return Err(vdict! {"loading"=>response.is_none(),"rows"=>&VarArray::new(),"total"=>0});
+                return Err(
+                    vdict! {"loading"=>response.is_none(),"rows"=>&VarArray::new(),"total"=>0},
+                );
             };
             let mut ledger = self.ledger.borrow_mut();
             let cache = ledger.get_or_insert_with(Default::default);
-            return Ok(Arc::clone(cache.remote(world, data, self.world_revision(), page)));
+            return Ok(Arc::clone(cache.remote(
+                world,
+                data,
+                self.world_revision(),
+                page,
+            )));
         }
         let player = player.ok_or_else(VarDictionary::new)?;
         let date = self.world_date(world);
@@ -6584,7 +6730,10 @@ impl AugustusSession {
         if self.player_country.as_deref() == Some(tag) {
             Some(cache.player(key, world.state(), tag, date)?.budget.clone())
         } else {
-            cache.get_or_compute(key, world.state(), tag, date).as_deref().cloned()
+            cache
+                .get_or_compute(key, world.state(), tag, date)
+                .as_deref()
+                .cloned()
         }
     }
 
@@ -7335,8 +7484,15 @@ impl AugustusSession {
         self.worksite_cities.clear();
         if let Some(surface) = &self.surface_details {
             use augustus_eu4::map::settlements::Kind;
-            self.worksite_cities.extend(surface.settlements.tiles.values().flatten()
-                .filter(|site| site.kind == Kind::City).map(|site| (site.province, site.point)));
+            self.worksite_cities.extend(
+                surface
+                    .settlements
+                    .tiles
+                    .values()
+                    .flatten()
+                    .filter(|site| site.kind == Kind::City)
+                    .map(|site| (site.province, site.point)),
+            );
         }
         self.landmarks = landmarks.unwrap_or_else(|error| {
             godot_warn!("地图地标不可用：{error}");
@@ -8068,7 +8224,8 @@ fn parse_player_command(
         },
         "upgrade_government_rank" => {
             let expected: augustus_core::GovernmentRankQuote =
-                serde_json::from_str(&text("expected")?).map_err(|_| InvalidArgument("expected"))?;
+                serde_json::from_str(&text("expected")?)
+                    .map_err(|_| InvalidArgument("expected"))?;
             if expected.country != country {
                 return Err(InvalidArgument("expected"));
             }
@@ -8767,11 +8924,12 @@ pub(crate) struct ContentView {
 
 impl ContentView {
     fn soldier_assets(&self) -> crate::soldier_assets::SoldierAssets {
-        crate::soldier_assets::SoldierAssets::load(Arc::clone(&self.art_stack))
-            .unwrap_or_else(|error| {
+        crate::soldier_assets::SoldierAssets::load(Arc::clone(&self.art_stack)).unwrap_or_else(
+            |error| {
                 godot_print!("兵模未载入：{error}");
                 Default::default()
-            })
+            },
+        )
     }
 
     // The renderer can see cosmetic archives that must never enable script gates.
@@ -9077,9 +9235,12 @@ fn current_capitals(
 fn country_render_ids(world: &OpeningWorld) -> BTreeMap<String, u32> {
     // 读档时也让静态编号与历史排字表一致，动态国家追加在末尾。
     let tags = |dynamic| {
-        world.state().country_entries().filter_map(move |(tag, country)| {
-            (country.dynamic_meta.is_some() == dynamic).then_some(tag.as_str())
-        })
+        world
+            .state()
+            .country_entries()
+            .filter_map(move |(tag, country)| {
+                (country.dynamic_meta.is_some() == dynamic).then_some(tag.as_str())
+            })
     };
     crate::map_renderer::assign_country_render_ids(tags(false).chain(tags(true)))
 }

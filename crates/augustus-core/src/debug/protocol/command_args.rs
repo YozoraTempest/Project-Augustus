@@ -492,7 +492,10 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
         "assign_admiral" => Command::AssignAdmiral {
             country,
             fleet: id("fleet_id")?,
-            admiral: args.has("admiral_id").then(|| id("admiral_id")).transpose()?,
+            admiral: args
+                .has("admiral_id")
+                .then(|| id("admiral_id"))
+                .transpose()?,
         },
         "assign_general" => Command::AssignGeneral {
             country,

@@ -210,7 +210,10 @@ impl World {
     ) {
         for effect in effects {
             match effect {
-                EffectStmt::If { branches, otherwise } => {
+                EffectStmt::If {
+                    branches,
+                    otherwise,
+                } => {
                     let mut chosen = Some(otherwise.as_slice());
                     let eval = Evaluator::new(self, date, None);
                     for (limit, body) in branches {
@@ -236,7 +239,12 @@ impl World {
                 | EffectStmt::ChangeEstateLandShare { .. }
                 | EffectStmt::AddEstateLoyalty { .. } => {
                     if let Err(error) = self.country_effects(
-                        tag, std::slice::from_ref(effect), date, None, None, |_| {},
+                        tag,
+                        std::slice::from_ref(effect),
+                        date,
+                        None,
+                        None,
+                        |_| {},
                     ) {
                         on_error(tag, date, error);
                     }

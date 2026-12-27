@@ -20,16 +20,24 @@ pub(super) fn actions(session: &AugustusSession, target: &str) -> VarDictionary 
         return VarDictionary::new();
     };
     if actor == target
-        || world.state().script_catalog().scripted_diplomatic_actions.is_empty()
-        || session.room.as_ref().is_some_and(|room| {
-            room.observer || room.controlled_country.as_deref() != Some(actor)
-        })
+        || world
+            .state()
+            .script_catalog()
+            .scripted_diplomatic_actions
+            .is_empty()
+        || session
+            .room
+            .as_ref()
+            .is_some_and(|room| room.observer || room.controlled_country.as_deref() != Some(actor))
     {
         return VarDictionary::new();
     }
-    let Some(response) = query_cache::read(session, QueryRequest::ScriptedActions {
-        target: target.to_owned(),
-    }) else {
+    let Some(response) = query_cache::read(
+        session,
+        QueryRequest::ScriptedActions {
+            target: target.to_owned(),
+        },
+    ) else {
         return vdict! {"loading" => true};
     };
     let QueryResponse::ScriptedActions(quotes) = response.as_ref() else {

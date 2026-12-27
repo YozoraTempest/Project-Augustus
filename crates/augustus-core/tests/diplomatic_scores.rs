@@ -119,7 +119,8 @@ fn scores_distinguish_inactive_limits_from_unknown_or_invalid_programs() {
             with: None,
         }],
     };
-    let evaluate = |score: &DiplomaticScore| world.diplomatic_score("AAA", "BBB", score, date, None);
+    let evaluate =
+        |score: &DiplomaticScore| world.diplomatic_score("AAA", "BBB", score, date, None);
     assert_eq!(evaluate(&score), Some(Money::ONE));
 
     score
@@ -207,9 +208,10 @@ fn border_score_uses_shared_edges_or_nearest_owned_land_across_map_wrap() {
     assert_eq!(distance(&touching), Some(Money::ZERO));
 
     let speed = NonZeroU32::new(1).unwrap();
-    let incomplete = world
-        .clone()
-        .with_diplomat_travel(100, [(1, [50, 20]), (2, [2, 23])].into(), speed);
+    let incomplete =
+        world
+            .clone()
+            .with_diplomat_travel(100, [(1, [50, 20]), (2, [2, 23])].into(), speed);
     assert_eq!(distance(&incomplete), None);
     let complete = world.with_diplomat_travel(
         100,

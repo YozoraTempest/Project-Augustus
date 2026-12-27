@@ -1274,7 +1274,9 @@ fn overview_for_picker(
             picker.is_none_or(|(_, id)| id == slot.estate_id),
         );
         if matches!(picker, Some((_, ""))) {
-            let icons: PackedStringArray = slot.available_privileges.iter()
+            let icons: PackedStringArray = slot
+                .available_privileges
+                .iter()
                 .map(|item| GString::from(privilege_icon(&item.icon_id).as_str()))
                 .collect();
             row.set("privilege_icons", &icons);
@@ -1311,9 +1313,13 @@ fn overview_for_picker(
         let handle = handle.clone();
         let epoch = ui_reader::version(session, opening, date).0;
         let fetch = Callable::from_fn("estate_privilege_range", move |args| {
-            let [id, first, count] = args else { return Variant::nil() };
+            let [id, first, count] = args else {
+                return Variant::nil();
+            };
             let session = handle.bind();
-            let Some(world) = session.world.as_ref() else { return Variant::nil() };
+            let Some(world) = session.world.as_ref() else {
+                return Variant::nil();
+            };
             if ui_reader::version(&session, world, session.world_date(world)).0 != epoch {
                 return Variant::nil();
             }
@@ -1458,8 +1464,8 @@ fn culture_row(
     };
     let share_permille = (dev * 1000).checked_div(total_dev).unwrap_or(0) as i64;
     let share_text = format!("{}%", share_permille / 10);
-    let same_group = !group_id.is_empty()
-        && primary.and_then(|id| world.culture_group_of(id)) == Some(group_id);
+    let same_group =
+        !group_id.is_empty() && primary.and_then(|id| world.culture_group_of(id)) == Some(group_id);
     let (level, frame) = culture_acceptance(primary, culture, accepted_cultures, same_group);
     let primary_name = primary
         .map(|id| crate::tooltip::english(opening, id).unwrap_or(id))
@@ -1541,7 +1547,10 @@ fn culture_row(
                 "ADD_ACC_CULTURE_TOO_WEAK",
                 &[
                     ("NAME", &name),
-                    ("NEED", &world.culture_rules().min_dev_to_promote.to_string()),
+                    (
+                        "NEED",
+                        &world.culture_rules().min_dev_to_promote.to_string(),
+                    ),
                     ("VAL", &dev.to_string()),
                 ],
             ),
@@ -1594,8 +1603,8 @@ fn culture_row(
         "action_tooltip" => action_tooltip.as_str(),
     };
     if matches!(level, "accepted" | "same_group") {
-        let select_text = loc("SELECT_CULTURE_DESIGNER", &[("CULTURE", &name)])
-            .unwrap_or_else(|| name.clone());
+        let select_text =
+            loc("SELECT_CULTURE_DESIGNER", &[("CULTURE", &name)]).unwrap_or_else(|| name.clone());
         row.set("select_text", select_text.as_str());
     }
     if let Some(code) = error_code {
@@ -1809,7 +1818,8 @@ fn quote_rows(opening: &OpeningWorld, quotes: &[ProtectTradeNodeQuote]) -> Array
         let current_share = format!("{:.1}%", quote.current_share_permille as f64 / 10.0);
         let projected_share = format!("{:.1}%", quote.projected_share_permille as f64 / 10.0);
         let delta = quote.projected_monthly_income_delta;
-        let (delta_sign, delta_color) = match Role::compare(delta, Money::ZERO, false, Role::White) {
+        let (delta_sign, delta_color) = match Role::compare(delta, Money::ZERO, false, Role::White)
+        {
             Role::Positive => ("positive", "#6fbf73"),
             Role::Negative => ("negative", "#c44536"),
             _ => ("neutral", "#ffffff"),

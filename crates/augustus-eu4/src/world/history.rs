@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-pub(super) mod country_scope;
 mod advisor_names;
+pub(super) mod country_scope;
 pub(super) mod decisions;
 mod estate;
 pub(super) mod leaders;
@@ -177,8 +177,20 @@ impl AdvisorBook {
                     name: h.name.clone(),
                     skill: h.skill,
                     location: h.location?,
-                    culture: h.culture.as_ref().or(province.culture.as_ref()).or(country.primary_culture.as_ref()).cloned().unwrap_or_default(),
-                    religion: h.religion.as_ref().or(province.religion.as_ref()).or(country.religion.as_ref()).cloned().unwrap_or_default(),
+                    culture: h
+                        .culture
+                        .as_ref()
+                        .or(province.culture.as_ref())
+                        .or(country.primary_culture.as_ref())
+                        .cloned()
+                        .unwrap_or_default(),
+                    religion: h
+                        .religion
+                        .as_ref()
+                        .or(province.religion.as_ref())
+                        .or(country.religion.as_ref())
+                        .cloned()
+                        .unwrap_or_default(),
                     age_at_start: h.age,
                     from: h.from?,
                     until: h.until?,
@@ -187,22 +199,42 @@ impl AdvisorBook {
             })
             .collect();
         let age = |key, default| -> Result<u16, Error> {
-            u16::try_from(defines.u32("NCountry", key)?.unwrap_or(default))
-                .map_err(|_| Error::invalid(defines.source_path("NCountry", key), format!("invalid {key}")))
+            u16::try_from(defines.u32("NCountry", key)?.unwrap_or(default)).map_err(|_| {
+                Error::invalid(
+                    defines.source_path("NCountry", key),
+                    format!("invalid {key}"),
+                )
+            })
         };
         let min = age("ADVISOR_MIN_DEFAULT_AGE", 30)?;
         let max = age("ADVISOR_MAX_DEFAULT_AGE", 60)?;
         if min > max {
-            return Err(Error::invalid(defines.source_path("NCountry", "ADVISOR_MIN_DEFAULT_AGE"), "invalid advisor age range"));
+            return Err(Error::invalid(
+                defines.source_path("NCountry", "ADVISOR_MIN_DEFAULT_AGE"),
+                "invalid advisor age range",
+            ));
         }
-        Ok(world.with_advisors(rules, records).with_advisor_generation(
-            min..=max,
-            defines.u32("NCountry", "ADVISOR_CUT_OFF_AGE")?.unwrap_or(30),
-            age("MINIMUM_ADVISOR_DURATION", 10)?,
-            if women { defines.u32("NCountry", "FEMALE_ADVISOR_CHANCE")?.unwrap_or(0) } else { 0 },
-            self.names.countries.clone(),
-            self.names.cultures.clone(),
-        ).with_advisor_promotion(defines.money("NCountry", "PROMOTE_COST_MONTHS_ADVISOR_SALARY")?))
+        Ok(world
+            .with_advisors(rules, records)
+            .with_advisor_generation(
+                min..=max,
+                defines
+                    .u32("NCountry", "ADVISOR_CUT_OFF_AGE")?
+                    .unwrap_or(30),
+                age("MINIMUM_ADVISOR_DURATION", 10)?,
+                if women {
+                    defines
+                        .u32("NCountry", "FEMALE_ADVISOR_CHANCE")?
+                        .unwrap_or(0)
+                } else {
+                    0
+                },
+                self.names.countries.clone(),
+                self.names.cultures.clone(),
+            )
+            .with_advisor_promotion(
+                defines.money("NCountry", "PROMOTE_COST_MONTHS_ADVISOR_SALARY")?,
+            ))
     }
 }
 
@@ -236,14 +268,7 @@ pub(super) fn preview_country(
 ) -> Result<(Country, CountryHistory), Error> {
     let tag = history_id(file)?;
     let mut countries = BTreeMap::from([(tag.clone(), Country::new(tag))]);
-    let history = apply_country_files(
-        [file],
-        at,
-        &mut countries,
-        dlcs,
-        None,
-        &mut Vec::new(),
-    )?;
+    let history = apply_country_files([file], at, &mut countries, dlcs, None, &mut Vec::new())?;
     let (_, country) = countries.pop_first().expect("single preview country");
     Ok((country, history))
 }
@@ -269,8 +294,7 @@ fn apply_country_files<'a>(
     let mut presentations = BTreeMap::new();
     let mut government_operations: BTreeMap<String, GovernmentOperationRecord> = BTreeMap::new();
     let mut government_operation_conflicts = BTreeSet::new();
-    let mut initial_modifiers_by_country: BTreeMap<String, Vec<TimedModifier>> =
-        BTreeMap::new();
+    let mut initial_modifiers_by_country: BTreeMap<String, Vec<TimedModifier>> = BTreeMap::new();
     let mut history_requires_seat = BTreeSet::new();
     let mut faith_history: BTreeMap<String, FaithHistoryRecord> = BTreeMap::new();
     let mut faith_history_conflicts = BTreeSet::new();
@@ -317,7 +341,11 @@ fn apply_country_files<'a>(
             .chain(dated.into_iter().map(|(day, block)| (Some(day), block)))
         {
             if day.is_none_or(|date| date <= at) {
-                scoped_ops.extend(country_scope::read(file, &block, false)?.into_iter().map(|op| (day, op)));
+                scoped_ops.extend(
+                    country_scope::read(file, &block, false)?
+                        .into_iter()
+                        .map(|op| (day, op)),
+                );
             }
             for (key, operator, value) in block.fields() {
                 let name = key.read_str();
@@ -334,7 +362,10 @@ fn apply_country_files<'a>(
                 if name == "decision" {
                     let id = text_value(file, &value, &name)?;
                     if id.is_empty() {
-                        return Err(Error::invalid(&file.path, "decision: expected a decision ID"));
+                        return Err(Error::invalid(
+                            &file.path,
+                            "decision: expected a decision ID",
+                        ));
                     }
                     decision_ops.push((day.map(history_day_to_game_date).transpose()?, id));
                     continue;
@@ -369,15 +400,17 @@ fn apply_country_files<'a>(
                     )?;
                     continue;
                 }
-                if matches!(name.as_ref(), "monarch" | "monarch_consort" | "heir" | "queen") {
+                if matches!(
+                    name.as_ref(),
+                    "monarch" | "monarch_consort" | "heir" | "queen"
+                ) {
                     match name.as_ref() {
                         // monarch_consort 是代行君权的配偶，占据在位者而非普通配偶的位置。
                         "monarch" | "monarch_consort" => {
                             let previous = ruler.as_ref().map(|r: &HistoricalCourtPerson| {
                                 (r.person.name.clone(), r.person.birth_date)
                             });
-                            if let Some(regent) =
-                                apply_court_person(file, &value, day, &mut ruler)?
+                            if let Some(regent) = apply_court_person(file, &value, day, &mut ruler)?
                             {
                                 presentation.ruler_regent = regent;
                             }
@@ -470,7 +503,9 @@ fn apply_country_files<'a>(
                     let amount = history_decimal(file, &value, &name)?
                         .clamp(Money::from(-200), Money::from(200))
                         * Money::from(1_000);
-                    country.add_prestige_milli(i32::try_from(amount.round()).expect("clamped prestige"));
+                    country.add_prestige_milli(
+                        i32::try_from(amount.round()).expect("clamped prestige"),
+                    );
                 } else if name == "government_rank" {
                     let rank = u8::try_from(integer(&value, file)?)
                         .ok()
@@ -600,15 +635,22 @@ fn apply_country_files<'a>(
                 leaders.insert(tag.clone(), appointments);
             }
         } else if let Some(prior) = leaders.get_mut(&tag) {
-            prior.retain(|record| appointments.iter().any(|other| {
-                let mut candidate = other.clone();
-                candidate.path.clone_from(&record.path);
-                *record == candidate
-            }));
+            prior.retain(|record| {
+                appointments.iter().any(|other| {
+                    let mut candidate = other.clone();
+                    candidate.path.clone_from(&record.path);
+                    *record == candidate
+                })
+            });
         }
         merge_army_history(&mut army_tradition, &tag, tradition, first_history);
         merge_army_history(&mut navy_tradition, &tag, naval_tradition, first_history);
-        merge_army_history(&mut army_professionalism, &tag, professionalism, first_history);
+        merge_army_history(
+            &mut army_professionalism,
+            &tag,
+            professionalism,
+            first_history,
+        );
         if first_history {
             if elector {
                 electors.insert(tag.clone());
@@ -764,12 +806,17 @@ fn apply_country_files<'a>(
             {
                 estate_history.remove(&tag);
             }
-            if scoped_effects.get(&tag).is_some_and(|ops| ops != &scoped_ops) {
+            if scoped_effects
+                .get(&tag)
+                .is_some_and(|ops| ops != &scoped_ops)
+            {
                 scoped_effects.remove(&tag);
             }
             if decisions
                 .get(&tag)
-                .map_or(!decision_ops.is_empty(), |record| record.ops != decision_ops)
+                .map_or(!decision_ops.is_empty(), |record| {
+                    record.ops != decision_ops
+                })
             {
                 decisions.remove(&tag);
                 diagnostics.push(crate::ScriptDiagnostic::File {
@@ -791,14 +838,19 @@ fn apply_country_files<'a>(
     // 仅焦点冲突时，保留各份历史一致的君主。
     conflicts.append(&mut focus_conflicts);
     // 无日期声明先于所有日期块；稳定排序保留同日的文件顺序和块内顺序。
-    let mut changes: GlobalChanges = global_histories.into_iter().flat_map(|(_, ops)| ops).collect();
+    let mut changes: GlobalChanges = global_histories
+        .into_iter()
+        .flat_map(|(_, ops)| ops)
+        .collect();
     changes.sort_by_key(|(day, _)| *day);
     let mut global_flags = BTreeMap::new();
     let mut hre_religion_treaty = false;
     for (day, change) in changes {
         match change {
             GlobalChange::Flag(flag, true) => {
-                global_flags.entry(flag).or_insert(day.unwrap_or(opening_date));
+                global_flags
+                    .entry(flag)
+                    .or_insert(day.unwrap_or(opening_date));
             }
             GlobalChange::Flag(flag, false) => {
                 global_flags.remove(&flag);
@@ -906,13 +958,16 @@ pub(super) fn link_history_modifiers<'a>(
             }
             let (values, power_values, unsupported_keys, invalid_keys) =
                 compiler.modifiers_with_power_values(field, &catalog.government_rules);
-            catalog.modifiers.insert(field.key.clone(), ModifierDef {
-                id: field.key.clone(),
-                values: values.into_iter().collect(),
-                power_values,
-                unsupported_keys,
-                invalid_keys,
-            });
+            catalog.modifiers.insert(
+                field.key.clone(),
+                ModifierDef {
+                    id: field.key.clone(),
+                    values: values.into_iter().collect(),
+                    power_values,
+                    unsupported_keys,
+                    invalid_keys,
+                },
+            );
         });
         missing.retain(|name| !catalog.modifiers.contains_key(*name));
     }
@@ -920,10 +975,14 @@ pub(super) fn link_history_modifiers<'a>(
         ScopeKind::Country => ("history/countries", "country"),
         ScopeKind::Province => ("history/provinces", "province"),
     };
-    diagnostics.extend(missing.into_iter().map(|name| crate::ScriptDiagnostic::File {
-        path: PathBuf::from(path),
-        message: format!("unknown opening {scope} modifier: {name}"),
-    }));
+    diagnostics.extend(
+        missing
+            .into_iter()
+            .map(|name| crate::ScriptDiagnostic::File {
+                path: PathBuf::from(path),
+                message: format!("unknown opening {scope} modifier: {name}"),
+            }),
+    );
     catalog_only
 }
 
@@ -1123,7 +1182,12 @@ fn apply_history_subset_effect(
             let active = match text_value(file, value, name)?.as_str() {
                 "yes" => true,
                 "no" => false,
-                _ => return Err(Error::invalid(&file.path, format!("{name}: expected yes or no"))),
+                _ => {
+                    return Err(Error::invalid(
+                        &file.path,
+                        format!("{name}: expected yes or no"),
+                    ));
+                }
             };
             global_ops.push((
                 day.map(history_day_to_game_date).transpose()?,
@@ -1262,7 +1326,11 @@ fn apply_history_subset_effect(
             {
                 initial_modifiers.remove(position);
             }
-            initial_modifiers.push(TimedModifier { id: modifier, expires_on, hidden });
+            initial_modifiers.push(TimedModifier {
+                id: modifier,
+                expires_on,
+                hidden,
+            });
             Ok(())
         }
         "remove_country_modifier" => {
@@ -2109,7 +2177,11 @@ fn province_modifier(
             .ok_or_else(|| Error::invalid(&file.path, "province modifier duration overflow"))?;
         Some(end)
     };
-    Ok(Some(TimedModifier { id, expires_on, hidden }))
+    Ok(Some(TimedModifier {
+        id,
+        expires_on,
+        hidden,
+    }))
 }
 
 fn trade_company_investment(
@@ -2187,7 +2259,9 @@ pub(super) fn load_advisors(content: &ContentRoot) -> Result<AdvisorBook, Error>
                 let field = key.read_str();
                 match field.as_ref() {
                     "date" | "death_date" | "location" | "discount" | "female" | "name"
-                    | "skill" | "type" | "culture" | "religion" | "age" => script::equal(&file, operator, &field)?,
+                    | "skill" | "type" | "culture" | "religion" | "age" => {
+                        script::equal(&file, operator, &field)?
+                    }
                     _ => continue,
                 }
                 match field.as_ref() {

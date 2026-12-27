@@ -42,7 +42,8 @@ impl World {
         }
         if rules.cost < Money::ZERO
             || rules.can_upgrade_trigger.as_ref().is_some_and(|condition| {
-                !Evaluator::new(self, date, humans).eval_bool(&context(overlord, subject), condition)
+                !Evaluator::new(self, date, humans)
+                    .eval_bool(&context(overlord, subject), condition)
             })
         {
             return Err(SubjectUpgradeError::Requirements);
@@ -267,7 +268,12 @@ impl World {
                 }
             }
         };
-        for tie in self.diplomacy.subjects.values().filter(|tie| tie.overlord == tag) {
+        for tie in self
+            .diplomacy
+            .subjects
+            .values()
+            .filter(|tie| tie.overlord == tag)
+        {
             add(tie.script_type_id());
         }
         for owner in self.diplomacy.tributary_overlords.values() {
@@ -301,7 +307,8 @@ impl World {
     fn subject_upgrade_contributions<'a>(
         &'a self,
         tag: &'a str,
-    ) -> impl Iterator<Item = (&'a str, &'a str, &'a BTreeMap<ModifierKey, ModifierValue>)> + 'a {
+    ) -> impl Iterator<Item = (&'a str, &'a str, &'a BTreeMap<ModifierKey, ModifierValue>)> + 'a
+    {
         self.subject_upgrades_on(tag)
             .map(move |(id, rules)| (tag, id, &rules.modifier_subject))
             .chain(self.upgraded_subjects_of(tag).flat_map(move |subject| {
@@ -365,10 +372,8 @@ impl World {
     fn mark_subject_upgrade_changed(&mut self, overlord: &str, subject: &str) {
         for tag in [overlord, subject] {
             self.reconcile_sailors(tag);
-            self.change_log.country(
-                D::DIPLOMACY | D::MODIFIERS | D::MANPOWER | D::MILITARY,
-                tag,
-            );
+            self.change_log
+                .country(D::DIPLOMACY | D::MODIFIERS | D::MANPOWER | D::MILITARY, tag);
         }
     }
 }

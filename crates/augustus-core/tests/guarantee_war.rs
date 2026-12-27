@@ -58,7 +58,9 @@ fn only_direct_defensive_guarantees_join_the_quoted_and_committed_war() {
     };
     diplomacy.add_subject_type_since("GUA", "OPT", &optional_subject, None);
     let mut world = realm(
-        &["ALY", "ATK", "CHN", "DEF", "FRD", "GUA", "OPT", "REV", "SUB"],
+        &[
+            "ALY", "ATK", "CHN", "DEF", "FRD", "GUA", "OPT", "REV", "SUB",
+        ],
         diplomacy,
     )
     .with_diplomacy_rules(DiplomacyRules {
@@ -70,7 +72,14 @@ fn only_direct_defensive_guarantees_join_the_quoted_and_committed_war() {
         .quote_declaration("ATK", "DEF", Some(CasusBelli::NoCb), &[], date)
         .unwrap();
     assert_eq!(preview.war.leader(WarSide::Defender), "DEF");
-    assert!(preview.war.attackers().keys().map(String::as_str).eq(["ATK"]));
+    assert!(
+        preview
+            .war
+            .attackers()
+            .keys()
+            .map(String::as_str)
+            .eq(["ATK"])
+    );
     assert!(
         preview
             .war
@@ -102,7 +111,11 @@ fn guarantor_with_a_truce_does_not_block_the_other_guarantor() {
     let date = GameDate::new(1450, 1, 1).unwrap();
     let mut world = realm(&["ATK", "BLK", "DEF", "GUA"], diplomacy).with_opening_wars(
         vec![],
-        vec![("ATK".into(), "BLK".into(), GameDate::new(1451, 1, 1).unwrap())],
+        vec![(
+            "ATK".into(),
+            "BLK".into(),
+            GameDate::new(1451, 1, 1).unwrap(),
+        )],
     );
     let id = world.declare_war("ATK", "DEF", date).unwrap();
     let war = world.war(id).unwrap();

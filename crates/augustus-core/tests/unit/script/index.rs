@@ -43,8 +43,7 @@ fn mission_scope_combines_series_and_preserves_unbounded_alternatives() {
         ]),
         ..Default::default()
     };
-    let bounds =
-        PulseMissionBounds::new(&catalog, ["same_mission", "absent"].into_iter()).unwrap();
+    let bounds = PulseMissionBounds::new(&catalog, ["same_mission", "absent"].into_iter()).unwrap();
     let tags = bounds.tags("same_mission").unwrap();
     assert_eq!(
         tags,
@@ -70,7 +69,10 @@ fn subject_gate_requires_positive_mandatory_existence() {
         required_subject_kind(&Or(vec![neighbor_has_colony.clone(), Always(true)])),
         None
     );
-    assert_eq!(required_subject_kind(&Not(Box::new(neighbor_has_colony))), None);
+    assert_eq!(
+        required_subject_kind(&Not(Box::new(neighbor_has_colony))),
+        None
+    );
     assert_eq!(
         required_subject_kind(&AllSubjectCountry(Box::new(IsColonialNation))),
         None

@@ -3,8 +3,8 @@
 mod traits;
 use crate::combat::CombatDice;
 use crate::{
-    Command, DirtyDomains as D, GameDate, Leader, LeaderError, LeaderKind, MonarchPowerKind, PoliticsError,
-    Money, World,
+    Command, DirtyDomains as D, GameDate, Leader, LeaderError, LeaderKind, MonarchPowerKind, Money,
+    PoliticsError, World,
 };
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,7 +36,11 @@ impl World {
         for mut leader in leaders {
             leader.is_admiral = leader.is_naval();
             if let Some(personality) = leader.history.as_ref().and_then(|h| h.personality.as_ref())
-                && self.script_catalog.leader_traits.entries.contains_key(personality)
+                && self
+                    .script_catalog
+                    .leader_traits
+                    .entries
+                    .contains_key(personality)
             {
                 leader.personality = Some(personality.clone());
             }
@@ -55,7 +59,8 @@ impl World {
                 self.military.armies.get_mut(&army).unwrap().general = Some(id);
                 self.change_log.army(D::MILITARY, army, tag);
             }
-            self.change_log.country(D::MILITARY | D::LEADERS | D::MONARCH_PWR, tag);
+            self.change_log
+                .country(D::MILITARY | D::LEADERS | D::MONARCH_PWR, tag);
             self.military.generals.insert(id, leader);
         }
         // 先让探险家挑选符合探索编制的舰队，同类将领仍按入册顺序任职。
@@ -109,12 +114,20 @@ impl World {
     pub(crate) fn succeed_court_officers(&mut self, tag: &str) {
         let mut retired = BTreeSet::new();
         let mut promoted = None;
-        for (&id, leader) in self.generals().iter().filter(|(_, leader)| leader.country == tag) {
+        for (&id, leader) in self
+            .generals()
+            .iter()
+            .filter(|(_, leader)| leader.country == tag)
+        {
             match leader.court_role() {
                 Some("ruler") => {
                     retired.insert(id);
                 }
-                Some("heir") if self.country(tag).is_some_and(|c| c.heir.is_none() && c.monarch.is_some()) => {
+                Some("heir")
+                    if self
+                        .country(tag)
+                        .is_some_and(|c| c.heir.is_none() && c.monarch.is_some()) =>
+                {
                     promoted = Some(id);
                 }
                 _ => {}
@@ -151,7 +164,11 @@ impl World {
             self.change_log.army(D::MILITARY, id, &army.country);
         }
         if !self.fleets().values().any(|f| retired(f.admiral))
-            && !self.naval.cargo.values().any(|units| units.values().any(|a| retired(a.general)))
+            && !self
+                .naval
+                .cargo
+                .values()
+                .any(|units| units.values().any(|a| retired(a.general)))
         {
             return;
         }
@@ -159,9 +176,14 @@ impl World {
         for fleet in naval.fleets.values_mut().filter(|f| retired(f.admiral)) {
             fleet.admiral = None;
             fleet.explorer = false;
-            self.change_log.country(D::BLOCKADES | D::TRADE, &fleet.country);
+            self.change_log
+                .country(D::BLOCKADES | D::TRADE, &fleet.country);
         }
-        for army in naval.cargo.values_mut().flat_map(|units| units.values_mut()) {
+        for army in naval
+            .cargo
+            .values_mut()
+            .flat_map(|units| units.values_mut())
+        {
             if retired(army.general) {
                 army.general = None;
                 self.change_log.army(D::MILITARY, army.id(), &army.country);
@@ -173,7 +195,10 @@ impl World {
         self.army_rows()
             .values()
             .filter(|army| army.country == country && army.general.is_none() && army.strength() > 0)
-            .filter(|army| self.quote_general_assignment(country, army.id(), None).is_ok())
+            .filter(|army| {
+                self.quote_general_assignment(country, army.id(), None)
+                    .is_ok()
+            })
             .max_by_key(|army| (army.strength(), Reverse(army.id())))
             .map(|army| army.id())
     }
@@ -206,7 +231,12 @@ impl World {
                             )
                         })
                         .sum();
-                    (fit, u16::from(l.fire) + u16::from(l.shock), l.maneuver, std::cmp::Reverse(id))
+                    (
+                        fit,
+                        u16::from(l.fire) + u16::from(l.shock),
+                        l.maneuver,
+                        std::cmp::Reverse(id),
+                    )
                 })
                 .map(|(&id, _)| id)
         };
@@ -261,7 +291,11 @@ impl World {
         admiral: bool,
         date: GameDate,
     ) -> Result<(), LeaderError> {
-        let kind = if admiral { LeaderKind::Admiral } else { LeaderKind::General };
+        let kind = if admiral {
+            LeaderKind::Admiral
+        } else {
+            LeaderKind::General
+        };
         self.recruit_officer(country, kind, date)
     }
 
@@ -293,7 +327,8 @@ impl World {
         };
         let cap = self.military_rules.leader_max_pips;
         let rolls = crate::Money::from(4 + tradition.min(100) / 25) * power;
-        let rolls = u32::try_from(rolls.round()).unwrap_or_default()
+        let rolls = u32::try_from(rolls.round())
+            .unwrap_or_default()
             .max(rules.minimum_pips)
             .min(u32::from(cap) * 4);
         let mut pips = [0u8; 4];
@@ -315,7 +350,10 @@ impl World {
             Leader {
                 is_admiral: kind.is_naval(),
                 personality: None,
-                commissioned: history.as_ref().filter(|h| h.kind.is_naval()).and_then(|h| h.since),
+                commissioned: history
+                    .as_ref()
+                    .filter(|h| h.kind.is_naval())
+                    .and_then(|h| h.since),
                 country: country.to_owned(),
                 fire: pips[0],
                 shock: pips[1],
@@ -637,7 +675,9 @@ impl World {
         self.military.general_random = saved.random;
         for (id, f) in &mut self.naval.fleets {
             f.admiral = saved.fleets.get(id).copied();
-            f.explorer = f.admiral.is_some_and(|key| self.military.generals[&key].kind() == LeaderKind::Explorer);
+            f.explorer = f
+                .admiral
+                .is_some_and(|key| self.military.generals[&key].kind() == LeaderKind::Explorer);
         }
         Ok(())
     }

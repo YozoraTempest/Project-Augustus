@@ -80,12 +80,32 @@ fn history_keeps_custom_type_and_uses_its_inherited_relation_slot_rule() {
     assert_eq!(tie.kind, SubjectKind::Vassal);
     assert_eq!(tie.script_type_id(), "harbor_charter");
     assert_eq!(world.diplomacy().used_relation_slots("FRA"), 0);
-    let total = |tag, key| world.country_modifier_breakdown(tag, key).unwrap().flat_total;
-    assert_eq!(total("FRA", ModifierKey::PronoiaAmountCheckInfluence), Money::from(4));
-    assert_eq!(total("FRA", ModifierKey::SoyurghalsAmountCheckInfluence), Money::from(3));
-    assert_eq!(total("ENG", ModifierKey::PronoiaAmountCheckInfluence), Money::ZERO);
-    assert!(world.country_modifier_breakdown("FRA", ModifierKey::NumOfPronoiars)
-        .unwrap().entries.iter().any(|entry| entry.value == ModifierValue::Flat(Money::from(7))));
+    let total = |tag, key| {
+        world
+            .country_modifier_breakdown(tag, key)
+            .unwrap()
+            .flat_total
+    };
+    assert_eq!(
+        total("FRA", ModifierKey::PronoiaAmountCheckInfluence),
+        Money::from(4)
+    );
+    assert_eq!(
+        total("FRA", ModifierKey::SoyurghalsAmountCheckInfluence),
+        Money::from(3)
+    );
+    assert_eq!(
+        total("ENG", ModifierKey::PronoiaAmountCheckInfluence),
+        Money::ZERO
+    );
+    assert!(
+        world
+            .country_modifier_breakdown("FRA", ModifierKey::NumOfPronoiars)
+            .unwrap()
+            .entries
+            .iter()
+            .any(|entry| entry.value == ModifierValue::Flat(Money::from(7)))
+    );
     let rules = &world.diplomacy_rules().subject_types[tie.script_type_id()];
     assert!(rules.can_be_annexed);
     assert!(!rules.joins_overlords_wars);
@@ -101,7 +121,13 @@ fn history_keeps_custom_type_and_uses_its_inherited_relation_slot_rule() {
         ("FRA", "ENG", "GFX_test_overlord"),
         ("ENG", "FRA", "GFX_test_charter"),
     ] {
-        assert!(opening.country_presentation(tag).unwrap().diplomacy.iter()
-            .any(|tie| tie.other == other && tie.icon == icon));
+        assert!(
+            opening
+                .country_presentation(tag)
+                .unwrap()
+                .diplomacy
+                .iter()
+                .any(|tie| tie.other == other && tie.icon == icon)
+        );
     }
 }

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use augustus_core::{
-    Army, GameDate, Leader, MilitaryRules, Money, ProvinceKind, REGIMENT_STRENGTH, RETREAT_LOCK_DAYS,
-    Recruitment, RecruitmentError, UnitKind,
+    Army, GameDate, Leader, MilitaryRules, Money, ProvinceKind, REGIMENT_STRENGTH,
+    RETREAT_LOCK_DAYS, Recruitment, RecruitmentError, UnitKind,
 };
 use augustus_eu4::world::{OpeningWorld, army_counters::ArmyCounter};
 use godot::prelude::*;
@@ -549,7 +549,11 @@ pub(crate) fn recruitment_info(
     let selected_id = selected
         .and_then(|info| info.get("id"))
         .and_then(|id| id.try_to::<i64>().ok());
-    for army in state.army_rows().values().filter(|army| army.province == id) {
+    for army in state
+        .army_rows()
+        .values()
+        .filter(|army| army.province == id)
+    {
         match selected {
             None => armies.push(&army_info(world, army, date, player)),
             Some(full) if selected_id == Some(i64::from(army.id())) => armies.push(full),

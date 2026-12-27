@@ -67,8 +67,11 @@ impl View<'_> {
                 let result = if active {
                     w.quote_revoke_subject_upgrade(actor, subject, id)
                 } else {
-                    if rules.can_upgrade_trigger.as_ref()
-                        .is_some_and(|t| !applies_to(t, tie.script_type_id())) {
+                    if rules
+                        .can_upgrade_trigger
+                        .as_ref()
+                        .is_some_and(|t| !applies_to(t, tie.script_type_id()))
+                    {
                         continue;
                     }
                     w.quote_subject_upgrade(actor, subject, id, self.date, self.humans)
@@ -120,7 +123,9 @@ impl View<'_> {
                 ),
             })
         };
-        let rows: Vec<_> = w.rival_candidates(actor, self.date).into_iter()
+        let rows: Vec<_> = w
+            .rival_candidates(actor, self.date)
+            .into_iter()
             .filter(|tag| self.known(tag))
             .map(|tag| {
                 let (land, sea) = strengths.get(tag.as_str()).copied().unwrap_or_default();
@@ -144,8 +149,14 @@ impl View<'_> {
         };
         Ok(RivalPicker {
             current: current.into(),
-            cost: if current.is_empty() { 0 } else { w.rival_change_cost(actor) },
-            lock_until: w.rival_lock_until(actor, current).filter(|d| *d > self.date),
+            cost: if current.is_empty() {
+                0
+            } else {
+                w.rival_change_cost(actor)
+            },
+            lock_until: w
+                .rival_lock_until(actor, current)
+                .filter(|d| *d > self.date),
             reason: reason.map(str::to_owned),
             rows,
         })

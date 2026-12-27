@@ -290,7 +290,9 @@ pub(super) fn overview(session: &AugustusSession, details: bool) -> Option<VarDi
                         Resource::Devotion => ("STR_DEVOITION", "devotion"),
                         Resource::HordeUnity => ("STR_HORDE_UNITY", "horde_unity"),
                         Resource::Meritocracy => ("STR_MERITOCRACY", "meritocracy"),
-                        Resource::RevolutionaryZeal => ("COUNTRY_ZEAL_GAIN", "COUNTRY_REVOLUTIONARY_ZEAL_MODIFIER"),
+                        Resource::RevolutionaryZeal => {
+                            ("COUNTRY_ZEAL_GAIN", "COUNTRY_REVOLUTIONARY_ZEAL_MODIFIER")
+                        }
                     };
                     let effect = eu4_text(w, key, &[("VAL", &gain), ("ZEAL", &gain)])
                         .unwrap_or_else(|| format!("+{gain} {}", label(w, resource)));
@@ -301,7 +303,10 @@ pub(super) fn overview(session: &AugustusSession, details: bool) -> Option<VarDi
                 action["tip"] = json!(tip);
                 action["order"] = stamped(session, q, json!({}))?;
             }
-            (Err(CelestialBlock::FullGovernmentResource(Resource::RevolutionaryZeal)), Some(zeal)) => {
+            (
+                Err(CelestialBlock::FullGovernmentResource(Resource::RevolutionaryZeal)),
+                Some(zeal),
+            ) => {
                 action["tip"] = json!(format!(
                     "{}: {}",
                     label(w, "MODIFIER_MAX_REVOLUTIONARY_ZEAL"),
@@ -378,14 +383,20 @@ pub(super) fn overview(session: &AugustusSession, details: bool) -> Option<VarDi
             let projected = private_month
                 .and_then(|month| month.next.as_ref())
                 .map(|next| next.credited)
-                .or_else(|| local.then(|| state.next_mandate_month()).flatten().map(|next| next.credited));
+                .or_else(|| {
+                    local
+                        .then(|| state.next_mandate_month())
+                        .flatten()
+                        .map(|next| next.credited)
+                });
             if let Some(value) = projected {
                 result["growth"] = json!(
                     Role::compare(value, Money::ZERO, false, Role::Plain)
                         .paint(format_args!("{value:+.2}"))
                 );
             }
-            if local && view.focus != *holder
+            if local
+                && view.focus != *holder
                 && let Some(balance) = state.meritocracy(holder)
             {
                 result["meritocracy"] = json!(format!("{balance:.0}"));
@@ -408,9 +419,11 @@ pub(super) fn overview(session: &AugustusSession, details: bool) -> Option<VarDi
                 let active = decree.as_ref().filter(|a| a.decree_id == d.id);
                 if active.is_none()
                     && holder_eval.as_ref().is_some_and(|eval| {
-                        d.clauses.iter().any(|clause| matches!(clause,
+                        d.clauses.iter().any(|clause| {
+                            matches!(clause,
                             CelestialClause::Potential(expr)
-                                if eval.eval_tri(&holder_scope, expr) == TriBool::False))
+                                if eval.eval_tri(&holder_scope, expr) == TriBool::False)
+                        })
                     })
                 {
                     continue;

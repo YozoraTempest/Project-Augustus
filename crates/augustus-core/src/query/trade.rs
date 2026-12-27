@@ -116,18 +116,22 @@ impl View<'_> {
         let collectors: HashSet<&str> = own
             .into_iter()
             .flat_map(|tag| {
-                s.main_trade_node(tag).into_iter().chain(
-                    s.country(tag).into_iter().flat_map(|country| {
+                s.main_trade_node(tag)
+                    .into_iter()
+                    .chain(s.country(tag).into_iter().flat_map(|country| {
                         country.merchants.iter().filter_map(|(id, assignment)| {
                             matches!(assignment, MerchantAssignment::Collect).then_some(id.as_str())
                         })
-                    }),
-                )
+                    }))
             })
             .collect();
         let mut feeding_collectors = collectors.clone();
         for id in s.trade_graph().order.iter().rev() {
-            if s.trade_graph().nodes()[id].outgoing.iter().any(|edge| feeding_collectors.contains(edge.as_str())) {
+            if s.trade_graph().nodes()[id]
+                .outgoing
+                .iter()
+                .any(|edge| feeding_collectors.contains(edge.as_str()))
+            {
                 feeding_collectors.insert(id);
             }
         }
@@ -166,8 +170,10 @@ impl View<'_> {
                         .is_some_and(|n| n.members.iter().any(|&id| self.explored(id)))
                 };
                 if let Some(tag) = own
-                    && (mission.is_some() || (can_assign && in_range
-                        && country.is_some_and(|c| !c.merchant_en_route(id))))
+                    && (mission.is_some()
+                        || (can_assign
+                            && in_range
+                            && country.is_some_and(|c| !c.merchant_en_route(id))))
                 {
                     assignments.extend(
                         std::iter::once(MerchantAssignment::Collect)
@@ -194,13 +200,18 @@ impl View<'_> {
                         // The seat can read its own dispatched merchant's amount without the node ledger.
                         crate::World::transferred_amount(
                             flow.local + flow.incoming,
-                            own.and_then(|tag| flow.powers.get(tag)).copied().unwrap_or_default(),
+                            own.and_then(|tag| flow.powers.get(tag))
+                                .copied()
+                                .unwrap_or_default(),
                             flow.powers.values().copied().sum(),
                             flow.outgoing.values().copied().sum(),
                         )
                     } else {
                         crate::World::transferred_amount(
-                            summary.value, own_power, summary.power, summary.outgoing,
+                            summary.value,
+                            own_power,
+                            summary.power,
+                            summary.outgoing,
                         )
                     },
                     propagating: own

@@ -3704,9 +3704,10 @@ fn suppressed_monthly_sources_keep_the_query_and_overextension_gain_live() {
             (3, land),
         ],
         |catalog, _| {
-            catalog
-                .uncovered_power_modifier_keys
-                .extend(["monthly_strain".to_owned(), "unknown_gain_modifier".to_owned()]);
+            catalog.uncovered_power_modifier_keys.extend([
+                "monthly_strain".to_owned(),
+                "unknown_gain_modifier".to_owned(),
+            ]);
             catalog.modifiers.insert(
                 "over_extension".into(),
                 augustus_core::script::ModifierDef {

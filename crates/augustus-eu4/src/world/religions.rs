@@ -8,12 +8,12 @@ use std::collections::BTreeMap;
 use jomini::text::{ObjectReader, ValueReader};
 
 use super::economy::{modifier_values, parse_money};
-use augustus_core::Money;
 use crate::{
     Error,
     content::{ContentFile, ContentStack, ordered_files},
     script,
 };
+use augustus_core::Money;
 
 #[derive(Default)]
 pub(super) struct Religions {
@@ -37,9 +37,18 @@ pub(super) fn load(
         .unwrap_or(rules.maintenance_dev_cap);
     for (key, target) in [
         ("MISSIONARY_MAINTENANCE_FACTOR", &mut rules.maintenance_base),
-        ("MISSIONARY_MAINTENANCE_DEVELOPMENT_FACTOR", &mut rules.maintenance_per_dev),
-        ("MISSIONARY_MAINTENANCE_AUTONOMY_BASE", &mut rules.maintenance_autonomy_base),
-        ("MISSIONARY_MAINTENANCE_AUTONOMY_FACTOR", &mut rules.maintenance_autonomy_factor),
+        (
+            "MISSIONARY_MAINTENANCE_DEVELOPMENT_FACTOR",
+            &mut rules.maintenance_per_dev,
+        ),
+        (
+            "MISSIONARY_MAINTENANCE_AUTONOMY_BASE",
+            &mut rules.maintenance_autonomy_base,
+        ),
+        (
+            "MISSIONARY_MAINTENANCE_AUTONOMY_FACTOR",
+            &mut rules.maintenance_autonomy_factor,
+        ),
     ] {
         if let Some(value) = defines.money("NEconomy", key)? {
             *target = value;
@@ -80,7 +89,11 @@ fn load_static_rules(
             let section = key.read_str();
             if !matches!(
                 section.as_ref(),
-                "base_values" | "development" | "intolerance" | "inverse_religious_unity" | "inflation"
+                "base_values"
+                    | "development"
+                    | "intolerance"
+                    | "inverse_religious_unity"
+                    | "inflation"
             ) {
                 continue;
             }
@@ -89,26 +102,40 @@ fn load_static_rules(
                     let key = key.read_str();
                     let number = || {
                         script::equal(&file, operator, &key)?;
-                        let raw = value.read_str().map_err(|e| Error::invalid(&file.path, e.to_string()))?;
+                        let raw = value
+                            .read_str()
+                            .map_err(|e| Error::invalid(&file.path, e.to_string()))?;
                         parse_money(&raw, &file.path, &key)
                     };
                     match (section.as_ref(), key.as_ref()) {
-                        ("inflation", "missionary_maintenance_cost") => rules.maintenance_per_inflation = number()?,
+                        ("inflation", "missionary_maintenance_cost") => {
+                            rules.maintenance_per_inflation = number()?
+                        }
                         ("base_values", "global_missionary_strength") => {
                             rules.base_strength_permille = scaled_rate(&file, number()?, 1_000)?
                         }
                         ("development", "local_missionary_strength") => {
                             rules.strength_penalty_per_dev = scaled_rate(&file, number()?, -1_000)?
                         }
-                        ("base_values", "missionaries") => rules.base_missionaries = scaled_rate(&file, number()?.trunc(), 1)?,
-                        ("base_values", "tolerance_own") => rules.base_tolerance[0] = scaled_rate(&file, number()?.trunc(), 1)?,
-                        ("base_values", "tolerance_heretic") => rules.base_tolerance[1] = scaled_rate(&file, number()?.trunc(), 1)?,
-                        ("base_values", "tolerance_heathen") => rules.base_tolerance[2] = scaled_rate(&file, number()?.trunc(), 1)?,
+                        ("base_values", "missionaries") => {
+                            rules.base_missionaries = scaled_rate(&file, number()?.trunc(), 1)?
+                        }
+                        ("base_values", "tolerance_own") => {
+                            rules.base_tolerance[0] = scaled_rate(&file, number()?.trunc(), 1)?
+                        }
+                        ("base_values", "tolerance_heretic") => {
+                            rules.base_tolerance[1] = scaled_rate(&file, number()?.trunc(), 1)?
+                        }
+                        ("base_values", "tolerance_heathen") => {
+                            rules.base_tolerance[2] = scaled_rate(&file, number()?.trunc(), 1)?
+                        }
                         ("intolerance", "local_tax_modifier") => {
-                            rules.intolerance_tax_permille = i64::from(scaled_rate(&file, number()?, 1_000)?)
+                            rules.intolerance_tax_permille =
+                                i64::from(scaled_rate(&file, number()?, 1_000)?)
                         }
                         ("inverse_religious_unity", "stability_cost_modifier") => {
-                            rules.disunity_stability_permille = scaled_rate(&file, number()?, 1_000)?.max(0) as u32
+                            rules.disunity_stability_permille =
+                                scaled_rate(&file, number()?, 1_000)?.max(0) as u32
                         }
                         _ => {}
                     }
@@ -145,16 +172,24 @@ fn read_religion(
             for (id, op, value) in body.fields() {
                 let id = id.read_str();
                 script::equal(file, op, &id)?;
-                let Ok(school) = value.read_object() else { continue };
-                let text = |key: &str| school.fields()
-                    .find(|(k, _, _)| k.read_str() == key)
-                    .and_then(|(_, _, v)| v.read_str().ok().map(|s| s.into_owned()));
-                religions.rules.schools.insert(id.into_owned(), augustus_core::ReligiousSchool {
-                    group: name.to_owned(),
-                    picture: text("picture").unwrap_or_default(),
-                    show_modifier: text("religion_sub_modifier").as_deref() != Some("no"),
-                    modifiers: modifier_values(file, &school)?,
-                });
+                let Ok(school) = value.read_object() else {
+                    continue;
+                };
+                let text = |key: &str| {
+                    school
+                        .fields()
+                        .find(|(k, _, _)| k.read_str() == key)
+                        .and_then(|(_, _, v)| v.read_str().ok().map(|s| s.into_owned()))
+                };
+                religions.rules.schools.insert(
+                    id.into_owned(),
+                    augustus_core::ReligiousSchool {
+                        group: name.to_owned(),
+                        picture: text("picture").unwrap_or_default(),
+                        show_modifier: text("religion_sub_modifier").as_deref() != Some("no"),
+                        modifiers: modifier_values(file, &school)?,
+                    },
+                );
             }
             continue;
         }
@@ -272,7 +307,9 @@ fn insert(
                 _ => continue,
             };
             script::equal(file, operator, &name)?;
-            let raw = value.read_str().map_err(|e| Error::invalid(&file.path, e.to_string()))?;
+            let raw = value
+                .read_str()
+                .map_err(|e| Error::invalid(&file.path, e.to_string()))?;
             *out = scaled_rate(file, parse_money(&raw, &file.path, &name)?, factor)?;
         }
         faith.modifiers = modifier_values(file, &modifiers)?;
@@ -285,7 +322,9 @@ fn insert(
             .fields()
             .find(|(key, _, _)| key.read_str() == "local_missionary_strength")
     {
-        let raw = strength.read_str().map_err(|e| Error::invalid(&file.path, e.to_string()))?;
+        let raw = strength
+            .read_str()
+            .map_err(|e| Error::invalid(&file.path, e.to_string()))?;
         let rate = parse_money(&raw, &file.path, "local_missionary_strength")?;
         faith.resistance_permille = scaled_rate(file, rate, -1_000)?;
     }

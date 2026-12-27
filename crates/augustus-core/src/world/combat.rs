@@ -216,7 +216,10 @@ impl World {
         date: GameDate,
     ) -> Result<(), MovementError> {
         self.country(country).ok_or(MovementError::UnknownCountry)?;
-        let army = self.army_rows().get(&id).ok_or(MovementError::UnknownArmy)?;
+        let army = self
+            .army_rows()
+            .get(&id)
+            .ok_or(MovementError::UnknownArmy)?;
         if army.country != country {
             return Err(MovementError::NotPlayerArmy);
         }
@@ -2041,7 +2044,10 @@ impl World {
             .iter()
             .filter_map(|id| self.army_rows().get(id).map(crate::Army::strength))
             .sum();
-        let leaver_strength = self.army_rows().get(&leaver).map_or(0, crate::Army::strength);
+        let leaver_strength = self
+            .army_rows()
+            .get(&leaver)
+            .map_or(0, crate::Army::strength);
         let share = trunc_div(
             i64::try_from(leaver_strength).unwrap_or(i64::MAX),
             i64::try_from(side_strength).unwrap_or(0),
@@ -2775,7 +2781,9 @@ impl World {
         } else {
             i64::from(self.military_rules.combat.allowed_cavalry_ratio)
         };
-        self.country_rate(tag, key).saturating_add(fallback).clamp(0, 1000) as u32
+        self.country_rate(tag, key)
+            .saturating_add(fallback)
+            .clamp(0, 1000) as u32
     }
 
     fn front_composition(&self, battle_id: u32, side: usize) -> (i64, i64) {

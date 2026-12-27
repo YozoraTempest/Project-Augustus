@@ -176,9 +176,13 @@ impl AugustusSession {
         let password = arg("password");
         let config = Config {
             interactive,
-            art_dlcs: view.art_stack.layers().iter()
+            art_dlcs: view
+                .art_stack
+                .layers()
+                .iter()
                 .filter(|layer| layer.kind == LayerKind::Dlc)
-                .cloned().collect(),
+                .cloned()
+                .collect(),
             admin_password: arg("admin_password"),
             inputs,
             name: arg("name"),
@@ -205,11 +209,16 @@ impl AugustusSession {
             manual: !arg("start-date").is_empty(),
         };
         let opening = world.clone();
-        let original = interactive.then(|| (
-            RoomPreview { world: world.clone(), view: view.clone() },
-            self.manual_opening_date,
-            self.opening_bookmark.clone(),
-        ));
+        let original = interactive.then(|| {
+            (
+                RoomPreview {
+                    world: world.clone(),
+                    view: view.clone(),
+                },
+                self.manual_opening_date,
+                self.opening_bookmark.clone(),
+            )
+        });
         self.set_debug_enabled(false);
         self.debug_replies.clear();
         self.reset_debug_timeline();
@@ -533,7 +542,9 @@ pub(super) fn prepare(
     );
     view.ui_text = Arc::new(world.opening_text_cache());
     // 本机额外的 DLC 只补充美术，房间指定的 DLC 与 Mod 仍有覆盖优先权。
-    let mut extra = config.art_dlcs.iter()
+    let mut extra = config
+        .art_dlcs
+        .iter()
         .filter(|layer| !rules.dlcs.contains(&layer.id))
         .peekable();
     if extra.peek().is_some() {
@@ -570,13 +581,20 @@ pub(super) fn prepare_history(
             None,
             Some(&config.cache),
             false,
-        )?.0
+        )?
+        .0
     };
-    if world.state().script_catalog().enabled_dlcs != current.state().script_catalog().enabled_dlcs {
+    if world.state().script_catalog().enabled_dlcs != current.state().script_catalog().enabled_dlcs
+    {
         return Err("content_mismatch".into());
     }
-    world.state_mut().set_rules_selection(current.state().rules_selection().clone());
-    Ok(RoomPreview { world, view: view.clone() })
+    world
+        .state_mut()
+        .set_rules_selection(current.state().rules_selection().clone());
+    Ok(RoomPreview {
+        world,
+        view: view.clone(),
+    })
 }
 
 pub(super) fn restore(

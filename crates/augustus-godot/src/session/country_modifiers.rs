@@ -3,8 +3,9 @@
 use super::{AugustusSession, ages, query_cache, script_views::Scripts, tooltip};
 use crate::text_role::Role;
 use augustus_core::{
-    GameDate, ModifierBreakdown, ModifierKey, ModifierKey::*, ModifierSource, ModifierValue, Money,
-    GovernmentRules, PowerModifierValueKind as PowerKind,
+    GameDate, GovernmentRules, ModifierBreakdown, ModifierKey,
+    ModifierKey::*,
+    ModifierSource, ModifierValue, Money, PowerModifierValueKind as PowerKind,
     query::{QueryRequest, QueryResponse},
     script::{ScriptState, TimedModifier},
 };
@@ -18,7 +19,10 @@ const EFFECTS: &[(ModifierKey, &str)] = &[
     (PapalInfluence, "papal_influence"),
     (CuriaPowersCost, "curia_powers_cost"),
     (CuriaTreasuryContribution, "curia_treasury_contribution"),
-    (GlobalHereticMissionaryStrength, "global_heretic_missionary_strength"),
+    (
+        GlobalHereticMissionaryStrength,
+        "global_heretic_missionary_strength",
+    ),
     (ImproveRelationModifier, "improve_relation_modifier"),
     (GlobalTaxIncome, "global_tax_income"),
     (GlobalManpower, "global_manpower"),
@@ -56,7 +60,10 @@ const EFFECTS: &[(ModifierKey, &str)] = &[
     (LandMoraleModifier, "land_morale"),
     (FortMaintenanceModifier, "fort_maintenance_modifier"),
     (StateMaintenanceModifier, "state_maintenance_modifier"),
-    (LocalStateMaintenanceModifier, "local_state_maintenance_modifier"),
+    (
+        LocalStateMaintenanceModifier,
+        "local_state_maintenance_modifier",
+    ),
     (GarrisonSizeModifier, "garrison_size"),
     (MonthlyAutonomyChange, "local_autonomy"),
     (LocalAutonomyEffect, "local_autonomy"),
@@ -64,9 +71,15 @@ const EFFECTS: &[(ModifierKey, &str)] = &[
     (BuildCost, "build_cost"),
     (BuildTime, "build_time"),
     (GreatProjectUpgradeCost, "great_project_upgrade_cost"),
-    (LocalGreatProjectUpgradeCost, "local_great_project_upgrade_cost"),
+    (
+        LocalGreatProjectUpgradeCost,
+        "local_great_project_upgrade_cost",
+    ),
     (GreatProjectUpgradeTime, "great_project_upgrade_time"),
-    (LocalGreatProjectUpgradeTime, "local_great_project_upgrade_time"),
+    (
+        LocalGreatProjectUpgradeTime,
+        "local_great_project_upgrade_time",
+    ),
     (GoodsProducedModifier, "global_trade_goods_size_modifier"),
     (GoodsProducedFlat, "trade_goods_size"),
     (GlobalAutonomy, "global_autonomy"),
@@ -91,7 +104,10 @@ const EFFECTS: &[(ModifierKey, &str)] = &[
     (PrivateerEfficiency, "privateer_efficiency"),
     (EmbargoEfficiency, "embargo_efficiency"),
     (ProvinceTradePowerValue, "province_trade_power_value"),
-    (ProvinceTradePowerModifier, "global_prov_trade_power_modifier"),
+    (
+        ProvinceTradePowerModifier,
+        "global_prov_trade_power_modifier",
+    ),
     (TechnologyCost, "technology_cost"),
     (AdmTechCostModifier, "adm_tech_cost_modifier"),
     (DipTechCostModifier, "dip_tech_cost_modifier"),
@@ -128,13 +144,22 @@ const EFFECTS: &[(ModifierKey, &str)] = &[
     (CountryAdminPower, "country_admin_power"),
     (CountryDiplomaticPower, "country_diplomatic_power"),
     (CountryMilitaryPower, "country_military_power"),
-    (AllEstateLoyaltyEquilibrium, "all_estate_loyalty_equilibrium"),
+    (
+        AllEstateLoyaltyEquilibrium,
+        "all_estate_loyalty_equilibrium",
+    ),
     (AllEstateInfluenceModifier, "all_estate_influence_modifier"),
-    (LibertyDesireFromSubjectDevelopment, "liberty_desire_from_subject_development"),
+    (
+        LibertyDesireFromSubjectDevelopment,
+        "liberty_desire_from_subject_development",
+    ),
     (MonthlySplendor, "monthly_splendor"),
     (ReducedLibertyDesire, "reduced_liberty_desire"),
     (ReformProgressGrowth, "reform_progress_growth"),
-    (MonthlyReformProgressModifier, "monthly_reform_progress_modifier"),
+    (
+        MonthlyReformProgressModifier,
+        "monthly_reform_progress_modifier",
+    ),
     (MonthlyReformProgress, "monthly_reform_progress"),
     (MonthlyReformProgressBuilding, "monthly_reform_progress"),
     (MonthlyPiety, "monthly_piety"),
@@ -153,19 +178,31 @@ const EFFECTS: &[(ModifierKey, &str)] = &[
     (NumOfParliamentIssues, "num_of_parliament_issues"),
     (StabilityCostToDeclareWar, "stability_cost_to_declare_war"),
     (CenterOfTradeUpgradeCost, "center_of_trade_upgrade_cost"),
-    (LocalCenterOfTradeUpgradeCost, "local_center_of_trade_upgrade_cost"),
+    (
+        LocalCenterOfTradeUpgradeCost,
+        "local_center_of_trade_upgrade_cost",
+    ),
     (MayExplore, "may_explore"),
     (HasMarines, "has_marines"),
     (GoverningCapacity, "governing_capacity"),
-    (ToleranceOfHeathensCapacity, "tolerance_of_heathens_capacity"),
-    (GlobalRebelSuppressionEfficiency, "global_rebel_suppression_efficiency"),
+    (
+        ToleranceOfHeathensCapacity,
+        "tolerance_of_heathens_capacity",
+    ),
+    (
+        GlobalRebelSuppressionEfficiency,
+        "global_rebel_suppression_efficiency",
+    ),
     (RivalChangeCost, "rival_change_cost"),
     (SupplyLimitModifier, "supply_limit_modifier"),
     (GlobalSailors, "global_sailors"),
     (ArmyTradition, "army_tradition"),
     (NavyTradition, "navy_tradition"),
     (RecoverArmyMoraleSpeed, "recover_army_morale_speed"),
-    (ArtilleryLevelsAvailableVsFort, "artillery_levels_available_vs_fort"),
+    (
+        ArtilleryLevelsAvailableVsFort,
+        "artillery_levels_available_vs_fort",
+    ),
     (GoverningCapacityModifier, "governing_capacity_modifier"),
     (LocalGoverningCost, "local_governing_cost"),
     (LocalGoverningCostIncrease, "local_governing_cost_increase"),
@@ -190,7 +227,10 @@ const EFFECTS: &[(ModifierKey, &str)] = &[
 ];
 
 pub(super) fn icon_key(key: ModifierKey) -> &'static str {
-    EFFECTS.iter().find(|(k, _)| key == *k).map_or("", |(_, id)| *id)
+    EFFECTS
+        .iter()
+        .find(|(k, _)| key == *k)
+        .map_or("", |(_, id)| *id)
 }
 
 fn amount(key: ModifierKey, value: ModifierValue, loc: tooltip::Localise<'_>) -> String {
@@ -205,9 +245,17 @@ fn amount(key: ModifierKey, value: ModifierValue, loc: tooltip::Localise<'_>) ->
         ModifierValue::Flat(n) => {
             let text = match key {
                 ReducedLibertyDesire => format!("{:+.1}%", -n),
-                DiplomaticReputation | YearlyPrestige | YearlyCorruption | InflationReduction
-                | WarExhaustion | ArmyTradition | NavyTradition | GlobalAutonomy
-                | MonthlyAutonomyChange | MonthlyReformProgress | MonthlyMandate => {
+                DiplomaticReputation
+                | YearlyPrestige
+                | YearlyCorruption
+                | InflationReduction
+                | WarExhaustion
+                | ArmyTradition
+                | NavyTradition
+                | GlobalAutonomy
+                | MonthlyAutonomyChange
+                | MonthlyReformProgress
+                | MonthlyMandate => {
                     format!("{:+.2}", n.round_dp(2))
                 }
                 _ => format!("{:+}", n.normalize()),
@@ -278,8 +326,13 @@ fn power_rows(
     };
     for mechanic in &data.mechanics {
         for power in &mechanic.powers {
-            let Some(month) = &power.monthly else { continue };
-            let Some(def) = rules.mechanic(&mechanic.id).and_then(|m| m.power(&power.id)) else {
+            let Some(month) = &power.monthly else {
+                continue;
+            };
+            let Some(def) = rules
+                .mechanic(&mechanic.id)
+                .and_then(|m| m.power(&power.id))
+            else {
                 continue;
             };
             let inverse = def.is_good == Some(false);
@@ -291,7 +344,9 @@ fn power_rows(
                     continue;
                 }
                 let key = power_key(&power.id, kind);
-                let Some(name) = scripts.text(&key) else { continue };
+                let Some(name) = scripts.text(&key) else {
+                    continue;
+                };
                 let amount = power_amount(kind, total, inverse);
                 let text = format!("{}: {amount}", name.trim_end_matches(':'));
                 let mut lines = vec![text.clone()];
@@ -301,12 +356,15 @@ fn power_rows(
                         lines.push(format!("  {label}: {amount}"));
                     }
                 }
-                rows.push((name.to_lowercase(), vdict! {
-                    "id" => key.as_str(),
-                    "icon" => key.as_str(),
-                    "text" => text.as_str(),
-                    "tooltip" => lines.join("\n").as_str(),
-                }));
+                rows.push((
+                    name.to_lowercase(),
+                    vdict! {
+                        "id" => key.as_str(),
+                        "icon" => key.as_str(),
+                        "text" => text.as_str(),
+                        "tooltip" => lines.join("\n").as_str(),
+                    },
+                ));
             }
         }
     }
@@ -325,7 +383,9 @@ fn estate_label(
     // 部分阶层只为按宗教细分的土地修正提供了名称。
     let def = rules.definitions.iter().find(|d| d.id == estate_id)?;
     let prefix = format!("{estate_id}_");
-    def.land_ownership_modifier.estate_loyalty_milli.keys()
+    def.land_ownership_modifier
+        .estate_loyalty_milli
+        .keys()
         .filter(|id| id.starts_with(&prefix))
         .find_map(|id| {
             let variant = id.strip_prefix("estate_")?;
@@ -363,7 +423,9 @@ fn estate_rows(
         }
     }
     for slot in &data.estates {
-        let Some(base) = slot.estate_id.strip_prefix("estate_") else { continue };
+        let Some(base) = slot.estate_id.strip_prefix("estate_") else {
+            continue;
+        };
         for (kind, entries) in [
             ("influence", &slot.influence_breakdown),
             ("loyalty", &slot.loyalty_breakdown),
@@ -389,7 +451,10 @@ fn estate_rows(
                 } else {
                     Role::compare(milli, 0, false, Role::Highlight)
                 };
-                role.paint(format!("{:+}%", Money::new(milli, 3).round_dp(1).normalize()))
+                role.paint(format!(
+                    "{:+}%",
+                    Money::new(milli, 3).round_dp(1).normalize()
+                ))
             };
             let text = format!("{}: {}", name.trim_end_matches(':'), amount(total));
             let mut lines = vec![text.clone()];
@@ -398,18 +463,29 @@ fn estate_rows(
                     lines.push(format!("  {}: {}", sources[id], amount(value)));
                 }
             }
-            rows.push((name.to_lowercase(), vdict! {
-                "id" => key.as_str(),
-                "icon" => key.as_str(),
-                "text" => text.as_str(),
-                "tooltip" => lines.join("\n").as_str(),
-            }));
+            rows.push((
+                name.to_lowercase(),
+                vdict! {
+                    "id" => key.as_str(),
+                    "icon" => key.as_str(),
+                    "text" => text.as_str(),
+                    "tooltip" => lines.join("\n").as_str(),
+                },
+            ));
         }
     }
 }
 
-fn visible<'a>(state: &'a ScriptState, tag: &str, date: GameDate) -> impl Iterator<Item = &'a TimedModifier> {
-    state.country_modifiers.get(tag).into_iter().flatten()
+fn visible<'a>(
+    state: &'a ScriptState,
+    tag: &str,
+    date: GameDate,
+) -> impl Iterator<Item = &'a TimedModifier> {
+    state
+        .country_modifiers
+        .get(tag)
+        .into_iter()
+        .flatten()
         .filter(move |m| !m.hidden && m.expires_on.is_none_or(|end| end > date))
 }
 
@@ -444,9 +520,12 @@ pub(super) fn overview(session: &AugustusSession, expanded: bool) -> VarDictiona
         let definition = world.script_catalog().modifiers.get(id);
         if let Some(end) = item.expires_on {
             let end = end.to_string();
-            lines.push(scripts.text("LASTS_UNTIL_DATE")
-                .map(|text| tooltip::fill_eu4(text, &[("DATE", &end)]))
-                .unwrap_or(end));
+            lines.push(
+                scripts
+                    .text("LASTS_UNTIL_DATE")
+                    .map(|text| tooltip::fill_eu4(text, &[("DATE", &end)]))
+                    .unwrap_or(end),
+            );
         } else if (description.is_none() || definition.is_none_or(|d| d.power_values.is_empty()))
             && let Some(permanent) = scripts.text("PERMANENT")
         {
@@ -464,7 +543,10 @@ pub(super) fn overview(session: &AugustusSession, expanded: bool) -> VarDictiona
                 ));
             }
             for value in &def.power_values {
-                let Some(power) = rules.mechanics.values().find_map(|m| m.power(&value.power_id))
+                let Some(power) = rules
+                    .mechanics
+                    .values()
+                    .find_map(|m| m.power(&value.power_id))
                 else {
                     continue;
                 };
@@ -476,7 +558,8 @@ pub(super) fn overview(session: &AugustusSession, expanded: bool) -> VarDictiona
                         lines.push(Role::Muted.paint(format!("{name}: {inactive}")));
                     }
                 } else if let Some(name) = scripts.text(&key) {
-                    let amount = power_amount(value.kind, value.amount, power.is_good == Some(false));
+                    let amount =
+                        power_amount(value.kind, value.amount, power.is_good == Some(false));
                     lines.push(format!("{}: {amount}", name.trim_end_matches(':')));
                 }
                 // 图标按脚本声明顺序选取，月增是否参与本国结算只影响数值。
@@ -495,10 +578,14 @@ pub(super) fn overview(session: &AugustusSession, expanded: bool) -> VarDictiona
     let mut title = String::new();
     if expanded {
         let country = opening.display_name(tag);
-        title = scripts.text("MODIFIERS_IN_COUNTRY")
+        title = scripts
+            .text("MODIFIERS_IN_COUNTRY")
             .map(|text| tooltip::fill_eu4(text, &[("COUNTRY", &country)]))
             .unwrap_or_else(|| scripts.actor_text("COUNTRY_MODIFIERS"));
-        let active = state.country_modifiers.get(tag).map_or(&[][..], Vec::as_slice);
+        let active = state
+            .country_modifiers
+            .get(tag)
+            .map_or(&[][..], Vec::as_slice);
         for &(key, icon) in EFFECTS {
             let Some(mut data) = world.country_modifier_breakdown(tag, key) else {
                 continue;
@@ -514,12 +601,15 @@ pub(super) fn overview(session: &AugustusSession, expanded: bool) -> VarDictiona
                     if active.iter().any(|m| m.hidden && &m.id == id))
             });
             let details = tooltip::details(opening, data, "");
-            rows.push((name.to_lowercase(), vdict! {
-                "id" => format!("{key:?}").as_str(),
-                "icon" => icon,
-                "text" => text.as_str(),
-                "tooltip" => format!("{text}\n{details}").trim_end(),
-            }));
+            rows.push((
+                name.to_lowercase(),
+                vdict! {
+                    "id" => format!("{key:?}").as_str(),
+                    "icon" => icon,
+                    "text" => text.as_str(),
+                    "tooltip" => format!("{text}\n{details}").trim_end(),
+                },
+            ));
         }
         power_rows(session, &scripts, rules, active, &mut rows);
         estate_rows(session, &scripts, world.estate_rules(), &mut rows);

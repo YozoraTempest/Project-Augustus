@@ -75,7 +75,11 @@ impl Scripts<'_> {
         room: Option<&network::RoomHandle>,
     ) -> VarDictionary {
         let root = if province == 0 {
-            Target::Country(if country.is_empty() { self.actor } else { country })
+            Target::Country(if country.is_empty() {
+                self.actor
+            } else {
+                country
+            })
         } else if let Ok(id) = u32::try_from(province) {
             Target::Province(id)
         } else {
@@ -138,14 +142,27 @@ impl Scripts<'_> {
 
         let world = self.opening.state();
         let observer = room.is_some_and(|r| r.observer);
-        let explored = |id: u32| world.player_visibility().get(id as usize).is_some_and(|&v| v > 0);
+        let explored = |id: u32| {
+            world
+                .player_visibility()
+                .get(id as usize)
+                .is_some_and(|&v| v > 0)
+        };
         let visible = |target: Target<'_>| match target {
-            Country(tag) => room.is_none() || observer || tag == self.actor
-                || world.owned_land_provinces(tag).any(explored),
+            Country(tag) => {
+                room.is_none()
+                    || observer
+                    || tag == self.actor
+                    || world.owned_land_provinces(tag).any(explored)
+            }
             Province(id) => id != 0 && (room.is_none() || explored(id)),
             _ => true,
         };
-        let local = |id: &str| self.text(id).filter(|value| !value.is_empty()).map(str::to_owned);
+        let local = |id: &str| {
+            self.text(id)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+        };
 
         for segment in segments {
             // Check each parent before leaving it, so even a public name cannot disclose a hidden relation.
@@ -155,15 +172,36 @@ impl Scripts<'_> {
             target = match (target, segment) {
                 (Country(tag), "Country") => Country(tag),
                 (Country(tag), "Capital") => Province(world.country(tag)?.capital?),
-                (Country(tag), "ColonialParent") => Country(world.country(tag)?.dynamic_meta.as_ref()?.parent_tag.as_str()),
-                (Country(tag), "Overlord") => Country(world.diplomacy().subject(tag)?.overlord.as_str()),
-                (Country(tag), "Monarch") => Person(tag, Role::Monarch, world.country(tag)?.monarch.as_ref()?),
-                (Country(tag), "Heir") => Person(tag, Role::Heir, world.country(tag)?.heir.as_ref()?),
-                (Country(tag), "Consort") => Person(tag, Role::Consort, world.country(tag)?.consort.as_ref()?),
-                (Country(tag), "Culture") => Culture(world.country(tag)?.primary_culture.as_deref()?),
+                (Country(tag), "ColonialParent") => Country(
+                    world
+                        .country(tag)?
+                        .dynamic_meta
+                        .as_ref()?
+                        .parent_tag
+                        .as_str(),
+                ),
+                (Country(tag), "Overlord") => {
+                    Country(world.diplomacy().subject(tag)?.overlord.as_str())
+                }
+                (Country(tag), "Monarch") => {
+                    Person(tag, Role::Monarch, world.country(tag)?.monarch.as_ref()?)
+                }
+                (Country(tag), "Heir") => {
+                    Person(tag, Role::Heir, world.country(tag)?.heir.as_ref()?)
+                }
+                (Country(tag), "Consort") => {
+                    Person(tag, Role::Consort, world.country(tag)?.consort.as_ref()?)
+                }
+                (Country(tag), "Culture") => {
+                    Culture(world.country(tag)?.primary_culture.as_deref()?)
+                }
                 (Country(tag), "Religion") => Religion(world.country(tag)?.religion.as_deref()?),
-                (Province(id), "Owner" | "GetOwner" | "Country") => Country(world.province(id)?.owner.as_deref()?),
-                (Province(id), "Controller" | "GetController") => Country(world.province(id)?.controller.as_deref()?),
+                (Province(id), "Owner" | "GetOwner" | "Country") => {
+                    Country(world.province(id)?.owner.as_deref()?)
+                }
+                (Province(id), "Controller" | "GetController") => {
+                    Country(world.province(id)?.controller.as_deref()?)
+                }
                 (Province(id), "Culture") => Culture(world.province(id)?.culture.as_deref()?),
                 (Province(id), "Religion") => Religion(world.province(id)?.religion.as_deref()?),
                 (Person(_, _, person), "Dynasty") => Dynasty(person.dynasty.as_deref()?),
@@ -191,11 +229,16 @@ impl Scripts<'_> {
                     "GovernmentName" => local(self.opening.government_name_key(tag, self.date)?),
                     "GetStability" => Some(country.stability.to_string()),
                     "GetPrestige" => Some(milli(country.prestige_milli.into())),
-                    "GetTreasury" if private => Some(country.finances.treasury().normalize().to_string()),
+                    "GetTreasury" if private => {
+                        Some(country.finances.treasury().normalize().to_string())
+                    }
                     "GetDevelopment" if room.is_none() || observer || tag == self.actor => {
-                        let total = world.owned_land_provinces(tag)
+                        let total = world
+                            .owned_land_provinces(tag)
                             .filter(|&id| room.is_none() || explored(id))
-                            .try_fold(0, |total, id| Some(total + world.province(id)?.development.total()?))?;
+                            .try_fold(0, |total, id| {
+                                Some(total + world.province(id)?.development.total()?)
+                            })?;
                         Some(total.to_string())
                     }
                     "GetValue" if private => Some(milli(
@@ -221,12 +264,19 @@ impl Scripts<'_> {
                 match field {
                     "GetName" => Some(self.opening.province_name(id)),
                     "GetAreaName" => local(self.opening.province_area_key(id)?),
-                    "GetCapitalName" => Some(province.city_name.clone().filter(|name| !name.is_empty())
-                        .unwrap_or_else(|| self.opening.province_name(id))),
+                    "GetCapitalName" => Some(
+                        province
+                            .city_name
+                            .clone()
+                            .filter(|name| !name.is_empty())
+                            .unwrap_or_else(|| self.opening.province_name(id)),
+                    ),
                     "GetTradeGoodsName" => local(province.trade_good.as_deref()?),
                     "GetDevelopment" => Some(province.development.total()?.to_string()),
                     "GetValue" if room.is_none() => Some(milli(
-                        world.script_state().variable(&ScopeTarget::Province(id), variable?),
+                        world
+                            .script_state()
+                            .variable(&ScopeTarget::Province(id), variable?),
                     )),
                     _ => None,
                 }

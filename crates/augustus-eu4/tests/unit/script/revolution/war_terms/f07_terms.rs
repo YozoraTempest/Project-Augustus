@@ -115,6 +115,9 @@ fn standalone_treaty_distinguishes_direct_clear_from_extra_effects() {
         [term.add_adm_power, term.add_dip_power, term.add_mil_power],
         [7, 8, 9].map(Money::from)
     );
-    let protected = read(&source.replace("set_revolution_in_province = no", "set_revolution_in_province = no add_province_modifier = { name = respite duration = 5 }"));
+    let protected = read(&source.replace(
+        "set_revolution_in_province = no",
+        "set_revolution_in_province = no add_province_modifier = { name = respite duration = 5 }",
+    ));
     assert!(!protected.bare_clear);
 }

@@ -294,7 +294,11 @@ impl View<'_> {
             transition_started_on: ages.transition_started_on,
             remaining_months,
             absolutism_active,
-            absolutism_milli: if absolutism_active { points.0 as u32 } else { 0 },
+            absolutism_milli: if absolutism_active {
+                points.0 as u32
+            } else {
+                0
+            },
             max_absolutism: if absolutism_active {
                 w.max_absolutism(tag)
             } else {

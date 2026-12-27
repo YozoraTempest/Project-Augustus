@@ -84,7 +84,9 @@ fn opening_commanders_follow_their_service_and_retire_even_at_sea() {
     );
     world.embark_army("AAA", 1, 1).unwrap();
     assert_eq!(world.dismiss_officer("AAA", 4), Err(LeaderError::Assigned));
-    world.restore_military(world.military.clone(), date).unwrap();
+    world
+        .restore_military(world.military.clone(), date)
+        .unwrap();
     let mut invalid = world.military.clone();
     invalid.armies.get_mut(&large).unwrap().general = Some(4);
     assert!(matches!(
@@ -135,15 +137,23 @@ fn officer_prices_use_the_right_pool_and_royal_commands_follow_succession() {
     owner.monarch = Some(person("River", 1400));
     owner.heir = Some(person("Bay", 1435));
     for kind in [LeaderKind::Conquistador, LeaderKind::Explorer] {
-        assert_eq!(world.recruit_officer("AAA", kind, date), Err(LeaderError::Exploration));
+        assert_eq!(
+            world.recruit_officer("AAA", kind, date),
+            Err(LeaderError::Exploration)
+        );
     }
     world.recruit_general("AAA").unwrap();
-    world.recruit_officer("AAA", LeaderKind::Admiral, date).unwrap();
+    world
+        .recruit_officer("AAA", LeaderKind::Admiral, date)
+        .unwrap();
     let points = &world.country("AAA").unwrap().monarch_power;
     assert_eq!((points.mil, points.dip), (0, 483));
     world.appoint_court_general("AAA", false, date).unwrap();
     world.appoint_court_general("AAA", true, date).unwrap();
-    assert_eq!(world.appoint_court_general("AAA", true, date), Err(LeaderError::Court));
+    assert_eq!(
+        world.appoint_court_general("AAA", true, date),
+        Err(LeaderError::Court)
+    );
     assert_eq!(world.dismiss_officer("AAA", 3), Err(LeaderError::Royal));
     assert_eq!(world.officer_counts("AAA"), [1, 1]);
     assert_eq!(world.leader_upkeep("AAA"), [2, 2]);
@@ -154,5 +164,7 @@ fn officer_prices_use_the_right_pool_and_royal_commands_follow_succession() {
     world.succeed_court_officers("AAA");
     assert!(!world.generals().contains_key(&3));
     assert_eq!(world.generals()[&4].court_role(), Some("ruler"));
-    world.restore_military(world.military.clone(), date).unwrap();
+    world
+        .restore_military(world.military.clone(), date)
+        .unwrap();
 }

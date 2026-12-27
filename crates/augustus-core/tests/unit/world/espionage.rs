@@ -48,11 +48,14 @@ fn network_distance_wraps_and_divides_the_net_offence() {
     w.countries.get_mut("AAA").unwrap().capital = Some(1);
     w.countries.get_mut("BBB").unwrap().capital = Some(2);
     let ab = NetworkKey::new("AAA", "BBB");
-    w.set_spy_modifiers(ab.clone(), SpyModifiers {
-        offence_permille: 300,
-        defence_permille: 200,
-        ..Default::default()
-    });
+    w.set_spy_modifiers(
+        ab.clone(),
+        SpyModifiers {
+            offence_permille: 300,
+            defence_permille: 200,
+            ..Default::default()
+        },
+    );
     let rate = w.spy_rate_breakdown(&ab);
     assert_eq!(rate.modifiers.distance_penalty_permille, 100);
     assert_eq!(rate.growth_micro, 1_500_000);
@@ -442,7 +445,10 @@ fn infiltration_is_revocable_and_stolen_maps_only_commit_permanent_differences()
         .unwrap();
     w.execute_covert("BBB", &bd, day(1), None).unwrap();
     let steal = || S::Region("coast".into());
-    assert!(w.quote_covert("AAA", "BBB", K::StealMaps, steal(), day(1)).is_err());
+    assert!(
+        w.quote_covert("AAA", "BBB", K::StealMaps, steal(), day(1))
+            .is_err()
+    );
     w.spawn_starting_armies();
     let order = w
         .quote_covert("AAA", "BBB", K::StealMaps, steal(), day(1))
@@ -544,7 +550,10 @@ fn claim_quote_checks_inactive_branches_and_rolls_back_a_late_failure() {
             "AAA",
             "BBB",
             K::FabricateClaim,
-            S::Province { province: 2, beneficiary: "AAA".into() },
+            S::Province {
+                province: 2,
+                beneficiary: "AAA".into(),
+            },
             day(1),
         )
     };
@@ -552,7 +561,10 @@ fn claim_quote_checks_inactive_branches_and_rolls_back_a_late_failure() {
         let catalog = std::sync::Arc::make_mut(&mut w.script_catalog);
         catalog.government_rules.governments.insert(
             "sample".into(),
-            crate::GovernmentDef { id: "sample".into(), ..Default::default() },
+            crate::GovernmentDef {
+                id: "sample".into(),
+                ..Default::default()
+            },
         );
         catalog.diplomatic_action_scripts.insert(
             "fabricate_claim".into(),
@@ -572,7 +584,10 @@ fn claim_quote_checks_inactive_branches_and_rolls_back_a_late_failure() {
         cost.clone(),
     );
     assert!(w.claim_effect_inactive(
-        "AAA", "BBB", day(1), &w.script_catalog.diplomatic_action_scripts["fabricate_claim"],
+        "AAA",
+        "BBB",
+        day(1),
+        &w.script_catalog.diplomatic_action_scripts["fabricate_claim"],
     ));
     let order = quote(&w).unwrap();
     install(
@@ -583,7 +598,10 @@ fn claim_quote_checks_inactive_branches_and_rolls_back_a_late_failure() {
     assert_eq!(quote(&w), Err(SpyError::Script));
     install(&mut w, TriggerExpr::Always(true), cost);
     assert_eq!(quote(&w), Err(SpyError::Script));
-    assert_eq!(w.execute_covert("AAA", &order, day(1), None), Err(SpyError::Script));
+    assert_eq!(
+        w.execute_covert("AAA", &order, day(1), None),
+        Err(SpyError::Script)
+    );
     assert_eq!(w.spy_network(&key).balance_milli, 100_000);
     assert!(!w.diplomacy().has_claim("AAA", 2));
     install(
@@ -593,29 +611,48 @@ fn claim_quote_checks_inactive_branches_and_rolls_back_a_late_failure() {
     );
     w.execute_covert("AAA", &order, day(1), None).unwrap();
     assert_eq!(w.spy_network(&key).balance_milli, 80_000);
-    assert!(w.script_state.country_flags.get("AAA").unwrap().contains("claimed"));
+    assert!(
+        w.script_state
+            .country_flags
+            .get("AAA")
+            .unwrap()
+            .contains("claimed")
+    );
 }
 
 #[test]
 fn free_claims_still_work_without_network_balance_or_idle_diplomats() {
     let mut w = frontier();
-    w.start_spy_mission("AAA", "BBB", Counterespionage, day(1)).unwrap();
-    w.start_spy_mission("AAA", "CCC", BuildSpyNetwork, day(1)).unwrap();
-    let selection = S::Province { province: 2, beneficiary: "AAA".into() };
+    w.start_spy_mission("AAA", "BBB", Counterespionage, day(1))
+        .unwrap();
+    w.start_spy_mission("AAA", "CCC", BuildSpyNetwork, day(1))
+        .unwrap();
+    let selection = S::Province {
+        province: 2,
+        beneficiary: "AAA".into(),
+    };
     assert_eq!(
         w.start_spy_mission("AAA", "BBB", BuildSpyNetwork, day(1)),
         Err(SpyError::NoDiplomat)
     );
-    assert!(w.quote_covert("AAA", "BBB", K::FabricateClaim, selection.clone(), day(1)).is_ok());
-    w.spend_spy_network(&NetworkKey::new("AAA", "BBB"), 100_000).unwrap();
+    assert!(
+        w.quote_covert("AAA", "BBB", K::FabricateClaim, selection.clone(), day(1))
+            .is_ok()
+    );
+    w.spend_spy_network(&NetworkKey::new("AAA", "BBB"), 100_000)
+        .unwrap();
     assert_eq!(
         w.quote_covert("AAA", "BBB", K::FabricateClaim, selection.clone(), day(1)),
         Err(SpyError::InsufficientBalance)
     );
     w.set_covert_privileges(
         "AAA",
-        CovertPrivileges { action_cost_permille: -1000, ..Default::default() },
-    ).unwrap();
+        CovertPrivileges {
+            action_cost_permille: -1000,
+            ..Default::default()
+        },
+    )
+    .unwrap();
     act(&mut w, K::FabricateClaim, selection);
     assert!(w.diplomacy().has_claim("AAA", 2));
 }

@@ -47,9 +47,7 @@ fn monthly_and_calendar_draws_keep_their_own_empty_outcomes_and_shared_ids() {
     let french = rules.france.disaster.unwrap();
     assert_eq!(french.potential[0].value.as_deref(), Some("monarchy"));
     assert_eq!(french.progress[0].children[1].key, "has_country_flag");
-    assert!(
-        matches!(&french.monthly[0], Action::Events(ids) if ids == &["french_revolution.2"])
-    );
+    assert!(matches!(&french.monthly[0], Action::Events(ids) if ids == &["french_revolution.2"]));
     assert_eq!(
         draw(&french.monthly[1..]),
         [

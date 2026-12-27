@@ -35,11 +35,15 @@ impl World {
             if months != 0 {
                 // 1.37.5 的船体损耗：离开补给范围 1%，远洋再加 5%，每月再加 2%。
                 damage += 10 + if coastal.is_none() { 50 } else { 0 };
-                if !self.naval_rules.reduced_attrition_tech.is_some_and(|level| {
-                    self.country(&fleet.country)
-                        .and_then(|c| c.dip_tech)
-                        .is_some_and(|tech| tech >= level)
-                }) {
+                if !self
+                    .naval_rules
+                    .reduced_attrition_tech
+                    .is_some_and(|level| {
+                        self.country(&fleet.country)
+                            .and_then(|c| c.dip_tech)
+                            .is_some_and(|tech| tech >= level)
+                    })
+                {
                     damage += (months - 1).min(50) * 20;
                 }
             }

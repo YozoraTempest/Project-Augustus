@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use super::*;
-use std::collections::BTreeMap;
 use crate::{
     CombatRules, Country, GovernmentDef, GovernmentPublic, ManpowerRules, MilitaryRules,
     ModifierKey, ModifierValue, Money,
@@ -10,6 +9,7 @@ use crate::{
         ScriptCatalog, TriggerExpr,
     },
 };
+use std::collections::BTreeMap;
 
 #[test]
 fn diplomatic_gates_respect_actor_penalty_and_recipient_government() {
@@ -49,10 +49,7 @@ fn diplomatic_gates_respect_actor_penalty_and_recipient_government() {
             ..Default::default()
         },
     );
-    for (id, value) in [
-        ("first", Money::new(75, 2)),
-        ("second", Money::new(25, 2)),
-    ] {
+    for (id, value) in [("first", Money::new(75, 2)), ("second", Money::new(25, 2))] {
         catalog.modifiers.insert(
             id.into(),
             ModifierDef {

@@ -89,7 +89,12 @@ impl World {
             states.remove(tag);
         }
         for id in &self.owned_land[tag] {
-            if self.script_geography.get(id).and_then(|g| g.area.as_deref()) == Some(area) {
+            if self
+                .script_geography
+                .get(id)
+                .and_then(|g| g.area.as_deref())
+                == Some(area)
+            {
                 let province = self.provinces.get_mut(id).unwrap();
                 if province.core_grade(tag) == Some(CoreGrade::Full) {
                     province.set_core_grade(tag, Some(CoreGrade::Territorial));

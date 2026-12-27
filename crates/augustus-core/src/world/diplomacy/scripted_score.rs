@@ -149,7 +149,9 @@ fn score_query(
         "border_distance" => return score_inputs::border_distance(world, who, with?.country()?),
         "army_tradition" => return Some(Money::new(world.traditions(who)?.army.balance_micro, 6)),
         "navy_tradition" => return Some(Money::new(world.traditions(who)?.navy.balance_micro, 6)),
-        "army_professionalism" => return world.country(who).map(|_| world.army_professionalism(who)),
+        "army_professionalism" => {
+            return world.country(who).map(|_| world.army_professionalism(who));
+        }
         "trigger_value:diplomatic_reputation" => {
             return Some(
                 world

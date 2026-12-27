@@ -584,9 +584,8 @@ fn siege_cap_and_phase_use_the_leading_attacker_and_current_node_only() {
     w.military.armies.get_mut(&1).unwrap().province = 2;
     w.military.armies.get_mut(&2).unwrap().province = 4;
     w.tick_sieges(date(), None);
-    let tiers = |w: &World| {
-        [8000, 10000, 12000].map(|strength| w.artillery_bonus_at_siege(2, strength))
-    };
+    let tiers =
+        |w: &World| [8000, 10000, 12000].map(|strength| w.artillery_bonus_at_siege(2, strength));
     assert_eq!(tiers(&w), [4, 5, 5]);
     toggle(&mut w, ScopeTarget::Country("BBB".into()), true);
     assert_eq!(tiers(&w), [4, 5, 5]);

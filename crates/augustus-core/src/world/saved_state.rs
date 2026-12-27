@@ -136,7 +136,9 @@ impl World {
         // Subject links and diplomat owners have already been checked against the restored world.
         for (subject, progress) in &diplomacy.annexations {
             if diplomacy.subject(subject).is_none_or(|tie| {
-                let Some(years) = self.annexation_subject_years(tie) else { return true };
+                let Some(years) = self.annexation_subject_years(tie) else {
+                    return true;
+                };
                 tie.overlord != progress.overlord
                     || tie.established_on.is_some_and(|since| {
                         since
@@ -171,7 +173,10 @@ impl World {
             }
         }
         for (member, leader) in &diplomacy.trade_league_leaders {
-            if !countries(member) || !countries(leader) || diplomacy.trade_league_leaders.contains_key(leader) {
+            if !countries(member)
+                || !countries(leader)
+                || diplomacy.trade_league_leaders.contains_key(leader)
+            {
                 return Err(SaveError::InvalidWar);
             }
         }
@@ -205,14 +210,20 @@ impl World {
         }
         for (subject, relation) in &diplomacy.subjects {
             if let Some(takes_slot) = relation.takes_diplo_slot {
-                let rule = self.diplomacy_rules.subject_types.get(relation.script_type_id())
+                let rule = self
+                    .diplomacy_rules
+                    .subject_types
+                    .get(relation.script_type_id())
                     .ok_or(SaveError::InvalidWar)?;
                 if rule.kind != relation.kind || rule.takes_diplo_slot != takes_slot {
                     return Err(SaveError::InvalidWar);
                 }
             }
             if relation.liberty_delta.unsigned_abs() > 100
-                || relation.upgrades.iter().any(|id| !self.diplomacy_rules.subject_upgrades.contains_key(id))
+                || relation
+                    .upgrades
+                    .iter()
+                    .any(|id| !self.diplomacy_rules.subject_upgrades.contains_key(id))
                 || relation.established_on.is_some_and(|start| start > date)
                 || !(0..=1000).contains(
                     &(i64::from(self.diplomacy_rules.colony_base_tariff_permille.min(1000))
@@ -263,7 +274,9 @@ impl World {
         for offer in diplomacy.tributary_offers() {
             let (a, b) = (&offer.actor, &offer.target);
             if !offer.action.script_id().is_some_and(|id| {
-                self.script_catalog.diplomatic_action_scripts.contains_key(id)
+                self.script_catalog
+                    .diplomatic_action_scripts
+                    .contains_key(id)
             }) {
                 return Err(SaveError::InvalidWar);
             }
@@ -871,15 +884,18 @@ impl World {
         for (id, province) in &mut provinces {
             if let Some(definitions) = self.buildings.rules.great_projects.get(id) {
                 if province.great_projects.is_empty() {
-                    province.great_projects = definitions.iter().map(|(key, def)| {
-                        (
-                            key.clone(),
-                            crate::building::GreatProjectState {
-                                tier: def.built_at_opening.then_some(def.starting_tier),
-                                task: None,
-                            },
-                        )
-                    }).collect();
+                    province.great_projects = definitions
+                        .iter()
+                        .map(|(key, def)| {
+                            (
+                                key.clone(),
+                                crate::building::GreatProjectState {
+                                    tier: def.built_at_opening.then_some(def.starting_tier),
+                                    task: None,
+                                },
+                            )
+                        })
+                        .collect();
                 }
                 if !province.great_projects.keys().eq(definitions.keys())
                     || province.great_projects.iter().any(|(key, state)| {
@@ -892,9 +908,11 @@ impl World {
                                     || task.started_on > date
                                     || task.completes_on <= date
                                     || match state.tier {
-                                        Some(tier) => tier.checked_add(1)
+                                        Some(tier) => tier
+                                            .checked_add(1)
                                             .and_then(|t| def.tiers.get(&t))
-                                            .and_then(|tier| tier.upgrade.as_ref()).is_none(),
+                                            .and_then(|tier| tier.upgrade.as_ref())
+                                            .is_none(),
                                         None => def.build.is_none(),
                                     }
                             })
@@ -1003,9 +1021,11 @@ impl World {
         for &id in restored.conversions.iter() {
             let province = &restored.provinces[&id];
             let project = province.conversion.as_ref().unwrap();
-            if province.owner.as_deref().is_none_or(|owner| {
-                !restored.can_send_missionary_to(&project.country, owner)
-            }) {
+            if province
+                .owner
+                .as_deref()
+                .is_none_or(|owner| !restored.can_send_missionary_to(&project.country, owner))
+            {
                 return Err(WorldError::InvalidConversion(id).into());
             }
         }
@@ -1095,7 +1115,9 @@ impl World {
             restored.restore_administration(saved)?;
         }
         let invalid_company = |e| {
-            SaveError::InvalidDomain(format!("game.trade_companies / game.company_investments: {e}"))
+            SaveError::InvalidDomain(format!(
+                "game.trade_companies / game.company_investments: {e}"
+            ))
         };
         restored
             .restore_company_rows(
@@ -1161,7 +1183,8 @@ impl World {
         for (tag, country) in restored.country_entries() {
             if country.automatic_missionary_targets.len() > country.automatic_missionaries as usize
                 || (country.automatic_missionaries != 0
-                    && country.automatic_missionaries > restored.missionary_capacity(tag).unwrap_or(0))
+                    && country.automatic_missionaries
+                        > restored.missionary_capacity(tag).unwrap_or(0))
             {
                 return Err(SaveError::InvalidDomain(format!(
                     "game.countries.{tag}.automatic_missionaries: invalid capacity"
@@ -1172,7 +1195,10 @@ impl World {
                 if !assigned.insert(id)
                     || restored.province(id).is_none_or(|province| {
                         province.owner.as_ref() != Some(tag)
-                            || province.conversion.as_ref().is_none_or(|p| &p.country != tag)
+                            || province
+                                .conversion
+                                .as_ref()
+                                .is_none_or(|p| &p.country != tag)
                     })
                 {
                     return Err(WorldError::InvalidConversion(id).into());

@@ -92,21 +92,38 @@ queen = { name = Rowan adm = 1 dip = 1 mil = 1 }
     let check = |opening: &OpeningWorld, reform, ruler, regent| {
         let world = opening.state();
         let country = world.country("FRA").unwrap();
-        assert_eq!(world.government("FRA").unwrap().selected_reforms(), [reform]);
+        assert_eq!(
+            world.government("FRA").unwrap().selected_reforms(),
+            [reform]
+        );
         assert_eq!(country.monarch.as_ref().unwrap().name, ruler);
         assert_eq!(
-            opening.court_title_key("FRA", opening.start_date(), CourtTitle::Ruler)
+            opening
+                .court_title_key("FRA", opening.start_date(), CourtTitle::Ruler)
                 .filter(|title| matches!(*title, "regent" | "regent_female")),
             regent
         );
     };
     let before = open(&no_dlc, "1444.11.11");
     check(&before, "crown", "Alder", None);
-    let alder = before.state().country("FRA").unwrap().monarch.as_ref().unwrap();
+    let alder = before
+        .state()
+        .country("FRA")
+        .unwrap()
+        .monarch
+        .as_ref()
+        .unwrap();
     assert_eq!(alder.culture.as_deref(), Some("river"));
     assert_eq!(alder.religion.as_deref(), Some("moon"));
     assert_eq!(
-        before.state().country("FRA").unwrap().consort.as_ref().unwrap().name,
+        before
+            .state()
+            .country("FRA")
+            .unwrap()
+            .consort
+            .as_ref()
+            .unwrap()
+            .name,
         "Rowan"
     );
     let fallback = open(&no_dlc, "1444.11.13");
@@ -119,7 +136,14 @@ queen = { name = Rowan adm = 1 dip = 1 mil = 1 }
     assert_eq!(heir.religion.as_deref(), Some("sun"));
     assert!(country.monarch.as_ref().unwrap().culture.is_none());
     assert!(country.consort.is_none());
-    assert!(fallback.state().government_history("FRA").unwrap().ever.contains("council"));
+    assert!(
+        fallback
+            .state()
+            .government_history("FRA")
+            .unwrap()
+            .ever
+            .contains("council")
+    );
     check(
         &open(&with_dlc, "1444.11.13"),
         "crown",

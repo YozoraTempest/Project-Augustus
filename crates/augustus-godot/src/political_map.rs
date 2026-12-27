@@ -22,7 +22,12 @@ pub(crate) fn name_overrides(world: &OpeningWorld) -> BTreeMap<String, String> {
     world
         .state()
         .country_entries()
-        .filter_map(|(tag, country)| country.override_name.clone().map(|name| (tag.clone(), name)))
+        .filter_map(|(tag, country)| {
+            country
+                .override_name
+                .clone()
+                .map(|name| (tag.clone(), name))
+        })
         .collect()
 }
 

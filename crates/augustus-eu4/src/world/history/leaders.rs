@@ -31,7 +31,11 @@ impl Record {
         adulthood: Option<u32>,
     ) -> Option<augustus_core::Leader> {
         use augustus_core::{Leader, LeaderHistory, LeaderKind};
-        if self.age.zip(adulthood).is_some_and(|(age, min)| u32::from(age) < min) {
+        if self
+            .age
+            .zip(adulthood)
+            .is_some_and(|(age, min)| u32::from(age) < min)
+        {
             return None;
         }
         let kind = match self.kind.as_str() {
@@ -69,9 +73,11 @@ pub(in crate::world) fn read(
     tape: &TextTape<'_>,
     at: Date,
 ) -> Result<Vec<Record>, Error> {
-    if !tape.tokens().iter().any(|token| {
-        token.as_scalar().is_some_and(|s| s.as_bytes() == b"leader")
-    }) {
+    if !tape
+        .tokens()
+        .iter()
+        .any(|token| token.as_scalar().is_some_and(|s| s.as_bytes() == b"leader"))
+    {
         return Ok(Vec::new());
     }
     let opening = history_day_to_game_date(at)?;

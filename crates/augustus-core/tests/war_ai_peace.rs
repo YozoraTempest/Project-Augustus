@@ -72,7 +72,11 @@ fn ai_ally_can_leave_without_ending_a_player_led_war() {
         assert!(!world.at_war("AAA", ally));
         assert!(world.truce_between("AAA", ally).is_some());
     }
-    let attacker = report.decisions.iter().find(|d| d.country == "AAA").unwrap();
+    let attacker = report
+        .decisions
+        .iter()
+        .find(|d| d.country == "AAA")
+        .unwrap();
     assert!(
         attacker
             .peace
@@ -104,7 +108,11 @@ fn ai_ally_can_leave_without_ending_a_player_led_war() {
 fn occupied_ai_ally_needs_player_consent_to_leave_against_a_player_leader() {
     let (mut world, date) = occupied_war(["AAA", "AAA"], "AAA");
     let report = Simulation::new(date).advance_days(&mut world, 1, Some("BBB"));
-    let ally = report.decisions.iter().find(|d| d.country == "CCC").unwrap();
+    let ally = report
+        .decisions
+        .iter()
+        .find(|d| d.country == "CCC")
+        .unwrap();
     assert!(
         ally.diplomacy
             .iter()
@@ -120,7 +128,11 @@ fn occupied_ai_ally_needs_player_consent_to_leave_against_a_player_leader() {
     let (mut world, date) = occupied_war(["AAA", "AAA"], "AAA");
     let mut sim = Simulation::new(date);
     let report = sim.advance_days(&mut world, 1, Some("AAA"));
-    let ally = report.decisions.iter().find(|d| d.country == "CCC").unwrap();
+    let ally = report
+        .decisions
+        .iter()
+        .find(|d| d.country == "CCC")
+        .unwrap();
     assert!(
         ally.diplomacy
             .iter()
@@ -148,17 +160,30 @@ fn occupied_ai_ally_needs_player_consent_to_leave_against_a_player_leader() {
     assert!(world.at_war("AAA", "CCC"));
     assert!(!world.peace_inbox("AAA").any(|(_, o)| o.proposer == "CCC"));
     sim.advance_days(&mut world, 1, Some("AAA"));
-    assert!(world.peace_inbox("AAA").any(|(id, o)| o.proposer == "CCC" && id != offer_id));
+    assert!(
+        world
+            .peace_inbox("AAA")
+            .any(|(id, o)| o.proposer == "CCC" && id != offer_id)
+    );
 }
 
 #[test]
 fn ai_leaders_can_settle_for_a_player_ally() {
     let (mut world, date) = occupied_war(["CCC", "DDD"], "CCC");
     let report = Simulation::new(date).advance_days(&mut world, 1, Some("CCC"));
-    let attacker = report.decisions.iter().find(|d| d.country == "AAA").unwrap();
+    let attacker = report
+        .decisions
+        .iter()
+        .find(|d| d.country == "AAA")
+        .unwrap();
     assert!(attacker.diplomacy.iter().any(|p| p.target == "DDD"));
     assert!(!attacker.diplomacy.iter().any(|p| p.target == "CCC"));
-    assert!(attacker.peace.iter().any(|p| p.enemy == "BBB" && p.action == "white_peace"));
+    assert!(
+        attacker
+            .peace
+            .iter()
+            .any(|p| p.enemy == "BBB" && p.action == "white_peace")
+    );
     assert!(!world.at_war("AAA", "BBB"));
     assert!(!world.at_war("AAA", "CCC"));
     assert!(world.truce_between("AAA", "CCC").is_some());

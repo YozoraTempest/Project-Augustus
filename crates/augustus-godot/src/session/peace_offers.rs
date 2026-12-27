@@ -37,8 +37,10 @@ fn covert_text(
     let beneficiary = w.state().country(receiver_tag);
     match term {
         CovertTerm::EnforceRebelDemands { faction } => {
-            let mut rebels = english(w, "REB")
-                .map_or_else(|| format!("#{faction}"), |label| format!("{label} #{faction}"));
+            let mut rebels = english(w, "REB").map_or_else(
+                || format!("#{faction}"),
+                |label| format!("{label} #{faction}"),
+            );
             if let Some(faction) = w.state().rebels().factions.get(faction)
                 && faction.owner_country == payer_tag
                 && let Some(kind) = w.loaded_text(&format!("{}_title", faction.kind))
@@ -65,7 +67,10 @@ fn covert_text(
             })
         }
         CovertTerm::EstablishEyalet => english(w, "po_establish_eyalet_desc")
-            .map(|s| s.replace("[From.GetName]", payer).replace("[Root.GetName]", receiver))
+            .map(|s| {
+                s.replace("[From.GetName]", payer)
+                    .replace("[Root.GetName]", receiver)
+            })
             .unwrap_or_else(|| {
                 format!(
                     "{}: {payer} → {receiver}",
@@ -109,18 +114,21 @@ fn covert_text(
                 name("PEACE_TRANSFER_TRADE_POWER", "AUG_PO_TRADE_POWER")
             )
         }
-        CovertTerm::SteerTrade => {
-            text("STEER_TRADE_TO_DESC", &[("FROM", payer), ("TO", receiver)]).unwrap_or_else(|| {
+        CovertTerm::SteerTrade => text("STEER_TRADE_TO_DESC", &[("FROM", payer), ("TO", receiver)])
+            .unwrap_or_else(|| {
                 format!(
                     "{}: {payer} → {receiver}",
                     name("PEACE_STEER_TRADE", "AUG_PO_STEER_TRADE")
                 )
+            }),
+        CovertTerm::ConcedeDefeat => {
+            text("CONCEDE_DEFEAT", &[("WHO", payer)]).unwrap_or_else(|| {
+                format!(
+                    "{}: {payer}",
+                    name("PEACE_CONCEDE_DEFEAT", "AUG_PO_CONCEDE_DEFEAT")
+                )
             })
         }
-        CovertTerm::ConcedeDefeat => text("CONCEDE_DEFEAT", &[("WHO", payer)])
-            .unwrap_or_else(|| {
-                format!("{}: {payer}", name("PEACE_CONCEDE_DEFEAT", "AUG_PO_CONCEDE_DEFEAT"))
-            }),
         CovertTerm::RevokeCore { province } => {
             let province = w.province_name(*province);
             let adj = w.loaded_text(&format!("{payer_tag}_ADJ")).unwrap_or(payer);
@@ -129,7 +137,10 @@ fn covert_text(
                 &[("ADJ", adj), ("PROV", &province)],
             )
             .unwrap_or_else(|| {
-                format!("{}: {payer} · {province}", name(term.id(), "AUG_PO_REVOKE_CORES"))
+                format!(
+                    "{}: {payer} · {province}",
+                    name(term.id(), "AUG_PO_REVOKE_CORES")
+                )
             })
         }
         CovertTerm::ReleaseVassal { subject } => {
@@ -237,7 +248,10 @@ fn description(w: &OpeningWorld, offer: &PeaceOffer, sender: &str) -> String {
     if offer.diplomatic_power != 0 {
         lines.push(text(
             "PEACE_OFFER_POWER_COST",
-            &[("WHO", receiver), ("COST", &offer.diplomatic_power.to_string())],
+            &[
+                ("WHO", receiver),
+                ("COST", &offer.diplomatic_power.to_string()),
+            ],
         ));
     }
     if lines.len() == 1 {

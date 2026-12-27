@@ -116,7 +116,10 @@ impl TradeGraph {
     }
 
     pub fn location(&self, node: &str) -> Option<u32> {
-        self.locations.get(node).or_else(|| self.nodes.get(node)?.members.first()).copied()
+        self.locations
+            .get(node)
+            .or_else(|| self.nodes.get(node)?.members.first())
+            .copied()
     }
 
     /// 用脚本声明的内陆节点 ID 集合更新贸易图，忽略图中不存在的 ID。
@@ -155,7 +158,9 @@ pub enum MerchantRoute {
         node: String,
         assignment: MerchantAssignment,
     },
-    Returning { from: String },
+    Returning {
+        from: String,
+    },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

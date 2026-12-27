@@ -230,7 +230,11 @@ impl Settlements {
             }
         }
         let name = format!("{style}_port");
-        if self.models.contains_key(&name) { name } else { "westerngfx_port".into() }
+        if self.models.contains_key(&name) {
+            name
+        } else {
+            "westerngfx_port".into()
+        }
     }
 
     /// 按省份的有效要塞等级返回模型名。优先使用本文化的同级建筑模型，其次使用该等级的通用模型。
@@ -267,8 +271,12 @@ fn models(content: &ContentStack) -> Result<BTreeMap<String, Model>, Error> {
     let mut entities = BTreeMap::new();
     for stem in ["buildings", "mapitems", "dharma_mapitems"] {
         if stem == "dharma_mapitems"
-            && (content.resolve("interface/assets/dharma_mapitems.gfx").is_err()
-                || content.resolve("gfx/entities/dharma_mapitems.asset").is_err())
+            && (content
+                .resolve("interface/assets/dharma_mapitems.gfx")
+                .is_err()
+                || content
+                    .resolve("gfx/entities/dharma_mapitems.asset")
+                    .is_err())
         {
             continue;
         }
@@ -305,7 +313,11 @@ fn models(content: &ContentStack) -> Result<BTreeMap<String, Model>, Error> {
             if let Some(name) = field(&obj, "name") {
                 entities.insert(
                     name,
-                    (field(&obj, "pdxmesh"), field(&obj, "clone"), super::items::scale(&obj)),
+                    (
+                        field(&obj, "pdxmesh"),
+                        field(&obj, "clone"),
+                        super::items::scale(&obj),
+                    ),
                 );
             }
         }
@@ -528,9 +540,7 @@ fn water_facing(
     p: [f32; 2],
     normal: f32,
 ) -> f32 {
-    let sample = |x: f32, y: f32| {
-        pixel_at(w, ids.len(), [x, y]).map_or(0, |i| ids[i])
-    };
+    let sample = |x: f32, y: f32| pixel_at(w, ids.len(), [x, y]).map_or(0, |i| ids[i]);
     let mut best = (f32::NEG_INFINITY, normal);
     for angle in (0..64).map(|i| normal + i as f32 * std::f32::consts::TAU / 64.) {
         let (dx, dy) = angle.sin_cos();

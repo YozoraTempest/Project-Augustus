@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-use super::super::network::{RoomPreview, prepare, prepare_history, restore, same_rules};
 use super::super::ContentView;
+use super::super::network::{RoomPreview, prepare, prepare_history, restore, same_rules};
 use super::super::query_cache::Reply;
 use super::*;
 use augustus_core::lockstep::content_fingerprint;
@@ -578,7 +578,8 @@ impl Worker<'_> {
             }
         };
         let rules = manifest.rules.clone();
-        let mut remote = ShadowClient::with_rules(local.world.state().clone(), link, manifest, &rules)?;
+        let mut remote =
+            ShadowClient::with_rules(local.world.state().clone(), link, manifest, &rules)?;
         if let Some((token, seq)) = resume {
             remote.resume(token, seq)?;
         } else {
@@ -1252,15 +1253,23 @@ impl Server {
             let next = prepare_history(config, &rules, r.date, world, &self.view)?;
             let catalog = next.world.bookmark_catalog();
             let date = r.date.to_string();
-            let bookmark = r.bookmark.filter(|name| !name.is_empty()).and_then(|name| {
-                catalog.resolve_date(&name).filter(|b| b.date == date)
-                    .or_else(|| catalog.bookmarks.iter().find(|b| b.date == date))
-            }).map(|b| b.name.clone()).unwrap_or_default();
+            let bookmark = r
+                .bookmark
+                .filter(|name| !name.is_empty())
+                .and_then(|name| {
+                    catalog
+                        .resolve_date(&name)
+                        .filter(|b| b.date == date)
+                        .or_else(|| catalog.bookmarks.iter().find(|b| b.date == date))
+                })
+                .map(|b| b.name.clone())
+                .unwrap_or_default();
             (next, rules, bookmark.is_empty(), bookmark, None)
         };
         let mut scenario = scenario(config, &rules, &bookmark, &next.world, save.as_ref())?;
         scenario.scenario_rev = r.scenario_rev;
-        self.room.install_scenario(scenario, next.world.state(), save)?;
+        self.room
+            .install_scenario(scenario, next.world.state(), save)?;
         config.rules = rules;
         config.manual = manual;
         config.bookmark = bookmark;
@@ -1317,7 +1326,10 @@ impl Client {
                 && self.blocked.is_none()
                 && !m.loaded
             {
-                Ok(RoomPreview { world: world.clone(), view: self.view.clone() })
+                Ok(RoomPreview {
+                    world: world.clone(),
+                    view: self.view.clone(),
+                })
             } else if self.scenario_rev == Some(0) {
                 prepare(config, &rules, scenario.date)
             } else {
@@ -1360,10 +1372,14 @@ impl Client {
                 }
             }
         }
-        io.room(c.state.as_ref().ok_or("missing_room")?, id, changed.then(|| RoomPreview {
-            world: world.clone(),
-            view: self.view.clone(),
-        }));
+        io.room(
+            c.state.as_ref().ok_or("missing_room")?,
+            id,
+            changed.then(|| RoomPreview {
+                world: world.clone(),
+                view: self.view.clone(),
+            }),
+        );
         Ok(())
     }
     fn input(&self, input: Input) -> NetResult<()> {

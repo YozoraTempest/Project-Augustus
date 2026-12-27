@@ -477,9 +477,7 @@ impl WorldNames {
         if let Some(name) = self.current_text(state, key) {
             return name.to_owned();
         }
-        if let Some(meta) = state
-            .country(key)
-            .and_then(|c| c.dynamic_meta.as_ref())
+        if let Some(meta) = state.country(key).and_then(|c| c.dynamic_meta.as_ref())
             && let Some(template) = self.loaded_text(&meta.name_key)
         {
             let parent = self
@@ -539,14 +537,20 @@ pub struct CountrySummary {
 
 impl Default for CountrySummary {
     fn default() -> Self {
-        Self { provinces: 0, development: Some(0), fort_level: 0 }
+        Self {
+            provinces: 0,
+            development: Some(0),
+            fort_level: 0,
+        }
     }
 }
 
 impl CountrySummary {
     fn add(&mut self, province: &Province, fort_level: u32) {
         self.provinces += 1;
-        self.development = self.development.and_then(|n| province.development.total().map(|v| n + v));
+        self.development = self
+            .development
+            .and_then(|n| province.development.total().map(|v| n + v));
         self.fort_level = self.fort_level.saturating_add(fort_level);
     }
 }
@@ -826,8 +830,13 @@ impl OpeningWorld {
             crate::script::compile_with_macros(stack, &macros, defines, &mut script_diagnostics)
         } else {
             let mut catalog = augustus_core::script::ScriptCatalog::default();
-            let (rules, report) =
-                crate::script::governments::compile(stack, &macros, &dlcs, defines, &mut script_diagnostics);
+            let (rules, report) = crate::script::governments::compile(
+                stack,
+                &macros,
+                &dlcs,
+                defines,
+                &mut script_diagnostics,
+            );
             catalog.government_rules = rules;
             catalog.government_report = report;
             let (mut faith_rules, mut faith_report) = crate::script::faith_resources::compile(
@@ -909,11 +918,12 @@ impl OpeningWorld {
             &catalog.government_rules,
             &mut script_diagnostics,
         );
-        let (national_ideas, idea_rules, policy_slot_issues) = geography.sources.inputs.ideas.assign(
-            &countries.states,
-            &country_history,
-            &geography.province_view.cultures,
-        );
+        let (national_ideas, idea_rules, policy_slot_issues) =
+            geography.sources.inputs.ideas.assign(
+                &countries.states,
+                &country_history,
+                &geography.province_view.cultures,
+            );
         for issue in &policy_slot_issues {
             script_diagnostics.push(crate::ScriptDiagnostic::InvalidValue {
                 path: std::path::PathBuf::from("common/ideas"),
@@ -980,7 +990,10 @@ impl OpeningWorld {
                     ),
                     _ => return,
                 };
-                *target = field.text(key).and_then(|value| value.parse().ok()).unwrap_or_default();
+                *target = field
+                    .text(key)
+                    .and_then(|value| value.parse().ok())
+                    .unwrap_or_default();
             },
         );
         crate::script::parliament::link(&mut catalog, &idea_rules, stack, &mut script_diagnostics);
@@ -1081,7 +1094,9 @@ impl OpeningWorld {
         ] {
             let types = &diplomacy_rules.subject_types;
             if let Some(rule) = types.get(kind.script_id()).or_else(|| types.get("default")) {
-                economy_rules.liberty_desire_per_development.insert(kind, rule.liberty_desire_development_ratio);
+                economy_rules
+                    .liberty_desire_per_development
+                    .insert(kind, rule.liberty_desire_development_ratio);
             }
         }
         let mut truces = std::mem::take(&mut scoped_relations.truces);
@@ -1092,7 +1107,10 @@ impl OpeningWorld {
             &diplomacy_rules.subject_types,
             &subjects.presentations,
             dlcs.contains("Mandate of Heaven")
-                && diplomacy_rules.subject_types.get("tributary_state").is_some_and(|rule| rule.can_send_tribute),
+                && diplomacy_rules
+                    .subject_types
+                    .get("tributary_state")
+                    .is_some_and(|rule| rule.can_send_tribute),
             &mut truces,
             &mut country_presentations,
             &geography.localisation.values,
@@ -1213,7 +1231,11 @@ impl OpeningWorld {
         .with_diplomacy(diplomacy)
         .with_politics_rules(politics::load(defines)?)
         .with_diplomacy_rules(diplomacy_rules)
-        .with_spy_rules(diplomacy::espionage::load(defines, stack, &mut script_diagnostics)?)
+        .with_spy_rules(diplomacy::espionage::load(
+            defines,
+            stack,
+            &mut script_diagnostics,
+        )?)
         .with_historical_wars(wars, truces)
         .with_province_regions(map.regions.province_regions())
         .with_script_geography(script_geography_table)
@@ -1386,7 +1408,9 @@ impl OpeningWorld {
             &country_history.army_tradition,
             &country_history.navy_tradition,
             &country_history.army_professionalism,
-            opening.geography.defines
+            opening
+                .geography
+                .defines
                 .money("NCountry", "ARMY_PROFESSIONALISM_PER_AGE")?
                 .unwrap_or_default(),
         );
@@ -1422,11 +1446,18 @@ impl OpeningWorld {
             &content,
             opening.geography.defines.as_ref(),
         )?;
-        let adulthood = opening.geography.defines.u32("NCountry", "AGE_OF_ADULTHOOD")?;
-        let leaders = country_history.leaders.into_iter()
+        let adulthood = opening
+            .geography
+            .defines
+            .u32("NCountry", "AGE_OF_ADULTHOOD")?;
+        let leaders = country_history
+            .leaders
+            .into_iter()
             .filter(|(tag, _)| landed.contains(tag))
             .flat_map(|(tag, records)| {
-                records.into_iter().filter_map(move |r| r.into_leader(&tag, adulthood))
+                records
+                    .into_iter()
+                    .filter_map(move |r| r.into_leader(&tag, adulthood))
             })
             .collect();
         opening.state.install_opening_leaders(leaders, opening_date);
@@ -1557,12 +1588,21 @@ impl OpeningWorld {
 
     /// 外交盾徽使用 country_tags 中的声明顺序；动态国家排在历史国家之后。
     pub fn country_order(&self, tag: &str) -> usize {
-        self.geography.country_defs.order.get(tag).copied().unwrap_or(usize::MAX)
+        self.geography
+            .country_defs
+            .order
+            .get(tag)
+            .copied()
+            .unwrap_or(usize::MAX)
     }
 
     /// 返回国家定义中的陆军名称，按脚本顺序排列；未声明名单时使用本国编号。
     pub fn army_names(&self, tag: &str) -> &[String] {
-        self.geography.country_defs.army_names.get(tag).map_or(&[], Vec::as_slice)
+        self.geography
+            .country_defs
+            .army_names
+            .get(tag)
+            .map_or(&[], Vec::as_slice)
     }
 
     pub fn map(&self) -> &ProvinceMap {
@@ -1611,28 +1651,39 @@ impl OpeningWorld {
             CourtTitle::Ruler => country.monarch.as_ref(),
             CourtTitle::Heir => country.heir.as_ref(),
             CourtTitle::Consort => country.consort.as_ref(),
-        }?.female;
+        }?
+        .female;
         if title == CourtTitle::Ruler
-            && self.country_presentation(tag).is_some_and(|country| country.ruler_regent)
+            && self
+                .country_presentation(tag)
+                .is_some_and(|country| country.ruler_regent)
         {
             return Some(if female { "regent_female" } else { "regent" });
         }
         let (rule, rank) = self.government_names_for(tag, date)?;
-        rule.titles.get(&(title, female, rank))
+        rule.titles
+            .get(&(title, female, rank))
             .or_else(|| rule.titles.get(&(title, false, 1)))
             .map(String::as_str)
     }
 
-    fn government_names_for(&self, tag: &str, date: GameDate) -> Option<(&government_names::Rule, u8)> {
+    fn government_names_for(
+        &self,
+        tag: &str,
+        date: GameDate,
+    ) -> Option<(&government_names::Rule, u8)> {
         if self.government_names.is_empty() {
             return None;
         }
-        let rank = self.state.effective_rank(tag)
+        let rank = self
+            .state
+            .effective_rank(tag)
             .or_else(|| self.country_presentation(tag)?.government_rank)
             .unwrap_or_else(|| augustus_core::default_base_rank(self.state.government_rules()));
         let eval = augustus_core::script::Evaluator::new(&self.state, date, None);
         let scope = augustus_core::script::ScopeContext::country(tag);
-        self.government_names.iter()
+        self.government_names
+            .iter()
             .find(|rule| rule.ranks.contains_key(&rank) && eval.eval_bool(&scope, &rule.condition))
             .map(|rule| (rule, rank))
     }

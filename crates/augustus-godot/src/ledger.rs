@@ -82,7 +82,13 @@ impl Page {
     }
 
     /// 按列排序和过滤一次，只保存行号，拖动滚动条时沿用这一版的顺序。
-    pub(crate) fn order(&self, sort: &str, descending: bool, filter: &str, flags: i64) -> Vec<usize> {
+    pub(crate) fn order(
+        &self,
+        sort: &str,
+        descending: bool,
+        filter: &str,
+        flags: i64,
+    ) -> Vec<usize> {
         let needle = filter.trim().to_lowercase();
         let mut rows: Vec<_> = (0..self.rows.len())
             .filter(|&i| {
@@ -135,7 +141,8 @@ impl Page {
             let [start, count] = args else {
                 return Variant::nil();
             };
-            self.range(&order, start.to::<i64>(), count.to::<i64>()).to_variant()
+            self.range(&order, start.to::<i64>(), count.to::<i64>())
+                .to_variant()
         });
         vdict! { "revision" => revision, "total" => total, "range" => &fetch }
     }
@@ -264,7 +271,12 @@ impl LedgerCache {
                 self.projection = Some(Arc::new(world.0.trade_projection()));
             }
             let rows = if page == "trade" {
-                trade(world, player, self.projection.as_deref().unwrap(), locations)
+                trade(
+                    world,
+                    player,
+                    self.projection.as_deref().unwrap(),
+                    locations,
+                )
             } else {
                 build(
                     world,
@@ -409,7 +421,12 @@ fn build(
             continue;
         };
         let capital = c.capital.unwrap_or(first);
-        let mut r = LedgerRow::new(tag, names.display_name(s, tag), capital, flags(tag, capital));
+        let mut r = LedgerRow::new(
+            tag,
+            names.display_name(s, tag),
+            capital,
+            flags(tag, capital),
+        );
         let f = forces.get(tag).unwrap_or(&empty);
         match page {
             "country" => {
@@ -852,7 +869,10 @@ fn remote(world: &OpeningWorld, page: &LedgerPage, revision: u64) -> Page {
                 let a = &x.stats;
                 let label = |k: Option<&str>| k.map_or_else(String::new, |k| world.display_name(k));
                 r.text = vec![
-                    ("government", government_label(world.state(), world.names(), &x.tag)),
+                    (
+                        "government",
+                        government_label(world.state(), world.names(), &x.tag),
+                    ),
                     ("religion", label(a.religion.as_deref())),
                 ];
                 r.numbers = vec![

@@ -23,7 +23,10 @@ impl Inputs {
         let mut index = BTreeMap::new();
         for (i, file) in countries.iter().enumerate() {
             // 多份同名国家历史的冲突裁决交给完整开局，预览不任选其中之一。
-            index.entry(history::history_id(file)?).and_modify(|v| *v = None).or_insert(Some(i));
+            index
+                .entry(history::history_id(file)?)
+                .and_modify(|v| *v = None)
+                .or_insert(Some(i));
         }
         Ok(Self {
             countries,
@@ -47,8 +50,16 @@ impl Sources {
         provinces: Arc<Vec<ContentFile>>,
         parsed: &[history::ParsedProvince<'_>],
     ) -> Self {
-        let file_by_province = parsed.iter().enumerate().map(|(i, file)| (file.id, i)).collect();
-        Self { inputs, provinces, file_by_province }
+        let file_by_province = parsed
+            .iter()
+            .enumerate()
+            .map(|(i, file)| (file.id, i))
+            .collect();
+        Self {
+            inputs,
+            provinces,
+            file_by_province,
+        }
     }
 }
 
@@ -71,22 +82,40 @@ impl OpeningWorld {
         let geo = &self.geography;
         let sources = &geo.sources;
         let inputs = &sources.inputs;
-        let Some(&Some(index)) = inputs.index.get(tag) else { return Ok(None) };
-        let Ok(id) = geo.timeline.tags.binary_search_by(|key| key.as_str().cmp(tag)) else {
+        let Some(&Some(index)) = inputs.index.get(tag) else {
+            return Ok(None);
+        };
+        let Ok(id) = geo
+            .timeline
+            .tags
+            .binary_search_by(|key| key.as_str().cmp(tag))
+        else {
             return Ok(None);
         };
         let (country, mut history) = history::preview_country(
-            &inputs.countries[index], at, &self.state.script_catalog().enabled_dlcs,
+            &inputs.countries[index],
+            at,
+            &self.state.script_catalog().enabled_dlcs,
         )?;
         let mut countries = BTreeMap::from([(tag.to_owned(), country)]);
         history::apply_governments(
-            &mut countries, &mut history, self.state.government_rules(), &mut Vec::new(),
+            &mut countries,
+            &mut history,
+            self.state.government_rules(),
+            &mut Vec::new(),
         );
         let (_, mut country) = countries.pop_first().expect("country preview");
-        let Some(group) = history.groups.get(tag).and_then(|g| g.technology_group.as_ref()) else {
+        let Some(group) = history
+            .groups
+            .get(tag)
+            .and_then(|g| g.technology_group.as_ref())
+        else {
             return Ok(None);
         };
-        let [adm, dip, mil] = inputs.tech.levels_at(group, at.year(), geo.date_bounds.start.year() as u32)?;
+        let [adm, dip, mil] =
+            inputs
+                .tech
+                .levels_at(group, at.year(), geo.date_bounds.start.year() as u32)?;
         country.adm_tech = Some(adm);
         country.dip_tech = Some(dip);
         country.mil_tech = Some(mil);
@@ -105,7 +134,9 @@ impl OpeningWorld {
             {
                 continue;
             }
-            let Some(&i) = sources.file_by_province.get(&province) else { continue };
+            let Some(&i) = sources.file_by_province.get(&province) else {
+                continue;
+            };
             parsed.push(history::parse_province(&sources.provinces[i])?);
             provinces.insert(province, geo.provinces[&province].clone());
         }
@@ -113,10 +144,16 @@ impl OpeningWorld {
             return Ok(None);
         }
         history::apply_provinces(
-            &sources.provinces, Some(&parsed), at, &geo.country_defs.colors,
-            &mut provinces, self.state.building_definitions(),
+            &sources.provinces,
+            Some(&parsed),
+            at,
+            &geo.country_defs.colors,
+            &mut provinces,
+            self.state.building_definitions(),
         )?;
-        let pack = inputs.ideas.national(&country, &history, &geo.province_view.cultures);
+        let pack = inputs
+            .ideas
+            .national(&country, &history, &geo.province_view.cultures);
         let mut summary = CountrySummary::default();
         if replay {
             if !provinces.values().any(|p| p.owner.as_deref() == Some(tag)) {
@@ -146,7 +183,10 @@ impl OpeningWorld {
         } else {
             for (id, province) in &provinces {
                 if province.owner.as_deref() == Some(tag) {
-                    summary.add(province, self.state.preview_fort_level(*id, province, &country));
+                    summary.add(
+                        province,
+                        self.state.preview_fort_level(*id, province, &country),
+                    );
                 }
             }
         }

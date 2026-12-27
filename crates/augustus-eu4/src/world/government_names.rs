@@ -21,32 +21,42 @@ pub(super) fn load(
     diagnostics: &mut Vec<ScriptDiagnostic>,
 ) -> Vec<Rule> {
     let mut rules = Vec::new();
-    script::declarations(stack, "common/government_names", macros, diagnostics, |c, f| {
-        let mut ranks = BTreeMap::new();
-        let mut titles = BTreeMap::new();
-        for block in &f.fields {
-            let role = match block.key.as_str() {
-                "rank" => None,
-                "ruler_male" | "ruler_female" => Some(CourtTitle::Ruler),
-                "heir_male" | "heir_female" => Some(CourtTitle::Heir),
-                "consort_male" | "consort_female" => Some(CourtTitle::Consort),
-                _ => continue,
-            };
-            let female = block.key.ends_with("_female");
-            for row in &block.fields {
-                let (Ok(rank), Some(key)) = (row.key.parse::<u8>(), &row.value) else {
-                    continue;
+    script::declarations(
+        stack,
+        "common/government_names",
+        macros,
+        diagnostics,
+        |c, f| {
+            let mut ranks = BTreeMap::new();
+            let mut titles = BTreeMap::new();
+            for block in &f.fields {
+                let role = match block.key.as_str() {
+                    "rank" => None,
+                    "ruler_male" | "ruler_female" => Some(CourtTitle::Ruler),
+                    "heir_male" | "heir_female" => Some(CourtTitle::Heir),
+                    "consort_male" | "consort_female" => Some(CourtTitle::Consort),
+                    _ => continue,
                 };
-                if let Some(role) = role {
-                    titles.insert((role, female, rank), key.clone());
-                } else {
-                    ranks.insert(rank, key.clone());
+                let female = block.key.ends_with("_female");
+                for row in &block.fields {
+                    let (Ok(rank), Some(key)) = (row.key.parse::<u8>(), &row.value) else {
+                        continue;
+                    };
+                    if let Some(role) = role {
+                        titles.insert((role, female, rank), key.clone());
+                    } else {
+                        ranks.insert(rank, key.clone());
+                    }
                 }
             }
-        }
-        if !ranks.is_empty() {
-            rules.push(Rule { ranks, titles, condition: c.condition(f, "trigger") });
-        }
-    });
+            if !ranks.is_empty() {
+                rules.push(Rule {
+                    ranks,
+                    titles,
+                    condition: c.condition(f, "trigger"),
+                });
+            }
+        },
+    );
     rules
 }

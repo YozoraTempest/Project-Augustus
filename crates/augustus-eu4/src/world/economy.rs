@@ -34,7 +34,11 @@ pub(super) fn modifier_values(
 }
 
 pub(super) fn load(content: &ContentRoot, defines: &crate::Defines) -> Result<EconomyRules, Error> {
-    let economy = |key| defines.money("NEconomy", key).map(Option::unwrap_or_default);
+    let economy = |key| {
+        defines
+            .money("NEconomy", key)
+            .map(Option::unwrap_or_default)
+    };
     let threshold = defines.money("NEconomy", "TRADE_PROPAGATE_THRESHOLD")?;
     let mut rules = EconomyRules {
         merchant_speed_milli: super::diplomacy::envoy_speed(defines, "NEconomy", "MERCHANT_SPEED")?,
@@ -214,11 +218,17 @@ pub(super) fn load(content: &ContentRoot, defines: &crate::Defines) -> Result<Ec
                 let raw = value
                     .read_str()
                     .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
-                if matches!(field, "province_trade_power_modifier" | "embargo_efficiency") {
+                if matches!(
+                    field,
+                    "province_trade_power_modifier" | "embargo_efficiency"
+                ) {
                     let Some((key, ModifierValue::Permille(rate))) =
                         script::parse_modifier_value(field, &raw)
                     else {
-                        return Err(Error::invalid(&file.path, format!("invalid {block}.{field}")));
+                        return Err(Error::invalid(
+                            &file.path,
+                            format!("invalid {block}.{field}"),
+                        ));
                     };
                     if field == "embargo_efficiency" {
                         rules

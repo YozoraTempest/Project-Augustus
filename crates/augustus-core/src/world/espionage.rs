@@ -84,7 +84,8 @@ impl World {
             modifiers.rival_permille = self.espionage.rules.rival_offence_permille;
         }
         let effect = self.espionage.rules.distance_effect_permille;
-        if effect != 0 && modifiers.distance_penalty_permille == 0
+        if effect != 0
+            && modifiers.distance_penalty_permille == 0
             && let Some(from) = self.country(&key.actor).and_then(|c| c.capital)
             && let Some(to) = self.country(&key.host).and_then(|c| c.capital)
             && let Some(distance) = self.envoy_distance_milli(from, to)
@@ -149,7 +150,10 @@ impl World {
                 },
             );
         if mission == SpyMission::BuildSpyNetwork {
-            self.espionage.networks.entry(NetworkKey::new(actor, target)).or_default();
+            self.espionage
+                .networks
+                .entry(NetworkKey::new(actor, target))
+                .or_default();
         }
         self.invalidate_covert_quotes(actor);
         Ok(slot)

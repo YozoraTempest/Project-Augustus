@@ -4,9 +4,9 @@
 mod common;
 
 use augustus_core::{
-    Command, CommandError, Country, DiplomaticAction, DiplomacyError, DiplomacyRules,
-    DiplomacyState, GameDate, Money, Province, ProvinceKind, REBEL_TAG, Simulation,
-    SubjectKind, SubjectTypeRules, TradeGraph, TradeNode, World,
+    Command, CommandError, Country, DiplomacyError, DiplomacyRules, DiplomacyState,
+    DiplomaticAction, GameDate, Money, Province, ProvinceKind, REBEL_TAG, Simulation, SubjectKind,
+    SubjectTypeRules, TradeGraph, TradeNode, World,
 };
 
 fn start() -> GameDate {
@@ -88,9 +88,16 @@ fn scripted_integration_controls_eligibility_and_monthly_completion() {
     let mut rules = world.diplomacy_rules().clone();
     rules.min_union_years = 25;
     world = world.with_diplomacy_rules(rules);
-    assert!(world.quote_diplomatic_action("AAA", "BBB", DiplomaticAction::StartAnnexation, start()).allowed);
+    assert!(
+        world
+            .quote_diplomatic_action("AAA", "BBB", DiplomaticAction::StartAnnexation, start())
+            .allowed
+    );
     world.execute(command(), start()).unwrap();
-    assert_eq!(world.diplomacy().annexations()["BBB"].total_dip_milli, 7_500);
+    assert_eq!(
+        world.diplomacy().annexations()["BBB"].total_dip_milli,
+        7_500
+    );
     Simulation::new(start()).advance_days(&mut world, 31, None);
     assert_eq!(world.province(2).unwrap().owner.as_deref(), Some("AAA"));
 }
@@ -103,10 +110,19 @@ fn scripted_subject_payments_match_the_monthly_ledger_and_trade_power_moves() {
     };
     let mut base = subject_world(kind.clone());
     assert!(matches!(
-        base.execute(Command::StartAnnexation { actor: "AAA".into(), target: "BBB".into() }, start()),
+        base.execute(
+            Command::StartAnnexation {
+                actor: "AAA".into(),
+                target: "BBB".into()
+            },
+            start()
+        ),
         Err(CommandError::Diplomacy(DiplomacyError::SubjectNotAnnexable))
     ));
-    assert_eq!(base.country_monthly_budget("BBB").unwrap().vassal_fee, Money::ZERO);
+    assert_eq!(
+        base.country_monthly_budget("BBB").unwrap().vassal_fee,
+        Money::ZERO
+    );
 
     let mut world = subject_world(SubjectTypeRules {
         pays_overlord: Money::new(125, 2),
@@ -114,7 +130,9 @@ fn scripted_subject_payments_match_the_monthly_ledger_and_trade_power_moves() {
         transfer_trade_power: true,
         ..kind
     });
-    let forecast = world.forecast_country_monthly_budget("BBB", start()).unwrap();
+    let forecast = world
+        .forecast_country_monthly_budget("BBB", start())
+        .unwrap();
     assert!(forecast.tax > Money::ZERO);
     assert_eq!(forecast.vassal_fee, forecast.tax * Money::new(225, 3));
     let before = &base.trade_projection().nodes["market"].powers;
@@ -123,7 +141,14 @@ fn scripted_subject_payments_match_the_monthly_ledger_and_trade_power_moves() {
     assert_eq!(after["AAA"] - before["AAA"], before["BBB"] - after["BBB"]);
 
     Simulation::new(start()).advance_days(&mut world, 31, None);
-    let settled = |tag| world.country(tag).unwrap().finances.last_settlement().unwrap();
+    let settled = |tag| {
+        world
+            .country(tag)
+            .unwrap()
+            .finances
+            .last_settlement()
+            .unwrap()
+    };
     assert_eq!(settled("BBB").vassal_fee, forecast.vassal_fee);
     assert_eq!(settled("AAA").vassal_income, forecast.vassal_fee);
 }

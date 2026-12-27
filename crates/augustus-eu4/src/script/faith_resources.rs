@@ -203,7 +203,9 @@ fn trigger_has_unsupported(trigger: &TriggerExpr) -> bool {
     match trigger {
         Unsupported => true,
         And(terms) | Or(terms) => terms.iter().any(trigger_has_unsupported),
-        Not(inner) | ScriptDescription(_, inner) | HiddenTrigger(inner) => trigger_has_unsupported(inner),
+        Not(inner) | ScriptDescription(_, inner) | HiddenTrigger(inner) => {
+            trigger_has_unsupported(inner)
+        }
         TriggerIf { limit, body } => {
             trigger_has_unsupported(limit) || trigger_has_unsupported(body)
         }
@@ -1707,7 +1709,9 @@ fn collect_private_conditions(trigger: &TriggerExpr, path: &str, out: &mut Vec<S
             }
         }
         Not(inner) => collect_private_conditions(inner, &format!("{path}.not"), out),
-        ScriptDescription(_, inner) | HiddenTrigger(inner) => collect_private_conditions(inner, path, out),
+        ScriptDescription(_, inner) | HiddenTrigger(inner) => {
+            collect_private_conditions(inner, path, out)
+        }
         TriggerIf { limit, body } => {
             collect_private_conditions(limit, &format!("{path}.limit"), out);
             collect_private_conditions(body, &format!("{path}.body"), out);

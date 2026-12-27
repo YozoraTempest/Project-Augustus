@@ -57,8 +57,8 @@ pub struct ProvincePowerInputs {
     pub weight: i128,
 }
 
-mod ledger;
 mod journeys;
+mod ledger;
 mod policies;
 pub(crate) use ledger::TradeLedger;
 
@@ -103,15 +103,24 @@ impl World {
     }
 
     /// 同一国家的一批候选共用一次海路搜索。只派到本国节点时不必计算海路。
-    fn merchant_range_check<'a>(&'a self, tag: &'a str) -> impl FnMut(&crate::TradeNode) -> bool + 'a {
+    fn merchant_range_check<'a>(
+        &'a self,
+        tag: &'a str,
+    ) -> impl FnMut(&crate::TradeNode) -> bool + 'a {
         let range = self.merchant_range(tag);
         let mut seas = None;
         move |node| {
-            range > 0 && node.members.iter().any(|&province| {
-                self.is_active_land(province) && self
-                    .colonial_distance(tag, province, seas.get_or_insert_with(|| self.colonial_seas(tag)))
-                    .is_some_and(|d| d <= range)
-            })
+            range > 0
+                && node.members.iter().any(|&province| {
+                    self.is_active_land(province)
+                        && self
+                            .colonial_distance(
+                                tag,
+                                province,
+                                seas.get_or_insert_with(|| self.colonial_seas(tag)),
+                            )
+                            .is_some_and(|d| d <= range)
+                })
         }
     }
 
@@ -122,9 +131,12 @@ impl World {
         let mut nodes: BTreeSet<_> = owned
             .filter_map(|id| self.trade_graph.province_node(id))
             .collect();
-        nodes.extend(self.trade_graph.nodes().iter().filter_map(|(id, node)| {
-            in_range(node).then_some(id.as_str())
-        }));
+        nodes.extend(
+            self.trade_graph
+                .nodes()
+                .iter()
+                .filter_map(|(id, node)| in_range(node).then_some(id.as_str())),
+        );
         nodes
     }
 
@@ -185,7 +197,8 @@ impl World {
 
     pub(crate) fn owns_trade_node_member(&self, tag: &str, definition: &crate::TradeNode) -> bool {
         definition.members.iter().any(|&id| {
-            self.province(id).is_some_and(|p| p.owner.as_deref() == Some(tag))
+            self.province(id)
+                .is_some_and(|p| p.owner.as_deref() == Some(tag))
         })
     }
 
@@ -211,7 +224,10 @@ impl World {
         let mut in_range = self.merchant_range_check(tag);
         let mut accepted = BTreeMap::new();
         for (id, assignment) in candidates {
-            if country.merchants.contains_key(&id) || country.merchant_en_route(&id) || accepted.contains_key(&id) {
+            if country.merchants.contains_key(&id)
+                || country.merchant_en_route(&id)
+                || accepted.contains_key(&id)
+            {
                 continue;
             }
             let Some(definition) = self.trade_graph.nodes().get(&id) else {
@@ -274,7 +290,12 @@ impl World {
             return base;
         }
         self.country_modifier_breakdown(tag, ModifierKey::TradeEfficiency)
-            .map_or(base, |rate| rate.apply(self.trade_collection_base(tag, node, base, assignment), Money::ZERO))
+            .map_or(base, |rate| {
+                rate.apply(
+                    self.trade_collection_base(tag, node, base, assignment),
+                    Money::ZERO,
+                )
+            })
             .max(Money::ZERO)
     }
 
@@ -352,9 +373,10 @@ impl World {
             let current = country.merchants.get(node);
             // 每个未派驻的候选节点都来自本国陆地省份，不需要逐任务重查容量和范围。
             if current.is_none()
-                && (country.merchant_en_route(node) || !*available.get_or_insert_with(|| {
-                    country.busy_merchants() < self.merchant_capacity(tag).unwrap()
-                }))
+                && (country.merchant_en_route(node)
+                    || !*available.get_or_insert_with(|| {
+                        country.busy_merchants() < self.merchant_capacity(tag).unwrap()
+                    }))
             {
                 continue;
             }
@@ -449,9 +471,11 @@ impl World {
             for (id, source) in self.trade_graph.order.iter().zip(sources) {
                 let (_, power) = source.into_inner().expect("full trade projection");
                 let flow = result.nodes.get_mut(id).unwrap();
-                flow.propagating.extend(power.into_iter().filter_map(|(tag, weight)| {
-                    self.propagated_power(weight).map(|amount| (tag.to_owned(), amount))
-                }));
+                flow.propagating
+                    .extend(power.into_iter().filter_map(|(tag, weight)| {
+                        self.propagated_power(weight)
+                            .map(|amount| (tag.to_owned(), amount))
+                    }));
             }
         }
         result
@@ -464,7 +488,10 @@ impl World {
     }
 
     pub(super) fn trade_income(&self, tag: &str) -> Money {
-        let inputs = self.prepare_trade_inputs(&self.trade_income_nodes(tag, None), &self.province_sources());
+        let inputs = self.prepare_trade_inputs(
+            &self.trade_income_nodes(tag, None),
+            &self.province_sources(),
+        );
         self.project_trade::<false>(inputs, Some(tag))
             .income
             .remove(tag)
@@ -481,7 +508,12 @@ impl World {
     }
 
     /// 转运额按本国力量占比分摊节点价值，最高为节点流出总额，零力量时为零。
-    pub(crate) fn transferred_amount(value: Money, own: Money, power: Money, outgoing: Money) -> Money {
+    pub(crate) fn transferred_amount(
+        value: Money,
+        own: Money,
+        power: Money,
+        outgoing: Money,
+    ) -> Money {
         (value * own.checked_div(power).unwrap_or_default()).min(outgoing)
     }
 
@@ -491,11 +523,8 @@ impl World {
     }
 
     pub(crate) fn trade_node_power(&self, node: &str) -> TradeNodePower {
-        let mut power = self.base_node_power(
-            node,
-            &RegionCache::new(self),
-            &self.province_sources(),
-        );
+        let mut power =
+            self.base_node_power(node, &RegionCache::new(self), &self.province_sources());
         self.apply_node_trade_power_factors(node, &mut power);
         TradeNodePower::new(power)
     }
@@ -506,8 +535,13 @@ impl World {
         regions: &RegionCache,
         sources: &[ProvinceSource<'a>],
     ) -> BTreeMap<&'a str, i128> {
-        let (_, mut power) =
-            self.provincial_input(node, sources, &mut TradeModifiers::default(), regions, |_| false);
+        let (_, mut power) = self.provincial_input(
+            node,
+            sources,
+            &mut TradeModifiers::default(),
+            regions,
+            |_| false,
+        );
         self.add_trade_patrol_power(node, self.protecting_fleets(node), None, &mut power);
         power
     }
@@ -538,7 +572,10 @@ impl World {
         rankings
     }
 
-    fn trade_inputs<'a>(&'a self, sources: &[ProvinceSource<'a>]) -> Vec<(&'a str, TradeInput<'a>)> {
+    fn trade_inputs<'a>(
+        &'a self,
+        sources: &[ProvinceSource<'a>],
+    ) -> Vec<(&'a str, TradeInput<'a>)> {
         let nodes: Vec<_> = self.trade_graph.order.iter().map(String::as_str).collect();
         self.prepare_trade_inputs(&nodes, sources)
     }
@@ -608,7 +645,11 @@ impl World {
     }
 
     fn province_sources(&self) -> Vec<ProvinceSource<'_>> {
-        self.trade_graph.order.iter().map(|_| OnceLock::new()).collect()
+        self.trade_graph
+            .order
+            .iter()
+            .map(|_| OnceLock::new())
+            .collect()
     }
 
     fn provincial_input<'a>(
@@ -674,10 +715,13 @@ impl World {
     ) -> TradeInput<'a> {
         self.add_trade_patrol_power(id, fleets, None, &mut power);
         self.apply_node_trade_power_factors_with(id, &mut power, |tag| {
-            *modifiers.global_power.entry(tag).or_insert_with(|| match batch {
-                Some(batch) => batch.global_power(self, tag),
-                None => self.country_rate(tag, ModifierKey::GlobalTradePower),
-            })
+            *modifiers
+                .global_power
+                .entry(tag)
+                .or_insert_with(|| match batch {
+                    Some(batch) => batch.global_power(self, tag),
+                    None => self.country_rate(tag, ModifierKey::GlobalTradePower),
+                })
         });
         TradeInput {
             local: units(local / Money::from(12)),
@@ -751,8 +795,7 @@ impl World {
             rate.apply((base + flat).max(Money::ZERO), Money::ZERO) * autonomy_factor;
         let mercantilism = Money::new(i64::from(self.countries[owner].mercantilism_milli), 5)
             * rules.mercantilism_trade_power;
-        let after_mercantilism =
-            before_mercantilism * (Money::ONE + mercantilism).max(Money::ZERO);
+        let after_mercantilism = before_mercantilism * (Money::ONE + mercantilism).max(Money::ZERO);
         ProvincePowerInputs {
             flat,
             local_permille: rate.permille_total,
@@ -797,7 +840,8 @@ impl World {
                         match batch {
                             Some(batch) => batch.base(self, owner, key, read),
                             None => by_owner.entry((owner, key)).or_insert_with(read),
-                        }.clone()
+                        }
+                        .clone()
                     }
                 };
                 self.add_local_modifiers(
@@ -860,18 +904,23 @@ impl World {
             let factor = self.node_power_factor(tag, node, global_rate(tag));
             *value = *value * i128::from(factor) / 1000;
         }
-        let transfer_permille =
-            i128::from(self.diplomacy_rules.colony_trade_transfer_permille.min(1_000));
+        let transfer_permille = i128::from(
+            self.diplomacy_rules
+                .colony_trade_transfer_permille
+                .min(1_000),
+        );
         if transfer_permille > 0 {
             let mut transfers = Vec::new();
             for (subject, remaining) in power.iter_mut() {
                 let Some(tie) = self.diplomacy.subject(subject) else {
                     continue;
                 };
-                if !self.subject_rules(subject).map_or(
-                    tie.kind == crate::SubjectKind::Colony,
-                    |rules| rules.transfer_trade_power,
-                ) {
+                if !self
+                    .subject_rules(subject)
+                    .map_or(tie.kind == crate::SubjectKind::Colony, |rules| {
+                        rules.transfer_trade_power
+                    })
+                {
                     continue;
                 }
                 let moved = *remaining * transfer_permille / 1_000;
@@ -916,9 +965,13 @@ impl World {
     fn merchant_bonus_with(&self, tag: &str, id: &str, global_rate: impl FnOnce() -> i64) -> i128 {
         let rules = &self.economy_rules;
         let mut amount = rules.merchant_power
-            * Money::new(self.country_factor(tag, ModifierKey::PlacedMerchantPowerModifier), 3);
+            * Money::new(
+                self.country_factor(tag, ModifierKey::PlacedMerchantPowerModifier),
+                3,
+            );
         if rules.caravan_factor > Money::ZERO && self.trade_graph.is_inland(id) {
-            let development: u64 = self.owned_land_provinces(tag)
+            let development: u64 = self
+                .owned_land_provinces(tag)
                 .filter_map(|p| self.provinces[&p].development.total())
                 .sum();
             let caravan = (Money::from(development) / rules.caravan_factor)
@@ -934,10 +987,7 @@ impl World {
         }
     }
 
-    fn trade_merchants<'a>(
-        &'a self,
-        mut includes: impl FnMut(&str) -> bool,
-    ) -> MerchantPowers<'a> {
+    fn trade_merchants<'a>(&'a self, mut includes: impl FnMut(&str) -> bool) -> MerchantPowers<'a> {
         let mut merchants = MerchantPowers::new();
         if self.economy_rules.merchant_power > Money::ZERO
             || self.economy_rules.caravan_factor > Money::ZERO
@@ -946,7 +996,9 @@ impl World {
                 let mut base = None;
                 for id in country.merchants.keys().filter(|id| includes(id)) {
                     let bonus = self.merchant_bonus_with(tag, id, || {
-                        *base.get_or_insert_with(|| self.country_rate(tag, ModifierKey::GlobalTradePower))
+                        *base.get_or_insert_with(|| {
+                            self.country_rate(tag, ModifierKey::GlobalTradePower)
+                        })
                     });
                     if bonus > 0 {
                         merchants.entry(id).or_default().insert(tag, bonus);
@@ -1038,12 +1090,19 @@ impl World {
         let mut transfer = 0;
         let mut steering = BTreeMap::<&str, i128>::new();
         let redirected;
-        let power = if self.war_state.truces.iter().any(|t| t.trade.as_ref().is_some_and(|term| term.steer)) {
+        let power = if self
+            .war_state
+            .truces
+            .iter()
+            .any(|t| t.trade.as_ref().is_some_and(|term| term.steer))
+        {
             // 每个实际权重只归属一次；接受同一条约的多份权重合并后再分账。
-            redirected = power.iter().fold(BTreeMap::new(), |mut weights, (&tag, &amount)| {
-                *weights.entry(self.steering_beneficiary(tag)).or_default() += amount;
-                weights
-            });
+            redirected = power
+                .iter()
+                .fold(BTreeMap::new(), |mut weights, (&tag, &amount)| {
+                    *weights.entry(self.steering_beneficiary(tag)).or_default() += amount;
+                    weights
+                });
             &redirected
         } else {
             power
@@ -1088,7 +1147,10 @@ impl World {
             steering: if transfer == 0 {
                 Vec::new()
             } else if steering.is_empty() {
-                node.outgoing.iter().map(|edge| (edge.as_str(), 1)).collect()
+                node.outgoing
+                    .iter()
+                    .map(|edge| (edge.as_str(), 1))
+                    .collect()
             } else {
                 steering.into_iter().collect()
             },
@@ -1106,7 +1168,8 @@ impl World {
         let mut rates = BTreeMap::new();
         let subset = (inputs.len() != self.trade_graph.order.len())
             .then(|| inputs.iter().map(|(id, _)| *id).collect::<BTreeSet<_>>());
-        let merchants = self.trade_merchants(|id| subset.as_ref().is_none_or(|ids| ids.contains(id)));
+        let merchants =
+            self.trade_merchants(|id| subset.as_ref().is_none_or(|ids| ids.contains(id)));
         let efficiency = income_for.map(|tag| {
             self.country_modifier_breakdown(tag, ModifierKey::TradeEfficiency)
                 .unwrap()
@@ -1141,7 +1204,8 @@ impl World {
                     }
                     if amount != 0 && income_for.is_none_or(|country| tag == country) {
                         let assignment = self.countries[tag].merchants.get(id);
-                        let collected = self.trade_collection_base(tag, id, money(amount), assignment);
+                        let collected =
+                            self.trade_collection_base(tag, id, money(amount), assignment);
                         let income = match &efficiency {
                             Some(rate) => rate.apply(collected, Money::ZERO),
                             None => rates

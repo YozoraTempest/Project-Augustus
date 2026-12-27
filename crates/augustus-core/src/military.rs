@@ -550,7 +550,11 @@ pub struct Leader {
 impl Leader {
     pub fn kind(&self) -> LeaderKind {
         self.history.as_ref().map_or(
-            if self.is_admiral { LeaderKind::Admiral } else { LeaderKind::General },
+            if self.is_admiral {
+                LeaderKind::Admiral
+            } else {
+                LeaderKind::General
+            },
             |h| h.kind,
         )
     }

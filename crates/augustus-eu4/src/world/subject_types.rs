@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::{collections::{BTreeMap, BTreeSet}, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
 
 use augustus_core::{
     ModifierKey, ModifierValue, SubjectKind, SubjectTargetPermissions, SubjectTypeRules,
@@ -34,41 +37,64 @@ pub(super) fn load(
     for file in ordered_files(stack, "common/subject_types", "txt", false) {
         let file = match file {
             Ok(file) => file,
-            Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
+                continue;
+            }
             Err(error) => return Err(error),
         };
         let tape = script::parse(&file)?;
         let fields = Field::read(tape.eu4_reader(), 0)
             .map_err(|message| Error::invalid(&file.path, message))?;
         for def in fields.into_iter().filter(|def| !def.non_object) {
-            declarations.entry(def.key).or_default()
+            declarations
+                .entry(def.key)
+                .or_default()
                 .extend(def.fields.into_iter().map(|f| (file.path.clone(), f)));
         }
     }
-    let names: BTreeSet<_> = declarations.values().flatten()
+    let names: BTreeSet<_> = declarations
+        .values()
+        .flatten()
         .filter(|(_, field)| field.key == "modifier_overlord" && field.get("trigger").is_none())
         .filter_map(|(_, field)| field.text("modifier"))
         .collect();
     let mut modifiers = OverlordModifiers::new();
     if !names.is_empty() {
-        script::declarations(stack, "common/static_modifiers", macros, diagnostics, |c, field| {
-            if names.contains(field.key.as_str()) {
-                modifiers.insert(field.key.clone(), c.modifiers(field));
-            }
-        });
+        script::declarations(
+            stack,
+            "common/static_modifiers",
+            macros,
+            diagnostics,
+            |c, field| {
+                if names.contains(field.key.as_str()) {
+                    modifiers.insert(field.key.clone(), c.modifiers(field));
+                }
+            },
+        );
         for name in names {
             if !modifiers.contains_key(name)
                 && !catalog.ambiguous_modifiers.contains(name)
                 && let Some(def) = catalog.modifiers.get(name)
                 && def.invalid_keys.is_empty()
             {
-                modifiers.insert(name.into(), def.values.iter().map(|(&k, &v)| (k, v)).collect());
+                modifiers.insert(
+                    name.into(),
+                    def.values.iter().map(|(&k, &v)| (k, v)).collect(),
+                );
             }
         }
     }
     let mut types = SubjectTypes::default();
     for id in declarations.keys() {
-        resolve(id, &declarations, &modifiers, &mut types, &mut BTreeSet::new(), macros, diagnostics)?;
+        resolve(
+            id,
+            &declarations,
+            &modifiers,
+            &mut types,
+            &mut BTreeSet::new(),
+            macros,
+            diagnostics,
+        )?;
     }
     Ok(types)
 }
@@ -100,31 +126,48 @@ fn resolve(
         let boolean = || match value()? {
             "yes" | "true" => Ok(true),
             "no" | "false" => Ok(false),
-            _ => Err(Error::invalid(path, format!("{} must be yes or no", field.key))),
+            _ => Err(Error::invalid(
+                path,
+                format!("{} must be yes or no", field.key),
+            )),
         };
         let number = || {
-            value()?.parse().map_err(|_| {
-                Error::invalid(path, format!("{} must be an integer", field.key))
-            })
+            value()?
+                .parse()
+                .map_err(|_| Error::invalid(path, format!("{} must be an integer", field.key)))
         };
         let decimal = || super::economy::parse_money(value()?, path, &field.key);
         let condition = |diagnostics: &mut Vec<ScriptDiagnostic>| {
-            Some(Compiler {
-                path: path.clone(),
-                diagnostics,
-                macros,
-                calls: Vec::new(),
-                depth: 0,
-                macro_budget: None,
-            }.conditions(field, &[], false))
+            Some(
+                Compiler {
+                    path: path.clone(),
+                    diagnostics,
+                    macros,
+                    calls: Vec::new(),
+                    depth: 0,
+                    macro_budget: None,
+                }
+                .conditions(field, &[], false),
+            )
         };
         match field.key.as_str() {
             "copy_from" => {
                 let parent = value()?;
                 if resolving.contains(parent) || !declarations.contains_key(parent) {
-                    return Err(Error::invalid(path, format!("invalid subject type inheritance: {id} -> {parent}")));
+                    return Err(Error::invalid(
+                        path,
+                        format!("invalid subject type inheritance: {id} -> {parent}"),
+                    ));
                 }
-                resolve(parent, declarations, modifiers, types, resolving, macros, diagnostics)?;
+                resolve(
+                    parent,
+                    declarations,
+                    modifiers,
+                    types,
+                    resolving,
+                    macros,
+                    diagnostics,
+                )?;
                 let count = rules.count;
                 let potential = rules.is_potential_overlord;
                 rules = types.rules[parent].clone();
@@ -139,13 +182,18 @@ fn resolve(
                     rules.large_colonial_modifier = false;
                     continue;
                 }
-                let name = field.text("modifier").filter(|name| !name.is_empty())
-                    .ok_or_else(|| Error::invalid(path, format!("invalid modifier_overlord for {id}")))?;
+                let name = field
+                    .text("modifier")
+                    .filter(|name| !name.is_empty())
+                    .ok_or_else(|| {
+                        Error::invalid(path, format!("invalid modifier_overlord for {id}"))
+                    })?;
                 if let Some(trigger) = field.get("trigger") {
                     rules.large_colonial_modifier |= name == "large_colonial_nation"
                         && trigger.fields.len() == 1
                         && trigger.text("num_of_cities").is_some();
-                } else if field.fields.len() == 1 && !field.non_object
+                } else if field.fields.len() == 1
+                    && !field.non_object
                     && field.op == jomini::text::Operator::Equal
                     && field.fields[0].op == jomini::text::Operator::Equal
                     && let Some(entries) = modifiers.get(name)
@@ -161,8 +209,12 @@ fn resolve(
             }
             "count" => rules.count = Some(value()?.to_owned()),
             "sprite" => presentation.sprite = value()?.to_owned(),
-            "diplomacy_overlord_sprite" => presentation.diplomacy_overlord_sprite = value()?.to_owned(),
-            "diplomacy_subject_sprite" => presentation.diplomacy_subject_sprite = value()?.to_owned(),
+            "diplomacy_overlord_sprite" => {
+                presentation.diplomacy_overlord_sprite = value()?.to_owned()
+            }
+            "diplomacy_subject_sprite" => {
+                presentation.diplomacy_subject_sprite = value()?.to_owned()
+            }
             "restoration_cb" => rules.restoration_cb = Some(value()?.to_owned()),
             "has_overlords_ruler" => rules.has_overlords_ruler = boolean()?,
             "has_colonial_parent" => rules.has_colonial_parent = boolean()?,
@@ -180,38 +232,63 @@ fn resolve(
             "joins_colonial_wars" => rules.joins_colonial_wars = boolean()?,
             "can_be_co_belligerented" => rules.can_be_co_belligerented = boolean()?,
             "must_accept_cta_from_overlord" => rules.must_accept_cta_from_overlord = boolean()?,
-            "opinion_cost_instead_of_favors_cost" => rules.opinion_cost_instead_of_favors_cost = boolean()?,
+            "opinion_cost_instead_of_favors_cost" => {
+                rules.opinion_cost_instead_of_favors_cost = boolean()?
+            }
             "overlord_can_attack" => rules.overlord_can_attack = boolean()?,
             "overlord_protects_external" => rules.overlord_protects_external = boolean()?,
-            "overlord_enforce_peace_attacking" => rules.overlord_enforce_peace_attacking = boolean()?,
+            "overlord_enforce_peace_attacking" => {
+                rules.overlord_enforce_peace_attacking = boolean()?
+            }
             "can_use_claims" => rules.can_use_claims = boolean()?,
             "can_release_in_peace" => rules.can_release_in_peace = boolean()?,
             "can_transfer_in_peace" => rules.can_transfer_in_peace = boolean()?,
-            "allows_taking_land_without_independence" => rules.allows_taking_land_without_independence = boolean()?,
+            "allows_taking_land_without_independence" => {
+                rules.allows_taking_land_without_independence = boolean()?
+            }
             "should_quit_wars_on_activation" => rules.should_quit_wars_on_activation = boolean()?,
-            "does_overlord_size_count_for_warscore_cost" => rules.does_overlord_size_count_for_warscore_cost = boolean()?,
+            "does_overlord_size_count_for_warscore_cost" => {
+                rules.does_overlord_size_count_for_warscore_cost = boolean()?
+            }
             "transfer_trade_power" => rules.transfer_trade_power = boolean()?,
-            "transfer_trade_if_merchant_republic" => rules.transfer_trade_if_merchant_republic = boolean()?,
+            "transfer_trade_if_merchant_republic" => {
+                rules.transfer_trade_if_merchant_republic = boolean()?
+            }
             "uses_tariffs" => rules.uses_tariffs = boolean()?,
             "can_send_tribute" => rules.can_send_tribute = boolean()?,
             "can_send_missionary_to_subject" => rules.can_send_missionary_to_subject = boolean()?,
             "is_voluntary" => rules.is_voluntary = boolean()?,
             "overlord_can_be_subject" => rules.overlord_can_be_subject = boolean()?,
-            "can_have_subjects_of_other_types" => rules.can_have_subjects_of_other_types = boolean()?,
-            "favors_cost_to_join_offensive_wars" => rules.favors_cost_to_join_offensive_wars = number()?,
-            "favors_cost_to_join_defensive_wars" => rules.favors_cost_to_join_defensive_wars = number()?,
-            "opinion_cost_to_join_offensive_wars" => rules.opinion_cost_to_join_offensive_wars = number()?,
-            "opinion_cost_to_join_defensive_wars" => rules.opinion_cost_to_join_defensive_wars = number()?,
+            "can_have_subjects_of_other_types" => {
+                rules.can_have_subjects_of_other_types = boolean()?
+            }
+            "favors_cost_to_join_offensive_wars" => {
+                rules.favors_cost_to_join_offensive_wars = number()?
+            }
+            "favors_cost_to_join_defensive_wars" => {
+                rules.favors_cost_to_join_defensive_wars = number()?
+            }
+            "opinion_cost_to_join_offensive_wars" => {
+                rules.opinion_cost_to_join_offensive_wars = number()?
+            }
+            "opinion_cost_to_join_defensive_wars" => {
+                rules.opinion_cost_to_join_defensive_wars = number()?
+            }
             "opinion_on_subject_integration" => rules.opinion_on_subject_integration = number()?,
             "relative_power_class" => rules.relative_power_class = number()?,
             "diplomacy_view_class" => presentation.diplomacy_view_class = number()?,
             "max_government_rank" => {
-                rules.max_government_rank = u8::try_from(number()?)
-                    .map_err(|_| Error::invalid(path, format!("invalid max_government_rank for {id}")))?;
+                rules.max_government_rank = u8::try_from(number()?).map_err(|_| {
+                    Error::invalid(path, format!("invalid max_government_rank for {id}"))
+                })?;
             }
             "base_liberty_desire" => rules.base_liberty_desire = decimal()?,
-            "liberty_desire_negative_prestige" => rules.liberty_desire_negative_prestige = decimal()?,
-            "liberty_desire_development_ratio" => rules.liberty_desire_development_ratio = decimal()?,
+            "liberty_desire_negative_prestige" => {
+                rules.liberty_desire_negative_prestige = decimal()?
+            }
+            "liberty_desire_development_ratio" => {
+                rules.liberty_desire_development_ratio = decimal()?
+            }
             "liberty_desire_same_dynasty" => rules.liberty_desire_same_dynasty = decimal()?,
             "liberty_desire_revolution" => rules.liberty_desire_revolution = decimal()?,
             "pays_overlord" => rules.pays_overlord = decimal()?,
@@ -237,8 +314,12 @@ fn resolve(
     } else if rules.has_overlords_ruler || rules.can_be_integrated {
         SubjectKind::PersonalUnion
     } else {
-        rules.count.as_deref().and_then(SubjectKind::from_script_name)
-            .or_else(|| SubjectKind::from_script_name(id)).unwrap_or(SubjectKind::Vassal)
+        rules
+            .count
+            .as_deref()
+            .and_then(SubjectKind::from_script_name)
+            .or_else(|| SubjectKind::from_script_name(id))
+            .unwrap_or(SubjectKind::Vassal)
     };
     types.presentations.insert(id.to_owned(), presentation);
     types.rules.insert(id.to_owned(), rules);
@@ -246,8 +327,16 @@ fn resolve(
     Ok(())
 }
 
-fn target_permissions(path: &std::path::Path, field: &Field) -> Result<SubjectTargetPermissions, Error> {
-    let invalid = |key: &str| Error::invalid(path, format!("invalid subject permission {}.{key}", field.key));
+fn target_permissions(
+    path: &std::path::Path,
+    field: &Field,
+) -> Result<SubjectTargetPermissions, Error> {
+    let invalid = |key: &str| {
+        Error::invalid(
+            path,
+            format!("invalid subject permission {}.{key}", field.key),
+        )
+    };
     if field.non_object || field.op != jomini::text::Operator::Equal {
         return Err(invalid("target classes"));
     }
@@ -264,8 +353,12 @@ fn target_permissions(path: &std::path::Path, field: &Field) -> Result<SubjectTa
             return Err(invalid(key));
         }
         match key {
-            "same_overlord" => { permissions.same_overlord.insert(value.to_owned()); }
-            "other_overlord" => { permissions.other_overlord.insert(value.to_owned()); }
+            "same_overlord" => {
+                permissions.same_overlord.insert(value.to_owned());
+            }
+            "other_overlord" => {
+                permissions.other_overlord.insert(value.to_owned());
+            }
             "independent_nations" => permissions.independent_nations = boolean()?,
             "neighboring_primitives" => permissions.neighboring_primitives = boolean()?,
             "colonial_region_nations" => permissions.colonial_region_nations = boolean()?,

@@ -39,23 +39,38 @@ fn scenario(declarations: &str) -> (World, GameDate) {
 fn diplomatic_effects_follow_recipient_scope_and_commit_as_one_action() {
     let mut declarations = String::new();
     for (id, effects) in [
-        ("befriend", "FROM = {
+        (
+            "befriend",
+            "FROM = {
             add_historical_friend = ROOT
             set_variable = { which = balance value = 4.25 }
             set_variable = { which = fee value = 1.5 }
             subtract_variable = { which = balance which = fee }
             subtract_variable = { which = balance value = -0.25 }
-        }"),
+        }",
+        ),
         ("withdraw", "FROM = { remove_historical_friend = ROOT }"),
-        ("invalid_pair", "add_historical_friend = FROM add_historical_friend = ROOT"),
-        ("prepare", "create_vassal = FROM FROM = { add_liberty_desire = 37 }"),
-        ("convert", "FROM = { grant_independence = { keep_liberty_desire = yes } }
+        (
+            "invalid_pair",
+            "add_historical_friend = FROM add_historical_friend = ROOT",
+        ),
+        (
+            "prepare",
+            "create_vassal = FROM FROM = { add_liberty_desire = 37 }",
+        ),
+        (
+            "convert",
+            "FROM = { grant_independence = { keep_liberty_desire = yes } }
             if = { limit = { NOT = { overlord_of = FROM } }
                 create_subject = {
                     subject_type = personal_union subject = FROM keep_liberty_desire = yes
                 }
-            }"),
-        ("malformed", "FROM = { grant_independence = { keep_liberty_desire = maybe } }"),
+            }",
+        ),
+        (
+            "malformed",
+            "FROM = { grant_independence = { keep_liberty_desire = maybe } }",
+        ),
     ] {
         declarations.push_str(&format!(
             "{id} = {{ category = influence require_acceptance = no
@@ -76,7 +91,9 @@ fn diplomatic_effects_follow_recipient_scope_and_commit_as_one_action() {
     assert_eq!(world.opinion_milli("FRA", "ENG"), Some(forward));
     assert!(world.opinion_milli("ENG", "FRA").unwrap() > reverse);
     let balance = |tag: &str| {
-        world.script_state().variable(&ScopeTarget::Country(tag.into()), "balance")
+        world
+            .script_state()
+            .variable(&ScopeTarget::Country(tag.into()), "balance")
     };
     assert_eq!((balance("FRA"), balance("ENG")), (0, 3000));
     act(&mut world, "withdraw").unwrap();
@@ -86,7 +103,14 @@ fn diplomatic_effects_follow_recipient_scope_and_commit_as_one_action() {
     let previous = subjects.liberty_desire("ENG").unwrap();
     assert!(act(&mut subjects, "malformed").is_err());
     act(&mut subjects, "convert").unwrap();
-    assert_eq!(subjects.diplomacy().subject("ENG").unwrap().script_type_id(), "personal_union");
+    assert_eq!(
+        subjects
+            .diplomacy()
+            .subject("ENG")
+            .unwrap()
+            .script_type_id(),
+        "personal_union"
+    );
     assert_eq!(subjects.liberty_desire("ENG"), Some(previous));
 }
 
@@ -154,8 +178,14 @@ fn favors_and_trust_follow_the_ordered_countries_across_a_save() {
     let mut bounded = world.clone();
     act(&mut bounded, "limits").unwrap();
     assert_eq!(bounded.diplomacy().favors_owed_milli("ENG", "FRA"), 99_000);
-    assert_eq!(bounded.diplomacy().scripted_trust_delta_milli("FRA", "ENG"), -60_000);
-    assert_eq!(bounded.diplomacy().scripted_trust_delta_milli("ENG", "FRA"), -61_000);
+    assert_eq!(
+        bounded.diplomacy().scripted_trust_delta_milli("FRA", "ENG"),
+        -60_000
+    );
+    assert_eq!(
+        bounded.diplomacy().scripted_trust_delta_milli("ENG", "FRA"),
+        -61_000
+    );
     act(&mut world, "earn").unwrap();
     let save = serde_json::to_vec(world.diplomacy()).unwrap();
     world = world.with_diplomacy(serde_json::from_slice(&save).unwrap());

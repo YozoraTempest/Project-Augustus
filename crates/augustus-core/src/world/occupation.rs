@@ -72,14 +72,21 @@ impl World {
         mut tick: impl FnMut(&mut Self, u32, &ArmiesByProvince) -> bool,
     ) {
         // 未轮到的省份只会失去进度。新驻军则可能来自刚刚结算的叛军事件。
-        let mut candidates: Vec<_> = self.province_entries()
+        let mut candidates: Vec<_> = self
+            .province_entries()
             .filter_map(|(&id, province)| has_progress(province).then_some(id))
             .chain(self.rebels.besiegers.keys().copied())
             .collect();
         let mut after = None;
         'refresh: loop {
             let armies = ArmiesByProvince::collect(self);
-            candidates.extend(armies.0.iter().map(|&(p, _)| p).filter(|&p| after.is_none_or(|id| p > id)));
+            candidates.extend(
+                armies
+                    .0
+                    .iter()
+                    .map(|&(p, _)| p)
+                    .filter(|&p| after.is_none_or(|id| p > id)),
+            );
             candidates.sort_unstable();
             candidates.dedup();
             for (index, &id) in candidates.iter().enumerate() {

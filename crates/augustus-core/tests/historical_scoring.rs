@@ -104,7 +104,9 @@ fn unknown_target_is_rejected_even_before_the_first_tick() {
         country: None,
         province: Some(99),
     };
-    let state = world.clone().with_historical_wars(vec![(spec, Some(goal))], vec![]);
+    let state = world
+        .clone()
+        .with_historical_wars(vec![(spec, Some(goal))], vec![]);
     assert!(matches!(
         SavedGame::capture(&state, &sim, "AAA").restore(&world),
         Err(SaveError::InvalidWar)

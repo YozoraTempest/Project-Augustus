@@ -118,7 +118,11 @@ impl World {
         if old.army.balance_micro != state.army.balance_micro {
             dirty = dirty | D::MANPOWER | D::MODIFIERS;
             let morale = |s: &TraditionState| {
-                self.tradition_rate("army_tradition", ModifierKey::LandMoraleModifier, s.army.balance_micro)
+                self.tradition_rate(
+                    "army_tradition",
+                    ModifierKey::LandMoraleModifier,
+                    s.army.balance_micro,
+                )
             };
             if morale(&state) < morale(&old) {
                 self.clamp_country_army_morale(tag);
@@ -142,8 +146,8 @@ impl World {
         else {
             return 0;
         };
-        (i128::from(balance_micro) * i128::from(*maximum)
-            / i128::from(100 * MICRO_PER_POINT)) as i64
+        (i128::from(balance_micro) * i128::from(*maximum) / i128::from(100 * MICRO_PER_POINT))
+            as i64
     }
 
     // 静态段给出传统满值时的加成；年度收入键不经过缩放。
@@ -156,11 +160,15 @@ impl World {
         use ModifierKey::*;
         let rate = match key {
             LandMoraleModifier | ManpowerRecoverySpeed | RecoverArmyMoraleSpeed | SiegeAbility => {
-                let Some(state) = self.traditions(tag) else { return };
+                let Some(state) = self.traditions(tag) else {
+                    return;
+                };
                 self.tradition_rate("army_tradition", key, state.army.balance_micro)
             }
             NavalMoraleModifier | TradeSteering | PrivateerEfficiency | SailorsRecoverySpeed => {
-                let Some(state) = self.traditions(tag) else { return };
+                let Some(state) = self.traditions(tag) else {
+                    return;
+                };
                 self.tradition_rate("navy_tradition", key, state.navy.balance_micro)
             }
             _ => return,

@@ -26,7 +26,11 @@ fn current(session: &AugustusSession) -> Option<Arc<QueryResponse>> {
 }
 
 fn order(session: &AugustusSession, q: &AdvisorQuote, kind: &str) -> Option<Value> {
-    stamped(session, q, json!({"power":q.power.id(), "id":q.id, "kind":kind}))
+    stamped(
+        session,
+        q,
+        json!({"power":q.power.id(), "id":q.id, "kind":kind}),
+    )
 }
 
 pub(super) fn command(
@@ -146,11 +150,7 @@ fn row(
         .and_then(|surface| surface.settlements.styles.get(&q.culture))
         .map(|gfx| format!("GFX_advisor_{gfx}_{}", q.kind))
         .unwrap_or_default();
-    let effects: Vec<_> = q
-        .modifiers
-        .iter()
-        .map(|(&k, &v)| effect(w, k, v))
-        .collect();
+    let effects: Vec<_> = q.modifiers.iter().map(|(&k, &v)| effect(w, k, v)).collect();
     let action = label(
         w,
         if q.employed {

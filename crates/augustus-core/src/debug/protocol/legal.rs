@@ -732,8 +732,11 @@ impl SessionRead<'_> {
                     Some(block) => Err(Failure::new(block.error_code(), block.error_code())),
                     None => Ok(json!({})),
                 };
-                let mut entry =
-                    action("upgrade_government_rank", json!({"expected": quote}), result);
+                let mut entry = action(
+                    "upgrade_government_rank",
+                    json!({"expected": quote}),
+                    result,
+                );
                 entry["quote"] = json!(quote);
                 actions.push(entry);
             }

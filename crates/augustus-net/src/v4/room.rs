@@ -972,9 +972,8 @@ impl AuthorityRoom {
         if !self
             .world
             .commerce_order_visible(actor, vis, self.simulation.clock().date(), command)
-            || !command.rivalry_targets_visible(|tag| {
-                self.world.owned_land_provinces(tag).any(explored)
-            })
+            || !command
+                .rivalry_targets_visible(|tag| self.world.owned_land_provinces(tag).any(explored))
             || !command.administration_targets_visible(|province| {
                 explored(province)
                     && self
@@ -1001,7 +1000,11 @@ impl AuthorityRoom {
                 admiral,
             } => {
                 country == actor
-                    && self.world.fleets().get(fleet_id).is_some_and(|f| f.country == actor)
+                    && self
+                        .world
+                        .fleets()
+                        .get(fleet_id)
+                        .is_some_and(|f| f.country == actor)
                     && admiral.is_none_or(|id| {
                         self.world
                             .generals()

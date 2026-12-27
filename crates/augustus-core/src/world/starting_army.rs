@@ -25,8 +25,12 @@ impl World {
         if self.shadow_target.is_some() {
             return;
         }
-        let age = self.age_rules.definitions.iter()
-            .position(|a| a.id == self.ages.current_age).unwrap_or_default();
+        let age = self
+            .age_rules
+            .definitions
+            .iter()
+            .position(|a| a.id == self.ages.current_age)
+            .unwrap_or_default();
         let base = per_age * Money::from(age as u32);
         let cap = self.military_rules.max_army_professionalism;
         self.traditions.clear();
@@ -38,7 +42,10 @@ impl World {
             let owned = self.owned_land.get(tag).filter(|ids| !ids.is_empty());
             let (army_base, navy_base) = match (owned, &country.monarch) {
                 (Some(ids), Some(ruler)) if country.military.is_some() => {
-                    let ports = ids.iter().filter(|&&id| self.port_sea(id).is_some()).count() as i64;
+                    let ports = ids
+                        .iter()
+                        .filter(|&&id| self.port_sea(id).is_some())
+                        .count() as i64;
                     // 先截取港口占比的千分数，再按比例折算到十分之一点。
                     let coast = (3 * (ports * 1000 / ids.len() as i64)).min(1000);
                     let tenths = |skill: u32| 50 + 20 * i64::from(skill);
@@ -65,7 +72,10 @@ impl World {
             let initial = if owned.is_some() { base } else { Money::ZERO };
             let value = initial + extra.clamp(-initial, cap - initial);
             if value > Money::ZERO {
-                self.military.army_professionalism.entry(tag.clone()).or_default()
+                self.military
+                    .army_professionalism
+                    .entry(tag.clone())
+                    .or_default()
                     .set_balance(value, cap);
             }
         }
@@ -90,7 +100,13 @@ impl World {
         artillery_ratio: Money,
         artillery_tech: Option<u32>,
     ) {
-        self.spawn_opening_armies(rebel_threat, cavalry_support, artillery_ratio, artillery_tech, true);
+        self.spawn_opening_armies(
+            rebel_threat,
+            cavalry_support,
+            artillery_ratio,
+            artillery_tech,
+            true,
+        );
     }
 
     fn spawn_opening_armies(
@@ -118,9 +134,9 @@ impl World {
                 self.military_rules.starting_army_size
             };
             if rebel_occupiers.contains(&tag)
-                || self.owned_land_provinces(&tag).any(|id| {
-                    self.provinces[&id].controller.as_deref() == Some(REBEL_TAG)
-                })
+                || self
+                    .owned_land_provinces(&tag)
+                    .any(|id| self.provinces[&id].controller.as_deref() == Some(REBEL_TAG))
             {
                 fraction += rebel_threat;
             }
@@ -132,9 +148,14 @@ impl World {
             let stations = if distribute {
                 self.scenario_army_stations(&tag, active_regiments, count)
             } else {
-                self.starting_station(&tag).into_iter().map(|id| (id, count)).collect()
+                self.starting_station(&tag)
+                    .into_iter()
+                    .map(|id| (id, count))
+                    .collect()
             };
-            if stations.is_empty() || stations.len() as u64 > u64::from(u32::MAX - self.military.next_army_id) {
+            if stations.is_empty()
+                || stations.len() as u64 > u64::from(u32::MAX - self.military.next_army_id)
+            {
                 continue;
             }
             let mut cavalry = 0;
@@ -144,9 +165,9 @@ impl World {
                     && self.military_rules.cavalry_cost > Money::ZERO
                 {
                     // 用剧本招募成本降低骑兵配额，并遵守陆战的骑兵支援上限。
-                    let cost_ratio =
-                        (self.military_rules.infantry_cost / self.military_rules.cavalry_cost)
-                            .min(Money::ONE);
+                    let cost_ratio = (self.military_rules.infantry_cost
+                        / self.military_rules.cavalry_cost)
+                        .min(Money::ONE);
                     cavalry = starting_regiment_count(count, cavalry_support * cost_ratio);
                 }
                 if military.unit(UnitKind::Artillery).is_some() {
@@ -155,7 +176,8 @@ impl World {
                     } else {
                         artillery_ratio
                     };
-                    artillery = starting_regiment_count(count - cavalry, ratio / (Money::ONE + ratio));
+                    artillery =
+                        starting_regiment_count(count - cavalry, ratio / (Money::ONE + ratio));
                 }
             }
             let morale = self.country_morale_milli(&tag);
@@ -205,16 +227,29 @@ impl World {
     fn starting_station(&self, tag: &str) -> Option<u32> {
         let country = self.country(tag)?;
         self.owned_land_provinces(tag).min_by_key(|&id| {
-            (self.provinces[&id].controller.as_deref() != Some(tag), country.capital != Some(id), id)
+            (
+                self.provinces[&id].controller.as_deref() != Some(tag),
+                country.capital != Some(id),
+                id,
+            )
         })
     }
 
-    fn scenario_army_stations(&self, tag: &str, active_regiments: u64, count: u64) -> Vec<(u32, u64)> {
+    fn scenario_army_stations(
+        &self,
+        tag: &str,
+        active_regiments: u64,
+        count: u64,
+    ) -> Vec<(u32, u64)> {
         let capital = self.country(tag).and_then(|country| country.capital);
-        let supply = self.technology_supply_permille(tag).saturating_add(1000).max(0) as u64;
+        let supply = self
+            .technology_supply_permille(tag)
+            .saturating_add(1000)
+            .max(0) as u64;
         let target = (15 * (100 + active_regiments)).saturating_mul(supply) / 100_000;
         let mainland = self.opening_land_distances(tag, capital);
-        let mut stations: Vec<_> = self.owned_land_provinces(tag)
+        let mut stations: Vec<_> = self
+            .owned_land_provinces(tag)
             .filter(|id| self.provinces[id].controller.as_deref() == Some(tag))
             .map(|id| {
                 let supply = u64::from(self.province_supply_limit(id).unwrap_or_default());
@@ -223,11 +258,19 @@ impl World {
             })
             .collect();
         stations.sort_unstable_by_key(|&(id, _, weight)| {
-            (Some(id) != capital, !mainland.contains_key(&id), Reverse(weight), id)
+            (
+                Some(id) != capital,
+                !mainland.contains_key(&id),
+                Reverse(weight),
+                id,
+            )
         });
 
         let groups = count.div_ceil(target.max(1));
-        if stations.len() > 1 && (groups > 1 || stations[0].1 < count) && !self.province_regions.is_empty() {
+        if stations.len() > 1
+            && (groups > 1 || stations[0].1 < count)
+            && !self.province_regions.is_empty()
+        {
             // shortcut: 先用地图地区近似驻军分区，确认原版分区的生成规则后再替换。
             let mut regions = BTreeMap::<_, Vec<_>>::new();
             for &(id, _, _) in &stations {
@@ -245,8 +288,15 @@ impl World {
             }
             let home = capital.and_then(|id| self.province_regions.get(&id));
             stations.sort_by_key(|&(id, _, _)| {
-                let rank = priority.get(&id).copied().unwrap_or((usize::MAX, Reverse(0)));
-                (Some(id) != capital, rank, home != self.province_regions.get(&id))
+                let rank = priority
+                    .get(&id)
+                    .copied()
+                    .unwrap_or((usize::MAX, Reverse(0)));
+                (
+                    Some(id) != capital,
+                    rank,
+                    home != self.province_regions.get(&id),
+                )
             });
         }
         let mut capacity = 0;
@@ -262,8 +312,12 @@ impl World {
         let mut plans: Vec<_> = stations.iter().map(|&(id, _, _)| (id, 1)).collect();
         let mut remaining = count - selected as u64;
         while remaining > 0 {
-            let weight_total: u64 = stations.iter().zip(&plans)
-                .filter(|(station, plan)| plan.1 < station.1).map(|(station, _)| station.2).sum();
+            let weight_total: u64 = stations
+                .iter()
+                .zip(&plans)
+                .filter(|(station, plan)| plan.1 < station.1)
+                .map(|(station, _)| station.2)
+                .sum();
             if weight_total == 0 {
                 break;
             }
@@ -283,7 +337,10 @@ impl World {
             remaining = overflow;
         }
         // 所有合法驻地满员后，仍以独立编组保留总兵力。
-        if let Some(&(id, supply, _)) = stations.iter().max_by_key(|station| (station.1, Reverse(station.0))) {
+        if let Some(&(id, supply, _)) = stations
+            .iter()
+            .max_by_key(|station| (station.1, Reverse(station.0)))
+        {
             while remaining > 0 {
                 let size = remaining.min(supply.max(1));
                 plans.push((id, size));
@@ -332,26 +389,43 @@ impl World {
         if fraction <= Money::ZERO || self.naval_rules.ships.is_empty() {
             return;
         }
-        let tags: Vec<_> = self.owned_land.keys().filter(|tag| tag.as_str() != REBEL_TAG).cloned().collect();
+        let tags: Vec<_> = self
+            .owned_land
+            .keys()
+            .filter(|tag| tag.as_str() != REBEL_TAG)
+            .cloned()
+            .collect();
         for tag in tags {
-            let mut controlled_ports = self.owned_land_provinces(&tag)
-                .filter(|&id| self.controls_port(&tag, id)).peekable();
+            let mut controlled_ports = self
+                .owned_land_provinces(&tag)
+                .filter(|&id| self.controls_port(&tag, id))
+                .peekable();
             if controlled_ports.peek().is_none() {
                 continue;
             }
-            let Some(limit) = self.country_naval_force_limit(&tag) else { continue };
+            let Some(limit) = self.country_naval_force_limit(&tag) else {
+                continue;
+            };
             let budget = (Money::from(limit) * fraction).trunc_with_scale(3);
-            let Ok(count) = u32::try_from(budget.floor()) else { continue };
+            let Ok(count) = u32::try_from(budget.floor()) else {
+                continue;
+            };
             if count == 0 {
                 continue;
             }
             let capital = self.country(&tag).and_then(|country| country.capital);
             let adjacent = capital.and_then(|id| self.land_neighbors(id));
             let mainland = self.opening_land_distances(&tag, capital);
-            let port = controlled_ports.min_by_key(|&id| {
-                (Some(id) != capital, !adjacent.is_some_and(|neighbors| neighbors.contains_key(&id)),
-                    mainland.get(&id).copied().unwrap_or(u64::MAX), id)
-            }).unwrap();
+            let port = controlled_ports
+                .min_by_key(|&id| {
+                    (
+                        Some(id) != capital,
+                        !adjacent.is_some_and(|neighbors| neighbors.contains_key(&id)),
+                        mainland.get(&id).copied().unwrap_or(u64::MAX),
+                        id,
+                    )
+                })
+                .unwrap();
 
             let (mut coasts, mut inland) = (0u64, 0u64);
             for id in mainland.keys() {
@@ -360,14 +434,20 @@ impl World {
                     inland += u64::from(self.naval_rules.inland_seas.contains(&sea));
                 }
             }
-            let prefers_galley = coasts > 0 && galley_coast_ratio.is_some_and(|ratio| {
-                (Money::from(inland) / Money::from(coasts)).trunc_with_scale(3) >= ratio
-            });
-            let transport = (budget * transport_fraction.clamp(Money::ZERO, Money::ONE)).trunc_with_scale(3)
-                .min(Money::from(self.country_land_force_limit(&tag).unwrap_or_default()) / Money::from(2))
+            let prefers_galley = coasts > 0
+                && galley_coast_ratio.is_some_and(|ratio| {
+                    (Money::from(inland) / Money::from(coasts)).trunc_with_scale(3) >= ratio
+                });
+            let transport = (budget * transport_fraction.clamp(Money::ZERO, Money::ONE))
+                .trunc_with_scale(3)
+                .min(
+                    Money::from(self.country_land_force_limit(&tag).unwrap_or_default())
+                        / Money::from(2),
+                )
                 .min(Money::from(30));
             let combat = budget - transport;
-            let mut heavy = (combat * bigship_fraction.clamp(Money::ZERO, Money::ONE)).trunc_with_scale(3);
+            let mut heavy =
+                (combat * bigship_fraction.clamp(Money::ZERO, Money::ONE)).trunc_with_scale(3);
             let mut light = combat - heavy;
             let mut galley = Money::ZERO;
             if prefers_galley {
@@ -383,16 +463,23 @@ impl World {
                 light += heavy;
                 heavy = Money::ZERO;
             }
-            let [heavy, galley, light] = [heavy, galley, light].map(|quota| u32::try_from(quota.floor()).expect("ship quota fits in fleet budget"));
+            let [heavy, galley, light] = [heavy, galley, light].map(|quota| {
+                u32::try_from(quota.floor()).expect("ship quota fits in fleet budget")
+            });
             let models = [
                 (ShipKind::Transport, count - heavy - galley - light),
                 (ShipKind::Heavy, heavy),
                 (ShipKind::Galley, galley),
                 (ShipKind::Light, light),
-            ].map(|(kind, n)| {
-                (n > 0).then(|| self.ship_model(&tag, kind)).flatten().map(|ship| (ship.id.clone(), n))
+            ]
+            .map(|(kind, n)| {
+                (n > 0)
+                    .then(|| self.ship_model(&tag, kind))
+                    .flatten()
+                    .map(|ship| (ship.id.clone(), n))
             });
-            if models.iter().flatten().map(|(_, n)| n).sum::<u32>() > u32::MAX - self.naval.last_id {
+            if models.iter().flatten().map(|(_, n)| n).sum::<u32>() > u32::MAX - self.naval.last_id
+            {
                 continue;
             }
             for group in [&models[..3], &models[3..]] {
@@ -403,19 +490,27 @@ impl World {
                 let id = self.naval.last_id + 1;
                 self.naval.last_id += ship_count;
                 let ships = (id..=self.naval.last_id)
-                    .zip(group.iter().flatten().flat_map(|(model, n)| (0..*n).map(move |_| model.clone())))
+                    .zip(
+                        group
+                            .iter()
+                            .flatten()
+                            .flat_map(|(model, n)| (0..*n).map(move |_| model.clone())),
+                    )
                     .collect();
-                self.naval.fleets.insert(id, Fleet {
-                    mission: None,
-                    country: tag.clone(),
-                    province: port,
-                    ships,
-                    movement: None,
-                    condition: Default::default(),
-                    retreating: false,
-                    admiral: None,
-                    explorer: false,
-                });
+                self.naval.fleets.insert(
+                    id,
+                    Fleet {
+                        mission: None,
+                        country: tag.clone(),
+                        province: port,
+                        ships,
+                        movement: None,
+                        condition: Default::default(),
+                        retreating: false,
+                        admiral: None,
+                        explorer: false,
+                    },
+                );
             }
         }
     }

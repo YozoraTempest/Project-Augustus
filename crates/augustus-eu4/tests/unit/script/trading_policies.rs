@@ -76,7 +76,8 @@ fn trade_node_scopes_follow_prev_and_first_matching_share_band() {
     assert_eq!(w.trading_policy("FRA", "bay"), Some("maximize_profit"));
     w.set_trading_policy("ENG", "bay", "maximize_profit_upgraded", date, true)
         .unwrap();
-    let tape=jomini::TextTape::from_slice(br#"
+    let tape = jomini::TextTape::from_slice(
+        br#"
         match = { any_active_trade_node = {
             any_country_active_in_node = { NOT = { tag = ROOT }
                 trading_policy_or_upgraded_policy_in_node = { node = PREV policy = maximize_profit }
@@ -88,7 +89,9 @@ fn trade_node_scopes_follow_prev_and_first_matching_share_band() {
             calc_true_if = { amount = 3 all_trade_node_member_province = { always = yes } }
         } } }
         invalid = { FROM = { owned_by = ROOT } }
-    "#).unwrap();
+    "#,
+    )
+    .unwrap();
     let fields = Field::read(tape.eu4_reader(), 0).unwrap();
     let mut compiler = Compiler {
         path: "scope.txt".into(),

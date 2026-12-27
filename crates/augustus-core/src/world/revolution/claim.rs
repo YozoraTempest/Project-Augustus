@@ -73,11 +73,11 @@ impl World {
             return;
         };
         let facts = self.target_facts([holder.tag.as_str()]);
-        if let Some(change) = self
-            .revolution
-            .history
-            .target
-            .reconcile_with_claim_min(date, &facts, claim_min_zeal)
+        if let Some(change) =
+            self.revolution
+                .history
+                .target
+                .reconcile_with_claim_min(date, &facts, claim_min_zeal)
         {
             self.target_changed(change);
         }

@@ -6,8 +6,8 @@ mod common;
 use std::collections::BTreeMap;
 
 use augustus_core::{
-    Command, CommandError, Country, DiplomaticAction, DiplomacyError, DiplomacyRules,
-    DiplomacyState, EventKind, EventSink, Faith, GameDate, Province, ProvinceKind, REBEL_TAG,
+    Command, CommandError, Country, DiplomacyError, DiplomacyRules, DiplomacyState,
+    DiplomaticAction, EventKind, EventSink, Faith, GameDate, Province, ProvinceKind, REBEL_TAG,
     ReligionRules, Simulation, SubjectKind, SubjectTypeRules, SubjectUpgradeRules, TradeGraph,
     TradeNode, World,
     script::{EffectStmt, ScopeRef},
@@ -17,22 +17,20 @@ use augustus_core::{
 fn integration_checks_faith_group_and_cleans_up_the_annexed_subject() {
     let date = GameDate::new(1500, 1, 1).unwrap();
     let mut provinces = BTreeMap::new();
-    let countries = [(1, "AAA", "a"), (2, "BBB", "b"), (3, "CCC", "a")].map(
-        |(id, tag, faith)| {
-            let mut province = Province::new(ProvinceKind::Land);
-            province.owner = Some(tag.into());
-            province.controller = Some(tag.into());
-            province.development.tax = Some(1);
-            province.development.production = Some(1);
-            province.development.manpower = Some(1);
-            provinces.insert(id, province);
-            let mut country = Country::new(tag);
-            country.capital = Some(id);
-            country.religion = Some(faith.into());
-            country.monarch_power.dip = 60;
-            country
-        },
-    );
+    let countries = [(1, "AAA", "a"), (2, "BBB", "b"), (3, "CCC", "a")].map(|(id, tag, faith)| {
+        let mut province = Province::new(ProvinceKind::Land);
+        province.owner = Some(tag.into());
+        province.controller = Some(tag.into());
+        province.development.tax = Some(1);
+        province.development.production = Some(1);
+        province.development.manpower = Some(1);
+        provinces.insert(id, province);
+        let mut country = Country::new(tag);
+        country.capital = Some(id);
+        country.religion = Some(faith.into());
+        country.monarch_power.dip = 60;
+        country
+    });
     let subject_type = SubjectTypeRules {
         type_id: "custom_union".into(),
         kind: SubjectKind::PersonalUnion,
@@ -122,7 +120,10 @@ fn integration_checks_faith_group_and_cleans_up_the_annexed_subject() {
     assert!(progress.paused);
     assert_eq!(progress.progress_dip_milli, 0);
     assert_eq!(world.diplomacy().favors_owed_milli("BBB", "CCC"), 500);
-    assert_eq!(world.diplomacy().scripted_trust_delta_milli("CCC", "BBB"), -10);
+    assert_eq!(
+        world.diplomacy().scripted_trust_delta_milli("CCC", "BBB"),
+        -10
+    );
 
     world = world.with_religion_rules(religions("one"));
     let mut events = EventSink::for_commit();

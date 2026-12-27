@@ -33,24 +33,40 @@ fn fixture(prestige: i32, development: u32) -> World {
     };
     rules.governments.insert(
         "guild".into(),
-        GovernmentDef { id: "guild".into(), ..Default::default() },
+        GovernmentDef {
+            id: "guild".into(),
+            ..Default::default()
+        },
     );
     for rank in [2, 3] {
-        rules.ranks.insert(rank, GovernmentRankDef {
+        rules.ranks.insert(
             rank,
-            modifiers: vec![],
-            power_values: vec![],
-            unsupported_modifiers: vec![],
-        });
-        rules.rank_upgrades.insert(rank, GovernmentRankUpgrade {
-            min_development: 17,
-            min_prestige_milli: 91_500,
-            prestige_gain_milli: 12_000,
-        });
+            GovernmentRankDef {
+                rank,
+                modifiers: vec![],
+                power_values: vec![],
+                unsupported_modifiers: vec![],
+            },
+        );
+        rules.rank_upgrades.insert(
+            rank,
+            GovernmentRankUpgrade {
+                min_development: 17,
+                min_prestige_milli: 91_500,
+                prestige_gain_milli: 12_000,
+            },
+        );
     }
-    World::new([country], [(1, land)].into(), [1], [], common::military_rules(), [])
-        .unwrap()
-        .with_government_rules(rules)
+    World::new(
+        [country],
+        [(1, land)].into(),
+        [1],
+        [],
+        common::military_rules(),
+        [],
+    )
+    .unwrap()
+    .with_government_rules(rules)
 }
 
 #[test]
@@ -58,15 +74,27 @@ fn upgrade_rechecks_the_quote_and_applies_a_single_rank_and_capped_prestige() {
     let date = GameDate::new(1450, 3, 1).unwrap();
     let quote = |world: &World| world.quote_government_rank_upgrade("AAA", date).unwrap();
     let mut world = fixture(91_500, 17);
-    assert_eq!(quote(&fixture(91_499, 17)).reason, Some(Block::RankPrestige));
-    assert_eq!(quote(&fixture(91_500, 16)).reason, Some(Block::RankDevelopment));
+    assert_eq!(
+        quote(&fixture(91_499, 17)).reason,
+        Some(Block::RankPrestige)
+    );
+    assert_eq!(
+        quote(&fixture(91_500, 16)).reason,
+        Some(Block::RankDevelopment)
+    );
     let mut expected = quote(&world);
     assert_eq!(expected.reason, None);
-    let command = |expected| Command::UpgradeGovernmentRank { country: "AAA".into(), expected };
+    let command = |expected| Command::UpgradeGovernmentRank {
+        country: "AAA".into(),
+        expected,
+    };
     let valid = command(expected.clone());
     expected.prestige_gain_milli += 1;
     assert_eq!(
-        world.execute(command(expected), date).unwrap_err().error_code(),
+        world
+            .execute(command(expected), date)
+            .unwrap_err()
+            .error_code(),
         "government.quote_changed"
     );
     assert_eq!(world.effective_rank("AAA"), Some(1));
@@ -117,7 +145,10 @@ fn government_menu_rank_quotes_respect_control_and_development_on_submission() {
     assert_eq!(unavailable["error_code"], "government.rank_development");
     let blocked_order = decode(kind, unavailable["args"].as_object().unwrap(), "AAA").unwrap();
     assert_eq!(
-        blocked.execute(blocked_order, date).unwrap_err().error_code(),
+        blocked
+            .execute(blocked_order, date)
+            .unwrap_err()
+            .error_code(),
         "government.rank_development"
     );
     world.execute(order, date).unwrap();
@@ -132,7 +163,10 @@ fn absent_rules_and_imperial_limits_block_the_same_upgrade() {
     rules.rank_upgrades.clear();
     let missing = world.clone().with_government_rules(rules);
     assert_eq!(
-        missing.quote_government_rank_upgrade("AAA", date).unwrap_err().error_code(),
+        missing
+            .quote_government_rank_upgrade("AAA", date)
+            .unwrap_err()
+            .error_code(),
         "government.rank_undefined"
     );
     let mut hre = world.hre().clone();
@@ -145,7 +179,14 @@ fn absent_rules_and_imperial_limits_block_the_same_upgrade() {
     let mut elector = member.with_hre(Default::default(), hre);
     let expected = quote(&elector);
     assert_eq!(expected.reason, None);
-    elector.execute(Command::UpgradeGovernmentRank { country: "AAA".into(), expected }, date)
+    elector
+        .execute(
+            Command::UpgradeGovernmentRank {
+                country: "AAA".into(),
+                expected,
+            },
+            date,
+        )
         .unwrap();
     assert_eq!(quote(&elector).reason, Some(Block::RankHreElector));
 }

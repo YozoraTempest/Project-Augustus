@@ -129,7 +129,9 @@ impl super::World {
 
     /// 按当前国教查声明，改宗后立即使用新教派的数值。
     pub fn state_faith(&self, tag: &str) -> Option<&Faith> {
-        self.religion_rules.faiths.get(self.country(tag)?.religion.as_ref()?)
+        self.religion_rules
+            .faiths
+            .get(self.country(tag)?.religion.as_ref()?)
     }
 
     /// 返回本国所属学派及其规则。跨宗教组改宗时不沿用原学派的修正。
@@ -137,8 +139,11 @@ impl super::World {
         let id = self.country(tag)?.religious_school.as_deref()?;
         let rule = self.religion_rules.schools.get(id)?;
         (self.state_faith(tag)?.group == rule.group
-            && self.script_catalog.enabled_dlcs.contains("Cradle of Civilization"))
-            .then_some((id, rule))
+            && self
+                .script_catalog
+                .enabled_dlcs
+                .contains("Cradle of Civilization"))
+        .then_some((id, rule))
     }
 
     pub(super) fn initialize_religions(&mut self, date: GameDate) {
@@ -203,7 +208,10 @@ impl super::World {
             GlobalMissionaryStrength => 3,
             _ => {
                 if let Some(id) = self.country(tag).and_then(|c| c.religion.as_ref())
-                    && let Some(&value) = self.religion_rules.faiths.get(id)
+                    && let Some(&value) = self
+                        .religion_rules
+                        .faiths
+                        .get(id)
                         .and_then(|faith| faith.modifiers.get(&key))
                 {
                     into.push(ModifierEntry {
@@ -242,7 +250,9 @@ impl super::World {
         }
     }
     pub fn province_tolerance(&self, id: u32) -> Option<Money> {
-        self.tolerance_with(id, |key| Some(self.province_modifier_breakdown(id, key)?.flat_total))
+        self.tolerance_with(id, |key| {
+            Some(self.province_modifier_breakdown(id, key)?.flat_total)
+        })
     }
 
     pub(super) fn tolerance_with(
@@ -286,7 +296,8 @@ impl super::World {
 
     /// 返回本国省份的宗教统一度权重，千分之一为单位。同信仰与无记录时为满值。
     pub fn unity_weight(&self, id: u32, tag: &str) -> u32 {
-        self.province(id).and_then(|p| p.religion.as_deref())
+        self.province(id)
+            .and_then(|p| p.religion.as_deref())
             .map_or(1_000, |faith| self.unity_weight_for_faith(id, tag, faith))
     }
 
@@ -299,9 +310,16 @@ impl super::World {
                     Some(self.province_modifier_breakdown(id, key)?.flat_total)
                 });
                 let weight = (Money::ONE + tolerance.unwrap_or_default()) * Money::from(250);
-                let weight = i64::try_from(weight.max(Money::ZERO).min(Money::from(1000)).round()).unwrap();
-                let factor = self.province_modifier_breakdown(id, crate::ModifierKey::LocalReligiousUnityContribution)
-                    .map_or(1000, |row| 1000_i64.saturating_add(row.permille_total).max(0));
+                let weight =
+                    i64::try_from(weight.max(Money::ZERO).min(Money::from(1000)).round()).unwrap();
+                let factor = self
+                    .province_modifier_breakdown(
+                        id,
+                        crate::ModifierKey::LocalReligiousUnityContribution,
+                    )
+                    .map_or(1000, |row| {
+                        1000_i64.saturating_add(row.permille_total).max(0)
+                    });
                 let loss = (1000_i64 - weight).saturating_mul(factor) / 1000;
                 (1000 - loss.min(1000)) as u32
             }
@@ -321,7 +339,12 @@ impl super::World {
 
     pub(super) fn missionary_capacity(&self, tag: &str) -> Option<u32> {
         let bonus = self.state_faith(tag)?.missionaries;
-        Some(self.religion_rules.base_missionaries.saturating_add(bonus).max(0) as u32)
+        Some(
+            self.religion_rules
+                .base_missionaries
+                .saturating_add(bonus)
+                .max(0) as u32,
+        )
     }
 
     pub fn missionaries(&self, tag: &str) -> Option<(u32, u32)> {
@@ -360,7 +383,9 @@ impl super::World {
     fn update_automatic_slots(&mut self, tag: &str, count: u32) {
         let country = self.countries.get_mut(tag).unwrap();
         country.automatic_missionaries = count;
-        country.automatic_missionary_targets.truncate(count as usize);
+        country
+            .automatic_missionary_targets
+            .truncate(count as usize);
         self.change_log.country(D::PROVINCE_ECO | D::FAITH, tag);
     }
 
@@ -408,22 +433,39 @@ impl super::World {
     pub fn missionary_monthly_cost(&self, tag: &str, id: u32, date: GameDate) -> Option<Money> {
         let country = self.country(tag)?;
         let rules = &self.religion_rules;
-        let dev = self.province(id)?.development.total()?.min(u64::from(rules.maintenance_dev_cap));
+        let dev = self
+            .province(id)?
+            .development
+            .total()?
+            .min(u64::from(rules.maintenance_dev_cap));
         let autonomy = Money::new(i64::from(self.province_effective_autonomy_milli(id)?), 5);
-        let exponent = rules.maintenance_autonomy_base
+        let exponent = rules
+            .maintenance_autonomy_base
             .checked_add(autonomy.checked_mul(rules.maintenance_autonomy_factor)?)?;
         let scaled = maintenance_power(dev as u32, exponent)?;
-        let annual = rules.maintenance_base.checked_add(rules.maintenance_per_dev.checked_mul(scaled)?)?;
+        let annual = rules
+            .maintenance_base
+            .checked_add(rules.maintenance_per_dev.checked_mul(scaled)?)?;
         let years = (i32::from(date.year()) - i32::from(rules.maintenance_start_year)).max(0);
-        let growth = Money::ONE.checked_add(rules.maintenance_yearly.checked_mul(Money::from(years))?)?;
+        let growth =
+            Money::ONE.checked_add(rules.maintenance_yearly.checked_mul(Money::from(years))?)?;
         let key = crate::ModifierKey::MissionaryMaintenanceCost;
         let mut rate = self.country_rate(tag, key);
-        if let Some(faith) = self.state_faith(tag).filter(|f| !f.modifiers.contains_key(&key)) {
+        if let Some(faith) = self
+            .state_faith(tag)
+            .filter(|f| !f.modifiers.contains_key(&key))
+        {
             rate += i64::from(faith.maintenance_permille);
         }
-        let factor = (Money::ONE + Money::new(rate, 3))
-            .checked_add(country.finances.inflation.checked_mul(rules.maintenance_per_inflation)?)?;
-        let cost = annual.checked_mul(growth)?.checked_mul(factor.max(Money::ZERO))?;
+        let factor = (Money::ONE + Money::new(rate, 3)).checked_add(
+            country
+                .finances
+                .inflation
+                .checked_mul(rules.maintenance_per_inflation)?,
+        )?;
+        let cost = annual
+            .checked_mul(growth)?
+            .checked_mul(factor.max(Money::ZERO))?;
         Some((cost.max(Money::ZERO) / Money::from(12)).trunc_with_scale(3))
     }
 
@@ -436,27 +478,42 @@ impl super::World {
             return false;
         };
         overlord == tag
-            && self.script_catalog.enabled_dlcs.contains("Cradle of Civilization")
-            && self.diplomacy_rules.subject_types.get(kind)
+            && self
+                .script_catalog
+                .enabled_dlcs
+                .contains("Cradle of Civilization")
+            && self
+                .diplomacy_rules
+                .subject_types
+                .get(kind)
                 .is_some_and(|rules| rules.can_send_missionary_to_subject)
     }
 
     /// 属国类型或宗主变更后，按省主标签撤回已失去派遣资格的传教士。
     pub(super) fn reconcile_subject_missionaries(&mut self, owner: &str) {
-        let invalid = self.conversions.iter().copied().filter(|id| {
-            let province = &self.provinces[id];
-            province.owner.as_deref() == Some(owner)
-                && province.conversion.as_ref().is_some_and(|project| {
-                    !self.can_send_missionary_to(&project.country, owner)
-                })
-        }).collect::<Vec<_>>();
+        let invalid = self
+            .conversions
+            .iter()
+            .copied()
+            .filter(|id| {
+                let province = &self.provinces[id];
+                province.owner.as_deref() == Some(owner)
+                    && province.conversion.as_ref().is_some_and(|project| {
+                        !self.can_send_missionary_to(&project.country, owner)
+                    })
+            })
+            .collect::<Vec<_>>();
         for id in invalid {
             self.clear_conversion(id, owner);
         }
     }
 
     /// 传教月进度（千分点）及来源；发展度和当地宗教单列，供省份提示按本地化名称显示。
-    pub fn missionary_strength(&self, tag: &str, id: u32) -> Option<(crate::ModifierBreakdown, i64, i64)> {
+    pub fn missionary_strength(
+        &self,
+        tag: &str,
+        id: u32,
+    ) -> Option<(crate::ModifierBreakdown, i64, i64)> {
         use crate::ModifierKey::{GlobalHereticMissionaryStrength, GlobalMissionaryStrength};
         let province = self.province(id)?;
         let (faith, local, kind) = self.faith_pair(tag, id)?;
@@ -468,17 +525,27 @@ impl super::World {
         if kind == 1 {
             self.collect_country_modifiers(tag, GlobalHereticMissionaryStrength, &mut modifiers);
         }
-        if (kind != 1 || !faith.modifiers.contains_key(&GlobalHereticMissionaryStrength))
+        if (kind != 1
+            || !faith
+                .modifiers
+                .contains_key(&GlobalHereticMissionaryStrength))
             && faith.other_strength_permille[kind - 1] != 0
         {
             modifiers.push(crate::ModifierEntry {
                 scope: crate::ModifierScope::Country,
-                source: crate::ModifierSource::Religion { id: self.country(tag)?.religion.clone()? },
-                value: crate::ModifierValue::Permille(i64::from(faith.other_strength_permille[kind - 1])),
+                source: crate::ModifierSource::Religion {
+                    id: self.country(tag)?.religion.clone()?,
+                },
+                value: crate::ModifierValue::Permille(i64::from(
+                    faith.other_strength_permille[kind - 1],
+                )),
             });
         }
-        let mut result = self.add_province_modifiers(id, province, GlobalMissionaryStrength,
-            modifiers, || self.intolerance_tax(id)).finish();
+        let mut result = self
+            .add_province_modifiers(id, province, GlobalMissionaryStrength, modifiers, || {
+                self.intolerance_tax(id)
+            })
+            .finish();
         let development = -(province.development.total()? as i64)
             * i64::from(self.religion_rules.strength_penalty_per_dev);
         let resistance = -i64::from(local.resistance_permille);
@@ -496,12 +563,19 @@ impl super::World {
     }
 
     /// 手动派遣允许强度非正的目标；仍占用名额且逐月计费，强度转正后才开始推进。
-    pub fn quote_manual_conversion(&self, tag: &str, id: u32, date: GameDate) -> Result<Conversion, E> {
+    pub fn quote_manual_conversion(
+        &self,
+        tag: &str,
+        id: u32,
+        date: GameDate,
+    ) -> Result<Conversion, E> {
         let province = self
             .province(id)
             .filter(|p| {
                 self.is_active_land(id)
-                    && p.owner.as_deref().is_some_and(|owner| self.can_send_missionary_to(tag, owner))
+                    && p.owner
+                        .as_deref()
+                        .is_some_and(|owner| self.can_send_missionary_to(tag, owner))
             })
             .ok_or(E::Ownership)?;
         if province.controller != province.owner {
@@ -518,9 +592,15 @@ impl super::World {
         if used >= capacity {
             return Err(E::Capacity);
         }
-        let strength = self.missionary_strength(tag, id).ok_or(E::UnknownFaith)?.0.permille_total;
+        let strength = self
+            .missionary_strength(tag, id)
+            .ok_or(E::UnknownFaith)?
+            .0
+            .permille_total;
         let task = conversion_task(date, strength).ok_or(E::Date)?;
-        let paid = self.missionary_monthly_cost(tag, id, date).ok_or(E::Ownership)?;
+        let paid = self
+            .missionary_monthly_cost(tag, id, date)
+            .ok_or(E::Ownership)?;
         let country = &self.countries[tag];
         if country.finances.treasury() < paid {
             return Err(E::Funds);
@@ -553,8 +633,7 @@ impl super::World {
         id: u32,
         _date: GameDate,
     ) -> Result<Money, E> {
-        self
-            .province(id)
+        self.province(id)
             .and_then(|p| p.conversion.as_ref())
             .filter(|p| p.country == tag)
             .ok_or(E::NotAssigned)?;
@@ -589,24 +668,36 @@ impl super::World {
         for id in self.conversions.iter().copied().collect::<Vec<_>>() {
             let province = &self.provinces[&id];
             let project = province.conversion.as_ref().unwrap();
-            if province.owner.as_deref().is_none_or(|owner| {
-                !self.can_send_missionary_to(&project.country, owner)
-            }) {
+            if province
+                .owner
+                .as_deref()
+                .is_none_or(|owner| !self.can_send_missionary_to(&project.country, owner))
+            {
                 self.clear_conversion(id, &project.country.clone());
             } else if project.task.completes_on == stalled_end() {
                 let strength = if province.controller == province.owner {
-                    self.missionary_strength(&project.country, id).map_or(0, |v| v.0.permille_total)
+                    self.missionary_strength(&project.country, id)
+                        .map_or(0, |v| v.0.permille_total)
                 } else {
                     0
                 };
                 if let Some(task) = conversion_task(date, strength) {
                     if strength > 0 {
-                        self.change_log.province(D::PROVINCE_ECO, id, Some(&project.country));
+                        self.change_log
+                            .province(D::PROVINCE_ECO, id, Some(&project.country));
                     }
-                    self.provinces.get_mut(&id).unwrap().conversion.as_mut().unwrap().task = task;
+                    self.provinces
+                        .get_mut(&id)
+                        .unwrap()
+                        .conversion
+                        .as_mut()
+                        .unwrap()
+                        .task = task;
                 }
             } else if province.controller != province.owner
-                || self.missionary_strength(&project.country, id).is_none_or(|v| v.0.permille_total <= 0)
+                || self
+                    .missionary_strength(&project.country, id)
+                    .is_none_or(|v| v.0.permille_total <= 0)
             {
                 let project = self
                     .provinces
@@ -622,8 +713,14 @@ impl super::World {
                 } = project.clone();
                 // 脚本允许不足一个月的任务；尚未跨过月结时在完工日收取首月费用。
                 if !project.maintenance_settled {
-                    let cost = self.missionary_monthly_cost(&country, id, date).unwrap_or(project.paid);
-                    self.countries.get_mut(&country).unwrap().finances.spend(cost);
+                    let cost = self
+                        .missionary_monthly_cost(&country, id, date)
+                        .unwrap_or(project.paid);
+                    self.countries
+                        .get_mut(&country)
+                        .unwrap()
+                        .finances
+                        .spend(cost);
                 }
                 self.finish_conversion(id, &country, &target, date);
                 self.clear_conversion(id, &country);

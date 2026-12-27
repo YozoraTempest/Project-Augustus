@@ -263,7 +263,9 @@ impl World {
                 if date < *until {
                     return true;
                 }
-                self.diplomacy.rival_bans.remove(&(a.clone(), target.tag.clone()));
+                self.diplomacy
+                    .rival_bans
+                    .remove(&(a.clone(), target.tag.clone()));
                 false
             });
             if !strength.contains_key(a) {

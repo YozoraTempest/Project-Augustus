@@ -11,8 +11,13 @@ pub(super) fn trust(world: &World, observer: &str, target: &str) -> Option<Money
         return None;
     }
     let base = base_trust_milli(world, observer, target);
-    let delta = world.diplomacy().scripted_trust_delta_milli(observer, target);
-    Some(Money::new(base.saturating_add(delta).clamp(0, 100_000).into(), 3))
+    let delta = world
+        .diplomacy()
+        .scripted_trust_delta_milli(observer, target);
+    Some(Money::new(
+        base.saturating_add(delta).clamp(0, 100_000).into(),
+        3,
+    ))
 }
 
 fn base_trust_milli(world: &World, observer: &str, target: &str) -> i32 {
@@ -42,7 +47,9 @@ impl World {
         delta_milli: i32,
     ) -> bool {
         let base = base_trust_milli(self, observer, target);
-        let offset = self.diplomacy().scripted_trust_delta_milli(observer, target);
+        let offset = self
+            .diplomacy()
+            .scripted_trust_delta_milli(observer, target);
         let current = base.saturating_add(offset).clamp(0, 100_000);
         let next = current.saturating_add(delta_milli).clamp(0, 100_000);
         if next == current {

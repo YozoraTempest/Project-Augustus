@@ -399,7 +399,7 @@ impl World {
                     ) * 50,
                 3,
             ))
-            .max(Money::new(1, 3));
+        .max(Money::new(1, 3));
         let port = if self.port_sea(fleet.province) == Some(target) {
             Some(fleet.province)
         } else if self.port_sea(target) == Some(fleet.province) {
@@ -410,12 +410,14 @@ impl World {
         let distance = if let Some(port) = port {
             self.naval_rules.port_distances.get(&port).copied()
         } else {
-            Some(*self
-                .naval_rules
-                .sea_edges
-                .get(&fleet.province)
-                .and_then(|e| e.get(&target))
-                .ok_or(E::Route)?)
+            Some(
+                *self
+                    .naval_rules
+                    .sea_edges
+                    .get(&fleet.province)
+                    .and_then(|e| e.get(&target))
+                    .ok_or(E::Route)?,
+            )
         };
         let days = if let Some(distance) = distance {
             u32::try_from((Money::from(distance) / speed).ceil())
@@ -626,7 +628,10 @@ impl World {
     }
 
     pub(super) fn annual_naval_maintenance_from<'a>(
-        &self, tag: &str, fleets: impl Iterator<Item = &'a Fleet>, limit: impl FnOnce() -> u64,
+        &self,
+        tag: &str,
+        fleets: impl Iterator<Item = &'a Fleet>,
+        limit: impl FnOnce() -> u64,
     ) -> Money {
         let mut count = 0u64;
         let upkeep: Money = fleets
@@ -883,7 +888,8 @@ impl World {
                     coast.reserved.insert(fleet.province);
                     continue;
                 }
-                let best = coast.targets
+                let best = coast
+                    .targets
                     .iter()
                     .copied()
                     .filter(|sea| !coast.reserved.contains(sea))

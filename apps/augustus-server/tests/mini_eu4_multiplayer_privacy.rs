@@ -8181,46 +8181,47 @@ fn negotiated_peace_waits_for_the_other_seat_and_keeps_the_terms_private() {
             (target, cursor, shadow)
         });
         world.take_change_log();
-        let mut replicate = |world: &mut World,
-                             events: &[SimulationEvent],
-                             recipient_rows: BTreeMap<u64, Option<PeaceOffer>>| {
-            let log = world.take_change_log();
-            let empty = BTreeMap::new();
-            for (target, cursor, shadow) in &mut streams {
-                let is_recipient = *target == recipient;
-                let expected = if is_recipient {
-                    &recipient_rows
-                } else {
-                    &empty
-                };
-                let delta = world.extract_seat_delta(
-                    cursor,
-                    SeatFrame {
-                        events,
-                        ..frame(date)
-                    },
-                    &log,
-                    None,
-                );
-                assert_eq!(&delta.tables.peace_offers, expected, "{target:?}");
-                let bytes = codec::encode_delta(&dict, &delta).unwrap();
-                let patch = codec::decode_delta(&dict, &bytes).unwrap();
-                assert_eq!(&patch.tables.peace_offers, expected, "{target:?}");
-                shadow
-                    .apply_authoritative_patch(game.state(), &patch)
-                    .unwrap();
-                let inbox = if is_recipient {
-                    world.peace_inbox("FRA").collect()
-                } else {
-                    Vec::new()
-                };
-                assert_eq!(
-                    shadow.peace_inbox("FRA").collect::<Vec<_>>(),
-                    inbox,
-                    "{target:?}"
-                );
-            }
-        };
+        let mut replicate =
+            |world: &mut World,
+             events: &[SimulationEvent],
+             recipient_rows: BTreeMap<u64, Option<PeaceOffer>>| {
+                let log = world.take_change_log();
+                let empty = BTreeMap::new();
+                for (target, cursor, shadow) in &mut streams {
+                    let is_recipient = *target == recipient;
+                    let expected = if is_recipient {
+                        &recipient_rows
+                    } else {
+                        &empty
+                    };
+                    let delta = world.extract_seat_delta(
+                        cursor,
+                        SeatFrame {
+                            events,
+                            ..frame(date)
+                        },
+                        &log,
+                        None,
+                    );
+                    assert_eq!(&delta.tables.peace_offers, expected, "{target:?}");
+                    let bytes = codec::encode_delta(&dict, &delta).unwrap();
+                    let patch = codec::decode_delta(&dict, &bytes).unwrap();
+                    assert_eq!(&patch.tables.peace_offers, expected, "{target:?}");
+                    shadow
+                        .apply_authoritative_patch(game.state(), &patch)
+                        .unwrap();
+                    let inbox = if is_recipient {
+                        world.peace_inbox("FRA").collect()
+                    } else {
+                        Vec::new()
+                    };
+                    assert_eq!(
+                        shadow.peace_inbox("FRA").collect::<Vec<_>>(),
+                        inbox,
+                        "{target:?}"
+                    );
+                }
+            };
         let mut send = |world: &mut World, seat, sequence, command| {
             host.submit(
                 seat,
@@ -8339,12 +8340,16 @@ fn diplomatic_invitations_wait_for_the_recipient_and_keep_the_inbox_private() {
     let opening = OpeningWorld::load(ROOT).unwrap();
     let date = opening.start_date();
     let mut diplomacy = DiplomacyState::default();
-    diplomacy.add_opinion_modifier("ENG", "FRA", OpinionModifier {
-        kind: OpinionModifierKind::ImprovedRelations,
-        value_milli: 200_000,
-        yearly_decay_milli: 0,
-        max_abs_milli: 200_000,
-    });
+    diplomacy.add_opinion_modifier(
+        "ENG",
+        "FRA",
+        OpinionModifier {
+            kind: OpinionModifierKind::ImprovedRelations,
+            value_milli: 200_000,
+            yearly_decay_milli: 0,
+            max_abs_milli: 200_000,
+        },
+    );
     let mut rules = opening.state().diplomacy_rules().clone();
     rules.covert = Default::default();
     let initial = opening
@@ -8353,10 +8358,18 @@ fn diplomatic_invitations_wait_for_the_recipient_and_keep_the_inbox_private() {
         .with_diplomacy(diplomacy)
         .with_diplomacy_rules(rules);
     let dict = WireDictionary::new(&initial).unwrap();
-    let alliance = Command::OfferAlliance { actor: "FRA".into(), target: "ENG".into() };
-    let access = Command::RequestMilitaryAccess { actor: "FRA".into(), target: "ENG".into() };
+    let alliance = Command::OfferAlliance {
+        actor: "FRA".into(),
+        target: "ENG".into(),
+    };
+    let access = Command::RequestMilitaryAccess {
+        actor: "FRA".into(),
+        target: "ENG".into(),
+    };
     let answer = |actor: &str, offer_id, accept| Command::RespondDiplomaticOffer {
-        actor: actor.into(), offer_id, accept,
+        actor: actor.into(),
+        offer_id,
+        accept,
     };
     let recipient = SeatSyncTarget::Country("ENG".into());
     let sight = vec![2; initial.visibility_for(Some("ENG")).len()];
@@ -8389,7 +8402,11 @@ fn diplomatic_invitations_wait_for_the_recipient_and_keep_the_inbox_private() {
         let (mut room, client, peer, _) = resumable_world(&opening, &initial, date);
         room.lobby.state.scenario.ai = ai;
         room.start().unwrap();
-        let Message::Launch { generation, sequence: 0 } = receive(&mut room, &client) else {
+        let Message::Launch {
+            generation,
+            sequence: 0,
+        } = receive(&mut room, &client)
+        else {
             panic!("missing launch")
         };
         let (host_seat, guest_seat) = (
@@ -8412,8 +8429,12 @@ fn diplomatic_invitations_wait_for_the_recipient_and_keep_the_inbox_private() {
         let mut local = |room: &mut AuthorityRoom, command| {
             sequence += 1;
             room.local(Message::SubmitCommand(Proposal {
-                generation, seat: host_seat, sequence, command,
-            })).unwrap();
+                generation,
+                seat: host_seat,
+                sequence,
+                command,
+            }))
+            .unwrap();
             let mut receipt = None;
             for update in std::iter::from_fn(|| room.pop_local()) {
                 match update {
@@ -8434,10 +8455,15 @@ fn diplomatic_invitations_wait_for_the_recipient_and_keep_the_inbox_private() {
             loop {
                 room.poll().unwrap();
                 match client.poll().unwrap() {
-                    Some(Frame::StateDelta { server_tick, data, .. }) => {
+                    Some(Frame::StateDelta {
+                        server_tick, data, ..
+                    }) => {
                         client.send(Message::DeltaAck(server_tick)).unwrap();
                         assert_eq!(server_tick, room.tick());
-                        break codec::decode_delta(&dict, &data).unwrap().tables.diplomatic_offers;
+                        break codec::decode_delta(&dict, &data)
+                            .unwrap()
+                            .tables
+                            .diplomatic_offers;
                     }
                     Some(Frame::Control(m)) if matches!(*m, Message::CommandReceipt(_)) => {
                         panic!("the guest received the host's receipt")
@@ -8449,9 +8475,14 @@ fn diplomatic_invitations_wait_for_the_recipient_and_keep_the_inbox_private() {
             }
         };
         let remote = |room: &mut AuthorityRoom, sequence, command| {
-            client.send(Message::SubmitCommand(Proposal {
-                generation, seat: guest_seat, sequence, command,
-            })).unwrap();
+            client
+                .send(Message::SubmitCommand(Proposal {
+                    generation,
+                    seat: guest_seat,
+                    sequence,
+                    command,
+                }))
+                .unwrap();
             let Message::CommandReceipt(r) = receive(room, &client) else {
                 panic!("missing recipient receipt")
             };
@@ -8471,39 +8502,84 @@ fn diplomatic_invitations_wait_for_the_recipient_and_keep_the_inbox_private() {
             assert!(matches!(result, CommandResult::Rejected { code, .. } if code == expected));
         };
 
-        assert!(matches!(local(&mut room, alliance.clone()), CommandResult::Applied(CommandOutcome::Applied)));
+        assert!(matches!(
+            local(&mut room, alliance.clone()),
+            CommandResult::Applied(CommandOutcome::Applied)
+        ));
         assert!(!room.world().diplomacy().allied("FRA", "ENG"));
-        let offer = room.world().diplomatic_inbox("ENG", date).next().unwrap().clone();
+        let offer = room
+            .world()
+            .diplomatic_inbox("ENG", date)
+            .next()
+            .unwrap()
+            .clone();
         let id = offer.id;
-        assert_eq!(offer.kind, DiplomaticOfferKind::Native(DiplomaticAction::OfferAlliance));
+        assert_eq!(
+            offer.kind,
+            DiplomaticOfferKind::Native(DiplomaticAction::OfferAlliance)
+        );
         assert_eq!(delta(&mut room), [(id, Some(offer.clone()))].into());
         for target in [
             recipient.clone(),
             SeatSyncTarget::Country("FRA".into()),
-            SeatSyncTarget::Observer { focus: Some("ENG".into()) },
+            SeatSyncTarget::Observer {
+                focus: Some("ENG".into()),
+            },
         ] {
             let owns_offer = target == recipient;
-            let (baseline, _) = room.world().extract_seat_baseline(target, &sight, frame(date));
-            let decoded = codec::decode_baseline(&dict, &codec::encode_baseline(&dict, &baseline).unwrap()).unwrap();
+            let (baseline, _) = room
+                .world()
+                .extract_seat_baseline(target, &sight, frame(date));
+            let decoded =
+                codec::decode_baseline(&dict, &codec::encode_baseline(&dict, &baseline).unwrap())
+                    .unwrap();
             let mut shadow = initial.clone();
-            shadow.apply_authoritative_baseline(&initial, &decoded).unwrap();
-            assert_eq!(shadow.diplomatic_inbox("ENG", date).next(), owns_offer.then_some(&offer));
+            shadow
+                .apply_authoritative_baseline(&initial, &decoded)
+                .unwrap();
+            assert_eq!(
+                shadow.diplomatic_inbox("ENG", date).next(),
+                owns_offer.then_some(&offer)
+            );
         }
 
-        rejected(local(&mut room, answer("FRA", id, true)), "diplomacy.invalid_offer");
+        rejected(
+            local(&mut room, answer("FRA", id, true)),
+            "diplomacy.invalid_offer",
+        );
         assert!(delta(&mut room).is_empty());
-        rejected(local(&mut room, alliance.clone()), "diplomacy.pending_offer");
+        rejected(
+            local(&mut room, alliance.clone()),
+            "diplomacy.pending_offer",
+        );
         assert!(delta(&mut room).is_empty());
-        assert!(matches!(remote(&mut room, 1, answer("ENG", id, false)), CommandResult::Applied(CommandOutcome::Applied)));
+        assert!(matches!(
+            remote(&mut room, 1, answer("ENG", id, false)),
+            CommandResult::Applied(CommandOutcome::Applied)
+        ));
         assert_eq!(delta(&mut room), [(id, None)].into());
         assert!(!room.world().diplomacy().allied("FRA", "ENG"));
-        rejected(remote(&mut room, 2, answer("ENG", id, false)), "diplomacy.invalid_offer");
+        rejected(
+            remote(&mut room, 2, answer("ENG", id, false)),
+            "diplomacy.invalid_offer",
+        );
         assert!(delta(&mut room).is_empty());
 
-        assert!(matches!(local(&mut room, access.clone()), CommandResult::Applied(CommandOutcome::Applied)));
+        assert!(matches!(
+            local(&mut room, access.clone()),
+            CommandResult::Applied(CommandOutcome::Applied)
+        ));
         assert!(!room.world().diplomacy().has_military_access("FRA", "ENG"));
-        let offer = room.world().diplomatic_inbox("ENG", date).next().unwrap().clone();
-        assert_eq!(offer.kind, DiplomaticOfferKind::Native(DiplomaticAction::RequestMilitaryAccess));
+        let offer = room
+            .world()
+            .diplomatic_inbox("ENG", date)
+            .next()
+            .unwrap()
+            .clone();
+        assert_eq!(
+            offer.kind,
+            DiplomaticOfferKind::Native(DiplomaticAction::RequestMilitaryAccess)
+        );
         assert_eq!(delta(&mut room), [(offer.id, Some(offer.clone()))].into());
         let dispatched = room.world().diplomacy().diplomat_pool("FRA");
         let tick = room.tick();
@@ -8536,8 +8612,25 @@ fn diplomatic_invitations_wait_for_the_recipient_and_keep_the_inbox_private() {
 
     let mut world = initial;
     let mut host = Host::local(&mut world, 1, Some("FRA")).unwrap();
-    host.submit(1, Proposal { generation: 1, seat: 1, sequence: 1, command: access }).unwrap();
-    let (_, outcome) = host.seal(&mut world, &mut Simulation::new(date), vec![], false, &mut EventSink::for_commit()).unwrap();
+    host.submit(
+        1,
+        Proposal {
+            generation: 1,
+            seat: 1,
+            sequence: 1,
+            command: access,
+        },
+    )
+    .unwrap();
+    let (_, outcome) = host
+        .seal(
+            &mut world,
+            &mut Simulation::new(date),
+            vec![],
+            false,
+            &mut EventSink::for_commit(),
+        )
+        .unwrap();
     outcome.receipts.into_iter().next().unwrap().result.unwrap();
     assert!(world.diplomacy().has_military_access("FRA", "ENG"));
     assert!(world.diplomatic_inbox("ENG", date).next().is_none());

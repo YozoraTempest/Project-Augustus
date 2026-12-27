@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 use crate::encoding::Eu4Tape;
-use crate::{Error, content::{ContentStack, ordered_files}, script};
+use crate::{
+    Error,
+    content::{ContentStack, ordered_files},
+    script,
+};
 use augustus_core::{Money, TradeCenterModifier, TradeCenterTier};
 use std::collections::BTreeMap;
 
@@ -13,12 +17,20 @@ pub(super) fn inflation_cost(stack: &ContentStack) -> Result<Money, Error> {
                 continue;
             }
             amount = Money::ZERO;
-            for (key, operator, value) in value.read_object()
-                .map_err(|e| Error::invalid(&file.path, e.to_string()))?.fields() {
+            for (key, operator, value) in value
+                .read_object()
+                .map_err(|e| Error::invalid(&file.path, e.to_string()))?
+                .fields()
+            {
                 if key.read_str() == "center_of_trade_upgrade_cost" {
                     script::equal(&file, operator, "center_of_trade_upgrade_cost")?;
-                    amount = value.read_string().ok().and_then(|raw| raw.parse().ok())
-                        .ok_or_else(|| Error::invalid(&file.path, "invalid center_of_trade_upgrade_cost"))?;
+                    amount = value
+                        .read_string()
+                        .ok()
+                        .and_then(|raw| raw.parse().ok())
+                        .ok_or_else(|| {
+                            Error::invalid(&file.path, "invalid center_of_trade_upgrade_cost")
+                        })?;
                 }
             }
         }
@@ -47,16 +59,33 @@ pub(super) fn load(stack: &ContentStack) -> Result<Vec<TradeCenterTier>, Error> 
                 country: Vec::new(),
             };
             let mut has_type = false;
-            for (field, operator, value) in value.read_object().map_err(|e| invalid(&e.to_string()))?.fields() {
+            for (field, operator, value) in value
+                .read_object()
+                .map_err(|e| invalid(&e.to_string()))?
+                .fields()
+            {
                 let name = field.read_str();
                 script::equal(&file, operator, &name)?;
                 let atom = || value.read_string().map_err(|e| invalid(&e.to_string()));
                 match name.as_ref() {
-                    "level" => tier.level = atom()?.parse().map_err(|_| invalid("invalid trade center level"))?,
-                    "development" => tier.development = atom()?.parse().map_err(|_| invalid("invalid trade center development"))?,
+                    "level" => {
+                        tier.level = atom()?
+                            .parse()
+                            .map_err(|_| invalid("invalid trade center level"))?
+                    }
+                    "development" => {
+                        tier.development = atom()?
+                            .parse()
+                            .map_err(|_| invalid("invalid trade center development"))?
+                    }
                     "cost" => {
-                        tier.cost = Some(atom()?.parse::<Money>().ok().filter(|&v| v >= Money::ZERO)
-                            .ok_or_else(|| invalid("invalid trade center cost"))?);
+                        tier.cost = Some(
+                            atom()?
+                                .parse::<Money>()
+                                .ok()
+                                .filter(|&v| v >= Money::ZERO)
+                                .ok_or_else(|| invalid("invalid trade center cost"))?,
+                        );
                     }
                     "type" => {
                         tier.coastal = match atom()?.as_ref() {
@@ -72,13 +101,23 @@ pub(super) fn load(stack: &ContentStack) -> Result<Vec<TradeCenterTier>, Error> 
                             "state_modifiers" => &mut tier.area,
                             _ => &mut tier.country,
                         };
-                        for (key, operator, value) in value.read_object().map_err(|e| invalid(&e.to_string()))?.fields() {
+                        for (key, operator, value) in value
+                            .read_object()
+                            .map_err(|e| invalid(&e.to_string()))?
+                            .fields()
+                        {
                             let key = key.read_str().into_owned();
                             script::equal(&file, operator, &key)?;
                             let raw = value.read_string().map_err(|e| invalid(&e.to_string()))?;
-                            let amount = raw.parse::<Money>().map_err(|_| invalid("invalid trade center modifier amount"))?;
+                            let amount = raw
+                                .parse::<Money>()
+                                .map_err(|_| invalid("invalid trade center modifier amount"))?;
                             let effect = script::parse_modifier_value(&key, &raw);
-                            group.push(TradeCenterModifier { key, amount, effect });
+                            group.push(TradeCenterModifier {
+                                key,
+                                amount,
+                                effect,
+                            });
                         }
                     }
                     _ => {}

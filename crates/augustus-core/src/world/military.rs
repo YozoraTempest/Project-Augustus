@@ -116,7 +116,10 @@ impl World {
     }
 
     /// 以国家标签 `country` 查询当前空闲的正整数军号，按升序返回，登船部队仍占用原号。
-    pub(super) fn available_army_numbers(&self, country: &str) -> impl Iterator<Item = u32> + use<> {
+    pub(super) fn available_army_numbers(
+        &self,
+        country: &str,
+    ) -> impl Iterator<Item = u32> + use<> {
         free_army_numbers(
             self.all_armies()
                 .filter(|army| army.country == country)

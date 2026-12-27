@@ -59,10 +59,17 @@ fn scenario() -> (World, GameDate) {
             .collect(),
         ..Default::default()
     };
-    let world = World::new(states, provinces.collect(), ids, [], common::military_rules(), [])
-        .unwrap()
-        .with_diplomacy(relations)
-        .with_diplomacy_rules(rules);
+    let world = World::new(
+        states,
+        provinces.collect(),
+        ids,
+        [],
+        common::military_rules(),
+        [],
+    )
+    .unwrap()
+    .with_diplomacy(relations)
+    .with_diplomacy_rules(rules);
     (world, GameDate::new(1450, 1, 1).unwrap())
 }
 
@@ -94,19 +101,30 @@ fn subject_permissions_allow_only_declared_targets() {
     assert!(!world.subject_can_rival("BBB", "CCC"));
     assert!(!world.subject_can_fight("GGG", "AAA"));
     assert!(!world.subject_can_fight("FFF", "AAA"));
-    assert!(matches!(world.check_player_declaration("BBB", "DDD"), Err(WarActionError::SubjectRestricted)));
+    assert!(matches!(
+        world.check_player_declaration("BBB", "DDD"),
+        Err(WarActionError::SubjectRestricted)
+    ));
     let preview = world
         .quote_declaration("BBB", "CCC", Some(CasusBelli::NoCb), &[], date)
         .unwrap();
     assert_eq!(preview.war.leader(WarSide::Defender), "CCC");
-    world.execute(Command::DeclareWarQuoted {
-        attacker: "BBB".into(),
-        defender: "CCC".into(),
-        cb: CasusBelli::NoCb,
-        call_allies: vec![],
-        expected: preview.cost,
-    }, date).unwrap();
-    assert_eq!(world.war_between("BBB", "CCC").unwrap().side_of("AAA"), None);
+    world
+        .execute(
+            Command::DeclareWarQuoted {
+                attacker: "BBB".into(),
+                defender: "CCC".into(),
+                cb: CasusBelli::NoCb,
+                call_allies: vec![],
+                expected: preview.cost,
+            },
+            date,
+        )
+        .unwrap();
+    assert_eq!(
+        world.war_between("BBB", "CCC").unwrap().side_of("AAA"),
+        None
+    );
 }
 
 #[test]

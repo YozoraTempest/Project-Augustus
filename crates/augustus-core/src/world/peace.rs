@@ -105,15 +105,12 @@ impl World {
                 .into_iter()
                 .flatten()
                 .filter_map(|id| {
-                    self.provinces[id]
-                        .development
-                        .total()
-                        .map(|dev| {
-                            self.diplomacy_rules
-                                .peace
-                                .province_cost(dev, capital == Some(*id), true)
-                                .total
-                        })
+                    self.provinces[id].development.total().map(|dev| {
+                        self.diplomacy_rules
+                            .peace
+                            .province_cost(dev, capital == Some(*id), true)
+                            .total
+                    })
                 })
                 .sum(),
         )
@@ -396,7 +393,11 @@ impl World {
         let mut extensions = self.price_peace_extensions(war, (offerer, target), terms, date)?;
         if !terms.special_terms.is_empty() {
             extensions.special = self.price_special_terms(
-                war, tribute_parties(offerer, target, terms.offer), terms, date, humans,
+                war,
+                tribute_parties(offerer, target, terms.offer),
+                terms,
+                date,
+                humans,
             )?;
         }
         Ok(self.quote_priced_treaty(scope, (offerer, target), terms, extensions, date)?)
@@ -547,7 +548,8 @@ impl World {
             .chain(special.rows.iter().map(|row| row.1))
             .fold(0, i64::saturating_add);
         let revolutionary = self.price_revolution(war, offerer, target, terms, cost_milli)?;
-        let cost_milli = cost_milli.saturating_add(revolutionary.as_ref().map_or(0, |q| q.cost_milli));
+        let cost_milli =
+            cost_milli.saturating_add(revolutionary.as_ref().map_or(0, |q| q.cost_milli));
         let white_peace = rivalry.is_none()
             && revolution.is_none()
             && covert.is_empty()
@@ -601,7 +603,12 @@ impl World {
         };
         let mut ae_impacts =
             self.quote_cession_ae(war, scope.separate.is_some(), recipient, payer, &demands);
-        self.add_special_ae(&mut ae_impacts, recipient, payer, extensions.special.ae_milli);
+        self.add_special_ae(
+            &mut ae_impacts,
+            recipient,
+            payer,
+            extensions.special.ae_milli,
+        );
         let separate_party = scope.separate_party(war, offerer, target);
         let coalition_risk_countries = ae_impacts
             .iter()
@@ -959,12 +966,14 @@ impl World {
             self.change_log.country(D::DIPLOMACY, &offer.proposer);
             self.change_log.country(D::DIPLOMACY, actor);
             let offer = self.war_state.peace_offers.remove(&id).unwrap();
-            self.war_state.peace_rejections.push(crate::war::PeaceRejection {
-                war_id: offer.war_id,
-                proposer: offer.proposer,
-                target: offer.target,
-                rejected_on: date,
-            });
+            self.war_state
+                .peace_rejections
+                .push(crate::war::PeaceRejection {
+                    war_id: offer.war_id,
+                    proposer: offer.proposer,
+                    target: offer.target,
+                    rejected_on: date,
+                });
             return Ok(());
         }
         let offer = offer.clone();
@@ -1058,7 +1067,10 @@ impl World {
         let (recipient, payer) = tribute_parties(offerer, target, terms.offer);
         let revolution = if let Some((_, price)) = quote.revolution {
             self.price_revolution(
-                &self.war_state.active[&scope.war_id], offerer, target, terms,
+                &self.war_state.active[&scope.war_id],
+                offerer,
+                target,
+                terms,
                 quote.cost_milli - price,
             )?
         } else {
@@ -1157,13 +1169,21 @@ impl World {
         }
         if let Some(term) = terms.rivalry {
             self.apply_rival_treaty(term, date);
-        } else if terms.special_terms.iter().any(|id| id == "po_humiliate_rival") {
+        } else if terms
+            .special_terms
+            .iter()
+            .any(|id| id == "po_humiliate_rival")
+        {
             self.humiliate_rival(recipient, payer, date);
         }
         self.reward_victory(recipient, quote.prestige_milli);
         if !terms.special_terms.is_empty() {
             self.apply_special_terms(
-                (recipient, payer), terms.special_terms, &quote, (date, humans), sink.as_deref_mut(),
+                (recipient, payer),
+                terms.special_terms,
+                &quote,
+                (date, humans),
+                sink.as_deref_mut(),
             )?;
         }
         if let Some(until) = quote.alliance_cooldown_until {
@@ -1663,7 +1683,14 @@ impl World {
             .peace
             .truce_expiry(date, 0, self.peace_cost_cap_milli())
             .ok_or(PeaceError::DateOutOfRange)?;
-        self.apply_peace(scope, (left, right), BTreeMap::new(), (date, None), until, None)?;
+        self.apply_peace(
+            scope,
+            (left, right),
+            BTreeMap::new(),
+            (date, None),
+            until,
+            None,
+        )?;
         Ok(until)
     }
 
@@ -2013,7 +2040,10 @@ impl World {
             .filter(|(_, battle)| {
                 battle.side_armies(0).iter().any(|left| {
                     battle.side_armies(1).iter().any(|right| {
-                        bound(&self.army_rows()[left].country, &self.army_rows()[right].country)
+                        bound(
+                            &self.army_rows()[left].country,
+                            &self.army_rows()[right].country,
+                        )
                     })
                 })
             })

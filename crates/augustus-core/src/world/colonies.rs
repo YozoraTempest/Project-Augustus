@@ -150,7 +150,12 @@ impl World {
         });
         routes.into_iter().map(|(id, (_, d))| (id, d)).collect()
     }
-    pub(super) fn colonial_distance(&self, tag: &str, id: u32, seas: &BTreeMap<u32, u32>) -> Option<u32> {
+    pub(super) fn colonial_distance(
+        &self,
+        tag: &str,
+        id: u32,
+        seas: &BTreeMap<u32, u32>,
+    ) -> Option<u32> {
         if self
             .direct_land_neighbors(id)
             .any(|n| self.owned_core(tag, n))

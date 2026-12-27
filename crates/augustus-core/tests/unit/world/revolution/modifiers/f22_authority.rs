@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use super::super::examples::*;
-use crate::{
-    AbsolutismAction, AgeDef, AgeRules, ModifierKey, ModifierValue, script::TriggerExpr,
-};
+use crate::{AbsolutismAction, AgeDef, AgeRules, ModifierKey, ModifierValue, script::TriggerExpr};
 #[test]
 fn zealous_government_suspends_absolutism_and_pays_for_each_strengthening_once() {
     let mut w = world().with_age_rules(

@@ -229,12 +229,7 @@ impl World {
         Ok((first, region))
     }
 
-    fn check_region_limits(
-        &self,
-        tag: &str,
-        first: u32,
-        rule: &InvestmentRule,
-    ) -> Result<(), E> {
+    fn check_region_limits(&self, tag: &str, first: u32, rule: &InvestmentRule) -> Result<(), E> {
         rule.exclusions
             .iter()
             .all(|(id, threshold)| {

@@ -12,12 +12,16 @@ pub(super) fn monarch_skill_bounds(
     diagnostics: &mut Vec<super::ScriptDiagnostic>,
 ) -> Option<[u32; 2]> {
     let mut read = |key: &str| {
-        defines.u32("NCountry", key).inspect_err(|error| {
-            diagnostics.push(super::ScriptDiagnostic::File {
-                path: defines.source_path("NCountry", key).into(),
-                message: error.to_string(),
-            });
-        }).ok().flatten()
+        defines
+            .u32("NCountry", key)
+            .inspect_err(|error| {
+                diagnostics.push(super::ScriptDiagnostic::File {
+                    path: defines.source_path("NCountry", key).into(),
+                    message: error.to_string(),
+                });
+            })
+            .ok()
+            .flatten()
     };
     let low = read("MONARCH_MIN_SKILL")?;
     let high = read("MONARCH_MAX_SKILL")?;
@@ -138,16 +142,29 @@ impl Compiler<'_> {
 
     fn define_ruler(&mut self, f: &Field, saved: Option<&Field>) -> Option<E> {
         use super::action_declarations::{boolean, fields};
-        if !fields(self, f, &[
-            "name", "dynasty", "culture", "religion", "change_adm", "change_dip",
-            "change_mil", "min_age", "male",
-        ]) || f.fields.iter().any(|arg| scalar_arg(arg).is_none()) {
+        if !fields(
+            self,
+            f,
+            &[
+                "name",
+                "dynasty",
+                "culture",
+                "religion",
+                "change_adm",
+                "change_dip",
+                "change_mil",
+                "min_age",
+                "male",
+            ],
+        ) || f.fields.iter().any(|arg| scalar_arg(arg).is_none())
+        {
             return None;
         }
         let advisor_name_from = match saved {
-            Some(s) if fields(self, s, &["key", "type", "scope"])
-                && s.text("type") == Some("advisor")
-                && scalar_arg(s.get("key")?)? == f.text("name")? =>
+            Some(s)
+                if fields(self, s, &["key", "type", "scope"])
+                    && s.text("type") == Some("advisor")
+                    && scalar_arg(s.get("key")?)? == f.text("name")? =>
             {
                 Some(country_scope(s.text("scope")?)?)
             }
@@ -161,10 +178,18 @@ impl Compiler<'_> {
         }
         Some(E::DefineRuler(RulerDefinition {
             advisor_name_from,
-            dynasty_from: f.text("dynasty").map_or(Some(None), |id| country_scope(id).map(Some))?,
+            dynasty_from: f
+                .text("dynasty")
+                .map_or(Some(None), |id| country_scope(id).map(Some))?,
             culture_from: country_scope(f.text("culture")?)?,
-            religion_from: f.text("religion").map_or(Some(None), |id| country_scope(id).map(Some))?,
-            skill_changes: [change("change_adm")?, change("change_dip")?, change("change_mil")?],
+            religion_from: f
+                .text("religion")
+                .map_or(Some(None), |id| country_scope(id).map(Some))?,
+            skill_changes: [
+                change("change_adm")?,
+                change("change_dip")?,
+                change("change_mil")?,
+            ],
             min_age,
             male: f.get("male").map_or(Some(None), |v| boolean(v).map(Some))?,
         }))
@@ -221,8 +246,12 @@ impl Compiler<'_> {
                         && child.key == "exile_heir_as"
                         && let Some(key) = super::action_declarations::scalar(child)
                         && let Some(source) = country_scope(&x.key)
-                        && fields.next_if(|y| y.key == "set_heir"
-                            && super::action_declarations::scalar(y) == Some(key)).is_some()
+                        && fields
+                            .next_if(|y| {
+                                y.key == "set_heir"
+                                    && super::action_declarations::scalar(y) == Some(key)
+                            })
+                            .is_some()
                     {
                         return vec![E::TransferHeir(source)];
                     }
@@ -446,7 +475,9 @@ impl Compiler<'_> {
             "override_country_name" => {
                 let key = scalar_arg(f)?;
                 if matches!(key, "yes" | "no" | "true" | "false")
-                    || !key.chars().all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.'))
+                    || !key
+                        .chars()
+                        .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.'))
                 {
                     return None;
                 }
@@ -484,10 +515,15 @@ impl Compiler<'_> {
             "add_revolutionary_zeal" => E::AddRevolutionaryZeal(f.number(1000)?),
             "kill_ruler" if v == Some("yes") => E::KillRuler,
             "kill_heir" if v == Some("yes") => E::KillHeir,
-            "kill_heir" if self.diplomatic_court_effects()
-                && super::action_declarations::fields(self, f, &["allow_new_heir"])
-                && f.get("allow_new_heir").is_none_or(|arg|
-                    super::action_declarations::boolean(arg) == Some(false)) => E::KillHeir,
+            "kill_heir"
+                if self.diplomatic_court_effects()
+                    && super::action_declarations::fields(self, f, &["allow_new_heir"])
+                    && f.get("allow_new_heir").is_none_or(|arg| {
+                        super::action_declarations::boolean(arg) == Some(false)
+                    }) =>
+            {
+                E::KillHeir
+            }
             "define_ruler" if self.diplomatic_court_effects() => self.define_ruler(f, None)?,
             "set_global_flag" => E::SetGlobalFlag(v?.into()),
             "clr_global_flag" => E::ClrGlobalFlag(v?.into()),
@@ -726,7 +762,9 @@ impl Compiler<'_> {
                 E::AddTrust {
                     who: country_scope(f.text("who")?)?,
                     value_milli: strict_scalar_milli(f.get("value")?)?.try_into().ok()?,
-                    mutual: f.get("mutual").map_or(Some(false), super::action_declarations::boolean)?,
+                    mutual: f
+                        .get("mutual")
+                        .map_or(Some(false), super::action_declarations::boolean)?,
                 }
             }
             "add_opinion" if f.get("modifier").is_none() => E::AddOpinion {

@@ -75,7 +75,8 @@ impl World {
     }
 
     fn liberty_power_class(&self, subject: &str) -> Option<i32> {
-        self.subject_rules(subject).map(|rules| rules.relative_power_class)
+        self.subject_rules(subject)
+            .map(|rules| rules.relative_power_class)
     }
 
     fn liberty_desire_from_strength(
@@ -89,8 +90,13 @@ impl World {
         let opinion = self.opinion_milli(subject, overlord)?;
         let rules = self.subject_rules(subject);
         let per_dev = rules.map_or_else(
-            || self.economy_rules.liberty_desire_per_development.get(&tie.kind)
-                .copied().unwrap_or_default(),
+            || {
+                self.economy_rules
+                    .liberty_desire_per_development
+                    .get(&tie.kind)
+                    .copied()
+                    .unwrap_or_default()
+            },
             |rules| rules.liberty_desire_development_ratio,
         );
         let dev_desire = if per_dev == Money::ZERO {
@@ -100,7 +106,8 @@ impl World {
                 .owned_land_provinces(subject)
                 .map(|id| i128::from(self.provinces[&id].development.total().unwrap_or_default()))
                 .sum();
-            let factor = self.country_factor(overlord, ModifierKey::LibertyDesireFromSubjectDevelopment);
+            let factor =
+                self.country_factor(overlord, ModifierKey::LibertyDesireFromSubjectDevelopment);
             Money::from(dev) * per_dev * Money::new(factor, 3)
         };
         let reduction = self.country_flat(overlord, ModifierKey::ReducedLibertyDesire);
@@ -114,19 +121,34 @@ impl World {
                 (_, 0) => liberty.relative_power,
                 _ => liberty.relative_power * Money::from(subjects) / Money::from(ruler),
             };
-            let opinion_factor = if opinion < 0 { liberty.negative_opinion } else { liberty.positive_opinion };
+            let opinion_factor = if opinion < 0 {
+                liberty.negative_opinion
+            } else {
+                liberty.positive_opinion
+            };
             let opinion_desire = Money::new(i64::from(opinion).abs(), 3) * opinion_factor;
-            let ahead = subject_country.dip_tech.zip(ruler_country.dip_tech)
+            let ahead = subject_country
+                .dip_tech
+                .zip(ruler_country.dip_tech)
                 .map_or(0, |(a, b)| a.saturating_sub(b));
-            let same_dynasty = subject_country.monarch.as_ref()
+            let same_dynasty = subject_country
+                .monarch
+                .as_ref()
                 .zip(ruler_country.monarch.as_ref())
-                .is_some_and(|(subject, ruler)| subject.dynasty.is_some() && subject.dynasty == ruler.dynasty);
-            let mut desire = rules.base_liberty_desire + power + dev_desire + opinion_desire
+                .is_some_and(|(subject, ruler)| {
+                    subject.dynasty.is_some() && subject.dynasty == ruler.dynasty
+                });
+            let mut desire = rules.base_liberty_desire
+                + power
+                + dev_desire
+                + opinion_desire
                 + Money::from(ahead) * liberty.diplomatic_technology
-                + Money::new(i64::from(ruler_country.war_exhaustion_milli), 3) * liberty.war_exhaustion
+                + Money::new(i64::from(ruler_country.war_exhaustion_milli), 3)
+                    * liberty.war_exhaustion
                 + Money::new(-i64::from(ruler_country.prestige_milli.min(0)), 3)
                     * rules.liberty_desire_negative_prestige
-                + upgrade - reduction;
+                + upgrade
+                - reduction;
             if liberty.diplomatic_reputation != Money::ZERO {
                 desire += self.country_flat(overlord, ModifierKey::DiplomaticReputation)
                     * liberty.diplomatic_reputation;
@@ -150,8 +172,10 @@ impl World {
                 desire += Money::new(i64::from(ruler_country.mercantilism_milli), 3)
                     * liberty.mercantilism;
                 if liberty.administrative_efficiency != Money::ZERO {
-                    desire += Money::new(self.country_rate(overlord, ModifierKey::AdministrativeEfficiency), 1)
-                        * liberty.administrative_efficiency;
+                    desire += Money::new(
+                        self.country_rate(overlord, ModifierKey::AdministrativeEfficiency),
+                        1,
+                    ) * liberty.administrative_efficiency;
                 }
             }
             desire
@@ -161,12 +185,13 @@ impl World {
                 (_, 0) => 100,
                 _ => 100 * subjects / ruler,
             };
-            Money::from(power - i128::from(opinion) / 4_000)
-                + dev_desire.trunc() - reduction.trunc() + upgrade
+            Money::from(power - i128::from(opinion) / 4_000) + dev_desire.trunc()
+                - reduction.trunc()
+                + upgrade
         };
         let max = Money::from(100);
-        let result = (base.clamp(Money::ZERO, max) + Money::from(tie.liberty_delta))
-            .clamp(Money::ZERO, max);
+        let result =
+            (base.clamp(Money::ZERO, max) + Money::from(tie.liberty_delta)).clamp(Money::ZERO, max);
         Some(u8::try_from(result.trunc()).expect("liberty desire is within 0–100"))
     }
 }

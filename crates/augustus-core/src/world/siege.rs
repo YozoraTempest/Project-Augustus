@@ -428,7 +428,13 @@ impl World {
 
     /// 按目标日期的省份、所属国和当前内容栈的建筑定义计算预览要塞等级。
     pub fn preview_fort_level(&self, id: u32, province: &Province, country: &Country) -> u32 {
-        fort_sources(province, id, |tag| (tag == country.tag()).then_some(country), &self.buildings).level
+        fort_sources(
+            province,
+            id,
+            |tag| (tag == country.tag()).then_some(country),
+            &self.buildings,
+        )
+        .level
     }
 
     pub fn province_garrison(&self, id: u32) -> Option<u32> {

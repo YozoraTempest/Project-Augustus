@@ -38,7 +38,10 @@ fn opening_roster_respects_service_dates_and_keeps_the_last_active_appointment()
         (1, 2, 5, 0)
     );
     assert_eq!(leader.personality.as_deref(), Some("wind_reader"));
-    assert_eq!(leader.path, PathBuf::from("history/countries/FEN - Fen.txt"));
+    assert_eq!(
+        leader.path,
+        PathBuf::from("history/countries/FEN - Fen.txt")
+    );
     assert!(roster(history, "1501.1.1").unwrap().is_empty());
 }
 

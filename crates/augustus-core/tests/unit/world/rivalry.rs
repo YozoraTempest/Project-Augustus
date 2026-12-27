@@ -95,7 +95,10 @@ fn rivalry_replace_cooldown_and_eclipse() {
     assert_eq!(w.country("AAA").unwrap().monarch_power.dip, 25);
     assert!(!w.diplomacy().rival("AAA", "BBB"));
     w.force_end_rivalry("AAA", "CCC", date(1505));
-    assert_eq!(w.diplomacy().rival_banned_until("AAA", "CCC"), Some(date(1520)));
+    assert_eq!(
+        w.diplomacy().rival_banned_until("AAA", "CCC"),
+        Some(date(1520))
+    );
     let history = w.capture_rivalry();
     w.restore_rivalry(serde_json::from_str(&serde_json::to_string(&history).unwrap()).unwrap())
         .unwrap();

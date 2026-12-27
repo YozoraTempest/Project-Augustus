@@ -82,8 +82,11 @@ impl World {
                     return None;
                 }
                 let load = self.transport_load(id)?;
-                (load.capacity > 0 && load.loaded == 0 && !self.fleet_engaged(id))
-                    .then_some((id, fleet, load.capacity))
+                (load.capacity > 0 && load.loaded == 0 && !self.fleet_engaged(id)).then_some((
+                    id,
+                    fleet,
+                    load.capacity,
+                ))
             })
             .collect();
         let max_capacity = fleets.iter().map(|&(_, _, capacity)| capacity).max()?;
@@ -116,7 +119,10 @@ impl World {
                 let threats = self.hostile_fleet_seas(tag);
                 let enemies: BTreeSet<_> = self
                     .wars_of(tag)
-                    .flat_map(|war| war.participants(war.side_of(tag).unwrap().opposite()).keys())
+                    .flat_map(|war| {
+                        war.participants(war.side_of(tag).unwrap().opposite())
+                            .keys()
+                    })
                     .collect();
                 (ports, threats, enemies)
             });
@@ -145,8 +151,7 @@ impl World {
                                     .ok()
                                     .map(|route| route.days_remaining(date))
                             }
-                        })
-                        else {
+                        }) else {
                             continue;
                         };
                         for sea in seas
@@ -155,9 +160,8 @@ impl World {
                             .copied()
                             .chain(port_sea.filter(|_| seas.is_none()))
                         {
-                            let Some(crossing) = *crossing_lengths
-                                .entry((port, sea))
-                                .or_insert_with(|| {
+                            let Some(crossing) =
+                                *crossing_lengths.entry((port, sea)).or_insert_with(|| {
                                     let path = self.naval_path(tag, port, sea).ok()?;
                                     path.iter()
                                         .all(|node| !threats.contains(node))
@@ -170,9 +174,8 @@ impl World {
                                 if capacity < army.regiments.len() {
                                     continue;
                                 }
-                                let Some(sail) = *carrier_lengths
-                                    .entry((carrier, port))
-                                    .or_insert_with(|| {
+                                let Some(sail) =
+                                    *carrier_lengths.entry((carrier, port)).or_insert_with(|| {
                                         if fleet.province == port {
                                             return Some(0);
                                         }

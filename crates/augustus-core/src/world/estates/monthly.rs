@@ -47,14 +47,8 @@ impl World {
                 }
             }
             for effects in expired.drain(..) {
-                let _ = self.country_effects(
-                    &tag,
-                    effects,
-                    date,
-                    humans,
-                    sink.as_deref_mut(),
-                    |_| {},
-                );
+                let _ =
+                    self.country_effects(&tag, effects, date, humans, sink.as_deref_mut(), |_| {});
             }
             let scope = ScopeContext::country(&tag);
             // Expiry hooks may change the roster, so copy the slot order after they run.

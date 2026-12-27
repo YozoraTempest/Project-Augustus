@@ -9,8 +9,8 @@ pub use administration::{AdministrationView, CompanyProvinceView, CompanyRegionP
 pub use commerce::*;
 mod ages;
 mod celestial;
-mod disasters;
 mod diplomacy;
+mod disasters;
 mod estates;
 mod faith;
 mod government;
@@ -24,8 +24,8 @@ pub mod revolution;
 pub mod rivalry;
 pub use ages::*;
 pub use celestial::*;
-pub use disasters::*;
 pub use diplomacy::*;
+pub use disasters::*;
 pub use estates::*;
 pub use faith::*;
 pub(crate) use faith::{build_faith_resources, build_faith_resources_summary};
@@ -569,8 +569,13 @@ impl View<'_> {
                     return Err(QueryError::UnavailableTarget);
                 }
                 QueryResponse::ScriptedActions(
-                    world.script_catalog().scripted_diplomatic_actions.keys()
-                        .map(|id| world.quote_scripted_action(actor, target, id, self.date, self.humans))
+                    world
+                        .script_catalog()
+                        .scripted_diplomatic_actions
+                        .keys()
+                        .map(|id| {
+                            world.quote_scripted_action(actor, target, id, self.date, self.humans)
+                        })
                         .filter(|quote| quote.visible)
                         .collect(),
                 )

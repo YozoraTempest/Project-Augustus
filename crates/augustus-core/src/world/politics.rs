@@ -202,15 +202,11 @@ impl World {
                 .saturating_add(skill)
                 .saturating_add(u32::from(self.power_projection(tag) >= 50));
         }
-        for ((n, kind), key) in points
-            .iter_mut()
-            .zip(crate::TECHNOLOGY_BRANCHES)
-            .zip([
-                ModifierKey::CountryAdminPower,
-                ModifierKey::CountryDiplomaticPower,
-                ModifierKey::CountryMilitaryPower,
-            ])
-        {
+        for ((n, kind), key) in points.iter_mut().zip(crate::TECHNOLOGY_BRANCHES).zip([
+            ModifierKey::CountryAdminPower,
+            ModifierKey::CountryDiplomaticPower,
+            ModifierKey::CountryMilitaryPower,
+        ]) {
             let modifier: i32 = self
                 .country_flat(tag, key)
                 .trunc()
@@ -302,7 +298,11 @@ impl World {
             let [land, navy] = monthly[tag].3;
             country.monarch_power.mil = country.monarch_power.mil.saturating_sub(land);
             let penalty = relation_penalties.get(tag.as_str()).copied().unwrap_or(0);
-            country.monarch_power.dip = country.monarch_power.dip.saturating_sub(penalty).saturating_sub(navy);
+            country.monarch_power.dip = country
+                .monarch_power
+                .dip
+                .saturating_sub(penalty)
+                .saturating_sub(navy);
             if country.monarch_power != prior {
                 self.change_log.country(D::MONARCH_PWR, tag);
             }
@@ -1103,10 +1103,7 @@ fn monthly_power_income(country: &Country, rules: &PoliticsRules) -> [u32; 3] {
         .map(|skill| rules.base_monthly_power.saturating_add(skill))
 }
 
-fn reset_capital_autonomy(
-    provinces: &mut super::ProvinceTable,
-    country: &crate::Country,
-) {
+fn reset_capital_autonomy(provinces: &mut super::ProvinceTable, country: &crate::Country) {
     if let Some(id) = country.capital
         && let Some(province) = provinces.get_mut(&id)
         && province.owner.as_deref() == Some(country.tag())

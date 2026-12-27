@@ -47,24 +47,49 @@ fn strengthening_follows_the_controlled_government_and_rejects_equal_balance_swa
         land.development.tax = Some(1);
         land.development.production = Some(1);
         land.development.manpower = Some(1);
-        World::new([country], [(1, land)].into(), [1], [], common::military_rules(), [])
-            .unwrap()
-            .with_script_catalog(catalog)
+        World::new(
+            [country],
+            [(1, land)].into(),
+            [1],
+            [],
+            common::military_rules(),
+            [],
+        )
+        .unwrap()
+        .with_script_catalog(catalog)
     };
     let mut monarchy = opening("monarchy");
     let read = |world: &World, seat| {
         let query::QueryResponse::Celestial(view) = world.execute_query(
-            &seat, &[1; 2], LedgerPolicy::Standard, date, &QueryRequest::Celestial,
+            &seat,
+            &[1; 2],
+            LedgerPolicy::Standard,
+            date,
+            &QueryRequest::Celestial,
         ) else {
             panic!("missing government view");
         };
         view.private
     };
     let seat = SeatSyncTarget::Country("AAA".into());
-    assert!(read(&monarchy, SeatSyncTarget::Observer { focus: Some("AAA".into()) }).is_none());
+    assert!(
+        read(
+            &monarchy,
+            SeatSyncTarget::Observer {
+                focus: Some("AAA".into())
+            }
+        )
+        .is_none()
+    );
     let quote = read(&monarchy, seat.clone()).unwrap().strengthen.unwrap();
-    assert_eq!((quote.resource, quote.gain), (Legitimacy, Money::new(45, 1)));
-    let order = |expected| Command::StrengthenGovernment { country: "AAA".into(), expected };
+    assert_eq!(
+        (quote.resource, quote.gain),
+        (Legitimacy, Money::new(45, 1))
+    );
+    let order = |expected| Command::StrengthenGovernment {
+        country: "AAA".into(),
+        expected,
+    };
     let mut republic = opening("republic")
         .with_government_history([("AAA".into(), GovernmentHistory::default())].into());
     assert_eq!(
@@ -77,22 +102,29 @@ fn strengthening_follows_the_controlled_government_and_rejects_equal_balance_swa
         events: &[],
     };
     let (observer, _) = republic.extract_seat_baseline(
-        SeatSyncTarget::Observer { focus: Some("AAA".into()) },
+        SeatSyncTarget::Observer {
+            focus: Some("AAA".into()),
+        },
         &[0, 2],
         frame(&["AAA"]),
     );
     assert!(observer.initial.own.unwrap().government_balances.is_none());
-    let (base, mut cursor) =
-        republic.extract_seat_baseline(seat.clone(), &[0, 2], frame(&["AAA"]));
+    let (base, mut cursor) = republic.extract_seat_baseline(seat.clone(), &[0, 2], frame(&["AAA"]));
     let mut shadow = republic.clone();
-    shadow.apply_authoritative_baseline(&republic, &base).unwrap();
+    shadow
+        .apply_authoritative_baseline(&republic, &base)
+        .unwrap();
     assert_eq!(shadow.active_government_balance("AAA").unwrap().1, 95_500);
     let delegated = republic.extract_seat_delta(&mut cursor, frame(&[]), &Default::default(), None);
-    shadow.apply_authoritative_patch(&republic, &delegated).unwrap();
+    shadow
+        .apply_authoritative_patch(&republic, &delegated)
+        .unwrap();
     assert_eq!(delegated.own.unwrap().government_balances, Some(None));
     let resumed =
         republic.extract_seat_delta(&mut cursor, frame(&["AAA"]), &Default::default(), None);
-    shadow.apply_authoritative_patch(&republic, &resumed).unwrap();
+    shadow
+        .apply_authoritative_patch(&republic, &resumed)
+        .unwrap();
     assert_eq!(shadow.active_government_balance("AAA").unwrap().1, 95_500);
     monarchy.execute(order(quote), date).unwrap();
     assert_eq!(monarchy.country("AAA").unwrap().legitimacy_milli, 100_000);
@@ -110,7 +142,10 @@ fn strengthening_follows_the_controlled_government_and_rejects_equal_balance_swa
         world.execute(order(quote), date).unwrap();
         assert_eq!(world.active_government_balance("AAA").unwrap().1, after);
         let country = world.country("AAA").unwrap();
-        assert_eq!((country.legitimacy_milli, country.monarch_power.mil), (95_500, 4));
+        assert_eq!(
+            (country.legitimacy_milli, country.monarch_power.mil),
+            (95_500, 4)
+        );
         if resource == RepublicanTradition {
             let delta =
                 world.extract_seat_delta(&mut cursor, frame(&["AAA"]), world.change_log(), None);

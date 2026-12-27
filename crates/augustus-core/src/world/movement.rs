@@ -350,9 +350,8 @@ impl World {
         }
         // 改道从当前路段的终点开始，原路段的出发与抵达日期保持不变。
         let mut cached_transit = None;
-        let mut transit = || {
-            *cached_transit.get_or_insert_with(|| self.land_transit(country, army.exiled))
-        };
+        let mut transit =
+            || *cached_transit.get_or_insert_with(|| self.land_transit(country, army.exiled));
         let position = self.command_route_start(army, &mut transit)?;
         let started_on = army
             .movement
@@ -463,7 +462,8 @@ impl World {
                             })
                         })
                         .filter_map(move |(&next, &distance)| {
-                            let check_blockade = straits.is_some_and(|ends| ends.contains_key(&next));
+                            let check_blockade =
+                                straits.is_some_and(|ends| ends.contains_key(&next));
                             self.route_step(country, at, next, bypass, check_blockade, zone_at)
                                 .map(|next| {
                                     (next, u64::from(MilitaryRules::travel_days(distance, speed)))
@@ -920,7 +920,8 @@ impl World {
         }
         let heavy_batch = routes.len() >= 20;
         let components = RefCell::new(HashMap::new());
-        let reachable = |id| !blocked.contains(&id) && self.may_transit_on_land(country, id, transit);
+        let reachable =
+            |id| !blocked.contains(&id) && self.may_transit_on_land(country, id, transit);
         let estimate = |&(position, speed): &(LandPosition, Money)| {
             let from = position.province;
             if speed <= Money::ZERO || !self.is_active_land(from) {
@@ -1054,13 +1055,15 @@ impl World {
                 };
                 let destination_zone = entry.zone;
                 let check_blockade = straits.is_some_and(|ends| ends.contains_key(&province));
-                let Some(next) = self.route_step(country, at, province, false, check_blockade, |id| {
-                    if id == at.province {
-                        source_zone
-                    } else {
-                        destination_zone
-                    }
-                }) else {
+                let Some(next) =
+                    self.route_step(country, at, province, false, check_blockade, |id| {
+                        if id == at.province {
+                            source_zone
+                        } else {
+                            destination_zone
+                        }
+                    })
+                else {
                     continue;
                 };
                 let cost = elapsed
@@ -1144,7 +1147,10 @@ impl World {
 
     fn commanded_army(&self, country: &str, id: u32) -> Result<&Army, MovementError> {
         self.country(country).ok_or(MovementError::UnknownCountry)?;
-        let army = self.army_rows().get(&id).ok_or(MovementError::UnknownArmy)?;
+        let army = self
+            .army_rows()
+            .get(&id)
+            .ok_or(MovementError::UnknownArmy)?;
         if army.country != country {
             return Err(MovementError::NotPlayerArmy);
         }

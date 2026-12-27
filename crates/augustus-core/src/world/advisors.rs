@@ -3,8 +3,8 @@
 use super::World;
 use crate::{
     CommandError, DirtyDomains as D, GameDate, ModifierAccumulator, ModifierEntry, ModifierKey,
-    ModifierScope, ModifierSource, ModifierValue, MonarchPowerKind, Money, SaveError,
-    RandomStream, TECHNOLOGY_BRANCHES,
+    ModifierScope, ModifierSource, ModifierValue, MonarchPowerKind, Money, RandomStream, SaveError,
+    TECHNOLOGY_BRANCHES,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -160,7 +160,9 @@ impl Catalog {
     fn seed(&self, tag: &str, i: usize) -> u64 {
         let day = self.rules.opening;
         let date = (day.year() as u64) << 16 | (day.month() as u64) << 8 | day.day() as u64;
-        tag.bytes().fold(date * 3 + i as u64, |n, b| n.wrapping_mul(256) + u64::from(b))
+        tag.bytes().fold(date * 3 + i as u64, |n, b| {
+            n.wrapping_mul(256) + u64::from(b)
+        })
     }
 
     fn history(&self, tag: &str, i: usize) -> &[HistoricalAdvisor] {
@@ -171,7 +173,12 @@ impl Catalog {
     fn candidate(&self, tag: &str, i: usize, position: u32, date: GameDate) -> Option<(u32, u32)> {
         let history = self.history(tag, i);
         if let Some(h) = history.get(position as usize) {
-            return Some((position, h.age_at_start.unwrap_or(self.cutoff).saturating_add(years_since(h.from, date))));
+            return Some((
+                position,
+                h.age_at_start
+                    .unwrap_or(self.cutoff)
+                    .saturating_add(years_since(h.from, date)),
+            ));
         }
         let offset = history.len() as u32;
         let ordinal = position - offset;
@@ -180,13 +187,20 @@ impl Catalog {
         let elapsed = years_since(self.rules.opening, date) + rng.next_bounded(span.into()) as u32;
         // 项目补位规则：在最高初始年龄之后保留最低任期，再由新一代接替。
         let period = span + self.duration;
-        let id = ordinal.checked_mul(1 << 15)?.checked_add(elapsed / period)?.checked_add(offset)?;
+        let id = ordinal
+            .checked_mul(1 << 15)?
+            .checked_add(elapsed / period)?
+            .checked_add(offset)?;
         Some((id, self.ages.start() + elapsed % period))
     }
 
     fn position(&self, tag: &str, i: usize, id: u32) -> u32 {
         let offset = self.history(tag, i).len() as u32;
-        if id < offset { id } else { offset + ((id - offset) >> 15) }
+        if id < offset {
+            id
+        } else {
+            offset + ((id - offset) >> 15)
+        }
     }
 
     fn person(&self, tag: &str, i: usize, id: u32) -> Option<Person<'_>> {
@@ -211,7 +225,8 @@ impl Catalog {
             1
         } else {
             RandomStream::seeded(self.seed(tag, i) ^ (u64::from(serial) << 32))
-                .next_bounded(self.rules.max_skill.min(3).into()) as u32 + 1
+                .next_bounded(self.rules.max_skill.min(3).into()) as u32
+                + 1
         };
         Some(Person {
             kind: &types[(start + ordinal) % types.len()],
@@ -220,14 +235,25 @@ impl Catalog {
         })
     }
 
-    fn name(&self, tag: &str, culture: &str, primary: bool, rng: &mut RandomStream) -> Option<String> {
+    fn name(
+        &self,
+        tag: &str,
+        culture: &str,
+        primary: bool,
+        rng: &mut RandomStream,
+    ) -> Option<String> {
         let local = self.cultures.get(culture);
         let country = self.countries.get(tag);
         let mut pick = |index: usize| {
-            let sources = if primary && index == 2 { [country, local] } else { [local, country] };
+            let sources = if primary && index == 2 {
+                [country, local]
+            } else {
+                [local, country]
+            };
             sources.into_iter().flatten().find_map(|pool| {
                 let list = &pool[index];
-                (!list.is_empty()).then(|| list[rng.next_bounded(list.len() as u64) as usize].as_str())
+                (!list.is_empty())
+                    .then(|| list[rng.next_bounded(list.len() as u64) as usize].as_str())
             })
         };
         let first = pick(0);
@@ -289,12 +315,27 @@ impl World {
         for (tag, owner) in self.country_entries() {
             for location in self.owned_land_provinces(tag) {
                 let province = self.province(location).unwrap();
-                catalog.origins.entry(owner.tag().into()).or_default().push(Origin {
-                    location,
-                    primary: province.culture.is_none() || province.culture == owner.primary_culture,
-                    culture: province.culture.as_ref().or(owner.primary_culture.as_ref()).cloned().unwrap_or_default(),
-                    religion: province.religion.as_ref().or(owner.religion.as_ref()).cloned().unwrap_or_default(),
-                });
+                catalog
+                    .origins
+                    .entry(owner.tag().into())
+                    .or_default()
+                    .push(Origin {
+                        location,
+                        primary: province.culture.is_none()
+                            || province.culture == owner.primary_culture,
+                        culture: province
+                            .culture
+                            .as_ref()
+                            .or(owner.primary_culture.as_ref())
+                            .cloned()
+                            .unwrap_or_default(),
+                        religion: province
+                            .religion
+                            .as_ref()
+                            .or(owner.religion.as_ref())
+                            .cloned()
+                            .unwrap_or_default(),
+                    });
             }
         }
         let r = &catalog.rules;
@@ -350,7 +391,8 @@ impl World {
     /// 将脚本中的薪俸月数装入顾问目录，返回更新后的世界。缺项或负值时关闭晋升。
     pub fn with_advisor_promotion(mut self, months: Option<Money>) -> Self {
         if let Some(catalog) = self.advisors.catalog.as_mut() {
-            std::sync::Arc::make_mut(catalog).promotion_months = months.filter(|m| *m >= Money::ZERO);
+            std::sync::Arc::make_mut(catalog).promotion_months =
+                months.filter(|m| *m >= Money::ZERO);
         }
         self
     }
@@ -409,7 +451,9 @@ impl World {
                 if slot.retired.contains(&id) {
                     continue;
                 }
-                let Some(mut p) = c.person(tag, i, id) else { break };
+                let Some(mut p) = c.person(tag, i, id) else {
+                    break;
+                };
                 if p.historical.is_some_and(|h| date >= h.until) {
                     continue;
                 }
@@ -419,23 +463,40 @@ impl World {
                 let monthly = c.monthly(&p, date, factor);
                 let hiring = c.hiring(monthly, age);
                 let (name, location, culture, religion) = if let Some(h) = p.historical {
-                    (Some(h.name.clone()), h.location, h.culture.clone(), h.religion.clone())
+                    (
+                        Some(h.name.clone()),
+                        h.location,
+                        h.culture.clone(),
+                        h.religion.clone(),
+                    )
                 } else {
-                    let mut rng = RandomStream::seeded(c.seed(tag, i) ^ u64::from(id).rotate_left(17));
-                    let (location, culture, religion, primary) = if let Some(origins) = c.origins.get(tag) {
-                        let origin = &origins[rng.next_bounded(origins.len() as u64) as usize];
-                        (origin.location, origin.culture.clone(), origin.religion.clone(), origin.primary)
-                    } else {
-                        let location = self.owned_land_provinces(tag).next()?;
-                        let province = self.province(location)?;
-                        (
-                            location,
-                            province.culture.clone().unwrap_or_default(),
-                            province.religion.clone().unwrap_or_default(),
-                            province.culture == country.primary_culture,
-                        )
-                    };
-                    (c.name(tag, &culture, primary, &mut rng), location, culture, religion)
+                    let mut rng =
+                        RandomStream::seeded(c.seed(tag, i) ^ u64::from(id).rotate_left(17));
+                    let (location, culture, religion, primary) =
+                        if let Some(origins) = c.origins.get(tag) {
+                            let origin = &origins[rng.next_bounded(origins.len() as u64) as usize];
+                            (
+                                origin.location,
+                                origin.culture.clone(),
+                                origin.religion.clone(),
+                                origin.primary,
+                            )
+                        } else {
+                            let location = self.owned_land_provinces(tag).next()?;
+                            let province = self.province(location)?;
+                            (
+                                location,
+                                province.culture.clone().unwrap_or_default(),
+                                province.religion.clone().unwrap_or_default(),
+                                province.culture == country.primary_culture,
+                            )
+                        };
+                    (
+                        c.name(tag, &culture, primary, &mut rng),
+                        location,
+                        culture,
+                        religion,
+                    )
                 };
                 let accepted_culture = country.primary_culture.as_ref() == Some(&culture)
                     || country.accepted_cultures.contains(&culture);
@@ -443,7 +504,16 @@ impl World {
                     .filter(|_| employed)
                     .map(|months| (monthly * months).round_dp(6));
                 let promoted_monthly = (promotion_cost.is_some() && p.skill < c.rules.max_skill)
-                    .then(|| c.monthly(&Person { skill: p.skill + 1, ..p }, date, factor));
+                    .then(|| {
+                        c.monthly(
+                            &Person {
+                                skill: p.skill + 1,
+                                ..p
+                            },
+                            date,
+                            factor,
+                        )
+                    });
                 out.push(AdvisorQuote {
                     country: tag.to_owned(),
                     date,
@@ -544,7 +614,12 @@ impl World {
         }
         self.country_mut(tag).unwrap().finances.spend(cost);
         self.advisor_changed(tag);
-        let slots = self.advisors.accounts.countries.entry(tag.into()).or_default();
+        let slots = self
+            .advisors
+            .accounts
+            .countries
+            .entry(tag.into())
+            .or_default();
         Ok(&mut slots[index(q.power)])
     }
 
@@ -564,13 +639,16 @@ impl World {
     }
 
     pub(crate) fn expire_advisors(&mut self, date: GameDate) {
-        let Some(c) = self.advisors.catalog.as_deref() else { return };
+        let Some(c) = self.advisors.catalog.as_deref() else {
+            return;
+        };
         let mut today = c.expirations.get(&date).cloned().unwrap_or_default();
         if (date.month(), date.day()) == (c.rules.opening.month(), c.rules.opening.day()) {
             for (tag, slots) in &self.advisors.accounts.countries {
                 for (i, s) in slots.iter().enumerate() {
                     if let Some(id) = s.hired
-                        && c.candidate(tag, i, c.position(tag, i, id), date).is_some_and(|(next, _)| next != id)
+                        && c.candidate(tag, i, c.position(tag, i, id), date)
+                            .is_some_and(|(next, _)| next != id)
                     {
                         today.push((tag.clone(), i, id));
                     }
@@ -616,11 +694,11 @@ impl World {
         let factor = self.advisor_factor(tag);
         self.staff(tag)
             .map(|(_, p)| {
-                self.advisors
-                    .catalog
-                    .as_ref()
-                    .unwrap()
-                    .monthly(&p, self.government_eval_date(), factor)
+                self.advisors.catalog.as_ref().unwrap().monthly(
+                    &p,
+                    self.government_eval_date(),
+                    factor,
+                )
             })
             .sum()
     }
@@ -680,7 +758,10 @@ impl World {
                 if s.promotions > 0
                     && (s.hired.is_none()
                         || c.promotion_months.is_none()
-                        || !self.script_catalog.enabled_dlcs.contains("Cradle of Civilization"))
+                        || !self
+                            .script_catalog
+                            .enabled_dlcs
+                            .contains("Cradle of Civilization"))
                 {
                     return Err(SaveError::InvalidScript);
                 }
@@ -698,7 +779,8 @@ impl World {
                         return Err(SaveError::InvalidScript);
                     }
                     let p = c.person(tag, i, id).ok_or(SaveError::InvalidScript)?;
-                    let (current, _) = c.candidate(tag, i, c.position(tag, i, id), date)
+                    let (current, _) = c
+                        .candidate(tag, i, c.position(tag, i, id), date)
                         .ok_or(SaveError::InvalidScript)?;
                     if current < id {
                         return Err(SaveError::InvalidScript);

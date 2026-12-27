@@ -71,8 +71,8 @@ impl World {
         {
             return Err(FaithBlock::InvalidValue);
         }
-        let cooldown_years = u32::try_from(cooldown / FAITH_MICRO_PER_UNIT)
-            .map_err(|_| FaithBlock::Overflow)?;
+        let cooldown_years =
+            u32::try_from(cooldown / FAITH_MICRO_PER_UNIT).map_err(|_| FaithBlock::Overflow)?;
         let months = cooldown_years.checked_mul(12).ok_or(FaithBlock::Overflow)?;
         let until = |day: GameDate| day.checked_add_months(months).ok_or(FaithBlock::Overflow);
         until(date)?;
@@ -100,7 +100,12 @@ impl World {
                 return Err(FaithBlock::InvalidValue);
             }
             let milli = i32::try_from(years / 1_000).map_err(|_| FaithBlock::Overflow)?;
-            (used.mysticism, plan.before_micro <= -threshold_micro, 0, milli)
+            (
+                used.mysticism,
+                plan.before_micro <= -threshold_micro,
+                0,
+                milli,
+            )
         };
         let cooldown_until = last.map(until).transpose()?.filter(|end| date < *end);
         let block = if cooldown_until.is_some() {
@@ -140,7 +145,10 @@ impl World {
             return Err(block);
         }
         if self.shadow_target.is_some()
-            || (!legalism && self.country(tag).is_none_or(|country| country.manpower.is_none()))
+            || (!legalism
+                && self
+                    .country(tag)
+                    .is_none_or(|country| country.manpower.is_none()))
         {
             return Err(FaithBlock::InvalidState);
         }

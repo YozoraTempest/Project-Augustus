@@ -47,8 +47,7 @@ fn default_versions_keep_tcp_and_reject_old_combinations() {
     ] {
         assert!(
             versions
-                != serde_json::from_value::<Versions>(serde_json::to_value(old).unwrap())
-                    .unwrap()
+                != serde_json::from_value::<Versions>(serde_json::to_value(old).unwrap()).unwrap()
         );
     }
 }

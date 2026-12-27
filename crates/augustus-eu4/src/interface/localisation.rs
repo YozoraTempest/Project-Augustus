@@ -37,9 +37,9 @@ impl LocalisationCatalog {
     /// 已排版的值可通过完整占位符（如 `$VAL|Y2$`）传入；没有值的占位符保留原样。
     pub fn substitute(template: &str, fields: &[(&str, &str)]) -> String {
         Self::substitute_with(template, |name| {
-            fields.iter().find_map(|(key, value)| {
-                (key.trim_matches('$') == name).then_some(*value)
-            })
+            fields
+                .iter()
+                .find_map(|(key, value)| (key.trim_matches('$') == name).then_some(*value))
         })
     }
 
@@ -146,9 +146,11 @@ impl ValueFormat {
             .flatten();
         let color = match (self.sign_color, number) {
             (Some(_), Some(number)) if number.is_zero() => Some('Y'),
-            (Some(code), Some(number)) => {
-                Some(if (code == '+') == (number > Money::ZERO) { 'G' } else { 'R' })
-            }
+            (Some(code), Some(number)) => Some(if (code == '+') == (number > Money::ZERO) {
+                'G'
+            } else {
+                'R'
+            }),
             _ => self.color,
         };
         if let Some(code) = color {
@@ -177,7 +179,10 @@ impl ValueFormat {
             if self.sign && number > Money::ZERO {
                 output.push('+');
             }
-            if let Some(precision) = self.precision.or((self.percent.is_some() || self.si).then_some(2)) {
+            if let Some(precision) = self
+                .precision
+                .or((self.percent.is_some() || self.si).then_some(2))
+            {
                 number = number.round_dp(precision);
                 number.rescale(precision);
             }
@@ -211,16 +216,27 @@ fn variable(input: &str) -> Option<(ValueFormat, &str, &str)> {
     let (token, after) = inner.split_once('$')?;
     let (name, spec) = token.split_once('|').unwrap_or((token, ""));
     if name.is_empty()
-        || !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
         || !format_codes(spec)
     {
         return None;
     }
-    Some((outer, token, if span { after.strip_prefix("§!")? } else { after }))
+    Some((
+        outer,
+        token,
+        if span {
+            after.strip_prefix("§!")?
+        } else {
+            after
+        },
+    ))
 }
 
 fn format_codes(spec: &str) -> bool {
-    spec.bytes().all(|b| b.is_ascii_alphanumeric() || b"%&*=+-.".contains(&b))
+    spec.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"%&*=+-.".contains(&b))
 }
 
 pub fn format_eu4_text(text: &str) -> String {

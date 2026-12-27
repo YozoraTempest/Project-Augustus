@@ -70,26 +70,37 @@ pub(super) fn seed_opening_forces(
                 continue;
             }
             crate::script::equal(&file, op, "base_values")?;
-            let block = value.read_object().map_err(|err| Error::invalid(&file.path, err.to_string()))?;
+            let block = value
+                .read_object()
+                .map_err(|err| Error::invalid(&file.path, err.to_string()))?;
             for (key, op, value) in block.fields() {
                 if key.read_str() != "cav_to_inf_ratio" {
                     continue;
                 }
                 crate::script::equal(&file, op, "cav_to_inf_ratio")?;
-                cavalry_support = value.read_string().ok()
+                cavalry_support = value
+                    .read_string()
+                    .ok()
                     .and_then(|value| value.parse().ok())
                     .filter(|ratio| (Money::ZERO..=Money::ONE).contains(ratio))
-                    .ok_or_else(|| Error::invalid(&file.path, "cav_to_inf_ratio must be between 0 and 1"))?;
+                    .ok_or_else(|| {
+                        Error::invalid(&file.path, "cav_to_inf_ratio must be between 0 and 1")
+                    })?;
             }
         }
     }
-    let rebel_threat = fraction("NCountry", "STARTING_ARMY_SIZE_REBEL_THREAT", None)?.unwrap_or_default();
+    let rebel_threat =
+        fraction("NCountry", "STARTING_ARMY_SIZE_REBEL_THREAT", None)?.unwrap_or_default();
     let artillery = fraction("NAI", "ARTILLERY_FRACTION", None)?.unwrap_or_default();
     let artillery_tech = defines.u32("NAI", "FORCE_COMPOSITION_CHANGE_TECH_LEVEL")?;
     let navy = fraction("NCountry", "STARTING_FLEET_SIZE", None)?.unwrap_or_default();
     let transport = fraction("NAI", "TRANSPORT_FRACTION", Some(Money::ONE))?.unwrap_or_default();
     let bigship = fraction("NAI", "BIGSHIP_FRACTION", Some(Money::ONE))?.unwrap_or_default();
-    let galley_coast = fraction("NCountry", "GALLEY_INLAND_SEA_COAST_RATIO", Some(Money::ONE))?;
+    let galley_coast = fraction(
+        "NCountry",
+        "GALLEY_INLAND_SEA_COAST_RATIO",
+        Some(Money::ONE),
+    )?;
     install_guard_rules(world, defines, &guard)?;
     if world.guard_rules_mut().emperor {
         install_guard_shares(world, content)?;
@@ -262,10 +273,12 @@ pub(super) fn load(
     let mut rules = MilitaryRules {
         officers: Default::default(),
         leader_max_pips: u8::try_from(defines.u32("NMilitary", "LEADER_MAX_PIPS")?.unwrap_or(6))
-            .map_err(|_| Error::invalid(
-                defines.source_path("NMilitary", "LEADER_MAX_PIPS"),
-                "LEADER_MAX_PIPS must be in 0..=255",
-            ))?,
+            .map_err(|_| {
+                Error::invalid(
+                    defines.source_path("NMilitary", "LEADER_MAX_PIPS"),
+                    "LEADER_MAX_PIPS must be in 0..=255",
+                )
+            })?,
         infantry_cost: military("INFANTRY_COST")?,
         cavalry_cost: military("CAVALRY_COST")?,
         land_maintenance_factor: defines.required_money("NEconomy", "LAND_MAINTENANCE_FACTOR")?,
@@ -302,14 +315,26 @@ pub(super) fn load(
         combat: super::combat::load(content, defines, unit_group, historical_units)?,
     };
     let officers = &mut rules.officers;
-    officers.general_cost = defines.u32("NCountry", "PS_BUY_GENERAL")?.unwrap_or(officers.general_cost);
+    officers.general_cost = defines
+        .u32("NCountry", "PS_BUY_GENERAL")?
+        .unwrap_or(officers.general_cost);
     officers.admiral_cost = defines.u32("NCountry", "PS_BUY_ADMIRAL")?;
     officers.conquistador_cost = defines.u32("NCountry", "PS_BUY_CONQUISTADOR")?;
-    officers.adulthood = defines.u32("NCountry", "AGE_OF_ADULTHOOD")?.unwrap_or(officers.adulthood);
-    officers.minimum_pips = defines.u32("NMilitary", "LEADER_MIN_PIPS")?.unwrap_or(officers.minimum_pips);
-    officers.maintenance = defines.u32("NMilitary", "LEADER_MAINTENANCE_COST")?.unwrap_or(officers.maintenance);
-    officers.regular_power = defines.money("NMilitary", "REGULAR_LEADER_POWER")?.unwrap_or(officers.regular_power);
-    officers.explorer_power = defines.money("NMilitary", "EXPLORER_LEADER_POWER")?.unwrap_or(officers.explorer_power);
+    officers.adulthood = defines
+        .u32("NCountry", "AGE_OF_ADULTHOOD")?
+        .unwrap_or(officers.adulthood);
+    officers.minimum_pips = defines
+        .u32("NMilitary", "LEADER_MIN_PIPS")?
+        .unwrap_or(officers.minimum_pips);
+    officers.maintenance = defines
+        .u32("NMilitary", "LEADER_MAINTENANCE_COST")?
+        .unwrap_or(officers.maintenance);
+    officers.regular_power = defines
+        .money("NMilitary", "REGULAR_LEADER_POWER")?
+        .unwrap_or(officers.regular_power);
+    officers.explorer_power = defines
+        .money("NMilitary", "EXPLORER_LEADER_POWER")?
+        .unwrap_or(officers.explorer_power);
     load_military_modifiers(content, &mut rules)?;
     Ok((rules, limits.goods_naval))
 }
@@ -322,9 +347,17 @@ fn load_military_modifiers(content: &ContentRoot, rules: &mut MilitaryRules) -> 
         for (key, operator, value) in tape.eu4_reader().fields() {
             let section = key.read_str();
             let (field, target) = match section.as_ref() {
-                "provincial_tax_income" => ("regiment_recruit_speed", &mut rules.tax_recruitment_time),
-                "land_forcelimit" => ("free_land_leader_pool", &mut rules.officers.land_per_hundred),
-                "naval_forcelimit" => ("free_navy_leader_pool", &mut rules.officers.navy_per_hundred),
+                "provincial_tax_income" => {
+                    ("regiment_recruit_speed", &mut rules.tax_recruitment_time)
+                }
+                "land_forcelimit" => (
+                    "free_land_leader_pool",
+                    &mut rules.officers.land_per_hundred,
+                ),
+                "naval_forcelimit" => (
+                    "free_navy_leader_pool",
+                    &mut rules.officers.navy_per_hundred,
+                ),
                 _ => continue,
             };
             crate::script::equal(&file, operator, &section)?;

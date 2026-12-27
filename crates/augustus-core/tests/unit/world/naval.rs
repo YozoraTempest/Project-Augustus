@@ -37,18 +37,31 @@ fn distance_fixture() -> World {
     };
     let sea = || Province::new(ProvinceKind::Sea);
     let rules = NavalRules {
-        ships: [("ship".into(), ShipDefinition {
-            id: "ship".into(), kind: ShipKind::Light, dip_tech: 0, cost: Money::ZERO,
-            days: 1, sailors: 0, speed: Money::from(10),
-            annual_maintenance: Money::ZERO, hull: 6, cannons: 5,
-            trade_power: Money::ZERO,
-        })].into(),
+        ships: [(
+            "ship".into(),
+            ShipDefinition {
+                id: "ship".into(),
+                kind: ShipKind::Light,
+                dip_tech: 0,
+                cost: Money::ZERO,
+                days: 1,
+                sailors: 0,
+                speed: Money::from(10),
+                annual_maintenance: Money::ZERO,
+                hull: 6,
+                cannons: 5,
+                trade_power: Money::ZERO,
+            },
+        )]
+        .into(),
         ports: [(10, 1)].into(),
         port_distances: [(10, 51)].into(),
         sea_edges: [
-            (1, [(2, 20)].into()), (2, [(1, 20), (3, 20)].into()),
+            (1, [(2, 20)].into()),
+            (2, [(1, 20), (3, 20)].into()),
             (3, [(2, 20)].into()),
-        ].into(),
+        ]
+        .into(),
         coastal_supply: Some([(1, vec![10]), (2, vec![])].into()),
         ..Default::default()
     };
@@ -63,11 +76,20 @@ fn distance_fixture() -> World {
     .unwrap()
     .with_naval_rules(rules);
     for (id, province) in [(1, 10), (2, 1), (3, 2), (4, 3)] {
-        world.naval.fleets.insert(id, Fleet {
-            mission: None, admiral: None, explorer: false, country: "AAA".into(), province,
-            ships: [(id, "ship".into())].into(), movement: None,
-            condition: BTreeMap::new(), retreating: false,
-        });
+        world.naval.fleets.insert(
+            id,
+            Fleet {
+                mission: None,
+                admiral: None,
+                explorer: false,
+                country: "AAA".into(),
+                province,
+                ships: [(id, "ship".into())].into(),
+                movement: None,
+                condition: BTreeMap::new(),
+                retreating: false,
+            },
+        );
     }
     world
 }
@@ -117,7 +139,10 @@ fn regrouping_keeps_one_explorer_and_releases_the_displaced_admiral() {
     assert!(world.fleets()[&3].explorer);
     assert_eq!(world.fleets()[&split].admiral, None);
     assert!(!world.fleets()[&split].explorer);
-    assert_eq!(world.merge_fleets("AAA", 3, 2), Err(NavalError::ExplorerAssigned));
+    assert_eq!(
+        world.merge_fleets("AAA", 3, 2),
+        Err(NavalError::ExplorerAssigned)
+    );
     assert_eq!(world.fleets()[&2].ships.len(), 1);
 }
 

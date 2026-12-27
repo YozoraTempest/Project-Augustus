@@ -12,7 +12,11 @@ use godot::prelude::*;
 
 type Job = Box<dyn FnOnce() + Send>;
 
-pub(super) fn version(session: &AugustusSession, world: &OpeningWorld, date: GameDate) -> (u64, u64, u64) {
+pub(super) fn version(
+    session: &AugustusSession,
+    world: &OpeningWorld,
+    date: GameDate,
+) -> (u64, u64, u64) {
     let version = session
         .ui_read_version
         .observe(core_revision(Some(world)), Some(date));
@@ -90,11 +94,13 @@ impl Reader {
         let ticket = Arc::new(());
         let live = Arc::downgrade(&ticket);
         let (queue, _) = self.worker.get()?;
-        queue.send(Box::new(move || {
-            if live.strong_count() != 0 {
-                let _ = send.send(read());
-            }
-        })).ok()?;
+        queue
+            .send(Box::new(move || {
+                if live.strong_count() != 0 {
+                    let _ = send.send(read());
+                }
+            }))
+            .ok()?;
         Some(Callable::from_fn("ui_read", move |_| {
             let _keep = &ticket;
             match result.try_recv() {

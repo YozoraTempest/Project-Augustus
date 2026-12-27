@@ -164,11 +164,15 @@ fn start_levels(content: &ContentRoot) -> Result<OpeningGroups, Error> {
         for (key, operator, value) in object.fields() {
             if key.read_str() == "start_cost_modifier" {
                 script::equal(&file, operator, "start_cost_modifier")?;
-                let text = value.read_str().map_err(|err| Error::invalid(&file.path, err.to_string()))?;
+                let text = value
+                    .read_str()
+                    .map_err(|err| Error::invalid(&file.path, err.to_string()))?;
                 let cost = parse_money(&text, &file.path, "start_cost_modifier")?
                     .checked_mul(Money::from(1000))
                     .and_then(|n| i32::try_from(n.round()).ok())
-                    .ok_or_else(|| Error::invalid(&file.path, "start_cost_modifier out of range"))?;
+                    .ok_or_else(|| {
+                        Error::invalid(&file.path, "start_cost_modifier out of range")
+                    })?;
                 costs.insert(name.clone(), cost);
                 continue;
             }
@@ -231,7 +235,8 @@ fn table(
             // Technology grants absolute range and morale, unlike percentage modifiers.
             if matches!(
                 key,
-                ModifierKey::ColonialRange | ModifierKey::TradeRange
+                ModifierKey::ColonialRange
+                    | ModifierKey::TradeRange
                     | ModifierKey::LandMoraleModifier
                     | ModifierKey::NavalMoraleModifier
             ) {

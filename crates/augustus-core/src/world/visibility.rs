@@ -6,8 +6,7 @@ use std::{
 };
 
 use crate::{
-    CommandError, Fleet, LeaderError, LeaderKind, NavalError,
-    NavalRules, SaveError, ShipKind,
+    CommandError, Fleet, LeaderError, LeaderKind, NavalError, NavalRules, SaveError, ShipKind,
 };
 
 use super::{Shared, World};
@@ -318,14 +317,18 @@ impl World {
         }
         self.quote_recruit_officer(country, LeaderKind::Explorer)
             .map_err(|error| match error {
-                LeaderError::Exploration | LeaderError::Recruitment => NavalError::ExplorerUnavailable.into(),
+                LeaderError::Exploration | LeaderError::Recruitment => {
+                    NavalError::ExplorerUnavailable.into()
+                }
                 LeaderError::Politics(error) => error.into(),
                 other => other.into(),
             })
     }
 
     pub(super) fn check_officer_port(&self, country: &str, fleet: u32) -> Result<(), NavalError> {
-        let fleet_row = self.fleets().get(&fleet)
+        let fleet_row = self
+            .fleets()
+            .get(&fleet)
             .filter(|f| f.country == country && !f.ships.is_empty())
             .ok_or(NavalError::Fleet)?;
         if fleet_row.movement.is_some() || fleet_row.retreating || self.fleet_engaged(fleet) {
@@ -601,7 +604,11 @@ impl World {
 
     /// 按当前舰型与剧本最低船数判断舰队编制，未定义探索门槛时返回 false。无需已任命探险家。
     pub(super) fn exploration_ready(&self, fleet: &Fleet) -> bool {
-        has_exploration_ships(fleet, &self.naval_rules, self.visibility.min_exploration_ships)
+        has_exploration_ships(
+            fleet,
+            &self.naval_rules,
+            self.visibility.min_exploration_ships,
+        )
     }
 
     fn can_fleet_explore(&self, fleet: &Fleet) -> bool {
@@ -804,7 +811,7 @@ impl World {
             let fleets = self.naval.fleets.values().filter_map(|fleet| {
                 (fleet.country == provider
                     && fleet_can_explore(fleet, &self.military, &self.naval_rules, minimum))
-                    .then_some(fleet.province)
+                .then_some(fleet.province)
             });
             let map = &fog.map;
             let memory = fog.memory.get_mut(recipient).unwrap();

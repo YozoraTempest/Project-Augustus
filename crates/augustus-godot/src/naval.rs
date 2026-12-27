@@ -130,7 +130,10 @@ pub(crate) fn fleets(world: &OpeningWorld, player: &str, date: GameDate) -> Arra
             row.set("admiral_name", history.name.as_str());
             row.set("admiral_stats", &crate::military::leader_stats(leader));
         }
-        if !fleet.explorer && in_port && let Ok(cost) = state.quote_fleet_explorer(player, id) {
+        if !fleet.explorer
+            && in_port
+            && let Ok(cost) = state.quote_fleet_explorer(player, id)
+        {
             row.set("explorer_cost", i64::from(cost));
         }
         row.set("scale", if in_port { port_scale } else { 1.0 });
@@ -173,7 +176,8 @@ pub(crate) fn fleets(world: &OpeningWorld, player: &str, date: GameDate) -> Arra
             counts[ShipKind::ALL.iter().position(|&item| item == kind).unwrap()] += 1;
             ships.push(&ship);
         }
-        let full_morale = fleet.ships.len().max(1) as f64 * f64::from(ShipCondition::default().morale);
+        let full_morale =
+            fleet.ships.len().max(1) as f64 * f64::from(ShipCondition::default().morale);
         row.set("morale_ratio", morale as f64 / full_morale);
         row.set("ships", &ships);
         row.set("counts", &counts.into_iter().collect::<PackedInt64Array>());

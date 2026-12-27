@@ -21,7 +21,10 @@ fn capacity_query_keeps_fractional_usage_and_localized_sources() {
                 ModifierSource::GovernmentRank { rank: 2 },
                 ModifierValue::Flat(Money::from(33)),
             ),
-            (ModifierSource::BaseRule, ModifierValue::Flat(Money::from(70))),
+            (
+                ModifierSource::BaseRule,
+                ModifierValue::Flat(Money::from(70)),
+            ),
         ],
         expansion_capacity: Money::ZERO,
         penalties: serde_json::Value::Null,

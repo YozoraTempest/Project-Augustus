@@ -303,8 +303,7 @@ impl World {
             .values()
             .filter_map(|war| {
                 let direction = self.goal_direction(war, blockades.goals.contains(&war.id()))?;
-                let score = (war.capital_score_milli + direction * tick)
-                    .clamp(-cap, cap);
+                let score = (war.capital_score_milli + direction * tick).clamp(-cap, cap);
                 (score != war.capital_score_milli).then_some((war.id(), score))
             })
             .collect();
@@ -618,11 +617,15 @@ impl World {
         }
         if self.war_allies(attacker, defender)
             || self.diplomacy.allied(attacker, defender)
-            || self.diplomacy.trade_league_leader(attacker)
+            || self
+                .diplomacy
+                .trade_league_leader(attacker)
                 .is_some_and(|leader| self.diplomacy.trade_league_leader(defender) == Some(leader))
             || (!independence && self.diplomacy.subject_pair(attacker, defender))
             || (self.diplomacy.tributary_overlord(defender) == Some(attacker)
-                && self.subject_rules(defender).is_some_and(|rule| !rule.overlord_can_attack))
+                && self
+                    .subject_rules(defender)
+                    .is_some_and(|rule| !rule.overlord_can_attack))
         {
             return Err(WarActionError::FriendlyTarget);
         }
@@ -648,7 +651,9 @@ impl World {
         self.diplomacy_rules.independence_cost_milli.is_some()
             && self.owned_land_provinces(attacker).next().is_some()
             && self.owned_land_provinces(defender).next().is_some()
-            && self.subject_rules(attacker).is_none_or(|rule| rule.can_fight_independence_war)
+            && self
+                .subject_rules(attacker)
+                .is_none_or(|rule| rule.can_fight_independence_war)
     }
 
     pub fn declare_war(
@@ -690,7 +695,10 @@ impl World {
             return Err(WarActionError::DeclarationCostChanged.into());
         }
         self.run_diplomatic_action_script(
-            [attacker, defender], Some("declarewar"), (date, humans), sink,
+            [attacker, defender],
+            Some("declarewar"),
+            (date, humans),
+            sink,
             |world, sink| {
                 world.commit_war_order([attacker, defender], plan, (slot, arrives_on), date, sink);
                 Ok(())
@@ -754,8 +762,11 @@ impl World {
             attacker,
             defender,
             (!allow_truce_break || self.colonial_pair(attacker, defender)).then_some(date),
-        ).map_err(|error| match error {
-            WarActionError::SubjectRestricted => CommandError::from(DiplomacyError::SubjectRestricted),
+        )
+        .map_err(|error| match error {
+            WarActionError::SubjectRestricted => {
+                CommandError::from(DiplomacyError::SubjectRestricted)
+            }
             error => CommandError::from(error),
         })?;
         let slot = self
@@ -850,15 +861,22 @@ impl World {
         }
         if let Some((owner, _)) = self.subject_tie(defender)
             && owner != attacker
-            && self.subject_tie(attacker).is_none_or(|(other, _)| other != owner)
+            && self
+                .subject_tie(attacker)
+                .is_none_or(|(other, _)| other != owner)
             && self.subject_rules(defender).is_some_and(|rules| {
                 rules.overlord_protects_external || !self.subject_can_fight(defender, attacker)
             })
         {
             let group = self.participant_group(owner, WarRole::CoBelligerent, date);
-            if self.check_participants(&war, WarSide::Defender, &group, date, false).is_ok() {
+            if self
+                .check_participants(&war, WarSide::Defender, &group, date, false)
+                .is_ok()
+            {
                 for (tag, participant) in group {
-                    war.participants_mut(WarSide::Defender).entry(tag).or_insert(participant);
+                    war.participants_mut(WarSide::Defender)
+                        .entry(tag)
+                        .or_insert(participant);
                 }
             }
         }
@@ -890,7 +908,10 @@ impl World {
                 war.participants_mut(WarSide::Defender).extend(group);
             }
         }
-        let guarantors = self.diplomacy.guarantees.iter()
+        let guarantors = self
+            .diplomacy
+            .guarantees
+            .iter()
             .filter(|(_, protected)| protected == defender)
             .map(|(guarantor, _)| guarantor.as_str());
         for guarantor in guarantors.chain(self.diplomacy.trade_league_defenders(defender)) {
@@ -1096,14 +1117,24 @@ impl World {
         let mut participants = BTreeMap::new();
         let mut pending = vec![root];
         while let Some(overlord) = pending.pop() {
-            let direct = self.diplomacy.subjects.iter()
+            let direct = self
+                .diplomacy
+                .subjects
+                .iter()
                 .map(|(tag, tie)| (tag, &tie.overlord, true))
-                .chain(self.diplomacy.tributary_overlords.iter().map(|(tag, owner)| (tag, owner, false)));
+                .chain(
+                    self.diplomacy
+                        .tributary_overlords
+                        .iter()
+                        .map(|(tag, owner)| (tag, owner, false)),
+                );
             for (subject, owner, ordinary) in direct {
                 if owner.as_str() == overlord
                     && subject != root
                     && !participants.contains_key(subject)
-                    && self.subject_rules(subject).map_or(ordinary, |rule| rule.joins_overlords_wars)
+                    && self
+                        .subject_rules(subject)
+                        .map_or(ordinary, |rule| rule.joins_overlords_wars)
                 {
                     participants.insert(
                         subject.clone(),
@@ -1313,7 +1344,10 @@ impl World {
             }
             let mut group = self.participant_group(country, WarRole::Ally, date);
             group.retain(|member, _| war.side_of(member) != Some(side));
-            if self.check_participants(war, side, &group, date, false).is_ok() {
+            if self
+                .check_participants(war, side, &group, date, false)
+                .is_ok()
+            {
                 self.commit_war_participants(war_id, side, group, date, sink.as_deref_mut());
             }
         }
@@ -1391,9 +1425,9 @@ impl World {
                         .country
                         .as_deref()
                         .is_some_and(|tag| self.country(tag).is_none())
-                    || goal.province.is_some_and(|id| {
-                        self.goal_province(TickingGoal::Province(id)).is_none()
-                    })
+                    || goal
+                        .province
+                        .is_some_and(|id| self.goal_province(TickingGoal::Province(id)).is_none())
             }) || war.capital_score_milli.unsigned_abs()
                 > u64::from(self.diplomacy_rules.goal_cap_milli)
                 || (war.capital_score_milli != 0 && self.ticking_goal(war).is_none())
@@ -1508,7 +1542,10 @@ impl World {
             }
         }
         for rejection in &wars.peace_rejections {
-            let war = wars.active.get(&rejection.war_id).ok_or(SaveError::InvalidWar)?;
+            let war = wars
+                .active
+                .get(&rejection.war_id)
+                .ok_or(SaveError::InvalidWar)?;
             if rejection.rejected_on < war.started_on()
                 || rejection.rejected_on > date
                 || !war.binds(&rejection.proposer, &rejection.target)

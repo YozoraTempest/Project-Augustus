@@ -233,7 +233,10 @@ pub(super) fn overview_hre(session: &AugustusSession) -> VarDictionary {
     let authority_tooltip = authority_lines.join("\n");
 
     let eligible: Vec<&str> = if data.own_is_elector
-        || data.electors.iter().any(|row| !row.is_own && row.vote.is_none())
+        || data
+            .electors
+            .iter()
+            .any(|row| !row.is_own && row.vote.is_none())
     {
         world
             .country_tags()
@@ -646,11 +649,8 @@ pub(super) fn overview_papacy(session: &AugustusSession) -> VarDictionary {
     let world = opening.state();
     let scripts = session.scripts();
 
-    let mut influence_lines = vec![Role::Highlight.paint(loc_or(
-        opening,
-        "PAPACY_INFLUENCE_TITLE",
-        "Papal Influence",
-    ))];
+    let mut influence_lines =
+        vec![Role::Highlight.paint(loc_or(opening, "PAPACY_INFLUENCE_TITLE", "Papal Influence"))];
     influence_lines.push(format!(
         "{}: {}",
         loc_or(opening, "AUG_PAPACY_MONTHLY_INFLUENCE", "Monthly gain"),
@@ -1165,6 +1165,11 @@ fn best_vote_candidate(
     eligible
         .iter()
         .copied()
-        .min_by_key(|tag| (Reverse(augustus_core::elector_vote_score(world, elector, tag).0), *tag))
+        .min_by_key(|tag| {
+            (
+                Reverse(augustus_core::elector_vote_score(world, elector, tag).0),
+                *tag,
+            )
+        })
         .map(str::to_owned)
 }

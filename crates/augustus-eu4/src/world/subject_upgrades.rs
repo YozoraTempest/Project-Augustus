@@ -53,27 +53,35 @@ pub(super) fn load(
                     continue;
                 }
                 match field.key.as_str() {
-                    "can_upgrade_trigger" | "effect" | "removed_effect" | "modifier_overlord"
-                    | "modifier_subject" if field.non_object => return Err(invalid_block(&field.key)),
+                    "can_upgrade_trigger"
+                    | "effect"
+                    | "removed_effect"
+                    | "modifier_overlord"
+                    | "modifier_subject"
+                        if field.non_object =>
+                    {
+                        return Err(invalid_block(&field.key));
+                    }
                     "can_upgrade_trigger" => {
                         rules.can_upgrade_trigger = Some(compiler.conditions(field, &[], false));
                     }
                     "effect" => rules.effect = compiler.effects(field, &[]),
                     "removed_effect" => rules.removed_effect = compiler.effects(field, &[]),
                     "modifier_overlord" | "modifier_subject" => {
-                        let (values, unhandled, liberty_desire) = if field.key == "modifier_overlord" {
-                            (
-                                &mut rules.modifier_overlord,
-                                &mut rules.unhandled_modifier_overlord,
-                                &mut rules.liberty_desire_overlord,
-                            )
-                        } else {
-                            (
-                                &mut rules.modifier_subject,
-                                &mut rules.unhandled_modifier_subject,
-                                &mut rules.liberty_desire_subject,
-                            )
-                        };
+                        let (values, unhandled, liberty_desire) =
+                            if field.key == "modifier_overlord" {
+                                (
+                                    &mut rules.modifier_overlord,
+                                    &mut rules.unhandled_modifier_overlord,
+                                    &mut rules.liberty_desire_overlord,
+                                )
+                            } else {
+                                (
+                                    &mut rules.modifier_subject,
+                                    &mut rules.unhandled_modifier_subject,
+                                    &mut rules.liberty_desire_subject,
+                                )
+                            };
                         for modifier in &field.fields {
                             if modifier.key == "liberty_desire" {
                                 *liberty_desire = super::economy::parse_money(
@@ -83,10 +91,10 @@ pub(super) fn load(
                                 )?;
                                 continue;
                             }
-                            if let Some((key, value)) = modifier
-                                .value
-                                .as_deref()
-                                .and_then(|value| script::parse_modifier_value(&modifier.key, value))
+                            if let Some((key, value)) =
+                                modifier.value.as_deref().and_then(|value| {
+                                    script::parse_modifier_value(&modifier.key, value)
+                                })
                             {
                                 values.insert(key, value);
                             } else {

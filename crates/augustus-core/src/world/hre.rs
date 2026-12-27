@@ -401,21 +401,22 @@ impl World {
             .collect();
         let mut candidate = self.clone();
         let mut events = sink.is_some().then(EventSink::for_commit);
-        candidate.country_effects(t, &def.on_effect, date, humans, events.as_mut(), |w| {
-            w.modifier_keys.imperial.take();
-            w.adjust_authority(-cost);
-            let h = &mut w.hre;
-            h.enacted_reforms.push(def.id.clone());
-            if let Some(b) = def.allows_imperial_ban {
-                h.imperial_ban_allowed = b;
-            }
-            if let Some(b) = def.disables_internal_wars {
-                h.internal_peace = b;
-            }
-            h.inheritable |= def.makes_inheritable;
-            h.realm_war_enabled |= def.enables_realm_war;
-        })
-        .map_err(|_| E::ReformPrerequisiteMissing)?;
+        candidate
+            .country_effects(t, &def.on_effect, date, humans, events.as_mut(), |w| {
+                w.modifier_keys.imperial.take();
+                w.adjust_authority(-cost);
+                let h = &mut w.hre;
+                h.enacted_reforms.push(def.id.clone());
+                if let Some(b) = def.allows_imperial_ban {
+                    h.imperial_ban_allowed = b;
+                }
+                if let Some(b) = def.disables_internal_wars {
+                    h.internal_peace = b;
+                }
+                h.inheritable |= def.makes_inheritable;
+                h.realm_war_enabled |= def.enables_realm_war;
+            })
+            .map_err(|_| E::ReformPrerequisiteMissing)?;
         if def.vassalizes_princes {
             for (p, support) in &princes {
                 if *support {
@@ -440,7 +441,12 @@ impl World {
         if def.unifies_empire {
             let ids = princes
                 .iter()
-                .filter(|(p, _)| candidate.diplomacy.subject(p).is_some_and(|s| s.overlord == t))
+                .filter(|(p, _)| {
+                    candidate
+                        .diplomacy
+                        .subject(p)
+                        .is_some_and(|s| s.overlord == t)
+                })
                 .flat_map(|(p, _)| candidate.owned_land_provinces(p))
                 .collect();
             candidate

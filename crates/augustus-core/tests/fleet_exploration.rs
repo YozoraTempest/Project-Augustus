@@ -41,7 +41,13 @@ fn ordinary_fleets_see_known_seas_and_only_equipped_explorers_chart_unknown_seas
             1,
             0,
         ),
-        (true, None, [ShipKind::Light, ShipKind::Heavy, ShipKind::Heavy], 3, 2),
+        (
+            true,
+            None,
+            [ShipKind::Light, ShipKind::Heavy, ShipKind::Heavy],
+            3,
+            2,
+        ),
     ] {
         let mut country = Country::new("AAA");
         country.capital = Some(1);
@@ -118,7 +124,10 @@ fn ordinary_fleets_see_known_seas_and_only_equipped_explorers_chart_unknown_seas
             .into(),
             ..Default::default()
         })
-        .with_visibility_map([(1, 2), (2, 3), (3, 4)], [("AAA".into(), vec![2, 3])].into())
+        .with_visibility_map(
+            [(1, 2), (2, 3), (3, 4)],
+            [("AAA".into(), vec![2, 3])].into(),
+        )
         .with_age_rules(common::age_rules(), date);
         world.enable_lockstep_exploration();
         world.track_player_visibility(Some("AAA"));
@@ -174,7 +183,10 @@ fn ordinary_fleets_see_known_seas_and_only_equipped_explorers_chart_unknown_seas
             assert_eq!(world.country("AAA").unwrap().monarch_power.dip, 83);
             let explorer = world.fleets()[&fleet].admiral.unwrap();
             assert_eq!(world.generals()[&explorer].kind(), LeaderKind::Explorer);
-            assert_eq!(world.quote_dismiss_officer("AAA", explorer), Err(LeaderError::Assigned));
+            assert_eq!(
+                world.quote_dismiss_officer("AAA", explorer),
+                Err(LeaderError::Assigned)
+            );
         }
         world
             .execute(
@@ -209,12 +221,22 @@ fn ordinary_fleets_see_known_seas_and_only_equipped_explorers_chart_unknown_seas
             .unwrap();
         sim.advance_days(&mut world, 3, None);
         assert_eq!(world.fleets()[&fleet].province, 1);
-        assert_eq!(&world.player_visibility()[3..], &[1, u8::from(expected > 0)]);
+        assert_eq!(
+            &world.player_visibility()[3..],
+            &[1, u8::from(expected > 0)]
+        );
         if expected > 0 {
             let start = sim.clock().date();
-            world.execute(Command::MoveFleet {
-                country: "AAA".into(), fleet, destination: 3,
-            }, start).unwrap();
+            world
+                .execute(
+                    Command::MoveFleet {
+                        country: "AAA".into(),
+                        fleet,
+                        destination: 3,
+                    },
+                    start,
+                )
+                .unwrap();
             sim.advance_days(&mut world, 2, None);
             assert_eq!(world.fleets()[&fleet].province, 3);
         }

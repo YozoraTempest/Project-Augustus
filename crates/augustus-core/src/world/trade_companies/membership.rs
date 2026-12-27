@@ -206,7 +206,10 @@ impl World {
         Ok(())
     }
 
-    pub(in crate::world) fn check_restored_company_controls(&self, date: GameDate) -> Result<(), E> {
+    pub(in crate::world) fn check_restored_company_controls(
+        &self,
+        date: GameDate,
+    ) -> Result<(), E> {
         self.valid_company_controls(date)
             .then_some(())
             .ok_or(E::InvalidState)
@@ -221,7 +224,10 @@ impl World {
             LandStatus::Territory => {}
             LandStatus::State
                 if opening
-                    && self.country(tag).and_then(|c| c.capital).and_then(|id| self.area_of(id))
+                    && self
+                        .country(tag)
+                        .and_then(|c| c.capital)
+                        .and_then(|id| self.area_of(id))
                         != self.area_of(id) => {}
             LandStatus::State => return Err(E::State),
             LandStatus::UnknownGeography => return Err(E::Geography),

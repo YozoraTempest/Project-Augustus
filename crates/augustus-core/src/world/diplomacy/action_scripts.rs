@@ -58,7 +58,10 @@ impl World {
                 TriBool::True if evaluator.eval_bool(&context, &restriction.allow) => return false,
                 TriBool::True => (&restriction.allow, restriction.localisation_key.as_deref()),
             };
-            visit(DiplomaticConditionFailure { localisation_key, condition })
+            visit(DiplomaticConditionFailure {
+                localisation_key,
+                condition,
+            })
         })
     }
 
@@ -86,11 +89,19 @@ impl World {
         date: GameDate,
         rule: &DiplomaticActionScript,
     ) -> bool {
-        let [effect @ EffectStmt::If { branches, otherwise }] = rule.effect.as_slice() else {
+        let [
+            effect @ EffectStmt::If {
+                branches,
+                otherwise,
+            },
+        ] = rule.effect.as_slice()
+        else {
             return false;
         };
-        if !rule.pre_effect.is_empty() || !otherwise.is_empty()
-            || effect.references_faith_lexeme() || effect.references_domestic_lexeme::<true>()
+        if !rule.pre_effect.is_empty()
+            || !otherwise.is_empty()
+            || effect.references_faith_lexeme()
+            || effect.references_domestic_lexeme::<true>()
             || government_tree_preflight(&self.script_catalog, &rule.effect).is_err()
         {
             return false;
@@ -128,7 +139,11 @@ impl World {
         let mut candidate = self.clone();
         let mut staged = EventSink::for_commit();
         let result = candidate.stage_diplomatic_action(
-            [actor, target], Some(rule), (date, humans), &mut staged, native,
+            [actor, target],
+            Some(rule),
+            (date, humans),
+            &mut staged,
+            native,
         )?;
         *self = candidate;
         if let Some(sink) = sink {
@@ -155,14 +170,18 @@ impl World {
         let mut context = context(actor, target);
         if !rule.pre_effect.is_empty() {
             self.diplomatic_script_effects(
-                &mut context, &rule.pre_effect, date, humans, Some(staged),
-            ).map_err(DiplomacyError::ScriptEffect)?;
+                &mut context,
+                &rule.pre_effect,
+                date,
+                humans,
+                Some(staged),
+            )
+            .map_err(DiplomacyError::ScriptEffect)?;
         }
         let result = native(self, Some(staged))?;
         if !rule.effect.is_empty() {
-            self.diplomatic_script_effects(
-                &mut context, &rule.effect, date, humans, Some(staged),
-            ).map_err(DiplomacyError::ScriptEffect)?;
+            self.diplomatic_script_effects(&mut context, &rule.effect, date, humans, Some(staged))
+                .map_err(DiplomacyError::ScriptEffect)?;
         }
         Ok(result)
     }

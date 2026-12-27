@@ -66,14 +66,22 @@ fn controller_sees_only_own_known_postings_and_loses_them_on_recall_or_handoff()
     world.adjust_spy_network(&key, 42_000).unwrap();
     let (base, mut cursor) = world.extract_seat_baseline(actor.clone(), &sight, frame(humans));
     let mut shadow = opening.clone();
-    shadow.apply_authoritative_baseline(&opening, &base).unwrap();
+    shadow
+        .apply_authoritative_baseline(&opening, &base)
+        .unwrap();
     let pool = shadow.diplomacy().diplomat_pool("AAA");
     assert_eq!(pool.spy_tasks().len(), 1);
     assert_eq!(
         pool.spy_tasks()[&slot],
         world.diplomacy().diplomat_pool("AAA").spy_tasks()[&slot]
     );
-    assert!(shadow.diplomacy().diplomat_pool("BBB").spy_tasks().is_empty());
+    assert!(
+        shadow
+            .diplomacy()
+            .diplomat_pool("BBB")
+            .spy_tasks()
+            .is_empty()
+    );
     assert_eq!(shadow.spy_network(&key).balance_milli, 0);
     assert_eq!(
         serde_json::to_value(&pool).unwrap(),
@@ -86,7 +94,10 @@ fn controller_sees_only_own_known_postings_and_loses_them_on_recall_or_handoff()
         discovered: vec![],
     };
     let reveal = world.extract_seat_delta(
-        &mut cursor, frame(humans), &Default::default(), Some(&sight_change(1)),
+        &mut cursor,
+        frame(humans),
+        &Default::default(),
+        Some(&sight_change(1)),
     );
     shadow.apply_authoritative_patch(&opening, &reveal).unwrap();
     assert_eq!(
@@ -94,7 +105,10 @@ fn controller_sees_only_own_known_postings_and_loses_them_on_recall_or_handoff()
         world.diplomacy().diplomat_pool("AAA")
     );
     let hide = world.extract_seat_delta(
-        &mut cursor, frame(humans), &Default::default(), Some(&sight_change(0)),
+        &mut cursor,
+        frame(humans),
+        &Default::default(),
+        Some(&sight_change(0)),
     );
     shadow.apply_authoritative_patch(&opening, &hide).unwrap();
     assert_eq!(shadow.diplomacy().diplomat_pool("AAA"), pool);
@@ -102,7 +116,13 @@ fn controller_sees_only_own_known_postings_and_loses_them_on_recall_or_handoff()
 
     let revoke = world.extract_seat_delta(&mut cursor, frame(&["BBB"]), &Default::default(), None);
     shadow.apply_authoritative_patch(&opening, &revoke).unwrap();
-    assert!(shadow.diplomacy().diplomat_pool("AAA").spy_tasks().is_empty());
+    assert!(
+        shadow
+            .diplomacy()
+            .diplomat_pool("AAA")
+            .spy_tasks()
+            .is_empty()
+    );
     let grant = world.extract_seat_delta(&mut cursor, frame(humans), &Default::default(), None);
     shadow.apply_authoritative_patch(&opening, &grant).unwrap();
     assert_eq!(shadow.diplomacy().diplomat_pool("AAA"), pool);
@@ -111,24 +131,51 @@ fn controller_sees_only_own_known_postings_and_loses_them_on_recall_or_handoff()
         .unwrap();
     let recall = world.extract_seat_delta(&mut cursor, frame(humans), &Default::default(), None);
     let mut conflict = recall.clone();
-    conflict.lists.own_spy_slots.as_mut().unwrap().assignments =
-        grant.lists.own_spy_slots.as_ref().unwrap().assignments.clone();
-    assert!(shadow.apply_authoritative_patch(&opening, &conflict).is_err());
+    conflict.lists.own_spy_slots.as_mut().unwrap().assignments = grant
+        .lists
+        .own_spy_slots
+        .as_ref()
+        .unwrap()
+        .assignments
+        .clone();
+    assert!(
+        shadow
+            .apply_authoritative_patch(&opening, &conflict)
+            .is_err()
+    );
     shadow.apply_authoritative_patch(&opening, &recall).unwrap();
     assert!(shadow.apply_authoritative_patch(&opening, &grant).is_err());
     let returned = shadow.diplomacy().diplomat_pool("AAA");
     assert!(returned.spy_tasks().is_empty());
-    assert_eq!(returned.tasks()[slot], DiplomatTask::Returning { arrives_on });
+    assert_eq!(
+        returned.tasks()[slot],
+        DiplomatTask::Returning { arrives_on }
+    );
 
     for (target, roster) in [
-        (SeatSyncTarget::Observer { focus: Some("AAA".into()) }, &humans[..]),
+        (
+            SeatSyncTarget::Observer {
+                focus: Some("AAA".into()),
+            },
+            &humans[..],
+        ),
         (actor, &["BBB"][..]),
         (SeatSyncTarget::Country("BBB".into()), &humans[..]),
     ] {
-        shadow.apply_authoritative_baseline(&opening, &base).unwrap();
+        shadow
+            .apply_authoritative_baseline(&opening, &base)
+            .unwrap();
         let (next, _) = world.extract_seat_baseline(target, &[0, 2, 2, 2], frame(roster));
-        shadow.apply_authoritative_baseline(&opening, &next).unwrap();
-        assert!(shadow.diplomacy().diplomat_pool("AAA").spy_tasks().is_empty());
+        shadow
+            .apply_authoritative_baseline(&opening, &next)
+            .unwrap();
+        assert!(
+            shadow
+                .diplomacy()
+                .diplomat_pool("AAA")
+                .spy_tasks()
+                .is_empty()
+        );
     }
 }
 
@@ -140,7 +187,9 @@ fn malformed_postings_are_rejected_before_changing_the_shadow() {
     let human = || frame(&["AAA"]);
     let (base, mut cursor) = world.extract_seat_baseline(seat, &[0, 2, 1, 0], human());
     let mut shadow = opening.clone();
-    shadow.apply_authoritative_baseline(&opening, &base).unwrap();
+    shadow
+        .apply_authoritative_baseline(&opening, &base)
+        .unwrap();
     world
         .start_spy_mission("AAA", "BBB", BuildSpyNetwork, human().date)
         .unwrap();
@@ -163,8 +212,17 @@ fn malformed_postings_are_rejected_before_changing_the_shadow() {
             5 => slots.assignments[0].1.started_on = human().date.checked_add_days(1).unwrap(),
             _ => bad.lists.diplomats = Some(Some(world.diplomacy().diplomat_pool("AAA"))),
         }
-        assert!(shadow.apply_authoritative_patch(&opening, &bad).is_err(), "case {case}");
-        assert!(shadow.diplomacy().diplomat_pool("AAA").spy_tasks().is_empty());
+        assert!(
+            shadow.apply_authoritative_patch(&opening, &bad).is_err(),
+            "case {case}"
+        );
+        assert!(
+            shadow
+                .diplomacy()
+                .diplomat_pool("AAA")
+                .spy_tasks()
+                .is_empty()
+        );
     }
     shadow.apply_authoritative_patch(&opening, &order).unwrap();
 }

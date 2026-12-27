@@ -29,15 +29,35 @@ pub(super) fn populate(
     for file in definitions(stack, "common/tradenodes", "txt", |_| true)? {
         let tape = script::parse(&file)?;
         for (name, _, value) in tape.eu4_reader().fields() {
-            let Ok(node) = value.read_object() else { continue };
-            let Some(province) = string(&node, "location").and_then(|value| value.parse::<u32>().ok()) else { continue };
-            let Some(point) = map.trade_site(province) else { continue };
+            let Ok(node) = value.read_object() else {
+                continue;
+            };
+            let Some(province) =
+                string(&node, "location").and_then(|value| value.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            let Some(point) = map.trade_site(province) else {
+                continue;
+            };
             let name = name.read_string();
-            hubs.insert(name.clone(), (province, point, string(&node, "inland").as_deref() == Some("yes")));
+            hubs.insert(
+                name.clone(),
+                (
+                    province,
+                    point,
+                    string(&node, "inland").as_deref() == Some("yes"),
+                ),
+            );
             let mut edges = Vec::new();
             for edge in objects(&node, "outgoing") {
-                let Some(destination) = string(&edge, "name") else { continue };
-                edges.push((destination, controls(&edge, size.width as f32, size.height as f32)));
+                let Some(destination) = string(&edge, "name") else {
+                    continue;
+                };
+                edges.push((
+                    destination,
+                    controls(&edge, size.width as f32, size.height as f32),
+                ));
             }
             outgoing.insert(name, edges);
         }
@@ -47,9 +67,15 @@ pub(super) fn populate(
             .state()
             .province(*province)
             .is_some_and(|province| province.kind == augustus_core::ProvinceKind::Sea);
-        let model = if *inland || !sea { "tradenode_terrain" } else { "tradenode" };
+        let model = if *inland || !sea {
+            "tradenode_terrain"
+        } else {
+            "tradenode"
+        };
         if let Some(model_def) = index.models.get(model) {
-            index.tiles.entry(((*x / 128.) as i32, (*z / 128.) as i32))
+            index
+                .tiles
+                .entry(((*x / 128.) as i32, (*z / 128.) as i32))
                 .or_default()
                 .push(Landmark {
                     model: model.into(),
@@ -81,9 +107,15 @@ fn controls(edge: &Object<'_, '_>, width: f32, height: f32) -> Vec<[f32; 2]> {
     };
     let mut values = array.values();
     let mut points = Vec::new();
-    let coordinate = |value: jomini::text::ValueReader<'_, '_, crate::encoding::Utf8OrWindows1252>| {
-        value.read_string().ok()?.parse::<f32>().ok().filter(|v| v.is_finite())
-    };
+    let coordinate =
+        |value: jomini::text::ValueReader<'_, '_, crate::encoding::Utf8OrWindows1252>| {
+            value
+                .read_string()
+                .ok()?
+                .parse::<f32>()
+                .ok()
+                .filter(|v| v.is_finite())
+        };
     while let (Some(x), Some(y)) = (values.next(), values.next()) {
         if let (Some(x), Some(y)) = (coordinate(x), coordinate(y)) {
             points.push([x.rem_euclid(width), height - y]);

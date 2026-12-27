@@ -42,7 +42,8 @@ impl World {
             return false;
         };
         let mut account = self.corruption.get(tag).copied().unwrap_or_default();
-        account.balance = (opening + Money::new(delta_micro, 6)).clamp(Money::ZERO, Money::from(100));
+        account.balance =
+            (opening + Money::new(delta_micro, 6)).clamp(Money::ZERO, Money::from(100));
         if account.balance == opening {
             return false;
         }

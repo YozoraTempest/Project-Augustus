@@ -81,20 +81,16 @@ fn explorer_follows_visible_fleet_and_expires_over_the_wire() {
         events: &[],
     };
     let visible = [0, 2, 2, 2, 1, 2, 1];
-    let (own, _) = host.extract_seat_baseline(
-        SeatSyncTarget::Country("ENG".into()),
-        &visible,
-        frame(date),
-    );
+    let (own, _) =
+        host.extract_seat_baseline(SeatSyncTarget::Country("ENG".into()), &visible, frame(date));
     assert_eq!(own.initial.tables.generals.len(), 2);
-    let (base, mut cursor) = host.extract_seat_baseline(
-        SeatSyncTarget::Country("FRA".into()),
-        &visible,
-        frame(date),
-    );
+    let (base, mut cursor) =
+        host.extract_seat_baseline(SeatSyncTarget::Country("FRA".into()), &visible, frame(date));
     let received = decode_baseline(&dict, &encode_baseline(&dict, &base).unwrap()).unwrap();
     let mut client = host.clone();
-    client.apply_authoritative_baseline(&host, &received).unwrap();
+    client
+        .apply_authoritative_baseline(&host, &received)
+        .unwrap();
     assert_eq!(client.generals().len(), 1);
     assert_eq!(client.generals()[&id].kind(), LeaderKind::Explorer);
     assert_eq!(client.fleets()[&fleet].admiral, Some(id));
@@ -108,7 +104,11 @@ fn explorer_follows_visible_fleet_and_expires_over_the_wire() {
     let mut forged = base;
     let mut invalid = row.clone();
     invalid.explorer = false;
-    forged.initial.tables.fleets.insert(fleet, Some(invalid.clone()));
+    forged
+        .initial
+        .tables
+        .fleets
+        .insert(fleet, Some(invalid.clone()));
     assert!(client.apply_authoritative_baseline(&host, &forged).is_err());
     invalid.admiral = Some(0);
     forged.initial.tables.fleets.insert(fleet, Some(invalid));
@@ -128,7 +128,11 @@ fn explorer_follows_visible_fleet_and_expires_over_the_wire() {
         let received = decode_delta(&dict, &encode_delta(&dict, &patch).unwrap()).unwrap();
         let mut incomplete = received.clone();
         incomplete.tables.generals.clear();
-        assert!(client.apply_authoritative_patch(&host, &incomplete).is_err());
+        assert!(
+            client
+                .apply_authoritative_patch(&host, &incomplete)
+                .is_err()
+        );
         assert_eq!(client.fleets().contains_key(&fleet), level == 1);
         assert_eq!(client.generals().contains_key(&id), level == 1);
         client.apply_authoritative_patch(&host, &received).unwrap();
@@ -141,13 +145,20 @@ fn explorer_follows_visible_fleet_and_expires_over_the_wire() {
     assert_eq!(advanced.days, 1);
     let patch = host.extract_seat_delta(&mut cursor, frame(tomorrow), host.change_log(), None);
     let received = decode_delta(&dict, &encode_delta(&dict, &patch).unwrap()).unwrap();
-    client.apply_authoritative_patch(&opening, &received).unwrap();
+    client
+        .apply_authoritative_patch(&opening, &received)
+        .unwrap();
     assert!(!client.generals().contains_key(&id));
     assert_eq!(client.fleets()[&fleet].admiral, None);
     assert!(!client.fleets()[&fleet].explorer);
 }
 
-fn war_ledger_province(host: &World, viewer: &SeatSyncTarget, states: &[u8], date: GameDate) -> u32 {
+fn war_ledger_province(
+    host: &World,
+    viewer: &SeatSyncTarget,
+    states: &[u8],
+    date: GameDate,
+) -> u32 {
     let QueryResponse::LedgerPage(LedgerPage::Wars(rows)) = host.execute_query(
         viewer,
         states,
@@ -196,7 +207,11 @@ fn historical_war_target_survives_baseline_and_rejects_unknown_province() {
         let (base, _) = host.extract_seat_baseline(
             observer.clone(),
             &[0, 2, 2, 2, 0, 1, 1],
-            SeatFrame { date, humans: &[], events: &[] },
+            SeatFrame {
+                date,
+                humans: &[],
+                events: &[],
+            },
         );
         let received = decode_baseline(&dict, &encode_baseline(&dict, &base).unwrap()).unwrap();
         let result = client.apply_authoritative_baseline(&opening, &received);
@@ -218,11 +233,9 @@ fn war_targets_follow_discovery_in_snapshots_deltas_and_ledger() {
     let game = opening();
     let date = game.start_date();
     let mut rules = game.state().diplomacy_rules().clone();
-    rules.war_goals.insert_goal(
-        "harbor".into(),
-        Some("take_province".into()),
-        [None, None],
-    );
+    rules
+        .war_goals
+        .insert_goal("harbor".into(), Some("take_province".into()), [None, None]);
     let cb = CasusBelli::Conquest { province: 4 };
     let war = OpeningWarSpec {
         started_on: date,
@@ -253,7 +266,9 @@ fn war_targets_follow_discovery_in_snapshots_deltas_and_ledger() {
     let (base, mut cursor) = host.extract_seat_baseline(seat.clone(), &states, frame());
     let received = decode_baseline(&dict, &encode_baseline(&dict, &base).unwrap()).unwrap();
     let mut client = host.clone();
-    client.apply_authoritative_baseline(&host, &received).unwrap();
+    client
+        .apply_authoritative_baseline(&host, &received)
+        .unwrap();
     let hidden = client.war_between("FRA", "ENG").unwrap();
     assert_eq!(hidden.casus_belli(), CasusBelli::NoCb);
     let redacted = hidden.historical_goal().unwrap();
@@ -280,7 +295,10 @@ fn war_targets_follow_discovery_in_snapshots_deltas_and_ledger() {
         let received = decode_delta(&dict, &encode_delta(&dict, &patch).unwrap()).unwrap();
         client.apply_authoritative_patch(&host, &received).unwrap();
         let war = client.war_between("FRA", "ENG").unwrap();
-        assert_eq!(war.historical_goal().unwrap().country.as_deref(), Some("ENG"));
+        assert_eq!(
+            war.historical_goal().unwrap().country.as_deref(),
+            Some("ENG")
+        );
         if province == 5 {
             assert_eq!(war.casus_belli(), CasusBelli::NoCb);
             assert_eq!(war.historical_goal().unwrap().province, None);

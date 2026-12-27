@@ -40,8 +40,18 @@ fn covert_replacements_have_one_execution_route_and_keep_unrelated_mod_actions()
     );
     let id = "fabricate_tributary_cb";
     let covert = compile_covert_actions(&stack);
-    assert!(covert.actions.iter().any(|a| a.id == id && a.executable().is_some()));
-    assert!(!covert.actions.iter().any(|a| a.id == "send_royal_ambassador"));
+    assert!(
+        covert
+            .actions
+            .iter()
+            .any(|a| a.id == id && a.executable().is_some())
+    );
+    assert!(
+        !covert
+            .actions
+            .iter()
+            .any(|a| a.id == "send_royal_ambassador")
+    );
 
     let (opening, _) = OpeningWorld::load_requested(&stack, Some("1453.5.29"), None, None).unwrap();
     assert!(opening.script_diagnostics().iter().any(|d| matches!(
@@ -59,12 +69,20 @@ fn covert_replacements_have_one_execution_route_and_keep_unrelated_mod_actions()
     assert!(!actions.contains_key(id));
     assert!(!actions.contains_key("steal_modern_ideas"));
     assert_eq!(actions["send_royal_ambassador"].category, "influence");
-    assert!(world.quote_scripted_action("FRA", "ENG", "secret_visit", date, None).allowed);
+    assert!(
+        world
+            .quote_scripted_action("FRA", "ENG", "secret_visit", date, None)
+            .allowed
+    );
 
     // Even a manually assembled catalog cannot turn a paid spy action into a free envoy.
     actions.insert(id.into(), actions["secret_visit"].clone());
     let mut world = world.with_script_catalog(catalog);
-    assert!(!world.quote_scripted_action("FRA", "ENG", id, date, None).visible);
+    assert!(
+        !world
+            .quote_scripted_action("FRA", "ENG", id, date, None)
+            .visible
+    );
     assert_eq!(
         world.resolve_scripted_action("FRA", "ENG", id, true, date, None, None),
         Err(DiplomacyError::ScriptRequirements)

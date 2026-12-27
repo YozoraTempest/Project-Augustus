@@ -456,7 +456,12 @@ impl View<'_> {
                     }
                     let count = selections.len();
                     let mut failed = None;
-                    for s in selections.into_iter().skip(offset).take(if overview { count } else { 32 }) {
+                    for s in
+                        selections
+                            .into_iter()
+                            .skip(offset)
+                            .take(if overview { count } else { 32 })
+                    {
                         let command = match kind {
                             K::StartNetwork => "start_spy_network",
                             K::RecallNetwork => "recall_spy_network",
@@ -465,9 +470,16 @@ impl View<'_> {
                             K::Cancel => "cancel_covert_operation",
                             _ => "covert_order",
                         };
-                        let quote = w.quote_visible_covert(
-                            actor, target, kind.clone(), s.clone(), date, self.visibility,
-                        ).map(|o| o.confirmation());
+                        let quote = w
+                            .quote_visible_covert(
+                                actor,
+                                target,
+                                kind.clone(),
+                                s.clone(),
+                                date,
+                                self.visibility,
+                            )
+                            .map(|o| o.confirmation());
                         if overview && quote.is_err() && failed.is_some() {
                             continue;
                         }
@@ -543,7 +555,11 @@ impl View<'_> {
                     .cloned()
                     .map(S::Node),
             ),
-            K::StealMaps => out.extend(w.spy_map_regions(actor).into_iter().map(|n| S::Region(n.into()))),
+            K::StealMaps => out.extend(
+                w.spy_map_regions(actor)
+                    .into_iter()
+                    .map(|n| S::Region(n.into())),
+            ),
             K::SupportRebels => out.extend(
                 w.rebels
                     .factions

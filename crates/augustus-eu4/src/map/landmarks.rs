@@ -97,8 +97,12 @@ fn models(stack: &ContentStack) -> Result<BTreeMap<String, ModelDef>, Error> {
                 let path_to_clip = if path_to_clip.starts_with("gfx/") {
                     path_to_clip
                 } else {
-                    format!("{}/{}", Path::new(path).parent().unwrap().display(), path_to_clip)
-                        .replace('\\', "/")
+                    format!(
+                        "{}/{}",
+                        Path::new(path).parent().unwrap().display(),
+                        path_to_clip
+                    )
+                    .replace('\\', "/")
                 };
                 if let Ok(source) = stack.resolve(&path_to_clip) {
                     animations.insert(name, (path_to_clip, source.layer_id));
@@ -115,20 +119,24 @@ fn models(stack: &ContentStack) -> Result<BTreeMap<String, ModelDef>, Error> {
             for mesh in objects(&group, "pdxmesh") {
                 if let (Some(name), Some(path)) = (string(&mesh, "name"), field(&mesh, "file")) {
                     let file_path = script::content_path(&path, &file)?;
-                    let layer_id = stack.resolve(&file_path)
+                    let layer_id = stack
+                        .resolve(&file_path)
                         .map_or_else(|_| file.layer_id.clone(), |source| source.layer_id);
                     let clips = objects(&mesh, "animation")
                         .filter_map(|clip| Some((string(&clip, "id")?, string(&clip, "type")?)))
                         .collect::<BTreeMap<_, _>>();
                     meshes.insert(
                         name,
-                        (ModelDef {
-                            file: file_path,
-                            scale: scale(&mesh),
-                            layer_id,
-                            animation: String::new(),
-                            animation_layer_id: String::new(),
-                        }, clips),
+                        (
+                            ModelDef {
+                                file: file_path,
+                                scale: scale(&mesh),
+                                layer_id,
+                                animation: String::new(),
+                                animation_layer_id: String::new(),
+                            },
+                            clips,
+                        ),
                     );
                 }
             }
@@ -140,13 +148,21 @@ fn models(stack: &ContentStack) -> Result<BTreeMap<String, ModelDef>, Error> {
     })? {
         let tape = script::parse(&file)?;
         for entity in objects(&tape.eu4_reader(), "entity") {
-            let Some(name) = string(&entity, "name") else { continue };
+            let Some(name) = string(&entity, "name") else {
+                continue;
+            };
             let idle = objects(&entity, "state")
                 .find(|state| string(state, "name").as_deref() == Some("idle"))
                 .and_then(|state| string(&state, "animation"));
-            declarations.insert(name, (
-                string(&entity, "pdxmesh"), string(&entity, "clone"), idle, scale(&entity)
-            ));
+            declarations.insert(
+                name,
+                (
+                    string(&entity, "pdxmesh"),
+                    string(&entity, "clone"),
+                    idle,
+                    scale(&entity),
+                ),
+            );
         }
     }
     for name in declarations.keys() {
@@ -155,17 +171,24 @@ fn models(stack: &ContentStack) -> Result<BTreeMap<String, ModelDef>, Error> {
         let mut mesh = None;
         let mut factor = 1.0;
         for _ in 0..declarations.len() {
-            let Some((own_mesh, parent, own_idle, entity_scale)) = declarations.get(key) else { break };
+            let Some((own_mesh, parent, own_idle, entity_scale)) = declarations.get(key) else {
+                break;
+            };
             idle = idle.or(own_idle.as_ref());
             mesh = mesh.or(own_mesh.as_ref());
             factor *= entity_scale;
             let Some(parent) = parent else { break };
             key = parent;
         }
-        let Some((model, clips)) = mesh.and_then(|mesh| meshes.get(mesh)) else { continue };
+        let Some((model, clips)) = mesh.and_then(|mesh| meshes.get(mesh)) else {
+            continue;
+        };
         let mut model = model.clone();
         model.scale *= factor;
-        if let Some((path, layer)) = idle.and_then(|id| clips.get(id)).and_then(|clip| animations.get(clip)) {
+        if let Some((path, layer)) = idle
+            .and_then(|id| clips.get(id))
+            .and_then(|clip| animations.get(clip))
+        {
             model.animation.clone_from(path);
             model.animation_layer_id.clone_from(layer);
         }
@@ -212,8 +235,16 @@ impl Landmarks {
         for (name, model) in &entities {
             if name.ends_with("_port")
                 || name.contains("_traderoute_")
-                || matches!(name.as_str(), "flag" | "capital_indicator" | "tradenode" | "tradenode_terrain" | "coin")
-                || matches!(name.as_str(), "construction_building" | "construction_military" | "construction_navalmilitary")
+                || matches!(
+                    name.as_str(),
+                    "flag" | "capital_indicator" | "tradenode" | "tradenode_terrain" | "coin"
+                )
+                || matches!(
+                    name.as_str(),
+                    "construction_building"
+                        | "construction_military"
+                        | "construction_navalmilitary"
+                )
             {
                 index.models.insert(name.clone(), model.clone());
             }

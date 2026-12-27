@@ -59,7 +59,11 @@ impl World {
         self.check_tributary_pair(actor, target)?;
         let rules = &self.script_catalog.tributary_rules;
         let script_id = action.script_id().ok_or(E::TributaryUnavailable)?;
-        if !self.script_catalog.diplomatic_action_scripts.contains_key(script_id) {
+        if !self
+            .script_catalog
+            .diplomatic_action_scripts
+            .contains_key(script_id)
+        {
             return Err(E::TributaryUnavailable);
         }
         let (owner, subject) = parties(actor, target, action);
@@ -365,7 +369,10 @@ impl World {
         if accept {
             let offer = offer.clone();
             self.run_diplomatic_action_script(
-                [&offer.actor, actor], offer.action.script_id(), (date, humans), sink,
+                [&offer.actor, actor],
+                offer.action.script_id(),
+                (date, humans),
+                sink,
                 |world, _| {
                     world.diplomacy.tributary_offers.remove(index);
                     world.establish_tributary(&offer.actor, actor, offer.action);

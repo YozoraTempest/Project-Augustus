@@ -110,10 +110,16 @@ fn scripted_subject_conversion_keeps_exact_type_and_supports_tributary_scopes() 
             "{decision_id}",
         );
         assert_eq!(
-            world.diplomacy().subject("ENG").map(|tie| tie.script_type_id()),
+            world
+                .diplomacy()
+                .subject("ENG")
+                .map(|tie| tie.script_type_id()),
             expected_type,
             "{decision_id}",
         );
-        assert_eq!(world.diplomacy().tributary_overlord("ENG"), expected_tributary);
+        assert_eq!(
+            world.diplomacy().tributary_overlord("ENG"),
+            expected_tributary
+        );
     }
 }

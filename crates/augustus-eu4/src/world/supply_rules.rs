@@ -41,7 +41,9 @@ pub(super) fn load(stack: &ContentStack) -> Result<LandSupplyRules, Error> {
 
     let file = match stack.read("common/technologies/mil.txt") {
         Ok(file) => file,
-        Err(Error::Read { source, .. }) if source.kind() == ErrorKind::NotFound => return Ok(rules),
+        Err(Error::Read { source, .. }) if source.kind() == ErrorKind::NotFound => {
+            return Ok(rules);
+        }
         Err(error) => return Err(error),
     };
     let tape = script::parse(&file)?;

@@ -2172,7 +2172,8 @@ impl World {
             });
             candidates.sort_unstable();
             for (_, p) in candidates.drain(..) {
-                let Some(mut events) = self.try_estate_grant(tag, id, p, date, humans, ledger) else {
+                let Some(mut events) = self.try_estate_grant(tag, id, p, date, humans, ledger)
+                else {
                     continue;
                 };
                 if let Some(out) = sink.as_deref_mut() {
@@ -2195,7 +2196,11 @@ impl World {
             })
         {
             let _ = self.execute_in_batch(
-                interaction("summon_the_diet"), date, sink, Some(humans), Some(ledger),
+                interaction("summon_the_diet"),
+                date,
+                sink,
+                Some(humans),
+                Some(ledger),
             );
         }
     }
@@ -2264,7 +2269,12 @@ impl World {
             }
             *self = proposed;
         }
-        ledger.transaction_committed(self, changes.revision, tag, &self.estate_rules.privileges[privilege].on_granted);
+        ledger.transaction_committed(
+            self,
+            changes.revision,
+            tag,
+            &self.estate_rules.privileges[privilege].on_granted,
+        );
         self.commit_change_log(changes);
         Some(events)
     }

@@ -231,7 +231,11 @@ fn government_quotes_refetch_when_the_controlled_frame_changes() {
         assert!(hit.is_none());
         let (old, _) = pending.unwrap();
         assert!(cache.request(req, 6, now).1.is_some());
-        assert!(cache.receive(Some(6), false, vec![(old, 6, error)]).is_empty());
+        assert!(
+            cache
+                .receive(Some(6), false, vec![(old, 6, error)])
+                .is_empty()
+        );
     }
 }
 

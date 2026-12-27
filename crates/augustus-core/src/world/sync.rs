@@ -904,8 +904,9 @@ impl View<'_> {
         self.diplomacy(w, &mut t);
         if controls && let Some(actor) = self.own {
             t.peace_offers = select(&w.war_state.peace_offers, |_, offer| offer.target == actor);
-            t.diplomatic_offers =
-                select(&w.diplomacy.diplomatic_offers, |_, offer| offer.target == actor);
+            t.diplomatic_offers = select(&w.diplomacy.diplomatic_offers, |_, offer| {
+                offer.target == actor
+            });
         }
         for (tag, state) in &w.ages.countries {
             if self.known(tag) {
@@ -934,7 +935,9 @@ impl View<'_> {
             }
         }
         t.origins = w.institutions.origins.clone();
-        t.trade_center_levels = select(&w.institutions.trade_center_levels, |id, _| self.explored(*id));
+        t.trade_center_levels = select(&w.institutions.trade_center_levels, |id, _| {
+            self.explored(*id)
+        });
         t.country_embraced = select(&w.institutions.country_embraced, |tag, _| self.known(tag));
         t.active_colonies = select(&w.colonies.active_colonies, |id, _| self.explored(*id));
         for colony in t.active_colonies.values_mut() {
@@ -1643,7 +1646,9 @@ impl World {
             controller.and_then(|tag| self.forecast_country_monthly_budget(tag, frame.date));
         let mut list_patch = ListPatch::between(Some(&s.lists), &lists).unwrap_or_default();
         if list_patch.own_spy_slots.is_some() {
-            list_patch.diplomats.get_or_insert_with(|| lists.diplomats.clone());
+            list_patch
+                .diplomats
+                .get_or_insert_with(|| lists.diplomats.clone());
         }
         if log.is_none() {
             list_patch.current_age = Some(lists.current_age.clone());
@@ -1873,14 +1878,19 @@ impl AuthoritativeDelta {
             || slots.actor == REBEL_TAG
             || slots.revision == 0
             || self.lists.diplomats.is_none()
-            || slots.assignments.windows(2).any(|pair| pair[0].0 >= pair[1].0)
+            || slots
+                .assignments
+                .windows(2)
+                .any(|pair| pair[0].0 >= pair[1].0)
         {
             return false;
         }
         let mut missions = Set::new();
         slots.assignments.iter().all(|(slot, task)| {
-            matches!(pool.and_then(|p| p.tasks().get(*slot)), Some(DiplomatTask::Idle))
-                && task.target != slots.actor
+            matches!(
+                pool.and_then(|p| p.tasks().get(*slot)),
+                Some(DiplomatTask::Idle)
+            ) && task.target != slots.actor
                 && task.target != REBEL_TAG
                 && !self.forgotten.contains(&task.target)
                 && task.started_on <= self.date
@@ -2072,9 +2082,10 @@ impl AuthoritativeDelta {
             // 行动版本只在控制席的基线出现；同一视图内用槽位序号拒绝旧派遣。
             if (baseline && self.extensions().and_then(|e| e.action_version).is_none())
                 || (!baseline && slots.revision <= w.shadow_administration.spy_slot_revision)
-                || slots.assignments.iter().any(|(_, task)| {
-                    !registered(&task.target) || !known(&task.target)
-                })
+                || slots
+                    .assignments
+                    .iter()
+                    .any(|(_, task)| !registered(&task.target) || !known(&task.target))
             {
                 return Err(InvalidPatch);
             }
@@ -2230,8 +2241,15 @@ impl AuthoritativeDelta {
             {
                 return Err(InvalidPatch);
             }
-            if let Some(journeys) = self.own.as_ref().and_then(|row| row.merchant_journeys.as_ref()) {
-                let posts = self.countries.get(tag).and_then(|row| row.merchants.as_ref())
+            if let Some(journeys) = self
+                .own
+                .as_ref()
+                .and_then(|row| row.merchant_journeys.as_ref())
+            {
+                let posts = self
+                    .countries
+                    .get(tag)
+                    .and_then(|row| row.merchants.as_ref())
                     .or_else(|| w.country(tag).map(|country| &country.merchants))
                     .ok_or(InvalidPatch)?;
                 if !w.valid_merchant_orders(posts, journeys, self.date) {
@@ -2514,13 +2532,19 @@ impl AuthoritativeDelta {
 
     /// 以同帧外交关系和视野 `states` 校验部队及将领。每次任命从名册移除一个编号，
     /// 重复或缺失引用返回 `InvalidPatch`，余下的待命将领只能属于当前席位。
-    fn validate_forces(&self, w: &World, baseline: bool, states: &[u8]) -> Result<(), InvalidPatch> {
+    fn validate_forces(
+        &self,
+        w: &World,
+        baseline: bool,
+        states: &[u8],
+    ) -> Result<(), InvalidPatch> {
         let t = &self.tables;
         let own = self.target.own();
         let mut relations;
         let mut conflicts;
         let providers = if let Some(tag) = own.filter(|_| !self.target.observer()) {
-            let diplomacy = if !baseline && self.lists.alliances.is_none() && t.subjects.is_empty() {
+            let diplomacy = if !baseline && self.lists.alliances.is_none() && t.subjects.is_empty()
+            {
                 w.diplomacy()
             } else {
                 relations = DiplomacyState::default();
@@ -2626,7 +2650,11 @@ impl AuthoritativeDelta {
                 return Err(InvalidPatch);
             }
             for (&key, army) in cargo {
-                if key == 0 || army.id() != key || army.country != fleet.country || army.province != 0 {
+                if key == 0
+                    || army.id() != key
+                    || army.country != fleet.country
+                    || army.province != 0
+                {
                     return Err(InvalidPatch);
                 }
                 check_general(army)?;
@@ -3142,7 +3170,10 @@ impl World {
         }
         for (changes, previous) in [
             (&t.tributary_overlords, &self.diplomacy.tributary_overlords),
-            (&t.trade_league_leaders, &self.diplomacy.trade_league_leaders),
+            (
+                &t.trade_league_leaders,
+                &self.diplomacy.trade_league_leaders,
+            ),
         ] {
             for (name, owner) in changes {
                 log.countries.insert(name.clone());
@@ -3280,7 +3311,8 @@ impl World {
                 self.change_log.domains.insert(D::ESTATES | D::INSTITUTIONS);
             }
             let log = &mut self.change_log;
-            log.domains.insert(D::CELESTIAL | D::GOVERNMENT | D::MODIFIERS | D::SCRIPT);
+            log.domains
+                .insert(D::CELESTIAL | D::GOVERNMENT | D::MODIFIERS | D::SCRIPT);
             for term in [&self.celestial.seat, &seat] {
                 if let CelestialSeat::Held { holder, .. } = term {
                     log.countries.insert(holder.clone());

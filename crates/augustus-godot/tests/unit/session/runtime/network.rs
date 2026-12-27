@@ -17,18 +17,22 @@ fn listen_rules_prejoin_retries_without_reserving_a_seat() {
         fs::write(
             root.join("localisation/mini_l_english.yml"),
             "l_english:\n FRA:0 \"Island League\"\n ISLAND:0 \"Island Charter\"\n",
-        ).unwrap();
+        )
+        .unwrap();
         fs::write(
             root.join("common/bookmarks/mini.txt"),
             "bookmark = { name = ISLAND date = 1444.11.11 default = yes country = FRA }",
-        ).unwrap();
+        )
+        .unwrap();
     };
-    let art_dlcs = |game: &Path| vec![ContentLayer {
-        id: COUNCIL.into(),
-        kind: LayerKind::Dlc,
-        source: MountSource::Zip(Arc::new(ZipLayer::open(game.join(COUNCIL)).unwrap())),
-        replace_paths: vec![],
-    }];
+    let art_dlcs = |game: &Path| {
+        vec![ContentLayer {
+            id: COUNCIL.into(),
+            kind: LayerKind::Dlc,
+            source: MountSource::Zip(Arc::new(ZipLayer::open(game.join(COUNCIL)).unwrap())),
+            replace_paths: vec![],
+        }]
+    };
     let check_preview = |preview: &RoomPreview| {
         let view = &preview.view;
         assert_eq!(preview.world.display_name("FRA"), "Island League");
@@ -77,7 +81,8 @@ fn listen_rules_prejoin_retries_without_reserving_a_seat() {
     let preview = prepare(&config, &config.rules, initial.start_date()).unwrap();
     check_preview(&preview);
     let later = GameDate::new(1453, 5, 29).unwrap();
-    let dated = prepare_history(&config, &config.rules, later, &preview.world, &preview.view).unwrap();
+    let dated =
+        prepare_history(&config, &config.rules, later, &preview.world, &preview.view).unwrap();
     assert_eq!(dated.world.start_date(), later);
     assert_eq!(dated.view.id, preview.view.id);
     check_preview(&dated);

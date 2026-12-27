@@ -30,32 +30,53 @@ fn scenario() -> World {
         country.monarch_power.dip = 60;
         country
     });
-    let borders = (2..=6).map(|to| LandConnection { from: 1, to, distance: 1 });
+    let borders = (2..=6).map(|to| LandConnection {
+        from: 1,
+        to,
+        distance: 1,
+    });
     let mut diplomacy = DiplomacyState::default();
     diplomacy.add_historical_rival("AAA", "BBB");
-    World::new(states, provinces.collect(), ids, [], common::military_rules(), borders)
-        .unwrap()
-        .with_visibility_map([], [("AAA".into(), vec![2, 3, 4, 6]), ("BBB".into(), vec![1])].into())
-        .with_diplomacy(diplomacy)
-        .with_diplomacy_rules(DiplomacyRules {
-            rivals: RivalRules {
-                slots: 1,
-                change_years: 2,
-                change_cost: 80,
-                forced_end_years: 4,
-                tech_threshold_permille: 100,
-                tech_group_cost_permille: [("local".into(), 0), ("remote".into(), 101)].into(),
-            },
+    World::new(
+        states,
+        provinces.collect(),
+        ids,
+        [],
+        common::military_rules(),
+        borders,
+    )
+    .unwrap()
+    .with_visibility_map(
+        [],
+        [("AAA".into(), vec![2, 3, 4, 6]), ("BBB".into(), vec![1])].into(),
+    )
+    .with_diplomacy(diplomacy)
+    .with_diplomacy_rules(DiplomacyRules {
+        rivals: RivalRules {
+            slots: 1,
+            change_years: 2,
+            change_cost: 80,
+            forced_end_years: 4,
+            tech_threshold_permille: 100,
+            tech_group_cost_permille: [("local".into(), 0), ("remote".into(), 101)].into(),
+        },
+        ..Default::default()
+    })
+    .with_institution_rules(
+        InstitutionRules {
+            technology_groups: [
+                ("AAA".into(), "local".into()),
+                ("DDD".into(), "remote".into()),
+            ]
+            .into(),
             ..Default::default()
-        })
-        .with_institution_rules(InstitutionRules {
-            technology_groups: [("AAA".into(), "local".into()), ("DDD".into(), "remote".into())].into(),
-            ..Default::default()
-        }, date(1444))
-        .with_economy_rules(EconomyRules {
-            base_modifiers: [(ModifierKey::RivalChangeCost, ModifierValue::Permille(-500))].into(),
-            ..Default::default()
-        })
+        },
+        date(1444),
+    )
+    .with_economy_rules(EconomyRules {
+        base_modifiers: [(ModifierKey::RivalChangeCost, ModifierValue::Permille(-500))].into(),
+        ..Default::default()
+    })
 }
 
 #[test]
@@ -71,7 +92,10 @@ fn selection_quotes_apply_slot_lock_and_diplomatic_cost() {
     assert!(world.change_rival("AAA", "BBB", "CCC", date(1445)).is_err());
     assert_eq!(world.country("AAA").unwrap().monarch_power.dip, 60);
     assert_eq!(world.rival_lock_until("AAA", "BBB"), Some(date(1446)));
-    assert_eq!(world.quote_rival_change("AAA", "BBB", "CCC", date(1446)), Ok(40));
+    assert_eq!(
+        world.quote_rival_change("AAA", "BBB", "CCC", date(1446)),
+        Ok(40)
+    );
     world.change_rival("AAA", "BBB", "CCC", date(1446)).unwrap();
     assert!(world.diplomacy().historical_rival("AAA", "BBB"));
     assert!(!world.diplomacy().rival("AAA", "BBB"));
@@ -89,9 +113,19 @@ fn wartime_selection_is_blocked_and_forced_end_only_bans_the_loser() {
     world.force_end_rivalry("AAA", "BBB", date(1445));
     assert!(world.diplomacy().rival("BBB", "AAA"));
     assert!(!world.diplomacy().rival("AAA", "BBB"));
-    assert_eq!(world.diplomacy().rival_banned_until("AAA", "BBB"), Some(date(1449)));
-    assert!(world.quote_rival_change("AAA", "", "BBB", date(1448)).is_err());
-    assert_eq!(world.quote_rival_change("AAA", "", "BBB", date(1449)), Ok(0));
+    assert_eq!(
+        world.diplomacy().rival_banned_until("AAA", "BBB"),
+        Some(date(1449))
+    );
+    assert!(
+        world
+            .quote_rival_change("AAA", "", "BBB", date(1448))
+            .is_err()
+    );
+    assert_eq!(
+        world.quote_rival_change("AAA", "", "BBB", date(1449)),
+        Ok(0)
+    );
     world.declare_war("AAA", "FFF", date(1449)).unwrap();
     assert!(world.rival_candidates("AAA", date(1449)).is_empty());
     assert!(world.change_rival("AAA", "", "BBB", date(1449)).is_err());

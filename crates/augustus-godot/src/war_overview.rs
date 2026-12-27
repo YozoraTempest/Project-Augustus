@@ -41,7 +41,10 @@ pub(crate) fn overview(world: &OpeningWorld, player: &str, id: u32) -> VarDictio
     let goal = world
         .loaded_text(goal_key)
         .or_else(|| {
-            let kind = state.diplomacy_rules().war_goals.historical_kind(goal_key)?;
+            let kind = state
+                .diplomacy_rules()
+                .war_goals
+                .historical_kind(goal_key)?;
             world.loaded_text(&format!("war_goal_{kind}"))
         })
         .or_else(|| world.loaded_text("WAR_GOAL"));
@@ -261,7 +264,10 @@ fn war_text(
                     None if war.casus_belli() == CasusBelli::ColonialIndependence => war.attacker(),
                     None => war.defender(),
                 };
-                if state.owned_land_provinces(tag).any(|id| explored(state, id)) {
+                if state
+                    .owned_land_provinces(tag)
+                    .any(|id| explored(state, id))
+                {
                     names.display_name(state, tag)
                 } else {
                     "—".to_owned()

@@ -35,7 +35,12 @@ fn country_army_names_survive_merging_an_earlier_army() {
         replace_paths: vec![],
     });
     let mut world = OpeningWorld::load_from_stack(&ContentStack::from_layers(layers)).unwrap();
-    let first = world.state().army_rows().values().find(|a| a.country == "FRA").unwrap();
+    let first = world
+        .state()
+        .army_rows()
+        .values()
+        .find(|a| a.country == "FRA")
+        .unwrap();
     assert_eq!(army_name(&world, first), "Fen Watch");
     let guard = format!("{} Guard", world.province_name(first.province));
     let id = first.id();
@@ -44,7 +49,10 @@ fn country_army_names_survive_merging_an_earlier_army() {
     let name = |world: &OpeningWorld, id| army_name(world, &world.state().armies()[&id]);
     assert_eq!(name(&world, second), guard);
     assert_eq!(name(&world, third), "Column 3");
-    world.state_mut().merge_armies("FRA", second, &[id]).unwrap();
+    world
+        .state_mut()
+        .merge_armies("FRA", second, &[id])
+        .unwrap();
     assert_eq!(name(&world, second), guard);
     assert_eq!(name(&world, third), "Column 3");
 }

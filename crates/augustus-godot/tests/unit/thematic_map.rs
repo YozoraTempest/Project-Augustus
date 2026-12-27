@@ -74,9 +74,7 @@ fn development_uses_only_explored_values_and_fixed_scale() {
     assert!(v.read(Mode::Supply, 4, "FRA", 0).is_none());
     v.sight = &[0, 2, 2, 2, 2];
     let limit = v.world.province_supply_limit(4).unwrap();
-    assert!(
-        matches!(v.read(Mode::Supply, 4, "FRA", 5), Some(Reading::Supply(n, 5)) if n == limit)
-    );
+    assert!(matches!(v.read(Mode::Supply, 4, "FRA", 5), Some(Reading::Supply(n, 5)) if n == limit));
     assert_ne!(scale(0, 40), UNKNOWN);
 }
 

@@ -5,12 +5,12 @@ use super::{
     index::{PulseMemo, PulsePlan},
     *,
 };
+use crate::world::TradeLedger;
 use crate::{
     Command, CommandOutcome, DirtyDomains as D, EventKind, EventSink, GameDate, MechanicBlock,
     MechanicError, Money, PowerChange, PowerChangeOutcome, PowerEdge, World,
 };
 use crate::{InteractionExpectation, InteractionPaymentExpectation};
-use crate::world::TradeLedger;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "hooks.rs"]
@@ -1005,7 +1005,10 @@ impl Runner<'_> {
         action: impl FnOnce(&mut Runner<'_>) -> Result,
     ) -> Result<(World, EventSink, crate::WorldChangeLog)> {
         let accumulated = self.world.take_change_log();
-        match self.world.stage_country_action(self.date, self.humans, action) {
+        match self
+            .world
+            .stage_country_action(self.date, self.humans, action)
+        {
             Ok((next, staged)) => Ok((next, staged, accumulated)),
             Err(err) => {
                 self.world.change_log = accumulated;
@@ -1912,7 +1915,9 @@ impl Runner<'_> {
                     let points = (*delta).clamp(Money::from(-100), Money::from(100));
                     let micro = i64::try_from((points * Money::from(MICRO_PER_POINT)).trunc())
                         .expect("bounded tradition change");
-                    if self.world.change_tradition(tag, branch, micro, TraditionSource::Script, self.date)
+                    if self
+                        .world
+                        .change_tradition(tag, branch, micro, TraditionSource::Script, self.date)
                         .is_some_and(|change| change != 0)
                     {
                         self.clear_script_caches();
@@ -1929,10 +1934,16 @@ impl Runner<'_> {
                     let tag = c.current.country().unwrap();
                     let cursor = trade.as_mut().unwrap();
                     if pos != 0 {
-                        cursor.ledger.transaction_committed(self.world, cursor.revision, tag, &body[..pos]);
+                        cursor.ledger.transaction_committed(
+                            self.world,
+                            cursor.revision,
+                            tag,
+                            &body[..pos],
+                        );
                     }
                     cursor.revision = self.world.change_log.revision;
-                    self.world.script_years_of_income(tag, *years, Some(cursor.ledger));
+                    self.world
+                        .script_years_of_income(tag, *years, Some(cursor.ledger));
                     self.income.clear();
                 }
                 AddEstateLoyalty {
@@ -2549,8 +2560,7 @@ impl Runner<'_> {
                                 kind: RelatedCountryKind::RandomSubject,
                                 ..
                             }
-                    )
-                        && !targets.is_empty()
+                    ) && !targets.is_empty()
                     {
                         let i = (self.roll() % targets.len() as u64) as usize;
                         targets.swap(0, i);
@@ -2698,9 +2708,15 @@ impl Runner<'_> {
                 }
                 GrantIndependenceKeepingLiberty => {
                     let subject = c.current.country().ok_or(ScriptError::InvalidScope)?;
-                    let desire = self.world.liberty_desire(subject).ok_or(ScriptError::Unavailable)?;
+                    let desire = self
+                        .world
+                        .liberty_desire(subject)
+                        .ok_or(ScriptError::Unavailable)?;
                     self.world.script_change(
-                        c, &GrantIndependence, self.date, self.sink.as_deref_mut(),
+                        c,
+                        &GrantIndependence,
+                        self.date,
+                        self.sink.as_deref_mut(),
                     )?;
                     if self.world.diplomacy().subject(subject).is_some()
                         || self.world.diplomacy().tributary_overlord(subject).is_some()
@@ -2714,12 +2730,21 @@ impl Runner<'_> {
                     if !self.released_liberty.is_empty() =>
                 {
                     let target = c.resolve(self.world, target);
-                    self.world.script_change(c, stmt, self.date, self.sink.as_deref_mut())?;
+                    self.world
+                        .script_change(c, stmt, self.date, self.sink.as_deref_mut())?;
                     if let Some(ScopeTarget::Country(subject)) = target
                         && let Some(previous) = self.released_liberty.remove(&subject)
-                        && let CreateSubject { type_id, keep_liberty_desire: true, .. } = stmt
+                        && let CreateSubject {
+                            type_id,
+                            keep_liberty_desire: true,
+                            ..
+                        } = stmt
                     {
-                        let tie = self.world.diplomacy().subject(&subject).ok_or(ScriptError::Unavailable)?;
+                        let tie = self
+                            .world
+                            .diplomacy()
+                            .subject(&subject)
+                            .ok_or(ScriptError::Unavailable)?;
                         if Some(tie.overlord.as_str()) != c.current.country()
                             || tie.script_type_id() != type_id.as_str()
                         {
@@ -3171,12 +3196,21 @@ impl Runner<'_> {
     }
 
     /// 在同一版世界筛选 `catalog` 中的脉冲计划。只有有序提交阶段抽取随机数，零阈值也抽取。
-    fn run_pulses(&mut self, catalog: &ScriptCatalog, plans: &[PulsePlan], ledger: &mut TradeLedger) {
+    fn run_pulses(
+        &mut self,
+        catalog: &ScriptCatalog,
+        plans: &[PulsePlan],
+        ledger: &mut TradeLedger,
+    ) {
         use super::index::PulseMissionBounds;
         use crate::compute::{BatchSize, map_batch};
 
         // Ownership may change during a pulse; the order of tags and land IDs cannot.
-        let countries: Vec<_> = self.world.country_tags().map(|tag| ScopeContext::country(tag)).collect();
+        let countries: Vec<_> = self
+            .world
+            .country_tags()
+            .map(|tag| ScopeContext::country(tag))
+            .collect();
         let land = self.world.active_land().collect::<Vec<_>>();
         let missions = self.world.mission_catalog.clone();
         let mission_bounds = std::sync::OnceLock::new();
@@ -3256,9 +3290,16 @@ impl Runner<'_> {
                                     .tags(id)
                             });
                             let live = live_countries.get_or_init(|| {
-                                countries.iter().enumerate().filter(|(_, scope)| {
-                                    world.owned_land_provinces(scope.current.country().unwrap()).next().is_some()
-                                }).collect::<Vec<_>>()
+                                countries
+                                    .iter()
+                                    .enumerate()
+                                    .filter(|(_, scope)| {
+                                        world
+                                            .owned_land_provinces(scope.current.country().unwrap())
+                                            .next()
+                                            .is_some()
+                                    })
+                                    .collect::<Vec<_>>()
                             });
                             for &(i, scope) in &live[live.partition_point(|(i, _)| *i < start)..] {
                                 let tag = scope.current.country().unwrap();
@@ -3272,16 +3313,21 @@ impl Runner<'_> {
                         let owner = |p| world.province(p).and_then(|v| v.owner.as_deref());
                         if let Some(provinces) = &plan.provinces {
                             for (i, &p) in provinces.iter().enumerate().skip(start) {
-                                if land.binary_search(&p).is_ok() && let Some(tag) = owner(p) {
+                                if land.binary_search(&p).is_ok()
+                                    && let Some(tag) = owner(p)
+                                {
                                     evaluate(i, &ScopeContext::new(ScopeTarget::Province(p)), tag);
                                 }
                             }
                         } else {
                             let live = live_land.get_or_init(|| {
-                                land.iter().enumerate().filter_map(|(i, &p)| Some((i, p, owner(p)?)))
+                                land.iter()
+                                    .enumerate()
+                                    .filter_map(|(i, &p)| Some((i, p, owner(p)?)))
                                     .collect::<Vec<_>>()
                             });
-                            for &(i, p, tag) in &live[live.partition_point(|(i, ..)| *i < start)..] {
+                            for &(i, p, tag) in &live[live.partition_point(|(i, ..)| *i < start)..]
+                            {
                                 evaluate(i, &ScopeContext::new(ScopeTarget::Province(p)), tag);
                             }
                         }
@@ -3303,9 +3349,12 @@ impl Runner<'_> {
                     } else {
                         countries[offset].current.country().unwrap().to_owned()
                     };
-                    if self.attempt_daily(|r| {
-                        r.fire(d, &tag, province, None, Default::default(), false)
-                    }).is_ok() {
+                    if self
+                        .attempt_daily(|r| {
+                            r.fire(d, &tag, province, None, Default::default(), false)
+                        })
+                        .is_ok()
+                    {
                         // A successful effect can invalidate every later target,
                         // including a previously ineligible one in this very event.
                         resume = offset + 1;
@@ -3469,7 +3518,10 @@ impl Runner<'_> {
                         income
                     } else {
                         let income = IncomeCache::with_ledger(Some(ledger));
-                        let eval = Evaluator { income: Some(&income), ..self.eval() };
+                        let eval = Evaluator {
+                            income: Some(&income),
+                            ..self.eval()
+                        };
                         if !eligible(id, eval, &scope) {
                             continue;
                         }
@@ -3502,7 +3554,10 @@ impl Runner<'_> {
         checked: IncomeCache<'static>,
         ledger: &mut TradeLedger,
     ) -> bool {
-        let mut trade = DecisionTrade { ledger, revision: self.world.change_log.revision };
+        let mut trade = DecisionTrade {
+            ledger,
+            revision: self.world.change_log.revision,
+        };
         let Ok((mut next, staged, accumulated)) = self.stage_daily(|r| {
             r.income = checked;
             r.enact(tag, d, Some(&mut trade))
@@ -3511,7 +3566,9 @@ impl Runner<'_> {
             return false;
         };
         next.record_enacted_decision(tag, &d.id);
-        trade.ledger.transaction_committed(&next, trade.revision, tag, &d.effect);
+        trade
+            .ledger
+            .transaction_committed(&next, trade.revision, tag, &d.effect);
         next.commit_change_log(accumulated);
         self.commit_attempt(next, staged);
         true
@@ -3860,7 +3917,8 @@ impl World {
         humans: Option<&[&str]>,
         sink: Option<&mut EventSink>,
     ) -> Result {
-        self.country_runner(date, humans, sink).run(context, effects, 0)
+        self.country_runner(date, humans, sink)
+            .run(context, effects, 0)
     }
 
     pub(crate) fn country_effects(

@@ -41,8 +41,8 @@ use crate::{
     Error,
     content::{ContentFile, ContentStack, LayerKind},
 };
-use augustus_core::script::ScriptCatalog;
 pub use action_declarations::{DiplomaticActionAlert, DiplomaticAlerts};
+use augustus_core::script::ScriptCatalog;
 pub(crate) use compiler::{Compiler, Field, Macros};
 pub use compiler::{ScriptDiagnostic, UnknownContext};
 pub(crate) use event_modifiers::{is_fixed_faith_income_key, parse_modifier_value};
@@ -132,15 +132,33 @@ pub(crate) fn compile_with_macros(
     let mut referenced_static = referenced_static_modifiers(&government_rules);
     referenced_static.insert("over_extension".into());
     referenced_static.insert("over_governing_capacity_modifier".into());
-    declarations(stack, "common/diplomatic_actions", macros, diagnostics, |c, f| {
-        diplomatic_actions::compile(c, f, &mut catalog);
-    });
-    declarations(stack, "common/new_diplomatic_actions", macros, diagnostics, |c, f| {
-        action_declarations::compile(c, f, &mut catalog, &mut alerts);
-    });
-    declarations(stack, "common/peace_treaties", macros, diagnostics, |c, f| {
-        peace_treaties::compile(c, f, &mut catalog);
-    });
+    declarations(
+        stack,
+        "common/diplomatic_actions",
+        macros,
+        diagnostics,
+        |c, f| {
+            diplomatic_actions::compile(c, f, &mut catalog);
+        },
+    );
+    declarations(
+        stack,
+        "common/new_diplomatic_actions",
+        macros,
+        diagnostics,
+        |c, f| {
+            action_declarations::compile(c, f, &mut catalog, &mut alerts);
+        },
+    );
+    declarations(
+        stack,
+        "common/peace_treaties",
+        macros,
+        diagnostics,
+        |c, f| {
+            peace_treaties::compile(c, f, &mut catalog);
+        },
+    );
     for action in catalog.diplomatic_action_scripts.values() {
         collect_effect_modifier_names(&action.pre_effect, &mut referenced_static);
         collect_effect_modifier_names(&action.effect, &mut referenced_static);
@@ -750,14 +768,19 @@ pub(crate) fn load_macros_and_institutions(
             }
         });
     }
-    for_file(stack, "common/subject_types", diagnostics, |_, fields, _| {
-        macros.subject_types.extend(
-            fields
-                .into_iter()
-                .filter(|f| !f.non_object && f.op == Operator::Equal && f.key != "default")
-                .map(|f| f.key),
-        );
-    });
+    for_file(
+        stack,
+        "common/subject_types",
+        diagnostics,
+        |_, fields, _| {
+            macros.subject_types.extend(
+                fields
+                    .into_iter()
+                    .filter(|f| !f.non_object && f.op == Operator::Equal && f.key != "default")
+                    .map(|f| f.key),
+            );
+        },
+    );
     for_file(stack, "common/buildings", diagnostics, |_, fields, _| {
         macros.buildings.extend(
             fields

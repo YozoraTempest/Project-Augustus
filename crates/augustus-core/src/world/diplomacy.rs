@@ -352,12 +352,22 @@ impl World {
     ) -> Result<(), DiplomacyError> {
         self.quote_join_coalition_with_seats(&country, &target, date, humans)?;
         self.run_diplomatic_action_script(
-            [&country, &target], Some("form_coalition"), (date, humans), sink, |world, sink| {
-                world.diplomacy.coalitions.entry(target.clone()).or_default().insert(country.clone());
+            [&country, &target],
+            Some("form_coalition"),
+            (date, humans),
+            sink,
+            |world, sink| {
+                world
+                    .diplomacy
+                    .coalitions
+                    .entry(target.clone())
+                    .or_default()
+                    .insert(country.clone());
                 world.change_log.country(D::DIPLOMACY, &country);
                 world.change_log.country(D::DIPLOMACY, &target);
                 emit(sink, date, || EventKind::CoalitionJoined {
-                    country: country.clone(), target: target.clone(),
+                    country: country.clone(),
+                    target: target.clone(),
                 });
                 Ok(())
             },
@@ -437,7 +447,9 @@ impl World {
         humans: Option<&[&str]>,
     ) -> DiplomaticQuote {
         match self.evaluate_diplomatic_action(actor, target, action, date, humans, false) {
-            Ok(order) if action.needs_acceptance() && humans.is_some_and(|h| h.contains(&target)) => {
+            Ok(order)
+                if action.needs_acceptance() && humans.is_some_and(|h| h.contains(&target)) =>
+            {
                 order.quote
             }
             Ok(DiplomaticOrder {
@@ -477,8 +489,12 @@ impl World {
         }
         if matches!(
             action,
-            A::RoyalMarriage | A::BreakRoyalMarriage | A::Guarantee | A::RevokeGuarantee
-                | A::OfferMilitaryAccess | A::RevokeMilitaryAccess
+            A::RoyalMarriage
+                | A::BreakRoyalMarriage
+                | A::Guarantee
+                | A::RevokeGuarantee
+                | A::OfferMilitaryAccess
+                | A::RevokeMilitaryAccess
         ) && (!self.is_playable_country(actor) || !self.is_playable_country(target))
         {
             return Err(E::UnknownCountry);
@@ -487,8 +503,12 @@ impl World {
             if self.at_war(actor, target) {
                 return Err(E::AtWar);
             }
-            if !dispatched && self.has_diplomatic_offer(actor, target, |kind|
-                matches!(kind, crate::DiplomaticOfferKind::Native(a) if *a == action))
+            if !dispatched
+                && self.has_diplomatic_offer(
+                    actor,
+                    target,
+                    |kind| matches!(kind, crate::DiplomaticOfferKind::Native(a) if *a == action),
+                )
             {
                 return Err(E::PendingOffer);
             }
@@ -499,8 +519,11 @@ impl World {
                     A::RequestMilitaryAccess => Some(A::OfferMilitaryAccess),
                     _ => None,
                 }
-                && self.has_diplomatic_offer(target, actor, |kind|
-                    matches!(kind, crate::DiplomaticOfferKind::Native(a) if *a == reverse))
+                && self.has_diplomatic_offer(
+                    target,
+                    actor,
+                    |kind| matches!(kind, crate::DiplomaticOfferKind::Native(a) if *a == reverse),
+                )
             {
                 return Err(E::PendingOffer);
             }
@@ -546,8 +569,10 @@ impl World {
                     return Err(E::InsufficientPrestige);
                 }
             }
-            A::OfferAlliance if !self.subject_can_ally(actor, target)
-                || !self.subject_can_ally(target, actor) => {
+            A::OfferAlliance
+                if !self.subject_can_ally(actor, target)
+                    || !self.subject_can_ally(target, actor) =>
+            {
                 return Err(E::SubjectRestricted);
             }
             A::OfferAlliance if allied => return Err(E::AlreadyAllied),
@@ -565,19 +590,27 @@ impl World {
             A::RoyalMarriage if self.diplomacy.married(actor, target) => {
                 return Err(E::AlreadyMarried);
             }
-            A::RoyalMarriage if !self.subject_can_marry(actor, target)
-                || !self.subject_can_marry(target, actor) =>
+            A::RoyalMarriage
+                if !self.subject_can_marry(actor, target)
+                    || !self.subject_can_marry(target, actor) =>
             {
                 return Err(E::SubjectRestricted);
             }
-            A::RoyalMarriage if [actor, target].into_iter().any(|tag| {
-                self.government_flag_with_humans(tag, "royal_marriage", date, humans) == Some(false)
-            }) => return Err(E::MarriageGovernment),
+            A::RoyalMarriage
+                if [actor, target].into_iter().any(|tag| {
+                    self.government_flag_with_humans(tag, "royal_marriage", date, humans)
+                        == Some(false)
+                }) =>
+            {
+                return Err(E::MarriageGovernment);
+            }
             A::BreakRoyalMarriage if !self.diplomacy.married(actor, target) => {
                 return Err(E::NotMarried);
             }
             A::Guarantee if self.at_war(actor, target) => return Err(E::AtWar),
-            A::Guarantee if self.subject_tie(actor).is_some() || self.subject_tie(target).is_some() => {
+            A::Guarantee
+                if self.subject_tie(actor).is_some() || self.subject_tie(target).is_some() =>
+            {
                 return Err(E::SubjectRestricted);
             }
             A::Guarantee if self.diplomacy.guarantees(actor, target) => {
@@ -648,7 +681,8 @@ impl World {
             };
             Some((slot, task))
         };
-        if dispatched || matches!(tribute, Some(TributaryPlan::Pending(_)))
+        if dispatched
+            || matches!(tribute, Some(TributaryPlan::Pending(_)))
             || action.needs_acceptance() && humans.is_some_and(|h| h.contains(&target))
         {
             return Ok(DiplomaticOrder {
@@ -773,13 +807,19 @@ impl World {
         order: DiplomaticOrder,
     ) -> Result<(), DiplomacyError> {
         use DiplomaticAction as A;
-        let DiplomaticOrder { dispatch, tribute, .. } = order;
+        let DiplomaticOrder {
+            dispatch, tribute, ..
+        } = order;
         if action == A::ReleaseSubject {
             self.clear_subject_upgrade_effects(target, date, sink.as_deref_mut())
                 .map_err(DiplomacyError::ScriptEffect)?;
         }
         if let Some((slot, task)) = dispatch {
-            self.diplomacy.diplomats.entry(actor.to_owned()).or_default().assign(slot, task);
+            self.diplomacy
+                .diplomats
+                .entry(actor.to_owned())
+                .or_default()
+                .assign(slot, task);
         }
         self.change_log.country(D::DIPLOMACY, actor);
         let domains = match action {
@@ -848,7 +888,9 @@ impl World {
                 D::MONARCH_PWR
             }
             A::BreakRoyalMarriage => {
-                self.diplomacy.royal_marriages.remove(&alliance_key(actor, target));
+                self.diplomacy
+                    .royal_marriages
+                    .remove(&alliance_key(actor, target));
                 self.add_named_opinion(target, actor, "break_marriage", date, date, None);
                 let prestige = self.diplomacy_rules.break_marriage_prestige_milli;
                 let stability = self.diplomacy_rules.break_marriage_stability;
@@ -868,7 +910,8 @@ impl World {
                     });
                 }
                 self.clamp_country_army_morale(actor);
-                self.change_log.country(D::MODIFIERS | D::MILITARY | D::SCRIPT | D::TREASURY, actor);
+                self.change_log
+                    .country(D::MODIFIERS | D::MILITARY | D::SCRIPT | D::TREASURY, actor);
                 D::MONARCH_PWR
             }
             A::Guarantee => {
@@ -877,7 +920,9 @@ impl World {
                 D::DIPLOMACY
             }
             A::RevokeGuarantee => {
-                self.diplomacy.guarantees.remove(&(actor.to_owned(), target.to_owned()));
+                self.diplomacy
+                    .guarantees
+                    .remove(&(actor.to_owned(), target.to_owned()));
                 self.change_log.country(D::MONARCH_PWR, actor);
                 D::DIPLOMACY
             }
@@ -906,7 +951,14 @@ impl World {
                     .military_access
                     .remove(&(grantee.to_owned(), grantor.to_owned()));
                 if action == A::RevokeMilitaryAccess {
-                    self.add_named_opinion(grantee, grantor, "revoked_military_access", date, date, None);
+                    self.add_named_opinion(
+                        grantee,
+                        grantor,
+                        "revoked_military_access",
+                        date,
+                        date,
+                        None,
+                    );
                 }
                 emit(sink, date, || EventKind::MilitaryAccessCanceled {
                     grantee: grantee.to_owned(),
@@ -919,9 +971,15 @@ impl World {
             A::DemandVassalization | A::ReleaseSubject => {
                 let kind = if action == A::DemandVassalization {
                     if let Some(rule) = self.diplomacy_rules.subject_types.get("vassal") {
-                        self.diplomacy.add_subject_type_since(actor, target, rule, Some(date));
+                        self.diplomacy
+                            .add_subject_type_since(actor, target, rule, Some(date));
                     } else {
-                        self.diplomacy.add_subject_since(actor, target, SubjectKind::Vassal, Some(date));
+                        self.diplomacy.add_subject_since(
+                            actor,
+                            target,
+                            SubjectKind::Vassal,
+                            Some(date),
+                        );
                     }
                     self.reconcile_defender_of_faith_for_country(target, date);
                     self.reconcile_parliament(target, date, None, sink.as_deref_mut());
@@ -986,7 +1044,10 @@ impl World {
         };
         if matches!(
             action,
-            A::BreakAlliance | A::CancelMilitaryAccess | A::RevokeMilitaryAccess | A::ReleaseSubject
+            A::BreakAlliance
+                | A::CancelMilitaryAccess
+                | A::RevokeMilitaryAccess
+                | A::ReleaseSubject
         ) {
             self.settle_armies_after_passage_loss([actor, target], date);
         }
@@ -1287,10 +1348,10 @@ impl World {
         self.subject_rules(subject)
             .map_or(tie.kind == SubjectKind::Colony, |rules| rules.uses_tariffs)
             .then(|| {
-            (i64::from(self.diplomacy_rules.colony_base_tariff_permille)
-                + i64::from(tie.tariff_delta_permille))
-            .clamp(0, 1000)
-        })
+                (i64::from(self.diplomacy_rules.colony_base_tariff_permille)
+                    + i64::from(tie.tariff_delta_permille))
+                .clamp(0, 1000)
+            })
     }
     pub fn subject_tariff_rate(&self, subject: &str) -> Option<Money> {
         let tie = self.diplomacy.subject(subject)?;

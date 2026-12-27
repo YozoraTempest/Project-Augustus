@@ -14,9 +14,7 @@ fn mini() -> ContentStack {
 fn trade_companies_join_raw_sets_but_resolve_only_active_land() {
     let base = mini();
     let mut config = base.read("map/default.map").unwrap().bytes;
-    config.extend_from_slice(
-        b"\nsea_starts = { 4 } climate = climate.txt superregion = super.txt",
-    );
+    config.extend_from_slice(b"\nsea_starts = { 4 } climate = climate.txt superregion = super.txt");
     let (_dir, stack) = trade_overlay(
         &base,
         &[
@@ -107,8 +105,7 @@ fn trade_companies_block_both_sides_of_conflicts_without_losing_neighbors() {
 #[test]
 #[ignore = "requires an unmodified local EU4 installation"]
 fn trade_companies_vanilla_crosswalk_and_static_declarations() {
-    let stack =
-        ContentStack::single_base(std::env::var_os("EU4_GAME_DIR").expect("EU4_GAME_DIR"));
+    let stack = ContentStack::single_base(std::env::var_os("EU4_GAME_DIR").expect("EU4_GAME_DIR"));
     let index = compile_trade_companies(&stack).unwrap();
     let rows = &index.companies.declarations;
     assert_eq!(rows.len(), 63);

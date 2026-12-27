@@ -31,12 +31,25 @@ impl InstitutionMap {
         date: i64,
     ) -> Option<Gd<ImageTexture>> {
         let world = opening.state();
-        let date = GameDate::new((date / 10000) as i16, (date / 100 % 100) as u8, (date % 100) as u8)
-            .unwrap_or_else(|| opening.start_date());
+        let date = GameDate::new(
+            (date / 10000) as i16,
+            (date / 100 % 100) as u8,
+            (date % 100) as u8,
+        )
+        .unwrap_or_else(|| opening.start_date());
         self.detail = detail;
         let state = world.institutions();
-        let active: Vec<_> = world.institution_rules().definitions.iter().enumerate()
-            .filter_map(|(index, def)| state.origins.contains_key(&def.id).then_some((index, def.id.as_str())))
+        let active: Vec<_> = world
+            .institution_rules()
+            .definitions
+            .iter()
+            .enumerate()
+            .filter_map(|(index, def)| {
+                state
+                    .origins
+                    .contains_key(&def.id)
+                    .then_some((index, def.id.as_str()))
+            })
             .collect();
         let target = (!self.detail.is_empty()).then_some(self.detail.as_str());
         let len = (*opening.map().defined_province_ids().last()? as usize + 1)
@@ -44,7 +57,8 @@ impl InstitutionMap {
         let mut colors = vec![[0; 4]; len * 2];
         colors[0] = opening.province_colors(0)[0];
         for (&id, province) in world.province_entries() {
-            let (primary, secondary) = pigment(opening, &active, target, date, player, id, province);
+            let (primary, secondary) =
+                pigment(opening, &active, target, date, player, id, province);
             colors[id as usize] = primary;
             colors[id as usize + len] = secondary;
         }
@@ -89,7 +103,12 @@ impl InstitutionMap {
         let mut rows = VarDictionary::new();
         for def in &world.institution_rules().definitions {
             let key = &def.id;
-            let Some(origin) = world.institutions().origins.get(key).filter(|_| crate::institutions::has_birthplace(def)) else {
+            let Some(origin) = world
+                .institutions()
+                .origins
+                .get(key)
+                .filter(|_| crate::institutions::has_birthplace(def))
+            else {
                 continue;
             };
             if origin.province != 0 && (self.detail.is_empty() || self.detail == *key) {
@@ -109,7 +128,10 @@ fn pigment(
     id: u32,
     province: &Province,
 ) -> ([u8; 4], [u8; 4]) {
-    let Some(owner) = province.owner.as_deref().filter(|_| province.kind == ProvinceKind::Land)
+    let Some(owner) = province
+        .owner
+        .as_deref()
+        .filter(|_| province.kind == ProvinceKind::Land)
     else {
         return (opening.province_colors(id)[0], [0; 4]);
     };
@@ -120,14 +142,25 @@ fn pigment(
         if state.progress(id, key) >= FULL_PROGRESS && state.origins.contains_key(key) {
             (if own { [34, 147, 34, 255] } else { PRESENT }, [0; 4])
         } else {
-            let stripe = if world.institution_monthly_growth(id, key, date) > 0 { PRESENT } else { [0; 4] };
+            let stripe = if world.institution_monthly_growth(id, key, date) > 0 {
+                PRESENT
+            } else {
+                [0; 4]
+            };
             (if own { ABSENT } else { NEUTRAL }, stripe)
         }
     } else {
-        let present = active.iter().filter(|(_, key)| state.progress(id, key) >= FULL_PROGRESS).count();
+        let present = active
+            .iter()
+            .filter(|(_, key)| state.progress(id, key) >= FULL_PROGRESS)
+            .count();
         let primary = spread_color(present, active.len());
-        let stripe = active.iter().find(|(_, key)| world.institution_monthly_growth(id, key, date) > 0)
-            .map_or([0; 4], |&(index, _)| spread_color(index, active.last().unwrap().0));
+        let stripe = active
+            .iter()
+            .find(|(_, key)| world.institution_monthly_growth(id, key, date) > 0)
+            .map_or([0; 4], |&(index, _)| {
+                spread_color(index, active.last().unwrap().0)
+            });
         (primary, stripe)
     }
 }

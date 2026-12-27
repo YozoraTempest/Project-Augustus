@@ -3,8 +3,8 @@
 use super::*;
 use augustus_core::{
     ActivePolicy, EventKind, FaithBalance, FaithResourceKind, FaithResourceState,
-    FervorFocusChangeReason, GameDate, GovernmentMechanicState, PolicyChangeReason,
-    PolicyState, PowerBalance, SimulationEvent,
+    FervorFocusChangeReason, GameDate, GovernmentMechanicState, PolicyChangeReason, PolicyState,
+    PowerBalance, SimulationEvent,
     sync::{CountryOwnPatch, CountryPublicPatch},
 };
 

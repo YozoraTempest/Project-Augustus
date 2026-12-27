@@ -208,7 +208,11 @@ impl ArmyCounterView {
         if let Some(columns) = columns {
             let cells = self.occupied_cells.get_or_insert_with(|| {
                 let mut cells = BTreeMap::<_, Vec<_>>::new();
-                for (&id, army) in state.army_rows().iter().filter(|(_, a)| visible(a.province)) {
+                for (&id, army) in state
+                    .army_rows()
+                    .iter()
+                    .filter(|(_, a)| visible(a.province))
+                {
                     let (key, point) = *self.anchors.entry(army.province).or_insert_with(|| {
                         let point = anchor(world, army.province).expect("军队省份存在于地图");
                         ((cell(point[1]), cell(point[0])), point)

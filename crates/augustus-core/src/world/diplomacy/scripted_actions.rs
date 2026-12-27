@@ -112,21 +112,25 @@ impl World {
             return Err(E::ScriptRequirements);
         }
         quote.ai_will_do = evaluator.eval_bool(&scope, &rule.ai_will_do);
-        let dispatch = if dispatched {
-            None
-        } else {
-            if rule.require_acceptance && self.has_diplomatic_offer(actor, target, |kind|
+        let dispatch =
+            if dispatched {
+                None
+            } else {
+                if rule.require_acceptance && self.has_diplomatic_offer(actor, target, |kind|
                 matches!(kind, crate::DiplomaticOfferKind::Scripted(name) if name == id))
             {
                 return Err(E::PendingOffer);
             }
-            let slot = self.diplomacy.diplomat_pool(actor)
-                .available_slot(date, self.diplomat_capacity(actor))
-                .ok_or(E::NoDiplomat)?;
-            let arrives_on = self.diplomat_return_date(actor, target, date)
-                .ok_or(E::ReturnDateOutOfRange)?;
-            Some((slot, DiplomatTask::Returning { arrives_on }))
-        };
+                let slot = self
+                    .diplomacy
+                    .diplomat_pool(actor)
+                    .available_slot(date, self.diplomat_capacity(actor))
+                    .ok_or(E::NoDiplomat)?;
+                let arrives_on = self
+                    .diplomat_return_date(actor, target, date)
+                    .ok_or(E::ReturnDateOutOfRange)?;
+                Some((slot, DiplomatTask::Returning { arrives_on }))
+            };
         let ai_accepts = if !dispatched && rule.require_acceptance && evaluator.is_ai(target) {
             let mut total = Money::ZERO;
             let mut factors = Vec::new();
@@ -168,12 +172,19 @@ impl World {
     }
 
     pub(crate) fn issue_scripted_action(
-        &mut self, (actor, target): (&str, &str), id: &str, date: GameDate,
-        humans: Option<&[&str]>, players: &[&str], sink: Option<&mut EventSink>,
+        &mut self,
+        (actor, target): (&str, &str),
+        id: &str,
+        date: GameDate,
+        humans: Option<&[&str]>,
+        players: &[&str],
+        sink: Option<&mut EventSink>,
     ) -> Result<(), DiplomacyError> {
         let known = self.visibility_for(Some(actor));
-        if !self.is_playable_country(actor) || !self.owned_land_provinces(target)
-            .any(|p| known.get(p as usize).is_some_and(|v| *v > 0))
+        if !self.is_playable_country(actor)
+            || !self
+                .owned_land_provinces(target)
+                .any(|p| known.get(p as usize).is_some_and(|v| *v > 0))
         {
             return Err(DiplomacyError::UnknownCountry);
         }
@@ -182,8 +193,13 @@ impl World {
     }
 
     pub(super) fn answer_scripted_action(
-        &mut self, (actor, target): (&str, &str), id: &str, accept: bool, date: GameDate,
-        humans: Option<&[&str]>, sink: Option<&mut EventSink>,
+        &mut self,
+        (actor, target): (&str, &str),
+        id: &str,
+        accept: bool,
+        date: GameDate,
+        humans: Option<&[&str]>,
+        sink: Option<&mut EventSink>,
     ) -> Result<(), DiplomacyError> {
         self.run_scripted_choice((actor, target, id), date, humans, sink, false, Some(accept))
     }
@@ -204,7 +220,11 @@ impl World {
     ) -> Result<(), DiplomacyError> {
         let parties = (actor, target, id);
         let order = self.evaluate_scripted_action(
-            parties, date, humans, false, &mut ScriptedActionQuote::default(),
+            parties,
+            date,
+            humans,
+            false,
+            &mut ScriptedActionQuote::default(),
         )?;
         let accepted = !order.rule.require_acceptance || order.ai_accepts.unwrap_or(accepted);
         let dispatch = order.dispatch;
@@ -212,12 +232,21 @@ impl World {
     }
 
     fn run_scripted_choice(
-        &mut self, parties: (&str, &str, &str), date: GameDate, humans: Option<&[&str]>,
-        sink: Option<&mut EventSink>, request: bool, reply: Option<bool>,
+        &mut self,
+        parties: (&str, &str, &str),
+        date: GameDate,
+        humans: Option<&[&str]>,
+        sink: Option<&mut EventSink>,
+        request: bool,
+        reply: Option<bool>,
     ) -> Result<(), DiplomacyError> {
         let (actor, target, id) = parties;
         let order = match self.evaluate_scripted_action(
-            parties, date, humans, reply.is_some(), &mut ScriptedActionQuote::default(),
+            parties,
+            date,
+            humans,
+            reply.is_some(),
+            &mut ScriptedActionQuote::default(),
         ) {
             Ok(order) => order,
             // 失效的提案只允许关闭，不运行已经不适用的拒绝效果。
@@ -227,7 +256,11 @@ impl World {
         if request && order.rule.require_acceptance {
             let trip = order.dispatch.ok_or(DiplomacyError::NoDiplomat)?;
             return self.send_diplomatic_offer(
-                actor, target, crate::DiplomaticOfferKind::Scripted(id.into()), date, trip,
+                actor,
+                target,
+                crate::DiplomaticOfferKind::Scripted(id.into()),
+                date,
+                trip,
             );
         }
         let accepted = !order.rule.require_acceptance || reply.or(order.ai_accepts).unwrap_or(true);
@@ -236,8 +269,12 @@ impl World {
     }
 
     fn commit_scripted_choice(
-        &mut self, (actor, target, id): (&str, &str, &str), date: GameDate,
-        humans: Option<&[&str]>, sink: Option<&mut EventSink>, accepted: bool,
+        &mut self,
+        (actor, target, id): (&str, &str, &str),
+        date: GameDate,
+        humans: Option<&[&str]>,
+        sink: Option<&mut EventSink>,
+        accepted: bool,
         dispatch: Option<(usize, DiplomatTask)>,
     ) -> Result<(), DiplomacyError> {
         let rule = &self.script_catalog.scripted_diplomatic_actions[id];
@@ -249,7 +286,12 @@ impl World {
         let mut candidate = self.clone();
         let mut staged = EventSink::for_commit();
         if let Some((slot, task)) = dispatch {
-            candidate.diplomacy.diplomats.entry(actor.into()).or_default().assign(slot, task);
+            candidate
+                .diplomacy
+                .diplomats
+                .entry(actor.into())
+                .or_default()
+                .assign(slot, task);
         }
         candidate.change_log.country(DirtyDomains::DIPLOMACY, actor);
         candidate

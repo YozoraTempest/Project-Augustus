@@ -571,7 +571,8 @@ impl World {
                 .covert_privileges(&op.actor)
                 .support_efficiency_permille;
             let bonus = i64::from(self.espionage.rules.support_effect_bp)
-                * (1000 + i64::from(efficiency)) / 1000;
+                * (1000 + i64::from(efficiency))
+                / 1000;
             bonus.clamp(0, 10_000) as u64
         })
     }

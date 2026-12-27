@@ -124,7 +124,10 @@ fn side(
             if options.op == Operator::Equal
                 && options.value.is_none()
                 && options.fields.is_empty()
-                && options.items.iter().all(|id| id.starts_with("po_") && id.len() > 3) =>
+                && options
+                    .items
+                    .iter()
+                    .all(|id| id.starts_with("po_") && id.len() > 3) =>
         {
             options.items.clone()
         }

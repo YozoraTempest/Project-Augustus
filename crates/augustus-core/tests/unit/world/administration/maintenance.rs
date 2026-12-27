@@ -5,8 +5,8 @@ use crate::debug::{DebugCommand, DebugContext, execute_debug};
 use crate::script::ProvinceGeography;
 use crate::world::trade::test_fixtures::military_rules;
 use crate::{
-    Command, Country, CultureRules, Development, EconomyRules, GameDate, Province,
-    ProvinceKind, SavedGame, Simulation,
+    Command, Country, CultureRules, Development, EconomyRules, GameDate, Province, ProvinceKind,
+    SavedGame, Simulation,
 };
 
 fn start() -> GameDate {

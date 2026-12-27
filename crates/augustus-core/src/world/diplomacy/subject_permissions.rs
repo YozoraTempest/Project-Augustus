@@ -14,7 +14,11 @@ impl World {
         self.diplomacy
             .subject(tag)
             .map(|tie| (tie.overlord.as_str(), tie.script_type_id()))
-            .or_else(|| self.diplomacy.tributary_overlord(tag).map(|owner| (owner, "tributary_state")))
+            .or_else(|| {
+                self.diplomacy
+                    .tributary_overlord(tag)
+                    .map(|owner| (owner, "tributary_state"))
+            })
     }
 
     /// Tests the actor's subject-type restriction on declaring war against `target`.
@@ -55,10 +59,12 @@ impl World {
         let permissions = permissions(rules);
         match self.subject_tie(target) {
             Some((owner, kind)) if owner == overlord => {
-                permissions.same_overlord.contains(kind) || permissions.same_overlord.contains("all")
+                permissions.same_overlord.contains(kind)
+                    || permissions.same_overlord.contains("all")
             }
             Some((_, kind)) => {
-                permissions.other_overlord.contains(kind) || permissions.other_overlord.contains("all")
+                permissions.other_overlord.contains(kind)
+                    || permissions.other_overlord.contains("all")
             }
             None => {
                 permissions.independent_nations
@@ -69,19 +75,31 @@ impl World {
     }
 
     fn has_colonial_capital(&self, tag: &str) -> bool {
-        self.country(tag).and_then(|country| country.capital).is_some_and(|capital| {
-            self.colony_rules.region_defs.values().any(|region| region.provinces.contains(&capital))
-        })
+        self.country(tag)
+            .and_then(|country| country.capital)
+            .is_some_and(|capital| {
+                self.colony_rules
+                    .region_defs
+                    .values()
+                    .any(|region| region.provinces.contains(&capital))
+            })
     }
 
     fn borders_primitive(&self, actor: &str, target: &str) -> bool {
         let institutions = self.institution_rules();
-        institutions.technology_groups.get(target).is_some_and(|group| {
-            institutions.primitive_technology_groups.contains(group)
-        }) && self.owned_land_provinces(actor).any(|id| {
-            self.land_neighbors(id).into_iter().flatten().any(|(neighbor, _)| {
-                self.province(*neighbor).and_then(|province| province.owner.as_deref()) == Some(target)
+        institutions
+            .technology_groups
+            .get(target)
+            .is_some_and(|group| institutions.primitive_technology_groups.contains(group))
+            && self.owned_land_provinces(actor).any(|id| {
+                self.land_neighbors(id)
+                    .into_iter()
+                    .flatten()
+                    .any(|(neighbor, _)| {
+                        self.province(*neighbor)
+                            .and_then(|province| province.owner.as_deref())
+                            == Some(target)
+                    })
             })
-        })
     }
 }

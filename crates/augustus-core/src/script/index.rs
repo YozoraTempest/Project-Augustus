@@ -26,9 +26,10 @@ fn possible(expr: &TriggerExpr, want: bool, depth: u8, dlcs: &BTreeSet<String>) 
         Or(xs) => xs.iter().all(|x| child(x, false)),
         TriggerIf { limit, body } if want => child(limit, false) || child(body, true),
         TriggerIf { limit, body } => child(limit, true) && child(body, false),
-        Scope(_, body) | InstitutionOrigin(_, body) | ScriptDescription(_, body) | HiddenTrigger(body) => {
-            child(body, want)
-        }
+        Scope(_, body)
+        | InstitutionOrigin(_, body)
+        | ScriptDescription(_, body)
+        | HiddenTrigger(body) => child(body, want),
         CalcTrueIf { amount, terms } => {
             if matches!(
                 terms.as_slice(),
@@ -123,7 +124,9 @@ fn required_tag(expr: &TriggerExpr) -> Option<&str> {
     match expr {
         TriggerExpr::Tag(t) => Some(t),
         TriggerExpr::And(xs) => xs.iter().find_map(required_tag),
-        TriggerExpr::ScriptDescription(_, body) | TriggerExpr::HiddenTrigger(body) => required_tag(body),
+        TriggerExpr::ScriptDescription(_, body) | TriggerExpr::HiddenTrigger(body) => {
+            required_tag(body)
+        }
         _ => None,
     }
 }
@@ -172,9 +175,13 @@ impl ScriptIndex {
         // 规则决定可产出的键，国家和日期决定具体值。只索引前者。
         let rules = &catalog.government_rules;
         for reform in rules.reforms.values() {
-            index.reform_keys.extend(reform.modifiers.iter().map(|m| m.0));
+            index
+                .reform_keys
+                .extend(reform.modifiers.iter().map(|m| m.0));
             for conditional in &reform.conditionals {
-                index.reform_keys.extend(conditional.modifiers.iter().map(|m| m.0));
+                index
+                    .reform_keys
+                    .extend(conditional.modifiers.iter().map(|m| m.0));
             }
         }
         for rank in rules.ranks.values() {
@@ -182,7 +189,9 @@ impl ScriptIndex {
         }
         for power in rules.mechanics.values().flat_map(|m| &m.powers) {
             for window in &power.modifiers {
-                index.mechanic_keys.extend(window.values.iter().map(|m| m.0));
+                index
+                    .mechanic_keys
+                    .extend(window.values.iter().map(|m| m.0));
             }
         }
         for (i, item) in catalog.celestial_rules.static_modifiers.iter().enumerate() {
@@ -241,13 +250,18 @@ impl ScriptIndex {
                 collect_guards(&d.potential, 0, &mut gates.required);
                 collect_guards(&d.allow, 0, &mut gates.required);
                 // 先排除本地零倍率。跨国搜索等到决议条件通过后再做。
-                (gates.local_vetoes, gates.vetoes) = d.ai_will_do.modifiers.iter()
+                (gates.local_vetoes, gates.vetoes) = d
+                    .ai_will_do
+                    .modifiers
+                    .iter()
                     .filter(|factor| factor.factor_milli == 0)
                     .map(|factor| factor.trigger.clone())
-                    .partition(|trigger| only_reads(trigger, |e| {
-                        use TriggerExpr::*;
-                        scope_free(e) || matches!(e, Tag(_) | Ai | HasCountryFlag(_) | IsAtWar)
-                    }));
+                    .partition(|trigger| {
+                        only_reads(trigger, |e| {
+                            use TriggerExpr::*;
+                            scope_free(e) || matches!(e, Tag(_) | Ai | HasCountryFlag(_) | IsAtWar)
+                        })
+                    });
                 index.decision_gates.insert(id.clone(), gates);
             }
         }
@@ -269,7 +283,10 @@ impl ScriptIndex {
         root: &ScopeContext,
     ) -> bool {
         let gates = &self.decision_gates[id];
-        gates.required.iter().all(|(depth, expr)| eval.evaluate(root, expr, *depth) == TriBool::True)
+        gates
+            .required
+            .iter()
+            .all(|(depth, expr)| eval.evaluate(root, expr, *depth) == TriBool::True)
             && !gates.local_vetoes.iter().any(|v| eval.eval_bool(root, v))
             && eval.eval_bool(root, &decision.potential)
             && eval.eval_bool(root, &decision.allow)

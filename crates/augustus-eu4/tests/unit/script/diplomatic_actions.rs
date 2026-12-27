@@ -16,14 +16,25 @@ fn compiles_each_condition_and_both_effect_phases() {
     let mut catalog = ScriptCatalog::default();
     let mut diagnostics = Vec::new();
     let macros = super::super::Macros::default();
-    compile(&mut Compiler {
-        path: "test.txt".into(), diagnostics: &mut diagnostics, macros: &macros,
-        calls: vec![], depth: 0, macro_budget: None,
-    }, &fields[0], &mut catalog);
+    compile(
+        &mut Compiler {
+            path: "test.txt".into(),
+            diagnostics: &mut diagnostics,
+            macros: &macros,
+            calls: vec![],
+            depth: 0,
+            macro_budget: None,
+        },
+        &fields[0],
+        &mut catalog,
+    );
     let rule = &catalog.diplomatic_action_scripts["sample"];
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     assert_eq!(rule.conditions.len(), 2);
-    assert_eq!(rule.conditions[0].localisation_key.as_deref(), Some("TEST_DENIED"));
+    assert_eq!(
+        rule.conditions[0].localisation_key.as_deref(),
+        Some("TEST_DENIED")
+    );
     assert_eq!(rule.conditions[1].potential, TriggerExpr::Always(true));
     assert_eq!(rule.pre_effect.len(), 1);
     assert_eq!(rule.effect.len(), 1);
@@ -53,7 +64,9 @@ fn declarations(
 
 #[test]
 fn scripted_actions_keep_boolean_ai_and_reject_malformed_replacements() {
-    use augustus_core::script::{DiplomaticScoreArithmetic, DiplomaticScoreOp, DiplomaticScoreValue};
+    use augustus_core::script::{
+        DiplomaticScoreArithmetic, DiplomaticScoreOp, DiplomaticScoreValue,
+    };
 
     let mut alerts = super::super::DiplomaticAlerts::default();
     let (catalog, diagnostics) = declarations(
@@ -79,7 +92,10 @@ fn scripted_actions_keep_boolean_ai_and_reject_malformed_replacements() {
         |c, field, catalog| super::super::action_declarations::compile(c, field, catalog, &mut alerts),
     );
     assert_eq!(alerts.static_actions["request_example"].index, 7);
-    assert_eq!(alerts.scripted_actions["offer_example"].tooltip, "OFFER_ALERT");
+    assert_eq!(
+        alerts.scripted_actions["offer_example"].tooltip,
+        "OFFER_ALERT"
+    );
     assert!(!alerts.scripted_actions.contains_key("obsolete"));
     let action = &catalog.scripted_diplomatic_actions["offer_example"];
     assert!(action.require_acceptance);
@@ -99,7 +115,10 @@ fn scripted_actions_keep_boolean_ai_and_reject_malformed_replacements() {
 
 #[test]
 fn scripted_peace_costs_distinguish_zero_and_reject_invalid_numbers() {
-    use augustus_core::{Money, script::{DiplomaticScoreOp, DiplomaticScoreValue}};
+    use augustus_core::{
+        Money,
+        script::{DiplomaticScoreOp, DiplomaticScoreValue},
+    };
 
     let (catalog, diagnostics) = declarations(
         br#"example_treaty = {
@@ -116,11 +135,16 @@ fn scripted_peace_costs_distinguish_zero_and_reject_invalid_numbers() {
     );
     let treaty = &catalog.scripted_peace_treaties["example_treaty"];
     assert_eq!(treaty.warscore_cap, Some(Money::ZERO));
-    assert_eq!(treaty.warscore_cost.no_provinces, "14.25".parse::<Money>().unwrap());
+    assert_eq!(
+        treaty.warscore_cost.no_provinces,
+        "14.25".parse::<Money>().unwrap()
+    );
     assert!(treaty.requires_is_allowed);
-    assert!(matches!(treaty.ai_weight.as_ref().unwrap().operations.as_slice(),
-        [DiplomaticScoreOp::Export { value: DiplomaticScoreValue::Literal(value), .. }] if *value == Money::from(37)
-    ));
+    assert!(
+        matches!(treaty.ai_weight.as_ref().unwrap().operations.as_slice(),
+            [DiplomaticScoreOp::Export { value: DiplomaticScoreValue::Literal(value), .. }] if *value == Money::from(37)
+        )
+    );
     assert_eq!(catalog.scripted_peace_treaties["no_cap"].warscore_cap, None);
     assert!(!catalog.scripted_peace_treaties.contains_key("invalid"));
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");

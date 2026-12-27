@@ -267,8 +267,13 @@ impl World {
     /// 为省份 `id` 的三类工程分配共同的入队顺序。同日下单也保留先后，清空后从一开始。
     pub(super) fn next_site_order(&self, id: u32) -> u64 {
         let building = self.province(id).and_then(|p| p.construction.as_ref());
-        building.map_or(0, |b| b.site_order)
-            .max(self.recruitment_queue(id).last().map_or(0, |r| r.site_order))
+        building
+            .map_or(0, |b| b.site_order)
+            .max(
+                self.recruitment_queue(id)
+                    .last()
+                    .map_or(0, |r| r.site_order),
+            )
             .max(self.ship_queue(id).last().map_or(0, |s| s.site_order))
             .saturating_add(1)
     }

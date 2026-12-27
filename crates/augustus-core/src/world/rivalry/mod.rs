@@ -125,7 +125,9 @@ impl World {
                     );
                 }
                 for (target, until) in &account.forced {
-                    self.diplomacy.rival_bans.insert((actor.tag.clone(), target.tag.clone()), *until);
+                    self.diplomacy
+                        .rival_bans
+                        .insert((actor.tag.clone(), target.tag.clone()), *until);
                 }
             }
         }
@@ -169,8 +171,12 @@ impl World {
     }
     pub(super) fn retire_rivalries(&mut self, tag: &str) {
         let id = self.country_instance(tag);
-        self.diplomacy.rivals.retain(|(a, b), _| a != tag && b != tag);
-        self.diplomacy.rival_bans.retain(|(a, b), _| a != tag && b != tag);
+        self.diplomacy
+            .rivals
+            .retain(|(a, b), _| a != tag && b != tag);
+        self.diplomacy
+            .rival_bans
+            .retain(|(a, b), _| a != tag && b != tag);
         self.rivalry.accounts.remove(&id);
         for (owner, a) in &mut self.rivalry.accounts {
             let before = a.slots.len() + a.embargoes.len() + a.forced.len();
@@ -199,7 +205,10 @@ impl World {
             let target = self.country_instance(b);
             let account = self.account_mut(a);
             account.forced.retain(|(id, _)| *id != target);
-            account.slots.push(RivalSlot { target, selected_on: date });
+            account.slots.push(RivalSlot {
+                target,
+                selected_on: date,
+            });
         }
         self.mark_rivals(a);
         self.mark_rivals(b);
@@ -219,7 +228,9 @@ impl World {
             return;
         }
         self.remove_rival(a, b);
-        self.diplomacy.rival_bans.insert((a.to_owned(), b.to_owned()), until);
+        self.diplomacy
+            .rival_bans
+            .insert((a.to_owned(), b.to_owned()), until);
         if self.rivalry.rules.slots != 0 {
             let target = self.country_instance(b);
             self.account_mut(a).forced.push((target, until));
