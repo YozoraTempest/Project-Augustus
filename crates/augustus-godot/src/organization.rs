@@ -42,6 +42,8 @@ pub(crate) fn info(world: &OpeningWorld, id: u32, player: Option<&str>) -> VarDi
     let mut candidates: Array<VarDictionary> = Array::new();
     for candidate in state.army_rows().values().filter(|candidate| {
         candidate.id() != id
+            && !state.is_mercenary_army(id)
+            && !state.is_mercenary_army(candidate.id())
             && candidate.country == army.country
             && candidate.province == army.province
             && candidate.movement.is_none()
@@ -81,6 +83,7 @@ pub(crate) fn error_message(
         ArmyOrganizationError::UnknownCountry => "FE_NO_COUNTRY_SELECTED",
         ArmyOrganizationError::UnknownArmy => "ARMY_NONE",
         ArmyOrganizationError::InBattle => "UNIT_IN_BATTLE",
+        ArmyOrganizationError::Mercenary => "CANT_SPLIT_MERCENARY_COMPANY",
         ArmyOrganizationError::DifferentProvince => "NO_REORGANISE_UNITS_DIFFERENT_LOCATION",
         ArmyOrganizationError::NothingToMerge => "NO_REORGANISE_SINGLE_UNIT",
         ArmyOrganizationError::ArmyMoving => {

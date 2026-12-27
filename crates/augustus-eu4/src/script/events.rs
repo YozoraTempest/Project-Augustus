@@ -98,6 +98,9 @@ pub(super) fn compile(c: &mut Compiler<'_>, f: &Field, out: &mut ScriptCatalog) 
         c.invalid(f);
         return;
     };
+    if id == "mercs.1" {
+        out.mercenaries.discontent = super::mercenaries::discontent(c, f);
+    }
     let label = |key: &str, suffix: &str| {
         f.named(key)
             .find_map(|x| x.value.as_deref().or_else(|| x.text("text")))

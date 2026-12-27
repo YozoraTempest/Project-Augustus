@@ -78,7 +78,11 @@ impl Runner<'_> {
         let eligible = !self.world.script_state.fired_unique_events.contains(&d.id)
             && self
                 .world
-                .revolution_event_trigger(&tag, &d.id, province, self.date)
+                .company_event_trigger(&tag, &d.id, self.date)
+                .or_else(|| {
+                    self.world
+                        .revolution_event_trigger(&tag, &d.id, province, self.date)
+                })
                 .unwrap_or_else(|| self.eval().eval_bool(&target, &d.trigger));
         eligible.then_some((tag, province))
     }

@@ -369,6 +369,7 @@ impl World {
         date: GameDate,
         mut sink: Option<&mut EventSink>,
     ) {
+        self.settle_mercenaries(date);
         self.reconcile_guard_orders(date);
         let provinces: Vec<_> = self.military.recruitments.keys().copied().collect();
         for province in provinces {
@@ -447,6 +448,7 @@ impl World {
             .values()
             .find(|army| {
                 army.country == recruitment.country
+                    && !self.is_mercenary_army(army.id)
                     && army.province == province
                     && army.movement.is_none()
                     && !army.retreating
@@ -597,7 +599,9 @@ impl World {
         }
         self.validate_rebels(&military, date)?;
         military.guard_rules = self.military.guard_rules.clone();
+        let companies = std::mem::take(&mut military.mercenaries);
         self.military = military;
+        self.restore_mercenaries(companies)?;
         self.fill_unset_morale();
         self.validate_battles(date)?;
         Ok(())

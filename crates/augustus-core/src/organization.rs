@@ -12,6 +12,8 @@ pub struct ArmyDisbandQuote {
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum ArmyOrganizationError {
+    #[error("company organization is fixed")]
+    Mercenary,
     #[error("unknown country")]
     UnknownCountry,
     #[error("unknown army")]
@@ -39,6 +41,7 @@ pub enum ArmyOrganizationError {
 impl ArmyOrganizationError {
     pub fn error_code(&self) -> &'static str {
         match self {
+            Self::Mercenary => "organization.mercenary",
             Self::UnknownCountry => "organization.unknown_country",
             Self::UnknownArmy => "organization.unknown_army",
             Self::NotPlayerArmy => "organization.not_player_army",

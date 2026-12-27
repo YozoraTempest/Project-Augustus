@@ -92,6 +92,9 @@ impl World {
             )
             .filter(|army| army.country == tag)
         {
+            if self.military.mercenaries.contracts.contains_key(&army.id()) {
+                continue;
+            }
             let in_battle = army.battle_id().is_some();
             for regiment in army
                 .regiments
@@ -116,6 +119,9 @@ impl World {
     }
 
     pub(super) fn apply_battle_refits(&mut self, army_id: u32) {
+        if self.is_mercenary_army(army_id) {
+            return;
+        }
         let Some(army) = self.army_rows().get(&army_id) else {
             return;
         };
