@@ -510,7 +510,7 @@ impl Compiler<'_> {
         }
         if let Some(metric) = faith_metric(k)
             .map(Metric::FaithResource)
-            .or_else(|| match k {
+            .or(match k {
                 "corruption" => Some(Metric::Corruption),
                 "army_tradition" => Some(Metric::ArmyTradition),
                 "navy_tradition" => Some(Metric::NavyTradition),

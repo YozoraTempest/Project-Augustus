@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+#[path = "common/military.rs"]
 mod common;
 
 use std::collections::BTreeMap;

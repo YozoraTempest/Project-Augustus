@@ -308,31 +308,31 @@ fn apply_country_files<'a>(
         let mut requires_seat = false;
         let mut technology_group = None;
         let mut unit_type = None;
-        let tape = script::parse(&file)?;
-        let country_flags = country_flags(&file, &tape, at)?;
+        let tape = script::parse(file)?;
+        let country_flags = country_flags(file, &tape, at)?;
         let mut seats = Vec::new();
         let (mut ruler, mut heir, mut consort) = (None, None, None);
-        let dated = script::dated_blocks(&file, &tape)?;
+        let dated = script::dated_blocks(file, &tape)?;
         for (day, block) in std::iter::once((None, tape.eu4_reader()))
             .chain(dated.into_iter().map(|(day, block)| (Some(day), block)))
         {
             if day.is_none_or(|date| date <= at) {
-                scoped_ops.extend(country_scope::read(&file, &block, false)?.into_iter().map(|op| (day, op)));
+                scoped_ops.extend(country_scope::read(file, &block, false)?.into_iter().map(|op| (day, op)));
             }
             for (key, operator, value) in block.fields() {
                 let name = key.read_str();
                 if day.is_some_and(|d| d > at) {
                     if name == "capital"
-                        && let Ok(id) = integer(&value, &file)
+                        && let Ok(id) = integer(&value, file)
                         && let Ok(id) = u32::try_from(id)
                     {
                         seats.push((day, id));
                     }
                     continue;
                 }
-                script::equal(&file, operator, &name)?;
+                script::equal(file, operator, &name)?;
                 if name == "decision" {
-                    let id = text_value(&file, &value, &name)?;
+                    let id = text_value(file, &value, &name)?;
                     if id.is_empty() {
                         return Err(Error::invalid(&file.path, "decision: expected a decision ID"));
                     }
@@ -346,7 +346,7 @@ fn apply_country_files<'a>(
                     _ => None,
                 } {
                     *total = total
-                        .checked_add(history_decimal(&file, &value, &name)?)
+                        .checked_add(history_decimal(file, &value, &name)?)
                         .ok_or_else(|| {
                             Error::invalid(&file.path, format!("{name} total overflow"))
                         })?;
@@ -354,7 +354,7 @@ fn apply_country_files<'a>(
                 }
                 if is_history_subset_effect(&name) {
                     apply_history_subset_effect(
-                        &file,
+                        file,
                         &name,
                         &value,
                         day,
@@ -377,7 +377,7 @@ fn apply_country_files<'a>(
                                 (r.person.name.clone(), r.person.birth_date)
                             });
                             if let Some(regent) =
-                                apply_court_person(&file, &value, day, &mut ruler)?
+                                apply_court_person(file, &value, day, &mut ruler)?
                             {
                                 presentation.ruler_regent = regent;
                             }
@@ -400,10 +400,10 @@ fn apply_country_files<'a>(
                             }
                         }
                         "heir" => {
-                            apply_court_person(&file, &value, day, &mut heir)?;
+                            apply_court_person(file, &value, day, &mut heir)?;
                         }
                         "queen" => {
-                            apply_court_person(&file, &value, day, &mut consort)?;
+                            apply_court_person(file, &value, day, &mut consort)?;
                         }
                         _ => unreachable!(),
                     }
@@ -444,7 +444,7 @@ fn apply_country_files<'a>(
                 // fixed_capital 指定免费迁都目标，只有 capital 记录实际首都。
                 if name == "capital" {
                     country.capital = Some(
-                        u32::try_from(integer(&value, &file)?)
+                        u32::try_from(integer(&value, file)?)
                             .ok()
                             .filter(|id| *id > 0)
                             .ok_or_else(|| {
@@ -453,7 +453,7 @@ fn apply_country_files<'a>(
                     );
                     seats.push((day, country.capital.unwrap()));
                 } else if name == "national_focus" {
-                    let focus = text_value(&file, &value, &name)?;
+                    let focus = text_value(file, &value, &name)?;
                     country.national_focus = match focus.to_ascii_uppercase().as_str() {
                         "ADM" => Some(MonarchPowerKind::Adm),
                         "DIP" => Some(MonarchPowerKind::Dip),
@@ -467,12 +467,12 @@ fn apply_country_files<'a>(
                         }
                     };
                 } else if name == "add_prestige" {
-                    let amount = history_decimal(&file, &value, &name)?
+                    let amount = history_decimal(file, &value, &name)?
                         .clamp(Money::from(-200), Money::from(200))
                         * Money::from(1_000);
                     country.add_prestige_milli(i32::try_from(amount.round()).expect("clamped prestige"));
                 } else if name == "government_rank" {
-                    let rank = u8::try_from(integer(&value, &file)?)
+                    let rank = u8::try_from(integer(&value, file)?)
                         .ok()
                         .filter(|rank| *rank > 0);
                     if let Some(rank) = rank {
@@ -483,7 +483,7 @@ fn apply_country_files<'a>(
                     }
                     presentation.government_rank = rank;
                 } else {
-                    let text = optional_text(&value, &file)?;
+                    let text = optional_text(&value, file)?;
                     match name.as_ref() {
                         "primary_culture" => country.primary_culture = text,
                         "add_accepted_culture" => {
@@ -539,7 +539,7 @@ fn apply_country_files<'a>(
                         "mercantilism" => {
                             if let Some(text) = text {
                                 country.mercantilism_milli =
-                                    parse_percent_milli(&file, "mercantilism", &text)?;
+                                    parse_percent_milli(file, "mercantilism", &text)?;
                             }
                         }
                         "historical_rival" | "add_historical_rival" => {
@@ -578,7 +578,7 @@ fn apply_country_files<'a>(
                     .transpose()?
                     .unwrap_or(opening_date);
                 estate_ops.extend(
-                    estate::read(&file, block, macros, dlcs, diagnostics)?
+                    estate::read(file, block, macros, dlcs, diagnostics)?
                         .into_iter()
                         .map(|effect| (date, effect)),
                 );
@@ -594,7 +594,7 @@ fn apply_country_files<'a>(
             unit_type,
         };
         let first_history = loaded.insert(tag.clone());
-        let appointments = leaders::read(&file, &tape, at)?;
+        let appointments = leaders::read(file, &tape, at)?;
         if first_history {
             if !appointments.is_empty() {
                 leaders.insert(tag.clone(), appointments);
@@ -1676,11 +1676,8 @@ pub(super) fn apply_provinces(
                 ));
             }
             let mut province_claims = BTreeSet::new();
-            let mut province_writes = country_scope::ProvinceWrites {
-                initial_autonomy: province.local_autonomy_milli,
-                ..Default::default()
-            };
             let ProvinceReplay {
+                writes: province_writes,
                 discoveries: observations,
                 colony,
                 modifiers,
@@ -1695,7 +1692,6 @@ pub(super) fn apply_provinces(
                 province,
                 buildings,
                 &mut province_claims,
-                &mut province_writes,
             )?;
             writes.insert(id, province_writes);
             if !modifiers.is_empty() {
@@ -1797,6 +1793,7 @@ struct TradeCompanyHistory {
 }
 
 struct ProvinceReplay {
+    writes: country_scope::ProvinceWrites,
     discoveries: BTreeSet<String>,
     colony: ColonyHistory,
     modifiers: Vec<TimedModifier>,
@@ -1813,8 +1810,11 @@ fn replay_province_history(
     province: &mut Province,
     buildings: &BTreeMap<String, BuildingDefinition>,
     claims: &mut BTreeSet<String>,
-    writes: &mut country_scope::ProvinceWrites,
 ) -> Result<ProvinceReplay, Error> {
+    let mut writes = country_scope::ProvinceWrites {
+        initial_autonomy: province.local_autonomy_milli,
+        ..Default::default()
+    };
     let mut seat = SeatHistory::default();
     let mut center = 0;
     let mut discoveries = BTreeSet::new();
@@ -2054,6 +2054,7 @@ fn replay_province_history(
         }
     }
     Ok(ProvinceReplay {
+        writes,
         discoveries,
         colony,
         modifiers,

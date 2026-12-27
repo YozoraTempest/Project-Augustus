@@ -22,6 +22,8 @@ fn history_keeps_custom_type_and_uses_its_inherited_relation_slot_rule() {
                  modifier_overlord = { modifier = port_dues }
                  modifier_overlord = { modifier = war_dues trigger = { always = no } }
                  takes_diplo_slot = no can_be_annexed = yes
+                 diplomacy_overlord_sprite = GFX_test_overlord
+                 diplomacy_subject_sprite = GFX_test_subject
                  sprite = GFX_test_coastal_guard is_potential_overlord = { always = no }
              }
              default = {
@@ -32,6 +34,7 @@ fn history_keeps_custom_type_and_uses_its_inherited_relation_slot_rule() {
         (
             "common/subject_types/01_charter_override.txt",
             "harbor_charter = {
+                diplomacy_subject_sprite = GFX_test_charter
                 base_liberty_desire = 17
                 modifier_overlord = { modifier = port_dues }
                 modifier_overlord = { modifier = harbor_register }
@@ -94,4 +97,11 @@ fn history_keeps_custom_type_and_uses_its_inherited_relation_slot_rule() {
         opening.subject_type_sprite(tie.script_type_id()),
         Some("GFX_test_coastal_guard")
     );
+    for (tag, other, icon) in [
+        ("FRA", "ENG", "GFX_test_overlord"),
+        ("ENG", "FRA", "GFX_test_charter"),
+    ] {
+        assert!(opening.country_presentation(tag).unwrap().diplomacy.iter()
+            .any(|tie| tie.other == other && tie.icon == icon));
+    }
 }

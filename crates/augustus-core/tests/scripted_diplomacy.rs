@@ -16,7 +16,6 @@ const ACTION: &str = "share_survey";
 fn action(score: i32) -> ScriptedDiplomaticAction {
     ScriptedDiplomaticAction {
         category: "exchange".into(),
-        alert: None,
         require_acceptance: true,
         is_visible: TriggerExpr::Scope(ScopeRef::From, Box::new(TriggerExpr::Tag("BBB".into()))),
         is_allowed: TriggerExpr::Scope(

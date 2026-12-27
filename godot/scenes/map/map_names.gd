@@ -366,15 +366,17 @@ func _show_tiles(index: int, level: int, rect: Rect2) -> void:
 		for x in range(floori(rect.position.x/TILE),floori(rect.end.x/TILE)+1):
 			for key: Vector2i in bins.get(Vector2i(x,y),[]):
 				if rect.intersects(tiles[key].bounds): wanted[key] = true
+	var retired: Array[Node] = []
 	for key in _active[index].keys():
 		if wanted.has(key): continue
 		var node: Node3D = _active[index][key]
 		node.hide()
 		_active[index].erase(key)
 		if node.has_meta("pending_refit"):
-			node.free()
+			retired.append(node)
 		else:
 			_parked[index][key] = node
+	UiListController.retire_rows(retired)
 	if _parked[index].size() > 8:
 		set_process(true)
 	_waiting[index].clear()

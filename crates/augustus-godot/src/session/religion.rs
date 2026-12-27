@@ -223,23 +223,24 @@ pub(super) fn overview(session: &AugustusSession) -> VarDictionary {
         let level = world.defender_tier_for_religion(faith).unwrap_or_default();
         data["tier"] = json!(level);
         let mut tips = Vec::new();
-        if let Some(term) = holder {
-            if session.room.is_none() || term.holder == tag || world.owned_land_provinces(&term.holder)
-                .any(|id| world.player_visibility().get(id as usize).is_some_and(|v| *v > 0))
+        if let Some(term) = holder
+            && (session.room.is_none()
+                || term.holder == tag
+                || world.owned_land_provinces(&term.holder)
+                    .any(|id| world.player_visibility().get(id as usize).is_some_and(|v| *v > 0)))
+        {
+            let name = opening.display_name(&term.holder);
+            data["defender"] = json!(term.holder);
+            data["defender_name"] = json!(name);
+            tips.extend(tooltip::eu4_text(opening, "CURRENT_DEFENDER", &[
+                ("COUNTRY", &name), ("RELIGION", opening.loaded_text(faith).unwrap_or_default()),
+            ]));
+            if term.holder != tag && date < term.protected_until {
+                tips.extend(tooltip::eu4_text(opening, "UNTIL_DATE", &[("DATE", &term.protected_until.to_string())]));
+            } else if term.holder != tag && world.country(tag).zip(world.country(&term.holder))
+                .is_some_and(|(actor, incumbent)| actor.prestige_milli <= incumbent.prestige_milli)
             {
-                let name = opening.display_name(&term.holder);
-                data["defender"] = json!(term.holder);
-                data["defender_name"] = json!(name);
-                tips.extend(tooltip::eu4_text(opening, "CURRENT_DEFENDER", &[
-                    ("COUNTRY", &name), ("RELIGION", opening.loaded_text(faith).unwrap_or_default()),
-                ]));
-                if term.holder != tag && date < term.protected_until {
-                    tips.extend(tooltip::eu4_text(opening, "UNTIL_DATE", &[("DATE", &term.protected_until.to_string())]));
-                } else if term.holder != tag && world.country(tag).zip(world.country(&term.holder))
-                    .is_some_and(|(actor, incumbent)| actor.prestige_milli <= incumbent.prestige_milli)
-                {
-                    tips.extend(tooltip::eu4_text(opening, "NEED_MORE_PRESTIGE_THAN_DEFENDER", &[]));
-                }
+                tips.extend(tooltip::eu4_text(opening, "NEED_MORE_PRESTIGE_THAN_DEFENDER", &[]));
             }
         }
         if let Some(rule) = &world.script_catalog().faith_rules.defender_of_faith {

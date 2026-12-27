@@ -17,13 +17,19 @@ use crate::{
 type Declarations = BTreeMap<String, Vec<(PathBuf, Field)>>;
 type OverlordModifiers = BTreeMap<String, Vec<(ModifierKey, ModifierValue)>>;
 
+#[derive(Default)]
+pub(super) struct SubjectTypes {
+    pub rules: BTreeMap<String, SubjectTypeRules>,
+    pub presentations: BTreeMap<String, super::SubjectPresentation>,
+}
+
 /// Resolve content overlays and inheritance once when the opening world loads.
 pub(super) fn load(
     stack: &ContentStack,
     macros: &Macros,
     catalog: &ScriptCatalog,
     diagnostics: &mut Vec<ScriptDiagnostic>,
-) -> Result<BTreeMap<String, SubjectTypeRules>, Error> {
+) -> Result<SubjectTypes, Error> {
     let mut declarations = Declarations::new();
     for file in ordered_files(stack, "common/subject_types", "txt", false) {
         let file = match file {
@@ -60,7 +66,7 @@ pub(super) fn load(
             }
         }
     }
-    let mut types = BTreeMap::new();
+    let mut types = SubjectTypes::default();
     for id in declarations.keys() {
         resolve(id, &declarations, &modifiers, &mut types, &mut BTreeSet::new(), macros, diagnostics)?;
     }
@@ -71,16 +77,20 @@ fn resolve(
     id: &str,
     declarations: &Declarations,
     modifiers: &OverlordModifiers,
-    types: &mut BTreeMap<String, SubjectTypeRules>,
+    types: &mut SubjectTypes,
     resolving: &mut BTreeSet<String>,
     macros: &Macros,
     diagnostics: &mut Vec<ScriptDiagnostic>,
 ) -> Result<(), Error> {
-    if types.contains_key(id) {
+    if types.rules.contains_key(id) {
         return Ok(());
     }
     resolving.insert(id.to_owned());
     let mut rules = SubjectTypeRules::default();
+    let mut presentation = super::SubjectPresentation {
+        diplomacy_view_class: 1,
+        ..Default::default()
+    };
     for (path, field) in &declarations[id] {
         let value = || {
             field.value.as_deref().ok_or_else(|| {
@@ -117,7 +127,8 @@ fn resolve(
                 resolve(parent, declarations, modifiers, types, resolving, macros, diagnostics)?;
                 let count = rules.count;
                 let potential = rules.is_potential_overlord;
-                rules = types[parent].clone();
+                rules = types.rules[parent].clone();
+                presentation = types.presentations[parent].clone();
                 rules.count = count;
                 rules.is_potential_overlord = potential;
                 rules.copy_from = Some(parent.to_owned());
@@ -149,9 +160,9 @@ fn resolve(
                 }
             }
             "count" => rules.count = Some(value()?.to_owned()),
-            "sprite" => rules.sprite = value()?.to_owned(),
-            "diplomacy_overlord_sprite" => rules.diplomacy_overlord_sprite = value()?.to_owned(),
-            "diplomacy_subject_sprite" => rules.diplomacy_subject_sprite = value()?.to_owned(),
+            "sprite" => presentation.sprite = value()?.to_owned(),
+            "diplomacy_overlord_sprite" => presentation.diplomacy_overlord_sprite = value()?.to_owned(),
+            "diplomacy_subject_sprite" => presentation.diplomacy_subject_sprite = value()?.to_owned(),
             "restoration_cb" => rules.restoration_cb = Some(value()?.to_owned()),
             "has_overlords_ruler" => rules.has_overlords_ruler = boolean()?,
             "has_colonial_parent" => rules.has_colonial_parent = boolean()?,
@@ -193,7 +204,7 @@ fn resolve(
             "opinion_cost_to_join_defensive_wars" => rules.opinion_cost_to_join_defensive_wars = number()?,
             "opinion_on_subject_integration" => rules.opinion_on_subject_integration = number()?,
             "relative_power_class" => rules.relative_power_class = number()?,
-            "diplomacy_view_class" => rules.diplomacy_view_class = number()?,
+            "diplomacy_view_class" => presentation.diplomacy_view_class = number()?,
             "max_government_rank" => {
                 rules.max_government_rank = u8::try_from(number()?)
                     .map_err(|_| Error::invalid(path, format!("invalid max_government_rank for {id}")))?;
@@ -229,7 +240,8 @@ fn resolve(
         rules.count.as_deref().and_then(SubjectKind::from_script_name)
             .or_else(|| SubjectKind::from_script_name(id)).unwrap_or(SubjectKind::Vassal)
     };
-    types.insert(id.to_owned(), rules);
+    types.presentations.insert(id.to_owned(), presentation);
+    types.rules.insert(id.to_owned(), rules);
     resolving.remove(id);
     Ok(())
 }

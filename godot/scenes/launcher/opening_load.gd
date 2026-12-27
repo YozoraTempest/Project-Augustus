@@ -78,8 +78,9 @@ func keep_tip(menu: Control, finished: Callable) -> bool:
 	incoming.hide()
 	color.a = 0.0
 	mouse_behavior_recursive = Control.MOUSE_BEHAVIOR_DISABLED
-	reparent(menu, false)
-	tree_entered.connect(func() -> void:
+	menu.tree_exiting.connect(queue_free, CONNECT_ONE_SHOT)
+	menu.ready.connect(func() -> void:
+		move_to_front.call_deferred()
 		var fade := create_tween()
 		fade.tween_interval(1.0)
 		fade.tween_property(tip_window, "modulate:a", 0.0, 0.55)

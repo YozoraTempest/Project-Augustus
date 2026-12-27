@@ -2,7 +2,7 @@
 
 use augustus_core::espionage::CovertScript;
 use augustus_core::script::{
-    DiplomaticActionAlert, DiplomaticAiEntry, DiplomaticScore, DiplomaticScoreArithmetic,
+    DiplomaticAiEntry, DiplomaticScore, DiplomaticScoreArithmetic,
     DiplomaticScoreOp, DiplomaticScoreValue, EffectStmt, ScriptCatalog, ScriptedDiplomaticAction,
     TriggerExpr,
 };
@@ -10,15 +10,32 @@ use jomini::text::Operator;
 
 use super::{Compiler, Field, diplomatic_actions::trigger};
 
-pub(super) fn compile(c: &mut Compiler<'_>, action: &Field, catalog: &mut ScriptCatalog) {
+#[derive(Debug)]
+pub struct DiplomaticActionAlert {
+    pub index: u32,
+    pub tooltip: String,
+}
+
+#[derive(Debug, Default)]
+pub struct DiplomaticAlerts {
+    pub static_actions: std::collections::BTreeMap<String, DiplomaticActionAlert>,
+    pub scripted_actions: std::collections::BTreeMap<String, DiplomaticActionAlert>,
+}
+
+pub(super) fn compile(
+    c: &mut Compiler<'_>,
+    action: &Field,
+    catalog: &mut ScriptCatalog,
+    alerts: &mut DiplomaticAlerts,
+) {
     if action.key == "static_actions" {
         if object(c, action) {
             for field in &action.fields {
-                catalog.diplomatic_action_alerts.remove(&field.key);
+                alerts.static_actions.remove(&field.key);
                 if fields(c, field, &["alert_index", "alert_tooltip"])
                     && let Some(alert) = alert(field)
                 {
-                    catalog.diplomatic_action_alerts.insert(field.key.clone(), alert);
+                    alerts.static_actions.insert(field.key.clone(), alert);
                 } else {
                     c.invalid(field);
                 }
@@ -27,6 +44,7 @@ pub(super) fn compile(c: &mut Compiler<'_>, action: &Field, catalog: &mut Script
         return;
     }
     catalog.scripted_diplomatic_actions.remove(&action.key);
+    alerts.scripted_actions.remove(&action.key);
     if action.text("category") == Some("covert") && CovertScript::handles_action(&action.key) {
         // A malformed replacement must not revive the old rule or bypass the spy network.
         if action.text("require_acceptance") != Some("no")
@@ -36,14 +54,20 @@ pub(super) fn compile(c: &mut Compiler<'_>, action: &Field, catalog: &mut Script
         }
         return;
     }
-    if let Some(rule) = read_action(c, action) {
+    if let Some((rule, alert)) = read_action(c, action) {
+        if let Some(alert) = alert {
+            alerts.scripted_actions.insert(action.key.clone(), alert);
+        }
         catalog.scripted_diplomatic_actions.insert(action.key.clone(), rule);
     } else {
         c.invalid(action);
     }
 }
 
-fn read_action(c: &mut Compiler<'_>, f: &Field) -> Option<ScriptedDiplomaticAction> {
+fn read_action(
+    c: &mut Compiler<'_>,
+    f: &Field,
+) -> Option<(ScriptedDiplomaticAction, Option<DiplomaticActionAlert>)> {
     if !fields(c, f, &[
         "category", "alert_index", "alert_tooltip", "require_acceptance", "is_visible", "is_allowed",
         "on_accept", "on_decline", "ai_will_do", "ai_acceptance",
@@ -69,9 +93,8 @@ fn read_action(c: &mut Compiler<'_>, f: &Field) -> Option<ScriptedDiplomaticActi
             ai_acceptance.push(DiplomaticAiEntry { name, score: score(c, entry, true) });
         }
     }
-    Some(ScriptedDiplomaticAction {
+    let rule = ScriptedDiplomaticAction {
         category: scalar(f.get("category")?)?.to_owned(),
-        alert,
         require_acceptance: boolean(f.get("require_acceptance")?)?,
         is_visible: trigger(c, f.get("is_visible")?),
         is_allowed: trigger(c, f.get("is_allowed")?),
@@ -82,7 +105,8 @@ fn read_action(c: &mut Compiler<'_>, f: &Field) -> Option<ScriptedDiplomaticActi
         },
         ai_will_do: f.get("ai_will_do").map_or(TriggerExpr::Always(false), |field| trigger(c, field)),
         ai_acceptance,
-    })
+    };
+    Some((rule, alert))
 }
 
 fn alert(f: &Field) -> Option<DiplomaticActionAlert> {

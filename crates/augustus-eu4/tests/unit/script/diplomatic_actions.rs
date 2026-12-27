@@ -31,7 +31,7 @@ fn compiles_each_condition_and_both_effect_phases() {
 
 fn declarations(
     source: &[u8],
-    compile: fn(&mut Compiler<'_>, &Field, &mut ScriptCatalog),
+    mut compile: impl FnMut(&mut Compiler<'_>, &Field, &mut ScriptCatalog),
 ) -> (ScriptCatalog, Vec<super::super::ScriptDiagnostic>) {
     let tape = jomini::TextTape::from_slice(source).unwrap();
     let mut catalog = ScriptCatalog::default();
@@ -55,9 +55,11 @@ fn declarations(
 fn scripted_actions_keep_boolean_ai_and_reject_malformed_replacements() {
     use augustus_core::script::{DiplomaticScoreArithmetic, DiplomaticScoreOp, DiplomaticScoreValue};
 
+    let mut alerts = super::super::DiplomaticAlerts::default();
     let (catalog, diagnostics) = declarations(
         br#"static_actions = { request_example = { alert_index = 7 alert_tooltip = EXAMPLE_ALERT } }
         offer_example = {
+            alert_index = 9 alert_tooltip = OFFER_ALERT
             category = influence
             require_acceptance = yes
             is_visible = {}
@@ -71,12 +73,14 @@ fn scripted_actions_keep_boolean_ai_and_reject_malformed_replacements() {
                 subtract_variable = { which = ai_value value = 12.5 }
             } }
         }
-        obsolete = { category = influence require_acceptance = no is_visible = {} is_allowed = {} on_accept = {} }
+        obsolete = { alert_index = 8 alert_tooltip = OLD_ALERT category = influence require_acceptance = no is_visible = {} is_allowed = {} on_accept = {} }
         obsolete = { category = influence require_acceptance = maybe is_visible = {} is_allowed = {} on_accept = {} }
         "#,
-        super::super::action_declarations::compile,
+        |c, field, catalog| super::super::action_declarations::compile(c, field, catalog, &mut alerts),
     );
-    assert_eq!(catalog.diplomatic_action_alerts["request_example"].index, 7);
+    assert_eq!(alerts.static_actions["request_example"].index, 7);
+    assert_eq!(alerts.scripted_actions["offer_example"].tooltip, "OFFER_ALERT");
+    assert!(!alerts.scripted_actions.contains_key("obsolete"));
     let action = &catalog.scripted_diplomatic_actions["offer_example"];
     assert!(action.require_acceptance);
     assert_eq!(action.ai_will_do, TriggerExpr::Always(false));

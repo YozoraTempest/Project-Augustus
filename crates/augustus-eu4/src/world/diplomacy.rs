@@ -237,6 +237,7 @@ pub(super) fn apply(
     at: Date,
     landed: &BTreeSet<String>,
     subject_types: &BTreeMap<String, SubjectTypeRules>,
+    subject_presentations: &BTreeMap<String, super::SubjectPresentation>,
     tributaries_enabled: bool,
     truces: &mut Vec<(String, String, GameDate)>,
     presentations: &mut BTreeMap<String, CountryPresentation>,
@@ -368,9 +369,9 @@ pub(super) fn apply(
         };
         let (first_label, second_label) = labels(label_kind, label_type);
         let (mut first_icon, mut second_icon): (&str, &str) = icons(label_kind, label_type);
-        if let Some(rule) = subject_rule.or_else(|| {
-            tributary.then(|| subject_types.get("tributary_state")).flatten()
-        }) {
+        if let Some(rule) = subject_id.or(tributary.then_some("tributary_state"))
+            .and_then(|id| subject_presentations.get(id))
+        {
             if !rule.diplomacy_overlord_sprite.is_empty() {
                 first_icon = &rule.diplomacy_overlord_sprite;
             }

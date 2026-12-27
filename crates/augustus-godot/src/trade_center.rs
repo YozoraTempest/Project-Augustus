@@ -57,10 +57,8 @@ pub(crate) fn append(info: &mut VarDictionary, world: &OpeningWorld, id: u32, pl
                         ("UPGRADE_NAME", &target_name), ("NEED", &needed.to_string()),
                         ("CURR", &development.to_string()), ("NUM_CENTERS", &centers.to_string()),
                         ("STATE", &area),
-                    ]) {
-                        if !lines.contains(&text) {
-                            lines.push(text);
-                        }
+                    ]) && !lines.contains(&text) {
+                        lines.push(text);
                     }
                 }
                 Err(_) => {}

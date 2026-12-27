@@ -418,9 +418,20 @@ pub struct ColonyHistory {
     is_city: Option<bool>,
 }
 
+#[derive(Debug, Default, Clone)]
+pub struct SubjectPresentation {
+    pub sprite: String,
+    pub diplomacy_overlord_sprite: String,
+    pub diplomacy_subject_sprite: String,
+    pub diplomacy_view_class: i32,
+}
+
 /// 账本与主界面共用的只读名称资料。后台只需持有这份资料和当日状态。
 #[derive(Debug)]
 pub struct WorldNames {
+    pub subject_presentations: BTreeMap<String, SubjectPresentation>,
+    pub project_requirement_tooltips: BTreeMap<String, String>,
+    pub diplomatic_alerts: crate::script::DiplomaticAlerts,
     localisation: Arc<LocalisationCatalog>,
     countries: BTreeMap<String, CountryPresentation>,
 }
@@ -811,7 +822,7 @@ impl OpeningWorld {
             crate::script::load_macros_and_institutions(stack, &mut script_diagnostics);
         macros.geography = region_names(&script_geography_table);
         let dlcs = crate::script::enabled_dlcs(stack, &mut script_diagnostics);
-        let mut catalog = if scripts {
+        let (mut catalog, diplomatic_alerts) = if scripts {
             crate::script::compile_with_macros(stack, &macros, defines, &mut script_diagnostics)
         } else {
             let mut catalog = augustus_core::script::ScriptCatalog::default();
@@ -833,7 +844,7 @@ impl OpeningWorld {
             crate::script::policies::link_minimal(&mut policy_rules, &mut policy_report);
             catalog.policy_rules = policy_rules;
             catalog.policy_report = policy_report;
-            catalog
+            (catalog, Default::default())
         };
         catalog.enabled_dlcs = dlcs.clone();
         let government_progress_rules = read_government_progress_rules(defines)?;
@@ -1058,8 +1069,8 @@ impl OpeningWorld {
         diplomacy_rules.opinions = opinions::load(stack)?;
         diplomacy_rules.war_goals = war_goals::load(stack, &mut script_diagnostics)?;
         diplomacy_rules.rivals = rivals::load(defines)?;
-        diplomacy_rules.subject_types =
-            subject_types::load(stack, &macros, &catalog, &mut script_diagnostics)?;
+        let subjects = subject_types::load(stack, &macros, &catalog, &mut script_diagnostics)?;
+        diplomacy_rules.subject_types = subjects.rules;
         diplomacy_rules.subject_upgrades =
             subject_upgrades::load(stack, &macros, &mut script_diagnostics)?;
         for kind in [
@@ -1079,6 +1090,7 @@ impl OpeningWorld {
             at,
             &landed,
             &diplomacy_rules.subject_types,
+            &subjects.presentations,
             dlcs.contains("Mandate of Heaven")
                 && diplomacy_rules.subject_types.get("tributary_state").is_some_and(|rule| rule.can_send_tribute),
             &mut truces,
@@ -1332,6 +1344,9 @@ impl OpeningWorld {
             capital_history: country_history.capitals,
             opening_date,
             names: Arc::new(WorldNames {
+                subject_presentations: subjects.presentations,
+                project_requirement_tooltips: monument_garrisons.requirement_tooltips,
+                diplomatic_alerts,
                 localisation: geography.localisation.clone(),
                 countries: country_presentations,
             }),
@@ -1809,7 +1824,7 @@ impl OpeningWorld {
 
     /// 返回指定属国类型在游戏内容中声明的图标名。
     pub fn subject_type_sprite(&self, kind: &str) -> Option<&str> {
-        let sprite = &self.state.diplomacy_rules().subject_types.get(kind)?.sprite;
+        let sprite = &self.names.subject_presentations.get(kind)?.sprite;
         (!sprite.is_empty()).then_some(sprite.as_str())
     }
 

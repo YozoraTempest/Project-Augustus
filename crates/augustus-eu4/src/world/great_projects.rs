@@ -19,6 +19,7 @@ pub(super) struct Projects {
     pub garrisons: BTreeMap<u32, i32>,
     pub sites: BTreeMap<u32, Vec<(String, u32)>>,
     pub definitions: BTreeMap<u32, BTreeMap<String, GreatProjectDefinition>>,
+    pub requirement_tooltips: BTreeMap<String, String>,
     pub diagnostics: Vec<ScriptDiagnostic>,
 }
 
@@ -87,10 +88,12 @@ pub(super) fn load(content: &ContentRoot, opening: Date, macros: &Macros) -> Res
             projects.sites.entry(start).or_default().push((field.key.clone(), level));
             let build_trigger = compiler.condition(&field, "build_trigger");
             let upgrade_trigger = compiler.condition(&field, "can_upgrade_trigger");
-            let requirement_tooltip = field.get("can_upgrade_trigger")
+            if let Some(key) = field.get("can_upgrade_trigger")
                 .and_then(|trigger| trigger.get("custom_trigger_tooltip"))
                 .and_then(|tooltip| tooltip.text("tooltip"))
-                .map(str::to_owned);
+            {
+                projects.requirement_tooltips.insert(field.key.clone(), key.to_owned());
+            }
             projects.definitions.entry(start).or_default().insert(field.key.clone(), GreatProjectDefinition {
                 kind: field.text("type").unwrap_or("monument").to_owned(),
                 built_at_opening,
@@ -98,7 +101,6 @@ pub(super) fn load(content: &ContentRoot, opening: Date, macros: &Macros) -> Res
                 build: terms(&mut compiler, field.get("time"), field.text("build_cost"), None),
                 build_trigger,
                 upgrade_trigger,
-                requirement_tooltip,
                 tiers,
             });
         }

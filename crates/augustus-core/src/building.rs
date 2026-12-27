@@ -52,7 +52,6 @@ pub struct GreatProjectDefinition {
     pub build: Option<GreatProjectTerms>,
     pub build_trigger: crate::script::TriggerExpr,
     pub upgrade_trigger: crate::script::TriggerExpr,
-    pub requirement_tooltip: Option<String>,
     pub tiers: BTreeMap<u32, GreatProjectTier>,
 }
 

@@ -30,7 +30,7 @@ func _ready() -> void:
 	play_button.grab_focus()
 	# 有命令行目录时，首个可见场景直接使用游戏窗口。
 	if GameSession.consume_startup_request():
-		_begin_game(GameSession.game_directory)
+		_begin_game.call_deferred(GameSession.game_directory)
 	else:
 		AppSettings.apply_launcher_window()
 
@@ -55,9 +55,11 @@ func _begin_game(directory: String) -> void:
 	settings_button.disabled = true
 	status_label.hide()
 	var loader := LOAD_SCENE.instantiate()
-	add_child(loader)
+	# 加载层跨越启动器和菜单两个场景，原版提示留在加载层内淡出。
+	get_tree().root.add_child(loader)
 	var error: String = await loader.run(path, AppSettings.enabled_mods)
 	if not is_inside_tree():
+		loader.queue_free()
 		return
 	_loading = false
 	play_button.disabled = false

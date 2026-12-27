@@ -23,9 +23,6 @@ pub struct SubjectTypeRules {
     pub kind: SubjectKind,
     pub copy_from: Option<String>,
     pub count: Option<String>,
-    pub sprite: String,
-    pub diplomacy_overlord_sprite: String,
-    pub diplomacy_subject_sprite: String,
     pub is_potential_overlord: Option<TriggerExpr>,
     /// 每个直属关系按声明顺序提供给宗主国的无条件修正。
     #[serde(default)]
@@ -75,7 +72,6 @@ pub struct SubjectTypeRules {
     pub opinion_cost_to_join_defensive_wars: i32,
     pub opinion_on_subject_integration: i32,
     pub relative_power_class: i32,
-    pub diplomacy_view_class: i32,
     /// 附属类型允许的最高政府等级，零表示不受此项限制。
     #[serde(default)]
     pub max_government_rank: u8,
@@ -101,9 +97,6 @@ impl Default for SubjectTypeRules {
             kind: SubjectKind::Vassal,
             copy_from: None,
             count: None,
-            sprite: String::new(),
-            diplomacy_overlord_sprite: String::new(),
-            diplomacy_subject_sprite: String::new(),
             is_potential_overlord: None,
             modifier_overlord: Vec::new(),
             large_colonial_modifier: false,
@@ -149,7 +142,6 @@ impl Default for SubjectTypeRules {
             opinion_cost_to_join_defensive_wars: 0,
             opinion_on_subject_integration: 30,
             relative_power_class: 1,
-            diplomacy_view_class: 1,
             max_government_rank: 0,
             restoration_cb: None,
             base_liberty_desire: Money::ZERO,

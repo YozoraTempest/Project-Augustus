@@ -867,7 +867,7 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    fn predicate(&self, c: &View<'_>, e: &TriggerExpr) -> Option<bool> {
+    fn predicate<'expr>(&self, c: &View<'_>, e: &'expr TriggerExpr) -> Option<bool> {
         use TriggerExpr::*;
         let w = self.world;
         let s = &w.script_state;
@@ -1471,10 +1471,10 @@ impl<'a> Evaluator<'a> {
             IsInWar(filter) => {
                 country()?;
                 let current = tag?;
-                let resolve = |target| match target {
+                let resolve = |target: Option<&'expr WarCountry>| match target {
                     None => Some(None),
-                    Some(&WarCountry::Current) => Some(Some(current)),
-                    Some(&WarCountry::Scope(ref r)) => other(r).map(Some),
+                    Some(WarCountry::Current) => Some(Some(current)),
+                    Some(WarCountry::Scope(r)) => other(r).map(Some),
                 };
                 let attacker = resolve(filter.attacker_leader.as_ref())?;
                 let defender = resolve(filter.defender_leader.as_ref())?;

@@ -1963,8 +1963,6 @@ pub struct ScriptCatalog {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub scripted_diplomatic_actions: BTreeMap<String, super::ScriptedDiplomaticAction>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub diplomatic_action_alerts: BTreeMap<String, super::DiplomaticActionAlert>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub scripted_peace_treaties: BTreeMap<String, super::ScriptedPeaceTreaty>,
     #[serde(default)]
     pub tributary_rules: TributaryRules,

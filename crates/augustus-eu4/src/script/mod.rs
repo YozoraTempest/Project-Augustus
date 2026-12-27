@@ -42,6 +42,7 @@ use crate::{
     content::{ContentFile, ContentStack, LayerKind},
 };
 use augustus_core::script::ScriptCatalog;
+pub use action_declarations::{DiplomaticActionAlert, DiplomaticAlerts};
 pub(crate) use compiler::{Compiler, Field, Macros};
 pub use compiler::{ScriptDiagnostic, UnknownContext};
 pub(crate) use event_modifiers::{is_fixed_faith_income_key, parse_modifier_value};
@@ -83,7 +84,7 @@ pub fn compile_script_catalog(stack: &ContentStack) -> (ScriptCatalog, Vec<Scrip
             .expect("empty defines table is valid")
         }
     };
-    let catalog = compile_with_macros(stack, &macros, &defines, &mut diagnostics);
+    let (catalog, _) = compile_with_macros(stack, &macros, &defines, &mut diagnostics);
     (catalog, diagnostics)
 }
 pub(crate) fn compile_with_macros(
@@ -91,7 +92,8 @@ pub(crate) fn compile_with_macros(
     macros: &Macros,
     defines: &crate::Defines,
     diagnostics: &mut Vec<ScriptDiagnostic>,
-) -> ScriptCatalog {
+) -> (ScriptCatalog, DiplomaticAlerts) {
+    let mut alerts = DiplomaticAlerts::default();
     let mut catalog = ScriptCatalog {
         monarch_skill_bounds: effects::monarch_skill_bounds(defines, diagnostics),
         leader_traits: personalities::compile(stack, macros, defines, diagnostics),
@@ -134,7 +136,7 @@ pub(crate) fn compile_with_macros(
         diplomatic_actions::compile(c, f, &mut catalog);
     });
     declarations(stack, "common/new_diplomatic_actions", macros, diagnostics, |c, f| {
-        action_declarations::compile(c, f, &mut catalog);
+        action_declarations::compile(c, f, &mut catalog, &mut alerts);
     });
     declarations(stack, "common/peace_treaties", macros, diagnostics, |c, f| {
         peace_treaties::compile(c, f, &mut catalog);
@@ -219,7 +221,7 @@ pub(crate) fn compile_with_macros(
     celestial::compile(stack, macros, defines, diagnostics, &mut catalog);
     catalog.tributary_rules = tributaries::compile(stack, macros, defines, diagnostics);
     parliament::compile(stack, macros, defines, diagnostics, &mut catalog);
-    catalog
+    (catalog, alerts)
 }
 
 fn collect_effect_modifier_names(

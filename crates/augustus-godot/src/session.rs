@@ -2932,7 +2932,7 @@ impl AugustusSession {
         };
         let own_relation = relations.subject(&tag);
         let own_tributary_overlord = relations.tributary_overlord(&tag);
-        let subject_types = &state.diplomacy_rules().subject_types;
+        let subject_types = &world.names().subject_presentations;
         let mut subject_relations = VarDictionary::new();
         let mut subject_details = VarDictionary::new();
         let known = |other: &str| {
@@ -2981,16 +2981,16 @@ impl AugustusSession {
             if let Some(type_id) = type_id {
                 let mut relation = VarDictionary::new();
                 relation.set("type_id", type_id);
-                let rules = subject_types.get(type_id);
+                let presentation = subject_types.get(type_id);
                 relation.set(
                     "diplomacy_view_class",
-                    rules.map_or(1, |rules| rules.diplomacy_view_class),
+                    presentation.map_or(1, |view| view.diplomacy_view_class),
                 );
-                if let Some(rules) = rules {
+                if let Some(view) = presentation {
                     let sprite = if subject.is_some() || tributary {
-                        rules.diplomacy_overlord_sprite.as_str()
+                        view.diplomacy_overlord_sprite.as_str()
                     } else {
-                        rules.diplomacy_subject_sprite.as_str()
+                        view.diplomacy_subject_sprite.as_str()
                     };
                     if !sprite.is_empty() {
                         relation.set("sprite", sprite);

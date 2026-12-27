@@ -28,7 +28,6 @@ fn great_project_checks_authority_charges_once_and_completes_on_quote() {
         build: None,
         build_trigger: TriggerExpr::Always(true),
         upgrade_trigger: TriggerExpr::Always(true),
-        requirement_tooltip: None,
         tiers: BTreeMap::from([
             (0, GreatProjectTier { upgrade: None, garrison_permille: 0 }),
             (1, GreatProjectTier {

@@ -33,6 +33,8 @@ pub(crate) fn append(
     site.set("progress", project.task.map_or(-1.0, |task| {
         f64::from(task.progress(date).progress_permille) / 1000.0
     }));
+    let requirement_text = || world.names().project_requirement_tooltips.get(key)
+        .and_then(|key| world.loaded_text(key));
     let tooltip = if let Some(task) = project.task {
         render(world, "GREAT_PROJECT_UPGRADE_CONSTRUCTION_DESC", &[
             ("$TYPE$", &kind), ("$NAME|Y$", &Role::Highlight.paint(&name)), ("$DATE$", &task.completes_on.to_string()),
@@ -50,8 +52,7 @@ pub(crate) fn append(
                     ("$DAYS|Y$", &Role::Highlight.paint(estimate.task.progress(date).total_days)),
                 ]));
                 if !estimate.requirements_met {
-                    let requirement = definition.requirement_tooltip.as_deref()
-                        .and_then(|key| world.loaded_text(key)).map(str::to_owned)
+                    let requirement = requirement_text().map(str::to_owned)
                         .unwrap_or_else(|| construction(&ConstructionError::GreatProjectRequirements));
                     lines.push(Role::Negative.paint(requirement));
                 }
@@ -67,7 +68,7 @@ pub(crate) fn append(
                 render(world, "CANNOT_UPGRADE_GREAT_PROJECT_ALREADY_AT_MAX", &[("$TYPE$", &kind)])
             }
             Some(Err(ConstructionError::GreatProjectRequirements)) => {
-                definition.requirement_tooltip.as_deref().and_then(|key| world.loaded_text(key))
+                requirement_text()
                     .map(str::to_owned)
                     .or_else(|| render(world, "MACRO_REQUIREMENT_NOT_FULFILLED_GREAT_PROJECT", &[
                         ("$TYPE$", &kind), ("$BUILDING$", &name),

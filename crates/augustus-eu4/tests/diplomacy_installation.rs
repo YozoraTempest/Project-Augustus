@@ -17,7 +17,7 @@ fn diplomacy_definitions_reach_the_opening_world() {
     }).collect();
     println!("types {}, relations {}, actions {}+{}, alerts {}, treaties {}",
         rules.subject_types.len(), ties.len(), scripts.diplomatic_action_scripts.len(),
-        scripts.scripted_diplomatic_actions.len(), scripts.diplomatic_action_alerts.len(),
+        scripts.scripted_diplomatic_actions.len(), opening.names().diplomatic_alerts.static_actions.len(),
         scripts.scripted_peace_treaties.len());
     let diagnostics: BTreeSet<_> = opening.script_diagnostics().iter()
         .map(|d| format!("{d:?}"))
@@ -67,7 +67,7 @@ fn diplomacy_definitions_reach_the_opening_world() {
     assert!(!rules.subject_types["eyalet"].joins_overlords_wars);
     assert!(!scripts.scripted_diplomatic_actions.is_empty());
     assert!(!scripts.scripted_peace_treaties.is_empty());
-    assert!(!scripts.diplomatic_action_alerts.is_empty());
+    assert!(!opening.names().diplomatic_alerts.static_actions.is_empty());
     assert_eq!(state.country("MAD").unwrap().capital, Some(2101));
     assert_eq!(state.country("MRK").unwrap().capital, Some(344));
     let commander = state.armies().keys().filter_map(|&id| state.army_general(id))
@@ -92,7 +92,7 @@ fn diplomacy_definitions_reach_the_opening_world() {
         let development: u64 = state.owned_land_provinces(tag)
             .map(|id| state.province(id).unwrap().development.total().unwrap_or_default()).sum();
         let rivals: Vec<_> = state.diplomacy().rivals_of(tag).collect();
-        let armies: u64 = state.armies().values().filter(|a| a.country == tag).map(|a| a.strength() as u64).sum();
+        let armies: u64 = state.armies().values().filter(|a| a.country == tag).map(|a| a.strength()).sum();
         let navy: usize = state.fleets().values().filter(|f| f.country == tag).map(|f| f.ships.len()).sum();
         println!("COUNTRY {tag}: {development} dev, {armies} land, {navy} sea; rivals {rivals:?}, quote {:?}", state.quote_rival_change("TUR", "", tag, date));
     }

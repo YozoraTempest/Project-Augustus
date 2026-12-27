@@ -301,8 +301,8 @@ func _setup_actions() -> void:
 		_automatic.toggled.connect(func(enabled: bool) -> void:
 			view.set_control_frame(_automatic, 2 if enabled else 1))
 		_tip("automatic_full_maintenance_checkbox", GameSession.assets.localisation_source("AUTOMATIC_MAINTENANCE_DESC"))
-		GameSession.world_committed.connect(_check_war)
-		_check_war({})
+		# 战时自动维护独立于面板显隐，订阅随面板退出场景时注销。
+		GameSession.ui_refresh.register(self, [], func(_change: Dictionary) -> bool: return true, _check_war)
 	for field: String in ["slacken_button", "naval_doctrine_button", "mothball_all", "activate_all"]:
 		view.set_disabled_in_any(_page, [field], true)
 	var consort := view.get_control_in(_page, "button_makeconsortgeneral")

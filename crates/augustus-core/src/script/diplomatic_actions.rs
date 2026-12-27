@@ -28,18 +28,10 @@ pub struct DiplomaticConditionFailure<'a> {
     pub condition: &'a TriggerExpr,
 }
 
-/// Alert sprite frame and localization key for a diplomatic request.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DiplomaticActionAlert {
-    pub index: u32,
-    pub tooltip: String,
-}
-
 /// A content-defined action evaluated in the actor's scope, with recipient as FROM.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScriptedDiplomaticAction {
     pub category: String,
-    pub alert: Option<DiplomaticActionAlert>,
     pub require_acceptance: bool,
     pub is_visible: TriggerExpr,
     pub is_allowed: TriggerExpr,
