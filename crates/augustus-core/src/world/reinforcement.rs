@@ -140,6 +140,7 @@ impl World {
             let plan = self.reinforcement_plan(&tag, None, || (treasury, manpower));
             for (army_id, index, men) in plan.grants {
                 if let Some(pool) = self.military.mercenaries.pool_mut(army_id) {
+                    self.change_log.mark(D::MERCENARIES);
                     pool.balance -= Money::from(men);
                 }
                 self.change_log.army(D::MILITARY, army_id, &tag);
@@ -213,16 +214,9 @@ impl World {
         overload: Option<(u32, u32)>,
     ) -> ArmyDemand {
         let rate = self.monthly_reinforcement_men(tag, self.reinforcement_location(province, tag));
-        let rate = if let Some(c) = self.military.mercenaries.contracts.get(&army.id()) {
-            let speed = self.script_catalog.mercenaries.templates[&c.quote.template_id]
-                .modifiers
-                .get("reinforce_speed")
-                .copied()
-                .unwrap_or_default();
-            u64::try_from((Money::from(rate) * (Money::ONE + speed)).floor()).unwrap_or_default()
-        } else {
-            rate
-        };
+        let speed = (1000 + self.combat_unit_rate(army.id(), "reinforce_speed")).max(0);
+        let rate =
+            u64::try_from((Money::from(rate) * Money::new(speed, 3)).floor()).unwrap_or_default();
         let mut has_live_regiment = false;
         let mut all_live_full = true;
         let mut regiments = Vec::new();

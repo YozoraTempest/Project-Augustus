@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 pub(crate) struct LandConditions {
     // 以十二分之一点储存，年变化无需逐月舍入。
     #[serde(deserialize_with = "crate::unique_map::deserialize")]
-    devastation: BTreeMap<u32, Money>,
+    pub(super) devastation: BTreeMap<u32, Money>,
     // 存在即为直属州。相同地区内各国进度独立，零进度也要保留。
     #[serde(deserialize_with = "deserialize_states")]
     states: BTreeMap<String, BTreeMap<String, Money>>,
@@ -45,7 +45,14 @@ impl World {
     }
 
     pub fn province_devastation(&self, id: u32) -> Option<Money> {
-        (self.shadow_target.is_none() && self.is_active_land(id)).then(|| {
+        if self.shadow_target.is_some() {
+            return self
+                .shadow_forces
+                .port_devastation
+                .get(&id)
+                .map(|&n| Money::new(i64::from(n), 2));
+        }
+        self.is_active_land(id).then(|| {
             self.land_conditions
                 .devastation
                 .get(&id)
@@ -169,7 +176,7 @@ impl World {
             self.land_conditions.last_mandate_land = ids;
         }
         let rules = &self.script_catalog.land_rules;
-        let coverage = self.recompute_blockades(|_| 0);
+        let coverage = self.recompute_blockades(|id| self.fleet_siege(id));
         let LandConditions {
             devastation,
             states,
@@ -201,7 +208,7 @@ impl World {
             delta += blockade * Money::from(3);
             if !blockade.is_zero() || devastation.contains_key(&id) {
                 self.change_log.province(
-                    crate::DirtyDomains::MILITARY | crate::DirtyDomains::PROVINCE_ECO,
+                    crate::DirtyDomains::BLOCKADES | crate::DirtyDomains::PROVINCE_ECO,
                     id,
                     p.owner.as_deref(),
                 );

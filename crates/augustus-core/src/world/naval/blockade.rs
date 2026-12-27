@@ -27,7 +27,6 @@ impl World {
     pub fn restore_blockades(&mut self, mut saved: BTreeMap<u32, BTreeMap<String, Money>>) {
         saved.retain(|&id, _| self.war(id).is_some());
         self.naval.blockade_participation = saved;
-        self.change_log.mark(D::MILITARY | D::PROVINCE_ECO);
     }
 
     /// Fractions of port development in [0, 1]. Pips are keyed by fleet ID.
@@ -35,7 +34,22 @@ impl World {
         self.allocate_blockades(None, siege_pips).coverage
     }
 
+    pub(in crate::world) fn fleet_siege(&self, id: u32) -> u8 {
+        self.fleet_admiral(id).map_or(0, |l| l.siege)
+    }
     pub fn blockade_coverage(&self, port: u32) -> Money {
+        if self.shadow_target.is_some() {
+            return Money::new(
+                i64::from(
+                    self.shadow_forces
+                        .blockade_coverage
+                        .get(&port)
+                        .copied()
+                        .unwrap_or_default(),
+                ),
+                2,
+            );
+        }
         let Some(sea) = self.port_sea(port) else {
             return Money::ZERO;
         };
@@ -46,7 +60,7 @@ impl World {
         {
             return Money::ZERO;
         }
-        self.allocate_blockades(Some(sea), |_| 0)
+        self.allocate_blockades(Some(sea), |id| self.fleet_siege(id))
             .coverage
             .get(&port)
             .copied()
@@ -58,7 +72,7 @@ impl World {
     }
 
     pub(in crate::world) fn monthly_blockades(&self) -> Blockades {
-        self.allocate_blockades(None, |_| 0)
+        self.allocate_blockades(None, |id| self.fleet_siege(id))
     }
 
     fn allocate_blockades(&self, sea: Option<u32>, siege_pips: impl Fn(u32) -> u8) -> Blockades {
@@ -83,6 +97,7 @@ impl World {
                 .sum();
             let efficiency = (1000
                 + self.country_rate(&fleet.country, ModifierKey::BlockadeEfficiency)
+                + self.fleet_leader_rate(id, "blockade_efficiency")
                 + 100 * i64::from(siege_pips(id)))
             .max(0);
             let force = forces
@@ -377,5 +392,68 @@ mod tests {
         assert_eq!(report.sides[1].sunk, [0; 4]);
         let json = serde_json::to_string(report).unwrap();
         assert!(!json.contains("attackers") && !json.contains("owner"));
+    }
+
+    #[test]
+    fn m7_admiral_siege_prize_and_post_battle_trait() {
+        use crate::leaders::{LeaderCondition, LeaderTrait, PersonalityWeight};
+        let mut w = conflict(48);
+        let mut catalog = crate::script::ScriptCatalog::default();
+        catalog.enabled_dlcs.insert("Rights of Man".into());
+        catalog.leader_traits.gain_permille = 2000;
+        catalog.leader_traits.entries.insert(
+            "prize".into(),
+            LeaderTrait {
+                chance: PersonalityWeight {
+                    allow: LeaderCondition {
+                        admiral: Some(true),
+                        ..Default::default()
+                    },
+                    base: 1000,
+                    modifiers: vec![],
+                },
+                effects: [
+                    ("capture_ship_chance".into(), 1000),
+                    ("ship_durability".into(), 100),
+                ]
+                .into(),
+            },
+        );
+        w = w.with_script_catalog(catalog);
+        for (id, tag) in [(1, "BBB"), (2, "AAA")] {
+            w.military.generals.insert(
+                id,
+                crate::Leader {
+                    country: tag.into(),
+                    is_admiral: true,
+                    personality: (id == 1).then(|| "prize".into()),
+                    commissioned: Some(date()),
+                    fire: 0,
+                    shock: 0,
+                    maneuver: 0,
+                    siege: 1,
+                },
+            );
+        }
+        w.military.next_general_id = 3;
+        w.naval.fleets.get_mut(&10).unwrap().admiral = Some(1);
+        assert_eq!(w.blockade_coverage(1), Money::new(55, 2));
+        let mut defender = fleet("AAA", 21);
+        defender.admiral = Some(2);
+        defender.condition.insert(
+            21,
+            ShipCondition {
+                hull: 1,
+                morale: 1000,
+            },
+        );
+        w.naval.fleets.insert(20, defender);
+        assert!(w.naval_leader_damage_factor(20, 10, crate::ShipKind::Light) < Money::ONE);
+        w.resolve_naval_combat(date());
+        assert!(w.fleets()[&10].ships.contains_key(&21));
+        assert_eq!(w.generals()[&2].personality.as_deref(), Some("prize"));
+        assert_eq!(w.traditions("AAA").unwrap().navy.balance_micro, 500000);
+        w.resolve_naval_combat(date());
+        assert_eq!(w.traditions("AAA").unwrap().navy.balance_micro, 500000);
     }
 }

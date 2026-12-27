@@ -1053,6 +1053,7 @@ impl World {
         }
         for id in empty {
             if let Some(a) = self.military.armies.remove(&id) {
+                self.end_mercenary(id);
                 self.forget_rebel_army(&a);
             }
         }

@@ -2399,8 +2399,10 @@ mod government_persistence {
                     (previous_schema_without_government(progressed_save), None)
                 } else {
                     let mut old = progressed_save;
-                    for k in ["identity", "rivalry", "trade_centers"] {
-                        old["game"].as_object_mut().unwrap().remove(k);
+                    if version < 22 {
+                        for k in ["identity", "rivalry", "trade_centers"] {
+                            old["game"].as_object_mut().unwrap().remove(k);
+                        }
                     }
                     if version < 21 {
                         for k in ["great_powers", "revolution", "revolutionary_guard"] {
@@ -4159,7 +4161,7 @@ fn m7_v21_inherits_generations_and_selection_but_rejects_future_fields() {
     }
     old["game"]["great_powers"]["generations"] = json!({"AAA":4});
     let upgraded = decode(&old).unwrap();
-    assert_eq!(upgraded.schema_version, 22);
+    assert_eq!(upgraded.schema_version, 23);
     assert_eq!(upgraded.rules_selection, selection);
     assert!(upgraded.debug_tainted);
     let restored = upgraded.game.clone().restore(&w).unwrap().world;
@@ -4185,5 +4187,56 @@ fn m7_v21_inherits_generations_and_selection_but_rejects_future_fields() {
         let mut bad = json!(upgraded);
         bad["game"].as_object_mut().unwrap().remove(key);
         assert!(decode(&bad).is_err(), "{key}");
+    }
+}
+
+#[test]
+fn m7_v22_regular_forces_reject_future_military_fields() {
+    let w = template();
+    let old = json!(augustus_core::SaveEnvelope {
+        schema_version: 22,
+        rules_selection: Default::default(),
+        module_id: "eu4".into(),
+        content_root: "mini".into(),
+        opening_date: opening(),
+        debug_tainted: false,
+        game: augustus_core::SavedGame::capture(
+            &w,
+            &augustus_core::Simulation::new(opening()),
+            "AAA"
+        )
+    });
+    let decode = |v: &Value| SaveCodec::decode_json(&serde_json::to_vec(v).unwrap());
+    let current = decode(&old).unwrap();
+    assert_eq!(current.schema_version, 23);
+    let restored = current.game.restore(&w).unwrap().world;
+    assert!(restored.capture_mercenaries().is_empty() && restored.capture_blockades().is_empty());
+    assert_eq!(restored.generals(), w.generals());
+    assert_eq!(restored.fleets(), w.fleets());
+    assert_eq!(restored.armies(), w.armies());
+    for (section, key) in [
+        ("military", "mercenaries"),
+        ("naval", "pending_ship_losses"),
+        ("naval", "blockade_participation"),
+        ("naval", "captured"),
+        ("military", "commissioned"),
+        ("military", "personality"),
+        ("military", "is_admiral"),
+        ("naval", "admiral"),
+    ] {
+        for version in [1, 21, 22] {
+            let mut bad = old.clone();
+            bad["schema_version"] = json!(version);
+            bad["game"][section][key] = Value::Null;
+            assert!(decode(&bad).is_err(), "{version}/{key}");
+        }
+    }
+    for (domain, id, key) in [
+        ("military", "generals", "personality"),
+        ("naval", "fleets", "admiral"),
+    ] {
+        let mut bad = old.clone();
+        bad["game"][domain][id] = json!({"1":{(key):null}});
+        assert!(decode(&bad).unwrap_err().to_string().contains(key));
     }
 }

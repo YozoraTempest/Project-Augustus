@@ -1617,10 +1617,12 @@ impl World {
                 .remove_participants(scope.war_id, side, withdrawn);
         } else {
             self.war_state.remove(scope.war_id);
+            self.naval.blockade_participation.remove(&scope.war_id);
         }
         if self.colonial_pair(offerer, target) || self.colonial_pair(target, offerer) {
             self.sync_shared_sight(offerer, target);
         }
+        self.change_log.mark(D::BLOCKADES);
         self.reconcile_peace_battles(bound, date, sink.as_deref_mut());
         let mut controllers = Vec::new();
         let participants: BTreeSet<_> = attackers

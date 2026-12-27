@@ -50,10 +50,9 @@ impl World {
                 .map(|(&id, _)| id)
         };
         if available(self).is_none()
-            && !self
-                .generals()
-                .values()
-                .any(|leader| !leader.is_admiral && leader.country == country)
+            && !self.generals().iter().any(|(&id, leader)| {
+                !leader.is_admiral && leader.country == country && !self.is_mercenary_general(id)
+            })
         {
             let _ = self.execute(
                 crate::Command::RecruitGeneral {
@@ -86,11 +85,11 @@ impl World {
         u32::try_from(self.country_flat(tag, crate::ModifierKey::FreeLeaderPool))
             .unwrap_or_default()
     }
-    pub(super) fn leader_upkeep(&self, tag: &str) -> u32 {
+    pub(super) fn national_leader_upkeep(&self, tag: &str) -> u32 {
         let count = self
             .generals()
-            .values()
-            .filter(|g| g.country == tag)
+            .iter()
+            .filter(|&(&id, g)| g.country == tag && !self.is_mercenary_general(id))
             .count() as u32;
         if count == 0 {
             0
@@ -191,7 +190,7 @@ impl World {
             },
         );
         self.change_log
-            .country(D::MONARCH_PWR | D::MILITARY, country);
+            .country(D::MONARCH_PWR | D::MILITARY | D::LEADERS, country);
     }
 
     pub fn quote_general_assignment(
@@ -205,7 +204,8 @@ impl World {
             .get(&army_id)
             .filter(|army| army.country == country)
             .ok_or(LeaderError::Army)?;
-        if army.movement.is_some()
+        if self.is_mercenary_army(army_id)
+            || army.movement.is_some()
             || army.battle_id().is_some()
             || army.is_retreating()
             || army.is_exiled()
@@ -219,6 +219,9 @@ impl World {
             return Err(LeaderError::Unavailable);
         }
         if let Some(id) = general {
+            if self.is_mercenary_general(id) {
+                return Err(LeaderError::Assigned);
+            }
             self.generals()
                 .get(&id)
                 .filter(|leader| !leader.is_admiral && leader.country == country)
@@ -248,7 +251,8 @@ impl World {
         for regiment in &mut self.military.armies.get_mut(&army_id).unwrap().regiments {
             regiment.morale = regiment.effective_morale(max).min(max);
         }
-        self.change_log.army(D::MILITARY, army_id, country);
+        self.change_log
+            .army(D::MILITARY | D::LEADERS, army_id, country);
         Ok(())
     }
 }
@@ -295,7 +299,8 @@ impl World {
     ) -> Result<(), LeaderError> {
         self.quote_admiral_assignment(country, id, admiral)?;
         self.naval.fleets.get_mut(&id).unwrap().admiral = admiral;
-        self.change_log.country(D::MILITARY | D::TRADE, country);
+        self.change_log
+            .country(D::MILITARY | D::LEADERS | D::BLOCKADES | D::TRADE, country);
         Ok(())
     }
     pub(crate) fn dismiss_admiral(&mut self, country: &str, id: u32) -> Result<(), LeaderError> {
@@ -319,7 +324,10 @@ impl World {
             {
                 f.admiral = None;
             }
-            self.change_log.country(D::MILITARY | D::TRADE, &l.country);
+            self.change_log.country(
+                D::MILITARY | D::LEADERS | D::BLOCKADES | D::TRADE,
+                &l.country,
+            );
         }
     }
     pub(super) fn retire_admirals(&mut self, date: GameDate) {
@@ -503,7 +511,10 @@ impl World {
         let mut seen = BTreeSet::new();
         if saved.next == 0
             || saved.leaders.iter().any(|(&id, l)| {
-                id == 0
+                l.personality
+                    .as_ref()
+                    .is_some_and(|k| !self.script_catalog.leader_traits.entries.contains_key(k))
+                    || id == 0
                     || id >= saved.next
                     || self.country(&l.country).is_none()
                     || [l.fire, l.shock, l.maneuver, l.siege]

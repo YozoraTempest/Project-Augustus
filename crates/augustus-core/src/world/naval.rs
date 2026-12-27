@@ -141,7 +141,8 @@ impl World {
         let new_cap = self.sailors(tag).1;
         if old_cap != new_cap {
             self.store_sailors(tag, available.min(new_cap), new_cap);
-            self.change_log.country(D::MANPOWER | D::MILITARY, tag);
+            self.change_log
+                .country(D::MANPOWER | D::MILITARY | D::BLOCKADES, tag);
         }
         result
     }
@@ -261,8 +262,11 @@ impl World {
             model: quote.model,
             task: quote.task,
         });
-        self.change_log
-            .province(D::MILITARY | D::TREASURY | D::MANPOWER, port, Some(tag));
+        self.change_log.province(
+            D::MILITARY | D::BLOCKADES | D::TREASURY | D::MANPOWER,
+            port,
+            Some(tag),
+        );
         Ok(())
     }
 
@@ -444,7 +448,7 @@ impl World {
     fn start_voyage(&mut self, id: u32, voyage: Voyage) {
         self.naval.fleets.get_mut(&id).unwrap().movement = Some(voyage);
         self.change_log
-            .country(D::MILITARY, &self.naval.fleets[&id].country);
+            .country(D::MILITARY | D::BLOCKADES, &self.naval.fleets[&id].country);
     }
 
     pub(crate) fn merge_fleets(&mut self, tag: &str, id: u32, other: u32) -> Result<(), E> {
@@ -471,7 +475,7 @@ impl World {
         if other.mission.is_some() || self.fleets()[&id].mission.is_some() {
             self.change_log.country(D::TRADE, tag);
         }
-        self.change_log.country(D::MILITARY, tag);
+        self.change_log.country(D::MILITARY | D::BLOCKADES, tag);
         Ok(())
     }
 
@@ -531,7 +535,7 @@ impl World {
         } else if self.fleets()[&id].mission.is_some() {
             self.change_log.country(D::TRADE, tag);
         }
-        self.change_log.country(D::MILITARY, tag);
+        self.change_log.country(D::MILITARY | D::BLOCKADES, tag);
         Ok(new_id)
     }
 
@@ -682,9 +686,9 @@ impl World {
                 self.naval.fleets.get_mut(&id).unwrap().movement = Some(voyage);
             }
             let domains = if self.fleets()[&id].mission.is_some() {
-                D::MILITARY | D::TRADE
+                D::MILITARY | D::BLOCKADES | D::TRADE
             } else {
-                D::MILITARY
+                D::MILITARY | D::BLOCKADES
             };
             self.change_log.country(domains | D::PROVINCE_ECO, &country);
         }
@@ -696,7 +700,8 @@ impl World {
             if !self.controls_port(tag, port) {
                 let tag = tag.clone();
                 self.naval.orders.remove(&port);
-                self.change_log.province(D::MILITARY, port, Some(&tag));
+                self.change_log
+                    .province(D::MILITARY | D::BLOCKADES, port, Some(&tag));
                 continue;
             }
             let count = orders.partition_point(|order| order.task.is_complete(date));
@@ -730,7 +735,7 @@ impl World {
                 );
             }
             self.change_log
-                .province(D::MILITARY | D::TREASURY, port, Some(&tag));
+                .province(D::MILITARY | D::BLOCKADES | D::TREASURY, port, Some(&tag));
         }
         self.resolve_naval_combat(date);
     }

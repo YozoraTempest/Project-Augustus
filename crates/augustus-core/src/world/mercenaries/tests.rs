@@ -123,6 +123,7 @@ fn mercenary_organization_and_general() {
     assert!(w.merge_armies("AAA", id, &[other]).is_err());
     assert!(w.reorganize_army("AAA", id, other, &[0]).is_err());
     for (army_id, general) in [(id, None), (other, Some(general))] {
+        assert!(w.quote_general_assignment("AAA", army_id, general).is_err());
         assert!(
             w.execute(
                 Command::AssignGeneral {
@@ -183,6 +184,11 @@ fn mercenary_transport_and_retreat() {
     assert_eq!(w.projected_army_maintenance("AAA", None, None), upkeep);
     let saved = w.capture_mercenaries();
     w.restore_mercenaries(saved).unwrap();
+    let mut sunk = w.clone();
+    sunk.naval.fleets.get_mut(&1).unwrap().ships.clear();
+    sunk.settle_transport_losses(1);
+    assert!(!sunk.is_mercenary_army(right));
+    assert!(!sunk.generals().contains_key(&g.unwrap()));
     w.land_army("AAA", 1, right, 1, date(), None).unwrap();
     w.military.armies.get_mut(&right).unwrap().retreating = true;
     assert!(w.disband_army("AAA", right).is_err());
@@ -229,6 +235,49 @@ fn mercenary_event_tracks_the_hired_company() {
         Some(false)
     );
     assert_eq!(w.company_event_trigger("AAA", "mercs.1", later), Some(true));
+    // The biennial subscriber must fire through the scripted hook exactly once.
+    {
+        use crate::script::{EventDef, EventOptionDef, HookAction, ScopeKind};
+        let mut catalog = w.script_catalog().clone();
+        catalog.on_actions.insert(
+            "on_bi_yearly_pulse_4".into(),
+            vec![HookAction::RandomEvents(vec![(1, "mercs.1".into())])],
+        );
+        catalog.events.insert(
+            "mercs.1".into(),
+            EventDef {
+                id: "mercs.1".into(),
+                kind: ScopeKind::Country,
+                title_key: String::new(),
+                desc_key: String::new(),
+                picture_key: None,
+                trigger: TriggerExpr::Always(false),
+                mtth: None,
+                is_triggered_only: true,
+                fire_only_once: false,
+                hidden: false,
+                immediate: vec![],
+                options: vec![EventOptionDef {
+                    label_key: "accept".into(),
+                    trigger: TriggerExpr::Always(true),
+                    ai_chance: Default::default(),
+                    effect: vec![],
+                }],
+                after: vec![],
+            },
+        );
+        let mut pulse = w.clone().with_script_catalog(catalog);
+        let mut sink = crate::EventSink::for_commit();
+        for year in [1501, 1502] {
+            pulse.settle_scripts(
+                GameDate::new(year, 1, 1).unwrap(),
+                &[],
+                Some(&["AAA"]),
+                Some(&mut sink),
+            );
+            assert_eq!(sink.drain().filter(|e|matches!(&e.kind,crate::EventKind::ScriptEventFired{event_id,..} if event_id=="mercs.1")).count(),usize::from(year==1502));
+        }
+    }
     let mut scope = ScopeContext::country("AAA");
     w.select_company_target("AAA", later, 1, 0, &mut scope)
         .unwrap();
@@ -292,4 +341,50 @@ fn mercenary_trade_range_and_force_limit() {
     w.hire_mercenary("AAA", &q, date()).unwrap();
     w.complete_recruitments(q.task.completes_on, None);
     assert_eq!(w.projected_army_maintenance("AAA", None, None), q.monthly);
+}
+
+#[test]
+fn m7_g7_company_reserve_only_for_controlling_seat() {
+    use crate::sync::{SeatFrame, SeatSyncTarget};
+    let (w, id) = company();
+    let frame = |humans| SeatFrame {
+        date: date(),
+        humans,
+        events: &[],
+    };
+    let target = SeatSyncTarget::Country("AAA".into());
+    let (base, mut cursor) = w.extract_seat_baseline(target, &[0, 2], frame(&["AAA"]));
+    let e = base.initial.extensions().unwrap();
+    let key = u64::from(id);
+    assert_eq!(e.mercenary_units[&key], Some(1));
+    assert_eq!(
+        e.mercenary_reserves[&key],
+        Some(w.mercenary_pool(id).unwrap().men())
+    );
+    assert_eq!(
+        e.commanders[&(key << 1)].unwrap().0,
+        w.armies()[&id].general_id().unwrap()
+    );
+    assert_eq!(e.assignment_version["AAA"], Some(1));
+    assert_eq!(e.mercenary_quote_version["AAA"], Some(1));
+    let mut shadow = w.clone();
+    shadow.apply_authoritative_baseline(&w, &base).unwrap();
+    assert_eq!(
+        shadow.projected_company_reserve(id),
+        Some(w.mercenary_pool(id).unwrap().men())
+    );
+    let revoke = w.extract_seat_delta(&mut cursor, frame(&[]), &Default::default(), None);
+    shadow.apply_authoritative_patch(&w, &revoke).unwrap();
+    assert_eq!(shadow.projected_company_reserve(id), None);
+    let obs = SeatSyncTarget::Observer {
+        focus: Some("AAA".into()),
+    };
+    assert!(!e.permits_target(&obs));
+    let (baseline, _) = w.extract_seat_baseline(obs, &[0, 2], frame(&["AAA"]));
+    let e = baseline.initial.extensions().unwrap();
+    assert!(
+        e.mercenary_reserves.is_empty()
+            && e.assignment_version.is_empty()
+            && e.mercenary_quote_version.is_empty()
+    );
 }

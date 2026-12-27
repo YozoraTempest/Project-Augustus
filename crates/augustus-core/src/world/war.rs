@@ -197,7 +197,7 @@ impl World {
             country.war_exhaustion_milli =
                 (country.war_exhaustion_milli + delta).min(MAX_WAR_EXHAUSTION_MILLI);
             self.change_log.country(
-                D::MODIFIERS | D::SCRIPT | D::MILITARY | D::PROVINCE_ECO,
+                D::MODIFIERS | D::SCRIPT | D::BLOCKADES | D::PROVINCE_ECO,
                 &tag,
             );
         }

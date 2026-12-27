@@ -147,6 +147,9 @@ pub enum EventKind {
         country: String,
         widget_name: String,
     },
+    ForcesChanged {
+        country: String,
+    },
     RivalryChanged {
         actor: String,
         target: String,
@@ -432,6 +435,7 @@ pub enum EventType {
     ParliamentSeatChanged,
     ParliamentDebateChanged,
     RivalryChanged,
+    ForcesChanged,
 }
 
 impl EventKind {
@@ -467,6 +471,7 @@ impl EventKind {
             Self::ScriptEventFired { .. } => EventType::ScriptEventFired,
             Self::EventOptionResolved { .. } => EventType::EventOptionResolved,
             Self::CustomGuiTriggered { .. } => EventType::CustomGuiTriggered,
+            Self::ForcesChanged { .. } => EventType::ForcesChanged,
             Self::RivalryChanged { .. } => EventType::RivalryChanged,
             Self::AllianceFormed { .. } => EventType::AllianceFormed,
             Self::AllianceBroken { .. } => EventType::AllianceBroken,
@@ -549,6 +554,7 @@ impl EventKind {
             | Self::ScriptEventFired { country, .. }
             | Self::EventOptionResolved { country, .. }
             | Self::CustomGuiTriggered { country, .. } => country == tag,
+            Self::ForcesChanged { country } => country == tag,
             Self::RivalryChanged { actor, target }
             | Self::AllianceFormed { actor, target }
             | Self::AllianceBroken { actor, target } => tag == actor || tag == target,

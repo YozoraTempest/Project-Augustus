@@ -927,6 +927,9 @@ impl World {
         )?;
         let catalog = self.script_catalog.as_ref();
         target.field("land_rules", &catalog.land_rules)?;
+        if !catalog.mercenaries.is_empty() {
+            target.field("mercenaries", &catalog.mercenaries)?;
+        }
         if !catalog.leader_traits.entries.is_empty() {
             target.field("leader_traits", &catalog.leader_traits)?;
         }

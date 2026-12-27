@@ -1444,8 +1444,8 @@ impl World {
                 &self.army_rows()[&defender.army_id].regiments[defender.index],
             ),
         };
-        let attack = |key| self.army_leader_rate(attacker.army_id, key);
-        let defend = |key| self.army_leader_rate(defender.army_id, key);
+        let attack = |key| self.combat_unit_rate(attacker.army_id, key);
+        let defend = |key| self.combat_unit_rate(defender.army_id, key);
         let discipline = (strikes.attacker.discipline() + attack("discipline")).max(0);
         let ability = attack(
             ["infantry_power", "cavalry_power", "artillery_power"][attacker_regiment.kind as usize],

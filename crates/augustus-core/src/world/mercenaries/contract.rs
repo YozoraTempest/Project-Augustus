@@ -54,16 +54,6 @@ impl MercenarySyncSnapshot {
     }
 }
 impl World {
-    pub(in crate::world) fn national_leader_upkeep(&self, tag: &str) -> u32 {
-        let bound = self
-            .military
-            .mercenaries
-            .contracts
-            .values()
-            .filter(|c| c.quote.employer.tag == tag && c.general.is_some())
-            .count() as u32;
-        self.leader_upkeep(tag).saturating_sub(bound)
-    }
     pub fn capture_mercenaries(&self) -> MercenarySyncSnapshot {
         self.military.mercenaries.clone()
     }
@@ -71,7 +61,12 @@ impl World {
     pub fn restore_mercenaries(&mut self, state: MercenarySyncSnapshot) -> Result<(), SaveError> {
         let mut keys = std::collections::BTreeSet::new();
         for p in &state.pools {
-            if p.balance < Money::ZERO
+            if !self
+                .script_catalog
+                .mercenaries
+                .templates
+                .contains_key(&p.template_id)
+                || p.balance < Money::ZERO
                 || p.balance > p.capacity.into()
                 || !keys.insert((&p.employer, &p.template_id))
             {
@@ -121,7 +116,10 @@ impl World {
         Ok(())
     }
     pub fn is_mercenary_army(&self, id: u32) -> bool {
-        self.military.mercenaries.contracts.contains_key(&id)
+        self.shadow_forces
+            .mercenary_units
+            .contains_key(&u64::from(id))
+            || self.military.mercenaries.contracts.contains_key(&id)
     }
     pub fn is_mercenary_general(&self, id: u32) -> bool {
         self.military
@@ -181,8 +179,11 @@ impl World {
                 balance: quote.capacity.into(),
             });
         }
-        self.change_log
-            .province(D::MILITARY | D::TREASURY, quote.province, Some(tag));
+        self.change_log.province(
+            D::MILITARY | D::MERCENARIES | D::TREASURY,
+            quote.province,
+            Some(tag),
+        );
         state.contracts.insert(
             id,
             Contract {
@@ -203,7 +204,11 @@ impl World {
             if let Some(g) = c.general {
                 self.military.generals.remove(&g);
             }
-            self.change_log.army(D::MILITARY, id, &c.quote.employer.tag);
+            self.change_log.army(
+                D::MILITARY | D::MERCENARIES | D::LEADERS,
+                id,
+                &c.quote.employer.tag,
+            );
         }
     }
 }

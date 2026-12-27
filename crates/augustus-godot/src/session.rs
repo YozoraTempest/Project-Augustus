@@ -255,6 +255,12 @@ impl AugustusSession {
     #[constant]
     const DIRTY_IDENTITY: i64 = DirtyDomains::IDENTITY.as_i64();
     #[constant]
+    const DIRTY_MERCENARIES: i64 = DirtyDomains::MERCENARIES.as_i64();
+    #[constant]
+    const DIRTY_LEADERS: i64 = DirtyDomains::LEADERS.as_i64();
+    #[constant]
+    const DIRTY_BLOCKADES: i64 = DirtyDomains::BLOCKADES.as_i64();
+    #[constant]
     const DIRTY_ALL: i64 = DirtyDomains::ALL.as_i64();
 
     #[func]
@@ -6572,6 +6578,17 @@ impl AugustusSession {
         self.content_view.as_ref().map(|view| view.stack.as_ref())
     }
 
+    pub(crate) fn remote_companies(
+        &self,
+        province: u32,
+    ) -> Option<Vec<augustus_core::mercenaries::Quote>> {
+        let result = query_cache::read(self, QueryRequest::MercenaryOffers { province })?;
+        if let QueryResponse::MercenaryOffers(rows) = result.as_ref() {
+            Some(rows.clone())
+        } else {
+            None
+        }
+    }
     pub(crate) fn remote_guard(
         &self,
         province: Option<u32>,

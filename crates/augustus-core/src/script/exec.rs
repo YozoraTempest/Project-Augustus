@@ -3554,14 +3554,25 @@ impl Runner<'_> {
                 }
             }
         }
-        if self.world.revolution_enabled()
-            && self.date.day() == 1
-            && self.date.month() == 1
-            && self.date.year() % 2 == 0
-        {
-            let tables = self.world.revolution.biennial.clone();
-            for (i, table) in tables.iter().enumerate() {
-                self.named_pulse(&format!("on_bi_yearly_pulse_4.{i}"), table);
+        if self.date.day() == 1 && self.date.month() == 1 && self.date.year() % 2 == 0 {
+            let hook = OnAction::BiYearlyPulse4;
+            if self.world.has_hook(hook) {
+                let tags: Vec<_> = self.world.landed_country_tags().cloned().collect();
+                for tag in tags {
+                    if let Err(e) = self.dispatch(hook, ScopeContext::country(&tag), 0) {
+                        self.world.push_policy_diagnostic(
+                            &tag,
+                            self.date,
+                            e.error_code(),
+                            format!("{}: {e}", hook.key()),
+                        );
+                    }
+                }
+            } else if self.world.revolution_enabled() {
+                let tables = self.world.revolution.biennial.clone();
+                for (i, table) in tables.iter().enumerate() {
+                    self.named_pulse(&format!("on_bi_yearly_pulse_4.{i}"), table);
+                }
             }
         }
         let index = self.world.script_index.clone();

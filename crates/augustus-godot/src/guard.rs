@@ -167,14 +167,21 @@ impl AugustusGuardView {
         } else {
             province
         };
-        if session.remote_session() {
-            return Array::new();
-        }
+        let quotes = if session.remote_session() {
+            session.remote_companies(province).unwrap_or_default()
+        } else {
+            world
+                .script_catalog()
+                .mercenaries
+                .templates
+                .keys()
+                .filter_map(|id| world.quote_mercenary(tag, id, province, day).ok())
+                .collect()
+        };
         let mut offers = Array::new();
-        for (id, template) in &world.script_catalog().mercenaries.templates {
-            let Ok(quote) = world.quote_mercenary(tag, id, province, day) else {
-                continue;
-            };
+        for quote in quotes {
+            let id = &quote.template_id;
+            let template = &world.script_catalog().mercenaries.templates[id];
             let [infantry, cavalry, artillery] = quote.units;
             let location = format!("PROV{province}");
             let home = format!("PROV{}", template.home_province.unwrap_or(province));
@@ -200,7 +207,7 @@ impl AugustusGuardView {
                 "enabled"=>enabled,"reason"=>reason,"leader"=>leader,
                 "cost"=>quote.cost.normalize().to_string().as_str(),
                 "monthly"=>quote.monthly.round_dp(3).normalize().to_string().as_str(),
-                "manpower"=>world.company_reserve(&quote) as i64,
+                "manpower"=>if session.remote_session(){quote.capacity as i64}else{world.company_reserve(&quote) as i64},
                 "infantry"=>infantry,"cavalry"=>cavalry,"artillery"=>artillery
             };
             offers.push(&row);
@@ -415,7 +422,11 @@ impl AugustusGuardView {
                 .sum::<i64>()
                 .checked_div(data.units.len() as i64)
                 .unwrap_or_default();
-            return vdict! {"drilling"=>state.drilling(),"can_toggle"=>data.can_toggle,"average"=>average,"expected"=>serde_json::to_string(&state).expect("drill").as_str(),"units"=>&units};
+            let reserve = world
+                .projected_company_reserve(id)
+                .map(|n| n.to_string())
+                .unwrap_or_default();
+            return vdict! {"reserve"=>reserve.as_str(),"drilling"=>state.drilling(),"can_toggle"=>data.can_toggle,"average"=>average,"expected"=>serde_json::to_string(&state).expect("drill").as_str(),"units"=>&units};
         }
         let state = world.army_drill(id);
         let expected = world.quote_army_drill(tag, id, !state.drilling(), day);
@@ -434,6 +445,7 @@ impl AugustusGuardView {
         let reserve = world
             .mercenary_pool(id)
             .map(|p| format!("{}/{}", p.men(), p.capacity))
+            .or_else(|| world.projected_company_reserve(id).map(|v| v.to_string()))
             .unwrap_or_default();
         vdict! {"reserve"=>reserve.as_str(),"low_reserve"=>world.mercenary_low_manpower(id),"drilling"=>state.drilling(),"can_toggle"=>expected.is_some(),"average"=>average,
         "expected"=>serde_json::to_string(&expected).expect("drill expectation").as_str(),"units"=>&units}

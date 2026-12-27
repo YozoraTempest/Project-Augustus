@@ -11,6 +11,7 @@ use augustus_engine::rng::RandomStream;
 const CAPTURED_SHIP_STRENGTH: u32 = 300;
 const CAPTURED_SHIP_MORALE: u32 = 300;
 
+type NavalCommanders = BTreeMap<(u32, u32), [Option<(u32, crate::leaders::LeaderContext)>; 2]>;
 type BattleGroups = BTreeMap<(u32, u32), [BTreeSet<u32>; 2]>;
 
 impl World {
@@ -241,6 +242,7 @@ impl World {
         };
         let tag = &self.fleets()[&id].country;
         let chance = (self.country_rate(tag, crate::ModifierKey::CaptureShipChance)
+            + self.fleet_leader_rate(id, "capture_ship_chance")
             + fleet_bonus(id))
         .clamp(0, 1000);
         let day =
@@ -258,14 +260,17 @@ impl World {
                 morale: CAPTURED_SHIP_MORALE,
             },
         );
-        self.change_log
-            .country(D::TREASURY | D::MILITARY | D::PROVINCE_ECO, &fleet.country);
+        self.change_log.country(
+            D::TREASURY | D::MILITARY | D::BLOCKADES | D::PROVINCE_ECO,
+            &fleet.country,
+        );
         true
     }
 
     fn finish_naval_battle_records(
         &mut self,
         groups: &BattleGroups,
+        commanders: &NavalCommanders,
         date: GameDate,
         fleet_bonus: impl Fn(u32) -> i64,
     ) {
@@ -323,9 +328,53 @@ impl World {
                 winner,
                 sides,
             };
+            self.settle_naval_tradition(&report, commanders.get(&key));
             self.naval.battle_reports.push_back(report);
             if self.naval.battle_reports.len() > 256 {
                 self.naval.battle_reports.pop_front();
+            }
+        }
+    }
+
+    // 与陆战相同，双方共享按总损失占比折算的传统，每方按参战国分摊。
+    fn settle_naval_tradition(
+        &mut self,
+        report: &NavalBattleReport,
+        commanders: Option<&[Option<(u32, crate::leaders::LeaderContext)>; 2]>,
+    ) {
+        use crate::tradition::{Branch, MICRO_PER_POINT, TraditionSource};
+        let entered: i64 = report
+            .sides
+            .iter()
+            .flat_map(|s| s.entered)
+            .map(i64::from)
+            .sum();
+        let lost: i64 = report
+            .sides
+            .iter()
+            .flat_map(|s| s.sunk.into_iter().chain(s.captured))
+            .map(i64::from)
+            .sum();
+        if lost == 0 || entered == 0 {
+            return;
+        }
+        let pool = lost.min(entered) * MICRO_PER_POINT / entered;
+        for (i, side) in report.sides.iter().enumerate() {
+            for tag in &side.countries {
+                let gained = self
+                    .change_tradition(
+                        tag,
+                        Branch::Navy,
+                        pool / side.countries.len() as i64,
+                        TraditionSource::Battle(report.seq as u32),
+                        report.ended,
+                    )
+                    .unwrap_or_default();
+                if let Some((fleet, ctx)) = commanders.and_then(|cs| cs[i].as_ref())
+                    && self.generals()[&ctx.leader_id].country == *tag
+                {
+                    crate::leaders::try_grant_naval_battle_leader_trait(self, *fleet, gained, ctx);
+                }
             }
         }
     }
@@ -342,6 +391,22 @@ impl World {
         let engagements = self.naval_engagements();
         let groups = self.naval_battle_groups(&engagements);
         self.open_naval_battle_records(&groups, date);
+        let commanders: BTreeMap<_, _> = groups
+            .iter()
+            .map(|(&key, sides)| {
+                (
+                    key,
+                    sides.each_ref().map(|ids| {
+                        ids.iter()
+                            .filter_map(|&id| Some((id, self.naval_leader_context(id)?)))
+                            .max_by_key(|(id, ctx)| {
+                                let l = &self.generals()[&ctx.leader_id];
+                                (l.fire + l.shock, l.maneuver, std::cmp::Reverse(*id))
+                            })
+                    }),
+                )
+            })
+            .collect();
         let mut opponents = BTreeMap::<u32, BTreeSet<u32>>::new();
         for &(a, b) in engagements.values().flatten() {
             opponents.entry(a).or_default().insert(b);
@@ -375,9 +440,11 @@ impl World {
                 } else {
                     Money::ZERO
                 };
-                let power =
-                    Money::from(attack.cannons) * Money::from(health.hull) * (Money::ONE + bonus)
-                        / (Money::from(defense.hull) * Money::from(20));
+                let power = Money::from(attack.cannons)
+                    * Money::from(health.hull)
+                    * (Money::ONE + bonus)
+                    * self.naval_leader_damage_factor(id, enemy, attack.kind)
+                    / (Money::from(defense.hull) * Money::from(20));
                 let hull = u32::try_from(power.ceil()).unwrap_or(0);
                 let morale = 20u32.saturating_add(hull.saturating_mul(2));
                 let total = damage.entry((enemy, target)).or_default();
@@ -392,7 +459,8 @@ impl World {
             if !enemies.is_empty() {
                 let fleet = self.naval.fleets.get_mut(id).unwrap();
                 fleet.movement = None;
-                self.change_log.country(D::MILITARY, &fleet.country);
+                self.change_log
+                    .country(D::MILITARY | D::BLOCKADES, &fleet.country);
             }
         }
         for ((id, ship), (hull, morale, attackers)) in damage {
@@ -413,8 +481,10 @@ impl World {
                 let model = fleet.ships.remove(&ship).unwrap();
                 let kind = self.naval_rules.ships[&model].kind;
                 let sea = fleet.province;
-                self.change_log
-                    .country(D::TREASURY | D::MILITARY | D::PROVINCE_ECO, &fleet.country);
+                self.change_log.country(
+                    D::TREASURY | D::MILITARY | D::BLOCKADES | D::PROVINCE_ECO,
+                    &fleet.country,
+                );
                 let country = fleet.country.clone();
                 let enemies: BTreeSet<_> = attackers
                     .iter()
@@ -452,7 +522,7 @@ impl World {
                 fleet.retreating = true;
             }
         }
-        self.finish_naval_battle_records(&groups, date, fleet_bonus);
+        self.finish_naval_battle_records(&groups, &commanders, date, fleet_bonus);
         let ids: Vec<_> = self
             .fleets()
             .iter()
@@ -513,6 +583,7 @@ impl World {
         fleet
             .condition
             .retain(|_, condition| *condition != ShipCondition::default());
-        self.change_log.country(D::MILITARY, &fleet.country);
+        self.change_log
+            .country(D::MILITARY | D::BLOCKADES, &fleet.country);
     }
 }

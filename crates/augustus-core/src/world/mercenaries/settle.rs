@@ -28,7 +28,8 @@ impl World {
                 p.owner.as_ref() == Some(tag) && p.controller.as_ref() == Some(tag)
             }) {
                 self.countries.get_mut(tag).unwrap().finances.refund(q.cost);
-                self.change_log.country(D::TREASURY | D::MILITARY, tag);
+                self.change_log
+                    .country(D::TREASURY | D::MILITARY | D::MERCENARIES, tag);
                 self.end_mercenary(id);
                 continue;
             }
@@ -75,7 +76,7 @@ impl World {
                     general,
                 },
             );
-            self.change_log.army(D::MILITARY, id, tag);
+            self.change_log.army(D::MILITARY | D::MERCENARIES, id, tag);
             self.engage_province(q.province, date, id, None, None);
         }
     }
@@ -89,7 +90,7 @@ impl World {
             }
             let hired = state.contracts.values().any(|c| p.matches(&c.quote));
             p.balance = p.recovered(rules, hired);
-            self.change_log.country(D::MILITARY, &p.employer.tag);
+            self.change_log.country(D::MERCENARIES, &p.employer.tag);
         }
     }
     pub(in crate::world) fn terminate_companies(&mut self, tag: &str, date: GameDate) {
@@ -202,7 +203,7 @@ impl World {
         scope
             .event_targets
             .insert("merc_home_country".into(), ScopeTarget::Country(owner));
-        self.change_log.country(D::MILITARY, tag);
+        self.change_log.country(D::MERCENARIES, tag);
         Some(())
     }
     pub(crate) fn company_event_options(
@@ -234,7 +235,8 @@ impl World {
         let Some(id) = state.event_targets.remove(&p.instance_id) else {
             return index == 0;
         };
-        self.change_log.army(D::MILITARY, id, &p.target_country);
+        self.change_log
+            .army(D::LEADERS | D::MERCENARIES, id, &p.target_country);
         if index != 0 {
             return false;
         }

@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends Control
 
+const FORCE_DOMAINS := AugustusSession.DIRTY_LEADERS | AugustusSession.DIRTY_BLOCKADES
+
 signal close_requested
 signal fleet_requested(id: int)
 signal command_failed(message: String)

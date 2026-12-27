@@ -86,7 +86,7 @@ func setup(directory: String, origin: Vector2, source: Dictionary = {}) -> void:
 
 
 func _matches_commit(change: Dictionary) -> bool:
-	return change.get("date_changed", false) or (int(change.get("domains", 0)) & ~AugustusSession.DIRTY_CLOCK) != 0
+	return change.get("date_changed", false) or (int(change.get("domains", 0)) & (AugustusSession.DIRTY_MERCENARIES | AugustusSession.DIRTY_LEADERS | AugustusSession.DIRTY_BLOCKADES | AugustusSession.DIRTY_MILITARY | AugustusSession.DIRTY_MANPOWER | AugustusSession.DIRTY_MODIFIERS | AugustusSession.DIRTY_TREASURY | AugustusSession.DIRTY_MONARCH_PWR | AugustusSession.DIRTY_DIPLOMACY)) != 0
 
 
 func _refresh_committed(_change: Dictionary) -> void:

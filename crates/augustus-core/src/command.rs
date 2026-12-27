@@ -1826,6 +1826,7 @@ impl World {
             }
             Command::RecruitAdmiral { country } => {
                 self.recruit_leader(&country, true, date)?;
+                emit(sink, date, || EventKind::ForcesChanged { country });
                 Ok(CommandOutcome::Applied)
             }
             Command::AssignAdmiral {
@@ -1834,10 +1835,12 @@ impl World {
                 admiral,
             } => {
                 self.assign_admiral(&country, fleet_id, admiral)?;
+                emit(sink, date, || EventKind::ForcesChanged { country });
                 Ok(CommandOutcome::Applied)
             }
             Command::DismissAdmiral { country, admiral } => {
                 self.dismiss_admiral(&country, admiral)?;
+                emit(sink, date, || EventKind::ForcesChanged { country });
                 Ok(CommandOutcome::Applied)
             }
             Command::RecruitGeneral { country } => {
@@ -1846,6 +1849,7 @@ impl World {
             }
             Command::HireMercenary { country, expected } => {
                 self.hire_mercenary(&country, &expected, date)?;
+                emit(sink, date, || EventKind::ForcesChanged { country });
                 Ok(CommandOutcome::Applied)
             }
             Command::AssignGeneral {
@@ -1859,6 +1863,7 @@ impl World {
                     return Err(crate::LeaderError::Unavailable.into());
                 }
                 self.assign_general(&country, army_id, general)?;
+                emit(sink, date, || EventKind::ForcesChanged { country });
                 Ok(CommandOutcome::Applied)
             }
             Command::StopArmy { country, army_id } => {
@@ -1912,7 +1917,13 @@ impl World {
                 })
             }
             Command::DisbandArmy { country, army_id } => {
+                let company = self.is_mercenary_army(army_id);
                 self.disband_army(&country, army_id)?;
+                if company {
+                    emit(sink, date, || EventKind::ForcesChanged {
+                        country: country.clone(),
+                    });
+                }
                 self.change_log
                     .army(D::MILITARY | D::TREASURY, army_id, &country);
                 Ok(CommandOutcome::Applied)

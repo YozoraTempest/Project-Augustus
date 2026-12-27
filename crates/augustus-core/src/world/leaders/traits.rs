@@ -84,6 +84,22 @@ impl World {
             .copied()
             .unwrap_or_default()
     }
+    pub(in crate::world) fn combat_unit_rate(&self, id: u32, key: &str) -> i64 {
+        let local = self
+            .military
+            .mercenaries
+            .contracts
+            .get(&id)
+            .and_then(|c| {
+                self.script_catalog.mercenaries.templates[&c.quote.template_id]
+                    .modifiers
+                    .get(key)
+            })
+            .copied()
+            .unwrap_or_default();
+        self.army_leader_rate(id, key)
+            + i64::try_from(local * crate::Money::from(1000)).unwrap_or_default()
+    }
     pub fn army_leader_rate(&self, id: u32, key: &str) -> i64 {
         self.leader_rate(self.army_rows().get(&id).and_then(|a| a.general), key)
     }
@@ -161,9 +177,9 @@ impl World {
             if ticket < weight {
                 self.military.generals.get_mut(&ctx.leader_id)?.personality = Some(name.clone());
                 let domains = if ctx.admiral {
-                    D::MILITARY | D::TRADE
+                    D::MILITARY | D::LEADERS | D::BLOCKADES | D::TRADE
                 } else {
-                    D::MILITARY
+                    D::MILITARY | D::LEADERS
                 };
                 self.change_log.country(domains, &country);
                 return Some(name.clone());

@@ -552,6 +552,33 @@ impl SessionRead<'_> {
         };
         let eval = crate::script::Evaluator::new(world, date, Some(self.player.as_slice()));
         match kind {
+            "mercenaries" | "admirals" => {
+                let mut result = self.legal(kind, values)?;
+                if kind == "admirals" {
+                    let tag = self.player()?;
+                    result["admirals"] = json!(
+                        world
+                            .generals()
+                            .iter()
+                            .filter(|(_, g)| g.country == tag && g.is_admiral)
+                            .collect::<std::collections::BTreeMap<_, _>>()
+                    );
+                }
+                Ok(result)
+            }
+            "blockade" => {
+                let tag = self.player()?;
+                let id: u32 = args.required("province_id")?;
+                let own = world.province(id).and_then(|p| p.owner.as_deref()) == Some(tag);
+                if (!own && world.visibility_for(Some(tag)).get(id as usize) != Some(&2))
+                    || world.port_sea(id).is_none()
+                {
+                    return Err(args.invalid("province_id"));
+                }
+                Ok(
+                    json!({"province_id":id,"coverage":world.blockade_coverage(id),"devastation":own.then(||world.province_devastation(id))}),
+                )
+            }
             "capital_actions" => {
                 let actor = self.player()?;
                 let province = args.required("province_id")?;

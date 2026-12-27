@@ -105,7 +105,7 @@ func _mount(directory: String, source: Dictionary, province_host: Control = null
 
 
 func _matches(change: Dictionary) -> bool:
-	return change.get("reset", false) or change.get("date_changed", false) or _province_id in change.get("provinces", []) or GameSession.get_player_country() in change.get("countries", []) or (int(change.get("domains", 0)) & AugustusSession.DIRTY_MILITARY) != 0
+	return change.get("reset", false) or change.get("date_changed", false) or _province_id in change.get("provinces", []) or GameSession.get_player_country() in change.get("countries", []) or (int(change.get("domains", 0)) & (AugustusSession.DIRTY_MILITARY | AugustusSession.DIRTY_MERCENARIES | AugustusSession.DIRTY_LEADERS | AugustusSession.DIRTY_BLOCKADES)) != 0
 
 
 func _fit_window() -> void:

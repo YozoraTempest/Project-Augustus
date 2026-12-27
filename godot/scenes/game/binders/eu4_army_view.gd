@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends Control
 
+const FORCE_DOMAINS := AugustusSession.DIRTY_LEADERS | AugustusSession.DIRTY_MERCENARIES
+
 signal fleet_requested(id: int)
 signal close_requested
 signal focus_requested(army_id: int)

@@ -46,7 +46,7 @@ const ACTIONS := {
 }
 const COMMON := AugustusSession.DIRTY_MODIFIERS | AugustusSession.DIRTY_MAP_CONTROL
 const ECONOMY := COMMON | AugustusSession.DIRTY_PROVINCE_ECO
-const MILITARY := COMMON | AugustusSession.DIRTY_TREASURY | AugustusSession.DIRTY_MANPOWER | AugustusSession.DIRTY_MILITARY
+const MILITARY := COMMON | AugustusSession.DIRTY_TREASURY | AugustusSession.DIRTY_MANPOWER | (AugustusSession.DIRTY_MILITARY | AugustusSession.DIRTY_MERCENARIES | AugustusSession.DIRTY_LEADERS | AugustusSession.DIRTY_BLOCKADES)
 
 var _ui: UiRuntime
 var _view: UiView

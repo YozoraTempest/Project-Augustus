@@ -99,7 +99,7 @@ impl Runner<'_> {
         )
     }
 
-    fn dispatch(&mut self, hook: OnAction, mut c: ScopeContext, depth: u8) -> Result {
+    pub(super) fn dispatch(&mut self, hook: OnAction, mut c: ScopeContext, depth: u8) -> Result {
         if depth > MAX_SCOPE_DEPTH {
             return Err(ScriptError::StepLimit);
         }

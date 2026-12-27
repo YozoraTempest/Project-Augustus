@@ -150,12 +150,13 @@ impl World {
 
     // Keep the lowest army IDs and earliest regiments first. No survivor has to
     // leave the carrier to settle a loss, even if there is nearby land.
-    pub(super) fn settle_transport_losses(&mut self, fleet: u32) {
+    pub(in crate::world) fn settle_transport_losses(&mut self, fleet: u32) {
         let load = self.transport_load(fleet).unwrap();
         if load.loaded <= load.capacity {
             return;
         }
         let cargo = self.naval.cargo.get_mut(&fleet).unwrap();
+        let mut lost = Vec::new();
         let mut available = load.capacity;
         cargo.retain(|&id, army| {
             let keep = available.min(army.regiments.len());
@@ -165,10 +166,18 @@ impl World {
                 self.change_log
                     .army(D::MILITARY | D::TREASURY, id, &army.country);
             }
-            army.strength() > 0
+            if army.strength() == 0 {
+                lost.push(id);
+                false
+            } else {
+                true
+            }
         });
         if cargo.is_empty() {
             self.naval.cargo.remove(&fleet);
+        }
+        for id in lost {
+            self.end_mercenary(id);
         }
     }
 }
