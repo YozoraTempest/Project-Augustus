@@ -2399,6 +2399,9 @@ mod government_persistence {
                     (previous_schema_without_government(progressed_save), None)
                 } else {
                     let mut old = progressed_save;
+                    for k in ["identity", "rivalry", "trade_centers"] {
+                        old["game"].as_object_mut().unwrap().remove(k);
+                    }
                     if version < 21 {
                         for k in ["great_powers", "revolution", "revolutionary_guard"] {
                             old["game"].as_object_mut().unwrap().remove(k);
@@ -4022,6 +4025,9 @@ fn release_boundary_rejects_presence_in_mirrors_even_when_null_or_empty() {
         "trade_propagation",
         "espionage",
         "defender_of_faith",
+        "identity",
+        "rivalry",
+        "trade_centers",
         "great_powers",
         "revolution",
         "revolutionary_guard",
@@ -4093,12 +4099,19 @@ fn f15_save_and_f42_migration_reject_old_private_state_including_cargo() {
             "AAA"
         )
     });
-    for key in ["great_powers", "revolution", "revolutionary_guard"] {
+    for key in [
+        "identity",
+        "rivalry",
+        "trade_centers",
+        "great_powers",
+        "revolution",
+        "revolutionary_guard",
+    ] {
         old["game"].as_object_mut().unwrap().remove(key);
     }
     let decode = |v: &Value| SaveCodec::decode_json(&serde_json::to_vec(v).unwrap());
     let decoded = decode(&old).unwrap();
-    assert_eq!(decoded.schema_version, 21);
+    assert_eq!(decoded.schema_version, SAVE_SCHEMA_VERSION);
     let restored = decoded.game.restore(&w).unwrap().world;
     assert_eq!(restored.capture_guard(), w.capture_guard());
     for value in [Value::Null, json!({}), json!([])] {
@@ -4118,5 +4131,59 @@ fn f15_save_and_f42_migration_reject_old_private_state_including_cargo() {
             let error = decode(&bad).unwrap_err().to_string();
             assert!(error.contains(key), "{error}");
         }
+    }
+}
+
+#[test]
+fn m7_v21_inherits_generations_and_selection_but_rejects_future_fields() {
+    let mut w = template();
+    let mut selection = augustus_core::RulesSelection::default();
+    selection.dlcs.push("legacy/only.zip".into());
+    w.set_rules_selection(selection.clone());
+    let mut old = json!(augustus_core::SaveEnvelope {
+        schema_version: 21,
+        rules_selection: selection.clone(),
+        module_id: "eu4".into(),
+        content_root: "mini".into(),
+        opening_date: opening(),
+        debug_tainted: true,
+        game: augustus_core::SavedGame::capture(
+            &w,
+            &augustus_core::Simulation::new(opening()),
+            "AAA"
+        )
+    });
+    let decode = |v: &Value| SaveCodec::decode_json(&serde_json::to_vec(v).unwrap());
+    for key in ["identity", "rivalry", "trade_centers"] {
+        old["game"].as_object_mut().unwrap().remove(key);
+    }
+    old["game"]["great_powers"]["generations"] = json!({"AAA":4});
+    let upgraded = decode(&old).unwrap();
+    assert_eq!(upgraded.schema_version, 22);
+    assert_eq!(upgraded.rules_selection, selection);
+    assert!(upgraded.debug_tainted);
+    let restored = upgraded.game.clone().restore(&w).unwrap().world;
+    assert_eq!(restored.country_instance("AAA").generation, 4);
+    assert_eq!(restored.main_trade_port("AAA"), Some(1));
+    assert!(restored.capture_rivalry().is_empty());
+    for key in [
+        "identity",
+        "rivalry",
+        "embargoes",
+        "power_projection",
+        "trade_centers",
+        "independent_trade_port",
+        "independent_trade_ports",
+    ] {
+        for value in [Value::Null, json!([]), json!({})] {
+            let mut bad = old.clone();
+            bad["game"][key] = value;
+            assert!(decode(&bad).is_err(), "{key}");
+        }
+    }
+    for key in ["identity", "rivalry", "trade_centers"] {
+        let mut bad = json!(upgraded);
+        bad["game"].as_object_mut().unwrap().remove(key);
+        assert!(decode(&bad).is_err(), "{key}");
     }
 }

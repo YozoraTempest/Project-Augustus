@@ -102,6 +102,8 @@ pub enum CasusBelli {
         province: u32,
     },
     Coalition,
+    HumiliateRival,
+    TradeWar,
     Insult,
     ForcedBreakAlliance,
     Covert(crate::espionage::CovertWarGoal),

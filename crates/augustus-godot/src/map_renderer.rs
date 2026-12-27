@@ -21,6 +21,8 @@ use crate::{
 
 #[path = "institution_map.rs"]
 mod institution_map;
+#[path = "thematic_map.rs"]
+mod thematic_map;
 
 #[path = "political_map.rs"]
 pub(crate) mod political_map;
@@ -44,6 +46,7 @@ pub struct AugustusMapRenderer {
     country_border: Option<Gd<ImageTexture>>,
     province_border: Option<Gd<ImageTexture>>,
     exploration: Exploration,
+    thematic: thematic_map::ThematicMap,
     institutions: institution_map::InstitutionMap,
     trade: trade_map::TradeMap,
     trade_labels: trade_labels::TradeLabels,
@@ -57,6 +60,7 @@ impl AugustusMapRenderer {
     fn bind_session(&mut self, session: Gd<AugustusSession>) {
         let textures = session.bind().texture_snapshot();
         self.exploration.bind(session.bind().shared_geography());
+        self.thematic = Default::default();
         self.institutions = Default::default();
         self.trade = Default::default();
         self.trade_labels = Default::default();
@@ -96,7 +100,72 @@ impl AugustusMapRenderer {
     }
 
     #[constant]
-    const DIRTY_INSTITUTIONS: i64 = augustus_core::DirtyDomains::INSTITUTIONS.bits() as i64;
+    const DIRTY_INSTITUTIONS: i64 = augustus_core::DirtyDomains::INSTITUTIONS.as_i64();
+
+    #[func]
+    fn thematic_keys(&self) -> PackedStringArray {
+        thematic_map::MODES
+            .iter()
+            .map(|(key, _)| GString::from(*key))
+            .collect()
+    }
+
+    #[func]
+    fn thematic_palette(
+        &mut self,
+        key: GString,
+        selected: GString,
+        armies: PackedInt64Array,
+        ids: PackedInt64Array,
+        full: bool,
+    ) -> Option<Gd<ImageTexture>> {
+        let session = self.session.as_ref()?.bind();
+        let (opening, Some(player)) = session.map_context()? else {
+            self.thematic = Default::default();
+            return None;
+        };
+        let key = key.to_string();
+        let (_, mode) = thematic_map::MODES.iter().find(|(k, _)| *k == key)?;
+        self.thematic.refresh(
+            opening,
+            player,
+            session.map_content(),
+            thematic_map::Request {
+                mode: *mode,
+                date: session.world_date(opening),
+                selected: &selected.to_string(),
+                armies: armies.as_slice(),
+                dirty: (!full).then_some(ids.as_slice()),
+            },
+        )
+    }
+
+    #[func]
+    fn thematic_truce_expired(&self) -> bool {
+        let (Some(until), Some(session)) = (self.thematic.next_truce, &self.session) else {
+            return false;
+        };
+        let session = session.bind();
+        session
+            .map_context()
+            .is_some_and(|(opening, _)| session.world_date(opening) >= until)
+    }
+
+    #[func]
+    fn thematic_hover(&self, id: u32) -> GString {
+        let Some(session) = &self.session else {
+            return GString::new();
+        };
+        let session = session.bind();
+        let Some((opening, Some(player))) = session.map_context() else {
+            return GString::new();
+        };
+        self.thematic
+            .hover(opening, player, id, session.world_date(opening))
+            .as_deref()
+            .unwrap_or_default()
+            .into()
+    }
 
     #[func]
     fn set_map_mode_institution(&mut self, id: GString) -> Option<Gd<ImageTexture>> {

@@ -173,7 +173,9 @@ impl World {
             .iter_mut()
             .zip(self.advisor_skills(tag, self.government_eval_date()))
         {
-            *n = n.saturating_add(skill);
+            *n = n
+                .saturating_add(skill)
+                .saturating_add(u32::from(self.power_projection(tag) >= 50));
         }
         for (n, k) in points.iter_mut().zip([
             ModifierKey::CountryAdminPower,

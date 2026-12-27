@@ -220,6 +220,13 @@ impl SessionRead<'_> {
                     result,
                 ));
             }
+        } else if matches!(scope, "rivalry" | "capital_actions") {
+            let response = self.query(scope, values)?;
+            for order in response["orders"].as_array().into_iter().flatten() {
+                if let Some(kind) = order.as_object().and_then(|m| m.keys().next()) {
+                    actions.push(action(kind, json!({"expected":order}), Ok(order.clone())));
+                }
+            }
         } else if scope == "great_power_actions" {
             let response = self.query(scope, values)?;
             for row in response["actions"].as_array().into_iter().flatten() {

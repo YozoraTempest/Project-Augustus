@@ -221,6 +221,7 @@ pub enum Metric {
     GovernmentReformProgress,
     /// 有效政府等级（正整数）。
     RevolutionSpread,
+    PowerProjection,
     GreatPowerRank,
     NumOfGreatPowers,
     GovernmentRank,
@@ -460,6 +461,10 @@ pub enum TriggerExpr {
     OwnsCoreProvince(ScopeRef),
     Controls(ScopeRef),
     Capital(ScopeRef),
+    IsRival(ScopeRef),
+    IsEnemy(ScopeRef),
+    TradeEmbargoBy(ScopeRef),
+    TradeEmbargoing(ScopeRef),
     AllianceWith(ScopeRef),
     HasAggressiveExpansion(ScopeRef, Option<(CompareOp, i64)>),
     MarriageWith(ScopeRef),
@@ -521,7 +526,11 @@ pub enum EffectStmt {
     AddReformDesire(i32),
     AddReformDesireScale(i32),
     AddCuriaTreasury(i32),
+    AddPowerProjection(String, i64),
     AddMercantilism(i32),
+    SetCapital(ScopeRef),
+    SetTradeCenter(u8),
+    AddTradeCenterLevel(i8),
     SetInEmpire(bool),
     Elector(bool),
     SetHreReligionTreaty(bool),
@@ -975,7 +984,11 @@ impl EffectStmt {
             AddReformDesire(_) => push(out, "add_reform_desire"),
             AddReformDesireScale(_) => push(out, "add_reform_desire_scale"),
             AddCuriaTreasury(_) => push(out, "add_curia_treasury"),
+            AddPowerProjection(..) => push(out, "add_power_projection"),
             AddMercantilism(_) => push(out, "add_mercantilism"),
+            SetCapital(_) => push(out, "set_capital"),
+            SetTradeCenter(_) => push(out, "center_of_trade"),
+            AddTradeCenterLevel(_) => push(out, "add_center_of_trade_level"),
             SetInEmpire(_) => push(out, "set_in_empire"),
             Elector(_) => push(out, "elector"),
             SetHreReligionTreaty(_) => push(out, "set_hre_religion_treaty"),
@@ -1706,6 +1719,8 @@ pub struct LandRules {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScriptCatalog {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub on_actions: BTreeMap<String, Vec<super::HookAction>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub diplomatic_action_scripts: BTreeMap<String, super::DiplomaticActionScript>,
     #[serde(default)]

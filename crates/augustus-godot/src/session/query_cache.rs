@@ -161,15 +161,16 @@ pub(super) fn invalidation_domain(req: &QueryRequest) -> DirtyDomains {
         | QueryRequest::RevolutionOverview
         | QueryRequest::RevolutionQuote { .. } => {
             DirtyDomains::REVOLUTION
+                | DirtyDomains::IDENTITY
                 | DirtyDomains::GOVERNMENT
                 | DirtyDomains::DIPLOMACY
                 | DirtyDomains::CLOCK
                 | DirtyDomains::MILITARY
         }
         QueryRequest::GreatPowersPage { .. } | QueryRequest::OwnGreatPower => {
-            DirtyDomains::GREAT_POWERS
+            DirtyDomains::GREAT_POWERS | DirtyDomains::IDENTITY
         }
-        QueryRequest::Commerce(_) => DirtyDomains::ALL,
+        QueryRequest::Rivalry { .. } | QueryRequest::Commerce(_) => DirtyDomains::ALL,
         req if req.is_administration() => {
             DirtyDomains::TRADE_COMPANIES
                 | DirtyDomains::TRADE
@@ -277,6 +278,7 @@ impl QueryCache {
     ) -> (Option<Arc<QueryResponse>>, Option<(u64, QueryRequest)>) {
         let mandate = is_mandate(&req)
             || req.is_revolution()
+            || matches!(req, QueryRequest::Rivalry { .. })
             || req.is_great_powers()
             || req.is_administration()
             || matches!(req, QueryRequest::Commerce(_));
@@ -452,7 +454,10 @@ mod tests {
         );
         let (id, _) = cache.request(req.clone(), 4, now).1.unwrap();
         let accepted = cache.receive(Some(4), false, vec![(id, 4, response.clone())]);
-        assert_eq!(accepted[0].domain, DirtyDomains::GREAT_POWERS);
+        assert_eq!(
+            accepted[0].domain,
+            DirtyDomains::GREAT_POWERS | DirtyDomains::IDENTITY
+        );
         assert!(cache.request(req.clone(), 4, now).0.is_some());
         let (stale, new) = cache.request(req.clone(), 5, now);
         assert!(stale.is_none());

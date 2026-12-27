@@ -10,7 +10,7 @@ mod scripts_audit;
 mod ui;
 
 use augustus_cli::{HeadlessRun, HeadlessStart, read_headless_save};
-use augustus_eu4::{map::ProvinceMap, world::OpeningWorld};
+use augustus_eu4::map::ProvinceMap;
 use clap::{CommandFactory, Parser, Subcommand};
 
 #[derive(Parser)]
@@ -123,13 +123,13 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             countries,
             opening,
         }) => {
-            let (game, _) = OpeningWorld::load_requested_with_scripts(
-                &content.build_stack(&game_dir)?,
-                opening.start_date.as_deref(),
-                opening.bookmark.as_deref(),
-                None,
-                !opening.no_scripts,
-            )?;
+            let game = content
+                .rules(&game_dir, opening.no_scripts, None)?
+                .opening(
+                    opening.start_date.as_deref(),
+                    opening.bookmark.as_deref(),
+                    None,
+                )?;
             debug::observe_campaign(game, days, &countries)?;
         }
         Some(Commands::HeadlessSim {
@@ -202,13 +202,13 @@ fn run_headless_sim(
             .filter(|_| selection.bookmark.is_none())
             .map(|save| save.opening_date.to_string())
     });
-    let (opening, _) = OpeningWorld::load_requested_with_scripts(
-        &content.build_stack(&game_dir)?,
-        date.as_deref(),
-        selection.bookmark.as_deref(),
-        None,
-        !selection.no_scripts,
-    )?;
+    let opening = content
+        .rules(
+            &game_dir,
+            selection.no_scripts,
+            source.as_ref().map(|s| &s.rules_selection),
+        )?
+        .opening(date.as_deref(), selection.bookmark.as_deref(), None)?;
     if source
         .as_ref()
         .is_some_and(|save| save.opening_date != opening.start_date())

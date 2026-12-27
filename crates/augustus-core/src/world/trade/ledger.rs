@@ -136,8 +136,9 @@ impl Batch {
         powers: &BTreeMap<&'a str, i128>,
         assignment: impl Fn(&'a str) -> Option<&'a crate::MerchantAssignment>,
     ) -> TradeWeights<usize> {
-        let weights =
-            world.trade_weights(id, powers, assignment, |tag| world.steering_for(tag, id));
+        let weights = world.trade_weights(id, &world.embargo_weights(powers), assignment, |tag| {
+            world.steering_for(tag, id)
+        });
         let offset = |tag: &str| world.countries.offset(tag).expect("trade participant");
         TradeWeights {
             collection: weights

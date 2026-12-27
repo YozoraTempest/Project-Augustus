@@ -534,6 +534,16 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
             country,
             target: text("target")?,
         },
+        "capital_action" | "rivalry" | "conclude_rivalry_peace" => {
+            let cmd: Command = args.quoted_expected(&["expected"])?;
+            if !matches!(&cmd,Command::CapitalAction{country:a,..} if a==&country&&kind=="capital_action")
+                && !matches!(&cmd,Command::Rivalry{country:a,..} if a==&country&&kind=="rivalry")
+                && !matches!(&cmd,Command::ConcludeRivalryPeace{proposer,..} if proposer==&country&&kind=="conclude_rivalry_peace")
+            {
+                return Err(invalid("expected"));
+            }
+            cmd
+        }
         "conclude_revolution_peace" => {
             let cmd: Command = args.quoted_expected(&["expected"])?;
             if !matches!(&cmd,Command::ConcludeRevolutionPeace{proposer,..} if proposer==&country) {
@@ -545,6 +555,8 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
             attacker: country,
             defender: text("defender")?,
             cb: Some(match text("cb")?.as_str() {
+                "cb_humiliate_rotw" => crate::CasusBelli::HumiliateRival,
+                "cb_trade_war" => crate::CasusBelli::TradeWar,
                 "cb_forced_break_alliance" => crate::CasusBelli::ForcedBreakAlliance,
                 "cb_spread_the_revolution" => {
                     crate::CasusBelli::Revolution(crate::revolution::war::RevolutionCb::Spread)

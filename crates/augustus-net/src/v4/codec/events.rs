@@ -91,7 +91,8 @@ events!(
     59 => FervorFocusChanged { country, focus_id, active, reason },
     60 => PolicyChanged { country, policy_id, active, reason },
     61 => ParliamentSeatChanged { country, province, seated, reason },
-    62 => ParliamentDebateChanged { country, issue_id, reason, province }
+    62 => ParliamentDebateChanged { country, issue_id, reason, province },
+    63 => RivalryChanged {actor,target}
 );
 
 #[cfg(test)]

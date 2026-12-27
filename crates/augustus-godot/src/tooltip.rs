@@ -115,6 +115,9 @@ impl<'a> Text<'a> {
         }
         for entry in breakdown.entries {
             let (source, level) = match entry.source {
+                ModifierSource::TradeCenter { level, .. } => {
+                    ("center_of_trade".into(), format!(" {level}"))
+                }
                 ModifierSource::AnnexedSubjects => ("annexers_legacy".into(), String::new()),
                 ModifierSource::LargeColonialNation { .. } => {
                     ("large_colonial_nation".into(), String::new())
@@ -128,6 +131,8 @@ impl<'a> Text<'a> {
                     "absolutism".into(),
                     format!(" {}%", Money::new(i64::from(permille), 1)),
                 ),
+                ModifierSource::Embargo => ("embargo".into(), String::new()),
+                ModifierSource::PowerProjection => ("power_projection".into(), String::new()),
                 ModifierSource::GreatPower => ("is_great_power".into(), String::new()),
                 ModifierSource::CuriaController => ("curia_controller".into(), String::new()),
                 ModifierSource::BoughtIndulgence => ("bought_indulgence".into(), String::new()),

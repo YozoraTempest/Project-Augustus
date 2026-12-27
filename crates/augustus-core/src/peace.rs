@@ -226,6 +226,7 @@ impl ProvinceCost {
 /// Treaty selections. `offer` makes the proposer, rather than their opponent, give tribute.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PeaceTerms<'a> {
+    pub rivalry: Option<&'a crate::rivalry::Treaty>,
     pub revolution: Option<crate::revolution::treaty::RevolutionTerm>,
     pub covert: &'a [CovertTerm],
     pub independence: bool,
@@ -322,6 +323,8 @@ impl TreatyError {
 
 #[derive(Debug, Clone, thiserror::Error, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PeaceError {
+    #[error("Invalid rivalry treaty")]
+    InvalidRivalry,
     #[error("Invalid revolution treaty")]
     InvalidRevolutionTreaty,
     #[error("This war goal does not allow the requested treaty")]
@@ -361,6 +364,7 @@ pub enum PeaceError {
 impl PeaceError {
     pub fn error_code(&self) -> &'static str {
         match self {
+            Self::InvalidRivalry => "peace.invalid_rivalry",
             Self::InvalidRevolutionTreaty => "peace.invalid_revolution_treaty",
             Self::InvalidCovertTreaty => "peace.invalid_covert_treaty",
             Self::StaleTreaty => "peace.stale_treaty",

@@ -6,6 +6,7 @@ pub(crate) mod advisors;
 mod ages;
 mod ai;
 mod canonical;
+pub mod capital;
 mod celestial;
 mod combat;
 mod construction;
@@ -21,7 +22,9 @@ mod government;
 pub mod great_powers;
 mod hre;
 mod ideas;
+pub mod identity;
 mod papacy;
+pub mod rivalry;
 mod trade;
 mod trade_companies;
 pub use trade::ProvincePowerInputs;
@@ -241,6 +244,8 @@ pub struct World {
         Option<std::sync::Arc<prosperity::administration::maintenance::MaintenanceMap>>,
     company_directory: Shared<trade_companies::Directory>,
     companies: Shared<trade_companies::Companies>,
+    capital_rules: Shared<capital::CapitalRules>,
+    trade_sites: capital::TradeCentersAndPorts,
     trade_graph: Shared<crate::TradeGraph>,
     trading_policy_rules: Shared<crate::TradingPolicyRules>,
     trading_policies: Shared<crate::trading_policies::TradingPolicies>,
@@ -258,6 +263,8 @@ pub struct World {
     pub(crate) land_conditions: Shared<prosperity::LandConditions>,
     pub(crate) hre: crate::HreState,
     pub(crate) hre_rules: Shared<crate::HreRules>,
+    pub(crate) rivalry: Shared<rivalry::State>,
+    identity: Shared<identity::IdentityHistory>,
     pub(crate) great_powers: Shared<great_powers::GreatPowersState>,
     pub(crate) revolution: Shared<revolution::RevolutionState>,
     pub(crate) papacy: Shared<crate::PapacyState>,
@@ -307,6 +314,7 @@ pub struct World {
     // Texture refreshes and change-log readers consume the same change independently.
     control_changed: bool,
     pub(crate) shadow_revolution: sync::SeatRevolution,
+    shadow_competition: Box<sync::PublicCompetition>,
     pub(crate) shadow_great_powers: sync::SeatGreatPowers,
     pub(crate) shadow_administration: sync::SeatAdministration,
     pub(crate) shadow_target: Option<crate::sync::SeatSyncTarget>,
@@ -556,6 +564,8 @@ impl World {
             state_maintenance: None,
             company_directory: Default::default(),
             companies: Default::default(),
+            capital_rules: Default::default(),
+            trade_sites: Default::default(),
             trade_graph: Default::default(),
             trading_policy_rules: Default::default(),
             trading_policies: Default::default(),
@@ -572,6 +582,8 @@ impl World {
             celestial: Default::default(),
             land_conditions: Shared::default(),
             hre: Default::default(),
+            rivalry: Default::default(),
+            identity: Default::default(),
             great_powers: Default::default(),
             revolution: Default::default(),
             papacy: Default::default(),
@@ -617,6 +629,7 @@ impl World {
             visibility: visibility::FogOfWar::default(),
             control_changed: false,
             shadow_revolution: Default::default(),
+            shadow_competition: Default::default(),
             shadow_great_powers: Default::default(),
             shadow_administration: Default::default(),
             shadow_target: None,
@@ -1019,6 +1032,7 @@ impl World {
         intolerance: impl FnOnce() -> i64,
         regions: Option<&trade_companies::RegionCache>,
     ) -> ModifierAccumulator {
+        self.collect_center_modifiers(id, key, &mut modifiers);
         self.collect_company_modifiers(id, key, &mut modifiers, regions);
         if province.hre && !self.hre.dissolved {
             for r in self.enacted() {
@@ -1090,10 +1104,12 @@ impl World {
         if key == ModifierKey::Merchants {
             self.collect_company_merchants(tag, modifiers);
         }
+        self.collect_center_global(tag, key, modifiers);
         self.collect_tradition_modifiers(tag, key, modifiers);
         self.collect_capacity_penalty(tag, key, modifiers);
         self.collect_imperial_modifiers(tag, key, modifiers);
         self.collect_papal_modifiers(tag, key, modifiers);
+        self.collect_rival_modifiers(tag, key, modifiers);
         self.collect_great_power_modifiers(tag, key, modifiers);
         self.collect_estate_modifiers(tag, key, modifiers);
         self.collect_government_modifiers(tag, key, modifiers);

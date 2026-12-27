@@ -13,6 +13,9 @@ use crate::{
 use crate::{InteractionExpectation, InteractionPaymentExpectation};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "hooks.rs"]
+pub mod hooks;
+
 pub const MAX_EFFECT_STEPS: usize = 4096;
 const PULSE_DAYS: i32 = 20;
 const SCALE: u64 = 1_000_000;
@@ -2032,6 +2035,33 @@ impl Runner<'_> {
                     h.authority_milli = h.authority_milli.saturating_add(*delta).clamp(0, 100_000);
                     self.world.change_log.mark(D::HRE);
                 }
+                SetTradeCenter(level) => {
+                    let id = c.current.province().ok_or(ScriptError::InvalidScope)?;
+                    self.world
+                        .set_trade_center_level(id, *level)
+                        .map_err(|_| ScriptError::Unavailable)?;
+                }
+                AddTradeCenterLevel(delta) => {
+                    let id = c.current.province().ok_or(ScriptError::InvalidScope)?;
+                    let level = self
+                        .world
+                        .trade_center_level(id)
+                        .saturating_add_signed(*delta)
+                        .min(3);
+                    self.world
+                        .set_trade_center_level(id, level)
+                        .map_err(|_| ScriptError::Unavailable)?;
+                }
+                SetCapital(reference) => {
+                    let id = c
+                        .resolve(self.world, reference)
+                        .and_then(|s| s.province())
+                        .ok_or(ScriptError::InvalidScope)?;
+                    let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                    self.world
+                        .set_capital(tag, id)
+                        .map_err(|_| ScriptError::Unavailable)?;
+                }
                 SetInEmpire(join) => {
                     if let Some(id) = c.current.geographic_province(self.world) {
                         self.world.set_in_empire(id, *join);
@@ -2074,6 +2104,11 @@ impl Runner<'_> {
                             .saturating_add_signed(*delta)
                             .min(self.world.papacy_rules.max_papal_influence_milli);
                         self.world.change_log.country(D::PAPACY, tag);
+                    }
+                }
+                AddPowerProjection(key, delta) => {
+                    if let Some(a) = c.current.country() {
+                        self.world.add_power_projection(a, key, *delta)
                     }
                 }
                 AddMercantilism(delta) => {
@@ -2184,6 +2219,15 @@ impl Runner<'_> {
                         self.world.change_log.mark(D::AGES);
                     }
                 }
+                CedeProvince(_) => {
+                    let id = c.current.province();
+                    let previous = id.and_then(|p| self.world.province(p)?.owner.clone());
+                    self.world
+                        .script_change(c, stmt, self.date, self.sink.as_deref_mut())?;
+                    if let Some(id) = id {
+                        self.after_transfer(id, previous.as_deref(), depth)?;
+                    }
+                }
                 CreateColony(n) => {
                     if let Some(id) = c.current.province()
                         && let Some(owner) = c
@@ -2193,6 +2237,7 @@ impl Runner<'_> {
                             .or_else(|| c.root.owner(self.world))
                             .map(str::to_owned)
                     {
+                        let previous = self.world.province(id).and_then(|p| p.owner.clone());
                         self.world.create_colony(
                             &owner,
                             id,
@@ -2200,6 +2245,7 @@ impl Runner<'_> {
                             self.date,
                             self.sink.as_deref_mut(),
                         );
+                        self.after_transfer(id, previous.as_deref(), depth)?;
                     }
                 }
                 AddColonysize(n) => {

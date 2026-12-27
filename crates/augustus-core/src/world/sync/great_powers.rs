@@ -108,6 +108,12 @@ impl DeltaExtensions {
                     .keys()
                     .chain(self.guard_capacity.keys())
                     .all(|k| k == tag)
+                    && self
+                        .rivalry_quote_version
+                        .keys()
+                        .chain(self.projection_version.keys())
+                        .chain(self.independent_ports.keys())
+                        .all(|k| k == tag)
                     && self.own_great_power.keys().all(|k| k == tag)
             }
             SeatSyncTarget::Observer { .. } => {
@@ -116,6 +122,9 @@ impl DeltaExtensions {
                     && self.revolution_progress.is_empty()
                     && self.army_training.is_empty()
                     && self.french_events.is_empty()
+                    && self.rivalry_quote_version.is_empty()
+                    && self.projection_version.is_empty()
+                    && self.independent_ports.is_empty()
                     && self.own_great_power.is_empty()
                     && self.company_regions.is_empty()
                     && self.investments.is_empty()
