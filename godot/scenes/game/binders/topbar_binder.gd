@@ -141,7 +141,7 @@ func _set_tip(slot: String, id: String) -> void:
 
 
 func _matches_commit(change: Dictionary) -> bool:
-	const DOMAINS := AugustusSession.DIRTY_GREAT_POWERS | AugustusSession.DIRTY_CELESTIAL | HudChanges.ECONOMY | HudChanges.COUNTRY | HudChanges.POLITICS | HudChanges.ARMIES | AugustusSession.DIRTY_COLONIES | HudChanges.AGES | HudChanges.DISASTERS | AugustusSession.DIRTY_GOVERNMENT
+	const DOMAINS := AugustusSession.DIRTY_RIVALRY | AugustusSession.DIRTY_GREAT_POWERS | AugustusSession.DIRTY_CELESTIAL | HudChanges.ECONOMY | HudChanges.COUNTRY | HudChanges.POLITICS | HudChanges.ARMIES | AugustusSession.DIRTY_COLONIES | HudChanges.AGES | HudChanges.DISASTERS | AugustusSession.DIRTY_GOVERNMENT
 	return change.get("reset", false) or change.get("date_changed", false) or HudChanges.has_domain(change, DOMAINS)
 
 
@@ -154,6 +154,15 @@ func _refresh(change: Dictionary) -> void:
 			runtime.set_named_visible(prefix + "meritocracy", merit)
 			GameSession.ui_tooltip_manager.set_text_tooltip(view.get_control(prefix + "meritocracy"), celestial.get("merit_tip", ""))
 		view.set_text("text_meritocracy", celestial.get("meritocracy", ""))
+	if view.has_control("text_powerprojection"):
+		var rivalry: Dictionary = GameSession.session.get_rivalry("")
+		var own: Dictionary = rivalry.get("own", {})
+		view.set_text("text_powerprojection", str(own.get("power", "")))
+		var lines: PackedStringArray = [GameText.label("power_projection")]
+		var ledger: Dictionary = rivalry.get("ledger", {})
+		for source: String in ledger:
+			lines.append("%s  %+.2f" % [GameText.label(source), float(ledger[source]) / 12000.0])
+		view.set_tooltip("text_powerprojection", "\n".join(lines))
 	var data: Dictionary = GameSession.session.get_topbar_summary()
 	var fields := {"prestige": "prestige", "legitimacy": "legitimacy", "monthly_balance": "monthly_balance", "monthly_tax": "monthly_tax",
 		"army_maintenance": "army_maintenance", "admin_power": "adm", "diplomatic_power": "dip",
@@ -301,6 +310,8 @@ func hud_width(view_size: Vector2) -> float:
 
 func _setup_fallback(mounted: bool) -> void:
 	var rows: Array = []
+	if not mounted:
+		rows.append(UiSpec.row("", {"gap": 4}, [UiSpec.text("", {"text": GameText.label("power_projection")}), UiSpec.text("text_powerprojection")]))
 	for name: String in CAPTIONS:
 		if not mounted or runtime.view.get_control_any(_names(name)) == null:
 			if mounted:
@@ -335,8 +346,9 @@ func _setup_fallback(mounted: bool) -> void:
 func _setup_original_art(toggle_court: Callable) -> void:
 	_flags = UiFlagCache.new(GameSession.assets)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
-	for name in ["pause_window", "powerprojection_topbar", "liberty_desire_topbar"]:
+	for name in ["pause_window", "liberty_desire_topbar"]:
 		runtime.set_named_visible(name, false)
+	runtime.set_named_visible("powerprojection_topbar", true)
 	# 政体指标共用一个槽位。取得本国资源后再切换。
 	for suffix in ["dev", "meritocracy", "rep", "unity"]:
 		runtime.set_named_visible("icon_" + suffix, false)

@@ -425,6 +425,7 @@ pub(super) fn run_day(
             Sailors => world.recover_sailors(),
             Estates => world.settle_estates(date, humans, sink.as_deref_mut()),
             Politics => {
+                world.settle_rivalry(date, humans);
                 world.settle_monthly_politics();
                 world.settle_monthly_monarch_mortality(date, sink.as_deref_mut());
             }

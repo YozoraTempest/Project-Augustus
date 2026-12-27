@@ -205,6 +205,7 @@ impl World {
             if matches!(
                 war.casus_belli(),
                 CasusBelli::ForcedBreakAlliance
+                    | CasusBelli::TradeWar
                     | CasusBelli::Revolution(crate::revolution::war::RevolutionCb::Spread)
                     | CasusBelli::Covert(Goal::SpyDiscovered | Goal::SpreadFaith)
             ) {
@@ -235,6 +236,7 @@ impl World {
                 CasusBelli::ColonialIndependence => war.attacker(),
                 CasusBelli::Revolution(crate::revolution::war::RevolutionCb::Crush)
                 | CasusBelli::TakeMandate { .. }
+                | CasusBelli::HumiliateRival
                 | CasusBelli::Covert(_) => war.defender(),
                 _ => continue,
             };
@@ -328,6 +330,24 @@ impl World {
                 .is_some_and(|until| date < *until)
         {
             result.push(CasusBelli::ForcedBreakAlliance);
+        }
+        if self.is_revolutionary(attacker) != Some(true) {
+            if self.rivalry.rules.humiliate
+                && humans.is_none_or(|h| h.contains(&attacker))
+                && self.diplomacy.subject(attacker).is_none()
+                && self.is_rival(attacker, defender)
+                && !self
+                    .truce_between(attacker, defender)
+                    .is_some_and(|t| t.until() > date)
+            {
+                result.push(CasusBelli::HumiliateRival)
+            }
+            if self.rivalry.rules.trade_war
+                && self.embargoes(defender, attacker)
+                && !self.embargoes(attacker, defender)
+            {
+                result.push(CasusBelli::TradeWar)
+            }
         }
         if self.diplomacy.insult_cb_until(attacker, defender).is_some() {
             result.push(CasusBelli::Insult);
@@ -569,6 +589,9 @@ impl World {
             });
         }
         self.start_war([attacker, defender], plan, date, sink.as_deref_mut());
+        if self.is_rival(attacker, defender) {
+            self.rival_event(attacker, "declared_war_at_rival")
+        }
         if cost.stability_delta != 0 || cost.war_exhaustion_milli != 0 {
             let country = self.country_mut(attacker).unwrap();
             let from = country.stability;

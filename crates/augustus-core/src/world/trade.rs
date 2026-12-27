@@ -433,8 +433,8 @@ impl World {
             .iter()
             .max_by_key(|(_, f)| f.local + f.incoming)?;
         let (_, input) = inputs.iter().find(|(id, _)| *id == node.as_str())?;
-        let leader = input
-            .power
+        let effective = self.embargo_weights(&input.power);
+        let leader = effective
             .iter()
             .max_by_key(|(_, v)| *v)
             .map_or("", |(t, _)| *t);
@@ -488,6 +488,7 @@ impl World {
         self.apply_node_trade_power_factors_with(&mut power, |tag| {
             self.country_factor(tag, ModifierKey::GlobalTradePower) + self.policy_power(tag, node)
         });
+        self.reduce_embargoes(&mut power);
         TradeNodePower::new(power)
     }
     fn trade_inputs(&self) -> Vec<(&str, TradeInput<'_>)> {
@@ -740,6 +741,7 @@ impl World {
         self.apply_node_trade_power_factors_with(power, |tag| {
             self.country_factor(tag, ModifierKey::GlobalTradePower) + self.policy_power(tag, node)
         });
+        self.reduce_embargoes(power);
     }
 
     fn apply_node_trade_power_factors_with<'a>(
@@ -940,7 +942,8 @@ impl World {
             let mut flow = FLOWS.then(|| result.nodes.entry(id.to_owned()).or_default());
             let available = input.local + units(received);
             let updated = with_trade_merchants(&input.power, merchants.get(id));
-            let powers = updated.as_ref().unwrap_or(&input.power);
+            let effective = self.embargo_weights(updated.as_ref().unwrap_or(&input.power));
+            let powers = effective.as_ref();
             if let Some(flow) = &mut flow {
                 flow.local = money(input.local);
                 flow.incoming = received;

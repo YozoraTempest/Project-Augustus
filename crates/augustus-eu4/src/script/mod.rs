@@ -25,6 +25,7 @@ pub(crate) mod papacy;
 pub(crate) mod parliament;
 pub(crate) mod policies;
 pub mod revolution;
+pub(crate) mod rivalry;
 #[cfg(test)]
 mod tests;
 pub mod trade_investments;

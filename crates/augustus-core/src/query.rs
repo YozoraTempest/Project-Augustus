@@ -20,6 +20,7 @@ mod papacy;
 mod parliament;
 mod policies;
 pub mod revolution;
+pub mod rivalry;
 pub use ages::*;
 pub use celestial::*;
 pub use disasters::*;
@@ -55,6 +56,9 @@ pub enum LedgerPolicy {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum QueryRequest {
+    Rivalry {
+        target: Option<String>,
+    },
     GreatPowersPage {
         offset: usize,
         limit: usize,
@@ -141,6 +145,8 @@ pub enum QueryRequest {
 #[serde(deny_unknown_fields)]
 pub struct OwnedPeaceTerms {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rivalry: Option<crate::rivalry::Treaty>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revolution: Option<crate::revolution::treaty::RevolutionTerm>,
     #[serde(default)]
     pub covert: Vec<crate::CovertTerm>,
@@ -158,6 +164,7 @@ pub struct OwnedPeaceTerms {
 impl OwnedPeaceTerms {
     pub fn as_terms(&self) -> PeaceTerms<'_> {
         PeaceTerms {
+            rivalry: self.rivalry.as_ref(),
             offer: self.offer,
             independence: self.independence,
             revolution: self.revolution,
@@ -173,6 +180,7 @@ impl OwnedPeaceTerms {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum QueryResponse {
+    Rivalry(Box<rivalry::RivalryView>),
     GreatPowersPage(great_powers::GreatPowersPage),
     OwnGreatPower(Box<great_powers::OwnGreatPower>),
     GreatPowerActions(Vec<crate::Command>),
@@ -385,6 +393,7 @@ impl View<'_> {
     ) -> Result<QueryResponse, QueryError> {
         let world = self.world;
         Ok(match request {
+            QueryRequest::Rivalry { target } => self.rivalry_view(target.as_deref())?,
             QueryRequest::GreatPowersPage { offset, limit } => {
                 self.great_power_page(policy, *offset, *limit)?
             }

@@ -24,6 +24,7 @@ mod hre;
 mod ideas;
 pub mod identity;
 mod papacy;
+pub mod rivalry;
 mod trade;
 mod trade_companies;
 pub use trade::ProvincePowerInputs;
@@ -262,6 +263,7 @@ pub struct World {
     pub(crate) land_conditions: Shared<prosperity::LandConditions>,
     pub(crate) hre: crate::HreState,
     pub(crate) hre_rules: Shared<crate::HreRules>,
+    pub(crate) rivalry: Shared<rivalry::State>,
     identity: Shared<identity::IdentityHistory>,
     pub(crate) great_powers: Shared<great_powers::GreatPowersState>,
     pub(crate) revolution: Shared<revolution::RevolutionState>,
@@ -579,6 +581,7 @@ impl World {
             celestial: Default::default(),
             land_conditions: Shared::default(),
             hre: Default::default(),
+            rivalry: Default::default(),
             identity: Default::default(),
             great_powers: Default::default(),
             revolution: Default::default(),
@@ -1104,6 +1107,7 @@ impl World {
         self.collect_capacity_penalty(tag, key, modifiers);
         self.collect_imperial_modifiers(tag, key, modifiers);
         self.collect_papal_modifiers(tag, key, modifiers);
+        self.collect_rival_modifiers(tag, key, modifiers);
         self.collect_great_power_modifiers(tag, key, modifiers);
         self.collect_estate_modifiers(tag, key, modifiers);
         self.collect_government_modifiers(tag, key, modifiers);

@@ -2106,6 +2106,11 @@ impl Runner<'_> {
                         self.world.change_log.country(D::PAPACY, tag);
                     }
                 }
+                AddPowerProjection(key, delta) => {
+                    if let Some(a) = c.current.country() {
+                        self.world.add_power_projection(a, key, *delta)
+                    }
+                }
                 AddMercantilism(delta) => {
                     if let Some(tag) = c.current.country()
                         && let Some(country) = self.world.country_mut(tag)

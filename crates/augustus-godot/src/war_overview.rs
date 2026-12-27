@@ -274,6 +274,20 @@ fn war_labels<'a>(
             "INSULT_WAR_NAME",
             None,
         ),
+        CasusBelli::HumiliateRival => (
+            "cb_humiliate_rotw",
+            "cb_humiliate_rotw",
+            "humiliate_rotw",
+            "HUMILIATE_ROTW_WAR_NAME",
+            None,
+        ),
+        CasusBelli::TradeWar => (
+            "cb_trade_war",
+            "cb_trade_war",
+            "superiority_trade_mutual",
+            "TRADE_WAR_NAME",
+            None,
+        ),
         CasusBelli::Insult => (
             "insult",
             "cb_insult",

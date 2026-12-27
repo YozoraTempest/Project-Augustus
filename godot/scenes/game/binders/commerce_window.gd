@@ -48,6 +48,21 @@ static func title(id: Variant) -> String:
 		return GameText.label(str(id.get("Scripted", "")) + "_title")
 	return GameText.label(str(TITLES.get(id, id)))
 
+static func rivalry_caption(quote: Dictionary, tag: String) -> String:
+	if quote.has("treaty"):
+		var term: Variant = quote.treaty.term
+		if term is Dictionary:
+			return GameText.label("PEACE_END_RIVALRY") + " · " + str(term.End.tag)
+		return GameText.label("PEACE_SHOW_STRENGTH" if term == "ShowStrength" else "PEACE_HUMILIATE")
+	var action: Dictionary = quote.expected.action
+	if action.has("Embargo"):
+		return GameText.label("EMBARGOTITLE" if action.Embargo else "REVOKEEMBARGOTITLE")
+	var old: Variant = action.Select.replace
+	if old != null:
+		return "%s → %s · %d DIP" % [str(old.tag), tag, int(quote.expected.dip)]
+	return GameText.label("SELECT_RIVAL_TITLE")
+
+
 static func overview(data: Dictionary) -> String:
 	if data.is_empty():
 		return ""
@@ -172,7 +187,14 @@ func _refresh(_change: Dictionary) -> void:
 	if not GameSession.is_started() or _actor != GameSession.get_player_country():
 		dismiss()
 		return
-	var reply := read(_request)
+	var reply: Dictionary = read(_request)
+	if _directory.is_empty() and _request.kind == "espionage_overview":
+		var rivalry: Dictionary = GameSession.session.get_rivalry(str(_request.target))
+		for action: Dictionary in rivalry.get("actions", []):
+			if reply.is_empty():
+				reply = {"actions": [], "summary": {}}
+			var caption: String = rivalry_caption(action.quote, str(_request.target))
+			reply.actions.append(action.merged({"id": caption, "caption": caption, "available": true}))
 	if reply == _current and not reply.is_empty():
 		return
 	_current = reply
@@ -344,7 +366,7 @@ func _choice(row: Control, item: Dictionary, fresh: bool) -> void:
 		button = view.get_control_in(row, "button_diploaction" if _list in ["regionlist", "list"] else ("select" if _list == "rebels" else "button")) as Button
 	if button == null:
 		return
-	var caption := title(item.id)
+	var caption: String = str(item.caption) if item.has("caption") else title(item.id)
 	var tip := caption
 	if item.get("active", false) or item.get("built", false):
 		caption = "✓ " + caption
@@ -386,7 +408,7 @@ func _choice(row: Control, item: Dictionary, fresh: bool) -> void:
 		button.pressed.connect(func() -> void: _choose(row.get_meta("commerce")))
 
 func _choose(item: Dictionary) -> void:
-	if _request.kind == "espionage_overview":
+	if _request.kind == "espionage_overview" and not item.has("caption"):
 		var next := {"kind": "covert_targets", "target": _request.target, "action": item.id}
 		_request = next
 		_refresh({})

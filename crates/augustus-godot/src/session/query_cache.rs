@@ -170,7 +170,7 @@ pub(super) fn invalidation_domain(req: &QueryRequest) -> DirtyDomains {
         QueryRequest::GreatPowersPage { .. } | QueryRequest::OwnGreatPower => {
             DirtyDomains::GREAT_POWERS | DirtyDomains::IDENTITY
         }
-        QueryRequest::Commerce(_) => DirtyDomains::ALL,
+        QueryRequest::Rivalry { .. } | QueryRequest::Commerce(_) => DirtyDomains::ALL,
         req if req.is_administration() => {
             DirtyDomains::TRADE_COMPANIES
                 | DirtyDomains::TRADE
@@ -278,6 +278,7 @@ impl QueryCache {
     ) -> (Option<Arc<QueryResponse>>, Option<(u64, QueryRequest)>) {
         let mandate = is_mandate(&req)
             || req.is_revolution()
+            || matches!(req, QueryRequest::Rivalry { .. })
             || req.is_great_powers()
             || req.is_administration()
             || matches!(req, QueryRequest::Commerce(_));

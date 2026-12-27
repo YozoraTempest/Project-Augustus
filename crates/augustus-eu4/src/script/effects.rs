@@ -214,6 +214,10 @@ impl Compiler<'_> {
             "add_reform_desire" => E::AddReformDesire(f.number(100000)?),
             "add_reform_desire_scale" => E::AddReformDesireScale(f.number(1000)?),
             "add_curia_treasury" => E::AddCuriaTreasury(f.number(1)?),
+            "add_power_projection" => E::AddPowerProjection(
+                f.named("type").next()?.value.clone()?,
+                f.named("amount").next()?.number(1000)?,
+            ),
             "add_mercantilism" => E::AddMercantilism(f.number(1000)?),
             "set_capital" => E::SetCapital(scope(v?)?),
             "center_of_trade" => E::SetTradeCenter(v?.parse().ok()?),

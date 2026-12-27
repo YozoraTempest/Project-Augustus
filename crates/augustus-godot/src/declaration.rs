@@ -25,6 +25,8 @@ pub(crate) fn parse_goal(kind: &str, province: i64) -> Option<CasusBelli> {
         ("colonial_independence", 0) => Some(CasusBelli::ColonialIndependence),
         ("no_cb", 0) => Some(CasusBelli::NoCb),
         ("coalition", 0) => Some(CasusBelli::Coalition),
+        ("cb_humiliate_rotw", 0) => Some(CasusBelli::HumiliateRival),
+        ("cb_trade_war", 0) => Some(CasusBelli::TradeWar),
         ("insult", 0) => Some(CasusBelli::Insult),
         ("conquest", 1..) => Some(CasusBelli::Conquest {
             province: u32::try_from(province).ok()?,
@@ -177,6 +179,8 @@ fn header(
                 },
             ),
             CasusBelli::ForcedBreakAlliance => ("cb_forced_break_alliance", 0),
+            CasusBelli::HumiliateRival => ("cb_humiliate_rotw", 0),
+            CasusBelli::TradeWar => ("cb_trade_war", 0),
             CasusBelli::Insult => ("insult", 0),
         };
         let mut row = VarDictionary::new();
