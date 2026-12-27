@@ -126,10 +126,14 @@ func _exercise(directory: String, path: String) -> String:
 	var concession: Dictionary = await game.dispatch_command("concede_parliament_seat", {"province_id": 2, "bribe_id": "favor"})
 	if concession.ok or concession.code != "parliament.stale_quote":
 		return "Concession accepted without a current seat offer"
-	if game.session.get_topbar_summary().mil != 0:
-		return "Expected zero initial military power"
+	# 开局预存十二个月的毛收入，再结算两个月的净收入。微型剧本没有军事点数支出。
+	var opening_mil: int = game.session.get_topbar_summary().mil
+	var monthly_mil: int = game.session.get_court_view().powers.mil.monthly
+	if monthly_mil <= 0 or opening_mil != monthly_mil * (12 + 2):
+		return "Unexpected military reserve: %d at %d per month" % [opening_mil, monthly_mil]
+	var charter_mil := opening_mil + 100
 	var result: Dictionary = await game.dispatch_command("enact_decision", {"decision_id": "ratify_charter"})
-	if not result.ok or game.session.get_topbar_summary().mil != 100:
+	if not result.ok or game.session.get_topbar_summary().mil != charter_mil:
 		return "Charter did not grant 100 military power: " + str(result)
 	var court: Dictionary = game.session.get_court_view()
 	var offers: Array = court.get("advisors", {}).get("rows", [])
@@ -180,7 +184,7 @@ func _exercise(directory: String, path: String) -> String:
 		return "Restore failed: " + error
 	if game.get_clock_state().date != saved:
 		return "Expected rollback from %s to %s, got %s" % [later, saved, game.get_clock_state().date]
-	if not game.is_started() or game.get_player_country() != "FRA" or game.session.get_topbar_summary().mil != 100:
+	if not game.is_started() or game.get_player_country() != "FRA" or game.session.get_topbar_summary().mil != charter_mil:
 		return "Restored session lost player or charter reward"
 	if not await _advance(1):
 		return "Restored runtime did not advance"
