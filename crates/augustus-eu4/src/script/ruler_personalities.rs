@@ -3,7 +3,7 @@ use super::{
     ScriptDiagnostic,
     compiler::{Compiler, Field, Macros},
     declarations,
-    event_modifiers::parse_modifier_value,
+    event_modifiers::parse_personality_modifier,
     scaled_define_or,
 };
 use crate::{Defines, content::ContentStack};
@@ -99,7 +99,7 @@ pub(super) fn compile(
                 {
                     &mut d.ai
                 } else {
-                    if let Some((k, v)) = parse_modifier_value(key, value) {
+                    if let Some((k, v)) = parse_personality_modifier(key, value) {
                         d.modifiers.insert(k, v);
                     }
                     &mut d.national

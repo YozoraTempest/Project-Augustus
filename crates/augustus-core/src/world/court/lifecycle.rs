@@ -219,7 +219,9 @@ impl World {
                 .diplomacy
                 .subject(tag)
                 .is_some_and(|r| r.kind == SubjectKind::PersonalUnion);
-            for role in [Role::Heir, Role::Consort, Role::Ruler] {
+            // Resolve the throne first. An heir promoted this month no longer
+            // occupies the queued heir slot and starts mortality next month.
+            for role in Role::ALL {
                 if junior && role == Role::Ruler {
                     continue;
                 }
