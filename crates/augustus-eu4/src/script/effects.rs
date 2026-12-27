@@ -338,6 +338,52 @@ impl Compiler<'_> {
             {
                 E::UnlockDiplomaticAction(f.text("type")?.into())
             }
+            "add_ruler_personality"
+            | "remove_ruler_personality"
+            | "add_heir_personality"
+            | "remove_heir_personality"
+            | "add_consort_personality"
+            | "remove_consort_personality" => {
+                use augustus_core::court::Role;
+                E::ChangePersonality(
+                    if k.contains("_heir_") {
+                        Role::Heir
+                    } else if k.contains("_consort_") {
+                        Role::Consort
+                    } else {
+                        Role::Ruler
+                    },
+                    v?.into(),
+                    k.starts_with("add_"),
+                )
+            }
+            "set_ruler_flag" | "clr_ruler_flag" => E::RulerFlag(v?.into(), k == "set_ruler_flag"),
+            "add_ruler_modifier" => E::RulerModifier(
+                f.text("name")?.into(),
+                f.get("duration").map_or(Some(-1), |n| n.number(1))?,
+            ),
+            "define_ruler" | "define_heir" if f.value.is_none() => {
+                use augustus_core::court::{Definition, Role};
+                E::DefinePerson(
+                    if k == "define_heir" {
+                        Role::Heir
+                    } else {
+                        Role::Ruler
+                    },
+                    Box::new(Definition {
+                        name: f.text("name").map(str::to_owned),
+                        dynasty: f.text("dynasty").map(str::to_owned),
+                        age: f.get("age").and_then(|n| n.number(1)),
+                        female: f.text("female").map(|v| v == "yes"),
+                        claim: f.get("claim").and_then(|n| n.number(1)),
+                        skills: ["adm", "dip", "mil"].map(|k| {
+                            f.get(k)
+                                .or_else(|| f.get(&k.to_uppercase()))
+                                .and_then(|n| n.number(1))
+                        }),
+                    }),
+                )
+            }
             "set_country_flag" => E::SetCountryFlag(v?.into()),
             "clr_country_flag" => E::ClrCountryFlag(v?.into()),
             "spawn_center_of_revolution" if matches!(v, Some("root" | "ROOT")) => E::Scope(

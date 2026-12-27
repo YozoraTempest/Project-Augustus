@@ -49,6 +49,7 @@ mod military;
 mod missions;
 mod unit_selection;
 pub use unit_selection::UnitSelectionError;
+pub mod court;
 mod culture;
 mod movement;
 mod naval;
@@ -225,6 +226,7 @@ pub struct World {
     pub(crate) script_catalog: std::sync::Arc<crate::script::ScriptCatalog>,
     pub(crate) script_index: std::sync::Arc<crate::script::ScriptIndex>,
     pub(crate) script_state: Shared<crate::script::ScriptState>,
+    court: Shared<court::CourtSyncSnapshot>,
     countries: SnapshotTable<String, Country>,
     pub(crate) domestic_roster: Shared<std::sync::OnceLock<[Vec<String>; 27]>>,
     provinces: ProvinceTable,
@@ -545,6 +547,7 @@ impl World {
             script_state: Default::default(),
             rebels: Default::default(),
             rebel_rules: Default::default(),
+            court: Default::default(),
             countries: registry.into(),
             domestic_roster: Default::default(),
             provinces: provinces.into(),
@@ -643,6 +646,10 @@ impl World {
             shadow_administration: Default::default(),
             shadow_target: None,
         };
+        for tag in world.country_tags().cloned().collect::<Vec<_>>() {
+            world.import_household(&tag);
+        }
+        world.change_log = Default::default();
         world.reindex_owned_land();
         world.reset_capital_autonomies();
         world.initialize_manpower()?;
@@ -929,6 +936,7 @@ impl World {
         }
         country.manpower = Some(crate::ManpowerPool::full(self.manpower_capacity(&tag)));
         self.countries.insert(tag.clone(), country);
+        self.import_household(&tag);
         self.domestic_roster = Default::default();
         self.change_log
             .country(crate::DirtyDomains::DYNAMIC_COUNTRIES, &tag);

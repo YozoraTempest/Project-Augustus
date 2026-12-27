@@ -45,6 +45,7 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "years_of_nationalism" => YearsOfNationalism,
         "harsh_treatment_cost" => HarshTreatmentCost,
         "local_unrest" => LocalUnrest,
+        "heir_chance" => HeirChance,
         "global_unrest" => GlobalUnrest,
         "interest" | "interest_rate" => InterestRate,
         "state_maintenance_modifier" => StateMaintenanceModifier,
@@ -212,8 +213,37 @@ fn income_micro(amount: Money) -> Option<Money> {
 }
 
 pub(crate) fn parse_modifier_value(key: &str, raw: &str) -> Option<(ModifierKey, ModifierValue)> {
+    modifier_value(parse_modifier_key(key)?, key, raw)
+}
+
+// A court entry can expose a national modifier before every other source supports
+// it. Keep these keys out of the shared capability check used by fervor focuses.
+pub(super) fn parse_personality_modifier(
+    key: &str,
+    raw: &str,
+) -> Option<(ModifierKey, ModifierValue)> {
     use ModifierKey::*;
-    let kind = parse_modifier_key(key)?;
+    let kind = match key {
+        "army_tradition_decay" => ArmyTraditionDecay,
+        "available_province_loot" => AvailableProvinceLoot,
+        "global_spy_defence" => GlobalSpyDefence,
+        "leader_land_manuever" => LeaderLandManeuver,
+        "leader_land_shock" => LeaderLandShock,
+        "leader_naval_shock" => LeaderNavalShock,
+        "merc_maintenance_modifier" => MercMaintenanceModifier,
+        "monthly_blood" => MonthlyBlood,
+        "raze_power_gain" => RazePowerGain,
+        "ship_durability" => ShipDurability,
+        "shock_damage" => ShockDamage,
+        "spy_offence" => SpyOffence,
+        "unrest_catholic_provinces" => UnrestCatholicProvinces,
+        _ => parse_modifier_key(key)?,
+    };
+    modifier_value(kind, key, raw)
+}
+
+fn modifier_value(kind: ModifierKey, key: &str, raw: &str) -> Option<(ModifierKey, ModifierValue)> {
+    use ModifierKey::*;
     let amount = raw.parse::<Money>().ok()?;
     if is_policy_slot_key(kind)
         || matches!(
@@ -247,6 +277,11 @@ pub(crate) fn parse_modifier_value(key: &str, raw: &str) -> Option<(ModifierKey,
         | FreeLeaderPool
         | Merchants
         | LocalUnrest
+        | LeaderLandManeuver
+        | LeaderLandShock
+        | LeaderNavalShock
+        | MonthlyBlood
+        | UnrestCatholicProvinces
         | GlobalUnrest
         | MonthlyAutonomyChange
         | LandForcelimitFlat
@@ -374,6 +409,27 @@ impl Compiler<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn court_and_fervor_share_battle_modifiers_but_not_court_only_keys() {
+        for (key, kind) in [
+            ("morale_damage", ModifierKey::MoraleDamage),
+            (
+                "army_tradition_from_battle",
+                ModifierKey::ArmyTraditionFromBattle,
+            ),
+        ] {
+            let expected = Some((kind, ModifierValue::Permille(50)));
+            assert_eq!(parse_personality_modifier(key, "0.05"), expected);
+            assert_eq!(parse_modifier_value(key, "0.05"), expected);
+        }
+        assert_eq!(
+            parse_personality_modifier("shock_damage", "0.05"),
+            Some((ModifierKey::ShockDamage, ModifierValue::Permille(50)))
+        );
+        assert_eq!(parse_modifier_key("shock_damage"), None);
+        assert_eq!(parse_modifier_value("shock_damage", "0.05"), None);
+    }
 
     #[test]
     fn fixed_faith_income_keys_parse_as_flat_decimal_money() {

@@ -9567,6 +9567,7 @@ country_event = {
         has_active_fervor = fervor_trade
         capital_scope = { is_reformation_center = yes }
         is_reformation_center = no
+        is_defender_of_faith = yes
     }
     immediate = {
         add_piety = 0.10
@@ -9633,7 +9634,7 @@ country_event = {
         uses_devotion = yes
         has_personal_deity = shiva
         num_of_aspects = 3
-        is_defender_of_faith = yes
+        has_unlocked_cult = yemoja_cult
         has_church_aspect = pacifism_aspect
     }
     immediate = { add_devotion = 5 add_republican_tradition = 2 update_fervor_effects = yes }
@@ -9683,6 +9684,7 @@ country_event = {
             T::HasActiveFervor(FervorSelector::Focus("fervor_trade".into())),
             T::Scope(ScopeRef::Capital, Box::new(T::IsReformationCenter)),
             T::Not(Box::new(T::IsReformationCenter)),
+            T::DefenderOfFaith,
         ]
     );
     assert_eq!(
@@ -9846,7 +9848,7 @@ country_event = {
         "update_fervor_effects",
         "uses_devotion",
         "has_personal_deity",
-        "is_defender_of_faith",
+        "has_unlocked_cult",
     ] {
         assert!(
             diagnostics.iter().any(|diagnostic| matches!(

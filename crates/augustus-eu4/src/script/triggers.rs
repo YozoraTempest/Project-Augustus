@@ -8,6 +8,25 @@ use jomini::text::Operator;
 
 fn metric(f: &Field) -> Option<(Metric, i64)> {
     use Metric::*;
+    use augustus_core::court::Role;
+    let key = f.key.to_ascii_lowercase();
+    for (prefix, role) in [
+        ("heir_", Role::Heir),
+        ("consort_", Role::Consort),
+        ("ruler_", Role::Ruler),
+    ] {
+        if let Some(suffix) = key.strip_prefix(prefix) {
+            let idx = match suffix {
+                "adm" => 0,
+                "dip" => 1,
+                "mil" => 2,
+                "age" => 3,
+                "claim" => 4,
+                _ => continue,
+            };
+            return Some((CourtMetric(role, idx), 1));
+        }
+    }
 
     Some(match f.key.as_str() {
         "crown_land_share" => (CrownLandShare, 1000),
@@ -37,6 +56,8 @@ fn metric(f: &Field) -> Option<(Metric, i64)> {
         "monthly_mil" => (MonthlyMil, 1),
         "tariff_value" => (TariffValue, 1000),
         "liberty_desire" => (LibertyDesire, 1),
+        "num_of_missionaries" => (NumOfMissionaries, 1),
+        "num_of_ports" => (NumOfPorts, 1),
         "num_of_colonists" => (NumOfColonists, 1),
         "num_of_generals" => (NumOfGenerals, 1),
         "army_size_percentage" => (ArmySizePercentage, 1000),
@@ -53,9 +74,9 @@ fn metric(f: &Field) -> Option<(Metric, i64)> {
         "adm_power" | "adm_power_cost" => (AdmPower, 1),
         "dip_power" | "dip_power_cost" => (DipPower, 1),
         "mil_power" | "mil_power_cost" => (MilPower, 1),
-        "adm" => (Adm, 1),
-        "dip" => (Dip, 1),
-        "mil" => (Mil, 1),
+        "adm" | "ADM" => (Adm, 1),
+        "dip" | "DIP" => (Dip, 1),
+        "mil" | "MIL" => (Mil, 1),
         "adm_tech" => (AdmTech, 1),
         "dip_tech" => (DipTech, 1),
         "mil_tech" => (MilTech, 1),
@@ -568,6 +589,12 @@ impl Compiler<'_> {
             }
             "is_emperor_of_china" => boolean(T::IsEmperorOfChina)?,
             "uses_meritocracy" => boolean(T::UsesMeritocracy)?,
+            "has_owner_religion" => boolean(T::HasOwnerReligion)?,
+            "is_defender_of_faith" => boolean(T::DefenderOfFaith)?,
+            "has_border_with_religious_enemy" => boolean(T::ReligiousBorder)?,
+            "has_game_started" => boolean(T::Always(true))?,
+            "is_monarch_leader" => boolean(T::MonarchLeader)?,
+            "any_known_country" if f.fields.len() == 1 && f.yes("exists") => T::HasKnownCountry,
             "has_owner_culture" => boolean(T::HasOwnerCulture)?,
             "has_owner_accepted_culture" => boolean(T::HasOwnerAcceptedCulture)?,
             "is_great_power" => boolean(T::IsGreatPower)?,
@@ -921,6 +948,23 @@ impl Compiler<'_> {
             "had_country_flag" => {
                 T::HadCountryFlag(f.text("flag")?.into(), f.get("days")?.number(1)?)
             }
+            "ruler_has_personality" => {
+                T::HasPersonality(augustus_core::court::Role::Ruler, v?.into())
+            }
+            "heir_has_personality" => {
+                T::HasPersonality(augustus_core::court::Role::Heir, v?.into())
+            }
+            "consort_has_personality" => {
+                T::HasPersonality(augustus_core::court::Role::Consort, v?.into())
+            }
+            "ruler_has_personality_ancestor" => T::AncestorPersonality(f.text("key").or(v)?.into()),
+            "has_ruler_flag" => T::HasRulerFlag(v?.into()),
+            "has_ruler_modifier" => T::HasRulerModifier(v?.into()),
+            "has_regency" => boolean(T::HasRegency)?,
+            "has_heir" => boolean(T::HasHeir)?,
+            "dynasty" => T::Dynasty(v?.into()),
+            "papacy_active" => boolean(T::PapacyActive)?,
+            "is_female" => boolean(T::FemaleRuler)?,
             "has_country_flag" => T::HasCountryFlag(v?.into()),
             "has_global_flag" => T::HasGlobalFlag(v?.into()),
             "has_province_flag" => T::HasProvinceFlag(v?.into()),

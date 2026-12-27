@@ -172,6 +172,47 @@ impl WarArmyIndex {
 }
 
 impl World {
+    /// Rank viable wars. Fair-minded rulers prefer a closer contest.
+    pub(super) fn personality_war_score(
+        &self,
+        tag: &str,
+        enemy: &str,
+        date: GameDate,
+        offense: u128,
+        defense: u128,
+    ) -> u128 {
+        let fair = self
+            .ruler_ai_parameters(tag, "fair_fights")
+            .any(|v| v == "yes");
+        let danger = if fair {
+            offense.abs_diff(defense)
+        } else {
+            defense
+        };
+        let danger = self
+            .ruler_traits(tag)
+            .filter_map(|(_, d)| d.war_priority.as_ref())
+            .fold(danger, |score, weight| {
+                let priority = crate::script::Evaluator::new(self, date, None)
+                    .eval_weight_milli(&crate::script::ScopeContext::country(enemy), weight);
+                score
+                    .saturating_mul(1000)
+                    .checked_div(u128::from(priority))
+                    .unwrap_or(u128::MAX)
+            });
+        if offense < defense.saturating_mul(2) {
+            return danger;
+        }
+        self.ruler_ai_parameters(tag, "easy_war_chance_multiplier")
+            .filter_map(|v| v.parse::<crate::Money>().ok())
+            .fold(danger, |score, m| {
+                let scale = u128::try_from(m * crate::Money::from(1000)).unwrap_or_default();
+                score
+                    .saturating_mul(1000)
+                    .checked_div(scale)
+                    .unwrap_or(u128::MAX)
+            })
+    }
     pub fn ai_trace_enabled(&self) -> bool {
         self.ai_trace_enabled
     }

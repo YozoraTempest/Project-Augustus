@@ -7,6 +7,7 @@ use super::{
     },
     people::{Court, Departure, PersonRef},
 };
+use crate::court::Role;
 use crate::{
     CourtPerson, DirtyDomains as D, GameDate, Leader, World,
     revolution_types::RevolutionBlock as Block,
@@ -59,10 +60,13 @@ impl World {
         let c = self.countries.get_mut(tag).unwrap();
         let regency = c.monarch.is_none();
         for role in EXILE.exile(court, &mut self.script_state, regency, date, instance) {
-            match role {
-                Ruler => c.monarch = None,
-                Heir => c.heir = None,
-            }
+            self.exile_person(
+                tag,
+                match role {
+                    Ruler => Role::Ruler,
+                    Heir => Role::Heir,
+                },
+            );
         }
         self.change_log.country(D::SCRIPT | D::GOVERNMENT, tag);
     }
@@ -81,7 +85,8 @@ impl World {
             return None;
         }
         let person = EXILE.restore(court, &mut self.script_state, role, date)?;
-        *slot = Some(court.active(role)?.court.clone());
+        let profile = court.active(role)?.court.clone();
+        self.restore_exile(tag, if heir { Role::Heir } else { Role::Ruler }, profile);
         self.change_log.country(D::SCRIPT | D::GOVERNMENT, tag);
         Some(person)
     }
@@ -124,7 +129,7 @@ impl World {
             .get_mut(&id)
             .unwrap()
             .remove(Ruler, Departure::Execution);
-        self.countries.get_mut(tag).unwrap().monarch = None;
+        self.bind_person(tag, Role::Ruler, None);
         self.change_log.country(D::GOVERNMENT | D::MODIFIERS, tag);
     }
     pub(in crate::world::revolution) fn ruler_flag(&self, tag: &str, flag: &str) -> bool {
@@ -147,11 +152,9 @@ impl World {
         self.ensure_court(tag);
         let id = self.revolution_instance(tag);
         let court = self.revolution.history.courts.get_mut(&id).unwrap();
-        let c = self.countries.get_mut(tag).unwrap();
         court.remove(Ruler, Departure::Deposition);
         if napoleon {
             court.remove(Heir, Departure::Execution);
-            c.heir = None;
         }
         let (name, adm, dip, mil, flag) = if napoleon {
             ("Napoleon", 6, 6, 6, "bonaparte_flag")
@@ -182,7 +185,7 @@ impl World {
                 .into(),
             );
         }
-        c.monarch = Some(ruler);
+        let flags = effects.flags.clone();
         if napoleon {
             let leader = Leader {
                 is_admiral: false,
@@ -202,6 +205,19 @@ impl World {
             self.military.generals.insert(key, leader);
             self.change_log.country(D::MILITARY, tag);
         }
+        if napoleon {
+            self.bind_person(tag, Role::Heir, None);
+        }
+        self.appoint(
+            tag,
+            Role::Ruler,
+            ruler,
+            crate::court::Appointment {
+                flags,
+                ..Default::default()
+            },
+        );
+        self.unite_courts();
         self.change_log
             .country(D::GOVERNMENT | D::MODIFIERS | D::SCRIPT, tag);
         Ok(())
