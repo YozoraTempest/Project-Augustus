@@ -116,8 +116,22 @@ pub struct ShipOrder {
     pub task: TimedTask,
 }
 
+/// Private battle ledger. Only class totals appear in visible reports.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct PendingShipLoss {
+    pub model: String,
+    pub owner: String,
+    pub war: u32,
+    pub sea: u32,
+    pub attackers: BTreeSet<u32>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct NavalState {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pending_ship_losses: BTreeMap<u32, PendingShipLoss>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub blockade_participation: BTreeMap<u32, BTreeMap<String, Money>>,
     pub fleets: BTreeMap<u32, Fleet>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub expeditions: BTreeMap<String, Expedition>,
@@ -154,6 +168,7 @@ impl NavalBattleSide {
         NavalBattleTotals {
             countries: self.countries.iter().cloned().collect(),
             entered: self.totals(self.ships.values().copied()),
+            captured: [0; 4],
             sunk: self.totals(self.sunk.iter().map(|id| self.ships[id])),
         }
     }
@@ -184,6 +199,9 @@ pub struct NavalBattleTotals {
     pub entered: [u32; 4],
     /// 按 `ShipKind::ALL` 排列的实际击沉船数。
     pub sunk: [u32; 4],
+    /// Ships lost to the opposing side, excluded from sunk.
+    #[serde(default, skip_serializing_if = "no_captures")]
+    pub captured: [u32; 4],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -291,4 +309,8 @@ impl NavalError {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum FleetMission {
     ProtectTrade { node_id: String },
+}
+
+fn no_captures(counts: &[u32; 4]) -> bool {
+    *counts == [0; 4]
 }

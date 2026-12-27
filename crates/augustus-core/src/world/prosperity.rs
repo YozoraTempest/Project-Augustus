@@ -169,6 +169,7 @@ impl World {
             self.land_conditions.last_mandate_land = ids;
         }
         let rules = &self.script_catalog.land_rules;
+        let coverage = self.recompute_blockades(|_| 0);
         let LandConditions {
             devastation,
             states,
@@ -182,7 +183,8 @@ impl World {
             }
             let occupied = p.owner.is_some() && p.controller.is_some() && p.owner != p.controller;
             let siege = p.siege.is_some() || p.occupation.is_some();
-            if !occupied && !siege && !devastation.contains_key(&id) {
+            let blockade = coverage.get(&id).copied().unwrap_or_default();
+            if !occupied && !siege && blockade.is_zero() && !devastation.contains_key(&id) {
                 continue;
             }
             let mut delta = match (&p.owner, &p.controller) {
@@ -195,6 +197,14 @@ impl World {
             };
             if siege {
                 delta += rules.siege_monthly.unwrap_or_default() * Money::from(12);
+            }
+            delta += blockade * Money::from(3);
+            if !blockade.is_zero() || devastation.contains_key(&id) {
+                self.change_log.province(
+                    crate::DirtyDomains::MILITARY | crate::DirtyDomains::PROVINCE_ECO,
+                    id,
+                    p.owner.as_deref(),
+                );
             }
             let value = devastation.get(&id).copied().unwrap_or_default() + delta;
             if value <= Money::ZERO {

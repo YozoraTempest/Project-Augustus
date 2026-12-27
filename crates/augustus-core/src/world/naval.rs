@@ -6,6 +6,7 @@ use std::{
 };
 
 use super::World;
+mod blockade;
 mod combat;
 mod expedition;
 mod protection;
@@ -224,7 +225,11 @@ impl World {
             .ship_queue(port)
             .last()
             .map(|order| order.task.completes_on);
-        let task = TimedTask::append(date, tail, model.days).ok_or(E::Limit)?;
+        let days = u32::try_from(
+            (Money::from(model.days) * (Money::ONE + self.blockade_recruit_time(port))).ceil(),
+        )
+        .map_err(|_| E::Limit)?;
+        let task = TimedTask::append(date, tail, days).ok_or(E::Limit)?;
         Ok(ShipQuote {
             model: model.id.clone(),
             cost: model.cost,
@@ -663,7 +668,7 @@ impl World {
             } else {
                 D::MILITARY
             };
-            self.change_log.country(domains, &country);
+            self.change_log.country(domains | D::PROVINCE_ECO, &country);
         }
         self.patrol_trade(date);
         let ports: Vec<_> = self.naval.orders.keys().copied().collect();
@@ -1006,6 +1011,25 @@ impl World {
                         && q.task.completes_on > date
                         && q.task.completes_on > q.task.started_on
                         && (i == 0 || queue[i - 1].task.completes_on == q.task.started_on)
+                })
+            {
+                return Err(crate::SaveError::InvalidNaval);
+            }
+        }
+        for (&ship, loss) in &state.pending_ship_losses {
+            if !valid_id(ship)
+                || !ships.insert(ship)
+                || self.country(&loss.owner).is_none()
+                || !state.battles.iter().any(|battle| {
+                    battle.war == loss.war
+                        && battle.sea == loss.sea
+                        && battle.sides.iter().any(|side| {
+                            side.countries.contains(&loss.owner)
+                                && !side.sunk.contains(&ship)
+                                && self
+                                    .ship_definition(&loss.model)
+                                    .is_some_and(|model| side.ships.get(&ship) == Some(&model.kind))
+                        })
                 })
             {
                 return Err(crate::SaveError::InvalidNaval);

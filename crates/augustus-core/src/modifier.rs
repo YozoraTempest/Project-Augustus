@@ -70,6 +70,8 @@ pub enum ModifierKey {
     SiegeAbility,
     Defensiveness,
     NavalMoraleModifier,
+    BlockadeEfficiency,
+    CaptureShipChance,
     NavalForcelimitModifier,
     NavalForcelimitFlat,
     GlobalTradePower,
