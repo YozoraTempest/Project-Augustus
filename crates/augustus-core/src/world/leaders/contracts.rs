@@ -235,3 +235,40 @@ fn admiral_leader_trait_and_death_clear_binding() {
     assert!(w.generals().is_empty());
     assert!(w.fleets()[&7].admiral.is_none());
 }
+
+#[test]
+fn leader_save_preserves_legacy_generals_and_admiral_service() {
+    use crate::{SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope, SavedGame};
+
+    let content = world().with_script_catalog(catalog());
+    let mut w = content.clone();
+    w.country_mut("AAA").unwrap().monarch_power.dip = 50;
+    w.recruit_leader("AAA", false, date()).unwrap();
+    w.recruit_leader("AAA", true, date()).unwrap();
+    w.create_general("AAA", 0);
+    w.military.generals.get_mut(&3).unwrap().personality = Some("swift".into());
+
+    let bytes = SaveCodec::encode_json(&SaveEnvelope {
+        schema_version: SAVE_SCHEMA_VERSION,
+        module_id: "test".into(),
+        content_root: String::new(),
+        opening_date: date(),
+        rules_selection: Default::default(),
+        debug_tainted: false,
+        game: SavedGame::capture(&w, &Simulation::new(date()), "AAA"),
+    })
+    .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let general = &json["game"]["military"]["generals"]["1"];
+    // A plain general keeps the original v22 fields.
+    assert_eq!(general.as_object().unwrap().len(), 5);
+    let restored = SaveCodec::decode_current_json(&bytes)
+        .unwrap()
+        .game
+        .restore(&content)
+        .unwrap()
+        .world;
+    assert_eq!(restored.generals(), w.generals());
+    assert_eq!(restored.generals()[&1].commissioned, None);
+    assert_eq!(restored.generals()[&2].commissioned, Some(date()));
+}

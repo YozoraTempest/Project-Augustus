@@ -142,7 +142,7 @@ impl World {
             ((if admiral { s.navy } else { s.army }).balance_micro
                 / crate::tradition::MICRO_PER_POINT) as u8
         });
-        self.roll_leader(country, tradition, admiral, Some(date));
+        self.roll_leader(country, tradition, admiral.then_some(date));
         self.military_hook(
             crate::script::OnAction::LeaderRecruited,
             country,
@@ -153,14 +153,13 @@ impl World {
     }
 
     pub(super) fn create_general(&mut self, country: &str, tradition: u8) {
-        self.roll_leader(country, tradition, false, None)
+        self.roll_leader(country, tradition, None)
     }
     fn roll_leader(
         &mut self,
         country: &str,
         tradition: u8,
-        is_admiral: bool,
-        commissioned: Option<crate::GameDate>,
+        admiral_commission: Option<crate::GameDate>,
     ) {
         let id = self.military.next_general_id;
         let Some(next) = id.checked_add(1) else {
@@ -181,9 +180,9 @@ impl World {
         self.military.generals.insert(
             id,
             Leader {
-                is_admiral,
+                is_admiral: admiral_commission.is_some(),
                 personality: None,
-                commissioned,
+                commissioned: admiral_commission,
                 country: country.to_owned(),
                 fire: pips[0],
                 shock: pips[1],
