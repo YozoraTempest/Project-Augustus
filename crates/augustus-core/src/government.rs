@@ -936,7 +936,7 @@ fn dlc_closure_value(expression: &TriggerExpr, dlcs: &BTreeSet<String>) -> Optio
 fn trigger_has_unsupported(expression: &TriggerExpr) -> bool {
     use TriggerExpr::*;
     match expression {
-        Unsupported | MarriageWith(_) => true,
+        Unsupported => true,
         And(terms) | Or(terms) => terms.iter().any(trigger_has_unsupported),
         AnyElector(body)
         | AllStateProvince(body)

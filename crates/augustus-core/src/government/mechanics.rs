@@ -464,12 +464,6 @@ impl<'a> SupportAnalyzer<'a> {
         use TriggerExpr::*;
         match trigger {
             Unsupported => self.gap(SupportGapCode::UnsupportedTrigger, category, path, None),
-            MarriageWith(_) => self.gap(
-                SupportGapCode::UnsupportedTrigger,
-                category,
-                path,
-                Some("marriage_with".into()),
-            ),
             And(terms) | Or(terms) => {
                 for (index, term) in terms.iter().enumerate() {
                     self.check_trigger(term, &format!("{path}[{index}]"), category);

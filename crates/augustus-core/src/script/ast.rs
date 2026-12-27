@@ -485,6 +485,7 @@ pub enum TriggerExpr {
     AllianceWith(ScopeRef),
     HasAggressiveExpansion(ScopeRef, Option<(CompareOp, i64)>),
     MarriageWith(ScopeRef),
+    SeniorUnionWith(ScopeRef),
     ProvinceUnitCount(ProvinceUnit, CompareOp, i64),
     ProvinceUnitOwner(ProvinceUnit, ScopeRef),
     TruceWith(ScopeRef),
@@ -1491,7 +1492,6 @@ impl TriggerExpr {
         use TriggerExpr::*;
         match self {
             Unsupported => out.push("unsupported_trigger".into()),
-            MarriageWith(_) => out.push("marriage_with".into()),
             And(terms) | Or(terms) => {
                 for term in terms {
                     term.unsupported_trigger_keys(out);
@@ -2301,13 +2301,6 @@ impl<'a> ScriptAuditor<'a> {
                 path,
                 None,
                 Some("unsupported_trigger".into()),
-            ),
-            MarriageWith(_) => self.gap(
-                ScriptSupportCode::UnsupportedTrigger,
-                section,
-                path,
-                Some("marriage_with"),
-                Some("royal_marriage_state_unavailable".into()),
             ),
             And(terms) | Or(terms) => {
                 for (index, term) in terms.iter().enumerate() {

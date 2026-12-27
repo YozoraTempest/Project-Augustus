@@ -486,7 +486,7 @@ func _ordinary_terms_empty() -> bool:
 
 
 func _mandate_quote() -> Dictionary:
-	if _offer or _war.get("cb_kind") != "take_mandate" or _info.separate or not _same_session():
+	if _offer or _war.get("cb_kind") not in ["take_mandate", "cb_claim_throne", "cb_restore_personal_union", "succession"] or _info.separate or not _same_session():
 		return {}
 	return _backend.get_mandate_peace_quote(_tag, _war_id)
 

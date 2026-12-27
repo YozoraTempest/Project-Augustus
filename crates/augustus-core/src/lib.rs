@@ -9,6 +9,11 @@ pub mod compute;
 mod country;
 pub mod debug;
 mod diplomacy;
+pub use world::{
+    AbsorptionCause, Marriage, MarriageEnd, MonarchIdentityKey, SuccessionActorInput,
+    SuccessionOutcome, SuccessionPlan, SuccessionRules, SuccessionSyncSnapshot, SuccessionWar,
+    resolve_monarch_death_succession,
+};
 mod dirty;
 mod economy;
 pub mod espionage;

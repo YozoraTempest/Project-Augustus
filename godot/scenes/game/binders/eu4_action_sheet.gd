@@ -14,6 +14,7 @@ const CLAIM_DOCK_REFERENCE := "FabricateClaimOnStateDialog"
 const Layout := preload("res://scenes/game/binders/eu4_diplomatic_layout.gd")
 const TRIBUTARY := ["offer_tributary", "ask_for_tributary", "break_tributary", "respond_tributary"]
 const DESCRIPTION := {
+	"royal_marriage": "RMDESCR", "break_marriage": "BREAKRMDESCR", "claim_throne": "CLAIMDESC",
 	"offer_alliance": "ALLIANCENEWDESC", "break_alliance": "BREAKALLIANCENEWDESC",
 	"send_improve_relations": "IMPROVERELATIONDESC_NEW", "recall_diplomat": "CANCEL_IMPROVERELATIONDESC_NEW",
 	"request_military_access": "MILACCNEWDESC", "cancel_military_access": "CANCELMILACCNEWDESC",

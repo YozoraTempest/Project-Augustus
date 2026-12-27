@@ -461,6 +461,7 @@ impl World {
         opening: GameDate,
         mut sink: Option<&mut EventSink>,
     ) -> Vec<PeaceAiDecision> {
+        self.dynastic_ai(humans, date, sink.as_deref_mut());
         self.direct_imperial_and_curia_ai(humans, date, sink.as_deref_mut());
         let limits = self.land_force_limits();
         let budgets = self.annual_budgets(&limits);
@@ -962,7 +963,14 @@ impl World {
         let available = self.available_casus_belli(attacker, defender);
         available
             .iter()
-            .find(|cb| matches!(cb, CasusBelli::Reconquest { .. }))
+            .find(|cb| {
+                matches!(
+                    cb,
+                    CasusBelli::ClaimThrone
+                        | CasusBelli::RestoreUnion
+                        | CasusBelli::Reconquest { .. }
+                )
+            })
             .copied()
             .or_else(|| {
                 available
@@ -1099,7 +1107,13 @@ impl World {
             .diplomacy
             .subjects
             .iter()
-            .filter(|(_, tie)| tie.overlord == tag && tie.kind == crate::SubjectKind::Vassal)
+            .filter(|(_, tie)| {
+                tie.overlord == tag
+                    && matches!(
+                        tie.kind,
+                        crate::SubjectKind::Vassal | crate::SubjectKind::PersonalUnion
+                    )
+            })
             .map(|(subject, _)| subject.clone())
             .collect();
         let penalty_active = self

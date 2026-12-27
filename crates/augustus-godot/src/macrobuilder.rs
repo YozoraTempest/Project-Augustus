@@ -37,6 +37,9 @@ fn diplomacy_categories(actions: &[(&str, &str, DiplomaticAction)]) -> VarDictio
             SendImproveRelations | RecallDiplomat | SendInsult | SendScornfulInsult => {
                 &mut relations
             }
+            RoyalMarriage | BreakMarriage | ClaimThrone | AcceptSuccession | DeclineSuccession => {
+                continue;
+            }
             OfferAlliance | BreakAlliance | RequestMilitaryAccess | CancelMilitaryAccess => {
                 &mut alliances
             }
