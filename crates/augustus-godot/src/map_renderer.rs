@@ -96,7 +96,7 @@ impl AugustusMapRenderer {
     }
 
     #[constant]
-    const DIRTY_INSTITUTIONS: i64 = augustus_core::DirtyDomains::INSTITUTIONS.bits() as i64;
+    const DIRTY_INSTITUTIONS: i64 = augustus_core::DirtyDomains::INSTITUTIONS.as_i64();
 
     #[func]
     fn set_map_mode_institution(&mut self, id: GString) -> Option<Gd<ImageTexture>> {

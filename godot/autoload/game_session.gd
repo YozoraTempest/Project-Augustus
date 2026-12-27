@@ -105,6 +105,7 @@ func _ready() -> void:
 	add_child(ui_feedback)
 	preview_changed.connect(_refresh_forest_ownership)
 	var arguments := OS.get_cmdline_user_args()
+	session.set_pure_files("--pure-files" in arguments)
 	var index := arguments.find("--game-dir")
 	if index >= 0 and index + 1 < arguments.size():
 		game_directory = arguments[index + 1]

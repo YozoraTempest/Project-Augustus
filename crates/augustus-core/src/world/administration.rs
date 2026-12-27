@@ -379,6 +379,14 @@ impl World {
             .values()
             .flat_map(|(old, new)| old.iter().chain(new))
             .collect();
+        let former_owners: std::collections::BTreeSet<_> = changes
+            .owners
+            .values()
+            .filter_map(|(old, _)| old.as_deref())
+            .collect();
+        for tag in former_owners {
+            self.retire_landless_country(tag);
+        }
         if !tags.is_empty()
             && let Some(date) = self.modifier_date
         {

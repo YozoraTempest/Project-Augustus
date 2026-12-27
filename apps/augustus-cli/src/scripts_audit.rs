@@ -10,6 +10,8 @@ use std::{cmp::Reverse, collections::BTreeMap, error::Error, path::PathBuf};
 pub struct Args {
     #[arg(long, value_name = "DIR")]
     game_dir: PathBuf,
+    #[arg(long)]
+    pure_files: bool,
     #[arg(long = "mod", value_name = "PATH")]
     mods: Vec<PathBuf>,
     #[arg(long, value_name = "PATH")]
@@ -138,11 +140,18 @@ impl Report<'_> {
 
 pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
     let content = ContentArgs {
+        pure_files: args.pure_files,
         mods: args.mods,
         overlays: None,
     };
-    let stack = content.build_with_overlays(&args.game_dir, &args.overlays)?;
-    let (opening, _) = OpeningWorld::load_requested(&stack, None, None, None)?;
+    let opening = if args.overlays.is_empty() {
+        content
+            .rules(&args.game_dir, false, None)?
+            .opening(None, None, None)?
+    } else {
+        let stack = content.build_with_overlays(&args.game_dir, &args.overlays)?;
+        OpeningWorld::load_requested(&stack, None, None, None)?.0
+    };
     let world = opening.state();
     if world.country(&args.country).is_none() {
         return Err(format!("unknown country {}", args.country).into());

@@ -5,7 +5,7 @@ use augustus_core::{
     lockstep::content_fingerprint,
 };
 use augustus_eu4::assets::{
-    dlc::{AssembledRules, RulesSelection, assemble_rules, playset_rules, rule_packs},
+    dlc::{AssembledRules, RulesPreset, RulesSelection, assemble_rules, playset_rules, rule_packs},
     mods::{ModCatalog, discover_mods, load_explicit_mod},
     playset::import_paradox_playset,
 };
@@ -44,6 +44,9 @@ pub struct Content {
     /// 显式采用活动集 DLC 开关，与只导入 Mod 的 --playset 独立
     #[arg(long, conflicts_with = "no_scripts")]
     rules_dlc_from_playset: bool,
+    /// 仅加载本体文件，不挂载规则 DLC
+    #[arg(long, conflicts_with_all=["rules_dlc","rules_dlc_from_playset"])]
+    pure_files: bool,
     /// 列出本机可用规则 DLC 的规范 ID 和名称并退出
     #[arg(long)]
     pub list_rules_dlc: bool,
@@ -122,15 +125,22 @@ impl Content {
         }
         let mut dlcs = if self.rules_dlc_from_playset {
             playset_rules(game, profile)?
+        } else if self.rules_dlc.is_empty()
+            && !self.no_scripts
+            && !self.pure_files
+            && !self.playset
+            && self.save.is_none()
+        {
+            RulesPreset::Base1375Free.selection().dlcs
         } else {
             self.rules_dlc.clone()
         };
         let mut scripts = !self.no_scripts;
         if let Some(path) = &self.save {
-            let saved: RoomSelection = serde_json::from_slice(&fs::read(path)?)?;
+            let saved = save_selection(&fs::read(path)?)?;
             if let Some(rules) = saved.room_rules {
                 rules.validate()?;
-                if self.rules_dlc.is_empty() && !self.rules_dlc_from_playset {
+                if self.rules_dlc.is_empty() && !self.rules_dlc_from_playset && !self.pure_files {
                     dlcs = rules.dlcs;
                 }
                 if !self.no_scripts {
@@ -156,6 +166,25 @@ impl Content {
             catalog,
         })
     }
+}
+
+// Single-player saves have the same opening rules but no multiplayer header.
+fn save_selection(bytes: &[u8]) -> Result<RoomSelection> {
+    let mut selection: RoomSelection = serde_json::from_slice(bytes)?;
+    if selection.room_rules.is_none() {
+        #[derive(serde::Deserialize)]
+        struct Header {
+            #[serde(default)]
+            rules_selection: RulesSelection,
+        }
+        let rules = serde_json::from_slice::<Header>(bytes)?.rules_selection;
+        selection.room_rules = Some(RoomRules {
+            dlcs: rules.dlcs,
+            mods: selection.active_mods.clone(),
+            scripts: rules.scripts,
+        });
+    }
+    Ok(selection)
 }
 
 fn manifest(rules: &AssembledRules) -> RoomRules {
@@ -227,7 +256,7 @@ impl Assets {
             let bytes = fs::read(path)?;
             // Deserialize integer-keyed province maps directly, without serde flatten.
             let e = augustus_core::SaveCodec::decode_current_json(&bytes)?;
-            let selection: RoomSelection = serde_json::from_slice(&bytes)?;
+            let selection = save_selection(&bytes)?;
             if e.schema_version != SAVE_SCHEMA_VERSION
                 || e.debug_tainted
                 || e.module_id != "eu4"
@@ -397,6 +426,15 @@ mod tests {
         let mount = |args: &[&str]| parse(args).unwrap().content.mount();
         assert!(parse(&["--rules-dlc", COURT, "--no-scripts"]).is_err());
         assert!(parse(&["--rules-dlc", COURT, "--rules-dlc-from-playset"]).is_err());
+        assert!(mount(&[]).is_err());
+        assert!(
+            mount(&["--pure-files"])
+                .unwrap()
+                .rules
+                .selection
+                .dlcs
+                .is_empty()
+        );
         let base = mount(&["--playset"]).unwrap().initial(false).unwrap();
         assert!(base.scenario.rules().unwrap().dlcs.is_empty());
         assert!(base.world.celestial_emperor().is_none());

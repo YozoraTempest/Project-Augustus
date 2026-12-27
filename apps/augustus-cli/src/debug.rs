@@ -7,6 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use augustus_cli::content_args::ContentArgs;
 use augustus_core::debug::DebugContext;
 pub(crate) use augustus_core::debug::protocol::{Failure, Reply, Result};
 use augustus_core::debug::protocol::{
@@ -16,7 +17,7 @@ use augustus_core::{
     EventType, SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope, SavedGame, Simulation, SubjectKind,
     World,
 };
-use augustus_eu4::{content::ContentStack, world::OpeningWorld};
+use augustus_eu4::world::OpeningWorld;
 use serde_json::{Map, Value, json};
 
 pub(crate) fn report_scripts(opening: &OpeningWorld) {
@@ -63,9 +64,7 @@ pub(crate) struct RunningGame {
     opening_date: augustus_core::GameDate,
     player: Option<String>,
     content_root: PathBuf,
-    content_stack: ContentStack,
-    start_date: Option<String>,
-    bookmark: Option<String>,
+    content_args: ContentArgs,
     pub debug_dir: Option<PathBuf>,
     debug_enabled: bool,
     debug_tainted: bool,
@@ -75,8 +74,8 @@ pub(crate) struct RunningGame {
 }
 
 impl RunningGame {
-    pub fn open_with_stack(
-        stack: augustus_eu4::content::ContentStack,
+    pub fn open(
+        content_args: ContentArgs,
         start_date: Option<&str>,
         bookmark: Option<&str>,
         content_root: PathBuf,
@@ -84,11 +83,11 @@ impl RunningGame {
         debug_dir: Option<PathBuf>,
         debug_enabled: bool,
     ) -> Result<Self> {
-        let start_date = start_date.map(str::to_owned);
-        let bookmark = bookmark.map(str::to_owned);
-        let (opening, _) =
-            OpeningWorld::load_requested(&stack, start_date.as_deref(), bookmark.as_deref(), None)
-                .map_err(|e| Failure::new("session.open_failed", e))?;
+        let opening = content_args
+            .rules(&content_root, false, None)
+            .map_err(|e| Failure::new("session.open_failed", e))?
+            .opening(start_date, bookmark, None)
+            .map_err(|e| Failure::new("session.open_failed", e))?;
         report_scripts(&opening);
         if !opening
             .country_summary(&country)
@@ -117,9 +116,7 @@ impl RunningGame {
             simulation: Simulation::new(opening.start_date()),
             player: Some(country),
             content_root,
-            content_stack: stack,
-            start_date,
-            bookmark,
+            content_args,
             debug_dir,
             debug_enabled,
             debug_tainted: false,
@@ -161,13 +158,12 @@ impl RunningGame {
         let envelope = SaveCodec::read_file(path).map_err(|e| Failure::new(e.error_code(), e))?;
         // 读档必须以本会话不可变的开局内容为基准，而不是已经推进过的实时世界：
         // 动态殖民领等演化会改变实时国家的集合，使旧档被误判为内容不兼容。
-        let (content, _) = OpeningWorld::load_requested(
-            &self.content_stack,
-            self.start_date.as_deref(),
-            self.bookmark.as_deref(),
-            None,
-        )
-        .map_err(|e| Failure::new("session.open_failed", e))?;
+        let content = self
+            .content_args
+            .rules(&self.content_root, false, Some(&envelope.rules_selection))
+            .map_err(|e| Failure::new("session.open_failed", e))?
+            .opening(Some(&envelope.opening_date.to_string()), None, None)
+            .map_err(|e| Failure::new("session.open_failed", e))?;
         let restored = envelope
             .game
             .restore_with_observer(content.state())
