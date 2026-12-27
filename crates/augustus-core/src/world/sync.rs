@@ -875,7 +875,7 @@ impl View<'_> {
         t.opinions = select(&d.opinions, |(a, b), _| self.involved(a, b));
         t.insult_cbs = select(&d.insult_cbs, |(a, b), _| self.involved(a, b));
         t.alliance_cooldowns = select(&d.alliance_cooldowns, |(a, b), _| self.involved(a, b));
-        t.rivals = select(&d.rivals, |(a, b), _| self.pair(a, b));
+        t.rivals = select(&d.rivals, |(a, b), _| self.known(a) && self.known(b));
         t.rival_bans = select(&d.rival_bans, |(a, b), _| self.involved(a, b));
         t.insult_opinion_expirations = select(&d.insult_opinion_expirations, |(a, b), _| {
             self.involved(a, b)

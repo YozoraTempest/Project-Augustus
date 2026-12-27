@@ -357,6 +357,10 @@ fn m7_g6_known_endpoints_human_versions_and_observer_reset() {
         .apply_authoritative_baseline(&opening, &base)
         .unwrap();
     assert!(shadow.is_rival("AAA", "BBB") && shadow.embargoes("AAA", "BBB"));
+    assert_eq!(
+        shadow.diplomacy().rival_since("AAA", "BBB"),
+        Some(date(1500))
+    );
     assert_eq!(shadow.power_projection("AAA"), 50);
     assert_eq!(shadow.trade_center_level(2), 2);
     let revoke = w.extract_seat_delta(
@@ -377,6 +381,7 @@ fn m7_g6_known_endpoints_human_versions_and_observer_reset() {
     assert_eq!(e.trade_centers[&2], None);
     shadow.apply_authoritative_patch(&opening, &revoke).unwrap();
     assert!(!shadow.is_rival("AAA", "BBB"));
+    assert_eq!(shadow.diplomacy().rival_since("AAA", "BBB"), None);
     assert_eq!(shadow.trade_center_level(2), 0);
     let (obs, _) = w.extract_seat_baseline(
         SeatSyncTarget::Observer {

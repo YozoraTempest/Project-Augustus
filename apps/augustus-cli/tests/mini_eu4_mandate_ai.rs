@@ -344,6 +344,7 @@ fn annual_assessment_respects_control_strength_and_ai_only_prerequisites() {
 fn wartime_ai_claims_mandate_only_when_neither_country_is_player_controlled() {
     let base = opening(true, "ai = no", "council", true);
     let (mut w, id, _) = declare(&base, cb(base.state()).unwrap());
+    let mut ai_world = w.clone();
     let mut sim = Simulation::new(base.start_date());
     sim.set_paused(true);
     assert_eq!(
@@ -356,13 +357,18 @@ fn wartime_ai_claims_mandate_only_when_neither_country_is_player_controlled() {
     sim.advance_days(&mut w, 1, Some("FRA"));
     assert_eq!(w.celestial_emperor(), Some("FRA"));
     assert!(w.war(id).is_some());
-    let report = sim.advance_days_observe_with_events(&mut w, 1, None);
+    assert!(w.peace_inbox("FRA").any(|(_, offer)| {
+        offer.war_id == id && offer.proposer == "ENG" && offer.terms.take_mandate
+    }));
+    // 向玩家送出提案的外交官仍在返程。全 AI 对局从相同的宣战时刻开始。
+    let report =
+        Simulation::new(base.start_date()).advance_days_observe_with_events(&mut ai_world, 1, None);
     assert!(
         report
             .decisions
             .iter()
             .any(|d| d.country == "ENG" && d.peace.iter().any(|p| p.action == "take_mandate"))
     );
-    assert_eq!(w.celestial_emperor(), Some("ENG"));
-    assert!(w.war(id).is_none());
+    assert_eq!(ai_world.celestial_emperor(), Some("ENG"));
+    assert!(ai_world.war(id).is_none());
 }

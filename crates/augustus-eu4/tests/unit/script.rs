@@ -342,8 +342,8 @@ fn disaster_end_events_publish_only_after_the_decision_commits() {
 #[test]
 fn disaster_candidates_follow_subject_and_faith_rules_before_eruption() {
     use augustus_core::{
-        DiplomacyState, LedgerPolicy, QueryRequest, QueryResponse, Simulation, SubjectKind, World,
-        sync::SeatSyncTarget,
+        DiplomacyState, LedgerPolicy, QueryRequest, QueryResponse, Simulation, SubjectKind,
+        SubjectTypeRules, World, sync::SeatSyncTarget,
     };
     let scenario = opening(
         &[
@@ -370,11 +370,11 @@ fn disaster_candidates_follow_subject_and_faith_rules_before_eruption() {
             progress = { modifier = { factor = 50 } }
         }
         eclipse = { potential = { uses_doom = yes } }
-        revolt = { potential = {
+        revolt = { potential = { OR = {
             is_subject_of_type = crown_colony
             is_subject_of_type = private_enterprise
             is_subject_of_type = self_governing_colony
-        } }
+        } } }
         mist = { potential = { OR = { is_force_converted = yes is_tutorial_active = yes } } }
         fog = { potential = { NOT = { has_estate_privilege = imaginary } } }
         "#,
@@ -404,12 +404,24 @@ fn disaster_candidates_follow_subject_and_faith_rules_before_eruption() {
     let mut relations = DiplomacyState::default();
     relations.add_subject("ENG", "FRA", SubjectKind::Vassal);
     assert!(candidates(&world.clone().with_diplomacy(relations), "FRA").is_empty());
-    let mut colonies = DiplomacyState::default();
-    colonies.add_subject("ENG", "FRA", SubjectKind::Colony);
-    assert_eq!(
-        candidates(&world.clone().with_diplomacy(colonies), "FRA"),
-        ["revolt"]
-    );
+    for id in [
+        "crown_colony",
+        "private_enterprise",
+        "self_governing_colony",
+    ] {
+        let mut colonies = DiplomacyState::default();
+        let rules = SubjectTypeRules {
+            type_id: id.into(),
+            kind: SubjectKind::Colony,
+            ..Default::default()
+        };
+        colonies.add_subject_type_since("ENG", "FRA", &rules, None);
+        assert_eq!(
+            candidates(&world.clone().with_diplomacy(colonies), "FRA"),
+            ["revolt"],
+            "{id}"
+        );
+    }
     let mut sim = Simulation::new(date);
     sim.advance_days(&mut world, 20, Some("FRA"));
     assert_eq!(world.disasters().progress["FRA"]["frost"], 50_000);

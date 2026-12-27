@@ -60,6 +60,10 @@ fn colonial_upgrade_charges_the_parent_and_rolls_back_an_unpayable_effect() {
         (
             "decisions/charters.txt",
             "country_decisions = {
+                spend_opening_reserves = {
+                    potential = { tag = FRA }
+                    effect = { add_adm_power = -999 add_dip_power = -999 add_mil_power = -999 }
+                }
                 fund_harbor_budget = {
                     potential = { tag = FRA }
                     effect = { add_treasury = 20 add_adm_power = 25 add_dip_power = 19 add_mil_power = 41 }
@@ -93,6 +97,16 @@ fn colonial_upgrade_charges_the_parent_and_rolls_back_an_unpayable_effect() {
     let mut world = opening.into_world();
     let survey = "survey_harbor";
     let second = "build_second_harbor";
+    world
+        .execute(
+            Command::EnactDecision {
+                country: "FRA".into(),
+                decision_id: "spend_opening_reserves".into(),
+            },
+            date,
+        )
+        .unwrap();
+    assert_eq!(world.country("FRA").unwrap().monarch_power.adm, 0);
     assert_eq!(
         world.quote_subject_upgrade("FRA", "ENG", survey, date, None),
         Err(SubjectUpgradeError::Requirements),

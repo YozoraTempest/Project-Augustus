@@ -371,7 +371,9 @@ fn age_and_disaster_updates_preserve_seat_privacy_across_resync() {
     let date = opening.start_date();
     let dict = WireDictionary::new(base).unwrap();
     let target = SeatSyncTarget::Country("FRA".into());
-    let sight = world.visibility_for(Some("FRA"));
+    // 向完整世界写入英格兰补丁时，校验器还需看见留在世界中的法国部队。
+    world.track_player_visibility(Some("FRA"));
+    let sight = world.player_visibility().to_vec();
     let (initial, mut cursor) = world.extract_seat_baseline(target.clone(), &sight, frame(date));
     let mut shadow = base.clone();
     shadow.apply_authoritative_baseline(base, &initial).unwrap();
@@ -1755,7 +1757,7 @@ fn foreign_fleet_trade_quote_is_rejected_and_hidden_patrol_is_pruned() {
         add_fleet(fleets, fra_fleet, "FRA", 1, base_id + 10, None);
         add_fleet(fleets, eng_visible, "ENG", 4, base_id + 11, Some("moss"));
         add_fleet(fleets, eng_hidden, "ENG", 5, base_id + 12, Some("moss"));
-        add_fleet(fleets, fra_patrol, "FRA", 2, base_id + 13, Some("dawn"));
+        add_fleet(fleets, fra_patrol, "FRA", 6, base_id + 13, Some("dawn"));
     }
     game["naval"]["last_id"] = json!(base_id + 20);
     let saved: SavedGame = serde_json::from_value(game).unwrap();
@@ -2970,7 +2972,7 @@ fn hre_and_papacy_sync_deltas_roundtrip_and_coalesce_within_two_list_bits() {
         codec::MAX_FRAME,
     )
     .unwrap();
-    // 空增量以四字节列表掩码和零事件数结尾。表的数量不影响列表与事件的协议契约。
+    // 空增量以八字节列表掩码和零事件数结尾。表的数量不影响列表与事件的协议契约。
     let empty = AuthoritativeDelta {
         lists: ListPatch::default(),
         ..minimal.clone()
@@ -2980,9 +2982,9 @@ fn hre_and_papacy_sync_deltas_roundtrip_and_coalesce_within_two_list_bits() {
         codec::MAX_FRAME,
     )
     .unwrap();
-    let mask_offset = empty_wire.len() - 5;
-    assert_eq!(&empty_wire[mask_offset..], &[0; 5]);
-    let mask = u32::from_le_bytes(raw[mask_offset..mask_offset + 4].try_into().unwrap());
+    let mask_offset = empty_wire.len() - 9;
+    assert_eq!(&empty_wire[mask_offset..], &[0; 9]);
+    let mask = u64::from_le_bytes(raw[mask_offset..mask_offset + 8].try_into().unwrap());
     assert_eq!(mask, (1 << 25) | (1 << 26));
     assert_eq!(mask & !((1 << 25) | (1 << 26)), 0);
     let roundtrip =
@@ -3001,8 +3003,8 @@ fn hre_and_papacy_sync_deltas_roundtrip_and_coalesce_within_two_list_bits() {
         )
         .unwrap();
         let mut offset = mask_offset;
-        assert_eq!(&raw[offset..offset + 4], &[0, 0, 0, 0]);
-        offset += 4;
+        assert_eq!(&raw[offset..offset + 8], &[0; 8]);
+        offset += 8;
         assert_eq!(raw[offset], 1);
         offset += 1;
         assert_eq!(raw[offset], event.seq as u8);

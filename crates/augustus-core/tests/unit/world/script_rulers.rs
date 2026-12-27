@@ -17,6 +17,9 @@ fn scoped_ruler_uses_source_identity_without_changing_subject_culture() {
         let mut p = Province::new(ProvinceKind::Land);
         p.owner = Some(tag.into());
         p.controller = p.owner.clone();
+        p.development.tax = Some(1);
+        p.development.production = Some(1);
+        p.development.manpower = Some(1);
         (id, p)
     });
     let mut world = World::new(

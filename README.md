@@ -49,7 +49,20 @@ Project Augustus 是基于 **Rust + Godot 4** 构建的开源通用大战略游�
 
 ### 构建与运行客户端
 
-**Windows x64**：先运行根目录的 `构建游戏.cmd`，完成后运行 `启动游戏.cmd`。首次启动会从[随附的引擎包](apps/godot-windows/)安装定制版并开启独立渲染线程。已有项目内的同名官方版会被替换，请先退出正在使用它的游戏和编辑器。更新游戏代码后重新构建即可。详见[独立渲染线程构建与验收](docs/独立渲染线程构建与验收.md)。
+**Windows x64**：在项目根目录打开 PowerShell，逐行执行以下命令。安装前先退出项目里的 Godot，安装程序会替换项目内的同名旧版。遇到报错请先解决再继续。
+
+```powershell
+.\apps\godot-windows\install.cmd
+cargo build --release --locked -p augustus-godot
+$env:GODOT_EDITOR_CUSTOM_FEATURES = 'augustus_optimized'
+$godot = '.\target\tools\godot\Godot_v4.7.2-stable_win64_console.exe'
+New-Item -ItemType Directory -Force godot/.godot | Out-Null
+Set-Content godot/.godot/extension_list.cfg 'res://augustus.gdextension' -Encoding ascii
+& $godot --headless --path godot --editor --import
+& $godot --render-thread separate --path godot
+```
+
+下次在同一个 PowerShell 窗口里只需执行最后一行。新窗口需要先重新设置上面的两个变量。引擎更新及验收见[独立渲染线程构建与验收](docs/独立渲染线程构建与验收.md)。
 
 **其他平台或手动调试**：
 
