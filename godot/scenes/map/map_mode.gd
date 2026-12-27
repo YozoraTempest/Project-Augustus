@@ -19,9 +19,9 @@ enum Surface {
 
 var institution_detail := ""
 
-var active_key: String = "political"
+var active_key: String = "political":
 	get: return "institutions" if not institution_detail.is_empty() else active_key
-var surface: Surface = Surface.POLITICAL
+var surface: Surface = Surface.POLITICAL:
 	get: return Surface.INSTITUTION_DETAIL if not institution_detail.is_empty() else surface
 var return_key: String = "political"
 
