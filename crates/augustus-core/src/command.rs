@@ -12,6 +12,10 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Command {
+    HireMercenary {
+        country: String,
+        expected: Box<crate::mercenaries::Quote>,
+    },
     Rivalry {
         country: String,
         expected: crate::rivalry::Quote,
@@ -879,6 +883,7 @@ impl Command {
             | Self::DismissAdmiral { country, .. }
             | Self::RecruitGeneral { country, .. }
             | Self::AssignGeneral { country, .. }
+            | Self::HireMercenary { country, .. }
             | Self::StopArmy { country, .. }
             | Self::RetreatArmy { country, .. }
             | Self::MergeArmies { country, .. }
@@ -1839,11 +1844,20 @@ impl World {
                 self.recruit_leader(&country, false, date)?;
                 Ok(CommandOutcome::Applied)
             }
+            Command::HireMercenary { country, expected } => {
+                self.hire_mercenary(&country, &expected, date)?;
+                Ok(CommandOutcome::Applied)
+            }
             Command::AssignGeneral {
                 country,
                 army_id,
                 general,
             } => {
+                if self.is_mercenary_army(army_id)
+                    || general.is_some_and(|g| self.is_mercenary_general(g))
+                {
+                    return Err(crate::LeaderError::Unavailable.into());
+                }
                 self.assign_general(&country, army_id, general)?;
                 Ok(CommandOutcome::Applied)
             }

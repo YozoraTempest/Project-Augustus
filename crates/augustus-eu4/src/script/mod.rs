@@ -20,6 +20,7 @@ pub(crate) mod governments;
 pub(crate) mod hre;
 mod institutions;
 pub mod lua_defines;
+mod mercenaries;
 pub(crate) mod missions;
 pub(crate) mod papacy;
 pub(crate) mod parliament;
@@ -90,6 +91,7 @@ pub(crate) fn compile_with_macros(
 ) -> ScriptCatalog {
     let mut catalog = ScriptCatalog {
         leader_traits: personalities::compile(stack, macros, defines, diagnostics),
+        mercenaries: mercenaries::compile(stack, macros, defines, diagnostics),
         ..Default::default()
     };
     let dlcs = load_dlcs(stack, diagnostics, Some(&mut catalog.known_dlcs));

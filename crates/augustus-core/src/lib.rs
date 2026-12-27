@@ -91,7 +91,7 @@ pub use religion::{
     },
 };
 pub mod revolution_types;
-pub use crate::world::{great_powers, identity, revolution, rivalry};
+pub use crate::world::{great_powers, identity, mercenaries, revolution, rivalry};
 mod save;
 mod simulation;
 mod timed_task;

@@ -123,6 +123,7 @@ impl World {
 
     /// 使用当前国库和人力给各国不满编团补员。调用方须先完成月初军费、人力恢复和损耗。
     pub(crate) fn reinforce_armies(&mut self) {
+        self.recover_mercenaries();
         let tags: Vec<_> = self
             .countries
             .keys()
@@ -138,6 +139,9 @@ impl World {
                 .available;
             let plan = self.reinforcement_plan(&tag, None, || (treasury, manpower));
             for (army_id, index, men) in plan.grants {
+                if let Some(pool) = self.military.mercenaries.pool_mut(army_id) {
+                    pool.balance -= Money::from(men);
+                }
                 self.change_log.army(D::MILITARY, army_id, &tag);
                 let regiment = &mut self
                     .military
@@ -196,7 +200,7 @@ impl World {
                 } else {
                     (Money::ZERO, 0)
                 };
-                self.resolve_reinforcement(treasury, manpower, demands)
+                self.resolve_reinforcement(treasury, manpower, demands, on.is_some())
             },
         )
     }
@@ -209,6 +213,16 @@ impl World {
         overload: Option<(u32, u32)>,
     ) -> ArmyDemand {
         let rate = self.monthly_reinforcement_men(tag, self.reinforcement_location(province, tag));
+        let rate = if let Some(c) = self.military.mercenaries.contracts.get(&army.id()) {
+            let speed = self.script_catalog.mercenaries.templates[&c.quote.template_id]
+                .modifiers
+                .get("reinforce_speed")
+                .copied()
+                .unwrap_or_default();
+            u64::try_from((Money::from(rate) * (Money::ONE + speed)).floor()).unwrap_or_default()
+        } else {
+            rate
+        };
         let mut has_live_regiment = false;
         let mut all_live_full = true;
         let mut regiments = Vec::new();
@@ -248,6 +262,7 @@ impl World {
         mut treasury: Money,
         mut manpower: u64,
         demands: Vec<ArmyDemand>,
+        forecast: bool,
     ) -> CountryReinforcement {
         let mut grants = Vec::new();
         let mut armies = BTreeMap::new();
@@ -255,6 +270,17 @@ impl World {
         let mut total_cost = Money::ZERO;
         let mut blocked: Option<ReinforcementBlock> = None;
         for army in demands {
+            let rules = &self.script_catalog.mercenaries.rules;
+            let mut company = self.mercenary_pool(army.id).map(|pool| {
+                if forecast {
+                    pool.recovered(rules, true)
+                        .floor()
+                        .try_into()
+                        .unwrap_or_default()
+                } else {
+                    pool.men()
+                }
+            });
             let mut report = ArmyReinforcement {
                 men: 0,
                 cost: Money::ZERO,
@@ -271,6 +297,31 @@ impl World {
             } in army.regiments
             {
                 use super::revolution::guard::orders::Resources;
+                if let Some(reserve) = company.as_mut() {
+                    let factor = (Money::ONE + rules.reinforce).max(Money::ZERO);
+                    let price = self
+                        .regiment_cost(kind, class)
+                        .reinforcements(self.military_rules.extra_land_reinforce_cost * factor);
+                    let grant = price.quote(
+                        wanted,
+                        strength,
+                        Resources {
+                            gold: treasury.max(Money::ZERO),
+                            manpower: *reserve,
+                        },
+                    );
+                    report.short_manpower |= *reserve < wanted;
+                    report.short_treasury |= grant.manpower < wanted.min(*reserve);
+                    if grant.manpower > 0 {
+                        *reserve -= grant.manpower;
+                        report.men += grant.manpower;
+                        treasury -= grant.gold;
+                        report.cost += grant.gold;
+                        total_cost += grant.gold;
+                        grants.push((army.id, index, grant.manpower as u32));
+                    }
+                    continue;
+                }
                 let price = self
                     .regiment_cost(kind, class)
                     .reinforcements(self.military_rules.extra_land_reinforce_cost);

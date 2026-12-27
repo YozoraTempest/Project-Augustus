@@ -40,6 +40,7 @@ pub mod leaders;
 mod loans;
 mod manpower;
 mod mechanics;
+pub mod mercenaries;
 mod military;
 mod missions;
 mod unit_selection;

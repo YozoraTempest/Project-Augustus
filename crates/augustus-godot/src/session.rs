@@ -7895,6 +7895,11 @@ fn parse_player_command(
             expected: serde_json::from_str(&text("expected")?)
                 .map_err(|_| InvalidArgument("expected"))?,
         },
+        "hire_mercenary" => Command::HireMercenary {
+            country,
+            expected: serde_json::from_str(&text("expected")?)
+                .map_err(|_| InvalidArgument("expected"))?,
+        },
         "start_guard_recruitment" | "start_recruitment" => Command::StartRecruitment {
             class: if kind == "start_guard_recruitment" {
                 augustus_core::revolution::guard::RegimentClass::RevolutionaryGuard
