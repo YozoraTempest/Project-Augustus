@@ -66,6 +66,7 @@ func _run() -> void:
 	await _check_staged_rows(viewport)
 	await _check_stock_list_hidden_bar(viewport)
 	_check_covert_treaties(viewport)
+	_check_map_modes(viewport)
 	viewport.free()
 	await process_frame
 	if not failed:
@@ -416,3 +417,52 @@ func _check_covert_treaties(viewport: SubViewport) -> void:
 		_check(binder.selected == [term], "Treaty button did not retain the uprising")
 	_check(found and ui.view.get_control("send").disabled, "Missing treaty controls or allowed an unaffordable offer")
 	ui.free()
+
+
+func _check_map_modes(viewport: SubViewport) -> void:
+	var catalog: Script = load("res://scenes/game/binders/eu4_minimap_category_modes.gd")
+	var expected: PackedStringArray = PackedStringArray(["economical", "religion", "diplomatic", "culture", "local_autonomy", "supplylimit"])
+	var game: Node = root.get_node("GameSession")
+	var renderer: AugustusMapRenderer = game.renderer
+	_check(catalog.matches_renderer(expected) and catalog.matches_renderer(renderer.thematic_keys()), "Thematic keys differ")
+	_check(catalog.SLOTS.size() == 10 and catalog.SLOTS[3] == "economical" and catalog.SLOTS[9] == "supplylimit", "Wrong minimap slots")
+	_check(catalog.entry("diplomatic").domains & AugustusSession.DIRTY_IDENTITY != 0, "Map lost identity bit")
+	var directory: String = ProjectSettings.globalize_path("res://../tests/fixtures/mini_eu4").simplify_path()
+	var error: String = game.load_game(directory)
+	if error.is_empty():
+		error = game.start_game("FRA")
+	if not error.is_empty():
+		_check(false, error)
+		return
+	var map: Control = load("res://scenes/map/province_map_view.tscn").instantiate()
+	viewport.add_child(map)
+	map.show_map(game.session, renderer)
+	for key: String in expected:
+		var item: Dictionary = catalog.entry(key)
+		_check(item.slot > 0 and item.domains != 0 and not item.legend.is_empty(), "Missing metadata for " + key)
+		map.change_surface(key)
+		_check(map.surface_mode == MapMode.Surface.THEMATIC and map.active_key == key, "Wrong map surface for " + key)
+		var material: ShaderMaterial = map._flat_material()
+		var palette: Texture2D = material.get_shader_parameter("institution_palette")
+		_check(palette != null and palette.get_width() == 256, "Missing province palette for " + key)
+		map._theme_change({"domains": item.domains & ~AugustusSession.DIRTY_IDENTITY, "provinces": PackedInt64Array([1])})
+		_check(material.get_shader_parameter("institution_palette") == palette, "Palette replaced for " + key)
+		if key == "local_autonomy":
+			_check(not renderer.thematic_hover(1).is_empty() and renderer.thematic_hover(4).is_empty(), "Foreign autonomy exposed")
+		if key == "economical":
+			_check("19" in renderer.thematic_hover(1), "Missing development total")
+		map.set_macrobuilder_overlay(PackedInt64Array([1, 1]))
+		_check(not material.get_shader_parameter("thematic_active"), "Theme over macro")
+		map.set_peace_map_active(true)
+		map.set_macrobuilder_overlay(PackedInt64Array())
+		_check(not material.get_shader_parameter("institutions_active"), "Theme over peace")
+		map.set_peace_map_active(false)
+		_check(map.active_key == key and material.get_shader_parameter("thematic_active"), "Overlay lost " + key)
+		map.change_surface("trade")
+		map.change_surface("trade")
+		_check(map.active_key == key, "Trade lost " + key)
+		map.change_surface("institutions")
+		map.restore_surface()
+		_check(map.active_key == key, "Institutions lost " + key)
+	map.free()
+	game.clear_game()
