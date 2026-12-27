@@ -13,4 +13,22 @@ enum Surface {
 	POLITICAL,
 	INSTITUTIONS,
 	TRADE,
+	THEMATIC,
 }
+
+var active_key: String = "political"
+var surface: Surface = Surface.POLITICAL
+var return_key: String = "political"
+
+
+func enter(key: String, next: Surface) -> void:
+	if next != Surface.TRADE and next != Surface.INSTITUTIONS:
+		return_key = key
+	active_key = key
+	surface = next
+
+
+func visible_key(macro: bool, peace: bool) -> String:
+	if peace:
+		return "peace"
+	return "macrobuilder" if macro else active_key

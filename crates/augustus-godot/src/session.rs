@@ -6428,7 +6428,7 @@ impl AugustusSession {
         }
     }
 
-    fn world_date(&self, world: &OpeningWorld) -> GameDate {
+    pub(crate) fn world_date(&self, world: &OpeningWorld) -> GameDate {
         self.simulation.as_ref().map_or_else(
             || world.start_date(),
             |simulation| simulation.clock().date(),
