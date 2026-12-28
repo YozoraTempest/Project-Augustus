@@ -4817,7 +4817,7 @@ fn real_eu4_government_mechanics_assembly_counts() {
             missing_cost_amount_gap,
             cost_without_type_gap,
         ),
-        (10, 4, 0)
+        (10, 3, 0)
     );
     assert!(unsupported_trigger_gap > 0);
     assert!(unsupported_effect_gap > 0);
@@ -4889,8 +4889,17 @@ fn real_eu4_government_mechanics_assembly_counts() {
         .values()
         .filter(|modifier| !modifier.power_values.is_empty())
         .count();
-    assert_eq!(modifiers_with_power_values, 27);
-    assert_eq!(modifier_power_values, 40);
+    // The over-capacity static modifier contributes six monthly powers,
+    // including the base Prussian one and the three Domination tiers.
+    let penalty = &catalog.modifiers["over_governing_capacity_modifier"].power_values;
+    assert_eq!(penalty.len(), 6);
+    assert!(
+        penalty
+            .iter()
+            .any(|v| v.power_id == "militarized_society" && v.amount == -1_000_000)
+    );
+    assert_eq!(modifiers_with_power_values, 28);
+    assert_eq!(modifier_power_values, 46);
     assert_eq!(
         catalog.modifiers["non_accepted_culture"].power_values,
         [PowerModifierValue {
@@ -4933,18 +4942,18 @@ fn real_eu4_government_mechanics_assembly_counts() {
         .filter(|diagnostic| matches!(diagnostic, ScriptDiagnostic::InvalidValue { .. }))
         .count();
     // 现有 add_opinion 解析要求 value，原版宏用 modifier 键，两处分支各报一次无效值。
-    assert_eq!(mechanics_invalid, 2);
+    assert_eq!(mechanics_invalid, 3);
     assert!(
         mechanics_diagnostics
             .iter()
             .all(|diagnostic| match diagnostic {
-                ScriptDiagnostic::InvalidValue { path, key, .. } => {
-                    key.starts_with("add_opinion@") && path.ends_with("20_persian_influence.txt")
-                }
+                ScriptDiagnostic::InvalidValue { path, key, .. } =>
+                    (key.starts_with("add_opinion@") && path.ends_with("20_persian_influence.txt"))
+                        || (key == "has_global_modifier_value"
+                            && path.ends_with("01_feudal_theocracy.txt")),
                 _ => true,
             })
     );
-
     assert!(catalog.mechanic_support("russian_mechanic").supported);
     assert!(catalog.mechanic_support("mamluk_mechanic").supported);
     assert!(catalog.mechanic_support("cossacks_mechanic").supported);
@@ -4982,10 +4991,15 @@ fn real_eu4_government_mechanics_assembly_counts() {
     );
     let cossacks_raid =
         catalog.interaction_support("cossacks_mechanic", "cossacks_ability_raiding_parties");
-    assert!(!cossacks_raid.supported);
+    assert!(cossacks_raid.supported);
+    let raid = &catalog.modifiers["raiding_parties_modifier"].values;
     assert_eq!(
-        cossacks_raid.first_block,
-        Some(SupportGapCode::EmptyModifier)
+        raid[&ModifierKey::HostileAttrition],
+        ModifierValue::Flat(augustus_core::Money::ONE)
+    );
+    assert_eq!(
+        raid[&ModifierKey::MovementSpeed],
+        ModifierValue::Permille(100)
     );
     assert!(
         cossacks_raid.gaps.iter().any(
@@ -8304,13 +8318,17 @@ fn faith_static_parameters_income_sources_and_passive_segments_parse_fixed_point
 
     let positive_piety = &rules.passive["positive_piety"];
     assert!(positive_piety.declared);
-    assert_eq!(positive_piety.support.status, FaithSupportStatus::Partial);
+    assert_eq!(positive_piety.support.status, FaithSupportStatus::Supported);
     assert!(
         positive_piety
             .modifiers
             .contains(&(ModifierKey::TechnologyCost, ModifierValue::Permille(-100)))
     );
-    assert_eq!(positive_piety.unsupported_keys, ["church_loyalty_modifier"]);
+    assert!(positive_piety.unsupported_keys.is_empty());
+    assert!(positive_piety.modifiers.contains(&(
+        ModifierKey::ChurchLoyaltyModifier,
+        ModifierValue::Permille(100)
+    )));
     let negative_piety = &rules.passive["negative_piety"];
     assert_eq!(negative_piety.support.status, FaithSupportStatus::Supported);
     assert!(negative_piety.modifiers.contains(&(
@@ -8359,7 +8377,7 @@ fn faith_static_parameters_income_sources_and_passive_segments_parse_fixed_point
 
     assert_eq!(
         rules.feature("p").unwrap().support.status,
-        FaithSupportStatus::Partial
+        FaithSupportStatus::Supported
     );
     assert_eq!(
         rules.feature("k").unwrap().support.status,
@@ -12652,7 +12670,9 @@ fn policy_idea_rules_from_stack(stack: &ContentStack) -> augustus_core::IdeaRule
     rules
 }
 
-const EXPECTED_REAL_EU4_POLICIES: [&str; 8] = [
+const EXPECTED_REAL_EU4_POLICIES: [&str; 10] = [
+    "public_road_act",
+    "guerilla_warfare",
     "the_royal_commission_act",
     "the_dissolution_act",
     "the_statute_of_monopolies",
@@ -12747,9 +12767,9 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         assert!(!def.effect_declared && !def.removed_effect_declared);
     }
     assert_eq!(report.counts.modifier_entries, 387);
-    assert_eq!(report.counts.mapped_modifiers, 249);
-    assert_eq!(report.counts.unmapped_modifiers, 138);
-    assert_eq!(report.counts.distinct_unmapped_modifier_keys, 94);
+    assert_eq!(report.counts.mapped_modifiers, 300);
+    assert_eq!(report.counts.unmapped_modifiers, 87);
+    assert_eq!(report.counts.distinct_unmapped_modifier_keys, 74);
     assert_eq!(report.counts.has_idea_group_references, 406);
     assert_eq!(report.counts.full_idea_group_references, 406);
     assert_eq!(report.counts.unresolved_gate_references, 812);
@@ -12769,8 +12789,8 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         .filter(|modifier| modifier.state == PolicyModifierState::UnmappedKey)
         .map(|modifier| modifier.key.as_str())
         .collect();
-    assert_eq!(unmapped_occurrences, 138);
-    assert_eq!(unmapped_keys.len(), 94);
+    assert_eq!(unmapped_occurrences, 87);
+    assert_eq!(unmapped_keys.len(), 74);
     let first_batch_modifiers: BTreeSet<ModifierKey> = rules
         .definitions
         .values()
@@ -12781,6 +12801,28 @@ fn real_eu4_policy_declarations_and_idea_classification() {
     assert_eq!(
         first_batch_modifiers,
         [
+            ModifierKey::MovementSpeed,
+            ModifierKey::LandAttrition,
+            ModifierKey::ReinforceSpeed,
+            ModifierKey::ShockDamage,
+            ModifierKey::ShipDurability,
+            ModifierKey::CaptureShipChance,
+            ModifierKey::CavalryCost,
+            ModifierKey::InfantryCost,
+            ModifierKey::GlobalRegimentCost,
+            ModifierKey::GlobalShipCost,
+            ModifierKey::GlobalShipRecruitSpeed,
+            ModifierKey::RecoverNavyMoraleSpeed,
+            ModifierKey::SunkShipMoraleHitRecieved,
+            ModifierKey::VassalForcelimitBonus,
+            ModifierKey::HostileAttrition,
+            ModifierKey::ReligiousUnity,
+            ModifierKey::SpyOffence,
+            ModifierKey::GlobalSpyDefence,
+            ModifierKey::Missionaries,
+            ModifierKey::NoblesLoyaltyModifier,
+            ModifierKey::ChurchPowerModifier,
+            ModifierKey::DevelopmentCostInPrimaryCulture,
             ModifierKey::GlobalTaxModifier,
             ModifierKey::GlobalAutonomy,
             ModifierKey::ProductionEfficiency,
@@ -13002,19 +13044,19 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         );
     }
     assert_eq!(report.class_counts.adm.g, 33);
-    assert_eq!(report.class_counts.adm.u, 15);
-    assert_eq!(report.class_counts.adm.c, 16);
+    assert_eq!(report.class_counts.adm.u, 10);
+    assert_eq!(report.class_counts.adm.c, 21);
     assert_eq!(report.class_counts.adm.p, 3);
     assert_eq!(report.class_counts.adm.total(), 67);
     assert_eq!(report.class_counts.dip.g, 35);
-    assert_eq!(report.class_counts.dip.u, 14);
-    assert_eq!(report.class_counts.dip.c, 20);
+    assert_eq!(report.class_counts.dip.u, 11);
+    assert_eq!(report.class_counts.dip.c, 23);
     assert_eq!(report.class_counts.dip.p, 2);
     assert_eq!(report.class_counts.dip.total(), 71);
     assert_eq!(report.class_counts.mil.g, 28);
-    assert_eq!(report.class_counts.mil.u, 25);
-    assert_eq!(report.class_counts.mil.c, 9);
-    assert_eq!(report.class_counts.mil.p, 3);
+    assert_eq!(report.class_counts.mil.u, 16);
+    assert_eq!(report.class_counts.mil.c, 16);
+    assert_eq!(report.class_counts.mil.p, 5);
     assert_eq!(report.class_counts.mil.total(), 65);
     let first_batch: BTreeSet<&str> = rules
         .definitions
@@ -13114,8 +13156,8 @@ fn real_eu4_policy_declarations_and_idea_classification() {
                     && m.value == Some(ModifierValue::Flat(augustus_core::Money::new(rate, 2))))
         );
     }
-    assert_eq!(consumed_occurrences, 41);
-    assert_eq!(report.counts.missing_consumer_modifiers, 208);
+    assert_eq!(consumed_occurrences, 95);
+    assert_eq!(report.counts.missing_consumer_modifiers, 205);
     let press = rules.definition("the_licensing_of_the_press_act").unwrap();
     assert_eq!(press.class, PolicyClass::MissingIdeaGroup);
     assert_eq!(press.support.status, PolicySupportStatus::Blocked);
@@ -15219,4 +15261,212 @@ fn celestial_rules_keep_units_conditions_and_block_partial_effects() {
         [C::Trigger(TriggerExpr::Owns(_)), C::Modifier { value: M::MonthlyMandate(n), .. }]
             if *n == "-0.08".parse().unwrap()
     )));
+}
+
+#[test]
+#[ignore = "requires EU4 1.37.5 and bundled packs"]
+fn real_d4_militarization_and_policies() {
+    use crate::assets::{
+        dlc::{RulesPreset, assemble_rules},
+        mods::ModCatalog,
+    };
+    use augustus_core::{
+        Command, Country, GovernmentPublic, Province, ProvinceKind, Simulation, World,
+    };
+    let root = std::env::var_os("EU4_GAME_DIR").unwrap();
+    let mounted = assemble_rules(
+        std::path::Path::new(&root),
+        &ModCatalog::default(),
+        RulesPreset::Base1375Free.selection(),
+    )
+    .unwrap();
+    let (mut catalog, _) = crate::compile_script_catalog(&mounted.stack);
+    assert!(
+        catalog.enabled_dlcs.contains("Rights of Man")
+            && catalog.enabled_dlcs.contains("Art of War")
+            && !catalog.enabled_dlcs.contains("Domination")
+    );
+    let ideas = policy_idea_rules_from_stack(&mounted.stack);
+    let mut rules = std::mem::take(&mut catalog.policy_rules);
+    let mut report = std::mem::take(&mut catalog.policy_report);
+    super::policies::link(&mut rules, &mut report, Some(&catalog), Some(&ideas));
+    assert_eq!(rules.definitions.len(), 203);
+    let usable = rules
+        .definitions
+        .values()
+        .filter(|d| d.is_executable())
+        .collect::<Vec<_>>();
+    let old = usable
+        .iter()
+        .filter(|d| {
+            d.modifiers.iter().all(|m| {
+                matches!(
+                    m.target,
+                    Some(
+                        ModifierKey::GlobalTaxModifier
+                            | ModifierKey::GlobalAutonomy
+                            | ModifierKey::ProductionEfficiency
+                            | ModifierKey::TradeEfficiency
+                            | ModifierKey::GoodsProducedModifier
+                            | ModifierKey::ArtilleryPower
+                            | ModifierKey::InfantryPower
+                            | ModifierKey::AdvisorPool
+                            | ModifierKey::AdvisorCost
+                            | ModifierKey::YearlyCorruption
+                            | ModifierKey::Discipline
+                    )
+                )
+            })
+        })
+        .count();
+    eprintln!(
+        "D4 policies {old} -> {} / 203 {:?} {:?} {:?}",
+        usable.len(),
+        report.class_counts,
+        report.counts,
+        usable.iter().map(|d| &d.id).collect::<Vec<_>>()
+    );
+    assert_eq!((old, usable.len()), (8, 10));
+    assert!(usable.iter().all(|d| d.support.gaps.is_empty()));
+    catalog.policy_rules = rules;
+    catalog.policy_report = report;
+    let base = opening(&[], "1444.11.30");
+    let date = base.start_date();
+    let gov = catalog.government_rules.government("monarchy").unwrap();
+    let mut slots = vec![None; gov.tiers.len()];
+    slots[gov.reform_tiers["prussian_monarchy_base"]] = Some("prussian_monarchy_base".to_owned());
+    let mut c = Country::new("PRU");
+    c.government = Some(GovernmentPublic {
+        kind: "monarchy".into(),
+        base_rank: 1,
+        slots,
+        legacy: None,
+    });
+    c.capital = Some(1);
+    c.monarch_power.mil = 500;
+    let history = augustus_core::default_government_history(
+        &catalog.government_rules,
+        c.government.as_ref().unwrap(),
+    );
+    let mut p = Province::new(ProvinceKind::Land);
+    p.owner = Some("PRU".into());
+    p.controller = p.owner.clone();
+    p.development.tax = Some(1);
+    p.development.production = Some(1);
+    p.development.manpower = Some(1);
+    let mut w = World::new(
+        [c],
+        [(1, p)].into(),
+        [1],
+        [],
+        base.state().military_rules().clone(),
+        [],
+    )
+    .unwrap()
+    .with_script_catalog(catalog)
+    .with_government_history([("PRU".into(), history.clone())].into());
+    assert!(w.government_invariant_violations().is_empty());
+    let mid = "militarization_mechanic";
+    let pid = "militarized_society";
+    let action = "boost_militarization";
+    assert_eq!(w.has_government_mechanic("PRU", mid), Some(true));
+    for n in 1..=3 {
+        let id = format!("prussian_militarization_mechanic_{n}");
+        let gate = &w.government_rules().mechanic(&id).unwrap().available;
+        assert_eq!(
+            Evaluator::new(&w, date, None).eval_tri(&ScopeContext::country("PRU"), gate),
+            augustus_core::script::TriBool::False
+        );
+        assert_ne!(w.has_government_mechanic("PRU", &id), Some(true));
+    }
+    let quote = |w: &World| {
+        w.quote_government_interaction("PRU", mid, action, date, None)
+            .unwrap()
+    };
+    let balance = |w: &World| {
+        w.power_balance("PRU", mid, pid, date, None)
+            .unwrap()
+            .value_milli
+    };
+    assert!(
+        quote(&w).available,
+        "{:?} {:?}",
+        quote(&w),
+        w.script_catalog().interaction_support(mid, action)
+    );
+    let ai = w.ai_militarization("PRU", date, &[]).unwrap();
+    let mut country = w.country("PRU").unwrap().clone();
+    country.monarch_power.mil = 49;
+    let province = w.province(1).unwrap().clone();
+    let mut poor = World::new(
+        [country],
+        [(1, province)].into(),
+        [1],
+        [],
+        base.state().military_rules().clone(),
+        [],
+    )
+    .unwrap()
+    .with_script_catalog(w.script_catalog().clone())
+    .with_government_history([("PRU".into(), history)].into());
+    assert!(!quote(&poor).available);
+    assert!(poor.execute(ai.clone(), date).is_err());
+    w.execute(ai, date).unwrap();
+    assert_eq!(
+        (balance(&w), w.country("PRU").unwrap().monarch_power.mil),
+        (10000, 450)
+    );
+    for _ in 1..10 {
+        let q = quote(&w);
+        assert!(q.available, "{q:?}");
+        w.execute(
+            Command::UseGovernmentInteraction {
+                country: "PRU".into(),
+                mechanic_id: mid.into(),
+                interaction_id: action.into(),
+                expected: q.expected.unwrap(),
+            },
+            date,
+        )
+        .unwrap();
+    }
+    assert_eq!(balance(&w), 100000);
+    let mut enhanced = w.government_rules().clone();
+    enhanced
+        .reforms
+        .get_mut("prussian_monarchy_base")
+        .unwrap()
+        .custom_attributes
+        .push(("GER_buff_prussian_militarization".into(), true));
+    let enhanced = w.clone().with_government_rules(enhanced);
+    assert_eq!(
+        enhanced
+            .country_modifier_breakdown("PRU", ModifierKey::InfantryPower)
+            .unwrap()
+            .permille_total,
+        100
+    );
+    assert!(!quote(&w).available);
+    for (key, value) in [
+        (ModifierKey::Discipline, 100),
+        (ModifierKey::ManpowerRecoverySpeed, 200),
+        (ModifierKey::LandMaintenanceModifier, -200),
+        (ModifierKey::InfantryPower, 0),
+    ] {
+        assert_eq!(
+            w.country_modifier_breakdown("PRU", key)
+                .unwrap()
+                .permille_total,
+            value,
+            "{key:?}"
+        );
+    }
+    assert_eq!(
+        w.power_monthly_breakdown("PRU", mid, pid, date, None)
+            .unwrap()
+            .monthly_micro,
+        -500000
+    );
+    Simulation::new(date).advance_days(&mut w, 1, Some("PRU"));
+    assert_eq!(balance(&w), 99500);
 }

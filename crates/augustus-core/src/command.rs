@@ -221,6 +221,10 @@ pub enum Command {
         country: String,
         group: String,
     },
+    AbandonIdeaGroup {
+        country: String,
+        expected: Box<crate::AbandonQuote>,
+    },
     BuyIdea {
         country: String,
         group: String,
@@ -811,6 +815,7 @@ impl Command {
             | Self::TriggerCustomGui { country, .. }
             | Self::SelectLandUnit { country, .. }
             | Self::SelectIdeaGroup { country, .. }
+            | Self::AbandonIdeaGroup { country, .. }
             | Self::BuyIdea { country, .. }
             | Self::UnlockAgeAbility { country, .. }
             | Self::StartGoldenAge { country }
@@ -1378,6 +1383,24 @@ impl World {
                     sink,
                 );
                 Ok(CommandOutcome::IdeaGroupSelected { group })
+            }
+            Command::AbandonIdeaGroup { country, expected } => {
+                let (quote, after, mut events) =
+                    self.plan_abandon_idea_group(&country, &expected.group, date, humans)?;
+                if quote != *expected {
+                    return Err(crate::IdeaError::AbandonChanged.into());
+                }
+                *self = after;
+                if let Some(sink) = sink {
+                    for event in events.drain() {
+                        sink.push(event.date, event.kind);
+                    }
+                }
+                self.change_log.country(
+                    D::MODIFIERS | D::POLICIES | D::MONARCH_PWR | D::MILITARY,
+                    &country,
+                );
+                Ok(CommandOutcome::Applied)
             }
             Command::BuyIdea {
                 country,

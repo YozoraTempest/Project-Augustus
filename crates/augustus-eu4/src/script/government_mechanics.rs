@@ -911,7 +911,27 @@ fn interaction_definition(
                         parsed.ai_chance = None;
                     } else {
                         parsed.ai_empty = false;
-                        parsed.ai_chance = Some(c.weight(Some(child)));
+                        // The AI checks this neighbor comparison against the land
+                        // graph in World::ai_militarization. Keep all other factors
+                        // in the ordinary WeightSpec, including the MIL reserve.
+                        let mut weight = child.clone();
+                        if mechanic == "militarization_mechanic"
+                            && interaction == "boost_militarization"
+                        {
+                            weight.fields.retain(|field| {
+                                !(field.key == "modifier"
+                                    && field.fields.len() == 2
+                                    && field.fields.iter().any(|f| {
+                                        f.key == "factor" && fixed_i64(f, 1000) == Some(0)
+                                    })
+                                    && field.fields.iter().any(|f| {
+                                        f.key == "neighbors_tech_discount"
+                                            && f.op == Operator::Equal
+                                            && fixed_i64(f, 1000) == Some(50)
+                                    }))
+                            });
+                        }
+                        parsed.ai_chance = Some(c.weight(Some(&weight)));
                     }
                 } else {
                     c.invalid(child);

@@ -264,6 +264,7 @@ pub(super) fn load(
         }
     }
     if !rules.groups.is_empty() {
+        rules.refund_rate = defines.money("NCountry", "ABANDON_IDEAGROUP_REFUND")?;
         rules.cost = defines.u32("NCountry", "PS_BUY_IDEA")?.unwrap_or(400);
     }
     rules.national = assigned

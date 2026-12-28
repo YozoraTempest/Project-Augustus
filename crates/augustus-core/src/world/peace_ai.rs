@@ -177,6 +177,20 @@ pub enum PeaceAiAction {
     },
 }
 
+fn modifier_utility(key: crate::ModifierKey, value: crate::ModifierValue) -> i64 {
+    let amount = match value {
+        crate::ModifierValue::Flat(n) => {
+            i64::try_from((n * crate::Money::from(100)).round()).unwrap_or_default()
+        }
+        crate::ModifierValue::Permille(n) => n,
+    };
+    if key.lower_is_better() {
+        -amount
+    } else {
+        amount
+    }
+}
+
 /// 按现有 `WeightSpec` 定点规则求权；未知零权条件保守标记跳过。
 fn government_ai_weight(
     eval: &Evaluator<'_>,
@@ -539,6 +553,12 @@ impl World {
                 None
             };
             if date.day() == 1 {
+                if let Some(cmd) = self.ai_militarization(&tag, date, humans) {
+                    let _ = self.execute_with_seats(cmd, date, sink.as_deref_mut(), Some(humans));
+                }
+                if let Some(cmd) = self.ai_free_policy(&tag, date, humans) {
+                    let _ = self.execute_with_seats(cmd, date, sink.as_deref_mut(), Some(humans));
+                }
                 if !at_war {
                     self.manage_cultures_and_trade(&tag, date, humans, sink.as_deref_mut());
                 }
@@ -723,6 +743,92 @@ impl World {
     }
 
     /// 月度改革 AI：只在最早缺失层内从可负担候选中按权重确定性选择并提交一层。
+    pub fn ai_militarization(&self, tag: &str, date: GameDate, humans: &[&str]) -> Option<Command> {
+        let country = self.country(tag)?;
+        let mechanic = "militarization_mechanic";
+        let action = "boost_militarization";
+        if humans.contains(&tag)
+            || self.has_government_mechanic_at(tag, mechanic, date, Some(humans)) != Some(true)
+        {
+            return None;
+        }
+        let ai = self
+            .government_rules()
+            .mechanic(mechanic)?
+            .interaction(action)?
+            .ai_chance
+            .as_ref()?;
+        let (weight, uncertain) = government_ai_weight(
+            &Evaluator::new(self, date, Some(humans)),
+            &ScopeContext::country(tag),
+            ai,
+        );
+        if weight == 0
+            || uncertain
+            || self
+                .owned_land_provinces(tag)
+                .flat_map(|id| self.foreign_neighbors(id, tag))
+                .any(|other| {
+                    self.country(other)
+                        .and_then(|c| c.mil_tech)
+                        .zip(country.mil_tech)
+                        .is_some_and(|(other, ours)| other > ours)
+                })
+        {
+            return None;
+        }
+        let quote = self
+            .quote_government_interaction(tag, mechanic, action, date, Some(humans))
+            .ok()?;
+        if !quote.available {
+            return None;
+        }
+        Some(Command::UseGovernmentInteraction {
+            country: tag.into(),
+            mechanic_id: mechanic.into(),
+            interaction_id: action.into(),
+            expected: quote.expected?,
+        })
+    }
+
+    fn ai_free_policy(&self, tag: &str, date: GameDate, humans: &[&str]) -> Option<Command> {
+        if self.country(tag)?.idea_groups().len() < 2 {
+            return None;
+        }
+        let facts = self.policy_gate_facts(tag);
+        self.script_catalog
+            .policy_rules
+            .definitions
+            .values()
+            .filter(|def| {
+                def.is_executable() && def.evaluate_allow(&facts) == crate::script::TriBool::True
+            })
+            .filter_map(|def| {
+                let score = def
+                    .modifiers
+                    .iter()
+                    .filter_map(|m| Some(modifier_utility(m.target?, m.value?)))
+                    .sum::<i64>();
+                if score <= 0 {
+                    return None;
+                }
+                let q = self.quote_policy(tag, &def.id, true, date, Some(humans));
+                let expected = q.expected?;
+                (q.available && expected.charge_now == 0 && expected.used < expected.free)
+                    .then_some((
+                        score,
+                        Command::SetPolicy {
+                            country: tag.into(),
+                            policy_id: def.id.clone(),
+                            active: true,
+                            expected,
+                        },
+                    ))
+            })
+            .max_by_key(|(score, _)| *score)
+            .map(|(_, cmd)| cmd)
+    }
+
     fn manage_government_reform(
         &mut self,
         tag: &str,
@@ -1423,19 +1529,7 @@ impl World {
         let score = |idea: &crate::Idea| -> i64 {
             idea.effects
                 .iter()
-                .map(|effect| {
-                    let amount = match effect.value {
-                        crate::ModifierValue::Flat(n) => {
-                            i64::try_from((n * crate::Money::from(100)).round()).unwrap_or_default()
-                        }
-                        crate::ModifierValue::Permille(n) => n,
-                    };
-                    if effect.key.lower_is_better() {
-                        -amount
-                    } else {
-                        amount
-                    }
-                })
+                .map(|effect| modifier_utility(effect.key, effect.value))
                 .sum()
         };
         let reserve = |world: &World, branch, date| {

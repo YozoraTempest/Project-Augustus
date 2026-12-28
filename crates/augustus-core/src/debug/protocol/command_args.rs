@@ -247,6 +247,10 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
             country,
             group: text("group")?,
         },
+        "abandon_idea_group" => Command::AbandonIdeaGroup {
+            country,
+            expected: args.quoted_expected(&["expected"])?,
+        },
         "buy_idea" => Command::BuyIdea {
             country,
             group: text("group")?,

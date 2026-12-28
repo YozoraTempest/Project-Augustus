@@ -100,6 +100,7 @@ fn group(id: &str, branch: MonarchPowerKind, ideas: &[&str]) -> IdeaGroup {
 fn idea_rules(groups: Vec<(&str, MonarchPowerKind, &[&str])>) -> IdeaRules {
     IdeaRules {
         cost: 400,
+        refund_rate: None,
         groups: groups
             .into_iter()
             .map(|(id, branch, ideas)| (id.to_owned(), group(id, branch, ideas)))
@@ -4394,4 +4395,146 @@ fn broken_policy_rules_skip_benefits_and_leave_a_diagnostic_without_mutation() {
     );
     // 月度政治本身仍会加君主点数；政策破损不额外扣款。
     assert!(broken.country("AAA").unwrap().monarch_power.adm >= balance);
+}
+
+#[test]
+fn abandon_idea_group_requires_art_of_war_and_reconciles() {
+    let mut ideas = idea_rules(vec![
+        ("trade", MonarchPowerKind::Dip, &["a", "b"]),
+        ("other", MonarchPowerKind::Adm, &["c"]),
+    ]);
+    ideas.national.insert(
+        "AAA".into(),
+        NationalIdeaRules {
+            ideas: vec![Idea::default()],
+            ..Default::default()
+        },
+    );
+    let rules = rules_with(
+        default_params(),
+        vec![
+            supported_def(
+                "dependent",
+                MonarchPowerKind::Adm,
+                TriggerExpr::Always(true),
+                TriggerExpr::FullIdeaGroup("trade".into()),
+            ),
+            allowed_def("keep", MonarchPowerKind::Adm),
+        ],
+    );
+    let build = |free: bool| {
+        let mut catalog = ScriptCatalog {
+            policy_rules: rules.clone(),
+            ..Default::default()
+        };
+        if free {
+            catalog.enabled_dlcs.insert("Art of War".into());
+        }
+        let mut w = realm_catalog(Country::new("AAA"), catalog, ideas.clone());
+        select_and_complete_group(&mut w, "trade", &["a", "b"]);
+        select_and_complete_group(&mut w, "other", &["c"]);
+        w
+    };
+    let mut w = build(true);
+    for id in ["dependent", "keep"] {
+        w.execute(quote_command(&w, "AAA", id, true, opening()), opening())
+            .unwrap();
+    }
+    let q = w
+        .quote_abandon_idea_group("AAA", "trade", opening())
+        .unwrap();
+    assert_eq!(q.policies, ["dependent"]);
+    assert_eq!(q.national_before, Some((1, true)));
+    assert_eq!(q.national_after, Some((0, false)));
+    assert_eq!(w.policy_capacity("AAA").unwrap().monthly_due_total(), 1);
+    assert_eq!(
+        (q.paid, q.refund, q.standard_count, q.bonus),
+        (800, 80, 0, true)
+    );
+    let cmd = Command::AbandonIdeaGroup {
+        country: "AAA".into(),
+        expected: Box::new(q),
+    };
+    let mut plain = build(false);
+    assert_eq!(
+        plain.quote_abandon_idea_group("AAA", "trade", opening()),
+        Err(augustus_core::IdeaError::AbandonDisabled)
+    );
+    assert!(plain.execute(cmd.clone(), opening()).is_err());
+    w.execute(cmd.clone(), opening()).unwrap();
+    let c = w.country("AAA").unwrap();
+    assert_eq!(c.monarch_power.dip, 49280);
+    assert_eq!(w.policy_capacity("AAA").unwrap().monthly_due_total(), 0);
+    assert_eq!(c.idea_groups()[0].group, "other");
+    assert_eq!(c.policies().active().keys().collect::<Vec<_>>(), ["keep"]);
+    select_and_complete_group(&mut w, "trade", &[]);
+    assert!(w.execute(cmd, opening()).is_err());
+    assert_eq!(
+        w.quote_abandon_idea_group("AAA", "trade", opening())
+            .unwrap()
+            .refund,
+        0
+    );
+}
+
+#[test]
+fn d4_policy_combat_and_price_consumption() {
+    let policy = prototype_policy_def(
+        "army",
+        MonarchPowerKind::Mil,
+        &[
+            (
+                "shock_damage",
+                ModifierKey::ShockDamage,
+                ModifierValue::Permille(500),
+            ),
+            (
+                "fire_damage",
+                ModifierKey::FireDamage,
+                ModifierValue::Permille(500),
+            ),
+            (
+                "infantry_cost",
+                ModifierKey::InfantryCost,
+                ModifierValue::Permille(-250),
+            ),
+        ],
+    );
+    let mut world = economic_policy_world(vec![policy.clone()]);
+    enable_policy_at(&mut world, "army", opening());
+    assert_eq!(
+        world.recruitment_terms(1, UnitKind::Infantry).0,
+        Money::new(75, 2)
+    );
+    let base = run_policy_battle(vec![policy.clone()], None, UnitKind::Infantry);
+    let buff = run_policy_battle(vec![policy], Some("army"), UnitKind::Infantry);
+    assert!(buff.0 > base.0);
+}
+
+#[test]
+fn abandon_idea_group_uses_receipts_and_rejects_pure_files() {
+    let mut ideas = idea_rules(vec![("trade", MonarchPowerKind::Dip, &["a", "b"])]);
+    ideas.groups.get_mut("trade").unwrap().ideas[0]
+        .effects
+        .push(IdeaEffect {
+            key: ModifierKey::IdeaCost,
+            script_key: "idea_cost".into(),
+            value: ModifierValue::Permille(-250),
+        });
+    let mut catalog = ScriptCatalog::default();
+    let mut w = realm_catalog(Country::new("AAA"), catalog.clone(), ideas);
+    select_and_complete_group(&mut w, "trade", &["a", "b"]);
+    assert_eq!(
+        w.quote_abandon_idea_group("AAA", "trade", opening()),
+        Err(augustus_core::IdeaError::AbandonDisabled)
+    );
+    catalog.enabled_dlcs.insert("Art of War".into());
+    let w = w.with_script_catalog(catalog);
+    let q = w
+        .quote_abandon_idea_group("AAA", "trade", opening())
+        .unwrap();
+    assert_eq!((q.paid, q.refund), (700, 70));
+    let legacy: augustus_core::IdeaGroupProgress =
+        serde_json::from_value(json!({"group":"trade","purchased":2})).unwrap();
+    assert!(legacy.paid.is_empty());
 }

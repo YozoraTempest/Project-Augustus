@@ -9,6 +9,31 @@ use augustus_core::{
 pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
     use ModifierKey::*;
     Some(match key {
+        "movement_speed" => MovementSpeed,
+        "land_attrition" => LandAttrition,
+        "reinforce_speed" => ReinforceSpeed,
+        "shock_damage" => ShockDamage,
+        "fire_damage" => FireDamage,
+        "ship_durability" => ShipDurability,
+        "cavalry_cost" => CavalryCost,
+        "infantry_cost" => InfantryCost,
+        "global_regiment_cost" => GlobalRegimentCost,
+        "naval_maintenance_modifier" => NavalMaintenanceModifier,
+        "global_ship_cost" => GlobalShipCost,
+        "global_ship_recruit_speed" => GlobalShipRecruitSpeed,
+        "recover_navy_morale_speed" => RecoverNavyMoraleSpeed,
+        "sunk_ship_morale_hit_recieved" => SunkShipMoraleHitRecieved,
+        "vassal_forcelimit_bonus" => VassalForcelimitBonus,
+        "hostile_attrition" => HostileAttrition,
+        "religious_unity" => ReligiousUnity,
+        "spy_offence" => SpyOffence,
+        "global_spy_defence" => GlobalSpyDefence,
+        "missionaries" => Missionaries,
+        "church_loyalty_modifier" => ChurchLoyaltyModifier,
+        "nobles_loyalty_modifier" => NoblesLoyaltyModifier,
+        "local_prosperity_growth" => LocalProsperityGrowth,
+        "local_monthly_devastation" => LocalMonthlyDevastation,
+        "development_cost_in_primary_culture" => DevelopmentCostInPrimaryCulture,
         "imperial_authority" => ImperialAuthority,
         "imperial_authority_value" => ImperialAuthorityValue,
         "papal_influence" => PapalInfluence,
@@ -226,16 +251,12 @@ pub(super) fn parse_personality_modifier(
     let kind = match key {
         "army_tradition_decay" => ArmyTraditionDecay,
         "available_province_loot" => AvailableProvinceLoot,
-        "global_spy_defence" => GlobalSpyDefence,
         "leader_land_manuever" => LeaderLandManeuver,
         "leader_land_shock" => LeaderLandShock,
         "leader_naval_shock" => LeaderNavalShock,
         "merc_maintenance_modifier" => MercMaintenanceModifier,
         "monthly_blood" => MonthlyBlood,
         "raze_power_gain" => RazePowerGain,
-        "ship_durability" => ShipDurability,
-        "shock_damage" => ShockDamage,
-        "spy_offence" => SpyOffence,
         "unrest_catholic_provinces" => UnrestCatholicProvinces,
         _ => parse_modifier_key(key)?,
     };
@@ -248,7 +269,8 @@ fn modifier_value(kind: ModifierKey, key: &str, raw: &str) -> Option<(ModifierKe
     if is_policy_slot_key(kind)
         || matches!(
             kind,
-            AllowedNumOfBuildings
+            Missionaries
+                | AllowedNumOfBuildings
                 | NumOfParliamentIssues
                 | ArtilleryLevelsAvailableVsFort
                 | GlobalSailors
@@ -260,7 +282,10 @@ fn modifier_value(kind: ModifierKey, key: &str, raw: &str) -> Option<(ModifierKe
         return Some((kind, ModifierValue::Flat(amount)));
     }
     let value = match kind {
-        GoverningCapacity
+        HostileAttrition
+        | LocalMonthlyDevastation
+        | LocalProsperityGrowth
+        | GoverningCapacity
         | MinLocalAutonomy
         | LocalGoverningCostIncrease
         | Colonists
@@ -427,8 +452,14 @@ mod tests {
             parse_personality_modifier("shock_damage", "0.05"),
             Some((ModifierKey::ShockDamage, ModifierValue::Permille(50)))
         );
-        assert_eq!(parse_modifier_key("shock_damage"), None);
-        assert_eq!(parse_modifier_value("shock_damage", "0.05"), None);
+        assert_eq!(
+            parse_modifier_key("shock_damage"),
+            Some(ModifierKey::ShockDamage)
+        );
+        assert_eq!(
+            parse_modifier_value("shock_damage", "0.05"),
+            parse_personality_modifier("shock_damage", "0.05")
+        );
     }
 
     #[test]

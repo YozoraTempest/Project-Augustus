@@ -269,6 +269,14 @@ impl World {
             )
         };
         value += 100 * self.country_rate(tag, key);
+        if !influence {
+            value += 100
+                * match id {
+                    "estate_church" => self.country_rate(tag, K::ChurchLoyaltyModifier),
+                    "estate_nobles" => self.country_rate(tag, K::NoblesLoyaltyModifier),
+                    _ => 0,
+                };
+        }
         for m in static_rules {
             if eval.eval_bool(scope, &m.trigger) {
                 value += i64::from(m.value_milli)

@@ -45,9 +45,22 @@ impl World {
                 regiment_count,
                 supply_limit,
                 self.guard_modifiers(&army.country).attrition,
-                self.leader_rate(army.general, "land_attrition"),
+                self.attrition_rates(army, province),
             ),
         })
+    }
+
+    pub(super) fn attrition_rates(&self, army: &Army, province: u32) -> (i64, crate::Money) {
+        let tag = &army.country;
+        let local = self.leader_rate(army.general, "land_attrition")
+            + self.country_rate(tag, crate::ModifierKey::LandAttrition);
+        let hostile = self.provinces[&province]
+            .owner
+            .as_deref()
+            .filter(|owner| self.at_war(tag, owner))
+            .map(|owner| self.country_flat(owner, crate::ModifierKey::HostileAttrition))
+            .unwrap_or_default();
+        (local, hostile)
     }
 
     /// 只在进入 1 日时调用。先完成当天抵达，再按抵达后的省份结算；不从人力池扣人。
@@ -67,14 +80,12 @@ impl World {
             let Some(limit) = self.land_supply_limit(province) else {
                 continue;
             };
-            if occupation <= limit {
-                continue;
-            }
+
             for id in ids {
                 let modifier = self
                     .guard_modifiers(&self.army_rows()[&id].country)
                     .attrition;
-                let local = self.army_leader_rate(id, "land_attrition");
+                let local = self.attrition_rates(&self.army_rows()[&id], province);
                 let army = self.military.armies.get_mut(&id).expect("core_text");
                 let mut losses = [0_u64; 3];
                 army.regiments.retain_mut(|regiment| {
@@ -125,7 +136,7 @@ impl World {
         }
     }
 
-    /// 统计 `targets` 在 `on` 抵达后的驻地，只返回超载省份及其（团数，补给上限）。
+    /// 统计 `targets` 在 `on` 抵达后的驻地，返回所有目标省份及其（团数，补给上限）。
     /// 同一驻地的其他国家军队也计入团数。
     pub(super) fn reinforcement_supply_load(
         &self,
@@ -148,7 +159,7 @@ impl World {
             .into_iter()
             .filter_map(|(province, total)| {
                 let limit = self.land_supply_limit(province)?;
-                (total > limit).then_some((province, (total, limit)))
+                Some((province, (total, limit)))
             })
             .collect()
     }
@@ -215,7 +226,13 @@ fn regiment_count_of(army: &Army) -> u32 {
     u32::try_from(army.regiments.len()).unwrap_or(u32::MAX)
 }
 
-fn army_loss(army: &Army, occupation: u32, limit: u32, modifier: crate::Money, local: i64) -> u32 {
+fn army_loss(
+    army: &Army,
+    occupation: u32,
+    limit: u32,
+    modifier: crate::Money,
+    local: (i64, crate::Money),
+) -> u32 {
     army.regiments.iter().fold(0u32, |total, regiment| {
         total.saturating_add(scoped_regiment_loss(
             regiment, occupation, limit, modifier, local,
@@ -228,10 +245,15 @@ pub(super) fn scoped_regiment_loss(
     occupation: u32,
     limit: u32,
     guard: crate::Money,
-    local: i64,
+    local: (i64, crate::Money),
 ) -> u32 {
-    let base = regiment_loss(regiment, occupation, limit, guard);
-    (i64::from(base) * (1000 + local) / 1000).clamp(0, i64::from(regiment.strength)) as u32
+    let (local, hostile) = local;
+    let extra = i64::try_from(
+        (crate::Money::from(regiment.strength) * hostile / crate::Money::from(100)).floor(),
+    )
+    .unwrap_or_default();
+    let base = i64::from(regiment_loss(regiment, occupation, limit, guard)) + extra;
+    (base * (1000 + local) / 1000).clamp(0, i64::from(regiment.strength)) as u32
 }
 
 /// 超出上限时百分比为 min(5, 超出团数 × 10 / 上限)，每人损失按这个比例向下取整。

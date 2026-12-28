@@ -133,6 +133,7 @@ mod f41_domination {
             .push(IdeaGroupProgress {
                 group: "trade".into(),
                 purchased: 3,
+                paid: vec![],
             });
         let discipline = |w: &crate::World| {
             w.country_modifier_breakdown("FRA", ModifierKey::Discipline)

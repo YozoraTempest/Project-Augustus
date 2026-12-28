@@ -464,6 +464,13 @@ impl World {
             }
         }
         for ((id, ship), (hull, morale, attackers)) in damage {
+            let tag = &self.fleets()[&id].country;
+            let durability = self
+                .country_factor(tag, crate::ModifierKey::ShipDurability)
+                .max(1) as u64;
+            let hull = (u64::from(hull) * 1000).div_ceil(durability).min(1000) as u32;
+            let hit = (self.country_factor(tag, crate::ModifierKey::SunkShipMoraleHitRecieved) / 20)
+                .min(1000) as u32;
             // Ship morale is stored as a fraction of maximum morale.
             let factor = self
                 .country_factor(
@@ -479,6 +486,10 @@ impl World {
             if health.hull == 0 {
                 fleet.condition.remove(&ship);
                 let model = fleet.ships.remove(&ship).unwrap();
+                for &other in fleet.ships.keys() {
+                    let condition = fleet.condition.entry(other).or_default();
+                    condition.morale = condition.morale.saturating_sub(hit);
+                }
                 let kind = self.naval_rules.ships[&model].kind;
                 let sea = fleet.province;
                 self.change_log.country(
@@ -572,10 +583,16 @@ impl World {
                 return;
             }
         }
+        let recovery = (self.country_factor(
+            &self.fleets()[&id].country,
+            crate::ModifierKey::RecoverNavyMoraleSpeed,
+        ) * if port { 80 } else { 20 }
+            / 1000)
+            .min(1000) as u32;
         let fleet = self.naval.fleets.get_mut(&id).unwrap();
         fleet.retreating = false;
         for condition in fleet.condition.values_mut() {
-            condition.morale = (condition.morale + if port { 80 } else { 20 }).min(1000);
+            condition.morale = (condition.morale + recovery).min(1000);
             if port {
                 condition.hull = (condition.hull + 30).min(1000);
             }

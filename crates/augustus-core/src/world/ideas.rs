@@ -12,6 +12,7 @@ use crate::{
 #[derive(Debug, Clone, Default)]
 pub struct IdeaRules {
     pub cost: u32,
+    pub refund_rate: Option<crate::Money>,
     pub groups: BTreeMap<String, IdeaGroup>,
     pub national: BTreeMap<String, NationalIdeaRules>,
 }
@@ -49,6 +50,9 @@ pub struct IdeaEffect {
 pub struct IdeaGroupProgress {
     pub group: String,
     pub purchased: usize,
+    /// Old saves have no receipts. Only the missing prefix uses the standard price.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paid: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -60,6 +64,10 @@ pub struct IdeaQuote {
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum IdeaError {
+    #[error("Art of War is disabled")]
+    AbandonDisabled,
+    #[error("idea abandonment quote changed")]
+    AbandonChanged,
     #[error("unknown country")]
     UnknownCountry,
     #[error("idea group is unavailable")]
@@ -83,6 +91,8 @@ pub enum IdeaError {
 impl IdeaError {
     pub fn error_code(&self) -> &'static str {
         match self {
+            Self::AbandonDisabled => "art_of_war_disabled",
+            Self::AbandonChanged => "abandon_quote_changed",
             Self::UnknownCountry => "unknown_country",
             Self::UnknownGroup => "idea_group_unavailable",
             Self::DuplicateGroup => "duplicate_idea_group",
@@ -144,6 +154,7 @@ impl World {
             .push(IdeaGroupProgress {
                 group,
                 purchased: 0,
+                paid: Vec::new(),
             });
         Ok(())
     }
@@ -206,12 +217,13 @@ impl World {
                 required: quote.cost,
                 available: quote.available,
             })?;
-        country
+        let slot = country
             .idea_groups
             .iter_mut()
             .find(|slot| slot.group == group)
-            .unwrap()
-            .purchased += 1;
+            .unwrap();
+        slot.purchased += 1;
+        slot.paid.push(quote.cost);
         if self.country_morale_milli(tag) < morale_before {
             self.clamp_country_army_morale(tag);
         }

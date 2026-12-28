@@ -213,13 +213,21 @@ impl Panel<'_> {
                 self.action(
                     self.loc(&a.name_key),
                     a.icon.as_deref().unwrap_or(&a.id),
-                    a.cost_milli
-                        .map(|v| {
-                            format!(
-                                "{} {}",
-                                v as f64 / 1000.,
-                                a.cost_type.as_deref().unwrap_or_default()
-                            )
+                    self.opening
+                        .state()
+                        .government_rules()
+                        .mechanic(&m.id)
+                        .and_then(|def| def.interactions.iter().find(|item| item.id == a.id))
+                        .and_then(|def| def.military_purchase(&m.id))
+                        .map(|(mil, gain)| format!("{mil} MIL → +{}", gain as f64 / 1000.))
+                        .or_else(|| {
+                            a.cost_milli.map(|v| {
+                                format!(
+                                    "{} {}",
+                                    v as f64 / 1000.,
+                                    a.cost_type.as_deref().unwrap_or_default()
+                                )
+                            })
                         })
                         .unwrap_or_default(),
                     a.block.map(|b| b.error_code().to_owned()),
@@ -239,26 +247,44 @@ impl Panel<'_> {
             && let Reply::Policies(p) = reply.as_ref()
             && p.country == country
         {
-            for a in p.policies.iter().filter(|a| a.active) {
+            for a in p.policies.iter().filter(|a| a.active || a.executable) {
+                let action = if a.active { &a.disable } else { &a.enable };
+                let mut lines = a
+                    .modifiers
+                    .iter()
+                    .filter_map(|m| {
+                        let amount = match m.value? {
+                            augustus_core::ModifierValue::Flat(v) => format!("{v:+}"),
+                            augustus_core::ModifierValue::Permille(v) => {
+                                format!("{:+.1}%", v as f64 / 10.)
+                            }
+                        };
+                        Some(format!("{} {amount}", self.loc(&m.key)))
+                    })
+                    .collect::<Vec<_>>();
+                if let Some(date) = a.earliest_revoke_on {
+                    lines.push(date.to_string());
+                }
+                if let Some(q) = &action.expected {
+                    lines.push(format!("{} / month  {}", q.monthly_after, q.power.id()));
+                }
                 self.action(
                     self.loc(&a.id),
                     &a.id,
-                    "−".into(),
-                    a.disable.error_code.clone(),
-                    a.earliest_revoke_on
-                        .map(|date| date.to_string())
-                        .unwrap_or_default(),
-                    a.disable
+                    if a.active { "−" } else { "+" }.into(),
+                    action.error_code.clone(),
+                    lines.join("\n"),
+                    action
                         .expected
                         .clone()
-                        .filter(|_| a.disable.can_submit)
+                        .filter(|_| action.can_submit)
                         .map(|expected| Command::SetPolicy {
                             country: country.clone(),
                             policy_id: a.id.clone(),
-                            active: false,
+                            active: !a.active,
                             expected,
                         }),
-                )
+                );
             }
         }
         Some(())
