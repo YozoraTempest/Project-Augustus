@@ -34,9 +34,11 @@ fn d4_prices_spies_limits_and_land_conditions() {
     let light = rules.ships.get_mut(ShipKind::Light.id()).unwrap();
     light.cost = Money::from(20);
     light.days = 100;
+    let domestic = w.country_land_force_limit("AAA").unwrap();
     let mut ties = DiplomacyState::default();
     ties.add_subject("AAA", "BBB", SubjectKind::Vassal);
     let w = w.with_naval_rules(rules).with_diplomacy(ties);
+    assert_eq!(w.country_land_force_limit("AAA"), Some(domestic));
     let mut boosted = modified(
         w.clone(),
         [
@@ -67,10 +69,7 @@ fn d4_prices_spies_limits_and_land_conditions() {
         .unwrap();
     assert_eq!(q.cost, Money::from(15));
     assert_eq!(q.task.progress(coast::date()).total_days, 90);
-    assert_eq!(
-        boosted.country_land_force_limit("AAA").unwrap(),
-        w.country_land_force_limit("AAA").unwrap() + 1
-    );
+    assert_eq!(boosted.country_land_force_limit("AAA"), Some(domestic + 1));
     let outbound = NetworkKey::new("AAA", "BBB");
     let inbound = NetworkKey::new("BBB", "AAA");
     assert!(

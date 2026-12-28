@@ -965,7 +965,12 @@ impl World {
     }
 
     fn raw_land_force_limit(&self, tag: &str) -> Money {
+        let domestic = self.domestic_force_limit(tag);
         let bonus = self.country_rate(tag, ModifierKey::VassalForcelimitBonus);
+        if bonus == 0 {
+            return domestic;
+        }
+        // 附庸的固定 1 点和本国军限的 10% 只作修正基数，不能额外改变无修正的开局军限。
         let subjects = self
             .diplomacy
             .subjects
@@ -973,7 +978,7 @@ impl World {
             .filter(|(_, tie)| tie.overlord == tag && tie.kind == crate::SubjectKind::Vassal)
             .map(|(subject, _)| Money::ONE + self.domestic_force_limit(subject) / Money::TEN)
             .sum::<Money>();
-        self.domestic_force_limit(tag) + subjects * Money::new((1000 + bonus).max(0), 3)
+        domestic + subjects * Money::new(bonus.max(-1000), 3)
     }
 
     fn domestic_force_limit(&self, tag: &str) -> Money {
