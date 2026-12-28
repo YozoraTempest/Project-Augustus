@@ -550,7 +550,12 @@ impl World {
                 )
                 .ok_or(ScriptError::Unavailable)?;
             }
-            ChangeTradeGoods(value) | RenameCapital(value) => {
+            RenameCapital(value) => {
+                let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                self.rename_capital(tag, value)
+                    .map_err(|_| ScriptError::InvalidScope)?;
+            }
+            ChangeTradeGoods(value) => {
                 let id = c
                     .current
                     .geographic_province(self)
@@ -559,11 +564,7 @@ impl World {
                     .provinces
                     .get_mut(&id)
                     .ok_or(ScriptError::InvalidScope)?;
-                if matches!(e, ChangeTradeGoods(_)) {
-                    p.trade_good = Some(value.clone());
-                } else {
-                    p.city_name = Some(value.clone());
-                }
+                p.trade_good = Some(value.clone());
                 let owner = p.owner.clone();
                 self.change_log.province(
                     D::PROVINCE_ECO | D::TRADE | D::SCRIPT,
@@ -621,33 +622,18 @@ impl World {
                     RestoreCountryColor => None,
                     _ => unreachable!(),
                 };
-                let country = self.country_mut(tag).ok_or(ScriptError::InvalidScope)?;
-                if country.override_color != color {
-                    country.override_color = color;
-                    self.change_log
-                        .country(D::SCRIPT | D::DYNAMIC_COUNTRIES | D::MAP_CONTROL, tag);
-                    self.change_log
-                        .map_control_provinces
-                        .extend(self.owned_land.get(tag).into_iter().flatten());
-                    self.change_log
-                        .map_control_provinces
-                        .extend(self.extra_territory.get(tag).into_iter().flatten());
-                    self.control_changed = true;
-                }
+                self.set_country_color(tag, color)
+                    .map_err(|_| ScriptError::InvalidScope)?;
             }
             OverrideCountryName(_) | RestoreCountryName => {
                 let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
-                let country = self.country_mut(tag).ok_or(ScriptError::InvalidScope)?;
-                let name = match e {
-                    OverrideCountryName(key) => Some(key.as_str()),
-                    RestoreCountryName => None,
-                    _ => unreachable!(),
+                let name = if let OverrideCountryName(key) = e {
+                    Some(key.as_str())
+                } else {
+                    None
                 };
-                if country.override_name.as_deref() != name {
-                    country.override_name = name.map(str::to_owned);
-                    self.change_log
-                        .country(D::SCRIPT | D::DYNAMIC_COUNTRIES, tag);
-                }
+                self.set_country_name(tag, name)
+                    .map_err(|_| ScriptError::InvalidScope)?;
             }
             UnlockDiplomaticAction(id) => {
                 let actor = c.current.country().ok_or(ScriptError::InvalidScope)?;

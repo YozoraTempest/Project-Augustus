@@ -1009,7 +1009,15 @@ impl View<'_> {
         t.province_modifiers = filtered(&s.province_modifiers, |id, m| {
             !m.hidden && self.explored(*id)
         });
-        t.global_event_targets = s.global_event_targets.clone();
+        t.global_event_targets = s
+            .global_event_targets
+            .iter()
+            .filter(|(_, target)| match target {
+                ScopeTarget::Country(tag) => self.known(tag),
+                ScopeTarget::Province(id) => self.explored(*id),
+            })
+            .map(|(name, target)| (name.clone(), target.clone()))
+            .collect();
         t
     }
 
@@ -1035,7 +1043,7 @@ impl View<'_> {
         let pending_events = s
             .pending_events
             .iter()
-            .filter(|p| self.own(&p.target_country))
+            .filter(|p| controller == Some(p.target_country.as_str()))
             .map(|p| {
                 let legal_option_mask = eval
                     .legal_options(p)
@@ -1138,8 +1146,7 @@ impl View<'_> {
                 .own
                 .and_then(|tag| s.country_variables.get(tag))
                 .cloned(),
-            enacted_decisions: self
-                .own
+            enacted_decisions: controller
                 .and_then(|tag| s.enacted_decisions.get(tag))
                 .cloned(),
             own_government_history: self.private(&w.government_history),
@@ -1672,7 +1679,15 @@ impl World {
                 }
                 s.countries.insert(tag.clone(), stored);
             }
-            if let Some(fields) = public {
+            if let Some(mut fields) = public {
+                // Only the controlling seat needs the receipts for refund quotes.
+                if controller != Some(tag.as_str())
+                    && let Some(groups) = &mut fields.idea_groups
+                {
+                    for group in groups {
+                        group.paid.clear();
+                    }
+                }
                 countries.insert(tag.clone(), fields);
             }
         }
@@ -2248,6 +2263,20 @@ impl AuthoritativeDelta {
                     return Err(InvalidPatch);
                 }
             }
+        }
+        if self.target.observer()
+            && (self
+                .lists
+                .pending_events
+                .as_ref()
+                .is_some_and(|events| !events.is_empty())
+                || self
+                    .lists
+                    .enacted_decisions
+                    .as_ref()
+                    .is_some_and(Option::is_some))
+        {
+            return Err(InvalidPatch);
         }
         if own.is_none() {
             let lists = &self.lists;
@@ -2860,6 +2889,9 @@ impl World {
         fresh.court = Default::default();
         fresh.church = Default::default();
         fresh.shadow_dynasties = Default::default();
+        fresh.lineage = Default::default();
+        fresh.identity = Default::default();
+        fresh.identity_events.clear();
         fresh.shadow_forces = Default::default();
         fresh.shadow_competition = Default::default();
         fresh.rivalry.accounts.clear();

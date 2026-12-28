@@ -466,3 +466,51 @@ fn formation_seat_rejects_queued_old_actor_even_after_revival() {
     w.reindex_owned_land();
     assert!(host.submit(1, request(3)).is_err());
 }
+
+#[test]
+fn v25_formation_restores_generations_before_lineage() {
+    let opening = world();
+    let mut w = opening.clone();
+    let edge = w.change_tag_atomic("AAA", "ZZZ", date()).unwrap();
+    w.override_country_name("ZZZ", "united").unwrap();
+    w.change_province_name(1, "new name").unwrap();
+    let save = crate::SaveEnvelope {
+        schema_version: crate::SAVE_SCHEMA_VERSION,
+        module_id: "eu4".into(),
+        content_root: "mini".into(),
+        rules_selection: w.rules_selection().clone(),
+        opening_date: date(),
+        debug_tainted: false,
+        game: crate::SavedGame::capture(&w, &crate::Simulation::new(date()), "ZZZ"),
+    };
+    let bytes = crate::SaveCodec::encode_json(&save).unwrap();
+    let restored = crate::SaveCodec::decode_json(&bytes)
+        .unwrap()
+        .game
+        .restore(&opening)
+        .unwrap()
+        .world;
+    assert_eq!(restored.country_instance("ZZZ"), edge.new_instance);
+    assert!(restored.was_tag("ZZZ", "AAA"));
+    assert_eq!(restored.script_country_name("ZZZ"), Some("united"));
+    assert_eq!(restored.province_name_override(1), Some("new name"));
+    assert!(restored.identity_events().is_empty());
+}
+#[test]
+fn v24_rejects_even_an_empty_v25_lineage() {
+    let w = world();
+    let mut save = serde_json::json!(crate::SaveEnvelope {
+        schema_version: 24,
+        module_id: "eu4".into(),
+        content_root: "mini".into(),
+        rules_selection: w.rules_selection().clone(),
+        opening_date: date(),
+        debug_tainted: false,
+        game: crate::SavedGame::capture(&w, &crate::Simulation::new(date()), "AAA")
+    });
+    let decode =
+        |s: &serde_json::Value| crate::SaveCodec::decode_json(&serde_json::to_vec(s).unwrap());
+    assert!(decode(&save).is_err());
+    save["game"].as_object_mut().unwrap().remove("lineage");
+    decode(&save).unwrap();
+}

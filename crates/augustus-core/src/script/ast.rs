@@ -2505,15 +2505,28 @@ impl CustomGuiScriptAudit {
 
 /// 仅从语法常量推断触发条件；不做任何世界态求值。
 pub fn static_trigger_value(trigger: &TriggerExpr) -> Option<bool> {
+    catalog_trigger_value(trigger, None)
+}
+
+// Only a known DLC with an explicit selection is constant for the mounted rules.
+fn catalog_trigger_value(trigger: &TriggerExpr, catalog: Option<&ScriptCatalog>) -> Option<bool> {
     use TriggerExpr::*;
     match trigger {
+        HasDlc(id) => {
+            let catalog = catalog?;
+            if catalog.enabled_dlcs.contains(id) {
+                Some(true)
+            } else {
+                catalog.known_dlcs.contains(id).then_some(false)
+            }
+        }
         Always(value) => Some(*value),
-        Not(inner) => static_trigger_value(inner).map(|value| !value),
-        ScriptDescription(_, inner) | HiddenTrigger(inner) => static_trigger_value(inner),
+        Not(inner) => catalog_trigger_value(inner, catalog).map(|value| !value),
+        ScriptDescription(_, inner) | HiddenTrigger(inner) => catalog_trigger_value(inner, catalog),
         And(terms) => {
             let mut value = Some(true);
             for term in terms {
-                match static_trigger_value(term) {
+                match catalog_trigger_value(term, catalog) {
                     Some(false) => return Some(false),
                     Some(true) => {}
                     None => value = None,
@@ -2524,7 +2537,7 @@ pub fn static_trigger_value(trigger: &TriggerExpr) -> Option<bool> {
         Or(terms) => {
             let mut value = Some(false);
             for term in terms {
-                match static_trigger_value(term) {
+                match catalog_trigger_value(term, catalog) {
                     Some(true) => return Some(true),
                     Some(false) => {}
                     None => value = None,
@@ -3042,7 +3055,8 @@ impl<'a> ScriptAuditor<'a> {
                 for (index, (limit, body)) in branches.iter().enumerate() {
                     let branch_path = format!("{path}.if[{index}]");
                     self.check_trigger(limit, section, &format!("{branch_path}.limit"), depth + 1);
-                    if static_trigger_value(limit) != Some(false) {
+                    let available = catalog_trigger_value(limit, Some(self.catalog));
+                    if available != Some(false) {
                         self.check_effects(
                             body,
                             section,
@@ -3050,7 +3064,7 @@ impl<'a> ScriptAuditor<'a> {
                             depth + 1,
                         );
                     }
-                    if static_trigger_value(limit) == Some(true) {
+                    if available == Some(true) {
                         return;
                     }
                 }
@@ -3122,7 +3136,6 @@ impl<'a> ScriptAuditor<'a> {
                 };
                 if matches!(effect, RemoveModifier(_)) {
                     // Removal only needs a resolved modifier ID, never its numeric effects.
-                    return;
                 } else if !def.invalid_keys.is_empty() {
                     self.gap(
                         ScriptSupportCode::InvalidModifier,

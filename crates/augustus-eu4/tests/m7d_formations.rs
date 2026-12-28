@@ -22,11 +22,19 @@ fn real_m7d_formation_chains() {
     .unwrap();
     let opening = mounted.opening(None, None, None).unwrap();
     let date = opening.start_date();
-    let mut sim = Simulation::new(date);
+    let sim = Simulation::new(date);
     let content = opening.state();
     // Set the campaign's technology and religious prerequisites once, leaving all decision definitions intact.
-    let mut data = json!(SavedGame::capture(content, &sim, "ENG"));
-    for c in data["countries"].as_array_mut().unwrap() {
+    let mut data = json!(augustus_core::SaveEnvelope {
+        schema_version: augustus_core::SAVE_SCHEMA_VERSION,
+        rules_selection: content.rules_selection().clone(),
+        module_id: "eu4".into(),
+        content_root: "real".into(),
+        opening_date: date,
+        debug_tainted: false,
+        game: SavedGame::capture(content, &sim, "ENG")
+    });
+    for c in data["game"]["countries"].as_array_mut().unwrap() {
         if matches!(
             c["tag"].as_str(),
             Some("MLO" | "ENG" | "CAS" | "MOS" | "BRA")
@@ -39,11 +47,13 @@ fn real_m7d_formation_chains() {
             }
         }
     }
-    let start = serde_json::from_value::<SavedGame>(data)
+    let start = augustus_core::SaveCodec::decode_json(&serde_json::to_vec(&data).unwrap())
         .unwrap()
+        .game
         .restore(content)
         .unwrap()
         .world;
+    drop(data);
     let mut failures = Vec::new();
     for (tag, new, id, required, regions, junior) in [
         (
@@ -111,6 +121,7 @@ fn real_m7d_formation_chains() {
             None,
         ),
     ] {
+        let mut sim = Simulation::new(date);
         let mut w = start.clone();
         let mut player = Some(tag.into());
         let mut tainted = false;
@@ -191,6 +202,23 @@ fn real_m7d_formation_chains() {
             )
             .unwrap();
         assert!(w.was_tag(new, tag), "{id}");
+        let read = augustus_core::debug::protocol::SessionRead {
+            world: &w,
+            simulation: &sim,
+            player: Some(new),
+            events: None,
+            status: json!({}),
+            country_name: &str::to_owned,
+            province_name: &|i| i.to_string(),
+        };
+        let result = read
+            .query("was_tag", json!({"old_tag":tag}).as_object().unwrap())
+            .unwrap();
+        assert_eq!(result["was_tag"], true);
+        if junior == Some("ARA") {
+            assert!(w.diplomacy().senior_union_with("SPA", "NAP"));
+            assert_eq!(w.monarch_identity("NAP"), w.monarch_identity("SPA"));
+        }
         assert_eq!(w.owned_land_provinces(tag).count(), 0);
         if let Some(subject) = junior {
             assert_eq!(w.owned_land_provinces(subject).count(), 0);
@@ -202,6 +230,13 @@ fn real_m7d_formation_chains() {
         if new == "PRU" {
             boost(&mut w, &sim);
         }
+        if w.script_state()
+            .scheduled_events
+            .iter()
+            .any(|e| e.event_id == "ideagroups.1" && e.target_country == new)
+        {
+            sim.advance_days(&mut w, 1, Some(new));
+        }
         if let Some(p) = w
             .script_state()
             .pending_events
@@ -210,7 +245,16 @@ fn real_m7d_formation_chains() {
         {
             let pending = SavedGame::capture(&w, &sim, new);
             for option_index in [0, 1] {
-                let mut branch = pending.clone().restore(content).unwrap().world;
+                let mut branch = match pending.clone().restore(content) {
+                    Ok(restored) => restored.world,
+                    Err(e) => {
+                        eprintln!("{id}: restore failed: {e:?}");
+                        failures.push(id);
+                        break;
+                    }
+                };
+                assert!(branch.was_tag(new, tag));
+                assert_eq!(branch.country_instance(new), w.country_instance(new));
                 branch
                     .execute(
                         Command::ResolveEventOption {
@@ -218,7 +262,7 @@ fn real_m7d_formation_chains() {
                             instance_id: p.instance_id,
                             option_index,
                         },
-                        date,
+                        sim.clock().date(),
                     )
                     .unwrap();
                 let chosen = branch.effective_national_ideas(new).map(|n| n.id.clone());
@@ -226,12 +270,18 @@ fn real_m7d_formation_chains() {
                     assert_eq!(chosen, old_ideas);
                 } else {
                     assert!(chosen.is_some());
+                    if new == "ITA" {
+                        assert_ne!(chosen, old_ideas);
+                    }
                 }
             }
         } else if new == "ITA" {
-            panic!("ITA missing ideagroups.1");
+            eprintln!("ITA missing ideagroups.1");
+            failures.push(id);
         }
-        eprintln!("{id} => {new} passed");
+        if !failures.contains(&id) {
+            eprintln!("{id} => {new} passed");
+        }
     }
     assert!(failures.is_empty(), "{failures:?}");
 }

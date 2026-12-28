@@ -700,7 +700,9 @@ impl Compiler<'_> {
             }
             "add_revolutionary_zeal" => E::AddRevolutionaryZeal(f.number(1000)?),
             "kill_ruler" if v == Some("yes") => E::KillRuler,
-            "kill_heir" if v == Some("yes") => E::KillHeir,
+            "kill_heir" if v == Some("yes") || (!f.non_object && f.fields.is_empty()) => {
+                E::KillHeir
+            }
             "kill_heir"
                 if self.diplomatic_court_effects()
                     && super::action_declarations::fields(self, f, &["allow_new_heir"])

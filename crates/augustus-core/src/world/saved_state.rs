@@ -37,7 +37,14 @@ impl World {
         };
         let mut instances = BTreeSet::new();
         let mut sequences = BTreeSet::new();
-        if s.global_flag_dates
+        if s.price_changes.iter().any(|(good, changes)| {
+            good.is_empty()
+                || changes.is_empty()
+                || changes.iter().any(|(key, change)| {
+                    key.is_empty() || change.expires_on.is_some_and(|until| until < date)
+                })
+        }) || s
+            .global_flag_dates
             .iter()
             .any(|(key, d)| *d > date || !s.global_flags.contains(key))
             || s.country_flag_dates.iter().any(|(tag, dates)| {
@@ -1083,6 +1090,8 @@ impl World {
             restored.refresh_great_project_garrison(id);
         }
         restored.idea_rules = self.idea_rules.clone();
+        restored.idea_selector = self.idea_selector.clone();
+        restored.formation_hooks = self.formation_hooks;
         restored.modifier_keys.sources.take();
         if script.missions.completed.iter().any(|(tag, ids)| {
             tag == crate::REBEL_TAG

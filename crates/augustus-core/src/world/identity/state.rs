@@ -156,23 +156,48 @@ impl World {
             self.change_log.country(D::IDENTITY, tag);
         }
     }
-    fn presentation_mut(&mut self, tag: &str) -> Result<&mut crate::Country, IdentityError> {
-        if !self.owned_land.contains_key(tag) {
-            return Err(IdentityError::Inactive);
+    pub(in crate::world) fn set_country_name(
+        &mut self,
+        tag: &str,
+        name: Option<&str>,
+    ) -> Result<(), IdentityError> {
+        let c = self.country_mut(tag).ok_or(IdentityError::Unknown)?;
+        if c.override_name.as_deref() != name {
+            c.override_name = name.map(str::to_owned);
+            self.change_log
+                .country(D::IDENTITY | D::SCRIPT | D::DYNAMIC_COUNTRIES, tag);
         }
-        self.change_log.country(D::IDENTITY | D::MAP_CONTROL, tag);
-        self.country_mut(tag).ok_or(IdentityError::Unknown)
+        Ok(())
     }
     pub fn override_country_name(&mut self, tag: &str, name: &str) -> Result<(), IdentityError> {
-        self.presentation_mut(tag)?.override_name = Some(name.into());
-        Ok(())
+        self.set_country_name(tag, Some(name))
     }
     pub fn restore_country_name(&mut self, tag: &str) -> Result<(), IdentityError> {
-        self.presentation_mut(tag)?.override_name = None;
-        Ok(())
+        self.set_country_name(tag, None)
     }
     pub fn change_country_color(&mut self, tag: &str, color: [u8; 3]) -> Result<(), IdentityError> {
-        self.presentation_mut(tag)?.override_color = Some(color);
+        self.set_country_color(tag, Some(color))
+    }
+    pub(in crate::world) fn set_country_color(
+        &mut self,
+        tag: &str,
+        color: Option<[u8; 3]>,
+    ) -> Result<(), IdentityError> {
+        let c = self.country_mut(tag).ok_or(IdentityError::Unknown)?;
+        if c.override_color != color {
+            c.override_color = color;
+            self.change_log.country(
+                D::IDENTITY | D::SCRIPT | D::DYNAMIC_COUNTRIES | D::MAP_CONTROL,
+                tag,
+            );
+            self.change_log
+                .map_control_provinces
+                .extend(self.owned_land.get(tag).into_iter().flatten());
+            self.change_log
+                .map_control_provinces
+                .extend(self.extra_territory.get(tag).into_iter().flatten());
+            self.control_changed = true;
+        }
         Ok(())
     }
     pub fn province_name_override(&self, id: u32) -> Option<&str> {

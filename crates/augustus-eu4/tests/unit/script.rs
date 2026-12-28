@@ -4910,8 +4910,8 @@ fn real_eu4_government_mechanics_assembly_counts() {
             .iter()
             .any(|v| v.power_id == "militarized_society" && v.amount == -1_000_000)
     );
-    assert_eq!(modifiers_with_power_values, 28);
-    assert_eq!(modifier_power_values, 46);
+    assert_eq!(modifiers_with_power_values, 29);
+    assert_eq!(modifier_power_values, 47);
     assert_eq!(
         catalog.modifiers["non_accepted_culture"].power_values,
         [PowerModifierValue {
@@ -4953,8 +4953,8 @@ fn real_eu4_government_mechanics_assembly_counts() {
         .iter()
         .filter(|diagnostic| matches!(diagnostic, ScriptDiagnostic::InvalidValue { .. }))
         .count();
-    // 现有 add_opinion 解析要求 value，原版宏用 modifier 键，两处分支各报一次无效值。
-    assert_eq!(mechanics_invalid, 3);
+    // Named opinions now load through the diplomacy catalog.
+    assert_eq!(mechanics_invalid, 1);
     assert!(
         mechanics_diagnostics
             .iter()
@@ -5664,8 +5664,8 @@ fn real_eu4_government_prototype_scripts_and_modifier_links() {
     );
     assert!(
         inward
-            .unsupported_keys
-            .contains(&"stability_cost_to_declare_war".to_owned())
+            .values
+            .contains_key(&augustus_core::ModifierKey::StabilityCostToDeclareWar)
     );
     let outward = &catalog.modifiers["outward_focus_modifier"];
     assert!(!outward.values.is_empty());
@@ -6143,7 +6143,7 @@ fn real_eu4_government_interaction_commands_apply_effects_and_cooldowns() {
     let initial = russia
         .quote_government_interaction("MOS", "russian_mechanic", "RUSABIL_SUDEBNIK", start, humans)
         .unwrap();
-    assert_eq!(initial.block, Some(MechanicBlock::TriggerFailed));
+    assert_eq!(initial.block, Some(MechanicBlock::InsufficientPower));
     assert_eq!(
         initial.expected.as_ref().unwrap().payment,
         InteractionPaymentExpectation::Power {
@@ -12799,9 +12799,9 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         assert!(!def.effect_declared && !def.removed_effect_declared);
     }
     assert_eq!(report.counts.modifier_entries, 387);
-    assert_eq!(report.counts.mapped_modifiers, 300);
-    assert_eq!(report.counts.unmapped_modifiers, 87);
-    assert_eq!(report.counts.distinct_unmapped_modifier_keys, 74);
+    assert_eq!(report.counts.mapped_modifiers, 309);
+    assert_eq!(report.counts.unmapped_modifiers, 78);
+    assert_eq!(report.counts.distinct_unmapped_modifier_keys, 66);
     assert_eq!(report.counts.has_idea_group_references, 406);
     assert_eq!(report.counts.full_idea_group_references, 406);
     assert_eq!(report.counts.unresolved_gate_references, 812);
@@ -12821,8 +12821,8 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         .filter(|modifier| modifier.state == PolicyModifierState::UnmappedKey)
         .map(|modifier| modifier.key.as_str())
         .collect();
-    assert_eq!(unmapped_occurrences, 87);
-    assert_eq!(unmapped_keys.len(), 74);
+    assert_eq!(unmapped_occurrences, 78);
+    assert_eq!(unmapped_keys.len(), 66);
     let first_batch_modifiers: BTreeSet<ModifierKey> = rules
         .definitions
         .values()
@@ -13076,13 +13076,13 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         );
     }
     assert_eq!(report.class_counts.adm.g, 33);
-    assert_eq!(report.class_counts.adm.u, 10);
-    assert_eq!(report.class_counts.adm.c, 21);
+    assert_eq!(report.class_counts.adm.u, 7);
+    assert_eq!(report.class_counts.adm.c, 24);
     assert_eq!(report.class_counts.adm.p, 3);
     assert_eq!(report.class_counts.adm.total(), 67);
     assert_eq!(report.class_counts.dip.g, 35);
-    assert_eq!(report.class_counts.dip.u, 11);
-    assert_eq!(report.class_counts.dip.c, 23);
+    assert_eq!(report.class_counts.dip.u, 9);
+    assert_eq!(report.class_counts.dip.c, 25);
     assert_eq!(report.class_counts.dip.p, 2);
     assert_eq!(report.class_counts.dip.total(), 71);
     assert_eq!(report.class_counts.mil.g, 28);
@@ -13189,7 +13189,7 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         );
     }
     assert_eq!(consumed_occurrences, 95);
-    assert_eq!(report.counts.missing_consumer_modifiers, 205);
+    assert_eq!(report.counts.missing_consumer_modifiers, 214);
     let press = rules.definition("the_licensing_of_the_press_act").unwrap();
     assert_eq!(press.class, PolicyClass::MissingIdeaGroup);
     assert_eq!(press.support.status, PolicySupportStatus::Blocked);
@@ -14332,7 +14332,7 @@ fn real_eu4_policy_events_audit_and_active_policy_references() {
             && gap.detail.as_deref() == Some("policy_unsupported:mandatory_service")
     }));
     let pirates = catalog.audit_event("pirates.1").unwrap();
-    assert!(!pirates.is_supported());
+    assert!(pirates.is_supported());
     let pirate_policy_gaps = pirates
         .options
         .iter()

@@ -30,14 +30,14 @@ fn count(r: &mut Reader, limit: usize) -> Result<usize> {
     Ok(n)
 }
 
-fn name(w: &mut Writer, key: &str, domain: &BTreeSet<String>) -> Result<()> {
+pub(super) fn name(w: &mut Writer, key: &str, domain: &BTreeSet<String>) -> Result<()> {
     if !domain.contains(key) {
         return Err(invalid());
     }
     w.short(*w.dict.index.get(key).ok_or_else(invalid)? as usize)
 }
 
-fn read_name(r: &mut Reader, domain: &BTreeSet<String>) -> Result<String> {
+pub(super) fn read_name(r: &mut Reader, domain: &BTreeSet<String>) -> Result<String> {
     let key = r.dictionary_name()?;
     if !domain.contains(&key) {
         return Err(invalid());
@@ -45,7 +45,7 @@ fn read_name(r: &mut Reader, domain: &BTreeSet<String>) -> Result<String> {
     Ok(key)
 }
 
-trait Value: Sized {
+pub(super) trait Value: Sized {
     fn put(&self, w: &mut Writer) -> Result<()>;
     fn get(r: &mut Reader) -> Result<Self>;
 }
@@ -317,15 +317,6 @@ impl Value for Vec<String> {
             return Err(invalid());
         }
         Ok(row)
-    }
-}
-impl Value for (String, u64) {
-    fn put(&self, w: &mut Writer) -> Result<()> {
-        name(w, &self.0, &w.dict.domains().countries)?;
-        self.1.put(w)
-    }
-    fn get(r: &mut Reader) -> Result<Self> {
-        Ok((read_name(r, &r.dict.domains().countries)?, u64::get(r)?))
     }
 }
 impl Value for String {

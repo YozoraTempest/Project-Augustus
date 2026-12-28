@@ -1798,7 +1798,10 @@ impl AugustusSession {
             if clock_changed {
                 changes.domains.insert(DirtyDomains::CLOCK);
             }
-            if changes.domains.intersects(DirtyDomains::DYNAMIC_COUNTRIES) {
+            if changes
+                .domains
+                .intersects(DirtyDomains::DYNAMIC_COUNTRIES | DirtyDomains::IDENTITY)
+            {
                 result.set("country_names_changed", true);
             }
             let mut change = world_change_dictionary(changes, date_changed, reset);
@@ -7362,6 +7365,15 @@ impl AugustusSession {
         let added = self.ensure_dynamic_country_render_ids();
         if change.domains.intersects(DirtyDomains::IDENTITY) {
             self.invalidate_identity();
+            // Keep all country-backed windows on the same redrawn frame as the palette.
+            change.domains.insert(
+                DirtyDomains::DYNAMIC_COUNTRIES
+                    | DirtyDomains::DIPLOMACY
+                    | DirtyDomains::MILITARY
+                    | DirtyDomains::MISSIONS
+                    | DirtyDomains::MAP_CONTROL
+                    | DirtyDomains::GOVERNMENT,
+            );
             change.take_map_control_changes();
         } else if !added.is_empty() {
             // 成国时新首都/省份可能没有进入 map-control 集合；按新国家领土

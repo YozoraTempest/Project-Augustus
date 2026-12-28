@@ -459,6 +459,9 @@ impl World {
                 && !self.diplomacy.subject_group_contains(overlord, &subject)
             {
                 self.diplomacy.subjects.get_mut(&subject).unwrap().overlord = overlord.to_owned();
+                if self.diplomacy.senior_union_with(overlord, &subject) {
+                    self.bind_shared_monarch(overlord, &subject);
+                }
                 self.sync_shared_sight(overlord, &subject);
                 self.change_log
                     .country(D::DIPLOMACY | D::MODIFIERS, overlord);

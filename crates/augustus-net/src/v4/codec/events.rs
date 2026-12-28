@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::{Reader, Record, Writer, invalid};
+use super::{
+    Reader, Record, Writer,
+    extensions::{Value, name, read_name},
+    invalid,
+};
 use augustus_core::EventKind;
 use std::io::Result;
 
@@ -101,3 +105,23 @@ events!(
 #[cfg(test)]
 #[path = "../../../tests/unit/v4/codec/events.rs"]
 mod tests;
+
+// G10.1 is an authorized change of identity, carried in the extension rows.
+// No global EventKind is emitted for an endpoint hidden from a seat.
+impl Value for (String, u64) {
+    fn put(&self, w: &mut Writer) -> Result<()> {
+        if !(2..u64::MAX).contains(&self.1) {
+            return Err(invalid());
+        }
+        name(w, &self.0, &w.dict.domains().countries)?;
+        self.1.put(w)
+    }
+    fn get(r: &mut Reader) -> Result<Self> {
+        let country = read_name(r, &r.dict.domains().countries)?;
+        let generation = u64::get(r)?;
+        if !(2..u64::MAX).contains(&generation) {
+            return Err(invalid());
+        }
+        Ok((country, generation))
+    }
+}

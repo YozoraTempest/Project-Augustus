@@ -286,7 +286,10 @@ impl State {
             super::identity::follow_local_player(self.world.state_mut(), &mut self.player);
         }
         let player_changed = previous_player != self.player;
-        if player_changed && let RuntimeDriver::Local(host) = &mut self.driver {
+        if player_changed
+            && let RuntimeDriver::Local(host) = &mut self.driver
+            && ViewSeat(Some(1)).country(host.seats()) != self.player.as_deref()
+        {
             **host = new_local_host(&mut self.world, self.player.as_deref())?;
         }
         let mut events = Vec::new();
