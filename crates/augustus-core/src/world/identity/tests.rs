@@ -46,6 +46,7 @@ fn complex_world_moves_live_references_once() {
     let mut w = world();
     let old = w.country_instance("AAA");
     let enemy = w.country_instance("CCC");
+    w.assign_rival("CCC", "AAA", date());
     w.rivalry
         .accounts
         .entry(enemy)
@@ -102,6 +103,12 @@ fn complex_world_moves_live_references_once() {
     assert_eq!(w.diplomacy.subjects["DDD"].overlord, "ZZZ");
     assert!(w.diplomacy.has_claim("ZZZ", 3));
     assert!(w.is_rival("CCC", "ZZZ"));
+    assert!(
+        w.rivalry.accounts[&w.country_instance("CCC")]
+            .slots
+            .iter()
+            .all(|slot| slot.target == w.country_instance("ZZZ"))
+    );
     assert_eq!(w.war_between("ZZZ", "CCC").unwrap().attacker(), "ZZZ");
     assert!(!w.at_war("AAA", "CCC"));
     assert_eq!(w.hre.emperor.as_deref(), Some("ZZZ"));

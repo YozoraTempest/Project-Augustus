@@ -369,7 +369,7 @@ fn m7c_v23_migration_and_future_fields() {
         debug_tainted: false,
         game: SavedGame::capture(&w, &Simulation::new(date), "DAN")
     });
-    for key in ["court", "church"] {
+    for key in ["court", "church", "lineage"] {
         legacy["game"].as_object_mut().unwrap().remove(key);
     }
     for key in ["diplomacy", "diplomacy_rules"] {

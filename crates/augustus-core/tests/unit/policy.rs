@@ -133,6 +133,79 @@ fn policy_gate_evaluation_keeps_unknown_three_valued() {
 #[test]
 fn policy_consumers_match_supported_modifier_keys() {
     let consumers = [
+        (ModifierKey::MovementSpeed, PolicyConsumer::MovementSpeed),
+        (ModifierKey::LandAttrition, PolicyConsumer::LandAttrition),
+        (ModifierKey::ReinforceSpeed, PolicyConsumer::ReinforceSpeed),
+        (ModifierKey::ShockDamage, PolicyConsumer::ShockDamage),
+        (ModifierKey::FireDamage, PolicyConsumer::FireDamage),
+        (ModifierKey::ShipDurability, PolicyConsumer::ShipDurability),
+        (
+            ModifierKey::CaptureShipChance,
+            PolicyConsumer::CaptureShipChance,
+        ),
+        (ModifierKey::CavalryCost, PolicyConsumer::CavalryCost),
+        (ModifierKey::InfantryCost, PolicyConsumer::InfantryCost),
+        (
+            ModifierKey::GlobalRegimentCost,
+            PolicyConsumer::GlobalRegimentCost,
+        ),
+        (
+            ModifierKey::NavalMaintenanceModifier,
+            PolicyConsumer::NavalMaintenanceModifier,
+        ),
+        (ModifierKey::GlobalShipCost, PolicyConsumer::GlobalShipCost),
+        (
+            ModifierKey::GlobalShipRecruitSpeed,
+            PolicyConsumer::GlobalShipRecruitSpeed,
+        ),
+        (
+            ModifierKey::RecoverNavyMoraleSpeed,
+            PolicyConsumer::RecoverNavyMoraleSpeed,
+        ),
+        (
+            ModifierKey::SunkShipMoraleHitRecieved,
+            PolicyConsumer::SunkShipMoraleHitRecieved,
+        ),
+        (
+            ModifierKey::VassalForcelimitBonus,
+            PolicyConsumer::VassalForcelimitBonus,
+        ),
+        (
+            ModifierKey::HostileAttrition,
+            PolicyConsumer::HostileAttrition,
+        ),
+        (ModifierKey::ReligiousUnity, PolicyConsumer::ReligiousUnity),
+        (ModifierKey::SpyOffence, PolicyConsumer::SpyOffence),
+        (
+            ModifierKey::GlobalSpyDefence,
+            PolicyConsumer::GlobalSpyDefence,
+        ),
+        (ModifierKey::Missionaries, PolicyConsumer::Missionaries),
+        (
+            ModifierKey::ChurchLoyaltyModifier,
+            PolicyConsumer::ChurchLoyaltyModifier,
+        ),
+        (
+            ModifierKey::NoblesLoyaltyModifier,
+            PolicyConsumer::NoblesLoyaltyModifier,
+        ),
+        (ModifierKey::HeirChance, PolicyConsumer::HeirChance),
+        (
+            ModifierKey::ChurchPowerModifier,
+            PolicyConsumer::ChurchPowerModifier,
+        ),
+        (
+            ModifierKey::LocalProsperityGrowth,
+            PolicyConsumer::LocalProsperityGrowth,
+        ),
+        (
+            ModifierKey::LocalMonthlyDevastation,
+            PolicyConsumer::LocalMonthlyDevastation,
+        ),
+        (
+            ModifierKey::DevelopmentCostInPrimaryCulture,
+            PolicyConsumer::DevelopmentCostInPrimaryCulture,
+        ),
         (ModifierKey::GlobalTaxModifier, PolicyConsumer::GlobalTax),
         (ModifierKey::GlobalAutonomy, PolicyConsumer::MonthlyAutonomy),
         (

@@ -1001,7 +1001,10 @@ fn release_20_covert_commands_save_and_revoke_only_the_authorized_overlay() {
         focus: Some("AAA".into()),
     };
     let (focus, _) = w.extract_seat_baseline(observer.clone(), &vis, frame());
-    assert!(focus.initial.extensions().is_none());
+    let mut public = focus.initial.extensions().unwrap().clone();
+    assert!(!public.identity_generations.is_empty());
+    public.identity_generations.clear();
+    assert_eq!(public, Default::default());
     assert!(matches!(
         w.execute_query(
             &observer,

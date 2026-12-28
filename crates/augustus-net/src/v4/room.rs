@@ -644,6 +644,26 @@ impl AuthorityRoom {
         let mut rebuilt = std::collections::BTreeMap::new();
         for augustus_core::WorldEvent::IdentityChanged(edge) in self.world.take_identity_events() {
             let (old, new) = (edge.old_instance.tag, edge.new_instance.tag);
+            // World migration has already moved exploration memory. Retire the old
+            // fog cursor before projection tries to refresh its old memory key.
+            self.fog
+                .remove_seat(&mut self.world, &SeatViewKind::Country(old.clone()));
+            if self
+                .lobby
+                .state
+                .members
+                .values()
+                .any(|m| m.country.as_ref() == Some(&old))
+            {
+                let choices = &mut self.lobby.state.scenario.countries;
+                if let Some(position) = choices.iter().position(|t| t == &old) {
+                    if choices.contains(&new) {
+                        choices.remove(position);
+                    } else {
+                        choices[position].clone_from(&new);
+                    }
+                }
+            }
             for (&id, member) in &mut self.lobby.state.members {
                 if member.country.as_ref() == Some(&old) {
                     member.country = Some(new.clone());
