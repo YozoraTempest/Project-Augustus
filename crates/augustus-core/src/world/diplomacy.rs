@@ -837,6 +837,7 @@ impl World {
                     self.reconcile_parliament(target, date, None, sink.as_deref_mut());
                     Some(SubjectKind::Vassal)
                 } else {
+                    self.mark_colonial_independence(target);
                     self.diplomacy.subjects.remove(target);
                     None
                 };

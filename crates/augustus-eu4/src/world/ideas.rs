@@ -83,6 +83,55 @@ pub(super) enum Cond {
     Unknown,
 }
 
+#[derive(Debug, Default)]
+pub(super) struct Selector {
+    definitions: BTreeMap<String, NationalIdeaRules>,
+    conditions: Vec<(Cond, String)>,
+    cultures: BTreeMap<String, String>,
+    technology: BTreeMap<String, String>,
+    presentation: BTreeMap<String, NationalIdeas>,
+}
+impl augustus_core::NationalIdeaSelector for Selector {
+    fn definitions(&self) -> &BTreeMap<String, NationalIdeaRules> {
+        &self.definitions
+    }
+    fn select(&self, world: &augustus_core::World, tag: &str) -> Option<&str> {
+        let c = world.country(tag)?;
+        let empty = BTreeSet::new();
+        let reforms: Vec<_> = c
+            .government
+            .as_ref()
+            .into_iter()
+            .flat_map(|g| g.selected_reforms())
+            .map(str::to_owned)
+            .collect();
+        let subject = IdeaSubject {
+            tag,
+            culture: c.primary_culture.as_deref(),
+            culture_group: c
+                .primary_culture
+                .as_ref()
+                .and_then(|k| self.cultures.get(k))
+                .map(String::as_str),
+            religion: c.religion.as_deref(),
+            religion_group: None,
+            dynasty: c.monarch.as_ref().and_then(|p| p.dynasty.as_deref()),
+            government: c.government.as_ref().map(|g| g.kind.as_str()),
+            reforms: &reforms,
+            technology_group: self.technology.get(tag).map(String::as_str),
+            flags: world
+                .script_state()
+                .country_flags
+                .get(tag)
+                .unwrap_or(&empty),
+        };
+        self.conditions
+            .iter()
+            .find(|(cond, id)| id != "FRA_ideas_2" && matches_trigger(cond, &subject) == Some(true))
+            .map(|(_, id)| id.as_str())
+    }
+}
+
 struct IdeaGroup {
     ideas: NationalIdeas,
     trigger: Cond,
@@ -92,6 +141,7 @@ type LoadedIdeas = (
     BTreeMap<String, NationalIdeas>,
     IdeaRules,
     Vec<PolicySlotValueIssue>,
+    Selector,
 );
 
 /// 从内容栈读取文化组；理念和动态省名共用同一份对照表。
@@ -131,7 +181,12 @@ pub(super) fn load(
     let files = match content.text_files("common/ideas") {
         Ok(files) => files,
         Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
-            return Ok((BTreeMap::new(), IdeaRules::default(), Vec::new()));
+            return Ok((
+                BTreeMap::new(),
+                IdeaRules::default(),
+                Vec::new(),
+                Selector::default(),
+            ));
         }
         Err(error) => return Err(error),
     };
@@ -266,24 +321,37 @@ pub(super) fn load(
     if !rules.groups.is_empty() {
         rules.cost = defines.u32("NCountry", "PS_BUY_IDEA")?.unwrap_or(400);
     }
+    let mut selector = Selector {
+        cultures: cultures.clone(),
+        ..Default::default()
+    };
+    for group in groups {
+        let pack = group.ideas;
+        selector.conditions.push((group.trigger, pack.id.clone()));
+        selector.definitions.insert(
+            pack.id.clone(),
+            NationalIdeaRules {
+                id: pack.id.clone(),
+                traditions: pack.traditions.clone(),
+                ideas: pack
+                    .ideas
+                    .iter()
+                    .cloned()
+                    .map(NationalIdea::into_rule)
+                    .collect(),
+                ambition: pack.ambition.clone(),
+            },
+        );
+        selector.presentation.insert(pack.id.clone(), pack);
+    }
+    for (tag, group) in &history.groups {
+        if let Some(tech) = &group.technology_group {
+            selector.technology.insert(tag.clone(), tech.clone());
+        }
+    }
     rules.national = assigned
         .iter()
-        .map(|(tag, pack)| {
-            (
-                tag.clone(),
-                NationalIdeaRules {
-                    id: pack.id.clone(),
-                    traditions: pack.traditions.clone(),
-                    ideas: pack
-                        .ideas
-                        .iter()
-                        .cloned()
-                        .map(NationalIdea::into_rule)
-                        .collect(),
-                    ambition: pack.ambition.clone(),
-                },
-            )
-        })
+        .map(|(tag, pack)| (tag.clone(), selector.definitions[&pack.id].clone()))
         .collect();
     let mut slot_value_issues = Vec::new();
     for (decl_id, issues) in &raw_slot_issues {
@@ -345,7 +413,12 @@ pub(super) fn load(
     }
     slot_value_issues.sort();
     slot_value_issues.dedup();
-    Ok((assigned, rules, slot_value_issues))
+    Ok((
+        std::mem::take(&mut selector.presentation),
+        rules,
+        slot_value_issues,
+        selector,
+    ))
 }
 
 #[derive(Debug, Clone)]
@@ -839,6 +912,61 @@ mod tests {
     use crate::content::{ContentLayer, ContentStack, LayerKind, MountSource};
     use crate::world::OpeningWorld;
     use std::fs;
+
+    #[test]
+    fn identity_switch_uses_live_culture_and_definition_for_ui() {
+        let overlay = tempfile::tempdir().unwrap();
+        let write = |path: &str, content: &str| {
+            let file = overlay.path().join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, content).unwrap();
+        };
+        write(
+            "common/country_tags/identity.txt",
+            r#"ITA = "countries/Ember.txt""#,
+        );
+        write(
+            "history/countries/ENG - Ember.txt",
+            "capital = 5 technology_group = belt primary_culture = coast",
+        );
+        write(
+            "common/ideas/identity.txt",
+            r#"
+            original = { free = yes trigger = { tag = ENG } start = { } bonus = { } old_entry = { } }
+            special = { free = yes trigger = { tag = ITA primary_culture = coast } start = { } bonus = { } new_entry = { } }
+            fallback = { free = yes start = { } bonus = { } fallback_entry = { } }
+        "#,
+        );
+        let base = ContentStack::single_base(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/mini_eu4"
+        ));
+        let mut layers = base.layers().to_vec();
+        layers.push(ContentLayer {
+            id: "mod:identity".into(),
+            kind: LayerKind::Mod,
+            source: MountSource::Directory(overlay.path().into()),
+            replace_paths: vec![],
+        });
+        let mut opening = OpeningWorld::load_requested(
+            &ContentStack::from_layers(layers),
+            Some("1444.11.11"),
+            None,
+            None,
+        )
+        .unwrap()
+        .0;
+        let date = opening.start_date();
+        opening
+            .state_mut()
+            .change_tag_atomic("ENG", "ITA", date)
+            .unwrap();
+        assert_eq!(opening.national_idea_group("ITA"), Some("original"));
+        assert_eq!(opening.national_idea_ids("ITA"), ["old_entry"]);
+        opening.state_mut().swap_free_idea_group("ITA");
+        assert_eq!(opening.national_idea_group("ITA"), Some("special"));
+        assert_eq!(opening.national_idea_ids("ITA"), ["new_entry"]);
+    }
 
     #[test]
     fn bad_slot_source_values_keep_source_diagnostics_for_bound_declarations() {

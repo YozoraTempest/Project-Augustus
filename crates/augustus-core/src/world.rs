@@ -35,7 +35,7 @@ pub use trade::ProvincePowerInputs;
 mod tradition;
 pub use ideas::{
     Idea, IdeaEffect, IdeaError, IdeaGroup, IdeaGroupProgress, IdeaQuote, IdeaRules,
-    NationalIdeaRules,
+    NationalIdeaRules, NationalIdeaSelector,
 };
 pub(crate) use trade::TradeLedger;
 mod colonies;
@@ -273,6 +273,8 @@ pub struct World {
     pub(crate) hre_rules: Shared<crate::HreRules>,
     pub(crate) rivalry: Shared<rivalry::State>,
     identity: Shared<identity::IdentityHistory>,
+    lineage: Shared<identity::IdentitySyncSnapshot>,
+    identity_events: Vec<identity::WorldEvent>,
     pub(crate) great_powers: Shared<great_powers::GreatPowersState>,
     pub(crate) revolution: Shared<revolution::RevolutionState>,
     church: Shared<ChurchState>,
@@ -295,6 +297,7 @@ pub struct World {
 
     pub(crate) institutions: Shared<crate::InstitutionState>,
     institution_rules: Shared<crate::InstitutionRules>,
+    idea_selector: Option<std::sync::Arc<dyn NationalIdeaSelector>>,
     idea_rules: Shared<IdeaRules>,
     technology_rules: Shared<crate::TechnologyRules>,
     military: MilitaryState,
@@ -596,6 +599,8 @@ impl World {
             hre: Default::default(),
             rivalry: Default::default(),
             identity: Default::default(),
+            lineage: Default::default(),
+            identity_events: Vec::new(),
             great_powers: Default::default(),
             revolution: Default::default(),
             church: Default::default(),
@@ -619,6 +624,7 @@ impl World {
 
             institutions: Default::default(),
             institution_rules: Default::default(),
+            idea_selector: None,
             idea_rules: Shared::default(),
             technology_rules: Shared::default(),
             military: MilitaryState::default(),

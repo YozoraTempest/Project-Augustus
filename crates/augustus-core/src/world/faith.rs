@@ -3181,6 +3181,21 @@ impl fmt::Display for FaithHistoryIssue {
     }
 }
 
+impl World {
+    pub(super) fn migrate_defender(&mut self, m: &crate::identity::Move) {
+        for term in &mut self
+            .country_mut(&m.new.tag)
+            .unwrap()
+            .faith_resources
+            .defender_terms
+        {
+            if term.lost_on.is_none() {
+                m.tag(&mut term.holder)
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod defender_tests {
     use super::*;

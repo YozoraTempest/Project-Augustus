@@ -934,6 +934,7 @@ impl World {
             )
             .collect();
         if terms.independence {
+            self.mark_colonial_independence(recipient);
             self.diplomacy.subjects.remove(recipient);
             emit(sink.as_deref_mut(), date, || EventKind::SubjectChanged {
                 overlord: payer.into(),

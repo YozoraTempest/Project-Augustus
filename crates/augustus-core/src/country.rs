@@ -44,7 +44,7 @@ pub struct Country {
     /// History input consumed when entering the world.
     #[serde(skip)]
     pub opening_court: std::collections::BTreeMap<crate::court::Role, crate::court::Appointment>,
-    // 标识不可在创建后修改，保持 World 索引与省份归属引用一致。
+    // 仅世界级身份迁移可以同时更改索引和标签。
     tag: String,
     #[serde(default)]
     pub absolutism_milli: u32,
@@ -189,6 +189,10 @@ impl Country {
 
     pub fn idea_groups(&self) -> &[crate::IdeaGroupProgress] {
         &self.idea_groups
+    }
+
+    pub(crate) fn retag(&mut self, tag: &str) {
+        tag.clone_into(&mut self.tag);
     }
 
     pub fn tag(&self) -> &str {

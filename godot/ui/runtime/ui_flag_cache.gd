@@ -11,15 +11,20 @@ var _banner_images := {}
 var _layers := {}
 var _dynamic := {}
 var _content_id := 0
+var _identity_epoch := -1
 
 func _init(asset_bridge: AugustusAssetBridge) -> void:
 	assets = asset_bridge
 
 func _sync_content() -> void:
 	var content_id := assets.content_identity("")
-	if content_id == _content_id:
+	var epoch := 0
+	if GameSession.session != null:
+		epoch = int(GameSession.session.get_ui_read_version().get("epoch", 0))
+	if content_id == _content_id and epoch == _identity_epoch:
 		return
 	_content_id = content_id
+	_identity_epoch = epoch
 	_cache.clear()
 	_banner_images.clear()
 	_layers.clear()

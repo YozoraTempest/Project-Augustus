@@ -93,7 +93,7 @@ pub struct SpyAssignment {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiplomatPool {
-    tasks: Vec<DiplomatTask>,
+    pub(crate) tasks: Vec<DiplomatTask>,
     // Private assignments reserve slots here. Only the espionage domain exports them.
     #[serde(skip)]
     pub(crate) spy_tasks: BTreeMap<usize, SpyAssignment>,

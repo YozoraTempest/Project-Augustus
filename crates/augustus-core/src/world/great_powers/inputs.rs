@@ -396,3 +396,19 @@ impl World {
         Ok(())
     }
 }
+
+impl GreatPowersState {
+    pub(in crate::world) fn migrate(&mut self, m: &crate::identity::Move) {
+        self.alliance_version += 1;
+        m.account(&mut self.development);
+        m.account(&mut self.subjects);
+        for tags in self.subjects.values_mut() {
+            for t in tags.iter_mut() {
+                m.tag(t)
+            }
+            tags.sort();
+        }
+        self.standings.migrate(m);
+        self.influences.migrate(m);
+    }
+}

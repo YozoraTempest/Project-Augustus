@@ -214,6 +214,14 @@ impl CenterChain {
     }
 }
 
+impl CenterChain {
+    pub(in crate::world) fn migrate(&mut self, m: &crate::identity::Move) {
+        if let Some(p) = &mut self.pending {
+            m.instance(&mut p.site.recipient)
+        }
+    }
+}
+
 #[cfg(test)]
 mod f03_center {
     use super::super::examples::country;

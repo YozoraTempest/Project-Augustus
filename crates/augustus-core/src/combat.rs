@@ -891,3 +891,13 @@ pub struct BattleReport {
     pub(crate) outcome: BattleOutcome,
     pub(crate) sides: [ReportedSide; 2],
 }
+
+impl Battle {
+    pub(crate) fn migrate(&mut self, m: &crate::identity::Move) {
+        for side in &mut self.sides {
+            for t in &mut side.participants {
+                m.tag(t)
+            }
+        }
+    }
+}
