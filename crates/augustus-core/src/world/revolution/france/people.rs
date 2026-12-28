@@ -176,3 +176,13 @@ impl Court {
         });
     }
 }
+
+impl Court{
+    pub(in crate::world) fn migrate(&mut self,m:&crate::identity::Move){
+        m.instance(&mut self.country);
+        for p in self.active.values_mut().chain(self.exiles.values_mut().map(|s|&mut s.person)){m.instance(&mut p.id.0)}
+        if let Some((_,id))=&mut self.ruler_leader{m.instance(&mut id.0)}
+        self.events=std::mem::take(&mut self.events).into_iter().map(|(mut id,v)|{m.instance(&mut id.0);(id,v)}).collect();
+        self.history=std::mem::take(&mut self.history).into_iter().map(|(mut id,(mut p,d))|{m.instance(&mut id.0);m.instance(&mut p.id.0);(id,(p,d))}).collect();
+    }
+}

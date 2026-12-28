@@ -236,3 +236,21 @@ impl GreatPowers {
         }
     }
 }
+
+impl GreatPowers {
+    pub(super) fn migrate(&mut self, m: &crate::identity::Move) {
+        m.account(&mut self.by_tag);
+        if let Some(r) = self.by_tag.get_mut(&m.new.tag) {
+            m.instance(&mut r.0.country)
+        }
+        self.order = self.by_tag.values().cloned().collect();
+        m.instances(&mut self.members);
+        self.deadlines = std::mem::take(&mut self.deadlines)
+            .into_iter()
+            .map(|(d, mut i)| {
+                m.instance(&mut i);
+                (d, i)
+            })
+            .collect();
+    }
+}
