@@ -15,6 +15,7 @@ pub enum OnAction {
     WarLost,
     SeparateWarWon,
     SeparateWarLost,
+    ProvinceReligionChanged,
     ProvinceOwnerChange,
     BattleWonCountry,
     BattleLostCountry,
@@ -36,6 +37,7 @@ impl OnAction {
             Self::WarLost => "on_war_lost",
             Self::SeparateWarWon => "on_separate_war_won",
             Self::SeparateWarLost => "on_separate_war_lost",
+            Self::ProvinceReligionChanged => "on_province_religion_changed",
             Self::ProvinceOwnerChange => "on_province_owner_change",
             Self::BattleWonCountry => "on_battle_won_country",
             Self::BattleLostCountry => "on_battle_lost_country",
@@ -179,6 +181,28 @@ impl Runner<'_> {
 }
 
 impl World {
+    pub(crate) fn court_hook(&mut self, hook: OnAction, tag: &str, date: GameDate) {
+        if !self.has_hook(hook) {
+            return;
+        }
+        let mut next = self.clone();
+        match next.dispatch_hook(
+            hook,
+            ScopeTarget::Country(tag.into()),
+            None,
+            date,
+            None,
+            None,
+        ) {
+            Ok(()) => *self = next,
+            Err(e) => self.push_policy_diagnostic(
+                tag,
+                date,
+                e.error_code(),
+                format!("{}: {e}", hook.key()),
+            ),
+        }
+    }
     pub(crate) fn military_hook(
         &mut self,
         hook: OnAction,

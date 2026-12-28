@@ -27,7 +27,7 @@ const SORT := {
 }
 const DIRTY := (
 	AugustusSession.DIRTY_PROVINCE_ECO | AugustusSession.DIRTY_MILITARY |
-	AugustusSession.DIRTY_DIPLOMACY | AugustusSession.DIRTY_MODIFIERS |
+	AugustusSession.DIRTY_COURT | AugustusSession.DIRTY_SUCCESSION | AugustusSession.DIRTY_DIPLOMACY | AugustusSession.DIRTY_MODIFIERS |
 	AugustusSession.DIRTY_MAP_CONTROL | AugustusSession.DIRTY_DYNAMIC_COUNTRIES |
 	AugustusSession.DIRTY_COLONIES | AugustusSession.DIRTY_TRADE_COMPANIES
 )
@@ -656,7 +656,7 @@ func _show_interactions() -> void:
 		})
 	elif annex.get("vassal", false):
 		rows.append({
-			"id": "start", "title": "ANNEXTITLE", "action": "start_annexation",
+			"id": "start", "title": "INTEGRATETITLE" if annex.get("union", false) else "ANNEXTITLE", "action": "start_annexation",
 			"enabled": not _annex_pending and bool(annex.get("can_start", false)), "annex": annex,
 		})
 	if rows.is_empty():

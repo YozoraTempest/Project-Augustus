@@ -328,6 +328,8 @@ impl Scripts<'_> {
             | ProvinceId(_)
             | StrongestTradePower(_)
             | AllianceWith(_)
+            | SeniorUnionWith(_)
+            | SubjectType(augustus_core::SubjectKind::PersonalUnion)
             | MarriageWith(_) => self
                 .localized_condition(c, expr, false)
                 .unwrap_or_else(|| self.local("AUG_UNSUPPORTED_CONDITION")),
@@ -502,8 +504,14 @@ impl Scripts<'_> {
                     ],
                 )
             }
-            AllianceWith(scope) | MarriageWith(scope) => {
-                let key = if matches!(expr, AllianceWith(_)) {
+            SubjectType(augustus_core::SubjectKind::PersonalUnion) => self.condition_text(
+                select("TAG_IS_LESSER_IN_UNION", "TAG_IS_NOT_LESSER_IN_UNION"),
+                &[("$WHO$", &self.scope_name(&c.current))],
+            ),
+            AllianceWith(scope) | SeniorUnionWith(scope) | MarriageWith(scope) => {
+                let key = if matches!(expr, SeniorUnionWith(_)) {
+                    select("HAVE_SENIOR_UNION_WITH", "HAVE_NOT_SENIOR_UNION_WITH")
+                } else if matches!(expr, AllianceWith(_)) {
                     select("HAVE_ALLIANCE_WITH", "HAVE_N0T_ALLIANCE_WITH")
                 } else {
                     select("HAVE_ROYAL_MARRIAGE_WITH", "HAVE_N0T_ROYAL_MARRIAGE_WITH")
@@ -626,6 +634,12 @@ impl Scripts<'_> {
                     | UnsupportedGovernment(_)
                     | InvalidGovernmentEffect(_)
                     | InvalidFaithEffect(_) => self.local("AUG_UNSUPPORTED_EFFECT"),
+                    ChurchAspect(action) => self.label(action),
+                    AddFaithResource { kind, delta_micro } => format!(
+                        "{} {:+}",
+                        self.local(kind.as_str()),
+                        Money::new(*delta_micro, 6)
+                    ),
                     SetCountryFlag(_) | ClrCountryFlag(_) | SetGlobalFlag(_) | ClrGlobalFlag(_)
                     | SetProvinceFlag(_) | ClrProvinceFlag(_) => return None,
                     ScriptDescription(key) => self.script_text(scope_context, key),

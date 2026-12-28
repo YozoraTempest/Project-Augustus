@@ -279,6 +279,9 @@ pub fn elector_vote_score(w: &World, elector: &str, candidate: &str) -> ScoreBre
         ("prestige", c.prestige_milli / 10000),
     ];
     let d = w.diplomacy();
+    if d.married(elector, candidate) {
+        parts.push(("royal_marriage", w.diplomacy_rules().succession.vote));
+    }
     let dev: u64 = w
         .owned_land_provinces(candidate)
         .filter_map(|id| w.province(id)?.development.total())

@@ -44,6 +44,23 @@ pub enum ModifierKey {
     NativeUprisingChance,
     YearsOfNationalism,
     HarshTreatmentCost,
+    HeirChance,
+    ArmyTraditionDecay,
+    ArmyTraditionFromBattle,
+    AvailableProvinceLoot,
+    GlobalSpyDefence,
+    LeaderLandManeuver,
+    LeaderLandShock,
+    LeaderNavalShock,
+    MercMaintenanceModifier,
+    MonthlyBlood,
+    MoraleDamage,
+    RazePowerGain,
+    ShipDurability,
+    ShockDamage,
+    SpyOffence,
+    UnrestCatholicProvinces,
+
     GlobalUnrest,
     CoreCreationCost,
     InterestRate,
@@ -133,6 +150,14 @@ pub enum ModifierKey {
     MonthlyKarma,
     YearlyHarmony,
     MonthlyFervorIncrease,
+    ChurchPowerModifier,
+    SameReligionAdvisorCost,
+    SameCultureAdvisorCost,
+    ToleranceOfHereticsCapacity,
+    ManpowerInTrueFaithProvinces,
+    InstitutionSpreadFromTrueFaith,
+    WarscoreCostVsOtherReligion,
+    WarTaxesCostModifier,
     PossiblePolicy,
     PossibleAdmPolicy,
     PossibleDipPolicy,
@@ -181,8 +206,12 @@ impl ModifierKey {
         use ModifierKey::*;
         matches!(
             self,
-            YearlyCorruption
+            WarTaxesCostModifier
+                | WarscoreCostVsOtherReligion
+                | YearlyCorruption
                 | AdvisorCost
+                | SameReligionAdvisorCost
+                | SameCultureAdvisorCost
                 | AllPowerCost
                 | DiplomaticAnnexationCost
                 | CuriaPowersCost

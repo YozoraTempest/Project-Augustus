@@ -201,7 +201,7 @@ fn normalize_empty_trigger(trigger: TriggerExpr, empty: bool) -> TriggerExpr {
 fn trigger_has_unsupported(trigger: &TriggerExpr) -> bool {
     use TriggerExpr::*;
     match trigger {
-        Unsupported | MarriageWith(_) => true,
+        Unsupported => true,
         And(terms) | Or(terms) => terms.iter().any(trigger_has_unsupported),
         Not(inner) | ScriptDescription(_, inner) | HiddenTrigger(inner) => {
             trigger_has_unsupported(inner)
@@ -315,7 +315,7 @@ fn new_compiler<'a>(
 }
 
 /// 按内容栈顺序遍历一个声明目录，把文件、宏与字段交给访问闭包。
-fn each_file(
+pub(super) fn each_file(
     stack: &ContentStack,
     dir: &str,
     macros: &Macros,
@@ -896,7 +896,8 @@ fn parse_features(
 fn resource_switch_kind(key: &str) -> Option<FaithResourceKind> {
     FaithResourceKind::ALL
         .into_iter()
-        .find(|kind| kind.switch_key() == key)
+        // Church flavor is parsed separately and enabled only after DLC and aspect linking.
+        .find(|kind| *kind != FaithResourceKind::ChurchPower && kind.switch_key() == key)
 }
 
 fn string_list_from_field(field: &Field) -> Option<Vec<String>> {
@@ -1757,6 +1758,8 @@ fn collect_private_conditions(trigger: &TriggerExpr, path: &str, out: &mut Vec<S
         SubjectOf(scope_ref_value, _)
         | OverlordOf(scope_ref_value)
         | WarWith(scope_ref_value)
+        | MarriageWith(scope_ref_value)
+        | SeniorUnionWith(scope_ref_value)
         | AllianceWith(scope_ref_value)
         | TruceWith(scope_ref_value)
         | IsNeighborOf(scope_ref_value)
@@ -2853,6 +2856,7 @@ pub(crate) fn compile(
     let mut rules = FaithResourceRules::default();
     let mut report = FaithAssemblyReport::default();
     compile_religions(stack, macros, diagnostics, &mut rules, &mut report);
+    super::church_aspects::compile(stack, macros, defines, diagnostics, &mut rules);
     compile_propagation(stack, macros, &mut rules, &mut report, diagnostics);
     audit_deferred(stack, &mut rules, &mut report, diagnostics);
     read_params(defines, &mut rules, &mut report, diagnostics);
@@ -3031,6 +3035,7 @@ fn expected_segments(kind: FaithResourceKind) -> &'static [&'static str] {
         ],
         FaithResourceKind::Harmony => &["high_harmony", "low_harmony"],
         FaithResourceKind::Fervor => &["fervor"],
+        FaithResourceKind::ChurchPower => &[],
     }
 }
 
@@ -3421,7 +3426,7 @@ fn inspect_effects(
                     );
                 }
             }
-            ChangeReligionScoped(_) | AddFaithResource { .. } => {}
+            ChangeReligionScoped(_) | ChurchAspect(_) | AddFaithResource { .. } => {}
             ScheduleEvent { id, .. } => {
                 let resolved = catalog.events.contains_key(id);
                 references.push(FaithReferenceRecord {

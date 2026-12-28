@@ -267,6 +267,27 @@ fn war_labels<'a>(
             "NORMAL_WAR_NAME",
             None,
         ),
+        CasusBelli::ClaimThrone => (
+            "cb_claim_throne",
+            "cb_claim_throne",
+            "take_capital_throne",
+            "NORMAL_WAR_NAME",
+            None,
+        ),
+        CasusBelli::RestoreUnion => (
+            "cb_restore_personal_union",
+            "cb_restore_personal_union",
+            "take_capital_personal_union",
+            "NORMAL_WAR_NAME",
+            None,
+        ),
+        CasusBelli::Succession => (
+            "succession",
+            "SUCCESSION_WAR",
+            "take_capital_personal_union",
+            "SUCCESSION_WAR_NAME",
+            None,
+        ),
         CasusBelli::ForcedBreakAlliance => (
             "cb_forced_break_alliance",
             "cb_forced_break_alliance",

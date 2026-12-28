@@ -241,7 +241,8 @@ pub(super) fn subject_annexation(
     if tie.overlord != overlord {
         return info;
     }
-    let vassal = tie.kind == SubjectKind::Vassal;
+    let vassal = matches!(tie.kind, SubjectKind::Vassal | SubjectKind::PersonalUnion);
+    info.set("union", tie.kind == SubjectKind::PersonalUnion);
     info.set("vassal", vassal);
     let progress = world.diplomacy().annexations().get(subject);
     info.set("active", progress.is_some());
@@ -295,7 +296,11 @@ pub(super) fn subject_annexation(
     );
     info.set(
         "min_years",
-        i64::from(world.diplomacy_rules().min_subject_years),
+        i64::from(if tie.kind == SubjectKind::PersonalUnion {
+            world.diplomacy_rules().succession.integration_years
+        } else {
+            world.diplomacy_rules().min_subject_years
+        }),
     );
     if vassal {
         let start = world.quote_diplomatic_action(
@@ -810,7 +815,32 @@ pub(super) fn ideas(world: &World, country: &Country) -> VarDictionary {
     panel
 }
 
-pub(super) const COUNTRY_DIPLOMATIC_ACTIONS: [(&str, &str, DiplomaticAction); 12] = [
+pub(super) const COUNTRY_DIPLOMATIC_ACTIONS: [(&str, &str, DiplomaticAction); 17] = [
+    (
+        "can_royal_marriage",
+        "royal_marriage_code",
+        DiplomaticAction::RoyalMarriage,
+    ),
+    (
+        "can_break_marriage",
+        "break_marriage_code",
+        DiplomaticAction::BreakMarriage,
+    ),
+    (
+        "can_claim_throne",
+        "claim_throne_code",
+        DiplomaticAction::ClaimThrone,
+    ),
+    (
+        "can_accept_succession",
+        "accept_succession_code",
+        DiplomaticAction::AcceptSuccession,
+    ),
+    (
+        "can_decline_succession",
+        "decline_succession_code",
+        DiplomaticAction::DeclineSuccession,
+    ),
     (
         "can_offer_alliance",
         "offer_alliance_code",
@@ -872,3 +902,81 @@ pub(super) const COUNTRY_DIPLOMATIC_ACTIONS: [(&str, &str, DiplomaticAction); 12
         DiplomaticAction::SendScornfulInsult,
     ),
 ];
+
+pub(super) fn succession_text(
+    opening: &OpeningWorld,
+    tag: &str,
+    plan: &augustus_core::query::SuccessionView,
+) -> String {
+    use augustus_core::SuccessionOutcome::*;
+    let w = opening.state();
+    let text = |key, fields: &[(&str, &str)]| {
+        crate::tooltip::eu4_text(opening, key, fields).unwrap_or_default()
+    };
+    let Some(outcome) = &plan.outcome else {
+        return String::new();
+    };
+    match outcome {
+        Election => String::new(),
+        Heir | Regency => text(
+            if *outcome == Heir {
+                "MDEATH_HEIR_SUCCEEDS"
+            } else {
+                "MDEATH_REGENCY_RULE"
+            },
+            &[(
+                "HEIR_NAME",
+                w.country(tag)
+                    .and_then(|c| c.heir.as_ref())
+                    .map_or("", |h| &h.name),
+            )],
+        ),
+        LocalNoble => text(
+            "MDEATH_UNKNOWN_DYNASTY",
+            &[("COUNTRY_ADJ", &opening.display_name(tag))],
+        ),
+        ForeignDynasty(a) => text(
+            "MDEATH_KNOWN_DYNASTY",
+            &[(
+                "DYNASTY",
+                w.country(a)
+                    .and_then(|c| c.monarch.as_ref()?.dynasty.as_deref())
+                    .unwrap_or_default(),
+            )],
+        ),
+        Inherited(a) => text(
+            "MDEATH_INHERITED",
+            &[
+                ("COUNTRY1", &opening.display_name(tag)),
+                ("COUNTRY2", &opening.display_name(a)),
+            ],
+        ),
+        Union(a) => {
+            if let Some(b) = &plan.challenger {
+                text(
+                    "MDEATH_SUCCESSION_WAR",
+                    &[
+                        ("COUNTRY1", &opening.display_name(a)),
+                        ("COUNTRY2", &opening.display_name(b)),
+                    ],
+                )
+            } else {
+                text("MDEATH_PU_STARTS", &[("COUNTRY", &opening.display_name(a))])
+            }
+        }
+        Continue | Break => w
+            .diplomacy()
+            .subject(tag)
+            .map(|s| {
+                text(
+                    if *outcome == Continue {
+                        "MDEATH_PU_CONTINUES"
+                    } else {
+                        "MDEATH_PU_BREAKS"
+                    },
+                    &[("COUNTRY", &opening.display_name(&s.overlord))],
+                )
+            })
+            .unwrap_or_default(),
+    }
+}

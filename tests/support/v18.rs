@@ -1,7 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+pub fn remove_v24_fields(save: &mut serde_json::Value) {
+    let game = save["game"].as_object_mut().unwrap();
+    game.remove("court");
+    game.remove("church");
+    for field in ["diplomacy", "diplomacy_rules"] {
+        if let Some(o) = game
+            .get_mut(field)
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            o.remove("succession");
+        }
+    }
+}
+
 /// Construct an authentic pre-administration document before injecting legacy faults.
 pub fn remove_release_fields(save: &mut serde_json::Value) {
+    remove_v24_fields(save);
     save.as_object_mut().unwrap().remove("rules_selection");
     let game = save["game"].as_object_mut().unwrap();
     for key in [

@@ -680,7 +680,9 @@ fn preflight_effect(catalog: &ScriptCatalog, effect: &EffectStmt) -> Result {
         UnsupportedGovernment(_) => Err(crate::GovernmentReformBlock::CompanionUnsupported.into()),
         InvalidGovernmentEffect(_) => Err(crate::GovernmentReformBlock::InvalidEffect.into()),
         InvalidFaithEffect(_) => Err(crate::FaithBlock::InvalidValue.into()),
-        AddFaithResource { .. } | ChangeReligion(_) | ChangeReligionScoped(_) => Ok(()),
+        ChurchAspect(_) | AddFaithResource { .. } | ChangeReligion(_) | ChangeReligionScoped(_) => {
+            Ok(())
+        }
         Unsupported => Err(crate::GovernmentReformBlock::CompanionUnsupported.into()),
         UnsupportedNamed(_) => Err(crate::GovernmentReformBlock::CompanionUnsupported.into()),
         Scope(_, body) => {
@@ -1869,6 +1871,61 @@ impl Runner<'_> {
         for (pos, stmt) in body.iter().enumerate() {
             self.step()?;
             match stmt {
+                ChangePersonality(role, key, add) => {
+                    self.world.change_personality(
+                        c.current.country().ok_or(ScriptError::InvalidScope)?,
+                        *role,
+                        key,
+                        *add,
+                        self.date,
+                    );
+                    self.clear_script_caches();
+                }
+                RulerFlag(key, set) => self.world.set_ruler_flag(
+                    c.current.country().ok_or(ScriptError::InvalidScope)?,
+                    key,
+                    *set,
+                ),
+                RulerModifier(key, days) => {
+                    let expires_on = if *days < 0 {
+                        None
+                    } else {
+                        Some(
+                            self.date
+                                .checked_add_days(*days as u32)
+                                .ok_or(ScriptError::InvalidDate)?,
+                        )
+                    };
+                    self.world.ruler_modifier(
+                        c.current.country().ok_or(ScriptError::InvalidScope)?,
+                        TimedModifier {
+                            id: key.clone(),
+                            expires_on,
+                            hidden: false,
+                        },
+                    );
+                    self.clear_script_caches();
+                }
+                DefinePerson(role, def) => {
+                    let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                    self.world.define_person(
+                        tag,
+                        c.root.country().unwrap_or(tag),
+                        *role,
+                        def,
+                        self.date,
+                    );
+                    self.clear_script_caches();
+                    if *role == crate::court::Role::Ruler && self.world.in_succession(tag) {
+                        continue;
+                    }
+                    let action = if *role == crate::court::Role::Heir {
+                        OnAction::NewHeir
+                    } else {
+                        OnAction::NewMonarch
+                    };
+                    self.dispatch(action, ScopeContext::country(tag), depth + 1)?;
+                }
                 AddYearsOfIncome(years) if trade.is_some() && c.current.country().is_some() => {
                     let tag = c.current.country().unwrap();
                     let cursor = trade.as_mut().unwrap();
@@ -2145,7 +2202,18 @@ impl Runner<'_> {
                     self.world.change_log.mark(D::PAPACY);
                 }
                 AddReformCenter(religion) => {
-                    if let Some(id) = c.current.geographic_province(self.world) {
+                    if let Some(id) = c.current.geographic_province(self.world)
+                        && !self.world.reformation_over()
+                        && !self.world.papacy.reformation_centers.contains_key(&id)
+                        && self
+                            .world
+                            .papacy
+                            .reformation_centers
+                            .values()
+                            .filter(|r| *r == religion)
+                            .count()
+                            < self.world.papacy_rules.max_christian_reform_centers
+                    {
                         self.world
                             .papacy
                             .reformation_centers
@@ -3555,23 +3623,24 @@ impl Runner<'_> {
             }
         }
         if self.date.day() == 1 && self.date.month() == 1 && self.date.year() % 2 == 0 {
-            let hook = OnAction::BiYearlyPulse4;
-            if self.world.has_hook(hook) {
-                let tags: Vec<_> = self.world.landed_country_tags().cloned().collect();
-                for tag in tags {
-                    if let Err(e) = self.dispatch(hook, ScopeContext::country(&tag), 0) {
-                        self.world.push_policy_diagnostic(
-                            &tag,
-                            self.date,
-                            e.error_code(),
-                            format!("{}: {e}", hook.key()),
-                        );
+            for hook in [OnAction::BiYearlyPulse, OnAction::BiYearlyPulse4] {
+                if self.world.has_hook(hook) {
+                    let tags: Vec<_> = self.world.landed_country_tags().cloned().collect();
+                    for tag in tags {
+                        if let Err(e) = self.dispatch(hook, ScopeContext::country(&tag), 0) {
+                            self.world.push_policy_diagnostic(
+                                &tag,
+                                self.date,
+                                e.error_code(),
+                                format!("{}: {e}", hook.key()),
+                            );
+                        }
                     }
-                }
-            } else if self.world.revolution_enabled() {
-                let tables = self.world.revolution.biennial.clone();
-                for (i, table) in tables.iter().enumerate() {
-                    self.named_pulse(&format!("on_bi_yearly_pulse_4.{i}"), table);
+                } else if hook == OnAction::BiYearlyPulse4 && self.world.revolution_enabled() {
+                    let tables = self.world.revolution.biennial.clone();
+                    for (i, table) in tables.iter().enumerate() {
+                        self.named_pulse(&format!("on_bi_yearly_pulse_4.{i}"), table);
+                    }
                 }
             }
         }
@@ -4102,6 +4171,15 @@ impl World {
                 expected,
             } => {
                 r.use_government_interaction(&country, &mechanic_id, &interaction_id, &expected)?
+            }
+            Command::ChangeChurchAspect {
+                country,
+                action,
+                revision,
+            } => {
+                r.world
+                    .change_church_aspect(&country, action, revision, date)?;
+                r.emit(EventKind::ChurchChanged { country });
             }
             Command::SetFervorFocus {
                 country,

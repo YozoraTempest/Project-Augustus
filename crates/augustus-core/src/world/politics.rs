@@ -18,76 +18,11 @@ use crate::script::LandStatus;
 impl World {
     pub(crate) fn settle_monthly_monarch_mortality(
         &mut self,
+        humans: &[&str],
         date: GameDate,
-        mut sink: Option<&mut EventSink>,
+        sink: Option<&mut EventSink>,
     ) {
-        let tags: Vec<_> = self
-            .country_tags()
-            .filter(|t| {
-                self.owned_land_provinces(t).next().is_some()
-                    && self.countries[*t].monarch.is_some()
-            })
-            .cloned()
-            .collect();
-        for tag in tags {
-            let mut died = false;
-            {
-                let c = self.countries.get_mut(&tag).unwrap();
-                let (odds, old_name, old_dynasty) = {
-                    let old = c.monarch.as_ref().unwrap();
-                    (
-                        match old.age_at(date).unwrap_or(40) {
-                            0..30 => 1,
-                            30..50 => 2,
-                            50..60 => 5,
-                            60..70 => 12,
-                            70..80 => 25,
-                            80..100 => 50,
-                            _ => 1200,
-                        },
-                        old.name.clone(),
-                        old.dynasty.clone(),
-                    )
-                };
-                if self.monarch_rng.next_bounded(1200) < odds {
-                    let birth = GameDate::new(date.year().saturating_sub(25), date.month(), 1);
-                    let mut next = c.heir.take().unwrap_or_else(|| {
-                        let mut skill = || self.monarch_rng.next_bounded(6) as u32 + 1;
-                        crate::CourtPerson {
-                            name: format!("{tag} {}", date.year()),
-                            adm: skill(),
-                            dip: skill(),
-                            mil: skill(),
-                            dynasty: old_dynasty,
-                            birth_date: birth,
-                            female: false,
-                        }
-                    });
-                    next.birth_date = next.birth_date.or(birth);
-                    emit(sink.as_deref_mut(), date, || EventKind::MonarchDied {
-                        country: tag.clone(),
-                        old_ruler: old_name,
-                        new_ruler: next.name.clone(),
-                    });
-                    c.monarch = Some(next);
-                    died = true;
-                }
-            }
-            if !died {
-                continue;
-            }
-            self.on_ruler_changed(&tag, date);
-            self.on_ruler_changed_faith(&tag, date, super::FaithRulerChange::NaturalDeath);
-            self.reconcile_faith_focus_gates(&tag, date, None, sink.as_deref_mut());
-            self.change_log.country(D::MODIFIERS | D::MONARCH_PWR, &tag);
-            self.lift_excommunication(&tag, date, sink.as_deref_mut());
-            if !self.hre.dissolved && self.hre.emperor.as_ref() == Some(&tag) {
-                self.hold_imperial_election(date, sink.as_deref_mut());
-            }
-            if tag == self.papacy_rules.papal_tag {
-                self.hold_curia_election(date, sink.as_deref_mut());
-            }
-        }
+        self.monthly_court(humans, date, sink);
     }
 
     pub fn politics_rules(&self) -> &PoliticsRules {

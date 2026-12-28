@@ -852,6 +852,8 @@ impl World {
         target.field("advisors", &*self.advisors.accounts)?;
         target.field("corruption", &*self.corruption)?;
         target.field("hre", &self.hre)?;
+        target.field("court", &*self.court)?;
+        target.field("church", &*self.church)?;
         target.field("papacy", &self.papacy)?;
         target.field("monarch_rng", &self.monarch_rng)?;
         target.field("enabled_religions", &self.enabled_religions)?;
@@ -930,6 +932,9 @@ impl World {
         if !catalog.mercenaries.is_empty() {
             target.field("mercenaries", &catalog.mercenaries)?;
         }
+        target.field("ruler_personalities", &catalog.ruler_personalities)?;
+        target.field("church_rules", &catalog.faith_rules.church)?;
+        target.field("reformation_rules", &catalog.faith_rules.centers)?;
         if !catalog.leader_traits.entries.is_empty() {
             target.field("leader_traits", &catalog.leader_traits)?;
         }

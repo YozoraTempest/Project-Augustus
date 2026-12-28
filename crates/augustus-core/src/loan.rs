@@ -28,6 +28,8 @@ pub struct BankruptcyState {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct EconomyRules {
+    pub war_taxes_monthly_mil: u32,
+    pub war_taxes_min_mil: u32,
     pub goods_produced_per_dev: Money,
     pub base_merchants: u32,
     pub caravan_power_max: Money,
@@ -64,6 +66,8 @@ pub struct EconomyRules {
 impl Default for EconomyRules {
     fn default() -> Self {
         Self {
+            war_taxes_monthly_mil: 2,
+            war_taxes_min_mil: 0,
             goods_produced_per_dev: Money::new(20, 2),
             base_merchants: 2,
             caravan_power_max: Money::ZERO,

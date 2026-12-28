@@ -105,6 +105,9 @@ pub enum QueryRequest {
         reign: Option<u64>,
         call_allies: Vec<String>,
     },
+    Succession {
+        target: String,
+    },
     TributaryInbox,
     DiplomacyTarget {
         target: String,
@@ -157,6 +160,8 @@ pub struct OwnedPeaceTerms {
     pub independence: bool,
     #[serde(default)]
     pub take_mandate: bool,
+    #[serde(default)]
+    pub form_union: bool,
     pub offer: bool,
     pub provinces: Vec<u32>,
     pub ducats_loans: u32,
@@ -173,6 +178,7 @@ impl OwnedPeaceTerms {
             revolution: self.revolution,
             covert: &self.covert,
             take_mandate: self.take_mandate,
+            form_union: self.form_union,
             provinces: &self.provinces,
             ducats_loans: self.ducats_loans,
             annul_alliances: &self.annul_alliances,
@@ -199,6 +205,7 @@ pub enum QueryResponse {
     CompanyRegionPage(CompanyRegionPage),
     LedgerPage(LedgerPage),
     MandateDeclaration(MandateDeclaration),
+    Succession(Box<SuccessionView>),
     TributaryInbox(Vec<TributaryNotice>),
     DiplomacyTarget(DiplomacyTarget),
     MacroDiplomacy(Vec<ActionQuote>),
@@ -289,6 +296,19 @@ pub struct TributaryExit {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SuccessionView {
+    pub outcome: Option<crate::SuccessionOutcome>,
+    pub challenger: Option<String>,
+    pub challenge: Option<ChallengeView>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChallengeView {
+    pub junior: String,
+    pub defender: String,
+    pub expires: GameDate,
+    pub allowed: bool,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiplomacyTarget {
     pub tributary_exit: Option<TributaryExit>,
     /// Private to the countries involved, refreshed from the authority.
@@ -302,7 +322,12 @@ pub struct DiplomacyTarget {
 }
 
 impl DiplomaticAction {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 18] = [
+        Self::RoyalMarriage,
+        Self::BreakMarriage,
+        Self::ClaimThrone,
+        Self::AcceptSuccession,
+        Self::DeclineSuccession,
         Self::OfferAlliance,
         Self::BreakAlliance,
         Self::SendImproveRelations,
@@ -536,6 +561,54 @@ impl View<'_> {
                     cost: plan.cost,
                 })
             }
+            QueryRequest::Succession { target } => {
+                use crate::SuccessionOutcome::*;
+                let actor = self.actor()?;
+                if !self.controls_dynasty(actor)
+                    || !self.known(target)
+                    || !world.is_playable_country(target)
+                {
+                    return Err(QueryError::UnavailableTarget);
+                }
+                let input = world.succession_actor(target, self.humans.unwrap_or(&[actor]));
+                let plan = world.succession_plan(&input, self.date);
+                let outcome = match &plan.outcome {
+                    ForeignDynasty(t) | Union(t) | Inherited(t) if !self.known(t) => None,
+                    Continue | Break
+                        if world
+                            .diplomacy()
+                            .subject(target)
+                            .is_some_and(|s| !self.known(&s.overlord)) =>
+                    {
+                        None
+                    }
+                    _ => Some(plan.outcome),
+                };
+                let challenge = world
+                    .succession_challenge(actor, self.date)
+                    .filter(|p| self.known(&p.defender) && self.known(&p.junior))
+                    .map(|p| ChallengeView {
+                        junior: p.junior.clone(),
+                        defender: p.defender.clone(),
+                        expires: p.expires,
+                        allowed: world
+                            .quote_diplomatic_action_with_seats(
+                                actor,
+                                &p.junior,
+                                DiplomaticAction::AcceptSuccession,
+                                self.date,
+                                self.humans,
+                            )
+                            .allowed,
+                    });
+                QueryResponse::Succession(Box::new(SuccessionView {
+                    challenger: plan
+                        .challenger
+                        .filter(|t| outcome.is_some() && self.known(t)),
+                    outcome,
+                    challenge,
+                }))
+            }
             QueryRequest::TributaryInbox => {
                 let actor = self.actor()?;
                 if !self.controls_celestial_diplomacy(actor) {
@@ -606,6 +679,7 @@ impl View<'_> {
                     actions: DiplomaticAction::ALL
                         .into_iter()
                         .filter(|a| control || !a.is_tributary())
+                        .filter(|a| !a.is_dynastic() || self.controls_dynasty(actor))
                         .map(|action| self.action(actor, target, action))
                         .collect(),
                     has_coalition: coalition.is_some_and(|m| !m.is_empty()),
@@ -619,7 +693,9 @@ impl View<'_> {
             }
             QueryRequest::MacroDiplomacy { action } => {
                 let actor = self.actor()?;
-                if action.is_tributary() && !self.controls_celestial_diplomacy(actor) {
+                if action.is_tributary() && !self.controls_celestial_diplomacy(actor)
+                    || action.is_dynastic() && !self.controls_dynasty(actor)
+                {
                     return Err(QueryError::UnavailableTarget);
                 }
                 QueryResponse::MacroDiplomacy(
@@ -733,6 +809,11 @@ impl View<'_> {
             .ok_or(QueryError::Treaty(PeaceError::NotAtWar.into()))
     }
 
+    fn controls_dynasty(&self, actor: &str) -> bool {
+        !self.viewer.observer()
+            && self.world.shadow_target.is_none()
+            && self.humans.is_none_or(|h| h.contains(&actor))
+    }
     fn controls_celestial_diplomacy(&self, actor: &str) -> bool {
         self.world.script_catalog().celestial_rules.enabled
             && matches!(self.viewer, SeatSyncTarget::Country(_))

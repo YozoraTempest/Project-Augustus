@@ -61,7 +61,7 @@ pub(super) struct QueryCache {
 
 fn is_mandate(req: &QueryRequest) -> bool {
     matches!(req, QueryRequest::MandateDeclaration { .. })
-        || matches!(req, QueryRequest::PeaceQuote { terms, .. } if terms.take_mandate || !terms.covert.is_empty())
+        || matches!(req, QueryRequest::PeaceQuote { terms, .. } if terms.take_mandate || terms.form_union || !terms.covert.is_empty())
 }
 
 fn is_parliament(req: &QueryRequest) -> bool {
@@ -88,6 +88,9 @@ pub(super) fn invalidation_domain(req: &QueryRequest) -> DirtyDomains {
                 | DirtyDomains::CLOCK
         }
         QueryRequest::Celestial => DirtyDomains::CELESTIAL,
+        QueryRequest::Succession { .. } => {
+            DirtyDomains::COURT | DirtyDomains::SUCCESSION | DirtyDomains::DIPLOMACY
+        }
         QueryRequest::TributaryInbox => DirtyDomains::DIPLOMACY,
         QueryRequest::Parliament | QueryRequest::ParliamentSeatQuote { .. } => {
             DirtyDomains::PARLIAMENT
@@ -124,7 +127,9 @@ pub(super) fn invalidation_domain(req: &QueryRequest) -> DirtyDomains {
                 | DirtyDomains::SCRIPT
         }
         QueryRequest::FaithResources => {
-            DirtyDomains::FAITH
+            DirtyDomains::COURT
+                | DirtyDomains::PAPACY
+                | DirtyDomains::FAITH
                 | DirtyDomains::MODIFIERS
                 | DirtyDomains::SCRIPT
                 | DirtyDomains::GOVERNMENT
@@ -222,7 +227,7 @@ pub(super) fn invalidation_domain(req: &QueryRequest) -> DirtyDomains {
                 | DirtyDomains::MILITARY
                 | DirtyDomains::DIPLOMACY
         }
-        _ => DirtyDomains::DIPLOMACY,
+        _ => DirtyDomains::DIPLOMACY | DirtyDomains::SUCCESSION | DirtyDomains::COURT,
     }
 }
 
@@ -317,6 +322,7 @@ impl QueryCache {
                             req,
                             QueryRequest::Celestial
                                 | QueryRequest::Advisors
+                                | QueryRequest::Succession { .. }
                                 | QueryRequest::TributaryInbox
                                 | QueryRequest::DiplomacyTarget { .. }
                                 | QueryRequest::MacroDiplomacy { .. }
@@ -512,6 +518,11 @@ mod tests {
 
     fn empty_faith_response() -> QueryResponse {
         QueryResponse::FaithResources(Box::new(FaithResourcesView {
+            unity_permille: None,
+            missionaries: None,
+            tolerance: Default::default(),
+            conversions: vec![],
+            aspects: vec![],
             country: "FRA".into(),
             as_of: GameDate::new(1444, 11, 11).unwrap(),
             religion: Some("fervor_faith".into()),

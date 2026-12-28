@@ -392,6 +392,7 @@ pub(super) fn run_day(
                 world.change_log.mark(DirtyDomains::CLOCK);
                 world.change_log.month_ticked |= monthly;
                 world.advance_age_dates(date);
+                world.court_anniversaries(date);
             }
             MobilizeAtStart => peace = world.mobilize_war_economies(humans.unwrap(), date),
             Bankruptcies => world.expire_bankruptcies(date),
@@ -427,7 +428,11 @@ pub(super) fn run_day(
             Politics => {
                 world.settle_rivalry(date, humans);
                 world.settle_monthly_politics();
-                world.settle_monthly_monarch_mortality(date, sink.as_deref_mut());
+                world.settle_monthly_monarch_mortality(
+                    humans.unwrap_or_default(),
+                    date,
+                    sink.as_deref_mut(),
+                );
             }
             Government => {
                 world.settle_court_accounts(date);

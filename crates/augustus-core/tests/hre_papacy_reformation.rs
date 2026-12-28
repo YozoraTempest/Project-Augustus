@@ -374,18 +374,39 @@ fn restored_imperial_and_curia_income_reaches_the_opening_ledger_and_settlement(
 
 #[test]
 fn reformation_retries_empty_origin_pool_and_spreads_only_within_range() {
+    let mut catalog = script::ScriptCatalog::default();
+    catalog.faith_rules.centers.insert(
+        "protestant".into(),
+        CenterRule {
+            distance: 10,
+            speed_micro: 50_000_000,
+            base: 2_000_000,
+            weights: vec![],
+        },
+    );
     let rules = PapacyRules {
         papal_tag: "PAP".into(),
         religion: "catholic".into(),
         min_cardinal_dev: 13,
-        max_religious_center_spread_distance: Money::TEN,
         ..Default::default()
     };
     let mut state = PapacyState::default();
     state.papal_tag = "PAP".into();
     state.controller = Some("PAP".into());
     state.reform_desire_milli = 100_000;
-    let mut w = realm(0, &[]).with_papacy(rules, state);
+    // From province 4, province 2 is exactly ten pixels away and province 1 is eleven.
+    let positions = [
+        (1, [31, 20]),
+        (2, [26, 28]),
+        (3, [50, 20]),
+        (4, [20, 20]),
+        (5, [70, 20]),
+    ];
+    let mut w = realm(0, &[])
+        .with_script_catalog(catalog)
+        .with_state_maintenance(Default::default(), 100, positions.into())
+        .unwrap()
+        .with_papacy(rules, state);
     let mut sim = Simulation::new(date(1450, 1, 31));
     sim.advance_days(&mut w, 1, None);
     assert!(w.enabled_religions().contains("protestant"));
@@ -403,6 +424,12 @@ fn reformation_retries_empty_origin_pool_and_spreads_only_within_range() {
         Some("protestant")
     );
     sim.advance_days(&mut w, 31, None);
+    assert_eq!(
+        w.faith_interactions_sync_snapshot("OUT").centers[&4],
+        (2, 5)
+    );
+    assert_eq!(w.province(2).unwrap().religion.as_deref(), Some("catholic"));
+    sim.advance_days(&mut w, 30, None);
     assert_eq!(w.province(1).unwrap().religion.as_deref(), Some("catholic"));
     assert_eq!(
         w.province(2).unwrap().religion.as_deref(),

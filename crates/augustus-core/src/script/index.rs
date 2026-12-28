@@ -15,8 +15,9 @@ fn possible(expr: &TriggerExpr, want: bool, depth: u8, dlcs: &BTreeSet<String>) 
     }
     let child = |e, value| possible(e, value, depth + 1, dlcs);
     match expr {
-        Unsupported | MarriageWith(_) => false,
-        UsesFaithResource(_) | HasActiveFervor(_) | IsReformationCenter => true,
+        Unsupported => false,
+        UsesFaithResource(_) | HasAspect(..) | AspectCount(_) | HasActiveFervor(_)
+        | IsReformationCenter => true,
         Always(value) => *value == want,
         HasDlc(name) => dlcs.contains(name) == want,
         Not(e) => child(e, !want),
@@ -394,6 +395,8 @@ fn owner_local(e: &TriggerExpr) -> bool {
                 | HasGovernmentMechanic(_)
                 | HasUnlockedGovernmentReform(_)
                 | UsesFaithResource(_)
+                | HasAspect(..)
+                | AspectCount(_)
                 | HasActiveFervor(_)
                 | IsRevolutionary
                 | HasParliament
@@ -461,6 +464,8 @@ fn cheap_local(e: &TriggerExpr) -> bool {
                 | HasGovernmentMechanic(_)
                 | HasUnlockedGovernmentReform(_)
                 | UsesFaithResource(_)
+                | HasAspect(..)
+                | AspectCount(_)
                 | HasActiveFervor(_)
                 | IsReformationCenter
                 | IsRevolutionary

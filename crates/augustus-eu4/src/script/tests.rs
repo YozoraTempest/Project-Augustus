@@ -12,7 +12,7 @@ use augustus_core::{
 use std::collections::BTreeSet;
 use std::fs;
 
-fn opening(files: &[(&str, &str)], date: &str) -> OpeningWorld {
+pub(super) fn opening(files: &[(&str, &str)], date: &str) -> OpeningWorld {
     let overlay = tempfile::tempdir().unwrap();
     for (relative, text) in files {
         let file = overlay.path().join(relative);
@@ -7474,8 +7474,10 @@ fn real_eu4_faith_resource_declarations_and_deferred_catalogs() {
         FaithSupportStatus::Supported
     );
 
-    // 8 个热忱焦点：贸易/稳定完整候选，战争/外交部分解析且阻断动作。
+    // 贸易、稳定和战争焦点都有消费端，外交仍有未接通修正。
     for id in [
+        "fervor_war",
+        "fervor_war_buffed",
         "fervor_trade",
         "fervor_stability",
         "fervor_trade_buffed",
@@ -7488,8 +7490,6 @@ fn real_eu4_faith_resource_declarations_and_deferred_catalogs() {
         assert!(!focus.potential_false, "{id}");
     }
     for (id, key, mapped) in [
-        ("fervor_war", "morale_damage", 2),
-        ("fervor_war_buffed", "morale_damage", 2),
         ("fervor_diplomacy", "spy_action_cost_modifier", 2),
         ("fervor_diplomacy_buffed", "spy_action_cost_modifier", 2),
     ] {
@@ -7898,7 +7898,7 @@ focus_ok = {
     effect = { global_trade_power = 0.1 trade_efficiency = 0.1 global_trade_goods_size_modifier = 0.05 }
     ai_will_do = { factor = 1 modifier = { factor = 2 trade_income_percentage = 0.1 } }
 }
-focus_partial_war = {
+focus_war = {
     cost = 8
     potential = { FROM = { NOT = { has_country_flag = buffed_fervor } } }
     trigger = {}
@@ -7975,18 +7975,13 @@ focus_extra = {
         gap.id == "focus_ok" && gap.key.as_deref() == Some("trade_income_percentage")
     }));
 
-    let war = rules.focus("focus_partial_war").unwrap();
-    assert_eq!(war.effect_modifiers.len(), 2);
-    assert_eq!(war.unsupported_effect_keys, ["morale_damage"]);
-    assert_eq!(
-        war.support.status,
-        augustus_core::FaithSupportStatus::Partial
+    let war = rules.focus("focus_war").unwrap();
+    assert_eq!(war.effect_modifiers.len(), 3);
+    assert!(
+        war.effect_modifiers
+            .contains(&(ModifierKey::MoraleDamage, ModifierValue::Permille(50)))
     );
-    assert!(!war.is_action_supported());
-    assert!(war.blocking.iter().any(|gap| {
-        gap.code == augustus_core::FaithSupportGapCode::UnsupportedEffect
-            && gap.key.as_deref() == Some("morale_damage")
-    }));
+    assert!(war.is_action_supported());
 
     let bad_trigger = rules.focus("focus_bad_trigger").unwrap();
     assert_eq!(bad_trigger.trigger, TriggerExpr::Unsupported);
@@ -8359,7 +8354,7 @@ fn faith_static_parameters_income_sources_and_passive_segments_parse_fixed_point
     );
     assert_eq!(
         rules.passive["defender_of_faith"].unsupported_keys,
-        ["monthly_fervor_increase", "church_power_modifier"]
+        ["monthly_fervor_increase"]
     );
 
     assert_eq!(
@@ -9572,6 +9567,7 @@ country_event = {
         has_active_fervor = fervor_trade
         capital_scope = { is_reformation_center = yes }
         is_reformation_center = no
+        is_defender_of_faith = yes
     }
     immediate = {
         add_piety = 0.10
@@ -9638,7 +9634,7 @@ country_event = {
         uses_devotion = yes
         has_personal_deity = shiva
         num_of_aspects = 3
-        is_defender_of_faith = yes
+        has_unlocked_cult = yemoja_cult
         has_church_aspect = pacifism_aspect
     }
     immediate = { add_devotion = 5 add_republican_tradition = 2 update_fervor_effects = yes }
@@ -9688,6 +9684,7 @@ country_event = {
             T::HasActiveFervor(FervorSelector::Focus("fervor_trade".into())),
             T::Scope(ScopeRef::Capital, Box::new(T::IsReformationCenter)),
             T::Not(Box::new(T::IsReformationCenter)),
+            T::DefenderOfFaith,
         ]
     );
     assert_eq!(
@@ -9714,7 +9711,10 @@ country_event = {
             E::ChangeReligionScoped(ScopeRef::From),
             E::ChangeReligionScoped(ScopeRef::EventTarget("the_target".into())),
             E::ChangeReligionScoped(ScopeRef::Emperor),
-            E::UnsupportedNamed("add_church_power".into()),
+            E::AddFaithResource {
+                kind: FaithResourceKind::ChurchPower,
+                delta_micro: 25_000_000
+            },
             E::UnsupportedNamed("add_active_fervor".into()),
             E::UnsupportedNamed("change_personal_deity".into()),
         ]
@@ -9790,8 +9790,16 @@ country_event = {
     let T::And(terms) = unsupported_trigger else {
         panic!("expected AND trigger: {unsupported_trigger:?}");
     };
-    assert_eq!(terms.len(), 5);
-    assert!(terms.iter().all(|term| matches!(term, T::Unsupported)));
+    assert_eq!(
+        terms.as_slice(),
+        &[
+            T::Unsupported,
+            T::Unsupported,
+            T::AspectCount(3),
+            T::Unsupported,
+            T::HasAspect("pacifism_aspect".into(), false)
+        ]
+    );
     assert_eq!(
         catalog.events["faith.unsupported"].immediate,
         vec![
@@ -9833,7 +9841,6 @@ country_event = {
     assert_eq!(invalid_keys("add_piety@double_signed"), 1);
     assert_eq!(invalid_keys("change_religion"), 3);
     for key in [
-        "add_church_power",
         "add_active_fervor",
         "change_personal_deity",
         "add_devotion",
@@ -9841,9 +9848,7 @@ country_event = {
         "update_fervor_effects",
         "uses_devotion",
         "has_personal_deity",
-        "num_of_aspects",
-        "is_defender_of_faith",
-        "has_church_aspect",
+        "has_unlocked_cult",
     ] {
         assert!(
             diagnostics.iter().any(|diagnostic| matches!(
@@ -9899,7 +9904,7 @@ country_event = {
     id = audit.mixed
     is_triggered_only = yes
     trigger = { piety = 0.5 }
-    immediate = { add_piety = 0.1 add_church_power = 25 }
+    immediate = { add_piety = 0.1 add_isolationism = 25 }
     option = { name = ok }
 }
 country_event = {
@@ -9907,13 +9912,13 @@ country_event = {
     is_triggered_only = yes
     trigger = { uses_fervor = yes }
     option = { name = first effect = { some_future_effect = yes } }
-    option = { name = second effect = { add_church_power = 5 } }
+    option = { name = second effect = { add_isolationism = 5 } }
 }
 country_event = {
     id = audit.mixed_options
     is_triggered_only = yes
     trigger = { uses_fervor = yes }
-    option = { name = bad effect = { add_church_power = 5 } }
+    option = { name = bad effect = { add_isolationism = 5 } }
     option = { name = good effect = { add_piety = 0.1 } }
 }
 country_event = {
@@ -9980,7 +9985,7 @@ country_event = {
     is_triggered_only = yes
     trigger = { uses_piety = yes }
     immediate = {
-        if = { limit = { always = no } add_church_power = 5 }
+        if = { limit = { always = no } add_isolationism = 5 }
         add_piety = 0.1
     }
     option = { name = ok }
@@ -9990,7 +9995,7 @@ country_event = {
     is_triggered_only = yes
     trigger = { uses_piety = yes }
     immediate = {
-        if = { limit = { uses_piety = yes } add_church_power = 5 }
+        if = { limit = { uses_piety = yes } add_isolationism = 5 }
         add_piety = 0.1
     }
     option = { name = ok }
@@ -10065,7 +10070,7 @@ faith_mix_mechanic = {
                     add_fervor = 20
                 }
                 else = {
-                    add_church_power = 25
+                    add_isolationism = 25
                     add_patriarch_authority = 0.1
                 }
             }
@@ -10114,7 +10119,7 @@ faith_mix_mechanic = {
     assert!(!mixed.is_supported());
     assert!(mixed.immediate.gaps.iter().any(|gap| {
         gap.code == ScriptSupportCode::UnsupportedFaithEffect
-            && gap.key.as_deref() == Some("add_church_power")
+            && gap.key.as_deref() == Some("add_isolationism")
             && gap.section == ScriptSection::Immediate
             && gap.path.contains("events/audit.mixed.immediate[1]")
     }));
@@ -10123,7 +10128,7 @@ faith_mix_mechanic = {
         .immediate
         .faith_writes
         .iter()
-        .any(|write| matches!(write, augustus_core::script::FaithWriteRef::Unsupported(key) if key == "add_church_power")));
+        .any(|write| matches!(write, augustus_core::script::FaithWriteRef::Unsupported(key) if key == "add_isolationism")));
 
     let all_bad = catalog.audit_event("audit.all_bad").unwrap();
     assert!(all_bad.all_options_blocked());
@@ -10260,7 +10265,7 @@ faith_mix_mechanic = {
     assert!(!invite.supported, "{invite:?}");
     assert!(invite.gaps.iter().any(|gap| {
         gap.code == SupportGapCode::UnsupportedEffect
-            && gap.detail.as_deref() == Some("add_church_power")
+            && gap.detail.as_deref() == Some("add_isolationism")
     }));
     assert!(invite.gaps.iter().any(|gap| {
         gap.code == SupportGapCode::UnsupportedEffect
@@ -11096,16 +11101,18 @@ fn policy_declarations_use_declared_power_two_gates_and_three_values() {
     assert_eq!(alias.modifiers[0].state, PolicyModifierState::Consumed);
 
     let unmapped = linked_rules.definition("unmapped_modifier_act").unwrap();
-    assert_eq!(unmapped.class, PolicyClass::UnmappedModifier);
+    assert_eq!(unmapped.class, PolicyClass::BeyondFirstBatch);
     assert_eq!(unmapped.support.status, PolicySupportStatus::Blocked);
-    assert_eq!(unmapped.modifiers[0].key, "same_culture_advisor_cost");
-    assert_eq!(unmapped.modifiers[0].target, None);
+    assert_eq!(
+        unmapped.modifiers[0].target,
+        Some(ModifierKey::SameCultureAdvisorCost)
+    );
     assert_eq!(
         unmapped.modifiers[0].state,
-        PolicyModifierState::UnmappedKey
+        PolicyModifierState::MissingConsumer
     );
     assert!(unmapped.support.has_gap(
-        PolicySupportGapCode::UnsupportedModifier,
+        PolicySupportGapCode::MissingConsumer,
         Some("same_culture_advisor_cost")
     ));
 
@@ -12740,9 +12747,9 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         assert!(!def.effect_declared && !def.removed_effect_declared);
     }
     assert_eq!(report.counts.modifier_entries, 387);
-    assert_eq!(report.counts.mapped_modifiers, 239);
-    assert_eq!(report.counts.unmapped_modifiers, 148);
-    assert_eq!(report.counts.distinct_unmapped_modifier_keys, 102);
+    assert_eq!(report.counts.mapped_modifiers, 249);
+    assert_eq!(report.counts.unmapped_modifiers, 138);
+    assert_eq!(report.counts.distinct_unmapped_modifier_keys, 94);
     assert_eq!(report.counts.has_idea_group_references, 406);
     assert_eq!(report.counts.full_idea_group_references, 406);
     assert_eq!(report.counts.unresolved_gate_references, 812);
@@ -12762,8 +12769,8 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         .filter(|modifier| modifier.state == PolicyModifierState::UnmappedKey)
         .map(|modifier| modifier.key.as_str())
         .collect();
-    assert_eq!(unmapped_occurrences, 148);
-    assert_eq!(unmapped_keys.len(), 102);
+    assert_eq!(unmapped_occurrences, 138);
+    assert_eq!(unmapped_keys.len(), 94);
     let first_batch_modifiers: BTreeSet<ModifierKey> = rules
         .definitions
         .values()
@@ -12995,18 +13002,18 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         );
     }
     assert_eq!(report.class_counts.adm.g, 33);
-    assert_eq!(report.class_counts.adm.u, 17);
-    assert_eq!(report.class_counts.adm.c, 14);
+    assert_eq!(report.class_counts.adm.u, 15);
+    assert_eq!(report.class_counts.adm.c, 16);
     assert_eq!(report.class_counts.adm.p, 3);
     assert_eq!(report.class_counts.adm.total(), 67);
     assert_eq!(report.class_counts.dip.g, 35);
-    assert_eq!(report.class_counts.dip.u, 15);
-    assert_eq!(report.class_counts.dip.c, 19);
+    assert_eq!(report.class_counts.dip.u, 14);
+    assert_eq!(report.class_counts.dip.c, 20);
     assert_eq!(report.class_counts.dip.p, 2);
     assert_eq!(report.class_counts.dip.total(), 71);
     assert_eq!(report.class_counts.mil.g, 28);
-    assert_eq!(report.class_counts.mil.u, 26);
-    assert_eq!(report.class_counts.mil.c, 8);
+    assert_eq!(report.class_counts.mil.u, 25);
+    assert_eq!(report.class_counts.mil.c, 9);
     assert_eq!(report.class_counts.mil.p, 3);
     assert_eq!(report.class_counts.mil.total(), 65);
     let first_batch: BTreeSet<&str> = rules
@@ -13042,9 +13049,9 @@ fn real_eu4_policy_declarations_and_idea_classification() {
                 && m.value == Some(ModifierValue::Permille(-150)))
     );
     let financial = rules.definition("financial_miracle_act").unwrap();
-    assert_eq!(financial.class, PolicyClass::UnmappedModifier);
+    assert_eq!(financial.class, PolicyClass::BeyondFirstBatch);
     assert!(financial.support.has_gap(
-        PolicySupportGapCode::UnsupportedModifier,
+        PolicySupportGapCode::MissingConsumer,
         Some("same_culture_advisor_cost")
     ));
     let spy = rules.definition("the_spy_discovery_act").unwrap();
@@ -13108,7 +13115,7 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         );
     }
     assert_eq!(consumed_occurrences, 41);
-    assert_eq!(report.counts.missing_consumer_modifiers, 198);
+    assert_eq!(report.counts.missing_consumer_modifiers, 208);
     let press = rules.definition("the_licensing_of_the_press_act").unwrap();
     assert_eq!(press.class, PolicyClass::MissingIdeaGroup);
     assert_eq!(press.support.status, PolicySupportStatus::Blocked);

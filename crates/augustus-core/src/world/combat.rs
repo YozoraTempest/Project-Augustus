@@ -1504,7 +1504,8 @@ impl World {
             tech_multiplier: tech,
             elapsed_days: elapsed,
             defender_received: defend("morale_damage_received"),
-            attacker_dealt: attack("morale_damage"),
+            attacker_dealt: attack("morale_damage")
+                + self.country_rate(tag, crate::ModifierKey::MoraleDamage),
         }));
         self.add_pending(defender, men * exposure, morale * exposure);
     }
@@ -1843,8 +1844,9 @@ impl World {
                         .get(&ctx.leader_id)
                         .is_some_and(|l| l.country == **tag)
                 });
-                let bonus =
-                    self.leader_rate(commander.map(|c| c.leader_id), "army_tradition_from_battle");
+                let bonus = self
+                    .leader_rate(commander.map(|c| c.leader_id), "army_tradition_from_battle")
+                    + self.country_rate(tag, crate::ModifierKey::ArmyTraditionFromBattle);
                 let amount = (share + weighted) / 2 * (1000 + bonus).max(0) as u128 / 1000;
                 let gained = self.change_tradition(
                     tag,
