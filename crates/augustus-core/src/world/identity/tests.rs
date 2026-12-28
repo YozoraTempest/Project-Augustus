@@ -270,6 +270,7 @@ fn tasks_and_ideas_keep_progress() {
     let progress = IdeaGroupProgress {
         group: "trade".into(),
         purchased: 4,
+        paid: vec![400, 380, 360, 340],
     };
     w.country_mut("AAA")
         .unwrap()
