@@ -10,6 +10,7 @@ use std::{collections::BTreeMap, sync::Arc};
 mod projection;
 mod selection;
 #[cfg(test)]
+#[path = "../../../tests/unit/world/rivalry.rs"]
 mod tests;
 mod treaty;
 pub use projection::{Kind, Source};
@@ -113,6 +114,23 @@ impl World {
                 return Err(SaveError::InvalidDomain("game.rivalry".into()));
             }
         }
+        if self.rivalry.rules.slots != 0 {
+            self.diplomacy.rivals.clear();
+            self.diplomacy.rival_bans.clear();
+            for (actor, account) in &accounts {
+                for slot in &account.slots {
+                    self.diplomacy.rivals.insert(
+                        (actor.tag.clone(), slot.target.tag.clone()),
+                        slot.selected_on,
+                    );
+                }
+                for (target, until) in &account.forced {
+                    self.diplomacy
+                        .rival_bans
+                        .insert((actor.tag.clone(), target.tag.clone()), *until);
+                }
+            }
+        }
         self.rivalry.accounts = accounts;
         if self.rivalry.accounts.is_empty() {
             self.seed_projection()
@@ -136,11 +154,7 @@ impl World {
         if let Some(row) = self.shadow_competition.rivals.get(a) {
             return row.iter().any(|t| t == b);
         }
-        self.rival_account(a).is_some_and(|r| {
-            r.slots
-                .iter()
-                .any(|s| s.target.tag == b && self.active_instance(&s.target))
-        })
+        self.diplomacy.rival(a, b)
     }
     pub fn is_enemy(&self, a: &str, b: &str) -> bool {
         self.is_rival(b, a)
@@ -157,6 +171,12 @@ impl World {
     }
     pub(super) fn retire_rivalries(&mut self, tag: &str) {
         let id = self.country_instance(tag);
+        self.diplomacy
+            .rivals
+            .retain(|(a, b), _| a != tag && b != tag);
+        self.diplomacy
+            .rival_bans
+            .retain(|(a, b), _| a != tag && b != tag);
         self.rivalry.accounts.remove(&id);
         for (owner, a) in &mut self.rivalry.accounts {
             let before = a.slots.len() + a.embargoes.len() + a.forced.len();
@@ -176,24 +196,44 @@ impl World {
             tag,
         )
     }
-    pub(super) fn rival_opinion(&self, a: &str, b: &str) -> i64 {
-        let v = |key: &str| self.rivalry.rules.opinion.get(key).copied().unwrap_or(0);
-        v("rival") * i64::from(self.is_rival(a, b))
-            + v("enemy") * i64::from(self.is_enemy(a, b))
-            + v("embargo") * i64::from(self.embargoes(b, a))
-            + v("allied_to_rival")
-                * i64::from(self.rival_account(a).is_some_and(|r| {
-                    r.slots
-                        .iter()
-                        .any(|s| self.diplomacy.allied(&s.target.tag, b))
-                }))
-    }
-    pub(crate) fn force_end_rivalry(&mut self, a: &str, b: &str, until: GameDate) {
-        let target = self.country_instance(b);
-        let r = self.account_mut(a);
-        r.slots.retain(|s| s.target != target);
-        r.forced.push((target, until));
+    /// 将国家标签 a 对 b 的选择日期 date 同时写入外交关系和当前国家世代的宿敌槽。
+    pub(super) fn assign_rival(&mut self, a: &str, b: &str, date: GameDate) {
+        let pair = (a.to_owned(), b.to_owned());
+        self.diplomacy.rival_bans.remove(&pair);
+        self.diplomacy.rivals.insert(pair, date);
+        if self.rivalry.rules.slots != 0 {
+            let target = self.country_instance(b);
+            let account = self.account_mut(a);
+            account.forced.retain(|(id, _)| *id != target);
+            account.slots.push(RivalSlot {
+                target,
+                selected_on: date,
+            });
+        }
         self.mark_rivals(a);
-        self.mark_rivals(b)
+        self.mark_rivals(b);
+    }
+
+    pub(super) fn remove_rival(&mut self, a: &str, b: &str) {
+        self.diplomacy.rivals.remove(&(a.to_owned(), b.to_owned()));
+        if self.rivalry.rules.slots != 0 {
+            self.account_mut(a).slots.retain(|s| s.target.tag != b);
+        }
+        self.mark_rivals(a);
+        self.mark_rivals(b);
+    }
+
+    pub(super) fn force_end_rivalry_until(&mut self, a: &str, b: &str, until: GameDate) {
+        if !self.diplomacy.rival(a, b) {
+            return;
+        }
+        self.remove_rival(a, b);
+        self.diplomacy
+            .rival_bans
+            .insert((a.to_owned(), b.to_owned()), until);
+        if self.rivalry.rules.slots != 0 {
+            let target = self.country_instance(b);
+            self.account_mut(a).forced.push((target, until));
+        }
     }
 }

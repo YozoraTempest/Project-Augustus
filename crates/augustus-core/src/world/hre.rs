@@ -354,7 +354,7 @@ impl World {
         reform_id: &str,
         date: GameDate,
         humans: Option<&[&str]>,
-        mut sink: Option<&mut EventSink>,
+        sink: Option<&mut EventSink>,
     ) -> Result<(), E> {
         let def = self
             .imperial_reforms()
@@ -399,48 +399,74 @@ impl World {
                 )
             })
             .collect();
-        self.country_effects(t, &def.on_effect, date, humans, sink.as_deref_mut(), |w| {
-            w.modifier_keys.imperial.take();
-            w.adjust_authority(-cost);
-            let h = &mut w.hre;
-            h.enacted_reforms.push(def.id.clone());
-            if let Some(b) = def.allows_imperial_ban {
-                h.imperial_ban_allowed = b;
-            }
-            if let Some(b) = def.disables_internal_wars {
-                h.internal_peace = b;
-            }
-            h.inheritable |= def.makes_inheritable;
-            h.realm_war_enabled |= def.enables_realm_war;
-        })
-        .map_err(|_| E::ReformPrerequisiteMissing)?;
+        let mut candidate = self.clone();
+        let mut events = sink.is_some().then(EventSink::for_commit);
+        candidate
+            .country_effects(t, &def.on_effect, date, humans, events.as_mut(), |w| {
+                w.modifier_keys.imperial.take();
+                w.adjust_authority(-cost);
+                let h = &mut w.hre;
+                h.enacted_reforms.push(def.id.clone());
+                if let Some(b) = def.allows_imperial_ban {
+                    h.imperial_ban_allowed = b;
+                }
+                if let Some(b) = def.disables_internal_wars {
+                    h.internal_peace = b;
+                }
+                h.inheritable |= def.makes_inheritable;
+                h.realm_war_enabled |= def.enables_realm_war;
+            })
+            .map_err(|_| E::ReformPrerequisiteMissing)?;
         if def.vassalizes_princes {
             for (p, support) in &princes {
                 if *support {
-                    self.diplomacy.add_subject(t, p, SubjectKind::Vassal);
-                    self.reconcile_parliament(p, date, humans, sink.as_deref_mut());
+                    if candidate.diplomacy.subject_group_contains(t, p) {
+                        continue;
+                    }
+                    candidate
+                        .clear_subject_upgrade_effects(p, date, events.as_mut())
+                        .map_err(|_| E::ReformPrerequisiteMissing)?;
+                    candidate.diplomacy.add_subject(t, p, SubjectKind::Vassal);
+                    candidate.reconcile_parliament(p, date, humans, events.as_mut());
                 } else {
-                    for id in self.owned_land_provinces(p).collect::<Vec<_>>() {
-                        self.set_in_empire(id, false);
+                    for id in candidate.owned_land_provinces(p).collect::<Vec<_>>() {
+                        candidate.set_in_empire(id, false);
                     }
                 }
             }
-            self.refresh_great_powers(date);
-            self.prune_offices();
+            candidate.reindex_subject_upgrade_ties();
+            candidate.refresh_great_powers(date);
+            candidate.prune_offices();
         }
         if def.unifies_empire {
             let ids = princes
                 .iter()
-                .filter(|(p, _)| self.diplomacy.subject(p).is_some_and(|s| s.overlord == t))
-                .flat_map(|(p, _)| self.owned_land_provinces(p))
+                .filter(|(p, _)| {
+                    candidate
+                        .diplomacy
+                        .subject(p)
+                        .is_some_and(|s| s.overlord == t)
+                })
+                .flat_map(|(p, _)| candidate.owned_land_provinces(p))
                 .collect();
-            self.unify_princes(t, ids, date, sink.as_deref_mut());
-            self.dissolve_empire();
+            candidate
+                .unify_princes(t, ids, date, events.as_mut())
+                .map_err(|_| E::ReformPrerequisiteMissing)?;
+            candidate.dissolve_empire();
         }
-        emit(sink, date, || EventKind::ImperialReformEnacted {
+        if def.vassalizes_princes || def.unifies_empire {
+            candidate.prune_invalid_rivals();
+        }
+        emit(events.as_mut(), date, || EventKind::ImperialReformEnacted {
             emperor: t.into(),
             reform_id: def.id,
         });
+        *self = candidate;
+        if let (Some(sink), Some(mut events)) = (sink, events) {
+            for event in events.drain() {
+                sink.push(event.date, event.kind);
+            }
+        }
         Ok(())
     }
     fn capital_dev(&self, t: &str) -> u64 {

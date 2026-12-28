@@ -7,6 +7,8 @@ const METAL := preload("res://scenes/map/army_metal.gdshader")
 const RING := preload("res://scenes/map/army_ring.gdshader")
 var view: ProvinceMapView
 var ring: Node3D
+var _ring_builders: Dictionary[String, Callable] = {}
+var _fleet_route := false
 var arrow: MeshInstance3D
 const Ribbon := preload("res://scenes/map/march_ribbon.gd")
 var _drawn: Ribbon
@@ -39,7 +41,7 @@ func _material(shader: Shader, folder: String, names: Array) -> ShaderMaterial:
 
 func bind(map: ProvinceMapView) -> void:
 	view = map
-	ring = _selection_ring(GameSession.game_directory)
+	ring = _selection_ring(GameSession.game_directory, "selection")
 	add_child(ring)
 	arrow = MeshInstance3D.new()
 	arrow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -47,6 +49,7 @@ func bind(map: ProvinceMapView) -> void:
 	base_mat.set_shader_parameter("attack_color",_map_texture("gfx/mapitems/movearrow_attack.dds"))
 	var stock: Dictionary = GameSession.assets.load_eu4_map_ink_effect(GameSession.game_directory)
 	var shaders := {}
+	var fade_offset := RegEx.create_from_string("vProgress_MoveArmy\\s*\\.\\s*z\\s*\\+\\s*([0-9.]+)\\s*;")
 	for key: String in stock.arrows:
 		var declaration: Dictionary = stock.arrows[key]
 		var diffuse := _map_texture(declaration.diffuse)
@@ -61,6 +64,9 @@ func bind(map: ProvinceMapView) -> void:
 			shaders[program] = FX.candidate(code, Shader.MODE_SPATIAL, "arrow " + key,
 				{"DiffuseTexture": FX.SAMPLER_2D, "NormalMap": FX.SAMPLER_2D, "SpecularMap": FX.SAMPLER_2D,
 				"vLightDir": TYPE_VECTOR3, "vProgress_MoveArmy": TYPE_VECTOR4, "fOffsetX": TYPE_FLOAT})
+			var fade := fade_offset.search(program)
+			if shaders[program] != null and fade != null:
+				shaders[program].set_meta("tail_fade_offset", float(fade.get_string(1)))
 		if shaders[program] == null:
 			continue
 		var material := ShaderMaterial.new()
@@ -75,25 +81,70 @@ func bind(map: ProvinceMapView) -> void:
 	add_child(arrow)
 
 
-func _selection_ring(root: String) -> Node3D:
+func copy_for_fleet() -> Node3D:
+	return _copy_order(true)
+
+
+func copy_for_army() -> Node3D:
+	return _copy_order(false)
+
+
+## 陆海军共享纹理和程序，每个实例用独立材质记录箭头进度。
+func _copy_order(fleet: bool) -> Node3D:
+	var copy: Node3D = get_script().new()
+	copy.view = view
+	copy._fleet_route = fleet
+	copy.metal_maps = metal_maps
+	copy.base_mat = base_mat.duplicate()
+	copy._retreat = _retreat
+	for key: String in _declared_arrows:
+		var material: ShaderMaterial = _declared_arrows[key].duplicate()
+		if fleet: material.set_shader_parameter("anchor_to_ground", true)
+		copy._declared_arrows[key] = material
+	copy.ring = _selection_ring(GameSession.game_directory, "selection_navy" if fleet else "selection")
+	copy.add_child(copy.ring)
+	copy.arrow = MeshInstance3D.new()
+	copy.arrow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	copy.arrow.material_override = copy.base_mat
+	copy.add_child(copy.arrow)
+	return copy
+
+
+func _selection_ring(root: String, key: String) -> Node3D:
+	if _ring_builders.has(key):
+		return _ring_builders[key].call()
 	var items := GameSession.assets.load_eu4_map_items(root,false)
-	var spec: Dictionary = items.models.get("selection",{})
+	var spec: Dictionary = items.models.get(key,{})
 	var surfaces := preload("res://scenes/map/model_materials.gd").new(root)
 	var models := preload("res://scenes/map/soldier_assets.gd").new(
 		func(path: String): return GameSession.assets.read_content_bytes(root,path))
 	var stock := models.create_selection(spec,surfaces.for_selection)
 	if stock != null:
+		# 直接复制节点会丢失蒙皮姿势；只重建骨架，复用网格、材质和动画。
+		var mesh: MeshInstance3D = stock.get_meta("hit_pieces")[0][0]
+		var materials: Array[ShaderMaterial] = []
+		for i in mesh.mesh.get_surface_count():
+			materials.append(mesh.get_surface_override_material(i))
+		var ring_spec := {"mesh":spec.mesh,"scale":spec.scale,"animations":{"idle":spec.idle}}
+		_ring_builders[key] = func() -> Node3D:
+			var instance := models.create(ring_spec, materials)
+			var piece: MeshInstance3D = instance.get_meta("hit_pieces")[0][0]
+			piece.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			models.play(instance, "idle")
+			return instance
 		return stock
-	var fallback := MeshInstance3D.new()
 	var plane := PlaneMesh.new()
 	plane.size = Vector2.ONE*8.8985
-	fallback.mesh = plane
-	fallback.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var ring_mat := _material(RING,"gfx/models/Mapitems",["Selection_diffuse.dds","Selection_normals.dds","Selection_Spec.dds"])
 	ring_mat.set_shader_parameter("is_ring",true)
 	ring_mat.render_priority = 6
-	fallback.material_override = ring_mat
-	return fallback
+	_ring_builders[key] = func() -> Node3D:
+		var instance := MeshInstance3D.new()
+		instance.mesh = plane
+		instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		instance.material_override = ring_mat
+		return instance
+	return _ring_builders[key].call()
 
 
 func _ground(p: Vector2) -> Vector3:
@@ -125,7 +176,10 @@ func show_order(anchor: Vector2, path: Ribbon, retreat: bool, shattered: bool, a
 		bounds.position.x += offset
 		arrow.custom_aabb = bounds.grow(2.)
 		stock.set_shader_parameter("fOffsetX", offset)
-		stock.set_shader_parameter("vProgress_MoveArmy", Vector4(front, passed, tail, divider))
+		# 原版淡入从裁切点之后开始；海军把淡入起点对到选中环中心。
+		var fade: float = stock.shader.get_meta("tail_fade_offset", 0.0) if _fleet_route else 0.0
+		var clip_start := maxf(tail, 0.001) - fade if fade > 0.0 else tail
+		stock.set_shader_parameter("vProgress_MoveArmy", Vector4(front, passed, clip_start, divider))
 		# 攻击的已走路段失去颜色；普通路线跨过下一省分隔线后，该省段转灰。
 		var gray_end := passed if attack else front if divider <= passed else 0.
 		stock.set_shader_parameter("vDesaturationLengths", Vector4(tail, gray_end, 0., 0.))
@@ -159,8 +213,10 @@ func _route_mesh(path: Ribbon, attack_legs: PackedByteArray) -> ArrayMesh:
 			var next := path.points[mini(i+1,path.points.size()-1)]
 			var dir := (previous.direction_to(p)+p.direction_to(next)).normalized()
 			var side := dir.orthogonal()*path.widths[i]
+			var center_height := _ground(p).y if _fleet_route else 0.0
 			for k in 2:
-				points.append(_ground(p+side*(2*k-1)))
+				var edge := p+side*(2*k-1)
+				points.append(Vector3(edge.x, center_height, edge.y) if _fleet_route else _ground(edge))
 				uv.append(Vector2(path.distances[i],float(k)))
 				styles.append(Vector2(attack,0.))
 			if i>start:

@@ -36,6 +36,42 @@ impl World {
         )
     }
 
+    /// 将有符号微点增量写入国家腐败账，余额限制在 0 到 100 点。
+    pub(crate) fn adjust_corruption(&mut self, tag: &str, delta_micro: i64) -> bool {
+        let Some(opening) = self.corruption(tag) else {
+            return false;
+        };
+        let mut account = self.corruption.get(tag).copied().unwrap_or_default();
+        account.balance =
+            (opening + Money::new(delta_micro, 6)).clamp(Money::ZERO, Money::from(100));
+        if account.balance == opening {
+            return false;
+        }
+        if (account.balance.is_zero() && account.remainder < Money::ZERO)
+            || (account.balance == Money::from(100) && account.remainder > Money::ZERO)
+        {
+            account.remainder = Money::ZERO;
+        }
+        self.write_corruption(tag, account);
+        true
+    }
+
+    fn write_corruption(&mut self, tag: &str, account: CorruptionAccount) {
+        self.change_log.country(
+            DirtyDomains::MODIFIERS
+                | DirtyDomains::SCRIPT
+                | DirtyDomains::CELESTIAL
+                | DirtyDomains::PROVINCE_ECO
+                | DirtyDomains::REBELS,
+            tag,
+        );
+        if account == CorruptionAccount::default() {
+            self.corruption.remove(tag);
+        } else {
+            self.corruption.insert(tag.to_owned(), account);
+        }
+    }
+
     fn corruption_month(&self, tag: &str, date: GameDate) -> Option<CelestialMonth> {
         let opening = self.corruption(tag)?;
         self.owned_land_provinces(tag).next()?;
@@ -68,19 +104,7 @@ impl World {
             .collect();
         self.settle_monthly_celestial(date);
         for (tag, account) in changes {
-            self.change_log.country(
-                DirtyDomains::MODIFIERS
-                    | DirtyDomains::SCRIPT
-                    | DirtyDomains::CELESTIAL
-                    | DirtyDomains::PROVINCE_ECO
-                    | DirtyDomains::REBELS,
-                &tag,
-            );
-            if account == CorruptionAccount::default() {
-                self.corruption.remove(&tag);
-            } else {
-                self.corruption.insert(tag, account);
-            }
+            self.write_corruption(&tag, account);
         }
     }
 

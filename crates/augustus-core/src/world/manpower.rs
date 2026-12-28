@@ -42,22 +42,61 @@ impl World {
     }
 
     pub(super) fn initialize_manpower(&mut self) -> Result<(), WorldError> {
-        let capacities = self.manpower_capacities();
-        for (tag, country) in &mut self.countries {
+        let mut missing = Vec::new();
+        for (tag, country) in self.country_entries() {
             if tag == crate::REBEL_TAG {
                 continue;
             }
-            let capacity = capacities[tag];
             if let Some(pool) = &country.manpower {
                 if pool.recovery_remainder >= self.military_rules.manpower.recovery_months {
                     return Err(WorldError::InvalidManpower(tag.clone()));
                 }
             } else {
-                // 新国家和旧版存档都从满储备开始；已有部队和招募不重复消耗人力。
-                country.manpower = Some(ManpowerPool::full(capacity));
+                missing.push((tag.clone(), self.manpower_capacity(tag)));
             }
         }
+        for (tag, capacity) in missing {
+            // 新国家和旧版存档都从满储备开始；已有部队和招募不重复消耗人力。
+            self.countries.get_mut(&tag).unwrap().manpower = Some(ManpowerPool::full(capacity));
+        }
         Ok(())
+    }
+
+    /// 记录新剧本尚未回放历史效果时各国的初始储备，供最终装配使用。
+    /// 只读取当前人数，不重新计算人力上限。
+    pub fn opening_manpower_baseline(&self) -> Vec<(String, u64)> {
+        self.country_entries()
+            .filter(|(tag, _)| tag.as_str() != crate::REBEL_TAG)
+            .filter_map(|(tag, country)| Some((tag.clone(), country.manpower.as_ref()?.available)))
+            .collect()
+    }
+
+    /// 新剧本装配完所有人力修正后，将默认储备改为最终上限，并保留历史效果实际扣加的人数。
+    /// `baseline` 取自同一剧本回放历史前的 [`World::opening_manpower_baseline`]。
+    pub fn finalize_opening_manpower(&mut self, mut baseline: Vec<(String, u64)>) {
+        // 所有国家先从同一份开局状态计算上限，再一起写回。
+        for (tag, available) in &mut baseline {
+            let current = self.countries[tag.as_str()]
+                .manpower
+                .as_ref()
+                .unwrap()
+                .available;
+            let capacity = self.manpower_capacity(tag);
+            *available = if current >= *available {
+                capacity.saturating_add(current - *available)
+            } else {
+                capacity.saturating_sub(*available - current)
+            };
+        }
+        for (tag, available) in baseline {
+            self.countries
+                .get_mut(&tag)
+                .unwrap()
+                .manpower
+                .as_mut()
+                .unwrap()
+                .available = available;
+        }
     }
 
     pub(crate) fn recover_monthly_manpower(&mut self) {
@@ -138,11 +177,5 @@ impl World {
                 Money::ZERO,
             );
         u64::try_from(adjusted.max(Money::ZERO).floor()).unwrap_or(u64::MAX)
-    }
-
-    fn manpower_capacities(&self) -> BTreeMap<String, u64> {
-        self.country_tags()
-            .map(|t| (t.clone(), self.manpower_capacity(t)))
-            .collect()
     }
 }

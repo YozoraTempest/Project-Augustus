@@ -215,6 +215,18 @@ impl World {
     pub(super) fn apply_dynasties(&mut self, p: &AuthoritativeDelta) {
         let Some(e) = p.extensions() else { return };
         let rows = &mut self.shadow_dynasties;
+        for (tag, partners) in &e.marriages {
+            self.change_log.country(D::DIPLOMACY, tag);
+            for partner in rows
+                .marriages
+                .get(tag)
+                .into_iter()
+                .chain(partners)
+                .flatten()
+            {
+                self.change_log.countries.insert(partner.clone());
+            }
+        }
         write_rows(&mut rows.marriages, &e.marriages);
         write_rows(&mut rows.throne_claims, &e.throne_claims);
         write_rows(&mut rows.public_courts, &e.public_courts);

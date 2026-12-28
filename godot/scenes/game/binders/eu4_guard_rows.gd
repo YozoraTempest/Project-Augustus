@@ -101,7 +101,7 @@ static func fallback(host: Control, title: String, close: Callable) -> VBoxConta
 	])]), GameSession.ui_font_cache)
 	runtime.view.bind_button("close", close)
 	var rows := VBoxContainer.new()
-	var scroll := ScrollContainer.new()
+	var scroll := UiBuilder.stock_scroll(runtime.font_cache)
 	scroll.custom_minimum_size = Vector2(360, 320)
 	runtime.view.get_control("rows").add_child(scroll)
 	scroll.add_child(rows)

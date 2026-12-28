@@ -18,6 +18,8 @@ pub struct MonthlySettlement {
     pub trade: Money,
     #[serde(default)]
     pub colony_maintenance: Money,
+    #[serde(default)]
+    pub missionary_maintenance: Money,
     pub advisor_salaries: Money,
     #[serde(default)]
     pub fort_maintenance: Money,
@@ -49,6 +51,7 @@ impl MonthlySettlement {
             - self.army_reinforcement
             - self.naval_maintenance
             - self.colony_maintenance
+            - self.missionary_maintenance
             - self.advisor_salaries
             - self.fort_maintenance
             - self.state_maintenance
@@ -68,6 +71,7 @@ pub struct MonthlyBudget {
     pub production: Money,
     pub trade: Money,
     pub colony_maintenance: Money,
+    pub missionary_maintenance: Money,
     #[serde(default)]
     pub advisor_salaries: Money,
     pub fort_maintenance: Money,
@@ -94,6 +98,7 @@ impl MonthlyBudget {
             + self.army_reinforcement
             + self.naval_maintenance
             + self.colony_maintenance
+            + self.missionary_maintenance
             + self.advisor_salaries
             + self.fort_maintenance
             + self.state_maintenance
@@ -117,6 +122,7 @@ pub(crate) struct AnnualBudget {
     pub base_maintenance: Money,
     pub excess_maintenance: Money,
     pub colony_maintenance: Money,
+    pub missionary_maintenance: Money,
     pub fort_maintenance: Money,
     pub loan_interest: Money,
 }
@@ -130,6 +136,7 @@ impl AnnualBudget {
             production: self.production / months,
             trade: self.monthly_trade,
             colony_maintenance: self.colony_maintenance / months,
+            missionary_maintenance: self.missionary_maintenance / months,
             advisor_salaries: self.advisor_salaries / months,
             fort_maintenance: self.fort_maintenance / months,
             state_maintenance: monthly_amount(
@@ -310,6 +317,7 @@ impl CountryFinances {
             production: monthly_amount(annual.production, self.production_remainder),
             trade: annual.monthly_trade,
             colony_maintenance: annual.colony_maintenance / Money::from(12),
+            missionary_maintenance: annual.missionary_maintenance / Money::from(12),
             advisor_salaries: annual.advisor_salaries / Money::from(12),
             fort_maintenance: monthly_amount(annual.fort_maintenance, self.fort_remainder),
             state_maintenance: self.preview_state_maintenance(annual.state_maintenance),
@@ -345,6 +353,7 @@ impl CountryFinances {
             production: budget.production,
             trade: budget.trade,
             colony_maintenance: budget.colony_maintenance,
+            missionary_maintenance: budget.missionary_maintenance,
             advisor_salaries: budget.advisor_salaries,
             fort_maintenance: budget.fort_maintenance,
             state_maintenance: budget.state_maintenance,
@@ -367,26 +376,5 @@ fn monthly_amount(annual: Money, remainder: Money) -> Money {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn state_maintenance_restore_rejects_orphan_payments_without_changing_remainder() {
-        let mut finances = CountryFinances::default();
-        let carry = Money::new(7, 3);
-        finances.restore_state_maintenance(carry, None).unwrap();
-        let payment = Some(Money::new(42, 3));
-        assert!(
-            finances
-                .restore_state_maintenance(Money::ZERO, payment)
-                .is_err()
-        );
-        assert_eq!(finances.capture_state_maintenance(), (carry, None));
-
-        finances.settle(AnnualBudget::default(), GameDate::new(1500, 2, 1).unwrap());
-        finances
-            .restore_state_maintenance(Money::ZERO, payment)
-            .unwrap();
-        assert_eq!(finances.capture_state_maintenance(), (Money::ZERO, payment));
-    }
-}
+#[path = "../tests/unit/economy.rs"]
+mod tests;

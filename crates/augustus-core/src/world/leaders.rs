@@ -2,24 +2,209 @@
 
 mod traits;
 use crate::combat::CombatDice;
-use crate::{DirtyDomains as D, Leader, LeaderError, MonarchPowerKind, PoliticsError, World};
+use crate::{
+    Command, DirtyDomains as D, GameDate, Leader, LeaderError, LeaderKind, MonarchPowerKind, Money,
+    PoliticsError, World,
+};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
+
+mod officers;
 pub use traits::*;
 
 pub const LEADER_COST: u32 = 50;
 
 impl World {
-    pub(super) fn commission_wartime_general(&mut self, country: &str, date: crate::GameDate) {
-        let army = self
+    pub(super) fn valid_leader(&self, leader: &Leader, date: GameDate) -> bool {
+        self.country(&leader.country).is_some()
+            && leader.is_admiral == leader.is_naval()
+            && [leader.fire, leader.shock, leader.maneuver, leader.siege]
+                .into_iter()
+                .all(|pip| pip <= self.military_rules.leader_max_pips)
+            && leader.history.as_ref().is_none_or(|history| {
+                !history.name.trim().is_empty()
+                    && matches!(history.court_role.as_deref(), None | Some("ruler" | "heir"))
+                    && history.since.is_none_or(|start| start <= date)
+                    && history.until.is_none_or(|end| date < end)
+            })
+    }
+
+    /// 按 `leaders` 的输入顺序为开局日 `date` 在役的将领编号，空缺不足时保留待命将领。
+    /// 在陆军与舰队生成后调用一次；任期含起始日，不含离任日。
+    pub fn install_opening_leaders(&mut self, leaders: Vec<Leader>, date: GameDate) {
+        let mut naval = Vec::new();
+        for mut leader in leaders {
+            leader.is_admiral = leader.is_naval();
+            if let Some(personality) = leader.history.as_ref().and_then(|h| h.personality.as_ref())
+                && self
+                    .script_catalog
+                    .leader_traits
+                    .entries
+                    .contains_key(personality)
+            {
+                leader.personality = Some(personality.clone());
+            }
+            if !self.valid_leader(&leader, date) {
+                continue;
+            }
+            let id = self.military.next_general_id;
+            let Some(next) = id.checked_add(1) else {
+                break;
+            };
+            self.military.next_general_id = next;
+            let tag = &leader.country;
+            if leader.is_naval() {
+                naval.push(id);
+            } else if let Some(army) = self.largest_uncommanded_army(tag) {
+                self.military.armies.get_mut(&army).unwrap().general = Some(id);
+                self.change_log.army(D::MILITARY, army, tag);
+            }
+            self.change_log
+                .country(D::MILITARY | D::LEADERS | D::MONARCH_PWR, tag);
+            self.military.generals.insert(id, leader);
+        }
+        // 先让探险家挑选符合探索编制的舰队，同类将领仍按入册顺序任职。
+        naval.sort_by_key(|id| self.generals()[id].kind() != LeaderKind::Explorer);
+        for id in naval {
+            let leader = &self.generals()[&id];
+            let explorer = leader.kind() == LeaderKind::Explorer;
+            let fleet = self
+                .fleets()
+                .iter()
+                .filter(|&(&key, f)| {
+                    f.country == leader.country
+                        && f.admiral.is_none()
+                        && !f.explorer
+                        && !f.ships.is_empty()
+                        && f.movement.is_none()
+                        && !f.retreating
+                        && !self.fleet_engaged(key)
+                })
+                .min_by_key(|&(&key, f)| (explorer && !self.exploration_ready(f), key))
+                .map(|(&key, _)| key);
+            if let Some(key) = fleet {
+                let row = self.naval.fleets.get_mut(&key).unwrap();
+                row.admiral = Some(id);
+                row.explorer = explorer;
+                if explorer {
+                    self.remember_fleet_arrival(key);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn expire_leaders(&mut self, date: GameDate) {
+        let expired: BTreeSet<_> = self
+            .generals()
+            .iter()
+            .filter_map(|(&id, leader)| {
+                let history = leader.history.as_ref()?;
+                let absent = match history.court_role.as_deref() {
+                    Some("heir") => self.country(&leader.country)?.heir.is_none(),
+                    Some("ruler") => self.country(&leader.country)?.monarch.is_none(),
+                    _ => false,
+                };
+                (absent || history.until.is_some_and(|end| end <= date)).then_some(id)
+            })
+            .collect();
+        self.retire_officers(expired);
+    }
+
+    /// 在国家 `tag` 完成换君后调用；前君卸任，已离开储位并继位的将领保留原部队。
+    pub(crate) fn succeed_court_officers(&mut self, tag: &str) {
+        let mut retired = BTreeSet::new();
+        let mut promoted = None;
+        for (&id, leader) in self
+            .generals()
+            .iter()
+            .filter(|(_, leader)| leader.country == tag)
+        {
+            match leader.court_role() {
+                Some("ruler") => {
+                    retired.insert(id);
+                }
+                Some("heir")
+                    if self
+                        .country(tag)
+                        .is_some_and(|c| c.heir.is_none() && c.monarch.is_some()) =>
+                {
+                    promoted = Some(id);
+                }
+                _ => {}
+            }
+        }
+        self.retire_officers(retired);
+        if let Some(id) = promoted {
+            let leader = self.military.generals.get_mut(&id).unwrap();
+            leader.history.as_mut().unwrap().court_role = Some("ruler".into());
+            self.change_log.country(D::MILITARY | D::LEADERS, tag);
+        }
+    }
+
+    fn retire_officers(&mut self, expired: BTreeSet<u32>) {
+        if expired.is_empty() {
+            return;
+        }
+        for id in &expired {
+            let leader = self.military.generals.remove(id).unwrap();
+            self.change_log
+                .country(D::MILITARY | D::LEADERS | D::MONARCH_PWR, &leader.country);
+        }
+        let retired = |id: Option<u32>| id.is_some_and(|key| expired.contains(&key));
+        let armies: Vec<_> = self
             .army_rows()
+            .values()
+            .filter(|army| retired(army.general))
+            .map(|army| army.id())
+            .collect();
+        for id in armies {
+            self.stop_drilling(id);
+            let army = self.military.armies.get_mut(&id).unwrap();
+            army.general = None;
+            self.change_log.army(D::MILITARY, id, &army.country);
+        }
+        if !self.fleets().values().any(|f| retired(f.admiral))
+            && !self
+                .naval
+                .cargo
+                .values()
+                .any(|units| units.values().any(|a| retired(a.general)))
+        {
+            return;
+        }
+        let naval = &mut *self.naval;
+        for fleet in naval.fleets.values_mut().filter(|f| retired(f.admiral)) {
+            fleet.admiral = None;
+            fleet.explorer = false;
+            self.change_log
+                .country(D::BLOCKADES | D::TRADE, &fleet.country);
+        }
+        for army in naval
+            .cargo
+            .values_mut()
+            .flat_map(|units| units.values_mut())
+        {
+            if retired(army.general) {
+                army.general = None;
+                self.change_log.army(D::MILITARY, army.id(), &army.country);
+            }
+        }
+    }
+
+    fn largest_uncommanded_army(&self, country: &str) -> Option<u32> {
+        self.army_rows()
             .values()
             .filter(|army| army.country == country && army.general.is_none() && army.strength() > 0)
             .filter(|army| {
                 self.quote_general_assignment(country, army.id(), None)
                     .is_ok()
             })
-            .max_by_key(|army| (army.strength(), std::cmp::Reverse(army.id())))
-            .map(|army| army.id());
-        let Some(army_id) = army else {
+            .max_by_key(|army| (army.strength(), Reverse(army.id())))
+            .map(|army| army.id())
+    }
+
+    pub(super) fn commission_wartime_general(&mut self, country: &str, date: GameDate) {
+        let Some(army_id) = self.largest_uncommanded_army(country) else {
             return;
         };
         let available = |world: &World| {
@@ -28,6 +213,7 @@ impl World {
                 .iter()
                 .filter(|&(&id, leader)| {
                     leader.country == country
+                        && !leader.is_naval()
                         && world
                             .quote_general_assignment(country, army_id, Some(id))
                             .is_ok()
@@ -45,7 +231,12 @@ impl World {
                             )
                         })
                         .sum();
-                    (fit, l.fire + l.shock, l.maneuver, std::cmp::Reverse(id))
+                    (
+                        fit,
+                        u16::from(l.fire) + u16::from(l.shock),
+                        l.maneuver,
+                        std::cmp::Reverse(id),
+                    )
                 })
                 .map(|(&id, _)| id)
         };
@@ -85,108 +276,90 @@ impl World {
         u32::try_from(self.country_flat(tag, crate::ModifierKey::FreeLeaderPool))
             .unwrap_or_default()
     }
-    pub(super) fn national_leader_upkeep(&self, tag: &str) -> u32 {
-        let count = self
-            .generals()
-            .iter()
-            .filter(|&(&id, g)| g.country == tag && !self.is_mercenary_general(id))
-            .count() as u32;
-        if count == 0 {
-            0
-        } else {
-            count.saturating_sub(self.free_leader_pool(tag))
-        }
-    }
+
     pub fn quote_general(&self, country: &str) -> Result<u32, LeaderError> {
-        self.quote_leader(country, MonarchPowerKind::Mil)
+        self.quote_recruit_officer(country, LeaderKind::General)
     }
+
     pub fn quote_admiral(&self, country: &str) -> Result<u32, LeaderError> {
-        self.quote_leader(country, MonarchPowerKind::Dip)
-    }
-    fn quote_leader(
-        &self,
-        country: &str,
-        power_kind: MonarchPowerKind,
-    ) -> Result<u32, LeaderError> {
-        let power = &self
-            .country(country)
-            .ok_or(PoliticsError::UnknownCountry)?
-            .monarch_power;
-        let mut power = power.clone();
-        power.spend(power_kind, LEADER_COST)?;
-        self.military
-            .next_general_id
-            .checked_add(1)
-            .ok_or(LeaderError::Limit)?;
-        Ok(LEADER_COST)
+        self.quote_recruit_officer(country, LeaderKind::Admiral)
     }
 
     pub(crate) fn recruit_leader(
         &mut self,
         country: &str,
         admiral: bool,
-        date: crate::GameDate,
+        date: GameDate,
     ) -> Result<(), LeaderError> {
         let kind = if admiral {
-            MonarchPowerKind::Dip
+            LeaderKind::Admiral
         } else {
-            MonarchPowerKind::Mil
+            LeaderKind::General
         };
-        let cost = self.quote_leader(country, kind)?;
-        self.country_mut(country)
-            .unwrap()
-            .monarch_power
-            .spend(kind, cost)?;
-        let tradition = self.traditions(country).map_or(0, |s| {
-            ((if admiral { s.navy } else { s.army }).balance_micro
-                / crate::tradition::MICRO_PER_POINT) as u8
-        });
-        self.roll_leader(country, tradition, admiral.then_some(date));
-        self.military_hook(
-            crate::script::OnAction::LeaderRecruited,
-            country,
-            None,
-            date,
-        );
-        Ok(())
+        self.recruit_officer(country, kind, date)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn recruit_general(&mut self, country: &str) -> Result<(), LeaderError> {
+        self.commission_officer(country, LeaderKind::General, None)
     }
 
     pub(super) fn create_general(&mut self, country: &str, tradition: u8) {
-        self.roll_leader(country, tradition, None)
+        self.create_officer(country, tradition, None);
     }
-    fn roll_leader(
+
+    fn create_officer(
         &mut self,
         country: &str,
         tradition: u8,
-        admiral_commission: Option<crate::GameDate>,
+        history: Option<crate::LeaderHistory>,
     ) {
         let id = self.military.next_general_id;
         let Some(next) = id.checked_add(1) else {
             return;
         };
         self.military.next_general_id = next;
-        let mut pips = [0; 4];
-        for _ in 0..(4 + tradition.min(100) / 25) {
+        let kind = history.as_ref().map_or(LeaderKind::General, |h| h.kind);
+        let rules = &self.military_rules.officers;
+        let power = match kind {
+            LeaderKind::Explorer | LeaderKind::Conquistador => rules.explorer_power,
+            _ => rules.regular_power,
+        };
+        let cap = self.military_rules.leader_max_pips;
+        let rolls = crate::Money::from(4 + tradition.min(100) / 25) * power;
+        let rolls = u32::try_from(rolls.round())
+            .unwrap_or_default()
+            .max(rules.minimum_pips)
+            .min(u32::from(cap) * 4);
+        let mut pips = [0u8; 4];
+        for _ in 0..rolls {
             let roll = self.military.general_random.roll_to(10);
-            let index = match roll {
+            let mut index = match roll {
                 1..=3 => 0,
                 4..=6 => 1,
                 7..=9 => 2,
                 _ => 3,
             };
-            pips[index] = (pips[index] + 1).min(6);
+            while pips[index] == cap {
+                index = (index + 1) % 4;
+            }
+            pips[index] += 1;
         }
         self.military.generals.insert(
             id,
             Leader {
-                is_admiral: admiral_commission.is_some(),
+                is_admiral: kind.is_naval(),
                 personality: None,
-                commissioned: admiral_commission,
+                commissioned: history
+                    .as_ref()
+                    .filter(|h| h.kind.is_naval())
+                    .and_then(|h| h.since),
                 country: country.to_owned(),
                 fire: pips[0],
                 shock: pips[1],
                 maneuver: pips[2],
                 siege: pips[3],
+                history,
             },
         );
         self.change_log
@@ -224,7 +397,7 @@ impl World {
             }
             self.generals()
                 .get(&id)
-                .filter(|leader| !leader.is_admiral && leader.country == country)
+                .filter(|leader| leader.country == country && !leader.is_naval())
                 .ok_or(LeaderError::General)?;
             if self
                 .all_armies()
@@ -257,52 +430,7 @@ impl World {
     }
 }
 
-use crate::{Command, GameDate, Money};
-use std::collections::{BTreeMap, BTreeSet};
-
 impl World {
-    pub fn quote_admiral_assignment(
-        &self,
-        country: &str,
-        id: u32,
-        admiral: Option<u32>,
-    ) -> Result<(), LeaderError> {
-        let fleet = self
-            .fleets()
-            .get(&id)
-            .filter(|f| f.country == country)
-            .ok_or(LeaderError::Army)?;
-        if fleet.retreating || fleet.movement.is_some() || self.fleet_engaged(id) {
-            return Err(LeaderError::Unavailable);
-        }
-        if let Some(key) = admiral {
-            self.generals()
-                .get(&key)
-                .filter(|l| l.country == country && l.is_admiral)
-                .ok_or(LeaderError::General)?;
-            if self
-                .fleets()
-                .iter()
-                .any(|(&other, f)| other != id && f.admiral == Some(key))
-            {
-                return Err(LeaderError::Assigned);
-            }
-        }
-        Ok(())
-    }
-
-    pub(crate) fn assign_admiral(
-        &mut self,
-        country: &str,
-        id: u32,
-        admiral: Option<u32>,
-    ) -> Result<(), LeaderError> {
-        self.quote_admiral_assignment(country, id, admiral)?;
-        self.naval.fleets.get_mut(&id).unwrap().admiral = admiral;
-        self.change_log
-            .country(D::MILITARY | D::LEADERS | D::BLOCKADES | D::TRADE, country);
-        Ok(())
-    }
     pub(crate) fn dismiss_admiral(&mut self, country: &str, id: u32) -> Result<(), LeaderError> {
         self.generals()
             .get(&id)
@@ -323,9 +451,10 @@ impl World {
                 .filter(|f| f.admiral == Some(id))
             {
                 f.admiral = None;
+                f.explorer = false;
             }
             self.change_log.country(
-                D::MILITARY | D::LEADERS | D::BLOCKADES | D::TRADE,
+                D::MILITARY | D::LEADERS | D::BLOCKADES | D::TRADE | D::MONARCH_PWR,
                 &l.country,
             );
         }
@@ -415,14 +544,14 @@ impl World {
                                 })
                                 .sum::<i64>()
                     };
-                    (fit, l.fire + l.shock, l.maneuver)
+                    (fit, u16::from(l.fire) + u16::from(l.shock), l.maneuver)
                 })
                 .map(|(&id, _)| id);
             if best.is_some() {
                 let _ = self.execute(
                     Command::AssignAdmiral {
                         country,
-                        fleet_id,
+                        fleet: fleet_id,
                         admiral: best,
                     },
                     date,
@@ -514,12 +643,13 @@ impl World {
                 l.personality
                     .as_ref()
                     .is_some_and(|k| !self.script_catalog.leader_traits.entries.contains_key(k))
+                    || l.is_admiral != l.is_naval()
                     || id == 0
                     || id >= saved.next
                     || self.country(&l.country).is_none()
                     || [l.fire, l.shock, l.maneuver, l.siege]
                         .iter()
-                        .any(|&v| v > 6)
+                        .any(|&v| v > self.military_rules.leader_max_pips)
             })
             || saved.fleets.iter().any(|(id, a)| {
                 !seen.insert(*a)
@@ -545,7 +675,14 @@ impl World {
         self.military.general_random = saved.random;
         for (id, f) in &mut self.naval.fleets {
             f.admiral = saved.fleets.get(id).copied();
+            f.explorer = f
+                .admiral
+                .is_some_and(|key| self.military.generals[&key].kind() == LeaderKind::Explorer);
         }
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/world/leaders.rs"]
+mod tests;

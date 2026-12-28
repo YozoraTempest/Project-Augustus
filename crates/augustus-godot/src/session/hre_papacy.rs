@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use super::*;
+use crate::text_role::Role;
 use augustus_core::query::{
     HreOverview, HreScoreEntry, PapacyOverview, QueryRequest, QueryResponse,
 };
@@ -31,14 +32,6 @@ fn name_of(opening: &OpeningWorld, tag: &str) -> String {
 
 fn signed_points(milli: i64) -> String {
     format!("{:+.2}", milli as f64 / 1000.0)
-}
-
-fn signed_color(value: i64, text: String) -> String {
-    match value.cmp(&0) {
-        std::cmp::Ordering::Greater => format!("§G{text}§!"),
-        std::cmp::Ordering::Less => format!("§R{text}§!"),
-        std::cmp::Ordering::Equal => text,
-    }
 }
 
 fn points(milli: i64) -> String {
@@ -221,7 +214,7 @@ pub(super) fn overview_hre(session: &AugustusSession) -> VarDictionary {
         "Monthly Imperial Authority",
     );
     let mut authority_lines = vec![
-        format!("§Y{authority_label}§!"),
+        Role::Highlight.paint(&authority_label),
         format!(
             "{authority_label}: {}",
             points(i64::from(data.authority_milli))
@@ -262,7 +255,7 @@ pub(super) fn overview_hre(session: &AugustusSession) -> VarDictionary {
                 .flatten()
                 .filter(|candidate| known_country(world, tag, visibility, candidate))
         });
-        let mut lines = vec![format!("§Y{elector_name}§!")];
+        let mut lines = vec![Role::Highlight.paint(&elector_name)];
         if let Some(vote) = &display_vote {
             lines.push(format!(
                 "{}: {}",
@@ -306,7 +299,10 @@ pub(super) fn overview_hre(session: &AugustusSession) -> VarDictionary {
             .own_score
             .as_ref()
             .or(elector.vote_score.as_ref())
-            .map(|score| signed_color(i64::from(score.score), format!("{:+}", score.score)))
+            .map(|score| {
+                Role::compare(score.score, 0, false, Role::Plain)
+                    .paint(format_args!("{:+}", score.score))
+            })
             .unwrap_or_default();
         let mut row = vdict! {
             "id" => elector.elector.as_str(),
@@ -340,7 +336,7 @@ pub(super) fn overview_hre(session: &AugustusSession) -> VarDictionary {
             .to_owned();
         let modifiers = super::ages::modifier_rows(opening, &reform.modifiers);
         let modifier_texts = super::ages::modifier_lines(opening, &reform.modifiers);
-        let mut lines = vec![format!("§Y{name}§!")];
+        let mut lines = vec![Role::Highlight.paint(&name)];
         if !desc.is_empty() {
             lines.push(desc.clone());
         }
@@ -399,7 +395,8 @@ pub(super) fn overview_hre(session: &AugustusSession) -> VarDictionary {
     for city in &data.free_cities {
         let city_name = name_of(opening, city);
         let tooltip = format!(
-            "§Y{city_name}§!\n{}",
+            "{}\n{}",
+            Role::Highlight.paint(&city_name),
             loc_or(opening, "AUG_HRE_FREE_CITY", "Free City")
         );
         let mut row = vdict! {
@@ -437,7 +434,7 @@ pub(super) fn overview_hre(session: &AugustusSession) -> VarDictionary {
         }
         let (score, parts) = augustus_core::elector_vote_score(world, tag, candidate);
         let member_name = name_of(opening, candidate);
-        let mut lines = vec![format!("§Y{member_name}§!")];
+        let mut lines = vec![Role::Highlight.paint(&member_name)];
         lines.push(format!(
             "{}: {:+}",
             loc_or(opening, "AUG_HRE_VOTE_SCORE", "Vote score"),
@@ -462,7 +459,7 @@ pub(super) fn overview_hre(session: &AugustusSession) -> VarDictionary {
     let mut members = Array::<VarDictionary>::new();
     for member in &data.members {
         let member_name = name_of(opening, &member.tag);
-        let mut lines = vec![format!("§Y{member_name}§!")];
+        let mut lines = vec![Role::Highlight.paint(&member_name)];
         if member.is_emperor {
             lines.push(loc_or(opening, "AUG_HRE_ROLE_EMPEROR", "Emperor"));
         }
@@ -499,8 +496,8 @@ pub(super) fn overview_hre(session: &AugustusSession) -> VarDictionary {
         .as_deref()
         .map(|emperor| {
             format!(
-                "§Y{}§!\n{}\n{}: {}",
-                name_of(opening, emperor),
+                "{}\n{}\n{}: {}",
+                Role::Highlight.paint(name_of(opening, emperor)),
                 loc_or(opening, "AUG_HRE_EMPEROR_TITLE", "Holy Roman Emperor"),
                 authority_label,
                 points(i64::from(data.authority_milli))
@@ -575,10 +572,8 @@ pub(super) fn overview_hre(session: &AugustusSession) -> VarDictionary {
         "authority_milli" => i64::from(data.authority_milli),
         "authority_text" => points(i64::from(data.authority_milli)).as_str(),
         "monthly_authority_milli" => i64::from(data.monthly_authority_milli),
-        "monthly_authority_text" => signed_color(
-            i64::from(data.monthly_authority_milli),
-            signed_points(i64::from(data.monthly_authority_milli)),
-        ).as_str(),
+        "monthly_authority_text" => Role::compare(data.monthly_authority_milli, 0, false, Role::Plain)
+            .paint(signed_points(i64::from(data.monthly_authority_milli))).as_str(),
         "authority_tooltip" => authority_tooltip.as_str(),
         "dominant_religion" => data.dominant_religion.as_str(),
         "dominant_religion_name" => dominant_religion_name.as_str(),
@@ -654,10 +649,8 @@ pub(super) fn overview_papacy(session: &AugustusSession) -> VarDictionary {
     let world = opening.state();
     let scripts = session.scripts();
 
-    let mut influence_lines = vec![format!(
-        "§Y{}§!",
-        loc_or(opening, "PAPACY_INFLUENCE_TITLE", "Papal Influence")
-    )];
+    let mut influence_lines =
+        vec![Role::Highlight.paint(loc_or(opening, "PAPACY_INFLUENCE_TITLE", "Papal Influence"))];
     influence_lines.push(format!(
         "{}: {}",
         loc_or(opening, "AUG_PAPACY_MONTHLY_INFLUENCE", "Monthly gain"),
@@ -743,7 +736,7 @@ pub(super) fn overview_papacy(session: &AugustusSession) -> VarDictionary {
             );
         }
         let failure = error_text(action.error_code.as_deref());
-        let mut lines = vec![format!("§Y{action_name}§!")];
+        let mut lines = vec![Role::Highlight.paint(&action_name)];
         if !action_desc.is_empty() {
             lines.push(action_desc.clone());
         }
@@ -806,7 +799,7 @@ pub(super) fn overview_papacy(session: &AugustusSession) -> VarDictionary {
         }
         let failure = error_text(bull.error_code.as_deref());
         let cost_text = format!("{:.2}", bull.cost.round_dp(2));
-        let mut lines = vec![format!("§Y{bull_name}§!")];
+        let mut lines = vec![Role::Highlight.paint(&bull_name)];
         if !desc.is_empty() {
             lines.push(desc.clone());
         }
@@ -866,7 +859,7 @@ pub(super) fn overview_papacy(session: &AugustusSession) -> VarDictionary {
             "—".to_owned()
         };
         let invested_text = cardinal.invested_influence.to_string();
-        let mut lines = vec![format!("§Y{country_name}§!")];
+        let mut lines = vec![Role::Highlight.paint(&country_name)];
         lines.push(format!(
             "{}: {}",
             loc_or(opening, "PAPACY_MEMBER_STATES", "Cardinals"),
@@ -916,7 +909,8 @@ pub(super) fn overview_papacy(session: &AugustusSession) -> VarDictionary {
     for country in &data.excommunicated {
         let country_name = name_of(opening, country);
         let tooltip = format!(
-            "§Y{country_name}§!\n{}",
+            "{}\n{}",
+            Role::Highlight.paint(&country_name),
             loc_or(opening, "AUG_PAPACY_EXCOMMUNICATED", "Excommunicated")
         );
         excommunicated.push(&vdict! {
@@ -936,8 +930,8 @@ pub(super) fn overview_papacy(session: &AugustusSession) -> VarDictionary {
         .as_deref()
         .map(|controller| {
             format!(
-                "§Y{}§!\n{}",
-                name_of(opening, controller),
+                "{}\n{}",
+                Role::Highlight.paint(name_of(opening, controller)),
                 loc_or(opening, "AUG_PAPACY_CONTROLLER_TITLE", "Curia Controller")
             )
         })
@@ -951,7 +945,7 @@ pub(super) fn overview_papacy(session: &AugustusSession) -> VarDictionary {
         .as_deref()
         .map(|target| {
             let mut lines = vec![
-                format!("§Y{}§!", name_of(opening, target)),
+                Role::Highlight.paint(name_of(opening, target)),
                 loc_or(opening, "AUG_PAPACY_CRUSADE_TARGET", "Crusade target"),
             ];
             if let Some(until) = data.crusade_until {
@@ -1101,7 +1095,7 @@ pub(super) fn province_hre(
             "Not in the Holy Roman Empire",
         )
     };
-    let mut tooltip = vec![format!("§Y{state_label}§!"), action_label];
+    let mut tooltip = vec![Role::Highlight.paint(state_label), action_label];
     if !error.is_empty() {
         tooltip.push(error.clone());
     }

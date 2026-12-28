@@ -50,8 +50,6 @@ impl BitOrAssign for DirtyBits {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ChangeRevision(pub u64);
 
-#[test]
-#[should_panic(expected = "bit 63")]
-fn wide_dirty_rejects_sign_bit() {
-    DirtyBits::from_bits(1 << 63);
-}
+#[cfg(test)]
+#[path = "../tests/unit/dirty.rs"]
+mod tests;

@@ -59,11 +59,14 @@ impl World {
             let c = self.military.mercenaries.contracts.get_mut(&id).unwrap();
             c.arrived = true;
             c.general = general;
+            let country_number = self.available_army_numbers(tag).next().unwrap();
             self.military.armies.insert(
                 id,
                 Army {
                     id,
                     country: tag.clone(),
+                    country_number,
+                    home_province: q.province,
                     province: q.province,
                     regiments,
                     movement: None,

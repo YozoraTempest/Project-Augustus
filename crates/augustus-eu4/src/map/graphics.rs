@@ -67,6 +67,7 @@ pub struct GraphicsDefines {
     pub detailed_cutoff: f32,
     pub refraction_cutoff: f32,
     pub arrow_speed: f32,
+    pub naval_unit_movement_speed: f32,
     pub selection_border_color: [f32; 4],
     /// 大国盾牌的透明度变化幅度；0 令光晕保持静止。
     pub shield_glow_range: f32,
@@ -86,6 +87,7 @@ impl Default for GraphicsDefines {
             detailed_cutoff: 400.,
             refraction_cutoff: 250.,
             arrow_speed: 2.,
+            naval_unit_movement_speed: 12.,
             selection_border_color: [1., 0.8, 0., 1.],
             shield_glow_range: 1.,
             camera_height: [50., 3000.],
@@ -165,6 +167,10 @@ impl GraphicsDefines {
         if speed > 0. {
             out.arrow_speed = speed;
         }
+        let speed = number("NAVAL_UNIT_MOVEMENT_SPEED", out.naval_unit_movement_speed);
+        if speed >= 0. {
+            out.naval_unit_movement_speed = speed;
+        }
         out.shield_glow_range = number("SHIELD_GLOW_RANGE", out.shield_glow_range);
         for (value, channel) in out
             .selection_border_color
@@ -178,24 +184,5 @@ impl GraphicsDefines {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::GraphicsDefines;
-    use std::path::Path;
-
-    #[test]
-    fn camera_limits_follow_the_frontend_define_overlay() {
-        let base =
-            b"NDefines = { NFrontend = { CAMERA_MIN_HEIGHT = 50, CAMERA_MAX_HEIGHT = 3000 } }";
-        let patch = b"NDefines.NFrontend.CAMERA_MIN_HEIGHT = 75";
-        let defines = crate::Defines::parse_base_and_patches(
-            (Path::new("common/defines.lua"), base),
-            &[(Path::new("common/defines/camera.lua"), patch)],
-        )
-        .unwrap();
-
-        assert_eq!(
-            GraphicsDefines::from_defines(&defines).camera_height,
-            [75., 3000.]
-        );
-    }
-}
+#[path = "../../tests/unit/map/graphics.rs"]
+mod tests;

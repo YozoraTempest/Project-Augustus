@@ -5,7 +5,9 @@ signal close_requested
 signal confirmed_covert(war_id: int, order: Dictionary)
 signal confirmed_mandate(war_id: int, order: Dictionary)
 signal confirmed_peace(tag: String, provinces: PackedInt64Array, ducats_loans: int,
-	war_id: int, offer: bool, annul_alliances: PackedStringArray, return_cores: Dictionary)
+	war_id: int, offer: bool, annul_alliances: PackedStringArray, return_cores: Dictionary,
+	special_terms: PackedStringArray)
+signal _suggestion_state_changed
 
 const SHEET := "peace_view"
 const GUI := "interface/peaceview.gui"
@@ -17,10 +19,10 @@ const CATEGORIES := [
 	["secede_provinces", "cede", "PROVINCES", "provinces"],
 	["give_up_cores", "revokecores", "GIVE_UP_CORES", ""],
 	["return_cores", "returncores", "PEACE_RETURN_CORES", "return_cores"],
-	["cancel_vassals", "cancelvassal", "CANCEL_VASSALS", ""],
+	["cancel_vassals", "cancelvassal", "PEACE_CANCEL_VASSALLS", "special_terms"],
 	["release_nations", "releasenation", "RELEASE_NATIONS", ""],
 	["annul_treaties", "annultreaty", "PEACE_ANNUL", "annul_alliances"],
-	["treaties", "treaties", "PEACE_TREATIES", ""],
+	["treaties", "treaties", "PEACE_TREATIES", "special_terms"],
 ]
 const SHIELDS := ["player_shield", "opponent_shield", "ShieldButton", "country_flag", "country_flag_2"]
 const CONDITIONAL_ROW_ICONS := ["wargoal_icon", "desire_icon", "claim_button",
@@ -59,14 +61,16 @@ func _covert() -> bool:
 
 func _setup_fallback() -> void:
 	if _runtime != null:
-		_runtime.hide()
+		_runtime.free()
 	_runtime = UiRuntime.new()
 	add_child(_runtime)
 	_fallback = true
 	_special.fallback(_runtime, _send, cancel, _set_direction, _change_cash, _reset)
 	_view = _runtime.view
 	available = true
-	GameSession.ui_refresh.register(self, [self], _matches_commit, _refresh_status)
+	GameSession.ui_refresh.register(self, [self, _view.root], _matches_commit, _refresh_status)
+	visibility_changed.connect(_sync_map_visibility)
+
 
 func setup(directory: String) -> void:
 	if directory.is_empty():
@@ -111,9 +115,9 @@ func setup(directory: String) -> void:
 		bg.mouse_filter = Control.MOUSE_FILTER_STOP
 		bg.mouse_force_pass_scroll_events = false
 	var desc := _view.get_control("desc") as RichTextLabel
-	desc.scroll_active = true
-	desc.mouse_filter = Control.MOUSE_FILTER_STOP
-	desc.set_meta("ui_text_tooltip", ["", ""])
+	var builder := UiBuilder.new()
+	builder.assets = _runtime.font_cache
+	builder.enable_stock_text_scroll(desc)
 	for key: String in ["demand_tab", "offer_tab"]:
 		var button := _view.get_control(key) as Button
 		button.toggle_mode = false
@@ -131,13 +135,14 @@ func setup(directory: String) -> void:
 	_view.bind_button("deccash", _change_cash.bind(-1))
 	_view.bind_button("sort_text", _sort.bind("name"))
 	_view.bind_button("sort_cost", _sort.bind("cost_milli"))
+	_view.bind_button("sort_dip_cost", _sort.bind("diplomatic_power"))
 	_view.bind_button("sort_receiver", _sort.bind("recipient"))
 	_view.bind_button("sort_giver", _sort.bind("payer"))
 	for row: Array in [["sort_receiver", "SORT_BY_RECEIVER"], ["sort_giver", "SORT_BY_GIVER"],
 			["sort_overex", "SORT_OVEREXT"], ["sort_dip_cost", "SORT_BY_DIP_COST"],
 			["sort_prestige", "SORT_BY_PRESTIGE"]]:
 		_view.set_tooltip(row[0], _loc(row[1]))
-	for key: String in ["sort_overex", "sort_dip_cost", "sort_prestige"]:
+	for key: String in ["sort_overex", "sort_prestige"]:
 		_view.set_disabled(key, true)
 	for index in CATEGORIES.size():
 		var item: Array = CATEGORIES[index]
@@ -145,7 +150,7 @@ func setup(directory: String) -> void:
 		_view.bind_button("peace_icon_" + item[1], _choose_category.bind(index))
 		for control: String in [item[0], "peace_icon_" + item[1]]:
 			_view.set_tooltip(control, _loc(item[2]))
-			_view.set_disabled(control, item[3].is_empty() and index != 6)
+			_view.set_disabled(control, item[3].is_empty())
 	for key: String in ["prestige_value", "dip_value", "overex_value", "adm_value"]:
 		_view.set_text(key, "—")
 	available = true
@@ -159,11 +164,15 @@ func setup(directory: String) -> void:
 func open_for_country(backend: AugustusSession, tag: String, war_id := 0) -> String:
 	if not available:
 		return "%s: %s" % [_loc("PEACETITLE"), GUI]
+	var status: Dictionary = backend.get_peace_status(tag, war_id, false)
+	if status.war_id == null:
+		return GameText.label("ALLIED_OBJECTIVE_NO_WAR").replace("$ENEMY$", GameText.label(tag))
+	war_id = int(status.war_id)
 	var data: Dictionary = backend.get_peace_view(tag, war_id, false)
 	if not data.get("ok", false) and not data.get("loading", false):
 		return str(data.reason)
 	_backend = backend
-	_epoch = int(backend.get_ui_read_version().epoch)
+	_epoch = int(status.epoch)
 	_pending_sheet.clear()
 	_view.root.process_mode = PROCESS_MODE_INHERIT
 	_war.clear()
@@ -177,23 +186,33 @@ func open_for_country(backend: AugustusSession, tag: String, war_id := 0) -> Str
 
 
 func _wait_sheet(tag: String, war_id: int, offer: bool) -> void:
-	_suggestion += 1
-	_quote = {}
+	_cancel_suggestion()
+	_clear_terms()
 	_pending_sheet = {"tag": tag, "war_id": war_id, "offer": offer}
-	_view.set_text("summary" if _fallback else "desc", "…")
-	_view.set_disabled("send", true)
+	_show_quote_unavailable("…")
 	_view.root.process_mode = PROCESS_MODE_DISABLED
 
 
-func dismiss() -> void:
-	_special.clear()
+func _show_quote_unavailable(reason: String) -> void:
 	_quote = {}
-	_mandate = false
+	_view.set_text("summary" if _fallback else "desc", reason)
+	_view.set_disabled("send", true)
+	if _fallback:
+		return
+	for key: String in ["cash", "offer_score", "dip_value", "prestige_value", "aggressiveexp_value"]:
+		_view.set_text(key, "—")
+	for key: String in ["terms_accepted", "terms_declined", "coalition_icon"]:
+		_view.set_visible(key, false)
+
+
+func dismiss() -> void:
+	_quote = {}
+	_clear_terms()
 	_pending_sheet.clear()
-	_suggestion += 1
+	_cancel_suggestion()
 	if _view: _view.root.process_mode = PROCESS_MODE_INHERIT
-	hide()
 	_tag = ""
+	hide()
 
 
 func cancel() -> void:
@@ -209,18 +228,21 @@ func bind_map(map_view: ProvinceMapView) -> void:
 
 
 func _sync_map_visibility() -> void:
+	if not is_visible_in_tree() and not _tag.is_empty():
+		dismiss()
 	if is_instance_valid(_map_view):
 		_map_view.set_peace_map_active(is_visible_in_tree())
 
 
 func _on_map_province_picked(id: int) -> void:
-	if not _pending_sheet.is_empty(): return
+	if not _same_session() or not _pending_sheet.is_empty(): return
 	for option: Dictionary in _info.provinces:
 		if option.id == id:
 			var adding := not _is_selected("provinces", option)
 			if adding and not _can_add_term("provinces", option):
 				return
-			_set_term(adding, "provinces", option)
+			_cancel_suggestion()
+			_set_term(_terms, adding, "provinces", option)
 			if _category != 0 and not _fallback:
 				_choose_category(0)
 			_refresh_quote()
@@ -250,7 +272,7 @@ func _layout() -> void:
 
 
 func _apply_view(info: Dictionary, offer: bool) -> void:
-	_suggestion += 1
+	_cancel_suggestion()
 	var war_id: int = info.war_id
 	if war_id != _war_id or _war.is_empty():
 		_war = _backend.get_war_overview(war_id)
@@ -296,30 +318,36 @@ func _same_session() -> bool:
 
 
 func _refresh_status(_change: Dictionary) -> void:
-	if _tag.is_empty():
+	if not is_visible_in_tree() or _tag.is_empty():
 		return
 	if not _same_session():
 		cancel()
 		return
-	if not _pending_sheet.is_empty():
-		var pending := _pending_sheet
-		var sheet := _backend.get_peace_view(pending.tag, pending.war_id, pending.offer)
-		if sheet.get("loading", false):
-			return
-		_pending_sheet = {}
-		_view.root.process_mode = PROCESS_MODE_INHERIT
-		if sheet.get("ok", false):
-			_apply_view(sheet, pending.offer)
+	var pending := _pending_sheet
+	var tag: String = pending.get("tag", _tag)
+	var war_id: int = pending.get("war_id", _war_id)
+	var offer: bool = pending.get("offer", _offer)
+	var status: Dictionary = _backend.get_peace_status(tag, war_id, offer)
+	# 无外交官仍可拟定条款；只有战争不再包含双方时，直接结束和谈。
+	if status.war_id != war_id:
+		cancel()
+		return
+	var latest: Dictionary = _backend.get_peace_view(tag, war_id, offer)
+	if latest.get("loading", false):
+		if pending.is_empty() and not _quote.is_empty():
+			_show_quote_unavailable("…")
+		return
+	if not latest.get("ok", false):
+		if pending.is_empty():
+			_cancel_suggestion()
+			_show_quote_unavailable(str(latest.reason))
 		else:
-			_view.set_text("summary" if _fallback else "desc", str(sheet.reason))
 			cancel()
 		return
-	var status: Dictionary = _backend.get_peace_status(_tag, _war_id, _offer)
-	var latest: Dictionary = _backend.get_peace_view(_tag, _war_id, _offer)
-	if not latest.get("ok", false) or status.war_id != _war_id:
-		_quote.clear()
-		_view.set_text("summary" if _fallback else "desc", str(latest.get("reason", status.error_code)))
-		_view.set_disabled("send", true)
+	if not pending.is_empty():
+		_pending_sheet = {}
+		_view.root.process_mode = PROCESS_MODE_INHERIT
+		_apply_view(latest, offer)
 		return
 	var category: String = CATEGORIES[_category][3]
 	var catalog_changed: bool = not category.is_empty() and (latest[category] != _info[category]
@@ -330,30 +358,32 @@ func _refresh_status(_change: Dictionary) -> void:
 	if catalog_changed:
 		_refresh_catalog()
 	_refresh_quote()
+	_suggestion_state_changed.emit()
 
 
 func _set_direction(offer: bool) -> void:
-	if _offer == offer or not _same_session():
-		return
-	var data: Dictionary = _backend.get_peace_view(_tag, _war_id, offer)
-	if data.get("loading", false):
-		_wait_sheet(_tag, _war_id, offer)
-	elif data.get("ok", false):
-		_apply_view(data, offer)
-	else:
-		_view.set_text("desc", str(data.reason))
+	if _offer != offer:
+		_change_negotiation(_tag, offer)
 
 
 func _select_target(tag: String) -> void:
-	if not visible or tag == _tag or not _same_session():
+	if tag != _tag:
+		_change_negotiation(tag, _offer)
+
+
+func _change_negotiation(tag: String, offer: bool) -> void:
+	if not is_visible_in_tree() or not _same_session() or not _pending_sheet.is_empty():
 		return
-	var data: Dictionary = _backend.get_peace_view(tag, _war_id, _offer)
+	_cancel_suggestion()
+	if _backend.get_peace_status(tag, _war_id, offer).war_id != _war_id:
+		return
+	var data: Dictionary = _backend.get_peace_view(tag, _war_id, offer)
 	if data.get("loading", false):
-		_wait_sheet(tag, _war_id, _offer)
+		_wait_sheet(tag, _war_id, offer)
 	elif data.get("ok", false):
-		_apply_view(data, _offer)
+		_apply_view(data, offer)
 	else:
-		_view.set_text("desc", str(data.reason))
+		_show_quote_unavailable(str(data.reason))
 
 
 func _render_shields() -> void:
@@ -373,14 +403,11 @@ func _render_shields() -> void:
 		_info.player_name + "\n" + _loc("PO_WENOTLEAD" if player != our_leader else "PO_WELEAD"), "")
 	_render_participants("affected_allies", "affected_allies_shield_item", players)
 	_render_participants("affected_enemies", "affected_enemies_shield_item", enemies)
-	var sprite: String = CB_SPRITES.get(_war.get("cb_kind", ""), "GFX_cb_core")
+	var sprite: String = _war.get("cb_sprite", CB_SPRITES.get(_war.get("cb_kind", ""), "GFX_cb_core"))
 	_assign_icon("war_cb_icon", sprite)
 	_assign_icon("war_wargoal_icon", sprite)
 	_view.set_tooltip("war_cb_icon", str(_war.get("cb_name", _loc("CASUS_BELLI"))))
-	var goal := str(_war.get("goal_name", _loc("WAR_GOAL")))
-	if _war.has("goal_province_name"):
-		goal += " · " + str(_war.goal_province_name)
-	_view.set_tooltip("war_wargoal_icon", goal)
+	_view.set_tooltip("war_wargoal_icon", str(_war.get("goal_detail", _loc("WAR_GOAL"))))
 
 
 func _render_participants(list: String, template: String, countries: Array) -> void:
@@ -425,7 +452,7 @@ func _sort(key: String) -> void:
 	_sync_catalog_selection()
 
 
-func _refresh_catalog() -> void:
+func _refresh_catalog(keep_scroll := false) -> void:
 	if _fallback:
 		return
 	for index in CATEGORIES.size():
@@ -434,8 +461,10 @@ func _refresh_catalog() -> void:
 		_view.set_sprite_frame(item[0], 2 if index == _category else 1)
 		_view.set_sprite_frame("peace_icon_" + item[1], 2 if index == _category else 1)
 	var kind: String = CATEGORIES[_category][3]
+	_view.set_disabled("sort_dip_cost", kind != "special_terms")
 	var list := _clear_list("peace_list")
-	list.scroll_vertical = 0
+	if not keep_scroll:
+		list.scroll_vertical = 0
 	if _category == CATEGORIES.size() - 1:
 		var row := _runtime.instance_template(ENTRY, list)
 		var button := _view.get_control_in(row, "select") as Button
@@ -444,17 +473,19 @@ func _refresh_catalog() -> void:
 		for slot: String in ["score", "overex", "dip_cost", "prestige"]:
 			_row_text(row, slot, "")
 		_row_frame(button)
-		button.pressed.connect(_prepare_white_peace)
+		button.pressed.connect(_reset)
 		_render_mandate(list)
 		if _covert():
 			_render_covert(list)
-		return
 	var options: Array = _info.get(kind, []).duplicate()
+	if kind == "special_terms":
+		options = options.filter(func(option: Dictionary) -> bool:
+			return option.category == CATEGORIES[_category][0])
 	if options.is_empty():
 		return
 	options.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
-		if _sort_key == "cost_milli" and a.cost_milli != b.cost_milli:
-			return a.cost_milli > b.cost_milli if _sort_descending else a.cost_milli < b.cost_milli
+		if _sort_key in ["cost_milli", "diplomatic_power"] and a[_sort_key] != b[_sort_key]:
+			return a[_sort_key] > b[_sort_key] if _sort_descending else a[_sort_key] < b[_sort_key]
 		if _sort_key in ["recipient", "payer"]:
 			var left := _option_party(kind, a, _sort_key)
 			var right := _option_party(kind, b, _sort_key)
@@ -468,13 +499,16 @@ func _refresh_catalog() -> void:
 		button.set_pressed_no_signal(_is_selected(kind, option))
 		button.set_meta("peace_term", option)
 		var text := _option_text(kind, option)
-		var tip := text + "\n" + str(option.cost_text) if option.has("cost_text") else text
+		var tip := str(option.get("detail", text))
+		if option.has("cost_text"):
+			tip += "\n" + str(option.cost_text)
 		GameSession.ui_tooltip_manager.set_text_tooltip(button, tip, "")
 		_row_frame(button)
 		_row_text(row, "text", text)
 		_row_text(row, "score", _percent(option.cost_milli))
-		for name: String in ["overex", "dip_cost", "prestige"]:
+		for name: String in ["overex", "prestige"]:
 			_row_text(row, name, "-")
+		_row_text(row, "dip_cost", str(option.get("diplomatic_power", "-")))
 		_set_shield(_view.get_control_in(row, "country_flag"), _option_party(kind, option, "recipient"), "")
 		_set_shield(_view.get_control_in(row, "country_flag_2"), _option_party(kind, option, "payer"), "")
 		button.toggled.connect(_toggle_term.bind(kind, option))
@@ -482,7 +516,8 @@ func _refresh_catalog() -> void:
 
 func _ordinary_terms_empty() -> bool:
 	return (_terms.ducats_loans == 0 and _terms.provinces.is_empty()
-		and _terms.annul_alliances.is_empty() and _terms.return_cores.is_empty())
+		and _terms.annul_alliances.is_empty() and _terms.return_cores.is_empty()
+		and _terms.special_terms.is_empty())
 
 
 func _mandate_quote() -> Dictionary:
@@ -525,7 +560,7 @@ func _toggle_mandate(on: bool, war_id: int, target: String) -> void:
 	if (not visible or not _same_session() or not _pending_sheet.is_empty()
 			or war_id != _war_id or target != _tag or _offer or not _ordinary_terms_empty()):
 		return
-	_suggestion += 1
+	_cancel_suggestion()
 	_mandate = on
 	_refresh_quote()
 
@@ -562,98 +597,114 @@ func _is_selected(kind: String, item: Dictionary) -> bool:
 	match kind:
 		"return_cores": return _terms.return_cores.get(item.id, "") == item.tag
 		"annul_alliances": return item.tag in _terms.annul_alliances
+		"special_terms": return item.id in _terms.special_terms
 		_: return item.id in _terms.provinces
 
 
 func _toggle_term(on: bool, kind: String, item: Dictionary) -> void:
-	if _mandate:
+	if not _same_session() or not _pending_sheet.is_empty() or (on and not _can_add_term(kind, item)):
 		return
-	_suggestion += 1
-	_set_term(on, kind, item)
+	_cancel_suggestion()
+	_set_term(_terms, on, kind, item)
 	_refresh_quote()
 
 
-func _set_term(on: bool, kind: String, item: Dictionary) -> void:
+func _set_term(terms: Dictionary, on: bool, kind: String, item: Dictionary) -> void:
 	match kind:
 		"return_cores":
 			if on:
-				var index: int = _terms.provinces.find(item.id)
+				var index: int = terms.provinces.find(item.id)
 				if index >= 0:
-					_terms.provinces.remove_at(index)
-				_terms.return_cores[item.id] = item.tag
+					terms.provinces.remove_at(index)
+				terms.return_cores[item.id] = item.tag
 			else:
-				_terms.return_cores.erase(item.id)
+				terms.return_cores.erase(item.id)
 		"annul_alliances":
 			if on:
-				_terms.annul_alliances.append(item.tag)
+				terms.annul_alliances.append(item.tag)
 			else:
-				_terms.annul_alliances.remove_at(_terms.annul_alliances.find(item.tag))
+				terms.annul_alliances.remove_at(terms.annul_alliances.find(item.tag))
+		"special_terms":
+			if on:
+				terms.special_terms.append(item.id)
+			else:
+				terms.special_terms.remove_at(terms.special_terms.find(item.id))
 		_:
 			if on:
-				_terms.return_cores.erase(item.id)
-				_terms.provinces.append(item.id)
+				terms.return_cores.erase(item.id)
+				terms.provinces.append(item.id)
 			else:
-				_terms.provinces.remove_at(_terms.provinces.find(item.id))
+				terms.provinces.remove_at(terms.provinces.find(item.id))
 
 
 func _clear_terms() -> void:
 	_special.clear()
 	_mandate = false
-	_terms = {"provinces": PackedInt64Array(), "ducats_loans": 0,
-		"annul_alliances": PackedStringArray(), "return_cores": {}}
+	_terms = _empty_terms()
+
+
+func _empty_terms() -> Dictionary:
+	return {"provinces": PackedInt64Array(), "ducats_loans": 0,
+		"annul_alliances": PackedStringArray(), "return_cores": {}, "special_terms": PackedStringArray()}
 
 
 func _reset() -> void:
-	_suggestion += 1
+	_cancel_suggestion()
 	_clear_terms()
 	_refresh_quote()
 
 
-func _prepare_white_peace() -> void:
-	_suggestion += 1
-	_clear_terms()
-	_refresh_quote()
+func _cash_step() -> int:
+	if _covert() and not _special.revolutionary:
+		return int(_special.quote.get("loan_cost_milli", _info.ducats_loan_cost_milli))
+	return int(_info.ducats_loan_cost_milli)
 
 
 func _change_cash(delta: int) -> void:
-	if _mandate:
+	if _mandate or not _same_session() or not _pending_sheet.is_empty():
 		return
-	_suggestion += 1
-	_terms.ducats_loans = clampi(_terms.ducats_loans + delta, 0, 5)
+	if delta > 0 and ((_covert() and not _special.gold) or int(_quote.get("cost_milli", 0)) + _cash_step() > int(_info.cost_cap_milli)):
+		return
+	_cancel_suggestion()
+	_terms.ducats_loans = clampi(_terms.ducats_loans + delta, 0, _info.max_ducats_loans)
 	_refresh_quote()
 
 
-func _suggest_quote(serial: int) -> Dictionary:
-	var result := _ask_quote()
-	while result.get("loading", false) and serial == _suggestion:
-		await get_tree().process_frame
-		if not _same_session():
-			_suggestion += 1
-			break
-		result = _ask_quote()
-	return result
+func _cancel_suggestion() -> void:
+	_suggestion += 1
+	_suggestion_state_changed.emit()
+
+
+func _suggest_quote(serial: int, draft: Dictionary) -> Dictionary:
+	while serial == _suggestion:
+		var result: Dictionary = _backend.quote_peace_offer(_tag, _war_id, _offer, draft)
+		if not result.get("loading", false):
+			return result
+		# 联机报价回执会经外交脏域触发刷新；编辑与关闭也立即结束等待。
+		await _suggestion_state_changed
+	return {}
 
 
 func _suggest() -> void:
-	if _mandate:
+	if _mandate or _covert() or not is_visible_in_tree() or not _same_session() or not _pending_sheet.is_empty():
 		return
-	_suggestion += 1
+	_cancel_suggestion()
 	var serial := _suggestion
-	_clear_terms()
+	var draft := _empty_terms()
 	var quote := {}
 	if _offer:
-		for shares in range(1, 6):
-			_terms.ducats_loans = shares
-			quote = await _suggest_quote(serial)
+		for shares in range(1, int(_info.max_ducats_loans) + 1):
+			draft.ducats_loans = shares
+			quote = await _suggest_quote(serial, draft)
 			if serial != _suggestion: return
 			if quote.get("accepted", false):
 				break
 		if not quote.get("accepted", false):
-			_terms.ducats_loans = 0
+			draft.ducats_loans = 0
 			quote = {}
 			for option: Dictionary in _info.provinces:
-				_set_term(true, "provinces", option)
-				quote = await _suggest_quote(serial)
+				_set_term(draft, true, "provinces", option)
+				quote = await _suggest_quote(serial, draft)
 				if serial != _suggestion: return
 				if quote.get("accepted", false):
 					break
@@ -664,28 +715,30 @@ func _suggest() -> void:
 		options.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a.cost_milli > b.cost_milli)
 		for option: Dictionary in options:
 			if option.cost_milli <= remaining:
-				_set_term(true, "provinces", option)
-				var trial := await _suggest_quote(serial)
+				_set_term(draft, true, "provinces", option)
+				var trial := await _suggest_quote(serial, draft)
 				if serial != _suggestion: return
 				if trial.get("accepted", false):
 					quote = trial
 					remaining -= int(option.cost_milli)
 				else:
-					_set_term(false, "provinces", option)
-		for shares in range(1, 6):
-			_terms.ducats_loans = shares
-			var trial := await _suggest_quote(serial)
+					_set_term(draft, false, "provinces", option)
+		for shares in range(1, int(_info.max_ducats_loans) + 1):
+			draft.ducats_loans = shares
+			var trial := await _suggest_quote(serial, draft)
 			if serial != _suggestion: return
 			if not trial.get("accepted", false):
-				_terms.ducats_loans = shares - 1
+				draft.ducats_loans = shares - 1
 				break
 			quote = trial
 	if quote.is_empty():
-		quote = await _suggest_quote(serial)
+		quote = await _suggest_quote(serial, draft)
 		if serial != _suggestion: return
 	if not quote.get("accepted", false):
 		_clear_terms()
 		quote = {}
+	else:
+		_terms = draft
 	_refresh_quote(quote)
 
 
@@ -694,7 +747,7 @@ func _can_add_term(kind: String, item: Dictionary) -> bool:
 		return false
 	if _mandate:
 		return false
-	var replace_cost := 0 if kind == "annul_alliances" else int(_selected_transfer_costs.get(item.id, 0))
+	var replace_cost := int(_selected_transfer_costs.get(item.id, 0)) if kind in ["provinces", "return_cores"] else 0
 	return int(_quote.get("cost_milli", 0)) + int(item.cost_milli) - replace_cost <= int(_info.cost_cap_milli)
 
 
@@ -714,14 +767,18 @@ func _catalog_buttons() -> Array[Button]:
 	var buttons: Array[Button] = []
 	var host := _view.get_control("peace_list").get_node("Items")
 	for slot: Control in host.get_children():
-		buttons.append(_view.get_control_in(slot, "select") as Button)
+		var button := _view.get_control_in(slot, "select") as Button
+		if button.has_meta("peace_term"):
+			buttons.append(button)
 	return buttons
 
 
 func _ask_quote() -> Dictionary:
 	if _covert():
 		_special.revolutionary = str(_war.get("cb_kind", "")) in CovertPeace.REVOLUTION
-		return _special.read(_backend, _tag, _war_id, _offer, _terms)
+		var special_quote: Dictionary = _special.read(_backend, _tag, _war_id, _offer, _terms)
+		if not _special.selected.is_empty():
+			return special_quote
 	if _mandate:
 		var proposal := _mandate_quote()
 		return proposal if not proposal.is_empty() else {"ok": false, "reason": _loc("PEACETITLE")}
@@ -734,19 +791,25 @@ func _refresh_quote(quote: Dictionary = {}) -> void:
 		_view.set_disabled("send", true)
 		return
 	_quote = _ask_quote() if _mandate or _covert() or quote.is_empty() else quote
-	if _fallback:
-		_special.quote = _quote
-		_special.render_fallback(_view, _info, _terms, _refresh_quote)
-		return
-	if _category == CATEGORIES.size() - 1:
-		_refresh_catalog()
+	if _category == CATEGORIES.size() - 1 and (_covert() or _war.get("cb_kind") == "take_mandate"):
+		_refresh_catalog(true)
 	_selected_transfer_costs.clear()
 	for kind: String in ["provinces", "return_cores"]:
 		for item: Dictionary in _info[kind]:
 			if _is_selected(kind, item):
 				_selected_transfer_costs[item.id] = item.cost_milli
-	_sync_catalog_selection()
 	_refresh_map_colors()
+	if _fallback:
+		var step := _cash_step()
+		var special_quote: Dictionary = _special.quote
+		_special.quote = _quote
+		_special.gold = not _covert() or _special.gold
+		_special.render_fallback(_view, _info, _terms, _refresh_quote)
+		_special.quote = special_quote
+		_view.set_disabled("plus", not _special.gold or _terms.ducats_loans >= _info.max_ducats_loans \
+			or int(_quote.get("cost_milli", 0)) + step > int(_info.cost_cap_milli))
+		return
+	_sync_catalog_selection()
 	var accepted: bool = _quote.get("accepted", false)
 	var summary: Array[String] = []
 	for term: Dictionary in _special.selected:
@@ -762,6 +825,9 @@ func _refresh_quote(quote: Dictionary = {}) -> void:
 		for item: Dictionary in _info[kind]:
 			if _is_selected(kind, item):
 				summary.append(_option_text(kind, item))
+	for item: Dictionary in _info.special_terms:
+		if _is_selected("special_terms", item):
+			summary.append(item.detail)
 	var money := str(_quote.get("ducats", "—"))
 	if _terms.ducats_loans > 0:
 		summary.append(_loc("PAY_CASH").replace("$WHO$", _info.payer_name).replace("$WHAT$", money).strip_edges())
@@ -774,10 +840,11 @@ func _refresh_quote(quote: Dictionary = {}) -> void:
 	if accepted:
 		summary.append(_loc("PEACEOFFER_TRUCE").replace("$DATE$", str(_quote.until)))
 	else:
-		summary.append(str(_quote.reason))
+		summary.append(str(_quote.get("reason", "")))
 	summary.append(_negotiation_tip(_info.target_name, _info.separate))
 	_view.set_text("desc", "\n".join(summary))
 	_view.set_text("cash", money)
+	_view.set_text("dip_value", str(_quote.get("diplomatic_power", "—")))
 	# 原版提议价值四舍五入到整点，直接显示数字。
 	_view.set_text("offer_score", str(roundi(float(_quote.cost_milli) / 1000.0)) if _quote.has("cost_milli") else "—")
 	if _mandate:
@@ -785,13 +852,14 @@ func _refresh_quote(quote: Dictionary = {}) -> void:
 	_view.set_text("prestige_value", str(_quote.get("prestige", "—")) if _mandate else "—")
 	if _covert():
 		_view.set_text("prestige_value", "%.2f" % (float(_quote.get("prestige_milli", 0)) / 1000.0))
-	_view.set_disabled("suggest_peace_button", _mandate or _covert())
+	for key: String in ["suggest_peace_button", "surrender_button"]:
+		_view.set_disabled(key, _mandate or _covert())
 	_view.set_disabled("deccash", _terms.ducats_loans == 0)
-	var loan_cost: int = int(_quote.get("loan_cost_milli", 5000))
-	_view.set_disabled("inccash", (_covert() and not _special.gold) or _mandate or _terms.ducats_loans == 5 \
-		or int(_quote.get("cost_milli", 0)) + loan_cost > int(_info.cost_cap_milli))
+	var step := _cash_step()
+	_view.set_disabled("inccash", (_covert() and not _special.gold) or _mandate or _terms.ducats_loans >= _info.max_ducats_loans \
+		or int(_quote.get("cost_milli", 0)) + step > int(_info.cost_cap_milli))
 	var cash_help := _loc("PEACE_VIEW_GOLD_ADD_REMOVE")
-	cash_help = cash_help.replace("$GOLD|+$", str(_info.loan_ducats)).replace("$WS|+1$", _percent(loan_cost))
+	cash_help = cash_help.replace("$GOLD|+$", str(_info.loan_ducats)).replace("$WS|+1$", _percent(step))
 	for key: String in ["inccash", "deccash"]:
 		GameSession.ui_tooltip_manager.set_text_tooltip(_view.get_control(key), cash_help, "")
 	_view.set_disabled("send", not _quote.get("can_send", false))
@@ -852,7 +920,7 @@ func _send() -> void:
 	if not _quote.get("can_send", false):
 		return
 	confirmed_peace.emit(_tag, _terms.provinces, _terms.ducats_loans, _war_id,
-		_offer, _terms.annul_alliances, _terms.return_cores)
+		_offer, _terms.annul_alliances, _terms.return_cores, _terms.special_terms)
 	dismiss()
 
 

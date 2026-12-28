@@ -13,18 +13,22 @@ pub(super) struct ForceLimitSources {
     pub naval_base: Money,
     pub naval_per_development: Money,
     pub per_development: Money,
-    pub goods: BTreeMap<String, Money>,
+    pub goods_land: BTreeMap<String, Money>,
+    pub goods_naval: BTreeMap<String, Money>,
 }
 
 pub(super) fn load(content: &ContentRoot) -> Result<ForceLimitSources, Error> {
     let (base, per_development, naval_base, naval_per_development) = static_limits(content)?;
-    Ok(ForceLimitSources {
+    let mut limits = ForceLimitSources {
         base,
         naval_base,
         naval_per_development,
         per_development,
-        goods: trade_goods(content)?,
-    })
+        goods_land: BTreeMap::new(),
+        goods_naval: BTreeMap::new(),
+    };
+    load_trade_goods(content, &mut limits)?;
+    Ok(limits)
 }
 
 fn static_limits(content: &ContentRoot) -> Result<(Money, Money, Money, Money), Error> {
@@ -48,7 +52,8 @@ fn static_limits(content: &ContentRoot) -> Result<(Money, Money, Money, Money), 
                 .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
             for (key, operator, value) in object.fields() {
                 if key.read_str() == "naval_forcelimit" {
-                    let amount = decimal(&value, &file)?;
+                    script::equal(&file, operator, "naval_forcelimit")?;
+                    let amount = decimal(&value, &file, "naval_forcelimit")?;
                     if name == "all_nations" {
                         naval_base = amount
                     } else {
@@ -59,7 +64,7 @@ fn static_limits(content: &ContentRoot) -> Result<(Money, Money, Money, Money), 
                     continue;
                 }
                 script::equal(&file, operator, "land_forcelimit")?;
-                let amount = decimal(&value, &file)?;
+                let amount = decimal(&value, &file, "land_forcelimit")?;
                 match name.as_str() {
                     "all_nations" => base = Some(amount),
                     "development" => per_development = Some(amount),
@@ -79,8 +84,7 @@ fn static_limits(content: &ContentRoot) -> Result<(Money, Money, Money, Money), 
     ))
 }
 
-fn trade_goods(content: &ContentRoot) -> Result<BTreeMap<String, Money>, Error> {
-    let mut goods = BTreeMap::new();
+fn load_trade_goods(content: &ContentRoot, limits: &mut ForceLimitSources) -> Result<(), Error> {
     for path in content.text_files("common/tradegoods")? {
         let file = content.read(path)?;
         let tape = script::parse(&file)?;
@@ -90,7 +94,8 @@ fn trade_goods(content: &ContentRoot) -> Result<BTreeMap<String, Money>, Error> 
             let object = value
                 .read_object()
                 .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
-            let mut contribution = Money::ZERO;
+            let mut land_limit = Money::ZERO;
+            let mut naval_limit = Money::ZERO;
             for (key, operator, value) in object.fields() {
                 if key.read_str() != "province" {
                     continue;
@@ -101,31 +106,38 @@ fn trade_goods(content: &ContentRoot) -> Result<BTreeMap<String, Money>, Error> 
                     .map_err(|error| Error::invalid(&file.path, error.to_string()))?
                     .fields()
                 {
-                    if key.read_str() != "land_forcelimit" {
-                        continue;
-                    }
-                    script::equal(&file, operator, "land_forcelimit")?;
-                    contribution = decimal(&value, &file)?;
+                    let name = key.read_str();
+                    let limit = match name.as_ref() {
+                        "land_forcelimit" => &mut land_limit,
+                        "naval_forcelimit" => &mut naval_limit,
+                        _ => continue,
+                    };
+                    script::equal(&file, operator, &name)?;
+                    *limit = decimal(&value, &file, &name)?;
                 }
             }
-            if goods.insert(id.clone(), contribution).is_some() {
+            if limits.goods_land.insert(id.clone(), land_limit).is_some() {
                 return Err(Error::invalid(
                     &file.path,
                     format!("duplicate trade good: {id}"),
                 ));
             }
+            if naval_limit != Money::ZERO {
+                limits.goods_naval.insert(id, naval_limit);
+            }
         }
     }
-    Ok(goods)
+    Ok(())
 }
 
 fn decimal(
     value: &ValueReader<'_, '_, Utf8OrWindows1252>,
     file: &ContentFile,
+    key: &str,
 ) -> Result<Money, Error> {
     value
         .read_string()
         .map_err(|error| Error::invalid(&file.path, error.to_string()))?
         .parse()
-        .map_err(|error| Error::invalid(&file.path, format!("invalid land forcelimit: {error}")))
+        .map_err(|error| Error::invalid(&file.path, format!("invalid {key}: {error}")))
 }

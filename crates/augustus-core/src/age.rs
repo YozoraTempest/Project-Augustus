@@ -49,6 +49,8 @@ pub struct AgeDef {
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct AgeRules {
     pub definitions: Vec<AgeDef>,
+    pub startup_modifiers: Vec<AgeModifierHook>,
+    pub new_age_modifiers: Vec<AgeModifierHook>,
     pub usher_in_months: u16,
     pub golden_era_years: u16,
     pub ability_cost: u32,
@@ -57,6 +59,13 @@ pub struct AgeRules {
     pub base_max_absolutism: i32,
     pub golden_era_modifiers: Vec<(crate::ModifierKey, crate::ModifierValue)>,
     pub absolutism_modifiers: Vec<(crate::ModifierKey, crate::ModifierValue)>,
+}
+
+/// 开局或换时代时按声明顺序执行的国家修正区块，条件在写入前求值。
+#[derive(Debug, Clone, Serialize)]
+pub struct AgeModifierHook {
+    pub limit: crate::script::TriggerExpr,
+    pub effects: Vec<crate::script::EffectStmt>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

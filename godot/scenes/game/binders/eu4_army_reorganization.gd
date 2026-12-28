@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends Control
 
+const UiValue := preload("res://ui/runtime/ui_value.gd")
 const Guard := preload("res://scenes/game/binders/eu4_guard_rows.gd")
 
 signal draft_changed
@@ -93,7 +94,9 @@ func _mount(main: Dictionary, sub: Dictionary) -> bool:
 	_bind("closebutton", commit)
 	_error = Label.new()
 	_error.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_error.add_theme_color_override("font_color", Color(1.0, 0.73, 0.61))
+	var error_color := UiValue.palette(_ui.view.get_control("reorg_label"), "negative")
+	if error_color != Color.TRANSPARENT:
+		_error.add_theme_color_override("font_color", error_color)
 	_error.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_error.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_panel.add_child(_error)

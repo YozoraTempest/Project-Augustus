@@ -442,6 +442,30 @@ pub struct GovernmentRankDef {
     pub unsupported_modifiers: Vec<String>,
 }
 
+/// 由 NCountry 按目标等级编译出的升级门槛与奖励。威望单位为千分点。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GovernmentRankUpgrade {
+    pub min_development: u64,
+    pub min_prestige_milli: i32,
+    pub prestige_gain_milli: i32,
+}
+
+/// 本国升级报价；提交时核对整份报价，禁止重复提交跨级升级。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GovernmentRankQuote {
+    pub country: String,
+    pub date: crate::GameDate,
+    pub current_rank: u8,
+    pub next_rank: u8,
+    pub development: u64,
+    pub prestige_milli: i32,
+    pub min_development: u64,
+    pub min_prestige_milli: i32,
+    pub prestige_gain_milli: i32,
+    pub subject_type: Option<String>,
+    pub reason: Option<crate::GovernmentReformBlock>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct GovernmentRules {
@@ -451,6 +475,10 @@ pub struct GovernmentRules {
     pub reforms: BTreeMap<String, ReformDef>,
     #[serde(default)]
     pub ranks: BTreeMap<u8, GovernmentRankDef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_rank: Option<u8>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rank_upgrades: BTreeMap<u8, GovernmentRankUpgrade>,
     #[serde(default)]
     pub pre_dharma_mapping: BTreeMap<String, PreDharmaMapping>,
     /// 内容中承担默认层的改革 ID（通常为 `defaults_reform`）。

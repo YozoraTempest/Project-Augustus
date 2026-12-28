@@ -11,10 +11,20 @@ pub struct ReligionRules {
     #[serde(default)]
     pub union_groups: std::collections::BTreeSet<String>,
     pub faiths: BTreeMap<String, Faith>,
+    #[serde(default)]
+    pub schools: BTreeMap<String, ReligiousSchool>,
     pub base_tolerance: [i32; 3],
     pub base_missionaries: i32,
     pub base_strength_permille: i32,
     pub strength_penalty_per_dev: i32,
+    pub maintenance_base: Money,
+    pub maintenance_per_dev: Money,
+    pub maintenance_dev_cap: u32,
+    pub maintenance_autonomy_base: Money,
+    pub maintenance_autonomy_factor: Money,
+    pub maintenance_per_inflation: Money,
+    pub maintenance_yearly: Money,
+    pub maintenance_start_year: i16,
     pub intolerance_tax_permille: i64,
     pub disunity_stability_permille: u32,
 }
@@ -24,18 +34,38 @@ impl Default for ReligionRules {
         Self {
             union_groups: Default::default(),
             faiths: BTreeMap::new(),
+            schools: BTreeMap::new(),
             base_tolerance: [3, -2, -3],
             base_missionaries: 1,
             base_strength_permille: 20,
             strength_penalty_per_dev: 1,
+            maintenance_base: Money::ZERO,
+            maintenance_per_dev: Money::new(5, 1),
+            maintenance_dev_cap: 30,
+            maintenance_autonomy_base: Money::ONE,
+            maintenance_autonomy_factor: Money::new(75, 2),
+            maintenance_per_inflation: Money::ZERO,
+            maintenance_yearly: Money::ZERO,
+            maintenance_start_year: 1,
             intolerance_tax_permille: 100,
             disunity_stability_permille: 1000,
         }
     }
 }
 
+/// 学派与宗教组的对应关系以及信奉该学派时的常驻修正。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReligiousSchool {
+    pub group: String,
+    pub picture: String,
+    pub show_modifier: bool,
+    pub modifiers: BTreeMap<crate::ModifierKey, crate::ModifierValue>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Faith {
+    #[serde(default)]
+    pub modifiers: BTreeMap<crate::ModifierKey, crate::ModifierValue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enable_date: Option<crate::GameDate>,
     pub group: String,
@@ -53,7 +83,10 @@ pub struct Conversion {
     pub country: String,
     pub target: String,
     pub task: TimedTask,
+    /// 派遣时为单月报价，每次月结更新为该省实付金额，被占领时为零。
     pub paid: Money,
+    #[serde(default)]
+    pub maintenance_settled: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]

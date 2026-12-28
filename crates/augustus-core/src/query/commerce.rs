@@ -285,7 +285,7 @@ impl View<'_> {
                     available.contains(key) && (!attacking || !rules.disabled.contains(key))
                 };
                 json!({"war_id":id,"target":target,"cb":goal.reason(),"goal":rules.name,"quote":quote,
-                    "loan_cost_milli":crate::peace::DUCATS_LOAN_COST_MILLI * i64::from(factor)/1000,
+                    "loan_cost_milli":crate::peace::scale_cost(i64::from(w.diplomacy_rules().peace.ducats_loan_cost_milli), i64::from(factor)),
                     "land":allows("po_demand_provinces")&&(!attacking||rules.required_for_land.iter().all(|id|selected.iter().any(|t|t.id()==id))),
                     "gold":allows("po_gold")})
             }
@@ -348,9 +348,10 @@ impl View<'_> {
                     .iter()
                     .copied()
                     .find(|&id| self.manages(actor, id) && w.trade_company_region(id).is_some());
-                for id in w.trading_policy_rules().policies.keys() {
+                for (id, definition) in &w.trading_policy_rules().policies {
                     let quote = w.trading_policy_quote(actor, node, id, date);
                     let mut row = action("set_trading_policy", id, quote);
+                    row["button_gfx"] = json!(definition.button_gfx);
                     row["active"] = json!(w.trading_policy(actor, node) == Some(id));
                     actions.push(row);
                 }
@@ -449,16 +450,18 @@ impl View<'_> {
                         0
                     };
                     total += selections.len();
-                    let limit = if matches!(q, EspionageOverview { .. }) {
-                        1
-                    } else {
-                        32
-                    };
-                    if selections.is_empty() && matches!(q, EspionageOverview { .. }) {
+                    let overview = matches!(q, EspionageOverview { .. });
+                    if selections.is_empty() && overview {
                         actions.push(json!({"kind":"covert_order","id":kind,"available":false,"reason":"No available target"}));
                     }
                     let count = selections.len();
-                    for s in selections.into_iter().skip(offset).take(limit) {
+                    let mut failed = None;
+                    for s in
+                        selections
+                            .into_iter()
+                            .skip(offset)
+                            .take(if overview { count } else { 32 })
+                    {
                         let command = match kind {
                             K::StartNetwork => "start_spy_network",
                             K::RecallNetwork => "recall_spy_network",
@@ -467,16 +470,34 @@ impl View<'_> {
                             K::Cancel => "cancel_covert_operation",
                             _ => "covert_order",
                         };
-                        let mut row = action(
-                            command,
-                            &kind,
-                            w.quote_covert(actor, target, kind.clone(), s.clone(), date)
-                                .map(|o| o.confirmation()),
-                        );
+                        let quote = w
+                            .quote_visible_covert(
+                                actor,
+                                target,
+                                kind.clone(),
+                                s.clone(),
+                                date,
+                                self.visibility,
+                            )
+                            .map(|o| o.confirmation());
+                        if overview && quote.is_err() && failed.is_some() {
+                            continue;
+                        }
+                        let available = quote.is_ok();
+                        let mut row = action(command, &kind, quote);
                         row["selection"] = json!(s);
                         row["count"] = json!(count);
+                        if overview && !available {
+                            failed = Some(row);
+                            continue;
+                        }
                         actions.push(row);
+                        if overview {
+                            failed = None;
+                            break;
+                        }
                     }
+                    actions.extend(failed);
                 }
                 if !matches!(q, EspionageOverview { .. }) && actions.is_empty() {
                     return Err(err);
@@ -535,13 +556,9 @@ impl View<'_> {
                     .map(S::Node),
             ),
             K::StealMaps => out.extend(
-                w.script_region_names()
+                w.spy_map_regions(actor)
                     .into_iter()
-                    .filter(|(n, k)| {
-                        *k == crate::script::GeoKind::Region
-                            && w.region_provinces(*k, n).iter().any(|&p| self.explored(p))
-                    })
-                    .map(|(n, _)| S::Region(n)),
+                    .map(|n| S::Region(n.into())),
             ),
             K::SupportRebels => out.extend(
                 w.rebels

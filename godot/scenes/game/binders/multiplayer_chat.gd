@@ -146,9 +146,9 @@ func refresh_log() -> void:
 		return
 	var lines := GameSession.lobby_chat
 	if view:
-		view.bind_keyed_list(_log_slot, _line_template, lines, "chat_id", _line)
 		var scroll := view.get_control(_log_slot) as ScrollContainer
-		_scroll_latest.call_deferred(scroll)
+		var follow := func() -> void: _scroll_latest.call_deferred(scroll)
+		view.bind_keyed_list(_log_slot, _line_template, lines, "chat_id", _line, null, follow)
 	else:
 		_fallback_log.clear()
 		for line: Dictionary in lines:

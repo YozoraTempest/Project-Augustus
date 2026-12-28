@@ -17,14 +17,13 @@ const SORTS := {
 	"non_accepted_sort_union_btn": [1, 1],
 	"non_accepted_sort_dev_btn": [2, 1],
 }
-const StockDialog := preload("res://scenes/save/stock_dialog.gd")
 
 var _view: UiView
 var _fallback := false
 var _data: Dictionary = {}
 var _pending := false
-var _sort := [0, 0]
-var _ascending := [true, true]
+var _sort := [2, 2]
+var _ascending := [false, false]
 var _subscription := 0
 var _band_extension := -1.0
 var _declared_layouts: Dictionary = {}
@@ -74,8 +73,6 @@ func _install() -> void:
 			list.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	if _view.has_control("culture_slots_title"):
 		_view.set_text("culture_slots_title", tr("AUG_CULTURE_SLOTS_TITLE"))
-	if _view.has_control("monarch_cultures"):
-		pass
 	_capture_declared_layouts()
 	_subscription = GameSession.ui_refresh.register(self, [_view.root], _matches, _refresh)
 
@@ -125,20 +122,34 @@ func _refresh(change: Dictionary) -> void:
 	if not data is Dictionary or data.is_empty():
 		return
 	_data = data
-	var accepted: Array = []
 	var primary: Variant = _data.get("primary_culture")
-	if primary is Dictionary and not primary.is_empty():
-		accepted.append(primary)
-	for item: Variant in _data.get("accepted_cultures", []):
-		if item is Dictionary:
-			accepted.append(item)
-	accepted = _sorted(accepted, 0)
-	var non_accepted := _sorted(_array(_data.get("non_accepted_cultures")), 1)
+	if _view.has_control("monarch_cultures"):
+		var title := ""
+		var tip := ""
+		if primary is Dictionary:
+			title = str(primary.get("name", ""))
+			var group := str(primary.get("group_name", ""))
+			if not group.is_empty():
+				title += " (%s)" % group
+			tip = str(primary.get("tooltip", ""))
+		_view.set_text("monarch_cultures", title)
+		for slot: String in ["monarch_cultures", "primary_culture"]:
+			if _view.has_control(slot):
+				GameSession.ui_tooltip_manager.set_text_tooltip(_view.get_control(slot), tip)
 	if _view.has_control(SLOTS):
 		_view.set_text(SLOTS, str(_data.get("slots_text", "")))
 		var control := _view.get_control(SLOTS)
 		if control != null:
 			GameSession.ui_tooltip_manager.set_text_tooltip(control, str(_data.get("slots_tooltip", "")))
+	_bind_lists()
+
+
+func _bind_lists() -> void:
+	var accepted := _sorted(_array(_data.get("accepted_cultures")), 0)
+	var primary: Variant = _data.get("primary_culture")
+	if primary is Dictionary and not primary.is_empty():
+		accepted.push_front(primary)
+	var non_accepted := _sorted(_array(_data.get("non_accepted_cultures")), 1)
 	var template := FALLBACK_TEMPLATE if _fallback else TEMPLATE
 	if _view.has_control(ACCEPTED):
 		_view.bind_keyed_list(ACCEPTED, template, accepted, "id", _bind_fallback_row if _fallback else _bind_original_row)
@@ -154,7 +165,7 @@ func _sorted(items: Array, family: int) -> Array:
 		var cmp := 0
 		match key:
 			1:
-				cmp = _compare_group_sort(a, b, family)
+				cmp = _compare_group_sort(a, b)
 			2:
 				var left := int(a.get("dev", 0))
 				var right := int(b.get("dev", 0))
@@ -173,11 +184,10 @@ func _sorted(items: Array, family: int) -> Array:
 	return result
 
 
-func _compare_group_sort(a: Dictionary, b: Dictionary, family: int) -> int:
-	var left_rank := _acceptance_rank(a, family)
-	var right_rank := _acceptance_rank(b, family)
-	if left_rank != right_rank:
-		return -1 if left_rank < right_rank else 1
+func _compare_group_sort(a: Dictionary, b: Dictionary) -> int:
+	var left_same := bool(a.get("same_group", false))
+	if left_same != bool(b.get("same_group", false)):
+		return -1 if left_same else 1
 	var left_group := str(a.get("group_name", "")).to_lower()
 	var right_group := str(b.get("group_name", "")).to_lower()
 	if left_group != right_group:
@@ -189,14 +199,6 @@ func _compare_group_sort(a: Dictionary, b: Dictionary, family: int) -> int:
 	return 0
 
 
-func _acceptance_rank(item: Dictionary, family: int) -> int:
-	if family == 0:
-		if bool(item.get("is_primary", false)):
-			return 0
-		return 1 if str(item.get("acceptance_level", "")) == "accepted" else 2
-	return 0 if str(item.get("acceptance_level", "")) == "same_group" else 1
-
-
 func _bind_original_row(row: Control, item: Dictionary) -> void:
 	if row == null:
 		return
@@ -205,20 +207,25 @@ func _bind_original_row(row: Control, item: Dictionary) -> void:
 	_view.runtime.clip_template_list_cross_axis(row)
 	var culture_id := str(item.get("id", ""))
 	_view.set_text_in_any(row, ["name"], str(item.get("name", culture_id)))
-	_view.set_text_in_any(row, ["dev"], str(item.get("dev_text", "")))
+	_view.set_text_in_any(row, ["dev"], str(item.get("share_text", "")))
 	var icon := _view.get_control_in(row, "acceptance_level_icon") as TextureRect
-	var frame := int(item.get("acceptance_frame", 1))
+	var frame := int(item.get("acceptance_frame", 0))
 	if icon != null:
 		if frame > 0:
 			_view.set_control_frame(icon, frame)
 		icon.visible = frame > 0
-	var select := _view.get_control_in(row, "select_button") as BaseButton
-	if select != null:
-		select.visible = false
 	var promote := _view.get_control_in(row, "promote_button") as BaseButton
 	var demote := _view.get_control_in(row, "demote_button") as BaseButton
 	var accepted := bool(item.get("accepted", false))
 	var primary := bool(item.get("is_primary", false))
+	var select := _view.get_control_in(row, "select_button") as BaseButton
+	if select != null:
+		select.visible = item.has("select_text")
+		select.disabled = true
+		select.mouse_default_cursor_shape = Control.CURSOR_ARROW
+		if select.visible:
+			var unavailable := tr("AUG_UNIT_ACTION_UNAVAILABLE").format({"action": item.select_text})
+			GameSession.ui_tooltip_manager.set_text_tooltip(select, unavailable)
 	if promote != null:
 		promote.visible = not accepted
 		var available := (not accepted) and bool(item.get("can_promote", false)) and not _pending
@@ -232,9 +239,12 @@ func _bind_original_row(row: Control, item: Dictionary) -> void:
 		demote.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if available else Control.CURSOR_ARROW
 		_bind_press(demote, _demote.bind(culture_id))
 	var tip := str(item.get("tooltip", ""))
-	for control: Variant in [row, icon, _view.get_control_in(row, "name"), _view.get_control_in(row, "dev"), promote, demote]:
+	for control: Variant in [row, icon, _view.get_control_in(row, "name"), _view.get_control_in(row, "dev")]:
 		if control != null:
 			GameSession.ui_tooltip_manager.set_text_tooltip(control, tip)
+	var action_button := demote if accepted else promote
+	if action_button != null and action_button.visible:
+		GameSession.ui_tooltip_manager.set_text_tooltip(action_button, str(item.get("action_tooltip", tip)))
 
 
 func _bind_fallback_row(row: Control, item: Dictionary) -> void:
@@ -253,7 +263,7 @@ func _bind_fallback_row(row: Control, item: Dictionary) -> void:
 	if not action.is_empty():
 		label += "   " + action
 	button.text = label
-	button.tooltip_text = str(item.get("tooltip", ""))
+	GameSession.ui_tooltip_manager.set_text_tooltip(button, str(item.get("action_tooltip", item.get("tooltip", ""))))
 	var available := false
 	if accepted and not primary:
 		available = bool(item.get("can_demote", false)) and not _pending
@@ -285,8 +295,8 @@ func _on_sort(family: int, key: int) -> void:
 		_ascending[family] = not _ascending[family]
 	else:
 		_sort[family] = key
-		_ascending[family] = true
-	_refresh({})
+		_ascending[family] = key != 2
+	_bind_lists()
 
 
 func _promote(culture: String) -> void:
@@ -305,17 +315,18 @@ func _dispatch(kind: String, args: Dictionary) -> void:
 	if _pending:
 		return
 	_pending = true
-	_refresh({})
-	var result: Dictionary = await GameSession.dispatch_command(kind, args)
+	_bind_lists()
+	var result := await GameSession.dispatch_command(kind, args)
 	_pending = false
-	if not bool(result.get("ok", false)):
-		var title := _loc("CATEGORY_GOVERNMENT")
-		StockDialog.open_notice(_view.root, title, str(result.get("message", "")))
+	if not result.get("ok", false):
+		GameSession.ui_feedback.play_cue("cancel")
 	GameSession.ui_refresh.request(_subscription)
-	_refresh({})
 
 
 func _sort_label(key: int) -> String:
+	var label := _loc(["SORT_BY_CULTURE", "SORT_BY_PRIMARY_CULTURE_GROUP", "SORT_BY_DEVELOPMENT"][key])
+	if not label.is_empty():
+		return label
 	match key:
 		1:
 			return tr("AUG_CULTURE_GROUP_SORT")

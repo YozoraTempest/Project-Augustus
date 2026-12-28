@@ -1102,18 +1102,12 @@ impl World {
     ) -> PeaceAiTrace {
         let tag = decision.country.clone();
         let mut trace = PeaceAiTrace::default();
-        let rules = (*self.diplomacy_rules).clone();
+        let rules = self.diplomacy_rules.clone();
         let vassals: Vec<String> = self
             .diplomacy
             .subjects
             .iter()
-            .filter(|(_, tie)| {
-                tie.overlord == tag
-                    && matches!(
-                        tie.kind,
-                        crate::SubjectKind::Vassal | crate::SubjectKind::PersonalUnion
-                    )
-            })
+            .filter(|(_, tie)| tie.overlord == tag && self.annexation_subject_years(tie).is_some())
             .map(|(subject, _)| subject.clone())
             .collect();
         let penalty_active = self
@@ -1221,8 +1215,8 @@ impl World {
             .iter()
             .filter_map(|vassal| {
                 let tie = self.diplomacy.subject(vassal)?;
-                let prep_months =
-                    u32::from(rules.min_subject_years.saturating_sub(2)).saturating_mul(12);
+                let years = self.annexation_subject_years(tie)?;
+                let prep_months = u32::from(years.saturating_sub(2)) * 12;
                 let mature = tie.established_on.is_none_or(|since| {
                     since
                         .checked_add_months(prep_months)
@@ -1887,6 +1881,7 @@ fn expenses(budget: &MonthlyBudget) -> Money {
         + budget.state_maintenance
         + budget.loan_interest
         + budget.colony_maintenance
+        + budget.missionary_maintenance
 }
 
 impl World {
@@ -1922,6 +1917,7 @@ impl World {
             if humans.contains(&tag.as_str()) || !self.is_playable_country(tag) {
                 continue;
             }
+            self.fill_ai_rivals(tag, date);
             self.manage_estates(
                 tag,
                 date,
@@ -2552,7 +2548,7 @@ impl World {
                     .country_tags()
                     .filter(|p| {
                         self.catholic(p)
-                            && (self.diplomacy.historical_rival(t, p) || self.at_war(t, p))
+                            && (self.diplomacy.rival(t, p) || self.at_war(t, p))
                             && self
                                 .opinion_milli(&self.papacy_rules.papal_tag, p)
                                 .is_some_and(|opinion| opinion < 0)

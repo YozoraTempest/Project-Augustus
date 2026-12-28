@@ -29,6 +29,33 @@ fn name<'a>(opening: &'a OpeningWorld, tag: &str) -> &'a str {
         .unwrap_or_else(|| label(opening, "default_parliament_name"))
 }
 
+fn title(opening: &OpeningWorld, tag: &str, name: &str) -> String {
+    let adj = english(opening, &format!("{tag}_ADJ")).unwrap_or(tag);
+    eu4_text(opening, "PARL_TITLE_TEXT", &[("ADJ", adj), ("NAME", name)])
+        .unwrap_or_else(|| format!("{adj} {name}"))
+}
+
+/// 提供小地图入口的标题和席位数。联机资格来自当前席位的权威议会查询。
+pub(super) fn entrance(session: &AugustusSession) -> Option<VarDictionary> {
+    let opening = session.world.as_ref()?;
+    let tag = session.player_country.as_deref()?;
+    let seat_count = if session.room.is_some() {
+        let response = read(session, QueryRequest::Parliament)?;
+        let view = current(session, &response)?;
+        (view.eligibility == ParliamentEligibility::Ordinary).then_some(view.seat_count)?
+    } else {
+        let state = opening.state();
+        state
+            .ordinary_parliament_status(tag, session.world_date(opening), Some(&[tag]))
+            .ok()?;
+        u32::try_from(state.country(tag)?.parliament().seats.len()).ok()?
+    };
+    Some(vdict! {
+        "title" => title(opening, tag, name(opening, tag)),
+        "seat_count" => i64::from(seat_count),
+    })
+}
+
 fn seat_totals(opening: &OpeningWorld, view: &ParliamentView) -> String {
     let Some(plan) = &view.seat_plan else {
         return view
@@ -64,11 +91,7 @@ pub(super) fn overview(session: &AugustusSession) -> VarDictionary {
     }
     data["seat_totals"] = json!(seat_totals(opening, view));
     let name = name(opening, tag);
-    let adj = english(opening, &format!("{tag}_ADJ")).unwrap_or(tag);
-    data["title"] = json!(
-        eu4_text(opening, "PARL_TITLE_TEXT", &[("ADJ", adj), ("NAME", name)])
-            .unwrap_or_else(|| format!("{adj} {name}"))
-    );
+    data["title"] = json!(title(opening, tag, name));
     data["seats"] = Value::Array(
         view.seats
             .iter()

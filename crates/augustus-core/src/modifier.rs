@@ -44,11 +44,9 @@ pub enum ModifierKey {
     NativeUprisingChance,
     YearsOfNationalism,
     HarshTreatmentCost,
-    HeirChance,
     ArmyTraditionDecay,
     ArmyTraditionFromBattle,
     AvailableProvinceLoot,
-    GlobalSpyDefence,
     LeaderLandManeuver,
     LeaderLandShock,
     LeaderNavalShock,
@@ -58,7 +56,6 @@ pub enum ModifierKey {
     RazePowerGain,
     ShipDurability,
     ShockDamage,
-    SpyOffence,
     UnrestCatholicProvinces,
 
     GlobalUnrest,
@@ -74,6 +71,10 @@ pub enum ModifierKey {
     LandForcelimitFlat,
     BuildCost,
     BuildTime,
+    GreatProjectUpgradeCost,
+    LocalGreatProjectUpgradeCost,
+    GreatProjectUpgradeTime,
+    LocalGreatProjectUpgradeTime,
     GoodsProducedModifier,
     GoodsProducedFlat,
     GlobalAutonomy,
@@ -94,6 +95,7 @@ pub enum ModifierKey {
     GlobalTradePower,
     TradeSteering,
     TradeRange,
+    EnvoyTravelTime,
     TradeRangeFromTechnology,
     PrivateerEfficiency,
     EmbargoEfficiency,
@@ -169,6 +171,13 @@ pub enum ModifierKey {
     LocalSailorsModifier,
     NumOfParliamentIssues,
     StabilityCostToDeclareWar,
+    CenterOfTradeUpgradeCost,
+    LocalCenterOfTradeUpgradeCost,
+    MayExplore,
+    GoverningCapacity,
+    ToleranceOfHeathensCapacity,
+    GlobalRebelSuppressionEfficiency,
+    RivalChangeCost,
     SupplyLimitModifier,
     GlobalSailors,
     ArmyTradition,
@@ -179,7 +188,6 @@ pub enum ModifierKey {
     RecoverArmyMoraleSpeed,
     ArtilleryLevelsAvailableVsFort,
 
-    GoverningCapacity,
     GoverningCapacityModifier,
     LocalGoverningCost,
     LocalGoverningCostIncrease,
@@ -189,8 +197,39 @@ pub enum ModifierKey {
     TradeValueModifier,
     MinLocalAutonomy,
     TradeCompanyInvestmentCost,
+    SpyOffence,
+    GlobalSpyDefence,
+    SpyActionCostModifier,
+    RebelSupportEfficiency,
+    FabricateClaimsCost,
+    CanChainClaim,
+    CanClaimStates,
+    NoClaimCostIncreasement,
+    HeirChance,
+    CavToInfRatio,
+    UnjustifiedDemands,
+    MissionaryMaintenanceCost,
+    HasMarines,
+    CaravanPower,
+    GlobalOwnTradePower,
+    PlacedMerchantPowerModifier,
+    GlobalSailorsModifier,
+    NumOfPronoiars,
+    PronoiaAmountCheckInfluence,
+    NumOfSoyurghals,
+    SoyurghalsAmountCheckInfluence,
+    LocalReligiousUnityContribution,
 }
 impl ModifierKey {
+    /// 判断修正是否是脚本许可项。每个来源以 0 或 1 计入，合计大于零即生效。
+    pub fn is_boolean(self) -> bool {
+        use ModifierKey::*;
+        matches!(
+            self,
+            MayExplore | CanChainClaim | CanClaimStates | NoClaimCostIncreasement | HasMarines
+        )
+    }
+
     pub(crate) fn is_political_rate(self) -> bool {
         matches!(
             self,
@@ -214,6 +253,11 @@ impl ModifierKey {
                 | SameCultureAdvisorCost
                 | AllPowerCost
                 | DiplomaticAnnexationCost
+                | UnjustifiedDemands
+                | MissionaryMaintenanceCost
+                | SpyActionCostModifier
+                | FabricateClaimsCost
+                | RivalChangeCost
                 | CuriaPowersCost
                 | LocalDevelopmentCost
                 | LocalBuildCost
@@ -231,6 +275,10 @@ impl ModifierKey {
                 | MonthlyAutonomyChange
                 | BuildCost
                 | BuildTime
+                | GreatProjectUpgradeCost
+                | LocalGreatProjectUpgradeCost
+                | GreatProjectUpgradeTime
+                | LocalGreatProjectUpgradeTime
                 | GlobalAutonomy
                 | LandMaintenanceModifier
                 | TechnologyCost
@@ -245,6 +293,8 @@ impl ModifierKey {
                 | StabilityCostToDeclareWar
                 | WarExhaustion
                 | PrestigeDecay
+                | CenterOfTradeUpgradeCost
+                | LocalCenterOfTradeUpgradeCost
                 | MoveCapitalCostModifier
                 | NavyTraditionDecay
                 | AeImpact
@@ -270,10 +320,6 @@ pub enum ModifierScope {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModifierSource {
-    TradeCenter {
-        province: u32,
-        level: u8,
-    },
     CelestialReform {
         reform_id: String,
     },
@@ -338,11 +384,15 @@ pub enum ModifierSource {
     InstitutionPenalty {
         id: String,
     },
+    TradeCenter {
+        id: String,
+    },
     TimedModifier {
         id: String,
     },
     Prestige,
     Legitimacy,
+    Mercantilism,
     BaseRule,
     Building {
         id: String,
@@ -424,6 +474,10 @@ pub enum ModifierSource {
     /// 当前已启用的国家政策声明提供的修正。
     Policy {
         policy_id: String,
+    },
+    SubjectUpgrade {
+        upgrade_id: String,
+        subject_tag: String,
     },
     OverGoverningCapacity,
     TradeCompany {

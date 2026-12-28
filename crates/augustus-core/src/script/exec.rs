@@ -8,7 +8,7 @@ use super::{
 use crate::world::TradeLedger;
 use crate::{
     Command, CommandOutcome, DirtyDomains as D, EventKind, EventSink, GameDate, MechanicBlock,
-    MechanicError, PowerChange, PowerChangeOutcome, PowerEdge, World,
+    MechanicError, Money, PowerChange, PowerChangeOutcome, PowerEdge, World,
 };
 use crate::{InteractionExpectation, InteractionPaymentExpectation};
 use std::collections::{BTreeMap, BTreeSet};
@@ -58,6 +58,7 @@ fn effect_trees_have_cross_country_faith_batch(effects: &[EffectStmt]) -> bool {
             | EveryNeighborCountry { body, .. }
             | EveryNeighborProvince { body, .. }
             | EverySubjectCountry { body, .. }
+            | RelatedCountries { body, .. }
             | EveryElector { body, .. } => effects_have_faith_lexeme(body) || body.iter().any(walk),
             _ => false,
         }
@@ -85,6 +86,7 @@ fn linear_faith_effect(effect: &EffectStmt) -> bool {
         | EveryNeighborCountry { .. }
         | EveryNeighborProvince { .. }
         | EverySubjectCountry { .. }
+        | RelatedCountries { .. }
         | EveryElector { .. }
         | SaveEventTargetAs(_)
         | SaveGlobalEventTargetAs(_)
@@ -269,6 +271,7 @@ fn faith_preflight_effects(
         preflight_mode: true,
         faith_strict: true,
         policy_strict: false,
+        released_liberty: BTreeMap::new(),
     };
     for slice in slices {
         runner.run(&mut scope, slice, 0)?;
@@ -375,6 +378,7 @@ fn policy_preflight_effects(
         preflight_mode: true,
         faith_strict: false,
         policy_strict: true,
+        released_liberty: BTreeMap::new(),
     };
     for slice in slices {
         runner.run(&mut scope, slice, 0)?;
@@ -566,10 +570,13 @@ impl Evaluator<'_> {
         }
         let c = context(province, tag, Some(actor));
         let visible = self.eval_bool(&c, &def.visible);
-        let mut enabled = visible && self.eval_bool(&c, &def.enabled);
+        if !visible || !self.eval_bool(&c, &def.enabled) {
+            return Ok((c, visible, false));
+        }
+        let mut enabled = true;
         let faith_relevant = def.references_faith_lexeme();
         let policy_relevant = def.references_domestic_lexeme::<true>();
-        if enabled && (faith_relevant || policy_relevant) {
+        if faith_relevant || policy_relevant {
             let catalog = &self.world.script_catalog;
             enabled = catalog
                 .audit_custom_gui(&def.widget_name)
@@ -626,6 +633,7 @@ fn effect_has_government_write(effect: &EffectStmt) -> bool {
         | EveryNeighborCountry { body, .. }
         | EveryNeighborProvince { body, .. }
         | EverySubjectCountry { body, .. }
+        | RelatedCountries { body, .. }
         | EveryElector { body, .. } => effects_have_government_write(body),
         RandomList(items) => items
             .iter()
@@ -732,6 +740,7 @@ fn preflight_effect(catalog: &ScriptCatalog, effect: &EffectStmt) -> Result {
         | EveryNeighborCountry { limit, body }
         | EveryNeighborProvince { limit, body }
         | EverySubjectCountry { limit, body }
+        | RelatedCountries { limit, body, .. }
         | EveryElector { limit, body } => {
             preflight_trigger(catalog, limit)?;
             for effect in body {
@@ -812,6 +821,7 @@ pub(crate) fn interaction_effects_preflight(
             | EffectStmt::EveryNeighborCountry { body, .. }
             | EffectStmt::EveryNeighborProvince { body, .. }
             | EffectStmt::EverySubjectCountry { body, .. }
+            | EffectStmt::RelatedCountries { body, .. }
             | EffectStmt::EveryElector { body, .. } => {
                 for nested in body {
                     walk(catalog, nested, depth + 1, visiting)?;
@@ -961,6 +971,8 @@ struct Runner<'a> {
     preflight_mode: bool,
     faith_strict: bool,
     policy_strict: bool,
+    // 跨嵌套作用域保留同一效果链中先独立、再建属的国家意愿。
+    released_liberty: BTreeMap<String, u8>,
 }
 
 impl Runner<'_> {
@@ -1854,6 +1866,9 @@ impl Runner<'_> {
         if depth > MAX_SCOPE_DEPTH {
             return Err(ScriptError::StepLimit);
         }
+        if depth == 0 {
+            self.released_liberty.clear();
+        }
         government_tree_preflight(&self.world.script_catalog, body)?;
         let faith_relevant = self.faith_strict || effects_have_faith_lexeme(body);
         let policy_relevant = self.policy_strict || effects_have_policy_lexeme(body);
@@ -1871,6 +1886,52 @@ impl Runner<'_> {
         for (pos, stmt) in body.iter().enumerate() {
             self.step()?;
             match stmt {
+                MonarchPowerCost(kind, cost) => {
+                    let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                    let pool = &mut self
+                        .world
+                        .country_mut(tag)
+                        .ok_or(ScriptError::InvalidScope)?
+                        .monarch_power;
+                    if *cost < 0 {
+                        pool.gain(*kind, cost.unsigned_abs());
+                    } else if *cost > 0 {
+                        pool.spend(*kind, cost.unsigned_abs())
+                            .map_err(|_| ScriptError::Unavailable)?;
+                    } else {
+                        continue;
+                    }
+                    self.world.change_log.country(D::MONARCH_PWR, tag);
+                    self.clear_script_caches();
+                }
+                AddArmyTradition(delta) | AddNavyTradition(delta) => {
+                    use crate::tradition::{Branch, MICRO_PER_POINT, TraditionSource};
+                    let Some(tag) = c.current.country() else {
+                        continue;
+                    };
+                    let branch = if matches!(stmt, AddArmyTradition(_)) {
+                        Branch::Army
+                    } else {
+                        Branch::Navy
+                    };
+                    let points = (*delta).clamp(Money::from(-100), Money::from(100));
+                    let micro = i64::try_from((points * Money::from(MICRO_PER_POINT)).trunc())
+                        .expect("bounded tradition change");
+                    if self
+                        .world
+                        .change_tradition(tag, branch, micro, TraditionSource::Script, self.date)
+                        .is_some_and(|change| change != 0)
+                    {
+                        self.clear_script_caches();
+                    }
+                }
+                AddArmyProfessionalism(delta) => {
+                    if let Some(tag) = c.current.country()
+                        && self.world.change_army_professionalism(tag, *delta)
+                    {
+                        self.clear_script_caches();
+                    }
+                }
                 ChangePersonality(role, key, add) => {
                     self.world.change_personality(
                         c.current.country().ok_or(ScriptError::InvalidScope)?,
@@ -2483,7 +2544,8 @@ impl Runner<'_> {
                 | RandomCountry { limit, body }
                 | EveryNeighborCountry { limit, body }
                 | EveryNeighborProvince { limit, body }
-                | EverySubjectCountry { limit, body } => {
+                | EverySubjectCountry { limit, body }
+                | RelatedCountries { limit, body, .. } => {
                     let w = &*self.world;
                     let candidates: Vec<_> = match stmt {
                         EveryProvince { .. } => {
@@ -2518,6 +2580,17 @@ impl Runner<'_> {
                             match stmt {
                                 EveryNeighborCountry { .. } => neighbor_countries(w, tag).collect(),
                                 EverySubjectCountry { .. } => subject_countries(w, tag).collect(),
+                                RelatedCountries { kind, .. } => match kind {
+                                    RelatedCountryKind::Allies => w
+                                        .diplomacy()
+                                        .allies_of(tag)
+                                        .map(|ally| ScopeTarget::Country(ally.into()))
+                                        .collect(),
+                                    RelatedCountryKind::WarEnemies => war_enemy_countries(w, tag),
+                                    RelatedCountryKind::RandomSubject => {
+                                        subject_countries(w, tag).collect()
+                                    }
+                                },
                                 _ => w
                                     .owned_land_provinces(tag)
                                     .map(ScopeTarget::Province)
@@ -2547,8 +2620,15 @@ impl Runner<'_> {
                             TriBool::Unknown => {}
                         }
                     }
-                    if matches!(stmt, RandomOwnedProvince { .. } | RandomCountry { .. })
-                        && !targets.is_empty()
+                    if matches!(
+                        stmt,
+                        RandomOwnedProvince { .. }
+                            | RandomCountry { .. }
+                            | RelatedCountries {
+                                kind: RelatedCountryKind::RandomSubject,
+                                ..
+                            }
+                    ) && !targets.is_empty()
                     {
                         let i = (self.roll() % targets.len() as u64) as usize;
                         targets.swap(0, i);
@@ -2686,6 +2766,70 @@ impl Runner<'_> {
                     if self.world.adjust_local_autonomy_no_authority(id, *delta) {
                         self.clear_script_caches();
                     }
+                }
+                AddCorruption(delta_micro) => {
+                    if let Some(tag) = c.current.country()
+                        && self.world.adjust_corruption(tag, *delta_micro)
+                    {
+                        self.clear_script_caches();
+                    }
+                }
+                GrantIndependenceKeepingLiberty => {
+                    let subject = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                    let desire = self
+                        .world
+                        .liberty_desire(subject)
+                        .ok_or(ScriptError::Unavailable)?;
+                    self.world.script_change(
+                        c,
+                        &GrantIndependence,
+                        self.date,
+                        self.sink.as_deref_mut(),
+                    )?;
+                    if self.world.diplomacy().subject(subject).is_some()
+                        || self.world.diplomacy().tributary_overlord(subject).is_some()
+                    {
+                        return Err(ScriptError::Unavailable);
+                    }
+                    self.released_liberty.insert(subject.into(), desire);
+                    self.clear_script_caches();
+                }
+                CreateSubject { target, .. } | CreateVassal(target) | CreateUnion(target)
+                    if !self.released_liberty.is_empty() =>
+                {
+                    let target = c.resolve(self.world, target);
+                    self.world
+                        .script_change(c, stmt, self.date, self.sink.as_deref_mut())?;
+                    if let Some(ScopeTarget::Country(subject)) = target
+                        && let Some(previous) = self.released_liberty.remove(&subject)
+                        && let CreateSubject {
+                            type_id,
+                            keep_liberty_desire: true,
+                            ..
+                        } = stmt
+                    {
+                        let tie = self
+                            .world
+                            .diplomacy()
+                            .subject(&subject)
+                            .ok_or(ScriptError::Unavailable)?;
+                        if Some(tie.overlord.as_str()) != c.current.country()
+                            || tie.script_type_id() != type_id.as_str()
+                        {
+                            return Err(ScriptError::Unavailable);
+                        }
+                        self.world.restore_script_liberty(&subject, previous);
+                    }
+                    self.clear_script_caches();
+                }
+                JoinWarsOf { .. }
+                | WhitePeace(_)
+                | HistoricalFriend(..)
+                | AddFavors { .. }
+                | AddTrust { .. } => {
+                    self.world
+                        .script_change(c, stmt, self.date, self.sink.as_deref_mut())?;
+                    self.clear_script_caches();
                 }
                 InvalidGovernmentEffect(_) => {
                     return Err(ScriptError::from(
@@ -3686,7 +3830,7 @@ impl Runner<'_> {
 }
 
 impl World {
-    fn record_enacted_decision(&mut self, tag: &str, id: &str) {
+    pub(crate) fn record_enacted_decision(&mut self, tag: &str, id: &str) {
         if !self
             .script_state
             .enacted_decisions
@@ -3723,6 +3867,7 @@ impl World {
             preflight_mode: false,
             faith_strict: false,
             policy_strict: false,
+            released_liberty: BTreeMap::new(),
         }
         .day(decision_tags)
     }
@@ -3748,6 +3893,7 @@ impl World {
             preflight_mode: false,
             faith_strict: false,
             policy_strict: false,
+            released_liberty: BTreeMap::new(),
         }
     }
 
@@ -3919,6 +4065,7 @@ impl World {
             preflight_mode: false,
             faith_strict: false,
             policy_strict: false,
+            released_liberty: BTreeMap::new(),
         }
         .attempt(|r| r.fire(def, tag, None, None, Default::default(), false));
     }
@@ -3945,6 +4092,7 @@ impl World {
             preflight_mode: false,
             faith_strict: false,
             policy_strict: false,
+            released_liberty: BTreeMap::new(),
         }
         .attempt(|r| r.run(&mut context, effects, 0))
         .is_ok()
@@ -3973,6 +4121,7 @@ impl World {
             preflight_mode: false,
             faith_strict: false,
             policy_strict: false,
+            released_liberty: BTreeMap::new(),
         }
         .attempt(|r| r.fire(def, tag, province, None, Default::default(), true))
     }
@@ -4003,6 +4152,7 @@ impl World {
             preflight_mode: false,
             faith_strict: false,
             policy_strict: false,
+            released_liberty: BTreeMap::new(),
         };
         match command {
             Command::CompleteMission {
@@ -4151,6 +4301,18 @@ impl World {
                     widget_name,
                 })
             }
+            Command::UpgradeGovernmentRank { country, expected } => {
+                if !r.world.is_playable_country(&country) || expected.country != country {
+                    return Err(crate::GovernmentReformBlock::NoPermission.into());
+                }
+                r.world.upgrade_government_rank(
+                    &country,
+                    expected,
+                    date,
+                    humans,
+                    r.sink.as_deref_mut(),
+                )?;
+            }
             Command::EnactGovernmentReform {
                 country,
                 reform_id,
@@ -4287,6 +4449,7 @@ impl World {
             preflight_mode: false,
             faith_strict: false,
             policy_strict: false,
+            released_liberty: BTreeMap::new(),
         };
         let mut outcome = None;
         runner.attempt(|r| {
@@ -4324,6 +4487,7 @@ pub(crate) fn settle_monthly_mechanic_plan_with_endpoints(
         preflight_mode: false,
         faith_strict: false,
         policy_strict: false,
+        released_liberty: BTreeMap::new(),
     };
     runner.attempt(|r| {
         r.world.install_monthly_plan(tag, writes);

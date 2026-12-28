@@ -29,6 +29,8 @@ fn realm(ia: i32, occupied: &[u32]) -> World {
                 dynasty: None,
                 birth_date: Some(date(1400, 1, 1)),
                 female: false,
+                culture: None,
+                religion: None,
             });
         }
         if t == "BBB" {

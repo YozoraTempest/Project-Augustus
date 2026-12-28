@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! 将 EU4 河网变成共享水面坐标：RG 编码沿河周期，B 编码带符号岸距，A 编码半宽。
+//! 将 EU4 河网变成共享水面坐标：RG 编码沿河周期和水面覆盖，B 编码带符号岸距，A 编码半宽。
 
 use std::collections::{HashMap, VecDeque};
 
@@ -96,7 +96,7 @@ pub fn bake(raw: &[u8], width: usize, height: usize) -> Vec<u8> {
         })
         .collect();
     // 空像素的半宽与带符号距离必须一起趋零，否则过滤会在岸外穿过第二次河心。
-    let mut bytes = [0, 0, 127, 0].repeat(raw.len());
+    let mut bytes = [128, 128, 127, 0].repeat(raw.len());
     let mut nearest = vec![255u8; raw.len()];
     for (i, edges) in graph.iter().enumerate() {
         for &j in edges {
@@ -129,21 +129,27 @@ pub fn bake(raw: &[u8], width: usize, height: usize) -> Vec<u8> {
                         continue;
                     }
                     let idx = by as usize * width + bx as usize;
-                    let metric = (d * 40.) as u8;
+                    // 真水面优先于邻河的过滤带，外岸使用弱相位以阻止岸距滤波出假河心。
+                    let signed = d * (dx * qy - dy * qx).signum();
+                    let bank = (127.5 + signed * 25.) as u8;
+                    let half_width = (r * 80.) as u8;
+                    let wet = (f32::from(bank) - 127.5).abs()
+                        < f32::from(half_width) * (1.22 * 25. / 80.);
+                    let metric = ((d * 40.) as u8).min(126) | if wet { 0 } else { 128 };
                     if metric >= nearest[idx] {
                         continue;
                     }
                     nearest[idx] = metric;
-                    let signed = d * (dx * qy - dy * qx).signum();
                     let phase = -(distance[a] + t * (distance[b] - distance[a]))
                         * std::f32::consts::TAU
                         * 0.05;
                     let (s, c) = phase.sin_cos();
+                    let amplitude = if wet { 127. } else { 60. };
                     bytes[idx * 4..idx * 4 + 4].copy_from_slice(&[
-                        (127.5 + 127. * c) as u8,
-                        (127.5 + 127. * s) as u8,
-                        (127.5 + signed * 25.) as u8,
-                        (r * 80.) as u8,
+                        (127.5 + amplitude * c).round() as u8,
+                        (127.5 + amplitude * s).round() as u8,
+                        bank,
+                        half_width,
                     ]);
                 }
             }
@@ -151,3 +157,7 @@ pub fn bake(raw: &[u8], width: usize, height: usize) -> Vec<u8> {
     }
     bytes
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/river_field.rs"]
+mod tests;

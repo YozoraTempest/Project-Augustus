@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends Control
 
-const MAIN_MENU := "res://scenes/main_menu/main_menu.tscn"
+# 让主线程持有菜单依赖；4.7.2 的后台嵌套加载在退出时会留下三个 RefCounted。
+const MAIN_MENU := preload("res://scenes/main_menu/main_menu.tscn")
 const LOAD_SCENE := preload("res://scenes/launcher/opening_load.tscn")
 const MODS_SCENE := preload("res://scenes/launcher/mod_manager_dialog.tscn")
 const DIRECTORY_SCENE := preload("res://scenes/launcher/eu4_directory_dialog.tscn")
@@ -18,7 +19,6 @@ var _loading := false
 
 
 func _ready() -> void:
-	AppSettings.apply_launcher_window()
 	eu4_button.set_pressed_no_signal(true)
 	eu4_button.toggled.connect(func(_pressed: bool) -> void:
 		eu4_button.set_pressed_no_signal(true))
@@ -28,9 +28,11 @@ func _ready() -> void:
 	settings_button.pressed.connect(_open_directory_settings)
 	_refresh_directory()
 	play_button.grab_focus()
-	# 命令行目录也在启动器里载入，完成后再进入主菜单。
+	# 有命令行目录时，首个可见场景直接使用游戏窗口。
 	if GameSession.consume_startup_request():
 		_begin_game.call_deferred(GameSession.game_directory)
+	else:
+		AppSettings.apply_launcher_window()
 
 
 func _on_play() -> void:
@@ -42,6 +44,7 @@ func _begin_game(directory: String) -> void:
 		return
 	var path := directory.strip_edges()
 	if path.is_empty():
+		AppSettings.apply_launcher_window()
 		_open_directory_settings()
 		_show_error(tr("AUG_DIRECTORY_BEFORE_PLAY"))
 		return
@@ -52,20 +55,24 @@ func _begin_game(directory: String) -> void:
 	settings_button.disabled = true
 	status_label.hide()
 	var loader := LOAD_SCENE.instantiate()
-	add_child(loader)
+	# 加载层跨越启动器和菜单两个场景，原版提示留在加载层内淡出。
+	get_tree().root.add_child(loader)
 	var error: String = await loader.run(path, AppSettings.enabled_mods)
 	if not is_inside_tree():
+		loader.queue_free()
 		return
-	loader.queue_free()
 	_loading = false
 	play_button.disabled = false
 	mods_button.disabled = false
 	settings_button.disabled = false
 	if not error.is_empty():
+		loader.queue_free()
 		AppSettings.apply_launcher_window()
 		_show_error(error)
 		return
-	get_tree().change_scene_to_file(MAIN_MENU)
+	var menu: Control = MAIN_MENU.instantiate()
+	menu.adopt_opening(loader)
+	get_tree().change_scene_to_node(menu)
 
 
 func _open_directory_settings() -> void:

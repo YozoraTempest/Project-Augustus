@@ -3,13 +3,14 @@ extends Control
 
 signal close_requested
 signal origin_requested(id: int)
+signal institution_map_requested(id: String)
 
 const Institutions := preload("res://scenes/game/binders/eu4_country_institutions.gd")
+const Layout := preload("res://scenes/game/binders/eu4_diplomatic_layout.gd")
 const DOMAINS := AugustusSession.DIRTY_INSTITUTIONS | AugustusSession.DIRTY_TREASURY | AugustusSession.DIRTY_MONARCH_PWR | AugustusSession.DIRTY_MODIFIERS | AugustusSession.DIRTY_PROVINCE_ECO | AugustusSession.DIRTY_MAP_CONTROL
 
 const SOURCE := "interface/countrytechnologyview.gui"
 const ROOT := "countrytechnologyview"
-const StockDialog := preload("res://scenes/save/stock_dialog.gd")
 const BRANCHES := ["adm", "dip", "mil"]
 const ROW_SLOTS := ["required_institutions_box", "tech", "current_techlevel_bg", "current_tech_level", "tech_research",
 	"tech_icon", "diplo_tech_icon", "tech_research_name", "time_icon", "time_value",
@@ -39,7 +40,9 @@ func setup(directory: String, shell_origin: Vector2, source: Dictionary = {}) ->
 	view = _runtime.view
 	view.bind_button("close_button", close_requested.emit)
 	if _original and view.has_control("institutions_window"):
-		_institutions = Institutions.new(view, origin_requested.emit)
+		_institutions = Institutions.new(view, origin_requested.emit, institution_map_requested.emit)
+		close_requested.connect(close_institutions)
+		visibility_changed.connect(_institutions_visibility_changed)
 	for branch: String in BRANCHES:
 		var row := view.get_control(branch)
 		if _original:
@@ -53,6 +56,16 @@ func setup(directory: String, shell_origin: Vector2, source: Dictionary = {}) ->
 			research.pressed.connect(_purchase.bind(branch))
 		view.set_text_in_any(row, ["tech"], GameSession.assets.localise_eu4(branch + "_tech"))
 	GameSession.ui_refresh.register(self, [self, view.root], _matches_commit, _refresh)
+
+
+func close_institutions() -> void:
+	if _institutions != null:
+		_institutions.close()
+
+
+func _institutions_visibility_changed() -> void:
+	if not is_visible_in_tree():
+		close_institutions()
 
 
 func _matches_commit(change: Dictionary) -> bool:
@@ -83,6 +96,11 @@ func _open_original(document: Dictionary, shell_origin: Vector2) -> bool:
 	for branch: String in BRANCHES:
 		if not document.templates.has(ROOT + "_table_" + branch + "_tech"):
 			return false
+	window = window.duplicate(true)
+	var drawer := Layout.child(window, "institutions_window")
+	if not drawer.is_empty():
+		# 抽屉在科技窗口内绘制，但声明位置使用国家窗口的屏幕原点。
+		Layout.shift(drawer, -Layout.shown(window))
 	var mounted := document.duplicate()
 	mounted.roots = [window]
 	mounted.coordinate_space = "baseline_1080"
@@ -146,8 +164,7 @@ func _present(data: Variant) -> void:
 			tooltip += tr("AUG_TECH_COST_DETAIL").format({"time": quote.time_cost,
 				"ahead": quote.ahead_cost, "years": quote.ahead_years}) + "\n"
 			if not str(quote.get("modifiers", "")).is_empty():
-				tooltip += str(quote.modifiers) + "
-"
+				tooltip += str(quote.modifiers) + "\n"
 			if quote.shortfall > 0:
 				tooltip += _format("CV_RESEARCH_TECH_NOPOWER", {"TYPE": power,
 					"POWER_COST": quote.cost, "POWER_AVAILABLE": quote.available})
@@ -189,5 +206,4 @@ func _purchase(branch: String) -> void:
 		_receipts[branch] = tr("AUG_TECH_RESEARCHED").format({"level": result.outcome.level, "points": result.outcome.paid})
 	else:
 		_receipts[branch] = result.message
-		StockDialog.open_notice(self, GameSession.assets.localise_eu4("HEADER_TECHNOLOGY"), result.message)
 	_refresh({})

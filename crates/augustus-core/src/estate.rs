@@ -40,6 +40,8 @@ pub struct EstateStaticModifierRule {
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct EstateDef {
     pub id: String,
+    /// 名称词条及其生效条件，按脚本声明顺序匹配。
+    pub custom_names: Vec<(String, crate::script::TriggerExpr)>,
     pub icon_index: u8,
     pub color_rgb: [u8; 3],
     pub trigger: crate::script::TriggerExpr,
@@ -73,6 +75,8 @@ pub struct EstatePrivilegeDef {
     pub penalties: EstateModifierBundle,
     pub modifier_by_land_ownership: EstateModifierBundle,
     pub conditional_modifiers: Vec<ConditionalModifier>,
+    /// 授予预览中显式写在省份上的修正，供界面区分国家和省份范围。
+    pub province_previews: BTreeSet<String>,
     pub on_granted: Vec<crate::script::EffectStmt>,
     pub on_revoked: Vec<crate::script::EffectStmt>,
     pub on_invalid: Vec<crate::script::EffectStmt>,

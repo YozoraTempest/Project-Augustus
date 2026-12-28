@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 use super::{CountryPresentation, history::CountryGroups};
-use crate::{Defines, Error};
+use crate::{Defines, Error, content::ContentStack};
 use augustus_core::{InstitutionDef, InstitutionRules};
 use std::collections::BTreeMap;
 
+mod trade_centers;
+
 pub(super) fn load(
+    stack: &ContentStack,
     d: &Defines,
     definitions: Vec<InstitutionDef>,
     trade_centers: BTreeMap<u32, u8>,
@@ -17,6 +20,11 @@ pub(super) fn load(
         trade_centers,
         ..Default::default()
     };
+    r.trade_center_tiers = trade_centers::load(stack)?;
+    r.trade_center_inflation_cost = trade_centers::inflation_cost(stack)?;
+    r.trade_center_downgrade_prestige_milli = d
+        .money("NEconomy", "COT_DOWNGRADE_PRESTIGE_COST")?
+        .and_then(|cost| i32::try_from((cost * augustus_core::Money::from(1000)).round()).ok());
     if let Some(cost) = d.money("NCountry", "EMBRACE_INSTITUTION_COST")? {
         r.embrace_cost = cost;
     }

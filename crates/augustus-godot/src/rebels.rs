@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use std::collections::BTreeSet;
+
 use augustus_core::{
-    GameDate, Money, NATIVE_RAID_KIND, REBEL_TAG, REGIMENT_STRENGTH, RebelBehavior, RebelFaction,
-    RebelTypeDef,
+    GameDate, MAX_STABILITY, MIN_STABILITY, ModifierKey, Money, NATIVE_RAID_KIND, REBEL_TAG,
+    REGIMENT_STRENGTH, RebelBehavior, RebelFaction, RebelTypeDef,
 };
 use augustus_eu4::world::OpeningWorld;
 use godot::prelude::*;
@@ -100,6 +102,83 @@ pub(crate) fn panel(opening: &OpeningWorld, player: &str, date: GameDate) -> Arr
         .filter(|(_, f)| f.owner_country == player && f.kind != NATIVE_RAID_KIND)
         .map(|(&id, f)| faction(opening, id, f, date))
         .collect()
+}
+
+/// 返回稳定度面板的国家指标及待造核省份的文化。
+pub(crate) fn stability_expansion(
+    opening: &OpeningWorld,
+    player: &str,
+    date: GameDate,
+) -> VarDictionary {
+    let world = opening.state();
+    let Some(country) = world.country(player) else {
+        return VarDictionary::new();
+    };
+    let breakdown = |key| world.country_modifier_breakdown(player, key).unwrap();
+    let exhaustion_change = breakdown(ModifierKey::WarExhaustion).flat_total;
+    let colony_rules = world.colony_rules();
+    let mut settler_growth = Money::from(colony_rules.annual_growth)
+        + breakdown(ModifierKey::GlobalColonialGrowth).flat_total;
+    if country
+        .finances
+        .bankrupt_until()
+        .is_some_and(|end| date < end)
+    {
+        settler_growth += Money::from(colony_rules.bankruptcy_growth);
+    }
+    let mut states = BTreeSet::new();
+    let mut territories = BTreeSet::new();
+    let mut owned = 0i64;
+    let mut occupied = 0i64;
+    let mut core_cultures = VarDictionary::new();
+    for id in world.owned_land_provinces(player) {
+        owned += 1;
+        if let Some(faction) = world.rebels().province_occupiers.get(&id)
+            && world
+                .rebels()
+                .factions
+                .get(faction)
+                .is_some_and(|f| f.kind != NATIVE_RAID_KIND)
+        {
+            occupied += 1;
+        }
+        if let Some(area) = opening.province_landscape(id).1 {
+            if world.is_state(player, area) {
+                states.insert(area);
+            } else {
+                territories.insert(area);
+            }
+        }
+        let province = world.province(id).expect("owned land");
+        if province.cores.contains(player) || !world.is_city(id) {
+            continue;
+        }
+        let culture = province
+            .culture
+            .as_deref()
+            .and_then(|key| opening.loaded_text(key));
+        core_cultures.set(i64::from(id), culture.unwrap_or_default());
+    }
+    let mut info = vdict! {
+        "stability_min" => i64::from(MIN_STABILITY),
+        "stability_max" => i64::from(MAX_STABILITY),
+        "war_exhaustion" => f64::from(country.war_exhaustion_milli) / 1000.0,
+        "war_exhaustion_change" => format!("{exhaustion_change:.2}").as_str(),
+        "war_exhaustion_delta_milli" => i64::try_from((exhaustion_change * Money::from(1000)).round()).unwrap_or_default(),
+        "colonial_range" => i64::from(world.effective_colonial_range(player)),
+        "settler_growth" => i64::try_from(settler_growth.trunc()).unwrap_or_default(),
+        "administrative_efficiency" => breakdown(ModifierKey::AdministrativeEfficiency).permille_total,
+        "national_unrest" => format!("{:.2}", breakdown(ModifierKey::GlobalUnrest).flat_total).as_str(),
+        "states" => states.len() as i64,
+        "territories" => territories.len() as i64,
+        "owned" => owned,
+        "rebel_occupied" => occupied,
+        "core_cultures" => &core_cultures,
+    };
+    if let Ok(Some(limit)) = opening.defines().i64("NCountry", "MAX_WAR_EXHAUSTION") {
+        info.set("war_exhaustion_max", limit);
+    }
+    info
 }
 
 fn faction(opening: &OpeningWorld, id: u32, f: &RebelFaction, date: GameDate) -> VarDictionary {

@@ -1,20 +1,20 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends Control
 
+const UiValue := preload("res://ui/runtime/ui_value.gd")
 const Layout := preload("res://scenes/game/binders/eu4_diplomatic_layout.gd")
 const IncomePie := preload("res://scenes/game/binders/eu4_estates_view.gd").PieChart
 const MISSION_ROW := "trade_mission_action"
 const MISSION_ROW_SPRITE := "GFX_button_straight_213_29"
 const DIRTY := (AugustusSession.DIRTY_RIVALRY | AugustusSession.DIRTY_TRADE | AugustusSession.DIRTY_MODIFIERS | AugustusSession.DIRTY_PROVINCE_ECO
 	| AugustusSession.DIRTY_MAP_CONTROL | AugustusSession.DIRTY_DIPLOMACY | AugustusSession.DIRTY_TREASURY
-	| AugustusSession.DIRTY_MILITARY)
+	| AugustusSession.DIRTY_MILITARY | AugustusSession.DIRTY_SCRIPT)
 const SORTS := {
 	"shield": "leader", "name": "name", "trader": "mission", "income_indicator": "direction",
 	"income": "income", "total_power": "total_power", "current_power": "current_power",
 	"current_value": "value", "send": "mission",
 }
 
-const StockDialog := preload("res://scenes/save/stock_dialog.gd")
 
 signal close_requested
 
@@ -25,7 +25,6 @@ var _embargo_summary: UiRuntime
 var _fallback_rows: VBoxContainer
 var _fallback_list: UiListController
 var _refresh_id := 0
-var _feedback: AcceptDialog
 var _popup: PopupMenu
 var _merchant_window: Control
 var _selected_node := ""
@@ -33,7 +32,9 @@ var _selected_row: Dictionary = {}
 var _merchant_country := ""
 var _merchant_names: Dictionary = {}
 var _merchant_slots: Array[String] = []
-var _free_merchants := 0
+var _travel_slots: Dictionary = {}
+var _arrivals: Dictionary = {}
+var _chosen_slot: Dictionary = {}
 var _directory := ""
 var _flags: UiFlagCache
 var _pie: IncomePie
@@ -45,6 +46,7 @@ var _sort_key := "current_power"
 var _descending := true
 var _rows: Array = []
 var _pending := false
+var _awaiting_panel := false
 
 func setup(directory: String, shell_origin: Variant = null, document: Dictionary = {}) -> void:
 	_directory = directory
@@ -63,7 +65,7 @@ func setup(directory: String, shell_origin: Variant = null, document: Dictionary
 		_embargo_summary = UiRuntime.new()
 		content.add_child(_embargo_summary)
 		_embargo_summary.open_spec(UiSpec.document("embargoes", [UiSpec.text("trade_our_embargoes_list"), UiSpec.text("trade_embargoes_on_us_list")]), GameSession.ui_font_cache)
-		var scroll := ScrollContainer.new()
+		var scroll := UiBuilder.stock_scroll(GameSession.ui_font_cache)
 		scroll.custom_minimum_size = Vector2(440, 420)
 		content.add_child(scroll)
 		_fallback_rows = VBoxContainer.new()
@@ -76,7 +78,7 @@ func setup(directory: String, shell_origin: Variant = null, document: Dictionary
 	_refresh_id = GameSession.ui_refresh.register(self, [self], _matches_commit, _refresh)
 
 func _matches_commit(change: Dictionary) -> bool:
-	return (int(change.get("domains", 0)) & DIRTY) != 0
+	return change.get("date_changed", false) or (int(change.get("domains", 0)) & DIRTY) != 0
 
 func _open_original(directory: String, shell_origin: Variant, declared: Dictionary) -> bool:
 	if directory.is_empty() or GameSession.assets == null:
@@ -114,7 +116,6 @@ func _open_original(directory: String, shell_origin: Variant, declared: Dictiona
 		return false
 	_base_background = _background.texture
 	_base_list_height = _list.size.y
-	_list.set_meta("ui_mount_budget_usec", 6000)
 	_runtime.focus.position -= shell_origin if shell_origin is Vector2 else _runtime.focus.position + _background.position
 	_background.mouse_filter = Control.MOUSE_FILTER_STOP
 	for slot: String in SORTS:
@@ -177,8 +178,34 @@ func _embargo_list(key: String, countries: Array, arrow: String) -> void:
 func _refresh(change: Dictionary) -> void:
 	if not is_visible_in_tree() or not GameSession.is_started():
 		return
-	var budget: Dictionary = GameSession.session.get_trade_panel()
-	_sync_merchant_slots(budget, change.get("reset", false))
+	GameSession.ui_refresh.reads.read_source(self, self, GameSession.session.read_trade_panel,
+		_present.bind(change.get("reset", false)))
+
+func _present(budget: Dictionary, reset: bool) -> void:
+	_awaiting_panel = false
+	_sync_merchant_slots(budget, reset)
+	# 虚拟列表按行数据判断是否重绘，每日剩余天数也属于行版本。
+	var returns := {}
+	for journey: Dictionary in _travel_slots.values():
+		if journey.node == "":
+			returns[journey.from] = str(returns.get(journey.from, "")) + "\n" + _journey_label(journey)
+	_rows = budget.rows
+	for row: Dictionary in _rows:
+		if _arrivals.has(row.id):
+			row.journey = _arrivals[row.id]
+		if returns.has(row.id):
+			row.returning = returns[row.id]
+		row.name = _name(row.id)
+		for field in ["value", "current_power", "total_power"]:
+			row[field] = _number(row[field])
+		row.direction = null
+		row.income = null
+		if row.home or row.mission == "collect":
+			row.direction = 1
+			row.income = _number(row.collection)
+		elif row.mission == "steer" or (row.current_power != null and row.current_power > 0.0):
+			row.direction = 2 if row.toward_collection else 3
+			row.income = _number(row.transferred if row.toward_collection else row.propagating)
 	var rivalry: Dictionary = GameSession.session.get_rivalry("")
 	var own: Dictionary = rivalry.get("own", {})
 	var outgoing: Array = own.get("embargoes", [])
@@ -201,20 +228,13 @@ func _refresh(change: Dictionary) -> void:
 				{"share": maxf(total - trade, 0.0), "color": Color(0.16, 0.16, 0.16)},
 				{"share": trade, "color": Color(0.08, 0.8, 0.05)},
 			])
-		_rows = budget.rows
+	_render_rows()
+	if _merchant_window != null and _merchant_window.visible:
 		for row: Dictionary in _rows:
-			row.name = _name(row.id)
-			row.income = float(row.collection) + float(row.transferred)
-			row.direction = 3 if row.home or row.mission == "collect" else (2 if row.toward_collection else 1)
-		_render_rows()
-		if _merchant_window != null and _merchant_window.visible:
-			for row: Dictionary in _rows:
-				if row.id == _selected_node:
-					_show_stock_actions(row)
-					return
-			_merchant_window.hide()
-	elif _fallback_rows != null:
-		_fallback_list.bind_items(budget.rows, "id", _bind_fallback_row)
+			if row.id == _selected_node:
+				_show_stock_actions(row)
+				return
+		_merchant_window.hide()
 
 
 func _sync_merchant_slots(budget: Dictionary, reset: bool) -> void:
@@ -223,27 +243,47 @@ func _sync_merchant_slots(budget: Dictionary, reset: bool) -> void:
 		_merchant_country = country
 		_merchant_names = GameSession.session.get_player_outliner_names()
 		_merchant_slots.clear()
-	if _pending:
-		return
+		_chosen_slot.clear()
+		_travel_slots.clear()
 	var nodes: Array = budget.get("merchant_nodes", [])
-	var capacity := int(budget.get("merchant_capacity", 0))
-	_free_merchants = maxi(0, capacity - nodes.size())
-	# A slot follows the merchant, not the sort order of the node list.
-	for slot in _merchant_slots.size():
-		if not nodes.has(_merchant_slots[slot]):
-			_merchant_slots[slot] = ""
+	var journeys: Array = budget.get("merchant_journeys", [])
+	var count := nodes.size() + journeys.size() + int(budget.get("free_merchants", 0))
+	var previous := _merchant_slots
+	var previous_travel := _travel_slots
+	_merchant_slots = []
+	_merchant_slots.resize(count)
+	_travel_slots = {}
+	_arrivals.clear()
+	# 保留原节点对应的姓名；只有权威快照里的在任商人能作为改派来源。
+	for node: String in nodes:
+		var slot := int(_chosen_slot.get(node, previous.find(node)))
+		if slot >= 0 and slot < count:
+			_merchant_slots[slot] = node
 	for node: String in nodes:
 		if not _merchant_slots.has(node):
-			var slot := _merchant_slots.find("")
-			if slot == -1:
-				_merchant_slots.append(node)
-			else:
-				_merchant_slots[slot] = node
-	while _merchant_slots.size() < capacity:
-		_merchant_slots.append("")
+			_merchant_slots[_merchant_slots.find("")] = node
+	for journey: Dictionary in journeys:
+		var slot := int(_chosen_slot.get(journey.node, previous.find(journey.node))) if journey.node != "" else -1
+		if journey.node == "":
+			for id: int in previous_travel:
+				var old: Dictionary = previous_travel[id]
+				if old.node == "" and old.from == journey.from and old.arrives_on == journey.arrives_on:
+					slot = id
+					break
+		if slot < 0 and journey.from != "":
+			slot = previous.find(journey.from)
+		if slot < 0 or slot >= count or _merchant_slots[slot] != "" or _travel_slots.has(slot):
+			slot = 0
+			while _merchant_slots[slot] != "" or _travel_slots.has(slot):
+				slot += 1
+		_travel_slots[slot] = journey
+		if journey.node != "":
+			_merchant_slots[slot] = journey.node
+			_arrivals[journey.node] = journey
+	_chosen_slot.clear()
 
 
-func _merchant_title(slot: int, source: String) -> String:
+func _merchant_name(slot: int) -> String:
 	var first: PackedStringArray = _merchant_names.get("first_names", PackedStringArray())
 	var last: PackedStringArray = _merchant_names.get("leader_names", PackedStringArray())
 	var parts := PackedStringArray()
@@ -251,24 +291,47 @@ func _merchant_title(slot: int, source: String) -> String:
 		parts.append(first[slot % first.size()])
 	if not last.is_empty():
 		parts.append(last[slot % last.size()])
-	var title := " ".join(parts) if not parts.is_empty() else GameText.label("ENVOY_MERCHANT")
-	var location := _name(source) if not source.is_empty() else GameText.label("ENVOY_FREE")
-	return GameText.label("TN_MERCHANT_PRESENT").replace("$NAME$", title).replace("$TYPE$", location)
+	return " ".join(parts) if not parts.is_empty() else GameText.label("ENVOY_MERCHANT")
+
+
+func _duration(days: int) -> String:
+	return GameText.label("DURATION_DAYS").replace("$NUM$", str(days))
+
+
+func _journey_label(journey: Dictionary) -> String:
+	var returning: bool = journey.node == ""
+	var status := GameText.label("RETURNING" if returning else "ENVOY_TRAVELING")
+	var location := _name(journey.from if returning else journey.node)
+	var text := "%s: %s · %s (%s)" % [status, location, _duration(journey.days), journey.arrives_on]
+	if not returning:
+		text += "\n" + (GameText.label("TRADE_MISSION_OFFICE") if journey.mission == "collect" else
+			GameText.label("TRADE_MISSION_TRANSIT") + " → " + _name(journey.target))
+	return text
 
 func _colored_amount(value: Variant, format: String) -> String:
 	if value == null:
 		return ""
 	var amount := float(value)
-	var role := "positive" if amount > 0 else ("negative" if amount < 0 else "highlight")
-	return GameSession.assets.colorize_text(format % amount, role)
+	return UiValue.compare(format % amount, amount)
 
 
-func _ducats(value: float) -> String:
+static func _ducats(value: float) -> String:
 	return "%.2f¤" % value
 
 
+static func _number(value: String) -> Variant:
+	return float(value) if value.is_valid_float() else null
+
+
+static func _amount(value: Variant, coins := false) -> String:
+	if value == null:
+		return "—"
+	var digits := 0 if absf(value) >= 100.0 else (1 if absf(value) >= 10.0 else 2)
+	return "%.*f" % [digits, value] + ("¤" if coins else "")
+
+
 func _sort_by(key: String) -> void:
-	_descending = not _descending if key == _sort_key else key not in ["name", "leader"]
+	_descending = not _descending if key == _sort_key else key not in ["name", "leader", "direction"]
 	_sort_key = key
 	_render_rows()
 
@@ -277,20 +340,22 @@ func _render_rows() -> void:
 	_rows.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
 		var lhs: Variant = a[_sort_key]
 		var rhs: Variant = b[_sort_key]
-		if _sort_key in ["total_power", "current_power", "value"]:
-			lhs = float(lhs)
-			rhs = float(rhs)
 		if lhs == rhs:
-			return a.name.naturalnocasecmp_to(b.name) < 0
+			return a.declaration_order < b.declaration_order
+		if lhs == null or rhs == null:
+			return rhs == null
 		return lhs > rhs if _descending else lhs < rhs)
+	if _fallback_list != null:
+		_fallback_list.bind_items(_rows, "id", _bind_fallback_row)
+		return
 	var row_height := _runtime.top_level_template("trade_node_item").size.y
 	_runtime.view.bind_virtual_list("tradenode_list", "trade_row", _rows.size(), row_height,
 		func(start: int, count: int) -> Array: return _rows.slice(start, start + count),
-		_bind_row, 1, null, true)
+		_bind_row, 1, null, true, _read_row)
 
 
 func _bind_fallback_row(button: Button, row: Dictionary, _new: bool) -> void:
-	button.text = "%s  %.2f  %s  %s" % [_name(row.id), float(row.value), _mission_label(row), _action_label(row)]
+	button.text = "%s  %s  %s  %s" % [row.name, _amount(row.value), _mission_label(row).get_slice("\n", 0), _action_label(row)]
 	_bind_action(button, row)
 
 
@@ -299,6 +364,8 @@ func _name(id: String) -> String:
 
 
 func _mission_label(row: Dictionary) -> String:
+	if row.has("journey"):
+		return _journey_label(row.journey)
 	match str(row.mission):
 		"collect":
 			return GameText.label("TRADE_MISSION_OFFICE")
@@ -308,6 +375,8 @@ func _mission_label(row: Dictionary) -> String:
 
 
 func _action_label(row: Dictionary) -> String:
+	if row.has("journey"):
+		return _duration(row.journey.days)
 	return GameText.label("SEND" if row.mission == "" else "CHANGE")
 
 
@@ -316,11 +385,19 @@ func _is_current_order(row: Dictionary, action: String) -> bool:
 		"steer:" + str(row.target) if row.mission == "steer" else row.mission)
 
 
+static func _read_row(source: Dictionary) -> Dictionary:
+	var row := source.duplicate()
+	var income := "" if row.direction == null else _amount(row.income, row.direction == 1)
+	row.fields = [["location", row.name], ["income", income],
+			["current_value", _amount(row.value, true)], ["total_power", _amount(row.total_power)],
+			["current_power", _amount(row.current_power)]]
+	row.mission_frame = 1 if row.mission == "" else (2 if row.mission == "collect" else 3)
+	return row
+
+
 func _bind_row(control: Control, row: Dictionary) -> void:
 	var view := _runtime.view
-	for entry in [["location", row.name], ["income", _ducats(row.income) if row.income > 0.0 else ""],
-			["current_value", _ducats(float(row.value))], ["total_power", "%.0f" % float(row.total_power)],
-			["current_power", "%.2f" % float(row.current_power)]]:
+	for entry: Array in row.fields:
 		view.set_text_in_any(control, [entry[0]], entry[1])
 	var shield := view.get_control_in(control, "shield") as BaseButton
 	var goto_node := view.get_control_in(control, "goto_tradenode_button") as BaseButton
@@ -333,18 +410,23 @@ func _bind_row(control: Control, row: Dictionary) -> void:
 		shield.visible = texture != null
 		_set_press(shield, "trade_goto", _focus_node.bind(int(row.province)))
 	if goto_node != null:
-		_set_press(goto_node, "trade_goto", _open_policies.bind(row.id))
-	_set_frame(view.get_control_in(control, "trader_mission"), 1 if row.mission == "" else (2 if row.mission == "collect" else 3))
+		_set_press(goto_node, "trade_goto", _show_node.bind(int(row.province), str(row.id)))
+	_set_frame(view.get_control_in(control, "trader_mission"), row.mission_frame)
 	var target := view.get_control_in(control, "income_indicator")
 	if target != null:
-		target.visible = row.income > 0.0 or row.home
-		_set_frame(target, 1 if row.direction == 3 else (2 if row.direction == 2 else 3))
+		target.visible = row.direction != null
+		if target.visible:
+			_set_frame(target, row.direction)
 	var send := view.get_control_in(control, "send_merchant") as BaseButton
 	if send != null:
 		if send is Button:
 			send.text = _action_label(row)
-		send.tooltip_text = _mission_label(row)
 		_bind_action(send, row)
+
+
+func _show_node(province: int, node: String) -> void:
+	_focus_node(province)
+	_open_policies(node)
 
 
 func _open_policies(node: String) -> void:
@@ -375,24 +457,29 @@ func _set_press(button: BaseButton, key: String, callback: Callable) -> void:
 
 func _bind_action(button: BaseButton, row: Dictionary) -> void:
 	_set_press(button, "trade_action", _show_actions.bind(button, row))
-	button.disabled = _fallback_list == null and _merchant_window == null and row.actions.is_empty()
+	button.tooltip_text = (_mission_label(row) + str(row.get("returning", ""))).strip_edges()
+	button.disabled = row.has("journey") and _merchant_window != null
 
 func _show_actions(button: BaseButton, row: Dictionary) -> void:
-	if _pending:
+	if _pending or _awaiting_panel:
 		return
 	if _merchant_window != null and _show_stock_actions(row):
 		return
 	var options: Array[Dictionary] = []
-	if _fallback_list != null:
+	if _fallback_list != null or _merchant_window == null:
 		options.append({"title": tr("AUG_NODE_POLICIES"), "action": "policies"})
 	for merchant: Dictionary in _merchant_choices(row, _mission_actions(row, ["collect", "steer"])):
+		if _travel_slots.has(merchant.id):
+			options.append({"title": merchant.title, "tip": merchant.tip, "action": "", "disabled": true})
 		for action: String in merchant.actions:
 			var title := GameText.label("TRADE_MISSION_OFFICE") if action == "collect" else (
 				"%s → %s" % [GameText.label("TRADE_MISSION_TRANSIT"), _name(action.get_slice(":", 1))])
+			if merchant.duration != "":
+				title += " · " + merchant.duration
 			options.append({"title": "%s: %s" % [merchant.title, title], "action": action,
 				"slot": merchant.id, "source": merchant.source})
 	if "recall" in row.actions:
-		options.append({"title": GameText.label("RECALL"), "action": "recall",
+		options.append({"title": _recall_label(row), "action": "recall",
 			"slot": _merchant_slots.find(row.id), "source": row.id})
 	_choose_action(button, row.id, options)
 
@@ -405,6 +492,8 @@ func _choose_action(button: BaseButton, node: String, options: Array[Dictionary]
 		_popup.id_pressed.disconnect(callback.callable)
 	for option in options:
 		_popup.add_item(option.title)
+		_popup.set_item_disabled(_popup.item_count - 1, option.get("disabled", false))
+		_popup.set_item_tooltip(_popup.item_count - 1, option.get("tip", ""))
 	_popup.id_pressed.connect(func(index: int) -> void:
 		var option := options[index]
 		if option.action == "policies":
@@ -425,19 +514,36 @@ func _mission_actions(row: Dictionary, modes: Array[String]) -> Array[String]:
 
 func _merchant_choices(row: Dictionary, actions: Array[String]) -> Array[Dictionary]:
 	var merchants: Array[Dictionary] = []
-	var free_remaining := _free_merchants
 	var occupied := _merchant_slots.has(row.id)
 	for slot in _merchant_slots.size():
 		var source := _merchant_slots[slot]
-		if source.is_empty():
-			if free_remaining == 0:
-				continue
-			free_remaining -= 1
+		var title := _merchant_name(slot)
+		if _travel_slots.has(slot):
+			var journey: Dictionary = _travel_slots[slot]
+			var status := GameText.label("RETURNING" if journey.node == "" else "ENVOY_TRAVELING")
+			merchants.append({"id": slot, "title": "%s · %s" % [status, _duration(journey.days)],
+				"tip": title + "\n" + _journey_label(journey), "actions": []})
+			continue
+		var location := _name(source) if not source.is_empty() else GameText.label("ENVOY_FREE")
+		var label := GameText.label("TN_MERCHANT_PRESENT").replace("$NAME$", title).replace("$TYPE$", location)
 		var eligible: bool = not occupied or source == row.id
-		merchants.append({"id": slot, "title": _merchant_title(slot, source), "source": source,
-			"actions": actions if eligible else [],
-			"reason": "TRADE_MERCHANT_UNABLE" if eligible else "TRADER_ALLREADY_THERE"})
+		var duration := ""
+		var tip := label
+		if not eligible or actions.is_empty():
+			tip += "\n" + GameText.label("TRADE_MERCHANT_UNABLE" if eligible else "TRADER_ALLREADY_THERE")
+		else:
+			var days := int(row.get("travel_days", {}).get(source, 0))
+			if days > 0:
+				duration = _duration(days)
+				tip += "\n" + GameText.label("TRADE_MERCHANT_ARRIVAL_TIME").replace("$NAME$", title).replace("$VAL$", str(days))
+		merchants.append({"id": slot, "title": label, "source": source, "duration": duration,
+			"actions": actions if eligible else [], "tip": tip})
 	return merchants
+
+
+func _recall_label(row: Dictionary) -> String:
+	var days := int(row.get("travel_days", {}).get("", 0))
+	return GameText.label("RECALL") + (" · " + _duration(days) if days > 0 else "")
 
 
 func _show_stock_actions(row: Dictionary) -> bool:
@@ -466,6 +572,7 @@ func _show_stock_actions(row: Dictionary) -> bool:
 		cancel.pressed.connect(_merchant_window.hide)
 	if recall != null:
 		recall.disabled = _pending or not ("recall" in row.actions)
+		recall.tooltip_text = "" if recall.disabled else _recall_label(row)
 		if not recall.pressed.is_connected(_recall_selected):
 			recall.pressed.connect(_recall_selected)
 	view.bind_keyed_list("office_list", MISSION_ROW,
@@ -530,11 +637,10 @@ func _install_mission_row(reference: Button) -> void:
 
 
 func _bind_mission(item: Button, merchant: Dictionary) -> void:
-	item.text = merchant.title
+	var duration: String = merchant.get("duration", "")
+	item.text = merchant.title if duration.is_empty() else "%s · %s" % [duration, merchant.title]
 	item.disabled = _pending or merchant.actions.is_empty()
-	item.tooltip_text = merchant.title
-	if merchant.actions.is_empty():
-		item.tooltip_text += "\n" + GameText.label(merchant.reason)
+	item.tooltip_text = merchant.tip
 	_set_press(item, "trade_mission_action", _select_mission.bind(item, _selected_node, merchant))
 
 
@@ -557,9 +663,11 @@ func _recall_selected() -> void:
 
 
 func _dispatch(node: String, action: String, slot: int, source: String) -> void:
-	if _pending or action.is_empty():
+	if _pending or _awaiting_panel or action.is_empty() or _travel_slots.has(slot) or _arrivals.has(node):
 		return
-	if action != "recall" and (slot < 0 or slot >= _merchant_slots.size() or _merchant_slots[slot] != source):
+	if slot < 0 or slot >= _merchant_slots.size() or _merchant_slots[slot] != source:
+		return
+	if source != node and _merchant_slots.has(node):
 		return
 	_pending = true
 	var args := {"node": node, "mode": action.get_slice(":", 0)}
@@ -569,16 +677,10 @@ func _dispatch(node: String, action: String, slot: int, source: String) -> void:
 		args.target = action.get_slice(":", 1)
 	var result := await GameSession.dispatch_command("recall_merchant" if action == "recall" else "set_merchant", args)
 	_pending = false
-	if not result.ok:
-		if StockDialog.open(self, "", result.message) == null:
-			if _feedback == null:
-				_feedback = AcceptDialog.new()
-				add_child(_feedback)
-			_feedback.dialog_text = result.message
-			_feedback.popup_centered()
-	else:
-		if slot >= 0 and slot < _merchant_slots.size() and _merchant_slots[slot] == source:
-			_merchant_slots[slot] = "" if action == "recall" else node
+	if result.ok:
+		_awaiting_panel = true
+		if source.is_empty():
+			_chosen_slot[node] = slot
 		if _merchant_window != null:
 			_merchant_window.hide()
-	GameSession.ui_refresh.request(_refresh_id, false)
+	GameSession.ui_refresh.request(_refresh_id)

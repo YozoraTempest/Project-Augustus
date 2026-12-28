@@ -886,7 +886,7 @@ impl World {
         target.field("advisor_catalog", self.advisors.catalog.as_deref())?;
         target.field("rebel_rules", &self.rebel_rules)?;
         target.field("colony_rules", &*self.colony_rules)?;
-        target.field("mission_catalog", &*self.mission_catalog)?;
+        target.field("mission_catalog", self.mission_catalog())?;
         if self.rivalry.rules.slots > 0 {
             target.field("rivalry_rules", self.rivalry.rules.as_ref())?;
         }
@@ -924,7 +924,11 @@ impl World {
                 institutions.development_cap,
                 institutions.development_base,
                 &institutions.technology_groups,
+                &institutions.primitive_technology_groups,
                 &institutions.trade_centers,
+                &institutions.trade_center_tiers,
+                institutions.trade_center_downgrade_prestige_milli,
+                institutions.trade_center_inflation_cost,
             ),
         )?;
         let catalog = self.script_catalog.as_ref();

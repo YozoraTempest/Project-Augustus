@@ -2,10 +2,22 @@
 
 use crate::encoding::Eu4Tape;
 use augustus_core::{MilitaryRules, Money, World};
+use std::collections::BTreeMap;
 
-use crate::{Error, content::ContentRoot};
+use crate::{
+    Error,
+    content::{ContentRoot, ContentStack},
+};
 
 use super::forcelimit;
+
+#[path = "supply_rules.rs"]
+mod supply_rules;
+
+pub(super) fn install_supply_rules(world: &mut World, stack: &ContentStack) -> Result<(), Error> {
+    world.install_land_supply_rules(supply_rules::load(stack)?);
+    Ok(())
+}
 
 /// 从实际剧本读取开局规模和兵种偏好，再交给世界生成正规部队。
 pub(super) fn seed_opening_forces(
@@ -77,26 +89,24 @@ pub(super) fn seed_opening_forces(
             }
         }
     }
+    let rebel_threat =
+        fraction("NCountry", "STARTING_ARMY_SIZE_REBEL_THREAT", None)?.unwrap_or_default();
+    let artillery = fraction("NAI", "ARTILLERY_FRACTION", None)?.unwrap_or_default();
+    let artillery_tech = defines.u32("NAI", "FORCE_COMPOSITION_CHANGE_TECH_LEVEL")?;
+    let navy = fraction("NCountry", "STARTING_FLEET_SIZE", None)?.unwrap_or_default();
+    let transport = fraction("NAI", "TRANSPORT_FRACTION", Some(Money::ONE))?.unwrap_or_default();
+    let bigship = fraction("NAI", "BIGSHIP_FRACTION", Some(Money::ONE))?.unwrap_or_default();
+    let galley_coast = fraction(
+        "NCountry",
+        "GALLEY_INLAND_SEA_COAST_RATIO",
+        Some(Money::ONE),
+    )?;
     install_guard_rules(world, defines, &guard)?;
     if world.guard_rules_mut().emperor {
         install_guard_shares(world, content)?;
     }
-    world.spawn_scenario_armies(
-        fraction("NCountry", "STARTING_ARMY_SIZE_REBEL_THREAT", None)?.unwrap_or_default(),
-        cavalry_support,
-        fraction("NAI", "ARTILLERY_FRACTION", None)?.unwrap_or_default(),
-        defines.u32("NAI", "FORCE_COMPOSITION_CHANGE_TECH_LEVEL")?,
-    );
-    world.spawn_scenario_fleets(
-        fraction("NCountry", "STARTING_FLEET_SIZE", None)?.unwrap_or_default(),
-        fraction("NAI", "TRANSPORT_FRACTION", Some(Money::ONE))?.unwrap_or_default(),
-        fraction("NAI", "BIGSHIP_FRACTION", Some(Money::ONE))?.unwrap_or_default(),
-        fraction(
-            "NCountry",
-            "GALLEY_INLAND_SEA_COAST_RATIO",
-            Some(Money::ONE),
-        )?,
-    );
+    world.spawn_scenario_armies(rebel_threat, cavalry_support, artillery, artillery_tech);
+    world.spawn_scenario_fleets(navy, transport, bigship, galley_coast);
     Ok(())
 }
 
@@ -228,7 +238,7 @@ pub(super) fn load(
     defines: &crate::Defines,
     unit_group: &str,
     historical_units: &[impl AsRef<str>],
-) -> Result<MilitaryRules, Error> {
+) -> Result<(MilitaryRules, BTreeMap<String, Money>), Error> {
     let military = |key| defines.required_money("NMilitary", key);
     let speed = |key, default: Option<Money>| {
         defines
@@ -260,7 +270,15 @@ pub(super) fn load(
         ));
     }
     let limits = forcelimit::load(content)?;
-    Ok(MilitaryRules {
+    let mut rules = MilitaryRules {
+        officers: Default::default(),
+        leader_max_pips: u8::try_from(defines.u32("NMilitary", "LEADER_MAX_PIPS")?.unwrap_or(6))
+            .map_err(|_| {
+                Error::invalid(
+                    defines.source_path("NMilitary", "LEADER_MAX_PIPS"),
+                    "LEADER_MAX_PIPS must be in 0..=255",
+                )
+            })?,
         infantry_cost: military("INFANTRY_COST")?,
         cavalry_cost: military("CAVALRY_COST")?,
         land_maintenance_factor: defines.required_money("NEconomy", "LAND_MAINTENANCE_FACTOR")?,
@@ -286,110 +304,83 @@ pub(super) fn load(
         development_land_forcelimit: limits.per_development,
         land_forcelimit_extra_cost_factor: defines
             .required_money("NCountry", "LAND_FORCELIMIT_EXTRA_COST_FACTOR")?,
-        goods_land_forcelimit: limits.goods,
-        tax_recruitment_time: tax_recruitment_time(content)?,
+        goods_land_forcelimit: limits.goods_land,
+        tax_recruitment_time: Money::ZERO,
         starting_army_size: starting("STARTING_ARMY_SIZE")?,
         starting_army_size_at_war: starting("STARTING_ARMY_SIZE_AT_WAR")?,
+        max_army_professionalism: defines
+            .money("NCountry", "MAX_ARMY_PROFESSIONALISM")?
+            .unwrap_or(Money::ONE),
         manpower: super::manpower::load(content, defines)?,
         combat: super::combat::load(content, defines, unit_group, historical_units)?,
-    })
+    };
+    let officers = &mut rules.officers;
+    officers.general_cost = defines
+        .u32("NCountry", "PS_BUY_GENERAL")?
+        .unwrap_or(officers.general_cost);
+    officers.admiral_cost = defines.u32("NCountry", "PS_BUY_ADMIRAL")?;
+    officers.conquistador_cost = defines.u32("NCountry", "PS_BUY_CONQUISTADOR")?;
+    officers.adulthood = defines
+        .u32("NCountry", "AGE_OF_ADULTHOOD")?
+        .unwrap_or(officers.adulthood);
+    officers.minimum_pips = defines
+        .u32("NMilitary", "LEADER_MIN_PIPS")?
+        .unwrap_or(officers.minimum_pips);
+    officers.maintenance = defines
+        .u32("NMilitary", "LEADER_MAINTENANCE_COST")?
+        .unwrap_or(officers.maintenance);
+    officers.regular_power = defines
+        .money("NMilitary", "REGULAR_LEADER_POWER")?
+        .unwrap_or(officers.regular_power);
+    officers.explorer_power = defines
+        .money("NMilitary", "EXPLORER_LEADER_POWER")?
+        .unwrap_or(officers.explorer_power);
+    load_military_modifiers(content, &mut rules)?;
+    Ok((rules, limits.goods_naval))
 }
 
-/// 税收发展度的招募时间系数。内容未写该键时为零。
-fn tax_recruitment_time(content: &ContentRoot) -> Result<Money, Error> {
-    let mut found = None;
+/// 从有效静态修正读取招募时间及陆海军上限带来的名额，缺省为零，格式错误返回内容错误。
+fn load_military_modifiers(content: &ContentRoot, rules: &mut MilitaryRules) -> Result<(), Error> {
     for path in content.text_files("common/static_modifiers")? {
         let file = content.read(path)?;
         let tape = crate::script::parse(&file)?;
         for (key, operator, value) in tape.eu4_reader().fields() {
-            if key.read_str() != "provincial_tax_income" {
-                continue;
-            }
-            crate::script::equal(&file, operator, "provincial_tax_income")?;
+            let section = key.read_str();
+            let (field, target) = match section.as_ref() {
+                "provincial_tax_income" => {
+                    ("regiment_recruit_speed", &mut rules.tax_recruitment_time)
+                }
+                "land_forcelimit" => (
+                    "free_land_leader_pool",
+                    &mut rules.officers.land_per_hundred,
+                ),
+                "naval_forcelimit" => (
+                    "free_navy_leader_pool",
+                    &mut rules.officers.navy_per_hundred,
+                ),
+                _ => continue,
+            };
+            crate::script::equal(&file, operator, &section)?;
             let object = value
                 .read_object()
                 .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
             for (key, operator, value) in object.fields() {
-                if key.read_str() != "regiment_recruit_speed" {
+                if key.read_str() != field {
                     continue;
                 }
-                crate::script::equal(&file, operator, "regiment_recruit_speed")?;
+                crate::script::equal(&file, operator, field)?;
                 let text = value
                     .read_string()
                     .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
-                found = Some(text.parse().map_err(|error| {
-                    Error::invalid(
-                        &file.path,
-                        format!("invalid regiment_recruit_speed: {error}"),
-                    )
-                })?);
+                *target = text.parse().map_err(|error| {
+                    Error::invalid(&file.path, format!("invalid {field}: {error}"))
+                })?;
             }
         }
     }
-    Ok(found.unwrap_or(Money::ZERO))
+    Ok(())
 }
 
 #[cfg(test)]
-mod tests {
-    use augustus_core::{ModifierKey, UnitKind};
-
-    #[test]
-    #[ignore = "requires EU4_GAME_DIR pointing to a local EU4 installation"]
-    fn real_opening_seeds_eligible_armies_fleets_and_dated_modifiers() {
-        let root = std::env::var_os("EU4_GAME_DIR").expect("EU4_GAME_DIR");
-        let stack = crate::content::ContentStack::single_base(root);
-        let (early, _) = crate::world::OpeningWorld::load_requested_with_scripts(
-            &stack,
-            Some("1444.11.11"),
-            None,
-            None,
-            false,
-        )
-        .unwrap();
-        let world = early.state();
-        let french_army = world
-            .armies()
-            .values()
-            .find(|army| army.country == "FRA")
-            .unwrap();
-        assert!(french_army.composition(UnitKind::Infantry).0 > 0);
-        assert!(french_army.composition(UnitKind::Cavalry).0 > 0);
-        assert_eq!(french_army.composition(UnitKind::Artillery).0, 0);
-        assert!(world.fleets().values().any(|fleet| fleet.country == "FRA"));
-        assert!(!world.fleets().values().any(|fleet| fleet.country == "SWI"));
-        assert!(world.fleets().values().all(|fleet| {
-            world.port_sea(fleet.province).is_some()
-                && world.province(fleet.province).unwrap().owner.as_deref()
-                    == Some(fleet.country.as_str())
-        }));
-        assert!(
-            !world
-                .script_state()
-                .country_modifiers
-                .get("TUR")
-                .is_some_and(|entries| { entries.iter().any(|entry| entry.id == "tur_janissary") })
-        );
-
-        let (later, _) = crate::world::OpeningWorld::load_requested_with_scripts(
-            &stack,
-            Some("1446.1.1"),
-            None,
-            None,
-            false,
-        )
-        .unwrap();
-        assert!(
-            later.state().script_state().country_modifiers["TUR"]
-                .iter()
-                .any(|entry| entry.id == "tur_janissary")
-        );
-        assert!(
-            later
-                .state()
-                .country_modifier_breakdown("TUR", ModifierKey::Discipline)
-                .unwrap()
-                .permille_total
-                >= 25
-        );
-    }
-}
+#[path = "../../tests/unit/world/military.rs"]
+mod tests;

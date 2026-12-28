@@ -22,7 +22,7 @@ fn script_key(key: ModifierKey) -> String {
     key
 }
 
-fn modifier_label(opening: &OpeningWorld, key: ModifierKey) -> String {
+pub(super) fn modifier_label(opening: &OpeningWorld, key: ModifierKey) -> String {
     if let Some(label_key) = crate::tooltip::modifier_key(key)
         && let Some(label) = crate::tooltip::english(opening, label_key)
     {
@@ -196,6 +196,46 @@ fn ability_tooltip(name: &str, modifiers: &[String], error_text: Option<&str>) -
     lines.join("\n")
 }
 
+fn authority(opening: &OpeningWorld, data: &AgesOverview, result: &mut VarDictionary) {
+    use crate::tooltip::{english, label, points_milli};
+
+    let (kind, key, value, maximum, description) =
+        if let Some((value, cap)) = data.revolutionary_zeal {
+            (
+                "revolutionary_zeal",
+                "COUNTRY_REVOLUTIONARY_ZEAL_MODIFIER",
+                i64::from(value.0),
+                i64::from(cap.0),
+                "MAX_REVOLUTIONARY_ZEAL_DELAYED",
+            )
+        } else if data.absolutism_active {
+            (
+                "absolutism",
+                "LEDGER_GOVERNMENT_ABSOLUTISM",
+                i64::from(data.absolutism_milli),
+                i64::from(data.max_absolutism) * 1000,
+                "ABSOLUTISM_IMPACT_TT",
+            )
+        } else {
+            return;
+        };
+    let text = format!(
+        "{}: {} / {}",
+        label(opening, key),
+        points_milli(value),
+        points_milli(maximum)
+    );
+    result.set("authority", kind);
+    result.set("value", value as f64 / 1000.0);
+    result.set("maximum", maximum as f64 / 1000.0);
+    result.set("authority_text", text.as_str());
+    let tip = match english(opening, description) {
+        Some(detail) => format!("{text}\n{detail}"),
+        None => text,
+    };
+    result.set("authority_tooltip", tip.as_str());
+}
+
 pub(super) fn overview(session: &AugustusSession) -> VarDictionary {
     let Some(opening) = session.world.as_ref() else {
         return VarDictionary::new();
@@ -228,6 +268,8 @@ pub(super) fn overview(session: &AugustusSession) -> VarDictionary {
             "id" => objective.id.as_str(),
             "allowed" => objective.allowed,
             "completed" => objective.completed,
+            "progress_current" => objective.progress_current,
+            "progress_required" => objective.progress_required,
             "name" => name,
             "desc" => desc,
         };
@@ -300,6 +342,7 @@ pub(super) fn overview(session: &AugustusSession) -> VarDictionary {
         "abilities" => &abilities,
         "religious_conflicts" => religious_conflicts,
     };
+    authority(opening, &data, &mut result);
     crate::info::text(
         &mut result,
         "transition_started_on",

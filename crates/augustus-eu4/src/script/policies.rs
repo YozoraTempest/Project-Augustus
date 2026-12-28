@@ -550,7 +550,7 @@ fn parse_ai_field(
 }
 
 enum DeclKind {
-    Def(PolicyDef),
+    Def(Box<PolicyDef>),
     Disabled(PolicyDisabledDef),
 }
 
@@ -787,7 +787,7 @@ fn parse_declaration(c: &mut Compiler<'_>, decl: &Field, id: &str, path: &str) -
     }
 
     let kind = match power {
-        Some(power) if !disabled => DeclKind::Def(PolicyDef {
+        Some(power) if !disabled => DeclKind::Def(Box::new(PolicyDef {
             id: id.to_owned(),
             power,
             potential,
@@ -799,7 +799,7 @@ fn parse_declaration(c: &mut Compiler<'_>, decl: &Field, id: &str, path: &str) -
             removed_effect_declared,
             class: PolicyClass::Unresolved,
             support: PolicySupport::new(),
-        }),
+        })),
         power => {
             let mut support = PolicySupport::new();
             support.gaps = base_gaps.clone();
@@ -931,7 +931,7 @@ fn compile_declarations(
         }
         match effective.kind {
             DeclKind::Def(def) => {
-                definitions.insert(id, def);
+                definitions.insert(id, *def);
             }
             DeclKind::Disabled(disabled) => {
                 report.disabled.push(PolicyDisabledRecord {
@@ -1574,6 +1574,7 @@ fn walk_effect_references(
             | EveryNeighborCountry { body, .. }
             | EveryNeighborProvince { body, .. }
             | EverySubjectCountry { body, .. }
+            | RelatedCountries { body, .. }
             | EveryElector { body, .. } => {
                 walk_effect_references(body, id, source, field_name, catalog, gaps, references)
             }
@@ -1615,6 +1616,7 @@ fn collect_effect_trigger_policy_ids(effect: &EffectStmt, out: &mut Vec<String>)
         | EveryNeighborCountry { limit, .. }
         | EveryNeighborProvince { limit, .. }
         | EverySubjectCountry { limit, .. }
+        | RelatedCountries { limit, .. }
         | EveryElector { limit, .. } => limit.collect_policy_ids(out),
         RandomList(items) => {
             for (weights, _) in items {

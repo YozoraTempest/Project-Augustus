@@ -41,10 +41,8 @@ func _submit(host: Control, kind: String, item: Dictionary, refresh: Callable) -
 	if _pending or not host.is_visible_in_tree():
 		return
 	_pending = true
-	var result := await GameSession.dispatch_command(kind, item.order)
+	await GameSession.dispatch_command(kind, item.order)
 	_pending = false
 	if not is_instance_valid(host) or not host.is_inside_tree():
 		return
 	refresh.call()
-	if not result.ok and host.is_visible_in_tree() and item.order.epoch == GameSession.session.get_ui_read_version().epoch:
-		StockDialog.open_notice(host, item.title, result.message)

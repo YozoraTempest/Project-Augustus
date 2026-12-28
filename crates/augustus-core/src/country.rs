@@ -4,7 +4,7 @@
 
 use crate::{
     CountryFinances, CountryMilitary, FaithResourceState, GameDate, GovernmentMechanicState,
-    GovernmentPublic, ManpowerPool, MonarchPowerPool, PolicyState,
+    GovernmentPublic, ManpowerPool, MonarchPowerKind, MonarchPowerPool, PolicyState,
 };
 use serde::{Deserialize, Serialize};
 
@@ -53,13 +53,24 @@ pub struct Country {
     pub capital: Option<u32>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub merchants: std::collections::BTreeMap<String, crate::MerchantAssignment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub merchant_journeys: Vec<crate::MerchantJourney>,
     #[serde(default)]
     pub accepted_cultures: std::collections::BTreeSet<String>,
     pub primary_culture: Option<String>,
     pub religion: Option<String>,
+    /// 自动派遣名额。手动任务只占用实际人手，不抵扣名额。
+    #[serde(default)]
+    pub automatic_missionaries: u32,
+    /// 按派遣顺序记录各自动名额的在建省份，供权威模拟续派。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) automatic_missionary_targets: Vec<u32>,
     /// 第二宗教。旧档没有这个字段。
     #[serde(default)]
     pub secondary_religion: Option<String>,
+    /// 从剧本中读取的本国学派，邀请来的学者另以限期修正表示。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub religious_school: Option<String>,
     /// 开局行政、外交、军事科技等级。旧档没有时先空着。
     #[serde(default)]
     pub adm_tech: Option<u32>,
@@ -81,6 +92,9 @@ pub struct Country {
     pub finances: CountryFinances,
     #[serde(default)]
     pub monarch_power: MonarchPowerPool,
+    /// 当前君主点数的国家焦点；未设焦点时三系不额外增减。
+    #[serde(default)]
+    pub national_focus: Option<MonarchPowerKind>,
     #[serde(default)]
     pub stability: i8,
     /// 国家威望，单位为千分之一点，范围 -100 至 100。
@@ -101,6 +115,12 @@ pub struct Country {
     pub military: Option<CountryMilitary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dynamic_meta: Option<DynamicCountryMeta>,
+    /// 当前脚本指定的国名本地化键；清除后恢复建国时的名称。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub override_name: Option<String>,
+    /// 当前脚本指定的国色；复制其他国家的颜色时保存当时的 RGB。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub override_color: Option<[u8; 3]>,
     /// 当前政体与已选改革；无政府内容或尚未初始化时为 None。
     #[serde(deserialize_with = "present_government")]
     pub government: Option<GovernmentPublic>,
@@ -149,10 +169,14 @@ impl Country {
             mercantilism_milli: default_mercantilism_milli(),
             capital: None,
             merchants: Default::default(),
+            merchant_journeys: Default::default(),
             accepted_cultures: Default::default(),
             primary_culture: None,
             religion: None,
+            automatic_missionaries: 0,
+            automatic_missionary_targets: Vec::new(),
             secondary_religion: None,
+            religious_school: None,
             adm_tech: None,
             dip_tech: None,
             mil_tech: None,
@@ -163,6 +187,7 @@ impl Country {
             idea_groups: Vec::new(),
             finances: CountryFinances::default(),
             monarch_power: MonarchPowerPool::default(),
+            national_focus: None,
             stability: 0,
             prestige_milli: 0,
             legitimacy_milli: 100_000,
@@ -171,6 +196,8 @@ impl Country {
             manpower: None,
             military: None,
             dynamic_meta: None,
+            override_name: None,
+            override_color: None,
             government: None,
             reform_progress_milli: 0,
             government_mechanics: GovernmentMechanicState::default(),
@@ -227,6 +254,10 @@ pub struct CourtPerson {
     pub birth_date: Option<GameDate>,
     #[serde(default)]
     pub female: bool,
+    #[serde(default)]
+    pub culture: Option<String>,
+    #[serde(default)]
+    pub religion: Option<String>,
 }
 
 impl CourtPerson {

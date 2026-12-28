@@ -1,11 +1,36 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use super::compiler::{Compiler, Field, UnknownContext, scope};
-use super::triggers::{strict_power_object, strict_scalar_milli};
+use super::triggers::{country_scope, strict_power_object, strict_scalar_milli};
 use augustus_core::{
-    FaithResourceKind, Money, PowerChange,
-    script::{EffectStmt as E, ScopeKind, WeightSpec},
+    FaithResourceKind, MonarchPowerKind, Money, PowerChange, WarSide,
+    script::{EffectStmt as E, RelatedCountryKind, RulerDefinition, ScopeKind, WeightSpec},
 };
+
+pub(super) fn monarch_skill_bounds(
+    defines: &crate::Defines,
+    diagnostics: &mut Vec<super::ScriptDiagnostic>,
+) -> Option<[u32; 2]> {
+    let mut read = |key: &str| {
+        defines
+            .u32("NCountry", key)
+            .inspect_err(|error| {
+                diagnostics.push(super::ScriptDiagnostic::File {
+                    path: defines.source_path("NCountry", key).into(),
+                    message: error.to_string(),
+                });
+            })
+            .ok()
+            .flatten()
+    };
+    let low = read("MONARCH_MIN_SKILL")?;
+    let high = read("MONARCH_MAX_SKILL")?;
+    (low <= high).then_some([low, high])
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/script/court_effects.rs"]
+mod court_tests;
 
 fn scalar_arg(f: &Field) -> Option<&str> {
     if !f.fields.is_empty() {
@@ -37,8 +62,8 @@ fn unlock_arg(f: &Field) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// 严格解析信仰资源增量：标量、百万分之一、不丢精度且不溢出。
-fn faith_micro(f: &Field) -> Option<i64> {
+/// 严格解析资源增量：标量、百万分之一、不丢精度且不溢出。
+fn effect_micro(f: &Field) -> Option<i64> {
     if f.op != jomini::text::Operator::Equal || !f.fields.is_empty() {
         return None;
     }
@@ -111,10 +136,73 @@ fn government_companion_key(key: &str) -> bool {
 }
 
 impl Compiler<'_> {
+    fn diplomatic_court_effects(&self) -> bool {
+        self.path.starts_with("common/new_diplomatic_actions")
+            || self.path.starts_with("common/peace_treaties")
+    }
+
+    fn define_ruler(&mut self, f: &Field, saved: Option<&Field>) -> Option<E> {
+        use super::action_declarations::{boolean, fields};
+        if !fields(
+            self,
+            f,
+            &[
+                "name",
+                "dynasty",
+                "culture",
+                "religion",
+                "change_adm",
+                "change_dip",
+                "change_mil",
+                "min_age",
+                "male",
+            ],
+        ) || f.fields.iter().any(|arg| scalar_arg(arg).is_none())
+        {
+            return None;
+        }
+        let advisor_name_from = match saved {
+            Some(s)
+                if fields(self, s, &["key", "type", "scope"])
+                    && s.text("type") == Some("advisor")
+                    && scalar_arg(s.get("key")?)? == f.text("name")? =>
+            {
+                Some(country_scope(s.text("scope")?)?)
+            }
+            None if f.get("name").is_none() => None,
+            _ => return None,
+        };
+        let change = |key| f.text(key).map_or(Some(0), |v| v.parse().ok());
+        let min_age = f.text("min_age").map(str::parse::<i16>).transpose().ok()?;
+        if min_age.is_some_and(|age| age < 0) {
+            return None;
+        }
+        Some(E::DefineRuler(RulerDefinition {
+            advisor_name_from,
+            dynasty_from: f
+                .text("dynasty")
+                .map_or(Some(None), |id| country_scope(id).map(Some))?,
+            culture_from: country_scope(f.text("culture")?)?,
+            religion_from: f
+                .text("religion")
+                .map_or(Some(None), |id| country_scope(id).map(Some))?,
+            skill_changes: [
+                change("change_adm")?,
+                change("change_dip")?,
+                change("change_mil")?,
+            ],
+            min_age,
+            male: f.get("male").map_or(Some(None), |v| boolean(v).map(Some))?,
+        }))
+    }
+
     pub fn effects(&mut self, f: &Field, skip: &[&str]) -> Vec<E> {
+        self.effects_fields(&f.fields, skip)
+    }
+
+    pub(crate) fn effects_fields(&mut self, fields: &[Field], skip: &[&str]) -> Vec<E> {
         let mut result = vec![];
-        let mut fields = f
-            .fields
+        let mut fields = fields
             .iter()
             .filter(|x| !skip.contains(&x.key.as_str()))
             .peekable();
@@ -145,6 +233,31 @@ impl Compiler<'_> {
                         .expand(x, def, |c, b| c.effects(b, &[]))
                         .unwrap_or_else(|| vec![E::Unsupported]);
                 }
+                // 紧邻的保存和取用合成一条指令，临时名字和人物不会越过本次效果链。
+                if c.diplomatic_court_effects() {
+                    if x.key == "set_saved_name"
+                        && let Some(next) = fields.next_if(|y| y.key == "define_ruler")
+                    {
+                        return vec![c.define_ruler(next, Some(x)).unwrap_or_else(|| {
+                            c.invalid(next);
+                            E::UnsupportedNamed(next.key.clone())
+                        })];
+                    }
+                    if let [child] = x.fields.as_slice()
+                        && !x.non_object
+                        && child.key == "exile_heir_as"
+                        && let Some(key) = super::action_declarations::scalar(child)
+                        && let Some(source) = country_scope(&x.key)
+                        && fields
+                            .next_if(|y| {
+                                y.key == "set_heir"
+                                    && super::action_declarations::scalar(y) == Some(key)
+                            })
+                            .is_some()
+                    {
+                        return vec![E::TransferHeir(source)];
+                    }
+                }
                 match x.key.as_str() {
                     // 政府机制按实际效果判定交互是否可用，纯提示不参与装配。
                     "tooltip" | "custom_tooltip"
@@ -160,6 +273,9 @@ impl Compiler<'_> {
                         None => c.effects(x, &["tooltip"]),
                     },
                     "hidden_effect" | "effect" => c.effects(x, &["tooltip"]),
+                    "grant_independence" if matches!(x.value.as_deref(), Some("no" | "false")) => {
+                        Vec::new()
+                    }
                     _ => vec![c.effect(x).unwrap_or_else(|| {
                         c.invalid(x);
                         E::UnsupportedNamed(x.key.clone())
@@ -279,6 +395,19 @@ impl Compiler<'_> {
                 limit: self.condition(f, "limit"),
                 body: self.effects(f, &["limit"]),
             },
+            "every_ally" | "every_war_enemy_country" | "random_subject_country"
+                if !f.non_object =>
+            {
+                E::RelatedCountries {
+                    kind: match k {
+                        "every_ally" => RelatedCountryKind::Allies,
+                        "every_war_enemy_country" => RelatedCountryKind::WarEnemies,
+                        _ => RelatedCountryKind::RandomSubject,
+                    },
+                    limit: self.condition(f, "limit"),
+                    body: self.effects(f, &["limit"]),
+                }
+            }
             "save_event_target_as" => E::SaveEventTargetAs(v?.into()),
             "save_global_event_target_as" => E::SaveGlobalEventTargetAs(v?.into()),
             "clear_global_event_target" => E::ClearGlobalEventTarget(v?.into()),
@@ -328,6 +457,35 @@ impl Compiler<'_> {
             "add_liberty_desire" => E::AddLibertyDesire(f.number(1)?),
             "add_tariff_value" => E::AddTariffValue(f.number(1000)?),
             "create_general" => E::CreateGeneral(f.get("tradition")?.number(1)?),
+            "change_country_color" if !f.non_object && f.fields.len() == 1 => {
+                let source = &f.fields[0];
+                if source.op != jomini::text::Operator::Equal || !source.fields.is_empty() {
+                    return None;
+                }
+                match source.key.as_str() {
+                    "country" => E::CopyCountryColor(country_scope(scalar_arg(source)?)?),
+                    "color" => {
+                        let [r, g, b] = source.items.as_slice() else {
+                            return None;
+                        };
+                        E::ChangeCountryColor([r.parse().ok()?, g.parse().ok()?, b.parse().ok()?])
+                    }
+                    _ => return None,
+                }
+            }
+            "restore_country_color" if scalar_arg(f) == Some("yes") => E::RestoreCountryColor,
+            "override_country_name" => {
+                let key = scalar_arg(f)?;
+                if matches!(key, "yes" | "no" | "true" | "false")
+                    || !key
+                        .chars()
+                        .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.'))
+                {
+                    return None;
+                }
+                E::OverrideCountryName(key.into())
+            }
+            "restore_country_name" if scalar_arg(f) == Some("yes") => E::RestoreCountryName,
             "unlock_diplomatic_action"
                 if f.value.is_none()
                     && f.fields.iter().all(|child| {
@@ -362,6 +520,7 @@ impl Compiler<'_> {
                 f.text("name")?.into(),
                 f.get("duration").map_or(Some(-1), |n| n.number(1))?,
             ),
+            "define_ruler" if self.diplomatic_court_effects() => self.define_ruler(f, None)?,
             "define_ruler" | "define_heir" if f.value.is_none() => {
                 use augustus_core::court::{Definition, Role};
                 E::DefinePerson(
@@ -405,6 +564,15 @@ impl Compiler<'_> {
             "add_revolutionary_zeal" => E::AddRevolutionaryZeal(f.number(1000)?),
             "kill_ruler" if v == Some("yes") => E::KillRuler,
             "kill_heir" if v == Some("yes") => E::KillHeir,
+            "kill_heir"
+                if self.diplomatic_court_effects()
+                    && super::action_declarations::fields(self, f, &["allow_new_heir"])
+                    && f.get("allow_new_heir").is_none_or(|arg| {
+                        super::action_declarations::boolean(arg) == Some(false)
+                    }) =>
+            {
+                E::KillHeir
+            }
             "set_global_flag" => E::SetGlobalFlag(v?.into()),
             "clr_global_flag" => E::ClrGlobalFlag(v?.into()),
             "set_province_flag" => E::SetProvinceFlag(v?.into()),
@@ -420,7 +588,7 @@ impl Compiler<'_> {
             }
             "add_church_power" | "add_piety" | "add_karma" | "add_harmony" | "add_fervor" => {
                 let kind = faith_kind(k)?;
-                match faith_micro(f) {
+                match effect_micro(f) {
                     Some(delta_micro) => E::AddFaithResource { kind, delta_micro },
                     None => {
                         self.invalid(f);
@@ -443,12 +611,39 @@ impl Compiler<'_> {
             "add_treasury" => E::AddTreasury(f.number(1000)?),
             "add_years_of_income" => E::AddYearsOfIncome(f.number(1000)?),
             "add_war_exhaustion" => E::AddWarExhaustion(f.number(1000)?),
+            "add_corruption" => E::AddCorruption(effect_micro(f)?),
             "create_alliance" | "break_alliance" => E::Alliance(scope(v?)?, k == "create_alliance"),
+            "add_historical_friend" | "remove_historical_friend" => {
+                E::HistoricalFriend(country_scope(scalar_arg(f)?)?, k == "add_historical_friend")
+            }
+            "join_all_defensive_wars_of" | "join_all_offensive_wars_of" => E::JoinWarsOf {
+                who: country_scope(scalar_arg(f)?)?,
+                side: if k == "join_all_defensive_wars_of" {
+                    WarSide::Defender
+                } else {
+                    WarSide::Attacker
+                },
+            },
+            "white_peace" => E::WhitePeace(country_scope(scalar_arg(f)?)?),
             "create_subject" => E::CreateSubject {
-                kind: augustus_core::SubjectKind::from_script_name(f.text("subject_type")?)?,
+                type_id: f.text("subject_type")?.into(),
                 target: scope(f.text("subject").or_else(|| f.text("who"))?)?,
+                keep_liberty_desire: f.yes("keep_liberty_desire"),
+            },
+            "change_subject_type" => E::ChangeSubjectType {
+                type_id: f.text("subject_type")?.into(),
+                keep_liberty_desire: f.yes("keep_liberty_desire"),
             },
             "create_vassal" => E::CreateVassal(scope(v?)?),
+            "create_union" => E::CreateUnion(scope(v?)?),
+            "grant_independence" if matches!(v, Some("yes" | "true")) => E::GrantIndependence,
+            "grant_independence" if !f.non_object && f.fields.len() == 1 => {
+                if super::action_declarations::boolean(f.get("keep_liberty_desire")?)? {
+                    E::GrantIndependenceKeepingLiberty
+                } else {
+                    E::GrantIndependence
+                }
+            }
             "add_truce_with" => E::AddTruce(scope(v?)?),
             "add_sailors" => E::AddSailors(f.number(1)?),
             "add_yearly_sailors" => E::AddYearlySailors(f.number(1000)?),
@@ -512,28 +707,31 @@ impl Compiler<'_> {
                     }
                 }
             }
-            "add_government_power" | "set_government_power" => match strict_power_object(f, true) {
-                Some((mechanic_id, power_id, Some(value)))
-                    if f.op == jomini::text::Operator::Equal =>
-                {
-                    E::GovernmentPowerChange {
-                        mechanic_id,
-                        power_id,
-                        change: if k == "add_government_power" {
-                            PowerChange::AddMilli(value)
-                        } else {
-                            PowerChange::SetMilli(value)
-                        },
+            "add_government_power" | "set_government_power" => {
+                let add = k == "add_government_power";
+                match strict_power_object(f, true, add) {
+                    Some((mechanic_id, power_id, Some(value), scaled))
+                        if f.op == jomini::text::Operator::Equal =>
+                    {
+                        E::GovernmentPowerChange {
+                            mechanic_id,
+                            power_id,
+                            change: match (add, scaled) {
+                                (true, true) => PowerChange::AddMilli(value),
+                                (true, false) => PowerChange::AddUnscaledMilli(value),
+                                (false, _) => PowerChange::SetMilli(value),
+                            },
+                        }
+                    }
+                    _ => {
+                        self.invalid(f);
+                        E::InvalidGovernmentEffect(k.to_owned())
                     }
                 }
-                _ => {
-                    self.invalid(f);
-                    E::InvalidGovernmentEffect(k.to_owned())
-                }
-            },
+            }
             "freeze_government_power" | "unfreeze_government_power" => {
-                match strict_power_object(f, false) {
-                    Some((mechanic_id, power_id, None))
+                match strict_power_object(f, false, false) {
+                    Some((mechanic_id, power_id, None, _))
                         if f.op == jomini::text::Operator::Equal =>
                     {
                         E::GovernmentPowerChange {
@@ -555,25 +753,34 @@ impl Compiler<'_> {
             "add_adm_power" => E::AddAdmPower(f.number(1)?),
             "add_dip_power" => E::AddDipPower(f.number(1)?),
             "add_mil_power" => E::AddMilPower(f.number(1)?),
-            "adm_power_cost" | "dip_power_cost" | "mil_power_cost" => {
-                let cost: i32 = f.number(1)?;
-                if cost < 0 {
-                    return None;
-                }
+            "adm_power_cost" | "dip_power_cost" | "mil_power_cost" => E::MonarchPowerCost(
                 match k {
-                    "adm_power_cost" => E::AddAdmPower(-cost),
-                    "dip_power_cost" => E::AddDipPower(-cost),
-                    _ => E::AddMilPower(-cost),
-                }
-            }
+                    "adm_power_cost" => MonarchPowerKind::Adm,
+                    "dip_power_cost" => MonarchPowerKind::Dip,
+                    _ => MonarchPowerKind::Mil,
+                },
+                scalar_arg(f)?.parse().ok()?,
+            ),
             "add_stability" => E::AddStability(f.number(1)?),
             "add_prestige" => E::AddPrestige(f.number(1000)?),
+            "add_army_tradition" => E::AddArmyTradition(Money::new(effect_micro(f)?, 6)),
+            "add_navy_tradition" => E::AddNavyTradition(Money::new(effect_micro(f)?, 6)),
+            "add_army_professionalism" => {
+                E::AddArmyProfessionalism(Money::new(effect_micro(f)?, 6))
+            }
             "add_legitimacy" => E::AddLegitimacy(f.number(1000)?),
-            "set_variable" | "change_variable" | "multiply_variable" | "divide_variable" => {
+            "set_variable" | "change_variable" | "subtract_variable" | "multiply_variable"
+            | "divide_variable" => {
                 use augustus_core::script::VariableOp::*;
                 let (name, value, op) = f.variable()?;
                 if op != jomini::text::Operator::Equal {
                     return None;
+                }
+                if k == "subtract_variable" {
+                    if let augustus_core::script::VariableOperand::Literal(_) = &value {
+                        strict_scalar_milli(f.get("value")?)?;
+                    }
+                    return Some(E::SubtractVariable(name, value));
                 }
                 E::Variable(
                     name,
@@ -595,14 +802,54 @@ impl Compiler<'_> {
             "add_base_manpower" => E::AddBaseManpower(f.number(1)?),
             "add_claim" => E::AddClaim(scope(v?)?),
             "add_permanent_claim" => E::AddPermanentClaim(scope(v?)?),
+            "remove_claim" => E::RemoveClaim(scope(scalar_arg(f)?)?),
             "add_core" => E::AddCore(scope(v?)?),
             "remove_core" => E::RemoveCore(scope(v?)?),
             "cede_province" => E::CedeProvince(scope(v?)?),
-            "add_opinion" => E::AddOpinion {
+            "force_create_marriage" => E::ForceCreateMarriage(scope(scalar_arg(f)?)?),
+            "add_favors" if super::action_declarations::fields(self, f, &["who", "amount"]) => {
+                E::AddFavors {
+                    who: country_scope(f.text("who")?)?,
+                    amount_milli: strict_scalar_milli(f.get("amount")?)?.try_into().ok()?,
+                }
+            }
+            "add_trust"
+                if super::action_declarations::fields(self, f, &["who", "value", "mutual"]) =>
+            {
+                E::AddTrust {
+                    who: country_scope(f.text("who")?)?,
+                    value_milli: strict_scalar_milli(f.get("value")?)?.try_into().ok()?,
+                    mutual: f
+                        .get("mutual")
+                        .map_or(Some(false), super::action_declarations::boolean)?,
+                }
+            }
+            "add_opinion" if f.get("modifier").is_none() => E::AddOpinion {
                 who: scope(f.text("who")?)?,
-                value_milli: f.get("value")?.number(1000)?,
+                value_milli: f.get("value").or_else(|| f.get("amount"))?.number(1000)?,
                 yearly_decay_milli: f.get("yearly_decay").map_or(Some(0), |x| x.number(1000))?,
             },
+            "add_opinion" | "reverse_add_opinion" => {
+                let (who, id, duration) = f.opinion_object()?;
+                let months = match duration {
+                    None => None,
+                    Some(field) if field.op == jomini::text::Operator::Equal => {
+                        let count = scalar_arg(field)?.parse::<u32>().ok()?;
+                        Some(match field.key.as_str() {
+                            "months" => count,
+                            "years" => count.checked_mul(12)?,
+                            _ => return None,
+                        })
+                    }
+                    _ => return None,
+                };
+                E::AddNamedOpinion {
+                    who,
+                    id: id.into(),
+                    months,
+                    reverse: k == "reverse_add_opinion",
+                }
+            }
             "add_country_modifier"
             | "add_province_modifier"
             | "add_permanent_province_modifier" => E::AddModifier {

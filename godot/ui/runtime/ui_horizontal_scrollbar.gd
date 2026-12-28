@@ -2,6 +2,59 @@
 extends RefCounted
 
 
+static func skin_overflow(bar: HScrollBar, left: Texture2D, right: Texture2D, thumb: Texture2D,
+		track: Texture2D, border: Vector2, transpose: bool, arrows_only: bool) -> void:
+	if transpose:
+		left = _transposed_texture(left)
+		right = _transposed_texture(right)
+		thumb = _transposed_texture(thumb)
+		track = _transposed_texture(track)
+		border = Vector2(border.y, border.x)
+	if left == null or right == null or (not arrows_only and (thumb == null or track == null)):
+		return
+	if bar.custom_step < 0.0:
+		# ScrollContainer 的内部条步长为零；箭头每次至少推进一个像素。
+		bar.custom_step = 1.0
+	for suffix in ["", "_highlight", "_pressed"]:
+		bar.add_theme_icon_override("decrement" + suffix, left)
+		bar.add_theme_icon_override("increment" + suffix, right)
+	var rail: StyleBox = StyleBoxEmpty.new()
+	var grabber := rail
+	if not arrows_only:
+		rail = _scroll_style(track, border)
+		grabber = _scroll_style(thumb, (thumb.get_size() - Vector2.ONE) * 0.5)
+	for role in ["scroll", "scroll_focus"]:
+		bar.add_theme_stylebox_override(role, rail)
+	for role in ["grabber", "grabber_highlight", "grabber_pressed"]:
+		bar.add_theme_stylebox_override(role, grabber)
+
+
+static func _transposed_texture(texture: Texture2D) -> Texture2D:
+	if texture == null:
+		return null
+	if not texture.has_meta("ui_stock_scroll_horizontal"):
+		# 纵向库存定义也供横列表使用；旋转实际加载的贴图，保留模组替换。
+		var image := texture.get_image()
+		if image == null or (image.is_compressed() and image.decompress() != OK):
+			return null
+		image.rotate_90(COUNTERCLOCKWISE)
+		texture.set_meta("ui_stock_scroll_horizontal", ImageTexture.create_from_image(image))
+	return texture.get_meta("ui_stock_scroll_horizontal")
+
+
+static func _scroll_style(texture: Texture2D, border: Vector2) -> StyleBoxTexture:
+	var style := StyleBoxTexture.new()
+	style.texture = texture
+	var patch := border.min(texture.get_size() * 0.5)
+	for side in [SIDE_LEFT, SIDE_RIGHT]:
+		style.set_texture_margin(side, patch.x)
+	for side in [SIDE_TOP, SIDE_BOTTOM]:
+		style.set_texture_margin(side, patch.y)
+		style.set_content_margin(side, texture.get_height() * 0.5)
+	style.axis_stretch_horizontal = StyleBoxTexture.AXIS_STRETCH_MODE_TILE
+	return style
+
+
 ## 保留 scrollbarType 的部件和原声明，只给实际迁移的模板启用完整横滑条。
 static func with_parts(source: Dictionary) -> Dictionary:
 	var template := source.duplicate()

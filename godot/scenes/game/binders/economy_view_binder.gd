@@ -9,6 +9,7 @@ const ART := preload("res://scenes/game/binders/eu4_economy_art.gd")
 const STOCK_DIALOG := preload("res://scenes/save/stock_dialog.gd")
 const INCOME := {"monthly_tax": "INCOMETAX", "monthly_production": "INCOMEPROD", "monthly_trade": "INCOMETRADE", "vassal_income": "INCOMEVASSAL"}
 const EXPENSES := {"advisor_salaries": "EXPENSECOURT", "state_maintenance": "EXPENSE_STATE_MAINTENANCE", "base_army_maintenance": "BASE_MAINTENANCE", "excess_army_maintenance": "ARMY_MAINTENANCE_OVERFORCE",
+	"missionary_maintenance": "MISSIONARIESMAINTENANCE",
 	"army_reinforcement": "MODIFIER_REINFORCE_COST", "naval_maintenance": "EXPENSEFM", "fort_maintenance": "EXPENSEFORTM", "colony_maintenance": "COLONIESMAINTENANCE", "loan_interest": "EXPENSEINTEREST", "vassal_fee": "EXPENSEDIPLOMATIC"}
 const MAINTENANCE_LABELS := {
 	"base": ["BASE", "AUG_CELESTIAL_BASE"],
@@ -279,15 +280,6 @@ func _close_loans_when_hidden() -> void:
 func _show_error(_code: String, message: String) -> void:
 	if view.has_control("command_error"):
 		view.set_text("command_error", message)
-		return
-	if STOCK_DIALOG.open(self, _loc("HEADER_ECONOMY"), message) != null:
-		return
-	var dialog := AcceptDialog.new()
-	dialog.dialog_text = message
-	add_child(dialog)
-	dialog.confirmed.connect(dialog.queue_free)
-	dialog.canceled.connect(dialog.queue_free)
-	dialog.popup_centered()
 
 
 func _confirm_bankruptcy() -> void:

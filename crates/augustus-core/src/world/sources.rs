@@ -7,11 +7,16 @@ use super::{ModifierKey, World};
 pub(super) struct Sources {
     pub age: bool,
     pub institution: bool,
+    pub center_province: bool,
+    pub center_area: bool,
+    pub center_country: bool,
     pub idea: bool,
     pub politics: bool,
     pub economy: bool,
+    pub religion: bool,
     pub technology: bool,
     pub colony: bool,
+    pub subject_overlord: bool,
 }
 
 impl World {
@@ -63,6 +68,25 @@ impl World {
         {
             include(key, |s| s.institution = true);
         }
+        for tier in &self.institution_rules.trade_center_tiers {
+            for (key, _) in tier.province.iter().filter_map(|m| m.effect) {
+                include(key, |s| s.center_province = true);
+            }
+            for (key, _) in tier.area.iter().filter_map(|m| m.effect) {
+                include(key, |s| s.center_area = true);
+            }
+            for (key, _) in tier.country.iter().filter_map(|m| m.effect) {
+                include(key, |s| s.center_country = true);
+            }
+        }
+        for &(key, _) in self
+            .diplomacy_rules
+            .subject_types
+            .values()
+            .flat_map(|r| &r.modifier_overlord)
+        {
+            include(key, |s| s.subject_overlord = true);
+        }
         let ideas = &self.idea_rules;
         for effect in ideas.national.values().flat_map(|n| &n.traditions).chain(
             ideas
@@ -80,6 +104,28 @@ impl World {
             include(effect.key, |s| s.idea = true);
         }
         let rules = &self.economy_rules;
+        let religions = &self.religion_rules;
+        for key in [
+            ToleranceOwn,
+            ToleranceHeretic,
+            ToleranceHeathen,
+            GlobalMissionaryStrength,
+        ]
+        .into_iter()
+        .chain(
+            religions
+                .faiths
+                .values()
+                .flat_map(|f| f.modifiers.keys().copied()),
+        )
+        .chain(
+            religions
+                .schools
+                .values()
+                .flat_map(|s| s.modifiers.keys().copied()),
+        ) {
+            include(key, |s| s.religion = true);
+        }
         for key in [GlobalAutonomy, GlobalUnrest].into_iter().chain(
             [
                 &rules.prestige_modifiers,
@@ -88,6 +134,7 @@ impl World {
                 &rules.positive_stability_modifiers,
                 &rules.negative_stability_modifiers,
                 &rules.peace_modifiers,
+                &rules.mercantilism_modifiers,
             ]
             .into_iter()
             .flat_map(|m| m.keys().copied()),

@@ -168,27 +168,21 @@ impl AugustusMapRenderer {
     }
 
     #[func]
-    fn set_map_mode_institution(&mut self, id: GString) -> Option<Gd<ImageTexture>> {
-        let session = self.session.as_ref()?.bind();
-        let (world, player) = session.map_context()?;
-        self.institutions.requested = id.to_string();
-        self.institutions.refresh(world, player, None)
-    }
-
-    #[func]
-    fn cycle_map_institution(&mut self) -> Option<Gd<ImageTexture>> {
-        let session = self.session.as_ref()?.bind();
-        let (world, player) = session.map_context()?;
-        self.institutions.cycle(world.state());
-        self.institutions.refresh(world, player, None)
-    }
-
-    #[func]
-    fn refresh_institution_palette(&mut self, ids: PackedInt64Array) -> Option<Gd<ImageTexture>> {
+    fn set_map_mode_institution(&mut self, id: GString, date: i64) -> Option<Gd<ImageTexture>> {
         let session = self.session.as_ref()?.bind();
         let (world, player) = session.map_context()?;
         self.institutions
-            .refresh(world, player, Some(ids.as_slice()))
+            .refresh(world, player, id.to_string(), date)
+    }
+
+    #[func]
+    fn institution_origins(&self) -> VarDictionary {
+        if let Some(session) = &self.session
+            && let Some((world, _)) = session.bind().map_context()
+        {
+            return self.institutions.origins(world.state());
+        }
+        VarDictionary::new()
     }
 
     #[func]
@@ -233,13 +227,13 @@ impl AugustusMapRenderer {
     }
 
     #[func]
-    fn institution_hover(&self, id: u32) -> VarDictionary {
+    fn institution_hover(&self, id: u32) -> Array<VarDictionary> {
         if let Some(session) = &self.session
             && let Some((world, _)) = session.bind().map_context()
         {
-            return self.institutions.hover(world, id);
+            return self.institutions.hover(world.state(), id);
         }
-        VarDictionary::new()
+        Array::new()
     }
 
     #[func]
@@ -294,6 +288,54 @@ impl AugustusMapRenderer {
     #[func]
     fn get_map_texture(&self) -> Option<Gd<ImageTexture>> {
         self.map_texture.clone()
+    }
+
+    /// 从地图 RGBA 的水面高度通道采样地表网格，按行返回含四边的顶点高度。
+    /// 格数由地图视图指定，边界沿用最近像素。尺寸和像素不匹配时返回空数组。
+    #[func]
+    fn sample_relief(
+        pixels: PackedByteArray,
+        size: Vector2i,
+        cells: Vector2i,
+        sea_level: f64,
+        scale: f64,
+    ) -> PackedFloat32Array {
+        let mut heights = PackedFloat32Array::new();
+        if cells.x <= 0
+            || cells.y <= 0
+            || cells.x > size.x
+            || cells.y > size.y
+            || size.x as usize * size.y as usize != pixels.len() / 4
+            || !pixels.len().is_multiple_of(4)
+        {
+            return heights;
+        }
+        let rgba = pixels.as_slice();
+        let stride = cells.x as usize + 1;
+        heights.resize(stride * (cells.y as usize + 1));
+        let axis = |index: usize, extent: i32, count: i32| {
+            let p = index as f32 * extent as f32 / count as f32 - 0.5;
+            let start = p.floor() as i32;
+            let a = start.clamp(0, extent - 1) as usize;
+            let b = (start + 1).clamp(0, extent - 1) as usize;
+            (a, b, p - p.floor())
+        };
+        let columns: Vec<_> = (0..stride).map(|x| axis(x, size.x, cells.x)).collect();
+        for (y, row) in heights.as_mut_slice().chunks_exact_mut(stride).enumerate() {
+            let (top, bottom, fy) = axis(y, size.y, cells.y);
+            for (h, &(a, b, fx)) in row.iter_mut().zip(&columns) {
+                let sample = |line: usize| {
+                    let offset = line * size.x as usize;
+                    let left = f32::from(rgba[(offset + a) * 4 + 3]);
+                    let right = f32::from(rgba[(offset + b) * 4 + 3]);
+                    left + (right - left) * fx
+                };
+                let upper = sample(top);
+                let level = upper + (sample(bottom) - upper) * fy;
+                *h = ((f64::from(level) - sea_level).max(0.0) * scale) as f32;
+            }
+        }
+        heights
     }
 
     #[func]

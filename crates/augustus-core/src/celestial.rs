@@ -60,6 +60,10 @@ pub struct CelestialParameters {
     pub reform_min_mandate: Option<Money>,
     pub strengthen_government_cost: Option<u32>,
     pub strengthen_government_meritocracy: Option<Money>,
+    pub strengthen_government_legitimacy: Option<Money>,
+    pub strengthen_government_republican_tradition: Option<Money>,
+    pub strengthen_government_devotion: Option<Money>,
+    pub strengthen_government_horde_unity: Option<Money>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -309,12 +313,24 @@ pub struct CelestialDecreeQuote {
     pub expires_on: GameDate,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StrengthenResource {
+    Legitimacy,
+    RepublicanTradition,
+    Devotion,
+    HordeUnity,
+    Meritocracy,
+    RevolutionaryZeal,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StrengthenGovernmentQuote {
     pub reign: u64,
     pub country: String,
     pub date: GameDate,
-    pub meritocracy: Money,
+    pub resource: StrengthenResource,
+    pub balance: Money,
     pub military_power: u32,
     pub cost: u32,
     pub gain: Money,
@@ -331,6 +347,7 @@ pub enum CelestialBlock {
     InsufficientMeritocracy,
     MissingParameters,
     FullMeritocracy,
+    FullGovernmentResource(StrengthenResource),
     InsufficientMilitaryPower,
     NoMonarch,
     UnsupportedReform,
@@ -354,6 +371,7 @@ impl CelestialBlock {
             Self::InsufficientMeritocracy => "celestial.insufficient_meritocracy",
             Self::MissingParameters => "celestial.missing_parameters",
             Self::FullMeritocracy => "celestial.full_meritocracy",
+            Self::FullGovernmentResource(_) => "celestial.full_government_resource",
             Self::InsufficientMilitaryPower => "celestial.insufficient_military_power",
             Self::NoMonarch => "celestial.no_monarch",
             Self::UnsupportedReform => "celestial.unsupported_reform",

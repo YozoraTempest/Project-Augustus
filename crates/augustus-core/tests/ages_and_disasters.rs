@@ -107,6 +107,88 @@ fn rate(w: &World, key: K) -> i64 {
 }
 
 #[test]
+fn seat_age_overview_reports_live_objective_counts_and_thresholds() {
+    use augustus_core::{
+        query::{QueryError, QueryRequest, QueryResponse},
+        script::{CompareOp, Metric, ProvinceGeography, ScopeRef},
+        sync::SeatSyncTarget,
+    };
+
+    let mut rules = ages();
+    rules.definitions[0].objectives = [
+        (
+            "fortified_core_provinces",
+            T::CalcTrueIf {
+                amount: 3,
+                terms: vec![T::AllOwnedProvince(Box::new(T::IsCore(ScopeRef::Root)))],
+            },
+        ),
+        (
+            "frontier_city",
+            T::AnyOwnedProvince(Box::new(T::And(vec![
+                T::Not(Box::new(T::IsCore(ScopeRef::Root))),
+                T::Compare(Metric::Development, CompareOp::Ge, 24),
+            ]))),
+        ),
+        (
+            "exploration",
+            T::Compare(Metric::NumOfContinents, CompareOp::Ge, 4),
+        ),
+        ("recognition", T::Tag("AAA".into())),
+    ]
+    .into_iter()
+    .map(|(id, condition)| AgeObjectiveDef {
+        id: id.into(),
+        allow: T::Always(true),
+        condition,
+    })
+    .collect();
+    let now = date(1, 1);
+    let world = realm()
+        .with_script_geography(
+            [(
+                1,
+                ProvinceGeography {
+                    continent: Some("islands".into()),
+                    ..Default::default()
+                },
+            )]
+            .into(),
+        )
+        .with_age_rules(rules, now);
+    let query = |seat| {
+        world.execute_query(
+            &seat,
+            &[],
+            LedgerPolicy::Limited,
+            now,
+            &QueryRequest::AgesOverview,
+        )
+    };
+    let rows = |tag: &str| {
+        let QueryResponse::AgesOverview(view) = query(SeatSyncTarget::Country(tag.into())) else {
+            panic!("expected age overview");
+        };
+        view.objectives
+            .into_iter()
+            .map(|r| (r.progress_current, r.progress_required, r.completed))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        rows("AAA"),
+        [(1, 3, false), (12, 24, false), (1, 4, false), (1, 1, true)]
+    );
+    assert_eq!(
+        rows("BBB"),
+        [(1, 3, false), (0, 24, false), (0, 4, false), (0, 1, false)]
+    );
+    assert_eq!(
+        query(SeatSyncTarget::Observer { focus: None }),
+        QueryResponse::Error(QueryError::NoCountry)
+    );
+}
+
+#[test]
 fn faith_enables_transition_and_golden_age_outlasts_rewards() {
     let mut religions = ReligionRules::default();
     religions.faiths.insert(

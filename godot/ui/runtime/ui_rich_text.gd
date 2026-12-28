@@ -55,6 +55,51 @@ static func render(label: RichTextLabel, segments: Array, cache: UiFontCache = n
 	_keep_tooltip_hover(label)
 	label.set_meta("ui_rich_segments", segments.duplicate(true))
 
+## 固定高度的摘要只画完整行。按已排版的字符范围截取，颜色标记不占字符和宽度。
+static func fit_summary(label: RichTextLabel, cache: UiFontCache) -> void:
+	if label.get_content_height() <= label.size.y or not label.has_meta("ui_rich_segments"):
+		return
+	var last := label.get_line_count() - 1
+	while last >= 0 and label.get_line_offset(last) + label.get_line_height(last) > label.size.y:
+		last -= 1
+	if last < 0:
+		label.clear()
+		return
+	var span := label.get_line_range(last)
+	var line := label.get_parsed_text().substr(span.x, span.y - span.x).strip_edges(false, true)
+	var font := label.get_theme_font("normal_font")
+	var face := label.get_theme_font_size("normal_font_size")
+	var dots := " ..."
+	var width := float(label.get_line_width(last))
+	var budget := label.size.x - font.get_string_size(dots, HORIZONTAL_ALIGNMENT_LEFT, -1, face).x
+	while width > budget and not line.is_empty():
+		var cut := line.rfind(" ")
+		var keep := cut if cut > 0 else line.length() - 1
+		width -= font.get_string_size(line.substr(keep), HORIZONTAL_ALIGNMENT_LEFT, -1, face).x
+		line = line.left(keep)
+	var left := span.x + line.length()
+	var short := []
+	var colors := 0
+	for chunk: Dictionary in label.get_meta("ui_rich_segments"):
+		if left <= 0:
+			break
+		if chunk.kind in ["plain", "concept"]:
+			var text: String = chunk.text if chunk.kind == "plain" else chunk.label
+			short.append({"kind": "plain", "text": text.left(left)})
+			left -= text.length()
+		else:
+			short.append(chunk)
+			if chunk.kind == "icon":
+				left -= 1
+			elif chunk.kind == "push_color":
+				colors += 1
+			elif chunk.kind == "pop_color" and colors > 0:
+				colors -= 1
+	for index in colors:
+		short.append({"kind": "pop_color"})
+	short.append({"kind": "plain", "text": dots})
+	render(label, short, cache)
+
 static func _keep_tooltip_hover(label: RichTextLabel) -> void:
 	if not (label.has_meta("ui_tooltip_ref") or label.has_meta("ui_text_tooltip") or label.has_meta("ui_stock_text_scroll")):
 		label.mouse_filter = Control.MOUSE_FILTER_IGNORE

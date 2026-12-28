@@ -6,6 +6,7 @@ mod archive;
 mod path;
 mod stack;
 #[cfg(test)]
+#[path = "../../tests/unit/vfs.rs"]
 mod tests;
 
 pub use archive::{MAX_ENTRY_BYTES, ZipLayer};

@@ -344,4 +344,5 @@ impl World {
 }
 
 #[cfg(test)]
+#[path = "../../tests/unit/world/church.rs"]
 mod tests;

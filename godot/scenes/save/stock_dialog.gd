@@ -53,8 +53,9 @@ static func _open(host: Node, title: String, message: String, on_confirm: Callab
 		return null
 	view.set_text("Title", title)
 	view.set_text("Description", message)
-	description.scroll_active = true
-	description.mouse_filter = Control.MOUSE_FILTER_PASS
+	var builder := UiBuilder.new()
+	builder.assets = cache
+	builder.enable_stock_text_scroll(description)
 	background.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	background.focus_mode = Control.FOCUS_NONE
 	popup.visibility_changed.connect(func() -> void:

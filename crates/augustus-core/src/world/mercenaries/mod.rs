@@ -10,4 +10,5 @@ pub use catalog::*;
 pub use contract::*;
 pub use quote::*;
 #[cfg(test)]
+#[path = "../../../tests/unit/world/mercenaries.rs"]
 mod tests;

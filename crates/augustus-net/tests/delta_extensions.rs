@@ -377,8 +377,8 @@ fn slow_seat_sends_only_known_removals_and_discards_revoked_details() {
 }
 
 #[test]
-fn protocol_20_preserves_nonzero_state_bills_and_company_only_changes() {
-    assert_eq!(augustus_core::lockstep::PROTOCOL_VERSION, 24);
+fn protocol_25_preserves_nonzero_state_bills_and_company_only_changes() {
+    assert_eq!(augustus_core::lockstep::PROTOCOL_VERSION, 25);
     let stack = ContentStack::single_base(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../tests/fixtures/mini_eu4"
@@ -388,6 +388,10 @@ fn protocol_20_preserves_nonzero_state_bills_and_company_only_changes() {
     let mut budget = game.state().country_monthly_budget("FRA").unwrap();
     budget.state_maintenance = Money::new(12345, 3);
     d.budget = Some(budget);
+    d.own.get_or_insert_default().merchant_journeys = Some(vec![augustus_core::MerchantJourney {
+        travel: augustus_core::TimedTask::new(d.date, d.date.checked_add_days(3).unwrap()).unwrap(),
+        route: augustus_core::MerchantRoute::Returning { from: "bay".into() },
+    }]);
     d.provinces.entry(2).or_default().trade_company_member = Some(true);
     d.extensions_mut()
         .company_regions
@@ -402,6 +406,62 @@ fn protocol_20_preserves_nonzero_state_bills_and_company_only_changes() {
         decode_delta(&dict, &encode_delta(&dict, &d).unwrap()).unwrap(),
         d
     );
+}
+
+#[test]
+fn spy_slots_survive_v4_and_pending_posts_are_replaced_on_revocation() {
+    use augustus_core::{
+        DiplomatPool, SpyAssignment, SpyMission,
+        sync::{AuthoritativeBaseline, SpySlots},
+    };
+    let dict = dictionary();
+    let mut order = delta();
+    order.lists.diplomats = Some(Some(DiplomatPool::default()));
+    order.lists.own_spy_slots = Some(SpySlots {
+        actor: "FRA".into(),
+        revision: 1,
+        assignments: vec![(
+            1,
+            SpyAssignment {
+                target: "ENG".into(),
+                mission: SpyMission::BuildSpyNetwork,
+                started_on: order.date,
+            },
+        )],
+    });
+    let base = AuthoritativeBaseline {
+        states: vec![0, 2, 1],
+        initial: order.clone(),
+    };
+    let bytes = codec::encode_baseline(&dict, &base).unwrap();
+    assert_eq!(codec::decode_baseline(&dict, &bytes).unwrap(), base);
+    let bytes = encode_delta(&dict, &order).unwrap();
+    assert_eq!(decode_delta(&dict, &bytes).unwrap(), order);
+    let mut forged = codec::expand(&bytes, codec::MAX_FRAME).unwrap();
+    forged[0] = 2; // Country(FRA) -> Observer { focus: Some(FRA) }
+    assert!(decode_delta(&dict, &codec::compress(&forged, codec::MAX_FRAME).unwrap()).is_err());
+    let mut other = order.clone();
+    other.target = SeatSyncTarget::Country("ENG".into());
+    assert!(encode_delta(&dict, &other).is_err());
+
+    let mut pending = CoalescedDelta {
+        server_tick: 1,
+        clock: ClockState {
+            paused: true,
+            speed: 1,
+        },
+        delta: order,
+    };
+    let mut revoke = delta();
+    revoke.lists.diplomats = Some(None);
+    revoke.lists.own_spy_slots = Some(SpySlots {
+        actor: "FRA".into(),
+        revision: 2,
+        assignments: vec![],
+    });
+    pending.merge(revoke.clone());
+    let bytes = encode_delta(&dict, &pending.delta).unwrap();
+    assert_eq!(decode_delta(&dict, &bytes).unwrap(), revoke);
 }
 
 #[test]
@@ -655,7 +715,13 @@ fn release_20_explicit_trade_and_espionage_room() {
             &codec::decode_baseline(&dict, &bytes).unwrap(),
         )
         .unwrap();
-    assert!(client.capture_espionage().assignments.is_empty());
+    assert_eq!(
+        client.diplomacy().diplomat_pool("FRA").spy_tasks(),
+        loaded.diplomacy().diplomat_pool("FRA").spy_tasks()
+    );
+    let private = client.capture_espionage();
+    assert_eq!(private.assignments.len(), 1);
+    assert!(private.networks.is_empty() && private.operations.is_empty());
 }
 
 #[test]
@@ -979,6 +1045,8 @@ fn m7c_both_marriage_endpoints_must_be_known() {
         Role::Ruler,
         CourtPerson {
             name: "Rex".into(),
+            culture: None,
+            religion: None,
             dynasty: None,
             birth_date: None,
             female: false,

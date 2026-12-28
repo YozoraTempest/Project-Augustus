@@ -32,19 +32,24 @@ fn diplomacy_categories(actions: &[(&str, &str, DiplomaticAction)]) -> VarDictio
     let mut relations = PackedStringArray::new();
     let mut alliances = PackedStringArray::new();
     let mut influence = PackedStringArray::new();
+    let mut dynastic = PackedStringArray::new();
     for &(key, _, kind) in actions {
         let group = match kind {
             SendImproveRelations | RecallDiplomat | SendInsult | SendScornfulInsult => {
                 &mut relations
             }
-            RoyalMarriage | BreakMarriage | ClaimThrone | AcceptSuccession | DeclineSuccession => {
-                continue;
-            }
-            OfferAlliance | BreakAlliance | RequestMilitaryAccess | CancelMilitaryAccess => {
-                &mut alliances
-            }
+            OfferAlliance
+            | BreakAlliance
+            | RequestMilitaryAccess
+            | CancelMilitaryAccess
+            | OfferMilitaryAccess
+            | RevokeMilitaryAccess => &mut alliances,
+            RoyalMarriage | BreakRoyalMarriage => &mut dynastic,
+            BreakMarriage | ClaimThrone | AcceptSuccession | DeclineSuccession => continue,
             DemandVassalization | ReleaseSubject | StartAnnexation | CancelAnnexation
-            | OfferTributary | AskForTributary | BreakTributary => &mut influence,
+            | Guarantee | RevokeGuarantee | OfferTributary | AskForTributary | BreakTributary => {
+                &mut influence
+            }
         };
         group.push(&GString::from(key.trim_start_matches("can_")));
     }
@@ -52,6 +57,7 @@ fn diplomacy_categories(actions: &[(&str, &str, DiplomaticAction)]) -> VarDictio
         "relations" => &relations,
         "alliances" => &alliances,
         "influence" => &influence,
+        "dynastic" => &dynastic,
         "economic" => &PackedStringArray::new(),
     }
 }

@@ -56,7 +56,9 @@ impl World {
         self
     }
     pub fn capture_trade_centers_and_ports(&self) -> TradeCentersAndPorts {
-        self.trade_sites.clone()
+        let mut saved = self.trade_sites.clone();
+        saved.levels.extend(&self.institutions.trade_center_levels);
+        saved
     }
     pub fn restore_trade_centers_and_ports(
         &mut self,
@@ -65,7 +67,7 @@ impl World {
         if saved
             .levels
             .iter()
-            .any(|(&id, &l)| !self.is_active_land(id) || l > 3 || l == self.historical_level(id))
+            .any(|(&id, &l)| !self.valid_center_level(id, l) || l == self.historical_level(id))
             || saved.independent_trade_ports.iter().any(|(tag, &id)| {
                 !self.valid_trade_port(tag, id)
                     || self.country(tag).is_none_or(|c| c.capital == Some(id))
@@ -73,7 +75,12 @@ impl World {
         {
             return Err("invalid trade center or independent trade port".into());
         }
-        self.trade_sites = saved;
+        self.trade_sites.independent_trade_ports = saved.independent_trade_ports;
+        self.trade_sites.levels.clear();
+        self.institutions.trade_center_levels.clear();
+        for (id, level) in saved.levels {
+            self.store_center_level(id, level);
+        }
         Ok(())
     }
     fn historical_level(&self, id: u32) -> u8 {
@@ -82,13 +89,6 @@ impl World {
             .get(&id)
             .copied()
             .unwrap_or_default()
-    }
-    pub fn trade_center_level(&self, id: u32) -> u8 {
-        self.trade_sites
-            .levels
-            .get(&id)
-            .copied()
-            .unwrap_or_else(|| self.historical_level(id))
     }
     pub fn trade_center_ids(&self) -> impl Iterator<Item = &u32> {
         self.institution_rules
@@ -121,20 +121,22 @@ impl World {
         select: impl FnOnce(&TradeCenter) -> &BTreeMap<K, ModifierValue>,
         m: &mut ModifierAccumulator,
     ) {
-        let level = self.trade_center_level(id);
-        if let Some(&value) = self.center(id, level).and_then(|c| select(c).get(&key)) {
+        if let Some(center) = self.trade_center(id)
+            && let Some(&value) = select(center).get(&key)
+        {
             m.push(ModifierEntry {
                 scope,
                 source: ModifierSource::TradeCenter {
-                    province: id,
-                    level,
+                    id: center.name.clone(),
                 },
                 value,
             });
         }
     }
     pub(super) fn collect_center_modifiers(&self, id: u32, key: K, m: &mut ModifierAccumulator) {
-        if self.capital_rules.centers.is_empty() {
+        if !self.institution_rules.trade_center_tiers.is_empty()
+            || self.capital_rules.centers.is_empty()
+        {
             return;
         }
         if matches!(
@@ -161,14 +163,20 @@ impl World {
         }
     }
     pub(super) fn collect_center_global(&self, tag: &str, key: K, m: &mut ModifierAccumulator) {
-        if key == K::NavyTraditionDecay {
+        if key == K::NavyTraditionDecay && self.institution_rules.trade_center_tiers.is_empty() {
             for id in self.owned_land_provinces(tag) {
                 self.add_center(id, key, ModifierScope::Country, |c| &c.global, m);
             }
         }
     }
+    fn valid_center_level(&self, id: u32, level: u8) -> bool {
+        self.is_active_land(id)
+            && (level <= 3
+                || (self.institution_rules.trade_centers.contains_key(&id)
+                    && self.trade_center_tier(id, level).is_some()))
+    }
     pub fn set_trade_center_level(&mut self, id: u32, level: u8) -> Result<(), E> {
-        if !self.is_active_land(id) || level > 3 {
+        if !self.valid_center_level(id, level) {
             return Err(E::InvalidCapitalAction);
         }
         if level == self.trade_center_level(id) {
@@ -181,12 +189,22 @@ impl World {
         }
         Ok(())
     }
-    fn write_trade_center(&mut self, id: u32, level: u8) {
-        if level == self.historical_level(id) {
-            self.trade_sites.levels.remove(&id);
-        } else {
-            self.trade_sites.levels.insert(id, level);
+    fn store_center_level(&mut self, id: u32, level: u8) {
+        self.institutions.trade_center_levels.remove(&id);
+        self.trade_sites.levels.remove(&id);
+        if level != self.historical_level(id) {
+            if self.institution_rules.trade_centers.contains_key(&id)
+                && self.trade_center_tier(id, level).is_some()
+            {
+                self.institutions.trade_center_levels.insert(id, level);
+            } else {
+                // 脚本可移除中心或在没有历史中心的省份新增中心。
+                self.trade_sites.levels.insert(id, level);
+            }
         }
+    }
+    fn write_trade_center(&mut self, id: u32, level: u8) {
+        self.store_center_level(id, level);
         let owner = self.provinces[&id].owner.as_deref();
         let domains = D::TRADE
             | D::PROVINCE_ECO
@@ -370,6 +388,17 @@ impl World {
                 r.port
             }
             CapitalAction::UpgradeTradeCenter => {
+                if !self.institution_rules.trade_center_tiers.is_empty() {
+                    let cost = self
+                        .quote_trade_center(tag, id, true, self.modifier_date?)
+                        .ok()?
+                        .cost;
+                    // 首都命令只接受整金币报价，小数报价由贸易中心命令处理。
+                    if !cost.fract().is_zero() {
+                        return None;
+                    }
+                    return u32::try_from(cost).ok();
+                }
                 let level = self.trade_center_level(id);
                 if !(1..3).contains(&level)
                     || !(self.land_status(tag, id) == LandStatus::State
@@ -468,5 +497,5 @@ impl World {
 }
 
 #[cfg(test)]
-#[path = "capital_tests.rs"]
+#[path = "../../tests/unit/world/capital.rs"]
 mod tests;

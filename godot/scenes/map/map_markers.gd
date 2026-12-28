@@ -10,6 +10,7 @@ const FLAGS_PER_ROW := 5
 const TRADE_BUILD_USEC := 4500
 
 var map: ProvinceMapView
+var worksites: Array = []
 var _ui := UiRuntime.new()
 var _icons := {}
 var _parked_icons := {}
@@ -17,7 +18,8 @@ var _trade_rows := {}
 var _pending_trade: Dictionary[String, Vector2] = {}
 var _switch_frame := -1
 var _trade_active := false
-var _trade_stamp := ""
+var _trade_refresh := 0
+var _normal_positions_queued := false
 var _routes: TradeRoutes
 var _sites: TradeSites
 var _branches: Array = []
@@ -49,13 +51,17 @@ func setup(view: ProvinceMapView) -> void:
 		GameSession.ui_font_cache, "fort_mapicon")
 	# 地图加载时只准备共用的标牌模板。各节点数据和旗帜进入视野后再分批绑定。
 	if _ui.view != null:
-		_ui.top_level_template("trade_mapicon")
-		_ui.top_level_template("trade_route_branch")
+		_ui.prepare_repeated_template("fort_mapicon")
+		_ui.prepare_repeated_template("trade_mapicon")
+		_ui.prepare_repeated_template("trade_route_branch")
 	_sites.setup(map, _ui)
 	_ui.layout_resolution_changed.connect(_reload_layout)
 	if map._renderer != null and map.map_sprite.texture != null:
 		set_trade_art(map._renderer.get_trade_map(false))
-	refresh()
+	_trade_refresh = GameSession.ui_refresh.register(self, [self], _matches_trade, _read_trade)
+	GameSession.ui_refresh.set_active(_trade_refresh, _trade_active)
+	if not _trade_active:
+		refresh()
 
 
 func _reload_layout(_resolution: Vector2) -> void:
@@ -85,8 +91,11 @@ func set_trade_active(active: bool) -> void:
 		_trade_active = active
 		_switch_frame = Engine.get_process_frames()
 		_routes.set_trade_active(active)
-		_sites.set_trade_active(active)
-		refresh()
+		_trade_rows.clear()
+		_sites.set_trade_active(false)
+		GameSession.ui_refresh.set_active(_trade_refresh, active)
+		if not active:
+			refresh()
 
 
 func set_trade_art(data: Dictionary) -> void:
@@ -107,32 +116,39 @@ func set_trade_art(data: Dictionary) -> void:
 	_routes.set_routes(_branches, arrow, terrain, normal, data.get("route_effect", {}))
 
 
-func refresh(trade_changed := true) -> void:
+func refresh() -> void:
 	if map == null or _ui.view == null or GameSession.backend == null:
 		return
-	var include_trade := false
 	if _trade_active:
-		var stamp := str(GameSession.backend.get_clock_state().get("date", "")).left(7)
-		include_trade = trade_changed or stamp != _trade_stamp
-		_trade_stamp = stamp
+		GameSession.ui_refresh.request(_trade_refresh, false)
+		return
 	var seen := {}
-	var data: Dictionary = {}
-	if include_trade or not _trade_active:
-		data = GameSession.backend.get_map_icons(include_trade)
-	if not _trade_active:
-		_sync_forts(data.get("forts", []), seen)
-		_sync_construction(data.get("construction", []), seen)
-		_sync_battles(data.get("battles", []), seen)
-	if include_trade:
-		var rows: Array = data.get("trade", [])
-		_sites.sync(data.get("sites", []))
-		_trade_rows.clear()
-		_index_trade(rows)
-		seen = _trade_rows
-	elif _trade_active:
-		for key: String in _icons:
-			if key.begins_with("trade:"):
-				seen[key] = true
+	var data := GameSession.backend.get_map_icons(false)
+	_sync_forts(data.get("forts", []), seen)
+	_sync_construction(data.get("construction", []), seen)
+	_sync_battles(data.get("battles", []), seen)
+	_retire_missing(seen)
+
+
+func _matches_trade(change: Dictionary) -> bool:
+	return change.get("month_ticked", false) or (int(change.get("domains", 0)) & (
+		AugustusSession.DIRTY_MAP_CONTROL | AugustusSession.DIRTY_MODIFIERS | AugustusSession.DIRTY_TRADE)) != 0
+
+
+func _read_trade(_change: Dictionary) -> void:
+	if _trade_active and _ui.view != null and GameSession.backend != null:
+		GameSession.ui_refresh.reads.read_source(self, self, GameSession.backend.read_trade_map_icons, _publish_trade)
+
+
+func _publish_trade(data: Dictionary) -> void:
+	_sites.sync(data.get("sites", []))
+	_sites.set_trade_active(true)
+	_trade_rows.clear()
+	_index_trade(data.get("trade", []))
+	_retire_missing(_trade_rows)
+
+
+func _retire_missing(seen: Dictionary) -> void:
 	var retired: Array[Node] = []
 	for key: String in _icons.keys():
 		if not seen.has(key):
@@ -152,6 +168,8 @@ func _icon(key: String, template: String, item: Dictionary, seen: Dictionary) ->
 		return {}
 	var holder := Control.new()
 	holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	if not _trade_active:
+		holder.hide()
 	holder.set_meta("eu4_name", key)
 	add_child(holder)
 	var base := _ui.instance_template(template, holder)
@@ -203,19 +221,48 @@ func _sync_forts(rows: Array, seen: Dictionary) -> void:
 
 
 func _sync_construction(rows: Array, seen: Dictionary) -> void:
-	for item: Dictionary in rows:
-		var key := "construction:%d" % int(item.province)
+	var changed := rows.size() != worksites.size()
+	for i in rows.size():
+		if changed: break
+		var old: Dictionary = worksites[i]
+		var current: Dictionary = rows[i]
+		changed = old.province != current.province or old.model != current.model or old.position != current.position
+	worksites = rows
+	if changed and map._models != null:
+		map._models.set_worksites(rows)
+	# 模型按入队逆序排列；进度窗按正序占位，征兵和造船只显示先入队的一条。
+	var province := -1
+	var slot := 0
+	var military_seen := false
+	for index in range(rows.size() - 1, -1, -1):
+		var item: Dictionary = rows[index]
+		if item.province != province:
+			province = item.province
+			slot = 0
+			military_seen = false
+		var model_slot := slot
+		slot += 1
+		if item.work_kind in ["army", "naval"]:
+			if military_seen:
+				continue
+			military_seen = true
+		var key := "construction:%d:%s" % [int(item.province), item.work_kind]
 		var icon := _icon(key, "construction_progress_mapicon", item, seen)
 		if icon.is_empty():
 			continue
-		var children := _children(icon.base)
-		_present_progress(children.get("construction_progress_bar") as TextureRect,
-			item.get("building", null))
-		_present_progress(children.get("army_progress_bar") as TextureRect, item.get("army", null))
-		_present_progress(children.get("naval_progress_bar") as TextureRect, item.get("naval", null))
-		var frame := children.get("construction_progress_bar_frame") as TextureRect
-		if frame != null:
-			frame.visible = true
+		icon.model_slot = model_slot
+		if not icon.has("worksite_meter"):
+			var children := _children(icon.base)
+			var active := "%s_progress_bar" % item.work_kind
+			for name in ["construction_progress_bar", "army_progress_bar", "naval_progress_bar"]:
+				var meter := children.get(name) as TextureRect
+				if meter != null:
+					meter.visible = name == active
+			var frame := children.get("construction_progress_bar_frame") as TextureRect
+			if frame != null:
+				frame.visible = true
+			icon.worksite_meter = children.get(active) as TextureRect
+		_present_progress(icon.worksite_meter, item.progress)
 
 
 func _present_progress(meter: TextureRect, value: Variant) -> void:
@@ -229,7 +276,7 @@ func _present_progress(meter: TextureRect, value: Variant) -> void:
 	if bar == null:
 		return
 	bar.max_value = 100.0
-	bar.value = clampf(float(value), 0.0, 100.0)
+	bar.value = clampf(floorf(float(value)), 0.0, 100.0)
 
 
 func _progress_bar(meter: TextureRect) -> TextureProgressBar:
@@ -268,6 +315,7 @@ func _index_trade(rows: Array) -> void:
 func _mount_trade(key: String, row: Dictionary) -> void:
 	var icon: Dictionary = _icons.get(key, {})
 	if not icon.is_empty() and (is_same(icon.data, row) or icon.data == row):
+		icon.data = row
 		return
 	var source: Dictionary = row.source
 	icon = _icon(key, "trade_route_branch" if row.has("branch") else "trade_mapicon", row, {})
@@ -489,60 +537,95 @@ func update_positions() -> void:
 	if map == null or map.map_sprite.texture == null:
 		return
 	_routes.update_paths()
+	if _trade_active:
+		_update_trade_positions()
+	elif not _normal_positions_queued and not _icons.is_empty():
+		# 只合并不参与鼠标交互的标记；贸易控件的命中位置随镜头同步更新。
+		_normal_positions_queued = true
+		_update_normal_positions.call_deferred()
+
+
+func _update_trade_positions() -> void:
 	_sites.update_positions()
-	if _icons.is_empty() and not _trade_active:
+	var bound := Rect2(Vector2.ZERO, map.size).grow(BOUNDS_MARGIN)
+	var eye := CameraMotion.ground_camera_position(map.camera.position)
+	var span := map.map_viewport.size.y / map.camera.zoom.y
+	var radius_sq := CameraMotion.province_icon_radius_squared(span)
+	var width := map.map_sprite.texture.get_width()
+	# 按远景参考图校准：有本国贸易力量的大框比支路和小框多保留一档。
+	var power_radius_sq := CameraMotion.province_icon_radius_squared(span, 1.5)
+	_pending_trade.clear()
+	for key: String in _trade_rows:
+		var row: Dictionary = _trade_rows[key]
+		var offset: Vector2 = row.position - eye
+		offset.x -= roundf(offset.x / width) * width
+		var limit := radius_sq if row.detail_only else power_radius_sq
+		var local := map.project_marker(row.position) if offset.length_squared() <= limit else Vector2.INF
+		var icon: Dictionary = _icons.get(key, {})
+		if not bound.has_point(local):
+			if not icon.is_empty():
+				icon.holder.hide()
+			continue
+		if icon.is_empty():
+			_pending_trade[key] = local
+			continue
+		if not is_same(icon.data, row):
+			_mount_trade(key, row)
+		icon.holder.position = local
+		icon.holder.show()
+	set_process(not _pending_trade.is_empty())
+
+
+func _update_normal_positions() -> void:
+	_normal_positions_queued = false
+	if _trade_active or _icons.is_empty() or map.map_sprite.texture == null:
 		return
 	var bound := Rect2(Vector2.ZERO, map.size).grow(BOUNDS_MARGIN)
 	var eye := CameraMotion.ground_camera_position(map.camera.position)
 	var span := map.map_viewport.size.y / map.camera.zoom.y
 	var radius_sq := CameraMotion.province_icon_radius_squared(span)
 	var width := map.map_sprite.texture.get_width()
-	if _trade_active:
-		# 按远景参考图校准：有本国贸易力量的大框比支路和小框多保留一档。
-		var power_radius_sq := CameraMotion.province_icon_radius_squared(span, 1.5)
-		_pending_trade.clear()
-		for key: String in _trade_rows:
-			var row: Dictionary = _trade_rows[key]
-			var offset: Vector2 = row.position - eye
-			offset.x -= roundf(offset.x / width) * width
-			var limit := radius_sq if row.detail_only else power_radius_sq
-			var local := map.project_marker(row.position) if offset.length_squared() <= limit else Vector2.INF
-			if not bound.has_point(local):
-				if _icons.has(key):
-					_icons[key].holder.hide()
-				continue
-			if not _icons.has(key):
-				_pending_trade[key] = local
-				continue
-			_mount_trade(key, row)
-			_icons[key].holder.position = local
-			_icons[key].holder.show()
-		set_process(not _pending_trade.is_empty())
-		return
 	var player_battles := {}
-	if map.fleet_markers != null:
-		for fleet: Dictionary in map.fleet_markers.fleets.values():
-			if fleet.get("engaged", false):
-				player_battles[int(fleet.province)] = true
+	var check_fleets := map.fleet_markers != null
 	var counters_shown := map.army_markers != null and map.army_markers.visible
+	var height := CameraMotion.height_for_span(span)
+	var hide_forts := radius_sq < 0.0 or height <= 1.5 * map._camera_height_limits(map._unzoomed_span()).x
+	var near_worksites := height <= float(map.graphics_defines.get("detailed_cutoff", 0.0))
 	for icon: Dictionary in _icons.values():
 		var holder: Control = icon.holder
+		var fort := icon.has("fort")
+		if fort and hide_forts:
+			holder.hide()
+			continue
 		var item: Dictionary = icon.data
 		var point: Vector2 = item.position
-		if icon.has("fort") or bool(icon.get("detail_only", false)):
+		if icon.has("worksite_meter"):
+			if not near_worksites or map._models == null:
+				holder.hide()
+				continue
+			point = map._models.worksite_position(item.province, icon.model_slot)
+			if not point.is_finite():
+				holder.hide()
+				continue
+		if fort or bool(icon.get("detail_only", false)):
 			var offset := point - eye
 			offset.x -= roundf(offset.x / width) * width
 			if offset.length_squared() > radius_sq:
 				holder.hide()
 				continue
+		var battle_kind := str(item.get("kind", ""))
+		if battle_kind == "land" and counters_shown:
+			holder.hide()
+			continue
 		var local := map.project_marker(point)
 		var show := local.is_finite() and bound.has_point(local)
-		var battle_kind := str(item.get("kind", ""))
-		if show and not battle_kind.is_empty():
-			if battle_kind == "naval" and player_battles.has(int(item.province)):
-				show = false
-			elif battle_kind == "land" and counters_shown:
-				show = false
+		if show and battle_kind == "naval":
+			if check_fleets:
+				check_fleets = false
+				for fleet: Dictionary in map.fleet_markers.fleets.values():
+					if fleet.get("engaged", false):
+						player_battles[int(fleet.province)] = true
+			show = not player_battles.has(int(item.province))
 		holder.visible = show
 		if show:
 			holder.position = local

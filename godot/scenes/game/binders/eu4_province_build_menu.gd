@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends RefCounted
 
+const UiValue := preload("res://ui/runtime/ui_value.gd")
 const StockDialog := preload("res://scenes/save/stock_dialog.gd")
 const STOCK_GLOW := preload("res://ui/runtime/ui_stock_glow.gd")
 const SLOT_TEMPLATE := "building_progress_entry"
@@ -25,6 +26,7 @@ var _built := PackedStringArray()
 var _project: Dictionary = {}
 var _choice_state: Array = []
 var _slot_state: Array = []
+var _slot_layout: Array = []
 var _province_id := 0
 var _province_name := ""
 var _queue: Control
@@ -54,7 +56,15 @@ func _init(ui: UiRuntime, directory: String) -> void:
 		var list := view.get_control_in(picker, "list1") as ScrollContainer
 		if list != null:
 			list.mouse_filter = Control.MOUSE_FILTER_PASS
-			list.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+			if list.horizontal_scroll_mode == ScrollContainer.SCROLL_MODE_DISABLED:
+				var spec: Dictionary = list.get_meta("ui_layout_data")
+				var bar_type := UiBuilder._extension_text(spec.extensions, "scrollbartype").to_lower()
+				if bar_type == "standardlistbox_invisible":
+					list.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
+				else:
+					list.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+					ui._builder.skin_stock_horizontal_scrollbar(list.get_h_scroll_bar(),
+						"standardlistbox_slider" if bar_type.is_empty() else bar_type)
 			# PASS 只向父级传递事件，须从列表命中区域排除同级的返回按钮。
 			if list is UiBuilder.STOCK_LIST:
 				list.clip_above(back)
@@ -85,7 +95,7 @@ static func fits_large(view: UiView, height: float) -> bool:
 	return background != null and background.size.y > 0 and height >= background.size.y * background.scale.y
 
 func _bind_choices(view: UiView) -> void:
-	var has_overlay := _ui.top_level_template(OVERLAY_TEMPLATE) != null
+	var has_overlay := _ui.prepare_repeated_template(OVERLAY_TEMPLATE) != null
 	for button: Button in _grid.find_children("*", "Button", false, false):
 		var name := str(button.get_meta("eu4_name"))
 		var key := name.trim_prefix("build_")
@@ -227,6 +237,31 @@ func _show_slots(capacity: int, count: int, requirements: Array,
 		elif not locked: tip = _loc("EMPTY_BUILDING_SLOT" if owned else "EMPTY_BUILDING_SLOT_OTHER")
 		_tip(slot.button, tip)
 	for i in range(count, _slots.size()): _slots[i].row.hide()
+	fit_slots_around_trade_center()
+
+func fit_slots_around_trade_center() -> void:
+	if _slots.is_empty(): return
+	var view := _ui.view
+	var parent := view.get_control("general_buildings_window")
+	var occupied := Rect2()
+	for name in ["center_of_trade_button", "center_of_trade_icon"]:
+		var center := view.get_control_in(parent, name)
+		if center != null and UiRuntime.is_window_shown(center):
+			occupied = center.get_rect()
+			break
+	var layout := [occupied, _slots.size(), _ui.layout_resolution]
+	if _slot_layout == layout: return
+	var cell := 0
+	var markers := PackedStringArray(SLOT_MARKERS)
+	for slot in _slots:
+		var row: Control = slot.row
+		while true:
+			if not _ui.place_template(row, parent, null, markers, cell):
+				return
+			cell += 1
+			if not row.get_rect().intersects(occupied):
+				break
+	_slot_layout = layout
 
 func _show_choices() -> void:
 	var project_id := str(_project.get("id", ""))
@@ -266,9 +301,9 @@ func _show_choices() -> void:
 		var cost: RichTextLabel = choice.cost
 		if price != null: value += "¤"
 		if unaffordable and not show_blocked_mask:
-			value = GameSession.assets.colorize_text(value, "negative")
+			value = UiValue.negative(value)
 		UiRichText.set_source(cost, value, _ui.font_cache)
-		var tip := GameSession.assets.colorize_text(_building_name(key), "highlight")
+		var tip := UiValue.highlight(_building_name(key))
 		if key == project_id:
 			tip = _project_tip()
 		elif key in _built:
@@ -325,8 +360,8 @@ func _can_cancel() -> bool:
 func _cancel_text() -> String:
 	return _loc("CANCEL_BUILDING_PROGRESS").replace("$BUILDING$", str(_project.get("name", ""))).replace("$PROVINCE$", _province_name).replace(
 		"$PERCENTAGE_RETURNED|%1Y$", "%s (%s¤)" % [
-			GameSession.assets.colorize_text("%.1f%%" % (float(_project.refund_permille) / 10.0), "highlight"),
-			GameSession.assets.colorize_text(str(_project.refund), "highlight")])
+			UiValue.highlight("%.1f%%" % (float(_project.refund_permille) / 10.0)),
+			UiValue.highlight(str(_project.refund))])
 
 func _confirm_cancel(notice := "") -> void:
 	if _can_cancel():

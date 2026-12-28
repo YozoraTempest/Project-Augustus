@@ -1832,6 +1832,7 @@ fn estate_governance_rules() -> GovernmentRules {
 fn estate_definition(id: &str, attribute: &str) -> EstateDef {
     EstateDef {
         id: id.into(),
+        custom_names: Vec::new(),
         icon_index: 0,
         color_rgb: [0, 0, 0],
         trigger: T::Not(Box::new(T::HasGovernmentAttribute(attribute.into()))),
@@ -1854,6 +1855,7 @@ fn guild_privilege(
 ) -> EstatePrivilegeDef {
     EstatePrivilegeDef {
         id: "guild_charter".into(),
+        province_previews: Default::default(),
         estate_id: "estate_guilds".into(),
         icon_id: String::new(),
         loyalty_milli: 0,
@@ -2952,6 +2954,8 @@ fn mechanics_world_with_court(
         dynasty: Some("Dynasty".into()),
         birth_date: Some(day(1420, 1, 1)),
         female: false,
+        culture: None,
+        religion: None,
     });
     let mut bbb = Country::new("BBB");
     bbb.capital = Some(2);
@@ -3675,6 +3679,98 @@ fn monthly_mechanics_sources_gain_development_ruler_and_global_toggle() {
 }
 
 #[test]
+fn suppressed_monthly_sources_keep_the_query_and_overextension_gain_live() {
+    let mut power = mechanic_power("strain", 100);
+    power.increases_with_global = Some(false);
+    power.base_monthly_growth = Some(125_000);
+    power.modifiers.push(power_window(
+        PowerModifierKind::Scaled,
+        0,
+        100_000,
+        vec![(K::TechnologyCost, ModifierValue::Permille(1_000))],
+    ));
+    let mut blocked = mechanic_power("unknown", 100);
+    blocked.increases_with_global = Some(false);
+    let mut land = owned_province("AAA", (4, 3, 3), 0);
+    land.cores.clear();
+    let date = day(1450, 1, 1);
+    let mut world = mechanics_world_custom(
+        date,
+        3,
+        vec![mechanic("alpha", vec![power, blocked])],
+        vec![
+            (1, owned_province("AAA", (2, 2, 2), 0)),
+            (2, owned_province("BBB", (1, 1, 1), 0)),
+            (3, land),
+        ],
+        |catalog, _| {
+            catalog.uncovered_power_modifier_keys.extend([
+                "monthly_strain".to_owned(),
+                "unknown_gain_modifier".to_owned(),
+            ]);
+            catalog.modifiers.insert(
+                "over_extension".into(),
+                augustus_core::script::ModifierDef {
+                    id: "over_extension".into(),
+                    values: BTreeMap::new(),
+                    power_values: vec![PowerModifierValue {
+                        power_id: "strain".into(),
+                        kind: PowerModifierValueKind::Gain,
+                        amount: 250_000,
+                    }],
+                    unsupported_keys: Vec::new(),
+                    invalid_keys: Vec::new(),
+                },
+            );
+        },
+    )
+    .with_politics_rules(PoliticsRules {
+        overextension_per_dev_permille: 40,
+        ..Default::default()
+    });
+    let QueryResponse::GovernmentMechanics(view) = world.execute_query(
+        &SeatSyncTarget::Country("AAA".into()),
+        &[],
+        LedgerPolicy::Standard,
+        date,
+        &QueryRequest::GovernmentMechanics,
+    ) else {
+        panic!("missing government mechanics");
+    };
+    let powers = &view.mechanics[0].powers;
+    assert_eq!(powers[0].value_milli, Some(0));
+    let monthly = powers[0].monthly.as_ref().unwrap();
+    assert_eq!(monthly.projected_value_milli, 125);
+    assert_eq!(monthly.gain_micro, 100_000);
+    assert_eq!(powers[1].value_milli, None);
+    let added = world
+        .change_government_power(
+            "AAA",
+            "alpha",
+            "strain",
+            PowerChange::AddMilli(10_000),
+            date,
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(added.new_value_milli, 11_000);
+    let entries = world
+        .country_modifier_breakdown("AAA", K::TechnologyCost)
+        .unwrap()
+        .entries;
+    assert!(entries.iter().any(|entry| {
+        matches!(&entry.source, ModifierSource::GovernmentPower { power_id, .. } if power_id == "strain")
+            && entry.value == ModifierValue::Permille(110)
+    }));
+    let next = advance_to(&mut world, date, 31);
+    let balance = world
+        .power_balance("AAA", "alpha", "strain", next, None)
+        .unwrap();
+    assert_eq!(balance.value_milli, 11_125);
+}
+
+#[test]
 fn monthly_mechanics_endpoint_edges_rollback_and_cycle_guard() {
     use augustus_core::script::{DecisionDef, EffectStmt as E, WeightSpec};
 
@@ -3963,6 +4059,8 @@ fn ruler_change_resets_declared_powers_without_rng_or_endpoints() {
                 dynasty: Some("Dynasty".into()),
                 birth_date: Some(day(1300, 1, 1)),
                 female: false,
+                culture: None,
+                religion: None,
             });
             aaa.heir = Some(CourtPerson {
                 name: "Same Name".into(),
@@ -3972,6 +4070,8 @@ fn ruler_change_resets_declared_powers_without_rng_or_endpoints() {
                 dynasty: Some("Dynasty".into()),
                 birth_date: Some(day(1420, 1, 1)),
                 female: false,
+                culture: None,
+                religion: None,
             });
         },
     );

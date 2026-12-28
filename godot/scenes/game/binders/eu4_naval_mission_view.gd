@@ -22,7 +22,6 @@ const SORT_TIPS := {
 	"sort_current_power": ["TRADE_CURRENT_POWER_SORT", "Sort by current trade power"],
 }
 const DIRTY := AugustusSession.DIRTY_MILITARY | AugustusSession.DIRTY_TRADE
-const StockDialog := preload("res://scenes/save/stock_dialog.gd")
 const Layout := preload("res://scenes/game/binders/eu4_diplomatic_layout.gd")
 
 var _ui: UiRuntime
@@ -142,18 +141,29 @@ func _matches(change: Dictionary) -> bool:
 	return change.get("reset", false) or (int(change.get("domains", 0)) & DIRTY) != 0
 
 
-func _refresh(change: Dictionary) -> void:
-	if is_open():
-		if not _original:
-			return
-		_refresh_fleet()
-		if _showing_nodes:
-			_load_quotes()
-		else:
-			_refresh_mission_entries()
+func _refresh(_change: Dictionary) -> void:
+	if not is_open() or not _window.is_visible_in_tree():
+		return
+	_refresh_fleet()
+	if _fleet.is_empty():
+		close(true)
+	elif not _original:
+		var mission: Variant = _fleet.get("mission")
+		var active := mission is Dictionary and not (mission as Dictionary).is_empty()
+		if _fallback_title != null:
+			_fallback_title.text = str(mission.get("desc", "")) if active else _loc("SELECT_TRADENODE_PATROL")
+		if _fallback_cancel != null:
+			_fallback_cancel.visible = active
+			_fallback_cancel.disabled = not active or not fleet_can_order(_fleet)
+		_load_quotes()
+	elif _showing_nodes:
+		_load_quotes()
+	else:
+		_refresh_mission_entries()
 
 
 func _refresh_fleet() -> void:
+	_fleet = {}
 	if _fleet_id <= 0:
 		return
 	for fleet: Dictionary in GameSession.backend.get_fleets():
@@ -163,34 +173,24 @@ func _refresh_fleet() -> void:
 
 
 func open(fleet: Dictionary) -> void:
-	_fleet = fleet
 	_fleet_id = int(fleet.get("id", 0))
-	_pending = false
 	_quotes = {}
+	_present_nodes()
 	if _original:
 		_showing_nodes = false
 		if _trade_lists != null:
 			_trade_lists.visible = false
 		if _mission_list != null:
 			_mission_list.visible = true
-		_refresh_mission_entries()
 		UiRuntime.set_window_shown(_window, true)
 		_reposition()
-		GameSession.ui_refresh.request(_subscription)
 	else:
-		var mission: Variant = fleet.get("mission")
-		var active := mission is Dictionary and not (mission as Dictionary).is_empty()
-		if _fallback_title != null:
-			_fallback_title.text = str(mission.get("desc", "")) if active else _loc("SELECT_TRADENODE_PATROL")
-		if _fallback_cancel != null:
-			_fallback_cancel.visible = active
-			_fallback_cancel.disabled = not active
 		_window.show()
-		_load_quotes()
+	GameSession.ui_refresh.request(_subscription)
 
 
-func close() -> void:
-	if _pending:
+func close(force := false) -> void:
+	if _pending and not force:
 		return
 	if _original and _window != null:
 		_hide_bars()
@@ -243,9 +243,8 @@ func _hide_bars() -> void:
 
 
 func _mission_entries() -> Array:
-	var has_light := _fleet_has_light()
-	var embarked := _fleet_embarked()
-	var can_start := has_light and not embarked
+	var has_light := fleet_has_light(_fleet)
+	var embarked := fleet_embarked(_fleet)
 	var protect_tip := _loc("SELECT_TRADENODE_PATROL_DESC")
 	if not has_light:
 		protect_tip = tr("AUG_FLEET_HAS_NO_LIGHT_SHIPS")
@@ -257,7 +256,7 @@ func _mission_entries() -> Array:
 		"tooltip": protect_tip,
 		"frame": 1,
 		"action": "protect",
-		"enabled": can_start,
+		"enabled": fleet_can_start(_fleet),
 	}]
 	var mission: Variant = _fleet.get("mission")
 	if mission is Dictionary and not mission.is_empty():
@@ -267,7 +266,7 @@ func _mission_entries() -> Array:
 			"tooltip": str(mission.get("desc", "")),
 			"frame": 1,
 			"action": "cancel",
-			"enabled": true,
+			"enabled": fleet_can_order(_fleet),
 		})
 	return entries
 
@@ -303,10 +302,15 @@ func _bind_mission_entry(row: Control, item: Dictionary) -> void:
 func _on_mission_action(action: String) -> void:
 	if _pending:
 		return
-	if action == "cancel":
-		await _dispatch("cancel_fleet_mission", {"fleet_id": _fleet_id}, true)
+	_refresh_fleet()
+	if _fleet.is_empty():
+		close()
 		return
-	if not _fleet_can_start_mission():
+	if action == "cancel":
+		await _on_cancel_mission()
+		return
+	if not fleet_can_start(_fleet):
+		_refresh_mission_entries()
 		return
 	_showing_nodes = true
 	if _mission_list != null:
@@ -317,7 +321,10 @@ func _on_mission_action(action: String) -> void:
 
 
 func _load_quotes() -> void:
-	if _fleet_id <= 0:
+	if not is_open() or not _window.is_visible_in_tree() or not fleet_can_start(_fleet):
+		if not _quotes.is_empty():
+			_quotes = {}
+			_present_nodes()
 		return
 	var data: Variant = GameSession.session.get_fleet_trade_mission_quote(_fleet_id)
 	if not data is Dictionary or data.is_empty():
@@ -431,7 +438,7 @@ func _on_sort(key: int) -> void:
 
 
 func _assign_node(node_id: String) -> void:
-	if _pending or node_id.is_empty():
+	if _pending or node_id.is_empty() or not fleet_can_start(_fleet):
 		return
 	await _dispatch("assign_fleet_protect_trade", {"fleet_id": _fleet_id, "node_id": node_id}, true)
 
@@ -442,8 +449,7 @@ func _dispatch(kind: String, args: Dictionary, close_on_success: bool) -> void:
 	_pending = true
 	var result: Dictionary = await GameSession.dispatch_command(kind, args)
 	_pending = false
-	if not bool(result.get("ok", false)):
-		StockDialog.open_notice(_window, _loc("SELECT_TRADENODE_PATROL"), str(result.get("message", "")))
+	if _fleet_id != int(args.fleet_id) or not bool(result.get("ok", false)):
 		return
 	if close_on_success:
 		mission_changed.emit()
@@ -453,27 +459,31 @@ func _dispatch(kind: String, args: Dictionary, close_on_success: bool) -> void:
 
 
 func _on_cancel_mission() -> void:
-	if _pending or _fleet_id <= 0:
+	if _pending or not fleet_can_order(_fleet) or not _fleet.get("mission") is Dictionary:
 		return
 	await _dispatch("cancel_fleet_mission", {"fleet_id": _fleet_id}, true)
 
 
-func _fleet_has_light() -> bool:
-	var has := bool(_fleet.get("has_light_ships", false))
-	if not _fleet.has("has_light_ships") and _fleet.get("counts") is Array:
-		var counts: Array = _fleet.get("counts")
+static func fleet_has_light(fleet: Dictionary) -> bool:
+	var has := bool(fleet.get("has_light_ships", false))
+	if not fleet.has("has_light_ships") and fleet.get("counts") is Array:
+		var counts: Array = fleet.get("counts")
 		has = not counts.is_empty() and int(counts[0]) > 0
 	return has
 
 
-func _fleet_embarked() -> bool:
-	var cargo: Variant = _fleet.get("cargo", [])
+static func fleet_embarked(fleet: Dictionary) -> bool:
+	var cargo: Variant = fleet.get("cargo", [])
 	return cargo is Array and not (cargo as Array).is_empty()
 
 
-func _fleet_can_start_mission() -> bool:
-	return _fleet_has_light() and not _fleet_embarked() \
-		and not bool(_fleet.get("engaged", false)) and not bool(_fleet.get("retreating", false))
+static func fleet_can_order(fleet: Dictionary) -> bool:
+	return int(fleet.get("id", 0)) > 0 and fleet.get("stance", "own") == "own" \
+		and not bool(fleet.get("engaged", false)) and not bool(fleet.get("retreating", false))
+
+
+static func fleet_can_start(fleet: Dictionary) -> bool:
+	return fleet_can_order(fleet) and fleet_has_light(fleet) and not fleet_embarked(fleet)
 
 
 func _bind_press(button: BaseButton, handler: Callable) -> void:

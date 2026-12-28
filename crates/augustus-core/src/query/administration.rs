@@ -2,6 +2,7 @@
 use super::{GameDate, LedgerPolicy, Money, QueryError, QueryRequest, SeatSyncTarget, View};
 use crate::politics::CoreGrade;
 pub use crate::politics::CoreQuote;
+use crate::{ModifierSource, ModifierValue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -57,6 +58,8 @@ pub struct AdministrationView {
     pub date: GameDate,
     pub used: Money,
     pub limit: Money,
+    pub capacity_sources: Vec<(ModifierSource, ModifierValue)>,
+    pub expansion_capacity: Money,
     pub penalties: Value,
     pub maintenance: Money,
     pub last_payment: Option<Money>,
@@ -194,11 +197,44 @@ impl View<'_> {
             ActionQuote::new(if upgrade { "upgrade_core" } else { "core_all" }, quote)
                 .require(affordable, "politics.insufficient_power"),
         );
+        let mut capacity_sources = Vec::new();
+        if province.is_none() && area.is_none() {
+            let active = w.script_state().country_modifiers.get(tag);
+            for entry in report
+                .flat
+                .entries
+                .into_iter()
+                .chain(report.modifier.entries)
+            {
+                let visible = match &entry.source {
+                    ModifierSource::TimedModifier { id } => {
+                        !active.is_some_and(|items| items.iter().any(|m| m.hidden && &m.id == id))
+                    }
+                    ModifierSource::Monument { province }
+                    | ModifierSource::ParliamentSeat { province } => self.explored(*province),
+                    ModifierSource::LargeColonialNation { colony_tag: owner }
+                    | ModifierSource::SubjectUpgrade {
+                        subject_tag: owner, ..
+                    }
+                    | ModifierSource::TradeCompanyBonus { owner, .. } => self.known(owner),
+                    ModifierSource::TradeCompanyInvestment { investor, area, .. } => {
+                        self.known(investor)
+                            && ids.iter().any(|&id| w.area_of(id) == Some(area.as_str()))
+                    }
+                    _ => true,
+                };
+                if visible {
+                    capacity_sources.push((entry.source, entry.value));
+                }
+            }
+        }
         Ok(AdministrationView {
             country: tag.into(),
             date: self.date,
             used: report.used,
             limit: report.limit,
+            capacity_sources,
+            expansion_capacity: report.expansion_capacity,
             penalties: json!(report.penalties),
             maintenance: bills.next_payment,
             last_payment: bills.last_payment,

@@ -145,6 +145,14 @@ func set_text(name: String, text: String, color: Color = Color.TRANSPARENT) -> v
 func set_control_text(control: Control, text: String, color := Color.TRANSPARENT) -> void:
 	if control == null:
 		return
+	if runtime != null and ("[" in text or control.has_meta("ui_bound_source")):
+		if control.has_meta("ui_bound_source") and control.get_meta("ui_bound_source") == text:
+			return
+		if runtime.bind_text_source(control, text):
+			text = "…"
+	apply_control_text(control, text, color)
+
+func apply_control_text(control: Control, text: String, color := Color.TRANSPARENT) -> void:
 	var value := [text, color]
 	if control.get_meta("_ui_view_text", []) == value:
 		return
@@ -174,7 +182,9 @@ func set_tooltip(name: String, text: String) -> void:
 		control.tooltip_text = text
 
 func set_tooltip_ref(name: String, tooltip_id: String, scope_args: Dictionary = {}) -> void:
-	var control := _require(name)
+	set_control_tooltip_ref(_require(name), tooltip_id, scope_args)
+
+func set_control_tooltip_ref(control: Control, tooltip_id: String, scope_args: Dictionary = {}) -> void:
 	if control == null:
 		return
 	var id := control.get_instance_id()
@@ -195,18 +205,14 @@ func set_tooltip_ref(name: String, tooltip_id: String, scope_args: Dictionary = 
 	if not is_instance_valid(manager):
 		return
 	var entered := manager.begin_hover.bind(control, tooltip_id, scope_args.duplicate(true))
-	var exited := manager.end_hover.bind(control)
 	var original_filter := control.mouse_filter
 	if original_filter == Control.MOUSE_FILTER_IGNORE:
 		control.mouse_filter = Control.MOUSE_FILTER_PASS
 	var legacy_text := control.tooltip_text
 	control.tooltip_text = ""
 	control.mouse_entered.connect(entered)
-	control.mouse_exited.connect(exited)
-	control.tree_exiting.connect(exited)
 	_tooltip_refs[id] = {"control": weakref(control), "manager": manager, "mouse_filter": original_filter,
-		"legacy_text": legacy_text, "connections": [[control.mouse_entered, entered],
-			[control.mouse_exited, exited], [control.tree_exiting, exited]]}
+		"legacy_text": legacy_text, "entered": entered}
 	if control.is_inside_tree() and control.get_viewport().gui_get_hovered_control() == control:
 		entered.call()
 
@@ -218,11 +224,8 @@ func _clear_tooltip_ref(id: int) -> void:
 	var control := binding.control.get_ref() as Control
 	if control == null:
 		return
-	for pair: Array in binding.connections:
-		var source: Signal = pair[0]
-		var callback: Callable = pair[1]
-		if source.is_connected(callback):
-			source.disconnect(callback)
+	if control.mouse_entered.is_connected(binding.entered):
+		control.mouse_entered.disconnect(binding.entered)
 	control.mouse_filter = binding.mouse_filter
 	control.tooltip_text = binding.legacy_text
 	var manager: UiTooltipManager = binding.manager
@@ -368,22 +371,39 @@ func bind_list(name: String, template_name: String, items: Array, row_binder: Ca
 		controller.bind_items(items, "", row_binder)
 
 func bind_keyed_list(control_name: String, template_name: String, items: Array, key_field: String,
-		row_binder: Callable, within: Control = null) -> void:
+		row_binder: Callable, within: Control = null, after_bind := Callable()) -> void:
 	var controller := _list_controller(control_name, template_name, UiListController.Mode.POOLED, key_field, within)
 	if controller != null:
+		controller.after_bind = after_bind
 		controller.bind_items(items, key_field, row_binder)
 
-func bind_grid(control_name: String, template_name: String, items: Array, key_field: String, row_binder: Callable) -> void:
+func bind_grid(control_name: String, template_name: String, items: Array, key_field: String, row_binder: Callable,
+		reader := Callable(), after_bind := Callable()) -> void:
 	var controller := _list_controller(control_name, template_name, UiListController.Mode.GRID, key_field)
 	if controller != null:
-		controller.bind_items(items, key_field, row_binder)
+		controller.after_bind = after_bind
+		controller.bind_items(items, key_field, row_binder, reader)
+
+## 按实际滚动区域和模板行高准备首屏，复用绑定时的列表池。
+func reserve_keyed_list(anchor: Control, control_name: String, template_name: String,
+		key_field: String, within: Control = null) -> int:
+	var controller := _list_controller(control_name, template_name, UiListController.Mode.POOLED, key_field, within)
+	return controller.reserve_first_screen(anchor) if controller != null else 0
+
+
+func bind_window(control_name: String, template_name: String, total: int, fetch: Callable,
+		binder: Callable, within: Control = null) -> void:
+	var controller := _list_controller(control_name, template_name, UiListController.Mode.POOLED, "id", within)
+	if controller != null:
+		controller.bind_window(total, fetch, binder)
+
 
 func bind_virtual_list(control_name: String, template_name: String, total_count: int, row_height: float,
 		range_fetcher: Callable, row_binder: Callable, overscan: int = 3, within: Control = null,
-		preserve_list_layout := false) -> void:
+		preserve_list_layout := false, reader := Callable()) -> void:
 	var controller := _list_controller(control_name, template_name, UiListController.Mode.VIRTUAL, "", within, preserve_list_layout)
 	if controller != null:
-		controller.bind_virtual(total_count, row_height, range_fetcher, row_binder, overscan)
+		controller.bind_virtual(total_count, row_height, range_fetcher, row_binder, overscan, reader)
 
 func bind_overlapping(name: String, items: Array, item_binder: Callable) -> void:
 	var controller := _list_controller(name, "", UiListController.Mode.OVERLAPPING)
@@ -497,6 +517,8 @@ func _inspect_slots_in(node: Control, slots: Dictionary) -> void:
 static func capture_row_defaults(row: Control) -> void:
 	var defaults := {"min_size": row.custom_minimum_size, "tooltip": row.tooltip_text,
 		"tooltip_ref": row.get_meta("ui_tooltip_ref", {}), "visible": row.visible}
+	if row.has_meta("ui_text_tooltip"):
+		defaults.text_tooltip = row.get_meta("ui_text_tooltip")
 	if row is Button or row is Label or row is LineEdit or row is RichTextLabel:
 		defaults["text"] = row.text
 	if row is RichTextLabel:
@@ -522,6 +544,8 @@ static func reset_pooled_row(row: Control, cache: UiFontCache = null) -> void:
 		return
 	row.custom_minimum_size = defaults.min_size
 	row.tooltip_text = defaults.tooltip
+	if row.has_meta("ui_text_tooltip") or defaults.has("text_tooltip"):
+		row.set_meta("ui_text_tooltip", defaults.get("text_tooltip"))
 	row.set_meta("ui_tooltip_ref", null if defaults.tooltip_ref.is_empty() else defaults.tooltip_ref)
 	row.visible = defaults.visible
 	if defaults.has("text"):

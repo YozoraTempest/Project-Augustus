@@ -168,6 +168,9 @@ impl TriggerExpr {
             | AnyNeighborCountry(x)
             | AnyFriendlyCoastBorderProvince(x)
             | AnyNeighborProvince(x)
+            | AnyRivalCountry(x)
+            | AnyEnemyCountry(x)
+            | AnyWarEnemyCountry(x)
             | AnySubjectCountry(x) => x
                 .support_for(want)
                 .min(if want { Blocked } else { Partial }),
@@ -176,6 +179,7 @@ impl TriggerExpr {
             }
             | AllCountry(x)
             | AllSubjectCountry(x)
+            | AllRivalCountry(x)
             | AllStateProvince(x)
             | AllTradeNode(x)
             | AllTradeNodeMemberProvince(x)
@@ -306,12 +310,47 @@ pub(super) fn subject_countries<'a>(
     subject_tags(w, tag).map(|t| ScopeTarget::Country(t.into()))
 }
 
+fn war_enemy_tags<'a>(w: &'a World, tag: &str) -> BTreeSet<&'a String> {
+    w.wars_of(tag)
+        .filter_map(|war| Some(war.participants(war.side_of(tag)?.opposite()).keys()))
+        .flatten()
+        .collect()
+}
+
+pub(super) fn war_enemy_countries(w: &World, tag: &str) -> Vec<ScopeTarget> {
+    war_enemy_tags(w, tag)
+        .into_iter()
+        .map(|enemy| ScopeTarget::Country(enemy.clone()))
+        .collect()
+}
+
 fn subject_tags<'a>(w: &'a World, tag: &'a str) -> impl Iterator<Item = &'a str> + 'a {
     w.diplomacy()
         .subjects
         .iter()
         .filter(move |(_, s)| s.overlord == tag)
         .map(|(t, _)| t.as_str())
+        .chain(
+            w.diplomacy()
+                .tributary_overlords
+                .iter()
+                .filter(move |(_, overlord)| overlord.as_str() == tag)
+                .map(|(t, _)| t.as_str()),
+        )
+}
+
+fn subject_type<'a>(w: &'a World, tag: &str) -> Option<&'a str> {
+    let d = w.diplomacy();
+    d.subject(tag)
+        .map(crate::SubjectRelation::script_type_id)
+        .or_else(|| d.tributary_overlord(tag).map(|_| "tributary_state"))
+}
+
+fn subject_overlord<'a>(w: &'a World, tag: &str) -> Option<&'a str> {
+    let d = w.diplomacy();
+    d.subject(tag)
+        .map(|tie| tie.overlord.as_str())
+        .or_else(|| d.tributary_overlord(tag))
 }
 
 /// `uses_piety` 等授权条件的三值结果：`None` 表示规则不明，求值器映射为 Unknown。
@@ -403,6 +442,16 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// 让同一批界面条件共享任务归属、贸易力量和视野查询。
+    /// `read` 接收只读求值器并返回 `R`，这一批读完即释放缓存。
+    pub fn with_query_cache<R>(self, read: impl FnOnce(Evaluator<'_>) -> R) -> R {
+        let cache = EvaluationCache::default();
+        read(Evaluator {
+            cache: Some(&cache),
+            ..self
+        })
+    }
+
     /// Share projections only while the same world is immutably borrowed.
     pub(crate) fn with_cached_income<R>(self, read: impl FnOnce(Evaluator<'_>) -> R) -> R {
         self.with_trade_ledger(None, read)
@@ -439,14 +488,9 @@ impl<'a> Evaluator<'a> {
             return TriBool::False;
         }
         if let Some(cache) = self.cache
-            && let Some(found) = cache.has_mission(
-                self.world,
-                self.world.mission_catalog(),
-                tag,
-                id,
-                depth,
-                |candidates| self.mission_slot_winner(tag, depth, candidates),
-            )
+            && let Some(found) = cache.has_mission(self.world, tag, id, depth, |candidates| {
+                self.mission_slot_winner(tag, depth, candidates)
+            })
         {
             return found.into();
         }
@@ -465,6 +509,11 @@ impl<'a> Evaluator<'a> {
 
     pub fn eval_bool(&self, c: &ScopeContext, e: &TriggerExpr) -> bool {
         self.eval_tri(c, e) == TriBool::True
+    }
+
+    pub(crate) fn metric_value(&self, scope: &ScopeContext, metric: &Metric) -> Option<i64> {
+        let view = View::new(scope);
+        self.metric(&view, metric, view.current)
     }
 
     /// ROOT and THIS start on the actor. FROM stays a node across nested PREV hops.
@@ -487,7 +536,7 @@ impl<'a> Evaluator<'a> {
         let origin = ScopeContext::country(actor);
         let mut view = View::new(&origin);
         view.from = Target::TradeNode(node);
-        self.evaluate_view(&view, expr, 0)
+        self.evaluate_view(&view, None, expr, 0)
     }
 
     pub fn eval_tri(&self, c: &ScopeContext, e: &TriggerExpr) -> TriBool {
@@ -501,24 +550,51 @@ impl<'a> Evaluator<'a> {
     }
 
     pub(crate) fn evaluate(&self, c: &ScopeContext, e: &TriggerExpr, depth: u8) -> TriBool {
-        self.evaluate_view(&View::new(c), e, depth)
+        self.evaluate_view(&View::new(c), None, e, depth)
     }
 
-    fn evaluate_view(&self, c: &View<'_>, e: &TriggerExpr, depth: u8) -> TriBool {
+    fn evaluate_view(
+        &self,
+        c: &View<'_>,
+        parent: Option<&View<'_>>,
+        e: &TriggerExpr,
+        depth: u8,
+    ) -> TriBool {
         use TriggerExpr::*;
         if depth > MAX_SCOPE_DEPTH {
             return TriBool::Unknown;
         }
-        let eval = |x: &TriggerExpr| self.evaluate_view(c, x, depth + 1);
+        let eval = |x: &TriggerExpr| self.evaluate_view(c, parent, x, depth + 1);
         let nested = |t, x: &TriggerExpr| {
-            c.enter(t)
-                .map_or(TriBool::Unknown, |n| self.evaluate_view(&n, x, depth + 1))
+            c.enter(t).map_or(TriBool::Unknown, |n| {
+                self.evaluate_view(&n, Some(c), x, depth + 1)
+            })
         };
         match e {
+            ProvinceIdPrevPrev => {
+                let previous = parent
+                    .and_then(|view| view.resolve(self.world, &ScopeRef::Prev))
+                    .and_then(Target::province);
+                c.current
+                    .province()
+                    .zip(previous)
+                    .map_or(TriBool::Unknown, |(a, b)| (a == b).into())
+            }
             HasMission(id) => c
                 .current
                 .country()
                 .map_or(TriBool::Unknown, |tag| self.has_mission(tag, id, depth + 1)),
+            CanBeOverlord(id) if c.current.country().is_some() => {
+                self.world.diplomacy_rules().subject_types.get(id).map_or(
+                    TriBool::Unknown,
+                    |rules| {
+                        rules
+                            .is_potential_overlord
+                            .as_ref()
+                            .map_or(TriBool::True, eval)
+                    },
+                )
+            }
             FirstMatch(arms) => {
                 for (limit, body) in arms {
                     match eval(limit) {
@@ -597,13 +673,29 @@ impl<'a> Evaluator<'a> {
                 name,
                 all,
                 body,
-            } => combine(
-                self.world
-                    .region_provinces(*kind, name)
-                    .iter()
-                    .map(|&p| nested(Target::Province(p), body)),
-                *all,
-            ),
+            } => {
+                let name = if name == "region_for_scope_province" {
+                    let Some(region) = c
+                        .current
+                        .province()
+                        .and_then(|id| self.world.script_geography.get(&id))
+                        .and_then(|geo| geo.region.as_deref())
+                        .filter(|name| !name.is_empty())
+                    else {
+                        return TriBool::Unknown;
+                    };
+                    region
+                } else {
+                    name.as_str()
+                };
+                combine(
+                    self.world
+                        .region_provinces(*kind, name)
+                        .iter()
+                        .map(|&p| nested(Target::Province(p), body)),
+                    *all,
+                )
+            }
             CountOwned {
                 value,
                 include_subjects,
@@ -664,6 +756,41 @@ impl<'a> Evaluator<'a> {
                         matches!(e, AllSubjectCountry(_)),
                     )
                 })
+            }
+            AnyRivalCountry(x) | AllRivalCountry(x) => {
+                c.current.country().map_or(TriBool::Unknown, |tag| {
+                    combine(
+                        self.world
+                            .diplomacy()
+                            .rivals_of(tag)
+                            .map(|t| nested(Target::Country(t), x)),
+                        matches!(e, AllRivalCountry(_)),
+                    )
+                })
+            }
+            AnyEnemyCountry(x) => c.current.country().map_or(TriBool::Unknown, |tag| {
+                combine(
+                    self.world
+                        .diplomacy()
+                        .enemies_of(tag)
+                        .map(|t| nested(Target::Country(t), x)),
+                    false,
+                )
+            }),
+            AnyWarEnemyCountry(x) => {
+                let Some(tag) = c
+                    .current
+                    .country()
+                    .filter(|t| self.world.country(t).is_some())
+                else {
+                    return TriBool::Unknown;
+                };
+                combine(
+                    war_enemy_tags(self.world, tag)
+                        .into_iter()
+                        .map(|t| nested(Target::Country(t), x)),
+                    false,
+                )
             }
             InstitutionOrigin(key, x) => self
                 .world
@@ -754,7 +881,7 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    fn predicate(&self, c: &View<'_>, e: &TriggerExpr) -> Option<bool> {
+    fn predicate<'expr>(&self, c: &View<'_>, e: &'expr TriggerExpr) -> Option<bool> {
         use TriggerExpr::*;
         let w = self.world;
         let s = &w.script_state;
@@ -805,12 +932,14 @@ impl<'a> Evaluator<'a> {
                 .is_some_and(|a| x.as_ref().is_none_or(|id| a.agenda_id == *id)),
             HasEstateAgendaAutoCompletion => flag("auto_complete_estate_agenda_all")?,
             HasDisabledEstate(x) => w.has_disabled_estate(tag?, x)?,
-            IsCenterOfRevolution => w
-                .revolution
-                .history
-                .center
-                .current()
-                .is_some_and(|c| Some(c.province) == id),
+            IsCenterOfRevolution => {
+                let id = id?;
+                w.revolution
+                    .history
+                    .center
+                    .current()
+                    .is_some_and(|c| c.province == id)
+            }
             HasRevolutionInProvince => {
                 w.revolution_progress(id?) == crate::revolution_types::Progress::COMPLETE
             }
@@ -969,12 +1098,6 @@ impl<'a> Evaluator<'a> {
             }
             IsEmperorOfChina => w.celestial_emperor() == Some(tag?),
             UsesMeritocracy => w.uses_meritocracy(tag?),
-            HasOwnerReligion => {
-                province()?.religion.as_deref()?
-                    == w.country(province()?.owner.as_deref()?)?
-                        .religion
-                        .as_deref()?
-            }
             DefenderOfFaith => w.is_defender_of_faith(tag?).ok()?,
             ReligiousBorder => {
                 let t = tag?;
@@ -1002,6 +1125,16 @@ impl<'a> Evaluator<'a> {
             }
             HasOwnerCulture => w.culture_status(id?)? == crate::CultureStatus::Primary,
             HasOwnerAcceptedCulture => w.culture_status(id?)? == crate::CultureStatus::Accepted,
+            ProvinceIsOrAcceptsCulture => {
+                matches!(
+                    w.culture_status(id?)?,
+                    crate::CultureStatus::Primary | crate::CultureStatus::Accepted
+                )
+            }
+            HasOwnerReligion => {
+                province()?.religion.as_deref()? == w.province_owner(id?)?.religion.as_deref()?
+            }
+            SecondaryReligion(faith) => country()?.secondary_religion.as_ref() == Some(faith),
             IsGreatPower => w.is_great_power(tag?)?,
             IsEmperor => w.hre.emperor.as_deref() == Some(tag?),
             IsElector => w.hre.electors.contains(tag?),
@@ -1064,7 +1197,28 @@ impl<'a> Evaluator<'a> {
                     || s.global_event_targets.contains_key(name)
             }
             HasSavedGlobalEventTarget(name) => s.global_event_targets.contains_key(name),
-            Compare(m, op, b) => op.matches(self.metric(c, m)?, *b),
+            Compare(m, op, b) => op.matches(self.metric(c, m, c.current)?, *b),
+            DevelopmentOfOverlordFraction(op, fraction) => {
+                country()?;
+                let total = |owner: &str| {
+                    w.owned_land_provinces(owner).try_fold(0_i64, |sum, id| {
+                        sum.checked_add(i64::try_from(w.province(id)?.development.total()?).ok()?)
+                    })
+                };
+                let denominator = total(other(&ScopeRef::Overlord)?)?;
+                if denominator == 0 {
+                    return None;
+                }
+                op.matches(
+                    total(tag?)?.checked_mul(1000)?,
+                    denominator.checked_mul(*fraction)?,
+                )
+            }
+            CompareCountry(m, op, r) => {
+                country()?;
+                let rhs = Target::Country(other(r)?);
+                op.matches(self.metric(c, m, c.current)?, self.metric(c, m, rhs)?)
+            }
             CheckVariable(name, op, rhs) => {
                 let target = c.current.owned()?;
                 op.matches(s.variable(&target, name), s.operand(&target, rhs))
@@ -1171,9 +1325,7 @@ impl<'a> Evaluator<'a> {
                     *w.visibility_for(Some(t)).get(p as usize)? > 0
                 }
             }
-            Tag(t) if t.eq_ignore_ascii_case("root") => tag? == c.origin.root.country()?,
-            Tag(t) if t.eq_ignore_ascii_case("from") => tag? == c.from.country()?,
-            Tag(t) if t.eq_ignore_ascii_case("prev") => tag? == other(&ScopeRef::Prev)?,
+            TagScope(reference) => tag? == other(reference)?,
             Tag(t) => tag? == t,
             Exists(r) => c.resolve(w, r).is_some_and(|t| {
                 t.country()
@@ -1243,10 +1395,22 @@ impl<'a> Evaluator<'a> {
                 .province_modifiers
                 .get(&id?)
                 .is_some_and(|v| v.iter().any(|m| m.id == *x)),
-            IsSubjectOfType(name) => {
-                let kind = crate::SubjectKind::from_script_name(name)?;
-                w.diplomacy().subject(tag?).is_some_and(|s| s.kind == kind)
+            IsSubjectOfType(name) => subject_type(w, tag?) == Some(name.as_str()),
+            IsSubjectOfTypeWithOverlord(r, name) => {
+                let actor = tag?;
+                subject_overlord(w, actor) == Some(other(r)?)
+                    && subject_type(w, actor) == Some(name.as_str())
             }
+            HasSubjectOfType(name) => {
+                subject_tags(w, tag?).any(|subject| subject_type(w, subject) == Some(name.as_str()))
+            }
+            SameOverlord(r) => {
+                let other = other(r)?;
+                subject_overlord(w, tag?)
+                    .is_some_and(|overlord| subject_overlord(w, other) == Some(overlord))
+            }
+            IsRival(r) => w.diplomacy().rival(tag?, other(r)?),
+            IsEnemy(r) => w.diplomacy().enemy(tag?, other(r)?),
             IsColonialNation => w
                 .diplomacy()
                 .subject(tag?)
@@ -1272,12 +1436,7 @@ impl<'a> Evaluator<'a> {
                     .is_some_and(|s| s.overlord == target && kind.is_none_or(|k| s.kind == k))
                     || (kind.is_none() && w.diplomacy().tributary_overlord(tag) == Some(target))
             }
-            OverlordOf(r) => {
-                let t = tag?;
-                w.diplomacy()
-                    .subject(other(r)?)
-                    .is_some_and(|s| s.overlord == t)
-            }
+            OverlordOf(r) => subject_overlord(w, other(r)?) == Some(tag?),
             HasInstitution(key) => match &c.current {
                 Target::TradeNode(_) => return None,
                 Target::Province(p) => w.institutions.progress(*p, key) == crate::FULL_PROGRESS,
@@ -1310,9 +1469,14 @@ impl<'a> Evaluator<'a> {
                 LandStatus::Territory => false,
                 _ => return None,
             },
-            IsStateCore(r) => province()?.core_grade(other(r)?) == Some(CoreGrade::Full),
-            IsTerritorialCore(r) => {
-                province()?.core_grade(other(r)?) == Some(CoreGrade::Territorial)
+            IsStateCore(r) | IsTerritorialCore(r) => {
+                province()?;
+                let grade = if matches!(e, IsStateCore(_)) {
+                    CoreGrade::Full
+                } else {
+                    CoreGrade::Territorial
+                };
+                w.core_grade(other(r)?, id?) == Some(grade)
             }
             IsIsland => w.is_island(id?),
             HighestValueTradeNode | StrongestInHighestNode => {
@@ -1366,9 +1530,79 @@ impl<'a> Evaluator<'a> {
                     }
                 }
             }
-            IsSubject => w.diplomacy().subject(tag?).is_some(),
+            IsSubject => subject_overlord(w, tag?).is_some(),
+            IsOverseasSubject => {
+                let Some(overlord) = subject_overlord(w, country()?.tag()) else {
+                    return Some(false);
+                };
+                let continent =
+                    |capital: u32| w.script_geography.get(&capital)?.continent.as_deref();
+                continent(country()?.capital?)? != continent(w.country(overlord)?.capital?)?
+            }
+            IsInDeficit => w.country_monthly_budget(tag?)?.balance() < Money::ZERO,
+            IsMigratoryTribe => w.government_flag_at(tag?, "allow_migration", self.date)?,
+            IsPrimitive => {
+                let rules = w.institution_rules();
+                rules
+                    .primitive_technology_groups
+                    .contains(rules.technology_groups.get(country()?.tag())?)
+            }
+            SameDynasty(r) => {
+                let left = country()?.monarch.as_ref()?.dynasty.as_ref()?;
+                let right = w.country(other(r)?)?.monarch.as_ref()?.dynasty.as_ref()?;
+                left == right
+            }
             IsAtWar => w.wars_of(tag?).next().is_some(),
             WarWith(r) => w.at_war(tag?, other(r)?),
+            IsInWar(filter) => {
+                country()?;
+                let current = tag?;
+                let resolve = |target: Option<&'expr WarCountry>| match target {
+                    None => Some(None),
+                    Some(WarCountry::Current) => Some(Some(current)),
+                    Some(WarCountry::Scope(r)) => other(r).map(Some),
+                };
+                let attacker = resolve(filter.attacker_leader.as_ref())?;
+                let defender = resolve(filter.defender_leader.as_ref())?;
+                let attacking = resolve(filter.attackers.as_ref())?;
+                let defending = resolve(filter.defenders.as_ref())?;
+                let cb = filter.casus_belli.as_deref();
+                if cb.is_some_and(|id| !w.diplomacy_rules().war_goals.contains_cb(id)) {
+                    return None;
+                }
+                w.wars_of(current).any(|war| {
+                    attacker.is_none_or(|a| war.attacker() == a)
+                        && defender.is_none_or(|d| war.defender() == d)
+                        && attacking.is_none_or(|a| war.attackers().contains_key(a))
+                        && defending.is_none_or(|d| war.defenders().contains_key(d))
+                        && cb.is_none_or(|id| {
+                            war.historical_goal()
+                                .map(|goal| goal.casus_belli.as_str())
+                                .filter(|key| !key.is_empty())
+                                .unwrap_or_else(|| crate::WarGoalRules::cb_key(war.casus_belli()))
+                                == id
+                        })
+                })
+            }
+            DefendingAgainstLeader(r) => {
+                let defender = tag?;
+                country()?;
+                let attacker = other(r)?;
+                w.wars_of(defender)
+                    .any(|war| war.defender() == defender && war.attacker() == attacker)
+            }
+            InTradeRange(r) => w.province_in_trade_range(other(r)?, id?)?,
+            WarWithDefenderLeader(r) => {
+                country()?;
+                let leader = other(r)?;
+                w.wars_of(tag?).any(|war| war.defender() == leader)
+            }
+            WarWithAttacker(r) => {
+                country()?;
+                let attacker = other(r)?;
+                w.wars_of(tag?)
+                    .any(|war| war.attackers().contains_key(attacker))
+            }
             IsBankrupt => country()?
                 .finances
                 .bankrupt_until()
@@ -1387,7 +1621,18 @@ impl<'a> Evaluator<'a> {
                 })
             }
             Religion(x) => faith()? == x,
+            ReligionGroup(x) if x.eq_ignore_ascii_case("root") => {
+                let root_faith = match &c.origin.root {
+                    ScopeTarget::Country(tag) => w.country(tag)?.religion.as_deref()?,
+                    ScopeTarget::Province(id) => w.province(*id)?.religion.as_deref()?,
+                };
+                w.script_faith_group(faith()?)? == w.script_faith_group(root_faith)?
+            }
             ReligionGroup(x) => w.script_faith_group(faith()?)? == x,
+            HasReligiousSchoolOf(r) => matches!(
+                (w.religious_school(country()?.tag()), w.religious_school(other(r)?)),
+                (Some((ours, _)), Some((theirs, _))) if ours == theirs
+            ),
             CultureGroup(x) => w.script_culture_group(culture()?)? == x,
             PrimaryCulture(x) => country()?.primary_culture.as_ref()? == x,
             AcceptedCulture(x) => {
@@ -1401,8 +1646,6 @@ impl<'a> Evaluator<'a> {
             }
             Controls(r) => w.province(pid(r)?)?.controller.as_deref() == Some(tag?),
             Capital(r) => country()?.capital == Some(pid(r)?),
-            IsRival(r) => w.is_rival(tag?, other(r)?),
-            IsEnemy(r) => w.is_enemy(tag?, other(r)?),
             TradeEmbargoBy(r) => w.embargoes(other(r)?, tag?),
             TradeEmbargoing(r) => w.embargoes(tag?, other(r)?),
             MarriageWith(r) => w.diplomacy().married(tag?, other(r)?),
@@ -1411,11 +1654,28 @@ impl<'a> Evaluator<'a> {
                 ScopeRef::CountryTag(target) => w.diplomacy().allied(tag?, target),
                 _ => w.diplomacy().allied(tag?, other(r)?),
             },
+            GuaranteedBy(r) => w.diplomacy().guarantees(other(r)?, tag?),
+            HasGuaranteed(r) => w.diplomacy().guarantees(country()?.tag(), other(r)?),
             HasAggressiveExpansion(target, value) => {
                 let ae = w
                     .diplomacy()
                     .aggressive_expansion_milli(tag?, other(target)?);
                 ae > 0 && value.is_none_or(|(op, threshold)| op.matches(-i64::from(ae), threshold))
+            }
+            HasNamedOpinion { who, id, value } => {
+                w.diplomacy_rules().opinions.get(id)?.value_milli?;
+                w.diplomacy()
+                    .opinion_modifiers(country()?.tag(), other(who)?)
+                    .iter()
+                    .any(|entry| {
+                        matches!(
+                            &entry.kind,
+                            crate::OpinionModifierKind::Named { id: name, expires_on }
+                                if name == id && expires_on.is_none_or(|until| self.date < until)
+                        ) && value.is_none_or(|(op, threshold)| {
+                            op.matches(i64::from(entry.value_milli), threshold)
+                        })
+                    })
             }
             ProvinceUnitCount(unit, op, value) => {
                 let need = match op {
@@ -1431,6 +1691,7 @@ impl<'a> Evaluator<'a> {
                 province_units(w, id?, owner, *unit, 1) != 0
             }
             TruceWith(r) => w.truce_between(tag?, other(r)?).is_some(),
+            HasTruce => w.truces_of(tag?).next().is_some(),
             IsNeighborOf(r) => {
                 let b = other(r)?;
                 tag? != b
@@ -1463,11 +1724,11 @@ impl<'a> Evaluator<'a> {
         })
     }
 
-    fn metric(&self, c: &View<'_>, m: &Metric) -> Option<i64> {
+    fn metric(&self, c: &View<'_>, m: &Metric, target: Target<'_>) -> Option<i64> {
         use Metric::*;
         let w = self.world;
-        let t = c.current.country();
-        let p = c.current.province();
+        let t = target.country();
+        let p = target.province();
         let a = || w.country(t?);
         let d = || Some(w.province(p?)?.development);
         let milli = |v: Money| i64::try_from((v * Money::from(1000)).trunc()).ok();
@@ -1548,7 +1809,7 @@ impl<'a> Evaluator<'a> {
                 .institution_rules()
                 .definitions
                 .iter()
-                .filter(|def| match &c.current {
+                .filter(|def| match &target {
                     Target::TradeNode(_) => false,
                     Target::Country(t) => w.institutions.embraced(t, &def.id),
                     Target::Province(id) => {
@@ -1585,11 +1846,14 @@ impl<'a> Evaluator<'a> {
             NumOfColonists => w.colonist_capacity(t?).into(),
             NumOfGenerals => {
                 let tag = t?;
-                w.generals().values().filter(|g| g.country == tag).count() as i64
+                w.generals()
+                    .values()
+                    .filter(|g| g.country == tag && !g.is_naval())
+                    .count() as i64
             }
             TradeShare(r) => {
                 let actor = c.resolve(w, r)?.country()?;
-                match c.current {
+                match target {
                     Target::TradeNode(node) => w.trade_node_power(node).for_country(actor)?.0,
                     _ => self.node_power(p?, actor)?.0,
                 }
@@ -1600,7 +1864,7 @@ impl<'a> Evaluator<'a> {
                 } else {
                     (NavySize, w.country_naval_force_limit(t?)?)
                 };
-                (self.metric(c, &size)? * 1000).checked_div(i64::try_from(limit).ok()?)?
+                (self.metric(c, &size, target)? * 1000).checked_div(i64::try_from(limit).ok()?)?
             }
             ArmySize if t.is_none() => return None,
             NavySize if t.is_none() => return None,
@@ -1618,7 +1882,43 @@ impl<'a> Evaluator<'a> {
                 .sum(),
             Stability => a()?.stability.into(),
             NumOfAllies => w.diplomacy().allies_of(t?).count() as i64,
+            NumOfFreeDiplomaticRelations => {
+                let tag = a()?.tag();
+                w.relation_slots(tag)
+                    .saturating_sub(w.diplomacy().used_relation_slots(tag))
+                    .try_into()
+                    .ok()?
+            }
+            NumOfRoyalMarriages => {
+                let tag = t?;
+                w.diplomacy()
+                    .succession
+                    .marriages
+                    .keys()
+                    .filter(|(left, right)| left == tag || right == tag)
+                    .count() as i64
+            }
             NumOfSubjects => subject_tags(w, t?).count() as i64,
+            NumOfNonTributarySubjects => {
+                let t = t?;
+                w.diplomacy()
+                    .subjects
+                    .values()
+                    .filter(|s| s.overlord == t)
+                    .count() as i64
+            }
+            NumSubjectsOfType {
+                type_id,
+                liberty_desire,
+            } => subject_tags(w, t?)
+                .filter(|subject| {
+                    subject_type(w, subject) == Some(type_id.as_str())
+                        && liberty_desire.is_none_or(|(op, value)| {
+                            w.liberty_desire(subject)
+                                .is_some_and(|desire| op.matches(desire.into(), value))
+                        })
+                })
+                .count() as i64,
             WarScore => {
                 let tag = t?;
                 w.wars_of(tag)
@@ -1629,6 +1929,14 @@ impl<'a> Evaluator<'a> {
             }
             Corruption => i64::try_from(w.corruption(t?)? * Money::from(1_000_000)).ok()?,
             Prestige => a()?.prestige_milli.into(),
+            ArmyTradition => w.traditions(t?)?.army.balance_micro,
+            NavyTradition => w.traditions(t?)?.navy.balance_micro,
+            ArmyProfessionalism => {
+                if w.shadow_target.is_some() {
+                    return None;
+                }
+                i64::try_from(w.army_professionalism(a()?.tag()) * Money::from(1_000_000)).ok()?
+            }
             Legitimacy => (!w.uses_meritocracy(t?)).then_some(a()?.legitimacy_milli.into())?,
             Meritocracy => milli(w.meritocracy(t?)?)?,
             CelestialReformCount => {
@@ -1661,9 +1969,23 @@ impl<'a> Evaluator<'a> {
             Adm => a()?.monarch.as_ref()?.adm.into(),
             Dip => a()?.monarch.as_ref()?.dip.into(),
             Mil => a()?.monarch.as_ref()?.mil.into(),
+            HeirAdm => a()?.heir.as_ref()?.adm.into(),
+            HeirDip => a()?.heir.as_ref()?.dip.into(),
+            HeirMil => a()?.heir.as_ref()?.mil.into(),
             AdmTech => a()?.adm_tech?.into(),
             DipTech => a()?.dip_tech?.into(),
             MilTech => a()?.mil_tech?.into(),
+            TechDifference => {
+                let levels = |tag: &str| {
+                    let country = w.country(tag)?;
+                    Some(
+                        i64::from(country.adm_tech?)
+                            + i64::from(country.dip_tech?)
+                            + i64::from(country.mil_tech?),
+                    )
+                };
+                levels(t?)? - levels(c.resolve(w, &ScopeRef::Prev)?.country()?)?
+            }
             OverextensionPercentage => w.country_overextension_permille(t?)?.into(),
             ReligiousUnity => w.religious_unity_permille(t?)?.into(),
             FaithResource(kind) => faith_metric_value(w, t?, *kind)?,
@@ -1673,6 +1995,16 @@ impl<'a> Evaluator<'a> {
                 .filter_map(|id| w.province(id)?.development.total())
                 .sum::<u64>() as i64,
             Opinion(r) => w.opinion_milli(t?, c.resolve(w, r)?.country()?)?.into(),
+            Trust(r) => milli(w.diplomatic_trust(t?, c.resolve(w, r)?.country()?)?)?,
+            OwesFavors(r) => {
+                let debtor = t?;
+                let creditor = c.resolve(w, r)?.country()?;
+                w.country(debtor)?;
+                if debtor == creditor {
+                    return None;
+                }
+                w.diplomacy().favors_owed_milli(debtor, creditor).into()
+            }
             BaseTax => d()?.tax?.into(),
             BaseProduction => d()?.production?.into(),
             BaseManpower => d()?.manpower?.into(),
@@ -1716,17 +2048,13 @@ impl<'a> Evaluator<'a> {
             NumOfGreatPowers => w.num_of_great_powers()? as i64,
             GovernmentRank => w.effective_rank(t?)?.into(),
             ReformLevel => i64::try_from(w.reform_level(t?)?).ok()?,
-            GlobalModifierValue(key @ crate::ModifierKey::StabilityCostToDeclareWar) => {
+            GlobalModifierValue(key) => {
                 let value = w.country_modifier_breakdown(t?, *key)?;
-                i64::try_from(
-                    value
-                        .flat_total
-                        .checked_mul(Money::from(1_000_000))?
-                        .trunc(),
-                )
-                .ok()?
+                let flat = value.flat_total.checked_mul(Money::from(1_000_000))?;
+                i64::try_from(flat.trunc())
+                    .ok()?
+                    .checked_add(value.permille_total.checked_mul(1_000)?)?
             }
-            GlobalModifierValue(_) => return None,
         })
     }
 

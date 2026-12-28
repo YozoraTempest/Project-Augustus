@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-only
 use super::*;
 use crate::{
-    CovertPeaceOrder, CovertTerm as T, SubjectKind, TradeObligation,
+    CovertPeaceOrder, CovertTerm as T, SubjectKind, SubjectTypeRules, TradeObligation,
     espionage::{CovertEffect, CovertWarGoal as Goal},
     query::OwnedPeaceTerms,
+    script::{EffectStmt, ScopeContext},
 };
 use PeaceError::{
     InvalidConversion as Religion, InvalidCovertTreaty as Invalid, InvalidSubjugation as Subject,
 };
+
+const EYALET: &str = "eyalet";
 
 #[derive(Default)]
 pub(super) struct SpecialPrice {
@@ -51,7 +54,7 @@ impl World {
                 .values()
                 .any(|r| r.overlord == target)
     }
-    pub(super) fn special_price(
+    pub(super) fn price_covert_terms(
         &self,
         war: &War,
         (actor, target): (&str, &str),
@@ -60,7 +63,8 @@ impl World {
         separate: bool,
     ) -> Result<SpecialPrice, PeaceError> {
         let mut price = SpecialPrice {
-            gold: i64::from(terms.ducats_loans) * crate::peace::DUCATS_LOAN_COST_MILLI,
+            gold: i64::from(terms.ducats_loans)
+                .saturating_mul(i64::from(self.diplomacy_rules.peace.ducats_loan_cost_milli)),
             factor: 1000,
             ..Default::default()
         };
@@ -161,6 +165,8 @@ impl World {
                 T::EstablishEyalet => {
                     if !self.subject_eligible(actor, target)
                         || self.has_attribute(actor, "has_eyalets") != Some(true)
+                        || (!self.diplomacy_rules.subject_types.is_empty()
+                            && !self.diplomacy_rules.subject_types.contains_key(EYALET))
                         || terms.provinces.len() >= self.owned_land_provinces(target).count()
                         || has(&T::ForceTributary)
                     {
@@ -227,6 +233,12 @@ impl World {
                     }
                 }
                 T::ConcedeDefeat => {
+                    if terms.covert.len() != 1
+                        || terms.ducats_loans != 0
+                        || !terms.provinces.is_empty()
+                    {
+                        return Err(Invalid);
+                    }
                     price.prestige = rules.concede_prestige_milli as i32;
                     i64::from(rules.concede_milli)
                 }
@@ -311,6 +323,7 @@ impl World {
         expected: &CovertPeaceOrder,
         date: GameDate,
         humans: Option<&[&str]>,
+        players: &[&str],
         sink: Option<&mut EventSink>,
     ) -> Result<GameDate, TreatyError> {
         if actor != expected.proposer || date != expected.date || expected.terms.covert.is_empty() {
@@ -328,15 +341,15 @@ impl World {
         }
         self.make_peace_observed(
             Some(expected.war_id),
-            actor,
-            &expected.target,
+            (actor, &expected.target),
+            players,
             expected.terms.as_terms(),
             (date, humans),
             sink,
         )
     }
 
-    pub(super) fn apply_special_terms(
+    pub(super) fn apply_covert_terms(
         &mut self,
         actor: &str,
         target: &str,
@@ -360,24 +373,48 @@ impl World {
                 T::ForceTributary => self.establish_tributary_pair(actor, target),
                 T::EstablishEyalet | T::ReleaseVassal { .. } => {
                     let (owner, subject, kind) = if let T::ReleaseVassal { subject } = term {
-                        self.diplomacy.subjects.remove(subject);
+                        self.script_change(
+                            &ScopeContext::country(subject),
+                            &EffectStmt::GrantIndependence,
+                            date,
+                            sink.as_deref_mut(),
+                        )
+                        .map_err(|_| Subject)?;
+                        if self.subject_tie(subject).is_some() {
+                            return Err(Subject);
+                        }
                         (target, subject.as_str(), None)
                     } else {
                         if !self.subject_eligible(actor, target) {
                             return Err(Subject);
                         }
-                        self.diplomacy.add_subject_since(
-                            actor,
-                            target,
-                            SubjectKind::Vassal,
-                            Some(date),
-                        );
-                        if !self.diplomacy.subject_pair(actor, target) {
+                        // 无属国脚本的世界也要让后续宣战和吞并按同一类型查规则。
+                        if self.diplomacy_rules.subject_types.is_empty() {
+                            let fallback = SubjectTypeRules {
+                                type_id: EYALET.into(),
+                                takes_diplo_slot: false,
+                                joins_overlords_wars: false,
+                                transfer_trade_power: true,
+                                ..Default::default()
+                            };
+                            self.diplomacy_rules
+                                .subject_types
+                                .insert(fallback.type_id.clone(), fallback);
+                        }
+                        let rules = self
+                            .diplomacy_rules
+                            .subject_types
+                            .get(EYALET)
+                            .ok_or(Subject)?;
+                        self.diplomacy
+                            .add_subject_type_since(actor, target, rules, Some(date));
+                        if self.subject_tie(target) != Some((actor, EYALET)) {
                             return Err(Subject);
                         }
-                        (actor, target, Some(SubjectKind::Vassal))
+                        let kind = rules.kind;
+                        self.sync_shared_sight(actor, target);
+                        (actor, target, Some(kind))
                     };
-                    self.sync_shared_sight(owner, subject);
                     self.reconcile_defender_of_faith_for_country(subject, date);
                     self.reconcile_parliament(subject, date, humans, sink.as_deref_mut());
                     self.change_log.country(
@@ -512,4 +549,5 @@ impl World {
 }
 
 #[cfg(test)]
+#[path = "../../../tests/unit/world/peace/covert.rs"]
 mod tests;

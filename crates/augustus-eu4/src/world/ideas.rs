@@ -83,9 +83,18 @@ pub(super) enum Cond {
     Unknown,
 }
 
+#[derive(Debug)]
 struct IdeaGroup {
     ideas: NationalIdeas,
     trigger: Cond,
+}
+
+/// 同一内容栈的理念声明。选国和正式开局共用触发条件，国家归属随日期重算。
+#[derive(Debug, Default)]
+pub(super) struct Catalog {
+    groups: Vec<IdeaGroup>,
+    rules: IdeaRules,
+    raw_slot_issues: BTreeMap<String, Vec<RawSlotIssue>>,
 }
 
 type LoadedIdeas = (
@@ -121,21 +130,16 @@ pub(super) fn culture_groups(content: &ContentRoot) -> Result<BTreeMap<String, S
     Ok(cultures)
 }
 
-pub(super) fn load(
-    content: &ContentRoot,
-    defines: &crate::Defines,
-    countries: &BTreeMap<String, Country>,
-    history: &CountryHistory,
-    cultures: &BTreeMap<String, String>,
-) -> Result<LoadedIdeas, Error> {
+pub(super) fn catalog(content: &ContentRoot, defines: &crate::Defines) -> Result<Catalog, Error> {
     let files = match content.text_files("common/ideas") {
         Ok(files) => files,
         Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
-            return Ok((BTreeMap::new(), IdeaRules::default(), Vec::new()));
+            return Ok(Catalog::default());
         }
         Err(error) => return Err(error),
     };
     let mut groups = Vec::new();
+    let mut positions = BTreeMap::new();
     let mut rules = IdeaRules::default();
     let mut raw_slot_issues: BTreeMap<String, Vec<RawSlotIssue>> = BTreeMap::new();
     for path in files {
@@ -147,6 +151,13 @@ pub(super) fn load(
             let Ok(object) = value.read_object() else {
                 continue;
             };
+            // 同名声明整组替换，保留首次出现的匹配顺序，避免落到保底组之后。
+            let index = *positions.entry(id.clone()).or_insert_with(|| {
+                groups.push(None);
+                groups.len() - 1
+            });
+            groups[index] = None;
+            rules.groups.remove(&id);
             let mut issues = Vec::new();
             scan_slot_issues(&file, &object, &mut issues)?;
             raw_slot_issues.remove(&id);
@@ -191,7 +202,7 @@ pub(super) fn load(
             }
             // 没写 trigger 的 free 组视为通过。default_ideas 因此能当最后的保底。
             let trigger = trigger_of(&file, &object)?;
-            groups.push(IdeaGroup {
+            groups[index] = Some(IdeaGroup {
                 ideas: NationalIdeas {
                     id: id.clone(),
                     ideas: idea_entries(content, &file, &object)?,
@@ -204,9 +215,27 @@ pub(super) fn load(
             });
         }
     }
-    let mut assigned = BTreeMap::new();
-    let empty_flags = BTreeSet::new();
-    for country in countries.values() {
+    if !rules.groups.is_empty() {
+        rules.cost = defines.u32("NCountry", "PS_BUY_IDEA")?.unwrap_or(400);
+    }
+    Ok(Catalog {
+        groups: groups.into_iter().flatten().collect(),
+        rules,
+        raw_slot_issues,
+    })
+}
+
+impl Catalog {
+    pub(super) fn national(
+        &self,
+        country: &Country,
+        history: &CountryHistory,
+        cultures: &BTreeMap<String, String>,
+    ) -> Option<&NationalIdeas> {
+        if self.groups.is_empty() {
+            return None;
+        }
+        let empty_flags = BTreeSet::new();
         let presentation = history.presentations.get(country.tag());
         let runtime_reforms: Vec<String> = country
             .government
@@ -226,10 +255,7 @@ pub(super) fn load(
         let subject = IdeaSubject {
             tag: country.tag(),
             culture: country.primary_culture.as_deref(),
-            dynasty: history
-                .presentations
-                .get(country.tag())
-                .and_then(|p| p.dynasty.as_deref()),
+            dynasty: presentation.and_then(|p| p.dynasty.as_deref()),
             culture_group: country
                 .primary_culture
                 .as_ref()
@@ -252,25 +278,27 @@ pub(super) fn load(
                 .and_then(|group| group.technology_group.as_deref()),
             flags: history.flags.get(country.tag()).unwrap_or(&empty_flags),
         };
-        let mut best: Option<usize> = None;
-        for (index, group) in groups.iter().enumerate() {
-            if matches_trigger(&group.trigger, &subject) == Some(true) {
-                best = Some(index);
-                break;
-            }
-        }
-        if let Some(index) = best {
-            assigned.insert(country.tag().to_owned(), groups[index].ideas.clone());
-        }
+        self.groups
+            .iter()
+            .find(|group| matches_trigger(&group.trigger, &subject) == Some(true))
+            .map(|group| &group.ideas)
     }
-    if !rules.groups.is_empty() {
-        rules.cost = defines.u32("NCountry", "PS_BUY_IDEA")?.unwrap_or(400);
-    }
-    rules.national = assigned
-        .iter()
-        .map(|(tag, pack)| {
-            (
-                tag.clone(),
+
+    pub(super) fn assign(
+        &self,
+        countries: &BTreeMap<String, Country>,
+        history: &CountryHistory,
+        cultures: &BTreeMap<String, String>,
+    ) -> LoadedIdeas {
+        let mut assigned = BTreeMap::new();
+        let mut rules = self.rules.clone();
+        for country in countries.values() {
+            let Some(pack) = self.national(country, history, cultures) else {
+                continue;
+            };
+            assigned.insert(country.tag().to_owned(), pack.clone());
+            rules.national.insert(
+                country.tag().to_owned(),
                 NationalIdeaRules {
                     id: pack.id.clone(),
                     traditions: pack.traditions.clone(),
@@ -282,11 +310,19 @@ pub(super) fn load(
                         .collect(),
                     ambition: pack.ambition.clone(),
                 },
-            )
-        })
-        .collect();
+            );
+        }
+        let issues = slot_value_issues(&rules, &self.raw_slot_issues);
+        (assigned, rules, issues)
+    }
+}
+
+fn slot_value_issues(
+    rules: &IdeaRules,
+    raw_slot_issues: &BTreeMap<String, Vec<RawSlotIssue>>,
+) -> Vec<PolicySlotValueIssue> {
     let mut slot_value_issues = Vec::new();
-    for (decl_id, issues) in &raw_slot_issues {
+    for (decl_id, issues) in raw_slot_issues {
         if let Some(group) = rules.groups.get(decl_id) {
             for issue in issues {
                 let source = if issue.block == "bonus" {
@@ -345,7 +381,7 @@ pub(super) fn load(
     }
     slot_value_issues.sort();
     slot_value_issues.dedup();
-    Ok((assigned, rules, slot_value_issues))
+    slot_value_issues
 }
 
 #[derive(Debug, Clone)]
@@ -834,118 +870,5 @@ fn text(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::content::{ContentLayer, ContentStack, LayerKind, MountSource};
-    use crate::world::OpeningWorld;
-    use std::fs;
-
-    #[test]
-    fn bad_slot_source_values_keep_source_diagnostics_for_bound_declarations() {
-        let overlay = tempfile::tempdir().unwrap();
-        let file = overlay.path().join("common/ideas/00_bad_slots.txt");
-        fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(
-            &file,
-            r#"bad_group = {
-    category = ADM
-    bonus = { }
-    bad_group_idea = {
-        possible_adm_policy = 0.5
-    }
-}
-ENG_bad_ideas = {
-    start = {
-        free_policy = 0.5
-    }
-    bonus = {
-        possible_policy = yes
-    }
-    bad_note = {
-        free_mil_policy = -1.5
-    }
-    trigger = {
-        tag = ENG
-    }
-    free = yes
-}
-"#,
-        )
-        .unwrap();
-        let base = ContentStack::single_base(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/fixtures/mini_eu4"
-        ));
-        let mut layers = base.layers().to_vec();
-        layers.push(ContentLayer {
-            id: "mod:bad-policy-slots".into(),
-            kind: LayerKind::Mod,
-            source: MountSource::Directory(overlay.path().into()),
-            replace_paths: vec![],
-        });
-        let opening = OpeningWorld::load_requested(
-            &ContentStack::from_layers(layers),
-            Some("1444.11.11"),
-            None,
-            None,
-        )
-        .unwrap()
-        .0;
-        let world = opening.state();
-        let issues = &world.script_catalog().policy_rules.slot_value_issues;
-        assert_eq!(issues.len(), 4, "{issues:?}");
-        assert!(issues.iter().any(|issue| {
-            issue.source
-                == PolicySlotSourceRef::NationalTraditions {
-                    tag: "ENG".into(),
-                    pack: "ENG_bad_ideas".into(),
-                }
-                && issue.key == augustus_core::ModifierKey::FreePolicy
-                && issue.script_key == "free_policy"
-                && issue.raw == "0.5"
-                && issue.detail == "non_integer_policy_slot"
-        }));
-        assert!(issues.iter().any(|issue| {
-            issue.source
-                == PolicySlotSourceRef::NationalAmbition {
-                    tag: "ENG".into(),
-                    pack: "ENG_bad_ideas".into(),
-                }
-                && issue.key == augustus_core::ModifierKey::PossiblePolicy
-                && issue.raw == "yes"
-        }));
-        assert!(issues.iter().any(|issue| {
-            issue.source
-                == PolicySlotSourceRef::NationalIdea {
-                    tag: "ENG".into(),
-                    pack: "ENG_bad_ideas".into(),
-                    idea: "bad_note".into(),
-                }
-                && issue.key == augustus_core::ModifierKey::FreeMilPolicy
-                && issue.raw == "-1.5"
-        }));
-        assert!(issues.iter().any(|issue| {
-            issue.source
-                == PolicySlotSourceRef::Idea {
-                    group: "bad_group".into(),
-                    idea: "bad_group_idea".into(),
-                }
-                && issue.key == augustus_core::ModifierKey::PossibleAdmPolicy
-                && issue.raw == "0.5"
-        }));
-        assert!(
-            world
-                .idea_rules()
-                .national
-                .get("ENG")
-                .is_some_and(|national| national.id == "ENG_bad_ideas")
-        );
-        assert!(opening.script_diagnostics().iter().any(|diagnostic| {
-            matches!(
-                diagnostic,
-                crate::ScriptDiagnostic::InvalidValue { key, value, .. }
-                    if key == "free_policy" && value == "0.5"
-            )
-        }));
-    }
-}
+#[path = "../../tests/unit/world/ideas.rs"]
+mod tests;

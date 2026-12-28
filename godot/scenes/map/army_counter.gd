@@ -14,6 +14,8 @@ const BATTLE_LAYERS := [
 const FALLBACK_UNIT := Rect2(-40, 3, 83, 32)
 const FALLBACK_SIEGE := Rect2(-40, 3, 146, 32)
 const FALLBACK_BATTLE := Rect2(-72, 3, 144, 45)
+const STACK_ICON_PREFIX := "unitgroup_icon_"
+const STACK_OVERFLOW_ICON := "unitgroup_icon_6"
 
 var art: Dictionary
 var shield: Texture2D
@@ -23,7 +25,7 @@ var morale := 1.
 var morale_yellow := false
 var tag := ""
 var stack_count := 1
-var stack_selected := false
+var _stack_frames := PackedByteArray()
 var _members: Array[Dictionary] = []
 var _selection: Array = []
 var _battle: Array[Dictionary] = []
@@ -54,15 +56,16 @@ static func compile_art(document: Dictionary, resolution: Vector2) -> Dictionary
 		var layers := {}
 		for child: Dictionary in node.children:
 			var key: String = child.name
-			var stack := not combat and key.begins_with("unitgroup_icon_")
+			var stack := not combat and key.begins_with(STACK_ICON_PREFIX)
 			if not stack and key not in (BATTLE_LAYERS if combat else UNIT_LAYERS + SIEGE_LAYERS):
 				continue
-			if stack:
-				art.stacks.append(key)
 			art.responsive = art.responsive or not child.layout.responsive_rules.is_empty()
 			var resolved := UiBuilder.resolve_node_for_resolution(child, resolution)
 			if resolved.layout.visible:
-				layers[key] = _layer(resolved, builder, origin, window_size)
+				var layer := _layer(resolved, builder, origin, window_size)
+				layers[key] = layer
+				if stack and key != STACK_OVERFLOW_ICON and layer.texture != null:
+					art.stacks.append(key)
 		if combat:
 			art.battle = layers
 			art.battle_visible = node.layout.visible
@@ -150,10 +153,21 @@ static func _axes(value: Variant) -> Vector2:
 static func _active_keys(art_: Dictionary, count: int, siege: bool) -> Array:
 	var keys := UNIT_LAYERS + SIEGE_LAYERS if siege else UNIT_LAYERS.duplicate()
 	if count > 1:
-		keys.append_array(art_.stacks.slice(0, mini(count, art_.stacks.size() - 1)))
-		if count >= art_.stacks.size() and not art_.stacks.is_empty():
-			keys.append(art_.stacks[-1])
+		keys.append_array(art_.stacks.slice(0, count))
+		if count > art_.stacks.size():
+			keys.append(STACK_OVERFLOW_ICON)
 	return keys
+
+
+## 普通槽位显示各自的选中状态，超过普通容量时再显示原版加号帧。
+static func stack_icon_frames(members: Array, selected_ids: Variant, shield_slots: int) -> PackedByteArray:
+	var frames := PackedByteArray()
+	if members.size() <= 1: return frames
+	for slot in mini(members.size(), shield_slots):
+		frames.append(5 if int(members[slot].id) in selected_ids else 1)
+	if members.size() > shield_slots:
+		frames.append(6)
+	return frames
 
 
 static func _layer_bounds(layers: Dictionary, keys: Array) -> Rect2:
@@ -243,9 +257,11 @@ func _update_display() -> void:
 	var tint := _relation(army)
 	var ratio := clampf(weighted_morale/float(maxi(strength,1)),0.,1.)
 	var yellow: bool = army.get("morale_reduced_maintenance", false)
-	var count := _members.size() if _siege.is_empty() else _members.filter(func(member: Dictionary) -> bool: return member.country==army.country).size()
+	var stack_members := _members if _siege.is_empty() else _members.filter(func(member: Dictionary) -> bool: return member.country==army.country)
+	var count := stack_members.size()
+	var frames := stack_icon_frames(stack_members, _selection, art.get("stacks", []).size())
 	var fitting := card_bounds(art, count, not _siege.is_empty(), false).size
-	if tag != army.country or caption != number or relation != tint or morale != ratio or morale_yellow != yellow or stack_count!=count or stack_selected!=selected or size!=fitting:
+	if tag != army.country or caption != number or relation != tint or morale != ratio or morale_yellow != yellow or stack_count!=count or _stack_frames!=frames or size!=fitting:
 		if tag != army.country:
 			tag = army.country
 			shield = _flag(art.get("unit", {}).get("holder_shield", {}), tag)
@@ -254,7 +270,7 @@ func _update_display() -> void:
 		morale = ratio
 		morale_yellow = yellow
 		stack_count = count
-		stack_selected = selected
+		_stack_frames = frames
 		size = fitting
 		queue_redraw()
 	set_meta("province",army.province)
@@ -385,9 +401,9 @@ func _draw_unit_layer(item: RID, key: String, layer: Dictionary) -> void:
 			_draw_label(item, layer, "%d%%" % int(_siege.siege_chance))
 		_:
 			var frame: int = layer.frame
-			if key.begins_with("unitgroup_icon_"):
-				if key == art.stacks[-1]: frame = 5
-				elif key == art.stacks[0] and stack_selected: frame = 4
+			if key.begins_with(STACK_ICON_PREFIX):
+				var slot: int = art.stacks.size() if key == STACK_OVERFLOW_ICON else art.stacks.find(key)
+				frame = _stack_frames[slot] - 1
 			_draw_frame(item, layer, frame)
 
 

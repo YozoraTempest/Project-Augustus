@@ -53,8 +53,11 @@ static var _catalog: Dictionary = {}
 static var _catalog_directory := ""
 
 var _pending: Array[Array] = []
+var _blocked: Callable
 var _directory: String
 var _flags: UiFlagCache
+var _stack_slot := 0
+var _handled_keys: Dictionary[int, bool] = {}
 
 
 static func load_catalog() -> Array[Dictionary]:
@@ -112,42 +115,84 @@ static func label_for(definition: Array) -> String:
 	return definition[1] if label.is_empty() else label
 
 
-func setup(directory: String, flags: UiFlagCache) -> void:
+func setup(directory: String, flags: UiFlagCache, blocked := Callable()) -> void:
 	mouse_filter = MOUSE_FILTER_IGNORE
 	_directory = directory
 	_flags = flags
+	_blocked = blocked
+	set_process(false)
 
 
 func enqueue(message: Dictionary, content: Dictionary) -> void:
 	_pending.append([message, content])
+	if _pending.size() == 1:
+		present_next.call_deferred()
 
 
 func clear() -> void:
 	_pending.clear()
+	set_process(false)
 	for popup: Control in get_children():
 		popup.hide()
 
 
-func close() -> bool:
-	var popup := _front_popup()
-	if popup == null:
+func handle_key(event: InputEvent, blocked: bool) -> bool:
+	if not event is InputEventKey:
 		return false
-	popup.hide()
+	var key: int = event.keycode
+	if not event.pressed:
+		return _handled_keys.erase(key)
+	var held: bool = event.echo and _handled_keys.has(key)
+	if not event.echo:
+		_handled_keys.erase(key)
+	elif not held:
+		return false
+	var popup := _front_popup()
+	if blocked or popup == null or not popup.is_visible_in_tree():
+		return held
+	var cancel := event.is_action_pressed("ui_cancel", true)
+	var keys: PackedInt32Array = popup.get_meta(HERALD.CONFIRM_KEYS)
+	if not cancel and not keys.has(event.get_keycode_with_modifiers()):
+		return held
+	_handled_keys[key] = true
+	if cancel:
+		popup.hide()
+	else:
+		var confirm: Button = popup.get_meta(HERALD.CONFIRM)
+		confirm.pressed.emit()
+	present_next()
 	return true
 
 
+func _process(_delta: float) -> void:
+	present_next()
+
+
 func present_next() -> void:
-	if not _pending.is_empty() and _front_popup() == null:
+	var ready := not _pending.is_empty() and _front_popup() == null
+	# 仅存在被其他弹窗挡住的待投递消息时，等待遮挡解除。
+	var waiting := ready and _blocked.is_valid() and bool(_blocked.call())
+	set_process(waiting)
+	if ready and not waiting:
 		var entry: Array = _pending.front()
 		open(entry[0], entry[1])
 
 
 func open(message: Dictionary, content: Dictionary) -> void:
 	move_to_front()
-	var popup := HERALD.open(self, _directory, _flags, message, content, settings_requested.emit)
+	if _front_popup() == null:
+		_stack_slot = 0
+	var popup := HERALD.open(self, _directory, _flags, message, content, settings_requested.emit, _stack_slot)
+	_stack_slot += 1
 	popup.visibility_changed.connect(func() -> void:
 		if not popup.visible:
-			popup.queue_free())
+			popup.queue_free()
+			var next := _front_popup()
+			if next != null:
+				var confirm: Button = next.get_meta(HERALD.CONFIRM)
+				confirm.grab_focus()
+			elif not _pending.is_empty():
+				present_next.call_deferred())
 	for index in _pending.size():
 		if _pending[index][0].seq == message.seq:
 			_pending.remove_at(index)

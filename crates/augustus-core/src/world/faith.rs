@@ -5,6 +5,9 @@
 //! 本模块固定稀疏余额行、活跃焦点集合与修订号的表示和校验规则；月结、付费、
 //! 收益与脚本写链由后续实现接入同一状态。
 
+mod piety;
+
+use piety::PietyLastUsed;
 use std::collections::BTreeSet;
 use std::fmt;
 
@@ -104,12 +107,14 @@ impl FaithBalance {
     }
 }
 
-/// 余额与焦点沿用原存档格式。任期随持有人存放，独立按教派导出。
+/// 国家私有的余额、焦点和虔诚行动日期。任期随持有人存放，独立按教派导出。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct FaithResourceState {
     revision: u64,
     balance: Option<FaithBalance>,
     active_foci: BTreeSet<String>,
+    #[serde(skip_serializing_if = "PietyLastUsed::is_empty")]
+    piety_last_used: PietyLastUsed,
     #[serde(skip)]
     defender_terms: Vec<DefenderOfFaithTerm>,
     #[serde(skip)]
@@ -126,6 +131,7 @@ impl FaithResourceState {
             revision,
             balance,
             active_foci,
+            piety_last_used: PietyLastUsed::default(),
             defender_terms: Vec::new(),
             propagation: None,
         }
@@ -139,6 +145,10 @@ impl FaithResourceState {
     }
 
     fn reset_resources(&mut self, mut next: Self) -> Self {
+        // 两端冷却属于国家，改教、换君或月结改写余额时继续计时。
+        if next.piety_last_used.is_empty() {
+            next.piety_last_used = self.piety_last_used;
+        }
         next.propagation = self.propagation.take();
         next.defender_terms = std::mem::take(&mut self.defender_terms);
         std::mem::replace(self, next)
@@ -158,7 +168,7 @@ impl FaithResourceState {
 
     /// 语义为空且修订号为零的规范空壳，迁移与旧档恢复只会产生这种形状。
     pub fn is_empty(&self) -> bool {
-        self.revision == 0 && self.balance.is_none() && self.active_foci.is_empty()
+        self.revision == 0 && !self.has_content() && self.piety_last_used.is_empty()
     }
 
     /// 是否携带需要资格的余额或焦点事实。
@@ -197,7 +207,7 @@ impl<'de> Deserialize<'de> for UniqueFocusSet {
 
 impl<'de> Deserialize<'de> for FaithResourceState {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        const FIELDS: &[&str] = &["revision", "balance", "active_foci"];
+        const FIELDS: &[&str] = &["revision", "balance", "active_foci", "piety_last_used"];
         struct StateVisitor;
 
         impl<'de> Visitor<'de> for StateVisitor {
@@ -211,6 +221,7 @@ impl<'de> Deserialize<'de> for FaithResourceState {
                 let mut revision: Option<u64> = None;
                 let mut balance: Option<Option<FaithBalance>> = None;
                 let mut active_foci: Option<BTreeSet<String>> = None;
+                let mut piety_last_used = None;
                 while let Some(key) = access.next_key::<String>()? {
                     match key.as_str() {
                         "revision" => {
@@ -232,10 +243,17 @@ impl<'de> Deserialize<'de> for FaithResourceState {
                             let UniqueFocusSet(set) = access.next_value()?;
                             active_foci = Some(set);
                         }
+                        "piety_last_used" => {
+                            if piety_last_used.is_some() {
+                                return Err(de::Error::duplicate_field("piety_last_used"));
+                            }
+                            piety_last_used = Some(access.next_value::<PietyLastUsed>()?);
+                        }
                         other => return Err(de::Error::unknown_field(other, FIELDS)),
                     }
                 }
                 Ok(FaithResourceState {
+                    piety_last_used: piety_last_used.unwrap_or_default(),
                     defender_terms: Vec::new(),
                     propagation: None,
                     revision: revision.ok_or_else(|| de::Error::missing_field("revision"))?,
@@ -341,6 +359,22 @@ pub struct FaithMonthlyBreakdown {
     pub gaps: Vec<FaithSupportGap>,
 }
 
+/// 虔诚行动的只读报价。费用和门槛取绝对微点，人力按千分之一年的恢复量表示。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct PietyActionQuote {
+    pub legalism: bool,
+    pub revision: u64,
+    pub balance_micro: i64,
+    pub threshold_micro: i64,
+    pub cost_micro: i64,
+    pub corruption_micro: i64,
+    pub manpower_years_milli: i32,
+    pub cooldown_years: u32,
+    pub cooldown_until: Option<GameDate>,
+    pub available: bool,
+    pub block: Option<FaithBlock>,
+}
+
 /// 一次热忱焦点启停请求的只读报价与预期快照。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -373,6 +407,7 @@ pub(crate) enum FaithChangeCause {
     Conversion,
     RulerChange,
     FocusCommand,
+    PietyAction { legalism: bool, date: GameDate },
     Script,
 }
 
@@ -409,6 +444,8 @@ pub(crate) enum FaithStateError {
     RedundantDefaultBalance { kind: FaithResourceKind, micro: i64 },
     #[error("active fervor foci require the fervor resource")]
     FociWithoutFervor,
+    #[error("invalid piety action date")]
+    InvalidPietyAction,
     #[error("unknown focus `{0}`")]
     UnknownFocus(String),
     #[error("unsupported focus `{0}`")]
@@ -596,6 +633,11 @@ impl World {
         let enabled = religion.is_some_and(|id| self.enabled_religions.contains(id));
         let playable = self.is_playable_country(tag);
         validate_faith_shape(rules, religion, enabled, playable, state)?;
+        if !state.piety_last_used.is_empty()
+            && (state.revision == 0 || state.piety_last_used.has_future_date(date))
+        {
+            return Err(FaithStateError::InvalidPietyAction);
+        }
         if !state.active_foci.is_empty() {
             let eval = Evaluator::new(self, date, None);
             let scope = ScopeContext::country(tag);
@@ -1463,6 +1505,7 @@ impl World {
         let country = self.country_mut(tag).expect("checked country");
         country.religion = Some(target.to_owned());
         country.faith_resources.reset_resources(new_state);
+        self.reconcile_automatic_missionaries(tag);
         if let Some(religion) = old_religion {
             self.refresh_defender_modifiers(&religion);
         }
@@ -1677,11 +1720,11 @@ impl World {
         })
     }
 
-    /// 安装一次已规划的资源改动；无实际变化不写行、不递增修订号。
+    /// 安装资源计划。虔诚行动同时记下日期，即使脚本将费用设为零也更新修订号。
     pub(crate) fn install_faith_state(
         &mut self,
         plan: &FaithChangePlan,
-        _cause: FaithChangeCause,
+        cause: FaithChangeCause,
     ) -> Result<(), FaithBlock> {
         let resolved = self.resolve_faith_resource_ref(&plan.tag, plan.kind)?;
         let bounds = resolved.bounds;
@@ -1711,13 +1754,17 @@ impl World {
                 }
             }
         }
-        if plan.after_micro == plan.before_micro {
+        let mut last_used = state.piety_last_used;
+        if let FaithChangeCause::PietyAction { legalism, date } = cause {
+            last_used.record(legalism, date);
+        } else if plan.after_micro == plan.before_micro {
             return Ok(());
         }
         let revision = state.revision.checked_add(1).ok_or(FaithBlock::Overflow)?;
         let balance = (plan.after_micro != bounds.default)
             .then_some(FaithBalance::new(plan.kind, plan.after_micro));
-        let new_state = FaithResourceState::new(revision, balance, state.active_foci);
+        let mut new_state = FaithResourceState::new(revision, balance, state.active_foci);
+        new_state.piety_last_used = last_used;
         self.write_faith_state(&plan.tag, new_state);
         Ok(())
     }
@@ -2381,6 +2428,18 @@ impl World {
             })
             .count();
         rules.tier(countries)
+    }
+
+    /// 按宗教 ID 查询现有独立有地国家对应的守护者档位，头衔空缺时也可查询。
+    /// 未启用 Emperor、教派未启用、宗教组不允许或无匹配档位时返回 `None`。
+    pub fn defender_tier_for_religion(&self, religion: &str) -> Option<u8> {
+        if !self.script_catalog.enabled_dlcs.contains("Emperor")
+            || !self.enabled_religions.contains(religion)
+        {
+            return None;
+        }
+        self.current_defender_tier(self.defender_rules(religion).ok()?, religion)
+            .map(|tier| tier.level)
     }
 
     /// 只有现任持有人有档位。同教共享修正不授予头衔。
@@ -3181,289 +3240,9 @@ impl fmt::Display for FaithHistoryIssue {
 }
 
 #[cfg(test)]
-mod defender_tests {
-    use super::*;
-    use crate::world::trade::test_fixtures::military_rules;
-    use crate::{
-        Country, DiplomacyState, FaithGroupDef, Province, ProvinceKind, SubjectKind,
-        script::ScriptCatalog,
-    };
+#[path = "../../tests/unit/world/faith_defender_tests.rs"]
+mod defender_tests;
 
-    fn opening() -> GameDate {
-        GameDate::new(1500, 1, 31).unwrap()
-    }
-
-    fn world() -> World {
-        let mut catalog = ScriptCatalog::default();
-        let rules = &mut catalog.faith_rules;
-        for religion in ["sun", "moon", "stars"] {
-            let group = if religion == "stars" { "closed" } else { "sky" };
-            rules.groups.insert(
-                group.into(),
-                FaithGroupDef {
-                    id: group.into(),
-                    defender_of_faith: Some(group == "sky"),
-                    ..Default::default()
-                },
-            );
-            rules.features.insert(
-                religion.into(),
-                FaithFeatures {
-                    religion: religion.into(),
-                    group: group.into(),
-                    ..Default::default()
-                },
-            );
-        }
-        rules
-            .features
-            .get_mut("sun")
-            .unwrap()
-            .switches
-            .insert(FaithResourceKind::Fervor, FaithSwitchState::Yes);
-        rules.params.fervor.max_micro = Some(100_000_000);
-        let defender = rules.defender_of_faith.get_or_insert_default();
-        defender.cost = Money::from(23);
-        defender.protection_months = 1;
-        for (index, tier) in defender.tiers.iter_mut().enumerate() {
-            tier.level = index as u8 + 1;
-            tier.id = format!("rank_{}", tier.level);
-            tier.range_from = [0, 5, 10, 20, 50][index];
-            tier.range_to = [5, 10, 20, 50].get(index).copied();
-            tier.modifiers.push((
-                ModifierKey::YearlyPrestige,
-                ModifierValue::Flat(Money::from(tier.level)),
-            ));
-        }
-        defender.tiers[0].modifiers.push((
-            ModifierKey::MonthlyFervorIncrease,
-            ModifierValue::Flat(Money::ONE),
-        ));
-        defender.tiers[4]
-            .same_faith_modifiers
-            .push((ModifierKey::LandMoraleModifier, ModifierValue::Permille(20)));
-        let mut provinces = std::collections::BTreeMap::new();
-        let mut countries = Vec::new();
-        for i in 1..=53 {
-            let tag = format!("A{i:02}");
-            let mut country = Country::new(&tag);
-            country.religion = Some(
-                match i {
-                    5..=50 => "moon",
-                    52 => "stars",
-                    _ => "sun",
-                }
-                .into(),
-            );
-            country
-                .finances
-                .refund(Money::from(if i == 4 { 22 } else { 46 }));
-            country.prestige_milli = if i == 2 { 1001 } else { 1000 };
-            if i <= 52 {
-                country.capital = Some(i);
-                let mut province = Province::new(ProvinceKind::Land);
-                province.owner = Some(tag);
-                province.development.tax = Some(1);
-                province.development.production = Some(1);
-                province.development.manpower = Some(1);
-                provinces.insert(i, province);
-            }
-            countries.push(country);
-        }
-        let mut diplomacy = DiplomacyState::default();
-        diplomacy.add_subject("A01", "A51", SubjectKind::Vassal);
-        let mut world = World::new(countries, provinces, 1..=52, [], military_rules(), [])
-            .unwrap()
-            .with_diplomacy(diplomacy)
-            .with_script_catalog(catalog);
-        world.initialize_religions(opening());
-        world
-    }
-
-    fn prestige(world: &World, tag: &str) -> Money {
-        world
-            .country_modifier_breakdown(tag, ModifierKey::YearlyPrestige)
-            .unwrap()
-            .flat_total
-    }
-
-    #[test]
-    fn defender_tiers_follow_state_religion_land_and_independence() {
-        let mut w = world();
-        let date = opening();
-        w.claim_defender_of_faith("A01", date).unwrap();
-        w.claim_defender_of_faith("A05", date).unwrap();
-        assert_eq!(w.defender_of_faith_tier("A05"), Ok(Some(4)));
-        assert_eq!(w.defender_of_faith_tier("A01"), Ok(Some(1)));
-        let mut previous = 4;
-        for (count, expected) in [(5, 2), (10, 3), (20, 4), (50, 5)] {
-            for i in previous + 1..=count {
-                w.change_state_religion(
-                    &format!("A{i:02}"),
-                    "sun",
-                    date,
-                    FaithChangeOrigin::Manual,
-                    None,
-                )
-                .unwrap();
-            }
-            previous = count;
-            assert_eq!(w.defender_of_faith_tier("A01"), Ok(Some(expected)));
-            assert_eq!(prestige(&w, "A01"), Money::from(expected));
-        }
-        let morale = |world: &World, tag| {
-            world
-                .country_modifier_breakdown(tag, ModifierKey::LandMoraleModifier)
-                .unwrap()
-                .permille_total
-        };
-        assert_eq!(morale(&w, "A01"), 20);
-        assert_eq!(morale(&w, "A03"), 20);
-        assert_eq!(prestige(&w, "A03"), Money::ZERO);
-        w.transfer_debug_province(50, "A02", true, date, None);
-        assert_eq!(w.defender_of_faith_tier("A01"), Ok(Some(4)));
-        assert_eq!(morale(&w, "A03"), 0);
-    }
-
-    #[test]
-    fn defender_claim_respects_protection_and_removes_replaced_converted_and_landless_holders() {
-        let mut w = world();
-        let date = opening();
-        let until = GameDate::new(1500, 2, 28).unwrap();
-        let treasury = |world: &World, tag| world.country(tag).unwrap().finances.treasury();
-        assert_eq!(w.is_defender_of_faith("A01"), Ok(false));
-        assert_eq!(
-            w.is_defender_of_faith("A52"),
-            Err(DefenderError::NotAllowed)
-        );
-        assert_eq!(
-            w.clone()
-                .with_script_catalog(ScriptCatalog::default())
-                .is_defender_of_faith("A01"),
-            Err(DefenderError::MissingRules)
-        );
-        assert_eq!(
-            w.claim_defender_of_faith("A51", date),
-            Err(DefenderError::Subject)
-        );
-        assert_eq!(
-            w.claim_defender_of_faith("A53", date),
-            Err(DefenderError::Landless)
-        );
-        assert_eq!(
-            w.claim_defender_of_faith("A04", date),
-            Err(DefenderError::InsufficientFunds)
-        );
-        w.claim_defender_of_faith("A01", date).unwrap();
-        assert_eq!(treasury(&w, "A01"), Money::from(23));
-        assert_eq!(w.is_defender_of_faith("A01"), Ok(true));
-        assert_eq!(w.is_defender_of_faith("A02"), Ok(false));
-        assert_eq!(w.defender_of_faith_tier("A02"), Ok(None));
-        assert_eq!(
-            w.claim_defender_of_faith("A02", GameDate::new(1500, 2, 27).unwrap()),
-            Err(DefenderError::Protected)
-        );
-        assert_eq!(
-            w.claim_defender_of_faith("A03", until),
-            Err(DefenderError::InsufficientPrestige)
-        );
-        assert_eq!(treasury(&w, "A02"), Money::from(46));
-        w.claim_defender_of_faith("A02", until).unwrap();
-        assert_eq!(w.is_defender_of_faith("A01"), Ok(false));
-        assert_eq!(prestige(&w, "A01"), Money::ZERO);
-        assert_eq!(prestige(&w, "A02"), Money::ONE);
-        assert_eq!(
-            w.defender_of_faith_holder("sun")
-                .unwrap()
-                .unwrap()
-                .generation,
-            2
-        );
-        w.change_state_religion("A02", "moon", until, FaithChangeOrigin::Manual, None)
-            .unwrap();
-        assert_eq!(w.defender_of_faith_holder("sun"), Ok(None));
-        assert_eq!(w.is_defender_of_faith("A02"), Ok(false));
-        assert_eq!(prestige(&w, "A02"), Money::ZERO);
-        w.claim_defender_of_faith("A01", until).unwrap();
-        w.transfer_debug_province(1, "A03", true, until, None);
-        assert_eq!(w.defender_of_faith_holder("sun"), Ok(None));
-        w.transfer_debug_province(1, "A01", true, until, None);
-        assert_eq!(w.is_defender_of_faith("A01"), Ok(false));
-        assert_eq!(
-            w.capture_defender_of_faith()
-                .terms
-                .iter()
-                .map(|t| t.lost_on)
-                .collect::<Vec<_>>(),
-            [Some(until); 3]
-        );
-    }
-
-    #[test]
-    fn defender_term_ends_on_vassalization_even_if_released_same_month() {
-        let mut w = world();
-        let date = GameDate::new(1500, 2, 1).unwrap();
-        w.claim_defender_of_faith("A01", opening()).unwrap();
-        assert_eq!(w.is_defender_of_faith("A01"), Ok(true));
-        assert_eq!(w.is_defender_of_faith("A53"), Ok(false));
-
-        w.set_yesman(true);
-        for action in [
-            crate::DiplomaticAction::DemandVassalization,
-            crate::DiplomaticAction::ReleaseSubject,
-        ] {
-            w.apply_diplomatic_action_with_seats(
-                "A02".into(),
-                "A01".into(),
-                action,
-                date,
-                None,
-                None,
-            )
-            .unwrap();
-            assert_eq!(w.is_defender_of_faith("A01"), Ok(false));
-        }
-        assert!(w.diplomacy().subject("A01").is_none());
-        assert_eq!(w.capture_defender_of_faith().terms[0].lost_on, Some(date));
-        assert_eq!(prestige(&w, "A01"), Money::ZERO);
-    }
-
-    #[test]
-    fn defender_history_restores_without_charging_and_rejects_conflicts_atomically() {
-        let mut w = world();
-        let date = opening();
-        w.claim_defender_of_faith("A01", date).unwrap();
-        let state = w.capture_defender_of_faith();
-        let mut restored = world();
-        restored
-            .restore_defender_of_faith(state.clone(), date)
-            .unwrap();
-        assert_eq!(
-            restored.country("A01").unwrap().finances.treasury(),
-            Money::from(46)
-        );
-        assert_eq!(prestige(&restored, "A01"), Money::ONE);
-        restored.settle_monthly_faith(date, None, None);
-        let fervor = |tag| {
-            restored
-                .faith_resource(tag, FaithResourceKind::Fervor)
-                .unwrap()
-                .value_micro
-        };
-        assert_eq!((fervor("A01"), fervor("A02")), (1_000_000, 0));
-        let mut conflict = state.clone();
-        let mut other = conflict.terms[0].clone();
-        other.generation = 2;
-        other.holder = "A02".into();
-        conflict.terms.push(other);
-        assert!(restored.restore_defender_of_faith(conflict, date).is_err());
-        let mut invalid = state.clone();
-        invalid.terms[0].protected_until = date;
-        assert!(restored.restore_defender_of_faith(invalid, date).is_err());
-        assert_eq!(restored.capture_defender_of_faith(), state);
-        restored
-            .restore_defender_of_faith(Default::default(), date)
-            .unwrap();
-        assert_eq!(prestige(&restored, "A01"), Money::ZERO);
-    }
-}
+#[cfg(test)]
+#[path = "../../tests/unit/world/faith_piety_tests.rs"]
+mod piety_tests;

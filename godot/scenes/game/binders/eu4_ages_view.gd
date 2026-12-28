@@ -14,12 +14,16 @@ const ICON_FALLBACK := "GFX_idea_unknown"
 const ABILITY_FALLBACK := "GFX_idea_empty"
 const Layout := preload("res://scenes/game/binders/eu4_diplomatic_layout.gd")
 const Progress := preload("res://ui/runtime/ui_progress.gd")
-const StockDialog := preload("res://scenes/save/stock_dialog.gd")
-const DIRTY := AugustusSession.DIRTY_AGES | AugustusSession.DIRTY_MODIFIERS
+const DIRTY := (AugustusSession.DIRTY_AGES | AugustusSession.DIRTY_MODIFIERS
+	| AugustusSession.DIRTY_PROVINCE_ECO | AugustusSession.DIRTY_INSTITUTIONS
+	| AugustusSession.DIRTY_DIPLOMACY | AugustusSession.DIRTY_MAP_CONTROL
+	| AugustusSession.DIRTY_MILITARY | AugustusSession.DIRTY_TRADE
+	| AugustusSession.DIRTY_GOVERNMENT | AugustusSession.DIRTY_REVOLUTION)
 
 var _runtime: UiRuntime
 var _view: UiView
 var _window: Control
+var _absolutism_art: Texture2D
 var _original := false
 var _directory := ""
 var _pending := false
@@ -69,6 +73,9 @@ func _mount_original(source: Dictionary) -> bool:
 		return false
 	background.mouse_filter = Control.MOUSE_FILTER_STOP
 	_runtime.focus.mouse_filter = Control.MOUSE_FILTER_STOP
+	var authority := view.get_control("icon_absolutism") as TextureRect
+	if authority != null:
+		_absolutism_art = authority.texture
 	var objectives_list := view.get_control(OBJECTIVES) as ScrollContainer
 	var abilities_list := view.get_control(ABILITIES) as ScrollContainer
 	var close_button := view.get_control("close_button") as Control
@@ -99,6 +106,7 @@ func _mount_fallback() -> void:
 			UiSpec.text("fallback_title", {"theme_token": "text.heading"}),
 			UiSpec.text("fallback_desc"),
 			UiSpec.text("fallback_splendor"),
+			UiSpec.text("fallback_authority"),
 			UiSpec.text("golden_status"),
 			UiSpec.button("golden_age", {"text": GameText.label("START_GOLDEN_AGE")}),
 			UiSpec.text("objectives_label", {"text": GameText.label("OBJECTIVES")}),
@@ -178,16 +186,41 @@ func _refresh(change: Dictionary) -> void:
 	if epoch != _epoch:
 		_epoch = epoch
 		_pending = false
+		_present_authority({})
 	var data: Variant = GameSession.session.get_ages_overview() if GameSession.is_started() else {}
 	if not data is Dictionary or data.is_empty():
 		return
 	if bool(data.get("loading", false)):
 		return
 	_data = data
+	_present_authority(_data)
 	if _original:
 		_present_original(_data)
 	else:
 		_present_fallback(_data)
+
+
+func _present_authority(data: Dictionary) -> void:
+	var kind := str(data.get("authority", ""))
+	var tip := str(data.get("authority_tooltip", ""))
+	if not _original:
+		_set_visible("fallback_authority", not kind.is_empty())
+		_set_text("fallback_authority", str(data.get("authority_text", "")))
+		_set_tip("fallback_authority", tip)
+		return
+	var icon := _view.get_control("icon_absolutism") as TextureRect
+	if icon == null:
+		return
+	var texture := _absolutism_art
+	if kind == "revolutionary_zeal":
+		texture = _sprite_texture("GFX_icon_revolutionary_zeal")
+		if texture == null:
+			texture = _sprite_texture(ICON_FALLBACK)
+	if icon.texture != texture:
+		icon.texture = texture
+		Layout.fit_intrinsic_art(icon, texture)
+	icon.material = GameSession.ui_feedback.disabled_material() if kind.is_empty() else null
+	_set_tip("icon_absolutism", tip)
 
 
 func _present_original(data: Dictionary) -> void:
@@ -210,11 +243,6 @@ func _present_original(data: Dictionary) -> void:
 		if texture != null:
 			picture.texture = texture
 			Layout.fit_intrinsic_art(picture, texture)
-	var absolutism_active := bool(data.get("absolutism_active", false))
-	_set_visible("icon_absolutism", absolutism_active)
-	if absolutism_active:
-		var politics: Dictionary = GameSession.session.get_country_politics_info(GameSession.get_player_country())
-		_set_tip("icon_absolutism", str(politics.get("absolutism_tooltip", "")))
 	var religious_conflicts := bool(data.get("religious_conflicts", false))
 	_set_visible("icon_religious", religious_conflicts)
 	if religious_conflicts:
@@ -226,8 +254,8 @@ func _present_original(data: Dictionary) -> void:
 			objectives.append(objective)
 	var list := _view.get_control(OBJECTIVES) as ScrollContainer
 	if list != null:
-		_view.bind_keyed_list(OBJECTIVES, OBJECTIVE_ENTRY, objectives, "id", _bind_objective)
-		UiBuilder.STOCK_LIST.fit_row_extent(list.get_node("Items"))
+		var fit := UiBuilder.STOCK_LIST.fit_row_extent.bind(list.get_node("Items"))
+		_view.bind_keyed_list(OBJECTIVES, OBJECTIVE_ENTRY, objectives, "id", _bind_objective, null, fit)
 	if _view.has_control(ABILITIES):
 		_view.bind_keyed_list(ABILITIES, ABILITY_ENTRY, _list(data.get("abilities")), "id", _bind_ability)
 
@@ -289,8 +317,10 @@ func _bind_objective(row: Control, item: Dictionary, _fresh: bool) -> void:
 			Layout.fit_intrinsic_art(icon, texture)
 	_view.set_text_in_any(row, ["name"], str(item.get("name", item.get("id", ""))))
 	_view.set_text_in_any(row, ["desc"], str(item.get("desc", "")))
-	var completed := bool(item.get("completed", false))
-	_view.set_text_in_any(row, ["progress_text"], "1/1" if completed else "0/1")
+	var score := _objective_progress(item)
+	_view.set_text_in_any(row, ["progress_text"], "%d/%d" % [score.x, score.y])
+	if icon != null:
+		icon.material = GameSession.ui_feedback.disabled_material() if not item.get("completed", false) else null
 	var progress := _view.get_control_in(row, "progress") as TextureRect
 	if progress != null:
 		var bar: TextureProgressBar = row.get_meta("objective_bar") if row.has_meta("objective_bar") else null
@@ -299,8 +329,8 @@ func _bind_objective(row: Control, item: Dictionary, _fresh: bool) -> void:
 			if bar != null:
 				row.set_meta("objective_bar", bar)
 		if bar != null:
-			bar.max_value = 1
-			bar.value = 1.0 if completed else 0.0
+			bar.max_value = maxi(1, score.y)
+			bar.value = score.x
 	var tip := str(item.get("tooltip", ""))
 	for control: Variant in [row, icon, _view.get_control_in(row, "name"), _view.get_control_in(row, "desc"), progress]:
 		if control != null:
@@ -321,19 +351,23 @@ func _bind_ability(row: Control, item: Dictionary, _fresh: bool) -> void:
 	if texture == null:
 		texture = _sprite_texture(ABILITY_FALLBACK)
 	var icon := _view.get_control_in(row, "icon") as TextureRect
-	if icon != null and texture != null:
-		icon.texture = texture
-		Layout.fit_intrinsic_art(icon, texture)
 	var can_node := _view.get_control_in(row, "can_unlock")
 	if can_node != null:
 		can_node.visible = not unlocked and can_unlock
 	var cannot_node := _view.get_control_in(row, "cannot_unlock")
 	if cannot_node != null:
 		cannot_node.visible = not unlocked and not can_unlock
-	var button := _view.get_control_in(row, "button") as BaseButton
+	var button := _view.get_control_in(row, "button") as Button
+	var frame := can_node if can_node != null else cannot_node
+	if icon != null:
+		icon.visible = unlocked or button == null
+		if texture != null:
+			icon.texture = texture
+			icon.size = _ability_art_extent(icon, frame, texture)
 	if button != null:
 		if texture != null:
-			_ability_button_art(button, texture)
+			_ability_button_art(button, texture, _ability_art_extent(button, frame, texture))
+		button.self_modulate.a = 0.0 if unlocked and icon != null else 1.0
 		button.disabled = not available
 		button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if available else Control.CURSOR_ARROW
 		var handler := _unlock_from_row.bind(row)
@@ -354,8 +388,8 @@ func _bind_ability(row: Control, item: Dictionary, _fresh: bool) -> void:
 
 
 func _bind_fallback_objective(row: Control, item: Dictionary, _fresh: bool) -> void:
-	var completed := bool(item.get("completed", false))
-	var text := "%s  %s" % [str(item.get("name", item.get("id", ""))), "1/1" if completed else "0/1"]
+	var score := _objective_progress(item)
+	var text := "%s  %d/%d" % [str(item.get("name", item.get("id", ""))), score.x, score.y]
 	if row is RichTextLabel:
 		_view.set_control_text(row, text)
 	else:
@@ -410,31 +444,41 @@ func _dispatch(kind: String, args: Dictionary) -> void:
 	_pending = true
 	var epoch := _epoch
 	_refresh({})
-	var result: Dictionary = await GameSession.dispatch_command(kind, args)
+	await GameSession.dispatch_command(kind, args)
 	if epoch != _epoch:
 		_pending = false
 		return
 	_pending = false
-	if not bool(result.get("ok", false)) and UiRuntime.is_window_shown(_window):
-		StockDialog.open_notice(self, _dialog_title(kind), str(result.get("message", "")))
 	if UiRuntime.is_window_shown(_window):
 		_refresh({})
 
 
-func _dialog_title(kind: String) -> String:
-	if kind == "start_golden_age":
-		return GameSession.assets.localise_eu4("GOLDEN_ERA")
-	return str(_data.get("current_age_name", GameSession.assets.localise_eu4("AGE")))
+static func _objective_progress(item: Dictionary) -> Vector2i:
+	if item.has_all(["progress_current", "progress_required"]):
+		return Vector2i(int(item.progress_current), int(item.progress_required))
+	return Vector2i(int(bool(item.get("completed", false))), 1)
 
 
-func _ability_button_art(button: BaseButton, texture: Texture2D) -> void:
-	var style := StyleBoxTexture.new()
-	style.texture = texture
-	for state in ["normal", "hover", "pressed", "disabled", "focus"]:
-		button.add_theme_stylebox_override(state, style)
+static func _ability_art_extent(control: Control, frame: Control, texture: Texture2D) -> Vector2:
+	var extent := texture.get_size()
+	if frame != null and frame.size.x > 0.0 and frame.size.y > 0.0:
+		extent = extent.min(frame.size)
+	var declared: Vector2 = control.get_meta("eu4_box", Vector2.ZERO)
+	return Vector2(declared.x if declared.x > 0.0 else extent.x,
+		declared.y if declared.y > 0.0 else extent.y)
+
+
+func _ability_button_art(button: Button, texture: Texture2D, extent: Vector2) -> void:
+	var style := button.get_theme_stylebox("normal") as StyleBoxTexture
+	if style == null or style.texture != texture:
+		style = StyleBoxTexture.new()
+		style.texture = texture
+		for state in ["normal", "hover", "pressed", "disabled", "focus"]:
+			button.add_theme_stylebox_override(state, style)
 	button.flat = false
-	button.size = texture.get_size()
-	button.custom_minimum_size = texture.get_size()
+	# 先更新模板按钮的最小尺寸，旧图标的下限才不会撑大新的点击区域。
+	button.custom_minimum_size = extent
+	button.size = extent
 
 
 func _sprite_texture(sprite: String) -> Texture2D:

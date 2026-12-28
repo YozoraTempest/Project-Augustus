@@ -33,6 +33,7 @@ var _text := ""
 var _delayed_text := ""
 var _revealed := false
 var _hover_started := 0
+var _separator := RegEx.create_from_string(r"(?m)^[ \t]*-{3,}[ \t]*\r?$")
 
 func _init(backend: Object = null, cache: UiFontCache = null) -> void:
 	layer = 100
@@ -130,6 +131,17 @@ func _prepare_native_tooltip(popup: PopupPanel) -> void:
 	var native := popup.get_child(0) as Label if popup.get_child_count() > 0 else null
 	if native == null or native.theme_type_variation != &"TooltipLabel":
 		return
+	# 直接写入 tooltip_text 的控件也走同一套两段显示逻辑。
+	if not is_instance_valid(_source):
+		var hovered := popup.get_parent().get_viewport().gui_get_hovered_control()
+		if hovered != null and (hovered.has_meta("ui_declared_tooltip_detail") \
+				or ("---" in native.text and _separator.search(native.text) != null)):
+			_start_hover(hovered)
+			_apply_text(native.text, "")
+	if is_instance_valid(_source):
+		native.hide()
+		popup.hide.call_deferred()
+		return
 	_load_art()
 	var theme := Theme.new()
 	theme.set_stylebox("panel", "TooltipPanel", _normal_style)
@@ -205,11 +217,9 @@ func _watch_text_tooltip(source: Control) -> void:
 	if source.mouse_filter == Control.MOUSE_FILTER_IGNORE:
 		source.mouse_filter = Control.MOUSE_FILTER_PASS
 	source.mouse_entered.connect(entered)
-	source.mouse_exited.connect(end_hover.bind(source))
-	source.tree_exiting.connect(end_hover.bind(source))
 
 func _begin_text_hover(source: Control) -> void:
-	if source.has_meta("ui_tooltip_ref") or not source.is_visible_in_tree():
+	if source.has_meta("ui_tooltip_ref") or not source.has_meta("ui_text_tooltip") or not source.is_visible_in_tree():
 		return
 	var content: Array = source.get_meta("ui_text_tooltip")
 	if content[0].is_empty() or _source == source:
@@ -220,10 +230,12 @@ func _begin_text_hover(source: Control) -> void:
 
 func _start_hover(source: Control) -> void:
 	_source = source
+	# 同一控件可以从脚本文案切换为实时查询；退出监听只属于当前悬停。
+	source.mouse_exited.connect(_close)
+	source.tree_exiting.connect(_close)
 	_visibility_hook = _source_visibility_changed.bind(source)
 	source.visibility_changed.connect(_visibility_hook)
 	_hover_started = Time.get_ticks_msec()
-	set_process(true)
 	if is_instance_valid(_native_tooltip):
 		_native_tooltip.hide()
 
@@ -245,6 +257,8 @@ func _close() -> void:
 		_live_id = 0
 	if is_instance_valid(_source) and _source.visibility_changed.is_connected(_visibility_hook):
 		_source.visibility_changed.disconnect(_visibility_hook)
+		_source.mouse_exited.disconnect(_close)
+		_source.tree_exiting.disconnect(_close)
 	_banner = null
 	_source = null
 	_id = ""
@@ -266,6 +280,19 @@ func _document_details(document: Dictionary) -> String:
 	return document.get("delayed_text", imported[1])
 
 func _apply_text(text: String, delayed_text: String, banner: Texture2D = null) -> void:
+	# 脚本可单独声明详情，也可把分隔线与正文一起传入。只在悬停时解析。
+	if "---" in text:
+		var split := _separator.search(text)
+		if split != null:
+			var extra := text.substr(split.get_end()).strip_edges()
+			text = text.left(split.get_start()).strip_edges()
+			if not extra.is_empty() and extra != delayed_text.strip_edges():
+				delayed_text = extra if delayed_text.is_empty() else extra + "\n" + delayed_text
+			if text.is_empty():
+				text = delayed_text
+				delayed_text = ""
+	if delayed_text.is_empty() and is_instance_valid(_source):
+		delayed_text = _source.get_meta("ui_declared_tooltip_detail", "")
 	if text.is_empty():
 		_close()
 		return
@@ -276,6 +303,7 @@ func _apply_text(text: String, delayed_text: String, banner: Texture2D = null) -
 	_delayed_text = delayed_text
 	_banner = banner
 	_revealed = _can_reveal()
+	set_process(not _revealed and not _delayed_text.is_empty())
 	_show()
 
 func _can_reveal() -> bool:
@@ -286,6 +314,7 @@ func _process(_delta: float) -> void:
 		_close()
 	elif not _revealed and _can_reveal():
 		_revealed = true
+		set_process(false)
 		_show()
 
 func _matches_live(change: Dictionary) -> bool:
@@ -295,6 +324,9 @@ static func _live_domains(id: String) -> int:
 	if id.begins_with("finance.") or id.begins_with("mission."):
 		return AugustusSession.DIRTY_ALL & ~AugustusSession.DIRTY_CLOCK
 	match id:
+		"trade.merchants": return AugustusSession.DIRTY_TRADE | AugustusSession.DIRTY_MODIFIERS | AugustusSession.DIRTY_TRADE_COMPANIES
+		"diplomacy.diplomats": return AugustusSession.DIRTY_DIPLOMACY | AugustusSession.DIRTY_MODIFIERS
+		"disaster.details": return AugustusSession.DIRTY_DISASTERS | AugustusSession.DIRTY_MODIFIERS
 		"country.manpower": return AugustusSession.DIRTY_MANPOWER | AugustusSession.DIRTY_MODIFIERS
 		"country.stability", "country.boost_stability", "country.power.adm", "country.power.dip", "country.power.mil":
 			return AugustusSession.DIRTY_MONARCH_PWR | AugustusSession.DIRTY_MODIFIERS | AugustusSession.DIRTY_PROVINCE_ECO

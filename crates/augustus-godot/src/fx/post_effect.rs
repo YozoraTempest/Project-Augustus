@@ -180,6 +180,11 @@ impl Programs<'_> {
                 });
                 shader.push_str("struct VS_OUTPUT_BLOOM { vec4 position; vec2 uv; vec2 uvBloom; vec4 uvBloom2_0; vec4 uvBloom2_1; vec4 uvBloom2_2; float vSeasonValue; };\n");
                 if restore {
+                    // DirectX 的 defines_hlsl.fxh 将 mod 定义为 %，保留负色相的符号。
+                    shader.push_str(
+                        "float eu4_d3d_mod(float x, float y) { return x - y * trunc(x / y); }\n\
+                         #define mod(x, y) eu4_d3d_mod(x, y)\n",
+                    );
                     shader.push_str("uniform vec4 Season;\n");
                     for name in [
                         "SeasonHSVNorth",

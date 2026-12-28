@@ -299,13 +299,21 @@ func _rebuild_level(level: int, tiles: Dictionary) -> void:
 				var cell := Vector2i(x,y)
 				if not bins.has(cell): bins[cell] = []
 				bins[cell].append(owner)
+	var previous := _tiles[level]
 	_tiles[level] = tiles
 	_bins[level] = bins
 	for index in [level, level+LEVEL_COUNT]:
 		var retired: Array[Node] = []
-		retired.assign(_active[index].values() + _parked[index].values())
+		retired.assign(_parked[index].values())
+		for key: Vector2i in _active[index].keys():
+			var stand: Node3D = _active[index][key]
+			# 领土变化后仍要重新贴地。文字和路径未变的块沿用至新批次就绪，避免整屏闪空。
+			if level == COUNTRY and view._draw_armies and tiles.has(key) and previous[key].rows == tiles[key].rows:
+				stand.set_meta("pending_refit", true)
+			else:
+				_active[index].erase(key)
+				retired.append(stand)
 		UiListController.retire_rows(retired)
-		_active[index] = {}
 		_parked[index] = {}
 		_waiting[index] = {}
 		_coverage[index] = Rect2()
@@ -331,6 +339,8 @@ static func province_label_bounds(tiles: Dictionary) -> ImageTexture:
 
 
 func _mount(index: int, key: Vector2i, tile: Dictionary) -> void:
+	if _active[index].has(key):
+		_active[index][key].free()
 	var stand: Node3D = _parked[index].get(key)
 	if stand != null:
 		_parked[index].erase(key)
@@ -356,17 +366,26 @@ func _show_tiles(index: int, level: int, rect: Rect2) -> void:
 		for x in range(floori(rect.position.x/TILE),floori(rect.end.x/TILE)+1):
 			for key: Vector2i in bins.get(Vector2i(x,y),[]):
 				if rect.intersects(tiles[key].bounds): wanted[key] = true
+	var retired: Array[Node] = []
 	for key in _active[index].keys():
 		if wanted.has(key): continue
 		var node: Node3D = _active[index][key]
 		node.hide()
 		_active[index].erase(key)
-		_parked[index][key] = node
+		if node.has_meta("pending_refit"):
+			retired.append(node)
+		else:
+			_parked[index][key] = node
+	UiListController.retire_rows(retired)
 	if _parked[index].size() > 8:
 		set_process(true)
 	_waiting[index].clear()
 	for key in wanted:
-		if _active[index].has(key): continue
+		if _active[index].has(key):
+			if _active[index][key].has_meta("pending_refit"):
+				_waiting[index][key] = true
+				set_process(true)
+			continue
 		var tile: Dictionary = tiles[key]
 		if level == PROVINCE and not view.visibility_states.is_empty() and not tile.rows.any(func(row: Dictionary): return view.province_visibility(int(row.id)) != 0):
 			continue

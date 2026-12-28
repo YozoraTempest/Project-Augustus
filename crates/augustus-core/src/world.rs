@@ -30,6 +30,7 @@ mod papacy;
 mod reformation;
 pub mod rivalry;
 mod trade;
+pub(crate) use trade::TradeLedger;
 mod trade_companies;
 pub use trade::ProvincePowerInputs;
 mod tradition;
@@ -37,7 +38,6 @@ pub use ideas::{
     Idea, IdeaEffect, IdeaError, IdeaGroup, IdeaGroupProgress, IdeaQuote, IdeaRules,
     NationalIdeaRules,
 };
-pub(crate) use trade::TradeLedger;
 mod colonies;
 mod institutions;
 pub mod leaders;
@@ -54,6 +54,7 @@ mod culture;
 mod movement;
 mod naval;
 mod occupation;
+mod opening_decisions;
 mod organization;
 mod parliament;
 mod peace;
@@ -94,6 +95,7 @@ use crate::{
 };
 
 pub use ai::{ArmyChoice, PeaceChoice, RecruitChoice, WarAiDecision, WarDiplomacyChoice};
+pub use diplomacy::ScriptedActionQuote;
 pub(crate) use faith::FaithRulerChange;
 pub use faith::{
     FaithBalance, FaithBalanceSource, FaithBalanceView, FaithBlock, FaithChangeOrigin,
@@ -130,7 +132,7 @@ pub use prosperity::administration::capacity::{
     AdministrationAssessment, AdministrationRules, GoverningBuildingRule, ProvinceGoverningCost,
 };
 pub use siege::{NodeSiegeModifiers, SiegeContext};
-pub use supply::SupplyForecast;
+pub use supply::{LandSupplyRules, SupplyForecast};
 pub use technology::{
     TECHNOLOGY_BRANCHES, TechnologyError, TechnologyLevel, TechnologyQuote, TechnologyRules,
 };
@@ -238,6 +240,7 @@ pub struct World {
     non_core_development: Shared<BTreeMap<String, u64>>,
     buildings: Shared<BuildingCatalog>,
     military_rules: Shared<MilitaryRules>,
+    land_supply_rules: Shared<LandSupplyRules>,
     traditions: Shared<BTreeMap<String, crate::tradition::TraditionState>>,
     politics_rules: PoliticsRules,
     religion_rules: Shared<crate::ReligionRules>,
@@ -254,10 +257,11 @@ pub struct World {
     capital_rules: Shared<capital::CapitalRules>,
     trade_sites: capital::TradeCentersAndPorts,
     trade_graph: Shared<crate::TradeGraph>,
+    merchant_arrivals: BTreeSet<(crate::GameDate, String)>,
     trading_policy_rules: Shared<crate::TradingPolicyRules>,
     trading_policies: Shared<crate::trading_policies::TradingPolicies>,
     node_siege: Shared<siege::NodeSiegeIndex>,
-    pub(crate) mission_catalog: std::sync::Arc<crate::MissionCatalog>,
+    pub(crate) mission_catalog: std::sync::Arc<crate::script::IndexedMissions>,
     pub(crate) colonies: crate::ColonyState,
     diplomacy_rules: Shared<crate::DiplomacyRules>,
     colony_rules: Shared<crate::ColonyRules>,
@@ -301,6 +305,8 @@ pub struct World {
     naval_rules: Shared<crate::NavalRules>,
     war_state: WarState,
     pub(crate) diplomacy: Shared<crate::DiplomacyState>,
+    subject_upgrade_ties: BTreeMap<String, BTreeSet<String>>,
+    next_opinion_expiry: Option<crate::GameDate>,
     pub(crate) espionage: Shared<crate::espionage::EspionageState>,
     improve_relation_bonuses: Shared<BTreeMap<(String, String), i32>>,
     diplomat_travel: Option<Shared<diplomacy::DiplomatTravel>>,
@@ -382,6 +388,7 @@ impl World {
             || military_rules.supply_base == 0
             || military_rules.starting_army_size < Money::ZERO
             || military_rules.starting_army_size_at_war < Money::ZERO
+            || military_rules.max_army_professionalism < Money::ZERO
             || !military_rules.combat.is_playable()
         {
             return Err(WorldError::InvalidMilitaryRules);
@@ -542,6 +549,15 @@ impl World {
             .iter()
             .filter_map(|(&id, p)| p.conversion.is_some().then_some(id))
             .collect::<BTreeSet<_>>();
+        let merchant_arrivals = registry
+            .iter()
+            .flat_map(|(tag, country)| {
+                country
+                    .merchant_journeys
+                    .iter()
+                    .map(move |j| (j.travel.completes_on, tag.clone()))
+            })
+            .collect();
         let mut world = Self {
             script_catalog: Default::default(),
             script_index: Default::default(),
@@ -562,6 +578,7 @@ impl World {
             }
             .into(),
             military_rules: military_rules.into(),
+            land_supply_rules: Shared::default(),
             rules_selection: Default::default(),
             traditions: Default::default(),
             politics_rules: PoliticsRules::default(),
@@ -578,6 +595,7 @@ impl World {
             capital_rules: Default::default(),
             trade_sites: Default::default(),
             trade_graph: Default::default(),
+            merchant_arrivals,
             trading_policy_rules: Default::default(),
             trading_policies: Default::default(),
             node_siege: Default::default(),
@@ -625,6 +643,8 @@ impl World {
             naval_rules: Default::default(),
             war_state: WarState::default(),
             diplomacy: Shared::default(),
+            subject_upgrade_ties: BTreeMap::new(),
+            next_opinion_expiry: None,
             espionage: Shared::default(),
             improve_relation_bonuses: Shared::default(),
             diplomat_travel: None,
@@ -657,6 +677,33 @@ impl World {
         world.initialize_manpower()?;
         world.ensure_garrisons();
         Ok(world)
+    }
+
+    /// 将按日期排列的省份历史修正写入开局脚本状态。同名项取末次声明，忽略未知省份、未知修正和开局已到期的项。
+    pub fn with_history_province_modifiers(
+        mut self,
+        modifiers: BTreeMap<u32, Vec<crate::script::TimedModifier>>,
+        opening_date: crate::GameDate,
+    ) -> Self {
+        for (id, entries) in modifiers {
+            if self.province(id).is_none() {
+                continue;
+            }
+            let mut active = Vec::<crate::script::TimedModifier>::new();
+            for entry in entries {
+                if !self.script_catalog.modifiers.contains_key(&entry.id) {
+                    continue;
+                }
+                active.retain(|old| old.id != entry.id);
+                if entry.expires_on.is_none_or(|end| end > opening_date) {
+                    active.push(entry);
+                }
+            }
+            if !active.is_empty() {
+                self.script_state.province_modifiers.insert(id, active);
+            }
+        }
+        self
     }
 
     pub fn with_script_geography(
@@ -828,8 +875,10 @@ impl World {
         self.ages = Default::default();
         self.initialize_religions(date);
         if let Some(index) = self.starting_age_index(date) {
-            let age = &self.age_rules.definitions[index];
+            let rules = self.age_rules.clone();
+            let age = &rules.definitions[index];
             self.ages.current_age = age.id.clone();
+            self.apply_age_modifiers(&rules.startup_modifiers, date, None, None);
             let eval = Evaluator::new(&self, date, None);
             self.ages.countries = self
                 .country_tags()
@@ -924,6 +973,7 @@ impl World {
 
     pub fn with_diplomacy_rules(mut self, rules: crate::DiplomacyRules) -> Self {
         self.diplomacy_rules = rules.into();
+        self.modifier_keys.sources.take();
         self
     }
 
@@ -937,6 +987,7 @@ impl World {
             return false;
         }
         country.manpower = Some(crate::ManpowerPool::full(self.manpower_capacity(&tag)));
+        country.monarch_power.cap = self.politics_rules.power_cap;
         self.countries.insert(tag.clone(), country);
         self.import_household(&tag);
         self.domestic_roster = Default::default();
@@ -1070,6 +1121,7 @@ impl World {
         }
         self.collect_seat_modifiers(id, province, key, &mut modifiers);
         self.collect_timed_province_modifiers(id, key, &mut modifiers);
+        self.collect_trade_center_province_modifiers(id, province, key, &mut modifiers);
         if key == ModifierKey::GlobalColonialGrowth
             && let Some(site) = self.colony_rules.sites.get(&id)
             && let Some(climate) = &site.climate
@@ -1154,6 +1206,15 @@ impl World {
             self.collect_age_modifiers(tag, key, modifiers);
         }
         self.collect_timed_country_modifiers(tag, key, modifiers);
+        if sources.subject_overlord {
+            self.collect_subject_overlord_modifiers(tag, key, modifiers);
+        }
+        if !self.subject_upgrade_ties.is_empty() {
+            self.collect_subject_upgrade_modifiers(tag, key, modifiers);
+        }
+        if sources.center_country {
+            self.collect_trade_center_country_modifiers(tag, key, modifiers);
+        }
         if sources.institution {
             self.collect_institution_modifiers(tag, key, modifiers);
         }
@@ -1175,7 +1236,9 @@ impl World {
         if sources.economy {
             self.collect_country_rule_modifiers(tag, key, modifiers);
         }
-        self.collect_faith_modifiers(tag, key, modifiers);
+        if sources.religion {
+            self.collect_faith_modifiers(tag, key, modifiers);
+        }
         self.collect_faith_resource_modifiers(tag, key, modifiers);
         self.collect_policy_modifiers(tag, key, modifiers);
         self.collect_reform_modifiers(tag, key, modifiers);

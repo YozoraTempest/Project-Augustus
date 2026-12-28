@@ -53,18 +53,24 @@ func _run() -> void:
 		if i == 0:
 			_check_fonts(ui.view)
 			_click(viewport, original.get_center(), 1)
+			ui.prepare_repeated_template("choice_row")
 			await _check_list_row_hits(ui, viewport)
 			_check_template_placement(ui, viewport)
 		elif i == 1:
 			_click(viewport, original.get_center(), 0)
 			_click(viewport, moved.get_center(), 1)
 			_click(viewport, extension, 0)
+			ui.repeated_templates = PackedStringArray()
+			await _check_list_template_batches(ui)
 		else:
 			_click(viewport, extension, 1)
 			_click(viewport, wider.end + Vector2(3, -6), 0)
 	await _check_scroll_cross_overhang(viewport)
 	await _check_staged_rows(viewport)
+	await _check_windowed_source(viewport)
+	await _check_pooled_rows(viewport)
 	await _check_stock_list_hidden_bar(viewport)
+	await _check_stock_text_scroll(viewport)
 	_check_covert_treaties(viewport)
 	_check_map_modes(viewport)
 	viewport.free()
@@ -94,6 +100,28 @@ func _check_list_row_hits(ui: Control, viewport: SubViewport) -> void:
 		_click(viewport, area.get_center() + Vector2.DOWN * area.size.y * 0.25, 1)
 		var next_button: Button = ui.view.get_control_in(second, "choose")
 		_click(viewport, next_button.get_global_rect().get_center(), 0)
+
+
+func _check_list_template_batches(ui: Control) -> void:
+	var template: Control = ui.top_level_template("choice_row")
+	var button: Button = ui.view.get_control_in(template, "choose")
+	var rows := []
+	for i in 12:
+		rows.append({"id": i})
+	var fetch := func(start: int, count: int): return rows.slice(start, start + count)
+	var buttons: Array[Button] = []
+	var bind := func(row: Control, _item: Dictionary):
+		buttons.append(ui.view.get_control_in(row, "choose"))
+	for slot in ["compact", "spaced"]:
+		button.text = slot
+		ui.view.bind_virtual_list(slot, "choice_row", rows.size(), template.size.y, fetch, bind, rows.size())
+		var list = ui.view.list_controller(slot)
+		var deadline := Time.get_ticks_msec() + 2000
+		while list.pool_stats().active == 0 and Time.get_ticks_msec() < deadline:
+			await process_frame
+		_check(buttons.size() == rows.size() and buttons.all(func(item: Button): return item.text == slot),
+			"A second list must see changes made to the shared template before binding")
+		buttons.clear()
 
 
 func _check_template_placement(ui: Control, viewport: SubViewport) -> void:
@@ -131,6 +159,10 @@ func _check_scroll_cross_overhang(viewport: SubViewport) -> void:
 	var scroll: ScrollContainer = horizontal.scroll
 	var host: BoxContainer = horizontal.host
 	var template: Control = horizontal.template
+	var lower := Button.new()
+	lower.position = Vector2(10, 132)
+	lower.size = Vector2(32, 32)
+	template.add_child(lower)
 	var source_panel: StyleBox = horizontal.panel
 	await process_frame
 	var base_position := scroll.position
@@ -147,8 +179,8 @@ func _check_scroll_cross_overhang(viewport: SubViewport) -> void:
 		"Horizontal overhang mutated the shared scroll panel stylebox")
 	_check(scroll.position.is_equal_approx(base_position + Vector2(0, -7)),
 		"Horizontal overhang must extend scroll upward")
-	_check(scroll.size.is_equal_approx(base_size + Vector2(0, 7)),
-		"Horizontal overhang must grow scroll height")
+	_check(scroll.size.is_equal_approx(base_size + Vector2(0, 13)),
+		"Horizontal overhang must fit both the upper decoration and lower button")
 	_check(is_equal_approx(panel.get_content_margin(SIDE_TOP), base_top + 7.0),
 		"Horizontal overhang must add top content margin")
 	_check((scroll.position + host.position).is_equal_approx(base_host_origin),
@@ -157,6 +189,9 @@ func _check_scroll_cross_overhang(viewport: SubViewport) -> void:
 	var visual := row.get_child(0) as Control if row != null else null
 	_check(visual != null and scroll.get_global_rect().grow(0.01).encloses(visual.get_global_rect()),
 		"Horizontal overhang must keep negative cross-axis children inside clip rect")
+	var lower_button := row.get_child(1) as Button
+	lower_button.pressed.connect(func(): clicks += 1)
+	_click(viewport, lower_button.get_global_rect().end - Vector2(16, 2), 1)
 	var first_position := scroll.position
 	var first_size := scroll.size
 	var first_top := panel.get_content_margin(SIDE_TOP)
@@ -194,6 +229,22 @@ func _check_scroll_cross_overhang(viewport: SubViewport) -> void:
 	var vscroll: ScrollContainer = vertical.scroll
 	var vhost: BoxContainer = vertical.host
 	var vtemplate: Control = vertical.template
+	var right := Button.new()
+	right.position = Vector2(173, 8)
+	right.size = Vector2(32, 32)
+	right.hide()
+	vtemplate.add_child(right)
+	var backdrop := TextureRect.new()
+	backdrop.size = Vector2(500, 40)
+	backdrop.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vtemplate.add_child(backdrop)
+	var parked := Button.new()
+	parked.position = Vector2(800, 0)
+	parked.size = Vector2(40, 40)
+	vtemplate.add_child(parked)
+	var bind := func(bound: Control, _item: Dictionary) -> void:
+		bound.get_child(1).show()
+		bound.get_child(3).hide()
 	var vsource: StyleBox = vertical.panel
 	await process_frame
 	var vbase_position := vscroll.position
@@ -201,15 +252,16 @@ func _check_scroll_cross_overhang(viewport: SubViewport) -> void:
 	var vbase_left := vsource.get_content_margin(SIDE_LEFT)
 	var vbase_origin := vscroll.position + vhost.position
 	var vcontroller = list_controller.new(vhost, 0, vtemplate)
-	vcontroller.bind_items([{"id": 1}], "id", Callable())
+	vcontroller.bind_items([{"id": 1, "_ver": 1}], "id", bind)
+	vcontroller.bind_items([{"id": 1, "_ver": 1}], "id", bind)
 	await process_frame
 	var vpanel := vscroll.get_theme_stylebox("panel")
 	_check(vpanel != vsource and is_equal_approx(vsource.get_content_margin(SIDE_LEFT), vbase_left),
 		"Vertical overhang must clone the scroll panel stylebox")
 	_check(vscroll.position.is_equal_approx(vbase_position + Vector2(-5, 0)),
 		"Vertical overhang must extend scroll left")
-	_check(vscroll.size.is_equal_approx(vbase_size + Vector2(5, 0)),
-		"Vertical overhang must grow scroll width")
+	_check(vscroll.size.is_equal_approx(vbase_size + Vector2(13, 0)),
+		"Only the visible button may extend the trailing clip, once")
 	_check(is_equal_approx(vpanel.get_content_margin(SIDE_LEFT), vbase_left + 5.0),
 		"Vertical overhang must add left content margin")
 	_check((vscroll.position + vhost.position).is_equal_approx(vbase_origin),
@@ -218,7 +270,22 @@ func _check_scroll_cross_overhang(viewport: SubViewport) -> void:
 	var vvisual := vrow.get_child(0) as Control if vrow != null else null
 	_check(vvisual != null and vscroll.get_global_rect().grow(0.01).encloses(vvisual.get_global_rect()),
 		"Vertical overhang must keep negative cross-axis children inside clip rect")
+	var right_button := vrow.get_child(1) as Button
+	right_button.pressed.connect(func(): clicks += 1)
+	var tip := right_button.get_global_rect().end - Vector2(2, 16)
+	_click(viewport, tip, 1)
 	vcontroller.dispose()
+	right.position.x -= 20
+	var moved = list_controller.new(vhost, 0, vtemplate)
+	moved.bind_items([{"id": 1}], "id", bind)
+	await process_frame
+	_check(vscroll.size.is_equal_approx(vbase_size + Vector2(5, 0)),
+		"Moving the declared button back inside must remove only the trailing extension")
+	var moved_button := vhost.get_child(0).get_child(1) as Button
+	moved_button.pressed.connect(func(): clicks += 1)
+	_click(viewport, tip, 0)
+	_click(viewport, tip - Vector2(20, 0), 1)
+	moved.dispose()
 	vtemplate.free()
 	vscroll.free()
 	await process_frame
@@ -290,18 +357,147 @@ func _make_scroll_case(viewport: SubViewport, origin: Vector2, extent: Vector2, 
 
 func _check_staged_rows(viewport: SubViewport) -> void:
 	var test := _make_scroll_case(viewport, Vector2.ZERO, Vector2(200, 150), false, Vector2.ZERO, false)
+	test.scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
 	var controller := load("res://ui/runtime/ui_list_controller.gd")
 	var list = controller.new(test.host, controller.Mode.VIRTUAL, test.template)
-	test.scroll.set_meta("ui_mount_budget_usec", 1)
-	var first := [{"id": 1}, {"id": 2}, {"id": 3}, {"id": 4}]
+	var first := []
+	for i in 64:
+		first.append({"id": i})
+	var fetch := func(start, count): return first.slice(start, start + count)
 	var seen := []
 	var bind := func(_row, item): seen.append(item.id)
-	list.bind_virtual(4, 50.0, func(start, count): return first.slice(start, start + count), bind)
-	_check(seen == [1] and list._bottom.custom_minimum_size.y == 150.0, "Pending rows must reserve scroll height")
+	list.bind_virtual(64, 50.0, fetch, bind, 12)
+	_check(seen.is_empty() and list._bottom.custom_minimum_size.y == 3200.0, "Pending rows must reserve scroll height")
 	list.bind_virtual(2, 50.0, func(_start, _count): return [{"id": 5}, {"id": 6}], bind)
 	await process_frame
 	await process_frame
-	_check(seen == [1, 5, 6] and list._bottom.custom_minimum_size.y == 0.0, "A new list must cancel previous batches")
+	_check(seen == [5, 6] and list._bottom.custom_minimum_size.y == 0.0, "A new list must cancel previous batches")
+	seen.clear()
+	list.bind_virtual(0, 50.0, fetch, bind)
+	test.scroll.hide()
+	var requests := []
+	var tracked := func(start, count):
+		requests.append(Vector2i(start, count))
+		return fetch.call(start, count)
+	list.bind_virtual(64, 50.0, tracked, bind, 12)
+	await process_frame
+	_check(requests.is_empty() and seen.is_empty(), "A hidden list must not even request its rows")
+	test.scroll.show()
+	var deadline := Time.get_ticks_msec() + 2000
+	while list._rows.is_empty() and Time.get_ticks_msec() < deadline:
+		for entry: Dictionary in list._staged.values():
+			_check(not entry.row.is_visible_in_tree(), "Prepared rows must stay hidden")
+		await process_frame
+	_check(seen == range(list._window.y) and list._rows.size() == seen.size() and seen.size() > 8,
+		"Publish the whole visible range in one frame")
+	_check(requests == [Vector2i(0, 15)], "Reopening must read the visible range once: %s" % [requests])
+	var reads = root.get_node("GameSession").ui_refresh.reads
+	var results := []
+	var pending := func(): return null
+	reads.read_source(list, test.host, func(): return pending, results.append)
+	await process_frame
+	test.scroll.hide()
+	await process_frame
+	_check(not reads.pending(list) and results.is_empty(), "Hiding must discard an unfinished native read")
+	test.scroll.show()
+	reads.read_source(list, test.host, func(): return 42, results.append)
+	_check(results == [42], "A cached native result must be available immediately")
+	var shared := []
+	var delayed := func(): return 12
+	var forecast := func(): return delayed
+	reads.read_source(list, test.host, forecast, shared.append)
+	reads.after_source(test.host, test.host, forecast, func(): shared.append(34))
+	_check(shared.is_empty(), "Do not recompute a pending shared read")
+	await process_frame
+	await process_frame
+	_check(shared == [12, 34], "The dependent view must read after the cache is populated")
+	var refresh = root.get_node("GameSession").ui_refresh
+	var attempts := []
+	var invalid := func(): return {}
+	var source := func() -> Variant:
+		attempts.append(true)
+		if attempts.size() == 1:
+			return invalid
+		return {"missions": []}
+	var retry := func(_change): reads.read_source(list, test.host, source, results.append)
+	var anchors: Array[Control] = [test.host]
+	var watch: int = refresh.register(test.scroll, anchors, func(_c): return false, retry)
+	for i in 4:
+		await process_frame
+	_check(attempts.size() == 2 and results == [42, {"missions": []}],
+		"An expired snapshot must retry without publishing an empty window")
+	refresh.remove(watch)
+	list.dispose()
+	test.template.free()
+	test.scroll.free()
+
+
+func _check_windowed_source(viewport: SubViewport) -> void:
+	var test := _make_scroll_case(viewport, Vector2.ZERO, Vector2(200, 150), false, Vector2.ZERO, false)
+	test.scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	test.host.add_theme_constant_override("separation", 0)
+	test.template.set_meta("eu4_box", Vector2(50, 50))
+	test.template.set_meta("ui_declared_layout", {"layout": {"mode": {}}})
+	var controller := load("res://ui/runtime/ui_list_controller.gd")
+	var list = controller.new(test.host, controller.Mode.POOLED, test.template)
+	var requests := []
+	var fetch := func(first: int, count: int) -> Array:
+		requests.append(Vector2i(first, count))
+		var rows := []
+		for i in range(first, first + count):
+			rows.append({"id": i, "_ver": 1})
+		return rows
+	var bound := []
+	var bind := func(_row: Control, item: Dictionary): bound.append(item.id)
+	_check(list.reserve_first_screen(test.scroll) == 3, "Prepare exactly the declared viewport")
+	for frame in 6:
+		await process_frame
+	_check(list.pool_stats().total_created == 3 and bound.is_empty(), "Blank rows must not read game data")
+	test.scroll.hide()
+	list.bind_window(73, fetch, bind)
+	_check(requests.is_empty(), "Do not fetch a hidden viewport")
+	test.scroll.show()
+	await process_frame
+	await process_frame
+	_check(requests == [Vector2i(0, 3)] and bound == [0, 1, 2], "Fetch and bind only the first screen")
+	test.scroll.scroll_vertical = 50
+	await process_frame
+	_check(requests.back() == Vector2i(1, 3) and bound == [0, 1, 2, 3],
+		"Keep the same versions bound when the first row scrolls out")
+	list.dispose()
+	test.template.free()
+	test.scroll.free()
+
+
+func _check_pooled_rows(viewport: SubViewport) -> void:
+	var test := _make_scroll_case(viewport, Vector2.ZERO, Vector2(200, 150), false, Vector2.ZERO, false)
+	# Even two rows are heavy when their authored controls are expensive to clone.
+	for i in 30:
+		test.template.add_child(Label.new())
+	var controller := load("res://ui/runtime/ui_list_controller.gd")
+	var list = controller.new(test.host, controller.Mode.POOLED, test.template)
+	var seen: Array = []
+	var bind := func(row: Control, item: Dictionary) -> void:
+		seen.append(item.id)
+		row.name = "Row%s" % item.id
+	test.scroll.hide()
+	list.bind_items([{"id": 1, "_ver": 1}, {"id": 2, "_ver": 1}], "id", bind)
+	await process_frame
+	_check(seen.is_empty(), "Hidden complex keyed rows must not bind")
+	test.scroll.show()
+	var latest := [{"id": 3, "_ver": 1}, {"id": 4, "_ver": 1}]
+	list.bind_items(latest, "id", bind)
+	_check(seen.is_empty(), "Template weight must defer a complex keyed list even with two rows")
+	var deadline := Time.get_ticks_msec() + 2000
+	while list.pool_stats().active == 0 and Time.get_ticks_msec() < deadline:
+		for child: Control in test.host.get_children():
+			_check(not child.is_visible_in_tree(), "An unfinished keyed list must not reveal partial rows")
+		await process_frame
+	_check(seen == [3, 4] and test.host.get_child_count() == 2
+		and test.host.get_child(0).is_visible_in_tree() and test.host.get_child(1).is_visible_in_tree(),
+		"Publish only the replacement keyed rows")
+	list.bind_items(latest, "id", bind)
+	_check(seen == [3, 4], "The same keyed versions must not bind again")
 	list.dispose()
 	test.template.free()
 	test.scroll.free()
@@ -349,6 +545,42 @@ func _make_stock_case(viewport: SubViewport, stock_script: Script, mode: int) ->
 		item.custom_minimum_size = Vector2(40, 30)
 		content.add_child(item)
 	return scroll
+
+
+func _check_stock_text_scroll(viewport: SubViewport) -> void:
+	var label := RichTextLabel.new()
+	label.position = Vector2(40, 32)
+	label.size = Vector2(160, 64)
+	viewport.add_child(label)
+	var builder := UiBuilder.new()
+	builder.enable_stock_text_scroll(label)
+	var bar := label.get_v_scroll_bar()
+	label.text = "One line"
+	await process_frame
+	var line_height := label.get_content_height()
+	_check(not bar.visible, "Fitting dialog text must not show a scrollbar")
+	label.size.y = line_height - 1
+	await process_frame
+	label.get_content_height()
+	_check(bar.visible, "Even a clipped final line must remain reachable")
+	label.size.y = 64
+	label.text = "Text to scroll\n".repeat(12) + "Last line"
+	await process_frame
+	label.get_content_height()
+	_check(bar.visible, "Overflowing dialog text must scroll with the native fallback")
+	var wheel := InputEventMouseButton.new()
+	wheel.position = label.get_rect().get_center()
+	wheel.global_position = wheel.position
+	wheel.button_index = MOUSE_BUTTON_WHEEL_DOWN
+	wheel.pressed = true
+	viewport.push_input(wheel, true)
+	await process_frame
+	_check(bar.value > 0, "Wheel input over the dialog text must scroll it")
+	label.text = "Fits again"
+	await process_frame
+	label.get_content_height()
+	_check(not bar.visible and is_zero_approx(bar.value), "Short replacement text must hide and reset the scrollbar")
+	label.free()
 
 
 func _expected(x: int, width: int) -> Rect2:

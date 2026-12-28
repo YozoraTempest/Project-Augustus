@@ -4,6 +4,7 @@ extends Control
 signal opened
 signal peace_requested(tag: String, war_id: int)
 
+const UiValue := preload("res://ui/runtime/ui_value.gd")
 const MENUBAR := "interface/menubar.gui"
 const OVERVIEW := "interface/waroverview.gui"
 const Layout := preload("res://scenes/game/binders/eu4_diplomatic_layout.gd")
@@ -227,7 +228,7 @@ func _reconcile_shields(wars: Array) -> void:
 		Layout.fit_intrinsic_art(emblem, emblem.texture)
 		frame.tooltip_text = "%s · %s\n%s %s\n%s %s" % [war.title, war.target_name, _loc("WARSCORECOLON"),
 			_percent(war.score_milli), _loc("WAR_ENTHUSIASM").strip_edges(), UNKNOWN]
-		_set_score(_hud.view.get_control_in(shield, "progress"), war.score_milli, false, "Y")
+		_set_score(_hud.view.get_control_in(shield, "progress"), war.score_milli, false, "change")
 		next[id] = shield
 	var retired: Array[Node] = []
 	for id: int in _shields:
@@ -352,18 +353,18 @@ func _present(data: Dictionary) -> void:
 	_view.set_text("nameofwar", data.title)
 	_view.set_text("startofwar", data.started_on)
 	_view.set_text("war_goal_title", _loc("WAR_GOAL"))
-	_view.set_text("war_goal", data.goal_name)
-	var goal := _view.get_control("war_goal")
-	goal.mouse_filter = Control.MOUSE_FILTER_PASS
-	goal.tooltip_text = data.goal_name + (" · " + str(data.goal_province_name) if data.has("goal_province_name") else "")
+	var goal := _view.get_control("war_goal") as RichTextLabel
+	_bind_line(goal, data.goal_detail, _plain(data.goal_detail))
 	var cb := _view.get_control("war_cb_icon") as TextureRect
 	var cb_kind: String = data.get("cb_kind", "")
-	var sprite: String = CB_ART.get(cb_kind, "")
+	var sprite: String = data.get("cb_sprite", CB_ART.get(cb_kind, ""))
 	# 原版在 nocasusbelli 时隐藏宣战理由图标，保留 No War Goal 文字。
 	cb.texture = GameSession.ui_font_cache.inline_icon(sprite) if not sprite.is_empty() else null
 	cb.visible = cb.texture != null
 	cb.mouse_filter = Control.MOUSE_FILTER_PASS
-	cb.tooltip_text = data.cb_name
+	cb.tooltip_text = _plain(data.cb_name)
+	if not cb.visible and not data.cb_name.is_empty():
+		goal.tooltip_text += "\n" + cb.tooltip_text
 	var tick_key := "WAR_OVERVIEW_TICKING_WARSCORE" if cb_kind == "no_cb" else "WAR_OVERVIEW_TICKING_WARSCORE_WG"
 	var tick_tip := _plain(GameSession.assets.localisation_source(tick_key)
 		.replace("$SCORE$", UNKNOWN).replace("$MORE$", UNKNOWN).replace("$GOAL|Y$", data.goal_name))
@@ -559,18 +560,8 @@ static func _percent(milli: int, precise := false) -> String:
 	return "%+.2f%%" % (float(milli) / 1000.0) if precise and milli != 0 else "%d%%" % roundi(float(milli) / 1000.0)
 
 
-func _set_score(label: RichTextLabel, milli: int, precise := false, neutral := "") -> void:
-	var key := "G" if milli > 0 else ("R" if milli < 0 else neutral)
-	var palette: Dictionary = label.get_theme_font("normal_font").get_meta("eu4_text_colors", {})
-	var color := str(palette.get(key, ""))
-	var text := _percent(milli, precise)
-	if color.is_empty():
-		label.remove_theme_color_override("default_color")
-		if not key.is_empty():
-			text = GameSession.assets.colorize_text(text, {"G": "positive", "R": "negative", "Y": "highlight"}[key])
-	else:
-		label.add_theme_color_override("default_color", Color(color))
-	UiRichText.set_source(label, text, GameSession.ui_font_cache)
+func _set_score(label: RichTextLabel, milli: int, precise := false, rule := "change_plain") -> void:
+	UiRichText.set_source(label, UiValue.styled(_percent(milli, precise), rule, milli), GameSession.ui_font_cache)
 
 
 func _loc(key: String) -> String:

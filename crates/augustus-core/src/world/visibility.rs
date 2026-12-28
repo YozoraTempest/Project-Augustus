@@ -5,7 +5,9 @@ use std::{
     sync::Arc,
 };
 
-use crate::SaveError;
+use crate::{
+    CommandError, Fleet, LeaderError, LeaderKind, NavalError, NavalRules, SaveError, ShipKind,
+};
 
 use super::{Shared, World};
 
@@ -84,6 +86,9 @@ pub(super) struct FogOfWar {
     memory: Shared<BTreeMap<String, BTreeSet<u32>>>,
     territory: Option<Arc<[u32]>>,
     army_provinces: BTreeSet<u32>,
+    fleet_provinces: BTreeSet<u32>,
+    min_exploration_ships: Option<u32>,
+    pub(super) explorer_cost: Option<u32>,
     discoveries_changed: bool,
     states: Arc<[u8]>,
     revision: u64,
@@ -99,6 +104,8 @@ impl FogOfWar {
     pub(super) fn opening_data(&self) -> Self {
         Self {
             map: Arc::clone(&self.map),
+            min_exploration_ships: self.min_exploration_ships,
+            explorer_cost: self.explorer_cost,
             ..Self::default()
         }
     }
@@ -170,14 +177,75 @@ fn project_fog(
     memory: Option<&BTreeSet<u32>>,
     discovered: impl Iterator<Item = u32>,
     sources: impl Iterator<Item = u32>,
+    known_only: impl Iterator<Item = u32>,
 ) -> Vec<u32> {
-    project_levels(
+    let discovered = project_levels(
         map,
         next,
         memory,
         discovered,
         sources.flat_map(|id| map.direct_sight(id)),
-    )
+    );
+    for source in known_only {
+        for id in map.direct_sight(source) {
+            if light_known(next, id) {
+                for lake in map.lakes_beside(id) {
+                    light_known(next, lake);
+                }
+                for &island in map.island_shores.get(&id).into_iter().flatten() {
+                    if light_known(next, island) {
+                        for lake in map.lakes_beside(island) {
+                            light_known(next, lake);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    discovered
+}
+
+fn light_known(levels: &mut [u8], id: u32) -> bool {
+    let level = &mut levels[id as usize];
+    if *level == 0 {
+        return false;
+    }
+    *level = 2;
+    true
+}
+
+fn has_exploration_ships(fleet: &Fleet, rules: &NavalRules, minimum: Option<u32>) -> bool {
+    let Some(minimum) = minimum else {
+        return false;
+    };
+    let minimum = minimum as usize;
+    fleet.ships.len() >= minimum
+        && fleet
+            .ships
+            .values()
+            .filter(|&model| {
+                rules.ships.get(model).is_some_and(|definition| {
+                    matches!(definition.kind, ShipKind::Heavy | ShipKind::Light)
+                })
+            })
+            .take(minimum)
+            .count()
+            == minimum
+}
+
+fn fleet_can_explore(
+    fleet: &Fleet,
+    military: &crate::MilitaryState,
+    rules: &NavalRules,
+    minimum: Option<u32>,
+) -> bool {
+    fleet.explorer
+        && fleet.admiral.is_some_and(|id| {
+            military.generals.get(&id).is_some_and(|leader| {
+                leader.country == fleet.country && leader.kind() == crate::LeaderKind::Explorer
+            })
+        })
+        && has_exploration_ships(fleet, rules, minimum)
 }
 
 // CPU 与 GPU 共用历史探索、岛岸和湖面的顺序，只有直接视野的求并方式不同。
@@ -226,6 +294,69 @@ fn project_levels(
 }
 
 impl World {
+    /// Sets the active fleet exploration limits and explorer commissioning cost from content defines.
+    pub fn with_fleet_exploration_rules(mut self, minimum: Option<u32>, cost: Option<u32>) -> Self {
+        self.visibility.min_exploration_ships = minimum;
+        self.visibility.explorer_cost = cost;
+        self
+    }
+
+    /// Returns the diplomatic power needed to assign a new explorer to a stationary fleet at home.
+    pub fn quote_fleet_explorer(&self, country: &str, fleet: u32) -> Result<u32, CommandError> {
+        let fleet_row = self
+            .fleets()
+            .get(&fleet)
+            .filter(|f| f.country == country)
+            .ok_or(NavalError::Fleet)?;
+        if fleet_row.explorer || fleet_row.admiral.is_some() {
+            return Err(NavalError::ExplorerAssigned.into());
+        }
+        self.check_officer_port(country, fleet)?;
+        if self.visibility.min_exploration_ships.is_none() {
+            return Err(NavalError::ExplorerUnavailable.into());
+        }
+        self.quote_recruit_officer(country, LeaderKind::Explorer)
+            .map_err(|error| match error {
+                LeaderError::Exploration | LeaderError::Recruitment => {
+                    NavalError::ExplorerUnavailable.into()
+                }
+                LeaderError::Politics(error) => error.into(),
+                other => other.into(),
+            })
+    }
+
+    pub(super) fn check_officer_port(&self, country: &str, fleet: u32) -> Result<(), NavalError> {
+        let fleet_row = self
+            .fleets()
+            .get(&fleet)
+            .filter(|f| f.country == country && !f.ships.is_empty())
+            .ok_or(NavalError::Fleet)?;
+        if fleet_row.movement.is_some() || fleet_row.retreating || self.fleet_engaged(fleet) {
+            return Err(NavalError::Stationary);
+        }
+        if self.port_sea(fleet_row.province).is_none()
+            || !self.province(fleet_row.province).is_some_and(|port| {
+                port.owner.as_deref() == Some(country)
+                    && port.controller.as_deref() == Some(country)
+            })
+        {
+            return Err(NavalError::Control);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn recruit_fleet_explorer(
+        &mut self,
+        country: &str,
+        fleet: u32,
+    ) -> Result<(), CommandError> {
+        self.quote_fleet_explorer(country, fleet)?;
+        let id = self.military.next_general_id;
+        self.commission_officer(country, LeaderKind::Explorer, self.modifier_date)?;
+        self.assign_admiral(country, fleet, Some(id))?;
+        Ok(())
+    }
+
     pub(crate) fn is_island(&self, id: u32) -> bool {
         self.map_contacts(id).iter().any(|sea| {
             self.visibility
@@ -377,6 +508,16 @@ impl World {
         for army in self.military.armies.values() {
             fog.remember_lockstep_source(&army.country, army.province);
         }
+        for fleet in self.naval.fleets.values() {
+            if fleet_can_explore(
+                fleet,
+                &self.military,
+                &self.naval_rules,
+                fog.min_exploration_ships,
+            ) {
+                fog.remember_lockstep_source(&fleet.country, fleet.province);
+            }
+        }
         fog.discoveries_changed = true;
         self.refresh_player_visibility();
     }
@@ -435,21 +576,65 @@ impl World {
             .values()
             .filter(|army| providers.contains(army.country.as_str()))
             .map(|army| army.province);
+        let (exploring, fleets): (Vec<_>, Vec<_>) = self
+            .fleets()
+            .values()
+            .filter(|fleet| providers.contains(fleet.country.as_str()))
+            .partition(|fleet| self.can_fleet_explore(fleet));
         self.project_visibility(
             tag,
-            territory.chain(arms).chain(
-                self.fleets()
-                    .values()
-                    .filter(|fleet| providers.contains(fleet.country.as_str()))
-                    .map(|fleet| fleet.province),
-            ),
+            territory
+                .chain(arms)
+                .chain(exploring.into_iter().map(|fleet| fleet.province)),
+            fleets.into_iter().map(|fleet| fleet.province),
         )
     }
 
-    /// Indexes province and unit sight sources by provider for one immutable script pass.
+    /// 航段抵达后能首次测绘海区或海岸才计入探索耗时；已知区域的战雾不计。
+    pub(super) fn charts_new_water(&self, fleet: &Fleet, target: u32) -> bool {
+        if !self.can_fleet_explore(fleet) || self.port_sea(target).is_some() {
+            return false;
+        }
+        let fog = &self.visibility;
+        let Some(memory) = fog.memory.get(&fleet.country) else {
+            return false;
+        };
+        fog.map.direct_sight(target).any(|id| !memory.contains(&id))
+    }
+
+    /// 按当前舰型与剧本最低船数判断舰队编制，未定义探索门槛时返回 false。无需已任命探险家。
+    pub(super) fn exploration_ready(&self, fleet: &Fleet) -> bool {
+        has_exploration_ships(
+            fleet,
+            &self.naval_rules,
+            self.visibility.min_exploration_ships,
+        )
+    }
+
+    fn can_fleet_explore(&self, fleet: &Fleet) -> bool {
+        fleet_can_explore(
+            fleet,
+            &self.military,
+            &self.naval_rules,
+            self.visibility.min_exploration_ships,
+        )
+    }
+
+    /// Indexes sources that can expand discovery for script tests of `has_discovered`.
     pub(crate) fn sight_sources_by_country(&self) -> BTreeMap<String, Vec<u32>> {
         let mut sources = self.territory_by_country();
-        Self::append_unit_sources(&self.military, &self.naval, &mut sources);
+        Self::append_unit_sources(&self.military, &mut sources);
+        for fleet in self
+            .naval
+            .fleets
+            .values()
+            .filter(|fleet| self.can_fleet_explore(fleet))
+        {
+            sources
+                .entry(&fleet.country)
+                .or_default()
+                .push(fleet.province);
+        }
         sources
             .into_iter()
             .map(|(k, v)| (k.to_owned(), v))
@@ -481,7 +666,6 @@ impl World {
 
     fn append_unit_sources<'a>(
         military: &'a crate::MilitaryState,
-        naval: &'a crate::naval::NavalState,
         sources: &mut BTreeMap<&'a str, Vec<u32>>,
     ) {
         for army in military.armies.values() {
@@ -490,8 +674,23 @@ impl World {
                 .or_default()
                 .push(army.province);
         }
+    }
+
+    fn append_fleet_sources<'a>(
+        naval: &'a crate::naval::NavalState,
+        military: &crate::MilitaryState,
+        rules: &NavalRules,
+        minimum: Option<u32>,
+        units: &mut BTreeMap<&'a str, Vec<u32>>,
+        fleets: &mut BTreeMap<&'a str, Vec<u32>>,
+    ) {
         for fleet in naval.fleets.values() {
-            sources
+            let index = if fleet_can_explore(fleet, military, rules, minimum) {
+                &mut *units
+            } else {
+                &mut *fleets
+            };
+            index
                 .entry(&fleet.country)
                 .or_default()
                 .push(fleet.province);
@@ -512,6 +711,7 @@ impl World {
                 .filter_map(|t| sources.get(t))
                 .flatten()
                 .copied(),
+            std::iter::empty(),
         )
     }
 
@@ -536,7 +736,12 @@ impl World {
         cpu()
     }
 
-    fn project_visibility(&self, tag: &str, sources: impl Iterator<Item = u32>) -> Vec<u8> {
+    fn project_visibility(
+        &self,
+        tag: &str,
+        sources: impl Iterator<Item = u32>,
+        known_only: impl Iterator<Item = u32>,
+    ) -> Vec<u8> {
         let Some(country) = self.country(tag) else {
             return Vec::new();
         };
@@ -552,6 +757,7 @@ impl World {
             fog.memory.get(tag),
             fog.map.discoveries_for(tag, group),
             sources,
+            known_only,
         );
         next
     }
@@ -601,10 +807,16 @@ impl World {
                 .values()
                 .filter(|army| army.country == provider)
                 .map(|army| army.province);
+            let minimum = fog.min_exploration_ships;
+            let fleets = self.naval.fleets.values().filter_map(|fleet| {
+                (fleet.country == provider
+                    && fleet_can_explore(fleet, &self.military, &self.naval_rules, minimum))
+                .then_some(fleet.province)
+            });
             let map = &fog.map;
             let memory = fog.memory.get_mut(recipient).unwrap();
             let before = memory.len();
-            for id in territory.chain(armies) {
+            for id in territory.chain(armies).chain(fleets) {
                 let explored: Vec<_> = map
                     .source_sight(memory, id)
                     .filter(|id| !memory.contains(id))
@@ -673,6 +885,15 @@ impl World {
         }
     }
 
+    /// 舰队抵达、合并或任命探险家时，按当前指挥官和存活舰船判断是否记入探索历史。
+    pub(super) fn remember_fleet_arrival(&mut self, id: u32) {
+        let fleet = &self.naval.fleets[&id];
+        if self.can_fleet_explore(fleet) {
+            let country = fleet.country.clone();
+            self.remember_player_arrival(&country, fleet.province);
+        }
+    }
+
     pub(crate) fn refresh_player_visibility(&mut self) {
         let fog = &mut self.visibility;
         let Some(player) = fog.player.as_deref() else {
@@ -688,7 +909,7 @@ impl World {
             fog.territory = None;
             fog.sight_providers = providers.iter().map(|tag| (*tag).to_owned()).collect();
         }
-        let army_provinces: BTreeSet<_> = self
+        let mut army_provinces: BTreeSet<_> = self
             .military
             .armies
             .values()
@@ -697,14 +918,29 @@ impl World {
                     .contains(army.country.as_str())
                     .then_some(army.province)
             })
-            .chain(self.naval.fleets.values().filter_map(|fleet| {
-                providers
-                    .contains(fleet.country.as_str())
-                    .then_some(fleet.province)
-            }))
             .collect();
+        let mut fleet_provinces = BTreeSet::new();
+        for fleet in self
+            .naval
+            .fleets
+            .values()
+            .filter(|fleet| providers.contains(fleet.country.as_str()))
+        {
+            let provinces = if fleet_can_explore(
+                fleet,
+                &self.military,
+                &self.naval_rules,
+                fog.min_exploration_ships,
+            ) {
+                &mut army_provinces
+            } else {
+                &mut fleet_provinces
+            };
+            provinces.insert(fleet.province);
+        }
         if fog.territory.is_some()
             && army_provinces == fog.army_provinces
+            && fleet_provinces == fog.fleet_provinces
             && !fog.discoveries_changed
         {
             return;
@@ -729,12 +965,14 @@ impl World {
             fog.memory.get(player),
             fog.map.discoveries_for(player, group),
             territory.iter().chain(&army_provinces).copied(),
+            fleet_provinces.iter().copied(),
         );
         // 锁步只展示规则事件已写入的探索历史，投影不能反写历史。
         if fog.beneficiaries.is_none() && !newly_explored.is_empty() {
             fog.memory.get_mut(player).unwrap().extend(newly_explored);
         }
         fog.army_provinces = army_provinces;
+        fog.fleet_provinces = fleet_provinces;
         fog.discoveries_changed = false;
         fog.publish_view(next);
     }
@@ -775,6 +1013,8 @@ impl World {
             &map.discoveries,
             &map.island_shores,
             &map.lake_shores,
+            self.visibility.min_exploration_ships,
+            self.visibility.explorer_cost,
         )
     }
 
@@ -809,6 +1049,7 @@ pub struct SeatVisibility {
     pub military_changes: Vec<(u32, bool)>,
     territory: BTreeSet<u32>,
     units: BTreeSet<u32>,
+    fleets: BTreeSet<u32>,
     remembered: usize,
 }
 
@@ -913,7 +1154,16 @@ impl MultiSeatFog {
         }
         let mut land = None;
         let mut units = BTreeMap::new();
-        World::append_unit_sources(&world.military, &world.naval, &mut units);
+        World::append_unit_sources(&world.military, &mut units);
+        let mut fleets: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
+        World::append_fleet_sources(
+            &world.naval,
+            &world.military,
+            &world.naval_rules,
+            world.visibility.min_exploration_ships,
+            &mut units,
+            &mut fleets,
+        );
         let mut roster_changed = false;
         for (view, seat) in &mut self.seats {
             let SeatViewKind::Country(tag) = view else {
@@ -949,13 +1199,15 @@ impl MultiSeatFog {
                 }
             }
             let current = seat.source_provinces(&units);
-            let units_dirty = current != seat.units;
+            let current_fleets = seat.source_provinces(&fleets);
+            let units_dirty = current != seat.units || current_fleets != seat.fleets;
             let discovery_dirty = world.visibility.memory[tag].len() != seat.remembered;
             seat.military_changes.clear();
             let refresh = units_dirty || territory_dirty || discovery_dirty;
             let mut next = Vec::new();
             if refresh {
                 seat.units = current;
+                seat.fleets = current_fleets;
                 next.resize(seat.states.len(), 0);
                 seat.project(&mut world.visibility, tag, &mut next);
             }
@@ -1012,8 +1264,18 @@ impl SeatVisibility {
         let land = world.territory_by_country();
         self.territory = self.source_provinces(&land);
         let mut units = BTreeMap::new();
-        World::append_unit_sources(&world.military, &world.naval, &mut units);
+        World::append_unit_sources(&world.military, &mut units);
+        let mut fleets = BTreeMap::new();
+        World::append_fleet_sources(
+            &world.naval,
+            &world.military,
+            &world.naval_rules,
+            world.visibility.min_exploration_ships,
+            &mut units,
+            &mut fleets,
+        );
         self.units = self.source_provinces(&units);
+        self.fleets = self.source_provinces(&fleets);
     }
 
     fn source_provinces(&self, index: &BTreeMap<&str, Vec<u32>>) -> BTreeSet<u32> {
@@ -1032,6 +1294,7 @@ impl SeatVisibility {
             fog.memory.get(tag),
             std::iter::empty(),
             self.territory.iter().chain(&self.units).copied(),
+            self.fleets.iter().copied(),
         );
         if !new.is_empty() {
             fog.memory.get_mut(tag).unwrap().extend(new);

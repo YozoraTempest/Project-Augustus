@@ -17,7 +17,11 @@ pub struct InstitutionRules {
     pub governments: BTreeMap<String, String>,
     pub reforms: BTreeMap<String, Vec<String>>,
     pub technology_groups: BTreeMap<String, String>,
+    pub primitive_technology_groups: BTreeSet<String>,
     pub trade_centers: BTreeMap<u32, u8>,
+    pub trade_center_tiers: Vec<TradeCenterTier>,
+    pub trade_center_downgrade_prestige_milli: Option<i32>,
+    pub trade_center_inflation_cost: Money,
 }
 impl Default for InstitutionRules {
     fn default() -> Self {
@@ -31,9 +35,39 @@ impl Default for InstitutionRules {
             governments: Default::default(),
             reforms: Default::default(),
             technology_groups: Default::default(),
+            primitive_technology_groups: Default::default(),
             trade_centers: Default::default(),
+            trade_center_tiers: Vec::new(),
+            trade_center_downgrade_prestige_milli: None,
+            trade_center_inflation_cost: Money::ZERO,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TradeCenterTier {
+    pub id: String,
+    pub level: u8,
+    pub coastal: bool,
+    pub development: u64,
+    pub cost: Option<Money>,
+    pub province: Vec<TradeCenterModifier>,
+    pub area: Vec<TradeCenterModifier>,
+    pub country: Vec<TradeCenterModifier>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TradeCenterModifier {
+    pub key: String,
+    pub amount: Money,
+    pub effect: Option<(ModifierKey, ModifierValue)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TradeCenterQuote {
+    pub level: u8,
+    pub cost: Money,
+    pub prestige_milli: i32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -67,6 +101,8 @@ pub struct InstitutionState {
     pub origins: BTreeMap<String, InstitutionOrigin>,
     pub province_progress: BTreeMap<u32, BTreeMap<String, u32>>,
     pub country_embraced: BTreeMap<String, BTreeSet<String>>,
+    #[serde(default, deserialize_with = "crate::unique_map::deserialize")]
+    pub trade_center_levels: BTreeMap<u32, u8>,
     pub rng: RandomStream,
 }
 impl Default for InstitutionState {
@@ -75,6 +111,7 @@ impl Default for InstitutionState {
             origins: Default::default(),
             province_progress: Default::default(),
             country_embraced: Default::default(),
+            trade_center_levels: Default::default(),
             rng: RandomStream::seeded(0x494E_5354_4954_1444),
         }
     }
@@ -84,6 +121,7 @@ impl InstitutionState {
         self.origins.is_empty()
             && self.country_embraced.is_empty()
             && self.province_progress.is_empty()
+            && self.trade_center_levels.is_empty()
             && self.rng.count() == 0
             && self.rng.state() == Self::default().rng.state()
     }

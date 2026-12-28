@@ -36,13 +36,27 @@ impl World {
     ) -> Vec<(String, String)> {
         let mut recalled = Vec::new();
         for tag in owners {
-            if self.country(&tag).is_none_or(|c| c.merchants.is_empty()) {
+            if self.country(&tag).is_none_or(|c| c.busy_merchants() == 0) {
                 continue;
             }
             let Some(capacity) = self.merchant_capacity(&tag) else {
                 continue;
             };
             let country = self.countries.get_mut(&tag).unwrap();
+            // 容量下降时先撤销尚未到任的委派，账本只重算真实离岗的节点。
+            while country.busy_merchants() > capacity
+                && let Some(journey) = country.merchant_journeys.pop()
+            {
+                if !country
+                    .merchant_journeys
+                    .iter()
+                    .any(|j| j.travel.completes_on == journey.travel.completes_on)
+                {
+                    self.merchant_arrivals
+                        .remove(&(journey.travel.completes_on, tag.clone()));
+                }
+                self.change_log.country(D::TRADE, &tag);
+            }
             while country.merchants.len() > capacity {
                 let (node, _) = country.merchants.pop_last().unwrap();
                 recalled.push((tag.clone(), node));

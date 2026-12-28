@@ -15,6 +15,10 @@ use crate::{
 pub(super) struct CountryDefinitions {
     pub states: BTreeMap<String, Country>,
     pub colors: BTreeMap<String, [u8; 3]>,
+    pub order: BTreeMap<String, usize>,
+    pub army_names: BTreeMap<String, Vec<String>>,
+    /// 按各国声明顺序排列的历史理念组，省略时为空列表。
+    pub historical_idea_groups: BTreeMap<String, Vec<String>>,
 }
 
 pub(super) type HistoricalUnits = BTreeMap<String, Vec<String>>;
@@ -26,6 +30,9 @@ pub(super) fn load(
     let mut countries = CountryDefinitions {
         states: BTreeMap::new(),
         colors: BTreeMap::new(),
+        order: BTreeMap::new(),
+        army_names: BTreeMap::new(),
+        historical_idea_groups: BTreeMap::new(),
     };
     for path in content.text_files("common/country_tags")? {
         let file = content.read(path)?;
@@ -53,9 +60,14 @@ pub(super) fn load(
             let definition = content.read(Path::new("common").join(relative))?;
             let tape = script::parse(&definition)?;
             let color = read_color(&definition, &tape)?;
+            let army_names = read_historical_list(&definition, &tape, "army_names")?;
+            if !army_names.is_empty() {
+                countries.army_names.insert(tag.clone(), army_names);
+            }
+            let groups = read_historical_list(&definition, &tape, "historical_idea_groups")?;
             // 兵种在组装军队时才生效。先保存首个错误，保持颜色与省份历史的校验顺序。
             if let Ok(table) = &mut units {
-                match read_historical_units(&definition, &tape) {
+                match read_historical_list(&definition, &tape, "historical_units") {
                     Ok(list) => {
                         table.insert(tag.clone(), list);
                     }
@@ -68,6 +80,8 @@ pub(super) fn load(
                     format!("duplicate country tag: {tag}"),
                 ));
             }
+            countries.historical_idea_groups.insert(tag.clone(), groups);
+            countries.order.insert(tag.clone(), countries.states.len());
             countries.states.insert(tag.clone(), Country::new(tag));
         }
     }
@@ -107,42 +121,46 @@ pub(super) fn all_historical_units(
             let definition = content.read(Path::new("common").join(relative))?;
             units.insert(
                 tag,
-                read_historical_units(&definition, &script::parse(&definition)?)?,
+                read_historical_list(
+                    &definition,
+                    &script::parse(&definition)?,
+                    "historical_units",
+                )?,
             );
         }
     }
     Ok(units)
 }
 
-fn read_historical_units(
+fn read_historical_list(
     file: &ContentFile,
     tape: &jomini::TextTape<'_>,
+    field: &str,
 ) -> Result<Vec<String>, Error> {
-    let mut units = None;
+    let mut list = None;
     for (key, operator, value) in tape.eu4_reader().fields() {
-        if key.read_str() != "historical_units" {
+        if key.read_str() != field {
             continue;
         }
-        script::equal(file, operator, "historical_units")?;
-        if units.is_some() {
-            return Err(Error::invalid(&file.path, "duplicate historical_units"));
+        script::equal(file, operator, field)?;
+        if list.is_some() {
+            return Err(Error::invalid(&file.path, format!("duplicate {field}")));
         }
         let array = value
             .read_array()
             .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
-        units = Some(
+        list = Some(
             array
                 .values()
                 .map(|value| {
                     value
                         .read_string()
-                        .map(|text| text.to_string())
                         .map_err(|error| Error::invalid(&file.path, error.to_string()))
                 })
                 .collect::<Result<Vec<_>, _>>()?,
         );
     }
-    Ok(units.unwrap_or_default())
+    Ok(list.unwrap_or_default())
 }
 
 fn read_color(file: &ContentFile, tape: &jomini::TextTape<'_>) -> Result<[u8; 3], Error> {
@@ -178,3 +196,7 @@ fn read_color(file: &ContentFile, tape: &jomini::TextTape<'_>) -> Result<[u8; 3]
     }
     color.ok_or_else(|| Error::invalid(&file.path, "missing country color"))
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/world/countries.rs"]
+mod tests;

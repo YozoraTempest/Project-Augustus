@@ -129,8 +129,8 @@ func _install_original() -> void:
 			_view.set_visible(slot, true)
 	_view.set_visible(GOLDEN_WINDOW, false)
 	_bind_button("close_button", close_requested.emit)
-	_bind_button("invest_button", _dispatch_command.bind("invest_papal_influence", {}, "AUG_PAPACY_TITLE"))
-	_bind_button("buy_indulgence_button", _dispatch_command.bind("buy_indulgence", {}, "AUG_PAPACY_TITLE"))
+	_bind_button("invest_button", _dispatch_command.bind("invest_papal_influence", {}))
+	_bind_button("buy_indulgence_button", _dispatch_command.bind("buy_indulgence", {}))
 	_bind_button("pick_golden_bull_button", _toggle_golden_bulls)
 	_bind_button("appoint_cardinal_button", _unavailable_notice)
 	_bind_button("ecumenical_council_button", _unavailable_notice)
@@ -149,8 +149,8 @@ func _install_original() -> void:
 
 func _install_fallback() -> void:
 	_bind_button("close_button", close_requested.emit)
-	_bind_button("invest_button", _dispatch_command.bind("invest_papal_influence", {}, "AUG_PAPACY_TITLE"))
-	_bind_button("buy_indulgence_button", _dispatch_command.bind("buy_indulgence", {}, "AUG_PAPACY_TITLE"))
+	_bind_button("invest_button", _dispatch_command.bind("invest_papal_influence", {}))
+	_bind_button("buy_indulgence_button", _dispatch_command.bind("buy_indulgence", {}))
 
 
 func toggle() -> void:
@@ -581,7 +581,7 @@ func _action_from_row(row: Control) -> void:
 func _trigger_action(action_id: String) -> void:
 	if _pending or action_id.is_empty():
 		return
-	await _dispatch_command("trigger_papal_action", {"action_id": action_id}, "AUG_PAPACY_TITLE")
+	await _dispatch_command("trigger_papal_action", {"action_id": action_id})
 
 
 func _bull_from_row(row: Control) -> void:
@@ -591,7 +591,7 @@ func _bull_from_row(row: Control) -> void:
 func _pick_bull(bull_id: String) -> void:
 	if _pending or bull_id.is_empty():
 		return
-	await _dispatch_command("pick_golden_bull", {"bull_id": bull_id}, "AUG_PAPACY_TITLE")
+	await _dispatch_command("pick_golden_bull", {"bull_id": bull_id})
 
 
 func _toggle_golden_bulls() -> void:
@@ -621,19 +621,17 @@ func _unavailable_notice() -> void:
 	_show_notice(GameText.label("AUG_PAPACY_TITLE"), tr("AUG_PAPACY_UNAVAILABLE"))
 
 
-func _dispatch_command(kind: String, args: Dictionary, title_key: String) -> void:
+func _dispatch_command(kind: String, args: Dictionary) -> void:
 	if _pending:
 		return
 	_pending = true
 	var epoch := _epoch
 	_refresh({})
-	var result: Dictionary = await GameSession.dispatch_command(kind, args)
+	await GameSession.dispatch_command(kind, args)
 	if epoch != _epoch:
 		_pending = false
 		return
 	_pending = false
-	if not bool(result.get("ok", false)):
-		_show_notice(title_key, str(result.get("message", "")))
 	if UiRuntime.is_window_shown(_window):
 		_refresh({})
 

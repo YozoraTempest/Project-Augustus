@@ -161,6 +161,7 @@ impl World {
         } else {
             ("Maximilien de Robespierre", 3, 0, 4, "robespierre_flag")
         };
+        let c = &self.countries[tag];
         let ruler = CourtPerson {
             name: name.into(),
             adm,
@@ -169,6 +170,8 @@ impl World {
             dynasty: napoleon.then(|| "Bonaparte".into()),
             birth_date: None,
             female: false,
+            culture: c.primary_culture.clone(),
+            religion: c.religion.clone(),
         };
         court
             .install(Ruler, ruler.clone())
@@ -187,15 +190,17 @@ impl World {
         }
         let flags = effects.flags.clone();
         if napoleon {
+            let max_pips = self.military_rules.leader_max_pips;
             let leader = Leader {
                 is_admiral: false,
                 personality: None,
                 commissioned: None,
                 country: tag.into(),
-                fire: 6,
-                shock: 6,
-                maneuver: 6,
-                siege: 2,
+                fire: 6.min(max_pips),
+                shock: 6.min(max_pips),
+                maneuver: 6.min(max_pips),
+                siege: 2.min(max_pips),
+                history: None,
             };
             let key = self.military.next_general_id;
             self.military.next_general_id = key.checked_add(1).ok_or(Block::Unavailable)?;
@@ -225,54 +230,5 @@ impl World {
 }
 
 #[cfg(test)]
-mod f41_trial {
-    use super::super::super::examples::*;
-    use super::Ruler;
-    #[test]
-    fn directory_preserves_the_original_exile_until_trial_revokes_restoration_even_after_mercy() {
-        let mut w = world();
-        w.disasters.active.insert(
-            "FRA".into(),
-            crate::ActiveDisaster {
-                id: "french_revolution".into(),
-                started_on: date(),
-            },
-        );
-        w.enact_disaster_revolution("FRA", date(), 5).unwrap();
-        let exile = w
-            .revolution_court("FRA")
-            .unwrap()
-            .slot(Ruler)
-            .unwrap()
-            .person
-            .id
-            .clone();
-        let mut restored = w.clone();
-        assert_eq!(
-            restored.restore_french_exile("FRA", false, date()),
-            Some(exile.clone())
-        );
-        w.fire_revolution_event("FRA", "french_revolution.3", None, date(), None, None)
-            .unwrap();
-        choose(&mut w, "french_revolution.3", 0, date());
-        let day = w.script_state().scheduled_events[0].fire_on;
-        assert!((270..=450).contains(&date().days_until(day)));
-        w.settle_scripts(day, &[], None, None);
-        choose(&mut w, "french_revolution.4", 1, day);
-        assert_eq!(
-            w.revolution_court("FRA")
-                .unwrap()
-                .slot(Ruler)
-                .unwrap()
-                .person
-                .id,
-            exile
-        );
-        w.fire_revolution_event("FRA", "french_revolution.5", None, day, None, None)
-            .unwrap();
-        assert!(!w.revolution_flag("FRA", "ruler_of_france_exiled"));
-        choose(&mut w, "french_revolution.5", 1, day);
-        assert_eq!(w.restore_french_exile("FRA", false, day), None);
-        assert!(w.revolution_court("FRA").unwrap().slot(Ruler).is_none());
-    }
-}
+#[path = "../../../../tests/unit/world/revolution/france/bonaparte/f41_trial.rs"]
+mod f41_trial;

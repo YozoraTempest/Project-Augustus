@@ -337,6 +337,7 @@ pub(super) fn run_day(
         AiControl::Enabled(humans) => Some(humans),
     };
     world.modifier_date = Some(date);
+    world.expire_leaders(date);
     world.tick_great_powers(date);
     if date.day() == 1 {
         world.settle_influences(date);
@@ -396,7 +397,10 @@ pub(super) fn run_day(
             }
             MobilizeAtStart => peace = world.mobilize_war_economies(humans.unwrap(), date),
             Bankruptcies => world.expire_bankruptcies(date),
-            DiplomatTasks => world.settle_diplomat_tasks(date, sink.as_deref_mut()),
+            DiplomatTasks => {
+                world.settle_diplomat_tasks(date, sink.as_deref_mut());
+                world.settle_merchant_journeys(date);
+            }
             ColonistTasks => world.settle_colonist_tasks(date, sink.as_deref_mut()),
             Ages => world.settle_ages(date, humans, sink.as_deref_mut()),
             Colonies => world.settle_colonies(date, sink.as_deref_mut()),
@@ -413,7 +417,10 @@ pub(super) fn run_day(
                 world.reconcile_company_merchants();
                 world.reconcile_trading_policies(date);
             }
-            MonthlyDiplomacy => world.settle_monthly_diplomacy(date, sink.as_deref_mut()),
+            MonthlyDiplomacy => {
+                world.settle_monthly_diplomacy(date, sink.as_deref_mut());
+                world.prune_invalid_rivals();
+            }
             BudgetForecast | TributeTerms => {
                 unreachable!("preparation nodes run on a read-only world")
             }

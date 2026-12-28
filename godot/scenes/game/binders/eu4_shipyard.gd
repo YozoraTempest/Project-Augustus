@@ -7,6 +7,10 @@ const KINDS := ["light", "heavy", "galley", "transport"]
 const FRAMES := [5, 4, 6, 7]
 const TYPE_KEYS := ["LIGHT_SHIP", "HEAVY_SHIP", "GALLEY", "TRANSPORT"]
 const OFFER_MARKERS := ["build_unit", "build_unit_offset"]
+const DIRTY := AugustusSession.DIRTY_MILITARY | AugustusSession.DIRTY_TREASURY \
+	| AugustusSession.DIRTY_MANPOWER | AugustusSession.DIRTY_MONARCH_PWR \
+	| AugustusSession.DIRTY_MAP_CONTROL | AugustusSession.DIRTY_PROVINCE_ECO \
+	| AugustusSession.DIRTY_MODIFIERS | AugustusSession.DIRTY_CONSTRUCTION
 
 var _ui: UiRuntime
 var _rows: Array[Control] = []
@@ -16,13 +20,17 @@ var _fallback: VBoxContainer
 var _status: Label
 var _port := 0
 var _failure := ""
+var _refresh_id := 0
+var _presentation := 0
 
 func setup(directory: String, host: Control) -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hide()
+	var window: Control
 	if host == null or not _mount_original(directory, host):
 		_fallback = VBoxContainer.new()
 		var panel := PanelContainer.new()
+		window = panel
 		add_child(panel)
 		panel.add_child(_fallback)
 		var back := Button.new()
@@ -38,8 +46,9 @@ func setup(directory: String, host: Control) -> void:
 		_fallback.add_child(_status)
 		_queue = VBoxContainer.new()
 		_fallback.add_child(_queue)
-	GameSession.world_committed.connect(func(_change: Dictionary) -> void:
-		if visible: _refresh())
+	else:
+		window = _ui.focus
+	_refresh_id = GameSession.ui_refresh.register(self, [window], _matches_commit, _refresh)
 
 func _mount_original(directory: String, host: Control) -> bool:
 	if directory.is_empty():
@@ -66,6 +75,7 @@ func _mount_document(directory: String, source: Dictionary, host: Control) -> bo
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_ui = UiRuntime.new()
 	_ui.responsive = true
+	_ui.repeated_templates = PackedStringArray(["naval_unit", "queue_entry"])
 	add_child(_ui)
 	_ui.open_spec(document, GameSession.ui_font_cache)
 	_ui.show_window("build_navy_view")
@@ -88,13 +98,25 @@ func _fit() -> void:
 	_ui.fit_window(size, 1.0, get_viewport_rect().size)
 
 func present(port: int) -> void:
+	_presentation += 1
 	_port = port
 	_failure = ""
 	visible = port > 0
-	if visible: _refresh()
+	if visible:
+		GameSession.ui_refresh.request(_refresh_id)
 
-func _refresh() -> void:
-	var info := GameSession.backend.get_shipyard(_port)
+func _matches_commit(change: Dictionary) -> bool:
+	return change.get("date_changed", false) or (int(change.get("domains", 0)) & DIRTY) != 0
+
+func _refresh(change: Dictionary) -> void:
+	if _port <= 0:
+		return
+	if change.get("reset", false):
+		_failure = ""
+	var info: Dictionary = GameSession.backend.get_shipyard(_port)
+	if info.is_empty():
+		close_requested.emit()
+		return
 	var offers: Array = info.get("offers", [])
 	for index in mini(offers.size(), _rows.size()):
 		var offer: Dictionary = offers[index]
@@ -150,10 +172,19 @@ func _bind_order(row: Control, order: Dictionary, is_new: bool) -> void:
 	if band != null: band.tooltip_text = "%d%%" % (float(order.progress) / 10.0)
 
 func _build(kind: String) -> void:
-	var result := await GameSession.dispatch_command("build_ship", {"province_id": _port, "kind": kind})
+	if _port <= 0 or not GameSession.ui_refresh.describe(_refresh_id).get("active", false):
+		return
+	var epoch: int = GameSession.backend.get_ui_read_version().epoch
+	var port := _port
+	var presentation := _presentation
+	var result := await GameSession.dispatch_command("build_ship", {"province_id": port, "kind": kind})
+	if epoch != int(GameSession.backend.get_ui_read_version().epoch):
+		return
 	if result.ok: GameSession.ui_feedback.play_cue("build_navy")
+	if presentation != _presentation:
+		return
 	_failure = result.message
-	if visible: _refresh()
+	GameSession.ui_refresh.request(_refresh_id, false)
 
 func _icon(entry: Control, index: int) -> void:
 	var icon := _ui.find_named("icon_type", entry) as TextureRect

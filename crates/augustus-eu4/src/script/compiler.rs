@@ -153,6 +153,27 @@ impl Field {
     pub fn text(&self, key: &str) -> Option<&str> {
         self.get(key)?.value.as_deref()
     }
+    pub(super) fn opinion_object(&self) -> Option<(ScopeRef, &str, Option<&Self>)> {
+        if self.non_object || self.op != Operator::Equal {
+            return None;
+        }
+        let (mut who, mut modifier, mut extra) = (None, None, None);
+        for field in &self.fields {
+            let scalar = field.value.as_deref().filter(|value| !value.is_empty())?;
+            match field.key.as_str() {
+                "who" if who.is_none() && field.op == Operator::Equal => {
+                    who = Some(scope(scalar)?);
+                }
+                "modifier" if modifier.is_none() && field.op == Operator::Equal => {
+                    modifier = Some(scalar);
+                }
+                "who" | "modifier" => return None,
+                _ if extra.is_none() => extra = Some(field),
+                _ => return None,
+            }
+        }
+        Some((who?, modifier?, extra))
+    }
     pub fn yes(&self, key: &str) -> bool {
         matches!(self.text(key), Some("yes" | "true"))
     }
@@ -323,6 +344,8 @@ fn instantiate_field(
 pub(crate) struct Macros {
     pub geography: BTreeMap<String, GeoKind>,
     pub institutions: std::collections::BTreeSet<String>,
+    pub subject_types: std::collections::BTreeSet<String>,
+    pub buildings: std::collections::BTreeSet<String>,
     pub triggers: BTreeMap<String, Field>,
     pub effects: BTreeMap<String, Field>,
 }

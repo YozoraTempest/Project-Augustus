@@ -283,10 +283,13 @@ impl World {
                 continue;
             }
             self.ai_army_drill(tag, date, true);
-            let diplomacy = self.plan_wartime_diplomacy(tag, date, sink.as_deref_mut(), &mut cache);
+            let diplomacy =
+                self.plan_wartime_diplomacy(tag, date, humans, sink.as_deref_mut(), &mut cache);
             let peace = self.offer_peace(tag, date, humans, sink.as_deref_mut(), &mut cache);
             // Peace can end battles or bankrupt the payer. Recruitment and moves only issue orders.
-            if !diplomacy.is_empty()
+            if diplomacy
+                .iter()
+                .any(|choice| choice.action == "separate_peace")
                 || peace.iter().any(|choice| {
                     matches!(
                         choice.action.as_str(),
@@ -364,13 +367,33 @@ impl World {
         decisions
     }
 
-    /// Selects separate peace with a secondary enemy before negotiating with the war leader.
-    /// Targets are collected from all active wars in sorted order, then quoted and executed through
-    /// the same public treaty command used by player diplomacy.
+    /// 同一对国家的和议等待玩家答复，拒绝后从答复日起按外交冷却期重新计时。
+    fn defer_peace_offer(&self, proposer: &str, target: &str, date: GameDate) -> bool {
+        let months = self
+            .script_catalog
+            .tributary_rules
+            .cooldown_months
+            .unwrap_or(1)
+            .max(1);
+        self.peace_inbox(target)
+            .any(|(_, offer)| offer.proposer == proposer)
+            || self.war_state.peace_rejections.iter().any(|row| {
+                row.proposer == proposer
+                    && row.target == target
+                    && row
+                        .rejected_on
+                        .checked_add_months(months)
+                        .is_none_or(|until| date < until)
+            })
+    }
+
+    /// 领战国可与敌方盟友单独议和，参战盟友只能向敌方领战国为自己求和。
+    /// 同一战争中优先处理可直接签约的 AI，再向玩家提议。每日最多发出一项。
     fn plan_wartime_diplomacy(
         &mut self,
         country: &str,
         date: GameDate,
+        humans: &[&str],
         mut sink: Option<&mut EventSink>,
         cache: &mut WarAiCache<'_>,
     ) -> Vec<WarDiplomacyChoice> {
@@ -379,19 +402,35 @@ impl World {
             let Some(side) = war.side_of(country) else {
                 continue;
             };
-            if war.leader(side) != country {
-                continue;
-            };
             let enemy_side = side.opposite();
             let enemy_leader = war.leader(enemy_side);
+            if war.leader(side) != country {
+                if war.participants(side)[country].role != WarRole::Subject {
+                    candidates.insert((
+                        war.id(),
+                        humans.contains(&enemy_leader),
+                        enemy_leader.to_owned(),
+                        "enemy_leader_high_warscore",
+                    ));
+                }
+                continue;
+            }
             for (target, participant) in war.participants(enemy_side) {
                 if target != enemy_leader && participant.role != WarRole::Subject {
-                    candidates.insert((war.id(), target.clone()));
+                    candidates.insert((
+                        war.id(),
+                        humans.contains(&target.as_str()),
+                        target.clone(),
+                        "secondary_enemy_high_warscore",
+                    ));
                 }
             }
         }
         let mut choices = Vec::new();
-        for (war_id, target) in candidates {
+        for (war_id, player, target, reason) in candidates {
+            if player && self.defer_peace_offer(country, &target, date) {
+                continue;
+            }
             let Ok(quote) = self.quote_peace_order_in_war(
                 war_id,
                 country,
@@ -413,15 +452,21 @@ impl World {
                 ducats_loans: 0,
                 annul_alliances: Vec::new(),
                 return_cores: Vec::new(),
+                special_terms: Vec::new(),
             };
             if self
-                .execute_ai_peace(command, date, sink.as_deref_mut(), cache, None)
+                .execute_ai_peace(command, date, sink.as_deref_mut(), cache, humans)
                 .is_ok()
             {
                 choices.push(WarDiplomacyChoice {
-                    action: "separate_peace".to_owned(),
+                    action: if player {
+                        "separate_peace_offer"
+                    } else {
+                        "separate_peace"
+                    }
+                    .into(),
                     target,
-                    reason: "secondary_enemy_high_warscore".to_owned(),
+                    reason: reason.to_owned(),
                 });
                 break;
             }
@@ -442,12 +487,19 @@ impl World {
             .wars_of(country)
             .filter_map(|war| {
                 let side = war.side_of(country)?;
-                (war.leader(side) == country).then(|| war.leader(side.opposite()).to_owned())
+                let opponent = war.leader(side.opposite());
+                // 全面和约由两边的领战国决定，参战盟友没有额外的签字权。
+                (war.leader(side) == country).then(|| opponent.to_owned())
             })
             .collect();
         let mut choices = Vec::new();
         for enemy in enemies {
-            if self.war_between(country, &enemy).is_none() {
+            let player = humans.contains(&enemy.as_str());
+            if player && self.defer_peace_offer(country, &enemy, date) {
+                continue;
+            }
+            let peace_action = |signed| if player { "peace_offer" } else { signed };
+            let Some(war) = self.war_between(country, &enemy) else {
                 choices.push(PeaceChoice {
                     enemy,
                     action: "skip".to_owned(),
@@ -456,11 +508,10 @@ impl World {
                     reason: "no_active_war".to_owned(),
                 });
                 continue;
-            }
-            if let Some(war) = self.war_between(country, &enemy)
-                && self
-                    .union_treaty_target(war.id(), country, &enemy)
-                    .is_some()
+            };
+            if self
+                .union_treaty_target(war.id(), country, &enemy)
+                .is_some()
             {
                 let war_id = war.id();
                 let terms = PeaceTerms {
@@ -480,12 +531,12 @@ impl World {
                         date,
                         sink.as_deref_mut(),
                         cache,
-                        Some(humans),
+                        humans,
                     );
                     choices.push(PeaceChoice {
                         enemy,
                         action: if result.is_ok() {
-                            "form_union"
+                            peace_action("form_union")
                         } else {
                             "failed"
                         }
@@ -497,29 +548,22 @@ impl World {
                     continue;
                 }
             }
-            if let Some(war) = self.war_between(country, &enemy)
-                && matches!(
-                    war.casus_belli(),
-                    crate::CasusBelli::Covert(_) | crate::CasusBelli::Revolution(_)
-                )
-            {
+            if matches!(
+                war.casus_belli(),
+                crate::CasusBelli::Covert(_) | crate::CasusBelli::Revolution(_)
+            ) {
                 let revolution = matches!(war.casus_belli(), crate::CasusBelli::Revolution(_));
                 if let Some(order) = self.special_peace_choice(country, &enemy, war.id(), date) {
-                    let result = self.execute_ai_peace(
-                        order,
-                        date,
-                        sink.as_deref_mut(),
-                        cache,
-                        Some(humans),
-                    );
+                    let result =
+                        self.execute_ai_peace(order, date, sink.as_deref_mut(), cache, humans);
                     choices.push(PeaceChoice {
                         enemy,
                         action: if result.is_ok() {
-                            if revolution {
+                            peace_action(if revolution {
                                 "revolution_treaty"
                             } else {
                                 "covert_treaty"
-                            }
+                            })
                         } else {
                             "failed"
                         }
@@ -554,11 +598,10 @@ impl World {
                     continue;
                 }
             }
-            if let Some(war) = self.war_between(country, &enemy)
-                && matches!(war.casus_belli(), crate::CasusBelli::TakeMandate { .. })
+            if matches!(war.casus_belli(), crate::CasusBelli::TakeMandate { .. })
                 && let Some(rules) = self.mandate_terms(war, war.attacker(), war.defender())
                 && rules.cost_milli <= self.peace_cost_cap_milli()
-                && (rules.ai_prefers_mandate || humans.contains(&war.attacker()))
+                && rules.ai_prefers_mandate
             {
                 let war_id = war.id();
                 let score = self.war_score(country, war_id).unwrap().total_milli;
@@ -592,12 +635,12 @@ impl World {
                             date,
                             sink.as_deref_mut(),
                             cache,
-                            Some(humans),
+                            humans,
                         );
                         choices.push(PeaceChoice {
                             enemy,
                             action: if result.is_ok() {
-                                "take_mandate"
+                                peace_action("take_mandate")
                             } else {
                                 "failed"
                             }
@@ -614,9 +657,7 @@ impl World {
                     // 政府或脚本条件已变化，未发出夺位命令，可重新比较普通条款。
                 }
             }
-            if let Some(war) = self.war_between(country, &enemy)
-                && war.casus_belli() == crate::CasusBelli::ColonialIndependence
-            {
+            if war.casus_belli() == crate::CasusBelli::ColonialIndependence {
                 let score = self.war_score(country, war.id()).unwrap().total_milli;
                 if war.attacker() == country && score >= 0 {
                     let terms = crate::PeaceTerms {
@@ -635,12 +676,12 @@ impl World {
                             date,
                             sink.as_deref_mut(),
                             cache,
-                            None,
+                            humans,
                         );
                         choices.push(PeaceChoice {
                             enemy,
                             action: if result.is_ok() {
-                                "independence"
+                                peace_action("independence")
                             } else {
                                 "failed"
                             }
@@ -688,11 +729,11 @@ impl World {
                         date,
                         sink.as_deref_mut(),
                         cache,
-                        None,
+                        humans,
                     ) {
                         Ok(_) => PeaceChoice {
                             enemy,
-                            action: "white_peace".to_owned(),
+                            action: peace_action("white_peace").to_owned(),
                             provinces: Vec::new(),
                             ducats_loans: 0,
                             reason: "coalition_risk".to_owned(),
@@ -712,14 +753,19 @@ impl World {
             if let Some((provinces, spare_score)) =
                 sheet.and_then(|sheet| self.affordable_demands(country, &enemy, date, sheet))
             {
-                let allowed = (spare_score / 5_000).clamp(0, 5) as u32;
-                let ducats_loans = (1..=allowed)
-                    .rev()
-                    .find(|&loans| {
-                        self.quote_peace_with_ducats(country, &enemy, &provinces, loans, date)
-                            .is_ok_and(|quote| quote.accepted && quote.ducats > Money::ZERO)
-                    })
-                    .unwrap_or(0);
+                let allowed = self
+                    .diplomacy_rules
+                    .peace
+                    .affordable_ducats_loans(spare_score);
+                let ducats_loans = if allowed > 0
+                    && self
+                        .quote_peace_with_ducats(country, &enemy, &provinces, allowed, date)
+                        .is_ok_and(|quote| quote.accepted && quote.ducats > Money::ZERO)
+                {
+                    allowed
+                } else {
+                    0
+                };
                 let proposer = country.to_owned();
                 let target = enemy.clone();
                 let command = if ducats_loans == 0 {
@@ -736,11 +782,17 @@ impl World {
                         ducats_loans,
                     }
                 };
-                let (action, reason) =
-                    match self.execute_ai_peace(command, date, sink.as_deref_mut(), cache, None) {
-                        Ok(_) => ("cede", "demands_accepted".to_owned()),
-                        Err(error) => ("failed", error.error_code().to_owned()),
-                    };
+                let (action, reason) = match self.execute_ai_peace(
+                    command,
+                    date,
+                    sink.as_deref_mut(),
+                    cache,
+                    humans,
+                ) {
+                    Ok(_) if player => ("peace_offer", "demands_sent".to_owned()),
+                    Ok(_) => ("cede", "demands_accepted".to_owned()),
+                    Err(error) => ("failed", error.error_code().to_owned()),
+                };
                 choices.push(PeaceChoice {
                     enemy,
                     action: action.to_owned(),
@@ -764,11 +816,11 @@ impl World {
                         date,
                         sink.as_deref_mut(),
                         cache,
-                        None,
+                        humans,
                     ) {
                         Ok(_) => PeaceChoice {
                             enemy,
-                            action: "white_peace".to_owned(),
+                            action: peace_action("white_peace").to_owned(),
                             provinces: Vec::new(),
                             ducats_loans: 0,
                             reason,
@@ -802,13 +854,13 @@ impl World {
         date: GameDate,
         sink: Option<&mut EventSink>,
         cache: &mut WarAiCache<'_>,
-        humans: Option<&[&str]>,
+        humans: &[&str],
     ) -> Result<CommandOutcome, CommandError> {
         // 和约可能改变通行权、军队与属国关系。招募下单、委任将领和行军下令都不改变人数。
         cache.travel = None;
         cache.armies = None;
         let mut earlier = self.take_change_log();
-        let result = self.execute_with_seats(command, date, sink, humans);
+        let result = self.execute_order(command, date, sink, Some(humans), None, humans);
         for tag in &self.change_log.countries {
             cache.budgets.remove(tag);
             // 新首都的自治度归零；它若还被第三国占领，增收也归第三国。
@@ -1240,7 +1292,7 @@ impl World {
                         let strengths = army_index.subject_strengths.get_or_init(|| {
                             self.diplomatic_army_strength()
                                 .into_iter()
-                                .map(|(overlord, strength)| (overlord.to_owned(), strength))
+                                .map(|(subject, strength)| (subject.to_owned(), strength))
                                 .collect()
                         });
                         Transit::from_liberty_desire(
