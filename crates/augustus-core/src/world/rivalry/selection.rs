@@ -33,9 +33,7 @@ impl World {
     fn rival_pair(&self, a: &str, b: &str, strength: &BTreeMap<String, u64>) -> Option<u32> {
         let r = &self.rivalry.rules;
         let cost = |t: &str| {
-            self.institution_rules()
-                .technology_groups
-                .get(t)
+            self.active_technology_group(t)
                 .and_then(|g| r.tech.get(g))
                 .copied()
                 .unwrap_or_default()

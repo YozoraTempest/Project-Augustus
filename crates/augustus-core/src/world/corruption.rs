@@ -29,6 +29,28 @@ impl World {
         Some(self.corruption.get(tag).map_or(Money::ZERO, |a| a.balance))
     }
 
+    pub(super) fn script_corruption(&mut self, tag: &str, delta: Money) -> Option<()> {
+        let balance = self
+            .corruption(tag)?
+            .checked_add(delta)?
+            .clamp(Money::ZERO, Money::from(100));
+        let mut account = self.corruption.get(tag).copied().unwrap_or_default();
+        account.balance = balance;
+        if account == CorruptionAccount::default() {
+            self.corruption.remove(tag);
+        } else {
+            self.corruption.insert(tag.into(), account);
+        }
+        self.change_log.country(
+            DirtyDomains::MODIFIERS
+                | DirtyDomains::SCRIPT
+                | DirtyDomains::CELESTIAL
+                | DirtyDomains::PROVINCE_ECO
+                | DirtyDomains::REBELS,
+            tag,
+        );
+        Some(())
+    }
     pub fn next_corruption_month(&self, tag: &str) -> Option<CelestialMonth> {
         self.corruption_month(
             tag,

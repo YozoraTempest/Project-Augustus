@@ -16,7 +16,7 @@ pub struct AdvisorType {
     pub modifiers: BTreeMap<ModifierKey, ModifierValue>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct HistoricalAdvisor {
     pub kind: String,
     pub name: String,
@@ -50,6 +50,9 @@ pub(super) struct Catalog {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Slot {
+    // Scripted candidates use descending IDs, keeping historical and generated IDs stable.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    scripted: Vec<HistoricalAdvisor>,
     hired: Option<u32>,
     // 编号由开局内容决定。离职人员不能再次出现在候选中。
     retired: BTreeSet<u32>,
@@ -102,6 +105,22 @@ struct Person<'a> {
     historical: Option<&'a HistoricalAdvisor>,
 }
 
+const SCRIPTED_FIRST: u32 = u32::MAX - 1;
+impl Slot {
+    fn person<'a>(&'a self, c: &'a Catalog, tag: &str, i: usize, id: u32) -> Option<Person<'a>> {
+        if id < (1 << 31) {
+            return c.person(tag, i, id);
+        }
+        let h = self
+            .scripted
+            .get(SCRIPTED_FIRST.checked_sub(id)? as usize)?;
+        Some(Person {
+            kind: &h.kind,
+            skill: h.skill,
+            historical: Some(h),
+        })
+    }
+}
 impl Catalog {
     fn person(&self, tag: &str, i: usize, id: u32) -> Option<Person<'_>> {
         let records = self
@@ -192,6 +211,28 @@ impl World {
         self
     }
 
+    pub(crate) fn define_script_advisor(&mut self, tag: &str, record: HistoricalAdvisor) -> bool {
+        let Some(c) = self.advisors.catalog.as_ref() else {
+            return false;
+        };
+        let Some(def) = c.rules.types.get(&record.kind) else {
+            return false;
+        };
+        if !(1..=c.rules.max_skill).contains(&record.skill)
+            || self.province(record.location).is_none()
+        {
+            return false;
+        }
+        let slot = &mut self
+            .advisors
+            .accounts
+            .countries
+            .entry(tag.to_owned())
+            .or_default()[index(def.power)];
+        slot.scripted.push(record);
+        self.advisor_changed(tag);
+        true
+    }
     fn advisor_factor(&self, tag: &str, person: &Person<'_>) -> Money {
         let mut rate = self.country_factor(tag, ModifierKey::AdvisorCost);
         // Generated candidates are local. Historical candidates use their recruiting province.
@@ -237,7 +278,13 @@ impl World {
             for id in slot
                 .hired
                 .into_iter()
-                .chain((0..u32::MAX).filter(|id| Some(*id) != slot.hired))
+                .chain(
+                    (0..slot.scripted.len())
+                        .rev()
+                        .map(|n| SCRIPTED_FIRST - n as u32)
+                        .filter(|id| Some(*id) != slot.hired),
+                )
+                .chain((0..(1 << 31)).filter(|id| Some(*id) != slot.hired))
             {
                 let employed = slot.hired == Some(id);
 
@@ -247,7 +294,9 @@ impl World {
                 if slot.retired.contains(&id) {
                     continue;
                 }
-                let Some(p) = c.person(tag, i, id) else { break };
+                let Some(p) = slot.person(c, tag, i, id) else {
+                    break;
+                };
                 if p.historical.is_some_and(|h| date >= h.until) {
                     continue;
                 }
@@ -325,15 +374,27 @@ impl World {
     }
 
     pub(crate) fn expire_advisors(&mut self, date: GameDate) {
-        let Some(today) = self
+        let mut today = self
             .advisors
             .catalog
             .as_ref()
             .and_then(|c| c.expirations.get(&date))
-        else {
-            return;
-        };
-        for (tag, i, id) in today.clone() {
+            .cloned()
+            .unwrap_or_default();
+        for (tag, slots) in &self.advisors.accounts.countries {
+            for (i, slot) in slots.iter().enumerate() {
+                if let Some(id) = slot.hired
+                    && let Some(n) = SCRIPTED_FIRST.checked_sub(id)
+                    && slot
+                        .scripted
+                        .get(n as usize)
+                        .is_some_and(|h| h.until <= date)
+                {
+                    today.push((tag.clone(), i, id));
+                }
+            }
+        }
+        for (tag, i, id) in today {
             if self
                 .advisors
                 .accounts
@@ -359,7 +420,7 @@ impl World {
             .into_iter()
             .flatten()
             .enumerate()
-            .filter_map(move |(i, s)| Some((i, c?.person(tag, i, s.hired?)?)))
+            .filter_map(move |(i, s)| Some((i, s.person(c?, tag, i, s.hired?)?)))
     }
 
     pub(super) fn advisor_salary(&self, tag: &str) -> Money {
@@ -434,11 +495,23 @@ impl World {
                 return Err(SaveError::InvalidScript);
             }
             for (i, s) in slots.iter().enumerate() {
+                if s.scripted.iter().any(|h| {
+                    !c.rules
+                        .types
+                        .get(&h.kind)
+                        .is_some_and(|d| index(d.power) == i)
+                        || !(1..=c.rules.max_skill).contains(&h.skill)
+                        || h.from > date
+                        || h.until <= h.from
+                        || self.province(h.location).is_none()
+                }) {
+                    return Err(SaveError::InvalidScript);
+                }
                 for id in s.retired.iter().copied().chain(s.hired) {
                     if id == u32::MAX {
                         return Err(SaveError::InvalidScript);
                     }
-                    let p = c.person(tag, i, id).ok_or(SaveError::InvalidScript)?;
+                    let p = s.person(c, tag, i, id).ok_or(SaveError::InvalidScript)?;
                     if s.hired == Some(id)
                         && (s.retired.contains(&id)
                             || p.historical.is_some_and(|h| date >= h.until))

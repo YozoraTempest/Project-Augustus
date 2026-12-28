@@ -142,7 +142,15 @@ impl World {
             .trade_good
             .as_deref()
             .map_or(rules.default_trade_good_price, |good| {
-                rules.trade_good_price(good)
+                let delta: Money = self
+                    .script_state
+                    .price_changes
+                    .get(good)
+                    .into_iter()
+                    .flat_map(|m| m.values())
+                    .map(|change| change.delta)
+                    .sum();
+                rules.trade_good_price(good) * (Money::ONE + delta).max(Money::ZERO)
             });
         let base_value = quantity * price;
         let node_value = modifiers(ModifierKey::TradeValueModifier)

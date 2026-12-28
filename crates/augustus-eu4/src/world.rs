@@ -636,7 +636,9 @@ impl OpeningWorld {
         let mut script_diagnostics = vec![];
         let (mut macros, definitions) =
             crate::script::load_macros_and_institutions(stack, &mut script_diagnostics);
-        macros.geography = region_names(&script_geography_table);
+        macros
+            .geography
+            .extend(region_names(&script_geography_table));
         let dlcs = crate::script::enabled_dlcs(stack, &mut script_diagnostics);
         let mut catalog = if scripts {
             crate::script::compile_with_macros(stack, &macros, defines, &mut script_diagnostics)
@@ -947,6 +949,7 @@ impl OpeningWorld {
         .with_opening_wars(wars, truces)
         .with_province_regions(map.regions.province_regions())
         .with_script_geography(script_geography_table)
+        .with_script_colonial_regions(&geography.province_view.colonial_regions)
         .with_visibility_geography(
             map.contacts().iter().copied(),
             histories.discoveries,
@@ -1464,11 +1467,11 @@ impl OpeningWorld {
     }
 
     pub fn display_name(&self, key: &str) -> String {
-        if let Some(name) = self
-            .state
-            .country_identity(key)
-            .and_then(|c| c.name.as_ref())
-        {
+        if let Some(name) = self.state.script_country_name(key).or_else(|| {
+            self.state
+                .country_identity(key)
+                .and_then(|c| c.name.as_deref())
+        }) {
             return self.loaded_text(name).unwrap_or(name).to_owned();
         }
         if let Some(name) = self.loaded_text(key) {
@@ -1532,6 +1535,9 @@ impl OpeningWorld {
 
     /// 根据当前拥有者查询省名；无专名时使用该省的本地化名称。
     pub fn province_name(&self, id: u32) -> String {
+        if let Some(name) = self.state.script_province_name(id) {
+            return self.loaded_text(name).unwrap_or(name).to_owned();
+        }
         if let Some(name) = self.state.province_name_override(id) {
             return name.to_owned();
         }
@@ -1555,7 +1561,11 @@ impl OpeningWorld {
     }
 
     pub fn country_color(&self, tag: &str) -> Option<[u8; 3]> {
-        if let Some(color) = self.state.country_identity(tag).and_then(|c| c.color) {
+        if let Some(color) = self
+            .state
+            .script_country_color(tag)
+            .or_else(|| self.state.country_identity(tag).and_then(|c| c.color))
+        {
             return Some(color);
         }
         self.country_colors.get(tag).copied().or_else(|| {

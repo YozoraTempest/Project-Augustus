@@ -321,6 +321,10 @@ fn instantiate_field(
 
 #[derive(Default)]
 pub(crate) struct Macros {
+    pub opinions: BTreeMap<String, Field>,
+    pub primitive_groups: Vec<String>,
+    pub advisor_types: std::collections::BTreeSet<String>,
+    pub idea_groups: std::collections::BTreeSet<String>,
     pub geography: BTreeMap<String, GeoKind>,
     pub institutions: std::collections::BTreeSet<String>,
     pub triggers: BTreeMap<String, Field>,
@@ -500,6 +504,7 @@ pub(super) fn scope(s: &str) -> Option<ScopeRef> {
         };
     }
     Some(match s {
+        "THIS" | "this" => This,
         "ROOT" | "root" => Root,
         "FROM" | "from" => From,
         "PREV" | "prev" => Prev,

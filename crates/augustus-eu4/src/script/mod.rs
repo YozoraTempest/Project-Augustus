@@ -16,6 +16,8 @@ pub(crate) mod estates;
 mod event_modifiers;
 mod events;
 pub(crate) mod faith_resources;
+#[cfg(test)]
+mod formations;
 pub(crate) mod government_mechanics;
 pub(crate) mod governments;
 pub(crate) mod hre;
@@ -67,7 +69,32 @@ pub fn compile_institutions(
 
 pub fn compile_script_catalog(stack: &ContentStack) -> (ScriptCatalog, Vec<ScriptDiagnostic>) {
     let mut diagnostics = vec![];
-    let (macros, _) = load_macros_and_institutions(stack, &mut diagnostics);
+    let (mut macros, _) = load_macros_and_institutions(stack, &mut diagnostics);
+    use augustus_core::script::GeoKind::*;
+    for (path, kind) in [
+        ("map/area.txt", Area),
+        ("map/region.txt", Region),
+        ("map/superregion.txt", Superregion),
+        ("map/continent.txt", Continent),
+    ] {
+        if let Ok(file) = stack.read(path) {
+            match parse(&file)
+                .map_err(|e| e.to_string())
+                .and_then(|t| Field::read(t.eu4_reader(), 0))
+            {
+                Ok(fields) => macros.geography.extend(
+                    fields
+                        .into_iter()
+                        .filter(|f| f.value.is_none())
+                        .map(|f| (f.key, kind)),
+                ),
+                Err(message) => diagnostics.push(ScriptDiagnostic::File {
+                    path: path.into(),
+                    message,
+                }),
+            }
+        }
+    }
     let defines = match crate::Defines::load(stack) {
         Ok(defines) => defines,
         Err(error) => {
@@ -728,6 +755,18 @@ pub(crate) fn load_macros_and_institutions(
     diagnostics: &mut Vec<ScriptDiagnostic>,
 ) -> (Macros, Vec<augustus_core::InstitutionDef>) {
     let mut macros = Macros::default();
+    if let Ok(file) = stack.read("common/technology.txt")
+        && let Ok(tape) = parse(&file)
+        && let Ok(fields) = Field::read(tape.eu4_reader(), 0)
+        && let Some(groups) = fields.iter().find(|f| f.key == "groups")
+    {
+        macros.primitive_groups = groups
+            .fields
+            .iter()
+            .filter(|g| g.yes("is_primitive"))
+            .map(|g| g.key.clone())
+            .collect();
+    }
     for (dir, table) in [
         ("common/scripted_triggers", &mut macros.triggers),
         ("common/scripted_effects", &mut macros.effects),
@@ -738,6 +777,41 @@ pub(crate) fn load_macros_and_institutions(
             }
         });
     }
+    for_file(
+        stack,
+        "common/colonial_regions",
+        diagnostics,
+        |_, fields, _| {
+            macros.geography.extend(
+                fields
+                    .into_iter()
+                    .map(|f| (f.key, augustus_core::script::GeoKind::ColonialRegion)),
+            );
+        },
+    );
+    for_file(
+        stack,
+        "common/opinion_modifiers",
+        diagnostics,
+        |_, fields, _| {
+            for f in fields {
+                macros.opinions.insert(f.key.clone(), f);
+            }
+        },
+    );
+    for_file(stack, "common/advisortypes", diagnostics, |_, fields, _| {
+        macros
+            .advisor_types
+            .extend(fields.into_iter().map(|f| f.key));
+    });
+    for_file(stack, "common/ideas", diagnostics, |_, fields, _| {
+        macros.idea_groups.extend(
+            fields
+                .into_iter()
+                .filter(|f| f.get("category").is_some())
+                .map(|f| f.key),
+        );
+    });
     let definitions = institutions::compile(stack, &mut macros, diagnostics);
     (macros, definitions)
 }

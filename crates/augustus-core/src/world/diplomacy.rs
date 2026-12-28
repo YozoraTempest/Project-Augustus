@@ -780,6 +780,12 @@ impl World {
             }
             A::OfferAlliance => {
                 self.diplomacy.add_alliance(actor, target);
+                self.military_hook(
+                    crate::script::OnAction::AllianceCreated,
+                    actor,
+                    Some(target),
+                    date,
+                );
                 self.sync_shared_sight(actor, target);
                 emit(sink, date, || EventKind::AllianceFormed {
                     actor: actor.to_owned(),
@@ -789,6 +795,12 @@ impl World {
             }
             A::BreakAlliance => {
                 self.annul_power_alliance(actor, target);
+                self.military_hook(
+                    crate::script::OnAction::AllianceBroken,
+                    actor,
+                    Some(target),
+                    date,
+                );
                 emit(sink, date, || EventKind::AllianceBroken {
                     actor: actor.to_owned(),
                     target: target.to_owned(),

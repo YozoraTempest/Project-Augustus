@@ -399,6 +399,7 @@ impl World {
             c.stability = 0;
             c.war_exhaustion_milli = 0;
             self.end_disaster_on_break(&tag, date, humans, sink.as_deref_mut());
+            self.court_hook(crate::script::OnAction::RebelsBreakCountry, &tag, date);
         }
     }
 }

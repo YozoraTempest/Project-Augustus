@@ -479,6 +479,7 @@ pub(super) fn run_day(
                 world.advance_culture_conversions(date);
             }
             ScriptEvents => {
+                world.term_elections(date);
                 let tags =
                     humans.map_or_else(Vec::new, |_| domestic_batch(world, date, opening_date));
                 let ledger = world.settle_scripts(date, &tags, humans, sink.as_deref_mut());
