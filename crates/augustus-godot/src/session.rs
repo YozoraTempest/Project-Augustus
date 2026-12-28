@@ -2532,7 +2532,7 @@ impl AugustusSession {
             .as_deref()
             .and_then(|tag| world.country(tag))
             .map_or_else(VarDictionary::new, |country| {
-                read_models::ideas(world, country)
+                read_models::ideas(world, country, self.world_date(opening))
             })
     }
 
@@ -7674,6 +7674,11 @@ fn parse_player_command(
         "select_idea_group" => Command::SelectIdeaGroup {
             country,
             group: text("group")?,
+        },
+        "abandon_idea_group" => Command::AbandonIdeaGroup {
+            country,
+            expected: serde_json::from_str(&text("expected")?)
+                .map_err(|_| InvalidArgument("expected"))?,
         },
         "buy_idea" => Command::BuyIdea {
             country,

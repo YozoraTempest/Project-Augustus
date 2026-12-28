@@ -742,7 +742,7 @@ fn idea(idea: &Idea) -> VarDictionary {
     }
 }
 
-pub(super) fn ideas(world: &World, country: &Country) -> VarDictionary {
+pub(super) fn ideas(world: &World, country: &Country, date: GameDate) -> VarDictionary {
     let tag = country.tag();
     let rules = world.idea_rules();
     let group_row = |id: &str, group: &IdeaGroup, purchased: usize| {
@@ -762,6 +762,13 @@ pub(super) fn ideas(world: &World, country: &Country) -> VarDictionary {
             "available",
             &quote.map_or_else(Variant::nil, |quote| quote.available.to_variant()),
         );
+        match world.quote_abandon_idea_group(tag, id, date) {
+            Ok(q) => row.set("abandon", serde_json::to_string(&q).unwrap().as_str()),
+            Err(
+                augustus_core::IdeaError::AbandonDisabled | augustus_core::IdeaError::NotSelected,
+            ) => {}
+            Err(e) => row.set("abandon_error", e.error_code()),
+        }
         row
     };
     let selected = country

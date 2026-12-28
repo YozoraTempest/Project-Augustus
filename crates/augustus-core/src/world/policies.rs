@@ -336,7 +336,16 @@ fn policy_modifier_domains(key: ModifierKey) -> D {
         ModifierKey::ArtilleryPower | ModifierKey::InfantryPower | ModifierKey::Discipline => {
             D::MILITARY
         }
-        _ => D::EMPTY,
+        ModifierKey::ChurchLoyaltyModifier | ModifierKey::NoblesLoyaltyModifier => D::ESTATES,
+        ModifierKey::SpyOffence | ModifierKey::GlobalSpyDefence => D::DIPLOMACY,
+        ModifierKey::HeirChance => D::COURT,
+        ModifierKey::Missionaries
+        | ModifierKey::ChurchPowerModifier
+        | ModifierKey::ReligiousUnity => D::FAITH,
+        ModifierKey::LocalProsperityGrowth
+        | ModifierKey::LocalMonthlyDevastation
+        | ModifierKey::DevelopmentCostInPrimaryCulture => D::PROVINCE_ECO,
+        _ => D::MILITARY | D::TREASURY,
     }
 }
 

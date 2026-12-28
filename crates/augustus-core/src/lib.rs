@@ -189,6 +189,7 @@ pub use war::{
     BattleScore, CasusBelli, DeclarationCost, OpeningWarSpec, Truce, War, WarActionError,
     WarConclusion, WarError, WarLosses, WarParticipant, WarRole, WarSide, WarStatus,
 };
+pub use world::abandon_ideas::AbandonQuote;
 pub use world::advisors::{AdvisorQuote, AdvisorRules, AdvisorType, HistoricalAdvisor};
 pub use world::prosperity::administration::maintenance::{
     AreaMaintenance, ProvinceMaintenance, StateMaintenanceBreakdown, StateMaintenanceRules,

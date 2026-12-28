@@ -405,7 +405,9 @@ impl World {
     pub fn army_march_speed(&self, army: &Army) -> Money {
         army.march_speed(&self.military_rules)
             * Money::new(
-                (1000 + self.leader_rate(army.general, "movement_speed")).max(1),
+                (self.country_factor(&army.country, crate::ModifierKey::MovementSpeed)
+                    + self.leader_rate(army.general, "movement_speed"))
+                .max(1),
                 3,
             )
             * drill::movement_factor(
