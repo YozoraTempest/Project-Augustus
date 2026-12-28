@@ -433,6 +433,7 @@ fn emperor_benefits_survive_reload_with_busy_diplomats_and_end_on_extinction() {
             .remove("succession");
     }
     for key in [
+        "lineage",
         "court",
         "church",
         "identity",

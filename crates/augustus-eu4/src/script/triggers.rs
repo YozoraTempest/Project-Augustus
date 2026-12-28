@@ -1084,7 +1084,7 @@ impl Compiler<'_> {
                 "casus_belli" if f.text("casus_belli") == Some("cb_independence_war") => {
                     T::IndependenceWar
                 }
-                _ => return None,
+                _ => return war_filter(f),
             },
             "is_overseas_subject" if f.op == Operator::Equal => boolean(T::IsOverseasSubject)?,
             "is_at_war" => boolean(T::IsAtWar)?,

@@ -4953,19 +4953,7 @@ fn real_eu4_government_mechanics_assembly_counts() {
         .iter()
         .filter(|diagnostic| matches!(diagnostic, ScriptDiagnostic::InvalidValue { .. }))
         .count();
-    // Named opinions now load through the diplomacy catalog.
-    assert_eq!(mechanics_invalid, 1);
-    assert!(
-        mechanics_diagnostics
-            .iter()
-            .all(|diagnostic| match diagnostic {
-                ScriptDiagnostic::InvalidValue { path, key, .. } =>
-                    (key.starts_with("add_opinion@") && path.ends_with("20_persian_influence.txt"))
-                        || (key == "has_global_modifier_value"
-                            && path.ends_with("01_feudal_theocracy.txt")),
-                _ => true,
-            })
-    );
+    assert_eq!(mechanics_invalid, 0);
     assert!(catalog.mechanic_support("russian_mechanic").supported);
     assert!(catalog.mechanic_support("mamluk_mechanic").supported);
     assert!(catalog.mechanic_support("cossacks_mechanic").supported);

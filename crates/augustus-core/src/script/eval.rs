@@ -680,9 +680,6 @@ impl<'a> Evaluator<'a> {
                     )
                 })
             }
-            GeoScope { kind, name, .. } if !self.world.has_script_region(*kind, name) => {
-                TriBool::Unknown
-            }
             GeoScope {
                 kind,
                 name,
@@ -703,6 +700,9 @@ impl<'a> Evaluator<'a> {
                 } else {
                     name.as_str()
                 };
+                if !self.world.has_script_region(*kind, name) {
+                    return TriBool::Unknown;
+                }
                 combine(
                     self.world
                         .region_provinces(*kind, name)

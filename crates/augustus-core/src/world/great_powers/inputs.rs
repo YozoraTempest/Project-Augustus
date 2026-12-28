@@ -399,6 +399,9 @@ impl World {
 
 impl GreatPowersState {
     pub(in crate::world) fn migrate(&mut self, m: &crate::identity::Move) {
+        if self.rules.is_none() {
+            return;
+        }
         self.alliance_version += 1;
         m.account(&mut self.development);
         m.account(&mut self.subjects);
